@@ -317,7 +317,7 @@ pub fn Chart(
                     <div class="chart-cols" style=move || format!("grid-template-columns:repeat({},1fr)", bars())>
                         {move || (0..bars()).map(|i| view! { <i class:on=move || hover.get() == Some(i) on:pointerenter=move |_| hover.set(Some(i)) on:pointerdown=move |_| hover.set(Some(i))></i> }).collect_view()}
                     </div>
-                    <svg viewBox=move || format!("0 0 {} 100", bars() * 10) preserveAspectRatio="none" aria-hidden="true">
+                    <svg class:line=graph == Graph::Line viewBox=move || format!("0 0 {} 100", bars() * 10) preserveAspectRatio="none" aria-hidden="true">
                         <line class="grid" x1="0" x2=move || (bars() * 10).to_string() y1="0" y2="0" />
                         <line class="grid" x1="0" x2=move || (bars() * 10).to_string() y1="50" y2="50" />
                         <line class="grid" x1="0" x2=move || (bars() * 10).to_string() y1="100" y2="100" />

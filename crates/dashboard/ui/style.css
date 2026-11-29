@@ -1008,6 +1008,7 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 .chart-cols { position:absolute; inset:0; display:grid; }
 .chart-cols i { display:block; cursor:crosshair; touch-action:pan-y; } .chart-cols i.on { background:var(--line); }
 .chart-tip { position:absolute; top:var(--space-4); transform:translateX(-50%); pointer-events:none; z-index:2; background:var(--b3); border:1px solid var(--line); border-radius:var(--radius-row); padding:var(--space-8) var(--space-12); font-size:var(--fs-caption); display:flex; flex-direction:column; gap:var(--space-4); min-width:160px; box-shadow:var(--lift); }
+.chart-plot svg.line { overflow:visible; } /* a peak at the very top keeps its whole stroke */
 .chart-plot svg polyline { fill:none; stroke:var(--c); stroke-width:2px; stroke-linejoin:round; stroke-linecap:round; vector-effect:non-scaling-stroke; }
 .donut-body { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-24); }
 .donut-plot { position:relative; flex:none; width:200px; height:200px; }
