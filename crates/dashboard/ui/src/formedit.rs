@@ -436,6 +436,7 @@ fn QRow(
     let set = move |f: &dyn Fn(&mut Value)| d.update(|v| if let Some(p) = qpos(v, &id.get_value()) { f(&mut v["body"]["questions"][p]) });
     let text = move |key: &'static str| move |e: leptos::ev::Event| { let t = event_target_value(&e); set(&|q| q[key] = json!(t)) };
     let lim = move |k: &str, d: i64| limits.with(|l| l[k].as_i64().unwrap_or(d)).to_string();
+    let chk = RwSignal::new(!s(&q()["pattern"]).is_empty());
     let is_open = Signal::derive(move || open.get() == id.get_value());
     let appear = fresh.get_untracked() == id.get_value();
     let remove = move || {
@@ -473,11 +474,11 @@ fn QRow(
             on:drop=move |e| { e.prevent_default(); if let Some(f) = drag.get_untracked() { reorder.run((f, i)) } drag.set(None); over.set(None) }>
             <div class="row fqh">
                 <Grip i drag over drop=reorder />
-                <b class="fqt">{summary}</b><span class="chip">{move || kind_label(&kind())}</span>
-                {move || (q()["required"] == true && kind() != "text").then(|| view! { <span class="chip">"Required"</span> })}
-                <span class="sp"></span>
+                <b class="fqt">{summary}</b>
                 <button class="ghost" aria-expanded=move || is_open.get().to_string() on:click=move |_| open.set(if is_open.get_untracked() { String::new() } else { id.get_value() })>{move || if is_open.get() { "Close" } else { "Edit" }}</button>
             </div>
+            <div class="row fqc"><span class="chip">{move || kind_label(&kind())}</span>
+                {move || (q()["required"] == true && kind() != "text").then(|| view! { <span class="chip">"Required"</span> })}</div>
             <Grow when=is_open appear>
                 <div class="fqb">
                     <div class="row"><label>"Type"</label>
@@ -508,10 +509,12 @@ fn QRow(
                                 on:change=move |e| { let n = num(&e); set(&|q| q["min"] = n.clone()) } />
                             <input type="number" min="1" aria-label="most characters" placeholder="up to" prop:value=move || q()["max"].as_u64().map(|n| n.to_string()).unwrap_or_default()
                                 on:change=move |e| { let n = num(&e); set(&|q| q["max"] = n.clone()) } /></div>
-                        <details class="more"><summary>"Answer check"</summary>
+                        <div class="row"><button class="ghost" aria-expanded=move || chk.get().to_string() on:click=move |_| chk.update(|c| *c = !*c)>"Answer check"</button></div>
+                        <Grow when=chk>
                             <div class="row"><label>"Pattern"</label>
                                 <input maxlength=lim("pattern", 300) placeholder="for example [0-9]+" prop:value=move || s(&q()["pattern"]) on:input=text("pattern") /></div>
-                            <p class="muted small hint">"The whole answer must match this regular expression."</p></details>
+                            <p class="muted small hint">"The whole answer must match this regular expression."</p>
+                        </Grow>
                     })}
                     {move || (kind() == "checkboxes" || is_picker(&kind())).then(|| view! {
                         <div class="row"><label>"Picks"</label>

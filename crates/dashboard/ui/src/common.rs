@@ -648,6 +648,11 @@ pub fn PageTabs(
             };
             let on: web_sys::HtmlElement = on.unchecked_into();
             let (x, w) = (f64::from(on.offset_left()), f64::from(on.offset_width()));
+            // A row of many tabs scrolls on a phone: the open tab comes into view.
+            let (seen, left) = (f64::from(row.client_width()), f64::from(row.scroll_left()));
+            if x < left || x + w > left + seen {
+                row.set_scroll_left((x - (seen - w) / 2.0).max(0.0) as i32);
+            }
             let Some(from) = at.try_update_value(|a| a.replace((x, w))) else { return };
             let first = from.is_none();
             let st = row.style();
