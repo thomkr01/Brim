@@ -698,3 +698,9 @@ Home cards used the shared `Cards` columns (flex stacks, CSS columns from 2300 p
 **The Giveaways lists (`<ul class="stack">` of `li.card`) had a bullet in front of each card and were pushed right by the browser's list padding.** `.stack` set only the flex layout, so a `ul` kept its default list style and padding.
 **Fix:** `.stack` has `list-style:none; margin:0; padding:0`. Found on the new Forms list, fixed for every `ul.stack` (Giveaways plans, templates and giveaways).
 **Rule:** a class that is used on a list says what the list looks like, not only how it lays out.
+
+## A list keyed by a text read of a number showed one row (2026-11-29)
+
+**The Ended giveaway rows were keyed with `s(&r["id"])`. `s` reads only a JSON string, so a numeric id gave the empty key for every row. `For` and `eased` treat rows with one key as one row, so only the first giveaway showed.**
+**Fix:** key the rows by `r["id"].to_string()`, which reads a number too. Found in the Giveaways Ended list; the same helper is used for keys elsewhere, so check any new `For` on a numeric id.
+**Rule:** a key for `For` or `eased` reads the id with a function that handles its type. A key that reads a number through a string-only helper gives every row the same key, and the list shows one row without any error.
