@@ -9,7 +9,7 @@ use crate::{
 };
 use axum::{
     extract::{Path, Query, State},
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Timelike, Utc};
@@ -37,7 +37,18 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/guilds/{guild}/stats", get(server))
         .route("/api/guilds/{guild}/stats/recent", get(recent))
+        .route("/api/guilds/{guild}/stats/batch", post(batch))
+        .route(
+            "/api/guilds/{guild}/stats/layout",
+            get(layout).put(save_layout).delete(reset_layout),
+        )
         .route("/api/stats", get(owner))
+        .route(
+            "/api/stats/layout",
+            get(owner_layout)
+                .put(owner_save_layout)
+                .delete(owner_reset_layout),
+        )
 }
 
 #[derive(Deserialize)]
@@ -47,6 +58,22 @@ struct Q {
     guild: Option<i64>,
     /// Only this kind, split by its cause (`feature`) instead of by kind: bans by who banned.
     kind: Option<String>,
+    /// Only this cause (`automod`), split by kind: Auto Mod actions by type.
+    feature: Option<String>,
+}
+
+/// What the counts are narrowed to: one kind (split by cause), one cause (split by kind), both
+/// (one plain sum), or neither (everything, split by kind).
+#[derive(Clone, Copy, Default)]
+struct Pick<'a> {
+    kind: Option<&'a str>,
+    feature: Option<&'a str>,
+}
+
+impl<'a> Pick<'a> {
+    fn of(kind: Option<&'a str>, feature: Option<&'a str>) -> Self {
+        Pick { kind, feature }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -190,9 +217,14 @@ async fn server(
     Query(q): Query<Q>,
 ) -> Res {
     api::require(&st, &s, guild, Level::Viewer, false).await?;
-    counts(&st, Some(guild), range_of(&q), q.kind.as_deref())
-        .await
-        .map(Json)
+    counts(
+        &st,
+        Some(guild),
+        range_of(&q),
+        Pick::of(q.kind.as_deref(), q.feature.as_deref()),
+    )
+    .await
+    .map(Json)
 }
 
 /// The last events of one server, newest first, with the case they belong to.
@@ -225,7 +257,13 @@ async fn owner(State(st): State<AppState>, s: Sess, Query(q): Query<Q>) -> Res {
     static CACHE: std::sync::Mutex<
         Option<BTreeMap<String, (std::time::Instant, serde_json::Value)>>,
     > = std::sync::Mutex::new(None);
-    let key = format!("{}/{:?}/{:?}", range_of(&q), q.guild, q.kind);
+    let key = format!(
+        "{}/{:?}/{:?}/{:?}",
+        range_of(&q),
+        q.guild,
+        q.kind,
+        q.feature
+    );
     let kept = CACHE
         .lock()
         .unwrap()
@@ -236,7 +274,13 @@ async fn owner(State(st): State<AppState>, s: Sess, Query(q): Query<Q>) -> Res {
     if let Some(v) = kept {
         return Ok(Json(v));
     }
-    let mut out = counts(&st, q.guild, range_of(&q), q.kind.as_deref()).await?;
+    let mut out = counts(
+        &st,
+        q.guild,
+        range_of(&q),
+        Pick::of(q.kind.as_deref(), q.feature.as_deref()),
+    )
+    .await?;
     if q.guild.is_none() {
         out["top"] = top(&st, range_of(&q)).await?;
     }
@@ -255,15 +299,15 @@ async fn counts(
     st: &AppState,
     guild: Option<i64>,
     range: &str,
-    kind: Option<&str>,
+    pick: Pick<'_>,
 ) -> Result<serde_json::Value, ApiError> {
     // A level has one value a day: it has no causes to split by.
-    if kind.is_some_and(|k| GAUGES.contains(&k)) {
+    if pick.kind.is_some_and(|k| GAUGES.contains(&k)) {
         return Err(ApiError::BadRequest("a level cannot be split".into()));
     }
     // With a kind, each cause is a series: the kind field of a row becomes its feature.
     let split = |rows: Vec<(usize, String, String, i64)>| -> Vec<(usize, String, String, i64)> {
-        if kind.is_some() {
+        if pick.kind.is_some() {
             rows.into_iter()
                 .map(|(i, _, f, c)| (i, f.clone(), f, c))
                 .collect()
@@ -303,23 +347,25 @@ async fn counts(
             sqlx::query_as(
                 "select date_trunc('hour', at), kind, feature, sum(n)::bigint from stat_events
                  where guild_id = $1 and at >= $2 and kind <> all($3) and ($4::text is null or kind = $4)
-                 group by 1, 2, 3",
+                   and ($5::text is null or feature = $5) group by 1, 2, 3",
             )
             .bind(g)
             .bind(start)
             .bind(&gauges)
-            .bind(kind)
+            .bind(pick.kind)
+            .bind(pick.feature)
             .fetch_all(&st.db)
             .await?
         } else {
             sqlx::query_as(
                 "select date_trunc('hour', at), kind, feature, sum(n)::bigint from stat_events
                  where at >= $1 and kind <> all($2) and ($3::text is null or kind = $3)
-                 group by 1, 2, 3",
+                   and ($4::text is null or feature = $4) group by 1, 2, 3",
             )
             .bind(start)
             .bind(&gauges)
-            .bind(kind)
+            .bind(pick.kind)
+            .bind(pick.feature)
             .fetch_all(&st.db)
             .await?
         };
@@ -331,10 +377,10 @@ async fn counts(
             })
             .collect();
         // The levels (members, servers) come from the days, one bar for the whole range.
-        let lv = if kind.is_some() {
+        let lv = if pick.kind.is_some() || pick.feature.is_some() {
             vec![]
         } else {
-            days(st, guild, today - Duration::days(1), true, None).await?
+            days(st, guild, today - Duration::days(1), true, Pick::default()).await?
         };
         rows.extend(lv.into_iter().map(|(day, k, f, c)| {
             (
@@ -362,7 +408,7 @@ async fn counts(
         return Ok(out);
     }
     let from = first_day(step, n, today);
-    let rows = days(st, guild, from, false, kind)
+    let rows = days(st, guild, from, false, pick)
         .await?
         .into_iter()
         .filter_map(|(day, k, f, c)| day_bar(step, n, today, day).map(|i| (i, k, f, c)))
@@ -379,7 +425,7 @@ async fn days(
     guild: Option<i64>,
     from: NaiveDate,
     levels_only: bool,
-    kind: Option<&str>,
+    pick: Pick<'_>,
 ) -> Result<Vec<(NaiveDate, String, String, i64)>, ApiError> {
     let levels: Vec<String> = GAUGES.iter().map(|g| g.to_string()).collect();
     // `$3` false: every kind. True: only the levels.
@@ -388,13 +434,15 @@ async fn days(
             sqlx::query_as(
                 "select day, kind, feature, n from stat_daily
                  where guild_id = $1 and day >= $2 and (not $3 or kind = any($4))
-                   and ($5::text is null or kind = $5) order by day",
+                   and ($5::text is null or kind = $5) and ($6::text is null or feature = $6)
+                 order by day",
             )
             .bind(g)
             .bind(from)
             .bind(levels_only)
             .bind(&levels)
-            .bind(kind)
+            .bind(pick.kind)
+            .bind(pick.feature)
             .fetch_all(&st.db)
             .await?
         }
@@ -406,12 +454,14 @@ async fn days(
                      select d.day, d.kind, d.feature, d.n from stat_daily d, stat_folded f
                      where d.day >= $1 and d.day > f.day) t
                  where (not $2 or kind = any($3)) and ($4::text is null or kind = $4)
+                   and ($5::text is null or feature = $5)
                  group by day, kind, feature order by day",
             )
             .bind(from)
             .bind(levels_only)
             .bind(&levels)
-            .bind(kind)
+            .bind(pick.kind)
+            .bind(pick.feature)
             .fetch_all(&st.db)
             .await?
         }
@@ -447,6 +497,219 @@ async fn top(st: &AppState, range: &str) -> Result<serde_json::Value, ApiError> 
         out.push(json!({"guild_id": g.to_string(), "name": name, "members": members, "n": n}));
     }
     Ok(json!({"days": days, "servers": out}))
+}
+
+/// Most cards one batch asks for (a page holds 24 of its own and the premade ones).
+const BATCH: usize = 60;
+
+#[derive(Deserialize)]
+struct Ask {
+    cards: Vec<Card>,
+}
+
+#[derive(Deserialize)]
+struct Card {
+    range: Option<String>,
+    kind: Option<String>,
+    feature: Option<String>,
+}
+
+/// All cards of a page in one call: one login check, and one answer per card in the same order
+/// (a card that cannot be answered says why, it does not fail the others). `ever` lists the
+/// kinds this server ever counted, so the page can hide a premade card that has nothing yet.
+async fn batch(
+    State(st): State<AppState>,
+    s: Sess,
+    Path(guild): Path<i64>,
+    Json(ask): Json<Ask>,
+) -> Res {
+    api::require(&st, &s, guild, Level::Viewer, false).await?;
+    if ask.cards.len() > BATCH {
+        return Err(ApiError::BadRequest("too many cards in one call".into()));
+    }
+    let mut out = Vec::with_capacity(ask.cards.len());
+    for c in &ask.cards {
+        let range = c.range.as_deref().unwrap_or("30d");
+        let pick = Pick::of(c.kind.as_deref(), c.feature.as_deref());
+        out.push(match counts(&st, Some(guild), range, pick).await {
+            Ok(v) => v,
+            Err(ApiError::BadRequest(m)) => json!({ "error": m }),
+            Err(e) => return Err(e),
+        });
+    }
+    let ever: Vec<String> =
+        sqlx::query_scalar("select distinct kind from stat_daily where guild_id = $1 order by 1")
+            .bind(guild)
+            .fetch_all(&st.db)
+            .await?;
+    Ok(Json(json!({ "cards": out, "ever": ever })))
+}
+
+/// The layout of a server's page: only the choices, never a count.
+async fn layout(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+    api::require(&st, &s, guild, Level::Viewer, false).await?;
+    read_layout(&st, guild).await
+}
+
+/// Trusted Admins and above change the cards (owner decision 2026-11-29); a view change, so no
+/// 2FA step-up.
+async fn save_layout(
+    State(st): State<AppState>,
+    s: Sess,
+    Path(guild): Path<i64>,
+    Json(v): Json<serde_json::Value>,
+) -> Res {
+    api::require(&st, &s, guild, Level::Admin, false).await?;
+    write_layout(&st, guild, v).await
+}
+
+/// Back to the premade cards: the row goes.
+async fn reset_layout(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+    api::require(&st, &s, guild, Level::Admin, false).await?;
+    drop_layout(&st, guild).await
+}
+
+async fn owner_layout(State(st): State<AppState>, s: Sess) -> Res {
+    only_bot_owner(&st, &s).await?;
+    read_layout(&st, 0).await
+}
+
+async fn owner_save_layout(
+    State(st): State<AppState>,
+    s: Sess,
+    Json(v): Json<serde_json::Value>,
+) -> Res {
+    only_bot_owner(&st, &s).await?;
+    write_layout(&st, 0, v).await
+}
+
+async fn owner_reset_layout(State(st): State<AppState>, s: Sess) -> Res {
+    only_bot_owner(&st, &s).await?;
+    drop_layout(&st, 0).await
+}
+
+async fn only_bot_owner(st: &AppState, s: &Sess) -> Result<(), ApiError> {
+    if is_bot_owner(st, s).await {
+        Ok(())
+    } else {
+        Err(ApiError::Forbidden("only the bot owner sees all servers"))
+    }
+}
+
+/// `{}` when nothing is saved: the page then shows the premade cards.
+async fn read_layout(st: &AppState, scope: i64) -> Res {
+    let row: Option<serde_json::Value> =
+        sqlx::query_scalar("select cards from stat_layout where guild_id = $1")
+            .bind(scope)
+            .fetch_optional(&st.db)
+            .await?;
+    Ok(Json(row.unwrap_or_else(|| json!({}))))
+}
+
+async fn write_layout(st: &AppState, scope: i64, v: serde_json::Value) -> Res {
+    check_layout(&v)?;
+    sqlx::query(
+        "insert into stat_layout (guild_id, cards) values ($1, $2)
+         on conflict (guild_id) do update set cards = excluded.cards, changed_at = now()",
+    )
+    .bind(scope)
+    .bind(&v)
+    .execute(&st.db)
+    .await?;
+    Ok(Json(v))
+}
+
+async fn drop_layout(st: &AppState, scope: i64) -> Res {
+    sqlx::query("delete from stat_layout where guild_id = $1")
+        .bind(scope)
+        .execute(&st.db)
+        .await?;
+    Ok(Json(json!({})))
+}
+
+/// Most cards a person adds, and the longest lists of ids and ranges, kept small on purpose.
+const CUSTOM_CARDS: usize = 24;
+const LAYOUT_BYTES: usize = 8000;
+const TITLE_CHARS: usize = 60;
+const RANGES: [&str; 6] = ["24h", "7d", "30d", "90d", "365d", "all"];
+
+/// The shape of an id, a topic or a cause: a short lower-case name, as the counts use.
+fn name_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 40
+        && s.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn bad(m: &str) -> ApiError {
+    ApiError::BadRequest(format!("layout: {m}"))
+}
+
+/// `{custom: [card], order: [id], hidden: [id]}` and nothing else. The topics and graphs are the
+/// page's own lists (a renamed kind shows "No longer counted"), so only the shapes are checked.
+fn check_layout(v: &serde_json::Value) -> Result<(), ApiError> {
+    let o = v.as_object().ok_or_else(|| bad("an object"))?;
+    if o.keys()
+        .any(|k| !["custom", "order", "hidden"].contains(&k.as_str()))
+    {
+        return Err(bad("unknown field"));
+    }
+    if v.to_string().len() > LAYOUT_BYTES {
+        return Err(bad("too big"));
+    }
+    let list = |k: &str, max: usize| -> Result<Vec<&serde_json::Value>, ApiError> {
+        match o.get(k) {
+            None => Ok(vec![]),
+            Some(a) => {
+                let a = a.as_array().filter(|a| a.len() <= max);
+                Ok(a.ok_or_else(|| bad(&format!("{k} is not a short list")))?
+                    .iter()
+                    .collect())
+            }
+        }
+    };
+    for k in ["order", "hidden"] {
+        for id in list(k, 100)? {
+            if !id.as_str().is_some_and(name_ok) {
+                return Err(bad(&format!("{k} holds a bad id")));
+            }
+        }
+    }
+    let mut ids = vec![];
+    for c in list("custom", CUSTOM_CARDS)? {
+        let c = c.as_object().ok_or_else(|| bad("a card is an object"))?;
+        const FIELDS: [&str; 7] = ["id", "title", "topic", "cause", "shown", "graph", "range"];
+        if c.keys().any(|k| !FIELDS.contains(&k.as_str())) {
+            return Err(bad("unknown card field"));
+        }
+        let text = |k: &str| c.get(k).and_then(|x| x.as_str());
+        let one_of = |k: &str, ok: &[&str]| text(k).is_some_and(|x| ok.contains(&x));
+        let id = text("id")
+            .filter(|i| name_ok(i))
+            .ok_or_else(|| bad("a card id"))?;
+        if ids.contains(&id) {
+            return Err(bad("a card id twice"));
+        }
+        ids.push(id);
+        let title = text("title").ok_or_else(|| bad("a card title"))?;
+        if title.trim().is_empty()
+            || title.chars().count() > TITLE_CHARS
+            || title.chars().any(|ch| ch.is_control())
+        {
+            return Err(bad("a card title"));
+        }
+        if !text("topic").is_some_and(name_ok)
+            || c.get("cause")
+                .is_some_and(|x| !x.is_null() && !x.as_str().is_some_and(name_ok))
+            || !one_of("shown", &["sum", "split"])
+            || !one_of("graph", &["bars", "line", "pie"])
+            || !one_of("range", &RANGES)
+        {
+            return Err(bad("a card field"));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

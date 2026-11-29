@@ -113,6 +113,7 @@ async fn access_and_counts() {
             range: Some(r.into()),
             guild: None,
             kind: None,
+            feature: None,
         })
     };
 
@@ -162,6 +163,7 @@ async fn access_and_counts() {
             range: Some(r.into()),
             guild: None,
             kind: Some("ban".into()),
+            feature: None,
         });
         let v = server(State(st.clone()), s.clone(), Path(g), split)
             .await
@@ -175,6 +177,7 @@ async fn access_and_counts() {
         range: None,
         guild: None,
         kind: Some("members_total".into()),
+        feature: None,
     });
     assert!(server(State(st.clone()), s.clone(), Path(g), level)
         .await
@@ -240,6 +243,7 @@ async fn access_and_counts() {
             range: Some("24h".into()),
             guild: Some(other),
             kind: None,
+            feature: None,
         }),
     )
     .await
@@ -251,5 +255,286 @@ async fn access_and_counts() {
         let _ = owner(State(st.clone()), s.clone(), q(r)).await.unwrap();
     }
     brim_core::db::purge_guild(&st.db, g).await.unwrap();
+    brim_core::db::purge_guild(&st.db, other).await.unwrap();
+}
+
+fn card(id: &str) -> serde_json::Value {
+    json!({"id": id, "title": "Bans", "topic": "ban", "shown": "split", "graph": "pie", "range": "30d"})
+}
+
+#[test]
+fn a_layout_has_the_right_shape_and_size() {
+    let ok = |v: serde_json::Value| check_layout(&v).is_ok();
+    assert!(ok(json!({})));
+    assert!(ok(
+        json!({"custom": [card("a")], "order": ["a", "all_actions"], "hidden": ["forms"]})
+    ));
+    let mut with_cause = card("b");
+    with_cause["cause"] = json!("automod");
+    assert!(ok(json!({"custom": [with_cause]})));
+    // Not an object, an unknown field, a bad id, a repeated id.
+    assert!(!ok(json!([])));
+    assert!(!ok(json!({"extra": 1})));
+    assert!(!ok(json!({"order": ["Bad Id"]})));
+    assert!(!ok(json!({"hidden": [5]})));
+    assert!(!ok(json!({"custom": [card("a"), card("a")]})));
+    // A card field out of its list, a title that is empty or long, an extra card field.
+    for (k, v) in [
+        ("graph", json!("radar")),
+        ("shown", json!("both")),
+        ("range", json!("2d")),
+        ("title", json!("  ")),
+        ("title", json!("x".repeat(61))),
+        ("topic", json!("Ban!")),
+        ("cause", json!(5)),
+        ("note", json!("hi")),
+    ] {
+        let mut c = card("a");
+        c[k] = v;
+        assert!(!ok(json!({"custom": [c]})), "{k}");
+    }
+    // At most 24 cards of the person's own, and a size cap.
+    let many =
+        |n: usize| json!({"custom": (0..n).map(|i| card(&format!("c{i}"))).collect::<Vec<_>>()});
+    assert!(ok(many(24)));
+    assert!(!ok(many(25)));
+    let long = vec!["abcdefghij_abcdefghij_abcdefghij_abcdefg"; 100];
+    assert!(ok(json!({"order": long})));
+    assert!(!ok(json!({"order": long, "hidden": long})));
+}
+
+/// Runs only on a scratch Postgres. Who reads and who changes the layout, that a server never
+/// reads another's, the purge, the batch and the cause filter.
+#[tokio::test]
+async fn layout_batch_and_cause_filter() {
+    let Some((st, mut s, g)) = crate::api::g3_handler_tests::setup(20_400_100_000).await else {
+        return;
+    };
+    let other = g + 1;
+    for x in [g, other] {
+        brim_core::db::purge_guild(&st.db, x).await.unwrap();
+    }
+    let rec = |guild: i64, kind: &'static str, f: &'static str, n: i64| {
+        let st = st.clone();
+        async move {
+            brim_core::stats::record(&mut st.db.acquire().await.unwrap(), guild, kind, f, n, None)
+                .await
+                .unwrap();
+        }
+    };
+    rec(g, "ban", "automod", 4).await;
+    rec(g, "kick", "automod", 2).await;
+    rec(g, "ban", "staff", 1).await;
+    rec(other, "ban", "automod", 50).await;
+
+    // The cause filter: one series per kind; with a kind too, one plain sum.
+    let by = |kind: Option<&str>, feature: Option<&str>, r: &str| {
+        Query(Q {
+            range: Some(r.into()),
+            guild: None,
+            kind: kind.map(Into::into),
+            feature: feature.map(Into::into),
+        })
+    };
+    for r in ["24h", "30d"] {
+        let v = server(
+            State(st.clone()),
+            s.clone(),
+            Path(g),
+            by(None, Some("automod"), r),
+        )
+        .await
+        .unwrap()
+        .0;
+        let kinds: Vec<_> = v["kinds"].as_object().unwrap().keys().cloned().collect();
+        assert_eq!(kinds, ["ban", "kick"], "{r}");
+        assert_eq!(v["kinds"]["ban"]["total"], 4, "{r}");
+        let v = server(
+            State(st.clone()),
+            s.clone(),
+            Path(g),
+            by(Some("ban"), Some("automod"), r),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(v["kinds"]["automod"]["total"], 4, "{r}");
+        assert_eq!(v["kinds"].as_object().unwrap().len(), 1, "{r}");
+    }
+
+    // The batch: one answer per card in order, a bad range is that card's error only, and `ever`
+    // lists this server's kinds, not another's.
+    let ask = |cards: serde_json::Value| {
+        Json(serde_json::from_value::<Ask>(json!({"cards": cards})).unwrap())
+    };
+    let v = batch(
+        State(st.clone()),
+        s.clone(),
+        Path(g),
+        ask(json!([
+            {"range": "30d", "feature": "automod"},
+            {"range": "2d"},
+            {"range": "all", "kind": "ban"},
+        ])),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(v["cards"][0]["kinds"]["ban"]["total"], 4);
+    assert!(v["cards"][1]["error"].is_string());
+    assert_eq!(v["cards"][2]["kinds"]["automod"]["total"], 4);
+    assert_eq!(v["ever"], json!(["ban", "kick"]));
+    let too_many = ask(json!((0..=BATCH).map(|_| json!({})).collect::<Vec<_>>()));
+    assert!(batch(State(st.clone()), s.clone(), Path(g), too_many)
+        .await
+        .is_err());
+
+    // The layout: the server's owner changes it; nothing saved reads `{}`.
+    let l = layout(State(st.clone()), s.clone(), Path(g))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(l, json!({}));
+    let mine = json!({"custom": [card("a")], "hidden": ["forms"]});
+    save_layout(State(st.clone()), s.clone(), Path(g), Json(mine.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        layout(State(st.clone()), s.clone(), Path(g))
+            .await
+            .unwrap()
+            .0,
+        mine
+    );
+    // A bad layout is refused and the saved one stays.
+    assert!(
+        save_layout(State(st.clone()), s.clone(), Path(g), Json(json!({"x": 1})))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        layout(State(st.clone()), s.clone(), Path(g))
+            .await
+            .unwrap()
+            .0,
+        mine
+    );
+
+    // Staff of this server: a Dashboard View permit reads but cannot change, an Edit permit too;
+    // nobody reads or changes another server's layout.
+    s.user_id = 8;
+    memo(&st, format!("/guilds/{g}/members/8"), json!({"roles": []}));
+    for perms in [
+        vec!["dashboard_view"],
+        vec!["dashboard_view", "dashboard_edit"],
+    ] {
+        sqlx::query("delete from permits where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        sqlx::query("with p as (insert into permits (guild_id, name, rank, perms) values ($1, 'P', 1, $2) returning id)
+                     insert into permit_members (permit_id, guild_id, user_id) select id, $1, 8 from p")
+            .bind(g).bind(&perms).execute(&st.db).await.unwrap();
+        assert_eq!(
+            layout(State(st.clone()), s.clone(), Path(g))
+                .await
+                .unwrap()
+                .0,
+            mine,
+            "{perms:?}"
+        );
+        assert!(
+            save_layout(State(st.clone()), s.clone(), Path(g), Json(json!({})))
+                .await
+                .is_err(),
+            "{perms:?}"
+        );
+        assert!(
+            reset_layout(State(st.clone()), s.clone(), Path(g))
+                .await
+                .is_err(),
+            "{perms:?}"
+        );
+        assert!(
+            layout(State(st.clone()), s.clone(), Path(other))
+                .await
+                .is_err(),
+            "{perms:?}"
+        );
+        assert!(
+            save_layout(State(st.clone()), s.clone(), Path(other), Json(json!({})))
+                .await
+                .is_err()
+        );
+        assert!(
+            batch(State(st.clone()), s.clone(), Path(other), ask(json!([{}])))
+                .await
+                .is_err()
+        );
+        assert!(owner_layout(State(st.clone()), s.clone()).await.is_err());
+    }
+    sqlx::query("delete from permits where guild_id = $1")
+        .bind(g)
+        .execute(&st.db)
+        .await
+        .unwrap();
+    // No permit at all: nothing is read.
+    assert!(layout(State(st.clone()), s.clone(), Path(g)).await.is_err());
+
+    // Back to the server's owner: reset removes the row; the purge removes it too.
+    s.user_id = 7;
+    save_layout(State(st.clone()), s.clone(), Path(g), Json(mine.clone()))
+        .await
+        .unwrap();
+    reset_layout(State(st.clone()), s.clone(), Path(g))
+        .await
+        .unwrap();
+    assert_eq!(
+        layout(State(st.clone()), s.clone(), Path(g))
+            .await
+            .unwrap()
+            .0,
+        json!({})
+    );
+    save_layout(State(st.clone()), s.clone(), Path(g), Json(mine.clone()))
+        .await
+        .unwrap();
+    brim_core::db::purge_guild(&st.db, g).await.unwrap();
+    let left: i64 = sqlx::query_scalar("select count(*) from stat_layout where guild_id = $1")
+        .bind(g)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+
+    // The bot owner's page (scope 0): the bot owner only.
+    memo(
+        &st,
+        "/applications/@me".into(),
+        json!({"owner": {"id": "7"}}),
+    );
+    let one = json!({"custom": [card("o")]});
+    s.user_id = 9;
+    assert!(
+        owner_save_layout(State(st.clone()), s.clone(), Json(one.clone()))
+            .await
+            .is_err()
+    );
+    s.user_id = 7;
+    owner_save_layout(State(st.clone()), s.clone(), Json(one.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        owner_layout(State(st.clone()), s.clone()).await.unwrap().0,
+        one
+    );
+    owner_reset_layout(State(st.clone()), s.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        owner_layout(State(st.clone()), s.clone()).await.unwrap().0,
+        json!({})
+    );
     brim_core::db::purge_guild(&st.db, other).await.unwrap();
 }
