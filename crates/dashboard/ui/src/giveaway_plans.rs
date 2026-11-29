@@ -121,7 +121,7 @@ pub fn Lists(
         on_edit=Callback::new(move |_| on_edit.run(t2.clone())) on_delete=Callback::new(move |_| on_delete.run(t3.clone())) /> }
     };
     view! {
-        <div class="row"><h2>"Plans"</h2><span class="sp"></span>
+        <div class="row"><h2>"Planned"</h2><span class="sp"></span>
             <AddButton label="New plan" attr:disabled=move || busy.get() on:click=move |_| on_new.run(()) /></div>
         <p class="muted small">"A plan starts a giveaway for you: on a date, or again and again. It stops when the member who saved it can no longer manage giveaways."</p>
         {move || { let l = list("plans"); if l.is_empty() { view! { <p class="muted">"No plans yet."</p> }.into_any() } else { view! { <ul class="stack">{l.into_iter().map(plan_row).collect_view()}</ul> }.into_any() } }}
