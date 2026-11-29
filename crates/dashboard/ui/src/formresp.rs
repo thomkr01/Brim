@@ -125,7 +125,10 @@ pub fn Responses(
         })
     };
     let open_ticket = move |rid: i64| {
-        let url = format!("/api/guilds/{}/forms/{id}/responses/{rid}/ticket", g.get_value());
+        let url = format!(
+            "/api/guilds/{}/forms/{id}/responses/{rid}/ticket",
+            g.get_value()
+        );
         busy.set(true);
         spawn_local(async move {
             let r = api("POST", &url, Some(json!({}))).await;

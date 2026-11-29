@@ -1198,9 +1198,11 @@ pub fn enforce_text(r: Result<Value, String>) -> String {
     const HEAD: &str = "Brim takes roles with dangerous permissions from every member without a permit, the next time their roles or name change. The owner, Extra Owners, Trusted Admins, permit holders and bots keep theirs.";
     let v = match r {
         Ok(v) => v,
-        Err(e) => return format!(
+        Err(e) => {
+            return format!(
             "{HEAD}\n\nBrim could not read who holds such roles now ({e}). Check Permits first."
-        ),
+        )
+        }
     };
     let n = v["count"].as_u64().unwrap_or(0);
     if n == 0 {

@@ -59,11 +59,13 @@ pub fn Panels(
                 .unwrap_or_default()
         })
     };
-    let set_buttons = move |b: Vec<Value>| editing.update(|e| {
-        if let Some((_, v)) = e {
-            *v = json!(b)
-        }
-    });
+    let set_buttons = move |b: Vec<Value>| {
+        editing.update(|e| {
+            if let Some((_, v)) = e {
+                *v = json!(b)
+            }
+        })
+    };
     // The message as Discord gets it, drawn by the server from the saved copy.
     Effect::new(move |_| {
         let b = buttons();
@@ -117,8 +119,17 @@ pub fn Panels(
                 (Ok(v), true) => {
                     let pid = id.or(v["id"].as_i64()).unwrap_or(0);
                     // A failed post leaves the saved panel: the next press changes it, not a copy.
-                    editing.try_update(|e| if let Some(e) = e { e.0 = Some(pid) });
-                    api("POST", &format!("{}/{pid}/post", base()), Some(json!({"channel": ch}))).await
+                    editing.try_update(|e| {
+                        if let Some(e) = e {
+                            e.0 = Some(pid)
+                        }
+                    });
+                    api(
+                        "POST",
+                        &format!("{}/{pid}/post", base()),
+                        Some(json!({"channel": ch})),
+                    )
+                    .await
                 }
                 (r, _) => r,
             };
@@ -144,7 +155,10 @@ pub fn Panels(
             .filter(|f| !on.contains(&f["id"].as_i64().unwrap_or(0)))
             .map(|f| (f["id"].to_string(), s(&f["name"])))
             .collect();
-        let max = panels.with(|p| p.as_ref().map_or(25, |p| p["buttons"].as_u64().unwrap_or(25))) as usize;
+        let max = panels.with(|p| {
+            p.as_ref()
+                .map_or(25, |p| p["buttons"].as_u64().unwrap_or(25))
+        }) as usize;
         Some(view! {
             <div class="row"><button class="ghost" on:click=move |_| editing.set(None)>"← Panels"</button></div>
             <div class="card">
@@ -213,13 +227,18 @@ pub fn Panels(
                 let names: Vec<String> = b.as_array().into_iter().flatten().map(|x| name_of(x["form"].as_i64().unwrap_or(0))).collect();
                 let posted = s(&p["channel"]);
                 let line = if posted.is_empty() { "Not posted yet".to_string() } else { format!("Posted in {}", crate::form::name_of(&dc.get_untracked(), "channels", &posted)) };
-                view! { <li class="card"><div class="row"><b>{names.join(", ")}</b><span class="sp"></span></div>
-                    <div class="muted small">{line}</div>
-                    <div class="row"><span class="sp"></span>
+                view! { <li class="card"><div class="row">
+                    <div class="grow">
+                        <div class="row"><b>{names.join(", ")}</b></div>
+                        <div class="muted small">{line}</div>
+                    </div>
+                    <div class="row">
                         <button class="ghost" disabled=move || busy.get() on:click=move |_| { channel.set(posted.clone()); editing.set(Some((Some(id), b.clone()))) }>"Edit"</button>
                         <button class="danger" aria-label="delete this panel" disabled=move || busy.get() on:click=move |_| ask(
                             Ask::new("Delete this panel?").text("The message is taken down. The forms stay.").yes("Delete").danger(),
-                            move |_| act(format!("{}/{id}/delete", base()), json!({}), "Deleted.", false))>"Delete"</button></div></li> }
+                            move |_| act(format!("{}/{id}/delete", base()), json!({}), "Deleted.", false))>"Delete"</button>
+                    </div>
+                </div></li> }
             }).collect_view()}</ul>
         }.into_any()
     };

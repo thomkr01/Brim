@@ -132,7 +132,9 @@ fn advanced_on(v: &Value) -> usize {
         b["cooldown_secs"].as_u64().unwrap_or(0) > 0,
         b["anonymous"] == true,
         b["ping_roles"].as_array().is_some_and(|a| !a.is_empty()),
-        b["roles_on_submit"].as_array().is_some_and(|a| !a.is_empty()),
+        b["roles_on_submit"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()),
         b["ticket_each"] == true,
         !v["opens_at"].is_null(),
         !v["closes_at"].is_null(),
@@ -330,10 +332,30 @@ fn BotMessages(guild: String, d: RwSignal<Value>) -> impl IntoView {
             ("answers", "**Question**\nAn answer".into()),
         ]
     };
-    let pages = move || d.with(|v| v["body"]["questions"].as_array().map_or(0, Vec::len)).div_ceil(5);
-    let sent = Signal::derive(move || sample().into_iter().filter(|(k, _)| *k == "form_title" || *k == "response_number").collect::<Vec<_>>());
-    let paged = Signal::derive(move || vec![("form_title", title()), ("page_number", "1".into()), ("page_count", pages().to_string())]);
-    let result = Signal::derive(move || vec![("form_title", title()), ("guild.name", "Your server".into()), ("reason", "Thanks for applying.".into())]);
+    let pages = move || {
+        d.with(|v| v["body"]["questions"].as_array().map_or(0, Vec::len))
+            .div_ceil(5)
+    };
+    let sent = Signal::derive(move || {
+        sample()
+            .into_iter()
+            .filter(|(k, _)| *k == "form_title" || *k == "response_number")
+            .collect::<Vec<_>>()
+    });
+    let paged = Signal::derive(move || {
+        vec![
+            ("form_title", title()),
+            ("page_number", "1".into()),
+            ("page_count", pages().to_string()),
+        ]
+    });
+    let result = Signal::derive(move || {
+        vec![
+            ("form_title", title()),
+            ("guild.name", "Your server".into()),
+            ("reason", "Thanks for applying.".into()),
+        ]
+    });
     let all = Signal::derive(sample);
     let g = StoredValue::new(guild);
     view! {
@@ -379,10 +401,19 @@ fn Advanced(
     };
     let ready = move || data.with(|v| v.as_ref().is_some_and(|v| v["anonymous_ready"] == true));
     let collects = move || d.with(|v| v["kind"] == "form");
-    let tickets_ok = move || data.with(|v| v.as_ref().is_some_and(|v| v["tickets"]["enabled"] == true)) && !on("body", "anonymous")();
+    let tickets_ok = move || {
+        data.with(|v| v.as_ref().is_some_and(|v| v["tickets"]["enabled"] == true))
+            && !on("body", "anonymous")()
+    };
     let ticket_types = Signal::derive(move || {
-        data.with(|v| v.as_ref().and_then(|v| v["tickets"]["types"].as_array().cloned()).unwrap_or_default())
-            .iter().map(|t| (s(&t["name"]), s(&t["name"]))).collect::<Vec<_>>()
+        data.with(|v| {
+            v.as_ref()
+                .and_then(|v| v["tickets"]["types"].as_array().cloned())
+                .unwrap_or_default()
+        })
+        .iter()
+        .map(|t| (s(&t["name"]), s(&t["name"])))
+        .collect::<Vec<_>>()
     });
     view! {
         <div class="card">
@@ -860,16 +891,33 @@ fn DmPreview(d: RwSignal<Value>, guild: String) -> impl IntoView {
     let turn = StoredValue::new(0u32);
     Effect::new(move |_| {
         let (on, name, q, p, n) = d.with(|v| {
-            let all: Vec<Value> = qs(v).into_iter().filter(|q| !is_picker(&s(&q["kind"]))).collect();
+            let all: Vec<Value> = qs(v)
+                .into_iter()
+                .filter(|q| !is_picker(&s(&q["kind"])))
+                .collect();
             let p = at.get().min(all.len().saturating_sub(1));
             let q = all.get(p).cloned().unwrap_or(Value::Null);
-            (v["body"]["dm_embed"] == true, s(&v["name"]), q, p, all.len())
+            (
+                v["body"]["dm_embed"] == true,
+                s(&v["name"]),
+                q,
+                p,
+                all.len(),
+            )
         });
         if !on || n == 0 {
             return;
         }
-        let enc = |t: String| js_sys::encode_uri_component(&t).as_string().unwrap_or_default();
-        let ask = if s(&q["kind"]) == "text" { String::new() } else { s(&q["title"]) };
+        let enc = |t: String| {
+            js_sys::encode_uri_component(&t)
+                .as_string()
+                .unwrap_or_default()
+        };
+        let ask = if s(&q["kind"]) == "text" {
+            String::new()
+        } else {
+            s(&q["title"])
+        };
         let url = format!(
             "/api/guilds/{guild}/bot-messages/form.dm_question/shown?form_title={}&question_number={}&question_count={n}&question_title={}&question_help={}",
             enc(name), p + 1, enc(ask), enc(s(&q["description"]))

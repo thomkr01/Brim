@@ -132,15 +132,20 @@ pub fn Forms(guild: String) -> impl IntoView {
         let nm = name.clone();
         view! {
             <li class="card">
-                <div class="row"><b>{name.clone()}</b><span class="chip">{kind_name(&s(&x["kind"]))}</span><span class="sp"></span>
-                    <div class="tog"><label for=format!("fm-on-{id}")>"Accepting"</label>
-                        <input id=format!("fm-on-{id}") type="checkbox" class="sw" role="switch" prop:checked=on disabled=move || busy.get()
-                            on:change=move |e| send(format!("{}/{id}/accepting", base()), json!({"open": event_target_checked(&e)}), "Saved.") /></div></div>
-                <div class="muted small">{line.join(" · ")}</div>
-                <div class="row"><span class="sp"></span>
-                    {(total > 0).then(|| view! { <button class="ghost" disabled=move || busy.get() on:click=move |_| open_form(id, "responses")>"Responses"</button> })}
-                    <button class="ghost" disabled=move || busy.get() on:click=move |_| open_form(id, "questions")>"Edit"</button>
-                    <button class="danger" aria-label="delete this form" disabled=move || busy.get() on:click=move |_| delete_form(id, nm.clone())>"Delete"</button></div>
+                <div class="row">
+                    <div class="grow">
+                        <div class="row"><b>{name.clone()}</b><span class="chip">{kind_name(&s(&x["kind"]))}</span></div>
+                        <div class="muted small">{line.join(" · ")}</div>
+                    </div>
+                    <div class="row">
+                        <div class="tog"><label for=format!("fm-on-{id}")>"Accepting"</label>
+                            <input id=format!("fm-on-{id}") type="checkbox" class="sw" role="switch" prop:checked=on disabled=move || busy.get()
+                                on:change=move |e| send(format!("{}/{id}/accepting", base()), json!({"open": event_target_checked(&e)}), "Saved.") /></div>
+                        {(total > 0).then(|| view! { <button class="ghost" disabled=move || busy.get() on:click=move |_| open_form(id, "responses")>"Responses"</button> })}
+                        <button class="ghost" disabled=move || busy.get() on:click=move |_| open_form(id, "questions")>"Edit"</button>
+                        <button class="danger" aria-label="delete this form" disabled=move || busy.get() on:click=move |_| delete_form(id, nm.clone())>"Delete"</button>
+                    </div>
+                </div>
             </li>
         }
     };
