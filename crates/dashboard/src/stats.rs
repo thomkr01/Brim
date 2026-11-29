@@ -1,6 +1,7 @@
 //! The counts of `brim_core::stats` (migration 4100) for the stats pages: one server's counts,
 //! its recent events, and the bot owner's counts for all servers. Reads only; no member data.
 use crate::{
+    access::Level,
     api::{self, Res},
     auth::Sess,
     update::is_bot_owner,
@@ -180,15 +181,15 @@ fn range_of(q: &Q) -> &str {
     q.range.as_deref().unwrap_or("30d")
 }
 
-/// One server's counts. Owners, Extra Owners and Trusted Admins, and permits with View Mod Stats
-/// (owner decision 2026-11-25); the server is the one in the path, checked against the login.
+/// One server's counts, for everyone who can open the server's dashboard (owner decision
+/// 2026-11-29); the server is the one in the path, checked against the login.
 async fn server(
     State(st): State<AppState>,
     s: Sess,
     Path(guild): Path<i64>,
     Query(q): Query<Q>,
 ) -> Res {
-    api::staff(&st, &s, guild, &["mod_stats"]).await?;
+    api::require(&st, &s, guild, Level::Viewer, false).await?;
     counts(&st, Some(guild), range_of(&q), q.kind.as_deref())
         .await
         .map(Json)
@@ -196,7 +197,7 @@ async fn server(
 
 /// The last events of one server, newest first, with the case they belong to.
 async fn recent(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
-    api::staff(&st, &s, guild, &["mod_stats"]).await?;
+    api::require(&st, &s, guild, Level::Viewer, false).await?;
     type Event = (DateTime<Utc>, String, String, i64, Option<i32>);
     let rows: Vec<Event> = sqlx::query_as(
         "select at, kind, feature, n, case_no from stat_events

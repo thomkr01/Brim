@@ -194,10 +194,7 @@ async fn access_and_counts() {
     // Staff of server A asks for server B: refused (user 8 is no member of `other`).
     s.user_id = 8;
     memo(&st, format!("/guilds/{g}/members/8"), json!({"roles": []}));
-    for (perms, ok) in [
-        (vec!["dashboard_view"], false),
-        (vec!["dashboard_view", "mod_stats"], true),
-    ] {
+    for (perms, ok) in [(vec![], false), (vec!["dashboard_view"], true)] {
         sqlx::query("delete from permits where guild_id = $1")
             .bind(g)
             .execute(&st.db)
