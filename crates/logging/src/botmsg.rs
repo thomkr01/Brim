@@ -4820,6 +4820,97 @@ fn forms(out: &mut Vec<Def>) {
     d.required = vec!["question_title"];
     d.what = "";
     out.push(d);
+    // Discord side of forms: the panel, the answers to a member, the review post and its result.
+    let g = "Forms";
+    let p = def(
+        "form.panel",
+        "Form panel message",
+        g,
+        false,
+        &["forms"],
+        embed(
+            "{e:docs} Forms",
+            ORANGE,
+            &[
+                "Press a button below to fill in a form. Brim opens it in a pop-up.".into(),
+                String::new(),
+                "{forms}".into(),
+            ],
+        ),
+    );
+    out.push(p);
+    let mut review = def(
+        "form.review",
+        "Form response for staff",
+        g,
+        false,
+        &[
+            "form_title",
+            "response_number",
+            "applicant",
+            "response_status",
+            "answers",
+        ],
+        embed(
+            "{e:docs} {form_title} #{response_number}",
+            ORANGE,
+            &[
+                "{applicant}".into(),
+                "{response_status}".into(),
+                String::new(),
+                "{answers}".into(),
+            ],
+        ),
+    );
+    review.required = vec!["answers"];
+    out.push(review);
+    let rows: &[(&str, &str, &[&'static str], &str)] = &[
+        ("form.sent", "Form sent", &["form_title", "response_number"], "{e:success} Your answers to **{form_title}** are sent. Your response number is **{response_number}**."),
+        ("form.updated", "Form answers changed", &["form_title", "response_number"], "{e:success} Your answers to **{form_title}** are changed. Your response number is **{response_number}**."),
+        ("form.page_saved", "Form page saved", &["form_title", "page_number", "page_count"], "{e:success} Page **{page_number}** of **{page_count}** of **{form_title}** is saved. Press Continue for the next page. If you close a pop-up, your answers stay for 30 minutes."),
+        ("form.cancelled", "Form cancelled", &["form_title"], "Cancelled. Nothing of **{form_title}** was sent."),
+        ("form.summary", "Form responses summary", &["form_title", "response_count"], "{e:docs} **{response_count}** new responses to **{form_title}** are waiting. Read them on the dashboard."),
+        ("form.status_accepted", "Review post: accepted line", &["staff", "reason"], "{e:approve} Accepted by {staff}. {reason}"),
+        ("form.status_denied", "Review post: denied line", &["staff", "reason"], "{e:deny} Denied by {staff}. {reason}"),
+        ("form.ticket_opened", "Staff: ticket opened", &["channel"], "{e:success} The ticket is open: {channel}"),
+    ];
+    for (key, name, vars, text) in rows {
+        out.push(say(key, name, g, vars, text));
+    }
+    let mut reply = say(
+        "form.reply",
+        "Form answer to a member or staff",
+        g,
+        &["text"],
+        "{text}",
+    );
+    reply.what = "what the form answers, for example why a form cannot be answered";
+    reply.required = vec!["text"];
+    out.push(reply);
+    for (key, name, title, text) in [
+        (
+            "form.accepted",
+            "Form accepted (DM)",
+            "{e:approve} Accepted",
+            "Your response to **{form_title}** on **{guild.name}** was accepted.\n\n{reason}",
+        ),
+        (
+            "form.denied",
+            "Form denied (DM)",
+            "{e:deny} Denied",
+            "Your response to **{form_title}** on **{guild.name}** was denied.\n\n{reason}",
+        ),
+    ] {
+        out.push(plain(
+            key,
+            name,
+            g,
+            &["form_title", "guild.name", "reason"],
+            title,
+            ORANGE,
+            text,
+        ));
+    }
 }
 
 fn feeds(out: &mut Vec<Def>) {
@@ -6456,6 +6547,15 @@ const VAR_INFO: &[(&str, &str, &str)] = &[
     ("question_count", "How many questions the form has", "5"),
     ("question_title", "The question", "Why do you want to help as staff?"),
     ("question_help", "The question's help text", "A few words are enough."),
+    ("forms", "The forms of the panel that have a description, one per line", "**Staff application**\nApply to help us run the server."),
+    ("response_number", "The number of the response", "12"),
+    ("response_count", "How many responses wait", "37"),
+    ("response_status", "The decision on the response, empty while it waits", "Accepted by @sam."),
+    ("applicant", "The member who answered, or Anonymous", "@alex"),
+    ("answers", "The member's answers, a question and its answer each", "**Why do you want to help?**\nI like to help."),
+    ("page_number", "The page the member just sent", "1"),
+    ("page_count", "How many pages the form has", "3"),
+    ("staff", "The member of staff who decided", "@sam"),
     (
         "giveaways",
         "The running and recently ended giveaways, one per line",
@@ -7350,10 +7450,13 @@ pub fn unknown_vars(key: &str, msg: &Value) -> Vec<String> {
     let Some(d) = find(key) else { return vec![] };
     let mut found = Vec::new();
     collect(msg, &mut found);
-    // The ticket panel and the giveaway messages fill Brim emoji tags themselves.
+    // The ticket panel, the giveaway and the form messages fill Brim emoji tags themselves.
     found.retain(|n| {
         !d.vars.iter().any(|v| public_name(key, v) == *n)
-            && !((key == "ticket.panel" || key.starts_with("giveaway.")) && n.starts_with("e:"))
+            && !((key == "ticket.panel"
+                || key.starts_with("giveaway.")
+                || key.starts_with("form."))
+                && n.starts_with("e:"))
     });
     found.sort();
     found.dedup();

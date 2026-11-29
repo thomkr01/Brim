@@ -160,6 +160,19 @@ async fn added_buttons(
         brim_core::sections::panel_message(&on, false, None, &t.types, t.button_per_type)
             ["components"]
             .clone();
+    // The form messages: the rows are built by the core, as the bot builds them.
+    all["form.review"] = json!(brim_core::forms::review_buttons(1, true, None, t.enabled)
+        .into_iter()
+        .collect::<Vec<_>>());
+    all["form.page_saved"] = json!([brim_core::forms::page_buttons(1, 1, "0")]);
+    let sample = brim_core::forms::Btn {
+        form: 1,
+        ..Default::default()
+    };
+    all["form.panel"] =
+        brim_core::forms::panel_message(&[sample], &[("Form".into(), String::new())], None)
+            ["components"]
+            .clone();
     // The appeal log is posted by the dashboard, with its decision buttons.
     all["log.appeal.appeal_sent"] = crate::appeals::decision_row(0);
     // Panels and menus that Brim builds from the live settings are not drawn: the notice says so.

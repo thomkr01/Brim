@@ -156,7 +156,11 @@ pub(crate) async fn check_channel(st: &AppState, guild: i64, channel: i64) -> Re
 }
 
 /// A role of this server to ping, not @everyone.
-async fn check_role(st: &AppState, guild: i64, role: Option<i64>) -> Result<(), ApiError> {
+pub(crate) async fn check_role(
+    st: &AppState,
+    guild: i64,
+    role: Option<i64>,
+) -> Result<(), ApiError> {
     let Some(role) = role else { return Ok(()) };
     if role == guild {
         return Err(bad("@everyone cannot be the ping role"));

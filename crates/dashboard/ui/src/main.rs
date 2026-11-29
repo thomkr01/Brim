@@ -12,6 +12,8 @@ mod embeds;
 mod feeds;
 mod form;
 mod formedit;
+mod formmsg;
+mod formpanels;
 mod formresp;
 mod forms;
 mod giveaway_plans;

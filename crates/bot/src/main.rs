@@ -25,6 +25,7 @@ mod dehoist;
 mod events;
 mod exempt_roles;
 mod feeds;
+mod forms;
 mod general;
 mod giveaways;
 mod hierarchy;

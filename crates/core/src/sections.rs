@@ -923,14 +923,8 @@ pub fn panel_message(
                         let mut b = json!({"type": 2, "style": style, "label": name,
                             "custom_id": format!("tk2:open:{}", id_of(p, k))});
                         // A Brim emoji that is not uploaded leaves the button without one.
-                        match emoji::tag_name(&p.emoji) {
-                            Some(n) => {
-                                if let Some(id) = emoji::id_of(n) {
-                                    b["emoji"] = json!({"id": id.to_string(), "name": n});
-                                }
-                            }
-                            None if !p.emoji.is_empty() => b["emoji"] = json!({"name": p.emoji}),
-                            None => {}
+                        if let Some(e) = emoji::button_json(&p.emoji) {
+                            b["emoji"] = e;
                         }
                         b
                     })

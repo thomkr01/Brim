@@ -220,9 +220,13 @@ pub fn Forms(guild: String) -> impl IntoView {
             return view! { <p class="err">{e}</p> }.into_any();
         }
         view! {
-            <PageTabs tabs=vec![Tab::state("forms", "Forms"), Tab::state("templates", "Templates")]
+            <PageTabs tabs=vec![Tab::state("forms", "Forms"), Tab::state("panels", "Panels"), Tab::state("templates", "Templates")]
                 active=Signal::derive(move || tab.get().to_string()) on_pick=Callback::new(move |k| tab.set(k)) />
-            {move || if tab.get() == "templates" { template_list() } else { forms_tab() }}
+            {move || match tab.get() {
+                "templates" => template_list(),
+                "panels" => view! { <crate::formpanels::Panels guild=g.get_value() data dc /> }.into_any(),
+                _ => forms_tab(),
+            }}
         }.into_any()
     };
     view! {

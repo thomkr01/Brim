@@ -124,6 +124,20 @@ pub fn Responses(
             })
         })
     };
+    let open_ticket = move |rid: i64| {
+        let url = format!("/api/guilds/{}/forms/{id}/responses/{rid}/ticket", g.get_value());
+        busy.set(true);
+        spawn_local(async move {
+            let r = api("POST", &url, Some(json!({}))).await;
+            if busy.try_set(false).is_some() {
+                return;
+            }
+            match r {
+                Ok(_) => msg.done("Brim opens the ticket in a moment."),
+                Err(e) => msg.err(e),
+            }
+        })
+    };
     // An answer as text: a list joins with commas, a picked role or channel shows its name.
     let show = move |q: &Value, a: &Value| -> String {
         let k = s(&q["kind"]);
@@ -152,6 +166,12 @@ pub fn Responses(
             .filter(|q| q["kind"] != "text")
             .map(|q| (s(&q["title"]), show(q, &x["answers"][s(&q["id"])])))
             .collect();
+        let tickets_on = data.with_untracked(|v| v.as_ref().is_some_and(|v| v["tickets"]["enabled"] == true)) && !s(&x["user"]).is_empty();
+        let ticket = match (x["ticket"].as_i64(), s(&x["ticket_note"])) {
+            (Some(n), _) => Some(format!("Ticket #{n}")),
+            (None, n) if !n.is_empty() => Some(format!("Ticket not opened: {n}")),
+            _ => None,
+        };
         view! {
             <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Response" on:keydown=move |e| dialog_keys(&e, close)><div class="card">
                 <h2>{format!("Response #{}", x["number"])}</h2>
@@ -159,7 +179,11 @@ pub fn Responses(
                     {format!(" · {} · {}", status_label(&st), crate::discord::relative(x["at"].as_i64().unwrap_or(0) - now()))}</p>
                 {rows.into_iter().map(|(q, a)| view! { <div class="fqw"><b>{q}</b><p class="ans">{if a.is_empty() { "No answer".to_string() } else { a }}</p></div> }).collect_view()}
                 {(!x["reason"].is_null()).then(|| view! { <p class="muted small">{format!("Reason: {}", s(&x["reason"]))}</p> })}
+                {ticket.map(|l| view! { <p class="muted small">{l}</p> })}
                 <div class="row">
+                    <button class="ghost" disabled=move || busy.get() || !tickets_on
+                        title=if tickets_on { "" } else { "Turn on Tickets, and use a response with a member." }
+                        on:click=move |_| open_ticket(rid)>"Open ticket"</button>
                     {(application && st == "open").then(|| view! {
                         <button class="danger" disabled=move || busy.get() on:click=move |_| decide(rid, false)>"Deny"</button>
                         <button disabled=move || busy.get() on:click=move |_| decide(rid, true)>"Accept"</button> })}

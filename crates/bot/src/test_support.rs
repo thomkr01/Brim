@@ -680,6 +680,8 @@ impl T {
             "DELETE FROM verify_timeouts WHERE guild_id BETWEEN $1 AND $1 + 9",
             "DELETE FROM level_roles WHERE guild_id BETWEEN $1 AND $1 + 9",
             "DELETE FROM profile_snapshot WHERE guild_id BETWEEN $1 AND $1 + 9",
+            "DELETE FROM forms WHERE guild_id BETWEEN $1 AND $1 + 9",
+            "DELETE FROM form_panels WHERE guild_id BETWEEN $1 AND $1 + 9",
         ] {
             self.exec(sql).await;
         }

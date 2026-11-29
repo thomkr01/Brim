@@ -58,7 +58,12 @@ pub async fn enqueue_once<'e>(
 /// Jobs that fail this many times are dropped by the scheduler.
 pub const MAX_ATTEMPTS: i32 = 5;
 /// Kinds that can run for minutes; a separate worker takes them so they never delay unbans or unlocks.
-pub const HEAVY: [&str; 9] = [
+pub const HEAVY: [&str; 12] = [
+    // Review posts, roles and tickets of form responses: Discord's rate limits slow them, so they
+    // have their own worker and never hold back unbans or unlocks.
+    "form_response",
+    "form_roles",
+    "form_ticket",
     "backup_load",
     // A draw checks each picked winner with Discord; 100 winners can take a minute.
     "giveaway_end",

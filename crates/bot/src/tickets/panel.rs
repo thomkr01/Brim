@@ -10,7 +10,6 @@ use twilight_model::{
         component::{Label, TextInput, TextInputStyle},
         Message, MessageFlags,
     },
-    guild::PartialMember,
 };
 
 /// What a member may do in their own panel ticket channel.
@@ -244,7 +243,7 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
     };
     client.create_response(i.id, &i.token, &defer).await?;
     let answers = submitted.unwrap_or_default();
-    let told = match open(app, gid, &cfg, &panel, kind, user, member, &answers).await {
+    let told = match open(app, gid, &cfg, &panel, kind, user, &member.roles, &answers).await {
         Ok(Ok(ch)) => said("reply.ticket.opened", &[("channel", &format!("<#{ch}>"))]).await,
         Ok(Err(why)) => said(why, &[]).await,
         Err(e) => {
@@ -301,14 +300,14 @@ async fn gate(
 /// Opens a panel ticket: the same refusals as a DM ticket, then a private channel for the member
 /// and staff. `Err(text)` tells the member why not.
 #[allow(clippy::too_many_arguments)]
-async fn open(
+pub(crate) async fn open(
     app: &App,
     gid: Id<GuildMarker>,
     cfg: &crate::app::GuildCfg,
     p: &TicketPanel,
     kind: &str,
     user: &User,
-    member: &PartialMember,
+    roles: &[Id<RoleMarker>],
     answers: &[String],
 ) -> Result<Result<Id<ChannelMarker>, &'static str>> {
     let t = &cfg.tickets;
@@ -408,14 +407,7 @@ async fn open(
             tracing::warn!(?e, "quarantine check for a ticket intro failed");
             false
         });
-    let e = panel_intro(
-        &cfg.misc.prefix,
-        p,
-        user,
-        &member.roles,
-        quarantined,
-        answers,
-    );
+    let e = panel_intro(&cfg.misc.prefix, p, user, roles, quarantined, answers);
     let mut am = AllowedMentions {
         users: vec![user.id],
         ..Default::default()

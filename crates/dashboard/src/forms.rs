@@ -9,14 +9,17 @@ use crate::{
     lockdown::audit,
     ApiError, AppState,
 };
+use axum::http::Method;
 use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
     Json, Router,
 };
-use brim_core::forms::{self as store, Setup, Starter};
+use brim_core::forms::{self as store, Btn, Setup, Starter};
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+use crate::access::Level;
 
 pub fn routes() -> Router<AppState> {
     let f = "/api/guilds/{guild}/forms";
@@ -27,6 +30,27 @@ pub fn routes() -> Router<AppState> {
         .route(&format!("{f}/{{id}}/delete"), post(delete))
         .route(&format!("{f}/{{id}}/responses"), get(responses))
         .route(&format!("{f}/{{id}}/responses/{{rid}}"), post(decide))
+        .route(
+            &format!("{f}/{{id}}/responses/{{rid}}/ticket"),
+            post(open_ticket),
+        )
+        .route(
+            "/api/guilds/{guild}/form-panels",
+            get(panels).post(save_panel),
+        )
+        .route(
+            "/api/guilds/{guild}/form-panels/preview",
+            post(preview_panel),
+        )
+        .route("/api/guilds/{guild}/form-panels/{id}", post(save_panel))
+        .route(
+            "/api/guilds/{guild}/form-panels/{id}/post",
+            post(post_panel),
+        )
+        .route(
+            "/api/guilds/{guild}/form-panels/{id}/delete",
+            post(delete_panel),
+        )
         .route("/api/guilds/{guild}/form-templates", post(save_template))
         .route(
             "/api/guilds/{guild}/form-templates/{id}/delete",
@@ -84,7 +108,17 @@ async fn list(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
             "per_page": store::PAGE,
         },
         "anonymous_ready": store::anonymous_ready(),
+        "tickets": tickets(&st, guild).await?,
     })))
+}
+
+/// Whether Tickets is on and the server's ticket types: the Open ticket button and the switch need them.
+async fn tickets(st: &AppState, guild: i64) -> Result<Value, ApiError> {
+    let (_, config) = crate::store::current(&st.db, guild).await?;
+    Ok(json!({
+        "enabled": config["tickets"]["enabled"].as_bool().unwrap_or(false),
+        "types": config["tickets"]["types"].as_array().cloned().unwrap_or_default(),
+    }))
 }
 
 /// The review channel must be a text channel of this server that is not one of Brim's own.
@@ -103,6 +137,44 @@ async fn check_review(
     crate::feeds::check_channel(st, guild, ch.get() as i64).await
 }
 
+/// The roles of the form: a ping role is a role of this server (not @everyone); a role the form
+/// gives is one Brim may give to anyone, and only an Owner, Extra Owner or Trusted Admin with a
+/// fresh 2FA code changes that list.
+async fn check_roles(
+    st: &AppState,
+    s: &Sess,
+    guild: i64,
+    new: &Setup,
+    old: Option<&Setup>,
+) -> Result<(), ApiError> {
+    for r in &new.body.ping_roles {
+        if old.is_none_or(|o| !o.body.ping_roles.contains(r)) {
+            crate::feeds::check_role(st, guild, Some(r.get() as i64)).await?;
+        }
+    }
+    let was = old
+        .map(|o| o.body.roles_on_submit.as_slice())
+        .unwrap_or(&[]);
+    // Who may answer decides who gets the roles, so changing it on a form that gives roles is as
+    // strong as changing the roles.
+    let rules = |s: &Setup| json!([s.kind, s.body.who, s.body.ways, s.body.several]);
+    let gives = !new.body.roles_on_submit.is_empty() || !was.is_empty();
+    let loosened = old.is_some_and(|o| gives && rules(o) != rules(new));
+    if new.body.roles_on_submit.as_slice() != was || loosened {
+        api::require(st, s, guild, Level::Admin, true).await?;
+        let give: Vec<i64> = new
+            .body
+            .roles_on_submit
+            .iter()
+            .map(|r| r.get() as i64)
+            .collect();
+        if !give.is_empty() {
+            crate::giveaways::check_roles(st, guild, &give, "role to give").await?;
+        }
+    }
+    Ok(())
+}
+
 async fn create(
     State(st): State<AppState>,
     s: Sess,
@@ -111,6 +183,7 @@ async fn create(
 ) -> Res {
     writer(&st, &s, guild).await?;
     check_review(&st, guild, &b, None).await?;
+    check_roles(&st, &s, guild, &b, None).await?;
     let id = store::create(&st.db, guild, s.user_id, &b)
         .await?
         .map_err(bad)?;
@@ -147,6 +220,7 @@ async fn update(
     writer(&st, &s, guild).await?;
     let old = found(&st, guild, id).await?.setup();
     check_review(&st, guild, &b, Some(&old)).await?;
+    check_roles(&st, &s, guild, &b, Some(&old)).await?;
     if !store::update(&st.db, guild, id, &b).await?.map_err(bad)? {
         return Err(ApiError::NotFound);
     }
@@ -227,12 +301,14 @@ async fn responses(
                 "status": r.status, "answers": r.answers, "via": r.via,
                 "at": r.submitted_at.timestamp(), "by": r.decided_by.map(|u| u.to_string()),
                 "decided_at": ts(r.decided_at), "reason": r.reason,
+                "ticket": r.ticket_number, "ticket_note": r.ticket_note,
             })
         })
         .collect();
     Ok(Json(json!({
         "responses": rows, "total": total, "per_page": store::PAGE,
         "questions": f.body.questions, "kind": f.kind,
+        "tickets": tickets(&st, guild).await?,
     })))
 }
 
@@ -294,5 +370,176 @@ async fn delete_template(
         return Err(ApiError::NotFound);
     }
     audit(&st, &s, guild, format!("deleted the form template #{id}")).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Opens a ticket for a response, as the Open ticket button of the review post does: the bot does
+/// it from a queued job and keeps the result on the response.
+async fn open_ticket(
+    State(st): State<AppState>,
+    s: Sess,
+    Path((guild, id, rid)): Path<(i64, i64, i64)>,
+) -> Res {
+    writer(&st, &s, guild).await?;
+    let r = store::review(&st.db, guild, rid)
+        .await?
+        .filter(|r| r.form_id == id)
+        .ok_or(ApiError::NotFound)?;
+    if r.user_id.is_none() {
+        return Err(bad(
+            "an anonymous response has no member to open a ticket for",
+        ));
+    }
+    let now = sqlx::types::chrono::Utc::now().timestamp();
+    let p = json!({"id": rid, "by": s.user_id});
+    brim_core::jobs::enqueue(&st.db, guild, store::TICKET_JOB, p, now).await?;
+    audit(
+        &st,
+        &s,
+        guild,
+        format!("asked for a ticket for response #{rid} of the form #{id}"),
+    )
+    .await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// The panel's message as Discord gets it: the saved `form.panel` copy, the forms' names and
+/// descriptions, and one button per form.
+async fn panel_body(st: &AppState, guild: i64, buttons: &[Btn]) -> Result<Value, ApiError> {
+    let mut forms = vec![];
+    for b in buttons {
+        let f = found(st, guild, b.form)
+            .await
+            .map_err(|_| bad("a form of the panel does not exist anymore"))?;
+        forms.push((f.name.clone(), f.description.clone()));
+    }
+    let look: Option<Value> = sqlx::query_scalar(
+        "select message from bot_messages where guild_id = $1 and key = 'form.panel'",
+    )
+    .bind(guild)
+    .fetch_optional(&st.db)
+    .await?;
+    Ok(store::panel_message(buttons, &forms, look.as_ref()))
+}
+
+async fn panels(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+    staff(&st, &s, guild).await?;
+    let rows: Vec<Value> = store::panels(&st.db, guild)
+        .await?
+        .iter()
+        .map(|p| {
+            json!({
+                "id": p.id, "buttons": p.message.0,
+                "channel": p.channel_id.map(|c| c.to_string()),
+                "message": p.message_id.map(|m| m.to_string()),
+            })
+        })
+        .collect();
+    Ok(Json(
+        json!({"panels": rows, "limit": store::MAX_PANELS, "buttons": store::MAX_BUTTONS}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct PanelIn {
+    buttons: Vec<Btn>,
+}
+
+async fn preview_panel(
+    State(st): State<AppState>,
+    s: Sess,
+    Path(guild): Path<i64>,
+    Json(b): Json<PanelIn>,
+) -> Res {
+    staff(&st, &s, guild).await?;
+    Ok(Json(
+        json!({"message": panel_body(&st, guild, &b.buttons).await?}),
+    ))
+}
+
+async fn save_panel(
+    State(st): State<AppState>,
+    s: Sess,
+    path: Path<Vec<i64>>,
+    Json(b): Json<PanelIn>,
+) -> Res {
+    let guild = path.0[0];
+    writer(&st, &s, guild).await?;
+    let id = store::save_panel(&st.db, guild, path.0.get(1).copied(), &b.buttons)
+        .await?
+        .map_err(bad)?;
+    audit(&st, &s, guild, format!("saved the form panel #{id}")).await?;
+    Ok(Json(json!({"id": id})))
+}
+
+#[derive(Deserialize)]
+struct PostIn {
+    channel: String,
+}
+
+/// Posts the panel in a channel (a new message; the old post is taken down) and records where it
+/// is, so the bot accepts its buttons.
+async fn post_panel(
+    State(st): State<AppState>,
+    s: Sess,
+    Path((guild, id)): Path<(i64, i64)>,
+    Json(b): Json<PostIn>,
+) -> Res {
+    writer(&st, &s, guild).await?;
+    let p = store::panel(&st.db, guild, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    // Digits only: the id becomes part of the Discord path.
+    let channel: i64 = b.channel.parse().map_err(|_| bad("pick a channel"))?;
+    crate::feeds::check_channel(&st, guild, channel).await?;
+    let body = panel_body(&st, guild, &p.message.0).await?;
+    let posted = crate::embeds::discord(
+        &st,
+        Method::POST,
+        &format!("/channels/{channel}/messages"),
+        Some(body),
+    )
+    .await?
+    .ok_or_else(|| bad("that channel no longer exists"))?;
+    let message: i64 = posted["id"]
+        .as_str()
+        .and_then(|m| m.parse().ok())
+        .ok_or_else(|| anyhow::anyhow!("no message id"))?;
+    store::record_post(&st.db, guild, id, channel, message).await?;
+    if let (Some(c), Some(m)) = (p.channel_id, p.message_id) {
+        take_down(&st, c, m).await;
+    }
+    audit(
+        &st,
+        &s,
+        guild,
+        format!("posted the form panel #{id} in <#{channel}>"),
+    )
+    .await?;
+    Ok(Json(json!({"message": message.to_string()})))
+}
+
+/// Deletes a panel post; a post that is gone already is fine.
+async fn take_down(st: &AppState, channel: i64, message: i64) {
+    let path = format!("/channels/{channel}/messages/{message}");
+    if let Err(e) = crate::embeds::discord(st, Method::DELETE, &path, None).await {
+        tracing::warn!(?e, channel, message, "removing an old form panel failed");
+    }
+}
+
+async fn delete_panel(
+    State(st): State<AppState>,
+    s: Sess,
+    Path((guild, id)): Path<(i64, i64)>,
+) -> Res {
+    writer(&st, &s, guild).await?;
+    let p = store::panel(&st.db, guild, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    store::delete_panel(&st.db, guild, id).await?;
+    if let (Some(c), Some(m)) = (p.channel_id, p.message_id) {
+        take_down(&st, c, m).await;
+    }
+    audit(&st, &s, guild, format!("deleted the form panel #{id}")).await?;
     Ok(Json(json!({"ok": true})))
 }

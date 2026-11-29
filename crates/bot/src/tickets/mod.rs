@@ -1002,7 +1002,7 @@ fn action_row(components: Vec<Component>) -> Component {
 mod commands;
 pub(crate) mod dm;
 mod msgs;
-mod panel;
+pub(crate) mod panel;
 pub(crate) mod public;
 mod staff;
 mod workflow;

@@ -204,6 +204,13 @@ async function matrix(browser) {
     ['POST', `${g}/forms/999999/delete`, () => ({}), 'viewer', false, ['forms']],
     ['POST', `${g}/form-templates`, () => ({ kind: 'form', name: 'e2e matrix', body: { questions: [{ id: 'q1', kind: 'short', title: 'Why?' }] } }), 'viewer', false, ['forms']],
     ['POST', `${g}/form-templates/999999/delete`, () => ({}), 'viewer', false, ['forms']],
+    ['POST', `${g}/forms/999999/responses/1/ticket`, () => ({}), 'viewer', false, ['forms']],
+    ['GET', `${g}/form-panels`, () => undefined, 'viewer', false, ['forms']],
+    ['POST', `${g}/form-panels`, () => ({ buttons: [{ form: 999999, label: '', emoji: '' }] }), 'viewer', false, ['forms']],
+    ['POST', `${g}/form-panels/preview`, () => ({ buttons: [] }), 'viewer', false, ['forms']],
+    ['POST', `${g}/form-panels/999999`, () => ({ buttons: [{ form: 999999, label: '', emoji: '' }] }), 'viewer', false, ['forms']],
+    ['POST', `${g}/form-panels/999999/post`, () => ({ channel: '1' }), 'viewer', false, ['forms']],
+    ['POST', `${g}/form-panels/999999/delete`, () => ({}), 'viewer', false, ['forms']],
     // last: wipes the server's data
     ['POST', `${g}/purge`, () => ({}), 'owner', true],
   ];

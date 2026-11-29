@@ -171,7 +171,7 @@ fn fill_tags(v: &mut Value) {
 }
 
 /// The server's copy of `key` or its default, filled, with Brim emoji tags.
-async fn rendered(
+pub(crate) async fn rendered(
     app: &App,
     gid: Id<GuildMarker>,
     key: &str,
@@ -199,7 +199,12 @@ async fn rendered(
 }
 
 /// A text entry as one line of text (its text, or its first embed's description).
-async fn line(app: &App, gid: Id<GuildMarker>, key: &str, vars: &[(&str, &str)]) -> String {
+pub(crate) async fn line(
+    app: &App,
+    gid: Id<GuildMarker>,
+    key: &str,
+    vars: &[(&str, &str)],
+) -> String {
     let (text, embeds) = rendered(app, gid, key, vars).await;
     if text.is_empty() {
         return embeds
@@ -211,7 +216,7 @@ async fn line(app: &App, gid: Id<GuildMarker>, key: &str, vars: &[(&str, &str)])
 }
 
 /// `🎫` or `<:name:id>` as a button emoji; anything else none.
-fn button_emoji(s: &str) -> Option<EmojiReactionType> {
+pub(crate) fn button_emoji(s: &str) -> Option<EmojiReactionType> {
     Some(match store::button_emoji(s)? {
         store::ButtonEmoji::Unicode(name) => EmojiReactionType::Unicode { name },
         store::ButtonEmoji::Custom { animated, name, id } => EmojiReactionType::Custom {
@@ -747,8 +752,39 @@ async fn flags(
     .await?)
 }
 
-fn ms(t: Option<Timestamp>) -> Option<i64> {
+pub(crate) fn ms(t: Option<Timestamp>) -> Option<i64> {
     t.map(|t| t.as_micros() / 1000)
+}
+
+/// What is known about a member for the entry rules, from their roles and join time as Discord
+/// gives them. Giveaways and forms judge a member by these facts.
+pub(crate) async fn facts<'a>(
+    app: &App,
+    gid: Id<GuildMarker>,
+    user: u64,
+    bot: bool,
+    member_roles: &'a [Id<RoleMarker>],
+    joined_ms: Option<i64>,
+    timeout: Option<Timestamp>,
+) -> Result<Facts<'a>> {
+    let now_ms = crate::automod::now_ms();
+    let cfg = app.cfg(gid.get()).await?;
+    let (quarantined, flagged, raid_joiner) = flags(app, gid, user, joined_ms).await?;
+    let v = &cfg.verification;
+    let unverified =
+        v.enabled && !v.roles.is_empty() && !member_roles.iter().any(|r| v.roles.contains(r));
+    Ok(Facts {
+        user,
+        roles: member_roles,
+        bot,
+        quarantined,
+        flagged,
+        timed_out: ms(timeout).is_some_and(|t| t > now_ms),
+        raid_joiner,
+        unverified,
+        joined_ms,
+        now_ms,
+    })
 }
 
 /// Why `user` cannot be in giveaway `g`, from their roles and join time as Discord gives them.
@@ -762,24 +798,7 @@ async fn check(
     timeout: Option<Timestamp>,
 ) -> Result<Option<Refusal>> {
     let gid = Id::new(g.guild_id as u64);
-    let now_ms = crate::automod::now_ms();
-    let cfg = app.cfg(gid.get()).await?;
-    let (quarantined, flagged, raid_joiner) = flags(app, gid, user, joined_ms).await?;
-    let v = &cfg.verification;
-    let unverified =
-        v.enabled && !v.roles.is_empty() && !member_roles.iter().any(|r| v.roles.contains(r));
-    let f = Facts {
-        user,
-        roles: member_roles,
-        bot,
-        quarantined,
-        flagged,
-        timed_out: ms(timeout).is_some_and(|t| t > now_ms),
-        raid_joiner,
-        unverified,
-        joined_ms,
-        now_ms,
-    };
+    let f = facts(app, gid, user, bot, member_roles, joined_ms, timeout).await?;
     Ok(store::refusal(&g.req, g.host_id, g.sponsor_id, &f))
 }
 

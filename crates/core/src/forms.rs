@@ -13,9 +13,14 @@ use sqlx::{
 };
 
 use crate::giveaways::{refusal, Facts, Refusal, Req};
-use twilight_model::id::{marker::ChannelMarker, Id};
+use twilight_model::id::{
+    marker::{ChannelMarker, RoleMarker},
+    Id,
+};
 
+mod discord;
 mod staff;
+pub use discord::*;
 pub use staff::*;
 
 /// Forms per server (abuse limit).
@@ -415,6 +420,16 @@ pub struct Body {
     pub review_channel: Option<Id<ChannelMarker>>,
     /// Send each question in a DM as an embed (the default message `form.dm_question`), not plain text.
     pub dm_embed: bool,
+    /// Pinged in each review post (up to [`MAX_PING`]).
+    pub ping_roles: Vec<Id<RoleMarker>>,
+    /// Given to the member when a response is sent (up to [`MAX_ROLES`]). Only an Owner, Extra Owner
+    /// or Trusted Admin with a fresh 2FA code changes this list.
+    pub roles_on_submit: Vec<Id<RoleMarker>>,
+    /// Open a ticket for each response. Off by default.
+    pub ticket_each: bool,
+    /// The ticket type of those tickets and of the Open ticket button: one of the server's ticket
+    /// types, or empty for none.
+    pub ticket_type: String,
 }
 
 impl Body {
@@ -453,6 +468,23 @@ impl Body {
             return Some(
                 "Anonymous responses work only on a form that only collects answers.".into(),
             );
+        }
+        let dup = |l: &[Id<RoleMarker>]| {
+            let mut seen = std::collections::HashSet::new();
+            !l.iter().all(|r| seen.insert(*r))
+        };
+        if self.ping_roles.len() > MAX_PING || dup(&self.ping_roles) {
+            return Some(format!("Ping at most {MAX_PING} different roles."));
+        }
+        if self.roles_on_submit.len() > MAX_ROLES || dup(&self.roles_on_submit) {
+            return Some(format!("Give at most {MAX_ROLES} different roles."));
+        }
+        // Brim must know the member to give a role or open a ticket.
+        if self.anonymous && (!self.roles_on_submit.is_empty() || self.ticket_each) {
+            return Some("An anonymous form cannot give roles or open tickets.".into());
+        }
+        if long(&self.ticket_type, MAX_HINT) {
+            return Some("The ticket type is too long.".into());
         }
         self.who.problem()
     }
@@ -830,10 +862,24 @@ pub async fn submit(pool: &PgPool, s: &Submission<'_>) -> Result<Result<Sent, No
     Ok(r)
 }
 
-async fn submit_in(
+/// What the checks before the answers read.
+struct Gate {
+    kind: String,
+    body: Body,
+    next: i32,
+}
+
+/// The form row (locked with `lock`) and the checks every send and every pop-up start passes:
+/// the way is on, the form is open, the questions are the ones the member saw (`seen`), and the
+/// giveaway rules (a timeout or quarantine blocks).
+async fn gate(
     tx: &mut sqlx::PgConnection,
-    s: &Submission<'_>,
-) -> Result<Result<Sent, NotSent>> {
+    (guild, form): (i64, i64),
+    facts: &Facts<'_>,
+    via: Via,
+    seen: Option<&str>,
+    lock: bool,
+) -> Result<Result<Gate, NotSent>> {
     type Row = (
         String,
         bool,
@@ -842,19 +888,20 @@ async fn submit_in(
         Option<DateTime<Utc>>,
         i32,
     );
-    let row: Option<Row> = sqlx::query_as(
+    let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT kind, open, body, opens_at, closes_at, next_number FROM forms
-         WHERE id = $1 AND guild_id = $2 FOR UPDATE",
-    )
-    .bind(s.form)
-    .bind(s.guild)
+         WHERE id = $1 AND guild_id = $2 {}",
+        if lock { "FOR UPDATE" } else { "" }
+    )))
+    .bind(form)
+    .bind(guild)
     .fetch_optional(&mut *tx)
     .await?;
     let Some((kind, open, Json(body), opens_at, closes_at, next)) = row else {
         return Ok(Err(NotSent::Gone));
     };
     let now = Utc::now();
-    let way = match s.via {
+    let way = match via {
         Via::Popup => body.ways.popup,
         Via::Dm => body.ways.dm,
         Via::Web => body.ways.web,
@@ -868,50 +915,106 @@ async fn submit_in(
     if !open || closes_at.is_some_and(|t| t <= now) {
         return Ok(Err(NotSent::Closed));
     }
-    if body.hash() != s.seen {
+    if seen.is_some_and(|h| body.hash() != h) {
         return Ok(Err(NotSent::Changed));
     }
-    if let Some(r) = refusal(&body.who, None, None, s.facts) {
+    if let Some(r) = refusal(&body.who, None, None, facts) {
         return Ok(Err(NotSent::Refused(r)));
     }
+    Ok(Ok(Gate { kind, body, next }))
+}
+
+/// A member's latest response of a form: id, number, status and send time.
+type Last = (i64, i32, String, DateTime<Utc>);
+
+/// How the member stands in a form: the user ID or the keyed hash that stands for them, and their
+/// latest response.
+async fn standing(
+    tx: &mut sqlx::PgConnection,
+    form: i64,
+    body: &Body,
+    user: u64,
+) -> Result<(Option<i64>, Option<String>, Option<Last>)> {
+    let (uid, ukey) = if body.anonymous {
+        let key = user_key(form, user).context("FORMS_KEY is not set in .env")?;
+        (None, Some(key))
+    } else {
+        (Some(user as i64), None)
+    };
+    let last = sqlx::query_as(
+        "SELECT id, number, status, submitted_at FROM form_responses
+         WHERE form_id = $1 AND (user_id = $2 OR user_key = $3)
+         ORDER BY submitted_at DESC LIMIT 1",
+    )
+    .bind(form)
+    .bind(uid)
+    .bind(&ukey)
+    .fetch_optional(&mut *tx)
+    .await?;
+    Ok((uid, ukey, last))
+}
+
+/// Why the member may not send now, from their latest response: a cooldown that runs (it holds
+/// for an edit too, so answering again cannot flood the review channel), or "once only". Only an
+/// application waits for a decision and can be edited; a denied or withdrawn member may answer again.
+fn blocked(body: &Body, last: &Option<Last>, now: DateTime<Utc>) -> Option<NotSent> {
+    let (_, _, status, at) = last.as_ref()?;
+    let until = *at + chrono::TimeDelta::seconds(body.cooldown_secs as i64);
+    if body.cooldown_secs > 0 && until > now {
+        return Some(NotSent::Cooldown(until));
+    }
+    let edits = body.edit && status == "open";
+    (!edits && !body.several && status != "denied" && status != "withdrawn")
+        .then_some(NotSent::Already)
+}
+
+/// Whether the member may start answering now: the checks of [`submit`] that need no answers.
+/// Nothing is written. A pop-up opens only after this passes, so nobody fills in a long form to
+/// be refused at the end.
+pub async fn can_start(
+    pool: &PgPool,
+    (guild, form): (i64, i64),
+    facts: &Facts<'_>,
+    via: Via,
+) -> Result<Result<Body, NotSent>> {
+    let mut c = pool.acquire().await?;
+    let g = match gate(&mut c, (guild, form), facts, via, None, false).await? {
+        Ok(g) => g,
+        Err(e) => return Ok(Err(e)),
+    };
+    let (_, _, last) = standing(&mut c, form, &g.body, facts.user).await?;
+    Ok(match blocked(&g.body, &last, Utc::now()) {
+        Some(e) => Err(e),
+        None => Ok(g.body),
+    })
+}
+
+async fn submit_in(
+    tx: &mut sqlx::PgConnection,
+    s: &Submission<'_>,
+) -> Result<Result<Sent, NotSent>> {
+    let g = match gate(tx, (s.guild, s.form), s.facts, s.via, Some(s.seen), true).await? {
+        Ok(g) => g,
+        Err(e) => return Ok(Err(e)),
+    };
+    let Gate { kind, body, next } = g;
+    let now = Utc::now();
     let answers = match body.answers(s.answers) {
         Ok(a) => a,
         Err(why) => return Ok(Err(NotSent::Bad(why))),
     };
     let user = s.facts.user;
-    let (uid, ukey) = if body.anonymous {
-        let key = user_key(s.form, user).context("FORMS_KEY is not set in .env")?;
-        (None, Some(key))
-    } else {
-        (Some(user as i64), None)
-    };
-    let last: Option<(i64, i32, String, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT id, number, status, submitted_at FROM form_responses
-         WHERE form_id = $1 AND (user_id = $2 OR user_key = $3)
-         ORDER BY submitted_at DESC LIMIT 1",
-    )
-    .bind(s.form)
-    .bind(uid)
-    .bind(&ukey)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let (uid, ukey, last) = standing(tx, s.form, &body, user).await?;
     sqlx::query("DELETE FROM form_drafts WHERE form_id = $1 AND user_id = $2")
         .bind(s.form)
         .bind(user as i64)
         .execute(&mut *tx)
         .await?;
-    // The cooldown holds for an edit too, so answering again cannot flood the review channel.
-    if let Some((_, _, _, at)) = &last {
-        let until = *at + chrono::TimeDelta::seconds(body.cooldown_secs as i64);
-        if body.cooldown_secs > 0 && until > now {
-            return Ok(Err(NotSent::Cooldown(until)));
-        }
+    if let Some(e) = blocked(&body, &last, now) {
+        return Ok(Err(e));
     }
-    // Only an application waits for a decision; a collected response is never replaced, so
-    // "several responses" keeps each one.
-    let editable = |st: &str| st == "open";
     let sent = match last {
-        Some((id, number, status, _)) if body.edit && editable(&status) => {
+        Some((id, number, status, _)) if body.edit && status == "open" => {
             // Staff may decide at this moment: a decided response keeps the answers they read.
             let done = sqlx::query(
                 "UPDATE form_responses SET answers = $2, via = $3, started_at = $4, submitted_at = now()
@@ -928,12 +1031,7 @@ async fn submit_in(
             }
             Sent::Edited { id, number }
         }
-        last => {
-            if let Some((_, _, status, _)) = &last {
-                if !body.several && status != "denied" && status != "withdrawn" {
-                    return Ok(Err(NotSent::Already));
-                }
-            }
+        _ => {
             // Only a form that numbered past the cap can hold it: no count on a normal send.
             if next as i64 > MAX_RESPONSES {
                 let n: i64 =

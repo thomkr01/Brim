@@ -1070,6 +1070,7 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
                 && !crate::msgmenu::handle(app, &i.0).await?
                 && !crate::undo::handle(app, &i.0).await?
                 && !crate::giveaways::handle(app, &i.0).await?
+                && !crate::forms::handle(app, &i.0).await?
             {
                 slash::handle(app, &i.0).await?
             }

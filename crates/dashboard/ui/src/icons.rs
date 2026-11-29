@@ -123,7 +123,9 @@ pub fn tag_html(name: &str) -> Option<String> {
         return None;
     }
     let n = N.fetch_add(1, Ordering::Relaxed);
+    // The file ends with a newline; in a preview line (white-space: pre-wrap) it would break the line.
     let svg = svg
+        .trim_end()
         .replace(&format!("\"{name}-"), &format!("\"t{name}{n}-"))
         .replace(&format!("#{name}-"), &format!("#t{name}{n}-"));
     Some(format!(

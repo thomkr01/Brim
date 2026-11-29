@@ -704,3 +704,12 @@ Home cards used the shared `Cards` columns (flex stacks, CSS columns from 2300 p
 **The Ended giveaway rows were keyed with `s(&r["id"])`. `s` reads only a JSON string, so a numeric id gave the empty key for every row. `For` and `eased` treat rows with one key as one row, so only the first giveaway showed.**
 **Fix:** key the rows by `r["id"].to_string()`, which reads a number too. Found in the Giveaways Ended list; the same helper is used for keys elsewhere, so check any new `For` on a numeric id.
 **Rule:** a key for `For` or `eased` reads the id with a function that handles its type. A key that reads a number through a string-only helper gives every row the same key, and the list shows one row without any error.
+## A Brim emoji at the start of a preview broke the line
+
+**Bug:** In a message preview (`white-space: pre-wrap`) a `{e:name}` tag at the start of the text showed the icon alone on one line and the text on the next. `icons::tag_html` put the icon file into the page with the newline at its end, and pre-wrap shows a newline. Every default message that starts with an emoji looked wrong.
+**Fix:** `tag_html` trims the end of the icon text. A preview that puts file text into the page trims it first.
+
+## A preview must draw the buttons from the same definition the bot uses
+
+**Bug:** The form review post preview showed no Accept and Deny buttons, because the dashboard read them from `bot_previews`, which only a running bot fills.
+**Fix:** The core builds the rows (`forms::review_buttons`, `page_buttons`, `panel_message`); the bot sends them and `botmsgs::added_buttons` draws the same ones. A new message with buttons gets its rows from the core, never only from a bot sample.

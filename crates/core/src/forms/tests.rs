@@ -277,6 +277,7 @@ async fn clean(pool: &PgPool, gid: i64) {
     for q in [
         "DELETE FROM forms WHERE guild_id = $1",
         "DELETE FROM scheduled_jobs WHERE guild_id = $1",
+        "DELETE FROM form_panels WHERE guild_id = $1",
     ] {
         sqlx::query(q).bind(gid).execute(pool).await.unwrap();
     }
@@ -860,4 +861,249 @@ fn the_dm_embed_option_is_off_unless_set() {
     assert!(!Body::default().dm_embed);
     let on: Body = serde_json::from_value(serde_json::json!({"dm_embed": true})).unwrap();
     assert!(on.dm_embed);
+}
+
+fn many_questions(n: usize) -> Body {
+    let mut b = staff().body;
+    b.questions = (1..=n)
+        .map(|i| ask(&format!("x{i}"), QKind::Short, "Question"))
+        .collect();
+    b
+}
+
+#[test]
+fn questions_are_cut_into_pop_ups_of_five() {
+    let sizes = |n| {
+        many_questions(n)
+            .pages()
+            .iter()
+            .map(|p| p.len())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sizes(5), [5]);
+    assert_eq!(sizes(6), [5, 1]);
+    assert_eq!(sizes(12), [5, 5, 2]);
+}
+
+#[test]
+fn a_page_needs_its_required_answers() {
+    let b = many_questions(2);
+    let page = &b.questions[..];
+    let ok = map(json!({"x1": "a", "x2": "b"}));
+    assert!(check_page(page, &ok).is_ok());
+    assert!(check_page(page, &map(json!({"x1": "a"}))).is_err());
+}
+
+#[test]
+fn ping_and_role_lists_have_limits() {
+    let kind = Kind::Form;
+    let mut b = staff().body;
+    b.ping_roles = (1..=6).map(Id::new).collect();
+    assert!(b.problem(kind).is_some(), "six pings");
+    b.ping_roles = vec![Id::new(1), Id::new(1)];
+    assert!(b.problem(kind).is_some(), "the same role twice");
+    b.ping_roles = vec![Id::new(1), Id::new(2)];
+    b.roles_on_submit = (1..=11).map(Id::new).collect();
+    assert!(b.problem(kind).is_some(), "eleven roles");
+    b.roles_on_submit = vec![Id::new(5)];
+    assert_eq!(b.problem(kind), None);
+    b.anonymous = true;
+    assert!(b.problem(kind).is_some(), "no roles with anonymous");
+}
+
+#[tokio::test]
+async fn drafts_resume_and_drop() {
+    let Some((pool, gid)) = db(20).await else {
+        return;
+    };
+    let s = staff();
+    let id = create(&pool, gid, 9, &s).await.unwrap().unwrap();
+    let me = 3_000_000_001i64;
+    assert!(draft(&pool, id, me).await.unwrap().is_none());
+    let d = Draft {
+        answers: map(json!({"q1": "a"})),
+        step: 1,
+        seen: s.body.hash(),
+        started_at: Utc::now(),
+    };
+    save_draft(&pool, id, me, &d).await.unwrap();
+    save_draft(&pool, id, me, &Draft { step: 2, ..d })
+        .await
+        .unwrap();
+    let got = draft(&pool, id, me).await.unwrap().unwrap();
+    assert_eq!((got.step, got.answers["q1"].as_str()), (2, Some("a")));
+    drop_draft(&pool, id, me).await.unwrap();
+    assert!(draft(&pool, id, me).await.unwrap().is_none());
+    clean(&pool, gid).await;
+}
+
+#[tokio::test]
+async fn a_decision_queues_one_job_and_the_review_id_is_bound_to_its_post() {
+    let Some((pool, gid)) = db(21).await else {
+        return;
+    };
+    let s = staff();
+    let id = create(&pool, gid, 9, &s).await.unwrap().unwrap();
+    let me = facts(5_000_000_001, &[]);
+    let Sent::New { id: rid, .. } = send(&pool, gid, id, &me, &staff_answers(), &s.body.hash())
+        .await
+        .unwrap()
+    else {
+        panic!("sent")
+    };
+    set_review_msg(&pool, rid, Some(77), 88).await.unwrap();
+    assert!(review_at(&pool, gid, rid, 88).await.unwrap().is_some());
+    assert!(
+        review_at(&pool, gid, rid, 89).await.unwrap().is_none(),
+        "another post"
+    );
+    assert!(
+        review_at(&pool, gid + 1, rid, 88).await.unwrap().is_none(),
+        "another server"
+    );
+    assert!(review(&pool, gid + 1, rid).await.unwrap().is_none());
+    assert!(
+        decide(&pool, gid, id, rid, 5_000_000_001, true, "")
+            .await
+            .unwrap()
+            .is_err(),
+        "own response"
+    );
+    decide(&pool, gid, id, rid, 9, true, "ok")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        decide(&pool, gid, id, rid, 10, false, "")
+            .await
+            .unwrap()
+            .is_err(),
+        "decided once"
+    );
+    let n: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2")
+            .bind(gid)
+            .bind(DECIDED_JOB)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(n, 1);
+    clean(&pool, gid).await;
+}
+
+#[tokio::test]
+async fn many_waiting_responses_get_one_summary() {
+    let Some((pool, gid)) = db(22).await else {
+        return;
+    };
+    let mut s = staff();
+    s.body.several = true;
+    let id = create(&pool, gid, 9, &s).await.unwrap().unwrap();
+    for i in 0..(SUMMARY_ABOVE + 5) as u64 {
+        send(
+            &pool,
+            gid,
+            id,
+            &facts(6_000_000_000 + i, &[]),
+            &staff_answers(),
+            &s.body.hash(),
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(backlog(&pool, id).await.unwrap(), SUMMARY_ABOVE + 1);
+    let (a, b) = tokio::join!(take_backlog(&pool, id), take_backlog(&pool, id));
+    assert_eq!(a.unwrap() + b.unwrap(), SUMMARY_ABOVE + 5, "every row once");
+    assert_eq!(backlog(&pool, id).await.unwrap(), 0);
+    clean(&pool, gid).await;
+}
+
+#[tokio::test]
+async fn panels_keep_their_limits_and_their_server() {
+    let Some((pool, gid)) = db(23).await else {
+        return;
+    };
+    let s = staff();
+    let a = create(&pool, gid, 9, &s).await.unwrap().unwrap();
+    let btn = |form| Btn {
+        form,
+        label: String::new(),
+        emoji: String::new(),
+    };
+    assert!(
+        save_panel(&pool, gid, None, &[]).await.unwrap().is_err(),
+        "empty"
+    );
+    assert!(
+        save_panel(&pool, gid, None, &[btn(a), btn(a)])
+            .await
+            .unwrap()
+            .is_err(),
+        "twice"
+    );
+    assert!(
+        save_panel(&pool, gid + 1, None, &[btn(a)])
+            .await
+            .unwrap()
+            .is_err(),
+        "a form of another server"
+    );
+    let p = save_panel(&pool, gid, None, &[btn(a)])
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !on_panel(&pool, gid, 500, a).await.unwrap(),
+        "not posted yet"
+    );
+    record_post(&pool, gid, p, 400, 500).await.unwrap();
+    assert!(on_panel(&pool, gid, 500, a).await.unwrap());
+    assert!(
+        !on_panel(&pool, gid + 1, 500, a).await.unwrap(),
+        "another server"
+    );
+    assert!(
+        !on_panel(&pool, gid, 501, a).await.unwrap(),
+        "another message"
+    );
+    assert!(
+        !on_panel(&pool, gid, 500, a + 1).await.unwrap(),
+        "a form not on it"
+    );
+    let m = panel_message(&[btn(a)], &[("Staff".into(), String::new())], None);
+    assert_eq!(
+        m["components"][0]["components"][0]["custom_id"],
+        format!("fm:o:{a}")
+    );
+    assert_eq!(m["components"][0]["components"][0]["label"], "Staff");
+    assert!(!delete_panel(&pool, gid + 1, p).await.unwrap());
+    assert!(delete_panel(&pool, gid, p).await.unwrap());
+    clean(&pool, gid).await;
+}
+
+#[test]
+fn the_review_row_has_the_buttons_the_bot_reads() {
+    let ids = |r: Value| {
+        r["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["custom_id"].as_str().unwrap_or("link").to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(review_buttons(7, true, None, true).unwrap()),
+        ["fm:a:7", "fm:d:7", "fm:t:7"]
+    );
+    assert_eq!(
+        ids(review_buttons(7, false, None, false).map_or(json!({"components": []}), |r| r)),
+        Vec::<String>::new()
+    );
+    let made = review_buttons(7, true, Some((3, Some("https://x.test"))), true).unwrap();
+    assert_eq!(ids(made.clone()), ["fm:a:7", "fm:d:7", "link"]);
+    assert_eq!(made["components"][2]["label"], "Ticket #3");
+    assert_eq!(
+        page_buttons(7, 1, "h")["components"][0]["custom_id"],
+        "fm:n:7:1:h"
+    );
 }

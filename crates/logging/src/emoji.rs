@@ -75,6 +75,16 @@ pub fn tag_name(tag: &str) -> Option<&str> {
     ok.then_some(n)
 }
 
+/// A button's emoji field for `text`: a `{e:name}` tag as the uploaded emoji (none until it is
+/// uploaded), any other text as a typed emoji. Empty text is none.
+pub fn button_json(text: &str) -> Option<serde_json::Value> {
+    match tag_name(text) {
+        Some(n) => id_of(n).map(|id| serde_json::json!({"id": id.to_string(), "name": n})),
+        None if !text.is_empty() => Some(serde_json::json!({"name": text})),
+        None => None,
+    }
+}
+
 /// Text with each `{e:name}` tag as the uploaded emoji; a tag for one that is not uploaded is
 /// left out. Other text, braces included, stays as it is.
 pub fn fill(text: &str) -> String {

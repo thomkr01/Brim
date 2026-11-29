@@ -176,41 +176,53 @@ struct Start {
     code: String,
 }
 
-/// The winner role must be one Brim can give to anyone: below Brim, not managed, not @everyone,
-/// with no dangerous Discord permissions. The bot checks again when it gives it.
+/// The winner role must be one Brim can give to anyone: see [`check_roles`]. The bot checks again
+/// when it gives it.
 pub(crate) async fn check_role(st: &AppState, guild: i64, x: &Extras) -> Result<(), ApiError> {
-    if x.winner_role.is_none() && x.ping_roles.is_empty() {
+    // Ping roles: this server's own, never @everyone (its id is the server id).
+    if !x.ping_roles.is_empty() {
+        let (roles, _) = crate::ops::roles_and_bot_pos(st, guild).await?;
+        for p in &x.ping_roles {
+            if p.get() as i64 == guild || !roles.iter().any(|r| r.id == p.to_string()) {
+                return Err(bad("a ping role is not a role of this server"));
+            }
+        }
+    }
+    let role: Vec<i64> = x.winner_role.iter().map(|r| r.get() as i64).collect();
+    check_roles(st, guild, &role, "winner role").await
+}
+
+/// Roles Brim gives to anyone (the winner role, the roles of a form): below Brim, not managed, not
+/// @everyone, with no dangerous Discord permissions and no permit.
+pub(crate) async fn check_roles(
+    st: &AppState,
+    guild: i64,
+    list: &[i64],
+    what: &str,
+) -> Result<(), ApiError> {
+    if list.is_empty() {
         return Ok(());
     }
     let (roles, bot_pos) = crate::ops::roles_and_bot_pos(st, guild).await?;
-    // Ping roles: this server's own, never @everyone (its id is the server id).
-    for p in &x.ping_roles {
-        if p.get() as i64 == guild || !roles.iter().any(|r| r.id == p.to_string()) {
-            return Err(bad("a ping role is not a role of this server"));
+    let permits = brim_core::permits::permit_roles(&st.db, guild).await?;
+    for role in list {
+        let r = roles
+            .iter()
+            .find(|r| r.id == role.to_string())
+            .ok_or_else(|| bad(format!("the {what} is not a role of this server")))?;
+        if let Some(why) = r.unfit(guild, bot_pos) {
+            return Err(bad(format!("Brim cannot give the {what}: {why}")));
         }
-    }
-    let Some(role) = x.winner_role else {
-        return Ok(());
-    };
-    let r = roles
-        .iter()
-        .find(|r| r.id == role.to_string())
-        .ok_or_else(|| bad("the winner role is not a role of this server"))?;
-    if let Some(why) = r.unfit(guild, bot_pos) {
-        return Err(bad(format!("Brim cannot give the winner role: {why}")));
-    }
-    if brim_antinuke::has_dangerous(r.perms()) {
-        return Err(bad(
-            "the winner role has dangerous Discord permissions: pick a role without them",
-        ));
-    }
-    if brim_core::permits::permit_roles(&st.db, guild)
-        .await?
-        .contains(&(role.get() as i64))
-    {
-        return Err(bad(
-            "the winner role holds a permit: pick a role without one",
-        ));
+        if brim_antinuke::has_dangerous(r.perms()) {
+            return Err(bad(format!(
+                "the {what} has dangerous Discord permissions: pick a role without them"
+            )));
+        }
+        if permits.contains(role) {
+            return Err(bad(format!(
+                "the {what} holds a permit: pick a role without one"
+            )));
+        }
     }
     Ok(())
 }

@@ -268,6 +268,12 @@ async fn dispatch(app: &App, job: &Job) -> Result<()> {
             crate::giveaways::claim_job(app, gid, &job.payload).await?
         }
         "ticket_close_check" => crate::tickets::close_check(app, gid, &job.payload).await?,
+        brim_core::forms::RESPONSE_JOB => {
+            crate::forms::response_job(app, gid, &job.payload).await?
+        }
+        brim_core::forms::DECIDED_JOB => crate::forms::decided_job(app, gid, &job.payload).await?,
+        brim_core::forms::ROLES_JOB => crate::forms::roles_job(app, gid, &job.payload).await?,
+        brim_core::forms::TICKET_JOB => crate::forms::ticket_job(app, gid, &job.payload).await?,
         k @ (brim_core::forms::OPEN_JOB | brim_core::forms::CLOSE_JOB) => {
             brim_core::forms::time_job(&app.pool, gid.get() as i64, k, &job.payload).await?
         }
@@ -279,7 +285,7 @@ async fn dispatch(app: &App, job: &Job) -> Result<()> {
 /// Jobs a person queues on the dashboard. Each runs only while that person may still do it: a job
 /// whose asker lost the right while it waited is dropped and logged (security review, owner decision
 /// 2026-11-17). The checks are the dashboard's at the time it queued the job.
-const RECHECKED: [&str; 8] = [
+const RECHECKED: [&str; 9] = [
     "lock",
     "unlock",
     "lock_update",
@@ -288,6 +294,7 @@ const RECHECKED: [&str; 8] = [
     "backup_create",
     "backup_load",
     crate::exempt_roles::KIND,
+    brim_core::forms::TICKET_JOB,
 ];
 
 /// Why a [`RECHECKED`] job must not run, or None. An error (Discord did not answer) fails the job,
@@ -318,6 +325,8 @@ async fn refused(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<Option<&'
             level,
             Level::Owner | Level::ExtraOwner | Level::TrustedAdmin
         ),
+        // The dashboard's Open ticket button: the Manage Forms permit, as the review post's button.
+        brim_core::forms::TICKET_JOB => level.has("forms") && (!mods_locked || level.immune()),
         "panic_start" | "panic_end" => matches!(
             level,
             Level::Owner | Level::ExtraOwner | Level::TrustedAdmin
@@ -514,7 +523,9 @@ async fn round(app: &Arc<App>, lane: jobs::Lane) {
     }
 }
 
-const SPAWNED: [&str; 5] = [
+const SPAWNED: [&str; 6] = [
+    // A DM can wait up to 3 s, as the giveaway DMs.
+    brim_core::forms::DECIDED_JOB,
     // A DM can wait up to 3 s: 100 winner DMs must not hold back unbans and unlocks.
     brim_core::giveaways::DM_JOB,
     // Up to 100 winners go into a thread one call at a time.

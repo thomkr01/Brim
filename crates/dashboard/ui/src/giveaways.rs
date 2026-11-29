@@ -60,17 +60,22 @@ pub(crate) fn Roles(
     d: RwSignal<Value>,
     key: &'static str,
     label: &'static str,
-    #[prop(default = "req")] sec: &'static str,
+    /// Where the list is: "req" (the entry rules) or "body" of a form.
+    #[prop(default = "req")]
+    path: &'static str,
+    /// At most this many roles; 0: no limit here.
+    #[prop(default = 0)]
+    max: usize,
 ) -> impl IntoView {
-    let get = move || crate::form::strs(&d.with(|v| v[sec][key].clone()));
-    let set = move |l: Vec<String>| d.update(|v| v[sec][key] = json!(l));
+    let get = move || crate::form::strs(&d.with(|v| v[path][key].clone()));
+    let set = move |l: Vec<String>| d.update(|v| v[path][key] = json!(l));
     view! { <div class="row"><label>{label}</label><div class="pick">
         {move || get().into_iter().map(|id| {
             let name = items(&dc.get(), "roles").into_iter().find(|(i, _)| *i == id).map_or_else(|| id.clone(), |(_, l)| l);
             view! { <span class="chip">{name}" "<button class="link" aria-label=format!("remove from {label}") on:click=move |_| { let mut l = get(); l.retain(|x| *x != id); set(l) }>"×"</button></span> }
         }).collect_view()}
-        <ListPick items=Signal::derive(move || { let on = get(); items(&dc.get(), "roles").into_iter().filter(|(i, l)| !on.contains(i) && !(sec == "extras" && l == "@everyone")).collect() })
-            get=Signal::derive(String::new) none="" label=label
+        <ListPick items=Signal::derive(move || { let on = get(); items(&dc.get(), "roles").into_iter().filter(|(i, l)| !on.contains(i) && !(path == "extras" && l == "@everyone")).collect() })
+            get=Signal::derive(String::new) none="" label=label disabled=Signal::derive(move || max > 0 && get().len() >= max)
             set=Callback::new(move |id: String| { let mut l = get(); if !id.is_empty() && !l.contains(&id) { l.push(id); set(l) } }) />
     </div></div> }
 }
@@ -403,7 +408,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                     </details>
                     <details class="more"><summary>"Extras"</summary>
                         {full.then(|| view! {
-                            <Roles dc d sec="extras" key="ping_roles" label="Ping these roles" />
+                            <Roles dc d path="extras" max=5 key="ping_roles" label="Ping these roles" />
                             <p class="muted small hint">"At most 5. Brim pings them above the message once, when the giveaway opens. Not on edits or the end."</p>
                             {move || { let l = crate::form::strs(&d.with(|v| v["extras"]["ping_roles"].clone())); (!l.is_empty()).then(|| { let r = items(&dc.get(), "roles"); let t = l.iter().map(|id| r.iter().find(|(i, _)| i == id).map_or(id.as_str(), |(_, n)| n.as_str())).collect::<Vec<_>>().join(" "); view! { <p class="small">"Above the message: "<b>{t}</b></p> } }) }}
                         })}

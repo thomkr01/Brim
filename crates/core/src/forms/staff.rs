@@ -73,6 +73,8 @@ pub struct Response {
     pub decided_by: Option<i64>,
     pub decided_at: Option<DateTime<Utc>>,
     pub reason: Option<String>,
+    pub ticket_number: Option<i32>,
+    pub ticket_note: Option<String>,
 }
 
 /// One page of responses, newest first, and the number of all that match. `status`: only these.
@@ -84,8 +86,8 @@ pub async fn responses(
     page: i64,
 ) -> Result<(Vec<Response>, i64)> {
     let rows = sqlx::query_as(
-        "SELECT id, number, user_id, status, answers, via, submitted_at, decided_by, decided_at, reason
-         FROM form_responses WHERE form_id = $1 AND guild_id = $2 AND ($3::text IS NULL OR status = $3)
+        "SELECT id, number, user_id, status, answers, via, submitted_at, decided_by, decided_at, reason,
+           ticket_number, ticket_note FROM form_responses WHERE form_id = $1 AND guild_id = $2 AND ($3::text IS NULL OR status = $3)
          ORDER BY number DESC LIMIT $4 OFFSET $5",
     )
     .bind(form)
@@ -145,6 +147,9 @@ pub async fn decide(
         return Ok(Err("This response was decided already.".into()));
     }
     // The status is checked again here: two reviewers can press at once, and the first one wins.
+    // The job that tells the member and edits the review post is queued with the decision, so a
+    // decision on the dashboard and one on Discord both reach the member.
+    let mut tx = pool.begin().await?;
     let done = sqlx::query(
         "UPDATE form_responses SET status = $2, decided_by = $3, decided_at = now(),
            reason = NULLIF($4, '') WHERE id = $1 AND status = 'open'",
@@ -153,13 +158,22 @@ pub async fn decide(
     .bind(if accept { "accepted" } else { "denied" })
     .bind(by)
     .bind(reason)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
-    Ok(if done.rows_affected() > 0 {
-        Ok(())
-    } else {
-        Err("This response was decided already.".into())
-    })
+    if done.rows_affected() == 0 {
+        return Ok(Err("This response was decided already.".into()));
+    }
+    let now = Utc::now().timestamp();
+    crate::jobs::enqueue(
+        &mut *tx,
+        guild,
+        DECIDED_JOB,
+        serde_json::json!({"id": id}),
+        now,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Ok(()))
 }
 
 /// What a template keeps: the form without its name and times.
@@ -212,10 +226,13 @@ pub async fn save_template(
             "This server has {n} templates. The limit is {MAX_TEMPLATES}."
         )));
     }
+    // A template never carries the roles a form gives: an Admin sets them on the form itself.
+    let mut body = s.body.clone();
+    body.roles_on_submit.clear();
     let t = Template {
         kind: s.kind,
         description: s.description.clone(),
-        body: s.body.clone(),
+        body,
     };
     let id = sqlx::query_scalar(
         "INSERT INTO form_templates (guild_id, name, body, created_by) VALUES ($1, $2, $3, $4) RETURNING id",
