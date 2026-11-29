@@ -255,8 +255,17 @@ pub fn Update() -> impl IntoView {
         }
     };
 
+    // The run card is rebuilt only when something but the step's clock changed, so the bar element
+    // stays and its width glides (a rebuilt bar starts at its new width and jumps).
+    let still = Memo::new(move |_| {
+        let mut d = data.get();
+        d["run"]["step_elapsed"] = Value::Null;
+        d
+    });
+    // Never moves back: the server's whole seconds can be a little behind the page's own clock.
+    let high = StoredValue::new(0.0_f64);
     let run = move || {
-        let d = data.get();
+        let d = still.get();
         let r = &d["run"];
         let status = r["status"].as_str()?.to_string();
         let est: Vec<i64> = d["estimate"]
@@ -266,7 +275,6 @@ pub fn Update() -> impl IntoView {
             .unwrap_or_else(|| vec![10; STEPS.len()]);
         let step = r["step"].as_u64().unwrap_or(0) as usize;
         let live = status == "running";
-        let elapsed0 = r["step_elapsed"].as_i64().unwrap_or(0);
         let rows = STEPS
             .iter()
             .enumerate()
@@ -291,14 +299,17 @@ pub fn Update() -> impl IntoView {
                 // Whole seconds from the server, plus the time since that answer.
                 let more = move || (now.get() - fetched.get_value()).max(0.0) / 1000.0;
                 let est2 = est.clone();
+                let elapsed = move || data.with(|d| d["run"]["step_elapsed"].as_i64().unwrap_or(0));
                 let share = move || {
                     let k = step.min(est.len() - 1);
-                    let done = est[..k].iter().sum::<i64>() as f64 + (elapsed0 as f64 + more()).clamp(0.0, est[k] as f64);
-                    done / est.iter().sum::<i64>().max(1) as f64
+                    let done = est[..k].iter().sum::<i64>() as f64 + (elapsed() as f64 + more()).clamp(0.0, est[k] as f64);
+                    let now = (done / est.iter().sum::<i64>().max(1) as f64).max(high.get_value());
+                    high.set_value(now);
+                    now
                 };
-                let left = move || progress(&est2, step, elapsed0).1 - more() as i64;
+                let left = move || progress(&est2, step, elapsed()).1 - more() as i64;
                 view! {
-                    <div class="pbar" role="progressbar" aria-label="update progress"><i style=move || format!("width:{:.1}%", share() * 100.0)></i></div>
+                    <div class="wizprog live" style=move || format!("--s:{:.1}", share() * 100.0)><div class="line" role="progressbar" aria-label="update progress"><i></i></div></div>
                     <p class="muted">{move || format!("About {} left", dur(left().max(1)))}{move || away.get().then_some(". The dashboard is restarting, this page reconnects by itself.")}</p>
                 }.into_any()
             }
