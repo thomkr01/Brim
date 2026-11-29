@@ -283,7 +283,7 @@ async fn cached(
 async fn owner(State(st): State<AppState>, s: Sess, Query(q): Query<Q>) -> Res {
     only_bot_owner(&st, &s).await?;
     let key = format!(
-        "{}/{:?}/{:?}/{:?}",
+        "get/{}/{:?}/{:?}/{:?}",
         range_of(&q),
         q.guild,
         q.kind,
@@ -323,7 +323,7 @@ async fn owner_batch(State(st): State<AppState>, s: Sess, Json(ask): Json<OwnerA
     let mut out = Vec::with_capacity(ask.cards.len());
     for c in &ask.cards {
         let range = c.range.as_deref().unwrap_or("30d");
-        let key = format!("{range}/{:?}/{:?}/{:?}", ask.guild, c.kind, c.feature);
+        let key = format!("card/{range}/{:?}/{:?}/{:?}", ask.guild, c.kind, c.feature);
         let pick = Pick::of(c.kind.as_deref(), c.feature.as_deref());
         out.push(
             match cached(key, counts(&st, ask.guild, range, pick)).await {

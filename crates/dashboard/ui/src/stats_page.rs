@@ -361,7 +361,10 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                             .filter_map(|x| x.as_str().map(String::from))
                             .collect(),
                     );
-                    top.set(v["top"].clone());
+                    // One server's answer has no list: keep the list the picker is made from.
+                    if !v["top"].is_null() {
+                        top.set(v["top"].clone());
+                    }
                     layout.set(lay);
                     loaded.set(true);
                     msg.clear();
@@ -604,7 +607,7 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                     </div>
                 </Show>
                 {owner.then(|| view! {
-                    <div class="row">
+                    <div class="row stat-only">
                         <label for="stat-only">"Servers"</label>
                         <select id="stat-only" on:change=move |e| { only.set(event_target_value(&e)); load() }>
                             <option value="" prop:selected=move || only.get().is_empty()>"All servers together"</option>
