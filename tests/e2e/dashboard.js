@@ -144,6 +144,7 @@ fs.mkdirSync(out, { recursive: true });
   await title.focus();
   await page.keyboard.press('Control+a');
   await title.evaluate((e) => { const dt = new DataTransfer(); dt.setData('text/plain', 'https://x.com'); e.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); });
+  await title.locator('.lt [data-tok="{member.display_name}"]').waitFor({ timeout: 3000 }).catch(() => {});
   if (!(await title.locator('.lt [data-tok="{member.display_name}"]').count())) failed.push(`embeds: a link pasted over a variable lost it (${await title.evaluate((e) => e.innerHTML.slice(0, 200))})`);
   await title.evaluate((e, v) => { e.textContent = v; e.dispatchEvent(new Event('input', { bubbles: true })); }, '**bold**');
   await title.focus();
