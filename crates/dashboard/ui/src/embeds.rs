@@ -351,6 +351,59 @@ fn bare_links(s: &str) -> String {
     out + rest
 }
 
+/// A click on an emoji picture puts the caret before or after it (a picture cannot hold the caret, and
+/// without this a click at the start of a line left the caret outside the box, so typing did nothing).
+fn caret_by_picture(e: &ev::MouseEvent) {
+    let Some(pic) = e
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        .and_then(|t| t.closest(".vemo").ok().flatten())
+    else {
+        return;
+    };
+    let after = f64::from(e.client_x()) > pic.get_bounding_client_rect().x() + pic.get_bounding_client_rect().width() / 2.0;
+    if let (Ok(r), Some(sel)) = (document().create_range(), window().get_selection().ok().flatten()) {
+        if if after { r.set_start_after(&pic) } else { r.set_start_before(&pic) }.is_ok() {
+            r.collapse_with_to_start(true);
+            let _ = sel.remove_all_ranges();
+            let _ = sel.add_range(&r);
+        }
+    }
+}
+
+/// Whether the box already shows `want`. The browser reads some of it back differently from how it was
+/// written (`&quot;` becomes `"`, and each emoji picture has ids with a new number every time), so a
+/// plain compare would redraw on every key and drop a selection saved a moment before.
+fn same_html(have: &str, want: &str) -> bool {
+    fn norm(s: &str) -> String {
+        let cs: Vec<char> = s.replace("&quot;", "\"").chars().collect();
+        let mut out = String::with_capacity(cs.len());
+        let mut i = 0;
+        while i < cs.len() {
+            out.push(cs[i]);
+            // An id or a `#id` of a picture: `t<name><number>-…`, without the number.
+            if matches!(cs[i], '"' | '#') && cs.get(i + 1) == Some(&'t') {
+                let mut j = i + 1;
+                while j < cs.len() && (cs[j].is_ascii_alphanumeric() || cs[j] == '_') {
+                    j += 1;
+                }
+                if cs.get(j) == Some(&'-') {
+                    let mut k = j;
+                    while k > i + 2 && cs[k - 1].is_ascii_digit() {
+                        k -= 1;
+                    }
+                    out.extend(&cs[i + 1..k]);
+                    i = j;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+    have == want || norm(have) == norm(want)
+}
+
 /// A text box's content back to text: line breaks and chips (`data-tok`) become text again.
 fn serialize(el: &web_sys::Element) -> String {
     let Some(c) = el
@@ -588,9 +641,6 @@ fn Ed(
     let p = StoredValue::new(ptr);
     let parts = use_context::<Parts>();
     let seen = StoredValue::new(0u32);
-    // What the box was last drawn as. The browser reads some of it back differently (`&quot;`, the
-    // emoji picture ids), so comparing with `inner_html` would redraw on every key.
-    let drawn = StoredValue::new(String::new());
     let val = Memo::new(move |_| cur.with(|c| get_str(c, &p.read_value())));
     Effect::new(move |_| {
         let v = val.get();
@@ -607,7 +657,6 @@ fn Ed(
             .is_some_and(|a| a.is_same_node(Some(&e)));
         let html = if md { chips_md(&v) } else { chips(&v) };
         if (forced || !focused) && e.inner_html() != html {
-            drawn.set_value(html.clone());
             e.set_inner_html(&html);
             if focused {
                 cursor_to_end(&e);
@@ -620,9 +669,8 @@ fn Ed(
     let redraw = move || {
         let Some(e) = el.get_untracked() else { return };
         let html = chips_md(&serialize(&e));
-        if drawn.get_value() != html {
+        if !same_html(&e.inner_html(), &html) {
             let at = caret_pos(&e);
-            drawn.set_value(html.clone());
             e.set_inner_html(&html);
             if let Some(n) = at {
                 set_caret(&e, n);
@@ -711,7 +759,10 @@ fn Ed(
             on:focusout=leave
             on:compositionstart=move |_| composing.set_value(true)
             on:compositionend=move |_| { composing.set_value(false); if md { request_animation_frame(redraw) } }
-            on:click=move |e| if let (Some(p), Some(d)) = (parts, el.get()) { p.chip_click(d.unchecked_into(), &e) }></div>
+            on:click=move |e| {
+                caret_by_picture(&e);
+                if let (Some(p), Some(d)) = (parts, el.get()) { p.chip_click(d.unchecked_into(), &e) }
+            }></div>
     }
 }
 
@@ -2592,6 +2643,14 @@ fn channel_picker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_box_with_the_same_picture_and_quote_is_the_same_html() {
+        let a = "<span id=\"temoji12-a\">x</span> say &quot;hi&quot; <use href=\"#temoji12-a\"/>";
+        let b = "<span id=\"temoji13-a\">x</span> say \"hi\" <use href=\"#temoji13-a\"/>";
+        assert!(same_html(a, b));
+        assert!(!same_html(a, "<span id=\"temoji13-b\">x</span> say \"hi\" <use href=\"#temoji13-a\"/>"));
+    }
 
     #[test]
     fn an_empty_link_slot_becomes_the_bare_link_and_keeps_the_next_word_apart() {
