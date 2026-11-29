@@ -475,6 +475,15 @@ fn posted(e: &anyhow::Error) -> Option<Posted> {
     }
 }
 
+/// The role mentions sit above the message text.
+fn with_ping(roles: &[Id<RoleMarker>], text: String) -> String {
+    if roles.is_empty() {
+        return text;
+    }
+    let l: Vec<String> = roles.iter().map(|r| format!("<@&{r}>")).collect();
+    format!("{}\n{text}", l.join(" "))
+}
+
 /// Posts the giveaway message in its channel and saves where it is. The first post pings the
 /// sponsor only. A channel problem is saved as the issue for the dashboard and is not an error.
 pub(crate) async fn post(app: &App, g: &Giveaway) -> Result<Option<i64>> {
@@ -488,14 +497,24 @@ pub(crate) async fn post(app: &App, g: &Giveaway) -> Result<Option<i64>> {
     }
     let entries = store::entry_count(&app.pool, g.id).await?;
     let (text, embeds, rows) = message(app, g, entries).await;
+    let first = g.message_id.is_none() && g.shown_entries < 0;
     let ping = AllowedMentions {
         users: g
             .sponsor_id
-            .filter(|_| g.message_id.is_none() && g.shown_entries < 0)
+            .filter(|_| first)
             .and_then(|s| Id::new_checked(s as u64))
             .into_iter()
             .collect(),
+        roles: if first {
+            g.extras.ping_roles.clone()
+        } else {
+            vec![]
+        },
         ..Default::default()
+    };
+    let text = match first {
+        true => with_ping(&g.extras.ping_roles, text),
+        false => text,
     };
     let channel = Id::new(g.channel_id as u64);
     let r = app
@@ -3059,6 +3078,15 @@ mod tests {
         );
     }
     use super::*;
+
+    #[test]
+    fn the_ping_sits_above_the_text() {
+        assert_eq!(with_ping(&[], "t".into()), "t");
+        assert_eq!(
+            with_ping(&[Id::new(1), Id::new(2)], "t".into()),
+            "<@&1> <@&2>\nt"
+        );
+    }
 
     #[test]
     fn commands_parse_like_the_other_commands() {

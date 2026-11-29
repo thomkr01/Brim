@@ -179,10 +179,19 @@ struct Start {
 /// The winner role must be one Brim can give to anyone: below Brim, not managed, not @everyone,
 /// with no dangerous Discord permissions. The bot checks again when it gives it.
 pub(crate) async fn check_role(st: &AppState, guild: i64, x: &Extras) -> Result<(), ApiError> {
+    if x.winner_role.is_none() && x.ping_roles.is_empty() {
+        return Ok(());
+    }
+    let (roles, bot_pos) = crate::ops::roles_and_bot_pos(st, guild).await?;
+    // Ping roles: this server's own, never @everyone (its id is the server id).
+    for p in &x.ping_roles {
+        if p.get() as i64 == guild || !roles.iter().any(|r| r.id == p.to_string()) {
+            return Err(bad("a ping role is not a role of this server"));
+        }
+    }
     let Some(role) = x.winner_role else {
         return Ok(());
     };
-    let (roles, bot_pos) = crate::ops::roles_and_bot_pos(st, guild).await?;
     let r = roles
         .iter()
         .find(|r| r.id == role.to_string())
@@ -279,7 +288,9 @@ async fn edit(
     if old.req.extra != b.req.extra && entered.first().is_some_and(|c| c.1 > 0) {
         return Err(bad("the extra entries cannot change once members entered"));
     }
-    if old.extras.winner_role != b.extras.winner_role {
+    if old.extras.winner_role != b.extras.winner_role
+        || old.extras.ping_roles != b.extras.ping_roles
+    {
         check_role(&st, guild, &b.extras).await?;
     }
     if !store::edit(&st.db, guild, id, &b.prize, b.winners, &b.req, &b.extras)

@@ -60,9 +60,10 @@ pub(crate) fn Roles(
     d: RwSignal<Value>,
     key: &'static str,
     label: &'static str,
+    #[prop(default = "req")] sec: &'static str,
 ) -> impl IntoView {
-    let get = move || crate::form::strs(&d.with(|v| v["req"][key].clone()));
-    let set = move |l: Vec<String>| d.update(|v| v["req"][key] = json!(l));
+    let get = move || crate::form::strs(&d.with(|v| v[sec][key].clone()));
+    let set = move |l: Vec<String>| d.update(|v| v[sec][key] = json!(l));
     view! { <div class="row"><label>{label}</label><div class="pick">
         {move || get().into_iter().map(|id| {
             let name = items(&dc.get(), "roles").into_iter().find(|(i, _)| *i == id).map_or_else(|| id.clone(), |(_, l)| l);
@@ -403,6 +404,11 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                     <details class="more"><summary>"Extras"</summary>
                         <div class="row"><label>"Winner role"</label>
                             <ListPick items=Signal::derive(move || items(&dc.get(), "roles")) get=Signal::derive(move || d.with(|v| s(&v["extras"]["winner_role"]))) set=Callback::new(move |x: String| d.update(|v| v["extras"]["winner_role"] = if x.is_empty() { Value::Null } else { json!(x) })) none="no role" label="winner role" /></div>
+                        {full.then(|| view! {
+                            <Roles dc d sec="extras" key="ping_roles" label="Ping these roles" />
+                            <p class="muted small hint">"At most 5. Brim pings them above the message once, when the giveaway opens. Not on edits or the end."</p>
+                            {move || { let l = crate::form::strs(&d.with(|v| v["extras"]["ping_roles"].clone())); (!l.is_empty()).then(|| { let r = items(&dc.get(), "roles"); let t = l.iter().map(|id| format!("@{}", r.iter().find(|(i, _)| i == id).map_or(id.as_str(), |(_, n)| n.as_str()))).collect::<Vec<_>>().join(" "); view! { <p class="small">"Above the message: "<b>{t}</b></p> } }) }}
+                        })}
                         <div class="row"><label for="gw-rolehours">"Keep the role for (hours)"</label>
                             <input id="gw-rolehours" type="number" min="1" max="8760" prop:value=move || d.with(|v| v["extras"]["role_hours"].as_i64().unwrap_or(168).to_string()) on:change=num("role_hours") /></div>
                         <div class="row"><label for="gw-thread">"Winner thread"</label>

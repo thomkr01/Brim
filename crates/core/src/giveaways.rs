@@ -94,7 +94,12 @@ pub struct Extras {
     pub thread_hours: u32,
     /// Members enter with a reaction (the button emoji) instead of the button.
     pub reaction: bool,
+    /// Roles pinged above the message when it opens (the first post only).
+    pub ping_roles: Vec<Id<RoleMarker>>,
 }
+
+/// The most roles one giveaway pings.
+pub const PING_ROLES_MAX: usize = 5;
 
 impl Default for Extras {
     fn default() -> Self {
@@ -104,6 +109,7 @@ impl Default for Extras {
             thread: false,
             thread_hours: 72,
             reaction: false,
+            ping_roles: vec![],
         }
     }
 }
@@ -116,6 +122,9 @@ impl Extras {
                 "Winners keep the role {} to {} hours.",
                 ROLE_HOURS.0, ROLE_HOURS.1
             ));
+        }
+        if self.ping_roles.len() > PING_ROLES_MAX {
+            return Some(format!("A giveaway pings at most {PING_ROLES_MAX} roles."));
         }
         if self.thread && !(THREAD_HOURS.0..=THREAD_HOURS.1).contains(&self.thread_hours) {
             return Some(format!(
@@ -2418,6 +2427,13 @@ mod tests {
             ..Extras::default()
         };
         assert!(thread.problem().is_some());
+        let mut ping = Extras {
+            ping_roles: (1..=5).map(r).collect(),
+            ..Extras::default()
+        };
+        assert_eq!(ping.problem(), None);
+        ping.ping_roles.push(r(6));
+        assert!(ping.problem().is_some(), "at most 5 ping roles");
         assert_eq!(code_problem(" Pizza Party ", false), None);
         assert!(code_problem("abcde", false).is_some(), "too short");
         assert!(code_problem(&"a".repeat(51), false).is_some(), "too long");
