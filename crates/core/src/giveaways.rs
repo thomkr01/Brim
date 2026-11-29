@@ -1970,7 +1970,7 @@ mod tests {
     /// a job waiting; a running giveaway never goes.
     #[tokio::test]
     async fn prune_removes_the_oldest_that_nothing_still_needs() {
-        let Some((pool, gid)) = db(9).await else {
+        let Some((pool, gid)) = db(5).await else {
             return;
         };
         clean(&pool, gid).await;

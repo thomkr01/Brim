@@ -755,6 +755,7 @@ fs.mkdirSync(out, { recursive: true });
   await page.locator('button:text-is("Duplicate")').first().click({ timeout: 5000 }).catch(() => failed.push('giveaways: no Duplicate button'));
   if ((await page.inputValue('#gw-length').catch(() => '')) !== '2h') failed.push('giveaways: Duplicate did not copy the length');
   await page.screenshot({ path: `${out}/giveaway_duplicate.png` });
+  await page.click('.modal button:text-is("Cancel")');
   // Show older: 27 ended giveaways, the page shows 25 and the button loads the other 2.
   psql(`insert into giveaways (guild_id, channel_id, prize, created_by, winners, status, ends_at, ended_at) select ${gid}, 1, 'Seeded prize', 1, 1, 'ended', now() - interval '2 days', now() - (n || ' hours')::interval from generate_series(1, 27) n`);
   await page.reload();
@@ -762,7 +763,6 @@ fs.mkdirSync(out, { recursive: true });
   await page.click('button:text-is("Show older")', { timeout: 3000 }).catch(() => failed.push('giveaways: no Show older button'));
   if ((await page.locator('li.card:has-text("Seeded prize")').count()) !== 27) failed.push('giveaways: Show older did not load the other 2 ended giveaways');
   await page.screenshot({ path: `${out}/giveaway_show_older.png` });
-  await page.click('.modal button:text-is("Cancel")');
   psql(`delete from giveaway_plans where guild_id = ${gid}`);
   psql(`delete from giveaways where guild_id = ${gid}`);
   // Forms: a starter opens the editor, a question is changed and added (the pop-up preview gets a
