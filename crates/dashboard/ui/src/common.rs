@@ -762,9 +762,7 @@ pub fn PageTabs(
     // The orange underline slides to the open tab and the content below fades in (transform and opacity only, style.css `.tabs`).
     // The row stays while its tabs switch (main.rs router); a row built new puts its underline in place with no motion.
     let at = StoredValue::new(None::<(f64, f64)>);
-    Effect::new(move |_| {
-        active.track();
-        let go = move |fade: bool| {
+    let go = move |fade: bool| {
             use wasm_bindgen::JsCast;
             let Some(row) = row.try_get_untracked().flatten() else {
                 return;
@@ -775,7 +773,17 @@ pub fn PageTabs(
                 return;
             };
             let on: web_sys::HtmlElement = on.unchecked_into();
-            let (x, w) = (f64::from(on.offset_left()), f64::from(on.offset_width()));
+            // The line is as wide as the tab's text, not its padding.
+            let pad = |side: &str| {
+                web_sys::window()
+                    .and_then(|win| win.get_computed_style(&on).ok().flatten())
+                    .and_then(|cs| cs.get_property_value(side).ok())
+                    .and_then(|v| v.trim_end_matches("px").parse::<f64>().ok())
+                    .unwrap_or(0.0)
+            };
+            let (pl, pr) = (pad("padding-left"), pad("padding-right"));
+            let x = f64::from(on.offset_left()) + pl;
+            let w = (f64::from(on.offset_width()) - pl - pr).max(1.0);
             // A row of many tabs scrolls on a phone: the open tab comes into view.
             let (seen, left) = (f64::from(row.client_width()), f64::from(row.scroll_left()));
             if x < left || x + w > left + seen {
@@ -813,9 +821,28 @@ pub fn PageTabs(
                 }
             }
         };
+
+    Effect::new(move |_| {
+        active.track();
         request_animation_frame(move || go(true));
-        // Fonts can still change the widths a moment after the first draw.
-        set_timeout(move || go(false), Duration::from_millis(400));
+    });
+    // The first measure can come before the font is in, and a font or a window size can change a tab later: measure again then.
+    Effect::new(move |_| {
+        use wasm_bindgen::{closure::Closure, JsCast};
+        let Some(row) = row.get() else { return };
+        let cb = Closure::<dyn Fn()>::new(move || go(false));
+        let Ok(ro) = web_sys::ResizeObserver::new(cb.as_ref().unchecked_ref()) else {
+            return;
+        };
+        ro.observe(&row);
+        let tabs = row.children();
+        for i in 0..tabs.length() {
+            if let Some(t) = tabs.item(i) {
+                ro.observe(&t);
+            }
+        }
+        let keep = StoredValue::new_local((ro, cb));
+        on_cleanup(move || keep.with_value(|(ro, _)| ro.disconnect()));
     });
     view! {
         <div class="tabs" class:ro=move || dim.get().unwrap_or(false) node_ref=row>
