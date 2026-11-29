@@ -993,3 +993,5 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 .ed .q { border-left:4px solid #4e5058; padding-left:var(--space-12); box-decoration-break:clone; -webkit-box-decoration-break:clone; } .ed .li::before { content:"•"; margin-right:.5em; }
 .ed .cb > .mk { height:0; vertical-align:top; } .ed .cb { background:#1e1f22; border-radius:var(--radius-row); font-family:monospace; font-size:.9em; }
 .ed .vemo { display:inline-block; user-select:none; vertical-align:-.25em; } .ed .vemo .i.emo { display:inline-block; width:1.3em; height:1.3em; }
+
+.mcard.marks .ed .mk { width:auto; overflow:visible; opacity:.45; } .mcard.marks .ed .cb > .mk { height:auto; }

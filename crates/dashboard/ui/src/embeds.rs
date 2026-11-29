@@ -1671,9 +1671,10 @@ impl Editor {
             jerr.set(None);
             json_view.set(true);
         };
+        let marks = RwSignal::new(false);
         let message_tab = move || {
             view! {
-                <div class="card mcard" on:keydown=on_key>
+                <div class="card mcard" class:marks=move || marks.get() on:keydown=on_key>
                     <div class="pvtop"><h2>"Message"</h2><span class="sp"></span>
                         <div class="seg" role="group" aria-label="editor view">
                             <button class:on=move || !json_view.get() on:click=move |_| json_view.set(false)>"Visual"</button>
@@ -1696,6 +1697,7 @@ impl Editor {
                             <button class="ghost" title=tip("Link", "k", false) aria-label=tip("Link", "k", false) on:mousedown=|e| { e.prevent_default(); link() }>{crate::icons::icon("link")}</button>
                             {LINES.map(|(l, tip, p)| view! { <button class="ghost" title=tip aria-label=tip on:mousedown=move |e| { e.prevent_default(); line_sel(p) }>{l}</button> }).collect_view()}
                             {crate::msgparts::tool_buttons(parts)}
+                            <button class="ghost" class:on=move || marks.get() title="Show the marks, such as ** for bold" aria-label="Show formatting marks" aria-pressed=move || marks.get().to_string() on:mousedown=move |e| { e.prevent_default(); marks.update(|m| *m = !*m) }>"**"</button>
                         </div>
                         {message_live}
                     }.into_any() }}
