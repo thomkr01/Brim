@@ -128,6 +128,16 @@ jobs:
         env:
           SHA: ${{ github.event.workflow_run.head_sha }}
         run: echo "SHORT=${SHA::7}" >> "$GITHUB_ENV"
+      # The release mark of the one count: a keyed hash of the version, so the count can tell an
+      # official image from a changed build. Empty when the repository has no COUNT_MARK_KEY.
+      - name: Release mark
+        env:
+          KEY: ${{ secrets.COUNT_MARK_KEY }}
+          V: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          m=""
+          [ -n "$KEY" ] && m=$(printf %s "$V" | openssl dgst -sha256 -hmac "$KEY" -r | cut -d' ' -f1)
+          echo "MARK=$m" >> "$GITHUB_ENV"
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         id: build
         with:
@@ -138,6 +148,7 @@ jobs:
           build-args: |
             GIT_SHA=${{ github.event.workflow_run.head_sha }}
             VERSION=${{ github.event.workflow_run.head_branch }}
+            MARK=${{ env.MARK }}
           tags: |
             ghcr.io/thomkr01/brim-${{ matrix.target }}:${{ env.SHORT }}
             ghcr.io/thomkr01/brim-${{ matrix.target }}:${{ github.event.workflow_run.head_branch }}

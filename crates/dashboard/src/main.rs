@@ -5,6 +5,7 @@ mod auth;
 mod botmsgs;
 mod channel_access;
 mod channels;
+mod count;
 mod datareq;
 mod diff;
 mod discord;
@@ -304,6 +305,7 @@ pub fn router(st: AppState, dist: &str) -> Router {
         .merge(msgcats::routes())
         .merge(botmsgs::routes())
         .merge(stats::routes())
+        .merge(count::routes())
         .merge(update::routes())
         .merge(mcp::routes())
         .merge(profile::routes())
@@ -413,6 +415,7 @@ async fn main() -> anyhow::Result<()> {
     });
     tokio::spawn(msgrules::runner(st.clone()));
     tokio::spawn(feedfollow::run(st.clone()));
+    tokio::spawn(count::run(st.clone()));
     if let Err(e) = st.discord.load_emojis().await {
         tracing::warn!(?e, "custom emojis not loaded, using Unicode fallbacks");
     }

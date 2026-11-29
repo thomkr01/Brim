@@ -5,4 +5,5 @@
 *.sql.gz
 *.sql.gz.age
 __pycache__/
+tools/count-worker/node_modules/
 graphify-out/

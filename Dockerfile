@@ -53,6 +53,10 @@ ARG VERSION=
 LABEL org.opencontainers.image.version=$VERSION
 
 FROM base AS bot
+# The release and its mark, sent with the counts (`brim_core::count`). Set only by the Images workflow.
+ARG VERSION=
+ARG MARK=
+ENV BRIM_VERSION=$VERSION BRIM_MARK=$MARK
 COPY --from=builder /src/target/release/brim /usr/local/bin/brim
 CMD ["brim"]
 

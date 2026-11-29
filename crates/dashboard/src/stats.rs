@@ -221,6 +221,7 @@ async fn server(
     counts(
         &st,
         Some(guild),
+        false,
         range_of(&q),
         Pick::of(q.kind.as_deref(), q.feature.as_deref()),
     )
@@ -293,6 +294,7 @@ async fn owner(State(st): State<AppState>, s: Sess, Query(q): Query<Q>) -> Res {
         let mut out = counts(
             &st,
             q.guild,
+            false,
             range_of(&q),
             Pick::of(q.kind.as_deref(), q.feature.as_deref()),
         )
@@ -309,6 +311,9 @@ async fn owner(State(st): State<AppState>, s: Sess, Query(q): Query<Q>) -> Res {
 struct OwnerAsk {
     /// One server as its staff see it; none is all servers.
     guild: Option<i64>,
+    /// All servers of the other copies (migration 4110) instead of this copy and the verified ones.
+    #[serde(default)]
+    other: bool,
     cards: Vec<Card>,
 }
 
@@ -317,16 +322,21 @@ struct OwnerAsk {
 /// answer comes from the same one-minute cache as `/api/stats`.
 async fn owner_batch(State(st): State<AppState>, s: Sess, Json(ask): Json<OwnerAsk>) -> Res {
     only_bot_owner(&st, &s).await?;
+    // The other copies have no servers of this copy to pick from.
+    let other = ask.other && ask.guild.is_none();
     if ask.cards.len() > BATCH {
         return Err(ApiError::BadRequest("too many cards in one call".into()));
     }
     let mut out = Vec::with_capacity(ask.cards.len());
     for c in &ask.cards {
         let range = c.range.as_deref().unwrap_or("30d");
-        let key = format!("card/{range}/{:?}/{:?}/{:?}", ask.guild, c.kind, c.feature);
+        let key = format!(
+            "card/{range}/{:?}/{other}/{:?}/{:?}",
+            ask.guild, c.kind, c.feature
+        );
         let pick = Pick::of(c.kind.as_deref(), c.feature.as_deref());
         out.push(
-            match cached(key, counts(&st, ask.guild, range, pick)).await {
+            match cached(key, counts(&st, ask.guild, other, range, pick)).await {
                 Ok(v) => v,
                 Err(ApiError::BadRequest(m)) => json!({ "error": m }),
                 Err(e) => return Err(e),
@@ -335,7 +345,7 @@ async fn owner_batch(State(st): State<AppState>, s: Sess, Json(ask): Json<OwnerA
     }
     // Folded days only: a kind first counted today shows from tomorrow, which keeps this one
     // small read off the per-server table of every server.
-    let ever = cached(format!("ever/{:?}", ask.guild), async {
+    let ever = cached(format!("ever/{:?}/{other}", ask.guild), async {
         let kinds: Vec<String> = match ask.guild {
             Some(g) => {
                 sqlx::query_scalar(
@@ -346,25 +356,32 @@ async fn owner_batch(State(st): State<AppState>, s: Sess, Json(ask): Json<OwnerA
                 .await?
             }
             None => {
-                sqlx::query_scalar("select distinct kind from stat_daily_all order by 1")
-                    .fetch_all(&st.db)
-                    .await?
+                sqlx::query_scalar(
+                    "select kind from stat_daily_all where not $1
+                     union select kind from count_mirror where grp = $2 order by 1",
+                )
+                .bind(other)
+                .bind(grp(other))
+                .fetch_all(&st.db)
+                .await?
             }
         };
         Ok(json!(kinds))
     })
     .await?;
     let top = match ask.guild {
-        None => Some(cached("top/30d".into(), top(&st, "30d")).await?),
-        Some(_) => None,
+        None if !other => Some(cached("top/30d".into(), top(&st, "30d")).await?),
+        _ => None,
     };
     Ok(Json(json!({ "cards": out, "ever": ever, "top": top })))
 }
 
-/// The counts of one server (`Some`) or of all servers (`None`) over a range.
+/// The counts of one server (`Some`) or of all servers (`None`) over a range. For all servers,
+/// `other` reads the other copies instead of this copy and the verified ones (migration 4110).
 async fn counts(
     st: &AppState,
     guild: Option<i64>,
+    other: bool,
     range: &str,
     pick: Pick<'_>,
 ) -> Result<serde_json::Value, ApiError> {
@@ -393,9 +410,14 @@ async fn counts(
                     .await?
             }
             None => {
-                sqlx::query_scalar("select min(day) from stat_daily_all")
-                    .fetch_one(&st.db)
-                    .await?
+                sqlx::query_scalar(
+                    "select min(day) from (select day from stat_daily_all where not $1
+                     union all select day from count_mirror where grp = $2) t",
+                )
+                .bind(other)
+                .bind(grp(other))
+                .fetch_one(&st.db)
+                .await?
             }
         }
     } else {
@@ -410,7 +432,10 @@ async fn counts(
             .unwrap()
             .and_utc();
         let start = top - Duration::hours(n as i64 - 1);
-        let hours: Vec<(DateTime<Utc>, String, String, i64)> = if let Some(g) = guild {
+        let hours: Vec<(DateTime<Utc>, String, String, i64)> = if other && guild.is_none() {
+            // The other copies send whole days only.
+            vec![]
+        } else if let Some(g) = guild {
             sqlx::query_as(
                 "select date_trunc('hour', at), kind, feature, sum(n)::bigint from stat_events
                  where guild_id = $1 and at >= $2 and kind <> all($3) and ($4::text is null or kind = $4)
@@ -447,7 +472,15 @@ async fn counts(
         let lv = if pick.kind.is_some() || pick.feature.is_some() {
             vec![]
         } else {
-            days(st, guild, today - Duration::days(1), true, Pick::default()).await?
+            days(
+                st,
+                guild,
+                other,
+                today - Duration::days(1),
+                true,
+                Pick::default(),
+            )
+            .await?
         };
         rows.extend(lv.into_iter().map(|(day, k, f, c)| {
             (
@@ -475,7 +508,7 @@ async fn counts(
         return Ok(out);
     }
     let from = first_day(step, n, today);
-    let rows = days(st, guild, from, false, pick)
+    let rows = days(st, guild, other, from, false, pick)
         .await?
         .into_iter()
         .filter_map(|(day, k, f, c)| day_bar(step, n, today, day).map(|i| (i, k, f, c)))
@@ -486,10 +519,11 @@ async fn counts(
 
 /// Daily counts from `from` on, oldest day first: `(day, kind, feature, n)`. `levels_only` reads
 /// just the levels. For all servers: the owner totals, plus the days the hourly fold has not
-/// added yet (`stat_folded`).
+/// added yet (`stat_folded`), plus the verified copies; or, with `other`, only the other copies.
 async fn days(
     st: &AppState,
     guild: Option<i64>,
+    other: bool,
     from: NaiveDate,
     levels_only: bool,
     pick: Pick<'_>,
@@ -516,10 +550,12 @@ async fn days(
         None => {
             sqlx::query_as(
                 "select day, kind, feature, sum(n)::bigint from (
-                     select day, kind, feature, n from stat_daily_all where day >= $1
+                     select day, kind, feature, n from stat_daily_all where day >= $1 and not $6
                      union all
                      select d.day, d.kind, d.feature, d.n from stat_daily d, stat_folded f
-                     where d.day >= $1 and d.day > f.day) t
+                     where d.day >= $1 and d.day > f.day and not $6
+                     union all
+                     select day, kind, feature, n from count_mirror where day >= $1 and grp = $7) t
                  where (not $2 or kind = any($3)) and ($4::text is null or kind = $4)
                    and ($5::text is null or feature = $5)
                  group by day, kind, feature order by day",
@@ -529,6 +565,8 @@ async fn days(
             .bind(&levels)
             .bind(pick.kind)
             .bind(pick.feature)
+            .bind(other)
+            .bind(grp(other))
             .fetch_all(&st.db)
             .await?
         }
@@ -598,7 +636,7 @@ async fn batch(
     for c in &ask.cards {
         let range = c.range.as_deref().unwrap_or("30d");
         let pick = Pick::of(c.kind.as_deref(), c.feature.as_deref());
-        out.push(match counts(&st, Some(guild), range, pick).await {
+        out.push(match counts(&st, Some(guild), false, range, pick).await {
             Ok(v) => v,
             Err(ApiError::BadRequest(m)) => json!({ "error": m }),
             Err(e) => return Err(e),
@@ -653,6 +691,15 @@ async fn owner_save_layout(
 async fn owner_reset_layout(State(st): State<AppState>, s: Sess) -> Res {
     only_bot_owner(&st, &s).await?;
     drop_layout(&st, 0).await
+}
+
+/// The group of `count_mirror` a view of all servers reads.
+fn grp(other: bool) -> &'static str {
+    if other {
+        "other"
+    } else {
+        "verified"
+    }
 }
 
 async fn only_bot_owner(st: &AppState, s: &Sess) -> Result<(), ApiError> {

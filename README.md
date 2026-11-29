@@ -29,6 +29,10 @@
 - **Bot profile and status**: the server owner and Extra Owners can give Brim its own nickname, bio, avatar and banner in that server, and the bot owner can set its global status and activity, all on the Bot Profile page.
 - **AI connector (MCP) (optional)**: lets the bot owner ask an AI client about cases, settings and logs. With a token made on the dashboard, the AI client can also propose changes, which run only after the owner confirms a code the bot sends by DM. See [DEPLOY.md](DEPLOY.md).
 
+## What Brim sends
+
+Once a day, Brim sends its counts to the Brim owner: how many bans, raids, giveaways and so on happened each day, and how many servers and members it has. It never sends a server, member, staff or bot ID, any text, or any detail. This is built in and always on. The bot owner sees exactly what was last sent on the Bot statistics page, in the Sharing tab. The code is `crates/bot/src/count_send.rs`; [PRIVACY.md](PRIVACY.md) lists what is sent.
+
 ## Installation
 
 You need Docker with the Compose plugin and a Discord application.

@@ -191,6 +191,9 @@ pub async fn set_dashboard_role(pool: &PgPool, pw: &str) -> Result<()> {
         // The stats counts (migration 4100): read only. Its staff actions count through the
         // `mod_actions` trigger, its server purge through `purge_guild`, both as the owner.
         "REVOKE INSERT, UPDATE, DELETE ON stat_events, stat_daily, stat_daily_all, stat_folded, stat_servers_ever, stat_members, stat_backfill FROM brim_dashboard",
+        // This copy's install row and sent days (migration 4110): only the bot writes them. The
+        // install secret is in the schema `count_private`, which this role cannot use.
+        "REVOKE INSERT, UPDATE, DELETE ON count_install, count_sent FROM brim_dashboard",
         // Only the bot counts wrong giveaway entry codes.
         "REVOKE INSERT, UPDATE, DELETE ON giveaway_code_tries FROM brim_dashboard",
         // Members' stored names and avatars (migration 4044): it only counts them for a data
@@ -491,6 +494,10 @@ mod tests {
             "DELETE FROM stat_backfill WHERE false",
             "SELECT stat_add(1, 'x', 'x', 1, NULL) WHERE false",
             "INSERT INTO mod_actions (guild_id, mod_id, kind, source, feature) SELECT 1, 1, 'x', 'x', 'x' WHERE false",
+            // The install secret signs this copy's sends (migration 4110).
+            "SELECT secret FROM count_private.install_secret",
+            "UPDATE count_install SET last_body = NULL WHERE false",
+            "DELETE FROM count_sent WHERE false",
         ] {
             let e = sqlx::query(sql).execute(&dash).await.expect_err(sql);
             // Refused for the right, not for a mistake in the statement.
@@ -526,6 +533,9 @@ mod tests {
             "INSERT INTO mod_actions (guild_id, mod_id, kind, source, target_id, case_no) VALUES ($1, 8, 'case_edit', 'dashboard', 7, 1) ON CONFLICT DO NOTHING",
             "INSERT INTO raider_evidence (user_id, source_guild, source_owner, kind, ref) VALUES (7, $1, 8, 'report', 'role test') ON CONFLICT DO NOTHING",
             "DELETE FROM cases WHERE guild_id = $1 AND case_no = 0",
+            "SELECT id, last_sent_at, last_body FROM count_install WHERE $1 > 0",
+            "INSERT INTO count_mirror SELECT * FROM count_mirror WHERE $1 < 0",
+            "INSERT INTO count_pull (after) SELECT 'x' WHERE $1 < 0",
         ] {
             let done = sqlx::query(sql).bind(gid).execute(&mut *conn).await;
             assert!(done.is_ok(), "{sql}: {done:?}");

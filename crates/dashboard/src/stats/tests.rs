@@ -581,3 +581,51 @@ async fn layout_batch_and_cause_filter() {
     );
     brim_core::db::purge_guild(&st.db, other).await.unwrap();
 }
+
+/// The other copies (migration 4110): the verified ones add to this copy's totals, the other
+/// ones are a view of their own and never mix in.
+#[tokio::test]
+async fn verified_and_other_copies_stay_apart() {
+    let Some((st, _s, _g)) = crate::api::g3_handler_tests::setup(20_410_000_000).await else {
+        return;
+    };
+    let day = Utc::now().date_naive() - Duration::days(2);
+    let f = format!("zz_copy_{}", std::process::id());
+    sqlx::query("delete from count_mirror where feature like 'zz_copy_%'")
+        .execute(&st.db)
+        .await
+        .unwrap();
+    for (grp, n) in [("verified", 4), ("other", 11)] {
+        sqlx::query(
+            "insert into count_mirror (grp, day, kind, feature, n, servers) values ($1, $2, 'ban', $3, $4, 1)",
+        )
+        .bind(grp)
+        .bind(day)
+        .bind(&f)
+        .bind(n)
+        .execute(&st.db)
+        .await
+        .unwrap();
+    }
+    let read = |other: bool| {
+        let (st, f) = (st.clone(), f.clone());
+        async move {
+            let v = counts(&st, None, other, "30d", Pick::of(Some("ban"), None))
+                .await
+                .unwrap();
+            v["kinds"][f.as_str()]["total"].as_i64()
+        }
+    };
+    assert_eq!(read(false).await, Some(4));
+    assert_eq!(read(true).await, Some(11));
+    // One server's counts never hold another copy's numbers.
+    let v = counts(&st, Some(20_410_000_000), true, "30d", Pick::default())
+        .await
+        .unwrap();
+    assert!(!v.to_string().contains(&f));
+    sqlx::query("delete from count_mirror where feature = $1")
+        .bind(&f)
+        .execute(&st.db)
+        .await
+        .unwrap();
+}

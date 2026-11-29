@@ -166,6 +166,31 @@ git pull && docker compose pull && docker compose up -d && docker image prune -f
 docker compose ps
 ```
 
+### Shared counts
+
+Every copy of Brim sends its daily counts to one count of the Brim owner, built in and always on (README, "What Brim sends"). Copies on a machine that holds the owner's host key are **verified**; all others are **other copies**. The two are kept and shown apart. Nothing is needed on a copy. The steps below are for the owner, once.
+
+The count lives in a Cloudflare Worker with a D1 database (`tools/count-worker`), both on the free plan. In the Cloudflare dashboard:
+
+1. Workers & Pages: give the account a `workers.dev` name that names the project, not a person. It is part of the address in the code.
+2. Storage & Databases > D1: make a database. In its Console, paste `tools/count-worker/schema.sql` and run it.
+3. Workers & Pages > Create > Worker: paste `tools/count-worker/worker.js` and deploy. Under Settings > Bindings, add the database as `DB`.
+4. Make three keys on the server: `for k in owner mark host; do echo "$k $(openssl rand -hex 32)"; done`.
+5. Under the Worker's Settings > Variables and Secrets, add three secrets: `OWNER_KEY` (the owner key), `MARK_KEY` (the mark key) and `HOST_KEYS` as `{"main server": "<the host key>"}`.
+6. In the GitHub repository settings, add the mark key as the Actions secret `COUNT_MARK_KEY`. Release images then carry the release mark.
+
+On the owner's server (the Update button does not change `.env` or `docker-compose.yml`):
+
+```bash
+sudo mkdir -p /etc/brim-count && printf '%s\n' '<the host key>' | sudo tee /etc/brim-count/host.key >/dev/null && sudo chmod 600 /etc/brim-count/host.key
+cd ~/brim && printf '\nCOUNT_OWNER_KEY=%s\n' '<the owner key>' >> .env
+git pull && docker compose pull && docker compose up -d && docker image prune -f
+```
+
+Every copy on that server reads `/etc/brim-count/host.key` and is verified. Only the copy with `COUNT_OWNER_KEY` shows the one count and the list of copies (Bot statistics, tabs Verified copies, Other copies and Sharing). On any other machine `/etc/brim-count` is an empty folder that Docker makes, and the copy sends as an other copy. Keep the host key secret: anyone with it can send as a verified copy. If it leaks, make a new one and replace it in both places.
+
+Tests of the Worker: `cd tools/count-worker && npm ci && npm test`.
+
 ### Emojis
 
 The icons in `assets/icons` are the bot's custom emojis. After a change to them, upload them as application emojis (they get new ids, so restart the bot right after: the Update button does it). The upload needs `DISCORD_TOKEN` and `DISCORD_CLIENT_ID` in `.env`. It draws the PNGs with Playwright's own Docker image (Node and Chromium inside). The image stays on the server, so a later upload downloads nothing. On the server, from `~/brim`:
