@@ -274,10 +274,9 @@ pub fn chip(tok: &str) -> String {
     esc(tok)
 }
 
-/// Text as the editor shows it: escaped, with variables, time tags and custom emojis as chips.
-pub fn chips(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut i = 0;
+/// The text cut into plain stretches and the tokens (variables, times, emojis) between them.
+fn split(s: &str) -> Vec<(&str, bool)> {
+    let (mut out, mut from, mut i) = (Vec::new(), 0, 0);
     while let Some(c) = s[i..].chars().next() {
         let t = &s[i..];
         let len = match c {
@@ -287,14 +286,45 @@ pub fn chips(s: &str) -> String {
         };
         match len {
             Some(l) => {
-                out.push_str(&chip(&t[..l]));
+                if from < i {
+                    out.push((&s[from..i], false));
+                }
+                out.push((&t[..l], true));
                 i += l;
+                from = i;
             }
-            None => {
-                out.push_str(&esc(&c.to_string()));
-                i += c.len_utf8();
-            }
+            None => i += c.len_utf8(),
         }
+    }
+    if from < s.len() {
+        out.push((&s[from..], false));
+    }
+    out
+}
+
+/// Text as the editor shows it: escaped, with variables, time tags and custom emojis as chips.
+pub fn chips(s: &str) -> String {
+    split(s)
+        .into_iter()
+        .map(|(t, tok)| if tok { chip(t) } else { esc(t) })
+        .collect()
+}
+
+/// `chips` for a box that renders markdown: bold, italic and the rest are drawn too (`md::styled`),
+/// with the marks kept in the text. A chip goes in as U+0001 and its number while the marks are found.
+pub fn chips_md(s: &str) -> String {
+    let (mut plain, mut stash) = (String::new(), Vec::new());
+    for (t, tok) in split(s) {
+        if tok {
+            plain.push_str(&format!("\u{1}{}\u{1}", stash.len()));
+            stash.push(chip(t));
+        } else {
+            plain.push_str(&esc(&t.replace('\u{1}', "")));
+        }
+    }
+    let mut out = crate::md::styled(&plain);
+    for (k, h) in stash.iter().enumerate() {
+        out = out.replace(&format!("\u{1}{k}\u{1}"), h);
     }
     out
 }
@@ -437,6 +467,28 @@ fn insert(html: &str, brace: bool) {
         exec("delete", "");
     } else {
         exec("insertHTML", html);
+        if html.contains("data-tok") {
+            after_chip();
+        }
+    }
+}
+
+/// A browser may leave the caret before a chip that was just put in at the end of the text: the
+/// next thing typed would land before it. The caret goes after the chip.
+fn after_chip() {
+    let Some(sel) = window().get_selection().ok().flatten() else { return };
+    let Some(at) = sel.anchor_node() else { return };
+    let len = at.text_content().map_or(0, |t| t.encode_utf16().count() as u32);
+    if at.node_type() != web_sys::Node::TEXT_NODE || sel.anchor_offset() != len {
+        return;
+    }
+    if let Some(chip) = at.next_sibling().filter(|n| n.dyn_ref::<web_sys::Element>().is_some_and(|e| e.has_attribute("data-tok"))) {
+        if let Ok(r) = document().create_range() {
+            let _ = r.set_start_after(&chip);
+            r.collapse_with_to_start(true);
+            let _ = sel.remove_all_ranges();
+            let _ = sel.add_range(&r);
+        }
     }
 }
 

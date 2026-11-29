@@ -7,37 +7,129 @@ pub fn esc(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// Turns `mk`text`mk` pairs into `<tag>`; an unmatched marker stays as text.
-fn pairs(s: &str, mk: &str, tag: &str) -> String {
-    let (mut out, mut rest) = (String::new(), s);
-    while let Some(a) = rest.find(mk) {
-        let after = &rest[a + mk.len()..];
-        let Some(b) = after.find(mk).filter(|&b| b > 0) else {
-            break;
-        };
-        out += &format!(
-            "{}<{tag}>{}</{}>",
-            &rest[..a],
-            &after[..b],
-            tag.split(' ').next().unwrap_or(tag)
-        );
-        rest = &after[b + mk.len()..];
-    }
-    out + rest
+/// A letter or digit: next to one, an underscore mark is part of a word (`snake_case`), not emphasis.
+fn word(c: char) -> bool {
+    c.is_alphanumeric()
 }
 
-// shortcut: no nesting rules (`***x***`, `snake_case` italics); swap in a real parser if previews look wrong.
-fn emph(s: &str) -> String {
-    [
-        ("**", "b"),
-        ("__", "u"),
-        ("~~", "s"),
-        ("||", "span class=\"spoiler\""),
-        ("*", "i"),
-        ("_", "i"),
-    ]
-    .iter()
-    .fold(s.to_string(), |s, (mk, tag)| pairs(&s, mk, tag))
+/// Where the marks of the editor go while `emph` runs: a mark becomes a number in a placeholder, so
+/// a later pass cannot read it as text. `styled` turns the placeholders into `<span class="mk">`.
+type Marks = Vec<String>;
+
+fn mark(marks: &mut Option<&mut Marks>, mk: &str) -> String {
+    match marks {
+        Some(m) => {
+            m.push(mk.to_string());
+            format!("\u{2}{}\u{3}", m.len() - 1)
+        }
+        None => String::new(),
+    }
+}
+
+/// Turns `mk`text`mk` pairs into `<tag>`; a mark that has no partner stays as text. As in Discord, an
+/// opening mark is followed by a non-space and a closing one follows a non-space, and an underscore
+/// mark does not start or end inside a word. With `marks` the marks stay, inside the tag.
+fn pairs(s: &str, mk: &str, tag: &str, mut marks: Option<&mut Marks>) -> String {
+    let under = mk.starts_with('_');
+    let close_tag = tag.split(' ').next().unwrap_or(tag);
+    let (mut out, mut i) = (String::new(), 0);
+    while let Some(r) = s[i..].find(mk) {
+        let a = i + r;
+        let after = &s[a + mk.len()..];
+        // A single mark that touches another one of its kind (`__`, `**`) is part of that longer mark.
+        let one = mk.len() == 1;
+        let same = |c: Option<char>| one && c == mk.chars().next();
+        let opens = after.chars().next().is_some_and(|c| !c.is_whitespace())
+            && !(under && s[..a].chars().next_back().is_some_and(word))
+            && !same(after.chars().next())
+            && !same(s[..a].chars().next_back());
+        let mut from = 0;
+        let mut found = None;
+        while opens {
+            let Some(r) = after[from..].find(mk) else { break };
+            let b = from + r;
+            let ends = after[b + mk.len()..].chars().next();
+            if b > 0
+                && after[..b].chars().next_back().is_some_and(|c| !c.is_whitespace())
+                && !(under && ends.is_some_and(word))
+                && !same(ends)
+                && !same(after[..b].chars().next_back())
+            {
+                found = Some(b);
+                break;
+            }
+            from = b + 1;
+        }
+        match found {
+            Some(b) => {
+                let (o, c) = (mark(&mut marks, mk), mark(&mut marks, mk));
+                out += &format!("{}<{tag}>{o}{}{c}</{close_tag}>", &s[i..a], &after[..b]);
+                i = a + mk.len() + b + mk.len();
+            }
+            None => {
+                out += &s[i..a + mk.len()];
+                i = a + mk.len();
+            }
+        }
+    }
+    out + &s[i..]
+}
+
+fn emph(s: &str, mut marks: Option<&mut Marks>) -> String {
+    let spoiler = if marks.is_some() { "span class=\"spl\"" } else { "span class=\"spoiler\"" };
+    [("**", "b"), ("__", "u"), ("~~", "s"), ("||", spoiler), ("*", "i"), ("_", "i")]
+        .iter()
+        .fold(s.to_string(), |s, (mk, tag)| pairs(&s, mk, tag, marks.as_deref_mut()))
+}
+
+/// A text box's text as it is drawn while it is edited: the same pairs as `inline` finds, with the
+/// marks kept (`<span class="mk">`, which the style collapses unless the caret is in the part) and
+/// code spans and links in place. `s` must already be escaped; U+0001 stands for a chip put in by
+/// the caller. The text of the result is the text that went in, so the editor can read it back.
+pub fn styled(s: &str) -> String {
+    let s: String = s.chars().filter(|c| !matches!(c, '\u{2}' | '\u{3}' | '\u{4}')).collect();
+    let (mut marks, mut kept) = (Marks::new(), Vec::<String>::new());
+    let (mut out, mut rest) = (String::new(), s.as_str());
+    while let Some(i) = rest.find(['`', '[']) {
+        let t = &rest[i..];
+        let hit = if let Some(c) = t.strip_prefix('`') {
+            c.find('`').filter(|&n| n > 0).map(|n| {
+                let (o, e) = (mark(&mut Some(&mut marks), "`"), mark(&mut Some(&mut marks), "`"));
+                (n + 2, format!("<code>{o}{}{e}</code>", &c[..n]))
+            })
+        } else {
+            t.find("](")
+                .and_then(|m| t[m + 2..].find(')').map(|e| (m, &t[m + 2..m + 2 + e])))
+                .filter(|(m, u)| !t[1..*m].contains('[') && (u.starts_with("https://") || u.starts_with("http://")))
+                .map(|(m, u)| {
+                    let o = mark(&mut Some(&mut marks), "[");
+                    let inner = emph(&t[1..m], Some(&mut marks));
+                    let e = mark(&mut Some(&mut marks), &format!("]({u})"));
+                    (m + 3 + u.len(), format!("<span class=\"lnk\">{o}{inner}{e}</span>"))
+                })
+        };
+        out += &rest[..i];
+        match hit {
+            Some((n, html)) => {
+                out += &format!("\u{4}{}\u{4}", kept.len());
+                kept.push(html);
+                rest = &t[n..];
+            }
+            None => {
+                out += &t[..1];
+                rest = &t[1..];
+            }
+        }
+    }
+    let mut out = emph(&(out + rest), Some(&mut marks));
+    for (k, h) in kept.iter().enumerate() {
+        out = out.replace(&format!("\u{4}{k}\u{4}"), h);
+    }
+    // Marks last: a kept part holds placeholders too. Highest number first, so `1` never eats `12`.
+    for (k, m) in marks.iter().enumerate().rev() {
+        out = out.replace(&format!("\u{2}{k}\u{3}"), &format!("<span class=\"mk\">{m}</span>"));
+    }
+    out
 }
 
 /// Discord's inline markdown as HTML; `s` must already be escaped.
@@ -98,7 +190,7 @@ pub fn inline(s: &str) -> String {
                         m + 3 + u.len(),
                         format!(
                             "<a href=\"{href}\" target=\"_blank\" rel=\"noopener\">{}</a>",
-                            emph(&t[1..m])
+                            emph(&t[1..m], None)
                         ),
                     )
                 })
@@ -116,7 +208,7 @@ pub fn inline(s: &str) -> String {
             }
         }
     }
-    let mut out = emph(&(out + rest));
+    let mut out = emph(&(out + rest), None);
     for (k, h) in kept.iter().enumerate() {
         out = out.replace(&format!("\u{1}{k}\u{1}"), h);
     }
@@ -270,6 +362,54 @@ mod tests {
         let h = md(&word);
         assert!(!h.contains("<em>") && !h.contains("{e:"), "{h}");
         assert_eq!(h.matches("class=\"i emo\"").count(), 8, "{h}");
+    }
+
+    /// The text of drawn HTML: tags removed.
+    fn text_of(h: &str) -> String {
+        let (mut out, mut tag) = (String::new(), false);
+        for c in h.chars() {
+            match c {
+                '<' => tag = true,
+                '>' => tag = false,
+                _ if !tag => out.push(c),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn underscores_inside_a_word_are_not_emphasis() {
+        assert_eq!(inline("snake_case_name and _it_"), "snake_case_name and <i>it</i>");
+        assert_eq!(inline("__init__ a__b__c"), "<u>init</u> a__b__c");
+        assert_eq!(inline("a*b*c"), "a<i>b</i>c");
+    }
+
+    #[test]
+    fn a_mark_next_to_a_space_is_text() {
+        assert_eq!(inline("** x ** and * y *"), "** x ** and * y *");
+        assert_eq!(inline("**x** **"), "<b>x</b> **");
+    }
+
+    #[test]
+    fn the_editor_draws_marks_and_keeps_the_text() {
+        for t in [
+            "a **bold** b",
+            "**a *b* c**",
+            "x_y_z _it_ ~~s~~ ||p||",
+            "`**code**` and [a **b**](https://e.com/x_y_z)",
+            "**open and `code",
+            "&lt;script&gt; **&amp;**",
+            "**\u{1}0\u{1}**",
+        ] {
+            assert_eq!(text_of(&styled(t)), t, "{t}");
+        }
+        let h = styled("a **bold** b");
+        assert_eq!(h, "a <b><span class=\"mk\">**</span>bold<span class=\"mk\">**</span></b> b");
+        // Inside a code span nothing is drawn further.
+        assert!(!styled("`**x**`").contains("<b>"));
+        // A typed placeholder character cannot forge a mark.
+        assert!(!styled("\u{2}0\u{3}").contains("mk"));
     }
 
     #[test]

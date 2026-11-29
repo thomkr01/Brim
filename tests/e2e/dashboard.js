@@ -117,6 +117,21 @@ fs.mkdirSync(out, { recursive: true });
   if ((await title.innerText()) !== '**Hello**') failed.push(`embeds: Ctrl+B did not bold (${await title.innerText()})`);
   await page.locator('.live .ed[aria-label="Description"]').click();
   await page.keyboard.type('Welcome to the **server**!\n> Read the *rules* first\n- be __nice__\n||secret|| and `code`');
+  // The box draws the formatting as it is typed: bold is bold, its marks are collapsed unless the caret is in
+  // that part, and a word with underscores is not italic. A `/` is typed into the box, not the search.
+  const mid = page.locator('.live .ed[aria-label="Description"]');
+  await page.keyboard.type(' snake_case_word https://e.com/a');
+  if (!(await mid.locator('b', { hasText: 'server' }).count())) failed.push('embeds: **server** is not drawn bold');
+  if (await mid.locator('i', { hasText: 'case' }).count()) failed.push('embeds: snake_case_word drawn italic');
+  if (!(await mid.evaluate((e) => e.textContent.endsWith('https://e.com/a')))) failed.push('embeds: a typed / did not stay in the box');
+  const markW = await mid.locator('.mk').first().evaluate((e) => e.getBoundingClientRect().width);
+  if (markW !== 0) failed.push(`embeds: a mark is not collapsed away from the caret (${markW}px)`);
+  // Typed into the middle of a bold word, the text and the caret stay where they are.
+  await page.keyboard.press('Control+Home');
+  for (let i = 0; i < 'Welcome to the **se'.length; i++) await page.keyboard.press('ArrowRight');
+  await page.keyboard.type('X');
+  if (!(await mid.evaluate((e) => e.textContent.includes('**seXrver**')))) failed.push(`embeds: typing inside bold went wrong (${await mid.evaluate((e) => e.textContent.slice(0, 40))})`);
+  await page.keyboard.press('Backspace');
   // Two inline fields share a row, as in Discord.
   for (const [n, v] of [['One', 'first'], ['Two', 'second']]) {
     await page.click('.live button.add:has-text("Add field")');

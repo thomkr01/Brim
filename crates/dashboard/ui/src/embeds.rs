@@ -2,7 +2,7 @@
 //! A message is text, up to 10 embeds and up to 5 rows of link buttons or select menus; it is typed
 //! on the message itself, the bot posts it and later edits it in place.
 use crate::common::*;
-use crate::msgparts::{chips, Dest, Parts, Sub};
+use crate::msgparts::{chips, chips_md, Dest, Parts, Sub};
 use leptos::{ev, portal::Portal, prelude::*, task::spawn_local};
 use serde_json::{json, Value};
 use wasm_bindgen::JsCast;
@@ -387,6 +387,204 @@ fn cursor_to_end(e: &web_sys::Element) {
     }
 }
 
+/// How many characters a node adds to the box's text (what `serialize` reads): a chip its token, a
+/// line break one.
+fn units(n: &web_sys::Node) -> usize {
+    if n.node_type() == web_sys::Node::TEXT_NODE {
+        return n.text_content().map_or(0, |t| t.chars().count());
+    }
+    let Some(e) = n.dyn_ref::<web_sys::Element>() else {
+        return 0;
+    };
+    if let Some(t) = e.get_attribute("data-tok") {
+        return t.chars().count();
+    }
+    if e.tag_name() == "BR" {
+        return 1;
+    }
+    let (mut sum, mut c) = (0, n.first_child());
+    while let Some(k) = c {
+        sum += units(&k);
+        c = k.next_sibling();
+    }
+    sum
+}
+
+/// The caret as a character count from the start of the box's text, None when it is not in the box.
+fn caret_pos(root: &web_sys::Element) -> Option<usize> {
+    let sel = window().get_selection().ok().flatten()?;
+    let at = sel.anchor_node()?;
+    if !root.contains(Some(&at)) {
+        return None;
+    }
+    let off = sel.anchor_offset();
+    let mut n = at.clone();
+    let mut acc = if n.node_type() == web_sys::Node::TEXT_NODE {
+        // The offset counts UTF-16 units; the box's text counts characters.
+        let t: Vec<u16> = n.text_content().unwrap_or_default().encode_utf16().collect();
+        String::from_utf16_lossy(&t[..(off as usize).min(t.len())]).chars().count()
+    } else {
+        let (mut sum, mut c) = (0, n.first_child());
+        for _ in 0..off {
+            let Some(k) = c else { break };
+            sum += units(&k);
+            c = k.next_sibling();
+        }
+        sum
+    };
+    // Add everything before this node, going up to the box.
+    while !n.is_same_node(Some(root.as_ref())) {
+        let mut p = n.previous_sibling();
+        while let Some(k) = p {
+            acc += units(&k);
+            p = k.previous_sibling();
+        }
+        n = n.parent_node()?;
+    }
+    Some(acc)
+}
+
+/// Puts the caret `rem` characters into the box's text (after a redraw).
+fn set_caret(root: &web_sys::Element, mut rem: usize) {
+    fn walk(node: &web_sys::Node, rem: &mut usize) -> Option<(web_sys::Node, u32)> {
+        let (mut c, mut i) = (node.first_child(), 0u32);
+        while let Some(k) = c {
+            if k.node_type() == web_sys::Node::TEXT_NODE {
+                let t = k.text_content().unwrap_or_default();
+                let n = t.chars().count();
+                if *rem <= n {
+                    let cut: String = t.chars().take(*rem).collect();
+                    return Some((k, cut.encode_utf16().count() as u32));
+                }
+                *rem -= n;
+            } else if k.dyn_ref::<web_sys::Element>().is_some_and(|e| {
+                e.has_attribute("data-tok") || e.tag_name() == "BR"
+            }) {
+                let n = units(&k);
+                if *rem < n {
+                    return Some((node.clone(), i));
+                }
+                *rem -= n;
+            } else if let Some(r) = walk(&k, rem) {
+                return Some(r);
+            }
+            c = k.next_sibling();
+            i += 1;
+        }
+        None
+    }
+    let (n, o) = walk(root, &mut rem).unwrap_or_else(|| {
+        let n = root.child_nodes().length();
+        (root.clone().into(), n)
+    });
+    let (n, o) = off_mark(n, o);
+    if let (Ok(r), Some(sel)) = (document().create_range(), window().get_selection().ok().flatten()) {
+        let _ = r.set_start(&n, o);
+        r.collapse_with_to_start(true);
+        let _ = sel.remove_all_ranges();
+        let _ = sel.add_range(&r);
+    }
+}
+
+/// A caret at the edge of a mark (`**`) goes out of it: after the closing mark it is after the
+/// formatted part (what is typed next is not bold), after the opening mark it is in front of the
+/// text inside. Typed into a collapsed mark, a character would be hidden.
+fn off_mark(n: web_sys::Node, o: u32) -> (web_sys::Node, u32) {
+    let index = |k: &web_sys::Node| {
+        let (mut i, mut p) = (0, k.previous_sibling());
+        while let Some(q) = p {
+            i += 1;
+            p = q.previous_sibling();
+        }
+        i
+    };
+    let mark = n
+        .parent_element()
+        .filter(|m| n.node_type() == web_sys::Node::TEXT_NODE && m.class_list().contains("mk"));
+    let Some(mk) = mark else { return (n, o) };
+    let len = n.text_content().map_or(0, |t| t.encode_utf16().count() as u32);
+    let (mk, Some(wrap)) = (mk.clone(), mk.parent_node()) else { return (n, o) };
+    let Some(up) = wrap.parent_node() else { return (n, o) };
+    if o == len {
+        if mk.next_sibling().is_none() {
+            return (up, index(&wrap) + 1);
+        }
+        return match mk.next_sibling() {
+            Some(t) if t.node_type() == web_sys::Node::TEXT_NODE => (t, 0),
+            _ => (wrap, index(&mk) + 1),
+        };
+    }
+    if o == 0 {
+        if mk.previous_sibling().is_none() {
+            return (up, index(&wrap));
+        }
+        return match mk.previous_sibling() {
+            Some(t) if t.node_type() == web_sys::Node::TEXT_NODE => {
+                let l = t.text_content().map_or(0, |x| x.encode_utf16().count() as u32);
+                (t, l)
+            }
+            _ => (wrap, index(&mk)),
+        };
+    }
+    (n, o)
+}
+
+/// Shows the marks of the formatted part the caret is in or at the edge of (class `on`, which the
+/// style turns into dimmed marks) and hides all others. One listener serves every text box.
+fn watch_marks() {
+    thread_local! { static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    if ON.with(|o| o.replace(true)) {
+        return;
+    }
+    let f = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(mark_caret);
+    let _ = document().add_event_listener_with_callback("selectionchange", f.as_ref().unchecked_ref());
+    f.forget();
+}
+
+fn clear_marks() {
+    if let Ok(l) = document().query_selector_all(".ed .on") {
+        for i in 0..l.length() {
+            if let Some(e) = l.item(i).and_then(|n| n.dyn_into::<web_sys::Element>().ok()) {
+                let _ = e.class_list().remove_1("on");
+            }
+        }
+    }
+}
+
+fn mark_caret() {
+    clear_marks();
+    let Some(sel) = window().get_selection().ok().flatten() else { return };
+    let Some(at) = sel.anchor_node() else { return };
+    let formatted = |n: &web_sys::Node| {
+        n.dyn_ref::<web_sys::Element>()
+            .filter(|e| e.query_selector(":scope > .mk").ok().flatten().is_some())
+            .cloned()
+    };
+    // A text node's neighbours count when the caret is at its edge.
+    let mut near = vec![at.clone()];
+    if at.node_type() == web_sys::Node::TEXT_NODE {
+        let n = at.text_content().map_or(0, |t| t.encode_utf16().count() as u32);
+        if sel.anchor_offset() == 0 {
+            near.extend(at.previous_sibling());
+        }
+        if sel.anchor_offset() == n {
+            near.extend(at.next_sibling());
+        }
+    }
+    for start in near {
+        let mut n = Some(start);
+        while let Some(k) = n {
+            if k.dyn_ref::<web_sys::Element>().is_some_and(|e| e.has_attribute("data-md")) {
+                break;
+            }
+            if let Some(e) = formatted(&k) {
+                let _ = e.class_list().add_1("on");
+            }
+            n = k.parent_node();
+        }
+    }
+}
+
 /// The steps back and forward through the message: the body as it was before each burst of edits.
 #[derive(Default)]
 struct Hist {
@@ -433,7 +631,7 @@ fn Ed(
         let focused = document()
             .active_element()
             .is_some_and(|a| a.is_same_node(Some(&e)));
-        let html = chips(&v);
+        let html = if md { chips_md(&v) } else { chips(&v) };
         if (forced || !focused) && e.inner_html() != html {
             e.set_inner_html(&html);
             if focused {
@@ -441,6 +639,25 @@ fn Ed(
             }
         }
     });
+    // A box that renders markdown draws bold, italic and the rest as it is typed. It is drawn again
+    // (the caret put back) after each change, but not while a keyboard is still composing a word.
+    let composing = StoredValue::new(false);
+    let redraw = move || {
+        let Some(e) = el.get_untracked() else { return };
+        clear_marks();
+        let html = chips_md(&serialize(&e));
+        if e.inner_html() != html {
+            let at = caret_pos(&e);
+            e.set_inner_html(&html);
+            if let Some(n) = at {
+                set_caret(&e, n);
+            }
+        }
+        mark_caret();
+    };
+    if md {
+        watch_marks();
+    }
     let input = move |_| {
         let Some(e) = el.get() else { return };
         let v = serialize(&e);
@@ -448,6 +665,9 @@ fn Ed(
             e.set_inner_html(""); // leaves no <br>, so the grey name shows again
         }
         cur.update(|c| put(c, &p.read_value(), v));
+        if md && !composing.get_value() {
+            request_animation_frame(redraw);
+        }
     };
     let key = move |e: ev::KeyboardEvent| {
         if let (Some(p), "{", false) = (parts, e.key().as_str(), novars) {
@@ -483,6 +703,8 @@ fn Ed(
             aria-multiline=multi.to_string() data-md=md.then_some("") data-answer=answer.then_some("")
             class:need=move || over() || (req && val.with(|v| v.trim().is_empty())) title=title
             on:input=input on:keydown=key on:paste=paste
+            on:compositionstart=move |_| composing.set_value(true)
+            on:compositionend=move |_| { composing.set_value(false); if md { request_animation_frame(redraw) } }
             on:click=move |e| if let (Some(p), Some(d)) = (parts, el.get()) { p.chip_click(d.unchecked_into(), &e) }></div>
     }
 }

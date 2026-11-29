@@ -1,7 +1,7 @@
 //! Stored XSS checks for the Discord preview: saved text from a server goes through `md`,
 //! `inline` and the button emoji into `inner_html`, so the HTML must hold no markup the text made.
 use super::emoji;
-use crate::md::{esc, inline, md};
+use crate::md::{esc, inline, md, styled};
 use serde_json::json;
 
 const SVG: &[&str] = &[
@@ -193,6 +193,7 @@ fn renders(s: &str) -> Vec<(&'static str, String)> {
     vec![
         ("md", md(s)),
         ("inline(esc)", inline(&esc(s))),
+        ("styled(esc)", styled(&esc(s))),
         (
             "emoji name",
             emoji(&json!({ "name": s })).unwrap_or_default(),

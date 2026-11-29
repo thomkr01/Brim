@@ -714,3 +714,6 @@ Home cards used the shared `Cards` columns (flex stacks, CSS columns from 2300 p
 
 **Bug:** The form review post preview showed no Accept and Deny buttons, because the dashboard read them from `bot_previews`, which only a running bot fills.
 **Fix:** The core builds the rows (`forms::review_buttons`, `page_buttons`, `panel_message`); the bot sends them and `botmsgs::added_buttons` draws the same ones. A new message with buttons gets its rows from the core, never only from a bot sample.
+
+## The `/` key left the message editor
+The header search takes the focus on `/` unless the key goes to an input, a textarea or a select. The message editor is a `contenteditable` box, so a typed `/` moved the focus to the search box and the rest of the text went there: a link such as `https://example.com` could not be typed in any message. *Avoid:* a global key shortcut must also skip a `contenteditable` target (`is_content_editable()`); test it by typing the key in the message editor.
