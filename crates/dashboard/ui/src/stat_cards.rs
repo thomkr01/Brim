@@ -1,5 +1,7 @@
 //! The graph cards of the statistics pages: what a card is, the topics it can show, which graph
-//! fits which choice, and the premade cards. Code only: nothing here is stored or drawn.
+//! fits which choice, and the premade cards. Code only: nothing here is stored or drawn. The
+//! pages that use it come in the next packages, so until then most of it is used by tests only.
+#![allow(dead_code)]
 
 /// How the counts of a topic are shown.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -10,8 +12,9 @@ pub enum Shown {
     Split,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Graph {
+    #[default]
     Bars,
     Line,
     Pie,
@@ -166,8 +169,7 @@ const fn p(
     title: &'static str,
     topic: &'static str,
     cause: Option<&'static str>,
-    shown: Shown,
-    graph: Graph,
+    (shown, graph): (Shown, Graph),
     range: &'static str,
 ) -> Premade {
     Premade {
@@ -203,8 +205,7 @@ pub const PREMADE: &[Premade] = &[
         "All actions",
         "all",
         None,
-        Sum,
-        Bars,
+        (Sum, Bars),
         "30d",
     ),
     p(
@@ -213,8 +214,7 @@ pub const PREMADE: &[Premade] = &[
         "Auto Mod actions by type",
         "moderation",
         Some("automod"),
-        Split,
-        Pie,
+        (Split, Pie),
         "30d",
     ),
     p(
@@ -223,8 +223,7 @@ pub const PREMADE: &[Premade] = &[
         "Auto Mod actions over time",
         "moderation",
         Some("automod"),
-        Split,
-        Bars,
+        (Split, Bars),
         "30d",
     ),
     p(
@@ -233,8 +232,7 @@ pub const PREMADE: &[Premade] = &[
         "Discord AutoMod actions",
         "moderation",
         Some("discord_automod"),
-        Split,
-        Bars,
+        (Split, Bars),
         "30d",
     ),
     p(
@@ -243,8 +241,7 @@ pub const PREMADE: &[Premade] = &[
         "Warn points actions",
         "moderation",
         Some("warn_points"),
-        Split,
-        Pie,
+        (Split, Pie),
         "30d",
     ),
     p(
@@ -253,8 +250,7 @@ pub const PREMADE: &[Premade] = &[
         "Staff actions by type",
         "moderation",
         Some("staff"),
-        Split,
-        Pie,
+        (Split, Pie),
         "30d",
     ),
     p(
@@ -263,8 +259,7 @@ pub const PREMADE: &[Premade] = &[
         "Bans by source",
         "ban",
         None,
-        Split,
-        Pie,
+        (Split, Pie),
         "30d",
     ),
     p(
@@ -273,8 +268,7 @@ pub const PREMADE: &[Premade] = &[
         "Bans over time by source",
         "ban",
         None,
-        Split,
-        Bars,
+        (Split, Bars),
         "30d",
     ),
     p(
@@ -283,8 +277,7 @@ pub const PREMADE: &[Premade] = &[
         "Purged messages by cause",
         "purged_messages",
         None,
-        Split,
-        Bars,
+        (Split, Bars),
         "30d",
     ),
     p(
@@ -293,8 +286,7 @@ pub const PREMADE: &[Premade] = &[
         "Appeals",
         "moderation",
         Some("appeal"),
-        Split,
-        Bars,
+        (Split, Bars),
         "90d",
     ),
     p(
@@ -303,8 +295,7 @@ pub const PREMADE: &[Premade] = &[
         "Join Gate actions by type",
         "moderation",
         Some("joingate"),
-        Split,
-        Pie,
+        (Split, Pie),
         "30d",
     ),
     p(
@@ -313,8 +304,7 @@ pub const PREMADE: &[Premade] = &[
         "Join Raid",
         "raids",
         Some("join_raid"),
-        Split,
-        Bars,
+        (Split, Bars),
         "30d",
     ),
     p(
@@ -323,8 +313,7 @@ pub const PREMADE: &[Premade] = &[
         "Raider List actions by type",
         "moderation",
         Some("raider_list"),
-        Split,
-        Pie,
+        (Split, Pie),
         "30d",
     ),
     p(
@@ -333,8 +322,7 @@ pub const PREMADE: &[Premade] = &[
         "Golden channel catches",
         "catch",
         None,
-        Sum,
-        Bars,
+        (Sum, Bars),
         "30d",
     ),
     p(
@@ -343,8 +331,7 @@ pub const PREMADE: &[Premade] = &[
         "Verification funnel",
         "verification",
         None,
-        Split,
-        Bars,
+        (Split, Bars),
         "30d",
     ),
     p(
@@ -353,8 +340,7 @@ pub const PREMADE: &[Premade] = &[
         "Verification failed by reason",
         "verify_failed",
         None,
-        Split,
-        Pie,
+        (Split, Pie),
         "30d",
     ),
     p(
@@ -363,8 +349,7 @@ pub const PREMADE: &[Premade] = &[
         "Anti Nuke containments by limit hit",
         "containment",
         None,
-        Split,
-        Pie,
+        (Split, Pie),
         "90d",
     ),
     p(
@@ -373,8 +358,7 @@ pub const PREMADE: &[Premade] = &[
         "Anti Nuke over time",
         "nuke",
         None,
-        Split,
-        Bars,
+        (Split, Bars),
         "90d",
     ),
     p(
@@ -383,8 +367,7 @@ pub const PREMADE: &[Premade] = &[
         "Lockdowns by cause",
         "lockdown",
         None,
-        Split,
-        Pie,
+        (Split, Pie),
         "90d",
     ),
     p(
@@ -393,8 +376,7 @@ pub const PREMADE: &[Premade] = &[
         "Panic mode starts by cause",
         "panic_start",
         None,
-        Split,
-        Bars,
+        (Split, Bars),
         "90d",
     ),
     p(
@@ -403,8 +385,7 @@ pub const PREMADE: &[Premade] = &[
         "Giveaways",
         "giveaways",
         None,
-        Split,
-        Bars,
+        (Split, Bars),
         "30d",
     ),
     p(
@@ -413,12 +394,17 @@ pub const PREMADE: &[Premade] = &[
         "Giveaway options used",
         "giveaway_option",
         None,
-        Split,
-        Pie,
+        (Split, Pie),
         "90d",
     ),
     p(
-        "forms", GROUPS[3], "Forms", "forms", None, Split, Bars, "30d",
+        "forms",
+        GROUPS[3],
+        "Forms",
+        "forms",
+        None,
+        (Split, Bars),
+        "30d",
     ),
     p(
         "form_via",
@@ -426,8 +412,7 @@ pub const PREMADE: &[Premade] = &[
         "Form responses by way of answering",
         "form_response",
         None,
-        Split,
-        Pie,
+        (Split, Pie),
         "30d",
     ),
     p(
@@ -436,8 +421,7 @@ pub const PREMADE: &[Premade] = &[
         "Members joined and left",
         "members",
         None,
-        Sum,
-        Bars,
+        (Sum, Bars),
         "30d",
     ),
     p(
@@ -446,8 +430,7 @@ pub const PREMADE: &[Premade] = &[
         "Members now",
         "members_total",
         None,
-        Sum,
-        Line,
+        (Sum, Line),
         "90d",
     ),
 ];

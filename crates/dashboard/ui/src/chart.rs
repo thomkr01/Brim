@@ -1,8 +1,9 @@
-//! `Chart`: bars over time for the stats pages (server page and bot owner page). Drawn as inline
+//! `Chart`: bars, a line or a ring for the stats pages (server page and bot owner page). Drawn as inline
 //! SVG, no library. One series is one bar per step; several series stack, the biggest at the
 //! bottom. Each kind has its own plain chart colour (`kind_colour`), the same in every chart. A
 //! hover label per bar, a fixed height so nothing moves when data arrives, and no animation.
 use crate::common::Working;
+use crate::stat_cards::Graph;
 use leptos::prelude::*;
 use serde_json::Value;
 
@@ -28,11 +29,20 @@ impl ChartData {
     /// prefix, such as `giveaway_`; a split by cause keeps all). Levels (members, servers) are not
     /// bars and are left out.
     pub fn from_api(v: &Value, keep: impl Fn(&str) -> bool) -> Self {
+        Self::pick(v, keep, false)
+    }
+
+    /// The levels of the answer (members now, servers now), for a line.
+    pub fn from_levels(v: &Value, keep: impl Fn(&str) -> bool) -> Self {
+        Self::pick(v, keep, true)
+    }
+
+    fn pick(v: &Value, keep: impl Fn(&str) -> bool, levels: bool) -> Self {
         let series = v["kinds"]
             .as_object()
             .into_iter()
             .flatten()
-            .filter(|(k, c)| c["gauge"] != true && keep(k))
+            .filter(|(k, c)| (c["gauge"] == true) == levels && keep(k))
             .map(|(k, c)| {
                 let pts = c["series"]
                     .as_array()
@@ -219,7 +229,13 @@ pub fn Chart(
     /// Shows the loading sign over the (empty) graph.
     #[prop(into, optional)]
     loading: Signal<bool>,
+    /// Bars (the default), a line, or a ring of the totals.
+    #[prop(optional)]
+    graph: Graph,
 ) -> impl IntoView {
+    if graph == Graph::Pie {
+        return view! { <Ring data loading /> }.into_any();
+    }
     let hover = RwSignal::new(None::<usize>);
     let series = Memo::new(move |_| data.with(|d| ranked(&d.series)));
     let bars = move || {
@@ -232,21 +248,7 @@ pub fn Chart(
                 .max(1)
         })
     };
-    let top = move || {
-        series.with(|s| {
-            let n = s.iter().map(|(_, p)| p.len()).max().unwrap_or(0);
-            nice(
-                (0..n)
-                    .map(|i| {
-                        s.iter()
-                            .map(|(_, p)| p.get(i).copied().unwrap_or(0))
-                            .sum::<i64>()
-                    })
-                    .max()
-                    .unwrap_or(0),
-            )
-        })
-    };
+    let top = move || series.with(|s| nice(scale_max(s, graph == Graph::Line)));
     let empty = move || series.with(|s| s.is_empty());
     let colour =
         move || series.with(|s| colours(&s.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>()));
@@ -254,6 +256,14 @@ pub fn Chart(
         move || {
             let (n, top) = (bars(), top() as f64);
             let cs = colour();
+            if graph == Graph::Line {
+                return series.with(|s| {
+                    s.iter()
+                        .enumerate()
+                        .map(|(i, (_, p))| view! { <polyline class=colour_class(cs[i]) points=line_points(p, n, top) /> }.into_any())
+                        .collect::<Vec<_>>()
+                });
+            }
             let mut out = vec![];
             for j in 0..n {
                 let mut base = 0.0;
@@ -264,7 +274,7 @@ pub fn Chart(
                             continue;
                         }
                         let h = v as f64 / top * 100.0;
-                        out.push(view! { <rect class=colour_class(cs[i]) x=format!("{}", j * 10 + 1) y=format!("{:.2}", 100.0 - base - h) width="8" height=format!("{h:.2}") /> });
+                        out.push(view! { <rect class=colour_class(cs[i]) x=format!("{}", j * 10 + 1) y=format!("{:.2}", 100.0 - base - h) width="8" height=format!("{h:.2}") /> }.into_any());
                         base += h;
                     }
                 });
@@ -286,14 +296,16 @@ pub fn Chart(
             r.reverse();
             r
         });
+        // A line is not stacked: each row stands alone, so there is no total.
         let total: i64 = rows.iter().map(|r| r.2).sum();
+        let lined = graph == Graph::Line;
         let n = bars() as f64;
         let left = ((i as f64 + 0.5) / n * 100.0).clamp(20.0, 80.0);
         Some(view! {
             <div class="chart-tip" style=format!("left:{left:.1}%")>
                 <b>{bar_label(d.from, &d.step, i)}</b>
                 {rows.iter().map(|(s, name, v)| view! { <span class="chart-row"><i class=colour_class(*s)></i>{display_name(name)}<b>{v.to_string()}</b></span> }).collect_view()}
-                {(rows.len() != 1).then(|| view! { <span class="chart-row chart-total">{if rows.is_empty() { "Nothing counted" } else { "Total" }}<b>{total.to_string()}</b></span> })}
+                {(rows.len() != 1 && !lined).then(|| view! { <span class="chart-row chart-total">{if rows.is_empty() { "Nothing counted" } else { "Total" }}<b>{total.to_string()}</b></span> })}
             </div>
         })
     };
@@ -319,6 +331,101 @@ pub fn Chart(
             <div class="chart-x"><span>{move || data.with(|d| bar_label(d.from, &d.step, 0))}</span><span>{move || data.with(|d| bar_label(d.from, &d.step, bars() - 1))}</span></div>
             <div class="chart-legend">
                 {move || { let cs = colour(); series.with(|s| (s.len() > 1).then(|| s.iter().enumerate().map(|(i, (name, _))| view! { <span class="chip"><i class=colour_class(cs[i])></i>{display_name(name)}</span> }).collect_view())) }}
+            </div>
+        </div>
+    }
+    .into_any()
+}
+
+/// The highest value the scale has to reach: the highest stack of a bar chart, or the highest
+/// single point of a line.
+fn scale_max(s: &[(String, Vec<i64>)], lines: bool) -> i64 {
+    let n = s.iter().map(|(_, p)| p.len()).max().unwrap_or(0);
+    (0..n)
+        .map(|i| {
+            let at = s.iter().map(|(_, p)| p.get(i).copied().unwrap_or(0));
+            if lines {
+                at.max().unwrap_or(0)
+            } else {
+                at.sum::<i64>()
+            }
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// The points of one line in the chart's own units (10 wide per step, 100 high): each at the
+/// middle of its step. One point only is drawn as a short flat stroke, so it is still seen.
+fn line_points(p: &[i64], n: usize, top: f64) -> String {
+    let y = |v: i64| 100.0 - (v.max(0) as f64 / top * 100.0);
+    match p.len() {
+        0 => String::new(),
+        1 => format!("{:.0},{:.2} {:.0},{:.2}", 2, y(p[0]), n * 10 - 2, y(p[0])),
+        _ => p
+            .iter()
+            .enumerate()
+            .map(|(i, v)| format!("{},{:.2}", i * 10 + 5, y(*v)))
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+/// The slices of a ring: each series' total over the whole time, the biggest first, small ones in
+/// "Other"; a total of nothing or less is not a slice.
+fn slices(series: &[(String, Vec<i64>)]) -> Vec<(String, i64)> {
+    ranked(series)
+        .into_iter()
+        .map(|(n, p)| (n, p.iter().sum::<i64>()))
+        .filter(|(_, t)| *t > 0)
+        .collect()
+}
+
+/// The ring: one slice per series with a thin gap between, the total in the middle, and a legend
+/// with each name, its number and its share (so a slice reads without its colour).
+#[component]
+fn Ring(
+    #[prop(into)] data: Signal<ChartData>,
+    #[prop(into, optional)] loading: Signal<bool>,
+) -> impl IntoView {
+    let hover = RwSignal::new(None::<usize>);
+    let parts = Memo::new(move |_| data.with(|d| slices(&d.series)));
+    let colour =
+        move || parts.with(|s| colours(&s.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>()));
+    let total = move || parts.with(|s| s.iter().map(|(_, t)| t).sum::<i64>());
+    let empty = move || parts.with(|s| s.is_empty());
+    let share = move |t: i64| t as f64 * 100.0 / total().max(1) as f64;
+    let arcs = move || {
+        let cs = colour();
+        let mut start = 0.0;
+        parts.with(|s| {
+            s.iter()
+                .enumerate()
+                .map(|(i, (_, t))| {
+                    let (from, len) = (start, share(*t));
+                    start += len;
+                    // A thin gap in the page colour between slices; a lone slice is a whole ring.
+                    let gap = if s.len() > 1 { 0.6_f64.min(len / 2.0) } else { 0.0 };
+                    view! { <circle class=colour_class(cs[i]) class:on=move || hover.get() == Some(i) cx="21" cy="21" r="15.9155" stroke-dasharray=format!("{:.3} {:.3}", len - gap, 100.0 - len + gap) stroke-dashoffset=format!("{:.3}", 25.0 - from) on:pointerenter=move |_| hover.set(Some(i)) on:pointerleave=move |_| hover.set(None) /> }
+                })
+                .collect_view()
+        })
+    };
+    let middle = move || match hover.get().and_then(|i| parts.with(|s| s.get(i).cloned())) {
+        Some((n, t)) => (display_name(&n), short(t)),
+        None => ("Total".to_string(), short(total())),
+    };
+    view! {
+        <div class="chart donut">
+            <div class="donut-body">
+                <div class="donut-plot">
+                    <svg viewBox="0 0 42 42" aria-hidden="true">{arcs}</svg>
+                    <div class="donut-middle"><b>{move || middle().1}</b><span>{move || middle().0}</span></div>
+                    <Show when=move || loading.get()><div class="chart-note"><span><Working /></span></div></Show>
+                    <Show when=move || empty() && !loading.get()><div class="chart-note muted"><span>"Nothing counted in this time yet."</span></div></Show>
+                </div>
+                <div class="donut-legend">
+                    {move || { let cs = colour(); parts.with(|s| s.iter().enumerate().map(|(i, (name, t))| view! { <span class="chart-row" class:on=move || hover.get() == Some(i) on:pointerenter=move |_| hover.set(Some(i)) on:pointerleave=move |_| hover.set(None)><i class=colour_class(cs[i])></i>{display_name(name)}<b>{short(*t)}</b><em>{format!("{:.0}%", share(*t))}</em></span> }).collect_view()) }}
+                </div>
             </div>
         </div>
     }
@@ -405,5 +512,58 @@ mod tests {
         c.sort();
         c.dedup();
         assert_eq!(c.len(), 7);
+    }
+
+    #[test]
+    fn a_line_scales_to_its_highest_point_not_to_a_stack() {
+        let s = vec![("a".to_string(), vec![5, 1]), ("b".to_string(), vec![5, 9])];
+        assert_eq!(scale_max(&s, false), 10);
+        assert_eq!(scale_max(&s, true), 9);
+        assert_eq!(scale_max(&[], true), 0);
+    }
+
+    #[test]
+    fn a_line_has_a_point_in_the_middle_of_each_step() {
+        assert_eq!(
+            line_points(&[0, 50, 100], 3, 100.0),
+            "5,100.00 15,50.00 25,0.00"
+        );
+        // One point is a short flat stroke, none is nothing.
+        assert_eq!(line_points(&[50], 1, 100.0), "2,50.00 8,50.00");
+        assert_eq!(line_points(&[], 3, 100.0), "");
+        // A negative correction does not draw below the floor.
+        assert_eq!(line_points(&[-5, 5], 2, 10.0), "5,100.00 15,50.00");
+    }
+
+    #[test]
+    fn a_ring_has_one_slice_per_series_with_something_in_it() {
+        let s = vec![
+            ("ban".to_string(), vec![1, 2]),
+            ("kick".to_string(), vec![5, 0]),
+            ("warn".to_string(), vec![0, 0]),
+            ("timeout".to_string(), vec![-1, -1]),
+        ];
+        // Biggest first; an empty or negative total is not a slice.
+        assert_eq!(
+            slices(&s),
+            vec![("kick".to_string(), 5), ("ban".to_string(), 3)]
+        );
+        // More than seven series: the small ones are one "Other" slice, nothing is lost.
+        let many: Vec<_> = (1..=10).map(|i| (format!("k{i}"), vec![i])).collect();
+        let r = slices(&many);
+        assert_eq!(r.len(), MAX_SERIES + 1);
+        assert_eq!(r.last().unwrap().0, "Other");
+        assert_eq!(r.iter().map(|(_, t)| t).sum::<i64>(), 55);
+    }
+
+    #[test]
+    fn levels_and_counts_are_read_apart() {
+        let v = serde_json::json!({"from": 0, "step": "day", "kinds": {
+            "ban": {"gauge": false, "series": [1, 2]},
+            "members_total": {"gauge": true, "series": [10, 11]}}});
+        let c = ChartData::from_api(&v, |_| true);
+        assert_eq!(c.series, vec![("ban".to_string(), vec![1, 2])]);
+        let l = ChartData::from_levels(&v, |_| true);
+        assert_eq!(l.series, vec![("members_total".to_string(), vec![10, 11])]);
     }
 }

@@ -1008,6 +1008,16 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 .chart-cols { position:absolute; inset:0; display:grid; }
 .chart-cols i { display:block; cursor:crosshair; touch-action:pan-y; } .chart-cols i.on { background:var(--line); }
 .chart-tip { position:absolute; top:var(--space-4); transform:translateX(-50%); pointer-events:none; z-index:2; background:var(--b3); border:1px solid var(--line); border-radius:var(--radius-row); padding:var(--space-8) var(--space-12); font-size:var(--fs-caption); display:flex; flex-direction:column; gap:var(--space-4); min-width:160px; box-shadow:var(--lift); }
+.chart-plot svg polyline { fill:none; stroke:var(--c); stroke-width:2px; stroke-linejoin:round; stroke-linecap:round; vector-effect:non-scaling-stroke; }
+.donut-body { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-24); }
+.donut-plot { position:relative; flex:none; width:200px; height:200px; }
+.donut-plot svg { width:100%; height:100%; display:block; }
+.donut-plot circle { fill:none; stroke:var(--c); stroke-width:6; cursor:default; }
+.donut-middle { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; pointer-events:none; padding:0 var(--space-32); }
+.donut-middle b { font-size:var(--fs-figure); } .donut-middle span { font-size:var(--fs-caption); color:var(--muted); }
+.donut-legend { flex:1; min-width:200px; display:flex; flex-direction:column; gap:var(--space-4); }
+.donut-legend .chart-row { padding:var(--space-4) var(--space-8); border-radius:var(--radius-row); } .donut-legend .chart-row.on { background:var(--line); }
+.donut-legend em { font-style:normal; color:var(--muted); min-width:var(--space-32); text-align:right; }
 .chart-row { display:flex; align-items:center; gap:var(--space-8); } .chart-row b { margin-left:auto; padding-left:var(--space-12); }
 .chart-row i, .chart-legend i { flex:none; width:12px; height:12px; border-radius:50%; background:var(--c); }
 .chart-total { border-top:1px solid var(--line); padding-top:var(--space-4); }

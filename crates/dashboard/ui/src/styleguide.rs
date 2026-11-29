@@ -2,6 +2,7 @@
 //! Not in the sidebar. Static sample content only: it reads no server data.
 use crate::chart::{Chart, ChartData};
 use crate::common::{AddButton, Brim, Head, PageTabs, Pose, Tab, Working};
+use crate::stat_cards::Graph;
 use leptos::prelude::*;
 
 /// (token, role) for the size table, smallest last.
@@ -18,6 +19,40 @@ const SIZES: &[(&str, &str)] = &[
 
 /// Sample bars for the chart: `n` bars of `step` ending now, one series per name. A made-up
 /// pattern (a slow rise, a weekly dip, a few spikes), the same on every load.
+/// A sample for a ring: one made-up total per kind, as one bar.
+fn totals(names: &[&str]) -> ChartData {
+    let mut d = sample("day", 30, names);
+    d.series = d
+        .series
+        .into_iter()
+        .map(|(n, p)| (n, vec![p.iter().sum()]))
+        .collect();
+    d
+}
+
+/// A sample for a line: the levels reader for a level, else the counts reader.
+fn lined(names: &[&str], n: usize, level: bool) -> ChartData {
+    if !level {
+        return sample("day", n, names);
+    }
+    // A level grows slowly and never falls to zero; it goes through the levels reader.
+    let pts: Vec<i64> = (0..n as i64).map(|i| 1200 + i * 7 + (i % 5) * 3).collect();
+    let kinds: serde_json::Map<String, serde_json::Value> = names
+        .iter()
+        .map(|k| {
+            (
+                k.to_string(),
+                serde_json::json!({"gauge": true, "series": pts}),
+            )
+        })
+        .collect();
+    let now = (js_sys::Date::now() / 1000.0 / 86_400.0).floor() * 86_400.0;
+    ChartData::from_levels(
+        &serde_json::json!({"from": now - (n as f64 - 1.0) * 86_400.0, "step": "day", "kinds": kinds}),
+        |_| true,
+    )
+}
+
 fn sample(step: &str, n: usize, names: &[&str]) -> ChartData {
     let unit = if step == "hour" { 3_600.0 } else { 86_400.0 };
     let now = (js_sys::Date::now() / 1000.0 / unit).floor() * unit;
@@ -126,6 +161,32 @@ pub fn StylePage() -> impl IntoView {
             <div class="card">
                 <h2>"Loading"</h2>
                 <Chart data=ChartData::default() loading=true />
+            </div>
+        </div></div>
+        <div class="cards"><div class="col">
+            <div class="card">
+                <h2>"Auto Mod actions by type, 30 days"</h2>
+                <p class="muted">"A ring: the total in the middle, each type with its number and share."</p>
+                <Chart graph=Graph::Pie data=totals(&["timeout", "kick", "ban", "warn"]) />
+            </div>
+            <div class="card">
+                <h2>"Bans by source, 30 days"</h2>
+                <Chart graph=Graph::Pie data=totals(&["staff", "automod", "joingate", "catch", "discord_app", "appeal", "raid_caught", "lockdown", "verify_failed"]) />
+            </div>
+        </div><div class="col">
+            <div class="card">
+                <h2>"Bans, 90 days"</h2>
+                <p class="muted">"A sum over a long time as a line."</p>
+                <Chart graph=Graph::Line data=lined(&["ban"], 90, false) />
+            </div>
+            <div class="card">
+                <h2>"Members now, 90 days"</h2>
+                <p class="muted">"A level (a value at a moment, not a sum) only draws as a line."</p>
+                <Chart graph=Graph::Line data=lined(&["members_total"], 90, true) />
+            </div>
+            <div class="card">
+                <h2>"Nothing counted"</h2>
+                <Chart graph=Graph::Pie data=ChartData::default() />
             </div>
         </div></div>
         <div class="card"><h2>"Loading"</h2><p class="muted">"The one loading sign, for pages, panels and buttons."</p><Working /></div>
