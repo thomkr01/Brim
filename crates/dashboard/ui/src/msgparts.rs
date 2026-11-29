@@ -164,6 +164,14 @@ pub fn var_at(s: &str) -> Option<(&'static str, Option<&str>, usize)> {
     ok.then_some((v.0, arg, end + 1))
 }
 
+/// A Brim emoji tag `{e:name}` at the start of `s` that has a picture: (name, length).
+pub fn brim_emoji_at(s: &str) -> Option<(&str, usize)> {
+    let r = s.strip_prefix("{e:")?;
+    let end = r.find('}')?;
+    let name = &r[..end];
+    (!name.is_empty() && name.len() <= 32 && crate::icons::tag_html(name).is_some()).then_some((name, end + 4))
+}
+
 /// A `<t:unix:style>` or `<t:+seconds:style>` at the start of `s`: (seconds, counted from sending,
 /// style, length).
 pub fn time_at(s: &str) -> Option<(i64, bool, char, usize)> {
@@ -263,6 +271,13 @@ pub fn chip(tok: &str) -> String {
             esc(&time_label(n, plus, style))
         );
     }
+    if let Some((name, _)) = brim_emoji_at(tok) {
+        return format!(
+            "<span class=\"vemo\" {attrs} title=\":{}:\">{}</span>",
+            esc(name),
+            crate::icons::tag_html(name).unwrap_or_default()
+        );
+    }
     if let Some((anim, name, id, _)) = emoji_at(tok) {
         return format!(
             // An empty alt: a deleted emoji's name would push the line apart in the editor.
@@ -280,7 +295,7 @@ fn split(s: &str) -> Vec<(&str, bool)> {
     while let Some(c) = s[i..].chars().next() {
         let t = &s[i..];
         let len = match c {
-            '{' => var_at(t).map(|x| x.2),
+            '{' => var_at(t).map(|x| x.2).or_else(|| brim_emoji_at(t).map(|x| x.1)),
             '<' => time_at(t).map(|x| x.3).or_else(|| emoji_at(t).map(|x| x.3)),
             _ => None,
         };
@@ -1038,6 +1053,14 @@ mod tests {
         assert!(h.contains(">guild.<wbr>name</span>"), "{h}");
         assert!(h.contains("title=\"Server Name. Example: My Server\""), "{h}");
         assert!(h.contains("data-tok=\"{guild.name}\""), "{h}");
+    }
+
+    #[test]
+    fn a_brim_emoji_tag_is_a_picture_chip_and_an_unknown_one_stays_text() {
+        let h = chips("{e:star} x {e:nope_xyz}");
+        assert!(h.contains("data-tok=\"{e:star}\"") && h.contains("<svg"), "{h}");
+        assert!(h.ends_with("x {e:nope_xyz}"), "{h}");
+        assert_eq!(brim_emoji_at("{e:star}rest").map(|x| x.1), Some(8));
     }
 
     #[test]
