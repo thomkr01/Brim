@@ -717,3 +717,12 @@ Home cards used the shared `Cards` columns (flex stacks, CSS columns from 2300 p
 
 ## The `/` key left the message editor
 The header search takes the focus on `/` unless the key goes to an input, a textarea or a select. The message editor is a `contenteditable` box, so a typed `/` moved the focus to the search box and the rest of the text went there: a link such as `https://example.com` could not be typed in any message. *Avoid:* a global key shortcut must also skip a `contenteditable` target (`is_content_editable()`); test it by typing the key in the message editor.
+
+## Marks hidden by CSS and the text box that reads itself back
+The editor draws `**bold**` as bold with the marks kept in the text but collapsed to width 0, and reads the text back from `textContent`. Four bugs came from that. (1) Chrome puts a no-break space (U+00A0) after a collapsed mark or a chip; the text then contained `&nbsp;`, forced a redraw and made kept ranges stale. (2) `white-space:nowrap` on a mark swallowed the space after it, so `# ` became `#B`. (3) A trailing "\n" was trimmed on read, so Enter at the end of the text did nothing. (4) The caret could sit inside a hidden mark, and typed text vanished there. *Avoid:* `serialize` turns U+00A0 into a space and strips only one trailing "\n" (and the box adds a `<br>` at an end line); a hidden mark uses `white-space:pre`; the caret is always moved out of a mark (`off_mark`); no redraw while an IME composes. Test by typing, Enter at the end, and Backspace in a real browser.
+
+## Formatting rules copied from Discord must match the flanking rules
+A single `_` or `*` inside a word (`snake_case_name`) is text, not italic, and `** x **` (space next to a mark) is not bold. A pair is taken only when the opening mark is followed, and the closing mark preceded, by a non-space, and underscores need a non-word character outside. A lone mark stays a visible normal character. *Avoid:* change the pair rules only together with the tests in `md.rs` (underscores, spaces next to marks).
+
+## The editor must store the text, not the drawing
+Stored text stays Discord markdown (`[text](url)` for a link, a bare URL when the text is empty). The link slot is only a drawing of that text: an empty slot becomes the bare link when the box loses focus. *Avoid:* never store the drawing (spans, chips) in the message; add a new drawn part together with its `serialize` rule and a round-trip test.
