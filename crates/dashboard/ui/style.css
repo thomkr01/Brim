@@ -522,7 +522,7 @@ input.hue::-webkit-slider-thumb { appearance:none; width:16px; height:16px; bord
   .pop { position:fixed; left:8px !important; right:8px; top:auto !important; bottom:8px; width:auto !important; max-height:calc(75 * var(--vh)); overflow:auto; } }
 /* Message Builder 2b: variables, time tags, emojis, select menus. */
 .ed img.emo, .md img.emo { display:inline-block; width:1.3em; height:1.3em; max-width:none; vertical-align:-.3em; margin:0; }
-.ed .mk { display:inline-block; width:0; height:1em; overflow:hidden; vertical-align:text-bottom; white-space:nowrap; } .ed .on > .mk { display:inline; opacity:.45; white-space:pre-wrap; overflow-wrap:anywhere; } .ed .spl { background:#1e1f22; border-radius:var(--radius-row); } .ed .lnk { color:#00a8fc; }
+.ed .mk { display:inline-block; width:0; overflow:hidden; vertical-align:bottom; white-space:pre; } .ed .spl { background:#1e1f22; border-radius:var(--radius-row); } .ed .lnk { color:#00a8fc; }
 .vchip { display:inline-block; background:#5865f23d; color:#c9cdfb; border-radius:var(--radius-row); padding:0 var(--space-8); font-size:.92em; line-height:1.35; cursor:pointer; user-select:none; white-space:normal; overflow-wrap:anywhere; } .vchip.ts { background:#ffffff1a; color:inherit; } .vchip.mem { box-shadow:inset 0 0 0 1px #ffffff33; }
 .popbg.sub { z-index:46; } .pop.subpop { z-index:47; } .subpop > input { margin:8px 0 4px; } .subpop small { display:block; color:var(--muted); font-size:var(--fs-caption); font-weight:600; margin:8px 0 4px; }
 .vlist { max-height:260px; overflow:auto; display:flex; flex-direction:column; gap:4px; margin-top:4px; }
@@ -989,3 +989,6 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 .newform h3 { margin:var(--space-24) 0 var(--space-12); } .newform .cards { margin:0; }
 .row > .tog { display:flex; align-items:center; gap:var(--space-12); margin:0; } .row > .tog label { flex:none; }
 @media (max-width:600px) { .tabs a, .tabs button { padding:var(--space-8) var(--space-4); } }
+.ed .h1 { font-size:1.5em; font-weight:700; } .ed .h2 { font-size:1.25em; font-weight:700; } .ed .h3 { font-size:1.1em; font-weight:700; } .ed .sub { font-size:.8em; color:#949ba4; }
+.ed .q { border-left:4px solid #4e5058; padding-left:var(--space-12); box-decoration-break:clone; -webkit-box-decoration-break:clone; } .ed .li::before { content:"•"; margin-right:.5em; }
+.ed .cb > .mk { height:0; vertical-align:top; } .ed .cb { background:#1e1f22; border-radius:var(--radius-row); font-family:monospace; font-size:.9em; }

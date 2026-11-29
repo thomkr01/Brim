@@ -205,84 +205,53 @@ fn tip(name: &str, key: &str, shift: bool) -> String {
     format!("{name} ({m}{s}+{})", key.to_uppercase())
 }
 
-/// UTF-16 length of `s`, the unit of a text node's offsets.
-fn u16len(s: &str) -> u32 {
-    s.encode_utf16().count() as u32
-}
-
-/// A `*` next to another `*` is part of `**`, not an italic marker.
-fn lone(o: &str, before: Option<char>, after: Option<char>) -> bool {
-    o != "*" || (before != Some('*') && after != Some('*'))
-}
-
-/// With the cursor between `l` and `r`: how far the cursor moves right to leave the pair `o`…`c`
-/// it sits in on this line (None when it is not inside one).
-fn way_out(l: &str, r: &str, o: &str, c: &str) -> Option<usize> {
-    let (l, r) = (l.rsplit('\n').next()?, r.split('\n').next()?);
-    // An odd number of marks before the cursor means one is open.
-    let open = l
-        .match_indices(o)
-        .filter(|&(i, _)| lone(o, l[..i].chars().last(), l[i + o.len()..].chars().next()))
-        .count();
-    (open % 2 == 1).then_some(())?;
-    r.match_indices(c)
-        .find(|&(i, _)| {
-            let before = r[..i].chars().last().or(l.chars().last());
-            lone(c, before, r[i + c.len()..].chars().next())
-        })
-        .map(|(i, _)| i + c.len())
-}
-
-/// No selection: puts in the pair with the cursor between the marks, or, when the cursor is already
-/// inside such a pair, moves it out to the right of the closing mark.
-fn pair_at_cursor(sel: &web_sys::Selection, o: &str, c: &str) {
-    if let Some(n) = sel
-        .anchor_node()
-        .and_then(|n| n.dyn_into::<web_sys::Text>().ok())
-    {
-        let s = n.data();
-        let off = sel.anchor_offset();
-        let at = s
-            .char_indices()
-            .map(|(i, _)| i)
-            .chain([s.len()])
-            .find(|&i| u16len(&s[..i]) >= off)
-            .unwrap_or(s.len());
-        if let Some(k) = way_out(&s[..at], &s[at..], o, c) {
-            let _ = sel.collapse_with_offset(Some(&n), u16len(&s[..at + k]));
-            return;
-        }
-    }
-    exec("insertText", &format!("{o}{c}"));
-    for _ in 0..c.len() {
-        let _ = sel.modify("move", "backward", "character");
-    }
-}
-
-/// Wraps the selection in `o`…`c`, or unwraps it when it already is. `insertText` keeps Ctrl+Z working.
+/// With a selection: puts the pair `o`…`c` round it, or takes the pair off when the selection is
+/// already inside one (the marks are not shown, so this is how a format is taken off). Spaces at
+/// the edges stay outside, as Discord needs. With no selection: puts in the pair, the caret
+/// between the marks.
 fn wrap_sel(o: &str, c: &str) {
-    let (Some(_), Some(sel)) = (md_box(), window().get_selection().ok().flatten()) else {
+    let (Some(root), Some(sel)) = (md_box(), window().get_selection().ok().flatten()) else {
         return;
     };
     if sel.is_collapsed() {
-        return pair_at_cursor(&sel, o, c);
-    }
-    let t = String::from(sel.to_string());
-    let inner = t
-        .strip_prefix(o)
-        .and_then(|r| r.strip_suffix(c))
-        .filter(|_| t.len() >= o.len() + c.len());
-    let out = inner.map_or_else(|| format!("{o}{t}{c}"), String::from);
-    exec("insertText", &out);
-    // The new text stays selected, so the same key again undoes the wrap.
-    if let Some(n) = sel
-        .anchor_node()
-        .and_then(|n| n.dyn_into::<web_sys::Text>().ok())
-    {
-        let end = sel.anchor_offset();
-        if let Some(start) = end.checked_sub(u16len(&out)) {
-            let _ = sel.set_base_and_extent(&n, start, &n, end);
+        exec("insertText", &format!("{o}{c}"));
+        for _ in 0..c.chars().count() {
+            let _ = sel.modify("move", "backward", "character");
         }
+        return;
+    }
+    let (Some(a), Some(f)) = (
+        sel.anchor_node().and_then(|n| pos_at(&root, &n, sel.anchor_offset())),
+        sel.focus_node().and_then(|n| pos_at(&root, &n, sel.focus_offset())),
+    ) else {
+        return;
+    };
+    let chars: Vec<char> = serialize(&root).chars().collect();
+    let (mut s, mut e) = (a.min(f).min(chars.len()), a.max(f).min(chars.len()));
+    while s < e && chars[s].is_whitespace() {
+        s += 1;
+    }
+    while e > s && chars[e - 1].is_whitespace() {
+        e -= 1;
+    }
+    if s >= e {
+        return;
+    }
+    let text = |r: std::ops::Range<usize>| chars[r].iter().collect::<String>();
+    let (ol, cl) = (o.chars().count(), c.chars().count());
+    let (before, inner, after) = (text(0..s), text(s..e), text(e..chars.len()));
+    let n = e - s;
+    let (new, from, len) = if before.ends_with(o) && after.starts_with(c) {
+        (format!("{}{inner}{}", &before[..before.len() - o.len()], &after[c.len()..]), s - ol, n)
+    } else if inner.starts_with(o) && inner.ends_with(c) && n > ol + cl {
+        (format!("{before}{}{after}", &inner[o.len()..inner.len() - c.len()]), s, n - ol - cl)
+    } else {
+        (format!("{before}{o}{inner}{c}{after}"), s + ol, n)
+    };
+    root.set_inner_html(&chips_md(&new));
+    set_range(&root, from, from + len);
+    if let Ok(ev) = web_sys::Event::new("input") {
+        let _ = root.dispatch_event(&ev);
     }
 }
 
@@ -370,11 +339,13 @@ fn serialize(el: &web_sys::Element) -> String {
         }
     });
     // A browser types a space next to a chip or a collapsed mark as a no-break space; the text is a plain space.
-    c.text_content()
-        .unwrap_or_default()
-        .replace('\u{a0}', " ")
-        .trim_end_matches('\n')
-        .to_string()
+    let t = c.text_content().unwrap_or_default().replace('\u{a0}', " ");
+    // A browser ends a box with a line break that only shows the last line; it is not text. A line
+    // break the author typed at the end stays, and `chips` draws one more after it.
+    match t.strip_suffix('\n') {
+        Some(r) => r.to_string(),
+        None => t,
+    }
 }
 
 fn cursor_to_end(e: &web_sys::Element) {
@@ -412,14 +383,11 @@ fn units(n: &web_sys::Node) -> usize {
     sum
 }
 
-/// The caret as a character count from the start of the box's text, None when it is not in the box.
-fn caret_pos(root: &web_sys::Element) -> Option<usize> {
-    let sel = window().get_selection().ok().flatten()?;
-    let at = sel.anchor_node()?;
-    if !root.contains(Some(&at)) {
+/// How many characters of the box's text come before `off` in `at`.
+fn pos_at(root: &web_sys::Element, at: &web_sys::Node, off: u32) -> Option<usize> {
+    if !root.contains(Some(at)) {
         return None;
     }
-    let off = sel.anchor_offset();
     let mut n = at.clone();
     let mut acc = if n.node_type() == web_sys::Node::TEXT_NODE {
         // The offset counts UTF-16 units; the box's text counts characters.
@@ -446,8 +414,14 @@ fn caret_pos(root: &web_sys::Element) -> Option<usize> {
     Some(acc)
 }
 
-/// Puts the caret `rem` characters into the box's text (after a redraw).
-fn set_caret(root: &web_sys::Element, mut rem: usize) {
+/// The caret as a character count from the start of the box's text, None when it is not in the box.
+fn caret_pos(root: &web_sys::Element) -> Option<usize> {
+    let sel = window().get_selection().ok().flatten()?;
+    pos_at(root, &sel.anchor_node()?, sel.anchor_offset())
+}
+
+/// The node and offset that stand for `rem` characters into the box's text.
+fn place(root: &web_sys::Element, mut rem: usize) -> (web_sys::Node, u32) {
     fn walk(node: &web_sys::Node, rem: &mut usize) -> Option<(web_sys::Node, u32)> {
         let (mut c, mut i) = (node.first_child(), 0u32);
         while let Some(k) = c {
@@ -479,10 +453,20 @@ fn set_caret(root: &web_sys::Element, mut rem: usize) {
         let n = root.child_nodes().length();
         (root.clone().into(), n)
     });
-    let (n, o) = off_mark(n, o);
+    off_mark(n, o)
+}
+
+/// Puts the caret `rem` characters into the box's text (after a redraw).
+fn set_caret(root: &web_sys::Element, rem: usize) {
+    set_range(root, rem, rem);
+}
+
+/// Selects from `a` to `b` characters into the box's text.
+fn set_range(root: &web_sys::Element, a: usize, b: usize) {
+    let ((n, o), (m, q)) = (place(root, a), place(root, b));
     if let (Ok(r), Some(sel)) = (document().create_range(), window().get_selection().ok().flatten()) {
         let _ = r.set_start(&n, o);
-        r.collapse_with_to_start(true);
+        let _ = r.set_end(&m, q);
         let _ = sel.remove_all_ranges();
         let _ = sel.add_range(&r);
     }
@@ -529,62 +513,6 @@ fn off_mark(n: web_sys::Node, o: u32) -> (web_sys::Node, u32) {
         };
     }
     (n, o)
-}
-
-/// Shows the marks of the formatted part the caret is in or at the edge of (class `on`, which the
-/// style turns into dimmed marks) and hides all others. One listener serves every text box.
-fn watch_marks() {
-    thread_local! { static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-    if ON.with(|o| o.replace(true)) {
-        return;
-    }
-    let f = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(mark_caret);
-    let _ = document().add_event_listener_with_callback("selectionchange", f.as_ref().unchecked_ref());
-    f.forget();
-}
-
-fn clear_marks() {
-    if let Ok(l) = document().query_selector_all(".ed .on") {
-        for i in 0..l.length() {
-            if let Some(e) = l.item(i).and_then(|n| n.dyn_into::<web_sys::Element>().ok()) {
-                let _ = e.class_list().remove_1("on");
-            }
-        }
-    }
-}
-
-fn mark_caret() {
-    clear_marks();
-    let Some(sel) = window().get_selection().ok().flatten() else { return };
-    let Some(at) = sel.anchor_node() else { return };
-    let formatted = |n: &web_sys::Node| {
-        n.dyn_ref::<web_sys::Element>()
-            .filter(|e| e.query_selector(":scope > .mk").ok().flatten().is_some())
-            .cloned()
-    };
-    // A text node's neighbours count when the caret is at its edge.
-    let mut near = vec![at.clone()];
-    if at.node_type() == web_sys::Node::TEXT_NODE {
-        let n = at.text_content().map_or(0, |t| t.encode_utf16().count() as u32);
-        if sel.anchor_offset() == 0 {
-            near.extend(at.previous_sibling());
-        }
-        if sel.anchor_offset() == n {
-            near.extend(at.next_sibling());
-        }
-    }
-    for start in near {
-        let mut n = Some(start);
-        while let Some(k) = n {
-            if k.dyn_ref::<web_sys::Element>().is_some_and(|e| e.has_attribute("data-md")) {
-                break;
-            }
-            if let Some(e) = formatted(&k) {
-                let _ = e.class_list().add_1("on");
-            }
-            n = k.parent_node();
-        }
-    }
 }
 
 /// The steps back and forward through the message: the body as it was before each burst of edits.
@@ -646,7 +574,6 @@ fn Ed(
     let composing = StoredValue::new(false);
     let redraw = move || {
         let Some(e) = el.get_untracked() else { return };
-        clear_marks();
         let html = chips_md(&serialize(&e));
         if e.inner_html() != html {
             let at = caret_pos(&e);
@@ -655,11 +582,7 @@ fn Ed(
                 set_caret(&e, n);
             }
         }
-        mark_caret();
     };
-    if md {
-        watch_marks();
-    }
     let input = move |_| {
         let Some(e) = el.get() else { return };
         let v = serialize(&e);
@@ -2610,19 +2533,6 @@ mod tests {
             )
             .is_empty());
         }
-    }
-
-    #[test]
-    fn way_out_leaves_the_pair() {
-        assert_eq!(way_out("a **", "** b", "**", "**"), Some(2));
-        // Between two spans, not inside one.
-        assert_eq!(way_out("**a** ", "**b**", "**", "**"), None);
-        assert_eq!(way_out("a **bo", "ld** b", "**", "**"), Some(4));
-        assert_eq!(way_out("a ", " b", "**", "**"), None);
-        assert_eq!(way_out("**x**\n", "y**", "**", "**"), None);
-        // Inside bold, italic is not "already inside".
-        assert_eq!(way_out("**x", "**", "*", "*"), None);
-        assert_eq!(way_out("*x", "*", "*", "*"), Some(1));
     }
 
     #[test]

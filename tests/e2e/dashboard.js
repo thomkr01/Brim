@@ -114,7 +114,13 @@ fs.mkdirSync(out, { recursive: true });
   await page.keyboard.type('Hello');
   await page.keyboard.press('Control+a');
   await page.keyboard.press('Control+b');
-  if ((await title.innerText()) !== '**Hello**') failed.push(`embeds: Ctrl+B did not bold (${await title.innerText()})`);
+  const raw = () => title.evaluate((e) => e.textContent);
+  if ((await raw()) !== '**Hello**') failed.push(`embeds: Ctrl+B did not bold (${await raw()})`);
+  // The marks are not shown, so the same key again takes the format off, and the selection stays.
+  await page.keyboard.press('Control+b');
+  if ((await raw()) !== 'Hello') failed.push(`embeds: Ctrl+B again did not take the bold off (${await raw()})`);
+  await page.keyboard.press('Control+b');
+  if ((await raw()) !== '**Hello**') failed.push(`embeds: Ctrl+B a third time did not bold (${await raw()})`);
   await page.locator('.live .ed[aria-label="Description"]').click();
   await page.keyboard.type('Welcome to the **server**!\n> Read the *rules* first\n- be __nice__\n||secret|| and `code`');
   // The box draws the formatting as it is typed: bold is bold, its marks are collapsed unless the caret is in

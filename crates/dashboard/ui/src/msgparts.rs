@@ -304,10 +304,21 @@ fn split(s: &str) -> Vec<(&str, bool)> {
 
 /// Text as the editor shows it: escaped, with variables, time tags and custom emojis as chips.
 pub fn chips(s: &str) -> String {
-    split(s)
+    let h: String = split(s)
         .into_iter()
         .map(|(t, tok)| if tok { chip(t) } else { esc(t) })
-        .collect()
+        .collect();
+    end_line(s, h)
+}
+
+/// A text that ends with a line break needs one more `<br>`, or the box does not show its last line
+/// (and `serialize` leaves that one out).
+fn end_line(s: &str, h: String) -> String {
+    if s.ends_with('\n') {
+        h + "<br>"
+    } else {
+        h
+    }
 }
 
 /// `chips` for a box that renders markdown: bold, italic and the rest are drawn too (`md::styled`),
@@ -326,7 +337,7 @@ pub fn chips_md(s: &str) -> String {
     for (k, h) in stash.iter().enumerate() {
         out = out.replace(&format!("\u{1}{k}\u{1}"), h);
     }
-    out
+    end_line(s, out)
 }
 
 fn example(name: &str, arg: Option<&str>) -> String {
