@@ -7,6 +7,9 @@ use sqlx::PgPool;
 /// Servers per batch: one short transaction each, so the bot and the fold never wait long.
 const BATCH: i64 = 50;
 
+/// The `stat_backfill` row: `step1`, `step2`, `after_guild`, `forms_upto`, `responses_upto`.
+type State = (DateTime<Utc>, DateTime<Utc>, i64, i64, i64);
+
 /// The old rows of the servers in (`$1`, `$2`] as counts. `$3` is `step1`, `$4` `step2`;
 /// `$5` to `$8` are the giveaway starts and their options, made in Rust by
 /// [`super::giveaway_options`] (the one list of options); `$9` and `$10` the last form and
@@ -120,7 +123,7 @@ pub(crate) async fn backfill_to(pool: &PgPool, last: i64, batch: i64) -> sqlx::R
         sqlx::query("SELECT day FROM stat_folded FOR UPDATE")
             .fetch_one(&mut *tx)
             .await?;
-        let Some((step1, step2, after, forms, responses)): Option<(DateTime<Utc>, DateTime<Utc>, i64, i64, i64)> =
+        let Some((step1, step2, after, forms, responses)): Option<State> =
             sqlx::query_as("SELECT step1, step2, after_guild, forms_upto, responses_upto FROM stat_backfill FOR UPDATE")
                 .fetch_optional(&mut *tx)
                 .await?
