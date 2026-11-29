@@ -178,7 +178,7 @@ pub async fn set_dashboard_role(pool: &PgPool, pw: &str) -> Result<()> {
         "REVOKE INSERT, UPDATE ON raid_log, joingate_actions, nuke_incidents, catch_hits FROM brim_dashboard",
         // The stats counts (migration 4100): read only. Its staff actions count through the
         // `mod_actions` trigger, its server purge through `purge_guild`, both as the owner.
-        "REVOKE INSERT, UPDATE, DELETE ON stat_events, stat_daily, stat_daily_all, stat_folded, stat_servers_ever, stat_members FROM brim_dashboard",
+        "REVOKE INSERT, UPDATE, DELETE ON stat_events, stat_daily, stat_daily_all, stat_folded, stat_servers_ever, stat_members, stat_backfill FROM brim_dashboard",
         // Only the bot counts wrong giveaway entry codes.
         "REVOKE INSERT, UPDATE, DELETE ON giveaway_code_tries FROM brim_dashboard",
         // Members' stored names and avatars (migration 4044): it only counts them for a data
@@ -442,6 +442,7 @@ mod tests {
             "DELETE FROM stat_daily WHERE false",
             "DELETE FROM stat_daily_all WHERE false",
             "UPDATE stat_folded SET day = now() WHERE false",
+            "DELETE FROM stat_backfill WHERE false",
             "SELECT stat_add(1, 'x', 'x', 1, NULL) WHERE false",
             "INSERT INTO mod_actions (guild_id, mod_id, kind, source, feature) SELECT 1, 1, 'x', 'x', 'x' WHERE false",
         ] {

@@ -549,3 +549,156 @@ async fn forms_count_at_each_step() {
     assert_eq!(rows, want);
     crate::db::purge_guild(&pool, g).await.unwrap();
 }
+
+/// The old rows from before each count started become counts once, with the same kinds and
+/// features as the live counts; rows after the start are left to the live counts; the owner
+/// totals get the folded days; a second run adds nothing.
+#[tokio::test]
+async fn the_backfill_counts_old_rows_once() {
+    let Some(pool) = pool().await else { return };
+    // Far from the other tests, and from the load test's 20 billion range.
+    let lo = 30_000_000_000 + (std::process::id() as i64 % 100_000) * 10;
+    let (g1, g2, hi) = (lo + 1, lo + 2, lo + 9);
+    for g in [g1, g2] {
+        crate::db::purge_guild(&pool, g).await.unwrap();
+    }
+    let q = |sql: &'static str| sqlx::query(sql).bind(g1).bind(g2);
+    for sql in [
+        // Step 1 starts 2001-06-01, step 2 2001-07-01.
+        "INSERT INTO guild_config (guild_id, version) VALUES ($1, 1), ($2, 1) ON CONFLICT DO NOTHING",
+        "INSERT INTO mod_actions (guild_id, mod_id, kind, source, created_at, feature) VALUES
+           ($1, 1, 'ban', 'bot', '2001-05-10 12:00Z', NULL), ($1, 1, 'ban', 'bot', '2001-05-10 13:00Z', NULL),
+           ($1, 1, 'ban', 'bot', '2001-06-15 12:00Z', NULL), ($2, 1, 'kick', 'bot', '2001-05-10 12:00Z', 'automod')",
+        // The insert trigger deletes old rows, so the time is set after.
+        "INSERT INTO joingate_actions (guild_id, user_id, reason, action, ok) VALUES
+           ($1, 7, 'join raid', 'Ban', true), ($1, 7, 'new account', 'Timeout(600)', true),
+           ($1, 7, 'new account', 'Warn', true), ($1, 7, 'new account', 'Kick', false),
+           ($2, 7, 'new account', 'Kick', true)",
+        "UPDATE joingate_actions SET created_at = CASE WHEN guild_id = $1 THEN timestamptz '2001-05-10 12:00Z'
+           ELSE '2001-06-15 12:00Z' END WHERE guild_id IN ($1, $2)",
+        "INSERT INTO welcomed_guilds (guild_id, sent_at) VALUES ($1, '2001-05-01 12:00Z')",
+        "INSERT INTO guild_left (guild_id, left_at) VALUES ($2, '2001-05-20 12:00Z')",
+        "INSERT INTO raid_log (guild_id, raid_ms, user_id, name, code, created_at) VALUES
+           ($1, 1, 1, 'a', 'x', '2001-06-20 12:00Z'), ($1, 1, 2, 'b', 'x', '2001-06-20 12:00Z'),
+           ($1, 1, 3, 'c', 'x', '2001-06-20 12:01Z'),
+           ($2, 2, 1, 'a', 'voice-x', '2001-07-05 12:00Z'), ($2, 2, 2, 'b', 'voice-x', '2001-07-05 12:00Z')",
+        r#"INSERT INTO nuke_incidents (guild_id, case_id, data, created_at) VALUES
+           ($1, 'n1', '{"quarantined": [1, 2], "reverted": [{}, {}, {}]}', '2001-06-20 12:00Z')"#,
+        "INSERT INTO giveaways (guild_id, channel_id, prize, host_id, created_by, winners, status, ends_at,
+                                ended_at, winner_ids, draws, created_at) VALUES
+           ($1, 1, 'p', 5, 5, 2, 'ended', '2001-06-03 12:00Z', '2001-06-03 12:00Z', '{1}', 1, '2001-06-02 12:00Z'),
+           ($2, 1, 'p', NULL, 5, 1, 'cancelled', '2001-06-06 12:00Z', '2001-06-06 12:00Z', '{}', 0, '2001-06-05 12:00Z'),
+           ($2, 1, 'p', NULL, 5, 1, 'ended', '2001-07-03 12:00Z', '2001-07-03 12:00Z', '{}', 1, '2001-07-02 12:00Z')",
+        "INSERT INTO giveaway_entries (giveaway_id, guild_id, user_id)
+           SELECT id, guild_id, u FROM giveaways, generate_series(1, 2) u WHERE guild_id = $1 OR (guild_id = $2 AND false)",
+        "INSERT INTO giveaway_claims (giveaway_id, guild_id, place, user_id, deadline, claimed_at)
+           SELECT id, guild_id, 1, 1, '2001-06-05 12:00Z', '2001-06-04 12:00Z' FROM giveaways WHERE guild_id IN ($1, $2) AND winners = 2",
+        // Edited after step 2: it counts by its id, on the day of its last change.
+        "INSERT INTO forms (guild_id, kind, name, body, created_by, updated_at)
+           SELECT $1, 'application', 'f', '{}', 5, '2001-07-10 12:00Z' WHERE $2 > 0",
+        "INSERT INTO form_responses (form_id, guild_id, number, user_id, status, answers, via, submitted_at, decided_at)
+           SELECT id, guild_id, 1, 7, 'accepted', '{}', 'web', '2001-06-11 12:00Z', '2001-06-12 12:00Z'
+           FROM forms WHERE guild_id IN ($1, $2)",
+    ] {
+        q(sql).execute(&pool).await.unwrap();
+    }
+    let rows = || async {
+        sqlx::query_as::<_, (i64, String, String, String, i64)>(
+            "SELECT guild_id, day::text, kind, feature, n FROM stat_daily
+             WHERE guild_id IN ($1, $2) AND day < '2002-01-01' ORDER BY 1, 2, 3, 4",
+        )
+        .bind(g1)
+        .bind(g2)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let all = || async {
+        sqlx::query_as::<_, (String, String, String, i64, i32)>(
+            "SELECT day::text, kind, feature, n, servers FROM stat_daily_all
+             WHERE day < '2002-01-01' ORDER BY 1, 2, 3",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    // Another run of this test left its owner totals for these days: only the change counts.
+    let before = all().await;
+    sqlx::query(
+        "INSERT INTO stat_backfill (step1, step2, after_guild, forms_upto, responses_upto)
+         SELECT '2001-06-01Z', '2001-07-01Z', $1, max(f.id), max(r.id)
+         FROM forms f JOIN form_responses r ON r.form_id = f.id WHERE f.guild_id = $2
+         ON CONFLICT (one) DO UPDATE SET step1 = EXCLUDED.step1, step2 = EXCLUDED.step2, after_guild = $1,
+           forms_upto = EXCLUDED.forms_upto, responses_upto = EXCLUDED.responses_upto",
+    )
+    .bind(lo)
+    .bind(g1)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // Sent after the forms count started: the live count has it.
+    sqlx::query(
+        "INSERT INTO form_responses (form_id, guild_id, number, user_id, status, answers, via, submitted_at)
+         SELECT id, guild_id, 2, 8, 'open', '{}', 'dm', '2001-06-11 12:00Z' FROM forms WHERE guild_id = $1",
+    )
+    .bind(g1)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // One server per batch: the first batch ends at g1, the next runs to the end.
+    backfill::backfill_to(&pool, hi, 1).await.unwrap();
+    let got = rows().await;
+    let want: Vec<(i64, &str, &str, &str, i64)> = vec![
+        (g1, "2001-05-01", "server_join", "bot", 1),
+        (g1, "2001-05-10", "ban", "bot", 2),
+        (g1, "2001-05-10", "ban", "join_raid", 1),
+        (g1, "2001-05-10", "timeout", "joingate", 1),
+        (g1, "2001-06-02", "giveaway_option", "host", 1),
+        (g1, "2001-06-02", "giveaway_option", "several_winners", 1),
+        (g1, "2001-06-02", "giveaway_started", "giveaway", 1),
+        (g1, "2001-06-03", "giveaway_ended", "giveaway", 1),
+        (g1, "2001-06-03", "giveaway_entrants", "giveaway", 2),
+        (g1, "2001-06-03", "giveaway_winners", "giveaway", 1),
+        (g1, "2001-06-04", "giveaway_claimed", "giveaway", 1),
+        (g1, "2001-06-11", "form_response", "web", 1),
+        (g1, "2001-06-12", "form_accepted", "web", 1),
+        (g1, "2001-06-20", "containment", "unknown", 1),
+        (g1, "2001-06-20", "nuke", "unknown", 1),
+        (g1, "2001-06-20", "raid", "join_raid", 1),
+        (g1, "2001-06-20", "raid_caught", "join_raid", 3),
+        (g1, "2001-06-20", "revert", "unknown", 3),
+        (g1, "2001-07-10", "form_created", "application", 1),
+        (g2, "2001-05-10", "kick", "automod", 1),
+        (g2, "2001-05-20", "server_leave", "bot", 1),
+        (g2, "2001-06-05", "giveaway_started", "giveaway", 1),
+        (g2, "2001-06-06", "giveaway_cancelled", "giveaway", 1),
+    ];
+    let want: Vec<_> = want
+        .into_iter()
+        .map(|(g, d, k, f, n)| (g, d.into(), k.into(), f.into(), n))
+        .collect();
+    assert_eq!(got, want, "hand count of the old rows before each start");
+    // The days are folded already, so the owner totals got the same counts, one server each.
+    let added: i64 =
+        all().await.iter().map(|r| r.3).sum::<i64>() - before.iter().map(|r| r.3).sum::<i64>();
+    assert_eq!(added, want.iter().map(|r| r.4).sum::<i64>());
+    let servers = |v: &[(String, String, String, i64, i32)]| {
+        v.iter()
+            .find(|r| r.0 == "2001-05-10" && r.1 == "ban" && r.2 == "bot")
+            .map_or(0, |r| r.4)
+    };
+    assert_eq!(servers(&all().await) - servers(&before), 1);
+    let done: i64 = sqlx::query_scalar("SELECT count(*) FROM stat_backfill")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(done, 0, "the last batch ends the backfill");
+    // A second run adds nothing.
+    let after = all().await;
+    backfill::backfill_to(&pool, hi, 1).await.unwrap();
+    assert_eq!(rows().await, got);
+    assert_eq!(all().await, after);
+    for g in [g1, g2] {
+        crate::db::purge_guild(&pool, g).await.unwrap();
+    }
+}

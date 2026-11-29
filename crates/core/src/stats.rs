@@ -5,6 +5,9 @@
 //! other event calls [`record`].
 use sqlx::{PgConnection, PgPool};
 
+mod backfill;
+pub use backfill::backfill;
+
 /// Days the detail rows are kept (owner decision 2026-11-25).
 pub const EVENT_DAYS: i32 = 90;
 

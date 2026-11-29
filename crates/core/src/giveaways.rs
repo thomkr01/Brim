@@ -455,7 +455,7 @@ pub fn new_problem(n: &New) -> Option<String> {
     n.extras.problem().or_else(|| n.req.problem())
 }
 
-const COLS: &str =
+pub(crate) const COLS: &str =
     "id, guild_id, channel_id, message_id, prize, host_id, sponsor_id, created_by, winners,
     status, ends_at, ended_at, paused_at, req, button_label, button_emoji, winner_ids, past_winners,
     claim_hours, needs_repost, issue, shown_entries, draws, created_at, extras, thread_id,

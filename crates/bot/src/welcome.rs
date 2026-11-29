@@ -421,6 +421,10 @@ pub async fn purge_left(app: std::sync::Arc<App>) {
     let mut names_synced = std::collections::HashMap::new();
     loop {
         tick.tick().await;
+        // First: the counts from before the stats, while the old rows are still there (done once).
+        if let Err(e) = brim_core::stats::backfill(&app.pool).await {
+            tracing::warn!(?e, "filling the stats from the old tables failed");
+        }
         if let Err(e) = crate::sticky::sweep(&app, &mut sticky_synced).await {
             tracing::warn!(?e, "sticky roles sync and cleanup failed");
         }
