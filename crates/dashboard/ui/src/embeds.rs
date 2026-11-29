@@ -288,8 +288,13 @@ fn link() {
                 let _ = sel.remove_all_ranges();
                 let _ = sel.add_range(&range);
             }
-            let t = if t.is_empty() { url.clone() } else { t };
+            let root = md_box();
+            let at = root.as_ref().and_then(|r| caret_pos(r)).unwrap_or(0);
+            let empty = t.is_empty();
             exec("insertText", &format!("[{t}]({url})"));
+            if let (true, Some(root)) = (empty, root) {
+                request_animation_frame(move || set_caret(&root, at + 1));
+            }
         },
     )
 }
@@ -308,6 +313,26 @@ fn on_key(e: ev::KeyboardEvent) {
         e.prevent_default();
         wrap_sel(o, c);
     }
+}
+
+/// `[](https://…)`, a link slot with no text, as the bare link.
+fn bare_links(s: &str) -> String {
+    let (mut out, mut rest) = (String::new(), s);
+    while let Some(i) = rest.find("[](http") {
+        out += &rest[..i];
+        let t = &rest[i + 3..];
+        match t.find(')').filter(|&n| https(&t[..n]) && !t[..n].contains(char::is_whitespace)) {
+            Some(n) => {
+                out += &t[..n];
+                rest = &t[n + 1..];
+            }
+            None => {
+                out += "[](";
+                rest = t;
+            }
+        }
+    }
+    out + rest
 }
 
 /// A text box's content back to text: line breaks and chips (`data-tok`) become text again.
@@ -605,13 +630,28 @@ fn Ed(
             }
         }
     };
-    // Pasted text comes in as plain text, never as another page's HTML.
+    // Pasted text comes in as plain text, never as another page's HTML. A pasted link becomes a
+    // slot (`[text](link)`): the text is the selection, or empty with the caret in its place.
     let paste = move |e: ev::ClipboardEvent| {
         e.prevent_default();
         let t = e
             .clipboard_data()
             .and_then(|d| d.get_data("text/plain").ok())
             .unwrap_or_default();
+        if let (true, true, Some(root)) = (md, https(t.trim()) && !t.trim().contains(char::is_whitespace), el.get_untracked()) {
+            let shown = window()
+                .get_selection()
+                .ok()
+                .flatten()
+                .map(|s| String::from(s.to_string()))
+                .unwrap_or_default();
+            let at = caret_pos(&root).unwrap_or(0).min(serialize(&root).chars().count());
+            exec("insertText", &format!("[{shown}]({})", t.trim()));
+            if shown.is_empty() {
+                request_animation_frame(move || set_caret(&root, at + 1));
+            }
+            return;
+        }
         exec(
             "insertText",
             &if multi {
@@ -621,6 +661,16 @@ fn Ed(
             },
         );
     };
+    // A slot whose text stayed empty is the bare link, as it is sent.
+    let leave = move |_| {
+        let Some(e) = el.get_untracked() else { return };
+        let v = serialize(&e);
+        let bare = bare_links(&v);
+        if bare != v {
+            e.set_inner_html(&chips_md(&bare));
+            cur.update(|c| put(c, &p.read_value(), bare));
+        }
+    };
     let over = move || val.with(|v| v.chars().count() > max);
     let title = move || over().then(|| format!("Longer than {max} characters"));
     view! {
@@ -628,6 +678,7 @@ fn Ed(
             aria-multiline=multi.to_string() data-md=md.then_some("") data-answer=answer.then_some("")
             class:need=move || over() || (req && val.with(|v| v.trim().is_empty())) title=title
             on:input=input on:keydown=key on:paste=paste
+            on:focusout=leave
             on:compositionstart=move |_| composing.set_value(true)
             on:compositionend=move |_| { composing.set_value(false); if md { request_animation_frame(redraw) } }
             on:click=move |e| if let (Some(p), Some(d)) = (parts, el.get()) { p.chip_click(d.unchecked_into(), &e) }></div>

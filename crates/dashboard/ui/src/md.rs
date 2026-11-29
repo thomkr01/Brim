@@ -98,10 +98,14 @@ fn inline_part(s: &str, marks: &mut Marks, kept: &mut Vec<String>) -> String {
                 .and_then(|m| t[m + 2..].find(')').map(|e| (m, &t[m + 2..m + 2 + e])))
                 .filter(|(m, u)| !t[1..*m].contains('[') && (u.starts_with("https://") || u.starts_with("http://")))
                 .map(|(m, u)| {
-                    let o = mark(&mut Some(&mut *marks), "[");
-                    let inner = emph(&t[1..m], Some(&mut *marks));
-                    let e = mark(&mut Some(&mut *marks), &format!("]({u})"));
-                    (m + 3 + u.len(), format!("<span class=\"lnk\">{o}{inner}{e}</span>"))
+                    // Two parts, as a slot: the text that members see, then the link.
+                    let (o, mid, e) = (
+                        mark(&mut Some(&mut *marks), "["),
+                        mark(&mut Some(&mut *marks), "]("),
+                        mark(&mut Some(&mut *marks), ")"),
+                    );
+                    let text = emph(&t[1..m], Some(&mut *marks));
+                    (m + 3 + u.len(), format!("<span class=\"lnk\">{o}<span class=\"lt\">{text}</span>{mid}<span class=\"lu\">{u}</span>{e}</span>"))
                 })
         };
         out += &rest[..i];
