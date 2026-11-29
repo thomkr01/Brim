@@ -629,7 +629,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
             rows.extend(older.get());
             rows
         },
-        |r: &Value| s(&r["id"]),
+        |r: &Value| r["id"].to_string(),
     );
     let ended_section = move || {
         if data.get().is_none() {
@@ -640,7 +640,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
             <h2>"Ended"</h2>
             {move || ended_rows.with(|r| r.is_empty()).then(|| view! { <p class="muted">"No ended giveaways yet."</p> })}
             <ul class="stack">
-                <For each=move || ended_rows.get() key=|(r, ..)| s(&r["id"]) children=move |(r, open, appear)| view! { <Grow when=open appear>{row(r.clone())}</Grow> } />
+                <For each=move || ended_rows.get() key=|(r, ..)| r["id"].to_string() children=move |(r, open, appear)| view! { <Grow when=open appear>{row(r.clone())}</Grow> } />
                 {move || more.get().then(|| view! { <li class="center"><button class="ghost" disabled=move || busy.get() on:click=move |_| show_older()>"Show older"</button></li> })}
             </ul>
         }
