@@ -1044,7 +1044,7 @@ fn App() -> impl IntoView {
                 <Bell route />
                 <details>
                     <summary aria-label="account menu">{move || me.get().and_then(|m| m["username"].as_str().and_then(|u| u.chars().next()).map(|c| c.to_uppercase().to_string())).unwrap_or_default()}</summary>
-                    <div><a href="#/">"Servers"</a><a class="m-only" href="#/commands">"Commands"</a><Show when=move || me.get().is_some_and(|m| m["bot_owner"] == true)><a class="m-only" href="#/update">"Update"</a><a href="#/mcp-tokens">"MCP tokens"</a><a href="#/raiders">"Raider List review"</a><a href="#/data-requests">"Data requests"</a><a href="#/secure-account">"Secure my account"</a></Show><a href="#/raider-appeal">"Raider List status"</a><button title="Lets you make protected changes in Discord for 10 minutes" on:click=move |_| two_fa.set(true)>"Confirm 2FA"</button><button on:click=move |_| spawn_local(async { let _ = api("POST", "/auth/logout", None).await; signed_out(); web_sys::window().unwrap().location().reload().ok(); })>"Logout"</button></div>
+                    <div><a href="#/">"Servers"</a><a class="m-only" href="#/commands">"Commands"</a><Show when=move || me.get().is_some_and(|m| m["bot_owner"] == true)><a class="m-only" href="#/update">"Update"</a><a href="#/mcp-tokens">"MCP tokens"</a><a href="#/bot-stats">"Bot statistics"</a><a href="#/raiders">"Raider List review"</a><a href="#/data-requests">"Data requests"</a><a href="#/secure-account">"Secure my account"</a></Show><a href="#/raider-appeal">"Raider List status"</a><button title="Lets you make protected changes in Discord for 10 minutes" on:click=move |_| two_fa.set(true)>"Confirm 2FA"</button><button on:click=move |_| spawn_local(async { let _ = api("POST", "/auth/logout", None).await; signed_out(); web_sys::window().unwrap().location().reload().ok(); })>"Logout"</button></div>
                 </details>
             </header>
             <Toast msg=switch_msg /><StepUp enrolled /><Dialog /><RescuePrompt guild page=Signal::derive(move || route.get().get(1).cloned()) />
@@ -1054,7 +1054,7 @@ fn App() -> impl IntoView {
                 <nav class:open=move || nav_open.get() class:hide=bare on:click=move |_| set_nav_open.set(false)>
                     {move || match route.get().first() {
                         None => ().into_any(),
-                        Some(a) if ["commands", "update", "ui", "mcp-tokens", "raiders", "raider-appeal", "data-requests", "secure-account"].contains(&a.as_str()) => server_list().into_any(),
+                        Some(a) if ["commands", "update", "ui", "mcp-tokens", "raiders", "raider-appeal", "data-requests", "secure-account", "bot-stats"].contains(&a.as_str()) => server_list().into_any(),
                         Some(a) if a == "appeal" => ().into_any(),
                         Some(g) => {
                             let g = g.clone();
@@ -1144,6 +1144,7 @@ fn App() -> impl IntoView {
                         [a] if a == "ui" => view! { <styleguide::StylePage /> }.into_any(),
                         [a] if a == "mcp-tokens" => view! { <McpTokens /> }.into_any(),
                         [a] if a == "raiders" => view! { <RaiderReview /> }.into_any(),
+                        [a] if a == "bot-stats" => view! { <Head guild=String::new() page="Brim".into() big="Statistics".into() /><stats_page::Stats guild=String::new() owner=true /> }.into_any(),
                         [a] if a == "data-requests" => view! { <DataRequests /> }.into_any(),
                         [a] if a == "secure-account" => view! { <secure::SecureAccount me=Signal::derive(move || me.get()) /> }.into_any(),
                         [a] if a == "raider-appeal" => view! { <RaiderAppeal /> }.into_any(),

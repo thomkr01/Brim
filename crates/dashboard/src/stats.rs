@@ -43,6 +43,7 @@ pub fn routes() -> Router<AppState> {
             get(layout).put(save_layout).delete(reset_layout),
         )
         .route("/api/stats", get(owner))
+        .route("/api/stats/batch", post(owner_batch))
         .route(
             "/api/stats/layout",
             get(owner_layout)
@@ -247,23 +248,16 @@ async fn recent(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> 
         .collect::<Vec<_>>())))
 }
 
-/// All servers together, only for the bot owner; with `guild`, one server as its staff see it.
-/// Counts and server names only, never members.
-async fn owner(State(st): State<AppState>, s: Sess, Query(q): Query<Q>) -> Res {
-    if !is_bot_owner(&st, &s).await {
-        return Err(ApiError::Forbidden("only the bot owner sees all servers"));
-    }
-    // All servers over a range is a big read: the same answer is kept for a minute.
+/// All servers over a range is a big read: the same answer is kept for a minute, whoever asks
+/// (only the bot owner reads it). A bad range is refused before the cache, so the keys are few;
+/// the guild ones are bounded by the size cap.
+async fn cached(
+    key: String,
+    read: impl std::future::Future<Output = Result<serde_json::Value, ApiError>>,
+) -> Result<serde_json::Value, ApiError> {
     static CACHE: std::sync::Mutex<
         Option<BTreeMap<String, (std::time::Instant, serde_json::Value)>>,
     > = std::sync::Mutex::new(None);
-    let key = format!(
-        "{}/{:?}/{:?}/{:?}",
-        range_of(&q),
-        q.guild,
-        q.kind,
-        q.feature
-    );
     let kept = CACHE
         .lock()
         .unwrap()
@@ -272,26 +266,99 @@ async fn owner(State(st): State<AppState>, s: Sess, Query(q): Query<Q>) -> Res {
         .filter(|(at, _)| at.elapsed().as_secs() < 60)
         .map(|(_, v)| v.clone());
     if let Some(v) = kept {
-        return Ok(Json(v));
+        return Ok(v);
     }
-    let mut out = counts(
-        &st,
-        q.guild,
-        range_of(&q),
-        Pick::of(q.kind.as_deref(), q.feature.as_deref()),
-    )
-    .await?;
-    if q.guild.is_none() {
-        out["top"] = top(&st, range_of(&q)).await?;
-    }
+    let out = read.await?;
     let mut c = CACHE.lock().unwrap();
     let m = c.get_or_insert_with(Default::default);
-    // A bad range is refused before this point, so the keys are few; the guild ones are bounded.
-    if m.len() > 64 {
+    if m.len() > 256 {
         m.clear();
     }
     m.insert(key, (std::time::Instant::now(), out.clone()));
-    Ok(Json(out))
+    Ok(out)
+}
+
+/// All servers together, only for the bot owner; with `guild`, one server as its staff see it.
+/// Counts and server names only, never members.
+async fn owner(State(st): State<AppState>, s: Sess, Query(q): Query<Q>) -> Res {
+    only_bot_owner(&st, &s).await?;
+    let key = format!(
+        "{}/{:?}/{:?}/{:?}",
+        range_of(&q),
+        q.guild,
+        q.kind,
+        q.feature
+    );
+    let read = async {
+        let mut out = counts(
+            &st,
+            q.guild,
+            range_of(&q),
+            Pick::of(q.kind.as_deref(), q.feature.as_deref()),
+        )
+        .await?;
+        if q.guild.is_none() {
+            out["top"] = top(&st, range_of(&q)).await?;
+        }
+        Ok(out)
+    };
+    cached(key, read).await.map(Json)
+}
+
+#[derive(Deserialize)]
+struct OwnerAsk {
+    /// One server as its staff see it; none is all servers.
+    guild: Option<i64>,
+    cards: Vec<Card>,
+}
+
+/// The bot owner's page in one call: one answer per card (all servers, or `guild`), the kinds
+/// ever counted there, and, for all servers, the most active servers of the last 30 days. Each
+/// answer comes from the same one-minute cache as `/api/stats`.
+async fn owner_batch(State(st): State<AppState>, s: Sess, Json(ask): Json<OwnerAsk>) -> Res {
+    only_bot_owner(&st, &s).await?;
+    if ask.cards.len() > BATCH {
+        return Err(ApiError::BadRequest("too many cards in one call".into()));
+    }
+    let mut out = Vec::with_capacity(ask.cards.len());
+    for c in &ask.cards {
+        let range = c.range.as_deref().unwrap_or("30d");
+        let key = format!("{range}/{:?}/{:?}/{:?}", ask.guild, c.kind, c.feature);
+        let pick = Pick::of(c.kind.as_deref(), c.feature.as_deref());
+        out.push(
+            match cached(key, counts(&st, ask.guild, range, pick)).await {
+                Ok(v) => v,
+                Err(ApiError::BadRequest(m)) => json!({ "error": m }),
+                Err(e) => return Err(e),
+            },
+        );
+    }
+    // Folded days only: a kind first counted today shows from tomorrow, which keeps this one
+    // small read off the per-server table of every server.
+    let ever = cached(format!("ever/{:?}", ask.guild), async {
+        let kinds: Vec<String> = match ask.guild {
+            Some(g) => {
+                sqlx::query_scalar(
+                    "select distinct kind from stat_daily where guild_id = $1 order by 1",
+                )
+                .bind(g)
+                .fetch_all(&st.db)
+                .await?
+            }
+            None => {
+                sqlx::query_scalar("select distinct kind from stat_daily_all order by 1")
+                    .fetch_all(&st.db)
+                    .await?
+            }
+        };
+        Ok(json!(kinds))
+    })
+    .await?;
+    let top = match ask.guild {
+        None => Some(cached("top/30d".into(), top(&st, "30d")).await?),
+        Some(_) => None,
+    };
+    Ok(Json(json!({ "cards": out, "ever": ever, "top": top })))
 }
 
 /// The counts of one server (`Some`) or of all servers (`None`) over a range.

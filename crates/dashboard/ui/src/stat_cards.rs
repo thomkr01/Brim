@@ -435,9 +435,49 @@ pub const PREMADE: &[Premade] = &[
     ),
 ];
 
+/// The cards only the bot owner's page has (the cards above are there too, summed over all
+/// servers), first on that page.
+pub const OWNER_PREMADE: &[Premade] = &[
+    Premade {
+        owner_only: true,
+        ..p(
+            "servers",
+            "Servers",
+            "Servers",
+            "servers",
+            None,
+            (Sum, Line),
+            "365d",
+        )
+    },
+    Premade {
+        owner_only: true,
+        ..p(
+            "server_moves",
+            "Servers",
+            "Servers joined and left",
+            "server_moves",
+            None,
+            (Split, Bars),
+            "90d",
+        )
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_owner_cards_fit_and_do_not_clash() {
+        for c in OWNER_PREMADE {
+            let tp = topic(c.topic).unwrap();
+            assert!(tp.owner_only && c.owner_only, "{}", c.id);
+            assert!(graphs_for(tp, c.shown).contains(&c.graph), "{}", c.id);
+            assert!(RANGES.contains(&c.range), "{}", c.id);
+            assert!(PREMADE.iter().all(|p| p.id != c.id), "{}", c.id);
+        }
+    }
 
     #[test]
     fn ids_are_unique() {

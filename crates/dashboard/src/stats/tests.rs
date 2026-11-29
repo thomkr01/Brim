@@ -529,6 +529,49 @@ async fn layout_batch_and_cause_filter() {
         owner_layout(State(st.clone()), s.clone()).await.unwrap().0,
         one
     );
+    // The owner's batch: the bot owner only; all servers or one; a bad range is that card's error.
+    let ask_all = |guild: Option<i64>, cards: serde_json::Value| {
+        Json(serde_json::from_value::<OwnerAsk>(json!({"guild": guild, "cards": cards})).unwrap())
+    };
+    s.user_id = 9;
+    assert!(
+        owner_batch(State(st.clone()), s.clone(), ask_all(None, json!([{}])))
+            .await
+            .is_err()
+    );
+    s.user_id = 7;
+    rec(g, "ban", "staff", 2).await;
+    let v = owner_batch(
+        State(st.clone()),
+        s.clone(),
+        ask_all(None, json!([{"range": "30d"}, {"range": "2d"}])),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(v["cards"].as_array().unwrap().len(), 2);
+    assert!(v["cards"][0]["kinds"].is_object());
+    assert!(v["cards"][1]["error"].is_string());
+    assert!(v["top"]["servers"].is_array());
+    let v = owner_batch(
+        State(st.clone()),
+        s.clone(),
+        ask_all(Some(g), json!([{"range": "all", "kind": "ban"}])),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(v["cards"][0]["kinds"]["staff"]["total"], 2);
+    assert_eq!(v["ever"], json!(["ban"]));
+    // One server's view has no "most active" list.
+    assert!(v["top"].is_null());
+    let too_many = ask_all(
+        None,
+        json!((0..=BATCH).map(|_| json!({})).collect::<Vec<_>>()),
+    );
+    assert!(owner_batch(State(st.clone()), s.clone(), too_many)
+        .await
+        .is_err());
     let _ = owner_reset_layout(State(st.clone()), s.clone())
         .await
         .unwrap();

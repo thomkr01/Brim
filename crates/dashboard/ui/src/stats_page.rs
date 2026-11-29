@@ -1,9 +1,13 @@
 //! The statistics page of a server: the graph cards (`stat_cards`), the saved choices of the
 //! server (`/stats/layout`) and the counts of all cards in one call (`/stats/batch`). Every staff
-//! member sees the cards; Trusted Admins and above add, change, hide, move and reset them.
+//! member sees the cards; Trusted Admins and above add, change, hide, move and reset them. The
+//! same page is the bot owner's page of all servers (`owner`), with its own layout, the Servers
+//! cards, a list of the most active servers, and a server filter.
 use crate::chart::{display_name, Chart, ChartData};
 use crate::common::*;
-use crate::stat_cards::{graphs_for, topic, Graph, Premade, Shown, PREMADE, RANGES, TOPICS};
+use crate::stat_cards::{
+    graphs_for, topic, Graph, Premade, Shown, OWNER_PREMADE, PREMADE, RANGES, TOPICS,
+};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
 
@@ -146,9 +150,11 @@ impl Layout {
     }
 
     /// The premade cards that are not hidden, then the server's own: the ones to ask the counts for.
-    fn candidates(&self) -> Vec<Item> {
-        PREMADE
+    fn candidates(&self, owner: bool) -> Vec<Item> {
+        let first: &[Premade] = if owner { OWNER_PREMADE } else { &[] };
+        first
             .iter()
+            .chain(PREMADE)
             .filter(|p| !self.hidden.iter().any(|h| h == p.id))
             .map(Item::premade)
             .chain(self.custom.iter().cloned())
@@ -158,7 +164,7 @@ impl Layout {
     /// The cards shown, in order. A premade card shows once its topic has counted anything (a
     /// server that never had a raid does not see the raid card); a card of the server's own always.
     /// Cards the order does not name keep their place after the named ones.
-    fn shown(&self, ever: &[String]) -> Vec<Item> {
+    fn shown(&self, ever: &[String], owner: bool) -> Vec<Item> {
         let counted = |it: &Item| {
             !it.premade
                 || topic(&it.topic).is_some_and(|t| {
@@ -169,7 +175,7 @@ impl Layout {
                     }
                 })
         };
-        let mut v: Vec<Item> = self.candidates().into_iter().filter(counted).collect();
+        let mut v: Vec<Item> = self.candidates(owner).into_iter().filter(counted).collect();
         v.sort_by_key(|it| {
             self.order
                 .iter()
@@ -180,9 +186,11 @@ impl Layout {
     }
 
     /// The premade cards the server hid, to bring back.
-    fn hidden_cards(&self) -> Vec<Item> {
-        PREMADE
+    fn hidden_cards(&self, owner: bool) -> Vec<Item> {
+        let first: &[Premade] = if owner { OWNER_PREMADE } else { &[] };
+        first
             .iter()
+            .chain(PREMADE)
             .filter(|p| self.hidden.iter().any(|h| h == p.id))
             .map(Item::premade)
             .collect()
@@ -190,6 +198,14 @@ impl Layout {
 }
 
 /// The ids with `id` one place earlier or later.
+fn layout_path(owner: bool, guild: &str) -> String {
+    if owner {
+        "/api/stats/layout".into()
+    } else {
+        format!("/api/guilds/{guild}/stats/layout")
+    }
+}
+
 fn moved(ids: &[String], id: &str, up: bool) -> Vec<String> {
     let mut v = ids.to_vec();
     if let Some(i) = v.iter().position(|x| x == id) {
@@ -290,10 +306,11 @@ impl Edit {
 }
 
 #[component]
-pub fn Stats(guild: String) -> impl IntoView {
+pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
     let g = StoredValue::new(guild);
-    let access = expect_context::<Access>();
-    let admin = move || access.rank() >= 3;
+    let access = use_context::<Access>();
+    // The bot owner's page has no server, so no server access: the owner changes it.
+    let admin = move || owner || access.is_some_and(|a| a.rank() >= 3);
     let (layout, ever) = (
         RwSignal::new(Layout::default()),
         RwSignal::new(Vec::<String>::new()),
@@ -305,18 +322,30 @@ pub fn Stats(guild: String) -> impl IntoView {
         Msg::default(),
     );
     let edit = RwSignal::new(None::<Edit>);
-    let items = Memo::new(move |_| layout.with(|l| ever.with(|e| l.shown(e))));
+    let items = Memo::new(move |_| layout.with(|l| ever.with(|e| l.shown(e, owner))));
+    // The owner page: the most active servers, and the one server the graphs are about (none: all).
+    let top = RwSignal::new(Value::Null);
+    let only = RwSignal::new(String::new());
 
     let load = move || {
         spawn_local(async move {
-            let base = format!("/api/guilds/{}/stats", g.get_value());
+            let base = if owner {
+                "/api/stats".to_string()
+            } else {
+                format!("/api/guilds/{}/stats", g.get_value())
+            };
             let lay = match api("GET", &format!("{base}/layout"), None).await {
                 Ok(v) => Layout::from_json(&v),
                 Err(e) => return msg.err(e),
             };
             // One call for every card that could show: it also says which kinds were ever counted.
-            let cards = lay.candidates();
-            let body = json!({ "cards": cards.iter().map(Item::ask).collect::<Vec<_>>() });
+            let cards = lay.candidates(owner);
+            let mut body = json!({ "cards": cards.iter().map(Item::ask).collect::<Vec<_>>() });
+            let one = only.get_untracked();
+            if owner && !one.is_empty() {
+                // A number, not text: the route reads a server id.
+                body["guild"] = one.parse::<i64>().map_or(Value::Null, |g| json!(g));
+            }
             match api("POST", &format!("{base}/batch"), Some(body)).await {
                 Ok(v) => {
                     if loaded.is_disposed() {
@@ -332,6 +361,7 @@ pub fn Stats(guild: String) -> impl IntoView {
                             .filter_map(|x| x.as_str().map(String::from))
                             .collect(),
                     );
+                    top.set(v["top"].clone());
                     layout.set(lay);
                     loaded.set(true);
                     msg.clear();
@@ -345,8 +375,13 @@ pub fn Stats(guild: String) -> impl IntoView {
     // A change of the layout: saved whole, then the page reads everything again.
     let save = move |l: Layout, done: &'static str| {
         spawn_local(async move {
-            let path = format!("/api/guilds/{}/stats/layout", g.get_value());
-            match api("PUT", &path, Some(l.to_json())).await {
+            match api(
+                "PUT",
+                &layout_path(owner, &g.get_value()),
+                Some(l.to_json()),
+            )
+            .await
+            {
                 Ok(_) => {
                     msg.done(done);
                     load()
@@ -384,8 +419,7 @@ pub fn Stats(guild: String) -> impl IntoView {
                 .danger(),
             move |_| {
                 spawn_local(async move {
-                    let path = format!("/api/guilds/{}/stats/layout", g.get_value());
-                    match api("DELETE", &path, None).await {
+                    match api("DELETE", &layout_path(owner, &g.get_value()), None).await {
                         Ok(_) => {
                             msg.done("Back to the premade graphs.");
                             load()
@@ -453,7 +487,7 @@ pub fn Stats(guild: String) -> impl IntoView {
                 <div class="row">
                     <label for="stat-topic">"What to count"</label>
                     <select id="stat-topic" on:change=set(|e, v| e.topic = v)>
-                        {TOPICS.iter().filter(|t| !t.owner_only).map(|t| view! { <option value=t.id prop:selected=e.topic == t.id>{t.name}</option> }).collect_view()}
+                        {TOPICS.iter().filter(|t| owner || !t.owner_only).map(|t| view! { <option value=t.id prop:selected=e.topic == t.id>{t.name}</option> }).collect_view()}
                     </select>
                     {cause.map(|c| view! { <span class="muted">"Only what "{display_name(&c)}" did"</span> })}
                 </div>
@@ -554,9 +588,11 @@ pub fn Stats(guild: String) -> impl IntoView {
     };
 
     view! {
-        <PageTabs tabs=vec![Tab::state("graphs", "Graphs"), Tab::state("recent", "Recent")]
-            active=Signal::derive(move || tab.get().to_string())
-            on_pick=Callback::new(move |k| { tab.set(k); if k == "recent" { open_recent() } }) />
+        {(!owner).then(|| view! {
+            <PageTabs tabs=vec![Tab::state("graphs", "Graphs"), Tab::state("recent", "Recent")]
+                active=Signal::derive(move || tab.get().to_string())
+                on_pick=Callback::new(move |k| { tab.set(k); if k == "recent" { open_recent() } }) />
+        })}
         {move || if tab.get() == "recent" {
             recent_tab()
         } else {
@@ -567,7 +603,34 @@ pub fn Stats(guild: String) -> impl IntoView {
                         <button class="ghost" on:click=reset>"Reset to default"</button>
                     </div>
                 </Show>
+                {owner.then(|| view! {
+                    <div class="row">
+                        <label for="stat-only">"Servers"</label>
+                        <select id="stat-only" on:change=move |e| { only.set(event_target_value(&e)); load() }>
+                            <option value="" prop:selected=move || only.get().is_empty()>"All servers together"</option>
+                            {move || top.with(|t| t["servers"].as_array().cloned().unwrap_or_default()).into_iter().map(|s| {
+                                let id = s["guild_id"].as_str().unwrap_or("").to_string();
+                                let name = s["name"].as_str().map_or_else(|| id.clone(), String::from);
+                                let sel = id.clone();
+                                view! { <option value=id prop:selected=move || only.get() == sel>{name}</option> }
+                            }).collect_view()}
+                        </select>
+                    </div>
+                })}
                 {form}
+                {owner.then(|| view! {
+                    <Show when=move || only.get().is_empty() && top.with(|t| t["servers"].as_array().is_some_and(|s| !s.is_empty()))>
+                        <div class="card scroll"><h3>"Most active servers, last 30 days"</h3>
+                            <table class="data stats">
+                                <thead><tr><th>"Server"</th><th>"Members"</th><th>"Actions"</th></tr></thead>
+                                <tbody>{move || top.with(|t| t["servers"].as_array().cloned().unwrap_or_default()).into_iter().map(|s| view! { <tr>
+                                    <td>{s["name"].as_str().map_or_else(|| s["guild_id"].as_str().unwrap_or("").to_string(), String::from)}</td>
+                                    <td>{s["members"].as_i64().map(|m| m.to_string()).unwrap_or_default()}</td>
+                                    <td>{s["n"].as_i64().unwrap_or(0).to_string()}</td>
+                                </tr> }).collect_view()}</tbody>
+                            </table></div>
+                    </Show>
+                })}
                 <Show when=move || loaded.get() && items.with(|i| i.is_empty()) fallback=|| ()>
                     <p class="card empty muted">"Nothing counted yet. Graphs show up here as Brim counts things."</p>
                 </Show>
@@ -575,7 +638,7 @@ pub fn Stats(guild: String) -> impl IntoView {
                 <Show when=move || admin() && layout.with(|l| !l.hidden.is_empty())>
                     <div class="card">
                         <h3>"Hidden graphs"</h3>
-                        <div class="row">{move || layout.with(|l| l.hidden_cards()).into_iter().map(|c| { let id = c.id.clone(); view! { <button class="ghost" on:click=move |_| restore(id.clone())>{format!("Show: {}", c.title)}</button> } }).collect_view()}</div>
+                        <div class="row">{move || layout.with(|l| l.hidden_cards(owner)).into_iter().map(|c| { let id = c.id.clone(); view! { <button class="ghost" on:click=move |_| restore(id.clone())>{format!("Show: {}", c.title)}</button> } }).collect_view()}</div>
                     </div>
                 </Show>
             }.into_any()
@@ -615,8 +678,8 @@ mod tests {
     #[test]
     fn a_premade_card_shows_once_its_topic_was_counted() {
         let l = Layout::default();
-        assert!(l.shown(&[]).is_empty());
-        let seen = l.shown(&["raid".into()]);
+        assert!(l.shown(&[], false).is_empty());
+        let seen = l.shown(&["raid".into()], false);
         assert!(ids(&seen).contains(&"join_raid"), "{:?}", ids(&seen));
         assert!(ids(&seen).contains(&"all_actions"));
         assert!(!ids(&seen).contains(&"forms"));
@@ -628,10 +691,32 @@ mod tests {
             hidden: vec!["join_raid".into()],
             ..Layout::default()
         };
-        let seen = l.shown(&["raid".into()]);
+        let seen = l.shown(&["raid".into()], false);
         assert!(ids(&seen).contains(&"c9"));
         assert!(!ids(&seen).contains(&"join_raid"));
-        assert_eq!(ids(&l.hidden_cards()), ["join_raid"]);
+        assert_eq!(ids(&l.hidden_cards(false)), ["join_raid"]);
+    }
+
+    #[test]
+    fn the_owner_page_starts_with_its_own_cards_and_a_server_page_never_has_them() {
+        let l = Layout::default();
+        let ever = [
+            "servers_total".to_string(),
+            "server_join".into(),
+            "ban".into(),
+        ];
+        let owner = l.shown(&ever, true);
+        assert_eq!(ids(&owner)[..2], ["servers", "server_moves"]);
+        assert!(ids(&owner).contains(&"all_actions"));
+        assert!(!ids(&l.shown(&ever, false)).contains(&"servers"));
+        assert!(!l.candidates(false).iter().any(|c| c.id == "server_moves"));
+        // Hiding works on the owner cards too.
+        let hid = Layout {
+            hidden: vec!["servers".into()],
+            ..Layout::default()
+        };
+        assert_eq!(ids(&hid.hidden_cards(true)), ["servers"]);
+        assert!(hid.hidden_cards(false).is_empty());
     }
 
     #[test]
@@ -640,7 +725,7 @@ mod tests {
             order: vec!["catch".into(), "all_actions".into()],
             ..Layout::default()
         };
-        let seen = l.shown(&["ban".into(), "catch".into()]);
+        let seen = l.shown(&["ban".into(), "catch".into()], false);
         assert_eq!(ids(&seen)[..2], ["catch", "all_actions"]);
         let all = ids(&seen);
         assert!(all.iter().position(|i| *i == "bans_source").unwrap() > 1);
