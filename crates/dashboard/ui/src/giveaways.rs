@@ -69,7 +69,7 @@ pub(crate) fn Roles(
             let name = items(&dc.get(), "roles").into_iter().find(|(i, _)| *i == id).map_or_else(|| id.clone(), |(_, l)| l);
             view! { <span class="chip">{name}" "<button class="link" aria-label=format!("remove from {label}") on:click=move |_| { let mut l = get(); l.retain(|x| *x != id); set(l) }>"×"</button></span> }
         }).collect_view()}
-        <ListPick items=Signal::derive(move || { let on = get(); items(&dc.get(), "roles").into_iter().filter(|(i, _)| !on.contains(i)).collect() })
+        <ListPick items=Signal::derive(move || { let on = get(); items(&dc.get(), "roles").into_iter().filter(|(i, l)| !on.contains(i) && !(sec == "extras" && l == "@everyone")).collect() })
             get=Signal::derive(String::new) none="" label=label
             set=Callback::new(move |id: String| { let mut l = get(); if !id.is_empty() && !l.contains(&id) { l.push(id); set(l) } }) />
     </div></div> }
@@ -407,7 +407,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                         {full.then(|| view! {
                             <Roles dc d sec="extras" key="ping_roles" label="Ping these roles" />
                             <p class="muted small hint">"At most 5. Brim pings them above the message once, when the giveaway opens. Not on edits or the end."</p>
-                            {move || { let l = crate::form::strs(&d.with(|v| v["extras"]["ping_roles"].clone())); (!l.is_empty()).then(|| { let r = items(&dc.get(), "roles"); let t = l.iter().map(|id| format!("@{}", r.iter().find(|(i, _)| i == id).map_or(id.as_str(), |(_, n)| n.as_str()))).collect::<Vec<_>>().join(" "); view! { <p class="small">"Above the message: "<b>{t}</b></p> } }) }}
+                            {move || { let l = crate::form::strs(&d.with(|v| v["extras"]["ping_roles"].clone())); (!l.is_empty()).then(|| { let r = items(&dc.get(), "roles"); let t = l.iter().map(|id| r.iter().find(|(i, _)| i == id).map_or(id.as_str(), |(_, n)| n.as_str())).collect::<Vec<_>>().join(" "); view! { <p class="small">"Above the message: "<b>{t}</b></p> } }) }}
                         })}
                         <div class="row"><label for="gw-rolehours">"Keep the role for (hours)"</label>
                             <input id="gw-rolehours" type="number" min="1" max="8760" prop:value=move || d.with(|v| v["extras"]["role_hours"].as_i64().unwrap_or(168).to_string()) on:change=num("role_hours") /></div>
