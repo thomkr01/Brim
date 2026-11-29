@@ -33,12 +33,7 @@ pub fn When(d: RwSignal<Value>, url: String) -> impl IntoView {
         let mine = seq.get_value();
         let u = format!("{}/preview", url.get_value());
         spawn_local(async move {
-            let v = api(
-                "POST",
-                &u,
-                Some(json!({"spec": spec})),
-            )
-            .await;
+            let v = api("POST", &u, Some(json!({"spec": spec}))).await;
             if seq.try_get_value() == Some(mine) {
                 next.try_set(v.unwrap_or_else(|e| json!({"error": e})));
             }
@@ -116,9 +111,14 @@ pub fn Lists(
     };
     let template_row = move |t: Value| {
         let (t1, t2, t3) = (t.clone(), t.clone(), t.clone());
-        let line = format!("{} · {} winner{}", s(&t["prize"]), t["winners"], if t["winners"] == 1 { "" } else { "s" });
+        let line = format!(
+            "{} · {} winner{}",
+            s(&t["prize"]),
+            t["winners"],
+            if t["winners"] == 1 { "" } else { "s" }
+        );
         view! { <TemplateCard name=s(&t["name"]) line busy on_use=Callback::new(move |_| on_use.run(t1.clone()))
-            on_edit=Callback::new(move |_| on_edit.run(t2.clone())) on_delete=Callback::new(move |_| on_delete.run(t3.clone())) /> }
+        on_edit=Callback::new(move |_| on_edit.run(t2.clone())) on_delete=Callback::new(move |_| on_delete.run(t3.clone())) /> }
     };
     view! {
         <div class="row"><h2>"Plans"</h2><span class="sp"></span>

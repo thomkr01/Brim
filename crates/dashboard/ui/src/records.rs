@@ -161,7 +161,10 @@ fn enc(v: &str) -> String {
 }
 
 /// Name with the ID on hover; the bare ID until the name arrives or when the member left.
-pub(crate) fn who(names: RwSignal<std::collections::HashMap<String, String>>, id: String) -> impl IntoView {
+pub(crate) fn who(
+    names: RwSignal<std::collections::HashMap<String, String>>,
+    id: String,
+) -> impl IntoView {
     let tip = id.clone();
     view! { <b title=tip>{move || names.with(|n| n.get(&id).cloned()).unwrap_or_else(|| id.clone())}</b> }
 }
@@ -267,7 +270,13 @@ fn proof_label(p: &Value) -> (&'static str, bool) {
 /// One history line: "reason: old → new", "closed", or "removed a proof (link)".
 fn edit_text(e: &Value) -> String {
     let (old, new) = (s(&e["old"]), s(&e["new"]));
-    let none = |t: String| if t.is_empty() { "(none)".to_string() } else { t };
+    let none = |t: String| {
+        if t.is_empty() {
+            "(none)".to_string()
+        } else {
+            t
+        }
+    };
     match e["field"].as_str() {
         Some("reason") => format!("Reason: {} → {}", none(old), none(new)),
         Some("active") => format!("State: {old} → {new}"),
@@ -310,13 +319,21 @@ pub fn CasePage(guild: String, no: String) -> impl IntoView {
     Effect::new(move || {
         let Some(c) = case.get() else { return };
         let people = |list: &Value| -> Vec<String> {
-            list.as_array().into_iter().flatten().map(|x| s(&x["by"])).collect()
+            list.as_array()
+                .into_iter()
+                .flatten()
+                .map(|x| s(&x["by"]))
+                .collect()
         };
         let mut ids = vec![s(&c["user_id"]), s(&c["mod_id"])];
         ids.extend(people(&c["proofs"]));
         ids.extend(people(&c["edits"]));
         // Asked once: a member who left never gets a name, and every change loads the case again.
-        ids.retain(|i| asked.try_update_value(|a| a.insert(i.clone())).unwrap_or(false));
+        ids.retain(|i| {
+            asked
+                .try_update_value(|a| a.insert(i.clone()))
+                .unwrap_or(false)
+        });
         learn_names(g.get_value(), ids, names)
     });
     let (editing, reason, open, proof) = (
@@ -345,7 +362,9 @@ pub fn CasePage(guild: String, no: String) -> impl IntoView {
         });
     };
     let by = move |id: &Value, ai: &Value| {
-        let ai = ai.as_str().map(|t| format!(" (AI via bot owner, token {t})"));
+        let ai = ai
+            .as_str()
+            .map(|t| format!(" (AI via bot owner, token {t})"));
         view! { {who(names, s(id))}{ai} }
     };
     view! {

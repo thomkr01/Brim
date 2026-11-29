@@ -54,16 +54,30 @@ fn to_setup(d: &Value) -> Value {
 }
 
 fn qs(v: &Value) -> Vec<Value> {
-    v["body"]["questions"].as_array().cloned().unwrap_or_default()
+    v["body"]["questions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn qpos(v: &Value, id: &str) -> Option<usize> {
-    v["body"]["questions"].as_array()?.iter().position(|q| q["id"] == id)
+    v["body"]["questions"]
+        .as_array()?
+        .iter()
+        .position(|q| q["id"] == id)
 }
 
 fn new_id(v: &Value) -> String {
     // Above every number in use, so a removed question's id never comes back for another question.
-    let top = qs(v).iter().filter_map(|q| s(&q["id"]).strip_prefix('q').and_then(|n| n.parse::<u32>().ok())).max().unwrap_or(0);
+    let top = qs(v)
+        .iter()
+        .filter_map(|q| {
+            s(&q["id"])
+                .strip_prefix('q')
+                .and_then(|n| n.parse::<u32>().ok())
+        })
+        .max()
+        .unwrap_or(0);
     format!("q{}", top + 1)
 }
 
@@ -73,7 +87,14 @@ fn local_of(iso: &Value) -> String {
     if d.get_time().is_nan() {
         return String::new();
     }
-    format!("{:04}-{:02}-{:02}T{:02}:{:02}", d.get_full_year(), d.get_month() + 1, d.get_date(), d.get_hours(), d.get_minutes())
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}",
+        d.get_full_year(),
+        d.get_month() + 1,
+        d.get_date(),
+        d.get_hours(),
+        d.get_minutes()
+    )
 }
 
 /// ISO time of a local "2026-11-29T13:00"; null when empty.
@@ -86,7 +107,10 @@ fn iso_of(local: &str) -> Value {
 }
 
 fn num(e: &leptos::ev::Event) -> Value {
-    event_target_value(e).trim().parse::<u32>().map_or(Value::Null, |n| json!(n))
+    event_target_value(e)
+        .trim()
+        .parse::<u32>()
+        .map_or(Value::Null, |n| json!(n))
 }
 
 /// How many Advanced settings differ from the start values, for the one-line summary.
@@ -95,11 +119,19 @@ fn advanced_on(v: &Value) -> usize {
     let b = &v["body"];
     let list = |k: &str| r[k].as_array().is_some_and(|a| !a.is_empty());
     [
-        list("required"), list("blocked"), list("bypass"),
-        r["required_all"] == true, r["min_age_days"].as_u64().unwrap_or(0) > 0,
-        r["min_member_hours"].as_u64().unwrap_or(0) > 0, r["block_raid_joiners"] == true,
-        b["edit"] == true, b["several"] == true, b["cooldown_secs"].as_u64().unwrap_or(0) > 0,
-        b["anonymous"] == true, !v["opens_at"].is_null(), !v["closes_at"].is_null(),
+        list("required"),
+        list("blocked"),
+        list("bypass"),
+        r["required_all"] == true,
+        r["min_age_days"].as_u64().unwrap_or(0) > 0,
+        r["min_member_hours"].as_u64().unwrap_or(0) > 0,
+        r["block_raid_joiners"] == true,
+        b["edit"] == true,
+        b["several"] == true,
+        b["cooldown_secs"].as_u64().unwrap_or(0) > 0,
+        b["anonymous"] == true,
+        !v["opens_at"].is_null(),
+        !v["closes_at"].is_null(),
     ]
     .into_iter()
     .filter(|x| *x)
@@ -130,7 +162,8 @@ pub fn FormEditor(
     let tab = RwSignal::new(tab0);
     let msg = Msg::default();
     let busy = RwSignal::new(false);
-    let limits = move |k: &str| data.with(|v| v.as_ref().map_or(Value::Null, |v| v["limits"][k].clone()));
+    let limits =
+        move |k: &str| data.with(|v| v.as_ref().map_or(Value::Null, |v| v["limits"][k].clone()));
     let base = move || format!("/api/guilds/{}/forms", g.get_value());
     let why = move || -> Option<&'static str> {
         d.with(|v| {
@@ -146,7 +179,9 @@ pub fn FormEditor(
     let save = move || {
         let sent = d.get_untracked();
         let setup = to_setup(&sent);
-        let url = id.get_untracked().map_or_else(base, |i| format!("{}/{i}", base()));
+        let url = id
+            .get_untracked()
+            .map_or_else(base, |i| format!("{}/{i}", base()));
         busy.set(true);
         spawn_local(async move {
             let r = api("POST", &url, Some(setup)).await;
@@ -171,26 +206,35 @@ pub fn FormEditor(
             return on_close.run(());
         }
         ask(
-            Ask::new("Leave without saving?").text("Your changes to this form are lost.").yes("Leave").danger(),
+            Ask::new("Leave without saving?")
+                .text("Your changes to this form are lost.")
+                .yes("Leave")
+                .danger(),
             move |_| on_close.run(()),
         )
     };
     let as_template = move || {
         let v = to_setup(&d.get_untracked());
-        ask(Ask::new("Save as a template").text("Name of the template:").input(s(&v["name"])).yes("Save"), move |name| {
-            let mut v = v;
-            v["name"] = json!(name.trim());
-            let url = format!("/api/guilds/{}/form-templates", g.get_value());
-            spawn_local(async move {
-                match api("POST", &url, Some(v)).await {
-                    Ok(_) => {
-                        msg.done("Template saved.");
-                        reload.run(());
+        ask(
+            Ask::new("Save as a template")
+                .text("Name of the template:")
+                .input(s(&v["name"]))
+                .yes("Save"),
+            move |name| {
+                let mut v = v;
+                v["name"] = json!(name.trim());
+                let url = format!("/api/guilds/{}/form-templates", g.get_value());
+                spawn_local(async move {
+                    match api("POST", &url, Some(v)).await {
+                        Ok(_) => {
+                            msg.done("Template saved.");
+                            reload.run(());
+                        }
+                        Err(e) => msg.err(e),
                     }
-                    Err(e) => msg.err(e),
-                }
-            })
-        })
+                })
+            },
+        )
     };
     let set_kind = move |k: &'static str| {
         d.update(|v| {
@@ -205,7 +249,11 @@ pub fn FormEditor(
         (n > 0).then(|| format!("Advanced: {n} setting{} on", if n == 1 { "" } else { "s" }))
     };
     let tabs = move || {
-        let mut t = vec![Tab::state("questions", "Questions"), Tab::state("review", "Review"), Tab::state("advanced", "Advanced")];
+        let mut t = vec![
+            Tab::state("questions", "Questions"),
+            Tab::state("review", "Review"),
+            Tab::state("advanced", "Advanced"),
+        ];
         if total > 0 && id.get().is_some() {
             t.push(Tab::state("responses", "Responses"));
         }
@@ -240,7 +288,11 @@ pub fn FormEditor(
 }
 
 #[component]
-fn Review(d: RwSignal<Value>, dc: RwSignal<Value>, set_kind: impl Fn(&'static str) + Copy + Send + Sync + 'static) -> impl IntoView {
+fn Review(
+    d: RwSignal<Value>,
+    dc: RwSignal<Value>,
+    set_kind: impl Fn(&'static str) + Copy + Send + Sync + 'static,
+) -> impl IntoView {
     let is = move |k: &'static str| d.with(|v| v["kind"] == k);
     view! {
         <div class="card">
@@ -261,15 +313,24 @@ fn Review(d: RwSignal<Value>, dc: RwSignal<Value>, set_kind: impl Fn(&'static st
 }
 
 #[component]
-fn Advanced(d: RwSignal<Value>, dc: RwSignal<Value>, data: RwSignal<Option<Value>>, msg: Msg) -> impl IntoView {
-    let flag = move |path: &'static str, key: &'static str| move |e: leptos::ev::Event| {
-        let c = event_target_checked(&e);
-        d.update(|v| v[path][key] = json!(c))
+fn Advanced(
+    d: RwSignal<Value>,
+    dc: RwSignal<Value>,
+    data: RwSignal<Option<Value>>,
+    msg: Msg,
+) -> impl IntoView {
+    let flag = move |path: &'static str, key: &'static str| {
+        move |e: leptos::ev::Event| {
+            let c = event_target_checked(&e);
+            d.update(|v| v[path][key] = json!(c))
+        }
     };
     let on = move |path: &'static str, key: &'static str| move || d.with(|v| v[path][key] == true);
-    let days = move |key: &'static str| move |e: leptos::ev::Event| {
-        let n = event_target_value(&e).parse::<u32>().unwrap_or(0);
-        d.update(|v| v["req"][key] = json!(n))
+    let days = move |key: &'static str| {
+        move |e: leptos::ev::Event| {
+            let n = event_target_value(&e).parse::<u32>().unwrap_or(0);
+            d.update(|v| v["req"][key] = json!(n))
+        }
     };
     let ready = move || data.with(|v| v.as_ref().is_some_and(|v| v["anonymous_ready"] == true));
     let collects = move || d.with(|v| v["kind"] == "form");
@@ -333,7 +394,10 @@ fn Questions(d: RwSignal<Value>, limits: Signal<Value>) -> impl IntoView {
     let pickers = move || d.with(|v| qs(v).iter().any(|q| is_picker(&s(&q["kind"]))));
     let reorder = move |(from, to): (usize, usize)| {
         d.update(|v| {
-            if let Some(a) = v["body"]["questions"].as_array_mut().filter(|a| from != to && from < a.len() && to < a.len()) {
+            if let Some(a) = v["body"]["questions"]
+                .as_array_mut()
+                .filter(|a| from != to && from < a.len() && to < a.len())
+            {
                 let q = a.remove(from);
                 a.insert(to, q);
             }
@@ -361,15 +425,31 @@ fn Questions(d: RwSignal<Value>, limits: Signal<Value>) -> impl IntoView {
             }
         })
     };
-    let way = move |key: &'static str, label: &'static str, line: Signal<String>, locked: Signal<bool>| {
+    let pv = RwSignal::new("web");
+    let way = move |key: &'static str,
+                    label: &'static str,
+                    line: Signal<String>,
+                    locked: Signal<bool>| {
         view! {
-            <button class="chip" class:on=move || d.with(|v| v["body"]["ways"][key] != false && !locked.get()) disabled=move || locked.get()
-                title=move || line.get() on:click=move |_| d.update(|v| { let on = v["body"]["ways"][key] != false; v["body"]["ways"][key] = json!(!on) })>{label}</button>
+            <button class="chip" class:on=move || pv.get() == key disabled=move || locked.get()
+                title=move || line.get() on:click=move |_| pv.set(key)>{label}</button>
         }
     };
-    let pop_line = Signal::derive(move || { let n = d.with(pages); if n > 1 { format!("{n} Discord pop-ups in a row") } else { "One Discord pop-up".into() } });
-    let dm_line = Signal::derive(move || if pickers() { "Member, role and channel questions cannot be answered in DMs.".into() } else { "One question at a time in a DM.".into() });
-    let pv = RwSignal::new("website");
+    let pop_line = Signal::derive(move || {
+        let n = d.with(pages);
+        if n > 1 {
+            format!("{n} Discord pop-ups in a row")
+        } else {
+            "One Discord pop-up".into()
+        }
+    });
+    let dm_line = Signal::derive(move || {
+        if pickers() {
+            "Member, role and channel questions cannot be answered in DMs.".into()
+        } else {
+            "One question at a time in a DM.".into()
+        }
+    });
     view! {
         <div class="fsplit">
             <div class="fside">
@@ -380,7 +460,11 @@ fn Questions(d: RwSignal<Value>, limits: Signal<Value>) -> impl IntoView {
                         {way("popup", "Pop-up", pop_line, Signal::derive(|| false))}
                         {way("dm", "DM", dm_line, Signal::derive(pickers))}
                     </div>
-                    <p class="muted small hint">{move || if pickers() { format!("{} · {}", pop_line.get(), dm_line.get()) } else { pop_line.get() }}</p>
+                    <div class="row"><div class="tog"><label for="fm-way">"Use this way"</label>
+                        <input id="fm-way" type="checkbox" class="sw" role="switch" disabled=move || pv.get() == "dm" && pickers()
+                            prop:checked=move || d.with(|v| v["body"]["ways"][pv.get()] != false && !(pv.get() == "dm" && pickers()))
+                            on:change=move |e| { let on = event_target_checked(&e); d.update(|v| v["body"]["ways"][pv.get_untracked()] = json!(on)) } /></div></div>
+                    <p class="muted small hint">{move || match pv.get() { "popup" => pop_line.get(), "dm" => dm_line.get(), _ => "A page with a Discord login.".to_string() }}</p>
                 </div>
                 <div class="row"><h2>"Questions"</h2><span class="sp"></span><Count n=Signal::derive(move || ids.with(Vec::len)) key="questions" /></div>
                 <p class="sr" id="fq-hint">"Use the grip to drag a question."</p>
@@ -404,8 +488,6 @@ fn Questions(d: RwSignal<Value>, limits: Signal<Value>) -> impl IntoView {
                 </div>
             </div>
             <div class="fview">
-                <PageTabs tabs=vec![Tab::state("website", "Website"), Tab::state("popup", "Pop-up"), Tab::state("dm", "DM")]
-                    active=Signal::derive(move || pv.get().to_string()) on_pick=Callback::new(move |k| pv.set(k)) />
                 {move || match pv.get() {
                     "popup" => view! { <PopupPreview d /> }.into_any(),
                     "dm" => view! { <DmPreview d /> }.into_any(),
@@ -431,27 +513,56 @@ fn QRow(
     limits: Signal<Value>,
 ) -> impl IntoView {
     let id = StoredValue::new(id);
-    let q = move || d.with(|v| qpos(v, &id.get_value()).map(|p| v["body"]["questions"][p].clone()).unwrap_or(Value::Null));
+    let q = move || {
+        d.with(|v| {
+            qpos(v, &id.get_value())
+                .map(|p| v["body"]["questions"][p].clone())
+                .unwrap_or(Value::Null)
+        })
+    };
     let kind = move || s(&q()["kind"]);
-    let set = move |f: &dyn Fn(&mut Value)| d.update(|v| if let Some(p) = qpos(v, &id.get_value()) { f(&mut v["body"]["questions"][p]) });
-    let text = move |key: &'static str| move |e: leptos::ev::Event| { let t = event_target_value(&e); set(&|q| q[key] = json!(t)) };
+    let set = move |f: &dyn Fn(&mut Value)| {
+        d.update(|v| {
+            if let Some(p) = qpos(v, &id.get_value()) {
+                f(&mut v["body"]["questions"][p])
+            }
+        })
+    };
+    let text = move |key: &'static str| {
+        move |e: leptos::ev::Event| {
+            let t = event_target_value(&e);
+            set(&|q| q[key] = json!(t))
+        }
+    };
     let lim = move |k: &str, d: i64| limits.with(|l| l[k].as_i64().unwrap_or(d)).to_string();
     let chk = RwSignal::new(!s(&q()["pattern"]).is_empty());
     let is_open = Signal::derive(move || open.get() == id.get_value());
     let appear = fresh.get_untracked() == id.get_value();
     let remove = move || {
-        d.update(|v| if let Some(p) = qpos(v, &id.get_value()) { if let Some(a) = v["body"]["questions"].as_array_mut() { a.remove(p); } });
+        d.update(|v| {
+            if let Some(p) = qpos(v, &id.get_value()) {
+                if let Some(a) = v["body"]["questions"].as_array_mut() {
+                    a.remove(p);
+                }
+            }
+        });
     };
     let duplicate = move || {
-        d.update(|v| if let Some(p) = qpos(v, &id.get_value()) {
-            let mut c = v["body"]["questions"][p].clone();
-            c["id"] = json!(new_id(v));
-            if let Some(a) = v["body"]["questions"].as_array_mut() { a.insert(p + 1, c); }
+        d.update(|v| {
+            if let Some(p) = qpos(v, &id.get_value()) {
+                let mut c = v["body"]["questions"][p].clone();
+                c["id"] = json!(new_id(v));
+                if let Some(a) = v["body"]["questions"].as_array_mut() {
+                    a.insert(p + 1, c);
+                }
+            }
         })
     };
     let change_kind = move |e: leptos::ev::Event| {
         let k = event_target_value(&e);
-        let Some(k) = KINDS.iter().find(|x| x.0 == k).map(|x| x.0) else { return };
+        let Some(k) = KINDS.iter().find(|x| x.0 == k).map(|x| x.0) else {
+            return;
+        };
         set(&|q| {
             q["kind"] = json!(k);
             if has_options(k) && q["options"].as_array().is_none_or(|a| a.len() < 2) {
@@ -465,7 +576,14 @@ fn QRow(
             d.update(|v| v["body"]["ways"]["dm"] = json!(false));
         }
     };
-    let summary = move || { let t = s(&q()["title"]); if t.is_empty() { "Untitled".to_string() } else { t } };
+    let summary = move || {
+        let t = s(&q()["title"]);
+        if t.is_empty() {
+            "Untitled".to_string()
+        } else {
+            t
+        }
+    };
     view! {
         <div class="card fq" role="listitem" aria-describedby="fq-hint"
             class:moving=move || drag.get() == Some(i) class:above=move || over.get() == Some(i) && drag.get().is_some_and(|x| x > i)
@@ -536,17 +654,45 @@ fn QRow(
 #[component]
 fn Options(d: RwSignal<Value>, id: String, limits: Signal<Value>) -> impl IntoView {
     let id = StoredValue::new(id);
-    let opts = move || d.with(|v| qpos(v, &id.get_value()).and_then(|p| v["body"]["questions"][p]["options"].as_array().cloned()).unwrap_or_default());
-    let edit = move |f: &dyn Fn(&mut Vec<Value>)| d.update(|v| if let Some(p) = qpos(v, &id.get_value()) {
-        if !v["body"]["questions"][p]["options"].is_array() { v["body"]["questions"][p]["options"] = json!([]); }
-        if let Some(a) = v["body"]["questions"][p]["options"].as_array_mut() { f(a) }
-    });
+    let opts = move || {
+        d.with(|v| {
+            qpos(v, &id.get_value())
+                .and_then(|p| v["body"]["questions"][p]["options"].as_array().cloned())
+                .unwrap_or_default()
+        })
+    };
+    let edit = move |f: &dyn Fn(&mut Vec<Value>)| {
+        d.update(|v| {
+            if let Some(p) = qpos(v, &id.get_value()) {
+                if !v["body"]["questions"][p]["options"].is_array() {
+                    v["body"]["questions"][p]["options"] = json!([]);
+                }
+                if let Some(a) = v["body"]["questions"][p]["options"].as_array_mut() {
+                    f(a)
+                }
+            }
+        })
+    };
     let top = move || {
-        let dropdown = d.with(|v| qpos(v, &id.get_value()).is_some_and(|p| v["body"]["questions"][p]["kind"] == "dropdown"));
-        limits.with(|l| l[if dropdown { "dropdown" } else { "options" }].as_u64().unwrap_or(10)) as usize
+        let dropdown = d.with(|v| {
+            qpos(v, &id.get_value())
+                .is_some_and(|p| v["body"]["questions"][p]["kind"] == "dropdown")
+        });
+        limits.with(|l| {
+            l[if dropdown { "dropdown" } else { "options" }]
+                .as_u64()
+                .unwrap_or(10)
+        }) as usize
     };
     let (drag, over) = (RwSignal::new(None::<usize>), RwSignal::new(None::<usize>));
-    let reorder = Callback::new(move |(from, to): (usize, usize)| edit(&|a| if from != to && from < a.len() && to < a.len() { let o = a.remove(from); a.insert(to, o); }));
+    let reorder = Callback::new(move |(from, to): (usize, usize)| {
+        edit(&|a| {
+            if from != to && from < a.len() && to < a.len() {
+                let o = a.remove(from);
+                a.insert(to, o);
+            }
+        })
+    });
     view! {
         <div class="opts">
             {move || { let n = opts().len(); (0..n).map(|i| view! {
@@ -570,13 +716,28 @@ fn web_field(q: &Value) -> AnyView {
     let (k, title, hint) = (s(&q["kind"]), s(&q["title"]), s(&q["description"]));
     let star = q["required"] == true && k != "text";
     let ph = s(&q["placeholder"]);
-    let opts: Vec<String> = q["options"].as_array().into_iter().flatten().map(|o| s(&o["label"])).collect();
+    let opts: Vec<String> = q["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|o| s(&o["label"]))
+        .collect();
     let control = match k.as_str() {
         "paragraph" => view! { <textarea rows="3" disabled placeholder=ph></textarea> }.into_any(),
-        "choice" => opts.into_iter().map(|o| view! { <label class="opt"><input type="radio" disabled />{o}</label> }).collect_view().into_any(),
-        "checkboxes" => opts.into_iter().map(|o| view! { <label class="opt"><input type="checkbox" disabled />{o}</label> }).collect_view().into_any(),
+        "choice" => opts
+            .into_iter()
+            .map(|o| view! { <label class="opt"><input type="radio" disabled />{o}</label> })
+            .collect_view()
+            .into_any(),
+        "checkboxes" => opts
+            .into_iter()
+            .map(|o| view! { <label class="opt"><input type="checkbox" disabled />{o}</label> })
+            .collect_view()
+            .into_any(),
         "dropdown" => view! { <select disabled><option>"Choose"</option></select> }.into_any(),
-        "member" | "role" | "channel" => view! { <input disabled placeholder=format!("Pick a {k}") /> }.into_any(),
+        "member" | "role" | "channel" => {
+            view! { <input disabled placeholder=format!("Pick a {k}") /> }.into_any()
+        }
         "text" => ().into_any(),
         _ => view! { <input disabled placeholder=ph /> }.into_any(),
     };

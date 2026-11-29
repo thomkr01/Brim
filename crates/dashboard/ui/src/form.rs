@@ -15,8 +15,23 @@ pub(crate) fn get_path(v: &Value, p: &str) -> Value {
 /// A value the server has under an older shape: a Join Gate filter saved as one text (the path
 /// goes through a text), or a number saved in the field this one replaced (`fallback`).
 fn saved_another_way(c: &Value, p: &str, fields: &[Value]) -> bool {
-    let through = p.match_indices('.').any(|(i, _)| matches!(get_path(c, &p[..i]), Value::String(_) | Value::Bool(_) | Value::Number(_)));
-    let old = fields.iter().find(|f| f["path"] == p).and_then(|f| f["fallback"]["path"].as_str()).is_some_and(|o| !get_path(c, &format!("{}.{o}", p.rsplit_once('.').map_or("", |(s, _)| s))).is_null());
+    let through = p.match_indices('.').any(|(i, _)| {
+        matches!(
+            get_path(c, &p[..i]),
+            Value::String(_) | Value::Bool(_) | Value::Number(_)
+        )
+    });
+    let old = fields
+        .iter()
+        .find(|f| f["path"] == p)
+        .and_then(|f| f["fallback"]["path"].as_str())
+        .is_some_and(|o| {
+            !get_path(
+                c,
+                &format!("{}.{o}", p.rsplit_once('.').map_or("", |(s, _)| s)),
+            )
+            .is_null()
+        });
     through || old
 }
 
@@ -228,37 +243,85 @@ pub fn ListPick(
     label: &'static str,
     #[prop(optional, into)] disabled: Signal<bool>,
 ) -> impl IntoView {
-    let (open, q, hi) = (RwSignal::new(false), RwSignal::new(String::new()), RwSignal::new(0usize));
-    let (field, place) = (NodeRef::<leptos::html::Input>::new(), RwSignal::new(String::new()));
+    let (open, q, hi) = (
+        RwSignal::new(false),
+        RwSignal::new(String::new()),
+        RwSignal::new(0usize),
+    );
+    let (field, place) = (
+        NodeRef::<leptos::html::Input>::new(),
+        RwSignal::new(String::new()),
+    );
     // The list is `position:fixed`, so no dialog or scrolling card clips it. It is placed from the box
     // each frame while open (follows any scroll or resize), below it, or above when there is no room.
     let follow = move || {
-        let Some(el) = field.get_untracked() else { return };
-        let (r, vh) = (el.get_bounding_client_rect(), window().inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(800.0));
+        let Some(el) = field.get_untracked() else {
+            return;
+        };
+        let (r, vh) = (
+            el.get_bounding_client_rect(),
+            window()
+                .inner_height()
+                .ok()
+                .and_then(|v| v.as_f64())
+                .unwrap_or(800.0),
+        );
         // The page is scaled (`--z` zoom on `#app`): fixed offsets are in unscaled units, rects in scaled ones.
-        let z = if el.offset_width() > 0 { (r.width() / f64::from(el.offset_width())).max(0.1) } else { 1.0 };
+        let z = if el.offset_width() > 0 {
+            (r.width() / f64::from(el.offset_width())).max(0.1)
+        } else {
+            1.0
+        };
         let (below, above) = ((vh - r.bottom()) / z - 12.0, r.top() / z - 12.0);
         let up = below < 160.0 && above > below;
-        let side = if up { format!("bottom:{}px;max-height:{}px", (vh - r.top()) / z + 4.0, above.clamp(80.0, 320.0)) } else { format!("top:{}px;max-height:{}px", r.bottom() / z + 4.0, below.clamp(80.0, 320.0)) };
-        place.set(format!("left:{}px;width:{}px;{side}", r.left() / z, r.width() / z));
+        let side = if up {
+            format!(
+                "bottom:{}px;max-height:{}px",
+                (vh - r.top()) / z + 4.0,
+                above.clamp(80.0, 320.0)
+            )
+        } else {
+            format!(
+                "top:{}px;max-height:{}px",
+                r.bottom() / z + 4.0,
+                below.clamp(80.0, 320.0)
+            )
+        };
+        place.set(format!(
+            "left:{}px;width:{}px;{side}",
+            r.left() / z,
+            r.width() / z
+        ));
     };
     Effect::new(move || {
         fn run(open: RwSignal<bool>, follow: impl Fn() + Copy + 'static) {
             follow();
-            request_animation_frame(move || if open.get_untracked() { run(open, follow) });
+            request_animation_frame(move || {
+                if open.get_untracked() {
+                    run(open, follow)
+                }
+            });
         }
-        if open.get() { run(open, follow) }
+        if open.get() {
+            run(open, follow)
+        }
     });
     let name = move |v: &str| {
         if v.is_empty() {
             return none.to_string();
         }
-        items.with(|l| l.iter().find(|(i, _)| i == v).map(|(_, n)| n.clone())).unwrap_or_else(|| "not found (deleted, or not loaded)".into())
+        items
+            .with(|l| l.iter().find(|(i, _)| i == v).map(|(_, n)| n.clone()))
+            .unwrap_or_else(|| "not found (deleted, or not loaded)".into())
     };
     // The rows that match the search; the "nothing" row comes first when `none` is set.
     let rows = Memo::new(move |_| {
         let f = q.get().trim().to_lowercase();
-        let mut v: Vec<(String, String)> = if none.is_empty() { vec![] } else { vec![(String::new(), none.to_string())] };
+        let mut v: Vec<(String, String)> = if none.is_empty() {
+            vec![]
+        } else {
+            vec![(String::new(), none.to_string())]
+        };
         v.extend(items.get());
         v.retain(|(_, n)| n.to_lowercase().contains(&f));
         v
@@ -301,7 +364,7 @@ pub fn ListPick(
 /// One member (an ID string) through the shared member picker: the newest pick replaces the old one.
 pub fn one_member(id: RwSignal<String>) -> impl IntoView {
     view! { <UserPick get=Signal::derive(move || { let v = id.get(); if v.is_empty() { json!([]) } else { json!([v]) } })
-        set=Callback::new(move |v: Value| id.set(strs(&v).pop().unwrap_or_default())) /> }
+    set=Callback::new(move |v: Value| id.set(strs(&v).pop().unwrap_or_default())) /> }
 }
 
 /// (id, label) pairs from `/discord` for `key`: "channels" (no categories), "categories" or "roles".
@@ -498,7 +561,9 @@ fn RoutePick(
     };
     let matches = move |x: &Value| {
         let q = query.get().to_lowercase();
-        q.is_empty() || show(&x["title"]).to_lowercase().contains(&q) || show(&x["key"]).to_lowercase().contains(&q)
+        q.is_empty()
+            || show(&x["title"]).to_lowercase().contains(&q)
+            || show(&x["key"]).to_lowercase().contains(&q)
     };
     let r = NodeRef::<leptos::html::Div>::new();
     focus_on_open(r);
@@ -1064,7 +1129,12 @@ fn CaptchaPreview(guild: String, val: RwSignal<Value>) -> impl IntoView {
 /// (saved or not; `POST .../tickets/preview` runs the code the bot posts with), asked 400 ms after
 /// the last change. `greeting`: the greeting of a new ticket, else the panel message.
 #[component]
-pub fn TicketPreview(guild: String, val: RwSignal<Value>, greeting: bool, #[prop(into)] edit: String) -> impl IntoView {
+pub fn TicketPreview(
+    guild: String,
+    val: RwSignal<Value>,
+    greeting: bool,
+    #[prop(into)] edit: String,
+) -> impl IntoView {
     let shown = RwSignal::new(Value::Null);
     let seq = StoredValue::new(0u32);
     Effect::new(move |_| {
@@ -1128,20 +1198,44 @@ pub fn enforce_text(r: Result<Value, String>) -> String {
     const HEAD: &str = "Brim takes roles with dangerous permissions from every member without a permit, the next time their roles or name change. The owner, Extra Owners, Trusted Admins, permit holders and bots keep theirs.";
     let v = match r {
         Ok(v) => v,
-        Err(e) => return format!("{HEAD}\n\nBrim could not read who holds such roles now ({e}). Check Permits first."),
+        Err(e) => return format!(
+            "{HEAD}\n\nBrim could not read who holds such roles now ({e}). Check Permits first."
+        ),
     };
     let n = v["count"].as_u64().unwrap_or(0);
     if n == 0 {
         return format!("{HEAD}\n\nNobody loses a role now.");
     }
     let at = if v["more"] == true { "At least " } else { "" };
-    let rows: Vec<String> = v["members"].as_array().into_iter().flatten().map(|m| {
-        let roles: Vec<&str> = m["roles"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        format!("- {}: {}", m["name"].as_str().unwrap_or_default(), roles.join(", "))
-    }).collect();
+    let rows: Vec<String> = v["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| {
+            let roles: Vec<&str> = m["roles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            format!(
+                "- {}: {}",
+                m["name"].as_str().unwrap_or_default(),
+                roles.join(", ")
+            )
+        })
+        .collect();
     let rest = n.saturating_sub(rows.len() as u64);
-    let tail = if rest > 0 { format!("\n- and {rest} more") } else { String::new() };
-    let who = if n == 1 { "member loses" } else { "members lose" };
+    let tail = if rest > 0 {
+        format!("\n- and {rest} more")
+    } else {
+        String::new()
+    };
+    let who = if n == 1 {
+        "member loses"
+    } else {
+        "members lose"
+    };
     format!("{HEAD}\n\n{at}{n} {who} roles now. Give a permit first to anyone who must keep them:\n{}{tail}", rows.join("\n"))
 }
 
@@ -1298,7 +1392,15 @@ pub fn Section(
                 // The wizard fills the recommended values (`profile.json`) where nothing is saved yet.
                 let prefix = format!("{n}.");
                 let unset: Vec<(&str, Value)> = if cards.is_some() {
-                    crate::wizard::profile().iter().filter(|(p, _)| p.starts_with(&prefix)).map(|(p, v)| (p.as_str(), v.clone())).filter(|(p, _)| get_path(&c, p).is_null() && !saved_another_way(&c, p, &fields.get_untracked())).collect()
+                    crate::wizard::profile()
+                        .iter()
+                        .filter(|(p, _)| p.starts_with(&prefix))
+                        .map(|(p, v)| (p.as_str(), v.clone()))
+                        .filter(|(p, _)| {
+                            get_path(&c, p).is_null()
+                                && !saved_another_way(&c, p, &fields.get_untracked())
+                        })
+                        .collect()
                 } else {
                     vec![]
                 };
@@ -1536,8 +1638,18 @@ pub fn Section(
                 return;
             }
             let go = do_save.clone();
-            ask_enforce(gs.get_value(), "Turn on and save", move |b| { saving.try_set(b); }, move || go(()));
-        } else if public(&before) && !public(&cur) && before["tickets"]["public_channel_id"].is_string() {
+            ask_enforce(
+                gs.get_value(),
+                "Turn on and save",
+                move |b| {
+                    saving.try_set(b);
+                },
+                move || go(()),
+            );
+        } else if public(&before)
+            && !public(&cur)
+            && before["tickets"]["public_channel_id"].is_string()
+        {
             let go = do_save.clone();
             ask(
                 Ask::new("Delete the public ticket channel?")
@@ -1626,14 +1738,24 @@ mod enforce_tests {
     #[test]
     fn enforce_confirm_lists_who_loses_roles() {
         use serde_json::json;
-        let t = super::enforce_text(Ok(json!({"count": 27, "more": false, "members": [{"name": "Ada", "roles": ["@Admin", "@Mod"]}]})));
+        let t = super::enforce_text(Ok(
+            json!({"count": 27, "more": false, "members": [{"name": "Ada", "roles": ["@Admin", "@Mod"]}]}),
+        ));
         assert!(t.contains("27 members lose roles now"), "{t}");
-        assert!(t.contains("- Ada: @Admin, @Mod") && t.contains("- and 26 more"), "{t}");
-        let t = super::enforce_text(Ok(json!({"count": 1, "more": true, "members": [{"name": "Ada", "roles": ["@Admin"]}]})));
+        assert!(
+            t.contains("- Ada: @Admin, @Mod") && t.contains("- and 26 more"),
+            "{t}"
+        );
+        let t = super::enforce_text(Ok(
+            json!({"count": 1, "more": true, "members": [{"name": "Ada", "roles": ["@Admin"]}]}),
+        ));
         assert!(t.contains("At least 1 member loses roles now"), "{t}");
         assert!(super::enforce_text(Ok(json!({"count": 0}))).contains("Nobody loses a role now."));
         let t = super::enforce_text(Err("timeout".into()));
-        assert!(t.contains("could not read") && t.contains("without a permit"), "{t}");
+        assert!(
+            t.contains("could not read") && t.contains("without a permit"),
+            "{t}"
+        );
     }
 }
 

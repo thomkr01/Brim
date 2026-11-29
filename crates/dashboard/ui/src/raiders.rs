@@ -296,7 +296,9 @@ pub fn RaiderAppeal() -> impl IntoView {
     let send = move |_| {
         let body = json!({"text": text.get_untracked()});
         run_act(
-            guard(busy, async move { api("POST", "/api/raider-appeal", Some(body)).await }),
+            guard(busy, async move {
+                api("POST", "/api/raider-appeal", Some(body)).await
+            }),
             msg,
             need,
             move |_| {

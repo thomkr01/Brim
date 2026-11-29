@@ -33,11 +33,21 @@ pub fn Home(guild: String) -> impl IntoView {
     });
     // The server's score ignores notes (ids "note_..."), as the Overview does.
     let rows = move || -> Vec<Value> {
-        score.get().and_then(|v| v["rows"].as_array().cloned()).unwrap_or_default().into_iter().filter(|x| !x["id"].as_str().unwrap_or("").starts_with("note_")).collect()
+        score
+            .get()
+            .and_then(|v| v["rows"].as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|x| !x["id"].as_str().unwrap_or("").starts_with("note_"))
+            .collect()
     };
     let pct = Signal::derive(move || {
         let r = rows();
-        if r.is_empty() { 0 } else { r.iter().filter(|x| x["severity"] == "ok").count() * 100 / r.len() }
+        if r.is_empty() {
+            0
+        } else {
+            r.iter().filter(|x| x["severity"] == "ok").count() * 100 / r.len()
+        }
     });
     let to_fix = move || rows().iter().filter(|x| x["severity"] != "ok").count();
     let (g1, g2) = (guild.clone(), guild.clone());

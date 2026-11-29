@@ -11,7 +11,10 @@ fn s(v: &Value) -> String {
 /// The check's Discord mentions (`<#id>`, `<@&id>`, `<@id>`) as names; an id missing from `dc` says so.
 fn named(text: &str, dc: &Value) -> String {
     let find = |key: &str, id: &str| {
-        crate::form::items(dc, key).into_iter().find(|(i, _)| i == id).map(|(_, l)| l)
+        crate::form::items(dc, key)
+            .into_iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, l)| l)
     };
     let mut out = String::new();
     let mut rest = text;
@@ -22,7 +25,9 @@ fn named(text: &str, dc: &Value) -> String {
         out.push_str(&if let Some(id) = tok.strip_prefix("@&") {
             find("roles", id).unwrap_or_else(|| "an unknown role".into())
         } else if let Some(id) = tok.strip_prefix('#') {
-            find("channels", id).or_else(|| find("categories", id)).unwrap_or_else(|| "an unknown channel".into())
+            find("channels", id)
+                .or_else(|| find("categories", id))
+                .unwrap_or_else(|| "an unknown channel".into())
         } else if let Some(id) = tok.strip_prefix('@') {
             format!("member {id}")
         } else {
@@ -218,7 +223,13 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
         spawn_local(async move {
             // The names first, so the list never shows bare ids.
             if dc.get_untracked().is_null() {
-                match api("GET", &format!("/api/guilds/{}/discord", g.get_value()), None).await {
+                match api(
+                    "GET",
+                    &format!("/api/guilds/{}/discord", g.get_value()),
+                    None,
+                )
+                .await
+                {
                     Ok(d) => dc.set(d),
                     // Left null, so Check again tries the names again.
                     Err(e) => {
@@ -244,7 +255,13 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
     let busy = RwSignal::new(false);
     let fix = move || {
         // The automatic fixes on screen: the server refuses when it finds others by now.
-        let shown: Vec<String> = problems.with_untracked(|p| p.iter().flatten().filter(|p| !p["fix"].is_null() && p["opt_in"] != true).map(|p| s(&p["id"])).collect());
+        let shown: Vec<String> = problems.with_untracked(|p| {
+            p.iter()
+                .flatten()
+                .filter(|p| !p["fix"].is_null() && p["opt_in"] != true)
+                .map(|p| s(&p["id"]))
+                .collect()
+        });
         let body = json!({"picked": picked.get_untracked(), "shown": shown});
         run_act(
             guard(busy, async move {
@@ -457,7 +474,9 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
         {
             dc.set(d);
         } else {
-            msg.err("The channel and role names could not be loaded. Reload the page to try again.");
+            msg.err(
+                "The channel and role names could not be loaded. Reload the page to try again.",
+            );
         }
     });
     // One request after another, then one reload whatever the answers: a refused switch can still
@@ -573,8 +592,14 @@ mod tests {
     #[test]
     fn mentions_become_names() {
         let dc = json!({"roles": [{"id": "2", "name": "Member"}], "channels": [{"id": "5", "name": "general", "kind": "text"}, {"id": "6", "name": "Info", "kind": "category"}]});
-        assert_eq!(named("Channel <#5> allows Send Messages for <@&2>.", &dc), "Channel #general allows Send Messages for @Member.");
-        assert_eq!(named("<#6> and <@&9> and <@7> and <t:1>", &dc), "Info and an unknown role and member 7 and <t:1>");
+        assert_eq!(
+            named("Channel <#5> allows Send Messages for <@&2>.", &dc),
+            "Channel #general allows Send Messages for @Member."
+        );
+        assert_eq!(
+            named("<#6> and <@&9> and <@7> and <t:1>", &dc),
+            "Info and an unknown role and member 7 and <t:1>"
+        );
         assert_eq!(named("a < b", &dc), "a < b");
     }
 }

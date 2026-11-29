@@ -773,13 +773,17 @@ fs.mkdirSync(out, { recursive: true });
   await page.locator('.fq').first().locator('button:text-is("Edit")').click();
   await page.locator('.fq .fqb input[maxlength="45"]').first().waitFor({ timeout: 3000 }).catch(() => failed.push('forms: a question did not open'));
   await page.locator('.fq .fqb input[maxlength="45"]').first().fill('Your time zone?');
-  await page.locator('.fview .tabs button:has-text("Pop-up")').click();
+  await page.locator('.chipset button:text-is("Pop-up")').click();
   await page.locator('.fmodal h3:has-text("Staff application")').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: no pop-up preview'));
   await page.locator('button.add:has-text("Add question")').click();
   await page.locator('.fmodal').waitFor({ timeout: 3000 });
   if (!(await page.locator('.fview .chip:has-text("Page 2")').count())) failed.push('forms: six questions should make two pop-up pages');
-  await page.locator('.fview .tabs button:has-text("DM")').click();
+  await page.locator('.chipset button:text-is("DM")').click();
   await page.locator('.fview .dmsg').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: no DM preview'));
+  // The switch under the chips turns the picked way off and on.
+  await page.locator('#fm-way').uncheck();
+  if (await page.locator('#fm-way').isChecked()) failed.push('forms: the way switch did not turn off');
+  await page.locator('#fm-way').check();
   // The new question opens by itself.
   await page.locator('.fq').last().locator('.fqb input[maxlength="45"]').fill('Anything else?');
   await page.screenshot({ path: `${out}/forms_editor.png` });

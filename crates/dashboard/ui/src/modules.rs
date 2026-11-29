@@ -10,7 +10,15 @@ use serde_json::{json, Value};
 pub struct Cfg(pub RwSignal<Value>);
 
 /// Sidebar "Modules", in order. A NAV group name opens its module page; a page key opens that page.
-pub const MODULE_ORDER: &[&str] = &["Auto Mod", "Anti Nuke", "Server Joins", "Moderation", "Tickets", "Messages", "Logging"];
+pub const MODULE_ORDER: &[&str] = &[
+    "Auto Mod",
+    "Anti Nuke",
+    "Server Joins",
+    "Moderation",
+    "Tickets",
+    "Messages",
+    "Logging",
+];
 
 /// NAV groups that are no module: their pages are general sidebar links.
 pub const GENERAL_GROUPS: &[&str] = &["Tools"];
@@ -26,12 +34,26 @@ pub fn is_module(group: &str) -> bool {
 /// The module (NAV group) a page belongs to.
 pub fn group_of(p: &str) -> Option<&'static str> {
     let key = nav_key(p);
-    NAV.iter().find(|(_, items)| items.iter().any(|(k, _)| *k == key)).map(|(g, _)| *g)
+    NAV.iter()
+        .find(|(_, items)| items.iter().any(|(k, _)| *k == key))
+        .map(|(g, _)| *g)
 }
 
 /// The config section whose `enabled` switch says whether a part is on. Parts without one always show an arrow.
 fn flag(page: &str) -> Option<&'static str> {
-    ["automod", "antinuke", "joingate", "joinraid", "verification", "tickets", "catch", "raider_list", "giveaways"].into_iter().find(|k| *k == page)
+    [
+        "automod",
+        "antinuke",
+        "joingate",
+        "joinraid",
+        "verification",
+        "tickets",
+        "catch",
+        "raider_list",
+        "giveaways",
+    ]
+    .into_iter()
+    .find(|k| *k == page)
 }
 
 /// The module key a part belongs to (same as `brim_core::sections::module_of`).
@@ -55,7 +77,9 @@ pub fn part_on(cfg: &Value, page: &str) -> Option<bool> {
     if module_off(cfg, page).is_some() && cfg["config"].is_object() {
         return Some(false);
     }
-    cfg["config"][flag(page)?]["enabled"].as_bool().or_else(|| cfg["config"].is_object().then_some(false))
+    cfg["config"][flag(page)?]["enabled"]
+        .as_bool()
+        .or_else(|| cfg["config"].is_object().then_some(false))
 }
 
 /// The config section and key behind a module's master switch. Auto Mod, Anti Nuke and Tickets use
@@ -79,7 +103,9 @@ pub fn switch_on(cfg: &Value, section: &str, key: &str) -> Option<bool> {
     if section != "modules" {
         return part_on(cfg, section);
     }
-    cfg["config"]["modules"][key].as_bool().or_else(|| cfg["config"].is_object().then_some(true))
+    cfg["config"]["modules"][key]
+        .as_bool()
+        .or_else(|| cfg["config"].is_object().then_some(true))
 }
 
 /// The module's own on/off state, for modules with a master switch.
@@ -111,7 +137,16 @@ fn off_effect(section: &str) -> &'static str {
 /// `PUT /config/<section>` as the section's own page, so access and the 2FA step-up are the server's. Turning
 /// off asks first; a section the bot could not read is left to its own page, which shows the problem.
 #[component]
-pub fn ModuleSwitch(guild: String, section: &'static str, #[prop(default = "enabled")] key: &'static str, group: String, on: bool, msg: Msg, need: RwSignal<bool>, busy: RwSignal<bool>) -> impl IntoView {
+pub fn ModuleSwitch(
+    guild: String,
+    section: &'static str,
+    #[prop(default = "enabled")] key: &'static str,
+    group: String,
+    on: bool,
+    msg: Msg,
+    need: RwSignal<bool>,
+    busy: RwSignal<bool>,
+) -> impl IntoView {
     let access = expect_context::<Access>();
     let cfg = expect_context::<Cfg>().0;
     let aria = format!("{group} on or off");
@@ -119,7 +154,9 @@ pub fn ModuleSwitch(guild: String, section: &'static str, #[prop(default = "enab
     // A part of an off module turns the module on too, so it needs that bar as well.
     let may = move || match section {
         "modules" => access.rank() >= 3,
-        _ if module_off(&cfg.get(), section).is_some() => access.rank() >= 3 && access.of(section) == "full",
+        _ if module_off(&cfg.get(), section).is_some() => {
+            access.rank() >= 3 && access.of(section) == "full"
+        }
         _ => access.of(section) == "full",
     };
     let click = move |e: leptos::ev::MouseEvent| {
@@ -130,25 +167,46 @@ pub fn ModuleSwitch(guild: String, section: &'static str, #[prop(default = "enab
         if busy.get_untracked() {
             return;
         }
-        if v["unread"].as_array().is_some_and(|u| u.iter().any(|x| x == section)) {
-            return msg.err(format!("Brim could not read the {group} settings, so open its page to see why."));
+        if v["unread"]
+            .as_array()
+            .is_some_and(|u| u.iter().any(|x| x == section))
+        {
+            return msg.err(format!(
+                "Brim could not read the {group} settings, so open its page to see why."
+            ));
         }
-        let (g, group, version, now) = (guild.clone(), group.clone(), v["version"].as_i64().unwrap_or(0), switch_on(&v, section, key).unwrap_or(false));
+        let (g, group, version, now) = (
+            guild.clone(),
+            group.clone(),
+            v["version"].as_i64().unwrap_or(0),
+            switch_on(&v, section, key).unwrap_or(false),
+        );
         // A part that is kept on in an off module: turning it on means turning its module on.
         let (section, key) = match module_off(&v, section) {
             Some(m) if v["config"][section]["enabled"] == true => ("modules", m),
             _ => (section, key),
         };
-        let mut value = if v["config"][section].is_object() { v["config"][section].clone() } else { json!({}) };
+        let mut value = if v["config"][section].is_object() {
+            v["config"][section].clone()
+        } else {
+            json!({})
+        };
         value[key] = json!(!now);
         let go = move |_: String| {
             busy.set(true);
             run_act(
                 async move {
-                    let mut r = api("PUT", &format!("/api/guilds/{g}/config/{section}"), Some(json!({"expected_version": version, "value": value}))).await;
+                    let mut r = api(
+                        "PUT",
+                        &format!("/api/guilds/{g}/config/{section}"),
+                        Some(json!({"expected_version": version, "value": value})),
+                    )
+                    .await;
                     // The config is read again, except while the 2FA prompt is open: rebuilding the nav would
                     // drop the control that is clicked again after the code. A conflict means another tab saved first.
-                    if r.as_ref().err().is_none_or(|e| e != "step_up_required") && crate::hash().first().map(String::as_str) == Some(g.as_str()) {
+                    if r.as_ref().err().is_none_or(|e| e != "step_up_required")
+                        && crate::hash().first().map(String::as_str) == Some(g.as_str())
+                    {
                         match api("GET", &format!("/api/guilds/{g}/config"), None).await {
                             Ok(c) => _ = cfg.try_set(c),
                             // The switch still shows the old state: say so, not "Saved!".
@@ -165,7 +223,13 @@ pub fn ModuleSwitch(guild: String, section: &'static str, #[prop(default = "enab
             )
         };
         if now {
-            ask(Ask::new(format!("Turn {group} off?")).text(off_effect(if section == "modules" { key } else { section })).yes("Turn off").danger(), go)
+            ask(
+                Ask::new(format!("Turn {group} off?"))
+                    .text(off_effect(if section == "modules" { key } else { section }))
+                    .yes("Turn off")
+                    .danger(),
+                go,
+            )
         } else {
             go(String::new())
         }
@@ -201,7 +265,9 @@ pub fn blurb(p: &str) -> &'static str {
         "permits" => "Who may do what with Brim.",
         "backups" => "Backups of your server, by hand or on a schedule.",
         "logging/brim" => "The channel for Brim's logs and mod logs, and what to ignore.",
-        "logging/discord" => "Where messages, members, channels, roles and other Discord events are logged.",
+        "logging/discord" => {
+            "Where messages, members, channels, roles and other Discord events are logged."
+        }
         "tickets/publish" => "Post the ticket panels members press to open a ticket.",
         "tickets/cases" => "Open and closed tickets.",
         "tickets/stats" => "How many tickets, and how fast staff answer.",
@@ -215,14 +281,19 @@ pub fn blurb(p: &str) -> &'static str {
 #[component]
 pub fn ModState(group: String) -> impl IntoView {
     let cfg = expect_context::<Cfg>().0;
-    move || module_on(&cfg.get(), &group).map(|on| view! { <p class="mod-state"><span class="chip" class:green=on>{if on { "On" } else { "Off" }}</span><span class="muted ms-text"><span class:hid=!on>"Turn it on or off with the switch in the menu."</span><span class:hid=on>"Nothing below runs until you turn it on with the switch in the menu. The settings are kept."</span></span></p> })
+    move || {
+        module_on(&cfg.get(), &group).map(|on| view! { <p class="mod-state"><span class="chip" class:green=on>{if on { "On" } else { "Off" }}</span><span class="muted ms-text"><span class:hid=!on>"Turn it on or off with the switch in the menu."</span><span class:hid=on>"Nothing below runs until you turn it on with the switch in the menu. The settings are kept."</span></span></p> })
+    }
 }
 
 #[component]
 pub fn ModulePage(guild: String, group: &'static str) -> impl IntoView {
     let access = expect_context::<Access>();
     let cfg = expect_context::<Cfg>().0;
-    let items = NAV.iter().find(|(g, _)| *g == group).map_or(&[][..], |(_, i)| *i);
+    let items = NAV
+        .iter()
+        .find(|(g, _)| *g == group)
+        .map_or(&[][..], |(_, i)| *i);
     let g = guild.clone();
     let (msg, need, busy) = (Msg::default(), step_up(), RwSignal::new(false));
     view! {
@@ -250,12 +321,17 @@ pub fn ModulePage(guild: String, group: &'static str) -> impl IntoView {
 
 /// The group a `module` route names.
 pub fn group_by_slug(s: &str) -> Option<&'static str> {
-    NAV.iter().map(|(g, _)| *g).find(|g| is_module(g) && slug(g) == s)
+    NAV.iter()
+        .map(|(g, _)| *g)
+        .find(|g| is_module(g) && slug(g) == s)
 }
 
 /// Sidebar title of a module entry (a group name or a page key).
 pub fn label(entry: &str) -> String {
-    TOP.iter().chain(NAV.iter().flat_map(|(_, i)| i.iter())).find(|(k, _)| *k == entry).map_or(entry.to_string(), |(_, t)| t.to_string())
+    TOP.iter()
+        .chain(NAV.iter().flat_map(|(_, i)| i.iter()))
+        .find(|(k, _)| *k == entry)
+        .map_or(entry.to_string(), |(_, t)| t.to_string())
 }
 
 #[cfg(test)]

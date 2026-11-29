@@ -285,16 +285,29 @@ fn level_name(r: u8) -> &'static str {
 
 /// The levels of "Who can see this" (plan 3.2): key, name, what it means.
 const LEVELS: [(&str, &str, &str); 6] = [
-    ("public", "Public", "Everyone who is verified sees and writes"),
+    (
+        "public",
+        "Public",
+        "Everyone who is verified sees and writes",
+    ),
     ("read", "Read-only", "Members read, staff write"),
-    ("staff", "Staff", "Only staff (the Admins and Moderators permits) see it"),
-    ("admins", "Admins", "Only Admins, Trusted Admins and the Owner role see it"),
+    (
+        "staff",
+        "Staff",
+        "Only staff (the Admins and Moderators permits) see it",
+    ),
+    (
+        "admins",
+        "Admins",
+        "Only Admins, Trusted Admins and the Owner role see it",
+    ),
     ("owner", "Owner", "Only the Owner role sees it"),
     ("roles", "Some roles", "Only the roles you pick, plus staff"),
 ];
 
 /// The Staff level's text while the Staff role is on.
-const STAFF_WITH_ROLE: &str = "Only staff see it: the Admins and Moderators permits and the Staff role";
+const STAFF_WITH_ROLE: &str =
+    "Only staff see it: the Admins and Moderators permits and the Staff role";
 
 /// The level a channel's access is at.
 fn level_key(a: &Value) -> &'static str {
@@ -391,7 +404,10 @@ fn grid_view(
         .filter(|r| grid_roles.contains(&s(&r["id"])) && !shown.contains(&s(&r["id"])))
         .map(|r| (s(&r["id"]), s(&r["name"])))
         .collect();
-    let head = cols.iter().map(|(_, c)| view! { <th scope="col">{*c}</th> }).collect_view();
+    let head = cols
+        .iter()
+        .map(|(_, c)| view! { <th scope="col">{*c}</th> })
+        .collect_view();
     let body = rows
         .into_iter()
         .map(|(role, allow, deny)| {
@@ -657,7 +673,9 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         moving.set(Some(m));
     };
     let finish_move = move |keep: bool| {
-        let Some(m) = moving.get_untracked() else { return };
+        let Some(m) = moving.get_untracked() else {
+            return;
+        };
         moving.set(None);
         edit(&move |d: &mut Value, t: &[Value]| {
             place(d, t, &m.id, m.parent.clone(), m.at);
@@ -729,7 +747,10 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
     let chips = move |n: &Value| {
         let roles = strs(&n["tag_roles"]);
         if roles.is_empty() {
-            return n["tag"].as_str().map(|t| view! { <span class="mini">{t.to_string()}</span> }).into_any();
+            return n["tag"]
+                .as_str()
+                .map(|t| view! { <span class="mini">{t.to_string()}</span> })
+                .into_any();
         }
         roles.iter().map(|id| { let r = role_of(id); view! { <span class="mini r" style=role_style(&r)>{r["name"].as_str().unwrap_or(id).to_string()}</span> } }).collect_view().into_any()
     };
@@ -764,21 +785,32 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
     // A drop on a row (`target`), or at the end of a category (`p`) or of the channels without one; the
     // last end also takes a category, which then goes last.
     let drop_row = move |d: String, target: &str| {
-        if let Some((p, at)) = drop_target(&tree.get_untracked(), &d, target) { ask_move(d, p, at) }
+        if let Some((p, at)) = drop_target(&tree.get_untracked(), &d, target) {
+            ask_move(d, p, at)
+        }
     };
     let drop_slot = move |d: String, p: Option<String>, last: bool| {
         let t = tree.get_untracked();
         match find(&t, &d) {
-            Some(n) if is_cat(n) => if last { move_to(d, None, siblings(&t, None, true).len()) },
-            Some(_) if !p.as_deref().is_some_and(|p| gone(&t, p)) => { let at = siblings(&t, p.as_deref(), false).len(); ask_move(d, p, at) }
+            Some(n) if is_cat(n) => {
+                if last {
+                    move_to(d, None, siblings(&t, None, true).len())
+                }
+            }
+            Some(_) if !p.as_deref().is_some_and(|p| gone(&t, p)) => {
+                let at = siblings(&t, p.as_deref(), false).len();
+                ask_move(d, p, at)
+            }
             _ => {}
         }
     };
     // A slot's `data-drop` is "|<category id>|<last>"; a row's is its id.
-    let drop_at = move |d: String, place: &str| match place.strip_prefix('|').and_then(|r| r.split_once('|')) {
-        Some((p, last)) => drop_slot(d, (!p.is_empty()).then(|| p.to_string()), last == "1"),
-        None => drop_row(d, place),
-    };
+    let drop_at =
+        move |d: String, place: &str| match place.strip_prefix('|').and_then(|r| r.split_once('|'))
+        {
+            Some((p, last)) => drop_slot(d, (!p.is_empty()).then(|| p.to_string()), last == "1"),
+            None => drop_row(d, place),
+        };
     let hold = HoldDrag::new();
 
     // `sel` and `over` are read per row: rebuilding the tree on every dragover would replace the dragged row.
@@ -1046,7 +1078,15 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             view! { <div class="seg lv" role="group" aria-label="who can see this">{opts}</div> }
         });
         let grid_roles = data.with(|v| strs(&v["grid_roles"]));
-        let grid = grid_view(&n, kind, sid, (adv_open, grid_added), set_grid, dc, grid_roles);
+        let grid = grid_view(
+            &n,
+            kind,
+            sid,
+            (adv_open, grid_added),
+            set_grid,
+            dc,
+            grid_roles,
+        );
         let staff_tip = match (can, staff_role) {
             (true, false) => "Staff are the roles of the Admins and Moderators permits. Turn this off to hide it from them too.",
             (true, true) => "Staff are the roles of the Admins and Moderators permits and the Staff role. Turn this off to hide it from them too.",
@@ -1121,36 +1161,31 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 r
             }
         };
-        run_resumable(
-            make,
-            msg,
-            need,
-            move |v| {
-                let failed = strs(&v["failed"]);
-                let done = count(&v["done"]);
-                let backup = v["backup"]
-                    .as_i64()
-                    .map_or(String::new(), |b| format!(" Backup #{b} was taken first."));
-                let layout = match &v["layout"] {
+        run_resumable(make, msg, need, move |v| {
+            let failed = strs(&v["failed"]);
+            let done = count(&v["done"]);
+            let backup = v["backup"]
+                .as_i64()
+                .map_or(String::new(), |b| format!(" Backup #{b} was taken first."));
+            let layout = match &v["layout"] {
                     l if l["version"].is_number() => " Saved.".into(),
                     l if l["unsafe"].is_array() => format!(" Not saved in the server layout, it has a serious problem: {}.", strs(&l["unsafe"]).join("; ")),
                     l if l["skipped"] == true => " The server layout changed during the push, so the push is not in it: check Layout Guard.".into(),
                     l if l["failed"] == true => " The server layout could not be saved: check Layout Guard.".into(),
                     _ => String::new(),
                 };
-                layout_tick.update(|n| *n += 1);
-                if failed.is_empty() {
-                    msg.ok(format!("Pushed {done} change(s).{backup}{layout}"));
-                } else {
-                    msg.err(format!(
-                        "Pushed {done} change(s), {} failed.{backup}\n{}",
-                        failed.len(),
-                        failed.join("\n")
-                    ));
-                }
-                load();
-            },
-        );
+            layout_tick.update(|n| *n += 1);
+            if failed.is_empty() {
+                msg.ok(format!("Pushed {done} change(s).{backup}{layout}"));
+            } else {
+                msg.err(format!(
+                    "Pushed {done} change(s), {} failed.{backup}\n{}",
+                    failed.len(),
+                    failed.join("\n")
+                ));
+            }
+            load();
+        });
     };
     // Every moved channel with what its permissions do (plan 3.2a).
     let moves = move |t: &[Value]| {
@@ -1224,7 +1259,11 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             }
         });
         let keep_first = m.keep_by_default();
-        let line = format!("Now: {}. New category: {}.", level_name(m.from), level_name(m.to));
+        let line = format!(
+            "Now: {}. New category: {}.",
+            level_name(m.from),
+            level_name(m.to)
+        );
         let body = match &m.fixed {
             Some(f) => view! {
                 <p>{format!("This channel keeps its own permissions: {f} needs it.")}</p>
@@ -1293,7 +1332,10 @@ mod tests {
         for (k, _, _) in LEVELS.iter().filter(|(k, _, _)| *k != "roles") {
             assert_eq!(level_key(&level_access(k)), *k);
         }
-        assert_eq!(level_key(&json!({"limited": true, "roles": ["9"]})), "roles");
+        assert_eq!(
+            level_key(&json!({"limited": true, "roles": ["9"]})),
+            "roles"
+        );
         // Neutral -> allow -> deny -> neutral.
         assert_eq!(cycle(0, 0, 4), (4, 0));
         assert_eq!(cycle(4, 0, 4), (0, 4));
@@ -1320,8 +1362,16 @@ mod tests {
         assert!(m(5, 1, Some("Logging")).keep_by_default());
         let n = json!({"tag": "Members read only", "access": {"limited": false}});
         assert_eq!(openness(&n), 4);
-        assert_eq!(openness(&json!({"access": {"limited": true, "roles": ["9"]}})), 2);
-        assert_eq!(openness(&json!({"tag": "Staff", "access": {"limited": true, "roles": [], "staff": true}})), 1);
+        assert_eq!(
+            openness(&json!({"access": {"limited": true, "roles": ["9"]}})),
+            2
+        );
+        assert_eq!(
+            openness(
+                &json!({"tag": "Staff", "access": {"limited": true, "roles": [], "staff": true}})
+            ),
+            1
+        );
     }
 
     fn tree() -> Vec<Value> {

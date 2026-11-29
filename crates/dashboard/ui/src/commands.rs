@@ -1,6 +1,7 @@
 //! Public Commands page: every bot command and message variable, as the bot published them at startup.
-use crate::common::{AddButton, 
-    api, busy_label, dialog_keys, focus_on_open, limit, room, run_change, step_up, Access, Count, Head, Msg, Toast,
+use crate::common::{
+    api, busy_label, dialog_keys, focus_on_open, limit, room, run_change, step_up, Access,
+    AddButton, Count, Head, Msg, Toast,
 };
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
@@ -125,9 +126,10 @@ pub fn Commands() -> impl IntoView {
         access.is_some_and(|a| {
             // A failed access answer is unknown, so every command shows as not allowed (fail closed).
             a.pages.with(|p| {
-                p["failed"] == true || p["commands_denied"]
-                    .as_array()
-                    .is_some_and(|d| d.iter().any(|n| n == name))
+                p["failed"] == true
+                    || p["commands_denied"]
+                        .as_array()
+                        .is_some_and(|d| d.iter().any(|n| n == name))
             })
         })
     };
@@ -140,7 +142,9 @@ pub fn Commands() -> impl IntoView {
     });
     // Per-command settings (review): for the server last opened, and only for its owners.
     // Memos, so the access answer that comes again on every page change rebuilds nothing.
-    let guild = Memo::new(move |_| access.and_then(|a| a.pages.with(|p| p["guild"].as_str().map(str::to_string))));
+    let guild = Memo::new(move |_| {
+        access.and_then(|a| a.pages.with(|p| p["guild"].as_str().map(str::to_string)))
+    });
     let owner = Memo::new(move |_| access.is_some_and(|a| a.pages.with(|p| p["level"] == "owner")));
     let (msg, need) = (Msg::default(), step_up());
     // The stored `commands` section and its version, set together; `None` until it loaded.
@@ -167,9 +171,15 @@ pub fn Commands() -> impl IntoView {
                 Ok(v) => {
                     version.set(v["version"].as_i64().unwrap_or(0));
                     let stored = &v["config"]["commands"];
-                    settings.set(Some(if stored.is_object() { stored.clone() } else { json!({}) }));
+                    settings.set(Some(if stored.is_object() {
+                        stored.clone()
+                    } else {
+                        json!({})
+                    }));
                 }
-                Err(e) => msg.err(format!("The command settings did not load, so they can not be changed now: {e}")),
+                Err(e) => msg.err(format!(
+                    "The command settings did not load, so they can not be changed now: {e}"
+                )),
             }
         });
     });
@@ -194,7 +204,12 @@ pub fn Commands() -> impl IntoView {
         run_change(
             async move {
                 let body = json!({"expected_version": v, "value": next.clone()});
-                let r = api("PUT", &format!("/api/guilds/{g}/config/commands"), Some(body)).await;
+                let r = api(
+                    "PUT",
+                    &format!("/api/guilds/{g}/config/commands"),
+                    Some(body),
+                )
+                .await;
                 busy.try_set(false);
                 if r.is_ok() {
                     settings.try_set(Some(next));
@@ -207,12 +222,19 @@ pub fn Commands() -> impl IntoView {
             need,
             move |v| {
                 version.set(v["version"].as_i64().unwrap_or(0));
-                msg.done(if saved.is_empty() { "Saved!".into() } else { saved });
+                msg.done(if saved.is_empty() {
+                    "Saved!".into()
+                } else {
+                    saved
+                });
             },
         );
     };
     let start = move |name: String, safety: bool, slash: bool| {
-        draft.set(settings.with_untracked(|s| s.as_ref().map_or(Value::Null, |s| s[name.as_str()].clone())));
+        draft.set(
+            settings
+                .with_untracked(|s| s.as_ref().map_or(Value::Null, |s| s[name.as_str()].clone())),
+        );
         alias.set(String::new());
         open.set(Some((name, safety, slash)));
     };
@@ -229,7 +251,10 @@ pub fn Commands() -> impl IntoView {
             return;
         };
         let all = settings.get_untracked().unwrap_or_default();
-        put(with_entry(all, &name, &draft.get_untracked()), String::new());
+        put(
+            with_entry(all, &name, &draft.get_untracked()),
+            String::new(),
+        );
     };
     let add_alias = move || {
         let a = alias.get_untracked().trim().to_lowercase();
@@ -242,7 +267,10 @@ pub fn Commands() -> impl IntoView {
         alias.set(String::new());
     };
     // Edit several: one setting for every ticked command.
-    let (several, several_val) = (RwSignal::new("prefix".to_string()), RwSignal::new("on".to_string()));
+    let (several, several_val) = (
+        RwSignal::new("prefix".to_string()),
+        RwSignal::new("on".to_string()),
+    );
     let apply_several = move |_| {
         let (key, typed) = (several.get_untracked(), several_val.get_untracked());
         let Some(key) = SEVERAL.iter().map(|s| s.0).find(|k| *k == key) else {
@@ -256,7 +284,11 @@ pub fn Commands() -> impl IntoView {
         let mut all = settings.get_untracked().unwrap_or_default();
         let (mut done, mut skipped) = (0, vec![]);
         for name in picked.get_untracked() {
-            let c = data.with_untracked(|d| d["commands"].as_array().and_then(|l| l.iter().find(|c| c["name"] == name.as_str()).cloned()));
+            let c = data.with_untracked(|d| {
+                d["commands"]
+                    .as_array()
+                    .and_then(|l| l.iter().find(|c| c["name"] == name.as_str()).cloned())
+            });
             let Some(c) = c else {
                 continue;
             };
@@ -275,9 +307,19 @@ pub fn Commands() -> impl IntoView {
             done += 1;
         }
         if done == 0 {
-            return msg.err(format!("This setting does not apply to the ticked commands ({}).", skipped.join(", ")));
+            return msg.err(format!(
+                "This setting does not apply to the ticked commands ({}).",
+                skipped.join(", ")
+            ));
         }
-        let note = if skipped.is_empty() { String::new() } else { format!(" Not changed (the setting does not apply): {}.", skipped.join(", ")) };
+        let note = if skipped.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " Not changed (the setting does not apply): {}.",
+                skipped.join(", ")
+            )
+        };
         put(all, format!("Changed {done} commands.{note}"));
     };
     let list = move || {
@@ -369,7 +411,8 @@ pub fn Commands() -> impl IntoView {
             .collect_view()
     };
     // The value control of "Edit several" for the chosen setting.
-    let several_value = move || match several.get().as_str() {
+    let several_value = move || {
+        match several.get().as_str() {
         "only" => view! { <select aria-label="new value" prop:value=move || several_val.get() on:change=move |e| several_val.set(event_target_value(&e))>
             {ONLY.iter().map(|(k, t)| view! { <option value=*k>{*t}</option> }).collect_view()}</select> }.into_any(),
         k @ ("cooldown_secs" | "delete_reply_secs") => {
@@ -378,8 +421,10 @@ pub fn Commands() -> impl IntoView {
         }
         _ => view! { <select aria-label="new value" prop:value=move || several_val.get() on:change=move |e| several_val.set(event_target_value(&e))>
             <option value="on">"On"</option><option value="off">"Off"</option></select> }.into_any(),
+    }
     };
-    let dialog = move || open.get().map(|(name, safety, has_slash)| {
+    let dialog = move || {
+        open.get().map(|(name, safety, has_slash)| {
         let r = NodeRef::<leptos::html::Div>::new();
         focus_on_open(r);
         let pfx = data.with_untracked(|d| s(&d["prefix"]));
@@ -436,7 +481,8 @@ pub fn Commands() -> impl IntoView {
                 </div>
             </div>
         </div> }
-    });
+    })
+    };
     view! {
         <Head guild=String::new() page="Brim".into() big="Commands".into() />
         <div class="stack cmds">
@@ -480,13 +526,24 @@ mod tests {
     #[test]
     fn a_default_setting_leaves_no_entry() {
         use serde_json::json;
-        let all = super::with_entry(json!({}), "ban", &json!({"prefix": false, "reply": false, "aliases": [], "cooldown_secs": 0}));
+        let all = super::with_entry(
+            json!({}),
+            "ban",
+            &json!({"prefix": false, "reply": false, "aliases": [], "cooldown_secs": 0}),
+        );
         assert_eq!(all, json!({"ban": {"prefix": false}}));
         // Back to the default: the entry goes, and the other commands stay.
-        let all = super::with_entry(json!({"ban": {"prefix": false}, "kick": {"only": "ta"}}), "ban", &json!({"prefix": true, "delete_reply_secs": null}));
+        let all = super::with_entry(
+            json!({"ban": {"prefix": false}, "kick": {"only": "ta"}}),
+            "ban",
+            &json!({"prefix": true, "delete_reply_secs": null}),
+        );
         assert_eq!(all, json!({"kick": {"only": "ta"}}));
         assert_eq!(super::secs("cooldown_secs", ""), json!(0));
-        assert_eq!(super::secs("delete_reply_secs", " "), serde_json::Value::Null);
+        assert_eq!(
+            super::secs("delete_reply_secs", " "),
+            serde_json::Value::Null
+        );
         assert_eq!(super::secs("delete_reply_secs", "15"), json!(15));
     }
 }

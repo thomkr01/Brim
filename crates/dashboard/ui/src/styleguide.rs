@@ -9,7 +9,10 @@ const SIZES: &[(&str, &str)] = &[
     ("figure", "Big figure (score, stats)"),
     ("section-title", "Heading: section and card titles"),
     ("ui", "Body text, buttons, inputs"),
-    ("caption", "Small text: help lines, captions, chips, table headers, code"),
+    (
+        "caption",
+        "Small text: help lines, captions, chips, table headers, code",
+    ),
 ];
 
 #[component]

@@ -38,7 +38,9 @@ pub fn Permits(guild: String) -> impl IntoView {
         // Role names first: a permit opened before they came showed no roles to tick.
         match api("GET", &format!("/api/guilds/{g}/discord"), None).await {
             Ok(v) => dc.set(v),
-            Err(e) => msg.err(format!("The role names could not be loaded, so the role lists are empty: {e}")),
+            Err(e) => msg.err(format!(
+                "The role names could not be loaded, so the role lists are empty: {e}"
+            )),
         }
         if let Ok(v) = api("GET", &format!("/api/guilds/{g}/config"), None).await {
             version.set(v["version"].as_i64().unwrap_or(0));
@@ -156,11 +158,22 @@ pub fn Permits(guild: String) -> impl IntoView {
             </div>
         </div></div> }
     };
-    let (drag, over, said) = (RwSignal::new(None::<usize>), RwSignal::new(None::<usize>), RwSignal::new(String::new()));
-    let name = move |i: usize| cfg.get_untracked()["custom"][i]["name"].as_str().unwrap_or("").to_string();
+    let (drag, over, said) = (
+        RwSignal::new(None::<usize>),
+        RwSignal::new(None::<usize>),
+        RwSignal::new(String::new()),
+    );
+    let name = move |i: usize| {
+        cfg.get_untracked()["custom"][i]["name"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    };
     // Moves a permit to the place of another; the screen reader hears where it went.
     let reorder = move |(from, to): (usize, usize)| {
-        if from == to { return; }
+        if from == to {
+            return;
+        }
         cfg.update(|c| move_permit(c, from, to));
         let n = cfg.with_untracked(|c| c["custom"].as_array().map_or(0, Vec::len));
         said.set(format!("{} moved to place {} of {}.", name(to), to + 1, n));
@@ -174,7 +187,16 @@ pub fn Permits(guild: String) -> impl IntoView {
     let del =
         Memo::new(move |prev: Option<&Option<usize>>| deleting.get().or(prev.copied().flatten()));
     let dlg = Memo::new(move |prev: Option<&Option<i32>>| open.get().or(prev.copied().flatten()));
-    let new_permit = move || { let before = cfg.get_untracked(); cfg.update(|c| { if !c["custom"].is_array() { c["custom"] = json!([]); } c["custom"].as_array_mut().unwrap().push(json!({"name": "New permit", "rank": 0, "perms": [], "members": [], "roles": [], "whitelist": [], "limits": {}})); rank_by_order(c); }); start(cfg.get_untracked()["custom"].as_array().map_or(0, |a| a.len() as i32 - 1)); snap.set(before) };
+    let new_permit = move || {
+        let before = cfg.get_untracked();
+        cfg.update(|c| { if !c["custom"].is_array() { c["custom"] = json!([]); } c["custom"].as_array_mut().unwrap().push(json!({"name": "New permit", "rank": 0, "perms": [], "members": [], "roles": [], "whitelist": [], "limits": {}})); rank_by_order(c); });
+        start(
+            cfg.get_untracked()["custom"]
+                .as_array()
+                .map_or(0, |a| a.len() as i32 - 1),
+        );
+        snap.set(before)
+    };
     view! {
             <div class="row"><AddButton label="Add new permit" on:click=move |_| new_permit() /></div>
             <p class="muted">"A permit higher in the list outranks the ones below it. Nobody can act against their own permit or a higher one."</p>
@@ -235,8 +257,13 @@ fn rank_by_order(c: &mut Value) {
 fn focus_row(i: usize) {
     use wasm_bindgen::JsCast;
     request_animation_frame(move || {
-        let el = document().query_selector(&format!(".slist .srow[data-i=\"{i}\"]")).ok().flatten();
-        if let Some(el) = el.and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok()) { let _ = el.focus(); }
+        let el = document()
+            .query_selector(&format!(".slist .srow[data-i=\"{i}\"]"))
+            .ok()
+            .flatten();
+        if let Some(el) = el.and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok()) {
+            let _ = el.focus();
+        }
     });
 }
 
@@ -268,7 +295,12 @@ mod order_tests {
         assert_eq!(got, [("A", 2), ("C", 1), ("B", 0)]);
         move_permit(&mut c, 0, 3);
         move_permit(&mut c, 0, 2); // a drag jumps places: A goes last, the others move up
-        let names: Vec<&str> = c["custom"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
+        let names: Vec<&str> = c["custom"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
         assert_eq!(names, ["C", "B", "A"]);
         assert_eq!(c["custom"][2]["rank"], 0);
         move_permit(&mut c, 0, 3);
@@ -280,19 +312,39 @@ mod order_tests {
 fn pick_text(name: &str, v: &Value) -> String {
     let n = v["takes"].as_u64().unwrap_or(0);
     let more = if v["more"] == true { " or more" } else { "" };
-    let who = if n == 1 && more.is_empty() { "1 member holds".to_string() } else { format!("{n}{more} members hold") };
+    let who = if n == 1 && more.is_empty() {
+        "1 member holds".to_string()
+    } else {
+        format!("{n}{more} members hold")
+    };
     format!("{who} @{name} now and {} not staff. Brim takes the role from them, and from everyone who gets it later and is not staff. Brim gives it to all staff.", if n == 1 && more.is_empty() { "is" } else { "are" })
 }
 
 /// The live text of the turn-off popup, from `GET /staff-role`.
 pub fn off_text(v: &Value) -> String {
     let n = v["members"].as_i64().unwrap_or(0);
-    let who = if n == 1 { "1 member loses".to_string() } else { format!("{n} members lose") };
-    let role = if v["made"] == true { "Brim deletes the Staff role." } else { "The role stays, and Brim takes it from everyone." };
+    let who = if n == 1 {
+        "1 member loses".to_string()
+    } else {
+        format!("{n} members lose")
+    };
+    let role = if v["made"] == true {
+        "Brim deletes the Staff role."
+    } else {
+        "The role stays, and Brim takes it from everyone."
+    };
     let mut t = format!("{who} the Staff role. {role} Staff channels and log channels stay open to the staff permit roles, and the Staff role loses its access there. New tickets ping the staff permit roles again.");
-    let warned: Vec<&str> = v["warned"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let warned: Vec<&str> = v["warned"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
     if !warned.is_empty() {
-        t.push_str(&format!(" Brim takes the Staff role out of the alert pings of {}.", warned.join(" and ")));
+        t.push_str(&format!(
+            " Brim takes the Staff role out of the alert pings of {}.",
+            warned.join(" and ")
+        ));
     }
     t
 }
@@ -315,13 +367,23 @@ pub fn StaffRole(guild: String) -> impl IntoView {
                 match api("GET", &format!("/api/guilds/{g}/staff-role"), None).await {
                     Ok(v) => _ = state.try_set(Some(v)),
                     // The page may be gone after the await (ui PITFALLS rule 1).
-                    Err(e) if !msg.text_disposed() => msg.err(format!("The Staff role could not be loaded: {e}")),
+                    Err(e) if !msg.text_disposed() => {
+                        msg.err(format!("The Staff role could not be loaded: {e}"))
+                    }
                     Err(_) => {}
                 }
                 if let Ok(d) = api("GET", &format!("/api/guilds/{g}/discord"), None).await {
-                    let list = d["roles"].as_array().into_iter().flatten()
+                    let list = d["roles"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
                         .filter(|r| r["id"].as_str() != Some(g.as_str()) && r["managed"] != true)
-                        .map(|r| (r["id"].as_str().unwrap_or("").to_string(), r["name"].as_str().unwrap_or("?").to_string()))
+                        .map(|r| {
+                            (
+                                r["id"].as_str().unwrap_or("").to_string(),
+                                r["name"].as_str().unwrap_or("?").to_string(),
+                            )
+                        })
                         .collect();
                     _ = roles.try_set(list);
                 }
@@ -345,10 +407,17 @@ pub fn StaffRole(guild: String) -> impl IntoView {
             let (g2, role2) = (g.clone(), role.clone());
             let go = move |_: String| {
                 busy.set(true);
-                let body = if now { json!({"on": false}) } else if role.is_empty() { json!({"on": true}) } else { json!({"on": true, "role": role}) };
+                let body = if now {
+                    json!({"on": false})
+                } else if role.is_empty() {
+                    json!({"on": true})
+                } else {
+                    json!({"on": true, "role": role})
+                };
                 run_act(
                     async move {
-                        let r = api("POST", &format!("/api/guilds/{g}/staff-role"), Some(body)).await;
+                        let r =
+                            api("POST", &format!("/api/guilds/{g}/staff-role"), Some(body)).await;
                         busy.try_set(false);
                         r
                     },
@@ -366,17 +435,34 @@ pub fn StaffRole(guild: String) -> impl IntoView {
             if now {
                 // Live numbers, read when the popup opens.
                 spawn_local(async move {
-                    let v = api("GET", &format!("/api/guilds/{g2}/staff-role"), None).await.unwrap_or_default();
+                    let v = api("GET", &format!("/api/guilds/{g2}/staff-role"), None)
+                        .await
+                        .unwrap_or_default();
                     if msg.text_disposed() {
                         return;
                     }
-                    ask(Ask::new("Turn the Staff role off?").text(off_text(&v)).yes("Turn off").danger(), go);
+                    ask(
+                        Ask::new("Turn the Staff role off?")
+                            .text(off_text(&v))
+                            .yes("Turn off")
+                            .danger(),
+                        go,
+                    );
                 });
             } else if !role2.is_empty() {
                 // A picked role: the next sync takes it from members who are not staff, so ask first.
-                let name = roles.with_untracked(|l| l.iter().find(|(i, _)| *i == role2).map_or_else(|| role2.clone(), |(_, n)| n.clone()));
+                let name = roles.with_untracked(|l| {
+                    l.iter()
+                        .find(|(i, _)| *i == role2)
+                        .map_or_else(|| role2.clone(), |(_, n)| n.clone())
+                });
                 spawn_local(async move {
-                    let v = api("GET", &format!("/api/guilds/{g2}/staff-role?pick={role2}"), None).await;
+                    let v = api(
+                        "GET",
+                        &format!("/api/guilds/{g2}/staff-role?pick={role2}"),
+                        None,
+                    )
+                    .await;
                     if msg.text_disposed() {
                         return;
                     }
@@ -386,7 +472,12 @@ pub fn StaffRole(guild: String) -> impl IntoView {
                         Ok(v) => pick_text(&name, &v),
                         Err(_) => format!("Brim could not count who holds @{name} now. Brim takes the role from everyone who is not staff, and gives it to all staff."),
                     };
-                    ask(Ask::new("Use this role as the Staff role?").text(text).yes("Use it"), go);
+                    ask(
+                        Ask::new("Use this role as the Staff role?")
+                            .text(text)
+                            .yes("Use it"),
+                        go,
+                    );
                 });
             } else {
                 go(String::new())

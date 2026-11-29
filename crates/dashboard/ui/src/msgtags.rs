@@ -4,10 +4,20 @@ use crate::common::*;
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
 
-pub fn tag_tab(base: String, cur: RwSignal<Value>, dirty: Memo<bool>, rank: Signal<u8>, msg: Msg) -> impl IntoView {
+pub fn tag_tab(
+    base: String,
+    cur: RwSignal<Value>,
+    dirty: Memo<bool>,
+    rank: Signal<u8>,
+    msg: Msg,
+) -> impl IntoView {
     let embed = Signal::derive(move || cur.with(|c| c["id"].as_i64()));
     let url = StoredValue::new(base);
-    let url = move || embed.get_untracked().map(|id| format!("{}/{id}/tag", url.get_value()));
+    let url = move || {
+        embed
+            .get_untracked()
+            .map(|id| format!("{}/{id}/tag", url.get_value()))
+    };
     let saved = RwSignal::new(String::new());
     let text = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
@@ -45,7 +55,11 @@ pub fn tag_tab(base: String, cur: RwSignal<Value>, dirty: Memo<bool>, rank: Sign
                     // A tag vouches for the message, which moves its version on.
                     cur.update(|c| c["version"] = v["version"].clone());
                     let t = v["tag"].as_str().unwrap_or("").to_string();
-                    msg.ok(if t.is_empty() { "Tag removed." } else { "Tag saved. Staff can post it with /tag." });
+                    msg.ok(if t.is_empty() {
+                        "Tag removed."
+                    } else {
+                        "Tag saved. Staff can post it with /tag."
+                    });
                     saved.set(t.clone());
                     text.set(t);
                 }
@@ -53,7 +67,11 @@ pub fn tag_tab(base: String, cur: RwSignal<Value>, dirty: Memo<bool>, rank: Sign
             }
         })
     };
-    let why = move || dirty.get().then_some("Save or cancel your changes to the message first.");
+    let why = move || {
+        dirty
+            .get()
+            .then_some("Save or cancel your changes to the message first.")
+    };
     view! {
         <div class="card sentlog rules">
             <h2>"Tag"</h2>

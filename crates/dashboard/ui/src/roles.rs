@@ -91,8 +91,16 @@ fn reorder(d: &mut Value, roles: &[Value], id: &str, at: usize) {
     // From the local draft: an earlier move whose reply is not back yet stays.
     let mut order = movable(roles);
     if let Some(local) = d["role_order"].as_array() {
-        let local: Vec<String> = local.iter().filter_map(|v| v.as_str().map(String::from)).filter(|k| order.contains(k)).collect();
-        let rest: Vec<String> = order.iter().filter(|k| !local.contains(k)).cloned().collect();
+        let local: Vec<String> = local
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .filter(|k| order.contains(k))
+            .collect();
+        let rest: Vec<String> = order
+            .iter()
+            .filter(|k| !local.contains(k))
+            .cloned()
+            .collect();
         order = local.into_iter().chain(rest).collect();
     }
     let Some(from) = order.iter().position(|x| x == id) else {
@@ -165,7 +173,12 @@ where
     let undo = move |id: String| set(id, "delete", json!(false));
 
     let drop_on = move |d: String, target: &str| {
-        if let Some(at) = movable(&roles.get_untracked()).iter().position(|x| x == target) { move_to(d, at) }
+        if let Some(at) = movable(&roles.get_untracked())
+            .iter()
+            .position(|x| x == target)
+        {
+            move_to(d, at)
+        }
     };
     let hold = crate::common::HoldDrag::new();
 

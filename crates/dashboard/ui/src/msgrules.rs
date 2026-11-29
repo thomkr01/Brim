@@ -16,8 +16,18 @@ const KINDS: [(&str, &str); 6] = [
 ];
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const MONTHS: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September",
-    "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 
 fn leap(y: i32) -> bool {
@@ -67,7 +77,12 @@ pub(crate) fn zones() -> Vec<String> {
         (Some(i), Some(f)) => f
             .call1(&i, &"timeZone".into())
             .ok()
-            .map(|a| js_sys::Array::from(&a).iter().filter_map(|z| z.as_string()).collect())
+            .map(|a| {
+                js_sys::Array::from(&a)
+                    .iter()
+                    .filter_map(|z| z.as_string())
+                    .collect()
+            })
             .unwrap_or_default(),
         _ => vec![],
     }
@@ -188,14 +203,22 @@ fn month_calendar(rule: RwSignal<Value>, i: usize, locked: Signal<bool>) -> impl
 
 /// One "when" line of the rule being edited.
 /// `messages`: offers "Every N messages" (a message rule counts them; a giveaway plan cannot).
-pub(crate) fn line_view(rule: RwSignal<Value>, i: usize, next: RwSignal<Value>, locked: Signal<bool>, messages: bool) -> impl IntoView {
+pub(crate) fn line_view(
+    rule: RwSignal<Value>,
+    i: usize,
+    next: RwSignal<Value>,
+    locked: Signal<bool>,
+    messages: bool,
+) -> impl IntoView {
     let get = move |k: &'static str| rule.with(|r| r["spec"]["lines"][i][k].clone());
     let set = move |k: &'static str, v: Value| rule.update(|r| r["spec"]["lines"][i][k] = v);
     let kind = move || get("kind").as_str().unwrap_or("daily").to_string();
     let tz = move || rule.with(|r| r["spec"]["tz"].as_str().unwrap_or("UTC").to_string());
-    let time_box = move || view! {
-        <input type="time" aria-label="time" disabled=locked prop:value=move || get("time").as_str().unwrap_or("").to_string()
-            on:change=move |e| set("time", json!(event_target_value(&e))) />
+    let time_box = move || {
+        view! {
+            <input type="time" aria-label="time" disabled=locked prop:value=move || get("time").as_str().unwrap_or("").to_string()
+                on:change=move |e| set("time", json!(event_target_value(&e))) />
+        }
     };
     view! {
         <div class="rline">
@@ -276,7 +299,15 @@ pub fn automate_tab(
     msg: Msg,
 ) -> impl IntoView {
     let l = RuleList::new(base.clone(), "rules", "missing", cur, dirty, rank, msg);
-    let RuleList { embed, ready_why, rows: rules, editing, busy, locked, .. } = l;
+    let RuleList {
+        embed,
+        ready_why,
+        rows: rules,
+        editing,
+        busy,
+        locked,
+        ..
+    } = l;
     let (open_editing, url, load) = (move |v| l.open(v), move || l.url(), move || l.load());
     let next = RwSignal::new(json!({}));
     // The next runs of the rule being edited, asked again when its times or zone change.
@@ -321,15 +352,24 @@ pub fn automate_tab(
     };
     let remove = move |id: i64| {
         let Some(u) = url() else { return };
-        ask(Ask::new("Delete this schedule?").text("It stops sending. Copies it sent stay in the Sent log.").yes("Delete").danger(), move |_| {
-            let u = u.clone();
-            spawn_local(async move {
-                match api("POST", &format!("{u}/{id}/delete"), Some(json!({}))).await {
-                    Ok(_) => { msg.ok("Schedule deleted."); load() }
-                    Err(e) => msg.err(e),
-                }
-            })
-        })
+        ask(
+            Ask::new("Delete this schedule?")
+                .text("It stops sending. Copies it sent stay in the Sent log.")
+                .yes("Delete")
+                .danger(),
+            move |_| {
+                let u = u.clone();
+                spawn_local(async move {
+                    match api("POST", &format!("{u}/{id}/delete"), Some(json!({}))).await {
+                        Ok(_) => {
+                            msg.ok("Schedule deleted.");
+                            load()
+                        }
+                        Err(e) => msg.err(e),
+                    }
+                })
+            },
+        )
     };
     let zone_list = StoredValue::new(zones());
     let editor = move |r: RwSignal<Value>| {
@@ -338,7 +378,9 @@ pub fn automate_tab(
                 if v["channel"].is_null() {
                     Some("Choose a channel first.".to_string())
                 } else if v["enabled"] == true {
-                    ready_why.get().map(|w| format!("The message is not ready: {w}"))
+                    ready_why
+                        .get()
+                        .map(|w| format!("The message is not ready: {w}"))
                 } else {
                     None
                 }
@@ -390,9 +432,20 @@ pub fn automate_tab(
         let id = v["id"].as_i64().unwrap_or(0);
         let on = v["enabled"] == true;
         let tz = v["spec"]["tz"].as_str().unwrap_or("UTC").to_string();
-        let lines: Vec<String> = v["lines"].as_array().into_iter().flatten().filter_map(|l| l["text"].as_str().map(String::from)).collect();
-        let next = v["next"].as_i64().map(|n| format!(" · next: {}", when(n, &tz))).unwrap_or_default();
-        let ch = v["channel"].as_str().map(chan_name).unwrap_or_else(|| "no channel".into());
+        let lines: Vec<String> = v["lines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l["text"].as_str().map(String::from))
+            .collect();
+        let next = v["next"]
+            .as_i64()
+            .map(|n| format!(" · next: {}", when(n, &tz)))
+            .unwrap_or_default();
+        let ch = v["channel"]
+            .as_str()
+            .map(chan_name)
+            .unwrap_or_else(|| "no channel".into());
         let head = format!("{} → {ch}{next}", lines.join(" · "));
         let issue = v["issue"].as_str().map(String::from);
         let v2 = v.clone();

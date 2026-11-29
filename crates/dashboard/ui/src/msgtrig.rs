@@ -61,7 +61,15 @@ pub fn triggers(
 ) -> impl IntoView {
     // A trigger answer has a member, so member variables are fine there.
     let l = RuleList::new(base, "triggers", "missing_answer", cur, dirty, rank, msg);
-    let RuleList { embed, ready_why, rows: rules, editing, busy, locked, .. } = l;
+    let RuleList {
+        embed,
+        ready_why,
+        rows: rules,
+        editing,
+        busy,
+        locked,
+        ..
+    } = l;
     let (open_editing, url, load) = (move |v| l.open(v), move || l.url(), move || l.load());
     let roles = use_context::<crate::msgparts::Parts>().map(|p| p.roles);
     let role_name = move |id: &str| {
@@ -90,15 +98,24 @@ pub fn triggers(
     };
     let remove = move |id: i64| {
         let Some(u) = url() else { return };
-        ask(Ask::new("Delete this trigger?").text("Brim stops answering it. Answers it sent stay in the Sent log.").yes("Delete").danger(), move |_| {
-            let u = u.clone();
-            spawn_local(async move {
-                match api("POST", &format!("{u}/{id}/delete"), Some(json!({}))).await {
-                    Ok(_) => { msg.ok("Trigger deleted."); load() }
-                    Err(e) => msg.err(e),
-                }
-            })
-        })
+        ask(
+            Ask::new("Delete this trigger?")
+                .text("Brim stops answering it. Answers it sent stay in the Sent log.")
+                .yes("Delete")
+                .danger(),
+            move |_| {
+                let u = u.clone();
+                spawn_local(async move {
+                    match api("POST", &format!("{u}/{id}/delete"), Some(json!({}))).await {
+                        Ok(_) => {
+                            msg.ok("Trigger deleted.");
+                            load()
+                        }
+                        Err(e) => msg.err(e),
+                    }
+                })
+            },
+        )
     };
     let editor = move |r: RwSignal<Value>| {
         // The channel picker writes "channel" here; it is then added to the watched list.
@@ -144,7 +161,12 @@ pub fn triggers(
                     let spec = r.with_untracked(|v| v["spec"].clone());
                     let text = try_text.get_untracked();
                     spawn_local(async move {
-                        let v = api("POST", &format!("{u}/try"), Some(json!({"spec": spec, "text": text}))).await;
+                        let v = api(
+                            "POST",
+                            &format!("{u}/try"),
+                            Some(json!({"spec": spec, "text": text})),
+                        )
+                        .await;
                         if seq.try_get_value() == Some(mine) {
                             tried.set(Some(v.map(|v| v["matched"].as_str().map(String::from))));
                         }
@@ -169,20 +191,27 @@ pub fn triggers(
         let why = move || {
             r.with(|v| {
                 let s = &v["spec"];
-                let any_on = ["words", "patterns"].iter().any(|k| s[k].as_array().is_some_and(|l| l.iter().any(|w| w["on"] != false)));
+                let any_on = ["words", "patterns"].iter().any(|k| {
+                    s[k].as_array()
+                        .is_some_and(|l| l.iter().any(|w| w["on"] != false))
+                });
                 if s["channels"].as_array().is_none_or(Vec::is_empty) {
                     Some("Choose a channel to watch.".to_string())
                 } else if !any_on {
                     Some("Add a word or pattern that is on.".to_string())
                 } else if v["enabled"] == true {
-                    ready_why.get().map(|w| format!("The message is not ready: {w}"))
+                    ready_why
+                        .get()
+                        .map(|w| format!("The message is not ready: {w}"))
                 } else {
                     None
                 }
             })
         };
-        let seg = move |key: &'static str, val: &'static str, label: &'static str| view! {
-            <button class:on=move || r.with(|v| v["spec"][key] == val) disabled=locked on:click=move |_| r.update(|v| v["spec"][key] = json!(val))>{label}</button>
+        let seg = move |key: &'static str, val: &'static str, label: &'static str| {
+            view! {
+                <button class:on=move || r.with(|v| v["spec"][key] == val) disabled=locked on:click=move |_| r.update(|v| v["spec"][key] = json!(val))>{label}</button>
+            }
         };
         view! {
             <div class="card send rule trig">
@@ -281,10 +310,22 @@ pub fn triggers(
             .filter(|w| w["on"] != false)
             .filter_map(|w| w["text"].as_str().map(|t| format!("“{t}”")))
             .collect();
-        let chans: Vec<String> = s["channels"].as_array().into_iter().flatten().filter_map(|c| c.as_str().map(chan_name)).collect();
-        let how = if s["answer"] == "dm" { "DM to the member".to_string() } else { "answer in the channel".to_string() };
+        let chans: Vec<String> = s["channels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c.as_str().map(chan_name))
+            .collect();
+        let how = if s["answer"] == "dm" {
+            "DM to the member".to_string()
+        } else {
+            "answer in the channel".to_string()
+        };
         let head = format!("{} in {} → {how}", words.join(", "), chans.join(", "));
-        let mut extra = vec![format!("cooldown {}", span(s["cooldown"].as_i64().unwrap_or(30)))];
+        let mut extra = vec![format!(
+            "cooldown {}",
+            span(s["cooldown"].as_i64().unwrap_or(30))
+        )];
         if let Some(d) = s["delete_after"].as_i64() {
             extra.push(format!("deleted after {}", span(d)));
         }

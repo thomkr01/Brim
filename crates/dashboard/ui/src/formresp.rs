@@ -7,7 +7,12 @@ use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-const FILTERS: [(&str, &str); 4] = [("", "All"), ("open", "Waiting"), ("accepted", "Accepted"), ("denied", "Denied")];
+const FILTERS: [(&str, &str); 4] = [
+    ("", "All"),
+    ("open", "Waiting"),
+    ("accepted", "Accepted"),
+    ("denied", "Denied"),
+];
 
 fn status_label(st: &str) -> &'static str {
     match st {
@@ -20,7 +25,12 @@ fn status_label(st: &str) -> &'static str {
 }
 
 #[component]
-pub fn Responses(guild: String, id: i64, #[prop(into)] kind: Signal<String>, dc: RwSignal<Value>) -> impl IntoView {
+pub fn Responses(
+    guild: String,
+    id: i64,
+    #[prop(into)] kind: Signal<String>,
+    dc: RwSignal<Value>,
+) -> impl IntoView {
     let g = StoredValue::new(guild);
     let data = RwSignal::new(None::<Value>);
     let failed = RwSignal::new(None::<String>);
@@ -32,7 +42,12 @@ pub fn Responses(guild: String, id: i64, #[prop(into)] kind: Signal<String>, dc:
     let busy = RwSignal::new(false);
     let again = RwSignal::new(0u32);
     let load = move || {
-        let url = format!("/api/guilds/{}/forms/{id}/responses?status={}&page={}", g.get_value(), filter.get_untracked(), page.get_untracked());
+        let url = format!(
+            "/api/guilds/{}/forms/{id}/responses?status={}&page={}",
+            g.get_value(),
+            filter.get_untracked(),
+            page.get_untracked()
+        );
         spawn_local(async move {
             let r = api("GET", &url, None).await;
             if data.is_disposed() {
@@ -40,11 +55,18 @@ pub fn Responses(guild: String, id: i64, #[prop(into)] kind: Signal<String>, dc:
             }
             match r {
                 Ok(v) => {
-                    let ids = v["responses"].as_array().into_iter().flatten().flat_map(|x| [s(&x["user"]), s(&x["by"])]).filter(|i| !i.is_empty()).collect();
+                    let ids = v["responses"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .flat_map(|x| [s(&x["user"]), s(&x["by"])])
+                        .filter(|i| !i.is_empty())
+                        .collect();
                     learn_names(g.get_value(), ids, names);
                     failed.set(None);
                     // After a decision the last page can be gone: go to the new last one.
-                    let last = (v["total"].as_i64().unwrap_or(0) - 1).max(0) / v["per_page"].as_i64().unwrap_or(25).max(1);
+                    let last = (v["total"].as_i64().unwrap_or(0) - 1).max(0)
+                        / v["per_page"].as_i64().unwrap_or(25).max(1);
                     if page.get_untracked() > last {
                         page.set(last);
                         again.update(|n| *n += 1);
@@ -60,10 +82,21 @@ pub fn Responses(guild: String, id: i64, #[prop(into)] kind: Signal<String>, dc:
         again.track();
         load();
     });
-    let pick = move |f: &'static str| { filter.set(f); page.set(0); load() };
+    let pick = move |f: &'static str| {
+        filter.set(f);
+        page.set(0);
+        load()
+    };
     let decide = move |rid: i64, accept: bool| {
-        let (title, yes) = if accept { ("Accept this response?", "Accept") } else { ("Deny this response?", "Deny") };
-        let mut a = Ask::new(title).text("Reason (optional):").input("").yes(yes);
+        let (title, yes) = if accept {
+            ("Accept this response?", "Accept")
+        } else {
+            ("Deny this response?", "Deny")
+        };
+        let mut a = Ask::new(title)
+            .text("Reason (optional):")
+            .input("")
+            .yes(yes);
         if !accept {
             a = a.danger();
         }
@@ -71,12 +104,21 @@ pub fn Responses(guild: String, id: i64, #[prop(into)] kind: Signal<String>, dc:
             let url = format!("/api/guilds/{}/forms/{id}/responses/{rid}", g.get_value());
             busy.set(true);
             spawn_local(async move {
-                let r = api("POST", &url, Some(json!({"accept": accept, "reason": reason}))).await;
+                let r = api(
+                    "POST",
+                    &url,
+                    Some(json!({"accept": accept, "reason": reason})),
+                )
+                .await;
                 if busy.try_set(false).is_some() {
                     return;
                 }
                 match r {
-                    Ok(_) => { read.set(None); msg.done(if accept { "Accepted." } else { "Denied." }); load() }
+                    Ok(_) => {
+                        read.set(None);
+                        msg.done(if accept { "Accepted." } else { "Denied." });
+                        load()
+                    }
                     Err(e) => msg.err(e),
                 }
             })
@@ -88,7 +130,9 @@ pub fn Responses(guild: String, id: i64, #[prop(into)] kind: Signal<String>, dc:
         let one = |x: &str| match k.as_str() {
             "role" => crate::form::name_of(&dc.get_untracked(), "roles", x),
             "channel" => crate::form::name_of(&dc.get_untracked(), "channels", x),
-            "member" => names.with_untracked(|n| n.get(x).cloned()).unwrap_or_else(|| x.to_string()),
+            "member" => names
+                .with_untracked(|n| n.get(x).cloned())
+                .unwrap_or_else(|| x.to_string()),
             _ => x.to_string(),
         };
         match a {
@@ -97,7 +141,8 @@ pub fn Responses(guild: String, id: i64, #[prop(into)] kind: Signal<String>, dc:
             _ => String::new(),
         }
     };
-    let detail = move || read.get().map(|(x, questions)| {
+    let detail = move || {
+        read.get().map(|(x, questions)| {
         let (rid, st) = (x["id"].as_i64().unwrap_or(0), s(&x["status"]));
         let close = move || read.set(None);
         let r = NodeRef::<leptos::html::Div>::new();
@@ -114,7 +159,7 @@ pub fn Responses(guild: String, id: i64, #[prop(into)] kind: Signal<String>, dc:
                     {format!(" · {} · {}", status_label(&st), crate::discord::relative(x["at"].as_i64().unwrap_or(0) - now()))}</p>
                 {rows.into_iter().map(|(q, a)| view! { <div class="fqw"><b>{q}</b><p class="ans">{if a.is_empty() { "No answer".to_string() } else { a }}</p></div> }).collect_view()}
                 {(!x["reason"].is_null()).then(|| view! { <p class="muted small">{format!("Reason: {}", s(&x["reason"]))}</p> })}
-                <div class="acts">
+                <div class="row">
                     {(application && st == "open").then(|| view! {
                         <button class="danger" disabled=move || busy.get() on:click=move |_| decide(rid, false)>"Deny"</button>
                         <button disabled=move || busy.get() on:click=move |_| decide(rid, true)>"Accept"</button> })}
@@ -123,12 +168,15 @@ pub fn Responses(guild: String, id: i64, #[prop(into)] kind: Signal<String>, dc:
                 </div>
             </div></div>
         }
-    });
+    })
+    };
     let list = move || {
         if let Some(e) = failed.get() {
             return view! { <p class="err">{e}</p> }.into_any();
         }
-        let Some(v) = data.get() else { return view! { <p><Working /></p> }.into_any() };
+        let Some(v) = data.get() else {
+            return view! { <p><Working /></p> }.into_any();
+        };
         let total = v["total"].as_i64().unwrap_or(0);
         let per = v["per_page"].as_i64().unwrap_or(25).max(1);
         let last = (total - 1).max(0) / per;

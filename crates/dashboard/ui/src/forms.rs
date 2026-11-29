@@ -21,7 +21,11 @@ fn blank(kind: &str) -> Value {
 }
 
 fn kind_name(k: &str) -> &'static str {
-    if k == "application" { "Application" } else { "Form" }
+    if k == "application" {
+        "Application"
+    } else {
+        "Form"
+    }
 }
 
 /// What the editor opens with: the form's id (none: a new one), its setup, its response count and its first tab.
@@ -46,14 +50,23 @@ pub fn Forms(guild: String) -> impl IntoView {
                 return;
             }
             match r {
-                Ok(v) => { failed.set(None); data.set(Some(v)) }
+                Ok(v) => {
+                    failed.set(None);
+                    data.set(Some(v))
+                }
                 Err(e) => failed.set(Some(e)),
             }
         })
     };
     load();
     spawn_local(async move {
-        if let Ok(v) = api("GET", &format!("/api/guilds/{}/discord", g.get_value()), None).await {
+        if let Ok(v) = api(
+            "GET",
+            &format!("/api/guilds/{}/discord", g.get_value()),
+            None,
+        )
+        .await
+        {
             dc.try_set(v);
         }
     });
@@ -80,22 +93,38 @@ pub fn Forms(guild: String) -> impl IntoView {
                 return;
             }
             match r {
-                Ok(v) => editing.set(Some((Some(id), v["setup"].clone(), v["total"].as_i64().unwrap_or(0), tab0))),
+                Ok(v) => editing.set(Some((
+                    Some(id),
+                    v["setup"].clone(),
+                    v["total"].as_i64().unwrap_or(0),
+                    tab0,
+                ))),
                 Err(e) => msg.err(e),
             }
         })
     };
     let start = move |setup: Value| editing.set(Some((None, setup, 0, "questions")));
-    let delete_form = move |id: i64, name: String| ask(
-        Ask::new(format!("Delete “{name}”?")).text("Its responses are deleted too. This cannot be undone.").yes("Delete").danger(),
-        move |_| send(format!("{}/{id}/delete", base()), json!({}), "Deleted."),
-    );
+    let delete_form = move |id: i64, name: String| {
+        ask(
+            Ask::new(format!("Delete “{name}”?"))
+                .text("Its responses are deleted too. This cannot be undone.")
+                .yes("Delete")
+                .danger(),
+            move |_| send(format!("{}/{id}/delete", base()), json!({}), "Deleted."),
+        )
+    };
     let form_row = move |x: Value| {
         let id = x["id"].as_i64().unwrap_or(0);
         let name = s(&x["name"]);
-        let (waiting, total) = (x["waiting"].as_i64().unwrap_or(0), x["total"].as_i64().unwrap_or(0));
+        let (waiting, total) = (
+            x["waiting"].as_i64().unwrap_or(0),
+            x["total"].as_i64().unwrap_or(0),
+        );
         let n = x["questions"].as_i64().unwrap_or(0);
-        let mut line = vec![format!("{n} question{}", if n == 1 { "" } else { "s" }), format!("{total} response{}", if total == 1 { "" } else { "s" })];
+        let mut line = vec![
+            format!("{n} question{}", if n == 1 { "" } else { "s" }),
+            format!("{total} response{}", if total == 1 { "" } else { "s" }),
+        ];
         if waiting > 0 {
             line.push(format!("{waiting} waiting"));
         }
@@ -115,9 +144,18 @@ pub fn Forms(guild: String) -> impl IntoView {
             </li>
         }
     };
-    let can_add = move || data.with(|v| v.as_ref().is_some_and(|v| v["forms"].as_array().map_or(0, Vec::len) < v["limits"]["forms"].as_u64().unwrap_or(50) as usize));
+    let can_add = move || {
+        data.with(|v| {
+            v.as_ref().is_some_and(|v| {
+                v["forms"].as_array().map_or(0, Vec::len)
+                    < v["limits"]["forms"].as_u64().unwrap_or(50) as usize
+            })
+        })
+    };
     let forms_tab = move || {
-        let Some(v) = data.get() else { return view! { <p><Working /></p> }.into_any() };
+        let Some(v) = data.get() else {
+            return view! { <p><Working /></p> }.into_any();
+        };
         let all = v["forms"].as_array().cloned().unwrap_or_default();
         if all.is_empty() {
             return view! { <Empty title="No forms yet" hint="Make a form for applications, partner requests or feedback." label="New form" add=Callback::new(move |_| screen.set(Screen::New)) /> }.into_any();
@@ -129,7 +167,12 @@ pub fn Forms(guild: String) -> impl IntoView {
         }.into_any()
     };
     let template_list = move || {
-        let all = data.with(|v| v.as_ref().map(|v| v["templates"].as_array().cloned().unwrap_or_default())).unwrap_or_default();
+        let all = data
+            .with(|v| {
+                v.as_ref()
+                    .map(|v| v["templates"].as_array().cloned().unwrap_or_default())
+            })
+            .unwrap_or_default();
         if all.is_empty() {
             return view! { <p class="muted">"No templates yet. Open a form and press Save as template."</p> }.into_any();
         }
@@ -145,7 +188,12 @@ pub fn Forms(guild: String) -> impl IntoView {
         }).collect_view()}</ul> }.into_any()
     };
     let new_screen = move || {
-        let starters = data.with(|v| v.as_ref().map(|v| v["starters"].as_array().cloned().unwrap_or_default())).unwrap_or_default();
+        let starters = data
+            .with(|v| {
+                v.as_ref()
+                    .map(|v| v["starters"].as_array().cloned().unwrap_or_default())
+            })
+            .unwrap_or_default();
         view! {
             <div class="row"><button class="ghost" on:click=move |_| screen.set(Screen::List)>"← Forms"</button></div>
             <div class="newform">
@@ -189,4 +237,3 @@ pub fn Forms(guild: String) -> impl IntoView {
         <Toast msg />
     }
 }
-

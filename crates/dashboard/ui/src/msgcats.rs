@@ -20,7 +20,10 @@ fn home(m: &Value, cats: &[Value]) -> String {
 
 /// Messages top down as the page shows them: by category order, Uncategorized last.
 fn flat(rows: &[Value], cats: &[Value]) -> Vec<(String, String)> {
-    let ids = cats.iter().map(|c| c["id"].as_str().unwrap_or("").to_string()).chain([String::new()]);
+    let ids = cats
+        .iter()
+        .map(|c| c["id"].as_str().unwrap_or("").to_string())
+        .chain([String::new()]);
     ids.flat_map(|c| {
         rows.iter()
             .filter(|m| home(m, cats) == c)
@@ -49,7 +52,9 @@ pub fn moved(
         (true, true) => {
             let mut m = order.remove(from);
             // The target row sits one place higher once the dragged row is out (when dragged down).
-            m.1 = order.get(if from < to { to - 1 } else { to }).map_or(m.1.clone(), |o| o.1.clone());
+            m.1 = order
+                .get(if from < to { to - 1 } else { to })
+                .map_or(m.1.clone(), |o| o.1.clone());
             // The dropped row takes the target's place: above it when dragged up, below when down.
             order.insert(to, m);
         }
@@ -69,12 +74,21 @@ pub fn moved(
 
 /// An arrow key on message `from`: one place up or down inside its category; past the edge it goes
 /// to the end (up) or the start (down) of the next category on the page, also an empty one.
-pub fn step(mut order: Vec<(String, String)>, cats: Vec<String>, from: usize, down: bool) -> Option<Order> {
+pub fn step(
+    mut order: Vec<(String, String)>,
+    cats: Vec<String>,
+    from: usize,
+    down: bool,
+) -> Option<Order> {
     let mut m = order.get(from)?.clone();
     let seq: Vec<String> = cats.iter().cloned().chain([String::new()]).collect();
     let same: Vec<usize> = (0..order.len()).filter(|&i| order[i].1 == m.1).collect();
     let k = same.iter().position(|&i| i == from)?;
-    let next = if down { same.get(k + 1) } else { k.checked_sub(1).and_then(|k| same.get(k)) };
+    let next = if down {
+        same.get(k + 1)
+    } else {
+        k.checked_sub(1).and_then(|k| same.get(k))
+    };
     if let Some(&to) = next {
         order.swap(from, to);
         return Some((order, cats));
@@ -86,7 +100,10 @@ pub fn step(mut order: Vec<(String, String)>, cats: Vec<String>, from: usize, do
     let at = if down {
         order.iter().position(|o| o.1 == m.1).unwrap_or(order.len())
     } else {
-        order.iter().rposition(|o| o.1 == m.1).map_or(order.len(), |i| i + 1)
+        order
+            .iter()
+            .rposition(|o| o.1 == m.1)
+            .map_or(order.len(), |i| i + 1)
     };
     order.insert(at, m);
     // Keep the list grouped as the page shows it (an empty category had no place yet).
@@ -113,7 +130,11 @@ pub fn Grouped(
     let base = move || format!("/api/guilds/{}/message-categories", guild.get_value());
     // `key`: an arrow key on a message (Some(down)), else a drop of `from` on `to`.
     let go = move |from: usize, to: usize, key: Option<bool>| {
-        let ids = cats.with_untracked(|c| c.iter().map(|x| x["id"].as_str().unwrap_or("").to_string()).collect());
+        let ids = cats.with_untracked(|c| {
+            c.iter()
+                .map(|x| x["id"].as_str().unwrap_or("").to_string())
+                .collect()
+        });
         let order = rows.with_untracked(|r| cats.with_untracked(|c| flat(r, c)));
         let n = order.len();
         let who = order.get(from).map(|m| m.0.clone());
@@ -127,7 +148,15 @@ pub fn Grouped(
             _ => to,
         };
         // The place a person sees: among the categories, or inside the message's category.
-        let at = if from < n { order[..new_i].iter().filter(|m| m.1 == order[new_i].1).count() + 1 } else { to - n + 1 };
+        let at = if from < n {
+            order[..new_i]
+                .iter()
+                .filter(|m| m.1 == order[new_i].1)
+                .count()
+                + 1
+        } else {
+            to - n + 1
+        };
         spawn_local(async move {
             let body = json!({"categories": ids, "messages": order});
             match api("POST", &format!("{}/order", base()), Some(body)).await {
@@ -138,35 +167,59 @@ pub fn Grouped(
                         for m in r.iter_mut() {
                             let id = m["id"].as_i64().unwrap_or(0).to_string();
                             if let Some(p) = pos(&id) {
-                                m["category"] = if order[p].1.is_empty() { Value::Null } else { json!(order[p].1) };
+                                m["category"] = if order[p].1.is_empty() {
+                                    Value::Null
+                                } else {
+                                    json!(order[p].1)
+                                };
                                 m["position"] = json!(p + 1);
                             }
                         }
-                        r.sort_by_key(|m| pos(&m["id"].as_i64().unwrap_or(0).to_string()).unwrap_or(usize::MAX));
+                        r.sort_by_key(|m| {
+                            pos(&m["id"].as_i64().unwrap_or(0).to_string()).unwrap_or(usize::MAX)
+                        });
                     });
                     cats.update(|c| {
                         for x in c.iter_mut() {
-                            x["position"] = json!(ids.iter().position(|i| x["id"] == i.as_str()).map_or(0, |p| p + 1));
+                            x["position"] = json!(ids
+                                .iter()
+                                .position(|i| x["id"] == i.as_str())
+                                .map_or(0, |p| p + 1));
                         }
                         c.sort_by_key(|x| x["position"].as_u64().unwrap_or(u64::MAX));
                     });
                     if from < n {
                         // The category the row went to opens, so the row stays in view.
                         let c = &order[new_i].1;
-                        opened.update(|o| { o.insert(if c.is_empty() { "-".to_string() } else { c.clone() }); });
+                        opened.update(|o| {
+                            o.insert(if c.is_empty() {
+                                "-".to_string()
+                            } else {
+                                c.clone()
+                            });
+                        });
                     }
                     said.set(format!("Moved to place {at}."));
                     // Its place on the page now (grouped by category), for the focus.
                     let shown_i = match &who {
-                        Some(w) if from < n => rows.with_untracked(|r| cats.with_untracked(|c| flat(r, c))).iter().position(|m| &m.0 == w),
+                        Some(w) if from < n => rows
+                            .with_untracked(|r| cats.with_untracked(|c| flat(r, c)))
+                            .iter()
+                            .position(|m| &m.0 == w),
                         _ => Some(to),
                     };
                     let Some(new_i) = shown_i else { return };
                     set_timeout(
                         move || {
-                            let sel = format!(".msort[data-i=\"{new_i}\"], .mcathead[data-i=\"{new_i}\"] button");
+                            let sel = format!(
+                                ".msort[data-i=\"{new_i}\"], .mcathead[data-i=\"{new_i}\"] button"
+                            );
                             if let Some(el) = document().query_selector(&sel).ok().flatten() {
-                                let _ = wasm_bindgen::JsCast::unchecked_into::<web_sys::HtmlElement>(el).focus();
+                                let _ =
+                                    wasm_bindgen::JsCast::unchecked_into::<web_sys::HtmlElement>(
+                                        el,
+                                    )
+                                    .focus();
                             }
                         },
                         std::time::Duration::ZERO,
@@ -178,14 +231,23 @@ pub fn Grouped(
     };
     let place = move |(from, to): (usize, usize)| go(from, to, None);
     let rename = move |id: String, name: String| {
-        ask(Ask::new("Rename category").yes("Rename").input(name), move |to| {
-            spawn_local(async move {
-                match api("POST", &format!("{}/{id}/rename", base()), Some(json!({"name": to}))).await {
-                    Ok(_) => changed.run(()),
-                    Err(e) => msg.err(e),
-                }
-            });
-        });
+        ask(
+            Ask::new("Rename category").yes("Rename").input(name),
+            move |to| {
+                spawn_local(async move {
+                    match api(
+                        "POST",
+                        &format!("{}/{id}/rename", base()),
+                        Some(json!({"name": to})),
+                    )
+                    .await
+                    {
+                        Ok(_) => changed.run(()),
+                        Err(e) => msg.err(e),
+                    }
+                });
+            },
+        );
     };
     let delete = move |id: String, name: String| {
         ask(
@@ -211,8 +273,19 @@ pub fn Grouped(
         let cs = cats.get();
         let order = flat(&all, &cs);
         let n = order.len();
-        let by_id = |id: &str| all.iter().find(|m| m["id"].as_i64().unwrap_or(0).to_string() == id).cloned();
-        let hit = |m: &Value| needle.is_empty() || m["name"].as_str().unwrap_or("").to_lowercase().contains(&needle);
+        let by_id = |id: &str| {
+            all.iter()
+                .find(|m| m["id"].as_i64().unwrap_or(0).to_string() == id)
+                .cloned()
+        };
+        let hit = |m: &Value| {
+            needle.is_empty()
+                || m["name"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&needle)
+        };
         let line = move |i: usize, m: Value| {
             view! {
                 <div class="msort" data-i=i.to_string() draggable=if drag_ok { "true" } else { "false" }
@@ -234,14 +307,27 @@ pub fn Grouped(
                 </div>
             }
         };
-        let shown: Vec<(usize, Value)> = order.iter().enumerate().filter_map(|(i, (id, _))| by_id(id).filter(|m| hit(m)).map(|m| (i, m))).collect();
+        let shown: Vec<(usize, Value)> = order
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (id, _))| by_id(id).filter(|m| hit(m)).map(|m| (i, m)))
+            .collect();
         if cs.is_empty() {
             // No categories yet: the plain list, still sortable.
             return view! { <div class="mlist msorted">{shown.into_iter().map(|(i, m)| line(i, m)).collect_view()}</div> }.into_any();
         }
         let searching = !needle.is_empty();
         let ncats = cs.len();
-        let groups = cs.iter().enumerate().map(|(k, c)| (Some(k), c["id"].as_str().unwrap_or("").to_string(), c["name"].as_str().unwrap_or("").to_string()))
+        let groups = cs
+            .iter()
+            .enumerate()
+            .map(|(k, c)| {
+                (
+                    Some(k),
+                    c["id"].as_str().unwrap_or("").to_string(),
+                    c["name"].as_str().unwrap_or("").to_string(),
+                )
+            })
             .chain([(None, String::new(), "Uncategorized".to_string())]);
         let body = groups.filter_map(|(k, id, name)| {
             let items: Vec<(usize, Value)> = shown.iter().filter(|(i, _)| order[*i].1 == id).cloned().collect();
@@ -299,27 +385,48 @@ pub fn Grouped(
 }
 
 /// "+ Category" and "Sort A to Z" beside the search.
-pub fn tools(guild: StoredValue<String>, rows: RwSignal<Vec<Value>>, cats: RwSignal<Vec<Value>>, changed: Callback<()>, msg: Msg) -> impl IntoView {
+pub fn tools(
+    guild: StoredValue<String>,
+    rows: RwSignal<Vec<Value>>,
+    cats: RwSignal<Vec<Value>>,
+    changed: Callback<()>,
+    msg: Msg,
+) -> impl IntoView {
     let base = move || format!("/api/guilds/{}/message-categories", guild.get_value());
     let add = move |_| {
-        ask(Ask::new("New category").text("1 to 50 characters. Drag messages onto it.").yes("Add").input(""), move |name| {
-            spawn_local(async move {
-                match api("POST", &base(), Some(json!({"name": name}))).await {
-                    Ok(_) => changed.run(()),
-                    Err(e) => msg.err(e),
-                }
-            });
-        });
+        ask(
+            Ask::new("New category")
+                .text("1 to 50 characters. Drag messages onto it.")
+                .yes("Add")
+                .input(""),
+            move |name| {
+                spawn_local(async move {
+                    match api("POST", &base(), Some(json!({"name": name}))).await {
+                        Ok(_) => changed.run(()),
+                        Err(e) => msg.err(e),
+                    }
+                });
+            },
+        );
     };
     let reset = move |_| {
         spawn_local(async move {
-            match api("POST", &format!("{}/order", base()), Some(json!({"reset": true}))).await {
+            match api(
+                "POST",
+                &format!("{}/order", base()),
+                Some(json!({"reset": true})),
+            )
+            .await
+            {
                 Ok(_) => changed.run(()),
                 Err(e) => msg.err(e),
             }
         });
     };
-    let manual = move || rows.with(|r| r.iter().any(|m| m["position"].as_i64().unwrap_or(0) > 0)) || cats.with(|c| c.iter().any(|x| x["position"].as_i64().unwrap_or(0) > 0));
+    let manual = move || {
+        rows.with(|r| r.iter().any(|m| m["position"].as_i64().unwrap_or(0) > 0))
+            || cats.with(|c| c.iter().any(|x| x["position"].as_i64().unwrap_or(0) > 0))
+    };
     view! {
         <button class="ghost" disabled=move || cats.with(|c| c.len() >= 25) title="Up to 25 categories" on:click=add>"New category"</button>
         {move || manual().then(|| view! { <button class="ghost" on:click=reset>"Sort A to Z"</button> })}
@@ -331,7 +438,9 @@ mod tests {
     use super::{moved, step};
 
     fn o(v: &[(&str, &str)]) -> Vec<(String, String)> {
-        v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+        v.iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
     }
 
     #[test]

@@ -1,6 +1,6 @@
-use crate::modules;
 use crate::common::*;
 use crate::form::Section;
+use crate::modules;
 use crate::wizard::{Card, MISC, TICKETS, WHITELIST};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
@@ -47,7 +47,11 @@ pub fn Wizard(guild: String) -> impl IntoView {
         "Rescue",
         "Wrap",
     ];
-    const CARDS: [(&str, &[Card]); 3] = [("misc", MISC), ("whitelist", WHITELIST), ("tickets", TICKETS)];
+    const CARDS: [(&str, &[Card]); 3] = [
+        ("misc", MISC),
+        ("whitelist", WHITELIST),
+        ("tickets", TICKETS),
+    ];
     // Step and Auto Setup picks are kept per server in this browser, so leaving the wizard and
     // coming back resumes it; the last step clears them. Nothing secret is stored.
     let key = format!("wizard:{guild}");
@@ -87,19 +91,31 @@ pub fn Wizard(guild: String) -> impl IntoView {
     let g = guild.clone();
     let custom = RwSignal::new(saved["custom"].as_bool().unwrap_or(false));
     let picks = RwSignal::new(
-        saved["picks"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect::<Vec<_>>(),
+        saved["picks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect::<Vec<_>>(),
     );
     // Custom only: the main role's name (made, or the first main role renamed).
     let member_name = RwSignal::new(saved["name"].as_str().unwrap_or_default().to_string());
     // Custom only: the optional Admin-only and Owner-only chats.
-    let (admin_chat, owner_chat) = (RwSignal::new(saved["admin"].as_bool().unwrap_or(false)), RwSignal::new(saved["owner"].as_bool().unwrap_or(false)));
+    let (admin_chat, owner_chat) = (
+        RwSignal::new(saved["admin"].as_bool().unwrap_or(false)),
+        RwSignal::new(saved["owner"].as_bool().unwrap_or(false)),
+    );
     // #staff-chat and Staff Voice in the Staff category: on unless Custom turns it off.
     let staff_chat = RwSignal::new(saved["staff"].as_bool().unwrap_or(true));
     Effect::new(move |_| {
         let v = json!({"step": step.get(), "custom": custom.get(), "picks": picks.get(), "name": member_name.get(), "admin": admin_chat.get(), "owner": owner_chat.get(), "staff": staff_chat.get()});
         if let Some(st) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
             // The last step is the end: the next visit starts fresh.
-            let _ = if step.get_untracked() + 1 >= STEPS.len() { st.remove_item(&key) } else { st.set_item(&key, &v.to_string()) };
+            let _ = if step.get_untracked() + 1 >= STEPS.len() {
+                st.remove_item(&key)
+            } else {
+                st.set_item(&key, &v.to_string())
+            };
         }
     });
     // The run's own state: the toast closes itself after 3 s, so it cannot carry the result.
@@ -111,9 +127,15 @@ pub fn Wizard(guild: String) -> impl IntoView {
     let start = move |logs: Option<Vec<String>>| {
         let g = g.clone();
         // Only Custom sends a name; plain Auto Setup keeps an existing main role as it is.
-        let name = logs.as_ref().map(|_| member_name.get_untracked()).filter(|n| !n.trim().is_empty());
+        let name = logs
+            .as_ref()
+            .map(|_| member_name.get_untracked())
+            .filter(|n| !n.trim().is_empty());
         let custom = logs.is_some();
-        let chats = (custom && admin_chat.get_untracked(), custom && owner_chat.get_untracked());
+        let chats = (
+            custom && admin_chat.get_untracked(),
+            custom && owner_chat.get_untracked(),
+        );
         let lounge = !custom || staff_chat.get_untracked();
         phase.set(Phase::Running);
         summary.set(String::new());
@@ -148,7 +170,12 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .map(|r| (r["step"].as_str().unwrap_or_default().to_string(), r["note"].as_str().map(String::from)))
+                    .map(|r| {
+                        (
+                            r["step"].as_str().unwrap_or_default().to_string(),
+                            r["note"].as_str().map(String::from),
+                        )
+                    })
                     .collect();
                 let need = rows.iter().filter(|(_, n)| n.is_some()).count();
                 results.set(rows);
@@ -181,7 +208,11 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     start(logs)
                 } else {
                     // After the code, this setup starts: the one confirmed above.
-                    need_step_up(need, move || if !msg.text_disposed() { start(logs) })
+                    need_step_up(need, move || {
+                        if !msg.text_disposed() {
+                            start(logs)
+                        }
+                    })
                 }
             })
         })
@@ -382,9 +413,18 @@ const SYSTEMS: [(&str, &str, &str, bool); 5] = [
 
 /// (module, description) of the modules shown after the systems. Their switches are the sidebar's (`modules::switch_of`).
 const MODULE_CARDS: [(&str, &str); 4] = [
-    ("Moderation", "Cases, notes, reports, mod stats and the golden channel."),
-    ("Tickets", "Members DM Brim, and staff answer in a private ticket channel."),
-    ("Messages", "Your own messages, the messages Brim sends by itself, and feeds."),
+    (
+        "Moderation",
+        "Cases, notes, reports, mod stats and the golden channel.",
+    ),
+    (
+        "Tickets",
+        "Members DM Brim, and staff answer in a private ticket channel.",
+    ),
+    (
+        "Messages",
+        "Your own messages, the messages Brim sends by itself, and feeds.",
+    ),
     ("Logging", "Choose where Brim logs what happens."),
 ];
 
@@ -493,7 +533,9 @@ fn action(r: &Value) -> String {
             "Give members who verify your main roles".into()
         }
         (Some("member_role"), _) => "Create a Member role and make it the main role".into(),
-        (Some("staff_access"), _) => "Let every staff role into the Logs and Staff categories".into(),
+        (Some("staff_access"), _) => {
+            "Let every staff role into the Logs and Staff categories".into()
+        }
         (Some("catch_channel"), _) => "Make a new golden channel where Auto Setup puts it".into(),
         (Some("catch_files"), _) => "Allow files in the golden channel".into(),
         (Some("golden_name"), _) => "Rename the golden channel to #golden-channel".into(),
@@ -628,8 +670,14 @@ pub fn Score(guild: String) -> impl IntoView {
                 // Remove dangerous roles takes roles from members: its own confirm lists them.
                 // Move to members gives Automod Immunity: who gets it is the owner's choice.
                 // The recommended setup changes many sections at once: the owner presses it on purpose.
-                !["everyone_to_main", "clamp_stored", "enforce_permits", "exempt_roles", "security_profile"]
-                    .contains(&x["fix"]["setting"].as_str().unwrap_or_default())
+                ![
+                    "everyone_to_main",
+                    "clamp_stored",
+                    "enforce_permits",
+                    "exempt_roles",
+                    "security_profile",
+                ]
+                .contains(&x["fix"]["setting"].as_str().unwrap_or_default())
             })
             .filter(|x| {
                 let id = s(&x["id"]);
@@ -665,14 +713,22 @@ pub fn Score(guild: String) -> impl IntoView {
         ask(a, move |_| {
             // A run stopped by the 2FA prompt goes on with the fixes it had not done yet once the
             // code is verified: it never starts again from a list read before it ran.
-            let left = std::rc::Rc::new(std::cell::RefCell::new((list, 0u64, Vec::<String>::new())));
+            let left =
+                std::rc::Rc::new(std::cell::RefCell::new((list, 0u64, Vec::<String>::new())));
             let make = move || {
                 let (g, left) = (g.clone(), left.clone());
                 async move {
                     busy.set(Some("*".into()));
                     loop {
-                        let Some(r) = left.borrow().0.first().cloned() else { break };
-                        let res = api("POST", &format!("/api/guilds/{g}/score/fix"), Some(r["fix"].clone())).await;
+                        let Some(r) = left.borrow().0.first().cloned() else {
+                            break;
+                        };
+                        let res = api(
+                            "POST",
+                            &format!("/api/guilds/{g}/score/fix"),
+                            Some(r["fix"].clone()),
+                        )
+                        .await;
                         let mut l = left.borrow_mut();
                         match res {
                             Ok(v) => match refused(&v) {
@@ -716,7 +772,11 @@ pub fn Score(guild: String) -> impl IntoView {
     };
     let pct = Signal::derive(move || {
         // A note (id "note_...") is shown but not counted, as the server's score does.
-        let r: Vec<Value> = rows.get().into_iter().filter(|x| !x["id"].as_str().unwrap_or("").starts_with("note_")).collect();
+        let r: Vec<Value> = rows
+            .get()
+            .into_iter()
+            .filter(|x| !x["id"].as_str().unwrap_or("").starts_with("note_"))
+            .collect();
         if r.is_empty() {
             0
         } else {
@@ -745,7 +805,12 @@ pub fn Score(guild: String) -> impl IntoView {
     let refresh = Callback::new(move |_| spawn_local(score(gs.clone())));
     // The module cards use the sidebar's config, so the checks follow their switches too.
     let side = expect_context::<modules::Cfg>().0;
-    Effect::new(move |first: Option<()>| { side.track(); if first.is_some() { refresh.run(()); } });
+    Effect::new(move |first: Option<()>| {
+        side.track();
+        if first.is_some() {
+            refresh.run(());
+        }
+    });
     let g = guild.clone();
     let row = move |r: Value| {
         let (g, load) = (g.clone(), load.clone());
@@ -794,7 +859,10 @@ pub fn Score(guild: String) -> impl IntoView {
         let page = match id.as_str() {
             "whitelist" => Some(Some(format!("#/{g}/permits"))),
             "channel_setup_draft" => Some(Some(format!("#/{g}/channel_setup"))),
-            i if i.starts_with("message_webhook_gone_") => Some(Some(format!("#/{g}/embeds/{}", &i["message_webhook_gone_".len()..]))),
+            i if i.starts_with("message_webhook_gone_") => Some(Some(format!(
+                "#/{g}/embeds/{}",
+                &i["message_webhook_gone_".len()..]
+            ))),
             i if i.starts_with("feed_broken_") => Some(Some(format!("#/{g}/feeds"))),
             "sections_unread" => Some(None),
             i if i.starts_with("automod_paused") => Some(Some(format!("#/{g}/discord_automod"))),
@@ -1023,7 +1091,9 @@ pub fn Rescue(guild: String) -> impl IntoView {
         let g = g.clone();
         let make = move |_: String| {
             run_act(
-                guard(busy, async move { api("POST", &format!("/api/guilds/{g}/rescue/regenerate"), None).await }),
+                guard(busy, async move {
+                    api("POST", &format!("/api/guilds/{g}/rescue/regenerate"), None).await
+                }),
                 msg,
                 need,
                 move |v| {
@@ -1152,7 +1222,12 @@ pub fn RescuePrompt(guild: Signal<Option<String>>, page: Signal<Option<String>>)
 pub fn NukeCoverage(guild: String) -> impl IntoView {
     let (data, msg) = (RwSignal::new(Value::Null), Msg::default());
     spawn_local(async move {
-        let r = api("GET", &format!("/api/guilds/{guild}/antinuke/coverage"), None).await;
+        let r = api(
+            "GET",
+            &format!("/api/guilds/{guild}/antinuke/coverage"),
+            None,
+        )
+        .await;
         if data.is_disposed() {
             return;
         }
@@ -1222,7 +1297,14 @@ pub fn PurgeData(guild: String) -> impl IntoView {
         run_resumable(
             move || {
                 let (g, n) = (g.clone(), n.clone());
-                guard(busy, async move { api("POST", &format!("/api/guilds/{g}/purge"), Some(json!({ "name": n }))).await })
+                guard(busy, async move {
+                    api(
+                        "POST",
+                        &format!("/api/guilds/{g}/purge"),
+                        Some(json!({ "name": n })),
+                    )
+                    .await
+                })
             },
             msg,
             need,
@@ -1269,7 +1351,9 @@ pub fn LostControl() -> impl IntoView {
         let g = guild.get_untracked().trim().to_string();
         let body = json!({"guild_id": g, "key": secret.get_untracked().trim(), "code": code.get_untracked().trim()});
         run_act(
-            guard(busy, async move { api("POST", "/api/rescue/claim", Some(body)).await }),
+            guard(busy, async move {
+                api("POST", "/api/rescue/claim", Some(body)).await
+            }),
             msg,
             need,
             // Opens the server at once (owner decision 11-18); the reload loads the server list with it.
@@ -1305,11 +1389,27 @@ pub fn LostControl() -> impl IntoView {
 
 /// Logging page: Brim and Discord tabs, each with essential and customize sub-tabs.
 #[component]
-pub fn Logging(guild: String, #[prop(into)] tab: Signal<String>, #[prop(into)] sub: Signal<String>) -> impl IntoView {
+pub fn Logging(
+    guild: String,
+    #[prop(into)] tab: Signal<String>,
+    #[prop(into)] sub: Signal<String>,
+) -> impl IntoView {
     // The address picks the tabs; the page stays while they switch (a new page lost the setup button until it loaded again).
     // Any other tab, also the old `logging/tommybot/...` links from before the rename, opens Brim's.
-    let tab = Memo::new(move |_| if tab.get() == "discord" { "discord" } else { "brim" });
-    let sub = Memo::new(move |_| if sub.get() == "customize" { "customize" } else { "essential" });
+    let tab = Memo::new(move |_| {
+        if tab.get() == "discord" {
+            "discord"
+        } else {
+            "brim"
+        }
+    });
+    let sub = Memo::new(move |_| {
+        if sub.get() == "customize" {
+            "customize"
+        } else {
+            "essential"
+        }
+    });
     let (msg, need) = (Msg::default(), step_up());
     // Bumped after a setup so the form below reloads the config the setup changed.
     // A setup rebuilds the form from the server: edits not saved yet would be lost.
@@ -1434,9 +1534,16 @@ pub fn Catch(guild: String) -> impl IntoView {
         fresh.track();
         let g = g3.clone();
         spawn_local(async move {
-            let (c, d) = (api("GET", &format!("/api/guilds/{g}/config"), None).await, api("GET", &format!("/api/guilds/{g}/discord"), None).await);
+            let (c, d) = (
+                api("GET", &format!("/api/guilds/{g}/config"), None).await,
+                api("GET", &format!("/api/guilds/{g}/discord"), None).await,
+            );
             let done = match (c, d) {
-                (Ok(c), Ok(d)) => c["config"]["catch"]["channel"].as_str().is_some_and(|id| crate::form::items(&d, "channels").iter().any(|(i, _)| i == id)),
+                (Ok(c), Ok(d)) => c["config"]["catch"]["channel"].as_str().is_some_and(|id| {
+                    crate::form::items(&d, "channels")
+                        .iter()
+                        .any(|(i, _)| i == id)
+                }),
                 _ => false,
             };
             set_up.try_set(done);
@@ -1496,11 +1603,20 @@ pub fn Tickets(guild: String, #[prop(into)] tab: Signal<String>) -> impl IntoVie
         saved.track();
         let g = g3.clone();
         spawn_local(async move {
-            let (c, d) = (api("GET", &format!("/api/guilds/{g}/config"), None).await, api("GET", &format!("/api/guilds/{g}/discord"), None).await);
+            let (c, d) = (
+                api("GET", &format!("/api/guilds/{g}/config"), None).await,
+                api("GET", &format!("/api/guilds/{g}/discord"), None).await,
+            );
             let done = match (c, d) {
                 (Ok(c), Ok(d)) => ["category", "log_channel"].iter().all(|k| {
-                    let key = if *k == "category" { "categories" } else { "channels" };
-                    c["config"]["tickets"][k].as_str().is_some_and(|id| crate::form::items(&d, key).iter().any(|(i, _)| i == id))
+                    let key = if *k == "category" {
+                        "categories"
+                    } else {
+                        "channels"
+                    };
+                    c["config"]["tickets"][k]
+                        .as_str()
+                        .is_some_and(|id| crate::form::items(&d, key).iter().any(|(i, _)| i == id))
                 }),
                 _ => false,
             };
@@ -1508,8 +1624,21 @@ pub fn Tickets(guild: String, #[prop(into)] tab: Signal<String>) -> impl IntoVie
         });
     });
     // The parts stay mounted and are only hidden; the address picks the open one (the hub's cards link to them).
-    let tab = Memo::new(move |_| tab.with(|t| if ["publish", "cases", "stats"].contains(&t.as_str()) { t.clone() } else { "settings".into() }));
-    let tabs: [(&str, &str); 4] = [("settings", "Settings"), ("publish", "Panels"), ("cases", "Cases"), ("stats", "Stats")];
+    let tab = Memo::new(move |_| {
+        tab.with(|t| {
+            if ["publish", "cases", "stats"].contains(&t.as_str()) {
+                t.clone()
+            } else {
+                "settings".into()
+            }
+        })
+    });
+    let tabs: [(&str, &str); 4] = [
+        ("settings", "Settings"),
+        ("publish", "Panels"),
+        ("cases", "Cases"),
+        ("stats", "Stats"),
+    ];
     let g4 = guild.clone();
     let not = move |k: &'static str| move || tab.with(|t| t != k);
     view! {

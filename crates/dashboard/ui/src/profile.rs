@@ -229,7 +229,9 @@ impl Page {
         let nick = self.nick.get_untracked().trim().chars().count();
         let bio = self.bio.get_untracked().trim().chars().count();
         if nick > NICK_MAX {
-            return Some(format!("The bot name is longer than {NICK_MAX} characters."));
+            return Some(format!(
+                "The bot name is longer than {NICK_MAX} characters."
+            ));
         }
         if bio > BIO_MAX {
             return Some(format!("The bio is longer than {BIO_MAX} characters."));
@@ -242,7 +244,8 @@ impl Page {
         if !kind.is_empty() && text.is_empty() {
             return Some("Enter the status text, or pick no activity.".into());
         }
-        (text.chars().count() > TEXT_MAX).then(|| format!("The status text is longer than {TEXT_MAX} characters."))
+        (text.chars().count() > TEXT_MAX)
+            .then(|| format!("The status text is longer than {TEXT_MAX} characters."))
     }
     fn save(self) {
         if let Some(e) = self.problem() {
@@ -438,7 +441,12 @@ fn Form(p: Page) -> impl IntoView {
     let dot = move || format!("bp-dot {}", p.status.get());
     let act = move || activity(&p.kind.get(), &p.text.get());
     let dirty = Memo::new(move |_| !p.changes().is_empty());
-    crate::guard::guard(move || dirty.try_get().unwrap_or(false), move || p.sending.try_get().unwrap_or(false), move || p.problem(), move || p.save());
+    crate::guard::guard(
+        move || dirty.try_get().unwrap_or(false),
+        move || p.sending.try_get().unwrap_or(false),
+        move || p.problem(),
+        move || p.save(),
+    );
     let ops = move || {
         let list = p.get("ops").as_array().cloned().unwrap_or_default();
         if list.is_empty() {

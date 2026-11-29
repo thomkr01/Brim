@@ -230,8 +230,18 @@ pub fn Feeds(guild: String) -> impl IntoView {
     load();
     // A requested check or test shows on its row until Brim has done it, so read the list again until none waits.
     Effect::new(move |_| {
-        if feeds.with(|l| l.as_ref().is_some_and(|l| l.iter().any(|f| !f["asked"].is_null()))) {
-            set_timeout(move || if !feeds.is_disposed() { load() }, std::time::Duration::from_secs(10));
+        if feeds.with(|l| {
+            l.as_ref()
+                .is_some_and(|l| l.iter().any(|f| !f["asked"].is_null()))
+        }) {
+            set_timeout(
+                move || {
+                    if !feeds.is_disposed() {
+                        load()
+                    }
+                },
+                std::time::Duration::from_secs(10),
+            );
         }
     });
     spawn_local(async move {
@@ -624,10 +634,26 @@ pub fn Feeds(guild: String) -> impl IntoView {
         move || open.with(Option::is_some) && dirty.try_get().unwrap_or(false),
         move || busy.try_get().unwrap_or(false),
         move || {
-            let gone = open.with(|o| cur.with(|c| o.as_ref().is_some_and(|(_, r)| !crate::botmsgs::missing(r, &c["body"]).is_empty())));
-            gone.then(|| "{feed_link} is missing: keep {feed_link} in the message text or the first embed.".to_string())
+            let gone = open.with(|o| {
+                cur.with(|c| {
+                    o.as_ref()
+                        .is_some_and(|(_, r)| !crate::botmsgs::missing(r, &c["body"]).is_empty())
+                })
+            });
+            gone.then(|| {
+                "{feed_link} is missing: keep {feed_link} in the message text or the first embed."
+                    .to_string()
+            })
         },
-        move || if let Some((f, _)) = open.get_untracked() { save_message(f["id"].to_string(), cur.with_untracked(|c| c["body"].clone()), "Saved!") },
+        move || {
+            if let Some((f, _)) = open.get_untracked() {
+                save_message(
+                    f["id"].to_string(),
+                    cur.with_untracked(|c| c["body"].clone()),
+                    "Saved!",
+                )
+            }
+        },
     );
     let editor = move || {
         let (f, row) = open.get()?;
@@ -733,20 +759,48 @@ pub fn Feeds(guild: String) -> impl IntoView {
 /// `None` when the link names no repository.
 fn settings_link(kind: &str, link: &str) -> Option<String> {
     let t = link.trim().trim_end_matches('/');
-    let rest = t.strip_prefix("https://").or_else(|| t.strip_prefix("http://")).unwrap_or(t);
+    let rest = t
+        .strip_prefix("https://")
+        .or_else(|| t.strip_prefix("http://"))
+        .unwrap_or(t);
     let (host, path) = rest.split_once('/')?;
     let host = host.to_ascii_lowercase();
-    let ok = |p: &&str| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    let ok = |p: &&str| {
+        !p.is_empty()
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
     // GitLab's own pages under a project start at "/-/"; GitHub's after owner/repo.
-    let mut parts: Vec<&str> = path.split(['?', '#']).next()?.split("/-/").next()?.split('/').filter(|p| !p.is_empty()).collect();
+    let mut parts: Vec<&str> = path
+        .split(['?', '#'])
+        .next()?
+        .split("/-/")
+        .next()?
+        .split('/')
+        .filter(|p| !p.is_empty())
+        .collect();
     if let Some(last) = parts.last_mut() {
         *last = last.strip_suffix(".git").unwrap_or(last);
     }
     match kind {
-        "github" if matches!(host.as_str(), "github.com" | "www.github.com") && parts.len() >= 2 && parts[..2].iter().all(ok) => {
-            Some(format!("https://github.com/{}/{}/settings/hooks/new", parts[0], parts[1]))
+        "github"
+            if matches!(host.as_str(), "github.com" | "www.github.com")
+                && parts.len() >= 2
+                && parts[..2].iter().all(ok) =>
+        {
+            Some(format!(
+                "https://github.com/{}/{}/settings/hooks/new",
+                parts[0], parts[1]
+            ))
         }
-        "gitlab" if parts.len() >= 2 && parts.iter().all(ok) && host.contains('.') && host.chars().all(|c| c.is_ascii_alphanumeric() || "-.".contains(c)) => {
+        "gitlab"
+            if parts.len() >= 2
+                && parts.iter().all(ok)
+                && host.contains('.')
+                && host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-.".contains(c)) =>
+        {
             Some(format!("https://{host}/{}/-/hooks", parts.join("/")))
         }
         _ => None,
@@ -817,20 +871,40 @@ mod tests {
         assert_eq!(kind_of(&json!({"kind": "auto", "target": repo})), "github");
         assert!(!webhook_of(&json!({"kind": "auto", "target": repo})));
         assert!(webhook_of(&json!({"kind": "github_hook", "target": repo})));
-        assert!(!webhook_of(&json!({"kind": "auto", "target": "https://gitlab.com/a/b"})));
-        assert_eq!(kind_of(&json!({"kind": "auto", "target": "https://gitlab.com/a/b"})), "rss");
+        assert!(!webhook_of(
+            &json!({"kind": "auto", "target": "https://gitlab.com/a/b"})
+        ));
+        assert_eq!(
+            kind_of(&json!({"kind": "auto", "target": "https://gitlab.com/a/b"})),
+            "rss"
+        );
     }
 
     #[test]
     fn webhook_settings_links() {
         let l = settings_link;
-        assert_eq!(l("github", "https://github.com/rust-lang/rust/tree/main/src").as_deref(), Some("https://github.com/rust-lang/rust/settings/hooks/new"));
-        assert_eq!(l("github", "github.com/a/b").as_deref(), Some("https://github.com/a/b/settings/hooks/new"));
+        assert_eq!(
+            l("github", "https://github.com/rust-lang/rust/tree/main/src").as_deref(),
+            Some("https://github.com/rust-lang/rust/settings/hooks/new")
+        );
+        assert_eq!(
+            l("github", "github.com/a/b").as_deref(),
+            Some("https://github.com/a/b/settings/hooks/new")
+        );
         assert_eq!(l("github", "https://github.com/a"), None);
-        assert_eq!(l("github", "https://www.github.com/a/b.git").as_deref(), Some("https://github.com/a/b/settings/hooks/new"));
+        assert_eq!(
+            l("github", "https://www.github.com/a/b.git").as_deref(),
+            Some("https://github.com/a/b/settings/hooks/new")
+        );
         assert_eq!(l("github", "https://evil.com/a/b"), None);
-        assert_eq!(l("gitlab", "https://gitlab.com/grp/sub/proj/-/issues?x=1").as_deref(), Some("https://gitlab.com/grp/sub/proj/-/hooks"));
-        assert_eq!(l("gitlab", "https://git.example.org/a/b/").as_deref(), Some("https://git.example.org/a/b/-/hooks"));
+        assert_eq!(
+            l("gitlab", "https://gitlab.com/grp/sub/proj/-/issues?x=1").as_deref(),
+            Some("https://gitlab.com/grp/sub/proj/-/hooks")
+        );
+        assert_eq!(
+            l("gitlab", "https://git.example.org/a/b/").as_deref(),
+            Some("https://git.example.org/a/b/-/hooks")
+        );
         assert_eq!(l("gitlab", "https://git.example.org/a/b\"x"), None);
         assert_eq!(l("gitlab", ""), None);
     }

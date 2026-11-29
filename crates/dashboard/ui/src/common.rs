@@ -17,20 +17,35 @@ pub fn Fade(#[prop(into)] when: Signal<bool>, children: ChildrenFn) -> impl Into
 
 /// How long a row takes to open or close; matches `--dur-slow` in style.css.
 const GROW: Duration = Duration::from_millis(320);
-const GROW_PROPS: [&str; 7] = ["height", "padding-top", "padding-bottom", "margin-top", "margin-bottom", "border-top-width", "border-bottom-width"];
+const GROW_PROPS: [&str; 7] = [
+    "height",
+    "padding-top",
+    "padding-bottom",
+    "margin-top",
+    "margin-bottom",
+    "border-top-width",
+    "border-bottom-width",
+];
 
 /// Eases an element's box (height, padding, margin, border) and opacity from where it is now to its resting place (`open`) or to
 /// nothing, with the approved ease. The last frame is the resting frame: the values it eases to are read from the element itself.
 fn ease_box(el: &web_sys::HtmlElement, open: bool, fresh: bool) {
     let Some(w) = web_sys::window() else { return };
-    let num = |cs: &web_sys::CssStyleDeclaration, p: &str| cs.get_property_value(p).ok().and_then(|v| v.trim_end_matches("px").parse::<f64>().ok()).unwrap_or(0.0);
-    let read = |el: &web_sys::HtmlElement| w.get_computed_style(el).ok().flatten().map(|cs| {
-        let mut b: Vec<f64> = GROW_PROPS.iter().map(|p| num(&cs, p)).collect();
-        if cs.get_property_value("box-sizing").ok().as_deref() == Some("content-box") {
-            b[0] += b[1] + b[2] + b[5] + b[6]; // the box is eased as border-box
-        }
-        (b, num(&cs, "opacity"))
-    });
+    let num = |cs: &web_sys::CssStyleDeclaration, p: &str| {
+        cs.get_property_value(p)
+            .ok()
+            .and_then(|v| v.trim_end_matches("px").parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
+    let read = |el: &web_sys::HtmlElement| {
+        w.get_computed_style(el).ok().flatten().map(|cs| {
+            let mut b: Vec<f64> = GROW_PROPS.iter().map(|p| num(&cs, p)).collect();
+            if cs.get_property_value("box-sizing").ok().as_deref() == Some("content-box") {
+                b[0] += b[1] + b[2] + b[5] + b[6]; // the box is eased as border-box
+            }
+            (b, num(&cs, "opacity"))
+        })
+    };
     let st = el.style();
     let set = |b: &[f64], o: f64| {
         for (p, v) in GROW_PROPS.iter().zip(b) {
@@ -39,10 +54,15 @@ fn ease_box(el: &web_sys::HtmlElement, open: bool, fresh: bool) {
         let _ = st.set_property("opacity", &o.to_string());
     };
     let now = if fresh { None } else { read(el) };
-    for p in GROW_PROPS.iter().chain(&["opacity", "overflow", "box-sizing", "transition"]) {
+    for p in GROW_PROPS
+        .iter()
+        .chain(&["opacity", "overflow", "box-sizing", "transition"])
+    {
         let _ = st.remove_property(p);
     }
-    let Some((rest, rest_o)) = read(el) else { return };
+    let Some((rest, rest_o)) = read(el) else {
+        return;
+    };
     let _ = st.set_property("transition", "none");
     let _ = st.set_property("box-sizing", "border-box");
     let _ = st.set_property("overflow", "hidden");
@@ -50,7 +70,14 @@ fn ease_box(el: &web_sys::HtmlElement, open: bool, fresh: bool) {
     // bottom margin takes back the difference to no box at all: the closed state is laid out like the box is gone.
     let mut shut = vec![0.0; 7];
     let mut host = el.parent_element();
-    while let Some(h) = host.clone().filter(|h| w.get_computed_style(h).ok().flatten().and_then(|c| c.get_property_value("display").ok()).as_deref() == Some("contents")) {
+    while let Some(h) = host.clone().filter(|h| {
+        w.get_computed_style(h)
+            .ok()
+            .flatten()
+            .and_then(|c| c.get_property_value("display").ok())
+            .as_deref()
+            == Some("contents")
+    }) {
         host = h.parent_element();
     }
     if let Some(cs) = host.and_then(|h| w.get_computed_style(&h).ok().flatten()) {
@@ -61,27 +88,54 @@ fn ease_box(el: &web_sys::HtmlElement, open: bool, fresh: bool) {
         let _ = st.remove_property("display");
         shut[4] = without - with;
     }
-    let (from, from_o) = now.unwrap_or_else(|| if open { (shut.clone(), 0.0) } else { (rest.clone(), rest_o) });
+    let (from, from_o) = now.unwrap_or_else(|| {
+        if open {
+            (shut.clone(), 0.0)
+        } else {
+            (rest.clone(), rest_o)
+        }
+    });
     set(&from, from_o);
     let _ = el.offset_width(); // the start is drawn once, then the box eases
-    let _ = st.set_property("transition", &GROW_PROPS.iter().chain(&["opacity"]).map(|p| format!("{p} {}ms var(--ease)", GROW.as_millis())).collect::<Vec<_>>().join(","));
-    if open { set(&rest, rest_o) } else { set(&shut, 0.0) }
+    let _ = st.set_property(
+        "transition",
+        &GROW_PROPS
+            .iter()
+            .chain(&["opacity"])
+            .map(|p| format!("{p} {}ms var(--ease)", GROW.as_millis()))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    if open {
+        set(&rest, rest_o)
+    } else {
+        set(&shut, 0.0)
+    }
 }
 
 /// Like `Show`, but the content eases open and closed (height and opacity, `ease_box`), so the rows and cards below slide
 /// into place instead of jumping. What shows on the first draw shows at once, unless `appear` (a row that came later).
 #[component]
-pub fn Grow(#[prop(into)] when: Signal<bool>, #[prop(optional)] appear: bool, children: ChildrenFn) -> impl IntoView {
+pub fn Grow(
+    #[prop(into)] when: Signal<bool>,
+    #[prop(optional)] appear: bool,
+    children: ChildrenFn,
+) -> impl IntoView {
     let when = Memo::new(move |_| when.get());
     let shown = RwSignal::new(when.get_untracked());
     let wrap = NodeRef::<leptos::html::Div>::new();
     let turn = StoredValue::new(0u32);
     let each = move |f: &dyn Fn(&web_sys::HtmlElement)| {
         use wasm_bindgen::JsCast;
-        let Some(Some(w)) = wrap.try_get_untracked() else { return };
+        let Some(Some(w)) = wrap.try_get_untracked() else {
+            return;
+        };
         let kids = w.children();
         for i in 0..kids.length() {
-            if let Some(el) = kids.item(i).and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok()) {
+            if let Some(el) = kids
+                .item(i)
+                .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+            {
                 f(&el)
             }
         }
@@ -89,15 +143,39 @@ pub fn Grow(#[prop(into)] when: Signal<bool>, #[prop(optional)] appear: bool, ch
     // Eases at the next frame, before it is drawn: new content is built in this tick and must not show at full size first.
     // The end comes from the start of the ease, so a slow frame does not cut it short.
     let go = move |on: bool, fresh: bool| {
-        let Some(n) = turn.try_update_value(|t| { *t += 1; *t }) else { return };
+        let Some(n) = turn.try_update_value(|t| {
+            *t += 1;
+            *t
+        }) else {
+            return;
+        };
         request_animation_frame(move || {
             if let Some(Some(w)) = wrap.try_get_untracked() {
                 let _ = w.class_list().remove_1("shut");
             }
             each(&|el| ease_box(el, on, fresh));
-            set_timeout(move || if turn.try_get_value() == Some(n) {
-                if on { each(&|el| { let st = el.style(); for p in GROW_PROPS.iter().chain(&["opacity", "overflow", "box-sizing", "transition"]) { let _ = st.remove_property(p); } }) } else { shown.try_set(false); }
-            }, GROW + Duration::from_millis(100));
+            set_timeout(
+                move || {
+                    if turn.try_get_value() == Some(n) {
+                        if on {
+                            each(&|el| {
+                                let st = el.style();
+                                for p in GROW_PROPS.iter().chain(&[
+                                    "opacity",
+                                    "overflow",
+                                    "box-sizing",
+                                    "transition",
+                                ]) {
+                                    let _ = st.remove_property(p);
+                                }
+                            })
+                        } else {
+                            shown.try_set(false);
+                        }
+                    }
+                },
+                GROW + Duration::from_millis(100),
+            );
         });
     };
     Effect::new(move |prev: Option<bool>| {
@@ -124,22 +202,36 @@ pub fn Grow(#[prop(into)] when: Signal<bool>, #[prop(optional)] appear: bool, ch
 
 /// A list for `For` whose rows come and go with `Grow`: (row, open, appear). A row that leaves stays (closing) at its place
 /// until well after its ease ends (a slow frame starts the ease late); a row that comes later eases in (`appear`). Until the first rows come (a list loads empty), rows show at once.
-pub fn eased<T: Clone + Send + Sync + 'static, K: PartialEq + Clone + 'static>(rows: impl Fn() -> Vec<T> + 'static, key: fn(&T) -> K) -> ReadSignal<Vec<(T, RwSignal<bool>, bool)>> {
+pub fn eased<T: Clone + Send + Sync + 'static, K: PartialEq + Clone + 'static>(
+    rows: impl Fn() -> Vec<T> + 'static,
+    key: fn(&T) -> K,
+) -> ReadSignal<Vec<(T, RwSignal<bool>, bool)>> {
     let (out, set_out) = signal(Vec::<(T, RwSignal<bool>, bool)>::new());
     let first = StoredValue::new(true);
     // The rows' signals belong to the list's owner: an effect run drops what it made in the run before.
     let owner = Owner::current();
     Effect::new(move |_| {
         let new = rows();
-        let first = first.try_update_value(|f| std::mem::replace(f, *f && new.is_empty())).unwrap_or(false);
+        let first = first
+            .try_update_value(|f| std::mem::replace(f, *f && new.is_empty()))
+            .unwrap_or(false);
         let old = out.get_untracked();
-        let mut next: Vec<(T, RwSignal<bool>, bool)> = new.into_iter().map(|r| match old.iter().find(|(o, ..)| key(o) == key(&r)) {
-            Some((_, s, a)) => {
-                s.try_set(true);
-                (r, *s, *a)
-            }
-            None => (r, owner.as_ref().map_or_else(|| RwSignal::new(true), |o| o.with(|| RwSignal::new(true))), !first),
-        }).collect();
+        let mut next: Vec<(T, RwSignal<bool>, bool)> = new
+            .into_iter()
+            .map(|r| match old.iter().find(|(o, ..)| key(o) == key(&r)) {
+                Some((_, s, a)) => {
+                    s.try_set(true);
+                    (r, *s, *a)
+                }
+                None => (
+                    r,
+                    owner
+                        .as_ref()
+                        .map_or_else(|| RwSignal::new(true), |o| o.with(|| RwSignal::new(true))),
+                    !first,
+                ),
+            })
+            .collect();
         // Each run drops only the rows that left in it: a later run's rows still have their whole ease.
         let mut gone = vec![];
         for (i, (r, s, a)) in old.into_iter().enumerate() {
@@ -153,7 +245,16 @@ pub fn eased<T: Clone + Send + Sync + 'static, K: PartialEq + Clone + 'static>(r
         }
         set_out.set(next);
         if !gone.is_empty() {
-            set_timeout(move || { set_out.try_update(|v| v.retain(|(r, s, _)| s.try_get_untracked() == Some(true) || !gone.contains(&key(r)))); }, GROW * 3);
+            set_timeout(
+                move || {
+                    set_out.try_update(|v| {
+                        v.retain(|(r, s, _)| {
+                            s.try_get_untracked() == Some(true) || !gone.contains(&key(r))
+                        })
+                    });
+                },
+                GROW * 3,
+            );
         }
     });
     out
@@ -208,7 +309,10 @@ async fn reply(req: gloo_net::http::Request) -> Result<Value, String> {
     if status == 401 && own && CSRF.with(|c| !c.borrow().is_empty()) {
         if let Some(w) = web_sys::window() {
             let hash = w.location().hash().unwrap_or_default();
-            let _ = w.location().set_href(&format!("/auth/login?next=/{}", js_sys::encode_uri_component(&hash)));
+            let _ = w.location().set_href(&format!(
+                "/auth/login?next=/{}",
+                js_sys::encode_uri_component(&hash)
+            ));
         }
     }
     if ok {
@@ -346,7 +450,8 @@ pub fn step_up() -> RwSignal<bool> {
 
 /// Whether `/api/me` says the step-up was done for the server page open now (it counts there only).
 pub fn stepped_up_here(me: &Value) -> bool {
-    me["stepped_up"] == true && me["step_up_guild"].as_str() == crate::hash().first().map(String::as_str)
+    me["stepped_up"] == true
+        && me["step_up_guild"].as_str() == crate::hash().first().map(String::as_str)
 }
 
 /// Opens the 2FA prompt; `again` runs once after the code is verified (dropped on Cancel or a page change).
@@ -361,7 +466,9 @@ fn click_again(trigger: Option<web_sys::HtmlElement>) -> Option<Retry> {
     Some(Box::new(move |msg: Msg| {
         // A control rebuilt meanwhile is a new element: the old one is no longer in the page.
         if !el.is_connected() {
-            return msg.err("Verified, but the button you pressed is no longer on the page. Press it again.");
+            return msg.err(
+                "Verified, but the button you pressed is no longer on the page. Press it again.",
+            );
         }
         SKIP_ASK.set(true);
         el.click();
@@ -502,9 +609,18 @@ pub fn StepUp(enrolled: ReadSignal<bool>) -> impl IntoView {
         // The step-up counts for the server page it was opened on, and only there.
         // The Commands page has no server in its address: it saves to the server whose access
         // it shows, so the code counts for that one (not for a server another tab opened).
-        let shown = || access?.pages.with_untracked(|p| p["guild"].as_str().map(str::to_string));
+        let shown = || {
+            access?
+                .pages
+                .with_untracked(|p| p["guild"].as_str().map(str::to_string))
+        };
         let page = crate::hash().into_iter().next();
-        let guild = if page.as_deref() == Some("commands") { shown() } else { page }.filter(|g| g.bytes().all(|b| b.is_ascii_digit()));
+        let guild = if page.as_deref() == Some("commands") {
+            shown()
+        } else {
+            page
+        }
+        .filter(|g| g.bytes().all(|b| b.is_ascii_digit()));
         spawn_local(async move {
             let r = api(
                 "POST",
@@ -608,10 +724,20 @@ pub struct Tab {
 
 impl Tab {
     pub fn state(key: &'static str, label: &'static str) -> Self {
-        Self { key, label, href: None, icon: None }
+        Self {
+            key,
+            label,
+            href: None,
+            icon: None,
+        }
     }
     pub fn link(key: &'static str, label: &'static str, href: String) -> Self {
-        Self { key, label, href: Some(href), icon: None }
+        Self {
+            key,
+            label,
+            href: Some(href),
+            icon: None,
+        }
     }
     pub fn icon(mut self, icon: &'static str) -> Self {
         self.icon = Some(icon);
@@ -640,7 +766,9 @@ pub fn PageTabs(
         active.track();
         let go = move |fade: bool| {
             use wasm_bindgen::JsCast;
-            let Some(row) = row.try_get_untracked().flatten() else { return };
+            let Some(row) = row.try_get_untracked().flatten() else {
+                return;
+            };
             let row: &web_sys::HtmlElement = row.unchecked_ref();
             let Ok(Some(on)) = row.query_selector(".on") else {
                 let _ = row.remove_attribute("data-slide");
@@ -653,7 +781,9 @@ pub fn PageTabs(
             if x < left || x + w > left + seen {
                 row.set_scroll_left((x - (seen - w) / 2.0).max(0.0) as i32);
             }
-            let Some(from) = at.try_update_value(|a| a.replace((x, w))) else { return };
+            let Some(from) = at.try_update_value(|a| a.replace((x, w))) else {
+                return;
+            };
             let first = from.is_none();
             let st = row.style();
             if first {
@@ -784,7 +914,18 @@ fn resumable<F: std::future::Future<Output = Result<Value, String>> + 'static>(
             resumable(make, msg, need, f, stay)
         }
     };
-    run(fut, msg, need, move |v| if let Some(f) = ok1.take() { f(v) }, stay, Some(Box::new(again)))
+    run(
+        fut,
+        msg,
+        need,
+        move |v| {
+            if let Some(f) = ok1.take() {
+                f(v)
+            }
+        },
+        stay,
+        Some(Box::new(again)),
+    )
 }
 
 /// [`run_act`] for a settings save: a refused save (an invalid choice) stays up until it is fixed.
@@ -818,13 +959,21 @@ fn run(
             Err(e) if e == "step_up_required" && crate::hash() != page => {}
             Err(e) if e == "step_up_required" => {
                 // Nothing to repeat (sent after an await, not on run_resumable): say so, never a bare "Verified."
-                let fallback = || -> Retry { Box::new(|msg: Msg| msg.err("Verified. Press the button again to finish.")) };
-                RETRY.set(Some(again.or_else(|| click_again(trigger)).unwrap_or_else(fallback)));
+                let fallback = || -> Retry {
+                    Box::new(|msg: Msg| msg.err("Verified. Press the button again to finish."))
+                };
+                RETRY.set(Some(
+                    again
+                        .or_else(|| click_again(trigger))
+                        .unwrap_or_else(fallback),
+                ));
                 need.set(true)
             }
             Err(e) => {
                 // A server error's code must stay readable to be copied (text from main.rs `ApiError::Internal`).
-                let keep = stay || e.starts_with("Server error, code ") || (e.ends_with(')') && e.contains(" (code "));
+                let keep = stay
+                    || e.starts_with("Server error, code ")
+                    || (e.ends_with(')') && e.contains(" (code "));
                 msg.err(e);
                 msg.stay.set(keep)
             }
@@ -1052,8 +1201,16 @@ impl Access {
     /// no level on this server sees no page (Home offered the wizard to them). A failed answer
     /// (`failed`) hides every page and button until a retry loads it.
     pub fn of(&self, page: &str) -> String {
-        self.pages
-            .with(|p| if p["level"] == "none" || p["failed"] == true { "hidden" } else { p["pages"][page.split('/').next().unwrap_or(page)].as_str().unwrap_or("full") }.to_string())
+        self.pages.with(|p| {
+            if p["level"] == "none" || p["failed"] == true {
+                "hidden"
+            } else {
+                p["pages"][page.split('/').next().unwrap_or(page)]
+                    .as_str()
+                    .unwrap_or("full")
+            }
+            .to_string()
+        })
     }
     /// The user's level as a rank (viewer 1 .. owner 4) for buttons on pages everyone may open.
     /// Unknown counts as owner; the server still refuses.
@@ -1131,7 +1288,9 @@ pub fn place_bubble(e: &web_sys::Event) {
     } else {
         0.0
     };
-    let _ = b.style().set_property("--dx", &format!("{}px", dx / screen_zoom()));
+    let _ = b
+        .style()
+        .set_property("--dx", &format!("{}px", dx / screen_zoom()));
     if r.top() < top {
         let _ = t.class_list().add_1("below");
     }
@@ -1184,13 +1343,25 @@ const FUN_WORDS: [&str; 32] = [
 ];
 
 /// A button's text that turns into the working sign while its action runs (the one loading sign).
-pub fn busy_label(busy: impl Fn() -> bool + Send + Sync + 'static, label: &'static str) -> impl IntoView {
-    move || if busy() { view! { <Working /> }.into_any() } else { label.into_any() }
+pub fn busy_label(
+    busy: impl Fn() -> bool + Send + Sync + 'static,
+    label: &'static str,
+) -> impl IntoView {
+    move || {
+        if busy() {
+            view! { <Working /> }.into_any()
+        } else {
+            label.into_any()
+        }
+    }
 }
 
 /// Sets `busy` now and clears it when `fut` answers (ok, refusal or 2FA prompt): pass the result to
 /// [`run_act`] and show `disabled=busy` with [`busy_label`], so a slow request cannot be sent twice.
-pub fn guard<T>(busy: RwSignal<bool>, fut: impl std::future::Future<Output = T>) -> impl std::future::Future<Output = T> {
+pub fn guard<T>(
+    busy: RwSignal<bool>,
+    fut: impl std::future::Future<Output = T>,
+) -> impl std::future::Future<Output = T> {
     busy.set(true);
     async move {
         let r = fut.await;
@@ -1289,16 +1460,16 @@ pub fn Grip(
         over.set(None);
     };
     view! { <span class="grip touch-grip" aria-hidden="true" title="Drag to move"
-        on:pointerdown=move |e| if e.pointer_type() != "mouse" {
-            e.prevent_default();
-            if let Some(t) = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) { let _ = t.set_pointer_capture(e.pointer_id()); }
-            armed.set_value(true);
-        }
-        // The row lifts on the first move, so a plain tap does not flash it.
-        on:pointermove=move |e| if armed.get_value() { drag.set(Some(i)); over.set(row_at(e.client_x(), e.client_y())) }
-        on:pointerup=move |_| { if armed.get_value() && drag.get_untracked() == Some(i) { if let Some(to) = over.get_untracked() { drop.run((i, to)) } } end() }
-        on:pointercancel=move |_| end()>
-        {crate::icons::icon("menu")}</span> }
+    on:pointerdown=move |e| if e.pointer_type() != "mouse" {
+        e.prevent_default();
+        if let Some(t) = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) { let _ = t.set_pointer_capture(e.pointer_id()); }
+        armed.set_value(true);
+    }
+    // The row lifts on the first move, so a plain tap does not flash it.
+    on:pointermove=move |e| if armed.get_value() { drag.set(Some(i)); over.set(row_at(e.client_x(), e.client_y())) }
+    on:pointerup=move |_| { if armed.get_value() && drag.get_untracked() == Some(i) { if let Some(to) = over.get_untracked() { drop.run((i, to)) } } end() }
+    on:pointercancel=move |_| end()>
+    {crate::icons::icon("menu")}</span> }
 }
 
 /// Finger drag on a row that is already selected (owner decision 2026-11-21): a tap selects, then a press held
@@ -1320,72 +1491,155 @@ impl HoldDrag {
     const SLOP: i32 = 10;
 
     pub fn new() -> Self {
-        Self { timer: StoredValue::new(None), row: StoredValue::new_local(None), from: StoredValue::new((0, 0, 0.0)), lifted: StoredValue::new(false) }
+        Self {
+            timer: StoredValue::new(None),
+            row: StoredValue::new_local(None),
+            from: StoredValue::new((0, 0, 0.0)),
+            lifted: StoredValue::new(false),
+        }
     }
 
     pub fn start(&self, e: &web_sys::TouchEvent, selected: bool, lift: impl Fn() + 'static) {
         // A touch outlives the page it started on: its row's handlers still run after a page change.
-        if self.lifted.is_disposed() { return }
+        if self.lifted.is_disposed() {
+            return;
+        }
         self.stop();
-        let Some(t) = e.touches().get(0).filter(|_| selected && e.touches().length() == 1) else { return };
-        self.from.set_value((t.client_x(), t.client_y(), window().scroll_y().unwrap_or(0.0)));
-        self.row.set_value(e.current_target().and_then(|t| wasm_bindgen::JsCast::dyn_into(t).ok()));
+        let Some(t) = e
+            .touches()
+            .get(0)
+            .filter(|_| selected && e.touches().length() == 1)
+        else {
+            return;
+        };
+        self.from.set_value((
+            t.client_x(),
+            t.client_y(),
+            window().scroll_y().unwrap_or(0.0),
+        ));
+        self.row.set_value(
+            e.current_target()
+                .and_then(|t| wasm_bindgen::JsCast::dyn_into(t).ok()),
+        );
         let lifted = self.lifted;
-        self.timer.set_value(set_timeout_with_handle(move || if !lifted.is_disposed() { lifted.set_value(true); lift() }, Self::HOLD).ok());
+        self.timer.set_value(
+            set_timeout_with_handle(
+                move || {
+                    if !lifted.is_disposed() {
+                        lifted.set_value(true);
+                        lift()
+                    }
+                },
+                Self::HOLD,
+            )
+            .ok(),
+        );
     }
 
     pub fn moved(&self, e: &web_sys::TouchEvent, over: impl Fn(Option<String>)) {
-        if self.lifted.is_disposed() { return }
+        if self.lifted.is_disposed() {
+            return;
+        }
         let Some(t) = e.touches().get(0) else { return };
         let (x, y) = (t.client_x(), t.client_y());
         if !self.lifted.get_value() {
             let (x0, y0, _) = self.from.get_value();
-            if (x - x0).abs() > Self::SLOP || (y - y0).abs() > Self::SLOP { self.stop() }
+            if (x - x0).abs() > Self::SLOP || (y - y0).abs() > Self::SLOP {
+                self.stop()
+            }
             return;
         }
         // A lifted row: the finger moves the row, not the page; near the top or bottom edge the page scrolls.
         e.prevent_default();
         // The row follows the finger (zoomed px, see --z in style.css) and lets the place under it be found.
-        self.style(&[("translate", &format!("0 calc({}px / var(--z))", { let (_, y0, s0) = self.from.get_value(); f64::from(y - y0) + window().scroll_y().unwrap_or(0.0) - s0 })), ("pointer-events", "none"), ("position", "relative"), ("z-index", "5")]);
-        let h = window().inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(0.0) as i32;
-        if y < 64 { window().scroll_by_with_x_and_y(0.0, -12.0) } else if y > h - 64 { window().scroll_by_with_x_and_y(0.0, 12.0) }
+        self.style(&[
+            (
+                "translate",
+                &format!("0 calc({}px / var(--z))", {
+                    let (_, y0, s0) = self.from.get_value();
+                    f64::from(y - y0) + window().scroll_y().unwrap_or(0.0) - s0
+                }),
+            ),
+            ("pointer-events", "none"),
+            ("position", "relative"),
+            ("z-index", "5"),
+        ]);
+        let h = window()
+            .inner_height()
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0) as i32;
+        if y < 64 {
+            window().scroll_by_with_x_and_y(0.0, -12.0)
+        } else if y > h - 64 {
+            window().scroll_by_with_x_and_y(0.0, 12.0)
+        }
         over(drop_at(x, y));
     }
 
     /// Returns true when a lifted row was let go (the page then gets no click from this touch).
     pub fn end(&self, e: &web_sys::TouchEvent, drop: impl FnOnce(Option<String>)) -> bool {
-        if self.lifted.is_disposed() { return false }
+        if self.lifted.is_disposed() {
+            return false;
+        }
         let lifted = self.lifted.get_value();
         self.stop();
         if lifted {
             e.prevent_default();
-            drop(e.changed_touches().get(0).and_then(|t| drop_at(t.client_x(), t.client_y())));
+            drop(
+                e.changed_touches()
+                    .get(0)
+                    .and_then(|t| drop_at(t.client_x(), t.client_y())),
+            );
         }
         lifted
     }
 
     pub fn stop(&self) {
-        if self.lifted.is_disposed() { return }
-        if let Some(h) = self.timer.try_update_value(Option::take).flatten() { h.clear() }
+        if self.lifted.is_disposed() {
+            return;
+        }
+        if let Some(h) = self.timer.try_update_value(Option::take).flatten() {
+            h.clear()
+        }
         self.lifted.set_value(false);
-        self.style(&[("translate", ""), ("pointer-events", ""), ("position", ""), ("z-index", "")]);
+        self.style(&[
+            ("translate", ""),
+            ("pointer-events", ""),
+            ("position", ""),
+            ("z-index", ""),
+        ]);
     }
 
     fn style(&self, props: &[(&str, &str)]) {
-        self.row.with_value(|r| if let Some(r) = r {
-            for (k, v) in props { let _ = r.style().set_property(k, v); }
+        self.row.with_value(|r| {
+            if let Some(r) = r {
+                for (k, v) in props {
+                    let _ = r.style().set_property(k, v);
+                }
+            }
         });
     }
 }
 
 /// The `data-drop` place under a finger.
 fn drop_at(x: i32, y: i32) -> Option<String> {
-    document().element_from_point(x as f32, y as f32)?.closest("[data-drop]").ok()??.get_attribute("data-drop")
+    document()
+        .element_from_point(x as f32, y as f32)?
+        .closest("[data-drop]")
+        .ok()??
+        .get_attribute("data-drop")
 }
 
 /// The sortable row (`data-i`) under a finger.
 fn row_at(x: i32, y: i32) -> Option<usize> {
-    document().element_from_point(x as f32, y as f32)?.closest("[data-i]").ok()??.get_attribute("data-i")?.parse().ok()
+    document()
+        .element_from_point(x as f32, y as f32)?
+        .closest("[data-i]")
+        .ok()??
+        .get_attribute("data-i")?
+        .parse()
+        .ok()
 }
 
 /// Where the settings cards grid splits: the first `k` cards make the left column, the rest the right one,
@@ -1396,7 +1650,9 @@ pub fn split_at(weights: &[usize]) -> usize {
     let (mut left, mut best) = (0, (usize::MAX, 0));
     for k in 0..=weights.len() {
         let d = left.max(total - left);
-        if d <= best.0 { best = (d, k) }
+        if d <= best.0 {
+            best = (d, k)
+        }
         left += weights.get(k).copied().unwrap_or(0);
     }
     best.1
@@ -1455,7 +1711,11 @@ pub fn screen_zoom() -> f64 {
 fn zoom_value() -> Option<f64> {
     let w = web_sys::window()?;
     let root = w.document()?.document_element()?;
-    let v = w.get_computed_style(&root).ok()??.get_property_value("--z").ok()?;
+    let v = w
+        .get_computed_style(&root)
+        .ok()??
+        .get_property_value("--z")
+        .ok()?;
     v.trim().parse().ok()
 }
 
@@ -1479,21 +1739,52 @@ pub enum Brim {
 
 impl Brim {
     pub const ALL: [Brim; 12] = [
-        Brim::OnGuard, Brim::Stop, Brim::PointingLeft, Brim::PointingRight, Brim::ThumbsUp, Brim::AsleepOnDuty,
-        Brim::LookingCloser, Brim::Shrug, Brim::Waving, Brim::Alarm, Brim::HoldingAKey, Brim::Peeking,
+        Brim::OnGuard,
+        Brim::Stop,
+        Brim::PointingLeft,
+        Brim::PointingRight,
+        Brim::ThumbsUp,
+        Brim::AsleepOnDuty,
+        Brim::LookingCloser,
+        Brim::Shrug,
+        Brim::Waving,
+        Brim::Alarm,
+        Brim::HoldingAKey,
+        Brim::Peeking,
     ];
     /// The pose's name and the one place it is used (the style page #/ui lists them).
     pub fn rule(self) -> (&'static str, &'static str) {
         match self {
             Brim::OnGuard => ("On Guard", "Security pages: Anti-nuke and the panic pages."),
-            Brim::Stop => ("Stop", "No access to a page, a wrong 2FA code, and a closed or failed appeal page."),
+            Brim::Stop => (
+                "Stop",
+                "No access to a page, a wrong 2FA code, and a closed or failed appeal page.",
+            ),
             Brim::PointingLeft => ("Pointing Left", "A setup step, pointing at its button."),
-            Brim::PointingRight => ("Pointing Right", "An empty list, pointing at the button that adds the first item."),
-            Brim::ThumbsUp => ("Thumbs Up", "Saved, setup done, an appeal sent, or nothing to appeal."),
-            Brim::AsleepOnDuty => ("Asleep On Duty", "Only while Brim is offline or restarting for an update."),
-            Brim::LookingCloser => ("Looking Closer", "Search with no hits, the log pages and the dashboard log."),
-            Brim::Shrug => ("Shrug", "A page or module that does not exist, or appeals that are off."),
-            Brim::Waving => ("Waving", "A welcome: the server list when there is no server yet."),
+            Brim::PointingRight => (
+                "Pointing Right",
+                "An empty list, pointing at the button that adds the first item.",
+            ),
+            Brim::ThumbsUp => (
+                "Thumbs Up",
+                "Saved, setup done, an appeal sent, or nothing to appeal.",
+            ),
+            Brim::AsleepOnDuty => (
+                "Asleep On Duty",
+                "Only while Brim is offline or restarting for an update.",
+            ),
+            Brim::LookingCloser => (
+                "Looking Closer",
+                "Search with no hits, the log pages and the dashboard log.",
+            ),
+            Brim::Shrug => (
+                "Shrug",
+                "A page or module that does not exist, or appeals that are off.",
+            ),
+            Brim::Waving => (
+                "Waving",
+                "A welcome: the server list when there is no server yet.",
+            ),
             Brim::Alarm => ("Alarm", "A raid or anti-nuke alert, such as panic mode on."),
             Brim::HoldingAKey => ("Holding A Key", "Rescue Key and Secure my account."),
             Brim::Peeking => ("Peeking", "The bottom of the dashboard menu."),
@@ -1535,12 +1826,17 @@ mod pose_tests {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../assets/mascot/poses");
         for p in Brim::ALL {
             let (name, w, h) = p.file();
-            let b = std::fs::read(format!("{dir}/{name}.webp")).unwrap_or_else(|_| panic!("{name}.webp is missing"));
+            let b = std::fs::read(format!("{dir}/{name}.webp"))
+                .unwrap_or_else(|_| panic!("{name}.webp is missing"));
             // VP8X header: canvas width-1 and height-1 as 24-bit little endian at bytes 24 and 27.
             assert_eq!(&b[12..16], b"VP8X", "{name}");
             let n = |i: usize| (b[i] as u32 | (b[i + 1] as u32) << 8 | (b[i + 2] as u32) << 16) + 1;
             assert_eq!((n(24), n(27)), (w, h), "{name}");
         }
-        assert_eq!(std::fs::read_dir(dir).unwrap().count(), Brim::ALL.len(), "a pose file has no Brim variant");
+        assert_eq!(
+            std::fs::read_dir(dir).unwrap().count(),
+            Brim::ALL.len(),
+            "a pose file has no Brim variant"
+        );
     }
 }

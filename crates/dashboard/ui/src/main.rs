@@ -3,14 +3,13 @@ use serde_json::{json, Value};
 
 mod appeals;
 mod botmsgs;
-mod feeds;
 mod channels;
 mod commands;
 mod common;
 mod datareq;
 mod discord;
-mod histdiff;
 mod embeds;
+mod feeds;
 mod form;
 mod formedit;
 mod formresp;
@@ -19,27 +18,28 @@ mod giveaway_plans;
 mod giveaways;
 mod guard;
 mod help;
+mod histdiff;
 mod home;
 mod icons;
-mod layout;
 mod landing;
+mod layout;
 mod lockdown;
 mod mcp;
-mod modules;
-mod msgrules;
-mod msgtrig;
-mod msgsticky;
-mod msgtags;
 mod md;
+mod modules;
 mod msgcats;
 mod msgparts;
+mod msgrules;
+mod msgsticky;
+mod msgtags;
+mod msgtrig;
 mod pages;
 mod permits;
 mod profile;
 mod raiders;
 mod records;
-mod roles;
 mod recovery;
+mod roles;
 mod search;
 mod secure;
 mod security_step;
@@ -53,7 +53,9 @@ use embeds::Embeds;
 use form::Section;
 use lockdown::{DiscordRules, LockdownManage, LockdownSettings};
 use permits::Permits;
-use records::{CaseList, CasePage, JoinGateLog, ModStats, NoteList, RaidLog, ReportList, TicketLog};
+use records::{
+    CaseList, CasePage, JoinGateLog, ModStats, NoteList, RaidLog, ReportList, TicketLog,
+};
 /// The server list's empty state; its text is the marker that shows the help card.
 const NO_SERVERS: &str = "No servers";
 
@@ -111,11 +113,19 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "Tickets",
-        &[("tickets", "Settings"), ("tickets/publish", "Panels"), ("tickets/cases", "Cases"), ("tickets/stats", "Stats")],
+        &[
+            ("tickets", "Settings"),
+            ("tickets/publish", "Panels"),
+            ("tickets/cases", "Cases"),
+            ("tickets/stats", "Stats"),
+        ],
     ),
     (
         "Logging",
-        &[("logging/brim", "Brim logs"), ("logging/discord", "Discord logs")],
+        &[
+            ("logging/brim", "Brim logs"),
+            ("logging/discord", "Discord logs"),
+        ],
     ),
     (
         "Moderation",
@@ -130,7 +140,13 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "Messages",
-        &[("embeds", "Custom messages"), ("bot_messages", "Default messages"), ("feeds", "Feeds"), ("giveaways", "Giveaways"), ("forms", "Forms")],
+        &[
+            ("embeds", "Custom messages"),
+            ("bot_messages", "Default messages"),
+            ("feeds", "Feeds"),
+            ("giveaways", "Giveaways"),
+            ("forms", "Forms"),
+        ],
     ),
     (
         "Tools",
@@ -319,14 +335,29 @@ fn no_access(access: Access, failed: bool, text: &'static str) -> AnyView {
 
 /// "Module › Page" for a page in a sidebar group: ((group name, link to the group's first page this viewer
 /// may open), page name).
-fn module_of(guild: &str, p: &str, part: Option<&str>, visible: impl Fn(&str) -> bool) -> Option<((String, String), String)> {
+fn module_of(
+    guild: &str,
+    p: &str,
+    part: Option<&str>,
+    visible: impl Fn(&str) -> bool,
+) -> Option<((String, String), String)> {
     let key = nav_key(p);
     // A hub's part (Tickets > Panels) is a key like "tickets/publish".
     let own = part.map(|s| format!("{key}/{s}"));
     NAV.iter().find_map(|(grp, items)| {
-        let (_, name) = items.iter().find(|(k, _)| Some(*k) == own.as_deref()).or_else(|| items.iter().find(|(k, _)| *k == key))?;
-        let first = items.iter().find(|(k, _)| visible(k)).map_or(key, |(k, _)| *k);
-        let href = if modules::is_module(grp) { format!("#/{guild}/module/{}", modules::slug(grp)) } else { format!("#/{guild}/{first}") };
+        let (_, name) = items
+            .iter()
+            .find(|(k, _)| Some(*k) == own.as_deref())
+            .or_else(|| items.iter().find(|(k, _)| *k == key))?;
+        let first = items
+            .iter()
+            .find(|(k, _)| visible(k))
+            .map_or(key, |(k, _)| *k);
+        let href = if modules::is_module(grp) {
+            format!("#/{guild}/module/{}", modules::slug(grp))
+        } else {
+            format!("#/{guild}/{first}")
+        };
         Some(((grp.to_string(), href), name.to_string()))
     })
 }
@@ -340,7 +371,13 @@ fn Tabs(
 ) -> impl IntoView {
     let access = expect_context::<Access>();
     // A memo: the access is fetched again on every page change, and an unchanged answer must not build the row again.
-    let shown = Memo::new(move |_| items.iter().filter(|(p, _)| access.of(p.split('/').next().unwrap_or(p)) != "hidden").copied().collect::<Vec<_>>());
+    let shown = Memo::new(move |_| {
+        items
+            .iter()
+            .filter(|(p, _)| access.of(p.split('/').next().unwrap_or(p)) != "hidden")
+            .copied()
+            .collect::<Vec<_>>()
+    });
     view! { {move || {
         let tabs = shown.get().into_iter().map(|(p, t)| Tab::link(p, t, format!("#/{guild}/{p}"))).collect();
         view! { <PageTabs tabs active dim=read /> }
@@ -422,8 +459,12 @@ fn History(guild: String) -> impl IntoView {
     // `Some` while the box is open; the memo keeps the last one for the fade-out.
     let diff = RwSignal::new(None::<(i64, i64, Option<Result<Vec<histdiff::Line>, String>>)>);
     // The schema (labels) and the channel and role names, fetched once on the first diff that needs them.
-    let (schema, dc) = (StoredValue::new(None::<Value>), StoredValue::new(None::<Value>));
-    let diff_shown = Memo::new(move |prev: Option<&DiffBox>| diff.get().or(prev.cloned().flatten()));
+    let (schema, dc) = (
+        StoredValue::new(None::<Value>),
+        StoredValue::new(None::<Value>),
+    );
+    let diff_shown =
+        Memo::new(move |prev: Option<&DiffBox>| diff.get().or(prev.cloned().flatten()));
     // Counts the opens, so a slow answer to an earlier click cannot fill a later one.
     let diff_seq = StoredValue::new(0u32);
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
@@ -439,11 +480,18 @@ fn History(guild: String) -> impl IntoView {
                 match api("GET", &format!("/api/guilds/{g}/history"), None).await {
                     Ok(v) => {
                         version.set(v[0]["version"].as_i64().unwrap_or(0));
-                        let ids = v.as_array().into_iter().flatten().map(|r| r["changed_by"].as_str().unwrap_or_default().to_string()).collect();
+                        let ids = v
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|r| r["changed_by"].as_str().unwrap_or_default().to_string())
+                            .collect();
                         records::learn_names(g.clone(), ids, names);
                         set_rows.set(v.as_array().cloned().unwrap_or_default());
                     }
-                    Err(e) if !version.is_disposed() => msg.err(format!("The history could not be loaded: {e}")),
+                    Err(e) if !version.is_disposed() => {
+                        msg.err(format!("The history could not be loaded: {e}"))
+                    }
                     Err(_) => {}
                 }
             })
@@ -511,9 +559,12 @@ fn History(guild: String) -> impl IntoView {
                 let cfg = f["config"].clone();
                 // Started after the file read: no click to repeat after a 2FA code.
                 let c = cfg.clone();
-                run_resumable(move || send(c.clone(), false), msg, need, move |p| {
-                    preview.set(Some((cfg, p)))
-                });
+                run_resumable(
+                    move || send(c.clone(), false),
+                    msg,
+                    need,
+                    move |p| preview.set(Some((cfg, p))),
+                );
             });
         }
     };
@@ -527,15 +578,20 @@ fn History(guild: String) -> impl IntoView {
             let load = load.clone();
             // The Apply button is gone with the preview, so a 2FA code resumes this import itself.
             let send = send.clone();
-            run_change_resumable(move || send(cfg.clone(), true), msg, need, move |v| {
-                load();
-                let cleared = csv(&v["cleared"]);
-                msg.done(if cleared.is_empty() {
-                    "Imported!".to_string()
-                } else {
-                    format!("Imported! Set these again, their ids were cleared: {cleared}")
-                });
-            });
+            run_change_resumable(
+                move || send(cfg.clone(), true),
+                msg,
+                need,
+                move |v| {
+                    load();
+                    let cleared = csv(&v["cleared"]);
+                    msg.done(if cleared.is_empty() {
+                        "Imported!".to_string()
+                    } else {
+                        format!("Imported! Set these again, their ids were cleared: {cleared}")
+                    });
+                },
+            );
         }
     };
     let file = NodeRef::<leptos::html::Input>::new();
@@ -671,7 +727,9 @@ fn App() -> impl IntoView {
         let next = hash();
         // A new page (server or page part changed) starts at the top; tab switches keep the scroll.
         // Tickets keeps its parts mounted, so a switch between its tabs loses no edits and does not ask.
-        let keeps = route.with_untracked(|r| r.get(1).is_some_and(|p| p == "tickets") && body_of(r) == body_of(&next));
+        let keeps = route.with_untracked(|r| {
+            r.get(1).is_some_and(|p| p == "tickets") && body_of(r) == body_of(&next)
+        });
         if !keeps && guard::hold(&e) {
             return;
         }
@@ -729,8 +787,12 @@ fn App() -> impl IntoView {
         let routed = guild.get();
         // A page without a server (Commands) shows the last server's access. After a reload
         // nothing has fetched it yet, so it is fetched here, once, for a logged-in user.
-        let unknown = move || me.with(Option::is_some) && access.pages.with_untracked(Value::is_null);
-        let Some(g) = routed.clone().or_else(|| unknown().then(stored_last).flatten()) else {
+        let unknown =
+            move || me.with(Option::is_some) && access.pages.with_untracked(Value::is_null);
+        let Some(g) = routed
+            .clone()
+            .or_else(|| unknown().then(stored_last).flatten())
+        else {
             return;
         };
         let g2 = g.clone();
@@ -762,8 +824,14 @@ fn App() -> impl IntoView {
         }
         // Module on/off state for the sidebar and module pages; a failure just shows no state.
         spawn_local(async move {
-            let (g, v) = (g2.clone(), api("GET", &format!("/api/guilds/{g2}/config"), None).await.unwrap_or(Value::Null));
-            if seq.get() == n && guild.try_get_untracked().flatten().as_deref() == Some(g.as_str()) {
+            let (g, v) = (
+                g2.clone(),
+                api("GET", &format!("/api/guilds/{g2}/config"), None)
+                    .await
+                    .unwrap_or(Value::Null),
+            );
+            if seq.get() == n && guild.try_get_untracked().flatten().as_deref() == Some(g.as_str())
+            {
                 cfg.0.set(v);
             }
         });
@@ -774,7 +842,14 @@ fn App() -> impl IntoView {
     // What the router builds, from the address: a tab click changes only the parts it must (see the page arm below).
     let frame_key = Memo::new(move |_| route.with(|r| frame_of(r)));
     let body_key = Memo::new(move |_| route.with(|r| body_of(r)));
-    let top_key = Memo::new(move |_| route.with(|r| (r.get(1).cloned().unwrap_or_default(), r.get(2..).map(<[String]>::to_vec).unwrap_or_default())));
+    let top_key = Memo::new(move |_| {
+        route.with(|r| {
+            (
+                r.get(1).cloned().unwrap_or_default(),
+                r.get(2..).map(<[String]>::to_vec).unwrap_or_default(),
+            )
+        })
+    });
     let page_access = Memo::new(move |_| {
         let r = route.get();
         match (r.first(), r.get(1)) {
@@ -784,7 +859,11 @@ fn App() -> impl IntoView {
                     .with(|a| a["guild"].as_str() == Some(g.as_str())) =>
             {
                 // "failed" apart from "hidden", so a retry that changes the kind rebuilds the card.
-                if access.pages.with(|a| a["failed"] == true) { "failed".to_string() } else { access.of(p) }
+                if access.pages.with(|a| a["failed"] == true) {
+                    "failed".to_string()
+                } else {
+                    access.of(p)
+                }
             }
             (Some(g), Some(_)) if g.bytes().all(|b| b.is_ascii_digit()) => "loading".to_string(),
             (_, Some(p)) => access.of(p),
@@ -792,13 +871,22 @@ fn App() -> impl IntoView {
         }
     });
     // Only a change between "may open" and loading, hidden or failed builds the whole page again.
-    let page_gate = Memo::new(move |_| Some(page_access.get()).filter(|a| matches!(a.as_str(), "loading" | "hidden" | "failed")).unwrap_or_default());
+    let page_gate = Memo::new(move |_| {
+        Some(page_access.get())
+            .filter(|a| matches!(a.as_str(), "loading" | "hidden" | "failed"))
+            .unwrap_or_default()
+    });
     // Home of a server with no level, or whose access failed. A memo, so an unchanged answer does not
     // rebuild the page.
     // Some(failed), so a retry that changes the kind rebuilds the card.
     let home_blocked = Memo::new(move |_| {
         let r = route.get();
-        access.pages.with(|a| (r.len() == 1 && a["guild"].as_str() == r.first().map(String::as_str) && (a["level"] == "none" || a["failed"] == true)).then(|| a["failed"] == true))
+        access.pages.with(|a| {
+            (r.len() == 1
+                && a["guild"].as_str() == r.first().map(String::as_str)
+                && (a["level"] == "none" || a["failed"] == true))
+                .then(|| a["failed"] == true)
+        })
     });
     // 2FA on request, for protected changes made in Discord (the bot checks this step-up).
     let two_fa = step_up();
@@ -843,7 +931,12 @@ fn App() -> impl IntoView {
     let load_guilds = move || async move {
         match api("GET", "/api/guilds", None).await {
             Ok(g) => {
-                let (more, list): (Vec<Value>, Vec<Value>) = g.as_array().cloned().unwrap_or_default().into_iter().partition(|x| x["addable"] == true);
+                let (more, list): (Vec<Value>, Vec<Value>) = g
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .partition(|x| x["addable"] == true);
                 // Only servers to add: the cards say so, not the "no servers you can manage" help.
                 let none = list.is_empty() && more.is_empty();
                 set_addable.set(more);
@@ -876,9 +969,19 @@ fn App() -> impl IntoView {
         };
         // A save bar shows unsaved edits; building the page anew would drop them. A bar inside `.out` is
         // fading away after Save or Cancel.
-        let unsaved = document().query_selector("main :not(.out) > .bar").ok().flatten().is_some();
+        let unsaved = document()
+            .query_selector("main :not(.out) > .bar")
+            .ok()
+            .flatten()
+            .is_some();
         if unsaved {
-            ask(Ask::new("Refresh without saving?").text("The changes since the last save are lost.").yes("Refresh").danger(), move |_| go());
+            ask(
+                Ask::new("Refresh without saving?")
+                    .text("The changes since the last save are lost.")
+                    .yes("Refresh")
+                    .danger(),
+                move |_| go(),
+            );
         } else {
             go();
         }
@@ -886,7 +989,11 @@ fn App() -> impl IntoView {
     // The server under the logo: in the sidebar, and on phones in a line under the header.
     let srv_row = move |g: String| {
         let gi = guilds.get().into_iter().find(|x| x["id"] == g.as_str());
-        let name = gi.as_ref().and_then(|x| x["name"].as_str()).unwrap_or("Server").to_string();
+        let name = gi
+            .as_ref()
+            .and_then(|x| x["name"].as_str())
+            .unwrap_or("Server")
+            .to_string();
         let icon = match gi.as_ref().and_then(|x| x["icon"].as_str()) {
             Some(i) => view! { <img src=format!("https://cdn.discordapp.com/icons/{g}/{i}.png?size=64") alt="" loading="lazy" decoding="async" /> }.into_any(),
             None => view! { <i>{name.chars().next().unwrap_or('?').to_string()}</i> }.into_any(),
@@ -1081,7 +1188,18 @@ fn tab_key(p: &str, part: Option<&str>) -> String {
 /// The route tab row a page belongs to.
 fn tab_group(p: &str, part: Option<&str>) -> Option<&'static [(&'static str, &'static str)]> {
     let key = tab_key(p, part);
-    [LOCK_TABS, APPEAL_TABS, RAID_TABS, RAIDER_TABS, GATE_TABS, REPORT_TABS, WL_TABS, SPAM_TABS].into_iter().find(|t| t.iter().any(|(k, _)| *k == key))
+    [
+        LOCK_TABS,
+        APPEAL_TABS,
+        RAID_TABS,
+        RAIDER_TABS,
+        GATE_TABS,
+        REPORT_TABS,
+        WL_TABS,
+        SPAM_TABS,
+    ]
+    .into_iter()
+    .find(|t| t.iter().any(|(k, _)| *k == key))
 }
 
 /// The address without the parts a page switches itself (the tabs of Tickets and Logging).
@@ -1096,7 +1214,11 @@ fn body_of(r: &[String]) -> Vec<String> {
 /// `body_of`, with every page of one route tab row as one key: the header and the tab row stay, only the body changes.
 fn frame_of(r: &[String]) -> Vec<String> {
     let f = body_of(r);
-    match (f.first(), f.get(1).and_then(|p| tab_group(p, f.get(2).map(String::as_str)))) {
+    match (
+        f.first(),
+        f.get(1)
+            .and_then(|p| tab_group(p, f.get(2).map(String::as_str))),
+    ) {
         (Some(g), Some(items)) => vec![g.clone(), format!("tabs:{}", items[0].0)],
         _ => f,
     }
@@ -1109,8 +1231,16 @@ fn part_at(route: ReadSignal<Vec<String>>, n: usize) -> Signal<String> {
 
 /// The body of a server page (below the header and its tab row). `tab` and `sub` are the address parts after the page,
 /// for the pages that switch their own tabs (Tickets, Logging) without being built again.
-fn page_body(g: &String, p: &str, rest: &[String], tab: Signal<String>, sub: Signal<String>) -> AnyView {
-    let sec = |name: &str, part: &str| view! { <Section guild=g.clone() name=name.to_string() part=part.to_string() /> }.into_any();
+fn page_body(
+    g: &String,
+    p: &str,
+    rest: &[String],
+    tab: Signal<String>,
+    sub: Signal<String>,
+) -> AnyView {
+    let sec = |name: &str, part: &str| {
+        view! { <Section guild=g.clone() name=name.to_string() part=part.to_string() /> }.into_any()
+    };
     match (p, rest.first()) {
         ("module", Some(slug)) => match modules::group_by_slug(slug) { Some(grp) => view! { <modules::ModulePage guild=g.clone() group=grp /> }.into_any(), None => view! { <div class="card empty"><Pose pose=Brim::Shrug class="pose-top" /><h2>"No such module"</h2></div> }.into_any() },
         ("permits", _) => view! { <Permits guild=g.clone() /> }.into_any(),
@@ -1171,28 +1301,66 @@ fn page_top(g: &String, p: &String, rest: &[String], acc: &str, access: Access) 
     if p == "module" {
         return ().into_any();
     }
-    { let (page_name, big) = title(p);
-      // Untracked: reading the access here rebuilt the whole page (and cleared typed text) each time the access was fetched again.
-      let (module, page_name) = untrack(|| module_of(g, p, if p == "logging" { Some(if rest.first().is_some_and(|r| r == "discord") { "discord" } else { "brim" }) } else { rest.first().map(String::as_str) }, |k| access.of(k) != "hidden")).map_or((None, page_name), |(m, n)| (Some(m), n)); let help = help::steps(nav_key(p));
-      // A detail page's crumb adds its parent ("Moderation › Filters › Anti Spam"); there is no back button.
-      let detail = match (p.as_str(), rest.first()) {
-          ("filters", Some(sub)) => Some(("Filters", "filters", FILTER_PAGES.iter().find(|(s, ..)| sub.starts_with(s) || (*s == "spam_text" && sub.starts_with("spam_"))).map_or(String::new(), |(_, t, _)| t.to_string()))),
-          ("cases", Some(no)) => Some(("Cases", "cases", format!("Case #{no}"))),
-          ("backups", Some(code)) => Some(("Backups", "backups", format!("Backup #{code}"))),
-          _ => None,
-      };
-      let (up, page_name, big) = match detail {
-          Some((parent, path, name)) => (Some((parent.to_string(), format!("#/{g}/{path}"))), name.clone(), Some(name)),
-          None => (None, page_name, big),
-      };
-      // A page inside a module shows its own name as the big title.
-      let big = big.or_else(|| module.as_ref().map(|_| page_name.clone()));
-      let pose = page_pose(p);
-      let head = match big { Some(b) => view! { <Head guild=g.clone() page=page_name big=b module up help pose /> }.into_any(), None => view! { <Head guild=g.clone() page=page_name module up help pose /> }.into_any() };
-      let note = (acc == "read").then(|| view! { <p class="card info" role="note">"You can view this page, but your permit does not let you change it."</p> });
-      // Hard pages open with a folded "How it works" box (the same steps as the header's "?").
-      let how = help.map(|steps| view! { <details class="card how"><summary>"How it works"</summary><ol>{steps.iter().map(|s| view! { <li>{*s}</li> }).collect_view()}</ol></details> });
-      view! { {head}{how}{note} }.into_any() }
+    {
+        let (page_name, big) = title(p);
+        // Untracked: reading the access here rebuilt the whole page (and cleared typed text) each time the access was fetched again.
+        let (module, page_name) = untrack(|| {
+            module_of(
+                g,
+                p,
+                if p == "logging" {
+                    Some(if rest.first().is_some_and(|r| r == "discord") {
+                        "discord"
+                    } else {
+                        "brim"
+                    })
+                } else {
+                    rest.first().map(String::as_str)
+                },
+                |k| access.of(k) != "hidden",
+            )
+        })
+        .map_or((None, page_name), |(m, n)| (Some(m), n));
+        let help = help::steps(nav_key(p));
+        // A detail page's crumb adds its parent ("Moderation › Filters › Anti Spam"); there is no back button.
+        let detail = match (p.as_str(), rest.first()) {
+            ("filters", Some(sub)) => Some((
+                "Filters",
+                "filters",
+                FILTER_PAGES
+                    .iter()
+                    .find(|(s, ..)| {
+                        sub.starts_with(s) || (*s == "spam_text" && sub.starts_with("spam_"))
+                    })
+                    .map_or(String::new(), |(_, t, _)| t.to_string()),
+            )),
+            ("cases", Some(no)) => Some(("Cases", "cases", format!("Case #{no}"))),
+            ("backups", Some(code)) => Some(("Backups", "backups", format!("Backup #{code}"))),
+            _ => None,
+        };
+        let (up, page_name, big) = match detail {
+            Some((parent, path, name)) => (
+                Some((parent.to_string(), format!("#/{g}/{path}"))),
+                name.clone(),
+                Some(name),
+            ),
+            None => (None, page_name, big),
+        };
+        // A page inside a module shows its own name as the big title.
+        let big = big.or_else(|| module.as_ref().map(|_| page_name.clone()));
+        let pose = page_pose(p);
+        let head = match big {
+            Some(b) => view! { <Head guild=g.clone() page=page_name big=b module up help pose /> }
+                .into_any(),
+            None => {
+                view! { <Head guild=g.clone() page=page_name module up help pose /> }.into_any()
+            }
+        };
+        let note = (acc == "read").then(|| view! { <p class="card info" role="note">"You can view this page, but your permit does not let you change it."</p> });
+        // Hard pages open with a folded "How it works" box (the same steps as the header's "?").
+        let how = help.map(|steps| view! { <details class="card how"><summary>"How it works"</summary><ol>{steps.iter().map(|s| view! { <li>{*s}</li> }).collect_view()}</ol></details> });
+        view! { {head}{how}{note} }.into_any()
+    }
 }
 
 fn main() {
@@ -1216,4 +1384,3 @@ fn main() {
         None => leptos::mount::mount_to_body(App),
     }
 }
-

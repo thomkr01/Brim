@@ -69,7 +69,8 @@ fn blank() -> Value {
 
 /// An embed with nothing but a colour is left out on save, so a text-only message stays text only.
 fn has_content(e: &Value) -> bool {
-    e.as_object().is_some_and(|o| o.keys().any(|k| k != "color"))
+    e.as_object()
+        .is_some_and(|o| o.keys().any(|k| k != "color"))
 }
 
 fn body_to_save(c: &Value) -> Value {
@@ -83,7 +84,13 @@ fn body_to_save(c: &Value) -> Value {
 /// The preview of the editor's own message: each embed knows its place in the editor (`_i`, as
 /// colour-only embeds are left out) and the preview marks its parts as click-to-edit.
 fn editable(c: &Value, mut msg: Value) -> Value {
-    let kept = c["body"]["embeds"].as_array().into_iter().flatten().enumerate().filter(|(_, e)| has_content(e)).map(|(i, _)| i);
+    let kept = c["body"]["embeds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter(|(_, e)| has_content(e))
+        .map(|(i, _)| i);
     for (e, i) in msg["embeds"].as_array_mut().into_iter().flatten().zip(kept) {
         e["_i"] = json!(i);
     }
@@ -112,7 +119,10 @@ pub fn added_notice(c: &Value) -> Option<AnyView> {
     if c["added"] == "panel" {
         return Some(view! { <p class="added-note">{crate::icons::icon("info")}<span><b>"Brim adds the controls itself."</b></span></p> }.into_any());
     }
-    let any = c["added"].as_array()?.iter().any(|r| r["components"].as_array().is_some_and(|b| !b.is_empty()));
+    let any = c["added"]
+        .as_array()?
+        .iter()
+        .any(|r| r["components"].as_array().is_some_and(|b| !b.is_empty()));
     any.then(|| view! { <p class="added-note">{crate::icons::icon("info")}<span><b>"Brim adds the buttons itself."</b></span></p> }.into_any())
 }
 
@@ -133,7 +143,8 @@ pub fn split(
             })}
             <div class="mview">{preview()}</div>
         </div>
-    }.into_any()
+    }
+    .into_any()
 }
 
 /// The preview card is this wide (px) or more: the phone preview sits beside the desktop one.
@@ -181,7 +192,10 @@ fn md_box() -> Option<web_sys::HtmlElement> {
 
 /// Mac keyboards use Cmd where others use Ctrl.
 fn is_mac() -> bool {
-    window().navigator().platform().is_ok_and(|p| p.contains("Mac"))
+    window()
+        .navigator()
+        .platform()
+        .is_ok_and(|p| p.contains("Mac"))
 }
 
 /// A toolbar tooltip with the shortcut in the user's own key names.
@@ -222,7 +236,10 @@ fn way_out(l: &str, r: &str, o: &str, c: &str) -> Option<usize> {
 /// No selection: puts in the pair with the cursor between the marks, or, when the cursor is already
 /// inside such a pair, moves it out to the right of the closing mark.
 fn pair_at_cursor(sel: &web_sys::Selection, o: &str, c: &str) {
-    if let Some(n) = sel.anchor_node().and_then(|n| n.dyn_into::<web_sys::Text>().ok()) {
+    if let Some(n) = sel
+        .anchor_node()
+        .and_then(|n| n.dyn_into::<web_sys::Text>().ok())
+    {
         let s = n.data();
         let off = sel.anchor_offset();
         let at = s
@@ -258,7 +275,10 @@ fn wrap_sel(o: &str, c: &str) {
     let out = inner.map_or_else(|| format!("{o}{t}{c}"), String::from);
     exec("insertText", &out);
     // The new text stays selected, so the same key again undoes the wrap.
-    if let Some(n) = sel.anchor_node().and_then(|n| n.dyn_into::<web_sys::Text>().ok()) {
+    if let Some(n) = sel
+        .anchor_node()
+        .and_then(|n| n.dyn_into::<web_sys::Text>().ok())
+    {
         let end = sel.anchor_offset();
         if let Some(start) = end.checked_sub(u16len(&out)) {
             let _ = sel.set_base_and_extent(&n, start, &n, end);
@@ -356,7 +376,10 @@ fn serialize(el: &web_sys::Element) -> String {
 }
 
 fn cursor_to_end(e: &web_sys::Element) {
-    if let (Ok(r), Some(sel)) = (document().create_range(), window().get_selection().ok().flatten()) {
+    if let (Ok(r), Some(sel)) = (
+        document().create_range(),
+        window().get_selection().ok().flatten(),
+    ) {
         let _ = r.select_node_contents(e);
         r.collapse_with_to_start(false);
         let _ = sel.remove_all_ranges();
@@ -531,16 +554,30 @@ fn preview_click(e: ev::MouseEvent) {
 /// on that part, the same text box or button popup the editor has. Links in the text, spoilers and
 /// menus keep working as in Discord. Returns true when the click was taken.
 fn preview_edit(e: &ev::MouseEvent, ed: Editor) -> bool {
-    let Some(t) = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else { return false };
+    let Some(t) = e
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+    else {
+        return false;
+    };
     let near = |s: &str| t.closest(s).ok().flatten();
-    if ed.edit.get_untracked().is_none() || near(".spoiler, a[href], .dmenu, [data-dismiss]").is_some() {
+    if ed.edit.get_untracked().is_none()
+        || near(".spoiler, a[href], .dmenu, [data-dismiss]").is_some()
+    {
         return false;
     }
     let Some(sel) = near("[data-p]")
         .and_then(|p| p.get_attribute("data-p"))
         .map(|k| ("data-ptr", k))
-        .or_else(|| near("[data-b]").and_then(|b| b.get_attribute("data-b")).map(|k| ("data-b", k)))
-        .filter(|(_, k)| k.bytes().all(|b| b.is_ascii_alphanumeric() || b"/:_-".contains(&b)))
+        .or_else(|| {
+            near("[data-b]")
+                .and_then(|b| b.get_attribute("data-b"))
+                .map(|k| ("data-b", k))
+        })
+        .filter(|(_, k)| {
+            k.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/:_-".contains(&b))
+        })
         .map(|(a, k)| format!(".live [{a}=\"{k}\"]"))
     else {
         return false;
@@ -550,7 +587,9 @@ fn preview_edit(e: &ev::MouseEvent, ed: Editor) -> bool {
     ed.pop.set(None);
     ed.edit.set(Some(true));
     request_animation_frame(move || {
-        let Some(el) = document().query_selector(&sel).ok().flatten() else { return };
+        let Some(el) = document().query_selector(&sel).ok().flatten() else {
+            return;
+        };
         let o = web_sys::ScrollIntoViewOptions::new();
         o.set_behavior(web_sys::ScrollBehavior::Smooth);
         o.set_block(web_sys::ScrollLogicalPosition::Center);
@@ -1102,7 +1141,11 @@ impl Editor {
             document().active_element().is_none_or(|a| {
                 a.get_attribute("contenteditable").as_deref() == Some("true")
                     || (a.tag_name() == "BODY"
-                        && document().query_selector(".live .ed").ok().flatten().is_some())
+                        && document()
+                            .query_selector(".live .ed")
+                            .ok()
+                            .flatten()
+                            .is_some())
             })
         };
         let keys = window_event_listener(ev::keydown, move |e| {
@@ -1138,7 +1181,11 @@ impl Editor {
     /// One step back (`undo`) or forward through the message, whatever changed it.
     fn step(self, undo: bool) {
         let to = self.hist.try_update_value(|h| {
-            let (from, to) = if undo { (&mut h.past, &mut h.future) } else { (&mut h.future, &mut h.past) };
+            let (from, to) = if undo {
+                (&mut h.past, &mut h.future)
+            } else {
+                (&mut h.future, &mut h.past)
+            };
             let t = from.pop()?;
             to.push(std::mem::replace(&mut h.last, t.clone()));
             h.at = 0.0;
@@ -1157,7 +1204,10 @@ impl Editor {
         self.parts.sub.set(None);
         self.answer.set(None);
         let b = self.cur.with_untracked(|c| c["body"].clone());
-        self.hist.set_value(Hist { last: b, ..Hist::default() });
+        self.hist.set_value(Hist {
+            last: b,
+            ..Hist::default()
+        });
     }
 
     /// (Message tab, Preview tab, the popup layer).
@@ -1458,21 +1508,27 @@ impl Editor {
             // Wide enough for both: the phone preview sits beside the desktop one and the toggle goes.
             let card = NodeRef::<leptos::html::Div>::new();
             let both = RwSignal::new(false);
-            let measure = move || if let Some(c) = card.try_get_untracked().flatten() { both.set(c.client_width() >= BOTH_WIDTH) };
+            let measure = move || {
+                if let Some(c) = card.try_get_untracked().flatten() {
+                    both.set(c.client_width() >= BOTH_WIDTH)
+                }
+            };
             Effect::new(move |_| {
                 edit.track();
                 request_animation_frame(measure);
             });
             let resize = window_event_listener(ev::resize, move |_| measure());
             on_cleanup(move || resize.remove());
-            let pane = move |phone: bool, note: bool| view! {
-                <div class="pvwrap" class:phone=phone class:can=move || edit.get().is_some()
-                    on:click=move |e| if !preview_edit(&e, self) { preview_menu(e, answer) }>
-                    {move || cur.with(|c| crate::discord::bot(&with_added(c, editable(c, crate::msgparts::examples(&body_to_save(c))))))}
-                    {move || note.then(|| cur.with(added_notice))}
-                    {move || answer.get().and_then(|(r, o)| cur.with(|c| c.pointer(&format!("/body/components/{r}/components/0/options/{o}/answer")).cloned()))
-                        .map(|a| crate::discord::bot(&json!({"content": crate::msgparts::examples(&a), "flags": 64})))}
-                </div>
+            let pane = move |phone: bool, note: bool| {
+                view! {
+                    <div class="pvwrap" class:phone=phone class:can=move || edit.get().is_some()
+                        on:click=move |e| if !preview_edit(&e, self) { preview_menu(e, answer) }>
+                        {move || cur.with(|c| crate::discord::bot(&with_added(c, editable(c, crate::msgparts::examples(&body_to_save(c))))))}
+                        {move || note.then(|| cur.with(added_notice))}
+                        {move || answer.get().and_then(|(r, o)| cur.with(|c| c.pointer(&format!("/body/components/{r}/components/0/options/{o}/answer")).cloned()))
+                            .map(|a| crate::discord::bot(&json!({"content": crate::msgparts::examples(&a), "flags": 64})))}
+                    </div>
+                }
             };
             view! {
                 <div node_ref=card class="card mcard pvcard" class:jsonv=move || json_view.get()>
@@ -1789,9 +1845,17 @@ pub fn Embeds(
         })
     };
     crate::guard::guard(
-        move || open.get() && (dirty.try_get().unwrap_or(false) || json_view.get() && jerr.with(Option::is_some)),
+        move || {
+            open.get()
+                && (dirty.try_get().unwrap_or(false)
+                    || json_view.get() && jerr.with(Option::is_some))
+        },
         move || busy.try_get().unwrap_or(None).is_some(),
-        move || jerr.get().filter(|_| json_view.get()).map(|e| format!("The JSON has an error. {e}")),
+        move || {
+            jerr.get()
+                .filter(|_| json_view.get())
+                .map(|e| format!("The JSON has an error. {e}"))
+        },
         move || save(None),
     );
     // Sent log delete: Brim deletes that copy in Discord, then its row goes.
@@ -1856,8 +1920,14 @@ pub fn Embeds(
     // One message row; `msgcats::Grouped` puts it in its category and makes it sortable.
     let row = Callback::new(move |m: Value| {
         let n = rows.with_untracked(Vec::len);
-        let color = format!("#{:06x}", m["body"]["embeds"][0]["color"].as_u64().unwrap_or(0x4e5058));
-        let (id, name) = (m["id"].as_i64().unwrap_or(0), m["name"].as_str().unwrap_or("").to_string());
+        let color = format!(
+            "#{:06x}",
+            m["body"]["embeds"][0]["color"].as_u64().unwrap_or(0x4e5058)
+        );
+        let (id, name) = (
+            m["id"].as_i64().unwrap_or(0),
+            m["name"].as_str().unwrap_or("").to_string(),
+        );
         let (m1, m2, n2) = (m.clone(), m.clone(), name.clone());
         view! {
             <div class="card mrow">

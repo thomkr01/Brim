@@ -31,7 +31,12 @@ pub const VARS: [(&str, &str, &str, &str); 28] = [
     ("guild.name", "Server Name", "Server", "My Server"),
     ("guild.id", "Server ID", "Server", "987654321098765432"),
     ("guild.member_count", "Member Count", "Server", "1234"),
-    ("guild.premium_subscription_count", "Server Boosts", "Server", "7"),
+    (
+        "guild.premium_subscription_count",
+        "Server Boosts",
+        "Server",
+        "7",
+    ),
     ("guild.premium_tier", "Boost Level", "Server", "Level 1"),
     ("guild.owner_id", "Server Owner", "Server", "@Owner"),
     ("guild.icon", "Server Icon", "Server", "/logo.svg"),
@@ -244,7 +249,11 @@ pub fn chip(tok: &str) -> String {
             None => label.into(),
         };
         let red = if member_only(name) { " mem" } else { "" };
-        return format!("<span class=\"vchip{red}\" {attrs} title=\"{}\">{}</span>", esc(&label), esc(&label));
+        return format!(
+            "<span class=\"vchip{red}\" {attrs} title=\"{}\">{}</span>",
+            esc(&label),
+            esc(&label)
+        );
     }
     if let Some((n, plus, style, _)) = time_at(tok) {
         return format!(
@@ -463,7 +472,10 @@ pub fn fit(el: NodeRef<leptos::html::Div>, top: f64) {
         let sy = window().scroll_y().unwrap_or(0.0);
         let _ = web_sys::HtmlElement::style(&e).set_property(
             "top",
-            &format!("{}px", (top - (r.bottom() - vh + 8.0) / z).max((sy + 8.0) / z)),
+            &format!(
+                "{}px",
+                (top - (r.bottom() - vh + 8.0) / z).max((sy + 8.0) / z)
+            ),
         );
     }
 }
@@ -1004,7 +1016,15 @@ pub struct RuleList {
 }
 
 impl RuleList {
-    pub fn new(base: String, path: &'static str, missing: &'static str, cur: RwSignal<Value>, dirty: Memo<bool>, rank: Signal<u8>, msg: Msg) -> Self {
+    pub fn new(
+        base: String,
+        path: &'static str,
+        missing: &'static str,
+        cur: RwSignal<Value>,
+        dirty: Memo<bool>,
+        rank: Signal<u8>,
+        msg: Msg,
+    ) -> Self {
         let embed = Signal::derive(move || cur.with(|c| c["id"].as_i64()));
         let ready_why = Signal::derive(move || {
             if dirty.get() {
@@ -1038,11 +1058,15 @@ impl RuleList {
     }
 
     pub fn url(self) -> Option<String> {
-        self.embed.get_untracked().map(|id| format!("{}/{id}/{}", self.base.get_value(), self.path))
+        self.embed
+            .get_untracked()
+            .map(|id| format!("{}/{id}/{}", self.base.get_value(), self.path))
     }
 
     pub fn load(self) {
-        let Some(u) = self.url() else { return self.rows.set(vec![]) };
+        let Some(u) = self.url() else {
+            return self.rows.set(vec![]);
+        };
         let asked = self.embed.get_untracked();
         spawn_local(async move {
             let r = api("GET", &u, None).await;

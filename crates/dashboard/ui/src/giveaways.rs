@@ -144,7 +144,11 @@ pub fn Giveaways(guild: String) -> impl IntoView {
         })
     };
     let act = move |path: String, body: Value, done: &'static str| {
-        let url = if path.is_empty() { base() } else { format!("{}/{path}", base()) };
+        let url = if path.is_empty() {
+            base()
+        } else {
+            format!("{}/{path}", base())
+        };
         send(url, body, done)
     };
     // A saved template or plan with no claim time follows the server's default.
@@ -175,7 +179,9 @@ pub fn Giveaways(guild: String) -> impl IntoView {
         let extras = data
             .with_untracked(|v| v.as_ref().map(|v| v["extras"].clone()))
             .unwrap_or_else(|| json!({}));
-        open_form(json!({"id": null, "channel": "", "prize": "", "winners": 1, "req": defaults, "claim_hours": claim, "extras": extras, "code": ""}));
+        open_form(
+            json!({"id": null, "channel": "", "prize": "", "winners": 1, "req": defaults, "claim_hours": claim, "extras": extras, "code": ""}),
+        );
     };
     let new_plan = move || {
         start_new();
@@ -503,7 +509,10 @@ pub fn Giveaways(guild: String) -> impl IntoView {
         let claim_of = move |w: &str| -> String {
             match claims.iter().find(|c| c["user"] == w) {
                 Some(c) if !c["claimed"].is_null() => "claimed".into(),
-                Some(c) => format!("claim {}", crate::discord::relative(c["deadline"].as_i64().unwrap_or(0) - now())),
+                Some(c) => format!(
+                    "claim {}",
+                    crate::discord::relative(c["deadline"].as_i64().unwrap_or(0) - now())
+                ),
                 None => String::new(),
             }
         };

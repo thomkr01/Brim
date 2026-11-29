@@ -2,7 +2,11 @@
 //! (another page, the page's own Back button, a closed tab) asks to save, discard or stay.
 use crate::common::{ask, Ask, ALT};
 use leptos::prelude::*;
-use std::{cell::{Cell, RefCell}, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 struct G {
     dirty: Box<dyn Fn() -> bool>,
@@ -30,7 +34,12 @@ pub fn guard(
 ) {
     let id = NEXT.get();
     NEXT.set(id + 1);
-    let g = Rc::new(G { dirty: Box::new(dirty), busy: Box::new(busy), problem: Box::new(problem), save: Box::new(save) });
+    let g = Rc::new(G {
+        dirty: Box::new(dirty),
+        busy: Box::new(busy),
+        problem: Box::new(problem),
+        save: Box::new(save),
+    });
     LIVE.with_borrow_mut(|l| l.push((id, g.clone())));
     on_cleanup(move || LIVE.with_borrow_mut(|l| l.retain(|(i, _)| *i != id)));
     // A closed or reloaded tab: the browser asks itself.
@@ -42,7 +51,12 @@ pub fn guard(
 }
 
 fn dirty() -> Vec<Rc<G>> {
-    LIVE.with_borrow(|l| l.iter().filter(|(_, g)| (g.dirty)()).map(|(_, g)| g.clone()).collect())
+    LIVE.with_borrow(|l| {
+        l.iter()
+            .filter(|(_, g)| (g.dirty)())
+            .map(|(_, g)| g.clone())
+            .collect()
+    })
 }
 
 /// Runs `then` at once when nothing is unsaved; else asks first: Save changes, Discard changes or Cancel.
@@ -54,8 +68,14 @@ pub fn leave(then: impl FnOnce() + 'static) {
     let problem = live.iter().find_map(|g| (g.problem)());
     let a = Ask::new("Unsaved changes");
     let a = match &problem {
-        Some(p) => a.text(format!("{p} Fix that first, then save. Or discard your changes.")).yes(""),
-        None => a.text("Save your changes before you leave, or discard them.").yes("Save changes"),
+        Some(p) => a
+            .text(format!(
+                "{p} Fix that first, then save. Or discard your changes."
+            ))
+            .yes(""),
+        None => a
+            .text("Save your changes before you leave, or discard them.")
+            .yes("Save changes"),
     };
     ask(a.alt("Discard changes"), move |answer| {
         if answer == ALT {
@@ -91,8 +111,13 @@ pub fn hold(e: &web_sys::HashChangeEvent) -> bool {
         return false;
     }
     let w = web_sys::window().unwrap();
-    let _ = w.history().and_then(|h| h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&e.old_url())));
-    let to = e.new_url().split_once('#').map_or(String::new(), |(_, h)| h.to_string());
+    let _ = w.history().and_then(|h| {
+        h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&e.old_url()))
+    });
+    let to = e
+        .new_url()
+        .split_once('#')
+        .map_or(String::new(), |(_, h)| h.to_string());
     // After this event's other listeners: the dialog closes itself on a page change.
     set_timeout(
         move || {

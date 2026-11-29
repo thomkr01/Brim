@@ -134,12 +134,27 @@ const AREAS: &[&str] = &[
 /// The icon and the one-line text of a main area's row.
 fn area_info(area: &str) -> (&'static str, &'static str) {
     match area {
-        "Commands" => ("code", "Answers to commands, settings panels, buttons and error replies."),
+        "Commands" => (
+            "code",
+            "Answers to commands, settings panels, buttons and error replies.",
+        ),
         "Logging" => ("logs", "The log messages Brim posts in your log channels."),
-        "Moderation" => ("moderator", "DMs to members, cases, reports and lockdown notices."),
-        "Tickets" => ("ticket", "Ticket panels, ticket messages and ticket commands."),
-        "Members and server" => ("member_join", "Verification, welcome, feeds and messages to the bot owner."),
-        "Security" => ("lock", "Security texts. Trusted Admins and above can change them, with a 2FA code."),
+        "Moderation" => (
+            "moderator",
+            "DMs to members, cases, reports and lockdown notices.",
+        ),
+        "Tickets" => (
+            "ticket",
+            "Ticket panels, ticket messages and ticket commands.",
+        ),
+        "Members and server" => (
+            "member_join",
+            "Verification, welcome, feeds and messages to the bot owner.",
+        ),
+        "Security" => (
+            "lock",
+            "Security texts. Trusted Admins and above can change them, with a 2FA code.",
+        ),
         _ => ("message", ""),
     }
 }
@@ -256,7 +271,8 @@ pub fn BotMessages(
         orig.set(body.clone());
         cur.set(json!({"body": body, "added": r["buttons"]}));
         ed.reset();
-        ed.edit.set((!(r["locked"] == true || !may(&r))).then_some(true));
+        ed.edit
+            .set((!(r["locked"] == true || !may(&r))).then_some(true));
         open.set(Some(r));
     };
     Effect::new(move |_| {
@@ -264,7 +280,12 @@ pub fn BotMessages(
         if key.is_empty() {
             return;
         }
-        let found = rows.with(|r| r.iter().flatten().find(|r| r["key"] == key.as_str()).cloned());
+        let found = rows.with(|r| {
+            r.iter()
+                .flatten()
+                .find(|r| r["key"] == key.as_str())
+                .cloned()
+        });
         if let Some(r) = found {
             pending.set_value(String::new());
             show(r);
@@ -334,9 +355,16 @@ pub fn BotMessages(
         move || open.with(Option::is_some) && dirty.try_get().unwrap_or(false),
         move || busy.try_get().unwrap_or(false),
         move || {
-            let gone = open.with(|o| cur.with(|c| o.as_ref().map(|r| missing(r, &c["body"])))).unwrap_or_default();
+            let gone = open
+                .with(|o| cur.with(|c| o.as_ref().map(|r| missing(r, &c["body"]))))
+                .unwrap_or_default();
             let vars: Vec<String> = gone.iter().map(|v| format!("{{{v}}}")).collect();
-            (!vars.is_empty()).then(|| format!("This message must show {} (press Insert in the editor).", vars.join(", ")))
+            (!vars.is_empty()).then(|| {
+                format!(
+                    "This message must show {} (press Insert in the editor).",
+                    vars.join(", ")
+                )
+            })
         },
         save,
     );
@@ -471,7 +499,11 @@ pub fn BotMessages(
         let Some((kit, _)) = kit_plan.get_untracked() else {
             return;
         };
-        let make = send("import".into(), json!({"kit": kit, "apply": true}), "kit-apply".into());
+        let make = send(
+            "import".into(),
+            json!({"kit": kit, "apply": true}),
+            "kit-apply".into(),
+        );
         run_resumable(make, msg, need, move |p| {
             kit_plan.set(None);
             let n = p["messages"]
@@ -487,10 +519,17 @@ pub fn BotMessages(
             view! { <span class="chip">{crate::icons::icon("lock")}"Locked"</span><Tip text="You can look at it, but nobody can change it, so it can never be hidden or blanked." icon="info" /> }.into_any()
         } else if r["message"].is_object() && !missing(r, &r["message"]).is_empty() {
             let var = format!("{{{}}}", r["required"][0].as_str().unwrap_or("text"));
-            let lost = missing(r, &r["message"]).iter().map(|v| format!("{{{v}}}")).collect::<Vec<_>>().join(", ");
+            let lost = missing(r, &r["message"])
+                .iter()
+                .map(|v| format!("{{{v}}}"))
+                .collect::<Vec<_>>()
+                .join(", ");
             let (chip, tip) = if r["in_text"] == true {
                 (format!("Needs {var}"), format!("This edited version has no {var}, so Brim sends the default instead. Open it and press Insert {var}, or revert it."))
-            } else if r["required"].as_array().is_some_and(|a| a.len() > 1 || a.first() != Some(&json!("text"))) {
+            } else if r["required"]
+                .as_array()
+                .is_some_and(|a| a.len() > 1 || a.first() != Some(&json!("text")))
+            {
                 (format!("Needs {lost}"), format!("This edited version has no {lost}, so Brim sends the default instead. Open it and press Insert {lost}, or revert it."))
             } else {
                 ("Needs Bot text".to_string(), "This edited version has no {text}, so Brim sends the default instead. Open it and press Insert Bot text, or revert it.".to_string())
@@ -737,7 +776,13 @@ mod tests {
             ["text"]
         );
         assert!(missing(&json!({}), &json!({})).is_empty());
-        assert_eq!(missing(&row, &json!({"embeds": [{"title": "{te", "description": "xt}"}]})), ["text"]);
+        assert_eq!(
+            missing(
+                &row,
+                &json!({"embeds": [{"title": "{te", "description": "xt}"}]})
+            ),
+            ["text"]
+        );
         let mut b = json!({"embeds": [{"description": "Hi "}]});
         insert_required(&row, &mut b);
         assert_eq!(b["embeds"][0]["description"], "Hi\n{text}");

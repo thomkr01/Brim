@@ -34,7 +34,13 @@ fn queued<F: std::future::Future<Output = Result<Value, String>> + 'static>(
     };
     run_resumable(make, msg, need, move |_| {
         msg.ok("Queued: the bot runs it within a few seconds.");
-        set_timeout(move || { busy.try_set(false); reload() }, Duration::from_secs(6));
+        set_timeout(
+            move || {
+                busy.try_set(false);
+                reload()
+            },
+            Duration::from_secs(6),
+        );
     });
 }
 
@@ -67,7 +73,10 @@ pub fn Backups(guild: String, open: String) -> impl IntoView {
         let g = gc.clone();
         queued(
             busy,
-            move || { let g = g.clone(); async move { api("POST", &format!("/api/guilds/{g}/backups"), None).await } },
+            move || {
+                let g = g.clone();
+                async move { api("POST", &format!("/api/guilds/{g}/backups"), None).await }
+            },
             msg,
             need,
             lc.clone(),
@@ -122,19 +131,31 @@ pub fn Backups(guild: String, open: String) -> impl IntoView {
             return;
         }
         opened.set_value(true);
-        match rows.with(|r| r.iter().find(|r| r["code"].as_str() == Some(open.as_str())).and_then(|r| r["id"].as_i64())) {
+        match rows.with(|r| {
+            r.iter()
+                .find(|r| r["code"].as_str() == Some(open.as_str()))
+                .and_then(|r| r["id"].as_i64())
+        }) {
             Some(id) => fetch.run((id, open.clone())),
             None => msg.err(format!("There is no backup #{open}.")),
         }
     });
     let gv = guild.clone();
-    let view_it = move |code: String| { let _ = web_sys::window().unwrap().location().set_hash(&format!("/{gv}/backups/{code}")); };
+    let view_it = move |code: String| {
+        let _ = web_sys::window()
+            .unwrap()
+            .location()
+            .set_hash(&format!("/{gv}/backups/{code}"));
+    };
     let apply = Callback::new(move |id: i64| {
         let g = gl.clone();
         preview.set(None);
         queued(
             busy,
-            move || { let g = g.clone(); async move { api("POST", &format!("/api/guilds/{g}/backups/{id}/load"), None).await } },
+            move || {
+                let g = g.clone();
+                async move { api("POST", &format!("/api/guilds/{g}/backups/{id}/load"), None).await }
+            },
             msg,
             need,
             || (),
@@ -161,7 +182,10 @@ pub fn Backups(guild: String, open: String) -> impl IntoView {
                     move |_| {
                         // Deleted from its own page: back to the list (that page loads it again).
                         if detail.get_untracked().is_some() {
-                            let _ = web_sys::window().unwrap().location().set_hash(&format!("/{g2}/backups"));
+                            let _ = web_sys::window()
+                                .unwrap()
+                                .location()
+                                .set_hash(&format!("/{g2}/backups"));
                         } else {
                             l()
                         }
@@ -309,12 +333,7 @@ fn hook_text(w: &Value) -> &'static str {
 
 /// One backup as its own page: the channel tree, server settings, webhooks and roles.
 #[component]
-fn BackupView(
-    id: i64,
-    v: Value,
-    load: Callback<i64>,
-    remove: Callback<i64>,
-) -> impl IntoView {
+fn BackupView(id: i64, v: Value, load: Callback<i64>, remove: Callback<i64>) -> impl IntoView {
     let access = expect_context::<Access>();
     let (show_ch, show_roles) = (RwSignal::new(true), RwSignal::new(true));
     // Remembered per browser, like the motion choice: big servers want it on every time.
@@ -432,7 +451,10 @@ pub fn Panic(guild: String, part: &'static str) -> impl IntoView {
         let (g, what) = (g.clone(), if active() { "end" } else { "start" });
         queued(
             busy,
-            move || { let g = g.clone(); async move { api("POST", &format!("/api/guilds/{g}/panic/{what}"), None).await } },
+            move || {
+                let g = g.clone();
+                async move { api("POST", &format!("/api/guilds/{g}/panic/{what}"), None).await }
+            },
             msg,
             need,
             load.clone(),

@@ -26,7 +26,9 @@ thread_local! {
 #[cfg(target_arch = "wasm32")]
 async fn pause(ms: u32) {
     let p = js_sys::Promise::new(&mut |ok, _| {
-        if let Some(w) = web_sys::window() { let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&ok, ms as i32); }
+        if let Some(w) = web_sys::window() {
+            let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&ok, ms as i32);
+        }
     });
     let _ = wasm_bindgen_futures::JsFuture::from(p).await;
 }
@@ -188,7 +190,10 @@ fn button(b: &Value, at: Option<(usize, usize)>) -> AnyView {
     let link = b["style"] == 5;
     let emoji = emoji(&b["emoji"]);
     // `data-url`: the Message Builder's preview opens it after asking, as Discord does.
-    let url = b["url"].as_str().filter(|_| b["added"] != true).map(String::from);
+    let url = b["url"]
+        .as_str()
+        .filter(|_| b["added"] != true)
+        .map(String::from);
     let added = b["added"] == true;
     let id = b["custom_id"].as_str().filter(|_| !added).map(String::from);
     // `data-b`: the button's row and place, for click-to-edit (never on a button Brim adds).
@@ -307,14 +312,26 @@ pub fn bot(m: &Value) -> AnyView {
 /// answers (only to the member) under the panel, as the bot sends it for `mode`. `captcha` is the
 /// picture in the challenge when the page draws its own (else the bot's sample).
 #[component]
-pub fn VerifyPreview(#[prop(into)] mode: Signal<String>, #[prop(into, optional)] captcha: Signal<Option<String>>) -> impl IntoView {
+pub fn VerifyPreview(
+    #[prop(into)] mode: Signal<String>,
+    #[prop(into, optional)] captcha: Signal<Option<String>>,
+) -> impl IntoView {
     let pressed = RwSignal::new(None::<&'static str>);
     // On a server's page: the server's copy of the panel, and the link to its editor.
-    let guild = crate::hash().into_iter().next().filter(|g| g.parse::<u64>().is_ok());
+    let guild = crate::hash()
+        .into_iter()
+        .next()
+        .filter(|g| g.parse::<u64>().is_ok());
     let copy = RwSignal::new(Value::Null);
     if let Some(g) = guild.clone() {
         leptos::task::spawn_local(async move {
-            if let Ok(v) = crate::common::api("GET", &format!("/api/guilds/{g}/bot-messages/verify.panel/shown"), None).await {
+            if let Ok(v) = crate::common::api(
+                "GET",
+                &format!("/api/guilds/{g}/bot-messages/verify.panel/shown"),
+                None,
+            )
+            .await
+            {
                 if !copy.is_disposed() {
                     copy.set(v["message"].clone());
                 }
@@ -331,7 +348,11 @@ pub fn VerifyPreview(#[prop(into)] mode: Signal<String>, #[prop(into, optional)]
     };
     let click = move |e: leptos::ev::MouseEvent| {
         use wasm_bindgen::JsCast;
-        let id = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).and_then(|t| t.closest("[data-id]").ok().flatten()).and_then(|b| b.get_attribute("data-id"));
+        let id = e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .and_then(|t| t.closest("[data-id]").ok().flatten())
+            .and_then(|b| b.get_attribute("data-id"));
         match id.as_deref() {
             Some("verify:start") => pressed.set(Some("verify")),
             Some("verify:help") => pressed.set(Some("help")),
@@ -343,7 +364,8 @@ pub fn VerifyPreview(#[prop(into)] mode: Signal<String>, #[prop(into, optional)]
         let mode = mode.get();
         let mut challenge = sample("verify_captcha");
         if let (Some(png), false) = (captcha.get(), challenge.is_null()) {
-            challenge["embeds"][0]["image"]["url"] = Value::from(format!("data:image/png;base64,{png}"));
+            challenge["embeds"][0]["image"]["url"] =
+                Value::from(format!("data:image/png;base64,{png}"));
         }
         let note = |t: &'static str| view! { <p class="muted">{t}</p> };
         Some(if key == "help" {
@@ -391,8 +413,7 @@ pub fn show(key: &str) -> AnyView {
 pub fn show_msg(m: Value) -> AnyView {
     match m {
         Value::Null => {
-            view! { <p class="muted">"The preview appears once Brim has started."</p> }
-                .into_any()
+            view! { <p class="muted">"The preview appears once Brim has started."</p> }.into_any()
         }
         m => bot(&m),
     }

@@ -21,7 +21,15 @@ pub fn sticky_tab(
 ) -> impl IntoView {
     // A sticky has no member, so member variables make the message not ready here.
     let l = RuleList::new(base, "stickies", "missing", cur, dirty, rank, msg);
-    let RuleList { embed, ready_why, rows, editing, busy, locked, .. } = l;
+    let RuleList {
+        embed,
+        ready_why,
+        rows,
+        editing,
+        busy,
+        locked,
+        ..
+    } = l;
     let (open_editing, url, load) = (move |v| l.open(v), move || l.url(), move || l.load());
     let save = move |r: Value| {
         let Some(u) = url() else { return };

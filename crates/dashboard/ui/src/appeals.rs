@@ -362,8 +362,13 @@ pub fn AppealForm(guild: String) -> impl IntoView {
 /// The server, the reason the member was told and, for a temporary punishment only, its end.
 fn about(i: &Value, guild: String) -> impl IntoView {
     let name = s(&i["server"]["name"]);
-    let icon = i["server"]["icon"].as_str().map(|h| format!("https://cdn.discordapp.com/icons/{guild}/{h}.png?size=64"));
-    let reason = i["reason"].as_str().filter(|r| !r.is_empty()).map(String::from);
+    let icon = i["server"]["icon"]
+        .as_str()
+        .map(|h| format!("https://cdn.discordapp.com/icons/{guild}/{h}.png?size=64"));
+    let reason = i["reason"]
+        .as_str()
+        .filter(|r| !r.is_empty())
+        .map(String::from);
     let ends = i["ends"].as_str().map(|_| crate::profile::when(&i["ends"]));
     view! {
         <Show when={let n = name.clone(); move || !n.is_empty()}><div class="row">{icon.clone().map(|src| view! { <img class="gicon" src=src alt="" /> })}<b>{name.clone()}</b></div></Show>

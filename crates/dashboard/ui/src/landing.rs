@@ -9,7 +9,11 @@ enum Item {
     E(&'static str),
     P(&'static str, &'static [&'static str]),
     /// A dashboard list card: title, header button, rows of (name, grey text, action pills joined by |).
-    L(&'static str, &'static str, &'static [(&'static str, &'static str, &'static str)]),
+    L(
+        &'static str,
+        &'static str,
+        &'static [(&'static str, &'static str, &'static str)],
+    ),
     /// A dashboard table: title and (name, state) rows.
     T(&'static str, &'static [(&'static str, &'static str)]),
     /// A member's message in the channel: name and text.
@@ -88,20 +92,49 @@ const SECTIONS: [(&str, &[Scene]); 9] = [
 /// the first always stays. `limit` is about 1.3 times the scene's first panel.
 fn cap_message(scene: &web_sys::HtmlElement) {
     use wasm_bindgen::JsCast;
-    let html = |n: Option<web_sys::Element>| n.and_then(|n| n.dyn_into::<web_sys::HtmlElement>().ok());
-    let Some(first) = html(scene.query_selector(":scope > .pane, :scope > .lcard, :scope > .tbl").ok().flatten()) else { return };
-    let Some(win) = html(scene.query_selector(":scope > .win:not(.pane):not(.lcard):not(.tbl):not(.xs):not(.mm)").ok().flatten()) else { return };
-    if scene.query_selector(".feat-skel").ok().flatten().is_some() || win.get_attribute("data-cap").is_some() { return }
+    let html =
+        |n: Option<web_sys::Element>| n.and_then(|n| n.dyn_into::<web_sys::HtmlElement>().ok());
+    let Some(first) = html(
+        scene
+            .query_selector(":scope > .pane, :scope > .lcard, :scope > .tbl")
+            .ok()
+            .flatten(),
+    ) else {
+        return;
+    };
+    let Some(win) = html(
+        scene
+            .query_selector(":scope > .win:not(.pane):not(.lcard):not(.tbl):not(.xs):not(.mm)")
+            .ok()
+            .flatten(),
+    ) else {
+        return;
+    };
+    if scene.query_selector(".feat-skel").ok().flatten().is_some()
+        || win.get_attribute("data-cap").is_some()
+    {
+        return;
+    }
     let _ = win.set_attribute("data-cap", "1");
     let limit = (f64::from(first.offset_height()) * 1.3).max(280.0);
-    let Ok(items) = win.query_selector_all(".embed .fields > .blk") else { return };
-    let top = |i| html(items.item(i).and_then(|n| n.dyn_into::<web_sys::Element>().ok()));
+    let Ok(items) = win.query_selector_all(".embed .fields > .blk") else {
+        return;
+    };
+    let top = |i| {
+        html(
+            items
+                .item(i)
+                .and_then(|n| n.dyn_into::<web_sys::Element>().ok()),
+        )
+    };
     let mut keep = items.length();
     while keep > 1 && f64::from(win.offset_height()) > limit {
         let Some(last) = top(keep - 1) else { return };
         let y = last.offset_top();
         while keep > 1 && top(keep - 1).is_some_and(|l| l.offset_top() == y) {
-            if let Some(l) = top(keep - 1) { let _ = l.style().set_property("display", "none"); }
+            if let Some(l) = top(keep - 1) {
+                let _ = l.style().set_property("display", "none");
+            }
             keep -= 1;
         }
     }
@@ -113,10 +146,18 @@ fn group(s: &web_sys::HtmlElement) -> (f64, f64, f64, f64) {
     let kids = s.children();
     let (mut gw, mut gh, mut w1, mut h1) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
     for i in 0..kids.length() {
-        let Some(c) = kids.item(i).and_then(|c| c.dyn_into::<web_sys::HtmlElement>().ok()) else { continue };
+        let Some(c) = kids
+            .item(i)
+            .and_then(|c| c.dyn_into::<web_sys::HtmlElement>().ok())
+        else {
+            continue;
+        };
         gw = gw.max(f64::from(c.offset_left() + c.offset_width()));
         gh = gh.max(f64::from(c.offset_top() + c.offset_height()));
-        if i == 0 { w1 = f64::from(c.offset_width()); h1 = f64::from(c.offset_height()); }
+        if i == 0 {
+            w1 = f64::from(c.offset_width());
+            h1 = f64::from(c.offset_height());
+        }
     }
     (gw, gh, w1, h1)
 }
@@ -128,58 +169,129 @@ fn group(s: &web_sys::HtmlElement) -> (f64, f64, f64, f64) {
 fn fit() {
     let Some(win) = web_sys::window() else { return };
     let Some(doc) = win.document() else { return };
-    let Ok(boxes) = doc.query_selector_all(".feat-shot") else { return };
+    let Ok(boxes) = doc.query_selector_all(".feat-shot") else {
+        return;
+    };
     use wasm_bindgen::JsCast;
     let html = |n: Option<web_sys::Node>| n.and_then(|n| n.dyn_into::<web_sys::HtmlElement>().ok());
-    let phone = win.inner_width().ok().and_then(|v| v.as_f64()).is_some_and(|v| v <= 760.0);
+    let phone = win
+        .inner_width()
+        .ok()
+        .and_then(|v| v.as_f64())
+        .is_some_and(|v| v <= 760.0);
     let bw = if phone { 392.0 } else { 784.0 };
     for i in 0..boxes.length() {
-        let Some(b) = html(boxes.item(i)) else { continue };
+        let Some(b) = html(boxes.item(i)) else {
+            continue;
+        };
         let w = f64::from(b.client_width());
-        let Ok(scenes) = b.query_selector_all(".scene") else { continue };
+        let Ok(scenes) = b.query_selector_all(".scene") else {
+            continue;
+        };
         // Each scene is as wide as the box at most (a wide one is scaled down) and sits centred in it; the box is as tall as the tallest.
         let mut all = vec![];
         for j in 0..scenes.length() {
-            let Some(s) = html(scenes.item(j)) else { continue };
+            let Some(s) = html(scenes.item(j)) else {
+                continue;
+            };
             cap_message(&s);
             let g = group(&s);
             all.push((s.clone(), g, (bw / g.0.max(1.0)).min(1.0)));
         }
         // The bottom stars sit 72 px under the first piece, so a scene whose first piece is its tallest part needs more room below.
-        let own = |g: &(f64, f64, f64, f64), f: &f64| { let gh = g.1 * f; gh + 2.0 * (48.0_f64).max(g.3 * f + 72.0 - gh) };
+        let own = |g: &(f64, f64, f64, f64), f: &f64| {
+            let gh = g.1 * f;
+            gh + 2.0 * (48.0_f64).max(g.3 * f + 72.0 - gh)
+        };
         let tall = all.iter().map(|(_, g, f)| own(g, f)).fold(0.0, f64::max);
         // A phone has no empty box around a short scene: the box is as tall as the open scene.
-        let bh = if phone { all.iter().find(|(s, _, _)| s.class_list().contains("on")).or(all.first()).map_or(tall, |(_, g, f)| own(g, f)) } else { tall };
+        let bh = if phone {
+            all.iter()
+                .find(|(s, _, _)| s.class_list().contains("on"))
+                .or(all.first())
+                .map_or(tall, |(_, g, f)| own(g, f))
+        } else {
+            tall
+        };
         let k = (w / bw).min(0.85);
         for (s, g, f) in &all {
             let _ = s.style().set_property("--k", &(k * f).to_string());
-            let _ = s.style().set_property("--dx", &format!("{}px", (w - bw * k) / 2.0 + (bw - g.0 * f) / 2.0 * k));
+            let _ = s.style().set_property(
+                "--dx",
+                &format!("{}px", (w - bw * k) / 2.0 + (bw - g.0 * f) / 2.0 * k),
+            );
             // A phone's box follows the open scene, so a scene is placed in its own box height: the one fading out does not jump.
-            let _ = s.style().set_property("--dy", &format!("{}px", ((if phone { own(g, f) } else { bh }) - g.1 * f) / 2.0 * k));
+            let _ = s.style().set_property(
+                "--dy",
+                &format!(
+                    "{}px",
+                    ((if phone { own(g, f) } else { bh }) - g.1 * f) / 2.0 * k
+                ),
+            );
         }
         let _ = b.style().set_property("--k", &k.to_string());
         let _ = b.style().set_property("--sh", &format!("{}px", bh * k));
-        let _ = b.style().set_property("--fxl", &format!("{}px", (w - bw * k) / 2.0));
+        let _ = b
+            .style()
+            .set_property("--fxl", &format!("{}px", (w - bw * k) / 2.0));
         let _ = b.style().set_property("--fxw", &format!("{}px", bw * k));
         // The stars follow the open scene (the first one before any is open). While they are away (a switch) they keep their places, and move when hidden.
-        if b.query_selector(".fx.away").ok().flatten().is_some() { continue }
-        let Some((_, (gw, gh, w1, h1), f)) = all.iter().find(|(s, _, _)| s.class_list().contains("on")).or(all.first()) else { continue };
+        if b.query_selector(".fx.away").ok().flatten().is_some() {
+            continue;
+        }
+        let Some((_, (gw, gh, w1, h1), f)) = all
+            .iter()
+            .find(|(s, _, _)| s.class_list().contains("on"))
+            .or(all.first())
+        else {
+            continue;
+        };
         let (gw, gh, w1, h1) = (gw * f, gh * f, w1 * f, h1 * f);
         let (l, t) = ((bw - gw) / 2.0, (bh - gh) / 2.0);
         // Centres of the six stars in the box: top left pair, top right pair, bottom left pair.
         let slots = if phone {
-            [(l + 22.0, t - 22.0), (l + 52.0, t - 30.0), (l + gw - 24.0, t - 20.0), (l + gw - 52.0, t - 28.0), (l + 24.0, t + gh + 22.0), (l + 54.0, t + gh + 30.0)]
+            [
+                (l + 22.0, t - 22.0),
+                (l + 52.0, t - 30.0),
+                (l + gw - 24.0, t - 20.0),
+                (l + gw - 52.0, t - 28.0),
+                (l + 24.0, t + gh + 22.0),
+                (l + 54.0, t + gh + 30.0),
+            ]
         } else {
             let bx = l + 0.115 * w1; // left of the third piece, which starts 23% into the first
-            [(l - 41.0, t + 64.0), (l - 64.0, t + 38.0), (l + w1 + 14.0, t + 10.0), (l + w1 + 40.0, t + 30.0), (bx, t + h1 + 22.0), (bx - 6.0, t + h1 + 56.0)]
+            [
+                (l - 41.0, t + 64.0),
+                (l - 64.0, t + 38.0),
+                (l + w1 + 14.0, t + 10.0),
+                (l + w1 + 40.0, t + 30.0),
+                (bx, t + h1 + 22.0),
+                (bx - 6.0, t + h1 + 56.0),
+            ]
         };
-        let Ok(stars) = b.query_selector_all(".fx > i") else { continue };
+        let Ok(stars) = b.query_selector_all(".fx > i") else {
+            continue;
+        };
         for n in 0..stars.length().min(6) {
-            let Some(st) = html(stars.item(n)) else { continue };
+            let Some(st) = html(stars.item(n)) else {
+                continue;
+            };
             let (x, y) = slots[n as usize];
             let half = f64::from(st.offset_width()) / 2.0;
-            let _ = st.style().set_property("left", &format!("{}px", { let l = x * k - half; if phone { l.max(0.0).min(w - half * 2.0) } else { l } }));
-            let _ = st.style().set_property("top", &format!("{}px", y * k - half));
+            let _ = st.style().set_property(
+                "left",
+                &format!("{}px", {
+                    let l = x * k - half;
+                    if phone {
+                        l.max(0.0).min(w - half * 2.0)
+                    } else {
+                        l
+                    }
+                }),
+            );
+            let _ = st
+                .style()
+                .set_property("top", &format!("{}px", y * k - half));
         }
     }
 }
@@ -187,12 +299,18 @@ fn fit() {
 /// A sample as the bot sends it, with the template's `{prefix}` filled from the sample prefix (the one in the bot's sample variables).
 /// A sample as a window body; until the samples load, a calm pulsing block of about the same size.
 fn shown(m: serde_json::Value) -> AnyView {
-    if m.is_null() { view! { <div class="skel feat-skel"></div> }.into_any() } else { crate::discord::show_msg(m) }
+    if m.is_null() {
+        view! { <div class="skel feat-skel"></div> }.into_any()
+    } else {
+        crate::discord::show_msg(m)
+    }
 }
 
 fn sample(key: &str) -> serde_json::Value {
     let m = crate::discord::sample(key);
-    if m.is_null() { return m }
+    if m.is_null() {
+        return m;
+    }
     serde_json::from_str(&m.to_string().replace("{prefix}", "t!")).unwrap_or(m)
 }
 
@@ -200,14 +318,30 @@ fn sample(key: &str) -> serde_json::Value {
 /// Every star stands upright with the same gradient and glow, like the layout editor. The block's number decides which 0 to 2 stars are left out.
 fn effects(seed: usize) -> impl IntoView {
     let mut x = (seed as u32 + 1).wrapping_mul(2_654_435_761) | 1;
-    let mut r = move || { x ^= x << 13; x ^= x >> 17; x ^= x << 5; f64::from(x) / 4_294_967_296.0 };
+    let mut r = move || {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        f64::from(x) / 4_294_967_296.0
+    };
     // The block's number decides how many stars are left out (0, 1 or 2) and the seed which.
     let left_out = seed % 3;
-    let off: Vec<usize> = (0..left_out).map(|n| (n * 3 + (r() * 3.0) as usize) % 6).collect();
+    let off: Vec<usize> = (0..left_out)
+        .map(|n| (n * 3 + (r() * 3.0) as usize) % 6)
+        .collect();
     (0..6)
         .map(|n| {
-            let class = match n { 0 | 4 => "spark ol lg", 1 | 5 => "spark", 2 => "spark lg", _ => "spark ol" };
-            let hide = if off.contains(&n) { "display:none;" } else { "" };
+            let class = match n {
+                0 | 4 => "spark ol lg",
+                1 | 5 => "spark",
+                2 => "spark lg",
+                _ => "spark ol",
+            };
+            let hide = if off.contains(&n) {
+                "display:none;"
+            } else {
+                ""
+            };
             view! { <i class=class style=hide aria-hidden="true"></i> }
         })
         .collect::<Vec<_>>()
@@ -233,7 +367,11 @@ pub fn Landing(
     // Head (the page header a scene shows) reads the server list from the context; the front page has none.
     provide_context(signal(Vec::<serde_json::Value>::new()).0);
     // A ban DM links to #/appeal/<id>, and the login comes back to the page that was open.
-    let hash = web_sys::window().unwrap().location().hash().unwrap_or_default();
+    let hash = web_sys::window()
+        .unwrap()
+        .location()
+        .hash()
+        .unwrap_or_default();
     let login = if signed_in {
         "#/".to_string()
     } else {
@@ -245,10 +383,18 @@ pub fn Landing(
     let hero = NodeRef::<html::Section>::new();
     let bar = RwSignal::new(false);
     let check = move || {
-        let (Some(Some(h)), Some(w)) = (hero.try_get_untracked(), web_sys::window()) else { return };
+        let (Some(Some(h)), Some(w)) = (hero.try_get_untracked(), web_sys::window()) else {
+            return;
+        };
         let y = w.scroll_y().unwrap_or(0.0);
-        let room = w.document().and_then(|d| d.document_element()).map_or(0.0, |e| f64::from(e.scroll_height()))
-            - w.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let room = w
+            .document()
+            .and_then(|d| d.document_element())
+            .map_or(0.0, |e| f64::from(e.scroll_height()))
+            - w.inner_height()
+                .ok()
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
         let past = y > 0.0 && y >= (y + h.get_bounding_client_rect().bottom()).min(room / 2.0);
         if bar.try_get_untracked() != Some(past) {
             bar.try_set(past);
@@ -429,7 +575,10 @@ mod tests {
 
     #[test]
     fn appeal_id_is_17_to_20_digits() {
-        assert_eq!(appeal_login("12345678901234567").as_deref(), Some("/auth/login?next=/%23/appeal/12345678901234567"));
+        assert_eq!(
+            appeal_login("12345678901234567").as_deref(),
+            Some("/auth/login?next=/%23/appeal/12345678901234567")
+        );
         assert!(appeal_login("123456789012345678901").is_none());
         assert!(appeal_login("1234567890123456").is_none());
         assert!(appeal_login("1234567890123456a7").is_none());
@@ -440,25 +589,50 @@ mod tests {
     #[test]
     fn verification_scene_text_is_the_bot_default() {
         let bot = include_str!("../../../logging/src/botmsg.rs");
-        let desc = super::PANEL_TEXT.strip_prefix("To access").expect("the panel text starts with To access");
+        let desc = super::PANEL_TEXT
+            .strip_prefix("To access")
+            .expect("the panel text starts with To access");
         // The editor shows the public name (`{guild.name}`). The code holds either that or the old code name `{server}`, which a mapping turns into it.
         let esc = |t: String| t.replace('{', "{{").replace('}', "}}");
         let public = esc(format!("To access{desc}"));
         let old = esc(format!("To access{desc}").replace("{guild.name}", "{server}"));
-        assert!(bot.contains(&public) || bot.contains(&old), "default verify.panel text changed: {public}");
+        assert!(
+            bot.contains(&public) || bot.contains(&old),
+            "default verify.panel text changed: {public}"
+        );
     }
 
     /// Every setting, card title and button a scene names exists in the dashboard's own source (schema, wizard cards, pages).
     #[test]
     fn scenes_name_real_settings() {
-        let src: String = [include_str!("../../src/schema.rs"), include_str!("wizard.rs"), include_str!("main.rs"), include_str!("layout.rs"), include_str!("recovery.rs"), include_str!("feeds.rs"), include_str!("channels.rs"), include_str!("embeds.rs"), include_str!("raiders.rs"), include_str!("tickets.rs"), include_str!("pages.rs"), include_str!("discord.rs"), include_str!("form.rs")].concat();
+        let src: String = [
+            include_str!("../../src/schema.rs"),
+            include_str!("wizard.rs"),
+            include_str!("main.rs"),
+            include_str!("layout.rs"),
+            include_str!("recovery.rs"),
+            include_str!("feeds.rs"),
+            include_str!("channels.rs"),
+            include_str!("embeds.rs"),
+            include_str!("raiders.rs"),
+            include_str!("tickets.rs"),
+            include_str!("pages.rs"),
+            include_str!("discord.rs"),
+            include_str!("form.rs"),
+        ]
+        .concat();
         // Sample data a scene shows (names, ids, times) is not a setting.
         let mut bad = vec![];
         // A field without a title shows its path as words ("ignored_channels" is "Ignored channels"); a backup title carries its id.
         let mut check = |what: &str| {
             let what = what.replace("#a1f3", "#{id}");
             let path = what.to_lowercase().replace(' ', "_");
-            if !what.is_empty() && !src.contains(&format!("\"{what}\"")) && !src.contains(&format!("\"{path}\"")) { bad.push(what) }
+            if !what.is_empty()
+                && !src.contains(&format!("\"{what}\""))
+                && !src.contains(&format!("\"{path}\""))
+            {
+                bad.push(what)
+            }
         };
         for (_, tabs) in SECTIONS.iter() {
             for (_, _, items) in tabs.iter() {
@@ -468,11 +642,34 @@ mod tests {
                             check(title);
                             for r in rows.iter() {
                                 let r = r.trim_start_matches(['?', '>']);
-                                check(r.split('|').next().unwrap_or(r).trim_end_matches(" \u{25be}"));
+                                check(
+                                    r.split('|')
+                                        .next()
+                                        .unwrap_or(r)
+                                        .trim_end_matches(" \u{25be}"),
+                                );
                             }
                         }
-                        Item::L(title, btn, _) => { check(title); check(btn) }
-                        Item::D(module, page, big, cards) => { check(module); check(page); check(big); for (name, fields) in cards.iter() { check(name); for f in fields.iter() { check(serde_json::from_str::<serde_json::Value>(f).unwrap()["title"].as_str().unwrap()) } } }
+                        Item::L(title, btn, _) => {
+                            check(title);
+                            check(btn)
+                        }
+                        Item::D(module, page, big, cards) => {
+                            check(module);
+                            check(page);
+                            check(big);
+                            for (name, fields) in cards.iter() {
+                                check(name);
+                                for f in fields.iter() {
+                                    check(
+                                        serde_json::from_str::<serde_json::Value>(f).unwrap()
+                                            ["title"]
+                                            .as_str()
+                                            .unwrap(),
+                                    )
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 }

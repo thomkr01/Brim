@@ -20,12 +20,17 @@ pub const ROWS: &[(&str, &str, &str)] = &[
 
 /// Panic mode is on while an account count is set; the others have an `enabled` switch.
 fn key(sec: &str) -> &'static str {
-    if sec == "panic" { "executors" } else { "enabled" }
+    if sec == "panic" {
+        "executors"
+    } else {
+        "enabled"
+    }
 }
 
 fn is_on(c: &Value, sec: &str) -> bool {
     let v = get_path(c, &format!("{sec}.{}", key(sec)));
-    v.as_bool().unwrap_or_else(|| v.as_u64().is_some_and(|n| n > 0))
+    v.as_bool()
+        .unwrap_or_else(|| v.as_u64().is_some_and(|n| n > 0))
 }
 
 fn unset(c: &Value, sec: &str) -> bool {
@@ -35,7 +40,10 @@ fn unset(c: &Value, sec: &str) -> bool {
 /// Turns a protection on: its switch, and every recommended value with no saved value.
 fn turn_on(c: &mut Value, sec: &str) {
     let prefix = format!("{sec}.");
-    for (p, v) in crate::wizard::profile().iter().filter(|(p, _)| p.starts_with(&prefix)) {
+    for (p, v) in crate::wizard::profile()
+        .iter()
+        .filter(|(p, _)| p.starts_with(&prefix))
+    {
         if get_path(c, p).is_null() {
             set_path(c, p, v.clone());
         }
@@ -46,7 +54,15 @@ fn turn_on(c: &mut Value, sec: &str) {
 }
 
 fn turn_off(c: &mut Value, sec: &str) {
-    set_path(c, &format!("{sec}.{}", key(sec)), if sec == "panic" { json!(0) } else { json!(false) });
+    set_path(
+        c,
+        &format!("{sec}.{}", key(sec)),
+        if sec == "panic" {
+            json!(0)
+        } else {
+            json!(false)
+        },
+    );
 }
 
 #[component]
@@ -60,7 +76,11 @@ pub fn Security(guild: String) -> impl IntoView {
         match api("GET", &format!("/api/guilds/{g}/config"), None).await {
             Ok(v) if !val.is_disposed() => {
                 version.set(v["version"].as_i64().unwrap_or(0));
-                let c = if v["config"].is_object() { v["config"].clone() } else { json!({}) };
+                let c = if v["config"].is_object() {
+                    v["config"].clone()
+                } else {
+                    json!({})
+                };
                 orig.set(c.clone());
                 // A protection never saved starts on, so the owner only has to save.
                 let mut c = c;
@@ -93,7 +113,8 @@ pub fn Security(guild: String) -> impl IntoView {
                     let mut last = json!({"version": version.get_untracked()});
                     for (s, _, _) in ROWS.iter().filter(|(s, _, _)| cur[*s] != before[*s]) {
                         let body = json!({"expected_version": last["version"], "value": cur[*s]});
-                        last = api("PUT", &format!("/api/guilds/{g}/config/{s}"), Some(body)).await?;
+                        last =
+                            api("PUT", &format!("/api/guilds/{g}/config/{s}"), Some(body)).await?;
                         version.try_set(last["version"].as_i64().unwrap_or(0));
                         orig.try_update(|o| o[*s] = cur[*s].clone());
                     }
@@ -126,7 +147,14 @@ pub fn Security(guild: String) -> impl IntoView {
         run_resumable(
             move || {
                 let g = g.clone();
-                async move { api("POST", &format!("/api/guilds/{g}/wizard/discord-settings"), Some(json!({"expected_version": v}))).await }
+                async move {
+                    api(
+                        "POST",
+                        &format!("/api/guilds/{g}/wizard/discord-settings"),
+                        Some(json!({"expected_version": v})),
+                    )
+                    .await
+                }
             },
             msg,
             need,

@@ -186,7 +186,7 @@ pub const WHITELIST: &[Card] = &[
 #[allow(dead_code)]
 mod legacy {
     use super::*;
-const AUTOMOD: &[Card] = &[
+    const AUTOMOD: &[Card] = &[
     boxed(card(
         "Automod status",
         "Do you want Brim to monitor messages?",
@@ -271,7 +271,7 @@ const AUTOMOD: &[Card] = &[
     ),
 ];
 
-const ANTINUKE: &[Card] = &[
+    const ANTINUKE: &[Card] = &[
     boxed(card("Antinuke status", "Do you want Brim to monitor moderation actions made by your staff members?", &[
         ("antinuke.enabled", "Enable Antinuke"),
         ("antinuke.limits.Ban.enabled", "Monitor kicks and bans"),
@@ -297,7 +297,7 @@ const ANTINUKE: &[Card] = &[
     },
 ];
 
-const JOINGATE: &[Card] = &[Card {
+    const JOINGATE: &[Card] = &[Card {
     when: &[("joingate.min_age_override_ms", "joingate.account_age.enabled"), ("joingate.username_strict", "joingate.username_filter.enabled"), ("joingate.username_terms", "joingate.username_filter.enabled")],
     ..boxed(card("Join Gate status", "If you want to use instant detection filters for new members joining your server, this is the module to tweak.", &[
     ("joingate.enabled", "Enable Join Gate"),
@@ -315,7 +315,7 @@ const JOINGATE: &[Card] = &[Card {
 ], |c, _| view! { {text(if on(c, "joingate.enabled", false) { "New members are checked the moment they join." } else { "Join Gate is off." })}{show("joingate_kick")} }.into_any()))
 }];
 
-const JOINRAID: &[Card] = &[Card {
+    const JOINRAID: &[Card] = &[Card {
     alert: Some("Anti raid is more than one switch! Fine-tune it after the wizard on the Join Raid page in the menu on the left."),
     ..boxed(card("Anti raid status", "If you want to keep your server safe and secure from bad raids, this is your saviour.", &[
     ("joinraid.enabled", "Enable Join Raid"),
@@ -325,7 +325,7 @@ const JOINRAID: &[Card] = &[Card {
 ], |_, _| view! { {show("raid")}{show("raid_report")} }.into_any()))
 }];
 
-const VERIFICATION: &[Card] = &[Card {
+    const VERIFICATION: &[Card] = &[Card {
     notes: &["Turn it on and save: Brim makes the #verify-here channel with its panel."],
     action: Some(("Set up channel", "wizard/verify-channel")),
     done: Some("verification.channel"),
@@ -347,7 +347,6 @@ const VERIFICATION: &[Card] = &[Card {
         },
     )
 }];
-
 }
 
 /// A sample with `{key}` placeholders filled in; null while the samples load.
@@ -456,7 +455,11 @@ pub fn score(c: &Value, dc: &Value, guild: &str) -> usize {
         .flatten()
         .any(|p| {
             matches!(p["name"].as_str(), Some("Admins" | "Moderators"))
-                && !p["whitelist"].as_array().into_iter().flatten().any(|w| w == "automod" || w == "all")
+                && !p["whitelist"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|w| w == "automod" || w == "all")
         });
     let roles = dc["roles"]
         .as_array()
@@ -537,12 +540,22 @@ mod tests {
         let sections: Vec<&str> = crate::security_step::ROWS.iter().map(|r| r.0).collect();
         for k in super::profile().keys() {
             let sec = k.split('.').next().unwrap();
-            assert!(sec == "misc" || sections.contains(&sec), "{k} has no switch in the security step");
+            assert!(
+                sec == "misc" || sections.contains(&sec),
+                "{k} has no switch in the security step"
+            );
         }
         // The switch of a section is itself a recommended value.
         for (sec, _, _) in crate::security_step::ROWS {
-            let key = if *sec == "panic" { "executors" } else { "enabled" };
-            assert!(super::profile().contains_key(&format!("{sec}.{key}")), "{sec}");
+            let key = if *sec == "panic" {
+                "executors"
+            } else {
+                "enabled"
+            };
+            assert!(
+                super::profile().contains_key(&format!("{sec}.{key}")),
+                "{sec}"
+            );
         }
     }
 
