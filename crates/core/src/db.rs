@@ -82,15 +82,27 @@ pub async fn connect(url: &str) -> Result<PgPool> {
 /// wider grants, which nothing narrows once the Brim names are back. Roles belong to the whole
 /// Postgres server: compose runs one per install.
 async fn lock_old_roles(pool: &PgPool) -> Result<()> {
-    sqlx::query(
-        "DO $$ DECLARE r TEXT; BEGIN
-            FOR r IN SELECT rolname FROM pg_roles WHERE rolname IN ('tommybot_dashboard', 'tommybot_mcp') AND rolcanlogin LOOP
-                EXECUTE format('ALTER ROLE %I NOLOGIN PASSWORD NULL', r);
-            END LOOP; END $$",
-    )
-    .execute(pool)
-    .await?;
-    Ok(())
+    // Two starts at once (bot, dashboard, MCP, or two test threads) can both find a role that may log in
+    // and both alter it: Postgres then fails one with "tuple concurrently updated". Roles belong to the
+    // whole server, so no lock inside one database stops it; the loser asks again and finds it locked.
+    let mut tries = 0;
+    loop {
+        let done = sqlx::query(
+            "DO $$ DECLARE r TEXT; BEGIN
+                FOR r IN SELECT rolname FROM pg_roles WHERE rolname IN ('tommybot_dashboard', 'tommybot_mcp') AND rolcanlogin LOOP
+                    EXECUTE format('ALTER ROLE %I NOLOGIN PASSWORD NULL', r);
+                END LOOP; END $$",
+        )
+        .execute(pool)
+        .await;
+        match done {
+            Err(e) if tries < 8 && e.to_string().contains("tuple concurrently updated") => {
+                tries += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(25 * tries)).await;
+            }
+            other => return other.map(|_| ()).map_err(Into::into),
+        }
+    }
 }
 
 /// A superuser, the owner of the migrations table, or a new database (no table yet).
@@ -315,6 +327,40 @@ mod tests {
 
     /// Tests that change the dashboard role one at a time: Postgres refuses two ALTER ROLE at once.
     static ROLE_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Starts that lock the old roles at the same moment all succeed (a CI run failed with "tuple
+    /// concurrently updated" on 2026-11-29).
+    #[tokio::test]
+    async fn old_roles_are_locked_by_many_starts_at_once() {
+        let Ok(url) = test_url() else { return };
+        let _one = ROLE_TESTS.lock().await;
+        let owner = connect(&url).await.unwrap();
+        for _ in 0..5 {
+            sqlx::query("DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tommybot_dashboard') THEN CREATE ROLE tommybot_dashboard; END IF; END $$")
+                .execute(&owner)
+                .await
+                .unwrap();
+            sqlx::query("ALTER ROLE tommybot_dashboard LOGIN")
+                .execute(&owner)
+                .await
+                .unwrap();
+            let mut set = tokio::task::JoinSet::new();
+            for _ in 0..8 {
+                let pool = owner.clone();
+                set.spawn(async move { lock_old_roles(&pool).await });
+            }
+            while let Some(r) = set.join_next().await {
+                r.unwrap().unwrap();
+            }
+            let login: bool = sqlx::query_scalar(
+                "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'tommybot_dashboard'",
+            )
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+            assert!(!login, "the old dashboard role may not log in");
+        }
+    }
 
     /// A server still on the TommyBot names stops at start with a clear error and changes nothing.
     #[tokio::test]
