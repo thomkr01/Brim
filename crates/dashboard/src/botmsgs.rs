@@ -13,7 +13,7 @@ use crate::{
     ApiError, AppState,
 };
 use axum::{
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     routing::{get, post},
     Json, Router,
 };
@@ -205,6 +205,7 @@ async fn shown(
     State(st): State<AppState>,
     s: Sess,
     Path((guild, key)): Path<(i64, String)>,
+    Query(given): Query<std::collections::HashMap<String, String>>,
 ) -> Res {
     api::require(&st, &s, guild, Level::Viewer, false).await?;
     let d = botmsg::find(&key).ok_or(ApiError::NotFound)?;
@@ -242,6 +243,12 @@ async fn shown(
     if let Some(b) = ex.iter_mut().find(|(k, _)| *k == "sponsor_picture") {
         if cfg["giveaways"]["sponsor_picture"] != true {
             b.1.clear();
+        }
+    }
+    // A page that shows the message for its own facts (a form's question) gives them as `?name=value`.
+    for (k, v) in &given {
+        if let Some(slot) = ex.iter_mut().find(|(n, _)| n == k) {
+            slot.1 = v.chars().take(500).collect();
         }
     }
     let vars: Vec<(&str, &str)> = ex.iter().map(|(k, v)| (*k, v.as_str())).collect();

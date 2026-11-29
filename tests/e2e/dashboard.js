@@ -782,6 +782,8 @@ fs.mkdirSync(out, { recursive: true });
   await page.locator('.fview .dmsg').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: no DM preview'));
   await page.locator('#fm-dmembed').check();
   await page.locator('.fview .dmsg .embed').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: the DM preview did not become an embed'));
+  await page.locator('.chipset ~ .row button:text-is("Edit message")').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: no Edit message button beside the embed switch'));
+  await page.locator('.fview .dmsg .embed:has-text("Question 1 of")').waitFor({ timeout: 5000 }).catch(() => failed.push('forms: the DM embed is not the server message'));
   await page.locator('#fm-dmembed').uncheck();
   // The switch under the chips turns the picked way off and on.
   await page.locator('#fm-way').uncheck();

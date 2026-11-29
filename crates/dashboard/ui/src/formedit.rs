@@ -281,7 +281,7 @@ pub fn FormEditor(
             "review" => view! { <Review d dc set_kind /> }.into_any(),
             "advanced" => view! { <Advanced d dc data msg /> }.into_any(),
             "responses" => view! { <crate::formresp::Responses guild=g2.clone() id=id.get_untracked().unwrap_or(0) kind=Signal::derive(move || d.with(|v| s(&v["kind"]))) dc /> }.into_any(),
-            _ => view! { <Questions d limits=Signal::derive(move || data.with(|v| v.as_ref().map_or(Value::Null, |v| v["limits"].clone()))) /> }.into_any(),
+            _ => view! { <Questions d guild=g2.clone() limits=Signal::derive(move || data.with(|v| v.as_ref().map_or(Value::Null, |v| v["limits"].clone()))) /> }.into_any(),
         }}
         <Toast msg />
     }
@@ -385,7 +385,7 @@ fn Advanced(
 
 /// The ways to answer, the questions and the preview.
 #[component]
-fn Questions(d: RwSignal<Value>, limits: Signal<Value>) -> impl IntoView {
+fn Questions(d: RwSignal<Value>, guild: String, limits: Signal<Value>) -> impl IntoView {
     let ids = Memo::new(move |_| d.with(|v| qs(v).iter().map(|q| s(&q["id"])).collect::<Vec<_>>()));
     let (drag, over) = (RwSignal::new(None::<usize>), RwSignal::new(None::<usize>));
     let open = RwSignal::new(String::new());
@@ -426,6 +426,7 @@ fn Questions(d: RwSignal<Value>, limits: Signal<Value>) -> impl IntoView {
         })
     };
     let pv = RwSignal::new("web");
+    let gm = StoredValue::new(guild.clone());
     let way = move |key: &'static str,
                     label: &'static str,
                     line: Signal<String>,
@@ -467,7 +468,9 @@ fn Questions(d: RwSignal<Value>, limits: Signal<Value>) -> impl IntoView {
                     {move || (pv.get() == "dm").then(|| view! {
                         <div class="row"><div class="tog"><label for="fm-dmembed">"Send as an embed"</label>
                             <input id="fm-dmembed" type="checkbox" class="sw" role="switch" prop:checked=move || d.with(|v| v["body"]["dm_embed"] == true)
-                                on:change=move |e| { let on = event_target_checked(&e); d.update(|v| v["body"]["dm_embed"] = json!(on)) } /></div></div>
+                                on:change=move |e| { let on = event_target_checked(&e); d.update(|v| v["body"]["dm_embed"] = json!(on)) } /></div>
+                            {move || d.with(|v| v["body"]["dm_embed"] == true).then(|| view! {
+                                <button class="ghost" on:click=move |_| { let to = format!("/{}/bot_messages/form.dm_question", gm.get_value()); crate::guard::leave(move || { let _ = web_sys::window().unwrap().location().set_hash(&to); }) }>"Edit message"</button> })}</div>
                     })}
                     <p class="muted small hint">{move || match pv.get() { "popup" => pop_line.get(), "dm" => dm_line.get(), _ => "A page with a Discord login.".to_string() }}</p>
                 </div>
@@ -495,7 +498,7 @@ fn Questions(d: RwSignal<Value>, limits: Signal<Value>) -> impl IntoView {
             <div class="fview">
                 {move || match pv.get() {
                     "popup" => view! { <PopupPreview d /> }.into_any(),
-                    "dm" => view! { <DmPreview d /> }.into_any(),
+                    "dm" => view! { <DmPreview d guild=guild.clone() /> }.into_any(),
                     _ => view! { <WebPreview d /> }.into_any(),
                 }}
             </div>
@@ -781,8 +784,37 @@ fn PopupPreview(d: RwSignal<Value>) -> impl IntoView {
 }
 
 #[component]
-fn DmPreview(d: RwSignal<Value>) -> impl IntoView {
+fn DmPreview(d: RwSignal<Value>, guild: String) -> impl IntoView {
     let at = RwSignal::new(0usize);
+    // The server's own "Form question (DM)" message for this question, drawn by the server.
+    let shown = RwSignal::new(Value::Null);
+    let turn = StoredValue::new(0u32);
+    Effect::new(move |_| {
+        let (on, name, q, p, n) = d.with(|v| {
+            let all: Vec<Value> = qs(v).into_iter().filter(|q| !is_picker(&s(&q["kind"]))).collect();
+            let p = at.get().min(all.len().saturating_sub(1));
+            let q = all.get(p).cloned().unwrap_or(Value::Null);
+            (v["body"]["dm_embed"] == true, s(&v["name"]), q, p, all.len())
+        });
+        if !on || n == 0 {
+            return;
+        }
+        let enc = |t: String| js_sys::encode_uri_component(&t).as_string().unwrap_or_default();
+        let ask = if s(&q["kind"]) == "text" { String::new() } else { s(&q["title"]) };
+        let url = format!(
+            "/api/guilds/{guild}/bot-messages/form.dm_question/shown?form_title={}&question_number={}&question_count={n}&question_title={}&question_help={}",
+            enc(name), p + 1, enc(ask), enc(s(&q["description"]))
+        );
+        let me = turn.get_value() + 1;
+        turn.set_value(me);
+        leptos::task::spawn_local(async move {
+            if let Ok(v) = api("GET", &url, None).await {
+                if turn.try_get_value() == Some(me) {
+                    shown.try_set(v["message"].clone());
+                }
+            }
+        });
+    });
     view! {
         {move || d.with(|v| {
             let all: Vec<Value> = qs(v).into_iter().filter(|q| !is_picker(&s(&q["kind"]))).collect();
@@ -801,7 +833,10 @@ fn DmPreview(d: RwSignal<Value>) -> impl IntoView {
             let ask = if k == "text" { String::new() } else { s(&q["title"]) };
             let m = if v["body"]["dm_embed"] == true {
                 let lines = [format!("Question {} of {n}", p + 1), format!("**{ask}**"), hint.clone()];
-                json!({"content": "", "embeds": [{"title": s(&v["name"]), "color": 0xE77E1B, "description": lines.iter().filter(|l| !l.is_empty()).cloned().collect::<Vec<_>>().join("\n")}], "components": comp})
+                match shown.get() {
+                    Value::Null => json!({"content": "", "embeds": [{"title": s(&v["name"]), "color": 0xE77E1B, "description": lines.iter().filter(|l| !l.is_empty()).cloned().collect::<Vec<_>>().join("\n")}], "components": comp}),
+                    mut m => { m["components"] = comp; m }
+                }
             } else {
                 json!({"content": format!("**{}**\nQuestion {} of {n}\n{ask}{}", s(&v["name"]), p + 1,
                     if hint.is_empty() { String::new() } else { format!("\n{hint}") }), "components": comp})
