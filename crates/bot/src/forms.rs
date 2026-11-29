@@ -377,7 +377,17 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!(?e, %gid, "a form button failed");
-            Some(tell(app, gid, OOPS).await)
+            // A database pool with no free connection is a burst, not a fault.
+            let busy = e.chain().any(|c| {
+                c.downcast_ref::<sqlx::Error>()
+                    .is_some_and(|s| matches!(s, sqlx::Error::PoolTimedOut))
+            });
+            let text = if busy {
+                NotSent::Busy.text()
+            } else {
+                OOPS.to_string()
+            };
+            Some(tell(app, gid, &text).await)
         }
     };
     if let Some(r) = out {
@@ -612,6 +622,10 @@ async fn send_page(
             )
         }
         Err(NotSent::Bad(why)) => return fix_page(app, who, form, pages.len() - 1, &d, &why).await,
+        // No turn in time: the answers are kept and the button opens the last page again.
+        Err(NotSent::Busy) => {
+            return fix_page(app, who, form, pages.len() - 1, &d, &NotSent::Busy.text()).await
+        }
         Err(e) => {
             if matches!(e, NotSent::Changed | NotSent::Gone) {
                 store::drop_draft(&app.pool, form, user).await?;
