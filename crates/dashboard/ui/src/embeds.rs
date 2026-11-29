@@ -369,8 +369,10 @@ fn serialize(el: &web_sys::Element) -> String {
             let _ = e.insert_adjacent_text("afterbegin", "\n");
         }
     });
+    // A browser types a space next to a chip or a collapsed mark as a no-break space; the text is a plain space.
     c.text_content()
         .unwrap_or_default()
+        .replace('\u{a0}', " ")
         .trim_end_matches('\n')
         .to_string()
 }
