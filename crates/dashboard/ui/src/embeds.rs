@@ -183,6 +183,35 @@ pub(crate) fn exec(cmd: &str, v: &str) {
 }
 
 /// The focused text box of the message that renders markdown (`data-md`).
+/// Draws the box as its text says now, keeping the selection (not only the caret) where it was.
+fn draw_now(e: &web_sys::Element) {
+    let html = chips_md(&serialize(e));
+    if same_html(&e.inner_html(), &html) {
+        return;
+    }
+    let (a, f) = match window().get_selection().ok().flatten() {
+        Some(sel) => (
+            sel.anchor_node().and_then(|n| pos_at(e, &n, sel.anchor_offset())),
+            sel.focus_node().and_then(|n| pos_at(e, &n, sel.focus_offset())),
+        ),
+        None => (None, None),
+    };
+    e.set_inner_html(&html);
+    // The same direction too: a shift-arrow after the draw goes on from the end the person moves.
+    if let (Some(a), Some(f), Some(sel)) = (a, f, window().get_selection().ok().flatten()) {
+        let ((n, o), (m, q)) = (place(e, a), place(e, f));
+        let _ = sel.set_base_and_extent(&n, o, &m, q);
+    }
+}
+
+/// The text box with the focus, drawn up to date first: the draw after typing waits for the next
+/// frame, and a format key that came before it would meet a box that is not drawn yet.
+fn live_box() -> Option<web_sys::HtmlElement> {
+    let b = md_box()?;
+    draw_now(&b);
+    Some(b)
+}
+
 fn md_box() -> Option<web_sys::HtmlElement> {
     document()
         .active_element()
@@ -210,7 +239,7 @@ fn tip(name: &str, key: &str, shift: bool) -> String {
 /// the edges stay outside, as Discord needs. With no selection: puts in the pair, the caret
 /// between the marks.
 fn wrap_sel(o: &str, c: &str) {
-    let (Some(root), Some(sel)) = (md_box(), window().get_selection().ok().flatten()) else {
+    let (Some(root), Some(sel)) = (live_box(), window().get_selection().ok().flatten()) else {
         return;
     };
     if sel.is_collapsed() {
@@ -260,7 +289,7 @@ fn wrap_sel(o: &str, c: &str) {
 
 /// Puts `p` at the start of the line with the cursor.
 fn line_sel(p: &str) {
-    let (Some(_), Some(sel)) = (md_box(), window().get_selection().ok().flatten()) else {
+    let (Some(_), Some(sel)) = (live_box(), window().get_selection().ok().flatten()) else {
         return;
     };
     let _ = sel.collapse_to_start();
@@ -278,7 +307,7 @@ fn selected_text(range: &web_sys::Range) -> String {
 }
 
 fn link() {
-    let (Some(el), Some(sel)) = (md_box(), window().get_selection().ok().flatten()) else {
+    let (Some(el), Some(sel)) = (live_box(), window().get_selection().ok().flatten()) else {
         return;
     };
     // The dialog takes the focus, so the selection is kept and put back before the link goes in.
@@ -667,14 +696,8 @@ fn Ed(
     // (the caret put back) after each change, but not while a keyboard is still composing a word.
     let composing = StoredValue::new(false);
     let redraw = move || {
-        let Some(e) = el.get_untracked() else { return };
-        let html = chips_md(&serialize(&e));
-        if !same_html(&e.inner_html(), &html) {
-            let at = caret_pos(&e);
-            e.set_inner_html(&html);
-            if let Some(n) = at {
-                set_caret(&e, n);
-            }
+        if let Some(e) = el.get_untracked() {
+            draw_now(&e);
         }
     };
     let input = move |_| {

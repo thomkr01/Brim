@@ -732,3 +732,6 @@ A review found five more bugs in the message editor. (1) The box compared its `i
 
 ## A click on an emoji picture left the caret outside the editor
 An emoji picture in the text box is a non-editable part. A click on it (the Giveaway message begins with one) put no caret in the box, so the box had the focus but typing went nowhere. *Avoid:* every non-editable part in a text box needs a click rule that puts the caret before or after it (`caret_by_picture`); test it by clicking the start of a line that begins with such a part, then typing.
+
+## A format key met a box that was not drawn yet
+The editor draws bold, italic and the rest in the next frame after an input (`request_animation_frame`), and that draw put back only the caret, not the whole selection. A format key (Ctrl+I, a toolbar button, the link key) that came between the text and the draw, or a draw that landed between a selection and the key, acted on a collapsed selection: `**bold**` with Italic gave `****bold**`. A person on a slow phone or a busy tab can do it; the e2e sweep did it twice on a slow runner. *Avoid:* a format action first draws the box up to date (`live_box`, which calls `draw_now`), and every draw keeps the whole selection with its direction; never wait in a test to hide it. The e2e sweep sends the key in the same moment as the text.

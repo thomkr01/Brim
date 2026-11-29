@@ -142,21 +142,26 @@ fs.mkdirSync(out, { recursive: true });
   const keepTitle = await raw();
   await title.evaluate((e) => { e.innerHTML = 'Hi <span class="vchip" data-tok="{member.display_name}" contenteditable="false">member.display_name</span>'; e.dispatchEvent(new Event('input', { bubbles: true })); });
   await title.focus();
-  await page.waitForTimeout(400); // the box draws the new text a moment after it is set
   await page.keyboard.press('Control+a');
   await title.evaluate((e) => { const dt = new DataTransfer(); dt.setData('text/plain', 'https://x.com'); e.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); });
   await title.locator('.lt [data-tok="{member.display_name}"]').waitFor({ timeout: 3000 }).catch(() => {});
   if (!(await title.locator('.lt [data-tok="{member.display_name}"]').count())) failed.push(`embeds: a link pasted over a variable lost it (${await title.evaluate((e) => e.innerHTML.slice(0, 200))})`);
-  await title.evaluate((e, v) => { e.textContent = v; e.dispatchEvent(new Event('input', { bubbles: true })); }, '**bold**');
-  await title.focus();
-  await page.waitForTimeout(400); // the box draws the new text a moment after it is set
-  await page.keyboard.press('Control+a');
-  await page.keyboard.press('Control+i');
+  // The key comes in the same moment as the text, before the box drew it (the draw waits for the next frame).
+  await title.evaluate((e) => {
+    e.focus();
+    e.textContent = '**bold**';
+    e.dispatchEvent(new Event('input', { bubbles: true }));
+    const r = document.createRange();
+    r.selectNodeContents(e);
+    const s = getSelection();
+    s.removeAllRanges();
+    s.addRange(r);
+    e.dispatchEvent(new KeyboardEvent('keydown', { key: 'i', ctrlKey: true, bubbles: true, cancelable: true }));
+  });
   if ((await raw()) !== '***bold***') failed.push(`embeds: Italic over bold lost the bold (${await raw()})`);
   // The link dialog takes the focus: an empty link slot elsewhere in the box must not move the saved selection.
   await title.evaluate((e, v) => { e.textContent = v; e.dispatchEvent(new Event('input', { bubbles: true })); }, '[](https://a.com) hello');
   await title.focus();
-  await page.waitForTimeout(400); // the box draws the slot a moment after the text is set
   await page.keyboard.press('Control+End');
   for (let i = 0; i < 5; i++) await page.keyboard.press('Shift+ArrowLeft');
   await page.keyboard.press('Control+k');
