@@ -1096,7 +1096,7 @@ fn the_review_row_has_the_buttons_the_bot_reads() {
         ["fm:a:7", "fm:d:7", "fm:t:7"]
     );
     assert_eq!(
-        ids(review_buttons(7, false, None, false).map_or(json!({"components": []}), |r| r)),
+        ids(review_buttons(7, false, None, false).unwrap_or(json!({"components": []}))),
         Vec::<String>::new()
     );
     let made = review_buttons(7, true, Some((3, Some("https://x.test"))), true).unwrap();
