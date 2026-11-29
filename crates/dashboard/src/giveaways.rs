@@ -26,6 +26,7 @@ pub fn routes() -> Router<AppState> {
     let g = "/api/guilds/{guild}/giveaways";
     Router::new()
         .route(g, get(list).post(start))
+        .route(&format!("{g}/ended"), get(ended))
         .route(&format!("{g}/{{id}}"), post(edit))
         .route(&format!("{g}/{{id}}/end"), post(end))
         .route(&format!("{g}/{{id}}/cancel"), post(cancel))
@@ -471,6 +472,42 @@ async fn channel(
     )
     .await?;
     Ok(Json(json!({"ok": true})))
+}
+
+/// Giveaways per "Show older" page.
+const OLDER_PAGE: i64 = 25;
+
+#[derive(Deserialize)]
+struct Older {
+    #[serde(default)]
+    skip: i64,
+}
+
+/// The next page of ended and cancelled giveaways after the ones the page shows ("Show older").
+async fn ended(
+    State(st): State<AppState>,
+    s: Sess,
+    Path(guild): Path<i64>,
+    Query(p): Query<Older>,
+) -> Res {
+    staff(&st, &s, guild).await?;
+    let mut rows = store::list_ended(
+        &st.db,
+        guild,
+        p.skip.clamp(0, store::KEEP_ENDED),
+        OLDER_PAGE + 1,
+    )
+    .await?;
+    let more = rows.len() as i64 > OLDER_PAGE;
+    rows.truncate(OLDER_PAGE as usize);
+    let ids: Vec<i64> = rows.iter().map(|g| g.id).collect();
+    let counts = store::entry_counts(&st.db, guild, &ids).await?;
+    let claims = store::claims(&st.db, guild, &ids).await?;
+    let n = |id| counts.iter().find(|c| c.0 == id).map_or(0, |c| c.1);
+    Ok(Json(json!({
+        "giveaways": rows.iter().map(|g| row_with(g, n(g.id), &claims)).collect::<Vec<_>>(),
+        "more": more,
+    })))
 }
 
 #[derive(Deserialize)]

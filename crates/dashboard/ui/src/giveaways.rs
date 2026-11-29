@@ -91,6 +91,9 @@ pub fn Giveaways(guild: String) -> impl IntoView {
     let length = RwSignal::new(String::from("1d"));
     // The giveaway whose entrants are open, with the page.
     let people = RwSignal::new(None::<(i64, i64, Value)>);
+    // Ended giveaways past the first page ("Show older"), and whether more are kept.
+    let older = RwSignal::new(Vec::<Value>::new());
+    let more = RwSignal::new(false);
     let load = move || {
         spawn_local(async move {
             let r = api("GET", &base(), None).await;
@@ -106,6 +109,9 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                     }
                     learn_names(g.get_value(), ids, names);
                     failed.set(None);
+                    let ended = v["giveaways"].as_array().map_or(0, |a| a.iter().filter(|x| x["status"] != "running").count());
+                    more.set(ended >= 25);
+                    older.set(vec![]);
                     data.set(Some(v))
                 }
                 Err(e) => failed.set(Some(e)),
@@ -571,6 +577,32 @@ pub fn Giveaways(guild: String) -> impl IntoView {
             </li>
         }
     };
+    // "Show older": the next 25 ended giveaways after the ones shown, added below the Ended list.
+    let show_older = move || {
+        let shown = data.get_untracked().map_or(0, |v| v["giveaways"].as_array().map_or(0, |a| a.iter().filter(|x| x["status"] != "running").count()));
+        let skip = shown + older.get_untracked().len();
+        busy.set(true);
+        spawn_local(async move {
+            let r = api("GET", &format!("{}/ended?skip={skip}", base()), None).await;
+            busy.set(false);
+            if data.is_disposed() {
+                return;
+            }
+            match r {
+                Ok(v) => {
+                    let mut ids: Vec<String> = vec![];
+                    for x in v["giveaways"].as_array().into_iter().flatten() {
+                        ids.extend(crate::form::strs(&x["winner_ids"]));
+                        ids.extend([s(&x["host"]), s(&x["sponsor"])]);
+                    }
+                    learn_names(g.get_value(), ids, names);
+                    older.update(|o| o.extend(v["giveaways"].as_array().cloned().unwrap_or_default()));
+                    more.set(v["more"] == true);
+                }
+                Err(e) => msg.err(e),
+            }
+        })
+    };
     let list = move || {
         if let Some(e) = failed.get() {
             return view! { <p class="err">{e}</p> }.into_any();
@@ -580,8 +612,9 @@ pub fn Giveaways(guild: String) -> impl IntoView {
         };
         dc.track();
         let all = v["giveaways"].as_array().cloned().unwrap_or_default();
-        let (run, done): (Vec<Value>, Vec<Value>) =
+        let (run, mut done): (Vec<Value>, Vec<Value>) =
             all.into_iter().partition(|x| x["status"] == "running");
+        done.extend(older.get());
         let on = v["on"] == true;
         view! {
             <div class="row"><h2>"Running"</h2><span class="sp"></span>
@@ -589,6 +622,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
             {if run.is_empty() { view! { <p class="muted">"No giveaway is running."</p> }.into_any() } else { view! { <ul class="stack">{run.into_iter().map(row_view).collect_view()}</ul> }.into_any() }}
             <h2>"Ended"</h2>
             {if done.is_empty() { view! { <p class="muted">"No ended giveaways yet."</p> }.into_any() } else { view! { <ul class="stack">{done.into_iter().map(row_view).collect_view()}</ul> }.into_any() }}
+            {move || more.get().then(|| view! { <div class="row"><button class="ghost" disabled=move || busy.get() on:click=move |_| show_older()>"Show older"</button></div> })}
             <plans::Lists data chan busy on_new=Callback::new(move |_| new_plan()) on_use=Callback::new(copy_into_form)
                 on_edit=Callback::new(edit_saved) on_delete=Callback::new(delete_saved) />
         }.into_any()

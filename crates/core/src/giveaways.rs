@@ -608,6 +608,19 @@ pub async fn list(pool: &PgPool, guild: i64, ended: i64) -> Result<Vec<Giveaway>
     .await?)
 }
 
+/// The ended and cancelled giveaways after the first `skip`, newest first (for "Show older").
+pub async fn list_ended(pool: &PgPool, guild: i64, skip: i64, limit: i64) -> Result<Vec<Giveaway>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLS} FROM giveaways WHERE guild_id = $1 AND status <> 'running'
+         ORDER BY ended_at DESC NULLS LAST, id DESC OFFSET $2 LIMIT $3"
+    )))
+    .bind(guild)
+    .bind(skip)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?)
+}
+
 /// What an Enter press did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Entered {
@@ -879,8 +892,47 @@ pub async fn save_draw(
         let payload = serde_json::json!({ "id": id, "draws": draws, "user": u });
         crate::jobs::enqueue(&mut *tx, guild, DM_JOB, payload, now).await?;
     }
+    prune_ended(&mut tx, guild).await?;
     tx.commit().await?;
     Ok(true)
+}
+
+/// Ended and cancelled giveaways kept per server; the oldest go when a new one ends or is cancelled.
+pub const KEEP_ENDED: i64 = 100;
+
+/// Deletes the oldest ended or cancelled giveaways of a server above `KEEP_ENDED`, with their
+/// entries and claims (cascade). A giveaway stays while it still has a job waiting (a winner
+/// role, a thread, a claim, a post), an unclaimed place whose claim time runs, or a draw not yet
+/// saved, so no removal or claim is lost. Stats do not count giveaways, so they keep their counts.
+pub async fn prune_ended(conn: &mut sqlx::PgConnection, guild: i64) -> Result<u64> {
+    let (total,): (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM giveaways WHERE guild_id = $1 AND status <> 'running'",
+    )
+    .bind(guild)
+    .fetch_one(&mut *conn)
+    .await?;
+    let over = total - KEEP_ENDED;
+    if over <= 0 {
+        return Ok(0);
+    }
+    Ok(sqlx::query(
+        "DELETE FROM giveaways WHERE id IN (
+           SELECT g.id FROM giveaways g
+           WHERE g.guild_id = $1 AND g.status <> 'running'
+             AND NOT (g.status = 'ended' AND g.draws = 0)
+             AND NOT EXISTS (SELECT 1 FROM giveaway_claims c
+                             WHERE c.giveaway_id = g.id AND c.claimed_at IS NULL AND c.deadline > now())
+             AND NOT EXISTS (SELECT 1 FROM scheduled_jobs j
+                             WHERE j.guild_id = g.guild_id AND LEFT(j.kind, 9) = 'giveaway_'
+                               AND j.payload->>'id' = g.id::text)
+           ORDER BY g.ended_at ASC NULLS FIRST, g.id ASC
+           LIMIT $2)",
+    )
+    .bind(guild)
+    .bind(over)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected())
 }
 
 /// The job that redraws one place when its claim time ran out.
@@ -1135,6 +1187,7 @@ pub async fn cancel(pool: &PgPool, guild: i64, id: i64) -> Result<bool> {
     // Not while a draw runs (status is `ended` then): a failed draw needs its job to retry.
     if n == 1 {
         drop_jobs(&mut tx, guild, id).await?;
+        prune_ended(&mut tx, guild).await?;
     }
     tx.commit().await?;
     Ok(n == 1)
@@ -1911,6 +1964,67 @@ mod tests {
             .await
             .unwrap();
         }
+    }
+
+    /// Over `KEEP_ENDED` the oldest ended giveaway goes, but not one with a claim still running or
+    /// a job waiting; a running giveaway never goes.
+    #[tokio::test]
+    async fn prune_removes_the_oldest_that_nothing_still_needs() {
+        let Some((pool, gid)) = db(9).await else {
+            return;
+        };
+        clean(&pool, gid).await;
+        sqlx::query(
+            "INSERT INTO giveaways (guild_id, channel_id, prize, created_by, winners, status, ends_at, ended_at)
+             SELECT $1, 2, 'p', 1, 1, 'cancelled', now(), now() - make_interval(mins => n::int)
+             FROM generate_series(1, $2) n",
+        )
+        .bind(gid)
+        .bind(KEEP_ENDED + 2)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO giveaways (guild_id, channel_id, prize, created_by, winners, ends_at) VALUES ($1, 2, 'run', 1, 1, now())")
+            .bind(gid)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let oldest: Vec<i64> = sqlx::query_scalar("SELECT id FROM giveaways WHERE guild_id = $1 AND status <> 'running' ORDER BY ended_at ASC, id ASC LIMIT 2")
+            .bind(gid)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        // The oldest has a claim time still running; the second has a job waiting.
+        sqlx::query("INSERT INTO giveaway_claims (giveaway_id, guild_id, place, user_id, deadline) VALUES ($1, $2, 1, 5, now() + interval '1 day')")
+            .bind(oldest[0])
+            .bind(gid)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at) VALUES ($1, 'giveaway_dm', $2, now())")
+            .bind(gid)
+            .bind(serde_json::json!({"id": oldest[1]}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        assert_eq!(prune_ended(&mut conn, gid).await.unwrap(), 2);
+        drop(conn);
+        let (kept,): (i64,) = sqlx::query_as(
+            "SELECT count(*) FROM giveaways WHERE guild_id = $1 AND status <> 'running'",
+        )
+        .bind(gid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(kept, KEEP_ENDED);
+        let left: Vec<i64> = sqlx::query_scalar("SELECT id FROM giveaways WHERE guild_id = $1 AND status <> 'running' ORDER BY ended_at ASC, id ASC LIMIT 2")
+            .bind(gid)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, oldest, "the protected giveaways stay");
+        clean(&pool, gid).await;
     }
 
     /// A pause refuses entries and every draw; the resume moves the end and its job later by the
