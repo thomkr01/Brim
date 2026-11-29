@@ -303,10 +303,14 @@ async fn send(
         seen,
         started_at: None,
     };
-    // A send turned away for a moment tries again, as the member does. The tests share the send
-    // slots, so the load test can turn another test's send away too.
+    submit_again(pool, &s).await
+}
+
+/// A send turned away for a moment tries again, as the member does. The tests share the send
+/// slots, so the load test can turn another test's send away too.
+async fn submit_again(pool: &PgPool, s: &Submission<'_>) -> Result<Sent, NotSent> {
     loop {
-        match submit(pool, &s).await.unwrap() {
+        match submit(pool, s).await.unwrap() {
             Err(NotSent::Busy) => {
                 TURNED_AWAY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
@@ -450,7 +454,7 @@ async fn submit_follows_the_answering_rules() {
         seen: &h,
         started_at: None,
     };
-    assert_eq!(submit(&pool, &dm).await.unwrap(), Err(NotSent::WayOff));
+    assert_eq!(submit_again(&pool, &dm).await, Err(NotSent::WayOff));
 
     // Closed, and closed until it opens.
     s.open = false;
