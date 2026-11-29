@@ -463,7 +463,8 @@ struct Report<'a> {
 /// Auto Setup's result, one entry per step the setup page lists (owner decision 2026-11-17: simple, and
 /// a step that needs him says what happened and what to do): `{"step", "ok", "note"}`.
 fn steps(r: &Report) -> Value {
-    let manage = "Discord refused or was limiting requests. Wait a minute, then run Auto Setup again.";
+    let manage =
+        "Discord refused or was limiting requests. Wait a minute, then run Auto Setup again.";
     let quarantine = match r.quarantine_failed {
         Some(0) => None,
         Some(n) => Some(format!(
