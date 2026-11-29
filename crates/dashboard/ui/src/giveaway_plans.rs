@@ -116,16 +116,9 @@ pub fn Lists(
     };
     let template_row = move |t: Value| {
         let (t1, t2, t3) = (t.clone(), t.clone(), t.clone());
-        view! {
-            <li class="card">
-                <div class="row"><b>{s(&t["name"])}</b><span class="sp"></span></div>
-                <div class="muted small">{format!("{} · {} winner{}", s(&t["prize"]), t["winners"], if t["winners"] == 1 { "" } else { "s" })}</div>
-                <div class="row"><span class="sp"></span>
-                    <button disabled=move || busy.get() on:click=move |_| on_use.run(t1.clone())>"Use"</button>
-                    <button class="ghost" disabled=move || busy.get() on:click=move |_| on_edit.run(t2.clone())>"Edit"</button>
-                    <button class="danger" aria-label="delete this template" disabled=move || busy.get() on:click=move |_| on_delete.run(t3.clone())>"Delete"</button></div>
-            </li>
-        }
+        let line = format!("{} · {} winner{}", s(&t["prize"]), t["winners"], if t["winners"] == 1 { "" } else { "s" });
+        view! { <TemplateCard name=s(&t["name"]) line busy on_use=Callback::new(move |_| on_use.run(t1.clone()))
+            on_edit=Callback::new(move |_| on_edit.run(t2.clone())) on_delete=Callback::new(move |_| on_delete.run(t3.clone())) /> }
     };
     view! {
         <div class="row"><h2>"Plans"</h2><span class="sp"></span>
@@ -135,5 +128,28 @@ pub fn Lists(
         <h2>"Templates"</h2>
         <p class="muted small">"A template keeps the settings of a giveaway. Start a giveaway, then press Save as template."</p>
         {move || { let l = list("templates"); if l.is_empty() { view! { <p class="muted">"No templates yet."</p> }.into_any() } else { view! { <ul class="stack">{l.into_iter().map(template_row).collect_view()}</ul> }.into_any() } }}
+    }
+}
+
+/// One saved template in a list: its name, a line about it, and Use, Edit and Delete. Giveaway
+/// templates and form templates are the same part.
+#[component]
+pub fn TemplateCard(
+    name: String,
+    line: String,
+    busy: RwSignal<bool>,
+    on_use: Callback<()>,
+    #[prop(optional)] on_edit: Option<Callback<()>>,
+    on_delete: Callback<()>,
+) -> impl IntoView {
+    view! {
+        <li class="card">
+            <div class="row"><b>{name}</b><span class="sp"></span></div>
+            <div class="muted small">{line}</div>
+            <div class="row"><span class="sp"></span>
+                <button disabled=move || busy.get() on:click=move |_| on_use.run(())>"Use"</button>
+                {on_edit.map(|e| view! { <button class="ghost" disabled=move || busy.get() on:click=move |_| e.run(())>"Edit"</button> })}
+                <button class="danger" aria-label="delete this template" disabled=move || busy.get() on:click=move |_| on_delete.run(())>"Delete"</button></div>
+        </li>
     }
 }

@@ -12,6 +12,9 @@ mod discord;
 mod histdiff;
 mod embeds;
 mod form;
+mod formedit;
+mod formresp;
+mod forms;
 mod giveaway_plans;
 mod giveaways;
 mod guard;
@@ -127,7 +130,7 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "Messages",
-        &[("embeds", "Custom messages"), ("bot_messages", "Default messages"), ("feeds", "Feeds"), ("giveaways", "Giveaways")],
+        &[("embeds", "Custom messages"), ("bot_messages", "Default messages"), ("feeds", "Feeds"), ("giveaways", "Giveaways"), ("forms", "Forms")],
     ),
     (
         "Tools",
@@ -181,6 +184,7 @@ fn page_icon(p: &str) -> &'static str {
         "bot_messages" => "message",
         "feeds" => "notifications_feed",
         "giveaways" => "trophy",
+        "forms" => "page",
         "rescue" => "rescue_key",
         "bot_profile" => "bot",
         "spam_text" => "chat_shield",
@@ -1115,6 +1119,7 @@ fn page_body(g: &String, p: &str, rest: &[String], tab: Signal<String>, sub: Sig
         ("bot_messages", _) => view! { <botmsgs::BotMessages guild=g.clone() open_key=rest.first().cloned().unwrap_or_default() from_tickets=rest.get(1).is_some_and(|r| r == "from-tickets") /> }.into_any(),
         ("feeds", _) => view! { <feeds::Feeds guild=g.clone() /> }.into_any(),
         ("giveaways", _) => view! { <giveaways::Giveaways guild=g.clone() /> }.into_any(),
+        ("forms", _) => view! { <forms::Forms guild=g.clone() /> }.into_any(),
         ("history", _) => view! { <History guild=g.clone() /> }.into_any(),
         ("overview", _) => view! { <Score guild=g.clone() /> }.into_any(),
         ("wizard", _) => view! { <Wizard guild=g.clone() /> }.into_any(),

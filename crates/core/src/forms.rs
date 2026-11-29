@@ -13,6 +13,10 @@ use sqlx::{
 };
 
 use crate::giveaways::{refusal, Facts, Refusal, Req};
+use twilight_model::id::{marker::ChannelMarker, Id};
+
+mod staff;
+pub use staff::*;
 
 /// Forms per server (abuse limit).
 pub const MAX_FORMS: i64 = 50;
@@ -407,6 +411,8 @@ pub struct Body {
     pub cooldown_secs: u32,
     /// Only with "only collect": no user ID is stored, only a keyed hash.
     pub anonymous: bool,
+    /// Where Brim posts each response for staff.
+    pub review_channel: Option<Id<ChannelMarker>>,
 }
 
 impl Body {
@@ -887,9 +893,10 @@ async fn submit_in(
     let editable = |st: &str| st == "open";
     let sent = match last {
         Some((id, number, status, _)) if body.edit && editable(&status) => {
-            sqlx::query(
+            // Staff may decide at this moment: a decided response keeps the answers they read.
+            let done = sqlx::query(
                 "UPDATE form_responses SET answers = $2, via = $3, started_at = $4, submitted_at = now()
-                 WHERE id = $1",
+                 WHERE id = $1 AND status = 'open'",
             )
             .bind(id)
             .bind(Json(&answers))
@@ -897,6 +904,9 @@ async fn submit_in(
             .bind(s.started_at)
             .execute(&mut *tx)
             .await?;
+            if done.rows_affected() == 0 {
+                return Ok(Err(NotSent::Already));
+            }
             Sent::Edited { id, number }
         }
         last => {

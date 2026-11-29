@@ -1,0 +1,240 @@
+//! What the dashboard's Forms page reads and writes beside the form itself: the list with the
+//! open responses, one page of responses, accept and deny, templates and delete.
+use super::*;
+
+/// Saved form setups per server (abuse limit).
+pub const MAX_TEMPLATES: i64 = 50;
+/// The reason staff give with a decision.
+pub const MAX_REASON: usize = 500;
+/// Responses on one page of the dashboard.
+pub const PAGE: i64 = 25;
+
+/// A form and the number of its responses that wait for a decision.
+#[derive(Clone, Debug, sqlx::FromRow, Serialize)]
+pub struct Row {
+    #[sqlx(flatten)]
+    #[serde(flatten)]
+    pub form: Form,
+    pub waiting: i64,
+}
+
+impl Form {
+    /// The form as the dashboard saves it, so a small change is a change of this value.
+    pub fn setup(&self) -> Setup {
+        Setup {
+            kind: if self.kind == "application" {
+                Kind::Application
+            } else {
+                Kind::Form
+            },
+            name: self.name.clone(),
+            description: self.description.clone(),
+            // A form that opens later is closed until then, but staff still mean it to accept.
+            open: self.open || self.opens_at.is_some_and(|t| t > Utc::now()),
+            body: self.body.0.clone(),
+            opens_at: self.opens_at,
+            closes_at: self.closes_at,
+        }
+    }
+}
+
+/// Every form of the server with its waiting responses (at most [`MAX_FORMS`] rows).
+pub async fn list(pool: &PgPool, guild: i64) -> Result<Vec<Row>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLS}, (SELECT count(*) FROM form_responses r
+            WHERE r.form_id = forms.id AND r.status = 'open') AS waiting
+         FROM forms WHERE guild_id = $1 ORDER BY id"
+    )))
+    .bind(guild)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Deletes a form with its responses and drafts. False: no such form in this server.
+pub async fn delete(pool: &PgPool, guild: i64, id: i64) -> Result<bool> {
+    let r = sqlx::query("DELETE FROM forms WHERE id = $1 AND guild_id = $2")
+        .bind(id)
+        .bind(guild)
+        .execute(pool)
+        .await?;
+    Ok(r.rows_affected() > 0)
+}
+
+/// One response as staff read it. `user_id` is NULL on an anonymous form.
+#[derive(Clone, Debug, sqlx::FromRow, Serialize)]
+pub struct Response {
+    pub id: i64,
+    pub number: i32,
+    pub user_id: Option<i64>,
+    pub status: String,
+    pub answers: Value,
+    pub via: String,
+    pub submitted_at: DateTime<Utc>,
+    pub decided_by: Option<i64>,
+    pub decided_at: Option<DateTime<Utc>>,
+    pub reason: Option<String>,
+}
+
+/// One page of responses, newest first, and the number of all that match. `status`: only these.
+pub async fn responses(
+    pool: &PgPool,
+    guild: i64,
+    form: i64,
+    status: Option<&str>,
+    page: i64,
+) -> Result<(Vec<Response>, i64)> {
+    let rows = sqlx::query_as(
+        "SELECT id, number, user_id, status, answers, via, submitted_at, decided_by, decided_at, reason
+         FROM form_responses WHERE form_id = $1 AND guild_id = $2 AND ($3::text IS NULL OR status = $3)
+         ORDER BY number DESC LIMIT $4 OFFSET $5",
+    )
+    .bind(form)
+    .bind(guild)
+    .bind(status)
+    .bind(PAGE)
+    .bind(page.max(0).saturating_mul(PAGE))
+    .fetch_all(pool)
+    .await?;
+    let total = sqlx::query_scalar(
+        "SELECT count(*) FROM form_responses
+         WHERE form_id = $1 AND guild_id = $2 AND ($3::text IS NULL OR status = $3)",
+    )
+    .bind(form)
+    .bind(guild)
+    .bind(status)
+    .fetch_one(pool)
+    .await?;
+    Ok((rows, total))
+}
+
+/// Accepts or denies an open response of an application. A reviewer cannot decide their own.
+pub async fn decide(
+    pool: &PgPool,
+    guild: i64,
+    form: i64,
+    id: i64,
+    by: i64,
+    accept: bool,
+    reason: &str,
+) -> Result<Result<(), String>> {
+    let reason = reason.trim();
+    if long(reason, MAX_REASON) {
+        return Ok(Err(format!(
+            "The reason is longer than {MAX_REASON} characters."
+        )));
+    }
+    let row: Option<(String, String, Option<i64>)> = sqlx::query_as(
+        "SELECT f.kind, r.status, r.user_id FROM form_responses r JOIN forms f ON f.id = r.form_id
+         WHERE r.id = $1 AND r.form_id = $2 AND r.guild_id = $3",
+    )
+    .bind(id)
+    .bind(form)
+    .bind(guild)
+    .fetch_optional(pool)
+    .await?;
+    let Some((kind, status, user)) = row else {
+        return Ok(Err("This response does not exist anymore.".into()));
+    };
+    if kind != Kind::Application.as_str() {
+        return Ok(Err("Only applications are accepted or denied.".into()));
+    }
+    if user == Some(by) {
+        return Ok(Err("You cannot decide your own response.".into()));
+    }
+    if status != "open" {
+        return Ok(Err("This response was decided already.".into()));
+    }
+    // The status is checked again here: two reviewers can press at once, and the first one wins.
+    let done = sqlx::query(
+        "UPDATE form_responses SET status = $2, decided_by = $3, decided_at = now(),
+           reason = NULLIF($4, '') WHERE id = $1 AND status = 'open'",
+    )
+    .bind(id)
+    .bind(if accept { "accepted" } else { "denied" })
+    .bind(by)
+    .bind(reason)
+    .execute(pool)
+    .await?;
+    Ok(if done.rows_affected() > 0 {
+        Ok(())
+    } else {
+        Err("This response was decided already.".into())
+    })
+}
+
+/// What a template keeps: the form without its name and times.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Template {
+    pub kind: Kind,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub body: Body,
+}
+
+#[derive(Clone, Debug, sqlx::FromRow, Serialize)]
+pub struct TemplateRow {
+    pub id: i64,
+    pub name: String,
+    pub body: Json<Template>,
+}
+
+pub async fn templates(pool: &PgPool, guild: i64) -> Result<Vec<TemplateRow>> {
+    Ok(
+        sqlx::query_as("SELECT id, name, body FROM form_templates WHERE guild_id = $1 ORDER BY id")
+            .bind(guild)
+            .fetch_all(pool)
+            .await?,
+    )
+}
+
+/// Saves the setup as a template named like the setup, or says which limit it breaks.
+pub async fn save_template(
+    pool: &PgPool,
+    guild: i64,
+    by: i64,
+    s: &Setup,
+) -> Result<Result<i64, String>> {
+    if let Some(p) = s.problem(Utc::now()) {
+        return Ok(Err(p));
+    }
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('form_templates:' || $1::text, 0))")
+        .bind(guild)
+        .execute(&mut *tx)
+        .await?;
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM form_templates WHERE guild_id = $1")
+        .bind(guild)
+        .fetch_one(&mut *tx)
+        .await?;
+    if n >= MAX_TEMPLATES {
+        return Ok(Err(format!(
+            "This server has {n} templates. The limit is {MAX_TEMPLATES}."
+        )));
+    }
+    let t = Template {
+        kind: s.kind,
+        description: s.description.clone(),
+        body: s.body.clone(),
+    };
+    let id = sqlx::query_scalar(
+        "INSERT INTO form_templates (guild_id, name, body, created_by) VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(guild)
+    .bind(s.name.trim())
+    .bind(Json(&t))
+    .bind(by)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Ok(id))
+}
+
+pub async fn delete_template(pool: &PgPool, guild: i64, id: i64) -> Result<bool> {
+    let r = sqlx::query("DELETE FROM form_templates WHERE id = $1 AND guild_id = $2")
+        .bind(id)
+        .bind(guild)
+        .execute(pool)
+        .await?;
+    Ok(r.rows_affected() > 0)
+}

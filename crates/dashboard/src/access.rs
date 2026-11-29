@@ -112,6 +112,7 @@ pub const PAGES: &[&str] = &[
     "bot_profile",
     "rescue",
     "giveaways",
+    "forms",
 ];
 
 /// Mirrors the checks of the routes each page calls (`api::staff`, `require`, `write_bar`).
@@ -133,8 +134,10 @@ pub fn page(page: &str, l: Level, perms: &[String]) -> PageAccess {
         "appeal_list" | "appeal_blacklist" if has(&["appeals"]) => Full,
         // The list and every action need Manage Giveaways (`giveaways::staff`).
         "giveaways" if has(&["giveaways"]) => Full,
+        // The list and every action need Manage Forms (`forms::staff`).
+        "forms" if has(&["forms"]) => Full,
         "cases" | "raid_log" | "joingate_log" | "notes" | "report_list" | "report_blacklist"
-        | "appeal_list" | "appeal_blacklist" | "giveaways" => Hidden,
+        | "appeal_list" | "appeal_blacklist" | "giveaways" | "forms" => Hidden,
         "rescue" if l < Level::Owner => Hidden,
         // Owners and Extra Owners (`profile::guard`).
         "bot_profile" if l < Level::Owner => Hidden,
@@ -235,6 +238,12 @@ mod tests {
             PageAccess::Full
         );
         assert_eq!(page("giveaways", Level::Admin, &[]), PageAccess::Full);
+        assert_eq!(page("forms", Level::Editor, &[]), PageAccess::Hidden);
+        assert_eq!(
+            page("forms", Level::Viewer, &p(&["forms"])),
+            PageAccess::Full
+        );
+        assert_eq!(page("forms", Level::Admin, &[]), PageAccess::Full);
         for l in [Level::Viewer, Level::Editor, Level::Admin] {
             assert_eq!(page("mod_stats", l, &p(&["cases"])), PageAccess::Hidden);
             assert_eq!(page("mod_stats", l, &p(&["mod_stats"])), PageAccess::Full);

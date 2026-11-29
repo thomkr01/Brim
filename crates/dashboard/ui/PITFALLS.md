@@ -692,3 +692,9 @@ Home cards used the shared `Cards` columns (flex stacks, CSS columns from 2300 p
 **A switch that turns a part off showed or hid the "Not in use right now" line of each card at once (26 px), and a fixed check on the Overview took its row away at once (75 px): every card below jumped.** `Show` adds and removes in one frame.
 **Fix:** `Grow` (`common.rs`) eases the box (height, padding, margin, border) and the opacity from the place it has now to its resting place, read from the element, so the last frame is the resting frame; it closes before it removes. `eased` keeps a row that leaves at its place until it has closed. Used for the off line and the conditional fields of every settings card (`form.rs`) and the Overview check rows.
 **Check:** the jump detector (the layout-shift observer plus a frame-by-frame watch of every running animation) found these; `tests/e2e/dashboard.js` checks that a route tab click keeps its tab row.
+
+## A list inside `.stack` showed a bullet (2026-11-29)
+
+**The Giveaways lists (`<ul class="stack">` of `li.card`) had a bullet in front of each card and were pushed right by the browser's list padding.** `.stack` set only the flex layout, so a `ul` kept its default list style and padding.
+**Fix:** `.stack` has `list-style:none; margin:0; padding:0`. Found on the new Forms list, fixed for every `ul.stack` (Giveaways plans, templates and giveaways).
+**Rule:** a class that is used on a list says what the list looks like, not only how it lays out.

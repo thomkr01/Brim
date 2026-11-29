@@ -686,3 +686,158 @@ async fn ten_thousand_members_send_one_form() {
     );
     clean(&pool, gid).await;
 }
+
+/// The Forms page: the waiting count, a page of responses, accept and deny with their rules,
+/// templates with their limit, and delete.
+#[tokio::test]
+async fn the_forms_page_reads_and_decides() {
+    let Some((pool, gid)) = db(8).await else {
+        return;
+    };
+    sqlx::query("DELETE FROM form_templates WHERE guild_id = $1")
+        .bind(gid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let s = staff();
+    let id = create(&pool, gid, 9, &s).await.unwrap().unwrap();
+    let h = s.body.hash();
+    let a = staff_answers();
+    for u in 1..=3u64 {
+        let m = facts(1 << 22 | u, &[]);
+        let r = send(&pool, gid, id, &m, &a, &h).await;
+        assert!(matches!(r, Ok(Sent::New { .. })), "{r:?}");
+    }
+    let rows = list(&pool, gid).await.unwrap();
+    assert_eq!((rows.len(), rows[0].waiting), (1, 3));
+    assert_eq!(rows[0].form.setup().kind, Kind::Application);
+
+    let (page, total) = responses(&pool, gid, id, None, 0).await.unwrap();
+    assert_eq!(
+        (total, page.len(), page[0].number),
+        (3, 3, 3),
+        "newest first"
+    );
+    let (none, n) = responses(&pool, gid, id, Some("denied"), 0).await.unwrap();
+    assert_eq!((none.len(), n), (0, 0));
+    assert_eq!(responses(&pool, gid, id, None, 5).await.unwrap().0.len(), 0);
+
+    let (first, second) = (page[2].id, page[1].id);
+    let own = (1 << 22 | 2) as i64;
+    assert!(decide(&pool, gid, id, second, own, true, "")
+        .await
+        .unwrap()
+        .unwrap_err()
+        .contains("your own"));
+    assert!(
+        decide(&pool, gid, id, first, 77, true, &"x".repeat(MAX_REASON + 1))
+            .await
+            .unwrap()
+            .is_err()
+    );
+    decide(&pool, gid, id, first, 77, true, "  welcome ")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(decide(&pool, gid, id, first, 78, false, "")
+        .await
+        .unwrap()
+        .unwrap_err()
+        .contains("already"));
+    assert!(decide(&pool, gid + 1, id, second, 77, false, "")
+        .await
+        .unwrap()
+        .is_err());
+    let (done, _) = responses(&pool, gid, id, Some("accepted"), 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        (done[0].reason.as_deref(), done[0].decided_by),
+        (Some("welcome"), Some(77))
+    );
+    assert_eq!(list(&pool, gid).await.unwrap()[0].waiting, 2);
+
+    // A plain form is never accepted or denied.
+    let plain = create(&pool, gid, 9, &Starter::Feedback.setup())
+        .await
+        .unwrap()
+        .unwrap();
+    let fb = Starter::Feedback.setup();
+    let r = send(
+        &pool,
+        gid,
+        plain,
+        &facts(1 << 22, &[]),
+        &map(json!({"q1": "5", "q2": "ok"})),
+        &fb.body.hash(),
+    )
+    .await;
+    assert!(matches!(r, Ok(Sent::New { .. })), "{r:?}");
+    let (rs, _) = responses(&pool, gid, plain, None, 0).await.unwrap();
+    assert_eq!(rs[0].status, "collected");
+    assert!(decide(&pool, gid, plain, rs[0].id, 77, true, "")
+        .await
+        .unwrap()
+        .unwrap_err()
+        .contains("applications"));
+
+    // Templates keep the form without its name and times, up to the limit.
+    let t = save_template(&pool, gid, 9, &s).await.unwrap().unwrap();
+    let all = templates(&pool, gid).await.unwrap();
+    assert_eq!(
+        (all.len(), all[0].id, all[0].body.kind),
+        (1, t, Kind::Application)
+    );
+    assert_eq!(all[0].body.body.questions.len(), 5);
+    let mut bad = s.clone();
+    bad.name = " ".into();
+    assert!(save_template(&pool, gid, 9, &bad).await.unwrap().is_err());
+    for i in 1..MAX_TEMPLATES {
+        let mut x = s.clone();
+        x.name = format!("t{i}");
+        save_template(&pool, gid, 9, &x).await.unwrap().unwrap();
+    }
+    assert!(save_template(&pool, gid, 9, &s)
+        .await
+        .unwrap()
+        .unwrap_err()
+        .contains("limit"));
+    assert!(!delete_template(&pool, gid + 1, t).await.unwrap());
+    assert!(delete_template(&pool, gid, t).await.unwrap());
+
+    // Delete takes the responses with it, and only in its own server.
+    assert!(!delete(&pool, gid + 1, id).await.unwrap());
+    assert!(delete(&pool, gid, id).await.unwrap());
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM form_responses WHERE form_id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    sqlx::query("DELETE FROM form_templates WHERE guild_id = $1")
+        .bind(gid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    clean(&pool, gid).await;
+}
+
+/// Saving a form that opens later keeps its opening; a decided response keeps its answers.
+#[tokio::test]
+async fn a_scheduled_form_keeps_its_opening_when_saved_again() {
+    let Some((pool, gid)) = db(9).await else {
+        return;
+    };
+    let mut s = staff();
+    s.opens_at = Some(Utc::now() + chrono::TimeDelta::days(2));
+    let id = create(&pool, gid, 9, &s).await.unwrap().unwrap();
+    let f = get(&pool, gid, id).await.unwrap().unwrap();
+    assert!(!f.open && f.opens_at.is_some());
+    let mut again = f.setup();
+    assert!(again.open, "the editor shows a scheduled form as accepting");
+    again.name = "Renamed".into();
+    update(&pool, gid, id, &again).await.unwrap().unwrap();
+    let f = get(&pool, gid, id).await.unwrap().unwrap();
+    assert!(!f.open && f.opens_at.is_some() && f.name == "Renamed");
+    clean(&pool, gid).await;
+}

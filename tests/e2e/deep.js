@@ -193,6 +193,17 @@ async function matrix(browser) {
     // The own appeal page: anyone signed in (not listed gives 400)
     ['GET', '/api/raider-appeal', () => undefined, 'none', false],
     ['POST', '/api/raider-appeal', () => ({ text: 'e2e matrix' }), 'none', false],
+    // Forms: every route needs Manage Forms (or a trusted admin and up); unknown ids give 404
+    ['GET', `${g}/forms`, () => undefined, 'viewer', false, ['forms']],
+    ['POST', `${g}/forms`, () => ({ kind: 'form', name: 'e2e matrix', body: { questions: [{ id: 'q1', kind: 'short', title: 'Why?' }] } }), 'viewer', false, ['forms']],
+    ['GET', `${g}/forms/999999`, () => undefined, 'viewer', false, ['forms']],
+    ['POST', `${g}/forms/999999`, () => ({ kind: 'form', name: 'e2e matrix', body: { questions: [{ id: 'q1', kind: 'short', title: 'Why?' }] } }), 'viewer', false, ['forms']],
+    ['POST', `${g}/forms/999999/accepting`, () => ({ open: false }), 'viewer', false, ['forms']],
+    ['GET', `${g}/forms/999999/responses`, () => undefined, 'viewer', false, ['forms']],
+    ['POST', `${g}/forms/999999/responses/1`, () => ({ accept: true, reason: '' }), 'viewer', false, ['forms']],
+    ['POST', `${g}/forms/999999/delete`, () => ({}), 'viewer', false, ['forms']],
+    ['POST', `${g}/form-templates`, () => ({ kind: 'form', name: 'e2e matrix', body: { questions: [{ id: 'q1', kind: 'short', title: 'Why?' }] } }), 'viewer', false, ['forms']],
+    ['POST', `${g}/form-templates/999999/delete`, () => ({}), 'viewer', false, ['forms']],
     // last: wipes the server's data
     ['POST', `${g}/purge`, () => ({}), 'owner', true],
   ];
@@ -222,6 +233,7 @@ async function matrix(browser) {
         if (r.s < 300 && path.endsWith('/rollback')) execSync(`psql "${db}" -q -f tests/e2e/levels.sql`);
         if (r.s < 300 && path.endsWith('/permits')) { sql('delete from trusted_admins where user_id = 999; delete from extra_owners where user_id = 999'); }
         if (r.s < 300 && path === '/api/mcp-tokens') sql('delete from mcp_tokens');
+        if (r.s < 300 && (path.endsWith('/forms') || path.endsWith('/form-templates'))) sql("delete from forms where name = 'e2e matrix'; delete from form_templates where name = 'e2e matrix'");
         if (r.s < 300 && path.endsWith('/lockdown/lock')) await call(page, 'POST', `${g}/lockdown/unlock`, {});
         if (r.s < 300 && path.endsWith('/panic/start')) await call(page, 'POST', `${g}/panic/end`, {});
       }

@@ -35,6 +35,11 @@ pub fn steps(page: &str) -> Option<&'static [&'static str]> {
             "Duplicate copies a giveaway into the Start form, and Save as template keeps its settings under a name. A plan starts a giveaway for you on a date or on repeat, and can wait until the last one has ended. Neither keeps an entry code.",
             "Change the look of each message in the Message Builder with the buttons under Messages. Members whose permit has the Manage Giveaways permit perm, and Trusted Admins and up, run giveaways here and with the giveaway command.",
         ],
+        "forms" => &[
+            "A form asks members questions. Press New form, pick Application (staff accept or deny each response), Form (Brim only collects the answers) or a ready form, then change the questions and press Save.",
+            "The preview shows the form on the website, in a Discord pop-up and in a DM. Advanced holds who can answer, how often, the open and close time, and anonymous answers.",
+            "Read the responses on the Responses tab. Members whose permit has the Manage Forms permit perm, and Trusted Admins and up, make forms and decide on responses.",
+        ],
         "feeds" => &[
             "Paste the address of a website, a YouTube channel, or a GitHub or GitLab repository, and pick the channel to post in. Brim finds a website's feed itself. The first check only remembers what is already there.",
             "A GitHub or GitLab feed gets an address and a secret to paste in the repository's webhook settings. Each event then posts at once, with the look of GitHub's own Discord webhook; pick which events post with the switches.",

@@ -13,6 +13,7 @@ mod exempt_roles;
 mod feedfollow;
 mod feedhooks;
 mod feeds;
+mod forms;
 mod giveaway_plans;
 mod giveaways;
 mod layout;
@@ -294,6 +295,7 @@ pub fn router(st: AppState, dist: &str) -> Router {
         .merge(msgtrig::routes())
         .merge(msgsticky::routes())
         .merge(feeds::routes())
+        .merge(forms::routes())
         .merge(giveaways::routes())
         .merge(giveaway_plans::routes())
         .merge(feedhooks::routes())

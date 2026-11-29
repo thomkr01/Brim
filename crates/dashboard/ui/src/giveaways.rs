@@ -18,7 +18,7 @@ pub(crate) fn now() -> i64 {
 }
 
 /// "2d 12h", "90m", "1w": seconds; `None` when a part is not a number and a unit.
-fn parse_duration(t: &str) -> Option<i64> {
+pub(crate) fn parse_duration(t: &str) -> Option<i64> {
     let mut total = 0i64;
     let mut any = false;
     for part in t.split_whitespace() {
@@ -39,7 +39,7 @@ fn parse_duration(t: &str) -> Option<i64> {
 }
 
 /// Seconds as the text the "Runs for" box reads: "2d 3h 5m".
-fn fmt_duration(secs: i64) -> String {
+pub(crate) fn fmt_duration(secs: i64) -> String {
     let (d, h, m) = (secs / 86_400, secs % 86_400 / 3600, secs % 3600 / 60);
     let t: Vec<String> = [(d, "d"), (h, "h"), (m, "m")]
         .into_iter()
@@ -55,7 +55,7 @@ fn fmt_duration(secs: i64) -> String {
 
 /// Role chips plus the shared picker, for one role list of the entry rules.
 #[component]
-fn Roles(
+pub(crate) fn Roles(
     dc: RwSignal<Value>,
     d: RwSignal<Value>,
     key: &'static str,

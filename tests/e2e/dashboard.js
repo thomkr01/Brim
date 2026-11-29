@@ -758,6 +758,65 @@ fs.mkdirSync(out, { recursive: true });
   await page.click('.modal button:text-is("Cancel")');
   psql(`delete from giveaway_plans where guild_id = ${gid}`);
   psql(`delete from giveaways where guild_id = ${gid}`);
+  // Forms: a starter opens the editor, a question is changed and added (the pop-up preview gets a
+  // second page), the form is saved, switched off, answered (a row seeded here) and the response accepted.
+  psql(`delete from forms where guild_id = ${gid}`);
+  psql(`delete from form_templates where guild_id = ${gid}`);
+  await page.goto(`${base}/#/${gid}/forms`);
+  await page.waitForSelector('text=No forms yet', { timeout: 8000 }).catch(() => failed.push('forms: no empty state'));
+  await page.locator('button.add:has-text("New form")').first().click({ timeout: 5000 }).catch(() => failed.push('forms: no New form button'));
+  await page.locator('button.big:has-text("Staff application")').click({ timeout: 5000 }).catch(() => failed.push('forms: no Staff application starter'));
+  await page.waitForSelector('#fm-name', { timeout: 5000 }).catch(() => failed.push('forms: the editor did not open'));
+  if ((await page.inputValue('#fm-name').catch(() => '')) !== 'Staff application') failed.push('forms: the starter did not fill the name');
+  if ((await page.locator('.fq').count()) !== 5) failed.push('forms: the staff starter should show 5 questions');
+  if (!(await page.locator('.fprev h2:has-text("Staff application")').count())) failed.push('forms: no website preview');
+  await page.locator('.fq').first().locator('button:text-is("Edit")').click();
+  await page.locator('.fq .fqb input[maxlength="45"]').first().waitFor({ timeout: 3000 }).catch(() => failed.push('forms: a question did not open'));
+  await page.locator('.fq .fqb input[maxlength="45"]').first().fill('Your time zone?');
+  await page.locator('.fview .tabs button:has-text("Pop-up")').click();
+  await page.locator('.fmodal h3:has-text("Staff application")').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: no pop-up preview'));
+  await page.locator('button.add:has-text("Add question")').click();
+  await page.locator('.fmodal').waitFor({ timeout: 3000 });
+  if (!(await page.locator('.fview .chip:has-text("Page 2")').count())) failed.push('forms: six questions should make two pop-up pages');
+  await page.locator('.fview .tabs button:has-text("DM")').click();
+  await page.locator('.fview .dmsg').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: no DM preview'));
+  // The new question opens by itself.
+  await page.locator('.fq').last().locator('.fqb input[maxlength="45"]').fill('Anything else?');
+  await page.screenshot({ path: `${out}/forms_editor.png` });
+  await page.click('.tabs button:text-is("Advanced")');
+  await page.fill('#fm-age', '3');
+  await page.dispatchEvent('#fm-age', 'change');
+  await page.waitForSelector('text=Advanced: 1 setting on', { timeout: 3000 }).catch(() => failed.push('forms: no Advanced summary line'));
+  await page.screenshot({ path: `${out}/forms_advanced.png` });
+  await page.click('.tabs button:text-is("Review")');
+  await page.screenshot({ path: `${out}/forms_review.png` });
+  await page.locator('button:text-is("Save")').first().click();
+  await page.waitForSelector('text=Saved.', { timeout: 5000 }).catch(() => failed.push('forms: the save was refused'));
+  if (psql(`select count(*) from forms where guild_id = ${gid} and body->'who'->>'min_age_days' = '3'`) !== '1') failed.push('forms: the saved form is not in the database');
+  await page.click('button:text-is("Save as template")');
+  await page.locator('.card.ask button:text-is("Save")').click({ timeout: 3000 });
+  await page.waitForSelector('text=Template saved.', { timeout: 5000 }).catch(() => failed.push('forms: the template was not saved'));
+  await page.click('button:has-text("← Forms")');
+  await page.waitForSelector('li.card:has-text("Staff application")', { timeout: 5000 }).catch(() => failed.push('forms: the saved form is not listed'));
+  await page.screenshot({ path: `${out}/forms_list.png` });
+  await page.locator('li.card:has-text("Staff application") input.sw').click();
+  await page.waitForTimeout(800);
+  if (psql(`select open from forms where guild_id = ${gid}`) !== 'f') failed.push('forms: the Accepting switch did not turn the form off');
+  await page.click('.tabs button:text-is("Templates")');
+  await page.waitForSelector('li.card:has-text("Staff application") button:text-is("Use")', { timeout: 3000 }).catch(() => failed.push('forms: the template is not listed'));
+  await page.click('.tabs button:text-is("Forms")');
+  psql(`insert into form_responses (form_id, guild_id, number, user_id, status, answers, via) select id, guild_id, 1, 123, 'open', jsonb_build_object('q1', 'UTC+1', 'q2', 'I like to help.'), 'web' from forms where guild_id = ${gid}; update forms set next_number = 2 where guild_id = ${gid}`);
+  await page.reload();
+  await page.locator('li.card:has-text("Staff application") button:text-is("Responses")').click({ timeout: 8000 }).catch(() => failed.push('forms: no Responses button'));
+  await page.locator('table.data tbody tr').first().click({ timeout: 5000 }).catch(() => failed.push('forms: no response row'));
+  await page.locator('.modal :text("I like to help.")').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: the response does not show its answers'));
+  await page.screenshot({ path: `${out}/forms_response.png` });
+  await page.locator('.modal button:text-is("Accept")').click();
+  await page.locator('.card.ask button:text-is("Accept")').click({ timeout: 3000 });
+  await page.waitForSelector('text=Accepted.', { timeout: 5000 }).catch(() => failed.push('forms: the response was not accepted'));
+  if (psql(`select status from form_responses where guild_id = ${gid}`) !== 'accepted') failed.push('forms: the response is not accepted in the database');
+  psql(`delete from forms where guild_id = ${gid}`);
+  psql(`delete from form_templates where guild_id = ${gid}`);
   // Leaving a page while its requests run (or fail, as while the dashboard restarts) must not read disposed signals.
   // The two modes share no state, so each runs in its own tab at the same time.
   await Promise.all(['slow', 'fail'].map(async (mode) => {
