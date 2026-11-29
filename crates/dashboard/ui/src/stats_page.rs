@@ -627,13 +627,13 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                 <div class="stat-cards">{move || items.get().into_iter().map(card).collect_view()}</div>
                 {owner.then(|| view! {
                     <Show when=move || only.get().is_empty() && top.with(|t| t["servers"].as_array().is_some_and(|s| !s.is_empty()))>
-                        <div class="card scroll"><h3>"Most active servers, last 30 days"</h3>
+                        <div class="card scroll stat-top"><h3>"Most active servers, last 30 days"</h3>
                             <table class="data stats">
                                 <thead><tr><th>"Server"</th><th>"Members"</th><th>"Actions"</th></tr></thead>
                                 <tbody>{move || top.with(|t| t["servers"].as_array().cloned().unwrap_or_default()).into_iter().map(|s| view! { <tr>
                                     <td>{s["name"].as_str().map_or_else(|| s["guild_id"].as_str().unwrap_or("").to_string(), String::from)}</td>
-                                    <td>{s["members"].as_i64().map(|m| m.to_string()).unwrap_or_default()}</td>
-                                    <td>{s["n"].as_i64().unwrap_or(0).to_string()}</td>
+                                    <td data-label="Members">{s["members"].as_i64().map(|m| m.to_string()).unwrap_or_default()}</td>
+                                    <td data-label="Actions">{s["n"].as_i64().unwrap_or(0).to_string()}</td>
                                 </tr> }).collect_view()}</tbody>
                             </table></div>
                     </Show>
