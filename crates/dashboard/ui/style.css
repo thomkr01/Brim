@@ -991,7 +991,7 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 @media (max-width:600px) { .tabs a, .tabs button { padding:var(--space-8) var(--space-4); } }
 .ed .h1 { font-size:1.5em; font-weight:700; } .ed .h2 { font-size:1.25em; font-weight:700; } .ed .h3 { font-size:1.1em; font-weight:700; } .ed .sub { font-size:.8em; color:#949ba4; }
 .ed .q { border-left:4px solid #4e5058; padding-left:var(--space-12); box-decoration-break:clone; -webkit-box-decoration-break:clone; } .ed .li::before { content:"•"; margin-right:.5em; }
-.ed .cb > .mk { height:0; vertical-align:top; } .ed .cb { background:#1e1f22; border-radius:var(--radius-row); font-family:monospace; font-size:.9em; }
+.ed .cb .mk { height:0; vertical-align:top; } .ed .cb { background:#1e1f22; border-radius:var(--radius-row); font-family:monospace; font-size:.9em; }
 .ed .vemo { display:inline-block; user-select:none; vertical-align:-.25em; } .ed .vemo .i.emo { display:inline-block; width:1.3em; height:1.3em; }
 
-.mcard.marks .ed .mk { width:auto; overflow:visible; opacity:.45; } .mcard.marks .ed .cb > .mk { height:auto; }
+.mcard.marks .ed .mk { width:auto; overflow:visible; opacity:.45; } .mcard.marks .ed .cb .mk { height:auto; } .mcard.marks .ed .cb { display:block; margin-bottom:-1lh; } .mcard.marks .ed .co, .mcard.marks .ed .cc { display:block; } .mcard.marks .ed .cc { margin-top:-1lh; }

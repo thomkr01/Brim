@@ -164,7 +164,8 @@ pub fn styled(s: &str) -> String {
         let code = &inner[lead as usize..inner.len() - trail as usize];
         let o = mark(&mut Some(&mut marks), if lead { "```\n" } else { "```" });
         let c = mark(&mut Some(&mut marks), if trail { "\n```" } else { "```" });
-        out += &format!("<span class=\"cb\">{o}{code}{c}</span>");
+        let (co, cc) = (if lead { "co" } else { "" }, if trail { "cc" } else { "" });
+        out += &format!("<span class=\"cb\"><span class=\"{co}\">{o}</span>{code}<span class=\"{cc}\">{c}</span></span>");
         rest = &rest[a + 6 + n..];
         line_start = false;
     }
