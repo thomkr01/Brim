@@ -84,6 +84,7 @@ async fn list(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
                 "waiting": r.waiting, "total": f.next_number - 1,
                 "questions": f.body.questions.len(), "ways": f.body.ways,
                 "opens_at": ts(f.opens_at), "closes_at": ts(f.closes_at),
+                "channel": f.body.channel.mode, "channel_issue": f.channel_issue,
             })
         })
         .collect();
@@ -175,6 +176,31 @@ async fn check_roles(
     Ok(())
 }
 
+/// The channel of a form: a picked one is a text channel of this server that is not one of Brim's
+/// own, and "Brim makes one" is as strong as giving roles (it makes a channel): an Owner, Extra
+/// Owner or Trusted Admin with a fresh 2FA code. Only a new choice is checked.
+async fn check_channel(
+    st: &AppState,
+    s: &Sess,
+    guild: i64,
+    new: &Setup,
+    old: Option<&Setup>,
+) -> Result<(), ApiError> {
+    let c = &new.body.channel;
+    let was = old.map(|o| &o.body.channel);
+    match (c.mode, c.id) {
+        (store::Mode::Pick, Some(id)) if was != Some(c) => {
+            crate::feeds::check_channel(st, guild, id.get() as i64).await
+        }
+        (store::Mode::Made, _) if was.map(|w| w.mode) != Some(store::Mode::Made) => {
+            api::require(st, s, guild, Level::Admin, true)
+                .await
+                .map(drop)
+        }
+        _ => Ok(()),
+    }
+}
+
 async fn create(
     State(st): State<AppState>,
     s: Sess,
@@ -184,9 +210,19 @@ async fn create(
     writer(&st, &s, guild).await?;
     check_review(&st, guild, &b, None).await?;
     check_roles(&st, &s, guild, &b, None).await?;
+    check_channel(&st, &s, guild, &b, None).await?;
     let id = store::create(&st.db, guild, s.user_id, &b)
         .await?
         .map_err(bad)?;
+    if b.body.channel.mode == store::Mode::Made {
+        audit(
+            &st,
+            &s,
+            guild,
+            format!("let Brim make a channel for the form #{id}"),
+        )
+        .await?;
+    }
     audit(
         &st,
         &s,
@@ -221,8 +257,18 @@ async fn update(
     let old = found(&st, guild, id).await?.setup();
     check_review(&st, guild, &b, Some(&old)).await?;
     check_roles(&st, &s, guild, &b, Some(&old)).await?;
+    check_channel(&st, &s, guild, &b, Some(&old)).await?;
     if !store::update(&st.db, guild, id, &b).await?.map_err(bad)? {
         return Err(ApiError::NotFound);
+    }
+    if b.body.channel.mode == store::Mode::Made && old.body.channel.mode != store::Mode::Made {
+        audit(
+            &st,
+            &s,
+            guild,
+            format!("let Brim make a channel for the form #{id}"),
+        )
+        .await?;
     }
     audit(
         &st,
@@ -542,4 +588,73 @@ async fn delete_panel(
     }
     audit(&st, &s, guild, format!("deleted the form panel #{id}")).await?;
     Ok(Json(json!({"ok": true})))
+}
+
+/// The [`brim_antinuke::security::Fix::setting`] of the Overview row below.
+pub(crate) const CHANNEL_FIX: &str = "form_channel";
+
+/// Overview: forms whose channel Brim made and somebody deleted by hand. An empty channel list is
+/// a failed read, never a server without channels.
+pub(crate) async fn overview_check(
+    st: &AppState,
+    guild: i64,
+    chans: &[brim_antinuke::ChannelImg],
+) -> Result<Option<brim_antinuke::security::Check>, ApiError> {
+    use brim_antinuke::security::{Check, Fix, Severity};
+    if chans.is_empty() {
+        return Ok(None);
+    }
+    let live: Vec<i64> = chans.iter().map(|c| c.id as i64).collect();
+    let gone = store::gone(&st.db, guild, &live).await?;
+    if gone.is_empty() {
+        return Ok(None);
+    }
+    let names: Vec<String> = gone.iter().map(|(_, n)| format!("“{n}”")).collect();
+    Ok(Some(Check {
+        id: "form_channel_gone".into(),
+        severity: Severity::Warn,
+        title: "A form's channel was deleted",
+        detail: format!(
+            "Brim made a channel for {}, and it was deleted by hand. Brim makes a new one with the same name. If the form is open, it posts the form's button there too.",
+            names.join(", ")
+        ),
+        fix: Some(Fix {
+            label: "Make it again",
+            role_id: None,
+            channel_id: None,
+            setting: Some(CHANNEL_FIX),
+            move_under_bot: false,
+        }),
+        steps: vec![],
+    }))
+}
+
+/// The Fix: forgets the deleted channels and queues the job that makes them again. The Fix bar
+/// (Trusted Admin with 2FA) is the same as for choosing "Brim makes one".
+pub(crate) async fn make_channels_again(
+    st: &AppState,
+    s: &Sess,
+    guild: i64,
+    config: &Value,
+) -> Res {
+    let l = crate::ops::live(st, guild, config).await?;
+    if l.image.channels.is_empty() {
+        return Err(bad("Brim could not read the server's channels. Try again."));
+    }
+    let live: Vec<i64> = l.image.channels.iter().map(|c| c.id as i64).collect();
+    let ids = store::forget_gone(&st.db, guild, &live).await?;
+    let mut db = st.db.acquire().await?;
+    for id in &ids {
+        store::queue(&mut db, guild, *id).await?;
+    }
+    api::log_by(
+        st,
+        s,
+        guild,
+        config,
+        None,
+        "made the forms' deleted channels again from the security score",
+    )
+    .await;
+    Ok(Json(json!({"ok": true, "queued": ids.len()})))
 }

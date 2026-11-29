@@ -282,6 +282,15 @@ async fn dispatch(app: &App, job: &Job) -> Result<()> {
         brim_core::forms::TICKET_JOB => {
             Box::pin(crate::forms::ticket_job(app, gid, &job.payload)).await?
         }
+        brim_core::forms::CHANNEL_JOB => {
+            Box::pin(crate::form_channel::job(
+                app,
+                gid,
+                job.attempts,
+                &job.payload,
+            ))
+            .await?
+        }
         k @ (brim_core::forms::OPEN_JOB | brim_core::forms::CLOSE_JOB) => {
             brim_core::forms::time_job(&app.pool, gid.get() as i64, k, &job.payload).await?
         }

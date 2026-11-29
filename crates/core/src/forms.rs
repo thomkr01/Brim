@@ -18,8 +18,10 @@ use twilight_model::id::{
     Id,
 };
 
+mod channel;
 mod discord;
 mod staff;
+pub use channel::*;
 pub use discord::*;
 pub use staff::*;
 
@@ -430,6 +432,8 @@ pub struct Body {
     /// The ticket type of those tickets and of the Open ticket button: one of the server's ticket
     /// types, or empty for none.
     pub ticket_type: String,
+    /// A channel for the form while it is planned and open.
+    pub channel: Choice,
 }
 
 impl Body {
@@ -485,6 +489,9 @@ impl Body {
         }
         if long(&self.ticket_type, MAX_HINT) {
             return Some("The ticket type is too long.".into());
+        }
+        if let Some(p) = self.channel.problem() {
+            return Some(p.into());
         }
         self.who.problem()
     }
@@ -583,10 +590,15 @@ pub struct Form {
     pub next_number: i32,
     pub created_by: i64,
     pub updated_at: DateTime<Utc>,
+    /// What Brim did for the form's channel (see `channel.rs`).
+    pub channel_id: Option<i64>,
+    pub channel_made: bool,
+    pub channel_panel: Option<i64>,
+    pub channel_issue: Option<String>,
 }
 
 const COLS: &str = "id, guild_id, kind, name, description, open, body, opens_at, closes_at,
-    next_number, created_by, updated_at";
+    next_number, created_by, updated_at, channel_id, channel_made, channel_panel, channel_issue";
 
 pub async fn get(pool: &PgPool, guild: i64, id: i64) -> Result<Option<Form>> {
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -669,6 +681,7 @@ pub async fn create(pool: &PgPool, guild: i64, by: i64, s: &Setup) -> Result<Res
     .fetch_one(&mut *tx)
     .await?;
     queue_times(&mut tx, guild, id, (None, None), (opens, closes)).await?;
+    channel::queue(&mut tx, guild, id).await?;
     tx.commit().await?;
     Ok(Ok(id))
 }
@@ -709,6 +722,7 @@ pub async fn update(pool: &PgPool, guild: i64, id: i64, s: &Setup) -> Result<Res
     .execute(&mut *tx)
     .await?;
     queue_times(&mut tx, guild, id, old, (opens, closes)).await?;
+    channel::queue(&mut tx, guild, id).await?;
     tx.commit().await?;
     Ok(Ok(true))
 }
@@ -720,12 +734,17 @@ pub async fn time_job(pool: &PgPool, guild: i64, kind: &str, payload: &Value) ->
     } else {
         "UPDATE forms SET open = false WHERE id = $1 AND guild_id = $2 AND closes_at = to_timestamp($3::float8)"
     };
-    sqlx::query(sql)
-        .bind(payload["id"].as_i64().unwrap_or(0))
+    let id = payload["id"].as_i64().unwrap_or(0);
+    let done = sqlx::query(sql)
+        .bind(id)
         .bind(guild)
         .bind(payload["at"].as_i64().unwrap_or(0) as f64)
         .execute(pool)
         .await?;
+    // The channel and the panel follow the form's state.
+    if done.rows_affected() > 0 {
+        channel::queue(&mut *pool.acquire().await?, guild, id).await?;
+    }
     Ok(())
 }
 

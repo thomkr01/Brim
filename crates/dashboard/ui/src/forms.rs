@@ -2,7 +2,7 @@
 //! big choices, four starters and saved templates), and Templates. A form opens in the editor
 //! (`formedit.rs`). Needs the Manage Forms permit perm (the server says so on refusal).
 use crate::common::*;
-use crate::formedit::FormEditor;
+use crate::formedit::{FormEditor, MADE_NOTE};
 use crate::giveaway_plans::TemplateCard;
 use crate::giveaways::s;
 use leptos::{prelude::*, task::spawn_local};
@@ -129,6 +129,8 @@ pub fn Forms(guild: String) -> impl IntoView {
             line.push(format!("{waiting} waiting"));
         }
         let on = x["open"] == true;
+        let made = x["channel"] == "made";
+        let issue = s(&x["channel_issue"]);
         let nm = name.clone();
         view! {
             <li class="card">
@@ -136,11 +138,23 @@ pub fn Forms(guild: String) -> impl IntoView {
                     <div class="grow">
                         <div class="row"><b>{name.clone()}</b><span class="chip">{kind_name(&s(&x["kind"]))}</span></div>
                         <div class="muted small">{line.join(" · ")}</div>
+                        {(!issue.is_empty()).then(|| view! { <div class="warn small">{issue.clone()}</div> })}
                     </div>
                     <div class="row">
                         <div class="tog"><label for=format!("fm-on-{id}")>"Accepting"</label>
                             <input id=format!("fm-on-{id}") type="checkbox" class="sw" role="switch" prop:checked=on disabled=move || busy.get()
-                                on:change=move |e| send(format!("{}/{id}/accepting", base()), json!({"open": event_target_checked(&e)}), "Saved.") /></div>
+                                on:change=move |e| {
+                                    let c = event_target_checked(&e);
+                                    let url = format!("{}/{id}/accepting", base());
+                                    if !c && made {
+                                        // The switch stays on until staff confirm.
+                                        event_target::<web_sys::HtmlInputElement>(&e).set_checked(true);
+                                        ask(Ask::new("Switch Accepting off?").text(MADE_NOTE).yes("Switch off"),
+                                            move |_| send(url, json!({"open": false}), "Saved."));
+                                    } else {
+                                        send(url, json!({"open": c}), "Saved.")
+                                    }
+                                } /></div>
                         {(total > 0).then(|| view! { <button class="ghost" disabled=move || busy.get() on:click=move |_| open_form(id, "responses")>"Responses"</button> })}
                         <button class="ghost" disabled=move || busy.get() on:click=move |_| open_form(id, "questions")>"Edit"</button>
                         <button class="danger" aria-label="delete this form" disabled=move || busy.get() on:click=move |_| delete_form(id, nm.clone())>"Delete"</button>

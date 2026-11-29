@@ -52,12 +52,25 @@ pub async fn list(pool: &PgPool, guild: i64) -> Result<Vec<Row>> {
 
 /// Deletes a form with its responses and drafts. False: no such form in this server.
 pub async fn delete(pool: &PgPool, guild: i64, id: i64) -> Result<bool> {
-    let r = sqlx::query("DELETE FROM forms WHERE id = $1 AND guild_id = $2")
-        .bind(id)
-        .bind(guild)
-        .execute(pool)
-        .await?;
-    Ok(r.rows_affected() > 0)
+    // Brim's channel and panel post go with the form: the job gets what to remove.
+    let mut tx = pool.begin().await?;
+    let gone: Option<(Option<i64>, bool, Option<i64>)> = sqlx::query_as(
+        "DELETE FROM forms WHERE id = $1 AND guild_id = $2
+         RETURNING channel_id, channel_made, channel_panel",
+    )
+    .bind(id)
+    .bind(guild)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((channel, made, message)) = gone else {
+        return Ok(false);
+    };
+    if let Some(channel) = channel {
+        let p = serde_json::json!({"gone": {"channel": channel, "message": message, "made": made}});
+        crate::jobs::enqueue(&mut *tx, guild, CHANNEL_JOB, p, Utc::now().timestamp()).await?;
+    }
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// One response as staff read it. `user_id` is NULL on an anonymous form.

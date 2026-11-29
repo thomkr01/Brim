@@ -1111,3 +1111,142 @@ fn the_review_row_has_the_buttons_the_bot_reads() {
         "fm:n:7:1:h"
     );
 }
+
+#[test]
+fn a_form_is_planned_open_or_closed() {
+    let now = Utc::now();
+    let (past, ahead) = (
+        now - chrono::Duration::hours(1),
+        now + chrono::Duration::hours(1),
+    );
+    assert_eq!(phase(true, Some(past), None, now), Phase::Open);
+    assert_eq!(phase(false, Some(ahead), None, now), Phase::Planned);
+    // The open job has not run yet: still planned, so a made channel is not removed in the gap.
+    assert_eq!(phase(false, Some(past), Some(ahead), now), Phase::Planned);
+    // Closed by its close time, or switched off by hand (no open time kept), or never opened.
+    assert_eq!(phase(false, Some(past), Some(past), now), Phase::Closed);
+    assert_eq!(phase(false, None, None, now), Phase::Closed);
+}
+
+#[test]
+fn a_channel_choice_and_name_are_checked() {
+    let mut b = staff().body;
+    assert_eq!(b.problem(Kind::Form), None);
+    b.channel = Choice {
+        mode: Mode::Pick,
+        id: None,
+    };
+    assert!(b
+        .problem(Kind::Form)
+        .is_some_and(|p| p.contains("Pick a channel")));
+    b.channel = Choice {
+        mode: Mode::Made,
+        id: Id::new_checked(5),
+    };
+    assert!(b.problem(Kind::Form).is_some());
+    b.channel = Choice {
+        mode: Mode::Made,
+        id: None,
+    };
+    assert_eq!(b.problem(Kind::Form), None);
+    assert_eq!(channel_name("Staff Application!"), "form-staff-application");
+    assert_eq!(channel_name("  Ünï  "), "form-n");
+    assert_eq!(channel_name("???"), "form");
+    assert!(channel_name(&"a".repeat(200)).chars().count() <= 100);
+}
+
+#[tokio::test]
+async fn a_job_waits_for_a_form_that_uses_a_channel_one_at_a_time() {
+    let Some((pool, g)) = db(24).await else {
+        return;
+    };
+    let jobs = |kind: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2",
+            )
+            .bind(g)
+            .bind(kind)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let mut s = staff();
+    let plain = create(&pool, g, 1, &s).await.unwrap().unwrap();
+    assert_eq!(jobs(CHANNEL_JOB).await, 0, "no channel asked: no job");
+    s.body.channel = Choice {
+        mode: Mode::Made,
+        id: None,
+    };
+    assert!(update(&pool, g, plain, &s).await.unwrap().unwrap());
+    assert!(update(&pool, g, plain, &s).await.unwrap().unwrap());
+    assert_eq!(jobs(CHANNEL_JOB).await, 1, "two saves, one waiting job");
+    // The close time passing queues it again once the first ran.
+    sqlx::query("DELETE FROM scheduled_jobs WHERE guild_id = $1")
+        .bind(g)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE forms SET closes_at = date_trunc('second', now() + interval '1 hour') WHERE id = $1").bind(plain).execute(&pool).await.unwrap();
+    let at = sqlx::query_scalar::<_, i64>(
+        "SELECT extract(epoch FROM closes_at)::bigint FROM forms WHERE id = $1",
+    )
+    .bind(plain)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    time_job(
+        &pool,
+        g,
+        CLOSE_JOB,
+        &serde_json::json!({"id": plain, "at": at}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(jobs(CHANNEL_JOB).await, 1);
+    // A deleted form hands its channel to the job.
+    sqlx::query(
+        "UPDATE forms SET channel_id = 5, channel_made = true, channel_panel = 6 WHERE id = $1",
+    )
+    .bind(plain)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        gone(&pool, g, &[5]).await.unwrap().len(),
+        0,
+        "the channel is there"
+    );
+    assert_eq!(
+        gone(&pool, g, &[1, 2]).await.unwrap().len(),
+        1,
+        "the channel was deleted by hand"
+    );
+    assert_eq!(forget_gone(&pool, g, &[1, 2]).await.unwrap(), vec![plain]);
+    sqlx::query(
+        "UPDATE forms SET channel_id = 5, channel_made = true, channel_panel = 6 WHERE id = $1",
+    )
+    .bind(plain)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(delete(&pool, g, plain).await.unwrap());
+    let p: serde_json::Value = sqlx::query_scalar(
+        "SELECT payload FROM scheduled_jobs WHERE guild_id = $1 AND payload ? 'gone'",
+    )
+    .bind(g)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        p["gone"],
+        serde_json::json!({"channel": 5, "message": 6, "made": true})
+    );
+    sqlx::query("DELETE FROM scheduled_jobs WHERE guild_id = $1")
+        .bind(g)
+        .execute(&pool)
+        .await
+        .unwrap();
+}

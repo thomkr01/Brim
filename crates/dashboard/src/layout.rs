@@ -329,7 +329,8 @@ pub(crate) async fn temp_channels(
     guild: i64,
     ids: impl Iterator<Item = u64>,
 ) -> sqlx::Result<Temp> {
-    let ids: Vec<i64> = ids.map(|i| i as i64).collect();
+    let ids_i: Vec<i64> = ids.map(|i| i as i64).collect();
+    let ids = &ids_i;
     let rows: Vec<(i64, bool, bool)> = sqlx::query_as(
         "SELECT channel_id, status <> 'closed', false FROM tickets
          WHERE guild_id = $1 AND channel_id = ANY($2)
@@ -338,17 +339,33 @@ pub(crate) async fn temp_channels(
          WHERE guild_id = $1 AND (snapshot->>'locked_channel')::bigint = ANY($2)",
     )
     .bind(guild)
-    .bind(&ids)
+    .bind(ids)
     .fetch_all(db)
     .await?;
     let ids = |f: fn(&(i64, bool, bool)) -> bool| {
         rows.iter().filter(|r| f(r)).map(|r| r.0 as u64).collect()
     };
-    Ok(Temp {
+    // A channel Brim made for a form: temporary until the form closes.
+    let form: HashSet<u64> = sqlx::query_scalar::<_, i64>(
+        "SELECT channel_id FROM forms WHERE guild_id = $1 AND channel_made AND channel_id = ANY($2)",
+    )
+    .bind(guild)
+    .bind(&ids_i)
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .map(|c| c as u64)
+    .collect();
+    let mut t = Temp {
         open: ids(|r| r.1),
         all: ids(|_| true),
         lock: ids(|r| r.2),
-    })
+        form: HashSet::new(),
+    };
+    t.open.extend(&form);
+    t.all.extend(&form);
+    t.form = form;
+    Ok(t)
 }
 
 /// See [`temp_channels`].
@@ -357,6 +374,8 @@ pub(crate) struct Temp {
     pub open: HashSet<u64>,
     pub all: HashSet<u64>,
     pub lock: HashSet<u64>,
+    /// The part of `open` made for a form.
+    pub form: HashSet<u64>,
 }
 
 /// `img` without the channels in `ids`.

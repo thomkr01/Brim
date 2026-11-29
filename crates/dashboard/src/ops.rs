@@ -261,6 +261,7 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
         crate::exempt_roles::overview_check(&st, guild, &config, &l.image.roles, level).await?,
     );
     rows.extend(crate::msghooks::overview_check(&st, guild, &l.image.channels).await?);
+    rows.extend(crate::forms::overview_check(&st, guild, &l.image.channels).await?);
     rows.extend(crate::feeds::overview_check(&st, guild, &l.image.channels).await?);
     // Its rows name paused and kept permit holders, which Viewers do not see (security review).
     if level > Level::Viewer {
@@ -976,6 +977,9 @@ async fn fix(
     }
     if b.setting.as_deref() == Some(crate::exempt_roles::FIX) {
         return crate::exempt_roles::fix(&st, &s, guild, &c).await;
+    }
+    if b.setting.as_deref() == Some(crate::forms::CHANNEL_FIX) {
+        return crate::forms::make_channels_again(&st, &s, guild, &c).await;
     }
     if b.setting.as_deref() == Some(crate::staff_role::FIX) {
         return crate::staff_role::make_again(&st, &s, guild, level).await;

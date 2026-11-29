@@ -9,6 +9,10 @@ use crate::giveaways::{fmt_duration, parse_duration, s, Roles};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
 
+/// Said before a channel Brim makes is chosen, and before Accepting responses is switched off on a
+/// form that has one.
+pub const MADE_NOTE: &str = "The channel Brim made is removed when the form closes, also when you switch Accepting responses off. Its messages go with it.";
+
 /// (key, label, group) of every question type, in the order of the add menu.
 const KINDS: [(&str, &str, &str); 9] = [
     ("short", "Short answer", "Text"),
@@ -136,6 +140,7 @@ fn advanced_on(v: &Value) -> usize {
             .as_array()
             .is_some_and(|a| !a.is_empty()),
         b["ticket_each"] == true,
+        b["channel"]["mode"].as_str().is_some_and(|m| m != "none"),
         !v["opens_at"].is_null(),
         !v["closes_at"].is_null(),
     ]
@@ -270,7 +275,17 @@ pub fn FormEditor(
         <div class="row"><button class="ghost" on:click=move |_| back()>"← Forms"</button><span class="sp"></span>
             <div class="tog"><label for="fm-open-now">"Accepting responses"</label>
                 <input id="fm-open-now" type="checkbox" class="sw" role="switch" prop:checked=move || d.with(|v| v["open"] == true)
-                    on:change=move |e| { let c = event_target_checked(&e); d.update(|v| v["open"] = json!(c)) } /></div>
+                    on:change=move |e| {
+                        let c = event_target_checked(&e);
+                        if !c && orig.with(|o| o["body"]["channel"]["mode"] == "made") {
+                            // The switch stays on until staff confirm.
+                            event_target::<web_sys::HtmlInputElement>(&e).set_checked(true);
+                            ask(Ask::new("Switch Accepting responses off?").text(MADE_NOTE).yes("Switch off"),
+                                move |_| d.update(|v| v["open"] = json!(false)));
+                        } else {
+                            d.update(|v| v["open"] = json!(c))
+                        }
+                    } /></div>
             <button class="ghost" disabled=move || busy.get() || why().is_some() on:click=move |_| as_template()>"Save as template"</button>
             <button disabled=move || busy.get() || why().is_some() title=move || why().unwrap_or("") on:click=move |_| save()>{busy_label(move || busy.get(), "Save")}</button></div>
         <div class="card">
@@ -285,7 +300,7 @@ pub fn FormEditor(
         <PageTabs tabs=tabs() active=Signal::derive(move || tab.get().to_string()) on_pick=Callback::new(move |k| tab.set(k)) />
         {move || match tab.get() {
             "review" => view! { <Review d dc set_kind /> }.into_any(),
-            "advanced" => view! { <Advanced d dc data msg guild=guild.clone() /> }.into_any(),
+            "advanced" => view! { <Advanced d dc orig data msg guild=guild.clone() /> }.into_any(),
             "responses" => view! { <crate::formresp::Responses guild=g2.clone() id=id.get_untracked().unwrap_or(0) kind=Signal::derive(move || d.with(|v| s(&v["kind"]))) dc /> }.into_any(),
             _ => view! { <Questions d guild=g2.clone() limits=Signal::derive(move || data.with(|v| v.as_ref().map_or(Value::Null, |v| v["limits"].clone()))) /> }.into_any(),
         }}
@@ -383,6 +398,7 @@ fn Advanced(
     guild: String,
     d: RwSignal<Value>,
     dc: RwSignal<Value>,
+    orig: RwSignal<Value>,
     data: RwSignal<Option<Value>>,
     msg: Msg,
 ) -> impl IntoView {
@@ -398,6 +414,12 @@ fn Advanced(
             let n = event_target_value(&e).parse::<u32>().unwrap_or(0);
             d.update(|v| v["req"][key] = json!(n))
         }
+    };
+    let mode = move |m: &'static str| d.with(|v| v["body"]["channel"]["mode"] == m || (m == "none" && v["body"]["channel"]["mode"].is_null()));
+    let set_mode = move |m: &'static str| {
+        d.update(|v| {
+            v["body"]["channel"] = json!({"mode": m, "id": null});
+        })
     };
     let ready = move || data.with(|v| v.as_ref().is_some_and(|v| v["anonymous_ready"] == true));
     let collects = move || d.with(|v| v["kind"] == "form");
@@ -478,6 +500,29 @@ fn Advanced(
                     get=Signal::derive(move || d.with(|v| s(&v["body"]["ticket_type"])))
                     set=Callback::new(move |x: String| d.update(|v| v["body"]["ticket_type"] = json!(x)))
                     none="first type" label="ticket type" disabled=Signal::derive(move || !tickets_ok()) /></div>
+        </div>
+        <div class="card">
+            <h2>"Channel for this form"</h2>
+            <div class="chipset" role="group" aria-label="channel for this form">
+                <button class="chip" class:on=move || mode("none") on:click=move |_| set_mode("none")>"None"</button>
+                <button class="chip" class:on=move || mode("pick") on:click=move |_| set_mode("pick")>"Pick a channel"</button>
+                <button class="chip" class:on=move || mode("made") on:click=move |_| set_mode("made")>"Brim makes one"</button>
+            </div>
+            {move || mode("pick").then(|| view! {
+                <div class="row"><label>"Channel"</label>
+                    <ListPick items=Signal::derive(move || items(&dc.get(), "channels"))
+                        get=Signal::derive(move || d.with(|v| s(&v["body"]["channel"]["id"])))
+                        set=Callback::new(move |x: String| d.update(|v| v["body"]["channel"]["id"] = if x.is_empty() { Value::Null } else { json!(x) }))
+                        none="no channel" label="channel for this form" /></div>
+            })}
+            <p class="muted small hint">{move || match d.with(|v| s(&v["body"]["channel"]["mode"])).as_str() {
+                "pick" => "Brim posts the form's button here when the form opens, and takes its own post away when it closes. The channel stays as it is.".to_string(),
+                "made" => format!("Brim makes the channel when you save, so staff can announce the coming form there by hand. Brim posts the form's button there when the form opens. {MADE_NOTE}"),
+                _ => "Staff can announce a coming form in a channel. Brim posts the form's button there when the form opens.".to_string(),
+            }}</p>
+            {move || (orig.with(|o| o["body"]["channel"]["mode"] == "made") && !mode("made")).then(|| view! {
+                <p class="muted small hint">"Saving removes the channel Brim made. Its messages go with it."</p>
+            })}
         </div>
         <BotMessages guild=guild.clone() d />
     }

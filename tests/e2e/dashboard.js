@@ -859,6 +859,14 @@ fs.mkdirSync(out, { recursive: true });
   await page.locator('h2:text-is("Roles and pings")').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: no Roles and pings card'));
   await page.locator('h2:text-is("Tickets")').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: no Tickets card'));
   if (!(await page.locator('#fm-tk').isDisabled())) failed.push('forms: the ticket switch should be off-limits while Tickets is off');
+  // The channel for a planned form: none by default, a picker for a picked channel, and a plain note for one Brim makes.
+  await page.locator('h2:text-is("Channel for this form")').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: no Channel for this form card'));
+  await page.locator('button.chip:text-is("Pick a channel")').click({ timeout: 3000 }).catch(() => failed.push('forms: no Pick a channel choice'));
+  if (!(await page.locator('[aria-label="channel for this form"] ~ .row label:text-is("Channel")').count())) failed.push('forms: no channel picker for a picked channel');
+  await page.locator('button.chip:text-is("Brim makes one")').click({ timeout: 3000 }).catch(() => failed.push('forms: no Brim makes one choice'));
+  if (!(await page.locator('p.hint:has-text("is removed when the form closes")').count())) failed.push('forms: the made channel note is missing');
+  await page.screenshot({ path: `${out}/forms_channel.png` });
+  await page.locator('button.chip:text-is("None")').first().click({ timeout: 3000 }).catch(() => {});
   await page.locator('h2:text-is("Messages Brim sends")').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: no Messages Brim sends card on Advanced'));
   await page.locator('.dmsg .md .emo').first().waitFor({ timeout: 5000 }).catch(() => failed.push('forms: no message preview with its emoji on Advanced'));
   await page.locator('.dmsg .dbtn:text-is("Accept"), .dmsg button:has-text("Accept")').first().waitFor({ timeout: 5000 }).catch(() => failed.push('forms: the review post preview does not draw Accept'));

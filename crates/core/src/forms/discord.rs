@@ -357,12 +357,14 @@ pub async fn delete_panel(pool: &PgPool, guild: i64, id: i64) -> Result<bool> {
     Ok(r.rows_affected() > 0)
 }
 
-/// Whether `message` is a posted panel of this server with a button for `form`: a button id of
+/// Whether `message` is a posted panel of this server with a button for `form` (or the form's own
+/// panel in its channel): a button id of
 /// any other message, or of a panel that no longer offers the form, is refused.
 pub async fn on_panel(pool: &PgPool, guild: i64, message: i64, form: i64) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM form_panels
-           WHERE message_id = $1 AND guild_id = $2 AND $3 = ANY (forms))",
+           WHERE message_id = $1 AND guild_id = $2 AND $3 = ANY (forms))
+         OR EXISTS (SELECT 1 FROM forms WHERE id = $3 AND guild_id = $2 AND channel_panel = $1)",
     )
     .bind(message)
     .bind(guild)

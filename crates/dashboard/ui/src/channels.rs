@@ -466,9 +466,10 @@ impl MoveAsk {
     }
 }
 
-/// The note on a temporary channel ("Ticket" or "Lockdown" in `temp`).
+/// The note on a temporary channel ("Ticket", "Form" or "Lockdown" in `temp`).
 fn temp_note(kind: &str) -> &'static str {
     match kind {
+        "Form" => "A channel Brim made for a form. It is temporary: Brim removes it when the form closes, so Layout Guard leaves it out and you cannot move, rename or delete it here.",
         "Lockdown" => "The lockdown's channel. It is temporary: Brim deletes it when the lock ends, so Layout Guard leaves it out and you cannot move, rename or delete it here.",
         _ => "An open ticket's channel. It is temporary: it closes with its ticket, so Layout Guard leaves it out and you cannot move, rename or delete it here.",
     }

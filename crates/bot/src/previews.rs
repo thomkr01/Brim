@@ -426,6 +426,7 @@ const SENDS_WITH_BUTTONS: &[(&str, usize)] = &[
     ("bot/src/automod.rs", 1),
     ("bot/src/confirm.rs", 5),
     ("bot/src/events.rs", 4),
+    ("bot/src/form_channel.rs", 1),
     ("bot/src/forms.rs", 6),
     ("bot/src/giveaways.rs", 8),
     ("bot/src/invite_cmds.rs", 1),

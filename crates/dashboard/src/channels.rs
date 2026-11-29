@@ -1529,6 +1529,7 @@ fn view(w: &World, draft: &Draft, level: Level, version: &str) -> (Vec<Node>, Ve
         n.temp = match n.img.id {
             _ if n.new => None,
             id if w.temp.lock.contains(&id) => Some("Lockdown"),
+            id if w.temp.form.contains(&id) => Some("Form"),
             id if w.temp.open.contains(&id) => Some("Ticket"),
             _ => None,
         };
