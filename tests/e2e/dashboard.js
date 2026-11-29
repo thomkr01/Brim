@@ -138,6 +138,28 @@ fs.mkdirSync(out, { recursive: true });
   await page.keyboard.type('X');
   if (!(await mid.evaluate((e) => e.textContent.includes('**seXrver**')))) failed.push(`embeds: typing inside bold went wrong (${await mid.evaluate((e) => e.textContent.slice(0, 40))})`);
   await page.keyboard.press('Backspace');
+  // A link pasted over a selection with a variable chip keeps the variable; Italic on bold keeps the bold.
+  const keepTitle = await raw();
+  await title.evaluate((e) => { e.innerHTML = 'Hi <span class="vchip" data-tok="{member.display_name}" contenteditable="false">member.display_name</span>'; e.dispatchEvent(new Event('input', { bubbles: true })); });
+  await title.click();
+  await page.keyboard.press('Control+a');
+  await title.evaluate((e) => { const dt = new DataTransfer(); dt.setData('text/plain', 'https://x.com'); e.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); });
+  if (!(await raw()).includes('{member.display_name}](https://x.com)')) failed.push(`embeds: a link pasted over a variable lost it (${await raw()})`);
+  await title.evaluate((e, v) => { e.textContent = v; e.dispatchEvent(new Event('input', { bubbles: true })); }, '**bold**');
+  await title.click();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Control+i');
+  if ((await raw()) !== '***bold***') failed.push(`embeds: Italic over bold lost the bold (${await raw()})`);
+  // The link dialog takes the focus: an empty link slot elsewhere in the box must not move the saved selection.
+  await title.evaluate((e, v) => { e.textContent = v; e.dispatchEvent(new Event('input', { bubbles: true })); }, '[](https://a.com) hello');
+  await title.click();
+  await page.keyboard.press('Control+End');
+  for (let i = 0; i < 5; i++) await page.keyboard.press('Shift+ArrowLeft');
+  await page.keyboard.press('Control+k');
+  await page.keyboard.type('https://b.com');
+  await page.keyboard.press('Enter');
+  if (!(await raw()).endsWith('[hello](https://b.com)')) failed.push(`embeds: the link dialog moved the text (${await raw()})`);
+  await title.evaluate((e, v) => { e.textContent = v; e.dispatchEvent(new Event('input', { bubbles: true })); }, keepTitle);
   // Two inline fields share a row, as in Discord.
   for (const [n, v] of [['One', 'first'], ['Two', 'second']]) {
     await page.click('.live button.add:has-text("Add field")');

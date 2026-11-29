@@ -241,9 +241,12 @@ fn wrap_sel(o: &str, c: &str) {
     let (ol, cl) = (o.chars().count(), c.chars().count());
     let (before, inner, after) = (text(0..s), text(s..e), text(e..chars.len()));
     let n = e - s;
-    let (new, from, len) = if before.ends_with(o) && after.starts_with(c) {
+    // `*` inside `**bold**` is not an italic mark: only a run of one or three stars is one.
+    let stars = |t: &str, back: bool| if back { t.chars().rev().take_while(|&c| c == '*').count() } else { t.chars().take_while(|&c| c == '*').count() };
+    let single = o != "*" || matches!((stars(&before, true), stars(&after, false)), (1, 1) | (3, 3));
+    let (new, from, len) = if single && before.ends_with(o) && after.starts_with(c) {
         (format!("{}{inner}{}", &before[..before.len() - o.len()], &after[c.len()..]), s - ol, n)
-    } else if inner.starts_with(o) && inner.ends_with(c) && n > ol + cl {
+    } else if (o != "*" || matches!(stars(&inner, false), 1 | 3)) && inner.starts_with(o) && inner.ends_with(c) && n > ol + cl {
         (format!("{before}{}{after}", &inner[o.len()..inner.len() - c.len()]), s, n - ol - cl)
     } else {
         (format!("{before}{o}{inner}{c}{after}"), s + ol, n)
@@ -265,6 +268,15 @@ fn line_sel(p: &str) {
     exec("insertText", p);
 }
 
+/// The selected stretch as message text: a variable or emoji chip in it keeps its `{name}`.
+fn selected_text(range: &web_sys::Range) -> String {
+    let (Ok(d), Ok(f)) = (document().create_element("div"), range.clone_contents()) else {
+        return String::from(range.to_string());
+    };
+    let _ = d.append_child(&f);
+    serialize(&d)
+}
+
 fn link() {
     let (Some(el), Some(sel)) = (md_box(), window().get_selection().ok().flatten()) else {
         return;
@@ -273,7 +285,7 @@ fn link() {
     let Ok(range) = sel.get_range_at(0) else {
         return;
     };
-    let t = String::from(range.to_string());
+    let t = selected_text(&range);
     ask(
         Ask::new("Add a link")
             .text("Only https:// links. Members see the text, a click opens the link.")
@@ -325,6 +337,10 @@ fn bare_links(s: &str) -> String {
             Some(n) => {
                 out += &t[..n];
                 rest = &t[n + 1..];
+                // Text right after the link must not become part of the address.
+                if rest.chars().next().is_some_and(|c| !c.is_whitespace()) {
+                    out.push(' ');
+                }
             }
             None => {
                 out += "[](";
@@ -572,6 +588,9 @@ fn Ed(
     let p = StoredValue::new(ptr);
     let parts = use_context::<Parts>();
     let seen = StoredValue::new(0u32);
+    // What the box was last drawn as. The browser reads some of it back differently (`&quot;`, the
+    // emoji picture ids), so comparing with `inner_html` would redraw on every key.
+    let drawn = StoredValue::new(String::new());
     let val = Memo::new(move |_| cur.with(|c| get_str(c, &p.read_value())));
     Effect::new(move |_| {
         let v = val.get();
@@ -588,6 +607,7 @@ fn Ed(
             .is_some_and(|a| a.is_same_node(Some(&e)));
         let html = if md { chips_md(&v) } else { chips(&v) };
         if (forced || !focused) && e.inner_html() != html {
+            drawn.set_value(html.clone());
             e.set_inner_html(&html);
             if focused {
                 cursor_to_end(&e);
@@ -600,8 +620,9 @@ fn Ed(
     let redraw = move || {
         let Some(e) = el.get_untracked() else { return };
         let html = chips_md(&serialize(&e));
-        if e.inner_html() != html {
+        if drawn.get_value() != html {
             let at = caret_pos(&e);
+            drawn.set_value(html.clone());
             e.set_inner_html(&html);
             if let Some(n) = at {
                 set_caret(&e, n);
@@ -643,7 +664,8 @@ fn Ed(
                 .get_selection()
                 .ok()
                 .flatten()
-                .map(|s| String::from(s.to_string()))
+                .and_then(|s| s.get_range_at(0).ok())
+                .map(|r| selected_text(&r))
                 .unwrap_or_default();
             let at = caret_pos(&root).unwrap_or(0).min(serialize(&root).chars().count());
             exec("insertText", &format!("[{shown}]({})", t.trim()));
@@ -662,8 +684,16 @@ fn Ed(
         );
     };
     // A slot whose text stayed empty is the bare link, as it is sent.
-    let leave = move |_| {
+    let leave = move |ev: ev::FocusEvent| {
         let Some(e) = el.get_untracked() else { return };
+        // A dialog or popup that takes the focus keeps the box as it is: its saved selection would break.
+        let to_dialog = ev
+            .related_target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .is_some_and(|t| t.closest("[role=dialog]").ok().flatten().is_some());
+        if to_dialog {
+            return;
+        }
         let v = serialize(&e);
         let bare = bare_links(&v);
         if bare != v {
@@ -2562,6 +2592,13 @@ fn channel_picker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_link_slot_becomes_the_bare_link_and_keeps_the_next_word_apart() {
+        assert_eq!(bare_links("a [](https://x.com) b"), "a https://x.com b");
+        assert_eq!(bare_links("[](https://a.com)foo"), "https://a.com foo");
+        assert_eq!(bare_links("[t](https://a.com)"), "[t](https://a.com)");
+    }
 
     #[test]
     fn ready_buttons_follow_the_config() {
