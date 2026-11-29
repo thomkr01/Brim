@@ -97,6 +97,7 @@ pub const PAGES: &[&str] = &[
     "verification",
     "cases",
     "mod_stats",
+    "stats",
     "raider_list",
     "raider_matches",
     "notes",
@@ -127,6 +128,9 @@ pub fn page(page: &str, l: Level, perms: &[String]) -> PageAccess {
         // Before `has`, which lets every trusted admin through.
         "mod_stats" if mod_stats(l, perms) => Full,
         "mod_stats" => Hidden,
+        // Every staff member sees the graphs, not greyed out; the page hides the buttons that change
+        // them below Trusted Admin, and the routes (`stats.rs`) check it again.
+        "stats" => Full,
         "cases" | "raid_log" | "joingate_log" if has(&["cases"]) => Full,
         "notes" if has(&["notes_manage"]) => Full,
         "notes" if has(&["notes_view"]) => Read,
@@ -253,6 +257,8 @@ mod tests {
             PageAccess::Hidden
         );
         assert_eq!(page("mod_stats", Level::Owner, &[]), PageAccess::Full);
+        assert_eq!(page("stats", Level::Viewer, &[]), PageAccess::Full);
+        assert_eq!(page("stats", Level::None, &[]), PageAccess::Hidden);
         assert_eq!(
             page("channel_setup", Level::Editor, &[]),
             PageAccess::Hidden

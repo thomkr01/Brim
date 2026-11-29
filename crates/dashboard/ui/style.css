@@ -1026,3 +1026,10 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 .chart-note { position:absolute; inset:0; display:grid; place-items:center; text-align:center; pointer-events:none; }
 .chart-x { display:flex; justify-content:space-between; gap:var(--space-12); margin:var(--space-4) 0 0 calc(var(--space-32) + var(--space-8)); font-size:var(--fs-caption); color:var(--muted); }
 .chart-legend { display:flex; flex-wrap:wrap; gap:var(--space-8); margin-top:var(--space-12); min-height:var(--space-4); } .chart-legend .chip { display:inline-flex; align-items:center; gap:var(--space-8); text-transform:none; }
+/* Statistics page: the graph cards, two to a row on a wide screen, one on a phone. */
+.stat-cards { display:grid; grid-template-columns:repeat(auto-fill, minmax(380px, 1fr)); gap:var(--space-24); margin-top:var(--space-24); }
+@media (max-width:640px) { .stat-cards { grid-template-columns:minmax(0, 1fr); } }
+.stat-cards .card { margin:0; min-width:0; }
+.stat-card h3 { margin:0; }
+.stat-form select, .stat-form input { max-width:100%; }
+.stat-recent { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:var(--space-8); }

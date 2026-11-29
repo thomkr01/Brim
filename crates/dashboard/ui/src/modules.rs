@@ -252,6 +252,7 @@ pub fn blurb(p: &str) -> &'static str {
         "verification" => "New members pass a check before they get access.",
         "cases" => "Every punishment: who, why and when.",
         "mod_stats" => "What each moderator did.",
+        "stats" => "Graphs of what Brim and your staff did.",
         "notes" => "Notes about members.",
         "report_list" => "Reports members sent about others.",
         "tickets" => "Members DM Brim, and staff answer in a private ticket channel.",

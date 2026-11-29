@@ -122,6 +122,13 @@ async function matrix(browser) {
     // Mod stats: owners only here, since no fixture user holds View Mod Stats (trusted admins are refused)
     ['GET', `${g}/mod_stats?days=30`, () => undefined, 'owner', false],
     ['GET', `${g}/mod_stats/42`, () => undefined, 'owner', false],
+    // Statistics: every staff member reads, Trusted Admins and above change the graph cards
+    ['GET', `${g}/stats?range=30d`, () => undefined, 'viewer', false],
+    ['GET', `${g}/stats/recent`, () => undefined, 'viewer', false],
+    ['GET', `${g}/stats/layout`, () => undefined, 'viewer', false],
+    ['POST', `${g}/stats/batch`, () => ({ cards: [{ range: '30d' }] }), 'viewer', false],
+    ['PUT', `${g}/stats/layout`, () => ({}), 'admin', false],
+    ['DELETE', `${g}/stats/layout`, () => undefined, 'admin', false],
     ['POST', `${g}/notes`, () => ({ user_id: '42', text: 'e2e matrix' }), 'viewer', false, ['notes_manage']],
     ['POST', `${g}/notes/999999`, () => ({ text: 'x' }), 'viewer', false, ['notes_manage']],
     ['POST', `${g}/notes/999999/delete`, () => ({}), 'viewer', false, ['notes_manage']],
@@ -255,7 +262,7 @@ async function matrix(browser) {
 }
 
 // ---------- 2. Every page as every level ----------
-const ALL_PAGES = ['overview', 'wizard', 'misc', 'permits', 'logging', 'backups', 'channel_setup', 'lockdown', 'lockdown_settings', 'appeal_list', 'appeals', 'appeal_blacklist', 'automod', 'filters', ...['spam_text', 'spam_mentions', 'spam_attach', 'invites', 'malicious', 'nsfw', 'words', 'links'].map((f) => `filters/${f}`), 'discord_automod', 'whitelist', 'automod_panic', 'antinuke', 'antinuke_filters', 'antinuke_panic', 'joingate', 'joingate_log', 'joinraid', 'raid_log', 'verification', 'cases', 'mod_stats', 'raider_list', 'raider_matches', 'notes', 'report_list', 'report_blacklist', 'tickets', 'catch', 'revert', 'history', 'embeds', 'bot_messages', 'feeds', 'giveaways', 'bot_profile', 'rescue'];
+const ALL_PAGES = ['overview', 'wizard', 'misc', 'permits', 'logging', 'backups', 'channel_setup', 'lockdown', 'lockdown_settings', 'appeal_list', 'appeals', 'appeal_blacklist', 'automod', 'filters', ...['spam_text', 'spam_mentions', 'spam_attach', 'invites', 'malicious', 'nsfw', 'words', 'links'].map((f) => `filters/${f}`), 'discord_automod', 'whitelist', 'automod_panic', 'antinuke', 'antinuke_filters', 'antinuke_panic', 'joingate', 'joingate_log', 'joinraid', 'raid_log', 'verification', 'cases', 'mod_stats', 'stats', 'raider_list', 'raider_matches', 'notes', 'report_list', 'report_blacklist', 'tickets', 'catch', 'revert', 'history', 'embeds', 'bot_messages', 'feeds', 'giveaways', 'bot_profile', 'rescue'];
 const PAGES = process.env.DEEP_PAGES ? process.env.DEEP_PAGES.split(',') : ALL_PAGES;
 // Buttons that only read, switch view, open a dialog or copy.
 const HARMLESS = /^(refresh|show|hide|view|preview|copy|next|back|previous|prev|close|cancel|export|download|search|filter|load more|more|less|details|open|test|check|reset view|history|\d+|‹|›|«|»|<|>|←|→)$/i;

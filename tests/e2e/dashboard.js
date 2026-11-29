@@ -910,6 +910,39 @@ fs.mkdirSync(out, { recursive: true });
     if (crash.length) failed.push(`page switch (${mode}): ${crash[0]}`);
     await tab.close();
   }));
+  // Statistics: premade graphs show once their kind was counted; a graph is added, moved, hidden and the
+  // page reset to the premade ones. Rows are seeded here for this server (the counts are written by the bot).
+  {
+    const db = process.env.DATABASE_URL;
+    const sql = (q) => require('child_process').execFileSync('psql', [db, '-q', '-c', q]);
+    sql(`delete from stat_layout where guild_id = ${gid}; delete from stat_daily where guild_id = ${gid} and kind in ('ban', 'kick');
+         insert into stat_daily (guild_id, day, kind, feature, n) select ${gid}, current_date - d, k, f, 3 + d % 5 from generate_series(0, 40) d, (values ('ban', 'staff'), ('ban', 'automod'), ('kick', 'automod')) t(k, f)`);
+    await page.goto(`${base}/#/${gid}/stats`);
+    await page.waitForSelector('.stat-card .chart', { timeout: 15000 }).catch(() => failed.push('stats: no graph card shows for a server with counts'));
+    const titles = async () => page.$$eval('.stat-card h3', (hs) => hs.map((h) => h.textContent));
+    const first = (await titles())[0];
+    if (first !== 'All actions') failed.push(`stats: the first premade graph is ${first}`);
+    if ((await titles()).includes('Join Raid')) failed.push('stats: Join Raid shows for a server that never had a raid');
+    if (!(await page.locator('.stat-card .chart.donut').count())) failed.push('stats: the Auto Mod ring does not show');
+    await page.click('button.add');
+    await page.selectOption('#stat-topic', 'ban');
+    await page.selectOption('#stat-shown', 'split');
+    await page.selectOption('#stat-graph', 'pie');
+    await page.fill('#stat-title', 'E2E bans');
+    await page.click('.stat-form >> text=Save');
+    await page.waitForSelector('.stat-card:has-text("E2E bans")', { timeout: 10000 }).catch(() => failed.push('stats: a saved graph does not show'));
+    await page.locator('.stat-card').first().locator('button:has-text("Hide")').click();
+    await page.waitForFunction(() => document.querySelector('.stat-card h3')?.textContent !== 'All actions', null, { timeout: 10000 }).catch(() => failed.push('stats: Hide leaves the graph'));
+    await page.locator('.stat-card').nth(1).locator('button[aria-label="Move up"]').click();
+    await page.waitForTimeout(1500);
+    await page.click('.tabs >> text=Recent');
+    await page.waitForSelector('.stat-recent li, .card.empty', { timeout: 10000 }).catch(() => failed.push('stats: the Recent tab shows nothing'));
+    await page.click('.tabs >> text=Graphs');
+    await page.click('text=Reset to default');
+    await page.click('button:has-text("Reset"):not(:has-text("default"))');
+    await page.waitForFunction(() => document.querySelector('.stat-card h3')?.textContent === 'All actions' && !document.body.innerText.includes('E2E bans'), null, { timeout: 10000 }).catch(() => failed.push('stats: Reset to default does not bring back the premade graphs'));
+    sql(`delete from stat_layout where guild_id = ${gid}; delete from stat_daily where guild_id = ${gid} and kind in ('ban', 'kick')`);
+  }
   await browser.close();
   if (failed.length) { console.log('FAIL\n' + failed.join('\n')); process.exit(1); }
   console.log('PASS');

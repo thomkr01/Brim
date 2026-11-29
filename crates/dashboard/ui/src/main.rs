@@ -47,6 +47,7 @@ mod search;
 mod secure;
 mod security_step;
 mod stat_cards;
+mod stats_page;
 mod styleguide;
 mod tickets;
 mod update;
@@ -135,6 +136,7 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
         "Moderation",
         &[
             ("cases", "Cases"),
+            ("stats", "Statistics"),
             ("mod_stats", "Mod Stats"),
             ("notes", "Notes"),
             ("report_list", "Reports"),
@@ -190,7 +192,7 @@ fn page_icon(p: &str) -> &'static str {
         "verification" => "qr_code",
         "Moderation" => "moderator",
         "cases" => "case",
-        "mod_stats" => "analytics",
+        "mod_stats" | "stats" => "analytics",
         "notes" => "note",
         "report_list" => "report",
         "tickets" | "Tickets" => "ticket",
@@ -276,6 +278,7 @@ fn title(p: &str) -> (String, Option<String>) {
     let two = |a: &str, b: &str| (a.to_string(), Some(b.to_string()));
     match p {
         "permits" => two("Permits", "Customize your permissions."),
+        "stats" => two("Statistics", "What Brim and your staff did."),
         "logging" => ("Custom Logging".into(), None),
         _ if p.starts_with("lockdown") => two("Lockdown", "Manage your lockdown modes"),
         _ if p.starts_with("appeal") => ("Appeals".into(), None),
@@ -1282,6 +1285,7 @@ fn page_body(
         ("cases", Some(no)) => view! { <CasePage guild=g.clone() no=no.clone() /> }.into_any(),
         ("cases", _) => view! { <CaseList guild=g.clone() /> }.into_any(),
         ("mod_stats", _) => view! { <ModStats guild=g.clone() /> }.into_any(),
+        ("stats", _) => view! { <stats_page::Stats guild=g.clone() /> }.into_any(),
         ("notes", _) => view! { <NoteList guild=g.clone() /> }.into_any(),
         ("report_list", _) => view! { <ReportList guild=g.clone() /> }.into_any(),
         ("report_blacklist", _) => view! { <Blacklist guild=g.clone() base="reports" /> }.into_any(),

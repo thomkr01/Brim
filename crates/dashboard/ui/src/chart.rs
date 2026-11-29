@@ -32,6 +32,23 @@ impl ChartData {
         Self::pick(v, keep, false)
     }
 
+    /// Every series added into one named `name` (a card shown as a sum).
+    pub fn summed(mut self, name: &str) -> Self {
+        let n = self.series.iter().map(|(_, p)| p.len()).max().unwrap_or(0);
+        let mut all = vec![0; n];
+        for (_, p) in &self.series {
+            for (i, v) in p.iter().enumerate() {
+                all[i] += v;
+            }
+        }
+        self.series = if n == 0 {
+            vec![]
+        } else {
+            vec![(name.to_string(), all)]
+        };
+        self
+    }
+
     /// The levels of the answer (members now, servers now), for a line.
     pub fn from_levels(v: &Value, keep: impl Fn(&str) -> bool) -> Self {
         Self::pick(v, keep, true)
@@ -565,5 +582,23 @@ mod tests {
         assert_eq!(c.series, vec![("ban".to_string(), vec![1, 2])]);
         let l = ChartData::from_levels(&v, |_| true);
         assert_eq!(l.series, vec![("members_total".to_string(), vec![10, 11])]);
+    }
+
+    #[test]
+    fn a_sum_adds_every_series_into_one() {
+        let d = ChartData {
+            from: 0.0,
+            step: "day".into(),
+            series: vec![("a".into(), vec![1, 2, 3]), ("b".into(), vec![4, 0, -1])],
+        };
+        assert_eq!(
+            d.clone().summed("Bans").series,
+            vec![("Bans".to_string(), vec![5, 2, 2])]
+        );
+        let none = ChartData {
+            series: vec![],
+            ..d
+        };
+        assert!(none.summed("x").series.is_empty());
     }
 }
