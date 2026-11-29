@@ -1,5 +1,6 @@
 //! `#/ui`: every shared building block once, with the size tokens, so the look is judged in one place.
 //! Not in the sidebar. Static sample content only: it reads no server data.
+use crate::chart::{Chart, ChartData};
 use crate::common::{AddButton, Brim, Head, PageTabs, Pose, Tab, Working};
 use leptos::prelude::*;
 
@@ -14,6 +15,39 @@ const SIZES: &[(&str, &str)] = &[
         "Small text: help lines, captions, chips, table headers, code",
     ),
 ];
+
+/// Sample bars for the chart: `n` bars of `step` ending now, one series per name. A made-up
+/// pattern (a slow rise, a weekly dip, a few spikes), the same on every load.
+fn sample(step: &str, n: usize, names: &[&str]) -> ChartData {
+    let unit = if step == "hour" { 3_600.0 } else { 86_400.0 };
+    let now = (js_sys::Date::now() / 1000.0 / unit).floor() * unit;
+    // A week bar holds seven days, the last one ending today.
+    let span = if step == "week" { 7.0 } else { 1.0 };
+    let kinds: serde_json::Map<String, serde_json::Value> = names
+        .iter()
+        .enumerate()
+        .map(|(k, name)| {
+            let pts = (0..n)
+                .map(|i| {
+                    let x = (i * 7 + k * 13) % 11;
+                    let base = (n - i) as i64 / 3 + (10 - k as i64 * 2).max(2);
+                    let spike = if (i + k * 5) % 17 == 0 { 25 } else { 0 };
+                    base * (k as i64 + 1) / 3 + x as i64 + spike
+                })
+                .collect();
+            let pts: Vec<i64> = pts;
+            (
+                name.to_string(),
+                serde_json::json!({"gauge": false, "series": pts}),
+            )
+        })
+        .collect();
+    // Through the reader of the stats API answer, so the sample draws what the pages will.
+    ChartData::from_api(
+        &serde_json::json!({"from": now - (n as f64 * span - 1.0) * unit, "step": step, "kinds": kinds}),
+        None,
+    )
+}
 
 #[component]
 pub fn StylePage() -> impl IntoView {
@@ -65,6 +99,20 @@ pub fn StylePage() -> impl IntoView {
             <h2>"Brim poses"</h2>
             <p class="muted">"Each pose means one thing and is used only there, beside text that says the same."</p>
             <div class="poses">{Brim::ALL.into_iter().map(|p| { let (name, rule) = p.rule(); view! { <figure><Pose pose=p /><figcaption><b>{name}</b><span class="muted">{rule}</span></figcaption></figure> } }).collect_view()}</div>
+        </div>
+        <div class="card">
+            <h2>"Chart"</h2>
+            <p class="muted">"Bars over time for the stats pages. Several kinds stack in steps of the one orange, the biggest at the bottom; a hover label names the bar."</p>
+            <h3>"Many kinds, 30 days"</h3>
+            <Chart data=sample("day", 30, &["ban", "timeout", "kick", "raid_caught", "purged_messages", "lockdown", "verify_failed"]) />
+            <h3>"One kind, 12 weeks"</h3>
+            <Chart data=sample("week", 12, &["ban"]) />
+            <h3>"Few kinds, 24 hours"</h3>
+            <Chart data=sample("hour", 24, &["ban", "timeout", "kick"]) />
+            <h3>"Nothing counted"</h3>
+            <Chart data=ChartData { from: 0.0, step: "day".into(), series: vec![("ban".into(), vec![0; 30])] } />
+            <h3>"Loading"</h3>
+            <Chart data=ChartData::default() loading=true />
         </div>
         <div class="card"><h2>"Loading"</h2><p class="muted">"The one loading sign, for pages, panels and buttons."</p><Working /></div>
     }

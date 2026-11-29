@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 mod appeals;
 mod botmsgs;
 mod channels;
+mod chart;
 mod commands;
 mod common;
 mod datareq;

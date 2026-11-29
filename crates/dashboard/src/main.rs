@@ -37,6 +37,7 @@ mod sections;
 mod secure;
 mod security_setup;
 mod staff_role;
+mod stats;
 mod store;
 mod tickets;
 mod update;
@@ -302,6 +303,7 @@ pub fn router(st: AppState, dist: &str) -> Router {
         .merge(msgtags::routes())
         .merge(msgcats::routes())
         .merge(botmsgs::routes())
+        .merge(stats::routes())
         .merge(update::routes())
         .merge(mcp::routes())
         .merge(profile::routes())

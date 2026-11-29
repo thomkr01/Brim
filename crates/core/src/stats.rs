@@ -223,7 +223,8 @@ pub async fn fold(pool: &PgPool) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO stat_daily (guild_id, day, kind, feature, n)
          SELECT guild_id, (now() AT TIME ZONE 'UTC')::date, 'members_total', 'discord', n FROM stat_members
-         ON CONFLICT (guild_id, day, kind, feature) DO UPDATE SET n = EXCLUDED.n",
+         ON CONFLICT (guild_id, day, kind, feature) DO UPDATE SET n = EXCLUDED.n
+         WHERE stat_daily.n IS DISTINCT FROM EXCLUDED.n",
     )
     .execute(&mut *tx)
     .await?;
@@ -239,6 +240,7 @@ pub async fn fold(pool: &PgPool) -> sqlx::Result<()> {
              UNION ALL
              SELECT 'servers_active_30d', count(DISTINCT guild_id) FROM stat_daily
              WHERE day > (now() AT TIME ZONE 'UTC')::date - 30
+               AND kind <> 'members_total'
          ) t
          ON CONFLICT (day, kind, feature) DO UPDATE SET n = EXCLUDED.n, servers = EXCLUDED.servers",
     )

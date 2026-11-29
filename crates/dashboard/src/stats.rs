@@ -1,0 +1,421 @@
+//! The counts of `brim_core::stats` (migration 4100) for the stats pages: one server's counts,
+//! its recent events, and the bot owner's counts for all servers. Reads only; no member data.
+use crate::{
+    api::{self, Res},
+    auth::Sess,
+    update::is_bot_owner,
+    ApiError, AppState,
+};
+use axum::{
+    extract::{Path, Query, State},
+    routing::get,
+    Json, Router,
+};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Timelike, Utc};
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::BTreeMap;
+
+/// Counts that are a level on a day (set, not added): the page shows the last value, not a sum.
+const GAUGES: [&str; 4] = [
+    "members_total",
+    "servers_total",
+    "servers_ever",
+    "servers_active_30d",
+];
+/// Most servers in the owner's "most active" list.
+const TOP: i64 = 20;
+/// Days the "most active" list looks back at most: a year over every server would be slow.
+const TOP_DAYS: i64 = 30;
+/// Most months in the "All" range.
+const MAX_MONTHS: usize = 240;
+/// Events in the recent list.
+const RECENT: i64 = 50;
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/guilds/{guild}/stats", get(server))
+        .route("/api/guilds/{guild}/stats/recent", get(recent))
+        .route("/api/stats", get(owner))
+}
+
+#[derive(Deserialize)]
+struct Q {
+    range: Option<String>,
+    /// Owner route only: show this one server, as its staff see it.
+    guild: Option<i64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Step {
+    Hour,
+    Day,
+    Week,
+    Month,
+}
+
+impl Step {
+    fn name(self) -> &'static str {
+        match self {
+            Step::Hour => "hour",
+            Step::Day => "day",
+            Step::Week => "week",
+            Step::Month => "month",
+        }
+    }
+}
+
+/// The bars of a range: the step and how many. The last bar holds now. `first` is the first day
+/// with a count, for "all". Hours come from the detail rows (kept 90 days), so only 24 hours (and
+/// 7 days for one server) use them; the rest reads the daily counts.
+fn plan(
+    range: &str,
+    owner: bool,
+    first: Option<NaiveDate>,
+    today: NaiveDate,
+) -> Result<(Step, usize), ApiError> {
+    Ok(match range {
+        "24h" => (Step::Hour, 24),
+        // Hourly rows of every server over a week are too many at 100,000 servers.
+        "7d" if owner => (Step::Day, 7),
+        "7d" => (Step::Hour, 168),
+        "30d" => (Step::Day, 30),
+        "90d" => (Step::Day, 90),
+        "365d" => (Step::Week, 52),
+        "all" => {
+            let f = first.unwrap_or(today);
+            let n = (today.year() - f.year()) * 12 + today.month() as i32 - f.month() as i32 + 1;
+            (Step::Month, (n.max(1) as usize).min(MAX_MONTHS))
+        }
+        _ => {
+            return Err(ApiError::BadRequest(
+                "range must be 24h, 7d, 30d, 90d, 365d or all".into(),
+            ))
+        }
+    })
+}
+
+fn month_index(d: NaiveDate) -> i32 {
+    d.year() * 12 + d.month0() as i32
+}
+
+/// The first day of the first bar, for the daily steps and months.
+fn first_day(step: Step, n: usize, today: NaiveDate) -> NaiveDate {
+    match step {
+        Step::Week => today - Duration::days(7 * n as i64 - 1),
+        Step::Month => {
+            let m = month_index(today) - (n as i32 - 1);
+            NaiveDate::from_ymd_opt(m.div_euclid(12), m.rem_euclid(12) as u32 + 1, 1).unwrap()
+        }
+        _ => today - Duration::days(n as i64 - 1),
+    }
+}
+
+/// The bar a day falls in, or None before the first bar.
+fn day_bar(step: Step, n: usize, today: NaiveDate, day: NaiveDate) -> Option<usize> {
+    let back = match step {
+        Step::Week => (today - day).num_days().div_euclid(7),
+        Step::Month => (month_index(today) - month_index(day)) as i64,
+        _ => (today - day).num_days(),
+    };
+    (back >= 0 && (back as usize) < n).then(|| n - 1 - back as usize)
+}
+
+/// One kind over the range.
+#[derive(Default, serde::Serialize)]
+struct Kind {
+    /// Sum over the range; for a level the last value.
+    total: i64,
+    gauge: bool,
+    /// Per bar, oldest first. Empty for a level in hourly bars.
+    series: Vec<i64>,
+    /// Sum per cause. Empty for a level.
+    features: BTreeMap<String, i64>,
+}
+
+/// Rows of `(bar, kind, feature, n)` into the answer.
+fn build(
+    step: Step,
+    n: usize,
+    from: i64,
+    rows: Vec<(usize, String, String, i64)>,
+) -> serde_json::Value {
+    let mut kinds: BTreeMap<String, Kind> = BTreeMap::new();
+    for (i, kind, feature, c) in rows {
+        let gauge = GAUGES.contains(&kind.as_str());
+        let k = kinds.entry(kind).or_default();
+        k.gauge = gauge;
+        if gauge {
+            // A level is one value per day: keep the last day of each bar (rows come oldest first).
+            if k.series.is_empty() {
+                k.series = vec![0; n];
+            }
+            k.series[i] = c;
+            continue;
+        }
+        if k.series.is_empty() {
+            k.series = vec![0; n];
+        }
+        k.series[i] += c;
+        k.total += c;
+        *k.features.entry(feature).or_default() += c;
+    }
+    for k in kinds.values_mut().filter(|k| k.gauge) {
+        // A bar with no value holds the one before it.
+        let mut last = 0;
+        for v in k.series.iter_mut() {
+            if *v == 0 {
+                *v = last;
+            }
+            last = *v;
+        }
+        k.total = last;
+    }
+    json!({"step": step.name(), "bars": n, "from": from, "kinds": kinds})
+}
+
+fn range_of(q: &Q) -> &str {
+    q.range.as_deref().unwrap_or("30d")
+}
+
+/// One server's counts. Owners, Extra Owners and Trusted Admins, and permits with View Mod Stats
+/// (owner decision 2026-11-25); the server is the one in the path, checked against the login.
+async fn server(
+    State(st): State<AppState>,
+    s: Sess,
+    Path(guild): Path<i64>,
+    Query(q): Query<Q>,
+) -> Res {
+    api::staff(&st, &s, guild, &["mod_stats"]).await?;
+    counts(&st, Some(guild), range_of(&q)).await.map(Json)
+}
+
+/// The last events of one server, newest first, with the case they belong to.
+async fn recent(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+    api::staff(&st, &s, guild, &["mod_stats"]).await?;
+    let rows: Vec<(DateTime<Utc>, String, String, i64, Option<i32>)> = sqlx::query_as(
+        "select at, kind, feature, n, case_no from stat_events
+         where guild_id = $1 order by at desc, id desc limit $2",
+    )
+    .bind(guild)
+    .bind(RECENT)
+    .fetch_all(&st.db)
+    .await?;
+    Ok(Json(json!(rows
+        .into_iter()
+        .map(|(at, kind, feature, n, case_no)| json!({
+            "at": at, "kind": kind, "feature": feature, "n": n, "case_no": case_no,
+        }))
+        .collect::<Vec<_>>())))
+}
+
+/// All servers together, only for the bot owner; with `guild`, one server as its staff see it.
+/// Counts and server names only, never members.
+async fn owner(State(st): State<AppState>, s: Sess, Query(q): Query<Q>) -> Res {
+    if !is_bot_owner(&st, &s).await {
+        return Err(ApiError::Forbidden("only the bot owner sees all servers"));
+    }
+    // All servers over a range is a big read: the same answer is kept for a minute.
+    static CACHE: std::sync::Mutex<
+        Option<BTreeMap<String, (std::time::Instant, serde_json::Value)>>,
+    > = std::sync::Mutex::new(None);
+    let key = format!("{}/{:?}", range_of(&q), q.guild);
+    let kept = CACHE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|m| m.get(&key))
+        .filter(|(at, _)| at.elapsed().as_secs() < 60)
+        .map(|(_, v)| v.clone());
+    if let Some(v) = kept {
+        return Ok(Json(v));
+    }
+    let mut out = counts(&st, q.guild, range_of(&q)).await?;
+    if q.guild.is_none() {
+        out["top"] = top(&st, range_of(&q)).await?;
+    }
+    let mut c = CACHE.lock().unwrap();
+    let m = c.get_or_insert_with(Default::default);
+    // A bad range is refused before this point, so the keys are few; the guild ones are bounded.
+    if m.len() > 64 {
+        m.clear();
+    }
+    m.insert(key, (std::time::Instant::now(), out.clone()));
+    Ok(Json(out))
+}
+
+/// The counts of one server (`Some`) or of all servers (`None`) over a range.
+async fn counts(
+    st: &AppState,
+    guild: Option<i64>,
+    range: &str,
+) -> Result<serde_json::Value, ApiError> {
+    let now = Utc::now();
+    let today = now.date_naive();
+    let first: Option<NaiveDate> = if range == "all" {
+        match guild {
+            Some(g) => {
+                sqlx::query_scalar("select min(day) from stat_daily where guild_id = $1")
+                    .bind(g)
+                    .fetch_one(&st.db)
+                    .await?
+            }
+            None => {
+                sqlx::query_scalar("select min(day) from stat_daily_all")
+                    .fetch_one(&st.db)
+                    .await?
+            }
+        }
+    } else {
+        None
+    };
+    let (step, n) = plan(range, guild.is_none(), first, today)?;
+    let gauges: Vec<String> = GAUGES.iter().map(|g| g.to_string()).collect();
+    if step == Step::Hour {
+        let top = now
+            .date_naive()
+            .and_hms_opt(now.hour(), 0, 0)
+            .unwrap()
+            .and_utc();
+        let start = top - Duration::hours(n as i64 - 1);
+        let hours: Vec<(DateTime<Utc>, String, String, i64)> = if let Some(g) = guild {
+            sqlx::query_as(
+                "select date_trunc('hour', at), kind, feature, sum(n)::bigint from stat_events
+                 where guild_id = $1 and at >= $2 and kind <> all($3) group by 1, 2, 3",
+            )
+            .bind(g)
+            .bind(start)
+            .bind(&gauges)
+            .fetch_all(&st.db)
+            .await?
+        } else {
+            sqlx::query_as(
+                "select date_trunc('hour', at), kind, feature, sum(n)::bigint from stat_events
+                 where at >= $1 and kind <> all($2) group by 1, 2, 3",
+            )
+            .bind(start)
+            .bind(&gauges)
+            .fetch_all(&st.db)
+            .await?
+        };
+        let mut rows: Vec<_> = hours
+            .into_iter()
+            .filter_map(|(h, k, f, c)| {
+                let i = (h - start).num_hours();
+                (0..n as i64).contains(&i).then(|| (i as usize, k, f, c))
+            })
+            .collect();
+        // The levels (members, servers) come from the days, one bar for the whole range.
+        let lv = days(st, guild, today - Duration::days(1), true).await?;
+        rows.extend(lv.into_iter().map(|(day, k, f, c)| {
+            (
+                if day == today {
+                    n - 1
+                } else {
+                    n.saturating_sub(2)
+                },
+                k,
+                f,
+                c,
+            )
+        }));
+        let mut out = build(step, n, start.timestamp(), rows);
+        // Hourly bars of a level say nothing: only its latest value stays.
+        for k in out["kinds"]
+            .as_object_mut()
+            .into_iter()
+            .flat_map(|m| m.values_mut())
+        {
+            if k["gauge"] == true {
+                k["series"] = json!([]);
+            }
+        }
+        return Ok(out);
+    }
+    let from = first_day(step, n, today);
+    let rows = days(st, guild, from, false)
+        .await?
+        .into_iter()
+        .filter_map(|(day, k, f, c)| day_bar(step, n, today, day).map(|i| (i, k, f, c)))
+        .collect();
+    let at = Utc.from_utc_datetime(&from.and_hms_opt(0, 0, 0).unwrap());
+    Ok(build(step, n, at.timestamp(), rows))
+}
+
+/// Daily counts from `from` on, oldest day first: `(day, kind, feature, n)`. `levels_only` reads
+/// just the levels. For all servers: the owner totals, plus the days the hourly fold has not
+/// added yet (`stat_folded`).
+async fn days(
+    st: &AppState,
+    guild: Option<i64>,
+    from: NaiveDate,
+    levels_only: bool,
+) -> Result<Vec<(NaiveDate, String, String, i64)>, ApiError> {
+    let levels: Vec<String> = GAUGES.iter().map(|g| g.to_string()).collect();
+    // `$3` false: every kind. True: only the levels.
+    let rows = match guild {
+        Some(g) => {
+            sqlx::query_as(
+                "select day, kind, feature, n from stat_daily
+                 where guild_id = $1 and day >= $2 and (not $3 or kind = any($4)) order by day",
+            )
+            .bind(g)
+            .bind(from)
+            .bind(levels_only)
+            .bind(&levels)
+            .fetch_all(&st.db)
+            .await?
+        }
+        None => {
+            sqlx::query_as(
+                "select day, kind, feature, sum(n)::bigint from (
+                     select day, kind, feature, n from stat_daily_all where day >= $1
+                     union all
+                     select d.day, d.kind, d.feature, d.n from stat_daily d, stat_folded f
+                     where d.day >= $1 and d.day > f.day) t
+                 where (not $2 or kind = any($3))
+                 group by day, kind, feature order by day",
+            )
+            .bind(from)
+            .bind(levels_only)
+            .bind(&levels)
+            .fetch_all(&st.db)
+            .await?
+        }
+    };
+    Ok(rows)
+}
+
+/// The most active servers of the last days (at most [`TOP_DAYS`]): name, members and count.
+async fn top(st: &AppState, range: &str) -> Result<serde_json::Value, ApiError> {
+    let days = match range {
+        // Yesterday and today, so it is never just the minutes since midnight.
+        "24h" => 2,
+        "7d" => 7,
+        _ => TOP_DAYS,
+    };
+    let from = Utc::now().date_naive() - Duration::days(days - 1);
+    let levels: Vec<String> = GAUGES.iter().map(|g| g.to_string()).collect();
+    let rows: Vec<(i64, i64, Option<i64>)> = sqlx::query_as(
+        "select d.guild_id, sum(d.n)::bigint t, (select n from stat_members m where m.guild_id = d.guild_id)
+         from stat_daily d where d.day >= $1 and d.kind <> all($2)
+           and d.kind not like 'member\\_%' and d.kind not like 'server\\_%'
+         group by d.guild_id order by t desc, d.guild_id limit $3",
+    )
+    .bind(from)
+    .bind(&levels)
+    .bind(TOP)
+    .fetch_all(&st.db)
+    .await?;
+    let mut out = vec![];
+    for (g, n, members) in rows {
+        // A server the bot has left has no name any more.
+        let name = st.discord.guild_name(g).await.ok().flatten();
+        out.push(json!({"guild_id": g.to_string(), "name": name, "members": members, "n": n}));
+    }
+    Ok(json!({"days": days, "servers": out}))
+}
+
+#[cfg(test)]
+#[path = "stats/tests.rs"]
+mod tests;

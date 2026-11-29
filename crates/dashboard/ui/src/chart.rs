@@ -1,0 +1,323 @@
+//! `Chart`: bars over time for the stats pages (server page and bot owner page). Drawn as inline
+//! SVG, no library. One series is one bar per step; several series stack in steps of the one orange
+//! gradient (no other colour), the biggest at the bottom. A hover label per bar, a fixed height so
+//! nothing moves when data arrives, and no animation.
+use crate::common::Working;
+use leptos::prelude::*;
+use serde_json::Value;
+
+/// Series drawn at most; the smaller ones join "Other".
+const MAX_SERIES: usize = 8;
+/// Shades of `--orange-grad`, from dark (first, bottom) to light, as `.chart .s0` to `.s7`.
+const SHADES: usize = 8;
+
+/// What a chart draws: the start of the first bar (unix seconds), the step (`hour`, `day`, `week`
+/// or `month`) and each series by name with one number per bar.
+#[derive(Clone, PartialEq, Default)]
+pub struct ChartData {
+    pub from: f64,
+    pub step: String,
+    pub series: Vec<(String, Vec<i64>)>,
+}
+
+impl ChartData {
+    /// From the answer of the stats API: only the kind `only`, or else every count. Levels
+    /// (members, servers) are not bars and are left out.
+    pub fn from_api(v: &Value, only: Option<&str>) -> Self {
+        let series = v["kinds"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(k, c)| c["gauge"] != true && only.is_none_or(|o| o == k.as_str()))
+            .map(|(k, c)| {
+                let pts = c["series"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|n| n.as_i64().unwrap_or(0))
+                    .collect();
+                (k.clone(), pts)
+            })
+            .collect();
+        ChartData {
+            from: v["from"].as_f64().unwrap_or(0.0),
+            step: v["step"].as_str().unwrap_or("day").to_string(),
+            series,
+        }
+    }
+}
+
+/// A name for a count kind: `raid_caught` reads "Raid caught".
+pub fn kind_name(k: &str) -> String {
+    let mut s = k.replace('_', " ");
+    if let Some(c) = s.get_mut(0..1) {
+        c.make_ascii_uppercase();
+    }
+    s
+}
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// The label of bar `i`. Days, weeks and months are UTC (a count day is a UTC day); an hour shows
+/// in the viewer's own time.
+fn bar_label(from: f64, step: &str, i: usize) -> String {
+    let at = |ms: f64| js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms));
+    let day = |d: &js_sys::Date| {
+        format!(
+            "{} {}",
+            d.get_utc_date(),
+            MONTHS[d.get_utc_month() as usize % 12]
+        )
+    };
+    let ms = from * 1000.0;
+    match step {
+        "hour" => {
+            let d = at(ms + i as f64 * 3_600_000.0);
+            format!(
+                "{} {}, {:02}:{:02}",
+                d.get_date(),
+                MONTHS[d.get_month() as usize % 12],
+                d.get_hours(),
+                d.get_minutes()
+            )
+        }
+        "week" => {
+            let a = at(ms + i as f64 * 7.0 * 86_400_000.0);
+            let b = at(ms + (i as f64 * 7.0 + 6.0) * 86_400_000.0);
+            format!("{} to {}", day(&a), day(&b))
+        }
+        "month" => {
+            let d = at(ms);
+            d.set_utc_month(d.get_utc_month() + i as u32);
+            format!(
+                "{} {}",
+                MONTHS[d.get_utc_month() as usize % 12],
+                d.get_utc_full_year()
+            )
+        }
+        _ => day(&at(ms + i as f64 * 86_400_000.0)),
+    }
+}
+
+/// The scale top: 1, 2 or 5 times a power of ten that holds `max`.
+fn nice(max: i64) -> i64 {
+    let mut p = 1;
+    loop {
+        for m in [1, 2, 5] {
+            if m * p >= max.max(4) {
+                return m * p;
+            }
+        }
+        p *= 10;
+    }
+}
+
+fn short(n: i64) -> String {
+    match n {
+        n if n >= 10_000_000 => format!("{}M", n / 1_000_000),
+        n if n >= 10_000 => format!("{}k", n / 1_000),
+        n => n.to_string(),
+    }
+}
+
+/// The series to draw: biggest first, the small ones joined into "Other".
+fn ranked(series: &[(String, Vec<i64>)]) -> Vec<(String, Vec<i64>)> {
+    let mut s: Vec<_> = series
+        .iter()
+        .filter(|(_, p)| p.iter().any(|n| *n != 0))
+        .cloned()
+        .collect();
+    s.sort_by_key(|(_, p)| std::cmp::Reverse(p.iter().sum::<i64>()));
+    if s.len() > MAX_SERIES {
+        let rest = s.split_off(MAX_SERIES - 1);
+        let n = rest.iter().map(|(_, p)| p.len()).max().unwrap_or(0);
+        let mut other = vec![0; n];
+        for (_, p) in &rest {
+            for (i, v) in p.iter().enumerate() {
+                other[i] += v;
+            }
+        }
+        s.push(("Other".into(), other));
+    }
+    s
+}
+
+/// The shade of the `i`th of `k` series, spread over the whole gradient.
+fn shade(i: usize, k: usize) -> usize {
+    if k < 2 {
+        0
+    } else {
+        (i * (SHADES - 1) + (k - 1) / 2) / (k - 1)
+    }
+}
+
+static IDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[component]
+pub fn Chart(
+    #[prop(into)] data: Signal<ChartData>,
+    /// Shows the loading sign over the (empty) graph.
+    #[prop(into, optional)]
+    loading: Signal<bool>,
+) -> impl IntoView {
+    let hover = RwSignal::new(None::<usize>);
+    // Each chart has its own gradient id: ids that repeat on a page paint with the first copy.
+    let grad = format!(
+        "chart-grad-{}",
+        IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let series = Memo::new(move |_| data.with(|d| ranked(&d.series)));
+    let bars = move || {
+        data.with(|d| {
+            d.series
+                .iter()
+                .map(|(_, p)| p.len())
+                .max()
+                .unwrap_or(0)
+                .max(1)
+        })
+    };
+    let top = move || {
+        series.with(|s| {
+            let n = s.iter().map(|(_, p)| p.len()).max().unwrap_or(0);
+            nice(
+                (0..n)
+                    .map(|i| {
+                        s.iter()
+                            .map(|(_, p)| p.get(i).copied().unwrap_or(0))
+                            .sum::<i64>()
+                    })
+                    .max()
+                    .unwrap_or(0),
+            )
+        })
+    };
+    let empty = move || series.with(|s| s.is_empty());
+    let drawn = {
+        let grad = grad.clone();
+        move || {
+            let (n, top) = (bars(), top() as f64);
+            let one = series.with(|s| s.len() == 1);
+            let k = series.with(|s| s.len());
+            let mut out = vec![];
+            for j in 0..n {
+                let mut base = 0.0;
+                series.with(|s| {
+                    for (i, (_, p)) in s.iter().enumerate() {
+                        let v = p.get(j).copied().unwrap_or(0);
+                        if v <= 0 {
+                            continue;
+                        }
+                        let h = v as f64 / top * 100.0;
+                        let (class, fill) = if one { (None, Some(format!("url(#{grad})"))) } else { (Some(format!("s{}", shade(i, k))), None) };
+                        out.push(view! { <rect class=class fill=fill x=format!("{}", j * 10 + 1) y=format!("{:.2}", 100.0 - base - h) width="8" height=format!("{h:.2}") /> });
+                        base += h;
+                    }
+                });
+            }
+            out
+        }
+    };
+    let tip = move || {
+        let i = hover.get()?;
+        let d = data.get();
+        let rows: Vec<(usize, String, i64)> = series.with(|s| {
+            let k = s.len();
+            let mut r: Vec<_> = s
+                .iter()
+                .enumerate()
+                .map(|(n, (name, p))| {
+                    (
+                        if k == 1 { 0 } else { shade(n, k) },
+                        name.clone(),
+                        p.get(i).copied().unwrap_or(0),
+                    )
+                })
+                .filter(|r| r.2 != 0)
+                .collect();
+            r.reverse();
+            r
+        });
+        let total: i64 = rows.iter().map(|r| r.2).sum();
+        let n = bars() as f64;
+        let left = ((i as f64 + 0.5) / n * 100.0).clamp(20.0, 80.0);
+        Some(view! {
+            <div class="chart-tip" style=format!("left:{left:.1}%")>
+                <b>{bar_label(d.from, &d.step, i)}</b>
+                {rows.iter().map(|(s, name, v)| view! { <span class="chart-row"><i class=format!("s{s}")></i>{kind_name(name)}<b>{v.to_string()}</b></span> }).collect_view()}
+                {(rows.len() != 1).then(|| view! { <span class="chart-row chart-total">{if rows.is_empty() { "Nothing counted" } else { "Total" }}<b>{total.to_string()}</b></span> })}
+            </div>
+        })
+    };
+    view! {
+        <div class="chart">
+            <div class="chart-body">
+                <div class="chart-y"><span>{move || short(top())}</span><span>{move || short((top() + 1) / 2)}</span><span>"0"</span></div>
+                <div class="chart-plot" on:pointerleave=move |_| hover.set(None)>
+                    <div class="chart-cols" style=move || format!("grid-template-columns:repeat({},1fr)", bars())>
+                        {move || (0..bars()).map(|i| view! { <i class:on=move || hover.get() == Some(i) on:pointerenter=move |_| hover.set(Some(i)) on:pointerdown=move |_| hover.set(Some(i))></i> }).collect_view()}
+                    </div>
+                    <svg viewBox=move || format!("0 0 {} 100", bars() * 10) preserveAspectRatio="none" aria-hidden="true">
+                        <defs inner_html=format!("<linearGradient id=\"{grad}\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#ffc27a\"/><stop offset=\".55\" stop-color=\"#f07f22\"/><stop offset=\"1\" stop-color=\"#d4581a\"/></linearGradient>") />
+                        <line class="grid" x1="0" x2=move || (bars() * 10).to_string() y1="0" y2="0" />
+                        <line class="grid" x1="0" x2=move || (bars() * 10).to_string() y1="50" y2="50" />
+                        <line class="grid" x1="0" x2=move || (bars() * 10).to_string() y1="100" y2="100" />
+                        {drawn}
+                    </svg>
+                    {tip}
+                    <Show when=move || loading.get()><div class="chart-note"><span><Working /></span></div></Show>
+                    <Show when=move || empty() && !loading.get()><div class="chart-note muted"><span>"Nothing counted in this time yet."</span></div></Show>
+                </div>
+            </div>
+            <div class="chart-x"><span>{move || data.with(|d| bar_label(d.from, &d.step, 0))}</span><span>{move || data.with(|d| bar_label(d.from, &d.step, bars() - 1))}</span></div>
+            <div class="chart-legend">
+                {move || series.with(|s| { let k = s.len(); (k > 1).then(|| s.iter().enumerate().map(|(i, (name, _))| view! { <span class="chip"><i class=format!("s{}", shade(i, k))></i>{kind_name(name)}</span> }).collect_view()) })}
+            </div>
+        </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_scale_top_is_a_round_number() {
+        for (max, want) in [
+            (0, 4),
+            (3, 4),
+            (5, 5),
+            (6, 10),
+            (11, 20),
+            (21, 50),
+            (51, 100),
+            (1999, 2000),
+        ] {
+            assert_eq!(nice(max), want, "{max}");
+        }
+    }
+
+    #[test]
+    fn small_series_join_other_and_the_biggest_comes_first() {
+        let s: Vec<_> = (0..12).map(|i| (format!("k{i}"), vec![i, 1])).collect();
+        let r = ranked(&s);
+        assert_eq!(r.len(), MAX_SERIES);
+        assert_eq!(r[0].0, "k11");
+        assert_eq!(r[MAX_SERIES - 1].0, "Other");
+        // Nothing is lost: the total over all bars is the same.
+        let sum = |v: &[(String, Vec<i64>)]| v.iter().flat_map(|(_, p)| p).sum::<i64>();
+        assert_eq!(sum(&r), sum(&s));
+        // A series of only zeros is not drawn.
+        assert_eq!(ranked(&[("a".into(), vec![0, 0])]).len(), 0);
+    }
+
+    #[test]
+    fn shades_spread_over_the_gradient() {
+        assert_eq!((0..2).map(|i| shade(i, 2)).collect::<Vec<_>>(), [0, 7]);
+        assert_eq!(shade(0, 8), 0);
+        assert_eq!(shade(7, 8), 7);
+        assert!(shade(1, 3) > 0 && shade(1, 3) < 7);
+    }
+}
