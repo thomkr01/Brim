@@ -345,7 +345,10 @@ async fn join(t: &T, i: u64, u: u64) {
         "user": {"id": u.to_string(), "username": "raider", "discriminator": "0", "avatar": null},
     }))
     .unwrap();
-    crate::joingate::on_join(&t.app, &m, false).await.unwrap();
+    // Boxed: the join future is large and a test thread has 2 MB.
+    Box::pin(crate::joingate::on_join(&t.app, &m, false))
+        .await
+        .unwrap();
 }
 
 /// D60: a join raid does not punish an earlier flagged joiner who is staff now.
@@ -384,7 +387,7 @@ async fn a_raid_ban_discord_did_not_answer_is_retried() {
             payload,
             attempts: 0,
         };
-        super::dispatch(&t.app, &job).await.unwrap();
+        Box::pin(super::dispatch(&t.app, &job)).await.unwrap();
     }
     assert!([761, 762, 763].iter().all(|u| t.banned(0, *u).is_some()));
     // Refused (403): final, no retry.
@@ -637,7 +640,7 @@ async fn a_voice_raid_rechecks_earlier_members_for_staff() {
         t.set(|m| {
             m.members.insert((t.g(0).get(), u), vec![]);
         });
-        crate::voice_raid::on_voice(&t.app, &voice(u, false), None)
+        Box::pin(crate::voice_raid::on_voice(&t.app, &voice(u, false), None))
             .await
             .unwrap();
     }
@@ -645,7 +648,7 @@ async fn a_voice_raid_rechecks_earlier_members_for_staff() {
     t.exec("INSERT INTO trusted_admins (guild_id, user_id) VALUES ($1, 481)")
         .await;
     t.set(|m| m.fail_member = true);
-    crate::voice_raid::on_voice(&t.app, &voice(483, true), None)
+    Box::pin(crate::voice_raid::on_voice(&t.app, &voice(483, true), None))
         .await
         .unwrap();
     assert_eq!((t.banned(0, 481), t.banned(0, 482)), (None, None));
@@ -666,7 +669,7 @@ async fn a_voice_raid_rechecks_earlier_members_for_staff() {
     assert_eq!(retries.len(), 2, "{retries:?}");
     t.set(|m| m.fail_member = false);
     for (payload, _) in retries {
-        super::dispatch(&t.app, &raid_job(&t, payload))
+        Box::pin(super::dispatch(&t.app, &raid_job(&t, payload)))
             .await
             .unwrap();
     }

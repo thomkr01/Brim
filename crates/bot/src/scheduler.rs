@@ -268,12 +268,20 @@ async fn dispatch(app: &App, job: &Job) -> Result<()> {
             crate::giveaways::claim_job(app, gid, &job.payload).await?
         }
         "ticket_close_check" => crate::tickets::close_check(app, gid, &job.payload).await?,
+        // Boxed: each arm of this large match adds its future to the frame of every job (a test
+        // thread has 2 MB).
         brim_core::forms::RESPONSE_JOB => {
-            crate::forms::response_job(app, gid, &job.payload).await?
+            Box::pin(crate::forms::response_job(app, gid, &job.payload)).await?
         }
-        brim_core::forms::DECIDED_JOB => crate::forms::decided_job(app, gid, &job.payload).await?,
-        brim_core::forms::ROLES_JOB => crate::forms::roles_job(app, gid, &job.payload).await?,
-        brim_core::forms::TICKET_JOB => crate::forms::ticket_job(app, gid, &job.payload).await?,
+        brim_core::forms::DECIDED_JOB => {
+            Box::pin(crate::forms::decided_job(app, gid, &job.payload)).await?
+        }
+        brim_core::forms::ROLES_JOB => {
+            Box::pin(crate::forms::roles_job(app, gid, &job.payload)).await?
+        }
+        brim_core::forms::TICKET_JOB => {
+            Box::pin(crate::forms::ticket_job(app, gid, &job.payload)).await?
+        }
         k @ (brim_core::forms::OPEN_JOB | brim_core::forms::CLOSE_JOB) => {
             brim_core::forms::time_job(&app.pool, gid.get() as i64, k, &job.payload).await?
         }
