@@ -51,8 +51,27 @@ impl ChartData {
     }
 }
 
-/// A name for a count kind: `raid_caught` reads "Raid caught".
-pub fn kind_name(k: &str) -> String {
+/// The name of a kind or cause as the dashboard writes it: a system or page name it already has
+/// (`join_raid` is "Join Raid", `catch` is "Golden Channel", `discord_automod` is "Discord
+/// built-in AutoMod"), else the words of the key (`raid_caught` reads "Raid caught").
+pub fn display_name(k: &str) -> String {
+    let flat = |s: &str| s.replace('_', "");
+    if let Some((_, t, _, _)) = crate::pages::SYSTEMS
+        .iter()
+        .find(|(s, ..)| flat(s) == flat(k))
+    {
+        return t.to_string();
+    }
+    let page = crate::title(k).0;
+    if page == k.replace('_', " ") {
+        words(k)
+    } else {
+        page
+    }
+}
+
+/// The words of a key: `raid_caught` reads "Raid caught".
+fn words(k: &str) -> String {
     let mut s = k.replace('_', " ");
     if let Some(c) = s.get_mut(0..1) {
         c.make_ascii_uppercase();
@@ -105,13 +124,20 @@ fn bar_label(from: f64, step: &str, i: usize) -> String {
     }
 }
 
-/// The scale top: 1, 2 or 4 times a power of ten (at least 4) that holds `max`, so its half is a whole number.
+/// The scale top: the smallest of 4, 6, 8, 10, 12, 16, 20, 30, 40, 60, 80, then 1, 1.5, 2, 3, 4, 6
+/// and 8 times a power of ten from 100, that holds `max`. Every half is a whole number, and the
+/// highest bar fills at least two thirds of the height.
 fn nice(max: i64) -> i64 {
-    let mut p = 1;
+    const SMALL: [i64; 11] = [4, 6, 8, 10, 12, 16, 20, 30, 40, 60, 80];
+    if let Some(t) = SMALL.into_iter().find(|t| *t >= max) {
+        return t;
+    }
+    let mut p = 100;
     loop {
-        for m in [1, 2, 4] {
-            if m * p >= max.max(4) {
-                return m * p;
+        for m in [2, 3, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80] {
+            // m is in tenths of p: 10 is 1 times p, 15 is 1.5 times p
+            if p * m / 10 >= max {
+                return p * m / 10;
             }
         }
         p *= 10;
@@ -266,7 +292,7 @@ pub fn Chart(
         Some(view! {
             <div class="chart-tip" style=format!("left:{left:.1}%")>
                 <b>{bar_label(d.from, &d.step, i)}</b>
-                {rows.iter().map(|(s, name, v)| view! { <span class="chart-row"><i class=colour_class(*s)></i>{kind_name(name)}<b>{v.to_string()}</b></span> }).collect_view()}
+                {rows.iter().map(|(s, name, v)| view! { <span class="chart-row"><i class=colour_class(*s)></i>{display_name(name)}<b>{v.to_string()}</b></span> }).collect_view()}
                 {(rows.len() != 1).then(|| view! { <span class="chart-row chart-total">{if rows.is_empty() { "Nothing counted" } else { "Total" }}<b>{total.to_string()}</b></span> })}
             </div>
         })
@@ -292,7 +318,7 @@ pub fn Chart(
             </div>
             <div class="chart-x"><span>{move || data.with(|d| bar_label(d.from, &d.step, 0))}</span><span>{move || data.with(|d| bar_label(d.from, &d.step, bars() - 1))}</span></div>
             <div class="chart-legend">
-                {move || { let cs = colour(); series.with(|s| (s.len() > 1).then(|| s.iter().enumerate().map(|(i, (name, _))| view! { <span class="chip"><i class=colour_class(cs[i])></i>{kind_name(name)}</span> }).collect_view())) }}
+                {move || { let cs = colour(); series.with(|s| (s.len() > 1).then(|| s.iter().enumerate().map(|(i, (name, _))| view! { <span class="chip"><i class=colour_class(cs[i])></i>{display_name(name)}</span> }).collect_view())) }}
             </div>
         </div>
     }
@@ -307,15 +333,45 @@ mod tests {
         for (max, want) in [
             (0, 4),
             (3, 4),
-            (5, 10),
-            (6, 10),
-            (11, 20),
-            (21, 40),
-            (41, 100),
+            (5, 6),
+            (9, 10),
+            (11, 12),
+            (13, 16),
+            (21, 30),
+            (41, 60),
+            (81, 100),
+            (110, 150),
+            (151, 200),
+            (215, 300),
+            (301, 400),
             (1999, 2000),
-            (2001, 4000),
+            (2001, 3000),
         ] {
             assert_eq!(nice(max), want, "{max}");
+        }
+        // Every half is whole and the highest bar fills two thirds of the height or more.
+        for max in 5..20_000 {
+            let top = nice(max);
+            assert_eq!(top % 2, 0, "{max}");
+            assert!(max * 3 >= top * 2 - 2, "{max} under {top}");
+        }
+    }
+
+    #[test]
+    fn names_come_from_the_dashboard() {
+        for (key, want) in [
+            ("join_raid", "Join Raid"),
+            ("joingate", "Join Gate"),
+            ("automod", "Auto Mod"),
+            ("antinuke", "Anti Nuke"),
+            ("catch", "Golden Channel"),
+            ("raider_list", "Raider List"),
+            ("discord_automod", "Discord built-in AutoMod"),
+            ("staff", "Staff"),
+            ("raid_caught", "Raid caught"),
+            ("Other", "Other"),
+        ] {
+            assert_eq!(display_name(key), want, "{key}");
         }
     }
 

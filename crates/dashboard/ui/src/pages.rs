@@ -403,7 +403,7 @@ pub fn Ring(
 }
 
 /// (section, title, description, has a master switch). A missing switch reads as off, like the bot.
-const SYSTEMS: [(&str, &str, &str, bool); 5] = [
+pub(crate) const SYSTEMS: [(&str, &str, &str, bool); 5] = [
     ("automod", "Auto Mod", "Anti Spam, Anti Advertising, Anti Phishing and all the message filters.", true),
     ("antinuke", "Anti Nuke", "The system that monitors your staff members and guards your server away from getting nuked.", true),
     ("joingate", "Join Gate", "All of the instant filters that scan new members and bots joining your server.", true),
