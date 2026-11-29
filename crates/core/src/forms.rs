@@ -746,6 +746,9 @@ pub enum NotSent {
     Cooldown(DateTime<Utc>),
     /// The form holds [`MAX_RESPONSES`]; the hourly prune makes room.
     Full,
+    /// Too many sends are at work at this moment; this one did not get a turn in time. Nothing
+    /// was stored, and the member's draft stays.
+    Busy,
 }
 
 impl NotSent {
@@ -762,6 +765,9 @@ impl NotSent {
             Self::Already => "You already answered this form.".into(),
             Self::Cooldown(t) => format!("You can answer again <t:{}:R>.", t.timestamp()),
             Self::Full => "This form is full. Please try again later.".into(),
+            Self::Busy => {
+                "Sorry, too many people are answering at once. Please try again in a moment.".into()
+            }
         }
     }
 }
@@ -801,7 +807,18 @@ fn user_key(form: i64, user: u64) -> Option<String> {
 /// saw, every answer, "once only" and the cooldown; then stores the response, clears the draft and
 /// queues [`RESPONSE_JOB`]. One transaction with the form row locked, so two sends of one member
 /// and an edit of the form never cross.
+/// How many sends write at the same moment, and how long one waits for its turn. Every send locks
+/// the form's row, so more at once would only queue on the database pool (10 connections) and
+/// run into its 30 second limit. Discord wants an answer in 3 seconds, so a send that gets no turn
+/// in 2 seconds is turned away with [`NotSent::Busy`] and nothing is stored.
+const SEND_SLOTS: usize = 8;
+const SEND_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(SEND_SLOTS);
+
 pub async fn submit(pool: &PgPool, s: &Submission<'_>) -> Result<Result<Sent, NotSent>> {
+    let Ok(Ok(_slot)) = tokio::time::timeout(SEND_WAIT, SLOTS.acquire()).await else {
+        return Ok(Err(NotSent::Busy));
+    };
     let mut tx = pool.begin().await?;
     let r = submit_in(&mut tx, s).await?;
     // A refusal ends the transaction at once: the form row stays locked until it does.

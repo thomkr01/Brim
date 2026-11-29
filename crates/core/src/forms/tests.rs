@@ -282,6 +282,9 @@ async fn clean(pool: &PgPool, gid: i64) {
     }
 }
 
+/// Sends turned away for a moment (and tried again) in this test run.
+static TURNED_AWAY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 async fn send(
     pool: &PgPool,
     gid: i64,
@@ -299,7 +302,16 @@ async fn send(
         seen,
         started_at: None,
     };
-    submit(pool, &s).await.unwrap()
+    // A send turned away for a moment tries again, as the member does. The tests share the send
+    // slots, so the load test can turn another test's send away too.
+    loop {
+        match submit(pool, &s).await.unwrap() {
+            Err(NotSent::Busy) => {
+                TURNED_AWAY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            r => return r,
+        }
+    }
 }
 
 async fn set(pool: &PgPool, sql: &str, id: i64) {
@@ -656,8 +668,9 @@ async fn ten_thousand_members_send_one_form() {
     }
     let took = t.elapsed();
     eprintln!(
-        "10000 sends: {took:?} ({:?} each on average); {again} started again after the edit",
-        took / 10_000
+        "10000 sends: {took:?} ({:?} each on average); {again} started again after the edit; {} turned away for a moment",
+        took / 10_000,
+        TURNED_AWAY.load(std::sync::atomic::Ordering::Relaxed)
     );
     assert_eq!(ok, 10_000);
     assert!(
