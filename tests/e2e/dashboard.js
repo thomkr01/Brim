@@ -154,6 +154,7 @@ fs.mkdirSync(out, { recursive: true });
   // The link dialog takes the focus: an empty link slot elsewhere in the box must not move the saved selection.
   await title.evaluate((e, v) => { e.textContent = v; e.dispatchEvent(new Event('input', { bubbles: true })); }, '[](https://a.com) hello');
   await title.focus();
+  await page.waitForTimeout(400); // the box draws the slot a moment after the text is set
   await page.keyboard.press('Control+End');
   for (let i = 0; i < 5; i++) await page.keyboard.press('Shift+ArrowLeft');
   await page.keyboard.press('Control+k');

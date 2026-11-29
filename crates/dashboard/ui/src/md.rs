@@ -45,20 +45,21 @@ fn pairs(s: &str, mk: &str, tag: &str, mut marks: Option<&mut Marks>) -> String 
             && !same(s[..a].chars().next_back());
         let mut from = 0;
         let mut found = None;
-        while opens {
-            let Some(r) = after[from..].find(mk) else { break };
-            let b = from + r;
-            let ends = after[b + mk.len()..].chars().next();
-            if b > 0
-                && after[..b].chars().next_back().is_some_and(|c| !c.is_whitespace())
-                && !(under && ends.is_some_and(word))
-                && !same(ends)
-                && !same(after[..b].chars().next_back())
-            {
-                found = Some(b);
-                break;
+        if opens {
+            while let Some(r) = after[from..].find(mk) {
+                let b = from + r;
+                let ends = after[b + mk.len()..].chars().next();
+                if b > 0
+                    && after[..b].chars().next_back().is_some_and(|c| !c.is_whitespace())
+                    && !(under && ends.is_some_and(word))
+                    && !same(ends)
+                    && !same(after[..b].chars().next_back())
+                {
+                    found = Some(b);
+                    break;
+                }
+                from = b + 1;
             }
-            from = b + 1;
         }
         match found {
             Some(b) => {
