@@ -159,6 +159,7 @@ async fn mention_lock(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>, kin
         false
     });
     if locked {
+        lockdown::count(app, gid, "lockdown", "automod", 1);
         let log = locked_log(user.get(), "Mention spam");
         if let Err(e) = send_log(app, gid.get(), LogKind::Panic, log).await {
             tracing::warn!(?e, "lockdown log failed");
@@ -878,6 +879,7 @@ pub(crate) async fn strike_cap_lock(
         && lock.strikes.is_some_and(|n| strike >= n)
         && lockdown::lock(app, gid, cfg.lockdown_prefs.kind()).await?
     {
+        lockdown::count(app, gid, "lockdown", "automod", 1);
         send_log(
             app,
             gid.get(),

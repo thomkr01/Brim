@@ -3323,6 +3323,15 @@ async fn nuke_run(
             revert_actor(app, gid, actor, since, Some(&backups))
                 .await
                 .map(|s| {
+                    let n = s.done.len() as i64;
+                    brim_core::stats::spawn(
+                        &app.pool,
+                        gid.get() as i64,
+                        "revert",
+                        cause(why),
+                        n,
+                        None,
+                    );
                     tracing::info!(
                         ops = s.ops,
                         recreated = s.recreated,
@@ -3495,6 +3504,9 @@ pub(crate) async fn revert_and_report(
                 // A run that does not report (an earlier one did) and stops the actor: staff read
                 // "not quarantined" before, so they are told, and the next nuke is reported.
                 if !report_it && done.stopped() {
+                    // The report counted the nuke before, when this actor was not stopped yet.
+                    let c = cause(why);
+                    brim_core::stats::spawn(&app.pool, gid.get() as i64, "containment", c, 1, None);
                     mark_stopped(gid, actor);
                     let case = match open_case(app, gid, actor, why).await {
                         Ok(c) => format!("`{c}`"),
@@ -3663,6 +3675,7 @@ async fn report(
         .map(|e| format!("{e:#}"))
         .collect();
     let case = case.ok().flatten();
+    count_nuke(app, gid, why, done, sum, case);
     let mut log = report_log((case, &nuke), actor.get(), done, why, sum);
     if !unsaved.is_empty() {
         tracing::warn!(?unsaved, "saving the nuke case or record failed");
@@ -3678,6 +3691,46 @@ async fn report(
     }
     dm_report(app, gid, (case, &nuke), actor.get(), done, sum).await;
     Ok(())
+}
+
+/// The stats of one reported nuke, by its cause: `nuke`, `containment` when the nuker was stopped,
+/// `revert` with the changes undone, and `nuke_blocked` when every change was undone too.
+fn count_nuke(
+    app: &App,
+    gid: Id<GuildMarker>,
+    why: &str,
+    done: Contained,
+    sum: &RevertSummary,
+    case: Option<i32>,
+) {
+    let (pool, g, f) = (&app.pool, gid.get() as i64, cause(why));
+    // A failed revert reports an empty summary: nothing undone is never a blocked nuke.
+    let blocked =
+        done.stopped() && !sum.done.is_empty() && sum.failed.is_empty() && sum.missing == 0;
+    brim_core::stats::spawn(pool, g, "nuke", f.clone(), 1, case);
+    brim_core::stats::spawn(
+        pool,
+        g,
+        "containment",
+        f.clone(),
+        done.stopped().into(),
+        case,
+    );
+    brim_core::stats::spawn(pool, g, "revert", f.clone(), sum.done.len() as i64, case);
+    brim_core::stats::spawn(pool, g, "nuke_blocked", f, blocked.into(), case);
+}
+
+/// The stats cause of a containment: the limit hit (`channel_delete`), `heat`, or `guard` for the
+/// other protections (a quarantined member touched, a higher level changed).
+fn cause(why: &str) -> String {
+    match why.split_once(" limit reached") {
+        // Only `breach`'s own text: a bare action name. Other text may hold Discord's words.
+        Some((a, _)) if !a.is_empty() && a.chars().all(|c| c.is_ascii_alphabetic()) => {
+            brim_core::stats::slug(a)
+        }
+        _ if why.starts_with("anti-nuke heat") => "heat".into(),
+        _ => "guard".into(),
+    }
 }
 
 /// The case part of a nuke log and DM: the case, or why there is none.
@@ -5723,6 +5776,20 @@ mod tests {
             .execute(&app.pool)
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn a_nuke_counts_under_the_limit_it_hit() {
+        let c = brim_antinuke::Counts { minute: 3, hour: 3 };
+        let why = breach(&Verdict::Quarantine(c), false, Action::ChannelDelete);
+        assert_eq!(cause(&why.unwrap()), "channel_delete");
+        let hot = breach(&Verdict::Allow(c), true, Action::Ban);
+        assert_eq!(cause(&hot.unwrap()), "heat");
+        assert_eq!(cause("touched a quarantined member"), "guard");
+        assert_eq!(
+            cause("banned <@5>, who holds (Rate limit reached)"),
+            "guard"
+        );
     }
 
     /// Runs only when DATABASE_URL points at a scratch Postgres.

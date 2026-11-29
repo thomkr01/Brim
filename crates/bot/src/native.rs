@@ -568,10 +568,12 @@ async fn native_action(
                 let now = now_secs() * 1000;
                 let until = now + discord_api::MAX_INVITE_PAUSE_MS;
                 app.api.pause_invites(gid.get(), Some((now, until))).await?;
-            } else if sub.is_empty() {
-                lockdown::lock(app, gid, cfg.lockdown_prefs.kind()).await?;
-            } else if let Some(kind) = kind_from(sub, e.channel_id.map(|c| c.get())) {
-                lockdown::lock(app, gid, kind).await?;
+            } else if let Some(kind) = match sub {
+                "" => Some(cfg.lockdown_prefs.kind()),
+                _ => kind_from(sub, e.channel_id.map(|c| c.get())),
+            } {
+                let locked = lockdown::lock(app, gid, kind).await?;
+                lockdown::count(app, gid, "lockdown", "discord_automod", locked.into());
             }
         }
     }

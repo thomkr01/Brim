@@ -29,6 +29,100 @@ pub async fn record(
         .map(drop)
 }
 
+/// [`record`] in its own task, for a place that must not wait for the count or fail with it
+/// (anti-nuke, panic, raids). Nothing to count (`n` 0) writes nothing; a failure is only logged.
+pub fn spawn(
+    pool: &PgPool,
+    guild: i64,
+    kind: &'static str,
+    feature: impl Into<String>,
+    n: i64,
+    case_no: Option<i32>,
+) {
+    if n == 0 {
+        return;
+    }
+    // At most a few counts write at once, so a raid or nuke burst never takes the pool from the
+    // actions themselves; the rest wait in memory.
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let (pool, feature) = (pool.clone(), feature.into());
+    tokio::spawn(async move {
+        let r = async {
+            let _slot = SLOTS.acquire().await.expect("SLOTS is never closed");
+            record(
+                &mut *pool.acquire().await?,
+                guild,
+                kind,
+                &feature,
+                n,
+                case_no,
+            )
+            .await
+        };
+        if let Err(e) = r.await {
+            tracing::warn!(?e, kind, feature, "stats: not counted");
+        }
+    });
+}
+
+/// A short lower-case name for `feature` from a Rust name or a label: `ChannelDelete` and
+/// "Channel delete" give `channel_delete`, "VPN or proxy" gives `vpn_or_proxy`.
+pub fn slug(s: &str) -> String {
+    let mut out = String::new();
+    let mut lower = false;
+    for c in s.chars() {
+        if c.is_ascii_uppercase() && lower {
+            out.push('_');
+        }
+        lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+        match c {
+            c if c.is_ascii_alphanumeric() => out.push(c.to_ascii_lowercase()),
+            _ if !out.is_empty() && !out.ends_with('_') => out.push('_'),
+            _ => {}
+        }
+    }
+    out.truncate(40);
+    match out.trim_end_matches('_') {
+        // A name starts with a letter.
+        s if s.starts_with(|c: char| c.is_ascii_lowercase()) => s.to_string(),
+        _ => "other".into(),
+    }
+}
+
+/// A new giveaway: `giveaway_started`, and `giveaway_option` once per option it uses, so the
+/// pages show how often each option is used.
+pub fn giveaway_started(pool: &PgPool, g: &crate::giveaways::Giveaway) {
+    spawn(pool, g.guild_id, "giveaway_started", "giveaway", 1, None);
+    for o in giveaway_options(g) {
+        spawn(pool, g.guild_id, "giveaway_option", o, 1, None);
+    }
+}
+
+/// The options a giveaway uses, by name.
+pub fn giveaway_options(g: &crate::giveaways::Giveaway) -> Vec<&'static str> {
+    let (r, x) = (&g.req.0, &g.extras.0);
+    [
+        ("required_roles", !r.required.is_empty()),
+        ("required_all", r.required_all && !r.required.is_empty()),
+        ("blocked_roles", !r.blocked.is_empty()),
+        ("bypass_roles", !r.bypass.is_empty()),
+        ("extra_entries", !r.extra.is_empty()),
+        ("min_account_age", r.min_age_days > 0),
+        ("min_member_time", r.min_member_hours > 0),
+        ("block_raid_joiners", r.block_raid_joiners),
+        ("winner_role", x.winner_role.is_some()),
+        ("winner_thread", x.thread),
+        ("reaction_entry", x.reaction),
+        ("entry_code", g.has_code),
+        ("host", g.host_id.is_some()),
+        ("sponsor", g.sponsor_id.is_some()),
+        ("several_winners", g.winners > 1),
+    ]
+    .into_iter()
+    .filter_map(|(name, on)| on.then_some(name))
+    .collect()
+}
+
 /// Counts Brim joining a server once: a second GuildCreate for the same join (a reconnect within
 /// minutes) adds nothing.
 pub async fn server_joined(c: &mut PgConnection, guild: i64) -> sqlx::Result<()> {

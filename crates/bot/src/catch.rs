@@ -158,7 +158,15 @@ pub async fn on_message(app: &App, m: &MessageCreate) -> Result<bool> {
                 crate::proof::verified(app, gid, case_no, &crate::proof::copy_of(m)).await;
             }
             if matches!(kind, ModKind::Kick | ModKind::Timeout) {
-                purge_seen(app, gid.get(), uid.get()).await;
+                let n = purge_seen(app, gid.get(), uid.get()).await as i64;
+                brim_core::stats::spawn(
+                    &app.pool,
+                    gid.get() as i64,
+                    "purged_messages",
+                    "catch",
+                    n,
+                    a.case,
+                );
             }
             count(app, gid.get(), c.action).await;
             return Ok(true);
@@ -176,14 +184,14 @@ pub async fn on_message(app: &App, m: &MessageCreate) -> Result<bool> {
 /// Deletes the member's recent messages in other channels, as a ban's purge does.
 /// shortcut: only the messages Auto Mod tracked (its last 50 per member, Auto Mod on); a full
 /// search of every channel if servers report spam left behind.
-async fn purge_seen(app: &App, gid: u64, uid: u64) {
+async fn purge_seen(app: &App, gid: u64, uid: u64) -> usize {
     let seen = app
         .heat
         .lock()
         .unwrap()
         .get_mut(&(gid, uid))
         .map(|(_, h)| h.take_msgs());
-    crate::reply::purge_ids(app, &seen.unwrap_or_default()).await;
+    crate::reply::purge_ids(app, &seen.unwrap_or_default()).await
 }
 
 /// One row per catch, for the caught counter (no member id: the case holds who).

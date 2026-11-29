@@ -77,12 +77,22 @@ pub async fn note(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>, heat: b
     raiders.insert(user.get());
     let mut until = crate::app::now_secs() + cfg.duration_secs as i64;
     // A second wave during heat panic joins the first: those raiders stay held until their end.
+    let mut wave = false;
     if let Some((old, end)) = app.heat_raiders.lock().unwrap().get(&gid.get()) {
         if *end > crate::app::now_secs() {
             raiders.extend(old);
             until = until.max(*end);
+            wave = true;
         }
     }
+    brim_core::stats::spawn(
+        &app.pool,
+        gid.get() as i64,
+        "panic_start",
+        "heat",
+        (!wave).into(),
+        None,
+    );
     let log = heat_log(raiders.len(), until - crate::app::now_secs());
     let ids: Vec<i64> = raiders.iter().map(|r| *r as i64).collect();
     app.heat_raiders
@@ -460,6 +470,8 @@ pub async fn start(app: &App, gid: Id<GuildMarker>, cfg: &PanicCfg, by: Option<u
         app.panic_runs.lock().unwrap().remove(&gid.get());
         return Err(e);
     }
+    let cause = if by.is_some() { "staff" } else { "antinuke" };
+    brim_core::stats::spawn(&app.pool, gid.get() as i64, "panic_start", cause, 1, None);
     crate::reply::alert_owner(app, gid, "Panic mode started", LogKind::Panic).await;
     let mut owned = vec![];
     for step in panic_plan(cfg.lock_on_trigger, cfg.lock_mod_commands) {
@@ -991,13 +1003,15 @@ pub async fn end(app: &App, gid: Id<GuildMarker>, payload: &Value) -> Result<()>
         if step == PanicStep::UnlockServer {
             // Both are tried, so a failed role unlock does not leave everyone muted.
             let r = match role {
-                true => lockdown::unlock(app, gid, Some(&LockKind::Role))
-                    .await
-                    .map(drop),
-                false => Ok(()),
+                true => lockdown::unlock(app, gid, Some(&LockKind::Role)).await,
+                false => Ok(0),
             };
+            if let Ok(n) = &r {
+                lockdown::count(app, gid, "unlock", "panic", *n);
+            }
             if server {
-                lockdown::unlock(app, gid, Some(&LockKind::Server)).await?;
+                let n = lockdown::unlock(app, gid, Some(&LockKind::Server)).await?;
+                lockdown::count(app, gid, "unlock", "panic", n);
             }
             r?;
         }
@@ -1006,6 +1020,12 @@ pub async fn end(app: &App, gid: Id<GuildMarker>, payload: &Value) -> Result<()>
     if let Err(e) = send_log(app, gid.get(), LogKind::Panic, end_log(payload)).await {
         tracing::warn!(?e, "panic end log failed");
     }
+    let by = if payload["ended_by"].is_string() {
+        "staff"
+    } else {
+        "timer"
+    };
+    brim_core::stats::spawn(&app.pool, gid.get() as i64, "panic_end", by, 1, None);
     Ok(())
 }
 

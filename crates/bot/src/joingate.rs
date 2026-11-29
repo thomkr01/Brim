@@ -562,8 +562,10 @@ async fn join_raid(
         .bind(&code)
         .execute(&app.pool)
         .await;
-        if let Err(e) = logged {
-            tracing::warn!(?e, "saving the raid log failed");
+        match logged {
+            // Only new rows: an account already caught in this raid counts once.
+            Ok(r) => raid_count(app, gid, "raid_caught", "join_raid", r.rows_affected()),
+            Err(e) => tracing::warn!(?e, "saving the raid log failed"),
         }
     }
     if out.triggered {
@@ -587,6 +589,7 @@ async fn join_raid(
     // (up to 3 s) and the lock (one Discord call per role or channel) must not hold back the
     // first wave's punishments or the rest of this join, and the lock must not wait for them.
     if out.triggered {
+        raid_count(app, gid, "raid", "join_raid", 1);
         let (app, gid, raid, code) = (app.clone(), gid, raid.clone(), code.clone());
         let flagged: Vec<(u64, String)> = flagged_ids.iter().copied().zip(names).collect();
         let auto_lock = cfg.automod.auto_lockdown.enabled;
@@ -601,8 +604,9 @@ async fn join_raid(
             }
             crate::reply::alert_owner(&app, gid, "A join raid started", LogKind::JoinRaid).await;
             if let Some(kind) = raid.lock.clone().filter(|_| auto_lock) {
-                if let Err(e) = lockdown::lock(&app, gid, kind).await {
-                    tracing::warn!(?e, "join raid lockdown failed");
+                match lockdown::lock(&app, gid, kind).await {
+                    Ok(l) => lockdown::count(&app, gid, "lockdown", "join_raid", l.into()),
+                    Err(e) => tracing::warn!(?e, "join raid lockdown failed"),
                 }
             }
         });
@@ -818,6 +822,11 @@ pub(crate) async fn record(
     if failed.is_none() {
         count(app, gid, action, why).await;
     }
+}
+
+/// Counts a raid event (`raid`, `raid_caught`, `raid_stopped`) of a join or voice raid.
+pub(crate) fn raid_count(app: &App, gid: Id<GuildMarker>, kind: &'static str, raid: &str, n: u64) {
+    brim_core::stats::spawn(&app.pool, gid.get() as i64, kind, raid, n as i64, None);
 }
 
 /// The stats count of a done Join Gate or join raid action: `Ban`, `Timeout(600)` count as `ban`,

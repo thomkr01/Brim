@@ -315,6 +315,13 @@ pub async fn on_join(
             tracing::warn!(?e, "quarantining an unverified joiner failed");
         }
     }
+    count(
+        app,
+        gid,
+        "verify_started",
+        &format!("{:?}", v.verify.mode),
+        1,
+    );
     if v.verify.on_fail == FailAction::Nothing {
         return true;
     }
@@ -528,6 +535,7 @@ pub async fn web_blocked(
         "hosting network" => "Hosting network",
         _ => "VPN or proxy",
     };
+    count(app, gid, "verify_failed", why, 1);
     let log = Log::new("Verification Blocked", ALERT)
         .user("Member", user.get())
         .line("Reason", why)
@@ -547,7 +555,21 @@ pub(crate) async fn self_grant(
 ) -> Result<()> {
     let on_join = crate::antinuke::quarantine_kind(app, gid, user).await?;
     anyhow::ensure!(on_join != Some(false), QUARANTINED);
-    grant(app, gid, user, v).await
+    grant(app, gid, user, v).await?;
+    count(
+        app,
+        gid,
+        "verify_passed",
+        &format!("{:?}", v.verify.mode),
+        1,
+    );
+    Ok(())
+}
+
+/// Counts a verification event in the stats; `how` is the way (`Captcha`) or the outcome (`Kick`).
+fn count(app: &App, gid: Id<GuildMarker>, kind: &'static str, how: &str, n: i64) {
+    let how = brim_core::stats::slug(how);
+    brim_core::stats::spawn(&app.pool, gid.get() as i64, kind, how, n, None);
 }
 
 /// [`self_grant`] refuses a member held by a quarantine that is not verification's.
@@ -850,6 +872,8 @@ pub async fn deadline(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> 
     } else {
         format!("{:?}", v.verify.on_fail)
     };
+    let done = if banned { "Ban" } else { &outcome };
+    count(app, gid, "verify_timed_out", done, 1);
     let dm_note = if dm_failed {
         " (their DMs are closed, so the \"Timed out\" message did not arrive)"
     } else {
@@ -1577,6 +1601,7 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
                     .flags(MessageFlags::EPHEMERAL)
                     .await?;
             } else {
+                count(app, gid, "verify_failed", "captcha", (!spent).into());
                 let key = if spent {
                     "verify.spent"
                 } else {

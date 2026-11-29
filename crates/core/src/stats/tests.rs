@@ -385,3 +385,167 @@ async fn members_are_counted() {
     );
     crate::db::purge_guild(&pool, g).await.unwrap();
 }
+
+#[test]
+fn slugs_are_valid_feature_names() {
+    assert_eq!(slug("ChannelDelete"), "channel_delete");
+    assert_eq!(slug("AutoModRuleDelete"), "auto_mod_rule_delete");
+    assert_eq!(slug("SimpleCaptcha"), "simple_captcha");
+    assert_eq!(slug("VPN or proxy"), "vpn_or_proxy");
+    assert_eq!(slug("Hosting network"), "hosting_network");
+    assert_eq!((slug(""), slug("4 you")), ("other".into(), "other".into()));
+    let long = slug(&"Long".repeat(30));
+    assert!(long.len() <= 40 && !long.ends_with('_'), "{long}");
+}
+
+#[test]
+fn giveaway_options_name_each_option_used() {
+    use crate::giveaways::{Extras, Giveaway, Req};
+    let req = Req {
+        min_age_days: 7,
+        block_raid_joiners: true,
+        ..Default::default()
+    };
+    let g = Giveaway {
+        id: 1,
+        guild_id: 1,
+        channel_id: 1,
+        message_id: None,
+        prize: String::new(),
+        host_id: None,
+        sponsor_id: Some(3),
+        created_by: 2,
+        winners: 2,
+        status: "running".into(),
+        ends_at: chrono::Utc::now(),
+        ended_at: None,
+        paused_at: None,
+        req: sqlx::types::Json(req),
+        button_label: String::new(),
+        button_emoji: String::new(),
+        winner_ids: vec![],
+        past_winners: vec![],
+        claim_hours: 24,
+        needs_repost: false,
+        issue: None,
+        shown_entries: 0,
+        draws: 0,
+        created_at: chrono::Utc::now(),
+        extras: sqlx::types::Json(Extras {
+            reaction: true,
+            ..Default::default()
+        }),
+        thread_id: None,
+        has_code: false,
+    };
+    assert_eq!(
+        giveaway_options(&g),
+        [
+            "min_account_age",
+            "block_raid_joiners",
+            "reaction_entry",
+            "sponsor",
+            "several_winners"
+        ]
+    );
+}
+
+/// The background count writes once, and nothing for `n` 0.
+#[tokio::test]
+async fn spawned_counts_land_once() {
+    let Some(pool) = pool().await else { return };
+    let g = 5_402_000_000 + std::process::id() as i64;
+    crate::db::purge_guild(&pool, g).await.unwrap();
+    spawn(&pool, g, "lockdown", "staff", 1, None);
+    spawn(&pool, g, "unlock", "staff", 0, None);
+    for _ in 0..50 {
+        if daily(&pool, g, "lockdown").await == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(daily(&pool, g, "lockdown").await, 1);
+    assert_eq!(events(&pool, g).await, 1, "n 0 writes nothing");
+    crate::db::purge_guild(&pool, g).await.unwrap();
+}
+
+/// Forms count through their trigger: made, sent, edited, decided, each once and by its way.
+#[tokio::test]
+async fn forms_count_at_each_step() {
+    let Some(pool) = pool().await else { return };
+    let g = 5_403_000_000 + std::process::id() as i64;
+    crate::db::purge_guild(&pool, g).await.unwrap();
+    let form: i64 = sqlx::query_scalar(
+        "INSERT INTO forms (guild_id, kind, name, body, created_by) VALUES ($1, 'application', 'Staff', '{}', 1)
+         RETURNING id",
+    )
+    .bind(g)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let sent = |n: i32, via: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "INSERT INTO form_responses (form_id, guild_id, number, user_id, status, answers, via)
+                 VALUES ($1, $2, $3, $3, 'open', '{}', $4) RETURNING id",
+            )
+            .bind(form)
+            .bind(g)
+            .bind(n)
+            .bind(via)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let (a, b) = (sent(1, "popup").await, sent(2, "web").await);
+    let set = |sql: &'static str, id: i64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
+        }
+    };
+    set(
+        "UPDATE form_responses SET submitted_at = now() + interval '1 second' WHERE id = $1",
+        a,
+    )
+    .await;
+    set(
+        "UPDATE form_responses SET status = 'accepted', decided_at = now() WHERE id = $1",
+        a,
+    )
+    .await;
+    // A second write of the same status is no new decision.
+    set(
+        "UPDATE form_responses SET status = 'accepted' WHERE id = $1",
+        a,
+    )
+    .await;
+    set(
+        "UPDATE form_responses SET status = 'denied', decided_at = now() WHERE id = $1",
+        b,
+    )
+    .await;
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT kind, feature, n FROM stat_daily WHERE guild_id = $1 ORDER BY kind, feature",
+    )
+    .bind(g)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let want = [
+        ("form_accepted", "popup", 1),
+        ("form_created", "application", 1),
+        ("form_denied", "web", 1),
+        ("form_edited", "popup", 1),
+        ("form_response", "popup", 1),
+        ("form_response", "web", 1),
+    ];
+    let want: Vec<(String, String, i64)> = want
+        .iter()
+        .map(|(k, f, n)| (k.to_string(), f.to_string(), *n))
+        .collect();
+    assert_eq!(rows, want);
+    crate::db::purge_guild(&pool, g).await.unwrap();
+}

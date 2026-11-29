@@ -1076,12 +1076,16 @@ pub async fn purge_user(app: &App, channel: Id<ChannelMarker>, user: Id<UserMark
 }
 
 /// Deletes tracked (channel, message) pairs, one bulk delete per channel; too old ones are skipped.
-pub async fn purge_ids(app: &App, msgs: &[(u64, u64)]) {
+/// Returns how many it deleted.
+pub async fn purge_ids(app: &App, msgs: &[(u64, u64)]) -> usize {
+    let mut n = 0;
     for (c, ids) in batches(msgs, now_secs()) {
-        if let Err(e) = delete_batch(app, Id::new(c), &ids).await {
-            tracing::warn!(?e, channel = c, "purging tracked messages failed");
+        match delete_batch(app, Id::new(c), &ids).await {
+            Ok(()) => n += ids.len(),
+            Err(e) => tracing::warn!(?e, channel = c, "purging tracked messages failed"),
         }
     }
+    n
 }
 
 /// Groups messages younger than 14 days by channel, at most 100 per group (Discord's bulk delete cap).

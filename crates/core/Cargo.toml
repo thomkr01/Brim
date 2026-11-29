@@ -21,4 +21,4 @@ chrono-tz = "0.10"
 tracing-subscriber.workspace = true
 tracing-appender = "0.2"
 tracing.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["sync"] }

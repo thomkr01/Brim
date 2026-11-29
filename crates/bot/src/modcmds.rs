@@ -1412,6 +1412,11 @@ pub async fn run(
     );
     let mut files: &[(String, String)] = &[];
     if let Some((done, what)) = &purged {
+        let (n, by) = (
+            done.deleted as i64,
+            if actor_id == app.me { "brim" } else { "staff" },
+        );
+        brim_core::stats::spawn(&app.pool, g, "purged_messages", by, n, Some(case_no));
         log = purge_log(log, channel, done, what);
         files = &done.files;
     }

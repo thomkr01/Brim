@@ -88,12 +88,15 @@ async fn dispatch(app: &App, job: &Job) -> Result<()> {
                 .or_else(|| p["channel"].as_str()?.parse().ok());
             let kind = kind_from(p["kind"].as_str().unwrap_or_default(), channel)
                 .context("job payload has no valid lock kind")?;
-            lockdown::lock_for(app, gid, kind, p["duration_s"].as_i64()).await?;
+            let locked = lockdown::lock_for(app, gid, kind, p["duration_s"].as_i64()).await?;
+            lockdown::count(app, gid, "lockdown", "staff", locked.into());
         }
         // Timed unlocks name their lock; older jobs and the dashboard's lift everything.
         "unlock" => {
             let which = serde_json::from_value(job.payload["lock"].clone()).ok();
-            lockdown::unlock(app, gid, which.as_ref()).await?;
+            let n = lockdown::unlock(app, gid, which.as_ref()).await?;
+            let by = if which.is_some() { "timer" } else { "staff" };
+            lockdown::count(app, gid, "unlock", by, n);
         }
         "timeout_renew" => {
             let until = job.payload["until_secs"]
@@ -220,7 +223,8 @@ async fn dispatch(app: &App, job: &Job) -> Result<()> {
             let code = job.payload["code"].as_str().unwrap_or_default();
             let url = crate::invites::raid_url(code).filter(|_| caught > 0);
             let log = crate::joingate::raid_report_log(caught, url.is_some().then_some(code));
-            raid_report(app, gid, log, url).await?
+            raid_report(app, gid, log, url).await?;
+            crate::joingate::raid_count(app, gid, "raid_stopped", "join_raid", 1);
         }
         "voice_raid_end" => crate::voice_raid::end(app, gid, &job.payload).await?,
         "nuke_revert" => {

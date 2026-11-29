@@ -92,8 +92,9 @@ pub async fn on_voice(app: &App, v: &VoiceState, old: Option<Id<ChannelMarker>>)
     .bind(&code)
     .execute(&app.pool)
     .await;
-    if let Err(e) = logged {
-        tracing::warn!(?e, "saving the voice raid log failed");
+    match logged {
+        Ok(r) => joingate::raid_count(app, gid, "raid_caught", "voice_raid", r.rows_affected()),
+        Err(e) => tracing::warn!(?e, "saving the voice raid log failed"),
     }
     // One member who already left or a refused step must not let the rest go.
     for (id, _) in out.flagged {
@@ -172,6 +173,7 @@ async fn triggered(
     (started, code): (i64, &str),
     now: i64,
 ) {
+    joingate::raid_count(app, gid, "raid", "voice_raid", 1);
     let raid = &join.voice;
     let until = now + raid.active();
     let job = json!({ "until_ms": until, "started_ms": started, "code": code });
@@ -255,7 +257,9 @@ pub async fn end(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()> {
         caught,
         url.is_some().then_some(code),
     );
-    crate::scheduler::raid_report(app, gid, log, url).await
+    crate::scheduler::raid_report(app, gid, log, url).await?;
+    joingate::raid_count(app, gid, "raid_stopped", "voice_raid", 1);
+    Ok(())
 }
 
 /// Re-arms voice raids that were running at restart, from their pending report jobs (oldest end

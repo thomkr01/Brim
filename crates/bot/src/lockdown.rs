@@ -173,7 +173,15 @@ pub async fn lock_marked(
     }
     apply(app, gid, plan).await?;
     announce(app, gid, state_log(false)).await;
+    if panic_key.is_some() {
+        count(app, gid, "lockdown", "panic", 1);
+    }
     Ok(true)
+}
+
+/// Counts a lock or unlock (`what`) in the stats, by its cause: `staff`, `panic`, `join_raid`.
+pub(crate) fn count(app: &App, gid: Id<GuildMarker>, what: &'static str, cause: &str, n: usize) {
+    brim_core::stats::spawn(&app.pool, gid.get() as i64, what, cause, n as i64, None);
 }
 
 /// Lock and unlock of one guild run one at a time. The dashboard only queues jobs and this bot
@@ -1254,7 +1262,8 @@ pub async fn command(
         };
         return Ok(match unlock(app, gid, kind.as_ref()).await? {
             0 => fail_key(app, gid, lift, "reply.lock.nothing_to_unlock", &[]).await,
-            _ => {
+            n => {
+                count(app, gid, "unlock", "staff", n);
                 finished(kind.as_ref(), name, lift, start.elapsed(), actor_id)
                     .own(app, gid)
                     .await
@@ -1275,6 +1284,7 @@ pub async fn command(
         .rest(&active(app, gid).await?)
         .unwrap_or_else(|| kind.clone());
     Ok(if lock_for(app, gid, kind.clone(), duration_s).await? {
+        count(app, gid, "lockdown", "staff", 1);
         finished(
             Some(&took),
             type_name(&took),

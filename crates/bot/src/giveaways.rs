@@ -1265,6 +1265,7 @@ async fn claim(app: &App, i: &Interaction, id: i64) -> Result<String> {
     };
     Ok(match r {
         store::Claimed::Done(_) => {
+            brim_core::stats::spawn(&app.pool, guild, "giveaway_claimed", "giveaway", 1, None);
             let log = Log::new("Giveaway Prize Claimed", ORANGE)
                 .line("Giveaway", &format!("`#{id}` {}", reply::md(&prize)))
                 .line("Winner", &format!("<@{}> `{}`", user.id, user.id));
@@ -1308,6 +1309,7 @@ pub(crate) async fn claim_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Res
     };
     let tell = async |why: &str| -> Result<()> {
         store::set_issue(&app.pool, guild, id, Some(why)).await?;
+        count(app, &g, &[("giveaway_unclaimed", 1)]);
         let log = Log::new("Giveaway Prize Not Claimed", ORANGE)
             .line("Giveaway", &format!("`#{id}` {}", reply::md(&g.prize)))
             .line("Last winner", &format!("<@{user}> `{user}`"))
@@ -1583,6 +1585,15 @@ pub(crate) async fn end_job(app: &App, gid: Id<GuildMarker>, job: i64, p: &Value
     if !saved.await? {
         return Ok(());
     }
+    count(
+        app,
+        &g,
+        &[
+            ("giveaway_ended", 1),
+            ("giveaway_entrants", entrants),
+            ("giveaway_winners", won.len() as i64),
+        ],
+    );
     let g = store::get(&app.pool, g.guild_id, g.id)
         .await?
         .context("the giveaway is gone")?;
@@ -1599,6 +1610,13 @@ pub(crate) async fn end_job(app: &App, gid: Id<GuildMarker>, job: i64, p: &Value
         tracing::warn!(?e, "the giveaway end log failed");
     }
     Ok(())
+}
+
+/// Counts giveaway events in the stats, at the event: an ended giveaway may be deleted later.
+fn count(app: &App, g: &Giveaway, kinds: &[(&'static str, i64)]) {
+    for &(kind, n) in kinds {
+        brim_core::stats::spawn(&app.pool, g.guild_id, kind, "giveaway", n, None);
+    }
 }
 
 /// Every winner with their id, for staff (no cut-off).
@@ -2178,6 +2196,19 @@ pub(crate) async fn redraw(
     if !saved.await? {
         return Ok(Redrawn::Busy);
     }
+    let kind = if auto {
+        "giveaway_unclaimed"
+    } else {
+        "giveaway_reroll"
+    };
+    count(
+        app,
+        g,
+        &[
+            (kind, replace.len() as i64),
+            ("giveaway_redraw_winners", new.len() as i64),
+        ],
+    );
     let mut log = Log::new("Giveaway Rerolled", ORANGE)
         .line("Giveaway", &format!("`#{}` {}", g.id, reply::md(&g.prize)))
         .line("By", &format!("<@{by}>"))
@@ -2204,6 +2235,7 @@ pub(crate) async fn cancel(
         return Ok(false);
     }
     if let Some(g) = store::get(&app.pool, gid.get() as i64, id).await? {
+        count(app, &g, &[("giveaway_cancelled", 1)]);
         if let Err(e) = refresh(app, &g).await {
             tracing::warn!(?e, id, "writing the cancelled giveaway message failed");
         }
@@ -2257,6 +2289,7 @@ pub(crate) async fn action_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Re
 
 /// Logs a new giveaway.
 pub(crate) async fn started_log(app: &App, g: &Giveaway) {
+    brim_core::stats::giveaway_started(&app.pool, g);
     let mut log = Log::new("Giveaway Started", ORANGE)
         .line("Giveaway", &format!("`#{}` {}", g.id, reply::md(&g.prize)))
         .line("Channel", &format!("<#{}>", g.channel_id))
