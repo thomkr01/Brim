@@ -101,11 +101,11 @@ fn bar_label(from: f64, step: &str, i: usize) -> String {
     }
 }
 
-/// The scale top: 1, 2 or 5 times a power of ten that holds `max`.
+/// The scale top: 1, 2 or 4 times a power of ten (at least 4) that holds `max`, so its half is a whole number.
 fn nice(max: i64) -> i64 {
     let mut p = 1;
     loop {
-        for m in [1, 2, 5] {
+        for m in [1, 2, 4] {
             if m * p >= max.max(4) {
                 return m * p;
             }
@@ -116,8 +116,8 @@ fn nice(max: i64) -> i64 {
 
 fn short(n: i64) -> String {
     match n {
-        n if n >= 10_000_000 => format!("{}M", n / 1_000_000),
-        n if n >= 10_000 => format!("{}k", n / 1_000),
+        n if n >= 1_000_000 && n % 1_000_000 == 0 => format!("{}M", n / 1_000_000),
+        n if n >= 1_000 && n % 1_000 == 0 => format!("{}k", n / 1_000),
         n => n.to_string(),
     }
 }
@@ -254,7 +254,7 @@ pub fn Chart(
     view! {
         <div class="chart">
             <div class="chart-body">
-                <div class="chart-y"><span>{move || short(top())}</span><span>{move || short((top() + 1) / 2)}</span><span>"0"</span></div>
+                <div class="chart-y"><span>{move || if empty() { String::new() } else { short(top()) }}</span><span>{move || if empty() { String::new() } else { short(top() / 2) }}</span><span>"0"</span></div>
                 <div class="chart-plot" on:pointerleave=move |_| hover.set(None)>
                     <div class="chart-cols" style=move || format!("grid-template-columns:repeat({},1fr)", bars())>
                         {move || (0..bars()).map(|i| view! { <i class:on=move || hover.get() == Some(i) on:pointerenter=move |_| hover.set(Some(i)) on:pointerdown=move |_| hover.set(Some(i))></i> }).collect_view()}
@@ -288,12 +288,13 @@ mod tests {
         for (max, want) in [
             (0, 4),
             (3, 4),
-            (5, 5),
+            (5, 10),
             (6, 10),
             (11, 20),
-            (21, 50),
-            (51, 100),
+            (21, 40),
+            (41, 100),
             (1999, 2000),
+            (2001, 4000),
         ] {
             assert_eq!(nice(max), want, "{max}");
         }
