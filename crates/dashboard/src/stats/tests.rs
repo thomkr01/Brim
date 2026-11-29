@@ -396,7 +396,7 @@ async fn layout_batch_and_cause_filter() {
         .0;
     assert_eq!(l, json!({}));
     let mine = json!({"custom": [card("a")], "hidden": ["forms"]});
-    save_layout(State(st.clone()), s.clone(), Path(g), Json(mine.clone()))
+    let _ = save_layout(State(st.clone()), s.clone(), Path(g), Json(mine.clone()))
         .await
         .unwrap();
     assert_eq!(
@@ -484,10 +484,10 @@ async fn layout_batch_and_cause_filter() {
 
     // Back to the server's owner: reset removes the row; the purge removes it too.
     s.user_id = 7;
-    save_layout(State(st.clone()), s.clone(), Path(g), Json(mine.clone()))
+    let _ = save_layout(State(st.clone()), s.clone(), Path(g), Json(mine.clone()))
         .await
         .unwrap();
-    reset_layout(State(st.clone()), s.clone(), Path(g))
+    let _ = reset_layout(State(st.clone()), s.clone(), Path(g))
         .await
         .unwrap();
     assert_eq!(
@@ -497,7 +497,7 @@ async fn layout_batch_and_cause_filter() {
             .0,
         json!({})
     );
-    save_layout(State(st.clone()), s.clone(), Path(g), Json(mine.clone()))
+    let _ = save_layout(State(st.clone()), s.clone(), Path(g), Json(mine.clone()))
         .await
         .unwrap();
     brim_core::db::purge_guild(&st.db, g).await.unwrap();
@@ -522,14 +522,14 @@ async fn layout_batch_and_cause_filter() {
             .is_err()
     );
     s.user_id = 7;
-    owner_save_layout(State(st.clone()), s.clone(), Json(one.clone()))
+    let _ = owner_save_layout(State(st.clone()), s.clone(), Json(one.clone()))
         .await
         .unwrap();
     assert_eq!(
         owner_layout(State(st.clone()), s.clone()).await.unwrap().0,
         one
     );
-    owner_reset_layout(State(st.clone()), s.clone())
+    let _ = owner_reset_layout(State(st.clone()), s.clone())
         .await
         .unwrap();
     assert_eq!(
