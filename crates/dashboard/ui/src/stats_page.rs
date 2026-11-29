@@ -305,6 +305,19 @@ impl Edit {
     }
 }
 
+/// The colour sets of a chart (`data-palette`, see style.css): "" is the normal one.
+const PALETTES: [(&str, &str); 4] = [("", "Normal"), ("rg", "Red-green"), ("by", "Blue-yellow"), ("grey", "Greys")];
+const PALETTE_KEY: &str = "stats-palette";
+
+/// The saved choice, or Normal when nothing is saved or the browser blocks storage.
+fn saved_palette() -> &'static str {
+    web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(PALETTE_KEY).ok().flatten())
+        .and_then(|k| PALETTES.iter().map(|p| p.0).find(|p| *p == k))
+        .unwrap_or("")
+}
+
 #[component]
 pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
     let g = StoredValue::new(guild);
@@ -590,7 +603,17 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
         .into_any()
     };
 
+    // The colour choice is personal: kept in this browser only, never on the server.
+    let palette = RwSignal::new(saved_palette());
+    let pick_palette = move |k: &'static str| {
+        palette.set(k);
+        if let Some(st) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = st.set_item(PALETTE_KEY, k);
+        }
+    };
+
     view! {
+        <div data-palette=move || palette.get()>
         {(!owner).then(|| view! {
             <PageTabs tabs=vec![Tab::state("graphs", "Graphs"), Tab::state("recent", "Recent")]
                 active=Signal::derive(move || tab.get().to_string())
@@ -600,12 +623,17 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
             recent_tab()
         } else {
             view! {
-                <Show when=admin>
-                    <div class="row">
+                <div class="row stat-bar">
+                    <Show when=admin>
                         <button class="add" on:click=move |_| edit.set(Some(Edit::new()))><span class="plus" aria-hidden="true">"+"</span>"Add graph"</button>
                         <button class="ghost" on:click=reset>"Reset to default"</button>
+                    </Show>
+                    <div class="seg" role="group" aria-label="colours">
+                        {PALETTES.into_iter().map(|(k, name)| view! {
+                            <button class:on=move || palette.get() == k on:click=move |_| pick_palette(k)>{name}</button>
+                        }).collect_view()}
                     </div>
-                </Show>
+                </div>
                 {owner.then(|| view! {
                     <div class="row stat-only">
                         <label for="stat-only">"Servers"</label>
@@ -647,6 +675,7 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
             }.into_any()
         }}
         <Toast msg />
+        </div>
     }
 }
 
