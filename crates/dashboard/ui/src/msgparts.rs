@@ -243,16 +243,18 @@ fn time_label(n: i64, plus: bool, style: char) -> String {
 pub fn chip(tok: &str) -> String {
     let attrs = format!("contenteditable=\"false\" data-tok=\"{}\"", esc(tok));
     if let Some((name, arg, _)) = var_at(tok) {
-        let label = var(name).map_or(name, |v| v.1);
-        let label = match arg {
-            Some(id) => format!("{label}: @{}", role_name(id)),
-            None => label.into(),
+        // The chip shows the variable's name; the hover says what it is, in words, with an example.
+        let shown = match arg {
+            Some(id) => format!("{name}: @{}", role_name(id)),
+            None => name.into(),
         };
+        let words = var(name).map_or("", |v| v.1);
+        let hover = format!("{words}. Example: {}", example(name, arg));
         let red = if member_only(name) { " mem" } else { "" };
         return format!(
             "<span class=\"vchip{red}\" {attrs} title=\"{}\">{}</span>",
-            esc(&label),
-            esc(&label)
+            esc(&hover),
+            esc(&shown)
         );
     }
     if let Some((n, plus, style, _)) = time_at(tok) {
@@ -677,8 +679,8 @@ fn var_body(p: Parts, tok: String) -> AnyView {
     let ex = example(name, arg);
     let arg = arg.map(String::from);
     view! {
-        {head(p, "code", v.1.into())}
-        <p class="muted small">{what}" Example: "{ex}</p>
+        {head(p, "code", name.to_string())}
+        <p class="muted small">{v.1}". "{what}" Example: "{ex}</p>
         {arg.map(|id| view! { <div class="row"><label>"Role"</label><crate::form::ListPick items=p.roles get=Signal::derive(move || id.clone()) set=Callback::new(move |r: String| { p.sub.set(None); insert(&chip(&format!("{{{name}:{r}}}")), false) }) none="" label="role" /></div> })}
         <div class="row"><button class="ghost" on:click=move |_| { p.sub.set(None); insert("", false) }>"Remove"</button><span class="sp"></span>
             <button class="ghost" on:click=move |_| p.open(Sub::Vars(false), None)>"Change"</button></div>
@@ -965,6 +967,14 @@ mod tests {
         assert_eq!(emoji_at("<@42>"), None);
         assert!(member_only("member.id") && member_only("message.link") && !member_only("channel"));
         assert_eq!(VARS.len(), 28);
+    }
+
+    #[test]
+    fn a_variable_chip_shows_its_name_and_explains_on_hover() {
+        let h = chip("{guild.name}");
+        assert!(h.contains(">guild.name</span>"), "{h}");
+        assert!(h.contains("title=\"Server Name. Example: My Server\""), "{h}");
+        assert!(h.contains("data-tok=\"{guild.name}\""), "{h}");
     }
 
     #[test]
