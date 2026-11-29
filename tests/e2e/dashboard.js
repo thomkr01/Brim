@@ -761,7 +761,8 @@ fs.mkdirSync(out, { recursive: true });
   await page.reload();
   await page.locator('li.card:has-text("Seeded prize")').first().waitFor({ timeout: 8000 }).catch(() => failed.push('giveaways: seeded ended giveaways not listed'));
   await page.click('button:text-is("Show older")', { timeout: 3000 }).catch(() => failed.push('giveaways: no Show older button'));
-  if ((await page.locator('li.card:has-text("Seeded prize")').count()) !== 27) failed.push('giveaways: Show older did not load the other 2 ended giveaways');
+  // The click fetches the next page: wait for its rows before counting.
+  await page.waitForFunction(() => [...document.querySelectorAll('li.card')].filter((c) => c.textContent.includes('Seeded prize')).length === 27, null, { timeout: 8000 }).catch(() => failed.push('giveaways: Show older did not load the other 2 ended giveaways'));
   await page.screenshot({ path: `${out}/giveaway_show_older.png` });
   psql(`delete from giveaway_plans where guild_id = ${gid}`);
   psql(`delete from giveaways where guild_id = ${gid}`);
