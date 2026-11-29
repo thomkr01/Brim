@@ -45,7 +45,7 @@ fn sample(step: &str, n: usize, names: &[&str]) -> ChartData {
     // Through the reader of the stats API answer, so the sample draws what the pages will.
     ChartData::from_api(
         &serde_json::json!({"from": now - (n as f64 * span - 1.0) * unit, "step": step, "kinds": kinds}),
-        None,
+        |_| true,
     )
 }
 
@@ -101,19 +101,33 @@ pub fn StylePage() -> impl IntoView {
             <div class="poses">{Brim::ALL.into_iter().map(|p| { let (name, rule) = p.rule(); view! { <figure><Pose pose=p /><figcaption><b>{name}</b><span class="muted">{rule}</span></figcaption></figure> } }).collect_view()}</div>
         </div>
         <div class="card">
-            <h2>"Chart"</h2>
-            <p class="muted">"Bars over time for the stats pages. Several kinds stack in steps of the one orange, the biggest at the bottom; a hover label names the bar."</p>
-            <h3>"Many kinds, 30 days"</h3>
-            <Chart data=sample("day", 30, &["ban", "timeout", "kick", "raid_caught", "purged_messages", "lockdown", "verify_failed"]) />
-            <h3>"One kind, 12 weeks"</h3>
-            <Chart data=sample("week", 12, &["ban"]) />
-            <h3>"Few kinds, 24 hours"</h3>
-            <Chart data=sample("hour", 24, &["ban", "timeout", "kick"]) />
-            <h3>"Nothing counted"</h3>
-            <Chart data=ChartData { from: 0.0, step: "day".into(), series: vec![("ban".into(), vec![0; 30])] } />
-            <h3>"Loading"</h3>
-            <Chart data=ChartData::default() loading=true />
+            <h2>"All actions, 30 days"</h2>
+            <p class="muted">"The sum of every kind, stacked. Each kind has its own plain chart colour, the same in every chart; the biggest is at the bottom."</p>
+            <Chart data=sample("day", 30, &["ban", "timeout", "kick", "warn", "raid_caught", "purged_messages", "lockdown", "verify_failed"]) />
         </div>
+        <div class="cards"><div class="col">
+            <div class="card">
+                <h2>"Bans by type, 30 days"</h2>
+                <Chart data=sample("day", 30, &["staff", "automod", "joingate", "catch", "discord_app"]) />
+            </div>
+            <div class="card">
+                <h2>"Forms, 12 weeks"</h2>
+                <Chart data=sample("week", 12, &["form_response", "form_accepted", "form_denied", "form_withdrawn"]) />
+            </div>
+        </div><div class="col">
+            <div class="card">
+                <h2>"Giveaways, 24 hours"</h2>
+                <Chart data=sample("hour", 24, &["giveaway_started", "giveaway_ended", "giveaway_cancelled"]) />
+            </div>
+            <div class="card">
+                <h2>"Nothing counted"</h2>
+                <Chart data=ChartData { from: 0.0, step: "day".into(), series: vec![("ban".into(), vec![0; 30])] } />
+            </div>
+            <div class="card">
+                <h2>"Loading"</h2>
+                <Chart data=ChartData::default() loading=true />
+            </div>
+        </div></div>
         <div class="card"><h2>"Loading"</h2><p class="muted">"The one loading sign, for pages, panels and buttons."</p><Working /></div>
     }
 }

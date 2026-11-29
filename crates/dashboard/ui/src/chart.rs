@@ -1,15 +1,18 @@
 //! `Chart`: bars over time for the stats pages (server page and bot owner page). Drawn as inline
-//! SVG, no library. One series is one bar per step; several series stack in steps of the one orange
-//! gradient (no other colour), the biggest at the bottom. A hover label per bar, a fixed height so
-//! nothing moves when data arrives, and no animation.
+//! SVG, no library. One series is one bar per step; several series stack, the biggest at the
+//! bottom. Each kind has its own plain chart colour (`kind_colour`), the same in every chart. A
+//! hover label per bar, a fixed height so nothing moves when data arrives, and no animation.
 use crate::common::Working;
 use leptos::prelude::*;
 use serde_json::Value;
 
-/// Series drawn at most; the smaller ones join "Other".
-const MAX_SERIES: usize = 8;
-/// Shades of `--orange-grad`, from dark (first, bottom) to light, as `.chart .s0` to `.s7`.
-const SHADES: usize = 8;
+/// Kinds drawn at most (one colour each); the smaller ones join "Other", in grey.
+const MAX_SERIES: usize = COLOURS;
+/// Chart colours `.chart .c0` to `.c6` in `style.css`; `OTHER` is the quiet grey of "Other".
+const COLOURS: usize = 7;
+const OTHER: usize = 7;
+/// Kinds with a colour of their own, so the common ones look the same in every chart.
+const FIXED: [(&str, usize); 4] = [("ban", 1), ("kick", 4), ("timeout", 3), ("warn", 0)];
 
 /// What a chart draws: the start of the first bar (unix seconds), the step (`hour`, `day`, `week`
 /// or `month`) and each series by name with one number per bar.
@@ -21,14 +24,15 @@ pub struct ChartData {
 }
 
 impl ChartData {
-    /// From the answer of the stats API: only the kind `only`, or else every count. Levels
-    /// (members, servers) are not bars and are left out.
-    pub fn from_api(v: &Value, only: Option<&str>) -> Self {
+    /// From the answer of the stats API: the series whose name `keep` accepts (a topic is a kind
+    /// prefix, such as `giveaway_`; a split by cause keeps all). Levels (members, servers) are not
+    /// bars and are left out.
+    pub fn from_api(v: &Value, keep: impl Fn(&str) -> bool) -> Self {
         let series = v["kinds"]
             .as_object()
             .into_iter()
             .flatten()
-            .filter(|(k, c)| c["gauge"] != true && only.is_none_or(|o| o == k.as_str()))
+            .filter(|(k, c)| c["gauge"] != true && keep(k))
             .map(|(k, c)| {
                 let pts = c["series"]
                     .as_array()
@@ -131,7 +135,7 @@ fn ranked(series: &[(String, Vec<i64>)]) -> Vec<(String, Vec<i64>)> {
         .collect();
     s.sort_by_key(|(_, p)| std::cmp::Reverse(p.iter().sum::<i64>()));
     if s.len() > MAX_SERIES {
-        let rest = s.split_off(MAX_SERIES - 1);
+        let rest = s.split_off(MAX_SERIES);
         let n = rest.iter().map(|(_, p)| p.len()).max().unwrap_or(0);
         let mut other = vec![0; n];
         for (_, p) in &rest {
@@ -144,16 +148,44 @@ fn ranked(series: &[(String, Vec<i64>)]) -> Vec<(String, Vec<i64>)> {
     s
 }
 
-/// The shade of the `i`th of `k` series, spread over the whole gradient.
-fn shade(i: usize, k: usize) -> usize {
-    if k < 2 {
-        0
-    } else {
-        (i * (SHADES - 1) + (k - 1) / 2) / (k - 1)
+/// The colour of each series: a kind keeps its colour (a fixed one, else from its name), and
+/// moves to the next free colour only when another kind in the same chart has it. "Other" is grey.
+fn colours(names: &[&str]) -> Vec<usize> {
+    let hash = |n: &str| {
+        n.bytes()
+            .fold(7usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize))
+            % COLOURS
+    };
+    let mut out = vec![OTHER; names.len()];
+    let mut used = [false; COLOURS];
+    // Fixed kinds first, then the rest in order.
+    for fixed in [true, false] {
+        for (i, n) in names.iter().enumerate().filter(|(_, n)| **n != "Other") {
+            let f = FIXED.iter().find(|(k, _)| k == n).map(|(_, c)| *c);
+            if f.is_some() != fixed {
+                continue;
+            }
+            let mut c = f.unwrap_or_else(|| hash(n));
+            for _ in 0..COLOURS {
+                if !used[c] {
+                    break;
+                }
+                c = (c + 1) % COLOURS;
+            }
+            used[c] = true;
+            out[i] = c;
+        }
     }
+    out
 }
 
-static IDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+fn colour_class(c: usize) -> String {
+    if c == OTHER {
+        "cother".into()
+    } else {
+        format!("c{c}")
+    }
+}
 
 #[component]
 pub fn Chart(
@@ -163,11 +195,6 @@ pub fn Chart(
     loading: Signal<bool>,
 ) -> impl IntoView {
     let hover = RwSignal::new(None::<usize>);
-    // Each chart has its own gradient id: ids that repeat on a page paint with the first copy.
-    let grad = format!(
-        "chart-grad-{}",
-        IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    );
     let series = Memo::new(move |_| data.with(|d| ranked(&d.series)));
     let bars = move || {
         data.with(|d| {
@@ -195,12 +222,12 @@ pub fn Chart(
         })
     };
     let empty = move || series.with(|s| s.is_empty());
+    let colour =
+        move || series.with(|s| colours(&s.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>()));
     let drawn = {
-        let grad = grad.clone();
         move || {
             let (n, top) = (bars(), top() as f64);
-            let one = series.with(|s| s.len() == 1);
-            let k = series.with(|s| s.len());
+            let cs = colour();
             let mut out = vec![];
             for j in 0..n {
                 let mut base = 0.0;
@@ -211,8 +238,7 @@ pub fn Chart(
                             continue;
                         }
                         let h = v as f64 / top * 100.0;
-                        let (class, fill) = if one { (None, Some(format!("url(#{grad})"))) } else { (Some(format!("s{}", shade(i, k))), None) };
-                        out.push(view! { <rect class=class fill=fill x=format!("{}", j * 10 + 1) y=format!("{:.2}", 100.0 - base - h) width="8" height=format!("{h:.2}") /> });
+                        out.push(view! { <rect class=colour_class(cs[i]) x=format!("{}", j * 10 + 1) y=format!("{:.2}", 100.0 - base - h) width="8" height=format!("{h:.2}") /> });
                         base += h;
                     }
                 });
@@ -223,18 +249,12 @@ pub fn Chart(
     let tip = move || {
         let i = hover.get()?;
         let d = data.get();
+        let cs = colour();
         let rows: Vec<(usize, String, i64)> = series.with(|s| {
-            let k = s.len();
             let mut r: Vec<_> = s
                 .iter()
                 .enumerate()
-                .map(|(n, (name, p))| {
-                    (
-                        if k == 1 { 0 } else { shade(n, k) },
-                        name.clone(),
-                        p.get(i).copied().unwrap_or(0),
-                    )
-                })
+                .map(|(n, (name, p))| (cs[n], name.clone(), p.get(i).copied().unwrap_or(0)))
                 .filter(|r| r.2 != 0)
                 .collect();
             r.reverse();
@@ -246,7 +266,7 @@ pub fn Chart(
         Some(view! {
             <div class="chart-tip" style=format!("left:{left:.1}%")>
                 <b>{bar_label(d.from, &d.step, i)}</b>
-                {rows.iter().map(|(s, name, v)| view! { <span class="chart-row"><i class=format!("s{s}")></i>{kind_name(name)}<b>{v.to_string()}</b></span> }).collect_view()}
+                {rows.iter().map(|(s, name, v)| view! { <span class="chart-row"><i class=colour_class(*s)></i>{kind_name(name)}<b>{v.to_string()}</b></span> }).collect_view()}
                 {(rows.len() != 1).then(|| view! { <span class="chart-row chart-total">{if rows.is_empty() { "Nothing counted" } else { "Total" }}<b>{total.to_string()}</b></span> })}
             </div>
         })
@@ -260,7 +280,6 @@ pub fn Chart(
                         {move || (0..bars()).map(|i| view! { <i class:on=move || hover.get() == Some(i) on:pointerenter=move |_| hover.set(Some(i)) on:pointerdown=move |_| hover.set(Some(i))></i> }).collect_view()}
                     </div>
                     <svg viewBox=move || format!("0 0 {} 100", bars() * 10) preserveAspectRatio="none" aria-hidden="true">
-                        <defs inner_html=format!("<linearGradient id=\"{grad}\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#ffc27a\"/><stop offset=\".55\" stop-color=\"#f07f22\"/><stop offset=\"1\" stop-color=\"#d4581a\"/></linearGradient>") />
                         <line class="grid" x1="0" x2=move || (bars() * 10).to_string() y1="0" y2="0" />
                         <line class="grid" x1="0" x2=move || (bars() * 10).to_string() y1="50" y2="50" />
                         <line class="grid" x1="0" x2=move || (bars() * 10).to_string() y1="100" y2="100" />
@@ -273,7 +292,7 @@ pub fn Chart(
             </div>
             <div class="chart-x"><span>{move || data.with(|d| bar_label(d.from, &d.step, 0))}</span><span>{move || data.with(|d| bar_label(d.from, &d.step, bars() - 1))}</span></div>
             <div class="chart-legend">
-                {move || series.with(|s| { let k = s.len(); (k > 1).then(|| s.iter().enumerate().map(|(i, (name, _))| view! { <span class="chip"><i class=format!("s{}", shade(i, k))></i>{kind_name(name)}</span> }).collect_view()) })}
+                {move || { let cs = colour(); series.with(|s| (s.len() > 1).then(|| s.iter().enumerate().map(|(i, (name, _))| view! { <span class="chip"><i class=colour_class(cs[i])></i>{kind_name(name)}</span> }).collect_view())) }}
             </div>
         </div>
     }
@@ -304,9 +323,9 @@ mod tests {
     fn small_series_join_other_and_the_biggest_comes_first() {
         let s: Vec<_> = (0..12).map(|i| (format!("k{i}"), vec![i, 1])).collect();
         let r = ranked(&s);
-        assert_eq!(r.len(), MAX_SERIES);
+        assert_eq!(r.len(), MAX_SERIES + 1);
         assert_eq!(r[0].0, "k11");
-        assert_eq!(r[MAX_SERIES - 1].0, "Other");
+        assert_eq!(r[MAX_SERIES].0, "Other");
         // Nothing is lost: the total over all bars is the same.
         let sum = |v: &[(String, Vec<i64>)]| v.iter().flat_map(|(_, p)| p).sum::<i64>();
         assert_eq!(sum(&r), sum(&s));
@@ -315,10 +334,20 @@ mod tests {
     }
 
     #[test]
-    fn shades_spread_over_the_gradient() {
-        assert_eq!((0..2).map(|i| shade(i, 2)).collect::<Vec<_>>(), [0, 7]);
-        assert_eq!(shade(0, 8), 0);
-        assert_eq!(shade(7, 8), 7);
-        assert!(shade(1, 3) > 0 && shade(1, 3) < 7);
+    fn a_kind_keeps_its_colour_and_other_is_grey() {
+        let c = colours(&["ban", "kick", "raid_caught", "Other"]);
+        assert_eq!((c[0], c[1], c[3]), (1, 4, OTHER));
+        // The same kind has the same colour in another chart, next to other kinds.
+        assert_eq!(colours(&["timeout", "ban"])[1], 1);
+        assert_eq!(
+            colours(&["raid_caught"])[0],
+            colours(&["raid_caught", "lockdown"])[0]
+        );
+        // No two kinds of one chart share a colour.
+        let names = ["a", "b", "c", "d", "e", "f", "g"];
+        let mut c = colours(&names);
+        c.sort();
+        c.dedup();
+        assert_eq!(c.len(), 7);
     }
 }

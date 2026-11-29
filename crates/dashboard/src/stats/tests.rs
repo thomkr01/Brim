@@ -89,7 +89,7 @@ async fn access_and_counts() {
         brim_core::db::purge_guild(&st.db, x).await.unwrap();
     }
     brim_core::stats::record(
-        &mut *st.db.acquire().await.unwrap(),
+        &mut st.db.acquire().await.unwrap(),
         g,
         "ban",
         "zz_mine",
@@ -99,7 +99,7 @@ async fn access_and_counts() {
     .await
     .unwrap();
     brim_core::stats::record(
-        &mut *st.db.acquire().await.unwrap(),
+        &mut st.db.acquire().await.unwrap(),
         other,
         "ban",
         "zz_other",
@@ -112,6 +112,7 @@ async fn access_and_counts() {
         Query(Q {
             range: Some(r.into()),
             guild: None,
+            kind: None,
         })
     };
 
@@ -135,12 +136,57 @@ async fn access_and_counts() {
         .unwrap()
         .0;
     assert_eq!(v["kinds"]["ban"]["total"], 3);
+    // A kind split by its cause: each cause is a series, a level cannot be split.
+    brim_core::stats::record(
+        &mut st.db.acquire().await.unwrap(),
+        g,
+        "ban",
+        "zz_two",
+        2,
+        None,
+    )
+    .await
+    .unwrap();
+    brim_core::stats::record(
+        &mut st.db.acquire().await.unwrap(),
+        g,
+        "kick",
+        "zz_mine",
+        1,
+        None,
+    )
+    .await
+    .unwrap();
+    for r in ["24h", "30d"] {
+        let split = Query(Q {
+            range: Some(r.into()),
+            guild: None,
+            kind: Some("ban".into()),
+        });
+        let v = server(State(st.clone()), s.clone(), Path(g), split)
+            .await
+            .unwrap()
+            .0;
+        let names: Vec<_> = v["kinds"].as_object().unwrap().keys().cloned().collect();
+        assert_eq!(names, ["zz_mine", "zz_two"], "{r}");
+        assert_eq!(v["kinds"]["zz_two"]["total"], 2);
+    }
+    let level = Query(Q {
+        range: None,
+        guild: None,
+        kind: Some("members_total".into()),
+    });
+    assert!(server(State(st.clone()), s.clone(), Path(g), level)
+        .await
+        .is_err());
     let r = recent(State(st.clone()), s.clone(), Path(g))
         .await
         .unwrap()
         .0;
-    assert_eq!(r[0]["case_no"], 5);
-    assert_eq!(r.as_array().unwrap().len(), 1);
+    // Newest first: the kick, then the two bans, the first one with its case.
+    assert_eq!(r[0]["kind"], "kick");
+    assert_eq!(r[2]["case_no"], 5);
+    assert_eq!(r.as_array().unwrap().len(), 3);
     assert!(server(State(st.clone()), s.clone(), Path(g), q("5d"))
         .await
         .is_err());
@@ -196,6 +242,7 @@ async fn access_and_counts() {
         Query(Q {
             range: Some("24h".into()),
             guild: Some(other),
+            kind: None,
         }),
     )
     .await
@@ -204,7 +251,7 @@ async fn access_and_counts() {
     assert_eq!(v["kinds"]["ban"]["features"], json!({"zz_other": 9}));
     assert!(v.get("top").is_none());
     for r in ["24h", "all"] {
-        owner(State(st.clone()), s.clone(), q(r)).await.unwrap();
+        let _ = owner(State(st.clone()), s.clone(), q(r)).await.unwrap();
     }
     brim_core::db::purge_guild(&st.db, g).await.unwrap();
     brim_core::db::purge_guild(&st.db, other).await.unwrap();

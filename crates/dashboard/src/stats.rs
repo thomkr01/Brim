@@ -44,6 +44,8 @@ struct Q {
     range: Option<String>,
     /// Owner route only: show this one server, as its staff see it.
     guild: Option<i64>,
+    /// Only this kind, split by its cause (`feature`) instead of by kind: bans by who banned.
+    kind: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -187,13 +189,16 @@ async fn server(
     Query(q): Query<Q>,
 ) -> Res {
     api::staff(&st, &s, guild, &["mod_stats"]).await?;
-    counts(&st, Some(guild), range_of(&q)).await.map(Json)
+    counts(&st, Some(guild), range_of(&q), q.kind.as_deref())
+        .await
+        .map(Json)
 }
 
 /// The last events of one server, newest first, with the case they belong to.
 async fn recent(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     api::staff(&st, &s, guild, &["mod_stats"]).await?;
-    let rows: Vec<(DateTime<Utc>, String, String, i64, Option<i32>)> = sqlx::query_as(
+    type Event = (DateTime<Utc>, String, String, i64, Option<i32>);
+    let rows: Vec<Event> = sqlx::query_as(
         "select at, kind, feature, n, case_no from stat_events
          where guild_id = $1 order by at desc, id desc limit $2",
     )
@@ -219,7 +224,7 @@ async fn owner(State(st): State<AppState>, s: Sess, Query(q): Query<Q>) -> Res {
     static CACHE: std::sync::Mutex<
         Option<BTreeMap<String, (std::time::Instant, serde_json::Value)>>,
     > = std::sync::Mutex::new(None);
-    let key = format!("{}/{:?}", range_of(&q), q.guild);
+    let key = format!("{}/{:?}/{:?}", range_of(&q), q.guild, q.kind);
     let kept = CACHE
         .lock()
         .unwrap()
@@ -230,7 +235,7 @@ async fn owner(State(st): State<AppState>, s: Sess, Query(q): Query<Q>) -> Res {
     if let Some(v) = kept {
         return Ok(Json(v));
     }
-    let mut out = counts(&st, q.guild, range_of(&q)).await?;
+    let mut out = counts(&st, q.guild, range_of(&q), q.kind.as_deref()).await?;
     if q.guild.is_none() {
         out["top"] = top(&st, range_of(&q)).await?;
     }
@@ -249,7 +254,22 @@ async fn counts(
     st: &AppState,
     guild: Option<i64>,
     range: &str,
+    kind: Option<&str>,
 ) -> Result<serde_json::Value, ApiError> {
+    // A level has one value a day: it has no causes to split by.
+    if kind.is_some_and(|k| GAUGES.contains(&k)) {
+        return Err(ApiError::BadRequest("a level cannot be split".into()));
+    }
+    // With a kind, each cause is a series: the kind field of a row becomes its feature.
+    let split = |rows: Vec<(usize, String, String, i64)>| -> Vec<(usize, String, String, i64)> {
+        if kind.is_some() {
+            rows.into_iter()
+                .map(|(i, _, f, c)| (i, f.clone(), f, c))
+                .collect()
+        } else {
+            rows
+        }
+    };
     let now = Utc::now();
     let today = now.date_naive();
     let first: Option<NaiveDate> = if range == "all" {
@@ -281,20 +301,24 @@ async fn counts(
         let hours: Vec<(DateTime<Utc>, String, String, i64)> = if let Some(g) = guild {
             sqlx::query_as(
                 "select date_trunc('hour', at), kind, feature, sum(n)::bigint from stat_events
-                 where guild_id = $1 and at >= $2 and kind <> all($3) group by 1, 2, 3",
+                 where guild_id = $1 and at >= $2 and kind <> all($3) and ($4::text is null or kind = $4)
+                 group by 1, 2, 3",
             )
             .bind(g)
             .bind(start)
             .bind(&gauges)
+            .bind(kind)
             .fetch_all(&st.db)
             .await?
         } else {
             sqlx::query_as(
                 "select date_trunc('hour', at), kind, feature, sum(n)::bigint from stat_events
-                 where at >= $1 and kind <> all($2) group by 1, 2, 3",
+                 where at >= $1 and kind <> all($2) and ($3::text is null or kind = $3)
+                 group by 1, 2, 3",
             )
             .bind(start)
             .bind(&gauges)
+            .bind(kind)
             .fetch_all(&st.db)
             .await?
         };
@@ -302,11 +326,15 @@ async fn counts(
             .into_iter()
             .filter_map(|(h, k, f, c)| {
                 let i = (h - start).num_hours();
-                (0..n as i64).contains(&i).then(|| (i as usize, k, f, c))
+                (0..n as i64).contains(&i).then_some((i as usize, k, f, c))
             })
             .collect();
         // The levels (members, servers) come from the days, one bar for the whole range.
-        let lv = days(st, guild, today - Duration::days(1), true).await?;
+        let lv = if kind.is_some() {
+            vec![]
+        } else {
+            days(st, guild, today - Duration::days(1), true, None).await?
+        };
         rows.extend(lv.into_iter().map(|(day, k, f, c)| {
             (
                 if day == today {
@@ -319,7 +347,7 @@ async fn counts(
                 c,
             )
         }));
-        let mut out = build(step, n, start.timestamp(), rows);
+        let mut out = build(step, n, start.timestamp(), split(rows));
         // Hourly bars of a level say nothing: only its latest value stays.
         for k in out["kinds"]
             .as_object_mut()
@@ -333,13 +361,13 @@ async fn counts(
         return Ok(out);
     }
     let from = first_day(step, n, today);
-    let rows = days(st, guild, from, false)
+    let rows = days(st, guild, from, false, kind)
         .await?
         .into_iter()
         .filter_map(|(day, k, f, c)| day_bar(step, n, today, day).map(|i| (i, k, f, c)))
         .collect();
     let at = Utc.from_utc_datetime(&from.and_hms_opt(0, 0, 0).unwrap());
-    Ok(build(step, n, at.timestamp(), rows))
+    Ok(build(step, n, at.timestamp(), split(rows)))
 }
 
 /// Daily counts from `from` on, oldest day first: `(day, kind, feature, n)`. `levels_only` reads
@@ -350,6 +378,7 @@ async fn days(
     guild: Option<i64>,
     from: NaiveDate,
     levels_only: bool,
+    kind: Option<&str>,
 ) -> Result<Vec<(NaiveDate, String, String, i64)>, ApiError> {
     let levels: Vec<String> = GAUGES.iter().map(|g| g.to_string()).collect();
     // `$3` false: every kind. True: only the levels.
@@ -357,12 +386,14 @@ async fn days(
         Some(g) => {
             sqlx::query_as(
                 "select day, kind, feature, n from stat_daily
-                 where guild_id = $1 and day >= $2 and (not $3 or kind = any($4)) order by day",
+                 where guild_id = $1 and day >= $2 and (not $3 or kind = any($4))
+                   and ($5::text is null or kind = $5) order by day",
             )
             .bind(g)
             .bind(from)
             .bind(levels_only)
             .bind(&levels)
+            .bind(kind)
             .fetch_all(&st.db)
             .await?
         }
@@ -373,12 +404,13 @@ async fn days(
                      union all
                      select d.day, d.kind, d.feature, d.n from stat_daily d, stat_folded f
                      where d.day >= $1 and d.day > f.day) t
-                 where (not $2 or kind = any($3))
+                 where (not $2 or kind = any($3)) and ($4::text is null or kind = $4)
                  group by day, kind, feature order by day",
             )
             .bind(from)
             .bind(levels_only)
             .bind(&levels)
+            .bind(kind)
             .fetch_all(&st.db)
             .await?
         }
