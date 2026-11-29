@@ -254,7 +254,7 @@ pub fn chip(tok: &str) -> String {
         return format!(
             "<span class=\"vchip{red}\" {attrs} title=\"{}\">{}</span>",
             esc(&hover),
-            esc(&shown)
+            esc(&shown).replace('_', "_<wbr>").replace('.', ".<wbr>")
         );
     }
     if let Some((n, plus, style, _)) = time_at(tok) {
@@ -972,7 +972,7 @@ mod tests {
     #[test]
     fn a_variable_chip_shows_its_name_and_explains_on_hover() {
         let h = chip("{guild.name}");
-        assert!(h.contains(">guild.name</span>"), "{h}");
+        assert!(h.contains(">guild.<wbr>name</span>"), "{h}");
         assert!(h.contains("title=\"Server Name. Example: My Server\""), "{h}");
         assert!(h.contains("data-tok=\"{guild.name}\""), "{h}");
     }

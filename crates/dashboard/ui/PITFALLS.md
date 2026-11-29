@@ -618,7 +618,7 @@ The screen scale was a `zoom` on the page root. A password manager places its bu
 `act(String::new(), ..)` built `{base}/`; the server routes list and start on `{base}` and answered 405, so Start from a form did nothing. *Avoid:* build an API URL from parts with one helper that never leaves a trailing slash (empty path: no slash); let the browser test press the button that starts the thing.
 
 ## A long variable chip ran out of the editor box
-A chip had `white-space:nowrap` and no width limit; a long name pushed it under the next column, and on a phone it was cut at the screen edge. *Avoid:* an inline part that cannot wrap needs `max-width:100%` and an ellipsis (full text as title). Check in the narrowest column and at 390 px.
+A chip had `white-space:nowrap` and no width limit; a long name pushed it under the next column, and on a phone it was cut at the screen edge. *Avoid:* an inline part has `max-width:100%` and wraps inside itself (`overflow-wrap:anywhere`); a variable chip breaks after `_` and `.` (`<wbr>`), so the whole name stays readable and two names that start alike are never cut to the same text. No ellipsis on a name. Check in the narrowest column and at 390 px.
 
 ## A preview drew only the part that can be edited
 The preview lacked the buttons Brim adds when it posts (Enter, Claim, links under logs), and a wrong variable example (names where a running giveaway has a number) went unseen. *Avoid:* a preview shows the whole message a member gets. Parts Brim adds come from the bot's own builders (`crates/bot/src/previews.rs`, `added_buttons`), never from a copy in the page. They carry the shared notice and cannot be pressed. Give a variable the example that fits each message.

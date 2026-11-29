@@ -522,7 +522,7 @@ input.hue::-webkit-slider-thumb { appearance:none; width:16px; height:16px; bord
   .pop { position:fixed; left:8px !important; right:8px; top:auto !important; bottom:8px; width:auto !important; max-height:calc(75 * var(--vh)); overflow:auto; } }
 /* Message Builder 2b: variables, time tags, emojis, select menus. */
 .ed img.emo, .md img.emo { display:inline-block; width:1.3em; height:1.3em; max-width:none; vertical-align:-.3em; margin:0; }
-.vchip { display:inline-block; background:#5865f23d; color:#c9cdfb; border-radius:var(--radius-row); padding:0 var(--space-8); font-size:.92em; line-height:1.35; cursor:pointer; user-select:none; white-space:nowrap; } .vchip.ts { background:#ffffff1a; color:inherit; } .vchip.mem { box-shadow:inset 0 0 0 1px #ffffff33; }
+.vchip { display:inline-block; background:#5865f23d; color:#c9cdfb; border-radius:var(--radius-row); padding:0 var(--space-8); font-size:.92em; line-height:1.35; cursor:pointer; user-select:none; white-space:normal; overflow-wrap:anywhere; } .vchip.ts { background:#ffffff1a; color:inherit; } .vchip.mem { box-shadow:inset 0 0 0 1px #ffffff33; }
 .popbg.sub { z-index:46; } .pop.subpop { z-index:47; } .subpop > input { margin:8px 0 4px; } .subpop small { display:block; color:var(--muted); font-size:var(--fs-caption); font-weight:600; margin:8px 0 4px; }
 .vlist { max-height:260px; overflow:auto; display:flex; flex-direction:column; gap:4px; margin-top:4px; }
 .vitem { display:grid; grid-template-columns:1fr auto; gap:0 8px; text-align:left; background:none; border:0; color:var(--fg); text-transform:none; font-weight:400; padding:var(--space-8) var(--space-8); border-radius:var(--radius-row); min-width:0; } .vitem:hover:not(:disabled) { background:var(--b3); }
@@ -927,7 +927,7 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 @media (min-width:761px) { .land .scene > .win.mm.mm.mm.mm:nth-of-type(3) { width:calc(var(--space-56) * 4.4); } }
 .land .pane .tog > label { flex:none; }
 /* Message page: the preview on the right, the editor on the left behind "Edit message". */
-.msplit { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-16); align-items:start; } .msplit.two { grid-template-columns:minmax(0,1fr) minmax(0,1fr); } .mside { min-width:0; } .vchip { max-width:100%; overflow:hidden; text-overflow:ellipsis; vertical-align:bottom; }
+.msplit { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-16); align-items:start; } .msplit.two { grid-template-columns:minmax(0,1fr) minmax(0,1fr); } .mside { min-width:0; } .vchip { max-width:100%; vertical-align:bottom; }
 .msplit { background:var(--b2); border-radius:var(--radius-card); padding:var(--space-20); margin-bottom:var(--space-24); } .msplit .mcard { background:var(--b3); margin:0; } .msplit.two { align-items:stretch; } .msplit.two .mview { display:flex; } .msplit.two .mview > .pvcard { flex:1; min-width:0; }
 .added-note { display:flex; gap:var(--space-8); align-items:flex-start; margin:0 0 var(--space-12); padding:var(--space-8) var(--space-12); border:1px solid var(--accent); border-radius:var(--radius-row); background:var(--b2); font-size:var(--fs-ui); }
 @media (max-width:900px) { .msplit.two { grid-template-columns:minmax(0,1fr); } .msplit.two .mview { display:block; } }
