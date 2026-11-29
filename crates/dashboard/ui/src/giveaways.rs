@@ -109,7 +109,9 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                     }
                     learn_names(g.get_value(), ids, names);
                     failed.set(None);
-                    let ended = v["giveaways"].as_array().map_or(0, |a| a.iter().filter(|x| x["status"] != "running").count());
+                    let ended = v["giveaways"]
+                        .as_array()
+                        .map_or(0, |a| a.iter().filter(|x| x["status"] != "running").count());
                     more.set(ended >= 25);
                     older.set(vec![]);
                     data.set(Some(v))
@@ -527,9 +529,39 @@ pub fn Giveaways(guild: String) -> impl IntoView {
         let x3 = x.clone();
         view! {
             <li class="card">
-                <div class="row"><b>{format!("#{id} {prize}")}</b><span class="sp"></span>
-                    {(!running && x["status"] == "cancelled").then(|| view! { <span class="chip">"Cancelled"</span> })}</div>
-                <div class="muted small">{line.join(" · ")}</div>
+                <div class="row">
+                    <div class="grow">
+                    <div class="row"><b>{format!("#{id} {prize}")}</b><span class="sp"></span>
+                        {(!running && x["status"] == "cancelled").then(|| view! { <span class="chip">"Cancelled"</span> })}</div>
+                    <div class="muted small">{line.join(" · ")}</div>
+                    </div>
+                    <div class="row">
+                        <button class="ghost" disabled=move || busy.get() on:click=move |_| duplicate(x3.clone())>"Duplicate"</button>
+                        <button class="ghost" on:click=move |_| open_people(id, 0)>"Entrants"</button>
+                        {running.then(|| view! {
+                            <button class="ghost" disabled=move || busy.get() on:click=move |_| { let mut v = x2.clone(); v["req"] = x2["req"].clone(); open_form(v) }>"Edit"</button>
+                            <button class="ghost" disabled=move || busy.get() on:click=move |_| ask(Ask::new("Change the end time").text("Type + or - and a time, for example +1h or -30m.").input("+1h").yes("Change"), move |t| {
+                                let t = t.trim().to_string();
+                                let (sign, rest) = if let Some(r) = t.strip_prefix('-') { (-1, r.to_string()) } else { (1, t.trim_start_matches('+').to_string()) };
+                                match parse_duration(&rest) {
+                                    Some(secs) => act(format!("{id}/time"), json!({"secs": sign * secs}), "End time changed."),
+                                    None => msg.err("Type + or - and a time, for example +1h or -30m."),
+                                }
+                            })>"Time"</button>
+                            <button class="ghost" disabled=move || busy.get() on:click=move |_| ask(Ask::new(format!("End “{p1}” now?")).text("Brim draws the winners now.").yes("End now"), move |_| act(format!("{id}/end"), json!({}), "Ending. The winners show here in a few seconds."))>"End now"</button>
+                            <button class="danger" disabled=move || busy.get() on:click=move |_| ask(Ask::new(format!("Cancel “{p2}”?")).text("No winners are drawn. The message says the giveaway was cancelled.").yes("Cancel giveaway").danger(), move |_| act(format!("{id}/cancel"), json!({}), "Cancelled."))>"Cancel"</button>
+                        })}
+                        {(x["status"] == "ended").then(|| { let p = prize.clone(); view! {
+                            <button class="ghost" disabled=move || busy.get() on:click=move |_| ask(Ask::new("Change the claim time").text("Hours from now that every winner who has not claimed yet has to press Claim (1 to 720).").input("48").yes("Change"), move |t| {
+                                match t.trim().parse::<i64>() {
+                                    Ok(h) if (1..=720).contains(&h) => act(format!("{id}/claim"), json!({"hours": h}), "Claim time changed."),
+                                    _ => msg.err("Type a number of hours from 1 to 720."),
+                                }
+                            })>"Claim time"</button>
+                            <button class="ghost" disabled=move || busy.get() on:click=move |_| { let p = p.clone(); ask(Ask::new(format!("Reroll “{p}”?")).text("Brim draws all winners again. Past winners cannot win again.").yes("Reroll"), move |_| act(format!("{id}/reroll"), json!({}), "Rerolling. The new winners show here in a few seconds.")) }>"Reroll"</button>
+                        } })}
+                    </div>
+                </div>
                 {issue.map(|i| view! { <div class="err small">{i}</div> })}
                 {missing.then(|| view! {
                     <div class="row"><label>"Post in"</label>
@@ -547,39 +579,16 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                                 }>"Redraw"</button></span>
                         } }).collect_view()}</div>
                 })}
-                <div class="row">
-                    <span class="sp"></span>
-                    <button class="ghost" disabled=move || busy.get() on:click=move |_| duplicate(x3.clone())>"Duplicate"</button>
-                    <button class="ghost" on:click=move |_| open_people(id, 0)>"Entrants"</button>
-                    {running.then(|| view! {
-                        <button class="ghost" disabled=move || busy.get() on:click=move |_| { let mut v = x2.clone(); v["req"] = x2["req"].clone(); open_form(v) }>"Edit"</button>
-                        <button class="ghost" disabled=move || busy.get() on:click=move |_| ask(Ask::new("Change the end time").text("Type + or - and a time, for example +1h or -30m.").input("+1h").yes("Change"), move |t| {
-                            let t = t.trim().to_string();
-                            let (sign, rest) = if let Some(r) = t.strip_prefix('-') { (-1, r.to_string()) } else { (1, t.trim_start_matches('+').to_string()) };
-                            match parse_duration(&rest) {
-                                Some(secs) => act(format!("{id}/time"), json!({"secs": sign * secs}), "End time changed."),
-                                None => msg.err("Type + or - and a time, for example +1h or -30m."),
-                            }
-                        })>"Time"</button>
-                        <button class="ghost" disabled=move || busy.get() on:click=move |_| ask(Ask::new(format!("End “{p1}” now?")).text("Brim draws the winners now.").yes("End now"), move |_| act(format!("{id}/end"), json!({}), "Ending. The winners show here in a few seconds."))>"End now"</button>
-                        <button class="danger" disabled=move || busy.get() on:click=move |_| ask(Ask::new(format!("Cancel “{p2}”?")).text("No winners are drawn. The message says the giveaway was cancelled.").yes("Cancel giveaway").danger(), move |_| act(format!("{id}/cancel"), json!({}), "Cancelled."))>"Cancel"</button>
-                    })}
-                    {(x["status"] == "ended").then(|| { let p = prize.clone(); view! {
-                        <button class="ghost" disabled=move || busy.get() on:click=move |_| ask(Ask::new("Change the claim time").text("Hours from now that every winner who has not claimed yet has to press Claim (1 to 720).").input("48").yes("Change"), move |t| {
-                            match t.trim().parse::<i64>() {
-                                Ok(h) if (1..=720).contains(&h) => act(format!("{id}/claim"), json!({"hours": h}), "Claim time changed."),
-                                _ => msg.err("Type a number of hours from 1 to 720."),
-                            }
-                        })>"Claim time"</button>
-                        <button class="ghost" disabled=move || busy.get() on:click=move |_| { let p = p.clone(); ask(Ask::new(format!("Reroll “{p}”?")).text("Brim draws all winners again. Past winners cannot win again.").yes("Reroll"), move |_| act(format!("{id}/reroll"), json!({}), "Rerolling. The new winners show here in a few seconds.")) }>"Reroll"</button>
-                    } })}
-                </div>
             </li>
         }
     };
     // "Show older": the next 25 ended giveaways after the ones shown, added below the Ended list.
     let show_older = move || {
-        let shown = data.get_untracked().map_or(0, |v| v["giveaways"].as_array().map_or(0, |a| a.iter().filter(|x| x["status"] != "running").count()));
+        let shown = data.get_untracked().map_or(0, |v| {
+            v["giveaways"]
+                .as_array()
+                .map_or(0, |a| a.iter().filter(|x| x["status"] != "running").count())
+        });
         let skip = shown + older.get_untracked().len();
         busy.set(true);
         spawn_local(async move {
@@ -596,12 +605,46 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                         ids.extend([s(&x["host"]), s(&x["sponsor"])]);
                     }
                     learn_names(g.get_value(), ids, names);
-                    older.update(|o| o.extend(v["giveaways"].as_array().cloned().unwrap_or_default()));
+                    older.update(|o| {
+                        o.extend(v["giveaways"].as_array().cloned().unwrap_or_default())
+                    });
                     more.set(v["more"] == true);
                 }
                 Err(e) => msg.err(e),
             }
         })
+    };
+    // The ended rows ease in and out (`Grow`), so the rows below slide and never snap.
+    let ended_rows = eased(
+        move || {
+            let mut rows: Vec<Value> = data.get().map_or(vec![], |v| {
+                v["giveaways"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|x| x["status"] != "running")
+                    .collect()
+            });
+            rows.extend(older.get());
+            rows
+        },
+        |r: &Value| s(&r["id"]),
+    );
+    let ended_section = move || {
+        if data.get().is_none() {
+            return ().into_any();
+        }
+        let row = row_view;
+        view! {
+            <h2>"Ended"</h2>
+            {move || ended_rows.with(|r| r.is_empty()).then(|| view! { <p class="muted">"No ended giveaways yet."</p> })}
+            <ul class="stack">
+                <For each=move || ended_rows.get() key=|(r, ..)| s(&r["id"]) children=move |(r, open, appear)| view! { <Grow when=open appear>{row(r.clone())}</Grow> } />
+                {move || more.get().then(|| view! { <li class="center"><button class="ghost" disabled=move || busy.get() on:click=move |_| show_older()>"Show older"</button></li> })}
+            </ul>
+        }
+        .into_any()
     };
     let list = move || {
         if let Some(e) = failed.get() {
@@ -612,17 +655,14 @@ pub fn Giveaways(guild: String) -> impl IntoView {
         };
         dc.track();
         let all = v["giveaways"].as_array().cloned().unwrap_or_default();
-        let (run, mut done): (Vec<Value>, Vec<Value>) =
+        let (run, _): (Vec<Value>, Vec<Value>) =
             all.into_iter().partition(|x| x["status"] == "running");
-        done.extend(older.get());
         let on = v["on"] == true;
         view! {
             <div class="row"><h2>"Running"</h2><span class="sp"></span>
                 <AddButton label="Start a giveaway" attr:disabled=move || busy.get() || !on attr:title=(!on).then_some("Turn giveaways on in the settings first") on:click=move |_| start_new() /></div>
             {if run.is_empty() { view! { <p class="muted">"No giveaway is running."</p> }.into_any() } else { view! { <ul class="stack">{run.into_iter().map(row_view).collect_view()}</ul> }.into_any() }}
-            <h2>"Ended"</h2>
-            {if done.is_empty() { view! { <p class="muted">"No ended giveaways yet."</p> }.into_any() } else { view! { <ul class="stack">{done.into_iter().map(row_view).collect_view()}</ul> }.into_any() }}
-            {move || more.get().then(|| view! { <div class="row"><button class="ghost" disabled=move || busy.get() on:click=move |_| show_older()>"Show older"</button></div> })}
+            {ended_section}
             <plans::Lists data chan busy on_new=Callback::new(move |_| new_plan()) on_use=Callback::new(copy_into_form)
                 on_edit=Callback::new(edit_saved) on_delete=Callback::new(delete_saved) />
         }.into_any()
