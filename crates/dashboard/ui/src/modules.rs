@@ -197,6 +197,7 @@ pub fn blurb(p: &str) -> &'static str {
         "bot_messages" => "The messages Brim sends by itself, which you can edit.",
         "feeds" => "New YouTube videos and RSS posts, posted in your channels.",
         "giveaways" => "Members press Enter to join; Brim draws the winners at the end time.",
+        "forms" => "Forms members answer on a website, in a pop-up or in DMs, and the answers.",
         "permits" => "Who may do what with Brim.",
         "backups" => "Backups of your server, by hand or on a schedule.",
         "logging/brim" => "The channel for Brim's logs and mod logs, and what to ignore.",
