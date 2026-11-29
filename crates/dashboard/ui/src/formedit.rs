@@ -464,6 +464,11 @@ fn Questions(d: RwSignal<Value>, limits: Signal<Value>) -> impl IntoView {
                         <input id="fm-way" type="checkbox" class="sw" role="switch" disabled=move || pv.get() == "dm" && pickers()
                             prop:checked=move || d.with(|v| v["body"]["ways"][pv.get()] != false && !(pv.get() == "dm" && pickers()))
                             on:change=move |e| { let on = event_target_checked(&e); d.update(|v| v["body"]["ways"][pv.get_untracked()] = json!(on)) } /></div></div>
+                    {move || (pv.get() == "dm").then(|| view! {
+                        <div class="row"><div class="tog"><label for="fm-dmembed">"Send as an embed"</label>
+                            <input id="fm-dmembed" type="checkbox" class="sw" role="switch" prop:checked=move || d.with(|v| v["body"]["dm_embed"] == true)
+                                on:change=move |e| { let on = event_target_checked(&e); d.update(|v| v["body"]["dm_embed"] = json!(on)) } /></div></div>
+                    })}
                     <p class="muted small hint">{move || match pv.get() { "popup" => pop_line.get(), "dm" => dm_line.get(), _ => "A page with a Discord login.".to_string() }}</p>
                 </div>
                 <div class="row"><h2>"Questions"</h2><span class="sp"></span><Count n=Signal::derive(move || ids.with(Vec::len)) key="questions" /></div>
@@ -793,8 +798,14 @@ fn DmPreview(d: RwSignal<Value>) -> impl IntoView {
                 _ => json!([]),
             };
             let hint = s(&q["description"]);
-            let m = json!({"content": format!("**{}**\nQuestion {} of {n}\n{}{}", s(&v["name"]), p + 1, if k == "text" { String::new() } else { s(&q["title"]) },
-                if hint.is_empty() { String::new() } else { format!("\n{hint}") }), "components": comp});
+            let ask = if k == "text" { String::new() } else { s(&q["title"]) };
+            let m = if v["body"]["dm_embed"] == true {
+                let lines = [format!("Question {} of {n}", p + 1), format!("**{ask}**"), hint.clone()];
+                json!({"content": "", "embeds": [{"title": s(&v["name"]), "color": 0xE77E1B, "description": lines.iter().filter(|l| !l.is_empty()).cloned().collect::<Vec<_>>().join("\n")}], "components": comp})
+            } else {
+                json!({"content": format!("**{}**\nQuestion {} of {n}\n{ask}{}", s(&v["name"]), p + 1,
+                    if hint.is_empty() { String::new() } else { format!("\n{hint}") }), "components": comp})
+            };
             view! {
                 <div class="row"><button class="ghost" disabled=p == 0 on:click=move |_| at.set(p - 1)>"Back"</button>
                     <button class="ghost" disabled={ p + 1 >= n } on:click=move |_| at.set(p + 1)>"Next"</button>

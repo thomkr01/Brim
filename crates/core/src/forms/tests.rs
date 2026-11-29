@@ -841,3 +841,10 @@ async fn a_scheduled_form_keeps_its_opening_when_saved_again() {
     assert!(!f.open && f.opens_at.is_some() && f.name == "Renamed");
     clean(&pool, gid).await;
 }
+
+#[test]
+fn the_dm_embed_option_is_off_unless_set() {
+    assert!(!Body::default().dm_embed);
+    let on: Body = serde_json::from_value(serde_json::json!({"dm_embed": true})).unwrap();
+    assert!(on.dm_embed);
+}

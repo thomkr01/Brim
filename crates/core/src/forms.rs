@@ -413,6 +413,8 @@ pub struct Body {
     pub anonymous: bool,
     /// Where Brim posts each response for staff.
     pub review_channel: Option<Id<ChannelMarker>>,
+    /// Send each question in a DM as an embed (the default message `form.dm_question`), not plain text.
+    pub dm_embed: bool,
 }
 
 impl Body {

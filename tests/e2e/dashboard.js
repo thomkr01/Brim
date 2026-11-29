@@ -780,6 +780,9 @@ fs.mkdirSync(out, { recursive: true });
   if (!(await page.locator('.fview .chip:has-text("Page 2")').count())) failed.push('forms: six questions should make two pop-up pages');
   await page.locator('.chipset button:text-is("DM")').click();
   await page.locator('.fview .dmsg').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: no DM preview'));
+  await page.locator('#fm-dmembed').check();
+  await page.locator('.fview .dmsg .embed').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: the DM preview did not become an embed'));
+  await page.locator('#fm-dmembed').uncheck();
   // The switch under the chips turns the picked way off and on.
   await page.locator('#fm-way').uncheck();
   if (await page.locator('#fm-way').isChecked()) failed.push('forms: the way switch did not turn off');

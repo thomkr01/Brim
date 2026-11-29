@@ -552,6 +552,7 @@ fn build() -> Vec<Def> {
     out.push(def("dm.dashboard_2fa", "Dashboard 2FA setup code", s, false, &["code"], embed("Your setup code", BLUE, &[format!("{FINGERPRINT} Your Brim authenticator setup code is **{{code}}**. If you didn't start this, don't share it: someone may have your dashboard session.")])));
     feeds(&mut out);
     giveaways(&mut out);
+    forms(&mut out);
     mod_entries(&mut out);
     d3_entries(&mut out);
     d5_entries(&mut out);
@@ -4791,6 +4792,36 @@ fn giveaways(out: &mut Vec<Def>) {
     ));
 }
 
+/// The question a form sends in a DM when its owner chose an embed (the form's option "Send DM
+/// questions as an embed"). Without that option the question is plain text.
+fn forms(out: &mut Vec<Def>) {
+    let mut d = def(
+        "form.dm_question",
+        "Form question (DM)",
+        "Forms",
+        false,
+        &[
+            "form_title",
+            "question_number",
+            "question_count",
+            "question_title",
+            "question_help",
+        ],
+        embed(
+            "{form_title}",
+            ORANGE,
+            &[
+                "Question {question_number} of {question_count}".to_string(),
+                "**{question_title}**".to_string(),
+                "{question_help}".to_string(),
+            ],
+        ),
+    );
+    d.required = vec!["question_title"];
+    d.what = "";
+    out.push(d);
+}
+
 fn feeds(out: &mut Vec<Def>) {
     for (key, name) in [
         ("feed.rss", "RSS feed post"),
@@ -6395,7 +6426,7 @@ pub fn area(d: &Def) -> Option<(&'static str, &'static str)> {
         "Tickets" if d.name.starts_with("Reply:") => ("Tickets", "Ticket replies"),
         "Tickets" => ("Tickets", "Ticket messages"),
         "Ticket commands" => ("Tickets", g),
-        "Verification" | "Welcome" | "Feeds" | "Giveaways" => ("Members and server", g),
+        "Verification" | "Welcome" | "Feeds" | "Giveaways" | "Forms" => ("Members and server", g),
         "Giveaway commands" => ("Commands", g),
         OUTSIDE | "Owner DMs" => ("Members and server", "Bot owner"),
         "Security" => {
@@ -6420,6 +6451,11 @@ pub fn area(d: &Def) -> Option<(&'static str, &'static str)> {
 
 /// (variable, name in the editor, example for the preview and the test DM).
 const VAR_INFO: &[(&str, &str, &str)] = &[
+    ("form_title", "The form's name", "Staff application"),
+    ("question_number", "The number of this question", "2"),
+    ("question_count", "How many questions the form has", "5"),
+    ("question_title", "The question", "Why do you want to help as staff?"),
+    ("question_help", "The question's help text", "A few words are enough."),
     (
         "giveaways",
         "The running and recently ended giveaways, one per line",
@@ -6695,6 +6731,7 @@ const KEPT_NAMES: &[&str] = &[
 /// `<prefix>_<name>` (`{ga_prize}`, `{tk_type}`).
 const FUNCTIONS: &[(&str, &str, &[&str])] = &[
     ("giveaway.", "ga", &["giveaway"]),
+    ("form.", "fm", &["form"]),
     ("reply.giveaway.", "ga", &["giveaway"]),
     ("ticket.", "tk", &["ticket"]),
     ("reply.ticket.", "tk", &["ticket"]),
@@ -7821,6 +7858,28 @@ mod tests {
                 "{k}"
             );
         }
+    }
+
+    /// The form question in a DM is an embed with Brim's variables, named with the `fm_` prefix.
+    #[test]
+    fn the_form_dm_question_is_an_embed() {
+        assert_eq!(
+            public_name("form.dm_question", "question_title"),
+            "fm_question_title"
+        );
+        let vars = [
+            ("form_title", "Staff"),
+            ("question_number", "2"),
+            ("question_count", "5"),
+            ("question_title", "Why?"),
+            ("question_help", ""),
+        ];
+        let m = render("form.dm_question", None, &vars);
+        assert_eq!(m["embeds"][0]["title"], "Staff");
+        assert!(m["embeds"][0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("Question 2 of 5"));
     }
 
     /// The default giveaway cards show the facts as fields; the sponsor line and an empty field
