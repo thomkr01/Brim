@@ -618,6 +618,10 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                     </div>
                 })}
                 {form}
+                <Show when=move || loaded.get() && items.with(|i| i.is_empty()) fallback=|| ()>
+                    <p class="card empty muted">"Nothing counted yet. Graphs show up here as Brim counts things."</p>
+                </Show>
+                <div class="stat-cards">{move || items.get().into_iter().map(card).collect_view()}</div>
                 {owner.then(|| view! {
                     <Show when=move || only.get().is_empty() && top.with(|t| t["servers"].as_array().is_some_and(|s| !s.is_empty()))>
                         <div class="card scroll"><h3>"Most active servers, last 30 days"</h3>
@@ -631,10 +635,6 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                             </table></div>
                     </Show>
                 })}
-                <Show when=move || loaded.get() && items.with(|i| i.is_empty()) fallback=|| ()>
-                    <p class="card empty muted">"Nothing counted yet. Graphs show up here as Brim counts things."</p>
-                </Show>
-                <div class="stat-cards">{move || items.get().into_iter().map(card).collect_view()}</div>
                 <Show when=move || admin() && layout.with(|l| !l.hidden.is_empty())>
                     <div class="card">
                         <h3>"Hidden graphs"</h3>
