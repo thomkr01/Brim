@@ -2,6 +2,7 @@
 use anyhow::Result;
 use brim_logging::{embed::RED, Log, LogConfig, LogKind, LogMessage};
 use std::{
+    borrow::Cow,
     sync::{atomic::Ordering::Relaxed, Arc},
     time::Instant,
 };
@@ -26,6 +27,33 @@ use crate::{
     antinuke, app::App, automod, commands, confirm, metrics, prefix, reports, slash, tickets,
     verify,
 };
+
+/// A thread or forum post of a channel on the log ignore list: its message logs are ignored too.
+/// Returns the thread to add to the list for this event.
+async fn ignored_thread(
+    app: &App,
+    gid: Id<GuildMarker>,
+    cfg: &LogConfig,
+    ev: &Event,
+) -> Option<Id<ChannelMarker>> {
+    if cfg.ignored_channels.is_empty() {
+        return None;
+    }
+    let ch = match ev {
+        Event::MessageCreate(m) => m.channel_id,
+        Event::MessageUpdate(m) => m.0.channel_id,
+        Event::MessageDelete(m) => m.channel_id,
+        Event::MessageDeleteBulk(m) => m.channel_id,
+        Event::MessagePollVoteAdd(v) => v.channel_id,
+        Event::MessagePollVoteRemove(v) => v.channel_id,
+        _ => return None,
+    };
+    if cfg.ignored_channels.contains(&ch) {
+        return None;
+    }
+    let (parent, _) = app.channel_scope(gid, ch).await.ok()?;
+    (parent != ch && cfg.ignored_channels.contains(&parent)).then_some(ch)
+}
 
 fn guild_of(ev: &Event) -> Option<u64> {
     let g = match ev {
@@ -731,6 +759,15 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
         // A failed config read skips only the logs, never the protection below.
         match app.cfg(guild).await {
             Ok(cfg) => {
+                let thread = ignored_thread(app, Id::new(guild), &cfg.logging, ev).await;
+                let log_cfg = match thread {
+                    Some(t) => {
+                        let mut c = cfg.logging.clone();
+                        c.ignored_channels.insert(t);
+                        Cow::Owned(c)
+                    }
+                    None => Cow::Borrowed(&cfg.logging),
+                };
                 let mut msgs = {
                     let mut logger = app.logger.lock().unwrap();
                     match voice {
@@ -741,7 +778,7 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
                             moved,
                             Instant::now(),
                         ),
-                        None => logger.handle(Id::new(guild), &cfg.logging, ev, Instant::now()),
+                        None => logger.handle(Id::new(guild), &log_cfg, ev, Instant::now()),
                     }
                 };
                 if let Event::MessageDeleteBulk(m) = ev {
@@ -1197,6 +1234,47 @@ mod tests {
             !actor_ignored(&t.app, &log(LogKind::Role, 5)).await,
             "fail open"
         );
+        t.cleanup().await;
+    }
+
+    /// A thread or forum post of an ignored channel is ignored too; other channels are not.
+    #[tokio::test]
+    async fn threads_of_an_ignored_channel_are_ignored() {
+        let Some(t) = crate::test_support::T::new(641).await else {
+            return;
+        };
+        let g = t.g(0);
+        t.server_config(0, t.owner(), serde_json::json!({})).await;
+        t.app.note_thread(Id::new(40), Id::new(7));
+        t.app.note_thread(Id::new(41), Id::new(8));
+        let delete = |ch: u64| {
+            Event::MessageDelete(
+                serde_json::from_value(serde_json::json!({
+                    "id": "900", "channel_id": ch.to_string(), "guild_id": g.to_string()
+                }))
+                .unwrap(),
+            )
+        };
+        let cfg = LogConfig {
+            ignored_channels: [Id::new(7)].into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            ignored_thread(&t.app, g, &cfg, &delete(40)).await,
+            Some(Id::new(40))
+        );
+        assert_eq!(
+            ignored_thread(&t.app, g, &cfg, &delete(41)).await,
+            None,
+            "another parent"
+        );
+        assert_eq!(
+            ignored_thread(&t.app, g, &cfg, &delete(7)).await,
+            None,
+            "already listed"
+        );
+        let none = LogConfig::default();
+        assert_eq!(ignored_thread(&t.app, g, &none, &delete(40)).await, None);
         t.cleanup().await;
     }
 
