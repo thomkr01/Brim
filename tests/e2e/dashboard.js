@@ -866,6 +866,11 @@ fs.mkdirSync(out, { recursive: true });
   if ((await page.inputValue('#fm-name').catch(() => '')) !== 'Staff application') failed.push('forms: the starter did not fill the name');
   if ((await page.locator('.fq').count()) !== 5) failed.push('forms: the staff starter should show 5 questions');
   if (!(await page.locator('.fprev h2:has-text("Staff application")').count())) failed.push('forms: no website preview');
+  // A mouse drag from the grip moves a question; the preview follows the new order.
+  const firstQ = (await page.locator('.fq .fqt').first().innerText()).trim();
+  await page.locator('.fq .grip').first().dragTo(page.locator('.fq').nth(2), { timeout: 5000 }).catch(() => failed.push('forms: the drag did not run'));
+  if ((await page.locator('.fq .fqt').nth(2).innerText().catch(() => '')).trim() !== firstQ) failed.push('forms: dragging a question did not move it');
+  if (!(await page.locator('.fprev label').nth(2).innerText().catch(() => '')).includes(firstQ)) failed.push('forms: the preview did not follow the new order');
   await page.locator('.fq').first().locator('button:text-is("Edit")').click();
   await page.locator('.fq .fqb input[maxlength="45"]').first().waitFor({ timeout: 3000 }).catch(() => failed.push('forms: a question did not open'));
   await page.locator('.fq .fqb input[maxlength="45"]').first().fill('Your time zone?');

@@ -217,12 +217,12 @@ pub fn Forms(guild: String) -> impl IntoView {
             <div class="row"><button class="ghost" on:click=move |_| screen.set(Screen::List)>"← Forms"</button></div>
             <div class="newform">
             <h2>"New form"</h2>
-            <div class="cards">
+            <div class="home-grid">
                 <button class="card big" on:click=move |_| start(blank("application"))><b>"Application"</b><span class="muted">"Staff accept or deny each response."</span></button>
                 <button class="card big" on:click=move |_| start(blank("form"))><b>"Form"</b><span class="muted">"Only collect the answers."</span></button>
             </div>
             <h3>"Or start from a ready form"</h3>
-            <div class="cards">{starters.into_iter().map(|st| {
+            <div class="home-grid">{starters.into_iter().map(|st| {
                 let setup = st["setup"].clone();
                 let n = setup["body"]["questions"].as_array().map_or(0, Vec::len);
                 view! { <button class="card big" on:click=move |_| start(setup.clone())>

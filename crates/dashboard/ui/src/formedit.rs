@@ -652,6 +652,14 @@ fn Questions(d: RwSignal<Value>, guild: String, limits: Signal<Value>) -> impl I
 }
 
 /// One question: a row with its type and text, and the fields below when it is open.
+/// A mouse drag starts only from the grip, so the inputs inside a row keep their text selection.
+fn on_grip(e: &web_sys::MouseEvent) -> bool {
+    use wasm_bindgen::JsCast;
+    e.target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        .is_some_and(|t| t.closest(".grip").ok().flatten().is_some())
+}
+
 #[component]
 fn QRow(
     i: usize,
@@ -666,6 +674,7 @@ fn QRow(
     limits: Signal<Value>,
 ) -> impl IntoView {
     let id = StoredValue::new(id);
+    let armed = RwSignal::new(false);
     let q = move || {
         d.with(|v| {
             qpos(v, &id.get_value())
@@ -739,6 +748,10 @@ fn QRow(
     };
     view! {
         <div class="card fq" role="listitem" aria-describedby="fq-hint"
+            draggable=move || armed.get().to_string()
+            on:mousedown=move |e| armed.set(on_grip(&e)) on:mouseup=move |_| armed.set(false)
+            on:dragstart=move |e| { if let Some(dt) = e.data_transfer() { let _ = dt.set_data("text/plain", ""); } drag.set(Some(i)) }
+            on:dragend=move |_| { armed.set(false); drag.set(None); over.set(None) }
             class:moving=move || drag.get() == Some(i) class:above=move || over.get() == Some(i) && drag.get().is_some_and(|x| x > i)
             class:below=move || over.get() == Some(i) && drag.get().is_some_and(|x| x < i)
             on:dragover=move |e| { if drag.get_untracked().is_some() { e.prevent_default(); over.set(Some(i)) } }
@@ -848,8 +861,12 @@ fn Options(d: RwSignal<Value>, id: String, limits: Signal<Value>) -> impl IntoVi
     });
     view! {
         <div class="opts">
-            {move || { let n = opts().len(); (0..n).map(|i| view! {
-                <div class="row fo" class:moving=move || drag.get() == Some(i) class:above=move || over.get() == Some(i) && drag.get().is_some_and(|x| x > i) class:below=move || over.get() == Some(i) && drag.get().is_some_and(|x| x < i)
+            {move || { let n = opts().len(); (0..n).map(|i| { let armed = RwSignal::new(false); view! {
+                <div class="row fo" draggable=move || armed.get().to_string()
+                    on:mousedown=move |e| { e.stop_propagation(); armed.set(on_grip(&e)) } on:mouseup=move |_| armed.set(false)
+                    on:dragstart=move |e| { e.stop_propagation(); if let Some(dt) = e.data_transfer() { let _ = dt.set_data("text/plain", ""); } drag.set(Some(i)) }
+                    on:dragend=move |e| { e.stop_propagation(); armed.set(false); drag.set(None); over.set(None) }
+                    class:moving=move || drag.get() == Some(i) class:above=move || over.get() == Some(i) && drag.get().is_some_and(|x| x > i) class:below=move || over.get() == Some(i) && drag.get().is_some_and(|x| x < i)
                     on:dragover=move |e| { if drag.get_untracked().is_some() { e.prevent_default(); over.set(Some(i)) } }
                     on:drop=move |e| { e.prevent_default(); if let Some(f) = drag.get_untracked() { reorder.run((f, i)) } drag.set(None); over.set(None) }>
                     <Grip i drag over drop=reorder />
@@ -857,7 +874,7 @@ fn Options(d: RwSignal<Value>, id: String, limits: Signal<Value>) -> impl IntoVi
                     <input aria-label="option help text" maxlength="100" placeholder="Help text" prop:value=move || s(&opts()[i]["description"]) on:input=move |e| { let t = event_target_value(&e); edit(&|a| a[i]["description"] = json!(t)) } />
                     <button class="link" aria-label="remove this option" disabled=move || opts().len() <= 2 on:click=move |_| edit(&|a| { a.remove(i); })>"×"</button>
                 </div>
-            }).collect_view() }}
+            } }).collect_view() }}
             <div class="row"><AddButton label="Add option" attr:disabled=move || { opts().len() >= top() } on:click=move |_| edit(&|a| a.push(json!({"label": ""}))) />
                 <span class="muted small">{move || format!("{} / {}", opts().len(), top())}</span></div>
         </div>
