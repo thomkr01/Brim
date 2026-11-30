@@ -268,6 +268,42 @@ pub async fn list(pool: &PgPool, guild: i64) -> Result<Vec<Plan>> {
     .await?)
 }
 
+/// What a button for a plan finds: the round that runs now, when the next one starts, or nothing more.
+pub enum Round {
+    Running(i64),
+    Next(DateTime<Utc>),
+    Over,
+    /// No such plan in this server.
+    Gone,
+}
+
+/// The round of plan `id` that runs now (the one that ends first), else when the next one starts.
+pub async fn round(pool: &PgPool, guild: i64, id: i64) -> Result<Round> {
+    let plan: Option<(bool, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT enabled, next_at FROM giveaway_plans WHERE id = $1 AND guild_id = $2 AND spec IS NOT NULL",
+    )
+    .bind(id)
+    .bind(guild)
+    .fetch_optional(pool)
+    .await?;
+    let Some((enabled, next)) = plan else {
+        return Ok(Round::Gone);
+    };
+    let running: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM giveaways WHERE guild_id = $1 AND plan_id = $2 AND status = 'running'
+         ORDER BY ends_at LIMIT 1",
+    )
+    .bind(guild)
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(match (running, next) {
+        (Some(g), _) => Round::Running(g),
+        (None, Some(t)) if enabled => Round::Next(t),
+        _ => Round::Over,
+    })
+}
+
 /// Deletes a template or plan. Giveaways it started keep running.
 pub async fn delete(pool: &PgPool, guild: i64, id: i64) -> Result<bool> {
     Ok(
@@ -682,6 +718,56 @@ mod tests {
             run(&pool, p.id, 10, Some(&c), Utc::now()).await.unwrap(),
             None
         );
+    }
+
+    /// A button for a plan finds the round that runs now, else the next start, else the end of
+    /// the series, and never a plan of another server or a template.
+    #[tokio::test]
+    async fn a_plan_button_finds_the_running_round() {
+        let Some((pool, g)) = db(8).await else { return };
+        let p = save(&pool, g, None, &save_of("Hourly", hourly()), 9, Utc::now())
+            .await
+            .unwrap()
+            .unwrap();
+        let t = save(&pool, g, None, &save_of("Template", None), 9, Utc::now())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            round(&pool, g, p.id).await.unwrap(),
+            Round::Next(_)
+        ));
+        assert!(matches!(
+            round(&pool, g + 1, p.id).await.unwrap(),
+            Round::Gone
+        ));
+        assert!(matches!(round(&pool, g, t.id).await.unwrap(), Round::Gone));
+        due_now(&pool, p.id).await;
+        run(&pool, p.id, 9, Some(&cfg(25)), Utc::now())
+            .await
+            .unwrap();
+        let running: i64 = sqlx::query_scalar("SELECT id FROM giveaways WHERE plan_id = $1")
+            .bind(p.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(matches!(
+            round(&pool, g, p.id).await.unwrap(),
+            Round::Running(r) if r == running
+        ));
+        sqlx::query("UPDATE giveaways SET status = 'ended' WHERE id = $1")
+            .bind(running)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE giveaway_plans SET enabled = false WHERE id = $1")
+            .bind(p.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(matches!(round(&pool, g, p.id).await.unwrap(), Round::Over));
+        delete(&pool, g, p.id).await.unwrap();
+        assert!(matches!(round(&pool, g, p.id).await.unwrap(), Round::Gone));
     }
 
     /// The limit of running giveaways holds for a plan: the run is skipped with the reason and the

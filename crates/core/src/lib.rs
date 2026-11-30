@@ -12,6 +12,7 @@ pub mod jobs;
 pub mod limits;
 pub mod log;
 pub mod models;
+pub mod msgaction;
 pub mod msgsched;
 pub mod msgtrig;
 pub mod msgvars;

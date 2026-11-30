@@ -4768,6 +4768,9 @@ fn giveaways(out: &mut Vec<Def>) {
         ("reply.giveaway.none_left", "nobody left to draw", &["id"], "No other entrant of giveaway `#{id}` can win."),
         ("reply.giveaway.time", "end time moved", &["id", "ends"], "Giveaway `#{id}` now ends {ends}."),
         ("reply.giveaway.off", "giveaways are off", &[], "Giveaways are off on this server."),
+        ("reply.giveaway.gone", "giveaway does not exist", &[], "This giveaway does not exist any more."),
+        ("reply.giveaway.plan_next", "no round running", &["when"], "No round of this giveaway runs now. The next one starts {when}."),
+        ("reply.giveaway.plan_over", "series ended", &[], "This giveaway series has ended."),
         ("reply.giveaway.confirm", "confirm question", &["action", "id", "prize"], "{action} giveaway `#{id}` (**{prize}**)? Press Yes to go on."),
         ("reply.giveaway.stale", "question out of date", &[], "This question is out of date: the giveaway changed since. Run the command again."),
         ("reply.giveaway.paused", "paused during an attack", &["id"], "Giveaway `#{id}` is paused while the server is under attack. End it when the attack is over."),
@@ -5294,13 +5297,19 @@ fn confirm_and_button_replies(out: &mut Vec<Def>) {
             "menu.slow_down",
             "Menu: picked too fast",
             &[],
-            "Slow down a little, then pick again.",
+            "Slow down a little, then try again.",
         ),
         (
             "menu.unused",
             "Menu: no longer in use",
             &[],
             "This menu is no longer in use.",
+        ),
+        (
+            "menu.button_unused",
+            "Button: no longer in use",
+            &[],
+            "This button is no longer in use.",
         ),
     ];
     for (k, name, vars, text) in confirm {

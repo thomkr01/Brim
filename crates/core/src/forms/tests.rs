@@ -1082,6 +1082,49 @@ async fn panels_keep_their_limits_and_their_server() {
     assert_eq!(m["components"][0]["components"][0]["label"], "Staff");
     assert!(!delete_panel(&pool, gid + 1, p).await.unwrap());
     assert!(delete_panel(&pool, gid, p).await.unwrap());
+    // A copy of a saved message whose button opens the form counts as a panel of that form, in
+    // this server only, and only for the form the button names.
+    let e: i64 = sqlx::query_scalar(
+        "insert into embeds (guild_id, name, message, updated_by) values ($1, 'F', '{}', 1) returning id",
+    )
+    .bind(gid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let body = serde_json::json!({"components": [{"type": 1, "components": [
+        {"type": 2, "style": 1, "label": "x", "action": format!("form:{a}")}]}]});
+    sqlx::query(
+        "insert into message_sends (embed_id, guild_id, channel_id, posted_id, body, sent_by, detail)
+         values ($1, $2, 1, 600, $3, 1, 't')",
+    )
+    .bind(e)
+    .bind(gid)
+    .bind(&body)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(on_panel(&pool, gid, 600, a).await.unwrap(), "a saved copy");
+    assert!(
+        !on_panel(&pool, gid, 600, a + 1).await.unwrap(),
+        "another form"
+    );
+    assert!(
+        !on_panel(&pool, gid, 601, a).await.unwrap(),
+        "another message"
+    );
+    assert!(
+        !on_panel(&pool, gid + 1, 600, a).await.unwrap(),
+        "another server"
+    );
+    sqlx::query("delete from embeds where id = $1")
+        .bind(e)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        !on_panel(&pool, gid, 600, a).await.unwrap(),
+        "the saved message is gone"
+    );
     clean(&pool, gid).await;
 }
 

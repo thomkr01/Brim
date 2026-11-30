@@ -1,5 +1,6 @@
-//! Message Builder menus: a member picks an option of a menu Brim posted (`mb:<message>:<row>`)
-//! and gets that option's answer as a reply only they can see. Nothing else happens.
+//! Message Builder menus and answer buttons: a member picks an option of a menu Brim posted
+//! (`mb:<message>:<row>`) or presses an answer button (`mb:<message>:<copy>:<row>:b<button>`) and
+//! gets the answer as a reply only they can see. Nothing else happens.
 use anyhow::Result;
 use brim_core::msgvars::{self, Ctx};
 use serde_json::Value;
@@ -9,7 +10,7 @@ use std::{
 };
 use twilight_model::{
     application::interaction::{Interaction, InteractionData},
-    channel::message::{AllowedMentions, MessageFlags},
+    channel::message::{AllowedMentions, Embed, MessageFlags},
     http::interaction::{InteractionResponse, InteractionResponseData, InteractionResponseType},
     id::{marker::GuildMarker, Id},
 };
@@ -18,46 +19,67 @@ use crate::app::App;
 
 pub const PREFIX: &str = "mb:";
 
-/// Last answer per (member, saved message, row), and recent answers per server, in ms.
+/// Last answer per (member, saved message, place), and recent answers per server, in ms.
 type Hits = (HashMap<(u64, i64, usize), i64>, HashMap<u64, Vec<i64>>);
 static HITS: LazyLock<Mutex<Hits>> = LazyLock::new(Default::default);
 
-/// 1 answer per 3 seconds per member and menu, 30 a minute per server.
-fn allowed(guild: u64, user: u64, id: i64, row: usize, now: i64) -> bool {
+/// 1 answer per 3 seconds per member and menu or button, and `cap` a minute per server.
+/// `slot` tells the places of a message apart: a menu row, or a button after the 5 rows.
+fn allowed(guild: u64, user: u64, id: i64, slot: usize, now: i64, cap: usize) -> bool {
     let mut h = HITS.lock().unwrap_or_else(|e| e.into_inner());
     let (per_member, per_server) = &mut *h;
     if per_member.len() > 10_000 {
         per_member.retain(|_, t| now - *t < 3_000);
     }
     if per_member
-        .get(&(user, id, row))
+        .get(&(user, id, slot))
         .is_some_and(|t| now - t < 3_000)
     {
         return false;
     }
     let s = per_server.entry(guild).or_default();
     s.retain(|t| now - t < 60_000);
-    if s.len() >= 30 {
+    if s.len() >= cap {
         return false;
     }
     s.push(now);
-    per_member.insert((user, id, row), now);
+    per_member.insert((user, id, slot), now);
     true
 }
 
-/// The answer for (saved message, copy, row, option) in this server: from that copy's Sent log row
-/// (the message as that copy shows it), or, for a copy sent before the Sent log (`send` None), the
-/// copy Brim last posted. Never a draft saved since. `None` when the message, the copy, the menu
-/// or the option is gone. The server must match, so a menu never reads another server's message.
-async fn answer(
+/// What a press answers: text and embeds, as stored in the copy's Sent log row.
+struct Said {
+    content: String,
+    embeds: Vec<Value>,
+}
+
+/// The place a press names: an option of the menu in a row, or a button of a row.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Spot {
+    Option(usize, usize),
+    Button(usize, usize),
+}
+
+impl Spot {
+    fn slot(self) -> usize {
+        match self {
+            Self::Option(row, _) => row,
+            Self::Button(row, b) => 5 + row * 5 + b,
+        }
+    }
+}
+
+/// The message body of this copy in this server: from that copy's Sent log row (the message as
+/// that copy shows it), or, for a copy sent before the Sent log (`send` None), the copy Brim last
+/// posted. Never a draft saved since. `None` when the message or the copy is gone. The server must
+/// match, so a menu never reads another server's message.
+async fn body(
     app: &App,
     guild: i64,
     id: i64,
     send: Option<i64>,
     posted: i64,
-    row: usize,
-    opt: usize,
-) -> Result<Option<String>> {
+) -> Result<Option<Value>> {
     let m: Option<Option<Value>> = match send {
         Some(send) => sqlx::query_scalar(
             "select body from message_sends where id = $1 and embed_id = $2 and guild_id = $3",
@@ -86,14 +108,115 @@ async fn answer(
                 .await?,
         },
     };
-    Ok(m.flatten().and_then(|m| {
-        m.pointer(&format!(
-            "/components/{row}/components/0/options/{opt}/answer"
-        ))
-        .and_then(Value::as_str)
-        .filter(|a| !a.trim().is_empty())
-        .map(String::from)
-    }))
+    Ok(m.flatten())
+}
+
+/// The answer at `spot` of a copy's body. `None` when the menu, option or button is gone, is not an
+/// answer, or says nothing.
+fn said(body: &Value, spot: Spot) -> Option<Said> {
+    let (content, embeds) = match spot {
+        Spot::Option(row, opt) => {
+            let a = body.pointer(&format!(
+                "/components/{row}/components/0/options/{opt}/answer"
+            ))?;
+            (a.as_str()?.to_string(), vec![])
+        }
+        Spot::Button(row, b) => {
+            let b = body.pointer(&format!("/components/{row}/components/{b}"))?;
+            if b["action"] != "answer" {
+                return None;
+            }
+            (
+                b["answer"]["content"].as_str().unwrap_or_default().into(),
+                b["answer"]["embeds"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default(),
+            )
+        }
+    };
+    (!content.trim().is_empty() || !embeds.is_empty()).then_some(Said { content, embeds })
+}
+
+/// An embed of an answer with its variables filled. Only what Discord takes in an answer stays:
+/// no timestamp, and a link only when it starts with https://.
+fn embed(e: &Value, ctx: &Ctx) -> Option<Embed> {
+    let mut e = e.clone();
+    let o = e.as_object_mut()?;
+    o.remove("timestamp");
+    o.insert("type".into(), "rich".into());
+    for (ptr, max) in [
+        ("/title", 256),
+        ("/description", 4096),
+        ("/author/name", 256),
+        ("/footer/text", 2048),
+    ] {
+        if let Some(t) = e.pointer_mut(ptr) {
+            if let Some(f) = t.as_str().map(|t| msgvars::fill(t, ctx)) {
+                *t = f.chars().take(max).collect::<String>().into();
+            }
+        }
+    }
+    for f in e
+        .get_mut("fields")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        for (k, max) in [("name", 256), ("value", 1024)] {
+            if let Some(t) = f[k].as_str().map(|t| msgvars::fill(t, ctx)) {
+                f[k] = t.chars().take(max).collect::<String>().into();
+            }
+        }
+        f["inline"] = f["inline"].as_bool().unwrap_or(false).into();
+    }
+    // A variable with no value (a channel with no topic) leaves an empty field, which Discord refuses.
+    if let Some(f) = e.get_mut("fields").and_then(Value::as_array_mut) {
+        f.retain(|f| {
+            !f["name"].as_str().unwrap_or("").trim().is_empty()
+                && !f["value"].as_str().unwrap_or("").trim().is_empty()
+        });
+        f.truncate(25);
+    }
+    for ptr in [
+        "/url",
+        "/image/url",
+        "/thumbnail/url",
+        "/author/url",
+        "/author/icon_url",
+        "/footer/icon_url",
+    ] {
+        let bad = e
+            .pointer(ptr)
+            .is_some_and(|u| !u.as_str().is_some_and(|u| u.starts_with("https://")));
+        let Some((parent, key)) = ptr.rsplit_once('/').filter(|_| bad) else {
+            continue;
+        };
+        if let Some(o) = e.pointer_mut(parent).and_then(Value::as_object_mut) {
+            o.remove(key);
+        }
+        // An image, thumbnail, author or footer left with nothing goes too.
+        if !parent.is_empty()
+            && e.pointer(parent)
+                .is_some_and(|p| p.as_object().is_some_and(|p| p.is_empty()))
+        {
+            e.as_object_mut().map(|o| o.remove(&parent[1..]));
+        }
+    }
+    serde_json::from_value(e).ok()
+}
+
+/// The characters Discord counts in an embed.
+fn embed_len(e: &Embed) -> usize {
+    let c = |s: &Option<String>| s.as_ref().map_or(0, |s| s.chars().count());
+    c(&e.title)
+        + c(&e.description)
+        + e.author.as_ref().map_or(0, |a| a.name.chars().count())
+        + e.footer.as_ref().map_or(0, |f| f.text.chars().count())
+        + e.fields
+            .iter()
+            .map(|f| f.name.chars().count() + f.value.chars().count())
+            .sum::<usize>()
 }
 
 /// The values for the variables an answer uses: the member who picked, the server, the channel.
@@ -246,21 +369,27 @@ async fn role_counts(app: &App, gid: Id<GuildMarker>) -> Result<HashMap<u64, u64
     Ok(counts)
 }
 
-/// `<message>:<copy>:<row>`, or `<message>:<row>` from a copy sent before the Sent log.
-fn parse(rest: &str) -> Option<(i64, Option<i64>, usize)> {
+/// `<message>:<copy>:<row>`, or `<message>:<row>` from a copy sent before the Sent log, or
+/// `<message>:<copy>:<row>:b<button>` for a button.
+fn parse(rest: &str) -> Option<(i64, Option<i64>, usize, Option<usize>)> {
     let p: Vec<&str> = rest.split(':').collect();
+    let num = |s: &str| s.parse::<i64>().ok();
+    let idx = |s: &str| s.parse::<usize>().ok();
     match p[..] {
-        [id, row] => Some((id.parse().ok()?, None, row.parse().ok()?)),
-        [id, send, row] => Some((
-            id.parse().ok()?,
-            Some(send.parse().ok()?),
-            row.parse().ok()?,
+        [id, row] => Some((num(id)?, None, idx(row)?, None)),
+        [id, send, row] => Some((num(id)?, Some(num(send)?), idx(row)?, None)),
+        [id, send, row, b] => Some((
+            num(id)?,
+            Some(num(send)?),
+            idx(row)?,
+            Some(idx(b.strip_prefix('b')?)?),
         )),
         _ => None,
     }
 }
 
-/// Answers a pick in a Message Builder menu. Returns false for other interactions.
+/// Answers a pick in a Message Builder menu or a press of an answer button. Returns false for
+/// other interactions.
 pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
     let Some(InteractionData::MessageComponent(c)) = &i.data else {
         return Ok(false);
@@ -268,27 +397,43 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
     let Some(rest) = c.custom_id.strip_prefix(PREFIX) else {
         return Ok(false);
     };
-    let parsed = parse(rest);
-    let opt = c.values.first().and_then(|v| v.parse::<usize>().ok());
     let user = i.author_id().map_or(0, |u| u.get());
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
-    let found = match (i.guild_id, parsed, opt) {
-        (Some(g), Some((id, _, row)), Some(_)) if !allowed(g.get(), user, id, row, now) => {
-            Err("reply.menu.slow_down")
-        }
-        (Some(g), Some((id, send, row)), Some(opt)) if row < 5 && opt < 25 => {
-            let posted = i.message.as_ref().map_or(0, |m| m.id.get() as i64);
-            Ok(answer(app, g.get() as i64, id, send, posted, row, opt).await?)
+    // A button has no values; a menu names the option it was given.
+    let parsed = parse(rest);
+    let button = parsed.is_some_and(|p| p.3.is_some());
+    let spot = parsed.and_then(|(id, send, row, button)| {
+        let spot = match button {
+            Some(b) if row < 5 && b < 5 => Spot::Button(row, b),
+            None if row < 5 => {
+                let o = c.values.first()?.parse().ok().filter(|o| *o < 25)?;
+                Spot::Option(row, o)
+            }
+            _ => return None,
+        };
+        Some((id, send, spot))
+    });
+    let found = match (i.guild_id, spot) {
+        (Some(g), Some((id, send, spot))) => {
+            let cap = app.cfg(g.get()).await?.misc.answers_per_minute.max(1) as usize;
+            if !allowed(g.get(), user, id, spot.slot(), now, cap) {
+                Err("reply.menu.slow_down")
+            } else {
+                let posted = i.message.as_ref().map_or(0, |m| m.id.get() as i64);
+                let b = body(app, g.get() as i64, id, send, posted).await?;
+                Ok(b.and_then(|b| said(&b, spot)))
+            }
         }
         _ => Ok(None),
     };
     // A short reply entry when the pick gets no answer of the builder's own.
-    let (text, refused) = match found {
-        Err(key) => (String::new(), Some(key)),
-        Ok(None) => (String::new(), Some("reply.menu.unused")),
-        Ok(Some(a)) => (a, None),
+    let (answer, refused) = match found {
+        Err(key) => (None, Some(key)),
+        Ok(None) if button => (None, Some("reply.menu.button_unused")),
+        Ok(None) => (None, Some("reply.menu.unused")),
+        Ok(Some(a)) => (Some(a), None),
     };
     // Discord waits 3 seconds for the first reply; reading members or the server can take longer,
     // so the private reply is announced first and filled in after.
@@ -317,12 +462,42 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
             (def["content"].as_str().unwrap_or_default().into(), vec![])
         }
         (None, _) => {
+            let a = answer.unwrap_or(Said {
+                content: String::new(),
+                embeds: vec![],
+            });
             // A failed lookup (a hidden category, no member list) leaves those variables as typed.
-            let ctx = vars(app, i, &text).await.unwrap_or_else(|e| {
+            let seen = format!("{}{}", a.content, Value::Array(a.embeds.clone()));
+            let ctx = vars(app, i, &seen).await.unwrap_or_else(|e| {
                 tracing::warn!("menu answer variables: {e:#}");
                 Ctx::now()
             });
-            (msgvars::fill(&text, &ctx), vec![])
+            // At most 10 embeds and 6000 characters together, as Discord takes them.
+            let mut total = 0;
+            let embeds: Vec<Embed> = a
+                .embeds
+                .iter()
+                .filter_map(|e| embed(e, &ctx))
+                .take(10)
+                .take_while(|e| {
+                    total += embed_len(e);
+                    total <= 6000
+                })
+                .collect();
+            let text = msgvars::fill(&a.content, &ctx);
+            if text.trim().is_empty() && embeds.is_empty() {
+                // Everything filled to nothing: say the button is not in use rather than fail.
+                let said = crate::reply::say(
+                    app,
+                    i.guild_id.unwrap_or(Id::new(1)),
+                    "reply.menu.button_unused",
+                    &[],
+                )
+                .await;
+                (said.text, said.embeds)
+            } else {
+                (text, embeds)
+            }
         }
     };
     let content: String = content.chars().take(2000).collect();
@@ -338,31 +513,249 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     #[test]
-    fn reads_both_custom_id_shapes() {
+    fn reads_the_custom_id_shapes() {
         use super::parse;
-        assert_eq!(parse("9:2"), Some((9, None, 2)));
-        assert_eq!(parse("9:15:2"), Some((9, Some(15), 2)));
+        assert_eq!(parse("9:2"), Some((9, None, 2, None)));
+        assert_eq!(parse("9:15:2"), Some((9, Some(15), 2, None)));
+        assert_eq!(parse("9:15:2:b3"), Some((9, Some(15), 2, Some(3))));
         assert_eq!(parse("9:x:2"), None);
         assert_eq!(parse("9:1:2:3"), None);
+        assert_eq!(parse("9:1:2:bx"), None);
         assert_eq!(parse(""), None);
     }
 
     #[test]
     fn answers_are_rate_limited() {
         use super::allowed;
-        assert!(allowed(1, 2, 3, 0, 0));
+        assert!(allowed(1, 2, 3, 0, 0, 30));
         assert!(
-            !allowed(1, 2, 3, 0, 2_999),
+            !allowed(1, 2, 3, 0, 2_999, 30),
             "same member and menu within 3 s"
         );
-        assert!(allowed(1, 2, 3, 1, 10), "another menu row");
-        assert!(allowed(1, 2, 3, 0, 3_000));
+        assert!(allowed(1, 2, 3, 1, 10, 30), "another menu row");
+        assert!(allowed(1, 2, 3, 0, 3_000, 30));
         for u in 10..37 {
-            assert!(allowed(1, u, 3, 0, 4_000));
+            assert!(allowed(1, u, 3, 0, 4_000, 30));
         }
-        assert!(!allowed(1, 99, 3, 0, 4_001), "30 a minute per server");
-        assert!(allowed(5, 99, 3, 0, 4_001), "other servers are not counted");
-        assert!(allowed(1, 99, 3, 0, 64_001));
+        assert!(!allowed(1, 99, 3, 0, 4_001, 30), "30 a minute per server");
+        assert!(
+            allowed(5, 99, 3, 0, 4_001, 30),
+            "other servers are not counted"
+        );
+        assert!(allowed(1, 99, 3, 0, 64_001, 30));
+    }
+
+    #[test]
+    fn the_server_cap_is_a_setting() {
+        use super::allowed;
+        // 600 a minute for one server, each member once: all 600 pass, the 601st waits.
+        for u in 0..600 {
+            assert!(allowed(77, u, 4_242, 0, 1_000, 600), "answer {u}");
+        }
+        assert!(!allowed(77, 600, 4_242, 0, 1_001, 600));
+        assert!(allowed(77, 600, 4_242, 0, 61_001, 600), "a minute later");
+    }
+
+    #[test]
+    fn a_button_and_a_menu_row_do_not_share_the_member_limit() {
+        use super::Spot;
+        let slots: Vec<usize> = [
+            Spot::Option(0, 0),
+            Spot::Option(4, 9),
+            Spot::Button(0, 0),
+            Spot::Button(4, 4),
+        ]
+        .iter()
+        .map(|s| s.slot())
+        .collect();
+        assert_eq!(slots, [0, 4, 5, 29]);
+    }
+
+    /// A press of component `custom` on message `msg` by member `user`, in server `guild`.
+    fn press(
+        guild: u64,
+        user: u64,
+        msg: u64,
+        custom: &str,
+        values: &[&str],
+    ) -> twilight_model::application::interaction::Interaction {
+        let u = json!({"id": user.to_string(), "username": "ann", "discriminator": "0", "avatar": null});
+        serde_json::from_value(json!({
+            "id": "5", "application_id": "1", "type": 3, "token": "tok", "version": 1,
+            "guild_id": guild.to_string(), "channel_id": "1",
+            "data": {"custom_id": custom, "component_type": if values.is_empty() { 2 } else { 3 }, "values": values},
+            "member": {"user": u, "roles": [], "joined_at": "2020-01-01T00:00:00.000000+00:00",
+                "deaf": false, "mute": false, "flags": 0, "permissions": "0"},
+            "message": {"id": msg.to_string(), "channel_id": "1", "content": "",
+                "author": {"id": "1", "username": "bot", "discriminator": "0", "avatar": null},
+                "timestamp": "2026-01-01T00:00:00.000000+00:00", "edited_timestamp": null, "tts": false,
+                "mention_everyone": false, "mentions": [], "mention_roles": [], "attachments": [],
+                "embeds": [], "components": [], "pinned": false, "type": 0},
+            "entitlements": [], "authorizing_integration_owners": {}, "attachment_size_limit": 8388608
+        }))
+        .unwrap()
+    }
+
+    /// One saved message with an answer button, a rules button and a menu, and its one copy.
+    async fn copy(t: &crate::test_support::T, cap: u32) -> (i64, i64) {
+        t.server_config(0, t.owner(), json!({"misc": {"answers_per_minute": cap}}))
+            .await;
+        let body = json!({"components": [
+            {"type": 1, "components": [
+                {"type": 2, "style": 1, "label": "Hi", "action": "answer",
+                 "answer": {"content": "Hello {member.username}", "embeds": [{"title": "Welcome {member.username}"}]}},
+                {"type": 2, "style": 3, "label": "Rules", "action": "rules"}]},
+            {"type": 1, "components": [{"type": 3, "options": [{"label": "a", "answer": "From the menu"}]}]}
+        ]});
+        let e: i64 = sqlx::query_scalar("INSERT INTO embeds (guild_id, name, message, updated_by) VALUES ($1, 'Hi', '{}', 1) RETURNING id")
+            .bind(t.base as i64).fetch_one(&t.app.pool).await.unwrap();
+        let send: i64 = sqlx::query_scalar(
+            "INSERT INTO message_sends (embed_id, guild_id, channel_id, posted_id, body, sent_by, detail)
+             VALUES ($1, $2, 1, $3, $4, 1, '') RETURNING id")
+            .bind(e).bind(t.base as i64).bind(t.base as i64 + 50).bind(body)
+            .fetch_one(&t.app.pool).await.unwrap();
+        (e, send)
+    }
+
+    #[tokio::test]
+    async fn an_answer_button_answers_only_on_a_copy_brim_sent() {
+        let Some(t) = crate::test_support::T::new(630).await else {
+            return;
+        };
+        let (e, send) = copy(&t, 600).await;
+        let (g, post) = (t.g(0).get(), t.base + 50);
+        let id = format!("mb:{e}:{send}:0:b0");
+        super::handle(&t.app, &press(g, 1, post, &id, &[]))
+            .await
+            .unwrap();
+        assert_eq!(t.calls("Hello ann"), 1, "text with the presser's name");
+        assert_eq!(t.calls("Welcome ann"), 1, "and the embed");
+        // The same member again at once, and a button that is not an answer, a copy that was not
+        // sent, and a button that is not there.
+        super::handle(&t.app, &press(g, 1, post, &id, &[]))
+            .await
+            .unwrap();
+        assert_eq!(t.calls("Slow down"), 1);
+        for custom in [
+            format!("mb:{e}:{send}:0:b1"),
+            format!("mb:{e}:{send}:0:b7"),
+            format!("mb:{e}:{}:0:b0", send + 1000),
+        ] {
+            super::handle(&t.app, &press(g, 2, post, &custom, &[]))
+                .await
+                .unwrap();
+        }
+        assert_eq!(t.calls("This button is no longer in use"), 3);
+        // Another server never reads this server's copy.
+        t.server_config(1, t.owner(), json!({})).await;
+        super::handle(&t.app, &press(t.g(1).get(), 3, post, &id, &[]))
+            .await
+            .unwrap();
+        assert_eq!(t.calls("This button is no longer in use"), 4);
+        // A menu on the same copy still answers.
+        super::handle(
+            &t.app,
+            &press(g, 4, post, &format!("mb:{e}:{send}:1"), &["0"]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(t.calls("From the menu"), 1);
+        t.exec("DELETE FROM embeds WHERE guild_id = $1").await;
+        t.cleanup().await;
+    }
+
+    /// 10,000 members press one button inside a minute: the server's limit lets 600 through, the
+    /// rest get the short line, and nothing is written to the database.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn ten_thousand_presses_in_a_minute_stay_inside_the_limit() {
+        let Some(t) = crate::test_support::T::new(631).await else {
+            return;
+        };
+        let (e, send) = copy(&t, 600).await;
+        let (g, post) = (t.g(0).get(), t.base + 50);
+        let id = format!("mb:{e}:{send}:0:b0");
+        let before: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM message_sends WHERE guild_id = $1")
+                .bind(t.base as i64)
+                .fetch_one(&t.app.pool)
+                .await
+                .unwrap();
+        let started = std::time::Instant::now();
+        let app = t.app.clone();
+        let mut work = tokio::task::JoinSet::new();
+        for chunk in 0..100u64 {
+            let (app, id) = (app.clone(), id.clone());
+            work.spawn(async move {
+                for u in 0..100u64 {
+                    super::handle(&app, &press(g, 1_000 + chunk * 100 + u, post, &id, &[]))
+                        .await
+                        .unwrap();
+                }
+            });
+        }
+        while work.join_next().await.is_some() {}
+        eprintln!("10,000 presses took {:?}", started.elapsed());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "inside the minute"
+        );
+        assert_eq!(t.calls("Hello ann"), 600);
+        assert_eq!(t.calls("Slow down"), 9_400);
+        let after: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM message_sends WHERE guild_id = $1")
+                .bind(t.base as i64)
+                .fetch_one(&t.app.pool)
+                .await
+                .unwrap();
+        assert_eq!(before, after, "a press writes nothing");
+        t.exec("DELETE FROM embeds WHERE guild_id = $1").await;
+        t.cleanup().await;
+    }
+
+    #[test]
+    fn reads_the_answer_of_a_button_and_of_a_menu_option() {
+        use super::{said, Spot};
+        let b = json!({"components": [
+            {"type": 1, "components": [
+                {"type": 2, "action": "answer", "answer": {"content": "hi", "embeds": [{"title": "t"}]}},
+                {"type": 2, "action": "rules"},
+                {"type": 2, "action": "answer", "answer": {"content": " "}}
+            ]},
+            {"type": 1, "components": [{"type": 3, "options": [{"label": "a", "answer": "menu"}]}]}
+        ]});
+        let a = said(&b, Spot::Button(0, 0)).unwrap();
+        assert_eq!((a.content.as_str(), a.embeds.len()), ("hi", 1));
+        assert!(
+            said(&b, Spot::Button(0, 1)).is_none(),
+            "not an answer button"
+        );
+        assert!(said(&b, Spot::Button(0, 2)).is_none(), "says nothing");
+        assert!(said(&b, Spot::Button(0, 3)).is_none(), "no such button");
+        assert_eq!(said(&b, Spot::Option(1, 0)).unwrap().content, "menu");
+        assert!(said(&b, Spot::Option(1, 1)).is_none());
+    }
+
+    #[test]
+    fn an_answer_embed_is_filled_and_loses_unsafe_links() {
+        use super::embed;
+        let mut ctx = brim_core::msgvars::Ctx::now();
+        ctx.text.insert("member.username", "Ann".into());
+        let e = embed(
+            &json!({"title": "Hi {member.username}", "color": 255, "timestamp": "now",
+                    "image": {"url": "javascript:x"}, "footer": {"text": "f", "icon_url": "https://a.b/c.png"},
+                    "fields": [{"name": "n", "value": "v"}]}),
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(e.title.as_deref(), Some("Hi Ann"));
+        assert!(e.image.is_none() && e.timestamp.is_none());
+        assert_eq!(
+            e.footer.unwrap().icon_url.as_deref(),
+            Some("https://a.b/c.png")
+        );
+        assert_eq!(e.fields.len(), 1);
     }
 }

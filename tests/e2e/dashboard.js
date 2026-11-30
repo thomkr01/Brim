@@ -260,6 +260,22 @@ fs.mkdirSync(out, { recursive: true });
   if (!(await page.locator('.pvwrap', { hasText: 'Thanks for picking' }).locator('.eph').count())) failed.push('embeds: menu pick shows no private answer');
   if (!(await page.locator('.pvwrap', { hasText: 'My Server' }).count())) failed.push('embeds: preview shows no example for {guild.name}');
   if (!(await page.locator('.pvwrap .eph', { hasText: 'Dismiss' }).count()) || !(await page.locator('.pvwrap', { hasText: 'Thanks for picking, @Alex' }).count())) failed.push('embeds: answer has no example member');
+  // A button that gives a private answer (Trusted Admin and up; the mock's owner is one): the
+  // answer is typed in its popup and the preview shows it as only the presser sees it.
+  await page.locator('.live .drow button.add:not(.ghost)').first().click();
+  await page.locator('.live .dbtn.link-b').nth(1).click();
+  await page.waitForFunction(() => [...document.querySelectorAll('select[aria-label="what the button does"] option')].some((o) => o.value === 'answer'), null, { timeout: 8000 }).catch(() => failed.push('embeds: the Does list has no private answer'));
+  await page.selectOption('select[aria-label="what the button does"]', 'answer');
+  if (!(await page.locator('.dbtn.need').count())) failed.push('embeds: an answer button with no answer is not marked red');
+  await page.click('.pop button:has-text("Edit the answer")');
+  await page.locator('.pop .ansbox .ed').first().click();
+  await page.keyboard.type('Read the pinned rules');
+  await page.click('.pop button:has-text("Add an embed")');
+  await page.locator('.pop .ed[aria-label="Embed title"]').click();
+  await page.keyboard.type('Rules in short');
+  if (!(await page.locator('.pvwrap', { hasText: 'Read the pinned rules' }).locator('.eph').count()) || !(await page.locator('.pvwrap', { hasText: 'Rules in short' }).count())) failed.push('embeds: the preview shows no private answer of the button');
+  await page.click('.pop button:has-text("Done")');
+  if (await page.locator('.dbtn.need').count()) failed.push('embeds: an answer button with an answer is still marked red');
   await page.locator('.mside .mcard').screenshot({ path: `${out}/embed_builder.png` });
   await page.click('.tabs button:has-text("Send")');
   if (!(await page.locator('.chbtn.need').count())) failed.push('embeds: no channel is not marked red');

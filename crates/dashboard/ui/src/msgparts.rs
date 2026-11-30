@@ -595,6 +595,8 @@ pub struct Parts {
     pub roles: RwSignal<Vec<(String, String)>>,
     /// The ready-made buttons this server can use now: (action, what it does).
     pub ready: RwSignal<Vec<(String, String)>>,
+    /// The saved messages an answer button can take its answer from: (id, name).
+    pub saved: RwSignal<Vec<(String, String)>>,
     guild: StoredValue<String>,
     custom: RwSignal<Option<Value>>,
     standard: RwSignal<Option<Value>>,
@@ -610,6 +612,7 @@ impl Parts {
             sub: RwSignal::new(None),
             roles: RwSignal::new(vec![]),
             ready: RwSignal::new(vec![]),
+            saved: RwSignal::new(vec![]),
             guild,
             custom: RwSignal::new(None),
             standard: RwSignal::new(None),

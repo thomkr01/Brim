@@ -50,10 +50,12 @@ pub const BAN_PURGE_DAYS: (i64, i64) = (0, 7);
 pub const WARN_POINTS: (i64, i64) = (1, 1_000);
 pub const INVITE_MAX_AGE: (i64, i64) = (0, 604_800);
 pub const INVITE_MAX_USES: (i64, i64) = (0, 100);
+/// Private answers of buttons and menus a server gets in a minute.
+pub const ANSWERS_MINUTE: (i64, i64) = (30, 600);
 
 /// Numbers at a fixed path whose 0 or out-of-range value would quietly switch their feature off:
 /// (section, path, range). `panic.executors` may be 0: that turns panic mode off.
-const FIXED: [(&str, &str, (i64, i64)); 38] = [
+const FIXED: [(&str, &str, (i64, i64)); 39] = [
     ("automod", "strike.cap", STRIKE_CAP),
     ("automod", "strike.multiplier_pct", STRIKE_MULTIPLIER),
     (
@@ -101,6 +103,7 @@ const FIXED: [(&str, &str, (i64, i64)); 38] = [
     // Discord's ranges for an invite; 0 is "never expires" and "no limit".
     ("misc", "invite_max_age_secs", INVITE_MAX_AGE),
     ("misc", "invite_max_uses", INVITE_MAX_USES),
+    ("misc", "answers_per_minute", ANSWERS_MINUTE),
     // Automatic backups have no other cleanup; above i32 the interval would wrap negative.
     ("backups", "max_images", (1, 50)),
     ("backups", "interval_hours", (1, 168)),

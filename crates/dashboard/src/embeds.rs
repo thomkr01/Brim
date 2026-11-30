@@ -37,6 +37,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route(g, get(list).post(save))
         .route(&format!("{g}/emojis"), get(emojis))
+        .route(&format!("{g}/targets"), get(targets))
         .route(&format!("{g}/channels"), get(channels).post(new_channel))
         .route(&format!("{g}/{{id}}/post"), post(publish))
         .route(&format!("{g}/{{id}}/sends"), get(sends))
@@ -165,35 +166,62 @@ fn keys_ok(o: &serde_json::Map<String, Value>, allowed: &[&str]) -> Result<(), S
 }
 
 /// What a ready-made button does (`action`): `rules` gives the verification roles, `ticket:<id>`
-/// opens a ticket of that type. The id has the shape of a ticket type id.
+/// opens a ticket of that type, `answer` gives a private answer, `form:<id>` opens a form,
+/// `giveaway:<id>` enters a giveaway and `giveaway_plan:<id>` enters the running round of a
+/// repeating one. An id has the shape of its kind.
 fn action_ok(a: &str) -> bool {
+    let number = |id: &str| (1..=18).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit());
     a == "rules"
+        || a == "answer"
         || a.strip_prefix("ticket:").is_some_and(|id| {
             (1..=32).contains(&id.len())
                 && id
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         })
+        || ["form:", "giveaway:", "giveaway_plan:"]
+            .iter()
+            .any(|k| a.strip_prefix(k).is_some_and(number))
 }
 
-/// Whether the message has an "Open a ticket" button. Posting a ticket panel takes a Trusted Admin,
-/// so saving, sending or editing a copy of such a message does too.
-fn opens_tickets(m: &Value) -> bool {
-    rows(m).iter().flat_map(buttons).any(|b| {
-        b["action"]
-            .as_str()
-            .is_some_and(|a| a.starts_with("ticket:"))
-    })
+/// Whether the message has a button that does something. Every action takes a Trusted Admin to
+/// save, send or edit a copy of it: a ticket button posts a panel, a form or giveaway button acts
+/// as their own panels do, and an answer is Brim speaking.
+fn has_action(m: &Value) -> bool {
+    rows(m)
+        .iter()
+        .flat_map(buttons)
+        .any(|b| b["action"].is_string())
 }
 
-const TICKET_BUTTON_ADMIN: &str = "this message has an Open a ticket button: only the Owner, Extra Owners and Trusted Admins can save it, send it or edit its copies";
+const ACTION_ADMIN: &str = "this message has a button that does something: only the Owner, Extra Owners and Trusted Admins can save it, send it or edit its copies";
 
 /// The `custom_id` Brim answers for a ready-made button. Never read from the saved JSON.
-fn action_id(a: &str) -> String {
-    match a.strip_prefix("ticket:") {
-        Some(id) => format!("tk2:open:{id}"),
-        None => brim_logging::embed::VERIFY_ACCEPT.into(),
+/// `key` is `<message>:<copy>`; an answer button names its place in the message.
+fn action_id(a: &str, key: &str, row: usize, button: usize) -> String {
+    let tail = |p: &str| a.strip_prefix(p).unwrap_or_default();
+    if a.starts_with("ticket:") {
+        format!("tk2:open:{}", tail("ticket:"))
+    } else if a.starts_with("form:") {
+        format!("fm:o:{}", tail("form:"))
+    } else if a.starts_with("giveaway_plan:") {
+        format!("gw:p:{}", tail("giveaway_plan:"))
+    } else if a.starts_with("giveaway:") {
+        format!("gw:e:{}", tail("giveaway:"))
+    } else if a == "answer" {
+        format!("mb:{key}:{row}:b{button}")
+    } else {
+        brim_logging::embed::VERIFY_ACCEPT.into()
     }
+}
+
+/// What an answer button says: text and embeds as in a message, nothing else.
+fn answer_ok(a: &Value) -> Result<(), String> {
+    let Some(o) = a.as_object() else {
+        return Err("the answer must be an object".into());
+    };
+    keys_ok(o, &["content", "embeds"])?;
+    limits(a)
 }
 
 /// Rows of buttons or one select menu (type 3) whose options each carry the private answer
@@ -259,8 +287,20 @@ fn components_ok(m: &Value) -> Result<(), String> {
             let Some(o) = b.as_object() else {
                 return Err(format!("button row {n}: a button must be an object"));
             };
-            keys_ok(o, &["type", "style", "label", "url", "emoji", "action"])
-                .map_err(|e| format!("button row {n}: {e}"))?;
+            keys_ok(
+                o,
+                &[
+                    "type",
+                    "style",
+                    "label",
+                    "url",
+                    "emoji",
+                    "action",
+                    "answer",
+                    "answer_from",
+                ],
+            )
+            .map_err(|e| format!("button row {n}: {e}"))?;
             if let Some(a) = o.get("action") {
                 let style = b["style"].as_u64().is_some_and(|s| (1..=4).contains(&s));
                 if b["type"] != 2
@@ -269,9 +309,32 @@ fn components_ok(m: &Value) -> Result<(), String> {
                     || !a.as_str().is_some_and(action_ok)
                 {
                     return Err(format!(
-                        "button row {n}: a ready-made button is type 2 with style 1 to 4, no link, and the action \"rules\" or \"ticket:\" plus a ticket type id"
+                        "button row {n}: a ready-made button is type 2 with style 1 to 4, no link, and an action: rules, answer, ticket:, form:, giveaway: or giveaway_plan: plus an id"
                     ));
                 }
+                let (answer, from) = (o.get("answer"), o.get("answer_from"));
+                if (answer.is_some() || from.is_some()) && a != "answer" {
+                    return Err(format!(
+                        "button row {n}: only an answer button has an answer"
+                    ));
+                }
+                if answer.is_some() && from.is_some() {
+                    return Err(format!(
+                        "button row {n}: an answer is typed or taken from a saved message, not both"
+                    ));
+                }
+                if let Some(a) = answer {
+                    answer_ok(a).map_err(|e| format!("button row {n}: the answer: {e}"))?;
+                }
+                if from.is_some_and(|f| f.as_i64().is_none_or(|f| f < 1)) {
+                    return Err(format!(
+                        "button row {n}: answer_from must be a saved message id"
+                    ));
+                }
+            } else if o.contains_key("answer") || o.contains_key("answer_from") {
+                return Err(format!(
+                    "button row {n}: only an answer button has an answer"
+                ));
             } else if b["type"] != 2 || b["style"] != 5 {
                 return Err(format!(
                     "button row {n}: a button is a link (type 2, style 5) or a ready-made button with an action"
@@ -525,6 +588,17 @@ pub(crate) fn missing_in(m: &Value, answer: bool) -> Option<String> {
             return Some("Every menu option needs a name and an answer.".into());
         }
     }
+    for b in links
+        .iter()
+        .filter(|b| b["action"] == "answer" && b["answer_from"].is_null())
+    {
+        if let Some(why) = missing_in(&b["answer"], true) {
+            return Some(format!(
+                "A private answer button: {}",
+                why.trim_end_matches('.').to_lowercase() + "."
+            ));
+        }
+    }
     // A member variable needs a member: only a menu answer has one (the member who picked).
     let mut texts = vec![m["content"].as_str().unwrap_or("")];
     for e in embeds(m) {
@@ -724,7 +798,8 @@ fn discord_body(m: &Value, key: &str, ctx: &msgvars::Ctx) -> Value {
         .map(|(r, row)| {
             let items: Vec<Value> = buttons(row)
                 .iter()
-                .map(|c| {
+                .enumerate()
+                .map(|(n, c)| {
                     let mut c = c.clone();
                     if c["type"] != 3 {
                         if let Some(v) = c.get_mut("label") {
@@ -733,10 +808,13 @@ fn discord_body(m: &Value, key: &str, ctx: &msgvars::Ctx) -> Value {
                         // The id is ours alone: a stored one is never sent.
                         let action = c.as_object_mut().and_then(|o| {
                             o.remove("custom_id");
+                            // The answer stays in the Sent log's copy, never in what Discord gets.
+                            o.remove("answer");
+                            o.remove("answer_from");
                             o.remove("action")
                         });
                         if let Some(a) = action.as_ref().and_then(Value::as_str) {
-                            c["custom_id"] = json!(action_id(a));
+                            c["custom_id"] = json!(action_id(a, key, r, n));
                         }
                         return c;
                     }
@@ -1088,6 +1166,29 @@ async fn emojis(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> 
     Ok(Json(json!({"server": server, "bot": bot})))
 }
 
+/// What an action button can point at, for the editor's "Does" list: forms, running giveaways,
+/// repeating giveaways and saved messages (an answer can take its text from one). Trusted Admin
+/// and up, who alone add actions. Each list is cut at a number the list shows in full.
+async fn targets(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+    api::require(&st, &s, guild, Level::Admin, false).await?;
+    let list = async |sql: &str| -> Result<Vec<Value>, ApiError> {
+        let rows: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.to_string()))
+            .bind(guild)
+            .fetch_all(&st.db)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, name)| json!({"id": id, "name": name}))
+            .collect())
+    };
+    Ok(Json(json!({
+        "forms": list("select id, name from forms where guild_id = $1 order by name limit 100").await?,
+        "giveaways": list("select id, prize from giveaways where guild_id = $1 and status = 'running' order by ends_at limit 25").await?,
+        "plans": list("select id, name from giveaway_plans where guild_id = $1 and spec is not null order by name limit 10").await?,
+        "messages": list("select id, name from embeds where guild_id = $1 order by name limit 100").await?,
+    })))
+}
+
 /// The custom emoji ids a message uses: `<:name:id>` / `<a:name:id>` in any text, and the emoji
 /// of buttons and menu options.
 fn custom_emojis(m: &Value) -> Vec<String> {
@@ -1183,8 +1284,8 @@ async fn save(
         (None, None) => return Err(ApiError::BadRequest("the message is missing".into())),
     };
     limits(&body).map_err(ApiError::BadRequest)?;
-    if opens_tickets(&body) && level < Level::Admin {
-        return Err(ApiError::Forbidden(TICKET_BUTTON_ADMIN));
+    if has_action(&body) && level < Level::Admin {
+        return Err(ApiError::Forbidden(ACTION_ADMIN));
     }
     let given = body;
     let mut body =
@@ -1369,6 +1470,49 @@ pub(crate) struct Ready {
     pub(crate) webhook: Option<Value>,
 }
 
+/// An answer button that takes its answer from a saved message gets a copy of that message's text
+/// and embeds now, so the Sent log holds what this copy says; later edits of the saved message
+/// change new copies only, as for every part of a send.
+async fn copy_answers(st: &AppState, guild: i64, msg: &mut Value) -> Result<(), ApiError> {
+    let mut from: Vec<(usize, usize, i64)> = vec![];
+    for (r, row) in rows(msg).iter().enumerate() {
+        for (n, b) in buttons(row).iter().enumerate() {
+            if let Some(f) = b["answer_from"].as_i64() {
+                from.push((r, n, f));
+            }
+        }
+    }
+    for (r, n, from) in from {
+        let src: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "select {MSG} from embeds where id = $1 and guild_id = $2"
+        )))
+        .bind(from)
+        .bind(guild)
+        .fetch_optional(&st.db)
+        .await?;
+        let Some(src) = src else {
+            return Err(ApiError::BadRequest(
+                "a private answer takes its text from a saved message that does not exist".into(),
+            ));
+        };
+        let copy = json!({"content": src["content"], "embeds": src["embeds"]});
+        if missing_in(&copy, true).is_some() {
+            return Err(ApiError::BadRequest(
+                "a private answer takes its text from a saved message that is empty or not ready"
+                    .into(),
+            ));
+        }
+        if let Some(o) = msg
+            .pointer_mut(&format!("/components/{r}/components/{n}"))
+            .and_then(Value::as_object_mut)
+        {
+            o.remove("answer_from");
+            o.insert("answer".into(), copy);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn ready(
     st: &AppState,
     guild: i64,
@@ -1386,6 +1530,8 @@ pub(crate) async fn ready(
         .fetch_optional(&st.db)
         .await?
         .ok_or(ApiError::NotFound)?;
+    let mut msg = msg;
+    copy_answers(st, guild, &mut msg).await?;
     if let Some(why) = missing_in(&msg, answer) {
         return Err(ApiError::BadRequest(why));
     }
@@ -1536,8 +1682,8 @@ async fn publish(
             "this message pings members: only the Owner, Extra Owners and Trusted Admins can send it",
         ));
     }
-    if opens_tickets(&r.msg) && level < Level::Admin {
-        return Err(ApiError::Forbidden(TICKET_BUTTON_ADMIN));
+    if has_action(&r.msg) && level < Level::Admin {
+        return Err(ApiError::Forbidden(ACTION_ADMIN));
     }
     let (name, channel) = (r.name.clone(), r.channel);
     let by = Sender {
@@ -2105,8 +2251,8 @@ async fn edit_sent(
             "this message pings members: only the Owner, Extra Owners and Trusted Admins can edit its copies",
         ));
     }
-    if opens_tickets(&msg) && level < Level::Admin {
-        return Err(ApiError::Forbidden(TICKET_BUTTON_ADMIN));
+    if has_action(&msg) && level < Level::Admin {
+        return Err(ApiError::Forbidden(ACTION_ADMIN));
     }
     let (_, config) = crate::store::current(&st.db, guild).await?;
     if bot_channel(&config, channel, &parents(&st, &ch).await?) {
@@ -2339,6 +2485,76 @@ mod tests {
     }
 
     #[test]
+    fn answer_form_and_giveaway_buttons() {
+        let row = |b: serde_json::Value| json!({"content": "hi", "components": [{"type": 1, "components": [b]}]});
+        let btn = |action: &str| json!({"type": 2, "style": 1, "label": "x", "action": action});
+        let answer = json!({"type": 2, "style": 1, "label": "Hi", "action": "answer",
+            "answer": {"content": "Hello {member}", "embeds": [{"title": "t"}]}});
+        for good in [
+            btn("form:12"),
+            btn("giveaway:7"),
+            btn("giveaway_plan:3"),
+            answer.clone(),
+        ] {
+            assert!(limits(&row(good.clone())).is_ok(), "{good}");
+            assert!(super::has_action(&row(good)));
+        }
+        for bad in [
+            btn("form:"),
+            btn("form:x"),
+            btn("giveaway:1:2"),
+            btn("giveaway_plan:-1"),
+            btn("giveaway:1234567890123456789"),
+            json!({"type": 2, "style": 1, "label": "x", "action": "form:1", "answer": {"content": "a"}}),
+            json!({"type": 2, "style": 5, "label": "x", "url": "https://e.com", "answer": {"content": "a"}}),
+            json!({"type": 2, "style": 1, "label": "x", "action": "answer", "answer": "text"}),
+            json!({"type": 2, "style": 1, "label": "x", "action": "answer", "answer": {"content": "a", "components": []}}),
+            json!({"type": 2, "style": 1, "label": "x", "action": "answer", "answer": {"content": "a".repeat(2001)}}),
+            json!({"type": 2, "style": 1, "label": "x", "action": "answer", "answer": {"content": "a"}, "answer_from": 4}),
+            json!({"type": 2, "style": 1, "label": "x", "action": "answer", "answer_from": 0}),
+            json!({"type": 2, "style": 1, "label": "x", "action": "answer", "answer_from": "4"}),
+        ] {
+            assert!(limits(&row(bad.clone())).is_err(), "{bad}");
+        }
+        // An answer needs something to say, from its own text or from a saved message.
+        assert_eq!(missing(&row(answer.clone())), None);
+        assert!(missing(&row(btn("answer"))).is_some());
+        assert!(missing(&row(json!({"type": 2, "style": 1, "label": "x", "action": "answer", "answer": {"content": " "}}))).is_some());
+        assert!(missing(&row(
+            json!({"type": 2, "style": 1, "label": "x", "action": "answer", "answer_from": 4})
+        ))
+        .is_none());
+        // The ids Brim makes: the feature's own for a form and a giveaway, the place for an answer.
+        let sent = discord_body(
+            &json!({"content": "hi", "components": [
+                {"type": 1, "components": [btn("form:12"), btn("giveaway:7"), btn("giveaway_plan:3")]},
+                {"type": 1, "components": [btn("rules"), answer]}
+            ]}),
+            "9:15",
+            &Ctx {
+                now: 1_000_000,
+                ..Default::default()
+            },
+        );
+        let id = |r: usize, b: usize| sent["components"][r]["components"][b]["custom_id"].clone();
+        assert_eq!(
+            [id(0, 0), id(0, 1), id(0, 2), id(1, 0), id(1, 1)],
+            [
+                "fm:o:12",
+                "gw:e:7",
+                "gw:p:3",
+                "verify:accept",
+                "mb:9:15:1:b1"
+            ]
+        );
+        let a = &sent["components"][1]["components"][1];
+        assert!(
+            a["answer"].is_null() && a["action"].is_null(),
+            "the answer never goes to Discord"
+        );
+    }
+
+    #[test]
     fn link_buttons_and_footer_times() {
         let row = |b: serde_json::Value| json!({"content": "hi", "components": [{"type": 1, "components": [b]}]});
         let ok = json!({"type": 2, "style": 5, "label": "Rules", "url": "https://e.com"});
@@ -2374,11 +2590,14 @@ mod tests {
         assert_eq!(b[0]["custom_id"], "verify:accept");
         assert_eq!(b[1]["custom_id"], "tk2:open:help-1");
         assert!(b[0]["action"].is_null() && b[2]["custom_id"].is_null());
-        assert!(super::opens_tickets(&row(
+        assert!(super::has_action(&row(
             json!({"type": 2, "style": 1, "label": "x", "action": "ticket:help"})
         )));
-        assert!(!super::opens_tickets(&row(
+        assert!(super::has_action(&row(
             json!({"type": 2, "style": 3, "label": "x", "action": "rules"})
+        )));
+        assert!(!super::has_action(&row(
+            json!({"type": 2, "style": 5, "label": "x", "url": "https://e.com"})
         )));
         let stored = body(&row(
             json!({"type": 2, "style": 5, "label": "x", "url": "https://e.com", "custom_id": "undo:1:unban"}),

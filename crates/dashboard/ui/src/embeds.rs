@@ -910,6 +910,9 @@ fn preview_edit(e: &ev::MouseEvent, ed: Editor) -> bool {
 
 /// The preview's menus act as in Discord: a click opens one, a pick shows its answer only to the
 /// member, Dismiss message hides it again.
+/// In the preview's open answer `(row, place)`, a place from here on is a button, not a menu option.
+const ANSWER_BUTTON: usize = 100;
+
 fn preview_menu(e: ev::MouseEvent, answer: RwSignal<Option<(usize, usize)>>) {
     let Some(t) = e
         .target()
@@ -918,7 +921,13 @@ fn preview_menu(e: ev::MouseEvent, answer: RwSignal<Option<(usize, usize)>>) {
         return;
     };
     let near = |s: &str| t.closest(s).ok().flatten();
-    if let Some(o) = near("[data-opt]") {
+    // An answer button: its answer is the place after the 5 menu options a row can hold (100+).
+    if let Some((r, b)) = near("[data-ans]")
+        .and_then(|a| a.get_attribute("data-ans"))
+        .and_then(|v| Some((v.split_once(':')?.0.parse().ok()?, v.split_once(':')?.1.parse::<usize>().ok()?)))
+    {
+        answer.set(Some((r, ANSWER_BUTTON + b)));
+    } else if let Some(o) = near("[data-opt]") {
         let v = o.get_attribute("data-opt").unwrap_or_default();
         if let Some((r, o)) = v
             .split_once(':')
@@ -938,6 +947,26 @@ fn preview_menu(e: ev::MouseEvent, answer: RwSignal<Option<(usize, usize)>>) {
     }
 }
 
+/// Whether the answer button at (row, button) says something: typed text or an embed, or a saved message.
+fn has_answer(c: &Value, r: usize, b: usize) -> bool {
+    let b = &c["body"]["components"][r]["components"][b];
+    let text = b["answer"]["content"].as_str().is_some_and(|t| !t.trim().is_empty());
+    text || b["answer"]["embeds"][0].is_object() || b["answer_from"].is_number()
+}
+
+/// The private answer the preview shows for the button `b` of row `r`: its own text and embed, or a
+/// line when it takes them from a saved message (copied when the message is sent).
+fn shown_answer(c: &Value, r: usize, b: usize) -> Option<Value> {
+    let b = c.pointer(&format!("/body/components/{r}/components/{b}"))?;
+    if b["action"] != "answer" {
+        return None;
+    }
+    if b["answer_from"].is_number() {
+        return Some(json!({"content": "The answer is a copy of a saved message, made when this message is sent."}));
+    }
+    Some(b["answer"].clone())
+}
+
 /// A change to a list inside the message (a menu's options).
 type EditList = Box<dyn FnOnce(&mut Vec<Value>)>;
 
@@ -950,6 +979,8 @@ pub(crate) enum Pop {
     Time(usize),
     Button(usize, usize),
     Answer(usize, usize),
+    /// The private answer of an answer button (row, button).
+    Said(usize, usize),
 }
 
 /// (key, JSON pointer inside an embed, title, is an image).
@@ -1133,6 +1164,11 @@ fn pop_body(
                     else {
                         return;
                     };
+                    // Only an answer button keeps an answer.
+                    if a != "answer" {
+                        o.remove("answer");
+                        o.remove("answer_from");
+                    }
                     if a.is_empty() {
                         o.remove("action");
                         o.insert("style".into(), json!(5));
@@ -1147,11 +1183,10 @@ fn pop_body(
                         .trim()
                         .is_empty()
                     {
+                        // "Open a ticket: Help" gives the label "Help".
                         let label = name.unwrap_or_default();
-                        o.insert(
-                            "label".into(),
-                            json!(label.strip_prefix("Open a ticket: ").unwrap_or(&label)),
-                        );
+                        let label = label.split_once(": ").map_or(label.as_str(), |(_, n)| n);
+                        o.insert("label".into(), json!(label));
                     }
                     o.insert("action".into(), json!(a));
                 })
@@ -1173,11 +1208,20 @@ fn pop_body(
                 </Show>
                 <div class="row"><label>"Emoji"</label><button class="ghost eslot" aria-label="button emoji" on:click=move |e| parts.open(Sub::Emoji(Dest::Button(r, b)), e.current_target().and_then(|t| t.dyn_into().ok()).as_ref())>
                     {move || crate::msgparts::face(cur.with(|c| c.pointer(&ptr("emoji")).cloned()))}</button></div>
+                <Show when=move || action() == "answer">
+                    <div class="row"><label>"Answer"</label>
+                    <button class="ans ghost" class:need=move || !has_answer(&cur.get(), r, b) on:click=move |_| pop.update(|p| if let Some((q, _, _)) = p { *q = Pop::Said(r, b) })>{crate::icons::icon("message")}"Edit the answer"</button></div>
+                </Show>
                 <p class="muted small">{move || match action().as_str() {
                     "" => "A click opens the link.",
                     "rules" => "A click gives the member the verification roles. A member who must solve a captcha is sent to the Verify button instead, and a quarantined member stays quarantined.",
+                    "answer" => "A click gives the member a reply that only they can see. It does not work in a DM copy.",
+                    a if a.starts_with("form:") => "A click opens the form, with the same checks as the form's own panel. It does not work in a DM copy.",
+                    a if a.starts_with("giveaway_plan:") => "A click enters the round of this repeating giveaway that runs now, with the same entry rules. With no round running, the member is told when the next one starts. It does not work in a DM copy.",
+                    a if a.starts_with("giveaway:") => "A click enters this giveaway, with the same entry rules, also from another channel. It does not work in a DM copy.",
                     _ => "A click opens a ticket of this type, with the same checks as the ticket panel. It does not work in a DM copy.",
                 }}</p>
+                <p class="muted small">"Only Trusted Admins and above can add or change what a button does."</p>
                 <div class="row"><button class="ghost" on:click=move |_| remove()>"Remove"</button><span class="sp"></span><button on:click=move |_| close()>"Done"</button></div>
             }.into_any()
         }
@@ -1188,6 +1232,62 @@ fn pop_body(
                 <p class="muted small">"Brim sends this to the member who picked the option, as a reply only they can see. Links, emojis and variables such as {member} work."</p>
                 <div class="tools">{crate::msgparts::tool_buttons(parts)}</div>
                 <div class="live ansbox md" on:keydown=on_key><Ed cur ptr ph="Answer" max=2000 multi=true md=true req=true answer=true /></div>
+                <div class="row"><span class="sp"></span><button on:click=move |_| close()>"Done"</button></div>
+            }.into_any()
+        }
+        Pop::Said(r, b) => {
+            let at = move |f: &str| format!("/body/components/{r}/components/{b}/{f}");
+            let from = move || cur.with(|c| c.pointer(&at("answer_from")).and_then(Value::as_i64));
+            let embedded = move || cur.with(|c| c.pointer(&at("answer/embeds/0")).is_some());
+            let set = move |f: &dyn Fn(&mut serde_json::Map<String, Value>)| {
+                cur.update(|c| {
+                    if let Some(o) = c.pointer_mut(&at("")[..at("").len() - 1]).and_then(Value::as_object_mut) {
+                        f(o)
+                    }
+                })
+            };
+            // Typed here (text and an embed) or a copy of a saved message: one at a time.
+            let source = move |v: String| {
+                set(&|o| match v.parse::<i64>() {
+                    Ok(id) => {
+                        o.remove("answer");
+                        o.insert("answer_from".into(), json!(id));
+                    }
+                    Err(_) => {
+                        o.remove("answer_from");
+                        o.entry("answer").or_insert(json!({"content": ""}));
+                    }
+                })
+            };
+            let embed = move |on: bool| {
+                set(&|o| {
+                    if let Some(a) = o.get_mut("answer").and_then(Value::as_object_mut) {
+                        if on {
+                            a.insert("embeds".into(), json!([{"color": 0x0d9df8}]));
+                        } else {
+                            a.remove("embeds");
+                        }
+                    }
+                })
+            };
+            view! {
+                {head("message", "Answer".into())}
+                <p class="muted small">"Brim sends this to the member who pressed the button, as a reply only they can see. Links, emojis and variables such as {member} work."</p>
+                <div class="row"><label>"Take it from"</label><select aria-label="where the answer comes from" on:change=move |e| source(event_target_value(&e))>
+                    <option value="" prop:selected=move || from().is_none()>"Typed here"</option>
+                    {move || { let now = from().map(|f| f.to_string()); let mut list = parts.saved.get();
+                        if let Some(n) = now.as_ref().filter(|n| !list.iter().any(|(k, _)| k == *n)) { list.push((n.clone(), "The saved message (not found)".into())) }
+                        list.into_iter().map(|(k, n)| { let sel = now.as_ref() == Some(&k); view! { <option value=k selected=sel>{format!("A copy of {n}")}</option> } }).collect_view() }}
+                </select></div>
+                <Show when=move || from().is_none() fallback=|| view! { <p class="muted small">"Brim copies the text and embeds of that saved message when this message is sent. Later changes to it reach new copies only."</p> }>
+                    <div class="tools">{crate::msgparts::tool_buttons(parts)}</div>
+                    <div class="live ansbox md" on:keydown=on_key><Ed cur ptr=at("answer/content") ph="Answer" max=2000 multi=true md=true answer=true /></div>
+                    <Show when=embedded fallback=move || view! { <div class="row"><button class="ghost" on:click=move |_| embed(true)>"Add an embed"</button></div> }>
+                        <div class="live ansbox"><b><Ed cur ptr=at("answer/embeds/0/title") ph="Embed title" max=256 answer=true /></b></div>
+                        <div class="live ansbox md" on:keydown=on_key><Ed cur ptr=at("answer/embeds/0/description") ph="Embed text" max=4096 multi=true md=true answer=true /></div>
+                        <div class="row"><button class="ghost" on:click=move |_| embed(false)>"Remove the embed"</button></div>
+                    </Show>
+                </Show>
                 <div class="row"><span class="sp"></span><button on:click=move |_| close()>"Done"</button></div>
             }.into_any()
         }
@@ -1735,7 +1835,7 @@ impl Editor {
                     let emo = move || cur.with(|c| c.pointer(&format!("/body/components/{r}/components/{b}/emoji")).cloned()).filter(|e| !e.is_null());
                     let ready = move || !get("action").is_empty();
                     let style = move || cur.with(|c| c.pointer(&format!("/body/components/{r}/components/{b}/style")).and_then(Value::as_u64));
-                    view! { <button class="dbtn link-b" data-b=format!("{r}:{b}") class:primary=move || style() == Some(1) class:success=move || style() == Some(3) class:need=move || get("label").trim().is_empty() || (!ready() && !https(&get("url"))) on:click=move |e| open_pop(e, Pop::Button(r, b))>
+                    view! { <button class="dbtn link-b" data-b=format!("{r}:{b}") class:primary=move || style() == Some(1) class:success=move || style() == Some(3) class:need=move || get("label").trim().is_empty() || (!ready() && !https(&get("url"))) || (get("action") == "answer" && !cur.with(|c| has_answer(c, r, b))) on:click=move |e| open_pop(e, Pop::Button(r, b))>
                         {move || emo().map(|e| crate::msgparts::face(Some(e)))}
                         {move || { let l = get("label"); if l.is_empty() { "Button".to_string() } else { l } }}{move || (!ready()).then_some(" ↗")}</button> }
                 }).collect_view()}
@@ -1829,8 +1929,10 @@ impl Editor {
                         on:click=move |e| if !preview_edit(&e, self) { preview_menu(e, answer) }>
                         {move || cur.with(|c| crate::discord::bot(&with_added(c, editable(c, crate::msgparts::examples(&body_to_save(c))))))}
                         {move || note.then(|| cur.with(added_notice))}
-                        {move || answer.get().and_then(|(r, o)| cur.with(|c| c.pointer(&format!("/body/components/{r}/components/0/options/{o}/answer")).cloned()))
-                            .map(|a| crate::discord::bot(&json!({"content": crate::msgparts::examples(&a), "flags": 64})))}
+                        {move || match pop.get() { Some((Pop::Said(r, b), _, _)) => Some((r, ANSWER_BUTTON + b)), _ => answer.get() }.and_then(|(r, o)| cur.with(|c| if o >= ANSWER_BUTTON { shown_answer(c, r, o - ANSWER_BUTTON) } else {
+                                c.pointer(&format!("/body/components/{r}/components/0/options/{o}/answer")).cloned().map(|a| json!({"content": a}))
+                            }))
+                            .map(|a| crate::discord::bot(&json!({"content": crate::msgparts::examples(&a["content"]), "embeds": crate::msgparts::examples(&a["embeds"]), "flags": 64})))}
                     </div>
                 }
             };
@@ -1974,12 +2076,47 @@ pub fn Embeds(
         if parts.ready.is_disposed() {
             return;
         }
-        let mut list = ready_buttons(&c["config"]);
-        // A message with an Open a ticket button is a Trusted Admin's to save and send.
+        // A button that does something is a Trusted Admin's to add, save and send.
         if !matches!(c["level"].as_str(), Some("admin" | "owner")) {
-            list.retain(|(a, _)| !a.starts_with("ticket:"));
+            return;
+        }
+        let mut list = vec![("answer".to_string(), "Private answer".to_string())];
+        list.extend(ready_buttons(&c["config"]));
+        parts.ready.set(list.clone());
+        let Ok(t) = api(
+            "GET",
+            &format!("/api/guilds/{}/embeds/targets", g.get_value()),
+            None,
+        )
+        .await
+        else {
+            return;
+        };
+        if parts.ready.is_disposed() {
+            return;
+        }
+        let names = |k: &str| -> Vec<(i64, String)> {
+            t[k].as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| Some((x["id"].as_i64()?, x["name"].as_str()?.to_string())))
+                .collect()
+        };
+        for (k, kind, label) in [
+            ("forms", "form", "Open a form"),
+            ("giveaways", "giveaway", "Enter a giveaway"),
+            ("plans", "giveaway_plan", "Enter a repeating giveaway"),
+        ] {
+            list.extend(
+                names(k)
+                    .into_iter()
+                    .map(|(id, n)| (format!("{kind}:{id}"), format!("{label}: {n}"))),
+            );
         }
         parts.ready.set(list);
+        parts
+            .saved
+            .set(names("messages").into_iter().map(|(i, n)| (i.to_string(), n)).collect());
     });
     let load_chans = move || {
         spawn_local(async move {

@@ -34,19 +34,17 @@ fn form_hash(p: &TicketPanel) -> String {
 /// Whether `msg` is a message of ours that offers `panel`: a posted ticket panel, or a copy of a
 /// saved message whose "Open a ticket" button names it (as that copy was last sent or edited).
 async fn posted(app: &App, gid: Id<GuildMarker>, msg: u64, panel: &str) -> Result<bool> {
+    let (g, m) = (gid.get() as i64, msg as i64);
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM ticket_panel_posts
-                        WHERE message_id = $1 AND guild_id = $2 AND $3 = ANY (panels))
-             OR EXISTS (SELECT 1 FROM message_sends
-                        WHERE posted_id = $1 AND guild_id = $2 AND jsonb_path_exists(body,
-                            '$.components[*].components[*] ? (@.action == $a)',
-                            jsonb_build_object('a', 'ticket:' || $3)))",
+                        WHERE message_id = $1 AND guild_id = $2 AND $3 = ANY (panels))",
     )
-    .bind(msg as i64)
-    .bind(gid.get() as i64)
+    .bind(m)
+    .bind(g)
     .bind(panel)
     .fetch_one(&app.pool)
-    .await?)
+    .await?
+        || brim_core::msgaction::sent_with(&app.pool, g, m, &format!("ticket:{panel}")).await?)
 }
 
 #[allow(deprecated)]

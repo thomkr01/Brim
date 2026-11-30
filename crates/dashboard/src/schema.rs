@@ -1146,6 +1146,10 @@ pub fn schema() -> Vec<Value> {
             ti(dv(fg("Invites", "invite_max_uses", "int"), 0), "Most uses per invite link"),
             "Default and maximum for links made with /invites create. 0 means members may also pick no limit; at most 100.",
         ),
+        hp(
+            ti(dv(fg("Advanced", "answers_per_minute", "int"), 600), "Private answers a minute"),
+            "How many private answers the buttons and menus of your saved messages give in a minute in this server. A member still gets one answer from a button every 3 seconds. 30 to 600.",
+        ),
         sx(
             "retention",
             hp(

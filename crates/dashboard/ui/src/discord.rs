@@ -180,7 +180,7 @@ pub fn chat(author: &str, body: AnyView) -> AnyView {
     view! { <div class="dmsg"><i class="user">{first}</i><div><b>{author.to_string()}</b>" "<small class="muted">{now()}</small><div class="blk">{body}</div></div></div> }.into_any()
 }
 
-fn button(b: &Value, at: Option<(usize, usize)>) -> AnyView {
+fn button(b: &Value, at: Option<(usize, usize)>, place: (usize, usize)) -> AnyView {
     let style = match b["style"].as_u64() {
         Some(1) => "primary",
         Some(3) => "success",
@@ -198,7 +198,9 @@ fn button(b: &Value, at: Option<(usize, usize)>) -> AnyView {
     let id = b["custom_id"].as_str().filter(|_| !added).map(String::from);
     // `data-b`: the button's row and place, for click-to-edit (never on a button Brim adds).
     let at = at.filter(|_| !added).map(|(r, i)| format!("{r}:{i}"));
-    view! { <span class=format!("dbtn blk {style}") class:added=added data-url=url data-id=id data-b=at><span inner_html=emoji />{b["label"].as_str().unwrap_or("").to_string()}{link.then_some(" ↗")}</span> }.into_any()
+    // `data-ans`: an answer button; a click in the editor's preview shows its answer.
+    let ans = (b["action"] == "answer" && !added).then(|| format!("{}:{}", place.0, place.1));
+    view! { <span class=format!("dbtn blk {style}") class:added=added data-url=url data-id=id data-b=at data-ans=ans><span inner_html=emoji />{b["label"].as_str().unwrap_or("").to_string()}{link.then_some(" ↗")}</span> }.into_any()
 }
 
 /// A button's or menu option's emoji as HTML: the image of a custom one, else the character.
@@ -301,7 +303,7 @@ pub fn bot(m: &Value) -> AnyView {
                 <b>"Brim "</b><span class="chip">"APP"</span>" "<small class="muted">{now()}</small>
                 {(!content.is_empty()).then(|| view! { <div class="md" data-p=edit.then_some("/body/content") inner_html=md(content) /> })}
                 {m["embeds"].as_array().into_iter().flatten().map(embed).collect_view()}
-                {m["components"].as_array().into_iter().flatten().enumerate().map(|(i, r)| view! { <div class="drow">{r["components"].as_array().into_iter().flatten().enumerate().map(|(j, c)| if c["type"] == 3 { menu(i, c) } else { button(c, edit.then_some((i, j))) }).collect_view()}</div> }).collect_view()}
+                {m["components"].as_array().into_iter().flatten().enumerate().map(|(i, r)| view! { <div class="drow">{r["components"].as_array().into_iter().flatten().enumerate().map(|(j, c)| if c["type"] == 3 { menu(i, c) } else { button(c, edit.then_some((i, j)), (i, j)) }).collect_view()}</div> }).collect_view()}
                 {(m["flags"] == 64).then(|| view! { <small class="muted eph">"Only you can see this • "<span class="dismiss" data-dismiss="">"Dismiss message"</span></small> })}
             </div>
         </div>

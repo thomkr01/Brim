@@ -1135,6 +1135,8 @@ pub struct MiscCfg {
     pub invite_max_age_secs: u32,
     /// Default and most uses of a `/invites create` link (0 = no limit, and members may pick any; Discord's max is 100).
     pub invite_max_uses: u32,
+    /// Private answers of buttons and menus a server gets in a minute (30 to 600).
+    pub answers_per_minute: u32,
 }
 
 impl Default for MiscCfg {
@@ -1168,6 +1170,7 @@ impl Default for MiscCfg {
             invites_public_top: true,
             invite_max_age_secs: 86_400,
             invite_max_uses: 0,
+            answers_per_minute: 600,
         }
     }
 }

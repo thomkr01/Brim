@@ -47,6 +47,8 @@ use crate::{
 
 const ENTER: &str = "gw:e:";
 const ANSWER: &str = "gw:a:";
+/// The button of a saved message that enters the running round of a repeating giveaway.
+const PLAN: &str = "gw:p:";
 const CLAIM: &str = "gw:c:";
 /// The entry code form.
 const CODE: &str = "gw:k:";
@@ -855,6 +857,24 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
         client.create_response(i.id, &i.token, &answer).await?;
         return Ok(true);
     }
+    if let Some(plan) = c.custom_id.strip_prefix(PLAN) {
+        let answer = match enter_plan(app, i, plan.parse().unwrap_or(0)).await {
+            Ok(Answer::Text(t)) => crate::verify::ephemeral(
+                InteractionResponseType::ChannelMessageWithSource,
+                Some(&t),
+            ),
+            Ok(Answer::AskCode(id)) => code_form(id),
+            Err(e) => {
+                tracing::warn!(?e, "a giveaway series entry failed");
+                crate::verify::ephemeral(
+                    InteractionResponseType::ChannelMessageWithSource,
+                    Some("Something went wrong. Try again in a moment."),
+                )
+            }
+        };
+        client.create_response(i.id, &i.token, &answer).await?;
+        return Ok(true);
+    }
     if let Some(rest) = c.custom_id.strip_prefix(ANSWER) {
         answer(app, i, rest).await?;
         return Ok(true);
@@ -1025,7 +1045,9 @@ async fn enter(app: &App, i: &Interaction, id: i64, code: Option<&str>) -> Resul
         .await
     };
     let Some(g) = g else {
-        return Ok(Answer::Text(denied("this giveaway has ended.").await));
+        return Ok(Answer::Text(
+            line(app, gid, "reply.giveaway.gone", &[]).await,
+        ));
     };
     let who = Who {
         user: user.id.get(),
@@ -1074,6 +1096,36 @@ async fn enter(app: &App, i: &Interaction, id: i64, code: Option<&str>) -> Resul
             line(app, gid, "giveaway.entry_ok", &vars).await
         }
     }))
+}
+
+/// The answer to a press of a saved message's button for a repeating giveaway: enters the round
+/// that runs now, or says when the next one starts. Only a copy Brim sent with that button counts.
+async fn enter_plan(app: &App, i: &Interaction, plan: i64) -> Result<Answer> {
+    use brim_core::giveaway_plans::{round, Round};
+    let (Some(gid), Some(msg)) = (i.guild_id, i.message.as_ref()) else {
+        return Ok(Answer::Text("This button works only in a server.".into()));
+    };
+    let g = gid.get() as i64;
+    let action = format!("giveaway_plan:{plan}");
+    if !brim_core::msgaction::sent_with(&app.pool, g, msg.id.get() as i64, &action).await? {
+        return Ok(Answer::Text("This button is out of date.".into()));
+    }
+    Ok(match round(&app.pool, g, plan).await? {
+        Round::Running(id) => return enter(app, i, id, None).await,
+        Round::Next(t) => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
+            let when = if t.timestamp() > now {
+                format!("<t:{}:R>", t.timestamp())
+            } else {
+                "in a moment".into()
+            };
+            Answer::Text(line(app, gid, "reply.giveaway.plan_next", &[("when", &when)]).await)
+        }
+        Round::Over => Answer::Text(line(app, gid, "reply.giveaway.plan_over", &[]).await),
+        Round::Gone => Answer::Text(line(app, gid, "reply.giveaway.gone", &[]).await),
+    })
 }
 
 /// Message ids of running reaction giveaways, with the giveaway id: a reaction on any other
@@ -3181,6 +3233,126 @@ mod tests {
         assert_eq!(winners_text(&few), "<@1>, <@2>, <@3>");
         let many: Vec<i64> = (1..=26).collect();
         assert_eq!(winners_text(&many), "26 winners");
+    }
+
+    /// A saved message's button for a repeating giveaway enters the round that runs now, says when
+    /// the next one starts, and works only on a copy Brim sent with that button.
+    #[tokio::test]
+    async fn a_series_button_enters_the_running_round() {
+        let Some(t) = crate::test_support::T::new(632).await else {
+            return;
+        };
+        t.server_config(
+            0,
+            t.owner(),
+            json!({"giveaways": {"enabled": true, "min_account_age_days": 0}}),
+        )
+        .await;
+        let (g, post) = (t.g(0).get() as i64, t.base as i64 + 50);
+        let s = plans::Save {
+            name: "Hourly".into(),
+            channel_id: Some(2),
+            prize: "Nitro".into(),
+            host_id: None,
+            sponsor_id: None,
+            winners: 1,
+            duration_secs: 3600,
+            claim_hours: None,
+            req: Req::default(),
+            extras: Default::default(),
+            spec: Some(json!({"tz": "UTC", "lines": [{"kind": "every", "minutes": 60}]})),
+            enabled: true,
+            wait_for_end: false,
+        };
+        let p = plans::save(&t.app.pool, g, None, &s, 9, sqlx::types::chrono::Utc::now())
+            .await
+            .unwrap()
+            .unwrap();
+        let body = json!({"components": [{"type": 1, "components": [
+            {"type": 2, "style": 1, "label": "Join", "action": format!("giveaway_plan:{}", p.id)}]}]});
+        sqlx::query("WITH e AS (INSERT INTO embeds (guild_id, name, message, updated_by) VALUES ($1, 'G', '{}', 1) RETURNING id)
+                     INSERT INTO message_sends (embed_id, guild_id, channel_id, posted_id, body, sent_by, detail)
+                     SELECT id, $1, 1, $2, $3, 1, '' FROM e")
+            .bind(g)
+            .bind(post)
+            .bind(body)
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+        let press = |guild: u64, msg: i64, custom: &str| -> Interaction {
+            let user = json!({"id": "77", "username": "m", "discriminator": "0", "avatar": null});
+            serde_json::from_value(json!({
+                "id": "5", "application_id": "1", "type": 3, "token": "tok", "version": 1,
+                "guild_id": guild.to_string(), "channel_id": "1",
+                "data": {"custom_id": custom, "component_type": 2},
+                "member": {"user": user, "roles": [], "joined_at": "2020-01-01T00:00:00.000000+00:00",
+                    "deaf": false, "mute": false, "flags": 0, "permissions": "0"},
+                "message": {"id": msg.to_string(), "channel_id": "1", "content": "",
+                    "author": {"id": "1", "username": "bot", "discriminator": "0", "avatar": null},
+                    "timestamp": "2026-01-01T00:00:00.000000+00:00", "edited_timestamp": null, "tts": false,
+                    "mention_everyone": false, "mentions": [], "mention_roles": [], "attachments": [],
+                    "embeds": [], "components": [], "pinned": false, "type": 0},
+                "entitlements": [], "authorizing_integration_owners": {}, "attachment_size_limit": 8388608
+            }))
+            .unwrap()
+        };
+        let id = format!("gw:p:{}", p.id);
+        // Between rounds: when the next one starts.
+        handle(&t.app, &press(t.g(0).get(), post, &id))
+            .await
+            .unwrap();
+        assert_eq!(t.calls("The next one starts"), 1);
+        // A message Brim did not send with this button, and a series of another server.
+        handle(&t.app, &press(t.g(0).get(), post + 1, &id))
+            .await
+            .unwrap();
+        assert_eq!(t.calls("This button is out of date"), 1);
+        t.server_config(1, t.owner(), json!({"giveaways": {"enabled": true}}))
+            .await;
+        handle(&t.app, &press(t.g(1).get(), post, &id))
+            .await
+            .unwrap();
+        assert_eq!(t.calls("This button is out of date"), 2);
+        // A round runs: the press enters it.
+        sqlx::query(
+            "UPDATE giveaway_plans SET next_at = now() - interval '1 minute' WHERE id = $1",
+        )
+        .bind(p.id)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+        let cfg = brim_core::sections::GiveawaysCfg {
+            max_running: 25,
+            ..Default::default()
+        };
+        plans::run(
+            &t.app.pool,
+            p.id,
+            9,
+            Some(&cfg),
+            sqlx::types::chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+        handle(&t.app, &press(t.g(0).get(), post, &id))
+            .await
+            .unwrap();
+        assert_eq!(t.calls("You entered"), 1);
+        let running: i64 = sqlx::query_scalar("SELECT id FROM giveaways WHERE plan_id = $1")
+            .bind(p.id)
+            .fetch_one(&t.app.pool)
+            .await
+            .unwrap();
+        assert_eq!(store::entry_count(&t.app.pool, running).await.unwrap(), 1);
+        // A deleted series answers in its own words.
+        plans::delete(&t.app.pool, g, p.id).await.unwrap();
+        handle(&t.app, &press(t.g(0).get(), post, &id))
+            .await
+            .unwrap();
+        assert_eq!(t.calls("does not exist any more"), 1);
+        t.exec("DELETE FROM embeds WHERE guild_id = $1").await;
+        t.exec("DELETE FROM giveaways WHERE guild_id = $1").await;
+        t.cleanup().await;
     }
 
     /// A plan due while the server is under attack starts nothing: the pause round moves it on,
