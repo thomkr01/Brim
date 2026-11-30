@@ -46,8 +46,8 @@ fs.mkdirSync(out, { recursive: true });
   // "#/" links was met by the header's links alone, before the sidebar had rendered.
   await page.waitForFunction(() => [...document.querySelectorAll('a[href^="#/"]')].some((a) => /^#\/\d+\/module\//.test(a.getAttribute('href'))), null, { timeout: 15000 });
 
-  // The orange line is as wide as the open tab's content (its text, and icon), not its padding: its left and right match within 1.5 px (ui/PITFALLS.md, "The tab line was wider than the text").
-  const lineOff = () => page.evaluate(() => {
+  // The orange line is as wide as the open tab's text and starts where it starts, within 1 px. The bar's own left and width are read (not the numbers the script set), so a wrong drawing shows too (ui/PITFALLS.md, "The tab line was wider than the text").
+  const lineOff = () => page.evaluate(() => document.fonts.ready.then(() => {
     for (const row of document.querySelectorAll('main .tabs[data-slide]')) {
       const on = row.querySelector(':scope > .on');
       if (!on) continue;
@@ -56,11 +56,12 @@ fs.mkdirSync(out, { recursive: true });
       const t = r.getBoundingClientRect(), b = row.getBoundingClientRect();
       const k = b.width / row.offsetWidth || 1; // the screen scale
       const left = (t.left - b.left) / k + row.scrollLeft - row.clientLeft, width = t.width / k;
-      const tx = parseFloat(row.style.getPropertyValue('--tx')), tw = parseFloat(row.style.getPropertyValue('--tw'));
-      if (Math.abs(tx - left) > 1.5 || Math.abs(tx + tw - (left + width)) > 1.5) return `tab line of "${on.textContent.trim()}" is ${tx}..${tx + tw}, the text is ${left.toFixed(1)}..${(left + width).toFixed(1)}`;
+      const bar = getComputedStyle(row, '::after');
+      const bl = parseFloat(bar.left), bw = parseFloat(bar.width);
+      if (Math.abs(bl - left) > 1 || Math.abs(bl + bw - (left + width)) > 1) return `tab line of "${on.textContent.trim()}" is ${bl.toFixed(1)}..${(bl + bw).toFixed(1)}, the text is ${left.toFixed(1)}..${(left + width).toFixed(1)}`;
     }
     return '';
-  });
+  }));
   const pageLinks = async () => [...new Set(await page.$$eval('a[href^="#/"]', (as) => as.map((a) => a.getAttribute('href'))))].filter((h) => /^#\/\d+\//.test(h));
   const failed = [];
   const links = await pageLinks();

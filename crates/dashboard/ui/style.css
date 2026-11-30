@@ -951,9 +951,9 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 .pvboth { display:flex; gap:var(--space-16); align-items:flex-start; } .pvboth > .pvwrap { flex:1 1 0; min-width:0; } .pvboth > .pvside { flex:none; width:380px; }
 .pics { display:grid; grid-template-columns:repeat(auto-fit,minmax(96px,1fr)); gap:var(--space-8); } .pics .pic { padding:var(--space-4); min-width:0; color:var(--fg); background:var(--b2); border:2px solid var(--line); border-radius:var(--radius-row); text-transform:none; font-weight:400; } .pics .pic img { display:block; width:100%; height:auto; border-radius:var(--radius-field); } .pics .pic.on { border-color:var(--primary); } .pics .pic span { display:flex; align-items:center; justify-content:center; aspect-ratio:16/9; }
 
-/* Tab row: the orange underline is one bar that slides (transform only); the content below fades in (opacity only). Without the script the open tab keeps its own border. */
+/* Tab row: the orange underline is one bar that slides (its left and width, no stretched box: a 1 px box scaled up is pixel-snapped first and comes out wrong on some screens); the content below fades in (opacity only). Without the script the open tab keeps its own border. */
 .tabs { position:relative; }
-.tabs::after { content:""; position:absolute; left:0; bottom:0; width:1px; height:0; border-top:2px solid var(--primary); transform-origin:0 0; transform:translateX(var(--tx, 0px)) scaleX(var(--tw, 0)); transition:transform .25s ease-out; pointer-events:none; }
+.tabs::after { content:""; position:absolute; bottom:0; left:var(--tx, 0px); width:calc(var(--tw, 0) * 1px); height:0; border-top:2px solid var(--primary); transition:left .25s ease-out, width .25s ease-out; pointer-events:none; }
 .tabs[data-slide] :is(a, button).on { border-bottom-color:transparent; } .tabs[data-still]::after { transition:none; }
 .tf-a { animation:tab-fade-a .22s ease-out; } .tf-b { animation:tab-fade-b .22s ease-out; }
 @keyframes tab-fade-a { from { opacity:0; } } @keyframes tab-fade-b { from { opacity:0; } }
