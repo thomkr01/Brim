@@ -12,8 +12,9 @@ use std::{collections::HashMap, sync::Mutex, time::Duration, time::Instant};
 
 /// The actions that point at something that can be deleted.
 const KINDS: &str = "^(form|giveaway|giveaway_plan|ticket):";
-/// Copies edited for one dead target in one pass (30 per message, a few messages).
-const BATCH: i64 = 300;
+/// Copies edited for one dead target in one call (the runner calls again at once while more remain,
+/// so other jobs of the runner are never held for long).
+const BATCH: i64 = 60;
 /// Newest copies of one message that are greyed out, and how far back they may reach.
 const NEWEST: i64 = 30;
 const DAYS: i32 = 30;
@@ -140,8 +141,8 @@ fn grey(body: &Value, gone: &str) -> Option<Value> {
 static LAST: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// One pass over the actions of recent copies: every dead target gets its newest copies greyed
-/// out. Runs at most every 5 minutes (the runner calls it every few seconds). Returns false: no
-/// pass needs to follow at once.
+/// out, one target and at most `BATCH` copies for each call. A pass starts at most every 5 minutes;
+/// while a call still edited copies it returns true so the runner calls again at once.
 pub(crate) async fn sweep_one(st: &AppState) -> Result<bool, ApiError> {
     {
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
@@ -168,14 +169,18 @@ pub(crate) async fn sweep_one(st: &AppState) -> Result<bool, ApiError> {
         if !dead(&st.db, guild, &action, &config).await? {
             continue;
         }
-        grey_copies(st, guild, &action).await?;
+        if grey_copies(st, guild, &action).await? {
+            *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            return Ok(true);
+        }
     }
     Ok(false)
 }
 
 /// Edits the newest copies of every message that holds `action`: the buttons only, so the text and
 /// pictures of a copy stay as they were posted.
-async fn grey_copies(st: &AppState, guild: i64, action: &str) -> Result<(), ApiError> {
+/// Returns true when it edited copies and no edit failed, so more may remain.
+async fn grey_copies(st: &AppState, guild: i64, action: &str) -> Result<bool, ApiError> {
     #[allow(clippy::type_complexity)]
     let rows: Vec<(i64, i64, i64, i64, Option<i64>, Value)> = sqlx::query_as(
         "select id, embed_id, channel_id, posted_id, webhook_id, body from (
@@ -195,6 +200,8 @@ async fn grey_copies(st: &AppState, guild: i64, action: &str) -> Result<(), ApiE
     .bind(BATCH)
     .fetch_all(&st.db)
     .await?;
+    let mut edited = false;
+    let mut failed = false;
     for (send, embed, channel, posted, hook, body) in rows {
         let Some(next) = grey(&body, action) else {
             continue;
@@ -215,17 +222,21 @@ async fn grey_copies(st: &AppState, guild: i64, action: &str) -> Result<(), ApiE
                 .await
             }
         };
-        // Whatever the answer, the copy is marked: a copy Brim cannot edit (no permission, the
-        // post is gone) must not be tried again every pass. A press still gets the private line.
+        // A copy Brim cannot edit for good (the post is gone) is marked and not tried again. A
+        // failed edit (limit, Discord down) leaves the copy as it is, so a later pass tries again.
         match r {
-            Ok(Some(_)) => {}
+            Ok(Some(_)) => edited = true,
             Ok(None) => {
                 sqlx::query("update message_sends set posted_id = null where id = $1")
                     .bind(send)
                     .execute(&st.db)
                     .await?;
             }
-            Err(e) => tracing::warn!(?e, send, "greying out a dead button failed"),
+            Err(e) => {
+                tracing::warn!(?e, send, "greying out a dead button failed");
+                failed = true;
+                continue;
+            }
         }
         sqlx::query("update message_sends set body = $1 where id = $2")
             .bind(&next)
@@ -234,7 +245,7 @@ async fn grey_copies(st: &AppState, guild: i64, action: &str) -> Result<(), ApiE
             .await?;
         tokio::time::sleep(PACE).await;
     }
-    Ok(())
+    Ok(edited && !failed)
 }
 
 #[cfg(test)]
