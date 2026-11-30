@@ -789,7 +789,15 @@ async fn strike_member(
         }
         msgs.retain(|&(c, _)| c != ch.get());
     }
-    reply::purge_ids(app, &msgs).await;
+    let deleted = reply::purge_ids(app, &msgs).await;
+    brim_core::stats::spawn(
+        &app.pool,
+        gid.get() as i64,
+        "purged_messages",
+        "automod_heat",
+        deleted as i64,
+        None,
+    );
     let reason = if act.purge {
         "Message spam (strike cap)"
     } else {
@@ -814,7 +822,7 @@ async fn strike_member(
             let vars = [("why", why.as_str()), ("note", note.as_str())];
             reply::dm_msg(app, Some(gid), user, "dm.automod_timeout", &vars, &[]).await;
             let secs = Some(act.timeout_ms / 1000);
-            match auto_case(app, gid, user, "timeout", reason, secs).await {
+            match auto_case(app, gid, user, "timeout", reason, secs, "automod_heat").await {
                 Ok(case_no) => {
                     if let Some(m) = msg {
                         crate::proof::verified(app, gid, case_no, &crate::proof::copy_of(m)).await;
@@ -1059,7 +1067,9 @@ fn tripped_filter<'a>(
     })
 }
 
-/// The case an automod punishment leaves on the cases page, filed by the bot.
+/// The case an automod punishment leaves on the cases page, filed by the bot. `feature` is
+/// `automod` for a filter and `automod_heat` for message or activity heat (the statistics tell
+/// them apart).
 pub(crate) async fn auto_case(
     app: &App,
     gid: Id<GuildMarker>,
@@ -1067,6 +1077,7 @@ pub(crate) async fn auto_case(
     kind: &str,
     reason: &str,
     duration_s: Option<i64>,
+    feature: &str,
 ) -> Result<i32> {
     cases::create(
         &app.pool,
@@ -1080,7 +1091,7 @@ pub(crate) async fn auto_case(
             duration_s,
             inverse: None,
             proof: None,
-            feature: "automod",
+            feature,
         },
     )
     .await
@@ -1168,7 +1179,7 @@ async fn filter_action(
                 crate::scheduler::forget_jobs(app, gid, uid.get(), crate::scheduler::BANNED, None)
                     .await;
             }
-            let case_no = auto_case(app, gid, uid, kind, factor, timed)
+            let case_no = auto_case(app, gid, uid, kind, factor, timed, "automod")
                 .await
                 .map_err(punished)?;
             crate::proof::verified(app, gid, case_no, &crate::proof::copy_of(m)).await;

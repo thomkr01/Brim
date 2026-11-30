@@ -197,7 +197,7 @@ pub const GROUPS: [&str; 5] = [
     "People",
 ];
 
-/// Cards 1 to 26 of the plan (the server page set), in page order.
+/// Cards 1 to 27 of the plan (the server page set), in page order.
 pub const PREMADE: &[Premade] = &[
     p(
         "all_actions",
@@ -269,6 +269,15 @@ pub const PREMADE: &[Premade] = &[
         "ban",
         None,
         (Split, Bars),
+        "30d",
+    ),
+    p(
+        "timeouts_source",
+        GROUPS[0],
+        "Timeouts by source",
+        "timeout",
+        None,
+        (Split, Pie),
         "30d",
     ),
     p(
@@ -492,8 +501,8 @@ mod tests {
     }
 
     #[test]
-    fn there_are_26_premade_cards_in_known_groups() {
-        assert_eq!(PREMADE.len(), 26);
+    fn there_are_27_premade_cards_in_known_groups() {
+        assert_eq!(PREMADE.len(), 27);
         assert!(PREMADE.iter().all(|c| GROUPS.contains(&c.group)));
         // Page order: the groups follow each other, never interleave.
         let order: Vec<usize> = PREMADE

@@ -325,6 +325,9 @@ async fn layout_batch_and_cause_filter() {
     rec(g, "ban", "automod", 4).await;
     rec(g, "kick", "automod", 2).await;
     rec(g, "ban", "staff", 1).await;
+    rec(g, "timeout", "automod", 1).await;
+    rec(g, "timeout", "automod_heat", 3).await;
+    rec(g, "timeout", "discord_automod", 7).await;
     rec(other, "ban", "automod", 50).await;
 
     // The cause filter: one series per kind; with a kind too, one plain sum.
@@ -347,8 +350,10 @@ async fn layout_batch_and_cause_filter() {
         .unwrap()
         .0;
         let kinds: Vec<_> = v["kinds"].as_object().unwrap().keys().cloned().collect();
-        assert_eq!(kinds, ["ban", "kick"], "{r}");
+        // A cause holds its parts (`automod_heat`), not another system whose name ends the same.
+        assert_eq!(kinds, ["ban", "kick", "timeout"], "{r}");
         assert_eq!(v["kinds"]["ban"]["total"], 4, "{r}");
+        assert_eq!(v["kinds"]["timeout"]["total"], 4, "{r}");
         let v = server(
             State(st.clone()),
             s.clone(),
@@ -361,6 +366,20 @@ async fn layout_batch_and_cause_filter() {
         assert_eq!(v["kinds"]["automod"]["total"], 4, "{r}");
         assert_eq!(v["kinds"].as_object().unwrap().len(), 1, "{r}");
     }
+
+    // Heat apart from filters: a kind split by cause has both parts of Auto Mod.
+    let v = server(
+        State(st.clone()),
+        s.clone(),
+        Path(g),
+        by(Some("timeout"), None, "30d"),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(v["kinds"]["automod"]["total"], 1);
+    assert_eq!(v["kinds"]["automod_heat"]["total"], 3);
+    assert_eq!(v["kinds"]["discord_automod"]["total"], 7);
 
     // The batch: one answer per card in order, a bad range is that card's error only, and `ever`
     // lists this server's kinds, not another's.
@@ -383,7 +402,7 @@ async fn layout_batch_and_cause_filter() {
     assert_eq!(v["cards"][0]["kinds"]["ban"]["total"], 4);
     assert!(v["cards"][1]["error"].is_string());
     assert_eq!(v["cards"][2]["kinds"]["automod"]["total"], 4);
-    assert_eq!(v["ever"], json!(["ban", "kick"]));
+    assert_eq!(v["ever"], json!(["ban", "kick", "timeout"]));
     let too_many = ask(json!((0..=BATCH).map(|_| json!({})).collect::<Vec<_>>()));
     assert!(batch(State(st.clone()), s.clone(), Path(g), too_many)
         .await

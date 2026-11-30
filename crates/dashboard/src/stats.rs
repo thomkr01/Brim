@@ -59,7 +59,8 @@ struct Q {
     guild: Option<i64>,
     /// Only this kind, split by its cause (`feature`) instead of by kind: bans by who banned.
     kind: Option<String>,
-    /// Only this cause (`automod`), split by kind: Auto Mod actions by type.
+    /// Only this cause (`automod`), split by kind: Auto Mod actions by type. A cause holds its parts:
+    /// `automod` also counts `automod_heat`.
     feature: Option<String>,
 }
 
@@ -414,7 +415,7 @@ async fn counts(
             sqlx::query_as(
                 "select date_trunc('hour', at), kind, feature, sum(n)::bigint from stat_events
                  where guild_id = $1 and at >= $2 and kind <> all($3) and ($4::text is null or kind = $4)
-                   and ($5::text is null or feature = $5) group by 1, 2, 3",
+                   and ($5::text is null or (feature = $5 or starts_with(feature, $5 || '_'))) group by 1, 2, 3",
             )
             .bind(g)
             .bind(start)
@@ -427,7 +428,7 @@ async fn counts(
             sqlx::query_as(
                 "select date_trunc('hour', at), kind, feature, sum(n)::bigint from stat_events
                  where at >= $1 and kind <> all($2) and ($3::text is null or kind = $3)
-                   and ($4::text is null or feature = $4) group by 1, 2, 3",
+                   and ($4::text is null or (feature = $4 or starts_with(feature, $4 || '_'))) group by 1, 2, 3",
             )
             .bind(start)
             .bind(&gauges)
@@ -501,7 +502,7 @@ async fn days(
             sqlx::query_as(
                 "select day, kind, feature, n from stat_daily
                  where guild_id = $1 and day >= $2 and (not $3 or kind = any($4))
-                   and ($5::text is null or kind = $5) and ($6::text is null or feature = $6)
+                   and ($5::text is null or kind = $5) and ($6::text is null or (feature = $6 or starts_with(feature, $6 || '_')))
                  order by day",
             )
             .bind(g)
@@ -521,7 +522,7 @@ async fn days(
                      select d.day, d.kind, d.feature, d.n from stat_daily d, stat_folded f
                      where d.day >= $1 and d.day > f.day) t
                  where (not $2 or kind = any($3)) and ($4::text is null or kind = $4)
-                   and ($5::text is null or feature = $5)
+                   and ($5::text is null or (feature = $5 or starts_with(feature, $5 || '_')))
                  group by day, kind, feature order by day",
             )
             .bind(from)

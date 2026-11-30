@@ -108,7 +108,17 @@ async fn heat_up(
     match &timed {
         Err(e) => action_failed(app, gid, user.get(), "Timeout", e).await,
         Ok(()) => {
-            if let Err(e) = auto_case(app, gid, user, "timeout", reason, Some(secs)).await {
+            if let Err(e) = auto_case(
+                app,
+                gid,
+                user,
+                "timeout",
+                reason,
+                Some(secs),
+                "automod_heat",
+            )
+            .await
+            {
                 tracing::warn!(?e, "automod case failed");
             }
             let log = Log::new("*A member has been timed out!*", ORANGE)

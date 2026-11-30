@@ -82,6 +82,10 @@ impl ChartData {
 /// (`join_raid` is "Join Raid", `catch` is "Golden Channel", `discord_automod` is "Discord
 /// built-in AutoMod"), else the words of the key (`raid_caught` reads "Raid caught").
 pub fn display_name(k: &str) -> String {
+    // A cause with `_heat` is the heat part of a system: `automod_heat` is "Auto Mod heat".
+    if let Some(sys) = k.strip_suffix("_heat").filter(|s| !s.is_empty()) {
+        return format!("{} heat", display_name(sys));
+    }
     let flat = |s: &str| s.replace('_', "");
     if let Some((_, t, _, _)) = crate::pages::SYSTEMS
         .iter()
@@ -487,6 +491,8 @@ mod tests {
             ("join_raid", "Join Raid"),
             ("joingate", "Join Gate"),
             ("automod", "Auto Mod"),
+            ("automod_heat", "Auto Mod heat"),
+            ("heat", "Heat"),
             ("antinuke", "Anti Nuke"),
             ("catch", "Golden Channel"),
             ("raider_list", "Raider List"),
