@@ -36,7 +36,7 @@ fn dangerous(perms: u64) -> String {
     }
 }
 
-fn level_name(l: &Level) -> String {
+pub(crate) fn level_name(l: &Level) -> String {
     match l {
         Level::None => "None".into(),
         Level::Custom { rank, .. } => format!("Permit (rank {rank})"),

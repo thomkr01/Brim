@@ -8,7 +8,7 @@ use image::{Rgba, RgbaImage};
 use std::sync::LazyLock;
 
 /// DejaVu Sans, printable ASCII only, renamed as its license asks (assets/LICENSE-captcha-font.md).
-static FONT: LazyLock<FontRef<'static>> = LazyLock::new(|| {
+pub(crate) static FONT: LazyLock<FontRef<'static>> = LazyLock::new(|| {
     FontRef::try_from_slice(include_bytes!("../assets/captcha-font.ttf")).expect("captcha font")
 });
 
@@ -36,7 +36,7 @@ fn jitter(a: f32, b: f32) -> f32 {
 }
 
 /// Lays `color` over the pixel with `cover` (0..1) opacity: the usual "over" blend.
-fn blend(img: &mut RgbaImage, x: i64, y: i64, color: Rgba<u8>, cover: f32) {
+pub(crate) fn blend(img: &mut RgbaImage, x: i64, y: i64, color: Rgba<u8>, cover: f32) {
     if cover <= 0.0 || x < 0 || y < 0 || x >= img.width() as i64 || y >= img.height() as i64 {
         return;
     }

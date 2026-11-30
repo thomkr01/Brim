@@ -11,11 +11,12 @@ use std::{
 use twilight_model::{
     application::interaction::{Interaction, InteractionData},
     channel::message::{AllowedMentions, Embed, MessageFlags},
+    http::attachment::Attachment,
     http::interaction::{InteractionResponse, InteractionResponseData, InteractionResponseType},
     id::{marker::GuildMarker, Id},
 };
 
-use crate::app::App;
+use crate::{app::App, infobtn::Out};
 
 pub const PREFIX: &str = "mb:";
 
@@ -136,6 +137,23 @@ fn said(body: &Value, spot: Spot) -> Option<Said> {
         }
     };
     (!content.trim().is_empty() || !embeds.is_empty()).then_some(Said { content, embeds })
+}
+
+/// What a press does: give a typed answer, or show one kind of info (`info:<kind>`).
+enum Act {
+    Say(Said),
+    Info(String),
+}
+
+/// The action at `spot` of a copy's body, as [`said`] reads an answer.
+fn act(body: &Value, spot: Spot) -> Option<Act> {
+    if let Spot::Button(row, b) = spot {
+        let a = body.pointer(&format!("/components/{row}/components/{b}/action"));
+        if let Some(kind) = a.and_then(Value::as_str).and_then(|a| a.strip_prefix("info:")) {
+            return Some(Act::Info(kind.into()));
+        }
+    }
+    said(body, spot).map(Act::Say)
 }
 
 /// An embed of an answer with its variables filled. Only what Discord takes in an answer stays:
@@ -388,6 +406,60 @@ fn parse(rest: &str) -> Option<(i64, Option<i64>, usize, Option<usize>)> {
     }
 }
 
+/// A short reply entry as the answer: the server's own text when it has one.
+async fn refusal(app: &App, guild: Option<Id<GuildMarker>>, key: &str) -> Out {
+    match guild {
+        Some(g) => {
+            let said = crate::reply::say(app, g, key, &[]).await;
+            Out {
+                content: said.text,
+                embeds: said.embeds,
+                ..Default::default()
+            }
+        }
+        // Outside a server there is no edited version to use.
+        None => {
+            let def = brim_logging::botmsg::render(key, None, &[]);
+            Out {
+                content: def["content"].as_str().unwrap_or_default().into(),
+                ..Default::default()
+            }
+        }
+    }
+}
+
+/// A typed answer with its variables filled in, as embeds Discord takes.
+async fn answer_out(app: &App, i: &Interaction, a: Said) -> Out {
+    // A failed lookup (a hidden category, no member list) leaves those variables as typed.
+    let seen = format!("{}{}", a.content, Value::Array(a.embeds.clone()));
+    let ctx = vars(app, i, &seen).await.unwrap_or_else(|e| {
+        tracing::warn!("menu answer variables: {e:#}");
+        Ctx::now()
+    });
+    // At most 10 embeds and 6000 characters together, as Discord takes them.
+    let mut total = 0;
+    let embeds: Vec<Embed> = a
+        .embeds
+        .iter()
+        .filter_map(|e| embed(e, &ctx))
+        .take(10)
+        .take_while(|e| {
+            total += embed_len(e);
+            total <= 6000
+        })
+        .collect();
+    let text = msgvars::fill(&a.content, &ctx);
+    if text.trim().is_empty() && embeds.is_empty() {
+        // Everything filled to nothing: say the button is not in use rather than fail.
+        return refusal(app, i.guild_id, "reply.menu.button_unused").await;
+    }
+    Out {
+        content: text,
+        embeds,
+        ..Default::default()
+    }
+}
+
 /// Answers a pick in a Message Builder menu or a press of an answer button. Returns false for
 /// other interactions.
 pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
@@ -423,7 +495,7 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
             } else {
                 let posted = i.message.as_ref().map_or(0, |m| m.id.get() as i64);
                 let b = body(app, g.get() as i64, id, send, posted).await?;
-                Ok(b.and_then(|b| said(&b, spot)))
+                Ok(b.and_then(|b| act(&b, spot)))
             }
         }
         _ => Ok(None),
@@ -451,63 +523,36 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
             },
         )
         .await?;
-    let (content, embeds): (String, Vec<_>) = match (refused, i.guild_id) {
-        (Some(key), Some(g)) => {
-            let said = crate::reply::say(app, g, key, &[]).await;
-            (said.text, said.embeds)
-        }
-        // Outside a server there is no edited version to use.
-        (Some(key), None) => {
-            let def = brim_logging::botmsg::render(key, None, &[]);
-            (def["content"].as_str().unwrap_or_default().into(), vec![])
-        }
-        (None, _) => {
-            let a = answer.unwrap_or(Said {
-                content: String::new(),
-                embeds: vec![],
-            });
-            // A failed lookup (a hidden category, no member list) leaves those variables as typed.
-            let seen = format!("{}{}", a.content, Value::Array(a.embeds.clone()));
-            let ctx = vars(app, i, &seen).await.unwrap_or_else(|e| {
-                tracing::warn!("menu answer variables: {e:#}");
-                Ctx::now()
-            });
-            // At most 10 embeds and 6000 characters together, as Discord takes them.
-            let mut total = 0;
-            let embeds: Vec<Embed> = a
-                .embeds
-                .iter()
-                .filter_map(|e| embed(e, &ctx))
-                .take(10)
-                .take_while(|e| {
-                    total += embed_len(e);
-                    total <= 6000
-                })
-                .collect();
-            let text = msgvars::fill(&a.content, &ctx);
-            if text.trim().is_empty() && embeds.is_empty() {
-                // Everything filled to nothing: say the button is not in use rather than fail.
-                let said = crate::reply::say(
-                    app,
-                    i.guild_id.unwrap_or(Id::new(1)),
-                    "reply.menu.button_unused",
-                    &[],
-                )
-                .await;
-                (said.text, said.embeds)
-            } else {
-                (text, embeds)
+    let out = match (refused, answer) {
+        (Some(key), _) => refusal(app, i.guild_id, key).await,
+        (None, Some(Act::Info(kind))) => match crate::infobtn::run(app, i, &kind).await {
+            Ok(Ok(out)) => out,
+            Ok(Err(key)) => refusal(app, i.guild_id, key).await,
+            Err(e) => {
+                tracing::warn!("info button {kind}: {e:#}");
+                refusal(app, i.guild_id, "reply.menu.button_unused").await
             }
-        }
+        },
+        (None, Some(Act::Say(a))) => answer_out(app, i, a).await,
+        (None, None) => refusal(app, i.guild_id, "reply.menu.button_unused").await,
     };
-    let content: String = content.chars().take(2000).collect();
-    client
+    let content: String = out.content.chars().take(2000).collect();
+    let file = out
+        .picture
+        .as_ref()
+        .map(|p| [Attachment::from_bytes("protection.png".into(), p.to_vec(), 1)]);
+    let no_pings = AllowedMentions::default();
+    let mut done = client
         .update_response(&i.token)
         .content(Some(content.as_str()).filter(|c| !c.is_empty()))
-        .embeds(Some(&embeds))
+        .embeds(Some(&out.embeds))
+        .components(Some(&out.rows))
         // Names and mentions in an answer never notify anyone.
-        .allowed_mentions(Some(&AllowedMentions::default()))
-        .await?;
+        .allowed_mentions(Some(&no_pings));
+    if let Some(f) = &file {
+        done = done.attachments(f);
+    }
+    done.await?;
     Ok(true)
 }
 

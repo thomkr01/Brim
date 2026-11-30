@@ -172,7 +172,12 @@ fn choice(group: &str, path: &str, opts: &[&str]) -> Value {
 
 /// The giveaway banner: Brim's three pictures or none, shown as small pictures to click.
 fn banner(group: &str, path: &str) -> Value {
-    let mut v = choice(group, path, &["a", "b", "c", "none"]);
+    pictures(group, path, &["a", "b", "c", "none"])
+}
+
+/// Brim's banner pictures as small pictures to click.
+fn pictures(group: &str, path: &str, opts: &[&str]) -> Value {
+    let mut v = choice(group, path, opts);
     v["pictures"] = json!(true);
     v
 }
@@ -1149,6 +1154,18 @@ pub fn schema() -> Vec<Value> {
         hp(
             ti(dv(fg("Advanced", "answers_per_minute", "int"), 600), "Private answers a minute"),
             "How many private answers the buttons and menus of your saved messages give in a minute in this server. A member still gets one answer from a button every 3 seconds. 30 to 600.",
+        ),
+        hp(
+            ti(dv(multi("Advanced", "info_kinds", &["About Brim", "Server info", "My info", "Protection numbers", "Protection banner", "Commands I can use", "Bot ping and uptime"]), ["About Brim", "Server info", "My info", "Protection numbers", "Protection banner", "Commands I can use", "Bot ping and uptime"]), "Info a button can show"),
+            "The kinds of info a button of a saved message can show to the member who presses it. An unticked kind answers that it is not shown here.",
+        ),
+        hp(
+            ti(dv(choice("Advanced", "info_period", &["7 days", "30 days", "all time"]), "30 days"), "Protection numbers cover"),
+            "How far back the numbers of the protection info reach.",
+        ),
+        hp(
+            ti(dv(pictures("Advanced", "info_banner", &["a", "b", "c"]), "a"), "Protection banner picture"),
+            "The picture the protection numbers are drawn on.",
         ),
         sx(
             "retention",

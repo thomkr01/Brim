@@ -32,6 +32,7 @@ mod giveaways;
 mod hierarchy;
 mod http_err;
 mod info;
+mod infobtn;
 mod invite_cmds;
 mod invites;
 mod joingate;

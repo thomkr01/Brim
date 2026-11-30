@@ -1137,6 +1137,12 @@ pub struct MiscCfg {
     pub invite_max_uses: u32,
     /// Private answers of buttons and menus a server gets in a minute (30 to 600).
     pub answers_per_minute: u32,
+    /// The names (`msgaction::INFO`) of the info a "Show info" button may give; one not listed answers "not shown".
+    pub info_kinds: Vec<String>,
+    /// How far back the protection numbers of the info buttons reach: `7 days`, `30 days` or `all time`.
+    pub info_period: String,
+    /// The picture the protection banner is drawn on: `a`, `b` or `c`.
+    pub info_banner: String,
 }
 
 impl Default for MiscCfg {
@@ -1171,6 +1177,9 @@ impl Default for MiscCfg {
             invite_max_age_secs: 86_400,
             invite_max_uses: 0,
             answers_per_minute: 600,
+            info_kinds: crate::msgaction::INFO.iter().map(|k| k.1.to_string()).collect(),
+            info_period: "30 days".into(),
+            info_banner: "a".into(),
         }
     }
 }

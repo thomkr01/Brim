@@ -1208,6 +1208,11 @@ const FACT_VARS: &[(&str, &str, &str)] = &[
         "✅ Spam\n❌ Ping\n❌ Advertising\n❌ @everyone",
     ),
     ("warn_points", "Their warn points (code style)", "`3`"),
+    ("last_case", "The reason of their last case", "Spam"),
+    ("raids", "Accounts caught in raids", "1,204"),
+    ("spam", "Spam messages Auto Mod removed", "8,311"),
+    ("verified", "Members who passed verification", "532"),
+    ("period", "How far back the numbers reach", "the last 30 days"),
     ("strikes", "Their active strikes (code style)", "`1`"),
     ("heat", "Their current heat (code style)", "`40%`"),
     (
@@ -3100,6 +3105,8 @@ pub const ANSWERS: &[&str] = &[
     "reply.about.pitch",
     "reply.about.protects",
     "reply.about.stats",
+    "reply.info.mine",
+    "reply.info.numbers",
     "reply.ping.status",
     "reply.invite.stats",
     "reply.invite.top",
@@ -4252,6 +4259,40 @@ fn answer_entries(out: &mut Vec<Def>) {
         },
     );
     d6(out, D6 {
+        key: "reply.info.mine",
+        name: "Answer: your own info (button)",
+        title: "Your info:".into(),
+        color: BLUE,
+        lines: vec![
+            l("Account created", "{member.created_at}"),
+            l("Joined", "{member.joined_at}"),
+            l("Roles", "{member.roles}"),
+            l("Warn Points", "{warn_points}"),
+            l("Active Strikes", "{strikes}"),
+            l("Brim Permit", "{permits}"),
+            l("Last Case", "{last_case}"),
+        ],
+        fields: none(),
+        footer: "Only you can see this".into(),
+        required: &["member.created_at"],
+        what: "the member's own account, warn points, strikes, permit and last case",
+    });
+    d6(out, D6 {
+        key: "reply.info.numbers",
+        name: "Answer: protection numbers (button)",
+        title: "Protection, {period}:".into(),
+        color: GREEN,
+        lines: vec![
+            l("Raid accounts stopped", "`{raids}`"),
+            l("Spam messages removed", "`{spam}`"),
+            l("Members verified", "`{verified}`"),
+        ],
+        fields: none(),
+        footer: String::new(),
+        required: &["raids"],
+        what: "what Brim did for the server",
+    });
+    d6(out, D6 {
         key: "reply.ping.status",
         name: "Answer: ping",
         title: "Brim Status:".into(),
@@ -5310,6 +5351,12 @@ fn confirm_and_button_replies(out: &mut Vec<Def>) {
             "Button: no longer in use",
             &[],
             "This button is no longer in use.",
+        ),
+        (
+            "menu.info_off",
+            "Button: info not shown",
+            &[],
+            "This info is not shown on this server.",
         ),
     ];
     for (k, name, vars, text) in confirm {

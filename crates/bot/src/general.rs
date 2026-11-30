@@ -1394,7 +1394,7 @@ pub async fn slash(
 /// The reply of command `name`; `words` are the typed words, the command first. `here` is the
 /// channel it was used in; `slash` replies are ephemeral.
 #[allow(clippy::too_many_arguments)]
-async fn answer(
+pub(crate) async fn answer(
     app: &App,
     gid: Id<GuildMarker>,
     invoker: Id<UserMarker>,

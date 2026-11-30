@@ -8,6 +8,23 @@ use sqlx::{PgConnection, PgPool};
 mod backfill;
 pub use backfill::backfill;
 
+/// What the protection info of a server shows: accounts caught in raids, messages Auto Mod removed
+/// and members who passed verification, over the last `days` days (`None`: all time).
+pub async fn protection(pool: &PgPool, guild: i64, days: Option<i32>) -> sqlx::Result<[i64; 3]> {
+    let (raids, spam, verified): (Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT sum(n) FILTER (WHERE kind = 'raid_caught'),
+                sum(n) FILTER (WHERE kind = 'purged_messages' AND feature IN ('automod', 'automod_heat')),
+                sum(n) FILTER (WHERE kind = 'verify_passed')
+         FROM stat_daily
+         WHERE guild_id = $1 AND ($2::int IS NULL OR day > (now() AT TIME ZONE 'UTC')::date - $2::int)",
+    )
+    .bind(guild)
+    .bind(days)
+    .fetch_one(pool)
+    .await?;
+    Ok([raids, spam, verified].map(|n| n.unwrap_or(0).max(0)))
+}
+
 /// Days the detail rows are kept (owner decision 2026-11-25).
 pub const EVENT_DAYS: i32 = 90;
 
