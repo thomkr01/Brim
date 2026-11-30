@@ -82,10 +82,11 @@ pub async fn run(app: &App, i: &Interaction, kind: &str) -> Run {
         }
         "me" => embed_out(mine(app, i, gid, user).await?, vec![]),
         "numbers" => {
-            let [raids, spam, verified] = stats::protection(&app.pool, gid.get() as i64, days).await?;
+            let [raids, spam, links, verified] = stats::protection(&app.pool, gid.get() as i64, days).await?;
             let vars = [
                 ("raids", number(raids)),
                 ("spam", number(spam)),
+                ("links", number(links)),
                 ("verified", number(verified)),
                 ("period", period_text(days)),
             ];
@@ -171,10 +172,11 @@ async fn banner(app: &App, guild: u64, picture: &str, days: Option<i32>) -> Resu
     if let Some((_, png)) = all.get(&key) {
         return Ok(png.clone());
     }
-    let [raids, spam, verified] = stats::protection(&app.pool, guild as i64, days).await?;
+    let [raids, spam, links, verified] = stats::protection(&app.pool, guild as i64, days).await?;
     let items = vec![
         (number(raids), "raid accounts stopped".to_string()),
         (number(spam), "spam messages removed".to_string()),
+        (number(links), "links blocked".to_string()),
         (number(verified), "members verified".to_string()),
     ];
     let title = format!("Protected: {}", period_text(days));

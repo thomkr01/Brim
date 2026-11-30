@@ -1211,6 +1211,7 @@ const FACT_VARS: &[(&str, &str, &str)] = &[
     ("last_case", "The reason of their last case", "Spam"),
     ("raids", "Accounts caught in raids", "1,204"),
     ("spam", "Spam messages Auto Mod removed", "8,311"),
+    ("links", "Messages with a bad link Auto Mod stopped", "96"),
     ("verified", "Members who passed verification", "532"),
     ("period", "How far back the numbers reach", "the last 30 days"),
     ("strikes", "Their active strikes (code style)", "`1`"),
@@ -4285,6 +4286,7 @@ fn answer_entries(out: &mut Vec<Def>) {
         lines: vec![
             l("Raid accounts stopped", "`{raids}`"),
             l("Spam messages removed", "`{spam}`"),
+            l("Links blocked", "`{links}`"),
             l("Members verified", "`{verified}`"),
         ],
         fields: none(),

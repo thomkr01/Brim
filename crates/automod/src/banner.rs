@@ -185,8 +185,9 @@ pub fn draw(picture: char, title: &str, items: &[(String, String)]) -> Option<Ve
         } else {
             let row = (h - 72.0 - 24.0) / count;
             let by = top + i * row;
-            text(&mut img, number, left, by + 56.0, 58.0, w - 72.0, number_c);
-            text(&mut img, what, left, by + 56.0 + 30.0, 24.0, w - 72.0, text_c);
+            let np = (row * 0.62).min(58.0);
+            text(&mut img, number, left, by + np, np, w - 72.0, number_c);
+            text(&mut img, what, left, by + np + (row * 0.3).min(30.0), 24.0, w - 72.0, text_c);
         }
     }
     let mut png = Vec::new();
@@ -222,6 +223,7 @@ mod tests {
         let items = vec![
             ("12,345".to_string(), "raid accounts stopped".to_string()),
             ("678".to_string(), "spam messages removed".to_string()),
+            ("40".to_string(), "links blocked".to_string()),
             ("9".to_string(), "members verified".to_string()),
         ];
         for p in ['a', 'b', 'c'] {

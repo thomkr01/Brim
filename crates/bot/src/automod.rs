@@ -484,6 +484,14 @@ async fn check_message(
     if !triggered {
         return Ok(());
     }
+    // Counted for the Statistics: a message Brim's own link filters stopped.
+    if breakdown
+        .parts
+        .iter()
+        .any(|(n, _)| ["invites", "malicious", "nsfw", "links_blacklist"].contains(n))
+    {
+        brim_core::stats::spawn(&app.pool, gid.get() as i64, "link_blocked", "automod", 1, None);
+    }
     if click {
         // Nobody wrote it whom a strike could reach: delete and log only.
         crate::http_err::best_effort(

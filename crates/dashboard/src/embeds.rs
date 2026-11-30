@@ -173,6 +173,9 @@ fn action_ok(a: &str) -> bool {
     let number = |id: &str| (1..=18).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit());
     a == "rules"
         || a == "answer"
+        || a.strip_prefix("info:").is_some_and(|k| {
+            brim_core::msgaction::INFO.iter().any(|i| i.0 == k)
+        })
         || a.strip_prefix("ticket:").is_some_and(|id| {
             (1..=32).contains(&id.len())
                 && id
@@ -208,7 +211,7 @@ fn action_id(a: &str, key: &str, row: usize, button: usize) -> String {
         format!("gw:p:{}", tail("giveaway_plan:"))
     } else if a.starts_with("giveaway:") {
         format!("gw:e:{}", tail("giveaway:"))
-    } else if a == "answer" {
+    } else if a == "answer" || a.starts_with("info:") {
         format!("mb:{key}:{row}:b{button}")
     } else {
         brim_logging::embed::VERIFY_ACCEPT.into()
@@ -309,7 +312,7 @@ fn components_ok(m: &Value) -> Result<(), String> {
                     || !a.as_str().is_some_and(action_ok)
                 {
                     return Err(format!(
-                        "button row {n}: a ready-made button is type 2 with style 1 to 4, no link, and an action: rules, answer, ticket:, form:, giveaway: or giveaway_plan: plus an id"
+                        "button row {n}: a ready-made button is type 2 with style 1 to 4, no link, and an action: rules, answer, info:, ticket:, form:, giveaway: or giveaway_plan: plus an id"
                     ));
                 }
                 let (answer, from) = (o.get("answer"), o.get("answer_from"));
@@ -2494,6 +2497,7 @@ mod tests {
             btn("form:12"),
             btn("giveaway:7"),
             btn("giveaway_plan:3"),
+            btn("info:banner"),
             answer.clone(),
         ] {
             assert!(limits(&row(good.clone())).is_ok(), "{good}");
@@ -2502,6 +2506,8 @@ mod tests {
         for bad in [
             btn("form:"),
             btn("form:x"),
+            btn("info:"),
+            btn("info:security"),
             btn("giveaway:1:2"),
             btn("giveaway_plan:-1"),
             btn("giveaway:1234567890123456789"),

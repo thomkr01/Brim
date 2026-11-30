@@ -1228,6 +1228,7 @@ fn pop_body(
                     "" => "A click opens the link.",
                     "rules" => "A click gives the member the verification roles. A member who must solve a captcha is sent to the Verify button instead, and a quarantined member stays quarantined.",
                     "answer" => "A click gives the member a reply that only they can see. It does not work in a DM copy.",
+                    a if a.starts_with("info:") => "A click shows this info to the member who pressed, in a reply only they can see. It shows only that member's own data. Which kinds are on, the period and the banner picture are set in Advanced settings on Miscellaneous. It does not work in a DM copy.",
                     a if a.starts_with("form:") => "A click opens the form, with the same checks as the form's own panel. It does not work in a DM copy.",
                     a if a.starts_with("giveaway_plan:") => "A click enters the round of this repeating giveaway that runs now, with the same entry rules. With no round running, the member is told when the next one starts. It does not work in a DM copy.",
                     a if a.starts_with("giveaway:") => "A click enters this giveaway, with the same entry rules, also from another channel. It does not work in a DM copy.",
@@ -2094,6 +2095,13 @@ pub fn Embeds(
         }
         let mut list = vec![("answer".to_string(), "Private answer".to_string())];
         list.extend(ready_buttons(&c["config"]));
+        // Show info: the kinds the server has not turned off in Advanced.
+        let on = c["config"]["misc"]["info_kinds"].as_array().cloned();
+        for (k, n) in [("about", "About Brim"), ("server", "Server info"), ("me", "My info"), ("numbers", "Protection numbers"), ("banner", "Protection banner"), ("commands", "Commands I can use"), ("ping", "Bot ping and uptime")] {
+            if on.as_ref().is_none_or(|l| l.iter().any(|x| x == n)) {
+                list.push((format!("info:{k}"), format!("Show info: {n}")));
+            }
+        }
         parts.ready.set(list.clone());
         let Ok(t) = api(
             "GET",
