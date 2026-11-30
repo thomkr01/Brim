@@ -202,75 +202,77 @@ pub fn Grouped(
         } else {
             to - n + 1
         };
-        spawn_local(async move {
-            let body = json!({"categories": ids, "messages": order});
-            match api("POST", &format!("{}/order", base()), Some(body)).await {
-                Ok(_) => {
-                    // The page takes the new order itself (no reload), then puts focus back on the moved row.
-                    let pos = |id: &str| order.iter().position(|m| m.0 == id);
-                    rows.update(|r| {
-                        for m in r.iter_mut() {
-                            let id = m["id"].as_i64().unwrap_or(0).to_string();
-                            if let Some(p) = pos(&id) {
-                                m["category"] = if order[p].1.is_empty() {
-                                    Value::Null
-                                } else {
-                                    json!(order[p].1)
-                                };
-                                m["position"] = json!(p + 1);
-                            }
-                        }
-                        r.sort_by_key(|m| {
-                            pos(&m["id"].as_i64().unwrap_or(0).to_string()).unwrap_or(usize::MAX)
-                        });
-                    });
-                    cats.update(|c| {
-                        for x in c.iter_mut() {
-                            x["position"] = json!(ids
-                                .iter()
-                                .position(|i| x["id"] == i.as_str())
-                                .map_or(0, |p| p + 1));
-                        }
-                        c.sort_by_key(|x| x["position"].as_u64().unwrap_or(u64::MAX));
-                    });
-                    if from < n {
-                        // The category the row went to opens, so the row stays in view.
-                        let c = &order[new_i].1;
-                        opened.update(|o| {
-                            o.insert(if c.is_empty() {
-                                "-".to_string()
-                            } else {
-                                c.clone()
-                            });
-                        });
+        let sent = json!({"categories": ids, "messages": order});
+        // The page takes the new order at once (no reload, so the rows do not wait for the server), then puts
+        // focus back on the moved row. If the server refuses, the lists are loaded again.
+        {
+            // The page takes the new order itself (no reload), then puts focus back on the moved row.
+            let pos = |id: &str| order.iter().position(|m| m.0 == id);
+            rows.update(|r| {
+                for m in r.iter_mut() {
+                    let id = m["id"].as_i64().unwrap_or(0).to_string();
+                    if let Some(p) = pos(&id) {
+                        m["category"] = if order[p].1.is_empty() {
+                            Value::Null
+                        } else {
+                            json!(order[p].1)
+                        };
+                        m["position"] = json!(p + 1);
                     }
-                    said.set(format!("Moved to place {at}."));
-                    // Its place on the page now (grouped by category), for the focus.
-                    let shown_i = match &who {
-                        Some(w) if from < n => rows
-                            .with_untracked(|r| cats.with_untracked(|c| flat(r, c)))
-                            .iter()
-                            .position(|m| &m.0 == w),
-                        _ => Some(to),
-                    };
-                    let Some(new_i) = shown_i else { return };
-                    set_timeout(
-                        move || {
-                            let sel = format!(
-                                ".msort[data-i=\"{new_i}\"], .mcathead[data-i=\"{new_i}\"] button"
-                            );
-                            if let Some(el) = document().query_selector(&sel).ok().flatten() {
-                                let _ =
-                                    wasm_bindgen::JsCast::unchecked_into::<web_sys::HtmlElement>(
-                                        el,
-                                    )
-                                    .focus();
-                            }
-                        },
-                        std::time::Duration::ZERO,
-                    );
                 }
-                Err(e) => msg.err(e),
+                r.sort_by_key(|m| {
+                    pos(&m["id"].as_i64().unwrap_or(0).to_string()).unwrap_or(usize::MAX)
+                });
+            });
+            cats.update(|c| {
+                for x in c.iter_mut() {
+                    x["position"] = json!(ids
+                        .iter()
+                        .position(|i| x["id"] == i.as_str())
+                        .map_or(0, |p| p + 1));
+                }
+                c.sort_by_key(|x| x["position"].as_u64().unwrap_or(u64::MAX));
+            });
+            if from < n {
+                // The category the row went to opens, so the row stays in view.
+                let c = &order[new_i].1;
+                opened.update(|o| {
+                    o.insert(if c.is_empty() {
+                        "-".to_string()
+                    } else {
+                        c.clone()
+                    });
+                });
+            }
+            said.set(format!("Moved to place {at}."));
+            // Its place on the page now (grouped by category), for the focus.
+            let shown_i = match &who {
+                Some(w) if from < n => rows
+                    .with_untracked(|r| cats.with_untracked(|c| flat(r, c)))
+                    .iter()
+                    .position(|m| &m.0 == w),
+                _ => Some(to),
+            };
+            if let Some(new_i) = shown_i {
+                set_timeout(
+                    move || {
+                        let sel = format!(
+                            ".msort[data-i=\"{new_i}\"], .mcathead[data-i=\"{new_i}\"] button"
+                        );
+                        if let Some(el) = document().query_selector(&sel).ok().flatten() {
+                            let _ =
+                                wasm_bindgen::JsCast::unchecked_into::<web_sys::HtmlElement>(el)
+                                    .focus();
+                        }
+                    },
+                    std::time::Duration::ZERO,
+                );
+            }
+        }
+        spawn_local(async move {
+            if let Err(e) = api("POST", &format!("{}/order", base()), Some(sent)).await {
+                msg.err(e);
+                changed.run(());
             }
         });
     };
@@ -333,8 +335,9 @@ pub fn Grouped(
                     .contains(&needle)
         };
         let line = move |i: usize, m: Value| {
+            let key = format!("m{}", m["id"]);
             view! {
-                <div class="msort" data-i=i.to_string()
+                <div class="msort" data-i=i.to_string() data-key=key
                     on:pointerdown=move |e| { if let Some(r) = mouse_row(&e) { sorter.down(&e, &r, 6) } }
                     on:pointermove=move |e| sorter.moved(&e)
                     on:pointerup=move |_| sorter.up()
@@ -387,7 +390,7 @@ pub fn Grouped(
             let (id2, name2, id3, name3) = (id.clone(), name.clone(), id.clone(), name.clone());
             Some(view! {
                 <div class="hubarea mcat">
-                    <div class="mcathead" data-i=head_i.unwrap_or(n + ncats).to_string()
+                    <div class="mcathead" data-i=head_i.unwrap_or(n + ncats).to_string() data-key=format!("c{}", head_i.unwrap_or(n + ncats))
                         data-b=move || head_i.map(|_| if open() { count } else { 0 }.to_string())
                         on:pointerdown=move |e| { if let (Some(r), Some(_)) = (mouse_row(&e), head_i) { sorter.down(&e, &r, 6) } }
                         on:pointermove=move |e| sorter.moved(&e)

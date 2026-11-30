@@ -1749,17 +1749,42 @@ impl Sorter {
         let moved = run.plan.as_ref().filter(|p| !p.stay).cloned();
         let slot = moved.as_ref().map_or(0.0, |p| p.top - run.geo[run.d].top);
         for el in &run.els[run.d..=run.d + run.u] {
-            let _ = el
-                .style()
-                .set_property("transition", "translate 150ms var(--ease)");
+            // It glides into its place and shrinks to its size in the same 150 ms.
+            let _ = el.style().set_property(
+                "transition",
+                "translate 150ms var(--ease), scale 150ms var(--ease), box-shadow 150ms var(--ease)",
+            );
             let _ = el.style().set_property("translate", &px(slot));
+        }
+        let _ = run.els[run.d].class_list().remove_1("moving");
+        // The line fades out while the row glides in.
+        for el in &run.els {
+            let _ = el.class_list().remove_2("above", "below");
         }
         let drop = self.drop;
         set_timeout(
             move || {
-                Self::reset(&run);
-                if let Some(p) = moved {
-                    drop.run(p.landing)
+                // Rows with `data-key` glide from where they stand to where the new page puts them, so a
+                // layout that differs a little from the plan (an empty list's hint goes) does not jump.
+                let scroll = window().scroll_y().unwrap_or(0.0);
+                let seen: Vec<(String, f64)> = run
+                    .els
+                    .iter()
+                    .filter_map(|el| {
+                        Some((
+                            el.get_attribute("data-key")?,
+                            el.get_bounding_client_rect().top() + scroll,
+                        ))
+                    })
+                    .collect();
+                // The rows stay as they are until the page draws the new order (it may wait for the
+                // server), so nothing snaps back in between.
+                match moved {
+                    Some(p) => {
+                        drop.run(p.landing);
+                        hold(run, seen);
+                    }
+                    None => Self::reset(&run),
                 }
             },
             Duration::from_millis(150),
@@ -1771,6 +1796,78 @@ impl Sorter {
             Self::reset(&run);
         }
     }
+}
+
+/// Waits (up to about 0.8 s) for the page to draw the new order, and settles the rows in the same task, before
+/// anything is painted; if the page never does, the rows go back to their own places.
+fn hold(run: Run, seen: Vec<(String, f64)>) {
+    use wasm_bindgen::{closure::Closure, JsCast};
+    let run = std::rc::Rc::new(run);
+    let seen = std::rc::Rc::new(seen);
+    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (r2, s2, d2) = (run.clone(), seen.clone(), done.clone());
+    let cb = Closure::<dyn FnMut(js_sys::Array, web_sys::MutationObserver)>::new(move |_: js_sys::Array, obs: web_sys::MutationObserver| {
+        obs.disconnect();
+        if !d2.replace(true) {
+            Sorter::reset(&r2);
+            settle(&s2);
+        }
+    });
+    let Ok(obs) = web_sys::MutationObserver::new(cb.as_ref().unchecked_ref()) else { return Sorter::reset(&run) };
+    cb.forget();
+    let Some(body) = document().body() else { return Sorter::reset(&run) };
+    let opts = web_sys::MutationObserverInit::new();
+    opts.set_child_list(true);
+    opts.set_subtree(true);
+    let _ = obs.observe_with_options(&body, &opts);
+    set_timeout(
+        move || {
+            obs.disconnect();
+            if !done.replace(true) {
+                Sorter::reset(&run);
+            }
+        },
+        Duration::from_millis(800),
+    );
+}
+
+/// Moves each row of `seen` (key, top before) from its old place to its new one in 150 ms.
+fn settle(seen: &[(String, f64)]) {
+    use wasm_bindgen::JsCast;
+    let mut moved = Vec::new();
+    for (key, was) in seen {
+        let Some(el) = document()
+            .query_selector(&format!("[data-key=\"{key}\"]"))
+            .ok()
+            .flatten()
+            .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+        else {
+            continue;
+        };
+        let by = was - (el.get_bounding_client_rect().top() + window().scroll_y().unwrap_or(0.0));
+        if by.abs() > 0.5 {
+            let _ = el.style().set_property("translate", &px(by));
+            moved.push(el);
+        }
+    }
+    if moved.is_empty() {
+        return;
+    }
+    request_animation_frame(move || {
+        for el in moved {
+            let _ = el
+                .style()
+                .set_property("transition", "translate 150ms var(--ease)");
+            let _ = el.style().set_property("translate", "0 0");
+            set_timeout(
+                move || {
+                    let _ = el.style().remove_property("translate");
+                    let _ = el.style().remove_property("transition");
+                },
+                Duration::from_millis(170),
+            );
+        }
+    });
 }
 
 fn px(dy: f64) -> String {
