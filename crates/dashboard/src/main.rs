@@ -20,6 +20,7 @@ mod layout;
 mod lockdown;
 mod mcp;
 mod msgcats;
+mod msgdead;
 mod msghooks;
 mod msgrules;
 mod msgsticky;

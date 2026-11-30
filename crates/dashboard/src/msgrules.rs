@@ -441,6 +441,7 @@ pub(crate) async fn runner(st: AppState) {
             crate::msgsticky::repost_one(&st).await,
             crate::msgtags::run_one(&st).await,
             crate::giveaway_plans::run_one(&st).await,
+            crate::msgdead::sweep_one(&st).await,
         ] {
             match r {
                 // More may be due: go on at once.

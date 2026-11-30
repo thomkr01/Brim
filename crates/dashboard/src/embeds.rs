@@ -721,7 +721,7 @@ fn server_buttons_out(body: &mut Value) {
 /// each menu given the `custom_id` the bot answers (`mb:<message>:<copy>:<row>`, `key` being
 /// `<message>:<copy>`; option values are indexes).
 /// `components` is always sent, so an edit in place also removes buttons taken off.
-fn discord_body(m: &Value, key: &str, ctx: &msgvars::Ctx) -> Value {
+pub(crate) fn discord_body(m: &Value, key: &str, ctx: &msgvars::Ctx) -> Value {
     let now = chrono::DateTime::from_timestamp(ctx.now, 0).unwrap_or_else(chrono::Utc::now);
     // Filled text is cut to Discord's limit, since a long value must never stop a send.
     // `plain`: a part Discord shows without markdown, where an escaping backslash would show.

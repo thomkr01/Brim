@@ -1014,6 +1014,8 @@ pub fn steps(id: &str) -> Vec<String> {
         "log_channel_public"
     } else if id.starts_with("message_webhook_gone_") {
         "message_webhook_gone"
+    } else if id.starts_with("message_dead_button_") {
+        "message_dead_button"
     } else if id.starts_with("feed_broken_") {
         "feed_broken"
     } else {
@@ -1060,6 +1062,11 @@ pub fn steps(id: &str) -> Vec<String> {
             "Open the message (the link here opens its Send tab).",
             "In its Sent log, click Send again here (or pick a new channel if that one was deleted, then Send).",
             "In Discord, delete the old copy (it can no longer be edited).",
+        ],
+        "message_dead_button" => &[
+            "Open the message (the link here).",
+            "Click the button named here and pick another thing for it to do, or remove it.",
+            "Click Save, then Edit message on its copies, or send it again.",
         ],
         "feed_broken" => &[
             "Fix the cause named here: give Brim Manage Webhooks in that channel, pick another channel, or correct the feed address.",

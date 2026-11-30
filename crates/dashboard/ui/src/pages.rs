@@ -863,6 +863,10 @@ pub fn Score(guild: String) -> impl IntoView {
                 "#/{g}/embeds/{}",
                 &i["message_webhook_gone_".len()..]
             ))),
+            i if i.starts_with("message_dead_button_") => Some(Some(format!(
+                "#/{g}/embeds/{}",
+                &i["message_dead_button_".len()..]
+            ))),
             i if i.starts_with("feed_broken_") => Some(Some(format!("#/{g}/feeds"))),
             "sections_unread" => Some(None),
             i if i.starts_with("automod_paused") => Some(Some(format!("#/{g}/discord_automod"))),

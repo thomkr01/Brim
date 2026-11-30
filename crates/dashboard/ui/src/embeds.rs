@@ -805,6 +805,17 @@ fn open_link(url: String) {
 }
 
 /// The ready-made buttons a server's config offers: (action, what it does).
+/// What a saved button points at when the server no longer has it, or `None` for a kind that may
+/// only be turned off (a ticket type, the rules).
+fn gone_text(action: &str) -> Option<&'static str> {
+    match action.split_once(':')?.0 {
+        "form" => Some("This form does not exist."),
+        "giveaway" => Some("This giveaway is not running or does not exist."),
+        "giveaway_plan" => Some("This repeating giveaway does not exist."),
+        _ => None,
+    }
+}
+
 fn ready_buttons(config: &Value) -> Vec<(String, String)> {
     let tickets = &config["tickets"];
     let mut list: Vec<(String, String)> = tickets["panels"]
@@ -1197,9 +1208,10 @@ fn pop_body(
                     <option value="" prop:selected=move || action().is_empty()>"Opens a link"</option>
                     {move || { let now = action(); let mut list = parts.ready.get();
                         // A choice the server no longer offers stays visible, so the popup shows what is saved.
-                        if !now.is_empty() && !list.iter().any(|(k, _)| *k == now) { list.push((now.clone(), "The saved choice (not offered right now)".into())) }
+                        if !now.is_empty() && !list.iter().any(|(k, _)| *k == now) { list.push((now.clone(), if parts.known.get() { gone_text(&now).unwrap_or("The saved choice (not offered right now)") } else { "The saved choice (not offered right now)" }.into())) }
                         list.into_iter().map(|(k, n)| { let sel = k == now; view! { <option value=k selected=sel>{n}</option> } }).collect_view() }}
                 </select></div>
+                {move || { let now = action(); (parts.known.get() && !parts.ready.get().iter().any(|(k, _)| *k == now)).then(|| gone_text(&now)).flatten().map(|t| view! { <p class="err small">{t}" Brim greys the button out on copies sent in the last 30 days. Pick another thing for it to do, or remove it."</p> }) }}
                 <div class="row"><label>"Label"</label><input maxlength="80" aria-label="button label" class:need=move || get("label")().trim().is_empty()
                     prop:value=get("label") on:input=move |e| { let v = event_target_value(&e); cur.update(|c| put(c, &ptr("label"), v)) } /></div>
                 <Show when=move || action().is_empty()>
@@ -2114,6 +2126,7 @@ pub fn Embeds(
             );
         }
         parts.ready.set(list);
+        parts.known.set(true);
         parts
             .saved
             .set(names("messages").into_iter().map(|(i, n)| (i.to_string(), n)).collect());
