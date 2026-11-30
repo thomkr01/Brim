@@ -1495,7 +1495,8 @@ pub fn Grip(
     // The row lifts on the first move, so a plain tap does not flash it.
     on:pointermove=move |e| if armed.get_value() { drag.set(Some(i)); over.set(row_at(e.client_x(), e.client_y())) }
     on:pointerup=move |_| { if armed.get_value() && drag.get_untracked() == Some(i) { if let Some(to) = over.get_untracked() { drop.run((i, to)) } } end() }
-    on:pointercancel=move |_| end()>
+    // A mouse drag is native: the browser cancels the pointer when it starts, which must not end the drag.
+    on:pointercancel=move |e| if e.pointer_type() != "mouse" { end() }>
     {crate::icons::icon("menu")}</span> }
 }
 

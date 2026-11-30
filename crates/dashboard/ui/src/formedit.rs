@@ -538,6 +538,9 @@ fn Questions(d: RwSignal<Value>, guild: String, limits: Signal<Value>) -> impl I
     let to_add = RwSignal::new("short");
     let pickers = move || d.with(|v| qs(v).iter().any(|q| is_picker(&s(&q["kind"]))));
     let reorder = move |(from, to): (usize, usize)| {
+        if from != to {
+            fresh.set(d.with_untracked(|v| s(&v["body"]["questions"][from]["id"])));
+        }
         d.update(|v| {
             if let Some(a) = v["body"]["questions"]
                 .as_array_mut()
@@ -598,7 +601,9 @@ fn Questions(d: RwSignal<Value>, guild: String, limits: Signal<Value>) -> impl I
     });
     view! {
         <div class="fsplit">
-            <div class="fside">
+            <div class="fside"
+                on:dragover=move |e| { if drag.get_untracked().is_some() { e.prevent_default() } }
+                on:drop=move |e| { e.prevent_default(); if let (Some(f), Some(to)) = (drag.get_untracked(), over.get_untracked()) { reorder((f, to)) } drag.set(None); over.set(None) }>
                 <div class="card">
                     <h2>"Ways to answer"</h2>
                     <div class="chipset" role="group" aria-label="ways to answer">
@@ -701,6 +706,7 @@ fn QRow(
     let is_open = Signal::derive(move || open.get() == id.get_value());
     let appear = fresh.get_untracked() == id.get_value();
     let remove = move || {
+        fresh.set(String::new());
         d.update(|v| {
             if let Some(p) = qpos(v, &id.get_value()) {
                 if let Some(a) = v["body"]["questions"].as_array_mut() {
@@ -710,6 +716,7 @@ fn QRow(
         });
     };
     let duplicate = move || {
+        fresh.set(String::new());
         d.update(|v| {
             if let Some(p) = qpos(v, &id.get_value()) {
                 let mut c = v["body"]["questions"][p].clone();
@@ -747,7 +754,7 @@ fn QRow(
         }
     };
     view! {
-        <div class="card fq" role="listitem" aria-describedby="fq-hint" data-i=i.to_string()
+        <div class="card fq" class:landed=appear role="listitem" aria-describedby="fq-hint" data-i=i.to_string()
             draggable=move || armed.get().to_string()
             on:mousedown=move |e| armed.set(on_grip(&e)) on:mouseup=move |_| armed.set(false)
             on:dragstart=move |e| { if let Some(dt) = e.data_transfer() { let _ = dt.set_data("text/plain", ""); } drag.set(Some(i)) }
@@ -859,12 +866,19 @@ fn Options(d: RwSignal<Value>, id: String, limits: Signal<Value>) -> impl IntoVi
             }
         })
     });
+    let landed = RwSignal::new(None::<usize>);
+    let reorder = Callback::new(move |(from, to): (usize, usize)| {
+        landed.set(Some(to));
+        reorder.run((from, to));
+    });
     view! {
-        <div class="opts">
+        <div class="opts"
+            on:dragover=move |e| { if drag.get_untracked().is_some() { e.prevent_default() } }
+            on:drop=move |e| { e.prevent_default(); if let (Some(f), Some(to)) = (drag.get_untracked(), over.get_untracked()) { reorder.run((f, to)) } drag.set(None); over.set(None) }>
             {move || { let n = opts().len(); (0..n).map(|i| { let armed = RwSignal::new(false); view! {
-                <div class="row fo" data-i=i.to_string() draggable=move || armed.get().to_string()
+                <div class="row fo" class:landed=move || landed.get() == Some(i) data-i=i.to_string() draggable=move || armed.get().to_string()
                     on:mousedown=move |e| { e.stop_propagation(); armed.set(on_grip(&e)) } on:mouseup=move |_| armed.set(false)
-                    on:dragstart=move |e| { e.stop_propagation(); if let Some(dt) = e.data_transfer() { let _ = dt.set_data("text/plain", ""); } drag.set(Some(i)) }
+                    on:dragstart=move |e| { e.stop_propagation(); if let Some(dt) = e.data_transfer() { let _ = dt.set_data("text/plain", ""); } landed.set(None); drag.set(Some(i)) }
                     on:dragend=move |e| { e.stop_propagation(); armed.set(false); drag.set(None); over.set(None) }
                     class:moving=move || drag.get() == Some(i) class:above=move || over.get() == Some(i) && drag.get().is_some_and(|x| x > i) class:below=move || over.get() == Some(i) && drag.get().is_some_and(|x| x < i)
                     on:dragover=move |e| { if drag.get_untracked().is_some() { e.prevent_default(); over.set(Some(i)) } }

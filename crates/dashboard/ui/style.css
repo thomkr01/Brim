@@ -984,6 +984,7 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 .fq .fqh { margin:0; } .fq { --grip:24px; } @media (pointer:coarse) { .fq { --grip:40px; } } .fq .fqc { margin:var(--space-4) 0 0 calc(var(--grip) + 8px); } .fq .fqt { flex:1 1 calc(var(--space-48) * 2); overflow-wrap:break-word; } .fq .fqb { padding-top:var(--space-8); } .fq .fqb input:not([type=checkbox]), .fq .fqb select { flex:1 1 calc(var(--space-48) * 2); min-width:0; } .fq .fo input { flex:1 1 calc(var(--space-48) * 2); min-width:0; }
 .fq, .fo { position:relative; } .fq.moving, .fo.moving { opacity:.6; } .fq, .fo { transition:opacity var(--dur-fast) var(--ease), box-shadow var(--dur) var(--ease); }
 /* The drop line sits in the gap between two boxes and fades in (no move). */
+.fq.landed, .fo.landed { animation:settle var(--dur-fast) var(--ease); } @keyframes settle { from { opacity:.6; } }
 .fq::after, .fo::after { content:""; position:absolute; left:0; right:0; height:3px; border-radius:2px; background:var(--primary); opacity:0; pointer-events:none; transition:opacity var(--dur-fast) var(--ease); }
 .fq.above::after, .fq.below::after, .fo.above::after, .fo.below::after { opacity:1; }
 .fq.above::after { top:calc(var(--space-24) / -2 - 1.5px); } .fq.below::after { bottom:calc(var(--space-24) / -2 - 1.5px); } .fo.above::after { top:-5.5px; } .fo.below::after { bottom:-5.5px; }
