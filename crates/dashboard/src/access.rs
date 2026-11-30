@@ -28,8 +28,6 @@ pub fn write_bar(section: &str) -> (Level, bool) {
         // A module switch turns off verification, join checks or event logs at once: Owners,
         // Extra Owners and Trusted Admins, with the 2FA step-up.
         "modules" => (Level::Admin, true),
-        // Reaction roles give roles to members: Trusted Admins and above, no permit of its own.
-        "reaction_roles" => (Level::Admin, false),
         s if SENSITIVE.contains(&s) => (Level::Admin, true),
         _ => (Level::Editor, false),
     }
