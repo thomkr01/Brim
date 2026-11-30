@@ -1121,7 +1121,7 @@ async fn enter_plan(app: &App, i: &Interaction, plan: i64) -> Result<Answer> {
             } else {
                 "in a moment".into()
             };
-            Answer::Text(line(app, gid, "reply.giveaway.plan_next", &[("when", &when)]).await)
+            Answer::Text(line(app, gid, "reply.giveaway.plan_next", &[("ends", &when)]).await)
         }
         Round::Over => Answer::Text(line(app, gid, "reply.giveaway.plan_over", &[]).await),
         Round::Gone => Answer::Text(line(app, gid, "reply.giveaway.gone", &[]).await),

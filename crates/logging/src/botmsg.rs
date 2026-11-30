@@ -4769,7 +4769,7 @@ fn giveaways(out: &mut Vec<Def>) {
         ("reply.giveaway.time", "end time moved", &["id", "ends"], "Giveaway `#{id}` now ends {ends}."),
         ("reply.giveaway.off", "giveaways are off", &[], "Giveaways are off on this server."),
         ("reply.giveaway.gone", "giveaway does not exist", &[], "This giveaway does not exist any more."),
-        ("reply.giveaway.plan_next", "no round running", &["when"], "No round of this giveaway runs now. The next one starts {when}."),
+        ("reply.giveaway.plan_next", "no round running", &["ends"], "No round of this giveaway runs now. The next one starts {ends}."),
         ("reply.giveaway.plan_over", "series ended", &[], "This giveaway series has ended."),
         ("reply.giveaway.confirm", "confirm question", &["action", "id", "prize"], "{action} giveaway `#{id}` (**{prize}**)? Press Yes to go on."),
         ("reply.giveaway.stale", "question out of date", &[], "This question is out of date: the giveaway changed since. Run the command again."),
