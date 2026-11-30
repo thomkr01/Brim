@@ -986,9 +986,9 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 /* The row that is dragged: a layer on its own shape, a little bigger, above the others. */
 .fq.moving, .fo.moving, .srow.moving { scale:1.02; box-shadow:var(--ol-pick), var(--lift); }
 /* The drop line sits in the gap between two boxes and fades in (no move). */
-.fq::after, .fo::after { content:""; position:absolute; left:0; right:0; height:3px; border-radius:2px; background:var(--primary); opacity:0; pointer-events:none; transition:opacity var(--dur-fast) var(--ease); }
+.fq::after, .fo::after { content:""; position:absolute; left:0; right:0; height:var(--space-4); border-radius:var(--radius-row); background:var(--primary); opacity:0; pointer-events:none; transition:opacity var(--dur-fast) var(--ease); }
 .fq.above::after, .fq.below::after, .fo.above::after, .fo.below::after { opacity:1; }
-.fq.above::after { top:calc(var(--space-24) / -2 - 1.5px); } .fq.below::after { bottom:calc(var(--space-24) / -2 - 1.5px); } .fo.above::after { top:-5.5px; } .fo.below::after { bottom:-5.5px; }
+.fq.above::after { top:calc(var(--space-12) * -1 - var(--space-4) / 2); } .fq.below::after { bottom:calc(var(--space-12) * -1 - var(--space-4) / 2); } .fo.above::after { top:calc(var(--space-4) * -1 - var(--space-4) / 2); } .fo.below::after { bottom:calc(var(--space-4) * -1 - var(--space-4) / 2); }
 .fprev { pointer-events:none; } .fprev textarea { min-height:0; } .fprev .fqw { margin:var(--space-12) 0; } .fprev label { display:block; font-weight:600; } .fprev label.opt { display:flex; gap:var(--space-8); align-items:center; font-weight:400; } .fprev input:not([type=radio]):not([type=checkbox]), .fprev textarea, .fprev select { width:100%; }
 .fmodal { background:#313338; color:#dbdee1; border-radius:var(--radius-row); padding:var(--space-16); margin-top:var(--space-8); } .fmodal .muted { color:#949ba4; }
 .fqw .ans { margin:var(--space-4) 0 var(--space-12); white-space:pre-wrap; overflow-wrap:anywhere; }
