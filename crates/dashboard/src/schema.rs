@@ -1573,6 +1573,18 @@ pub fn schema() -> Vec<Value> {
                 ti(dv(fg("Limits", "max_running", "int"), 25), "Running giveaways at once"),
             ],
         ),
+        (
+            "voice",
+            "Temporary voice channels",
+            vec![
+                hp(
+                    dv(ti(fg("General", "enabled", "bool"), "Use temporary voice channels"), false),
+                    "A member joins a create channel and gets a private voice channel of their own, with a panel to rename, lock, hide and invite. The channel goes when it is empty. Turning this on makes a Voice category and one create channel.",
+                ),
+                fg("General", "creators", "creators"),
+                ti(dv(fg("Advanced", "max_open", "int"), 50), "Open temporary channels at once"),
+            ],
+        ),
         ("panic", "Panic mode", panic),
         ("backups", "Backups", backups),
         ("appeals", "Appeals", appeals),
@@ -1788,6 +1800,10 @@ pub fn ids(section: &str, v: &Value) -> (Vec<String>, Vec<String>) {
                 "channel" | "channels" | "category" | "categories" => flat(at, &mut ch),
                 "role" | "roles" => flat(at, &mut ro),
                 "customs" => items().for_each(|c| flat(&c["channel"], &mut ch)),
+                "creators" => items().for_each(|c| {
+                    flat(&c["channel"], &mut ch);
+                    flat(&c["category"], &mut ch)
+                }),
                 "panels" => items().for_each(|p| {
                     flat(&p["category"], &mut ch);
                     flat(&p["ping_roles"], &mut ro)
@@ -1932,6 +1948,7 @@ mod tests {
             "form" => json!([{"label": "x"}]),
             "panels" => json!([{"id": "help", "name": "Help", "fields": [{"label": "x"}]}]),
             "customs" => json!([{"events": [fd["options"][0]], "channel": "1"}]),
+            "creators" => json!([{"channel": "1"}]),
             "route_pick" => json!({fd["options"][0]["key"].as_str().unwrap(): "1"}),
             "warn_actions" => json!([{"points": 5, "action": "timeout", "secs": 60}]),
             "snippets" => json!([{"name": "x", "content": "y"}]),

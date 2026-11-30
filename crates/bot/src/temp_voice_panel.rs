@@ -44,15 +44,15 @@ static RENAMED: LazyLock<Mutex<HashMap<u64, Vec<i64>>>> = LazyLock::new(Default:
 pub(crate) fn made_log(owner: u64, channel: u64, name: &str) -> Log {
     Log::new("Temporary Channel Made", ORANGE)
         .entry("log.voice.temporary_channel_made")
-        .user_fact("Owner", "owner", owner)
+        .user_fact("Owner", "channel_owner", owner)
         .fact("Channel", "channel", &brim_logging::embed::channel(channel))
-        .fact("Name", "name", name)
+        .fact("Name", "new_name", name)
 }
 
 pub(crate) fn removed_log(owner: u64) -> Log {
     Log::new("Temporary Channel Removed", ORANGE)
         .entry("log.voice.temporary_channel_removed")
-        .user_fact("Owner", "owner", owner)
+        .user_fact("Owner", "channel_owner", owner)
 }
 
 pub(crate) fn stopped_log(why: &str) -> Log {
@@ -93,7 +93,7 @@ async fn post(
     owner: Id<UserMarker>,
     buttons: bool,
 ) -> Result<()> {
-    let (text, embeds) = rendered(app, gid, key, &[("owner", &format!("<@{owner}>"))]).await;
+    let (text, embeds) = rendered(app, gid, key, &[("channel_owner", &format!("<@{owner}>"))]).await;
     let rows: Vec<Component> = if buttons {
         serde_json::from_value(Value::Array(store::panel_rows()))?
     } else {
@@ -647,4 +647,239 @@ pub(crate) async fn on_channel_update(
     .execute(&app.pool)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::T;
+    use serde_json::json;
+
+    const CREATE: u64 = 5000;
+
+    #[test]
+    fn the_logs_read_as_their_defaults() {
+        use crate::d3_texts_tests::check;
+        check("voice", made_log(6, 7, "Chess night"), true);
+        check("voice", removed_log(6), true);
+        check("voice", stopped_log("the cap is reached"), true);
+        check(
+            "voice",
+            action_log("Temporary Channel Renamed", "log.voice.temporary_channel_renamed", 6, 7, "Chess"),
+            true,
+        );
+        check(
+            "voice",
+            action_log(
+                "Temporary Channel Member Removed",
+                "log.voice.temporary_channel_member_removed",
+                6,
+                7,
+                "<@8>",
+            ),
+            true,
+        );
+    }
+
+    fn first(t: &T) -> u64 {
+        t.base + 1000
+    }
+
+    /// A server with the part on, one open channel owned by `a`, and members a, b, c.
+    async fn setup(t: &T) -> (u64, u64, u64) {
+        let cfg = json!({"voice": {"enabled": true, "creators": [{"channel": CREATE.to_string()}]},
+            "automod": {"enabled": true, "filters": {"words": {"filter": {"enabled": true, "action": "delete"}, "strict": ["darn"]}}}});
+        t.server_config(0, t.owner(), cfg).await;
+        let g = t.g(0).get();
+        let (a, b, c) = (t.base + 101, t.base + 102, t.base + 103);
+        t.set(|m| {
+            m.overwrites.insert(CREATE, vec![]);
+            m.channel_guild.insert(CREATE, g);
+            for u in [a, b, c] {
+                m.members.insert((g, u), vec![]);
+            }
+        });
+        assert!(store::insert(&t.app.pool, g as i64, first(t) as i64, CREATE as i64, a as i64)
+            .await
+            .unwrap());
+        (a, b, c)
+    }
+
+    fn who(t: &T, user: u64) -> Value {
+        json!({"user": {"id": user.to_string(), "username": "u", "discriminator": "0", "avatar": null},
+            "roles": [], "joined_at": "2020-01-01T00:00:00.000000+00:00", "deaf": false, "mute": false,
+            "flags": 0, "permissions": "0", "guild_id": t.g(0).get().to_string()})
+    }
+
+    fn base(t: &T, user: u64, kind: u8, data: Value) -> Interaction {
+        serde_json::from_value(json!({
+            "id": "1", "application_id": "1", "type": kind, "token": "x", "version": 1,
+            "attachment_size_limit": 0, "authorizing_integration_owners": {}, "entitlements": [],
+            "guild_id": t.g(0).get().to_string(),
+            "channel": {"id": first(t).to_string(), "type": 2},
+            "member": who(t, user), "data": data}))
+        .unwrap()
+    }
+
+    fn press(t: &T, user: u64, id: &str, values: &[u64]) -> Interaction {
+        let kind = if values.is_empty() { 2 } else { 5 };
+        let values: Vec<String> = values.iter().map(|v| v.to_string()).collect();
+        base(t, user, 3, json!({"custom_id": format!("tv:{id}"), "component_type": kind, "values": values}))
+    }
+
+    fn typed_in(t: &T, user: u64, id: &str, text: &str) -> Interaction {
+        base(
+            t,
+            user,
+            5,
+            json!({"custom_id": format!("tv:{id}"), "components": [{"type": 18, "id": 1,
+                "component": {"type": 4, "id": 2, "custom_id": "v", "value": text}}]}),
+        )
+    }
+
+    async fn go(t: &T, user: u64, i: Interaction) -> String {
+        let rest = match &i.data {
+            Some(InteractionData::MessageComponent(c)) => c.custom_id.clone(),
+            Some(InteractionData::ModalSubmit(m)) => m.custom_id.clone(),
+            _ => unreachable!(),
+        };
+        let rest = rest.strip_prefix("tv:").unwrap().to_string();
+        let r = route(&t.app, &i, t.g(0), Id::new(first(t)), Id::new(user), &rest)
+            .await
+            .unwrap();
+        serde_json::to_string(&r).unwrap()
+    }
+
+    async fn row(t: &T) -> Row {
+        store::get(&t.app.pool, first(t) as i64).await.unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_or_a_trusted_admin_changes_the_channel() {
+        let Some(t) = T::new(892).await else { return };
+        let (a, b, _) = setup(&t).await;
+        let path = format!("PATCH /channels/{} ", first(&t));
+        // Someone else: refused, nothing changes.
+        let said = go(&t, b, press(&t, b, "unlock", &[])).await;
+        assert!(said.contains("Only the owner"), "{said}");
+        assert!(row(&t).await.locked && t.calls(&path) == 0);
+        // The owner: the channel opens, Brim writes the list of rights once.
+        go(&t, a, press(&t, a, "unlock", &[])).await;
+        assert!(!row(&t).await.locked);
+        assert_eq!(t.calls(&path), 1);
+        go(&t, a, press(&t, a, "lock", &[])).await;
+        assert!(row(&t).await.locked);
+        // A Trusted Admin works on any channel.
+        t.exec("INSERT INTO trusted_admins (guild_id, user_id) VALUES ($1, $1 + 104)").await;
+        let ta = t.base + 104;
+        t.set(|m| {
+            m.members.insert((t.g(0).get(), ta), vec![]);
+        });
+        go(&t, ta, press(&t, ta, "hide", &[])).await;
+        assert!(row(&t).await.hidden);
+        t.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn invite_and_remove_keep_the_cap_and_spare_staff() {
+        let Some(t) = T::new(893).await else { return };
+        let (a, b, c) = setup(&t).await;
+        let ch = first(&t) as i64;
+        go(&t, a, press(&t, a, "pick:invite", &[b])).await;
+        assert_eq!(store::access(&t.app.pool, ch).await.unwrap(), [(b as i64, "invited".to_string())]);
+        // Removing turns the invite into a block and disconnects the member who is inside.
+        t.app.logger.lock().unwrap().voice_update(t.g(0), Id::new(b), Some(Id::new(first(&t))));
+        go(&t, a, press(&t, a, "pick:remove", &[b])).await;
+        assert_eq!(store::access(&t.app.pool, ch).await.unwrap(), [(b as i64, "blocked".to_string())]);
+        assert_eq!(t.calls(&format!("PATCH /guilds/{}/members/{b} ", t.g(0).get())), 1);
+        // A Trusted Admin is never removed.
+        t.exec("INSERT INTO trusted_admins (guild_id, user_id) VALUES ($1, $1 + 103)").await;
+        go(&t, a, press(&t, a, "pick:remove", &[c])).await;
+        assert!(store::access(&t.app.pool, ch).await.unwrap().iter().all(|x| x.0 != c as i64));
+        // The cap of 25 invited and removed members.
+        for i in 0..25 {
+            store::set_access(&t.app.pool, ch, 9_000 + i, "invited").await.unwrap();
+        }
+        let said = go(&t, a, press(&t, a, "pick:invite", &[c])).await;
+        assert!(said.contains("at most 25"), "{said}");
+        assert_eq!(store::access_count(&t.app.pool, ch).await.unwrap(), MAX_ACCESS);
+        t.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn transfer_and_claim_follow_who_is_inside() {
+        let Some(t) = T::new(894).await else { return };
+        let (a, b, c) = setup(&t).await;
+        let ch = Id::new(first(&t));
+        let inside = |u: u64| {
+            t.app.logger.lock().unwrap().voice_update(t.g(0), Id::new(u), Some(ch));
+        };
+        inside(a);
+        inside(b);
+        // Transfer: only to a member inside.
+        let said = go(&t, a, press(&t, a, "pick:transfer", &[c])).await;
+        assert!(said.contains("inside"), "{said}");
+        go(&t, a, press(&t, a, "pick:transfer", &[b])).await;
+        assert_eq!(row(&t).await.owner_id, b as i64);
+        // Claim: refused while the owner is inside, works when the owner has left.
+        let said = go(&t, a, press(&t, a, "claim", &[])).await;
+        assert!(said.contains("owner is inside"), "{said}");
+        t.app.logger.lock().unwrap().voice_update(t.g(0), Id::new(b), None);
+        let said = go(&t, a, press(&t, a, "claim", &[])).await;
+        assert!(said.contains("own the channel now"), "{said}");
+        assert_eq!(row(&t).await.owner_id, a as i64);
+        t.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn a_name_goes_through_the_filters_and_discords_two_in_ten_minutes() {
+        let Some(t) = T::new(895).await else { return };
+        let (a, _, _) = setup(&t).await;
+        let said = go(&t, a, typed_in(&t, a, "name", "darn room")).await;
+        assert!(said.contains("not allowed"), "{said}");
+        assert_eq!(t.calls("\"name\":\"darn room\""), 0, "the name is not used");
+        go(&t, a, typed_in(&t, a, "name", "Chess")).await;
+        go(&t, a, typed_in(&t, a, "name", "Chess night")).await;
+        let said = go(&t, a, typed_in(&t, a, "name", "Third")).await;
+        assert!(said.contains("two name changes"), "{said}");
+        assert_eq!(t.calls(&format!("PATCH /channels/{} ", first(&t))), 2);
+        // The limit: a number from 0 to 99.
+        let said = go(&t, a, typed_in(&t, a, "limit", "100")).await;
+        assert!(said.contains("0 to 99"), "{said}");
+        go(&t, a, typed_in(&t, a, "limit", "4")).await;
+        assert_eq!(t.calls("\"user_limit\":4"), 1);
+        t.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn fifty_owners_pressing_at_once_all_land() {
+        let Some(t) = T::new(896).await else { return };
+        let (a, _, _) = setup(&t).await;
+        let g = t.g(0).get() as i64;
+        let mut owners = vec![(first(&t) as i64, a)];
+        for i in 1..50u64 {
+            let (ch, u) = (first(&t) + i, t.base + 200 + i);
+            t.set(|m| {
+                m.members.insert((g as u64, u), vec![]);
+            });
+            store::insert(&t.app.pool, g, ch as i64, CREATE as i64, u as i64).await.unwrap();
+            owners.push((ch as i64, u));
+        }
+        let mut all = vec![];
+        for (ch, u) in owners.clone() {
+            let (app, gid) = (t.app.clone(), t.g(0));
+            let mut i = press(&t, u, "unlock", &[]);
+            i.channel = serde_json::from_value(json!({"id": ch.to_string(), "type": 2})).ok();
+            all.push(tokio::spawn(async move {
+                route(&app, &i, gid, Id::new(ch as u64), Id::new(u), "unlock").await.unwrap();
+            }));
+        }
+        for h in all {
+            h.await.unwrap();
+        }
+        let open = store::of_guild(&t.app.pool, g).await.unwrap();
+        assert_eq!(open.len(), 50);
+        assert!(open.iter().all(|r| !r.locked), "every change landed once");
+        t.cleanup().await;
+    }
 }

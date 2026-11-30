@@ -573,6 +573,7 @@ pub const SENSITIVE: &[&str] = &[
     "modules",
     // Reaction roles give roles to members: Trusted Admins and above, with the step-up.
     "reaction_roles",
+    "voice",
 ];
 
 #[derive(Clone, Debug, Deserialize)]

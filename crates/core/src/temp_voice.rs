@@ -66,6 +66,31 @@ impl VoiceCfg {
     }
 }
 
+/// Why a saved `voice` section is refused, if it is.
+pub fn check(v: &serde_json::Value) -> Result<(), String> {
+    let Some(list) = v.get("creators").and_then(|c| c.as_array()) else {
+        return Ok(());
+    };
+    if list.len() > MAX_CREATORS {
+        return Err(format!("At most {MAX_CREATORS} create channels."));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for c in list {
+        if let Some(ch) = c.get("channel").and_then(|x| x.as_str()).filter(|x| !x.is_empty()) {
+            if !seen.insert(ch) {
+                return Err("A create channel is in the list twice.".into());
+            }
+        }
+        if c.get("name").and_then(|x| x.as_str()).is_some_and(|n| n.chars().count() > 100) {
+            return Err("A channel name is at most 100 letters.".into());
+        }
+        if c.get("limit").and_then(|x| x.as_u64()).is_some_and(|l| l > 99) {
+            return Err("A channel holds at most 99 members.".into());
+        }
+    }
+    Ok(())
+}
+
 /// A "Join to create" channel and what its channels look like.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]

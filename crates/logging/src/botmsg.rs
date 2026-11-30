@@ -2010,15 +2010,15 @@ fn d3_entries(out: &mut Vec<Def>) {
         (
             "temporary_channel_made",
             "Temporary Channel Made",
-            vec![l("Owner", "{owner}"), l("Channel", "{channel}"), l("Name", "{name}")],
-            &["owner", "channel", "name"][..],
+            vec![l("Owner", "{channel_owner}"), l("Channel", "{channel}"), l("Name", "{new_name}")],
+            &["channel_owner", "channel", "new_name"][..],
             "the owner, the channel and its name",
         ),
         (
             "temporary_channel_removed",
             "Temporary Channel Removed",
-            vec![l("Owner", "{owner}")],
-            &["owner"][..],
+            vec![l("Owner", "{channel_owner}")],
+            &["channel_owner"][..],
             "the owner",
         ),
         (
@@ -2054,7 +2054,7 @@ fn d3_entries(out: &mut Vec<Def>) {
                 lines,
                 fields: vec![],
                 vars,
-                required: &[],
+                required: vars,
                 what,
             },
         );
@@ -4956,22 +4956,22 @@ fn voice(out: &mut Vec<Def>) {
             "**Transfer** gives the channel to a member inside it. **Claim** takes a channel whose owner has left.".into(),
         ],
     );
-    panel["content"] = "{owner}".into();
-    let mut p = def("voice.panel", "Temporary channel panel", g, false, &["owner"], panel);
+    panel["content"] = "{channel_owner}".into();
+    let mut p = def("voice.panel", "Temporary channel panel", g, false, &["channel_owner"], panel);
     p.what = "";
     out.push(p);
     let mut changed = embed(
         "{e:owner} New owner",
         ORANGE,
-        &["{owner} owns this channel now. The panel above has the buttons.".into()],
+        &["{channel_owner} owns this channel now. The panel above has the buttons.".into()],
     );
-    changed["content"] = "{owner}".into();
+    changed["content"] = "{channel_owner}".into();
     out.push(def(
         "voice.owner_changed",
         "Temporary channel has a new owner",
         g,
         false,
-        &["owner"],
+        &["channel_owner"],
         changed,
     ));
     let mut reply = say(
@@ -6779,7 +6779,10 @@ const VAR_INFO: &[(&str, &str, &str)] = &[
     ("question_count", "How many questions the form has", "5"),
     ("question_title", "The question", "Why do you want to help as staff?"),
     ("question_help", "The question's help text", "A few words are enough."),
-    ("owner", "The owner of the temporary channel (mention)", "@alex"),
+    ("channel_owner", "The owner of the temporary channel (mention)", "@alex"),
+    ("new_name", "The name of the temporary channel", "Chess night"),
+    ("why", "Why Brim made no channel", "The open temporary channels are at the cap"),
+    ("what", "What changed", "Chess night"),
     ("forms", "The forms of the panel that have a description, one per line", "**Staff application**\nApply to help us run the server."),
     ("response_number", "The number of the response", "12"),
     ("response_count", "How many responses wait", "37"),
@@ -7685,13 +7688,14 @@ pub fn unknown_vars(key: &str, msg: &Value) -> Vec<String> {
     let Some(d) = find(key) else { return vec![] };
     let mut found = Vec::new();
     collect(msg, &mut found);
-    // The ticket panel, the giveaway and the form messages fill Brim emoji tags themselves.
+    // The ticket panel, the giveaway, form and voice messages fill Brim emoji tags themselves.
     found.retain(|n| {
         !d.vars.iter().any(|v| public_name(key, v) == *n)
             && !((key == "ticket.panel"
                 || key.starts_with("giveaway.")
                 || key.starts_with("form.")
-                || key.starts_with("rr."))
+                || key.starts_with("rr.")
+                || key.starts_with("voice."))
                 && n.starts_with("e:"))
     });
     found.sort();
@@ -8988,8 +8992,9 @@ mod tests {
         for d in defs() {
             assert!(
                 unknown_vars(&d.key, &to_public(&d.key, &d.template)).is_empty(),
-                "{}",
-                d.key
+                "{} {:?}",
+                d.key,
+                unknown_vars(&d.key, &to_public(&d.key, &d.template))
             );
         }
     }

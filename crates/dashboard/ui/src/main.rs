@@ -154,6 +154,7 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
             ("giveaways", "Giveaways"),
             ("forms", "Forms"),
             ("reaction_roles", "Reaction roles"),
+            ("voice", "Voice"),
         ],
     ),
     (
@@ -210,6 +211,7 @@ fn page_icon(p: &str) -> &'static str {
         "giveaways" => "trophy",
         "forms" => "page",
         "reaction_roles" => "autorole",
+        "voice" => "channel_voice",
         "rescue" => "rescue_key",
         "bot_profile" => "bot",
         "spam_text" => "chat_shield",
@@ -1262,6 +1264,7 @@ fn page_body(
         ("giveaways", _) => view! { <giveaways::Giveaways guild=g.clone() /> }.into_any(),
         ("forms", _) => view! { <forms::Forms guild=g.clone() /> }.into_any(),
         ("reaction_roles", _) => view! { <reaction_roles::ReactionRoles guild=g.clone() /> }.into_any(),
+        ("voice", _) => view! { {sec("voice", "")} }.into_any(),
         ("history", _) => view! { <History guild=g.clone() /> }.into_any(),
         ("overview", _) => view! { <Score guild=g.clone() /> }.into_any(),
         ("wizard", _) => view! { <Wizard guild=g.clone() /> }.into_any(),

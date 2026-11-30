@@ -806,6 +806,7 @@ pub async fn put_section(
         let (min, step_up) = access::write_bar("modules");
         require(&st, &s, guild, min, step_up).await?;
     }
+    let cur_voice = config["voice"].clone();
     let mut value = b.value;
     if let Some(m) = module {
         if !config["modules"].is_object() {
@@ -818,6 +819,16 @@ pub async fn put_section(
         value["public_channel_id"] = config["tickets"]["public_channel_id"].clone();
     }
     config[&section] = value;
+    if section == "voice" {
+        let was = config_was_on(&cur_voice);
+        let on = config["voice"]["enabled"] == true;
+        let none = config["voice"]["creators"].as_array().is_none_or(Vec::is_empty);
+        if on && none {
+            crate::sections::voice_channels(&st, guild, &mut config).await?;
+        } else if was && !on {
+            crate::sections::voice_cleanup(&st, guild, &mut config).await;
+        }
+    }
     // Held until the commit: a second tab turning Tickets on waits, so it makes no second category.
     let _tickets_lock = if tickets_on {
         let mut lock = st.db.begin().await?;
@@ -859,6 +870,10 @@ pub async fn put_section(
     )
     .await;
     Ok(Json(json!({"version": version})))
+}
+
+fn config_was_on(v: &Value) -> bool {
+    v["enabled"] == true
 }
 
 /// Replaces EO/TA lists and custom permits; recorded as a config version so it can be rolled back.
@@ -1523,6 +1538,9 @@ pub(crate) fn validate(section: &str, v: &Value, old: &Value) -> Result<(), ApiE
             "{section}: unknown entry {e}"
         )));
     }
+    if section == "voice" {
+        brim_core::temp_voice::check(v).map_err(ApiError::BadRequest)?;
+    }
     if section == "logging" {
         for (i, c) in v["custom"].as_array().into_iter().flatten().enumerate() {
             let n = i + 1;
@@ -1684,6 +1702,7 @@ fn reads(section: &str, v: Value) -> Result<(), serde_json::Error> {
         "retention" => serde_json::from_value::<brim_core::sections::RetentionCfg>(v).map(drop),
         "commands" => serde_json::from_value::<brim_core::cmdcfg::CommandsCfg>(v).map(drop),
         "modules" => serde_json::from_value::<brim_core::sections::ModulesCfg>(v).map(drop),
+        "voice" => serde_json::from_value::<brim_core::temp_voice::VoiceCfg>(v).map(drop),
         _ => Ok(()),
     }
 }

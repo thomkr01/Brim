@@ -55,7 +55,7 @@ pub const ANSWERS_MINUTE: (i64, i64) = (30, 600);
 
 /// Numbers at a fixed path whose 0 or out-of-range value would quietly switch their feature off:
 /// (section, path, range). `panic.executors` may be 0: that turns panic mode off.
-const FIXED: [(&str, &str, (i64, i64)); 39] = [
+const FIXED: [(&str, &str, (i64, i64)); 40] = [
     ("automod", "strike.cap", STRIKE_CAP),
     ("automod", "strike.multiplier_pct", STRIKE_MULTIPLIER),
     (
@@ -125,6 +125,7 @@ const FIXED: [(&str, &str, (i64, i64)); 39] = [
     ("giveaways", "claim_hours", crate::giveaways::CLAIM_HOURS),
     ("giveaways", "min_account_age_days", (0, 3650)),
     ("giveaways", "min_member_hours", (0, 87_600)),
+    ("voice", "max_open", crate::temp_voice::MAX_OPEN),
 ];
 
 /// The range of the number at `path` (below the section, e.g. `limits.Ban.per_hour`), if it has one.

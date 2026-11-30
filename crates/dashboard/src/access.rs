@@ -57,6 +57,7 @@ pub const SECTIONS: &[&str] = &[
     "retention",
     "commands",
     "modules",
+    "voice",
 ];
 
 /// What a dashboard page shows the user: everything, a greyed-out read-only view, or nothing.
@@ -116,6 +117,7 @@ pub const PAGES: &[&str] = &[
     "giveaways",
     "forms",
     "reaction_roles",
+    "voice",
 ];
 
 /// Mirrors the checks of the routes each page calls (`api::staff`, `require`, `write_bar`).

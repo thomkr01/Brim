@@ -1447,6 +1447,62 @@ pub(crate) async fn ticket_channels(
     Ok(log)
 }
 
+/// Turning Temporary voice channels on with no create channel: makes the "Voice" category and one
+/// "Join to create" channel in it (each only when unset), and puts both in `config`.
+pub(crate) async fn voice_channels(
+    st: &AppState,
+    guild: i64,
+    config: &mut Value,
+) -> Result<(), ApiError> {
+    let v = config["voice"].clone();
+    let category = create(
+        st,
+        guild,
+        own(&v["category"]),
+        "channels",
+        json!({"name": "Voice", "type": 4}),
+    )
+    .await?;
+    let channel = create(
+        st,
+        guild,
+        None,
+        "channels",
+        json!({"name": "Join to create", "type": 2, "parent_id": category}),
+    )
+    .await?;
+    config["voice"]["category"] = json!(category);
+    config["voice"]["creators"] = json!([{"channel": channel}]);
+    Ok(())
+}
+
+/// Turning Temporary voice channels off: the create channels and the category Brim made go,
+/// when no temporary channel is open. Best effort; a refusal leaves them.
+pub(crate) async fn voice_cleanup(st: &AppState, guild: i64, config: &mut Value) {
+    let Some(category) = own(&config["voice"]["category"]) else {
+        return;
+    };
+    if brim_core::temp_voice::open_count(&st.db, guild).await.unwrap_or(1) > 0 {
+        return;
+    }
+    let creators: Vec<String> = config["voice"]["creators"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| own(&c["channel"]))
+        .collect();
+    for id in creators.iter().chain([&category]) {
+        if let Err(e) = st.discord.call(Method::DELETE, &format!("/channels/{id}"), None).await {
+            if !not_found(&e) {
+                tracing::warn!(?e, guild, "removing a voice create channel failed");
+                return;
+            }
+        }
+    }
+    config["voice"]["category"] = Value::Null;
+    config["voice"]["creators"] = json!([]);
+}
+
 /// Moves the ticket log channel into the Logs category, made when missing, with the other log
 /// channels (owner decision 2026-11-17). It keeps its own overwrites, which only staff let in.
 pub(crate) async fn ticket_log_to_logs(
