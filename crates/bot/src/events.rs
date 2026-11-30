@@ -781,6 +781,15 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
                         None => logger.handle(Id::new(guild), &log_cfg, ev, Instant::now()),
                     }
                 };
+                // Brim's own temporary voice channels: no create or delete log.
+                let own_channel = match ev {
+                    Event::ChannelCreate(c) => Some(c.id),
+                    Event::ChannelDelete(c) => Some(c.id),
+                    _ => None,
+                };
+                if own_channel.is_some_and(|c| crate::temp_voice::is_own(c.get())) {
+                    msgs.clear();
+                }
                 if let Event::MessageDeleteBulk(m) = ev {
                     let mod_log = cfg.logging.target(LogKind::ModCommand, None);
                     let ids: Vec<u64> = m.ids.iter().map(|i| i.get()).collect();
@@ -925,6 +934,9 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
                 tracing::warn!(?e, channel = %c.id, "locking a log channel failed");
             }
             crate::catch::keep_top(app, c).await?;
+            if let Err(e) = crate::temp_voice_panel::on_channel_update(app, c).await {
+                tracing::warn!(?e, channel = %c.id, "checking a temporary channel's members failed");
+            }
         }
         Event::MessageDelete(m) => {
             if let Some(g) = m.guild_id {
@@ -941,6 +953,9 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
         }
         Event::ChannelDelete(c) => {
             app.note_parent(&c.0);
+            if let Err(e) = crate::temp_voice::on_delete(app, c.id).await {
+                tracing::warn!(?e, channel = %c.id, "forgetting a deleted temporary channel failed");
+            }
             // A server channel always has its server; the rows below all belong to one.
             if let Some(g) = c.guild_id {
                 if let Err(e) = crate::msghooks::channel_deleted(app, g, c.id.get()).await {
@@ -1011,6 +1026,9 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             if let twilight_model::gateway::payload::incoming::GuildCreate::Available(g) = &**g {
                 if let Err(e) = crate::staff_hoist::once(app, g.id, &g.roles).await {
                     tracing::warn!(?e, "the one-time staff role pass failed");
+                }
+                if let Err(e) = crate::temp_voice::restart(app, g.id).await {
+                    tracing::warn!(?e, "the temporary voice channel pass failed");
                 }
             }
         }
@@ -1122,6 +1140,7 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
                 && !crate::giveaways::handle(app, &i.0).await?
                 && !crate::forms::handle(app, &i.0).await?
                 && !crate::reaction_roles::handle(app, &i.0).await?
+                && !crate::temp_voice_panel::handle(app, &i.0).await?
             {
                 slash::handle(app, &i.0).await?
             }
@@ -1170,6 +1189,9 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
         Event::VoiceStateUpdate(v) => {
             if let Err(e) = crate::voice_raid::on_voice(app, &v.0, voice_old).await {
                 tracing::warn!(?e, "voice raid check failed");
+            }
+            if let Err(e) = crate::temp_voice::on_voice(app, &v.0, voice_old).await {
+                tracing::warn!(?e, "temporary voice channel update failed");
             }
             crate::voice_nuke::on_voice(app, &v.0, voice_old).await
         }

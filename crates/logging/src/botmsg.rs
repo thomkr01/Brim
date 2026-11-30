@@ -554,6 +554,7 @@ fn build() -> Vec<Def> {
     giveaways(&mut out);
     forms(&mut out);
     reaction_roles(&mut out);
+    voice(&mut out);
     mod_entries(&mut out);
     d3_entries(&mut out);
     d5_entries(&mut out);
@@ -637,6 +638,11 @@ pub const FACTS: &[&str] = &[
     "log.auto_mod.discord_automod_sync_failed",
     "log.auto_mod.warn_action",
     "log.auto_mod.automod_action_failed",
+    "log.voice.temporary_channel_made",
+    "log.voice.temporary_channel_removed",
+    "log.voice.temporary_channel_not_made",
+    "log.voice.temporary_channel_renamed",
+    "log.voice.temporary_channel_member_removed",
     "log.auto_mod.discord_automod_rule_approved",
     "log.auto_mod.discord_automod_rule_not_approved",
     "log.auto_mod.rule_not_read",
@@ -2000,6 +2006,59 @@ fn d3_entries(out: &mut Vec<Def>) {
             what: "the member, the action and what went wrong",
         },
     );
+    for (slug, title, lines, vars, what) in [
+        (
+            "temporary_channel_made",
+            "Temporary Channel Made",
+            vec![l("Owner", "{owner}"), l("Channel", "{channel}"), l("Name", "{name}")],
+            &["owner", "channel", "name"][..],
+            "the owner, the channel and its name",
+        ),
+        (
+            "temporary_channel_removed",
+            "Temporary Channel Removed",
+            vec![l("Owner", "{owner}")],
+            &["owner"][..],
+            "the owner",
+        ),
+        (
+            "temporary_channel_not_made",
+            "Temporary Channel Not Made",
+            vec![l("Why", "{why}")],
+            &["why"][..],
+            "why no channel was made",
+        ),
+        (
+            "temporary_channel_renamed",
+            "Temporary Channel Renamed",
+            vec![l("Member", "{member}"), l("Channel", "{channel}"), l("What", "{what}")],
+            &["member", "channel", "what"][..],
+            "who renamed the channel and the new name",
+        ),
+        (
+            "temporary_channel_member_removed",
+            "Temporary Channel Member Removed",
+            vec![l("Member", "{member}"), l("Channel", "{channel}"), l("What", "{what}")],
+            &["member", "channel", "what"][..],
+            "who removed members from the channel, and which",
+        ),
+    ] {
+        d3(
+            out,
+            D3 {
+                key: log(&format!("voice.{slug}")),
+                name: title,
+                group: "Voice logs",
+                title: title.into(),
+                color: ORANGE,
+                lines,
+                fields: vec![],
+                vars,
+                required: &[],
+                what,
+            },
+        );
+    }
     d3(out, D3 {
         key: log("auto_mod.discord_automod_rule_approved"),
         name: "Discord AutoMod Rule Approved",
@@ -4881,6 +4940,52 @@ fn reaction_roles(out: &mut Vec<Def>) {
     }
 }
 
+/// Temporary voice channels: the owner panel and its answers.
+fn voice(out: &mut Vec<Def>) {
+    let g = "Voice";
+    let mut panel = embed(
+        "{e:channel_voice} Your temporary channel",
+        ORANGE,
+        &[
+            "This channel is private. Only you and the members you invite can join. It goes one minute after the last person leaves.".into(),
+            String::new(),
+            "**Lock** and **Unlock** close or open the channel for everyone.".into(),
+            "**Hide** and **Show** take the channel out of the channel list or put it back.".into(),
+            "**Limit** sets how many members fit. **Rename** changes the name.".into(),
+            "**Invite** lets members in. **Remove** takes a member out.".into(),
+            "**Transfer** gives the channel to a member inside it. **Claim** takes a channel whose owner has left.".into(),
+        ],
+    );
+    panel["content"] = "{owner}".into();
+    let mut p = def("voice.panel", "Temporary channel panel", g, false, &["owner"], panel);
+    p.what = "";
+    out.push(p);
+    let mut changed = embed(
+        "{e:owner} New owner",
+        ORANGE,
+        &["{owner} owns this channel now. The panel above has the buttons.".into()],
+    );
+    changed["content"] = "{owner}".into();
+    out.push(def(
+        "voice.owner_changed",
+        "Temporary channel has a new owner",
+        g,
+        false,
+        &["owner"],
+        changed,
+    ));
+    let mut reply = say(
+        "voice.reply",
+        "Temporary channel answer to a member",
+        g,
+        &["text"],
+        "{text}",
+    );
+    reply.what = "what Brim answers to a button of the panel";
+    reply.required = vec!["text"];
+    out.push(reply);
+}
+
 /// The question a form sends in a DM when its owner chose an embed (the form's option "Send DM
 /// questions as an embed"). Without that option the question is plain text.
 fn forms(out: &mut Vec<Def>) {
@@ -6283,7 +6388,19 @@ pub const LOG_TYPES: &[(&str, &[&str])] = &[
         ],
     ),
     ("appeal", &["Appeal Not Accepted"]),
-    ("voice", &["Voice Join", "Voice Leave", "Voice Move"]),
+    (
+        "voice",
+        &[
+            "Voice Join",
+            "Voice Leave",
+            "Voice Move",
+            "Temporary Channel Made",
+            "Temporary Channel Removed",
+            "Temporary Channel Not Made",
+            "Temporary Channel Renamed",
+            "Temporary Channel Member Removed",
+        ],
+    ),
     (
         "poll",
         &[
@@ -6625,6 +6742,7 @@ pub fn area(d: &Def) -> Option<(&'static str, &'static str)> {
         "Tickets" => ("Tickets", "Ticket messages"),
         "Ticket commands" => ("Tickets", g),
         "Verification" | "Welcome" | "Feeds" | "Giveaways" | "Forms" | "Reaction roles" => {
+        "Verification" | "Welcome" | "Feeds" | "Giveaways" | "Forms" | "Voice" => {
             ("Members and server", g)
         }
         "Giveaway commands" => ("Commands", g),
@@ -6661,6 +6779,7 @@ const VAR_INFO: &[(&str, &str, &str)] = &[
     ("question_count", "How many questions the form has", "5"),
     ("question_title", "The question", "Why do you want to help as staff?"),
     ("question_help", "The question's help text", "A few words are enough."),
+    ("owner", "The owner of the temporary channel (mention)", "@alex"),
     ("forms", "The forms of the panel that have a description, one per line", "**Staff application**\nApply to help us run the server."),
     ("response_number", "The number of the response", "12"),
     ("response_count", "How many responses wait", "37"),
@@ -6947,6 +7066,7 @@ const FUNCTIONS: &[(&str, &str, &[&str])] = &[
     ("giveaway.", "ga", &["giveaway"]),
     ("form.", "fm", &["form"]),
     ("rr.", "rr", &[]),
+    ("voice.", "vc", &["voice"]),
     ("reply.giveaway.", "ga", &["giveaway"]),
     ("ticket.", "tk", &["ticket"]),
     ("reply.ticket.", "tk", &["ticket"]),

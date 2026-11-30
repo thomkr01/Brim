@@ -231,6 +231,15 @@ impl Logger {
         self.voice.get(&(guild, user)).copied()
     }
 
+    /// The members the logger last saw in a voice channel.
+    pub fn voice_members(&self, guild: Id<GuildMarker>, channel: Id<ChannelMarker>) -> Vec<Id<UserMarker>> {
+        self.voice
+            .iter()
+            .filter(|((g, _), c)| *g == guild && **c == channel)
+            .map(|((_, u), _)| *u)
+            .collect()
+    }
+
     /// Records a member's voice channel and returns the one before. The bot calls it before any
     /// await, since two voice updates of one member run in their own tasks, then logs the update
     /// with [`Logger::handle_voice`].

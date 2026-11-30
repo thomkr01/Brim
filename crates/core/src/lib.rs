@@ -25,4 +25,5 @@ pub mod reaction_roles;
 pub mod roles;
 pub mod sections;
 pub mod stats;
+pub mod temp_voice;
 pub mod warn;

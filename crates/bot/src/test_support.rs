@@ -84,6 +84,8 @@ pub(crate) struct Mock {
     pub(crate) log: Vec<String>,
     /// Guild -> (status, Discord code) its GET answers with instead.
     pub(crate) guild_err: HashMap<u64, (u16, u64)>,
+    /// Channels made get this id and the next ones above it; 0 keeps the one fixed id 610.
+    pub(crate) next_channel: u64,
     /// Load tests: how long each answer takes (Discord's round trip); also sends large rate limits.
     pub(crate) delay_ms: u64,
 }
@@ -400,7 +402,15 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
         }
         ("PUT" | "DELETE", ["channels", _, "permissions", _]) => (204, String::new()),
         ("POST", ["guilds", g, "channels"]) => {
-            let ch = json!({"id": "610", "type": 0, "guild_id": g, "name": "ticket"});
+            let b: Value = serde_json::from_str(body).unwrap_or_default();
+            let id = if m.next_channel > 0 {
+                m.next_channel += 1;
+                m.next_channel - 1
+            } else {
+                610
+            };
+            let kind = b["type"].as_u64().unwrap_or(0);
+            let ch = json!({"id": id.to_string(), "type": kind, "guild_id": g, "name": b["name"].as_str().unwrap_or("ticket")});
             (200, ch.to_string())
         }
         ("POST", ["channels", c, "messages"]) if m.fail_channels.contains(&n(c)) => err(403, 50001),
@@ -686,6 +696,7 @@ impl T {
             "DELETE FROM rr_made_roles WHERE guild_id BETWEEN $1 AND $1 + 9",
             "DELETE FROM rr_dropped_roles WHERE guild_id BETWEEN $1 AND $1 + 9",
             "DELETE FROM rr_held_roles WHERE guild_id BETWEEN $1 AND $1 + 9",
+            "DELETE FROM temp_voice_channels WHERE guild_id BETWEEN $1 AND $1 + 9",
         ] {
             self.exec(sql).await;
         }

@@ -302,6 +302,10 @@ async fn dispatch(app: &App, job: &Job) -> Result<()> {
             let shared = crate::invites::arc(app).context("the bot is not ready yet")?;
             Box::pin(crate::reaction_roles::catchup_job(&shared, gid)).await?
         }
+        brim_core::temp_voice::END_JOB => crate::temp_voice::end_job(app, gid, &job.payload).await?,
+        brim_core::temp_voice::CLAIM_JOB => {
+            Box::pin(crate::temp_voice::claim_job(app, gid, &job.payload)).await?
+        }
         k @ (brim_core::forms::OPEN_JOB | brim_core::forms::CLOSE_JOB) => {
             brim_core::forms::time_job(&app.pool, gid.get() as i64, k, &job.payload).await?
         }

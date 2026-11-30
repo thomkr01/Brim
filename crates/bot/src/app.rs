@@ -50,6 +50,7 @@ pub struct GuildCfg {
     pub raider_list: RaiderListCfg,
     pub giveaways: GiveawaysCfg,
     pub reaction_roles: ReactionRolesCfg,
+    pub voice: brim_core::temp_voice::VoiceCfg,
     pub modules: brim_core::sections::ModulesCfg,
     /// Per-command settings (`cmdcfg`); empty on a server that changed none.
     pub commands: brim_core::cmdcfg::CommandsCfg,
@@ -101,6 +102,7 @@ pub fn check_section(name: &str, v: &Value, old: &Value) -> Result<(), String> {
         "raider_list" => t::<RaiderListCfg>(v),
         "giveaways" => t::<GiveawaysCfg>(v),
         "reaction_roles" => t::<ReactionRolesCfg>(v),
+        "voice" => t::<brim_core::temp_voice::VoiceCfg>(v),
         "modules" => t::<brim_core::sections::ModulesCfg>(v),
         "commands" => t::<brim_core::cmdcfg::CommandsCfg>(v),
         _ => Ok(()),
@@ -145,6 +147,7 @@ impl GuildCfg {
             raider_list: section(cfg, "raider_list", &mut f),
             giveaways: section(cfg, "giveaways", &mut f),
             reaction_roles: section(cfg, "reaction_roles", &mut f),
+            voice: section(cfg, "voice", &mut f),
             modules: section(cfg, "modules", &mut f),
             commands: section(cfg, "commands", &mut f),
             fallbacks: vec![],

@@ -1105,6 +1105,51 @@ pub(crate) async fn auto_case(
     .await
 }
 
+/// The word, link or invite filter that refuses `text` used as a name (a channel's name is no
+/// message, so no heat counts), with the reason.
+pub(crate) fn name_refused<'a>(
+    am: &'a AutomodCfg,
+    text: &str,
+) -> Option<(&'a FilterCfg, &'static str)> {
+    let f = &am.filters;
+    let forms = filters::word_forms(text);
+    if f.words.filter.enabled
+        && filters::word_hits(&forms, &blacklist_words(f)) + f.words.regex.hits(&forms) > 0
+    {
+        return Some((&f.words.filter, "Use of blacklisted words"));
+    }
+    let hosts = filters::hosts(text);
+    if f.links.enabled && filters::any_on_domains(&hosts, &f.blacklisted_domains) {
+        return Some((&f.links, "Posting a blacklisted link"));
+    }
+    (f.invites.enabled && is_invite(text, &hosts)).then_some((&f.invites, "Posting an invite link"))
+}
+
+/// Punishes a member for a name [`name_refused`] refused, the way a message of that text would be:
+/// the filter's own action, or a strike when it has none.
+pub(crate) async fn punish_name(
+    app: &App,
+    cfg: &GuildCfg,
+    gid: Id<GuildMarker>,
+    user: Id<UserMarker>,
+    ch: Id<ChannelMarker>,
+    text: &str,
+    (fc, reason): (&FilterCfg, &'static str),
+) -> Result<()> {
+    let author = app.http.user(user).await?.model().await?;
+    // The text as a message nobody can delete: the action's log and the case's proof hold it.
+    let m: Message = serde_json::from_value(serde_json::json!({
+        "id": "1", "channel_id": ch.to_string(), "guild_id": gid.to_string(),
+        "author": {"id": user.to_string(), "username": author.name, "discriminator": "0", "avatar": null},
+        "content": text, "timestamp": "2026-01-01T00:00:00.000000+00:00", "edited_timestamp": null,
+        "tts": false, "mention_everyone": false, "mentions": [], "mention_roles": [],
+        "attachments": [], "embeds": [], "pinned": false, "type": 0}))?;
+    match own_action(fc, &cfg.automod) {
+        Some((action, secs)) => filter_action(app, cfg, gid, &m, action, (reason, secs)).await,
+        None => strike_member(app, cfg, gid, (user, &author.name), ch, None, Some(reason)).await,
+    }
+}
+
 /// A filter's own action replaces the strike system: no strike is recorded.
 async fn filter_action(
     app: &App,
