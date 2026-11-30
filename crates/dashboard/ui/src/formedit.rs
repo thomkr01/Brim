@@ -747,7 +747,7 @@ fn QRow(
         }
     };
     view! {
-        <div class="card fq" role="listitem" aria-describedby="fq-hint"
+        <div class="card fq" role="listitem" aria-describedby="fq-hint" data-i=i.to_string()
             draggable=move || armed.get().to_string()
             on:mousedown=move |e| armed.set(on_grip(&e)) on:mouseup=move |_| armed.set(false)
             on:dragstart=move |e| { if let Some(dt) = e.data_transfer() { let _ = dt.set_data("text/plain", ""); } drag.set(Some(i)) }
@@ -862,7 +862,7 @@ fn Options(d: RwSignal<Value>, id: String, limits: Signal<Value>) -> impl IntoVi
     view! {
         <div class="opts">
             {move || { let n = opts().len(); (0..n).map(|i| { let armed = RwSignal::new(false); view! {
-                <div class="row fo" draggable=move || armed.get().to_string()
+                <div class="row fo" data-i=i.to_string() draggable=move || armed.get().to_string()
                     on:mousedown=move |e| { e.stop_propagation(); armed.set(on_grip(&e)) } on:mouseup=move |_| armed.set(false)
                     on:dragstart=move |e| { e.stop_propagation(); if let Some(dt) = e.data_transfer() { let _ = dt.set_data("text/plain", ""); } drag.set(Some(i)) }
                     on:dragend=move |e| { e.stop_propagation(); armed.set(false); drag.set(None); over.set(None) }
