@@ -13,7 +13,7 @@ use brim_core::{
     permits::{self, Level, RateLimiter},
     sections::{
         AntinukeCfg, AppealsCfg, AutomodCfg, BackupsCfg, CatchCfg, GiveawaysCfg, LockdownCfg,
-        MiscCfg, PanicCfg, RaiderListCfg, TicketsCfg, WhitelistCfg,
+        MiscCfg, PanicCfg, RaiderListCfg, ReactionRolesCfg, TicketsCfg, WhitelistCfg,
     },
 };
 use brim_logging::{LogConfig, Logger};
@@ -49,6 +49,7 @@ pub struct GuildCfg {
     pub catch: CatchCfg,
     pub raider_list: RaiderListCfg,
     pub giveaways: GiveawaysCfg,
+    pub reaction_roles: ReactionRolesCfg,
     pub modules: brim_core::sections::ModulesCfg,
     /// Per-command settings (`cmdcfg`); empty on a server that changed none.
     pub commands: brim_core::cmdcfg::CommandsCfg,
@@ -99,6 +100,7 @@ pub fn check_section(name: &str, v: &Value, old: &Value) -> Result<(), String> {
         "tickets" => t::<TicketsCfg>(v),
         "raider_list" => t::<RaiderListCfg>(v),
         "giveaways" => t::<GiveawaysCfg>(v),
+        "reaction_roles" => t::<ReactionRolesCfg>(v),
         "modules" => t::<brim_core::sections::ModulesCfg>(v),
         "commands" => t::<brim_core::cmdcfg::CommandsCfg>(v),
         _ => Ok(()),
@@ -142,6 +144,7 @@ impl GuildCfg {
             catch: section(cfg, "catch", &mut f),
             raider_list: section(cfg, "raider_list", &mut f),
             giveaways: section(cfg, "giveaways", &mut f),
+            reaction_roles: section(cfg, "reaction_roles", &mut f),
             modules: section(cfg, "modules", &mut f),
             commands: section(cfg, "commands", &mut f),
             fallbacks: vec![],
@@ -161,6 +164,7 @@ impl GuildCfg {
         c.logging.off = !c.modules.logging;
         if !c.modules.messages {
             c.giveaways.enabled = false;
+            c.reaction_roles.enabled = false;
         }
         // Moderation off: its commands are refused by the command gates (`cmdcfg::module_off`).
         if !c.modules.moderation {

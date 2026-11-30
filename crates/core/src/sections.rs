@@ -1424,7 +1424,7 @@ pub fn module_of(section: &str) -> Option<&'static str> {
     match section {
         "joingate" | "joinraid" | "verification" | "raider_list" => Some("server_joins"),
         "catch" => Some("moderation"),
-        "giveaways" => Some("messages"),
+        "giveaways" | "reaction_roles" => Some("messages"),
         _ => None,
     }
 }
@@ -1503,6 +1503,14 @@ impl Default for GiveawaysCfg {
             max_running: crate::giveaways::MAX_RUNNING as u32,
         }
     }
+}
+
+/// Reaction roles (part of the Messages module): the switch. Off until the server turns it on
+/// (owner decision 2026-11-30). The posts and menus are rows (`reaction_roles.rs`).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ReactionRolesCfg {
+    pub enabled: bool,
 }
 
 /// The position that puts channel `me` (id, parent, position) below every other channel of

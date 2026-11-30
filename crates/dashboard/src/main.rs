@@ -30,6 +30,7 @@ mod ops;
 mod otp;
 mod profile;
 mod raiders;
+mod reaction_roles;
 mod records;
 mod recovery;
 mod roles;
@@ -298,6 +299,7 @@ pub fn router(st: AppState, dist: &str) -> Router {
         .merge(msgsticky::routes())
         .merge(feeds::routes())
         .merge(forms::routes())
+        .merge(reaction_roles::routes())
         .merge(giveaways::routes())
         .merge(giveaway_plans::routes())
         .merge(feedhooks::routes())

@@ -28,6 +28,8 @@ pub fn write_bar(section: &str) -> (Level, bool) {
         // A module switch turns off verification, join checks or event logs at once: Owners,
         // Extra Owners and Trusted Admins, with the 2FA step-up.
         "modules" => (Level::Admin, true),
+        // Reaction roles give roles to members: Trusted Admins and above, no permit of its own.
+        "reaction_roles" => (Level::Admin, false),
         s if SENSITIVE.contains(&s) => (Level::Admin, true),
         _ => (Level::Editor, false),
     }
@@ -53,6 +55,7 @@ pub const SECTIONS: &[&str] = &[
     "logging",
     "raider_list",
     "giveaways",
+    "reaction_roles",
     "retention",
     "commands",
     "modules",
@@ -114,6 +117,7 @@ pub const PAGES: &[&str] = &[
     "rescue",
     "giveaways",
     "forms",
+    "reaction_roles",
 ];
 
 /// Mirrors the checks of the routes each page calls (`api::staff`, `require`, `write_bar`).
@@ -157,7 +161,7 @@ pub fn page(page: &str, l: Level, perms: &[String]) -> PageAccess {
         "channel_setup" => need(Level::Owner),
         // Lock, unlock and the member update are the page; a viewer only watches.
         "lockdown" => need(Level::Editor),
-        "permits" | "revert" | "bot_messages" | "feeds" => need(Level::Admin),
+        "permits" | "revert" | "bot_messages" | "feeds" | "reaction_roles" => need(Level::Admin),
         "antinuke" | "antinuke_filters" => need(write_bar("antinuke").0),
         "automod_panic" | "antinuke_panic" => need(write_bar("panic").0),
         "lockdown_settings" => need(write_bar("lockdown").0),

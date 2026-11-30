@@ -1678,6 +1678,9 @@ fn reads(section: &str, v: Value) -> Result<(), serde_json::Error> {
         "catch" => serde_json::from_value::<CatchCfg>(v).map(drop),
         "raider_list" => serde_json::from_value::<RaiderListCfg>(v).map(drop),
         "giveaways" => serde_json::from_value::<brim_core::sections::GiveawaysCfg>(v).map(drop),
+        "reaction_roles" => {
+            serde_json::from_value::<brim_core::sections::ReactionRolesCfg>(v).map(drop)
+        }
         "retention" => serde_json::from_value::<brim_core::sections::RetentionCfg>(v).map(drop),
         "commands" => serde_json::from_value::<brim_core::cmdcfg::CommandsCfg>(v).map(drop),
         "modules" => serde_json::from_value::<brim_core::sections::ModulesCfg>(v).map(drop),

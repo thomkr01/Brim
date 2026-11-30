@@ -94,6 +94,7 @@ pub const TOPICS: &[Topic] = &[
     t("verification", "Verification", VERIFY),
     t("giveaways", "Giveaways", GIVEAWAYS),
     t("forms", "Forms", FORMS),
+    t("role_picks", "Roles picked", &["role_picked"]),
     t("members", "Members joined and left", MEMBERS),
     t("ban", "Bans", &["ban"]),
     t("kick", "Kicks", &["kick"]),

@@ -1,0 +1,755 @@
+//! Reaction roles page: the posts with their role menus, the editor's preview, posting and editing
+//! the post in Discord, "Create role", and the Overview rows with their Fixes. Needs a Trusted
+//! Admin or above (no permit of its own). The rules and rows are in `brim_core::reaction_roles`;
+//! the bot answers the members. Every change is audited.
+use crate::{
+    api::{self, Res},
+    auth::Sess,
+    giveaways::bad,
+    lockdown::audit,
+    ops::Live,
+    ApiError, AppState,
+};
+use axum::{
+    extract::{Path, State},
+    http::Method,
+    routing::{get, post},
+    Json, Router,
+};
+use brim_antinuke::security::{Check, Fix, Severity};
+use brim_core::reaction_roles::{self as store, Menu, Post, Style, Tied, Why};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+pub fn routes() -> Router<AppState> {
+    let r = "/api/guilds/{guild}/reaction-roles";
+    Router::new()
+        .route(r, get(list).post(save))
+        .route(&format!("{r}/preview"), post(preview))
+        .route(&format!("{r}/create-role"), post(create_role))
+        .route(&format!("{r}/{{id}}"), post(save))
+        .route(&format!("{r}/{{id}}/post"), post(post_it))
+        .route(&format!("{r}/{{id}}/delete"), post(delete))
+}
+
+/// Trusted Admin and above: no permit of its own.
+async fn staff(st: &AppState, s: &Sess, guild: i64) -> Result<(), ApiError> {
+    api::staff(st, s, guild, &[]).await.map(drop)
+}
+
+/// A change: [`staff`], and not while panic mode locks mod commands.
+async fn writer(st: &AppState, s: &Sess, guild: i64) -> Result<(), ApiError> {
+    staff(st, s, guild).await?;
+    crate::appeals::mod_lock_guard(st, s, guild, &mut *st.db.acquire().await?).await
+}
+
+fn now() -> i64 {
+    sqlx::types::chrono::Utc::now().timestamp()
+}
+
+// ---------------------------------------------------------------------------------------------
+// What Discord says about the roles
+
+/// A permission a channel overwrite must not give a role that a menu offers: Manage Channel,
+/// Manage Messages, Mention Everyone, Manage Webhooks, Manage Threads.
+const CHANNEL_DANGER: u64 = (1 << 4) | (1 << 13) | (1 << 17) | (1 << 29) | (1 << 34);
+
+/// The live roles of the server, with the rules that say which may be offered.
+struct Know<'a> {
+    guild: i64,
+    l: &'a Live,
+    ranks: HashMap<u64, i64>,
+    bot_top: i64,
+    tied: Tied,
+}
+
+impl<'a> Know<'a> {
+    async fn new(st: &AppState, guild: i64, config: &Value, l: &'a Live) -> Result<Self, ApiError> {
+        let ranks = brim_core::roles::ranks(
+            l.image.roles.iter().map(|r| (r.id, r.position)),
+            guild as u64,
+        );
+        let bot_top = l
+            .setup
+            .bot_roles
+            .iter()
+            .filter_map(|r| ranks.get(r).copied())
+            .max()
+            .unwrap_or(0);
+        Ok(Self {
+            guild,
+            l,
+            ranks,
+            bot_top,
+            tied: Tied::read(&st.db, guild, config).await?,
+        })
+    }
+
+    fn name(&self, role: u64) -> String {
+        self.l
+            .image
+            .roles
+            .iter()
+            .find(|r| r.id == role)
+            .map_or_else(|| "a deleted role".into(), |r| r.name.clone())
+    }
+
+    /// The first channel where an overwrite gives this role a dangerous permission.
+    fn channel_of(&self, role: u64) -> Option<&str> {
+        self.l
+            .image
+            .channels
+            .iter()
+            .find(|c| {
+                c.overwrites
+                    .iter()
+                    .any(|o| o.is_role && o.target == role && o.allow & CHANNEL_DANGER != 0)
+            })
+            .map(|c| c.name.as_str())
+    }
+
+    /// Why a menu may not offer this role, with the channel when that is the reason.
+    fn why(&self, role: u64) -> Option<(Why, Option<String>)> {
+        let chan = self.channel_of(role).map(str::to_string);
+        let facts = self
+            .l
+            .image
+            .roles
+            .iter()
+            .find(|r| r.id == role)
+            .map(|r| store::Facts {
+                managed: r.managed,
+                rank: self.ranks.get(&role).copied().unwrap_or(0),
+                perms: r.permissions,
+                channel: chan.is_some(),
+            });
+        let why = store::refusal(
+            self.guild as u64,
+            role,
+            facts.as_ref(),
+            self.bot_top,
+            &self.tied,
+            brim_antinuke::DANGEROUS_PERMS,
+        )?;
+        Some((why, (why == Why::Channel).then_some(chan).flatten()))
+    }
+
+    fn reason(&self, role: u64) -> Option<String> {
+        let (why, chan) = self.why(role)?;
+        Some(match chan {
+            Some(c) => format!("{}: #{c}", why.text()),
+            None => why.text().to_string(),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The page
+
+async fn look(st: &AppState, guild: i64) -> Result<Option<Value>, ApiError> {
+    Ok(sqlx::query_scalar(
+        "select message from bot_messages where guild_id = $1 and key = 'rr.post'",
+    )
+    .bind(guild)
+    .fetch_optional(&st.db)
+    .await?)
+}
+
+/// The post as Discord gets it.
+async fn body(
+    st: &AppState,
+    guild: i64,
+    own: Option<&Value>,
+    menus: &[Menu],
+) -> Result<Value, ApiError> {
+    let saved = look(st, guild).await?;
+    Ok(store::post_message(own.or(saved.as_ref()), menus))
+}
+
+async fn list(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+    staff(&st, &s, guild).await?;
+    let rows: Vec<Value> = store::posts(&st.db, guild)
+        .await?
+        .iter()
+        .map(|p| {
+            json!({
+                "id": p.id, "name": p.name, "message": p.message.as_ref().map(|m| &m.0),
+                "menus": p.menus.0, "channel": p.channel_id.map(|c| c.to_string()),
+                "posted": p.message_id.map(|m| m.to_string()), "gone": p.gone,
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "posts": rows, "limit": store::MAX_POSTS, "menus": store::MAX_MENUS,
+        "list": store::MAX_LIST, "reactions": store::MAX_REACTIONS,
+        "button": store::MAX_LABEL, "item": store::MAX_ITEM,
+    })))
+}
+
+#[derive(Deserialize)]
+struct In {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    message: Option<Value>,
+    menus: Vec<Menu>,
+}
+
+async fn preview(
+    State(st): State<AppState>,
+    s: Sess,
+    Path(guild): Path<i64>,
+    Json(b): Json<In>,
+) -> Res {
+    staff(&st, &s, guild).await?;
+    if let Some(m) = &b.message {
+        if let Some(why) = crate::botmsgs::problem("rr.post", m) {
+            return Err(bad(why));
+        }
+    }
+    Ok(Json(
+        json!({"message": body(&st, guild, b.message.as_ref(), &b.menus).await?}),
+    ))
+}
+
+/// Edits the post in Discord. A post that is gone is marked so (the Overview says so).
+async fn edit_in_place(st: &AppState, guild: i64, p: &Post) -> Result<(), ApiError> {
+    let (Some(c), Some(m)) = (p.channel_id, p.message_id) else {
+        return Ok(());
+    };
+    let b = body(st, guild, p.message.as_ref().map(|m| &m.0), &p.menus.0).await?;
+    let r = crate::embeds::discord(
+        st,
+        Method::PATCH,
+        &format!("/channels/{c}/messages/{m}"),
+        Some(b),
+    )
+    .await?;
+    if r.is_none() {
+        store::mark_gone(&st.db, guild, &[m]).await?;
+    }
+    Ok(())
+}
+
+/// The bot puts the reactions of a posted reaction menu on, after taking `drop` off.
+async fn queue_react(
+    st: &AppState,
+    guild: i64,
+    p: &Post,
+    drop: Vec<String>,
+) -> Result<(), ApiError> {
+    let reaction = p
+        .menus
+        .0
+        .first()
+        .is_some_and(|m| m.style == Style::Reaction);
+    if p.message_id.is_none() || (!reaction && drop.is_empty()) {
+        return Ok(());
+    }
+    brim_core::jobs::enqueue(
+        &st.db,
+        guild,
+        "rr_react",
+        json!({"post": p.id, "drop": drop}),
+        now(),
+    )
+    .await?;
+    Ok(())
+}
+
+/// The emoji of the old reaction menu that the new one does not use.
+fn dropped_emoji(old: &[Menu], new: &[Menu]) -> Vec<String> {
+    let used: Vec<&str> = new
+        .iter()
+        .filter(|m| m.style == Style::Reaction)
+        .flat_map(|m| m.items.iter().map(|i| i.emoji.as_str()))
+        .collect();
+    old.iter()
+        .filter(|m| m.style == Style::Reaction)
+        .flat_map(|m| m.items.iter().map(|i| i.emoji.clone()))
+        .filter(|e| !used.contains(&e.as_str()))
+        .collect()
+}
+
+async fn save(
+    State(st): State<AppState>,
+    s: Sess,
+    path: Path<Vec<i64>>,
+    Json(mut b): Json<In>,
+) -> Res {
+    let guild = path.0[0];
+    let id = path.0.get(1).copied();
+    writer(&st, &s, guild).await?;
+    if let Some(m) = &b.message {
+        if let Some(why) = crate::botmsgs::problem("rr.post", m) {
+            return Err(bad(why));
+        }
+    }
+    let (_, config) = crate::store::current(&st.db, guild).await?;
+    let l = crate::ops::live(&st, guild, &config).await?;
+    if l.image.roles.is_empty() {
+        return Err(bad("Brim could not read the server's roles. Try again."));
+    }
+    let know = Know::new(&st, guild, &config, &l).await?;
+    for m in &mut b.menus {
+        for i in &mut m.items {
+            if let Some(why) = know.reason(i.role.get()) {
+                return Err(bad(format!("{}: {why}.", know.name(i.role.get()))));
+            }
+            if i.label.trim().is_empty() {
+                i.label = know
+                    .name(i.role.get())
+                    .chars()
+                    .take(store::MAX_ITEM)
+                    .collect();
+            }
+        }
+    }
+    let old = match id {
+        Some(id) => store::post(&st.db, guild, id).await?,
+        None => None,
+    };
+    let id = store::save(&st.db, guild, id, &b.name, b.message.as_ref(), &b.menus)
+        .await?
+        .map_err(bad)?;
+    if let Some(old) = old {
+        if let Some(now) = store::post(&st.db, guild, id).await? {
+            edit_in_place(&st, guild, &now).await?;
+            queue_react(&st, guild, &now, dropped_emoji(&old.menus.0, &b.menus)).await?;
+        }
+    }
+    audit(
+        &st,
+        &s,
+        guild,
+        format!("saved the reaction roles post #{id}"),
+    )
+    .await?;
+    Ok(Json(json!({"id": id})))
+}
+
+#[derive(Deserialize)]
+struct PostIn {
+    channel: String,
+}
+
+async fn take_down(st: &AppState, channel: i64, message: i64) {
+    let path = format!("/channels/{channel}/messages/{message}");
+    if let Err(e) = crate::embeds::discord(st, Method::DELETE, &path, None).await {
+        tracing::warn!(
+            ?e,
+            channel,
+            message,
+            "removing an old reaction roles post failed"
+        );
+    }
+}
+
+/// Posts the menu (a new message; the old post is taken down) and records where it is.
+async fn send(st: &AppState, guild: i64, p: &Post, channel: i64) -> Result<i64, ApiError> {
+    let b = body(st, guild, p.message.as_ref().map(|m| &m.0), &p.menus.0).await?;
+    let posted = crate::embeds::discord(
+        st,
+        Method::POST,
+        &format!("/channels/{channel}/messages"),
+        Some(b),
+    )
+    .await?
+    .ok_or_else(|| bad("that channel no longer exists"))?;
+    let message: i64 = posted["id"]
+        .as_str()
+        .and_then(|m| m.parse().ok())
+        .ok_or_else(|| anyhow::anyhow!("no message id"))?;
+    store::record_post(&st.db, guild, p.id, channel, message).await?;
+    if let (Some(c), Some(m)) = (p.channel_id, p.message_id) {
+        take_down(st, c, m).await;
+    }
+    let now = Post {
+        channel_id: Some(channel),
+        message_id: Some(message),
+        gone: false,
+        ..p.clone()
+    };
+    queue_react(st, guild, &now, vec![]).await?;
+    Ok(message)
+}
+
+async fn post_it(
+    State(st): State<AppState>,
+    s: Sess,
+    Path((guild, id)): Path<(i64, i64)>,
+    Json(b): Json<PostIn>,
+) -> Res {
+    writer(&st, &s, guild).await?;
+    let p = store::post(&st.db, guild, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    // Digits only: the id becomes part of the Discord path.
+    let channel: i64 = b.channel.parse().map_err(|_| bad("pick a channel"))?;
+    crate::feeds::check_channel(&st, guild, channel).await?;
+    let message = send(&st, guild, &p, channel).await?;
+    audit(
+        &st,
+        &s,
+        guild,
+        format!("posted the reaction roles post #{id} in <#{channel}>"),
+    )
+    .await?;
+    Ok(Json(json!({"message": message.to_string()})))
+}
+
+async fn delete(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i64, i64)>) -> Res {
+    writer(&st, &s, guild).await?;
+    let p = store::post(&st.db, guild, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    store::delete(&st.db, guild, id).await?;
+    if let (Some(c), Some(m)) = (p.channel_id, p.message_id) {
+        take_down(&st, c, m).await;
+    }
+    audit(
+        &st,
+        &s,
+        guild,
+        format!("deleted the reaction roles post #{id}"),
+    )
+    .await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+struct RoleIn {
+    name: String,
+}
+
+/// "Create role": no permissions, not shown apart in the member list. Discord puts a new role at
+/// the bottom, so it is below Brim's role.
+async fn create_role(
+    State(st): State<AppState>,
+    s: Sess,
+    Path(guild): Path<i64>,
+    Json(b): Json<RoleIn>,
+) -> Res {
+    writer(&st, &s, guild).await?;
+    let name = b.name.trim();
+    if name.is_empty() || name.chars().count() > 100 {
+        return Err(bad("Give the role a name of 1 to 100 letters."));
+    }
+    let made = crate::embeds::discord(
+        &st,
+        Method::POST,
+        &format!("/guilds/{guild}/roles"),
+        Some(json!({"name": name, "permissions": "0", "hoist": false, "mentionable": false})),
+    )
+    .await?
+    .ok_or_else(|| bad("the server no longer exists"))?;
+    let id: i64 = made["id"]
+        .as_str()
+        .and_then(|m| m.parse().ok())
+        .ok_or_else(|| anyhow::anyhow!("no role id"))?;
+    store::note_made(&st.db, guild, id).await?;
+    audit(
+        &st,
+        &s,
+        guild,
+        format!("made the role {name} for a reaction roles menu"),
+    )
+    .await?;
+    Ok(Json(json!({"id": id.to_string(), "name": name})))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Overview
+
+fn row(
+    id: String,
+    severity: Severity,
+    title: &'static str,
+    detail: String,
+    fix: Option<(&'static str, String)>,
+    keep: Option<(&'static str, String)>,
+    steps: Vec<String>,
+) -> Value {
+    let f = |(label, setting): (&'static str, String)| json!({"label": label, "role_id": null, "channel_id": null, "setting": setting, "move_under_bot": false});
+    let mut v = json!(Check {
+        id,
+        severity,
+        title,
+        detail,
+        fix: None::<Fix>,
+        steps,
+    });
+    if let Some(x) = fix {
+        v["fix"] = f(x);
+    }
+    // The second choice of a row: the page sends it to the same Fix route.
+    if let Some(x) = keep {
+        v["keep"] = f(x);
+    }
+    v
+}
+
+const VIEW_CHANNEL: u64 = 1 << 10;
+/// Discord's feature flag of its own rules screen.
+const RULES_SCREEN: &str = "MEMBER_VERIFICATION_GATE_ENABLED";
+
+/// The rows of this page for the Overview.
+pub(crate) async fn overview_rows(
+    st: &AppState,
+    guild: i64,
+    config: &Value,
+    l: &Live,
+) -> Result<Vec<Value>, ApiError> {
+    let mut out = vec![];
+    let posts = store::posts(&st.db, guild).await?;
+    let alive = |id: u64| l.image.roles.iter().any(|r| r.id == id);
+    let know = Know::new(st, guild, config, l).await?;
+    let offered = store::offered(&st.db, guild).await?;
+    // A role a menu offers that must not be: one row each, with the Fix that takes it off.
+    let mut seen: Vec<i64> = offered.iter().copied().collect();
+    seen.sort_unstable();
+    if !l.image.roles.is_empty() {
+        for r in seen {
+            let Some(reason) = know.reason(r as u64) else {
+                continue;
+            };
+            out.push(row(
+                format!("rr_role_{r}"),
+                Severity::Bad,
+                "A reaction role menu offers a role that is not safe",
+                format!(
+                    "{} is on a menu, and {reason}. Brim stops giving it now. Taking it off the menu keeps the members who hold it.",
+                    know.name(r as u64)
+                ),
+                Some(("Take off the menu", format!("rr_takeoff:{r}"))),
+                None,
+                vec![],
+            ));
+        }
+    }
+    for p in posts.iter().filter(|p| p.message_id.is_some()) {
+        let channel_gone = !l.image.channels.is_empty()
+            && p.channel_id
+                .is_some_and(|c| !l.image.channels.iter().any(|x| x.id as i64 == c));
+        if p.gone || channel_gone {
+            out.push(row(
+                format!("rr_gone_{}", p.id),
+                Severity::Warn,
+                "A reaction role post is gone",
+                format!(
+                    "The post “{}” was deleted in Discord, so its buttons do nothing. Brim can post it again in the same channel.",
+                    p.name
+                ),
+                Some(("Post it again", format!("rr_repost:{}", p.id))),
+                None,
+                vec![],
+            ));
+        }
+    }
+    let made = store::made(&st.db, guild).await?;
+    for r in made
+        .iter()
+        .filter(|r| !offered.contains(r) && alive(**r as u64))
+    {
+        out.push(row(
+            format!("rr_made_{r}"),
+            Severity::Warn,
+            "A role Brim made for a menu has no menu any more",
+            format!(
+                "Brim made {} for a reaction role menu, and no menu offers it now. Removing it takes it from every member who holds it.",
+                know.name(*r as u64)
+            ),
+            Some(("Remove role", format!("rr_delmade:{r}"))),
+            Some(("Keep role", format!("rr_keepmade:{r}"))),
+            vec![],
+        ));
+    }
+    for r in store::dropped(&st.db, guild).await? {
+        if offered.contains(&r) || made.contains(&r) || !alive(r as u64) {
+            continue;
+        }
+        out.push(row(
+            format!("rr_left_{r}"),
+            Severity::Warn,
+            "Members hold a role no reaction role menu offers any more",
+            format!(
+                "{} left its menu. Members who picked it still hold it.",
+                know.name(r as u64)
+            ),
+            Some(("Remove role from members", format!("rr_strip:{r}"))),
+            Some(("Keep", format!("rr_keep:{r}"))),
+            vec![],
+        ));
+    }
+    if config["verification"]["enabled"] == true && !l.image.roles.is_empty() {
+        let onboarding: Vec<i64> = sqlx::query_scalar(
+            "select role_id from unpermittable_roles where guild_id = $1 and source = $2 order by role_id",
+        )
+        .bind(guild)
+        .bind(brim_core::permits::FROM_ONBOARDING)
+        .fetch_all(&st.db)
+        .await?;
+        // Harmless: no permission, and no channel opened to it.
+        let risky: Vec<String> = onboarding
+            .iter()
+            .filter(|r| {
+                l.image
+                    .roles
+                    .iter()
+                    .any(|x| x.id == **r as u64 && x.permissions != 0)
+                    || l.image.channels.iter().any(|c| {
+                        c.overwrites.iter().any(|o| {
+                            o.is_role && o.target == **r as u64 && o.allow & VIEW_CHANNEL != 0
+                        })
+                    })
+            })
+            .map(|r| know.name(*r as u64))
+            .collect();
+        if !risky.is_empty() {
+            out.push(row(
+                "rr_join_questions".into(),
+                Severity::Warn,
+                "Discord's join questions give roles before members verify",
+                format!(
+                    "{} can be picked in Discord's join questions, and they open more than the verification channel. Members get them before they verify.",
+                    risky.join(", ")
+                ),
+                None,
+                None,
+                vec!["In Discord, open Server Settings, then Onboarding, and take these roles off the questions. Reaction roles gives them after verification.".into()],
+            ));
+        }
+        if l.guild["features"]
+            .as_array()
+            .is_some_and(|f| f.iter().any(|x| x == RULES_SCREEN))
+        {
+            out.push(row(
+                "rr_rules_screen".into(),
+                Severity::Warn,
+                "Discord's rules screen is on besides Brim verification",
+                "New members see Discord's own rules screen and then Brim's verification. Most servers use one of the two.".into(),
+                None,
+                None,
+                vec!["In Discord, open Server Settings, then Safety Setup or Community, and turn off the rules screen if Brim verification is enough.".into()],
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// The Fix of one of the rows above (`rr_<action>:<id>`). The Fix bar (Trusted Admin with 2FA)
+/// is checked by the route.
+pub(crate) async fn fix(st: &AppState, s: &Sess, guild: i64, config: &Value, setting: &str) -> Res {
+    let (act, arg) = setting.split_once(':').unwrap_or((setting, ""));
+    let n: i64 = arg.parse().map_err(|_| bad("this fix is out of date"))?;
+    let what = match act {
+        "rr_takeoff" => {
+            let before = store::posts(&st.db, guild).await?;
+            for p in store::take_off(&st.db, guild, n).await? {
+                let old = before.iter().find(|o| o.id == p.id);
+                edit_in_place(st, guild, &p).await?;
+                let drop = old.map_or(vec![], |o| dropped_emoji(&o.menus.0, &p.menus.0));
+                queue_react(st, guild, &p, drop).await?;
+            }
+            "took a role off the reaction role menus"
+        }
+        "rr_repost" => {
+            let p = store::post(&st.db, guild, n)
+                .await?
+                .ok_or_else(|| bad("this post does not exist anymore"))?;
+            let channel = p
+                .channel_id
+                .ok_or_else(|| bad("this post was never posted"))?;
+            crate::feeds::check_channel(st, guild, channel)
+                .await
+                .map_err(|_| {
+                    bad("The channel of this post is gone. Open the post and pick a channel.")
+                })?;
+            send(st, guild, &p, channel).await?;
+            "posted a reaction role post again"
+        }
+        "rr_strip" => {
+            if store::offered(&st.db, guild).await?.contains(&n) {
+                return Err(bad("a menu offers this role again"));
+            }
+            brim_core::jobs::enqueue(&st.db, guild, "rr_strip", json!({"role": n}), now()).await?;
+            "queued taking a left-over reaction role from its members"
+        }
+        "rr_keep" => {
+            store::forget_dropped(&st.db, guild, n).await?;
+            "kept the members' left-over reaction role"
+        }
+        "rr_delmade" => {
+            if !store::made(&st.db, guild).await?.contains(&n)
+                || store::offered(&st.db, guild).await?.contains(&n)
+            {
+                return Err(bad("this role is not a left-over role Brim made"));
+            }
+            crate::embeds::discord(
+                st,
+                Method::DELETE,
+                &format!("/guilds/{guild}/roles/{n}"),
+                None,
+            )
+            .await?;
+            store::forget_made(&st.db, guild, n).await?;
+            store::forget_dropped(&st.db, guild, n).await?;
+            "removed a role Brim made for a reaction role menu"
+        }
+        "rr_keepmade" => {
+            store::forget_made(&st.db, guild, n).await?;
+            "kept a role Brim made for a reaction role menu"
+        }
+        _ => return Err(bad("this fix is out of date")),
+    };
+    api::log_by(st, s, guild, config, None, what).await;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn menu(style: Style, emoji: &[&str]) -> Menu {
+        serde_json::from_value(json!({"style": style, "items": emoji.iter().enumerate()
+            .map(|(i, e)| json!({"role": (i + 1).to_string(), "emoji": e})).collect::<Vec<_>>()}))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_the_emoji_that_left_the_reaction_menu_are_dropped() {
+        let old = [menu(Style::Reaction, &["🎫", "🎮"])];
+        let new = [menu(Style::Reaction, &["🎮", "🎨"])];
+        assert_eq!(dropped_emoji(&old, &new), vec!["🎫".to_string()]);
+        // A menu that is no reaction menu any more drops them all.
+        let btn = [menu(Style::Button, &[""])];
+        assert_eq!(dropped_emoji(&old, &btn).len(), 2);
+        assert!(dropped_emoji(&btn, &new).is_empty());
+    }
+
+    #[test]
+    fn a_row_with_two_choices_carries_both_as_fixes() {
+        let r = row(
+            "x".into(),
+            Severity::Warn,
+            "t",
+            "d".into(),
+            Some(("Remove role", "rr_delmade:5".into())),
+            Some(("Keep role", "rr_keepmade:5".into())),
+            vec![],
+        );
+        assert_eq!(r["fix"]["setting"], "rr_delmade:5");
+        assert_eq!(r["keep"]["setting"], "rr_keepmade:5");
+        let one = row(
+            "y".into(),
+            Severity::Warn,
+            "t",
+            "d".into(),
+            None,
+            None,
+            vec![],
+        );
+        assert!(one["keep"].is_null() && one["fix"].is_null());
+    }
+}

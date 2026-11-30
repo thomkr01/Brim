@@ -552,6 +552,10 @@ fn action(r: &Value) -> String {
             "Turn on: remove dangerous roles from members without permits".into()
         }
         (Some("backups_on"), _) => "Turn on backups".into(),
+        (Some(x), _) if x.starts_with("rr_takeoff") => {
+            "Take the unsafe role off the reaction role menus".into()
+        }
+        (Some(x), _) if x.starts_with("rr_repost") => "Post the deleted reaction role post again".into(),
         (Some(x), _) if x.starts_with("enable_") => {
             format!("Turn on {title} with its default settings")
         }
@@ -678,6 +682,11 @@ pub fn Score(guild: String) -> impl IntoView {
                     "security_profile",
                 ]
                 .contains(&x["fix"]["setting"].as_str().unwrap_or_default())
+            })
+            // Taking a role from its members, or deleting it, is the owner's choice: not in Fix all.
+            .filter(|x| {
+                let f = x["fix"]["setting"].as_str().unwrap_or_default();
+                !f.starts_with("rr_strip") && !f.starts_with("rr_delmade") && !f.starts_with("rr_keep")
             })
             .filter(|x| {
                 let id = s(&x["id"]);
@@ -820,7 +829,9 @@ pub fn Score(guild: String) -> impl IntoView {
             _ => "err",
         };
         let (id, title, detail) = (s(&r["id"]), s(&r["title"]), s(&r["detail"]));
-        let fix = r["fix"]["label"].as_str().map(|l| {
+        // A row can offer a second choice (`keep`): the same button, sent to the same Fix route.
+        let button = |r: &Value| r["fix"]["label"].as_str().map(|l| {
+            let load = load.clone();
             let (body, g, r2) = (r["fix"].clone(), g.clone(), r.clone());
             let (l, id, title, detail) = (l.to_string(), id.clone(), title.clone(), detail.clone());
             let label = l.clone();
@@ -853,6 +864,8 @@ pub fn Score(guild: String) -> impl IntoView {
                     ask(a, move |_| go())
                 } }>{move || if busy.get().as_deref() == Some(me.as_str()) { view! { <Working /> }.into_any() } else { label.clone().into_any() }}</button> }
         });
+        let fix = button(&r);
+        let keep = r["keep"].is_object().then(|| { let mut k = r.clone(); k["fix"] = r["keep"].clone(); k }).and_then(|k| button(&k));
         let steps: Vec<String> = r["steps"].as_array().into_iter().flatten().map(s).collect();
         // Rows fixed on another dashboard page link there; the rest are done in Discord.
         // Update is for the bot owner only, so that row gets no link (steps only).
@@ -882,7 +895,7 @@ pub fn Score(guild: String) -> impl IntoView {
             "warn" => "warning",
             _ => "error",
         };
-        view! { <div class="row note chk" class:bad={class == "err"}><div><b class=class>{crate::icons::icon(icon)}" "{title}</b>" "<span class="muted">{detail}</span>{manual}</div>{(chip.is_some() || fix.is_some()).then(|| view! { <span class="acts">{chip}{fix}</span> })}</div> }
+        view! { <div class="row note chk" class:bad={class == "err"}><div><b class=class>{crate::icons::icon(icon)}" "{title}</b>" "<span class="muted">{detail}</span>{manual}</div>{(chip.is_some() || fix.is_some() || keep.is_some()).then(|| view! { <span class="acts">{chip}{fix}{keep}</span> })}</div> }
     };
     let (id, g2, g3) = (guild.clone(), guild.clone(), guild.clone());
     let shown = crate::common::eased(problems, |r: &Value| s(&r["id"]));

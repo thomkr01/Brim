@@ -1175,6 +1175,13 @@ pub(crate) async fn grant(
     if let Err(e) = crate::sticky::restore_pending(app, gid, user).await {
         tracing::warn!(?e, "giving back sticky roles after verification failed");
     }
+    // The roles of Discord's join questions that Brim held until now.
+    if let Err(e) = crate::reaction_roles::give_back(app, gid, user).await {
+        tracing::warn!(
+            ?e,
+            "giving back the join question roles after verification failed"
+        );
+    }
     if let Ok(u) = async { anyhow::Ok(app.http.user(user).await?.model().await?) }.await {
         let log = passed_log(&u);
         if let Err(e) = send_log(app, gid.get(), LogKind::Verification, log).await {

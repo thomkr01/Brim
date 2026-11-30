@@ -291,6 +291,17 @@ async fn dispatch(app: &App, job: &Job) -> Result<()> {
             ))
             .await?
         }
+        crate::reaction_roles::REACT_JOB => {
+            crate::reaction_roles::react_job(app, gid, &job.payload).await?
+        }
+        crate::reaction_roles::STRIP_JOB => {
+            crate::reaction_roles::strip_job(app, gid, &job.payload).await?
+        }
+        crate::reaction_roles::CATCHUP_JOB => {
+            // The queue's worker is a task of its own and needs the shared `App`.
+            let shared = crate::invites::arc(app).context("the bot is not ready yet")?;
+            Box::pin(crate::reaction_roles::catchup_job(&shared, gid)).await?
+        }
         k @ (brim_core::forms::OPEN_JOB | brim_core::forms::CLOSE_JOB) => {
             brim_core::forms::time_job(&app.pool, gid.get() as i64, k, &job.payload).await?
         }

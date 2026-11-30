@@ -89,6 +89,8 @@ pub const PLACES: &[Place] = &[
     // have no user ID, so Brim cannot find them.
     p("form_responses", "user_id", &["user_key", "decided_by", "review_msg"]),
     p("form_drafts", "user_id", &[]),
+    p("rr_picks", "user_id", &[]),
+    p("rr_held_roles", "user_id", &[]),
     p("verify_ips", "user_id", &["ip_hash"]),
     p("verify_timeouts", "user_id", &[]),
     Place {

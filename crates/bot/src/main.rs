@@ -68,6 +68,7 @@ mod qr;
 #[cfg(test)]
 mod quarantine_tests;
 mod raiders;
+mod reaction_roles;
 mod relink;
 mod reply;
 mod reports;

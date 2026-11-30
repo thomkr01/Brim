@@ -1,0 +1,313 @@
+use super::*;
+use crate::test_support::{ME, T};
+use brim_core::reaction_roles::Item;
+use serde_json::json;
+
+const POST_MSG: u64 = 700;
+const USER: u64 = 4_000;
+
+fn item(role: u64, emoji: &str) -> Item {
+    Item {
+        role: Id::new(role),
+        label: String::new(),
+        description: String::new(),
+        emoji: emoji.into(),
+    }
+}
+
+fn menu(style: Style, roles: &[u64]) -> Menu {
+    Menu {
+        style,
+        items: roles.iter().map(|r| item(*r, "")).collect(),
+        ..Menu::default()
+    }
+}
+
+/// Server 0 with the module on, a few roles (13 may do anything), the bot above them, and `USER`.
+async fn setup(t: &T, cfg: Value, style: Style, roles: &[u64], member: &[u64]) -> i64 {
+    let g = t.g(0).get();
+    t.server_config(0, t.owner(), cfg).await;
+    t.set(|m| {
+        m.roles.insert(
+            g,
+            vec![
+                (g, false, 0, 0),
+                (100, false, 8, 10),
+                (11, false, 0, 2),
+                (12, false, 0, 3),
+                (13, false, 8, 4),
+                (50, false, 0, 1),
+            ],
+        );
+        m.members.insert((g, ME), vec![100]);
+        m.members.insert((g, USER), member.to_vec());
+    });
+    t.app.invalidate_guild(t.g(0));
+    let mut m = menu(style, roles);
+    if style == Style::Reaction {
+        m.items = vec![item(roles[0], "🎫"), item(roles[1], "🎮")];
+    }
+    let id = store::save(&t.app.pool, g as i64, None, "Roles", None, &[m])
+        .await
+        .unwrap()
+        .unwrap();
+    store::record_post(&t.app.pool, g as i64, id, 5, POST_MSG as i64)
+        .await
+        .unwrap();
+    id
+}
+
+fn on() -> Value {
+    json!({"reaction_roles": {"enabled": true}})
+}
+
+fn message() -> Value {
+    json!({"id": POST_MSG.to_string(), "channel_id": "5", "author": {"id": "1", "username": "u", "discriminator": "0", "avatar": null},
+        "content": "", "timestamp": "2026-01-01T00:00:00.000000+00:00", "edited_timestamp": null, "tts": false,
+        "mention_everyone": false, "mentions": [], "mention_roles": [], "attachments": [],
+        "embeds": [], "components": [], "pinned": false, "type": 0})
+}
+
+fn who(roles: &[u64]) -> Value {
+    json!({"user": {"id": USER.to_string(), "username": "u", "discriminator": "0", "avatar": null},
+        "roles": roles.iter().map(|r| r.to_string()).collect::<Vec<_>>(),
+        "joined_at": "2020-01-01T00:00:00.000000+00:00", "deaf": false, "mute": false, "flags": 0})
+}
+
+fn press_on(t: &T, id: &str, values: &[&str], roles: &[u64]) -> Interaction {
+    serde_json::from_value(json!({"id": "1", "application_id": "1", "type": 3, "token": "x", "version": 1,
+        "attachment_size_limit": 0, "authorizing_integration_owners": {}, "entitlements": [],
+        "guild_id": t.g(0).get().to_string(), "member": who(roles), "message": message(),
+        "data": {"custom_id": id, "component_type": if id.starts_with("rr:o") { 2 } else { 3 }, "values": values}}))
+    .unwrap()
+}
+
+fn reaction(t: &T, emoji: &str, roles: &[u64]) -> Value {
+    json!({"user_id": USER.to_string(), "channel_id": "5", "message_id": POST_MSG.to_string(),
+        "emoji": {"id": null, "name": emoji}, "guild_id": t.g(0).get().to_string(), "member": who(roles),
+        "burst": false, "burst_colors": []})
+}
+
+/// Waits for the queue (it paces its role calls) until `what` shows in the mock's log.
+async fn seen(t: &T, what: &str) -> bool {
+    for _ in 0..100 {
+        if t.calls(what) > 0 {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    eprintln!("MOCKLOG {what}: {:#?}", t.mock.lock().unwrap().log);
+    false
+}
+
+fn put(t: &T, user: u64, role: u64) -> String {
+    format!("PUT /guilds/{}/members/{user}/roles/{role}", t.g(0).get())
+}
+
+fn del(t: &T, user: u64, role: u64) -> String {
+    format!(
+        "DELETE /guilds/{}/members/{user}/roles/{role}",
+        t.g(0).get()
+    )
+}
+
+#[tokio::test]
+async fn the_button_opens_a_private_list_with_held_roles_ticked() {
+    let Some(t) = T::new(960).await else { return };
+    setup(&t, on(), Style::Button, &[11, 12], &[12]).await;
+    let i = press_on(&t, "rr:o:0", &[], &[12]);
+    assert!(handle(&t.app, &i).await.unwrap());
+    assert_eq!(t.calls("/callback"), 1);
+    let body = t.mock.lock().unwrap().log.join("\n");
+    assert!(body.contains(&format!("rr:l:{POST_MSG}:0")), "{body}");
+    assert!(body.contains("\"default\":true"), "the held role is ticked");
+    t.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_submitted_list_gives_and_takes_roles_through_the_queue() {
+    let Some(t) = T::new(961).await else { return };
+    setup(&t, on(), Style::Button, &[11, 12], &[12]).await;
+    let id = format!("rr:l:{POST_MSG}:0");
+    handle(&t.app, &press_on(&t, &id, &["11"], &[12]))
+        .await
+        .unwrap();
+    assert!(seen(&t, &put(&t, USER, 11)).await);
+    assert!(seen(&t, &del(&t, USER, 12)).await);
+    assert!(seen(&t, "/messages/@original").await || t.calls("callback") > 0);
+    t.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_dangerous_role_is_skipped_at_the_pick() {
+    let Some(t) = T::new(962).await else { return };
+    setup(&t, on(), Style::Button, &[11, 13], &[]).await;
+    let id = format!("rr:l:{POST_MSG}:0");
+    handle(&t.app, &press_on(&t, &id, &["11", "13"], &[]))
+        .await
+        .unwrap();
+    assert!(seen(&t, &put(&t, USER, 11)).await);
+    assert_eq!(t.calls(&put(&t, USER, 13)), 0);
+    t.cleanup().await;
+}
+
+#[tokio::test]
+async fn nothing_changes_while_the_module_is_off_or_the_post_is_forged() {
+    let Some(t) = T::new(963).await else { return };
+    setup(&t, json!({}), Style::Button, &[11], &[]).await;
+    let id = format!("rr:l:{POST_MSG}:0");
+    handle(&t.app, &press_on(&t, &id, &["11"], &[]))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(t.calls("/roles/11"), 0);
+    // A list that names a message that is no post.
+    t.server_config(1, t.owner(), on()).await;
+    let forged = "rr:l:999:0".to_string();
+    handle(&t.app, &press_on(&t, &forged, &["11"], &[]))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(t.calls("/roles/11"), 0);
+    t.cleanup().await;
+}
+
+#[tokio::test]
+async fn an_unverified_member_may_not_pick() {
+    let Some(t) = T::new(964).await else { return };
+    let cfg = json!({"reaction_roles": {"enabled": true}, "verification": {"enabled": true, "roles": ["50"]}});
+    setup(&t, cfg, Style::Button, &[11], &[]).await;
+    let id = format!("rr:l:{POST_MSG}:0");
+    handle(&t.app, &press_on(&t, &id, &["11"], &[]))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(t.calls(&put(&t, USER, 11)), 0);
+    // Verified: the same pick goes through.
+    t.set(|m| {
+        m.members.insert((t.g(0).get(), USER), vec![50]);
+    });
+    handle(&t.app, &press_on(&t, &id, &["11"], &[50]))
+        .await
+        .unwrap();
+    assert!(seen(&t, &put(&t, USER, 11)).await);
+    t.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_reaction_gives_the_role_and_taking_it_back_takes_the_role() {
+    let Some(t) = T::new(965).await else { return };
+    setup(&t, on(), Style::Reaction, &[11, 12], &[]).await;
+    let add: ReactionAdd = serde_json::from_value(reaction(&t, "🎫", &[])).unwrap();
+    on_reaction_add(&t.app, &add).await.unwrap();
+    assert!(seen(&t, &put(&t, USER, 11)).await);
+    let gone: ReactionRemove = serde_json::from_value(reaction(&t, "🎫", &[11])).unwrap();
+    on_reaction_remove(&t.app, &gone).await.unwrap();
+    assert!(seen(&t, &del(&t, USER, 11)).await);
+    // An emoji that is no item changes nothing.
+    let other: ReactionAdd = serde_json::from_value(reaction(&t, "🍕", &[])).unwrap();
+    on_reaction_add(&t.app, &other).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(t.calls("/roles/12"), 0);
+    t.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_refused_reaction_is_taken_back() {
+    let Some(t) = T::new(966).await else { return };
+    let cfg = json!({"reaction_roles": {"enabled": true}, "verification": {"enabled": true, "roles": ["50"]}});
+    setup(&t, cfg, Style::Reaction, &[11, 12], &[]).await;
+    let add: ReactionAdd = serde_json::from_value(reaction(&t, "🎫", &[])).unwrap();
+    on_reaction_add(&t.app, &add).await.unwrap();
+    assert!(seen(&t, "DELETE /channels/5/messages/700/reactions").await);
+    assert_eq!(t.calls(&put(&t, USER, 11)), 0);
+    t.cleanup().await;
+}
+
+#[tokio::test]
+async fn the_catch_up_gives_the_role_to_reactions_made_while_brim_was_down() {
+    let Some(t) = T::new(967).await else { return };
+    let id = setup(&t, on(), Style::Reaction, &[11, 12], &[]).await;
+    t.set(|m| m.reacted = vec![USER]);
+    catchup_job(&t.app, t.g(0)).await.unwrap();
+    assert!(seen(&t, &put(&t, USER, 11)).await);
+    // The pick is kept, so a member who no longer reacts loses the role at the next catch-up.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(store::picked(&t.app.pool, id, 11)
+        .await
+        .unwrap()
+        .contains(&(USER as i64)));
+    t.set(|m| m.reacted = vec![]);
+    catchup_job(&t.app, t.g(0)).await.unwrap();
+    assert!(seen(&t, &del(&t, USER, 11)).await);
+    t.cleanup().await;
+}
+
+#[tokio::test]
+async fn join_question_roles_wait_until_the_member_verifies() {
+    let Some(t) = T::new(968).await else { return };
+    let cfg = json!({"verification": {"enabled": true, "roles": ["50"]}});
+    t.server_config(0, t.owner(), cfg).await;
+    let g = t.g(0).get();
+    t.set(|m| {
+        m.roles.insert(
+            g,
+            vec![
+                (g, false, 0, 0),
+                (100, false, 8, 10),
+                (11, false, 0, 2),
+                (50, false, 0, 1),
+            ],
+        );
+        m.members.insert((g, ME), vec![100]);
+        m.members.insert((g, USER), vec![11]);
+    });
+    t.app.invalidate_guild(t.g(0));
+    sqlx::query(
+        "INSERT INTO unpermittable_roles (guild_id, role_id, source) VALUES ($1, 11, 'onboarding')",
+    )
+    .bind(g as i64)
+    .execute(&t.app.pool)
+    .await
+    .unwrap();
+    hold_join_roles(&t.app, t.g(0), Id::new(USER), false, &[Id::new(11)])
+        .await
+        .unwrap();
+    assert_eq!(t.calls(&del(&t, USER, 11)), 1);
+    give_back(&t.app, t.g(0), Id::new(USER)).await.unwrap();
+    assert_eq!(t.calls(&put(&t, USER, 11)), 1);
+    // Nothing is held twice.
+    give_back(&t.app, t.g(0), Id::new(USER)).await.unwrap();
+    assert_eq!(t.calls(&put(&t, USER, 11)), 1);
+    t.cleanup().await;
+}
+
+/// 10,000 picks in one server: the queue stays under its bound and answers the rest as busy.
+#[tokio::test]
+async fn a_flood_of_picks_stays_inside_the_queue_bound() {
+    let Some(t) = T::new(969).await else { return };
+    let id = setup(&t, on(), Style::Button, &[11], &[]).await;
+    let gid = t.g(0);
+    let (mut taken, mut refused) = (0, 0);
+    for u in 0..10_000u64 {
+        let job = Job {
+            gid,
+            user: Id::new(10_000 + u),
+            post: id,
+            menu: 0,
+            want: Want::Add(Id::new(11)),
+            have: None,
+            answer: Answer::Quiet,
+            reaction: None,
+        };
+        // A parked worker would drain it; the bound is what is under test.
+        match push(&t.app, job) {
+            Ok(()) => taken += 1,
+            Err(_) => refused += 1,
+        }
+        assert!(queue_len(gid.get()) <= MAX_QUEUE);
+    }
+    assert_eq!(taken + refused, 10_000);
+    assert!(taken >= 1);
+    t.cleanup().await;
+}

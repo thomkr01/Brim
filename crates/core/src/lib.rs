@@ -21,6 +21,7 @@ pub mod permits;
 pub mod persondata;
 pub mod raiders;
 pub mod ratelimit;
+pub mod reaction_roles;
 pub mod roles;
 pub mod sections;
 pub mod stats;

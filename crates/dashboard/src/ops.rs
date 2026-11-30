@@ -389,9 +389,11 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
     }
     rows.extend(enforce_permits_check(&config));
     let mut rows = json!(rows);
-    rows.as_array_mut()
-        .into_iter()
-        .for_each(|r| r.extend(crate::security_setup::rows(&config)));
+    let rr = crate::reaction_roles::overview_rows(&st, guild, &config, &l).await?;
+    if let Some(r) = rows.as_array_mut() {
+        r.extend(rr);
+        r.extend(crate::security_setup::rows(&config));
+    }
     // Move into range's confirm names each value and where it goes.
     if let Some(r) = rows
         .as_array_mut()
@@ -981,6 +983,9 @@ async fn fix(
     }
     if b.setting.as_deref() == Some(crate::forms::CHANNEL_FIX) {
         return crate::forms::make_channels_again(&st, &s, guild, &c).await;
+    }
+    if let Some(x) = b.setting.as_deref().filter(|x| x.starts_with("rr_")) {
+        return crate::reaction_roles::fix(&st, &s, guild, &c, x).await;
     }
     if b.setting.as_deref() == Some(crate::staff_role::FIX) {
         return crate::staff_role::make_again(&st, &s, guild, level).await;

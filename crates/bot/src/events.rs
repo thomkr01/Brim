@@ -929,12 +929,14 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
         Event::MessageDelete(m) => {
             if let Some(g) = m.guild_id {
                 crate::giveaways::on_message_delete(app, g, &[m.id.get() as i64]).await?;
+                crate::reaction_roles::on_message_delete(app, g, &[m.id.get() as i64]).await?;
             }
         }
         Event::MessageDeleteBulk(m) => {
             if let Some(g) = m.guild_id {
                 let ids: Vec<i64> = m.ids.iter().map(|i| i.get() as i64).collect();
                 crate::giveaways::on_message_delete(app, g, &ids).await?;
+                crate::reaction_roles::on_message_delete(app, g, &ids).await?;
             }
         }
         Event::ChannelDelete(c) => {
@@ -1053,6 +1055,10 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             if let Err(e) = crate::giveaways::on_member_update(app, m).await {
                 tracing::warn!(?e, "checking giveaway entries after a role change failed");
             }
+            crate::reaction_roles::on_member_roles(
+                app, m.guild_id, m.user.id, m.user.bot, &m.roles,
+            )
+            .await;
             if !crate::joingate::on_member_update(app, m).await? {
                 let (user, nick) = (&m.user, m.nick.as_deref());
                 let r = crate::dehoist::check(app, m.guild_id, user, nick, &m.roles).await;
@@ -1070,6 +1076,10 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             if let Err(e) = crate::profile_log::on_join(app, m.guild_id, &m.user).await {
                 tracing::warn!(?e, "storing a joiner's name and avatar failed");
             }
+            crate::reaction_roles::on_member_roles(
+                app, m.guild_id, m.user.id, m.user.bot, &m.roles,
+            )
+            .await;
             crate::joingate::on_join(app, m, extra.spammer).await?
         }
         Event::MemberRemove(m) => {
@@ -1087,6 +1097,9 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             }
             if let Err(e) = crate::giveaways::on_member_remove(app, m.guild_id, m.user.id).await {
                 tracing::warn!(?e, "removing a leaver's giveaway entries failed");
+            }
+            if let Err(e) = crate::reaction_roles::on_leave(app, m.guild_id, m.user.id).await {
+                tracing::warn!(?e, "removing a leaver's reaction role picks failed");
             }
             crate::sticky::on_leave(app, m.guild_id, m.user.id).await?
         }
@@ -1108,6 +1121,7 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
                 && !crate::undo::handle(app, &i.0).await?
                 && !crate::giveaways::handle(app, &i.0).await?
                 && !crate::forms::handle(app, &i.0).await?
+                && !crate::reaction_roles::handle(app, &i.0).await?
             {
                 slash::handle(app, &i.0).await?
             }
@@ -1164,7 +1178,15 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             if let Err(e) = crate::giveaways::on_reaction(app, r).await {
                 tracing::warn!(?e, "a giveaway reaction entry failed");
             }
+            if let Err(e) = crate::reaction_roles::on_reaction_add(app, r).await {
+                tracing::warn!(?e, "a reaction role pick failed");
+            }
             crate::activity::on_reaction(app, r).await?
+        }
+        Event::ReactionRemove(r) => {
+            if let Err(e) = crate::reaction_roles::on_reaction_remove(app, r).await {
+                tracing::warn!(?e, "taking a reaction role back failed");
+            }
         }
         Event::ThreadCreate(t) => crate::activity::on_thread(app, &t.0).await?,
         Event::ThreadUpdate(t) => crate::activity::on_thread_update(app, &t.0).await?,

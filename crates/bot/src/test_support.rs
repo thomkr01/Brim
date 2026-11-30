@@ -682,6 +682,10 @@ impl T {
             "DELETE FROM profile_snapshot WHERE guild_id BETWEEN $1 AND $1 + 9",
             "DELETE FROM forms WHERE guild_id BETWEEN $1 AND $1 + 9",
             "DELETE FROM form_panels WHERE guild_id BETWEEN $1 AND $1 + 9",
+            "DELETE FROM reaction_posts WHERE guild_id BETWEEN $1 AND $1 + 9",
+            "DELETE FROM rr_made_roles WHERE guild_id BETWEEN $1 AND $1 + 9",
+            "DELETE FROM rr_dropped_roles WHERE guild_id BETWEEN $1 AND $1 + 9",
+            "DELETE FROM rr_held_roles WHERE guild_id BETWEEN $1 AND $1 + 9",
         ] {
             self.exec(sql).await;
         }

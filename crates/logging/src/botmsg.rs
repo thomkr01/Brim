@@ -553,6 +553,7 @@ fn build() -> Vec<Def> {
     feeds(&mut out);
     giveaways(&mut out);
     forms(&mut out);
+    reaction_roles(&mut out);
     mod_entries(&mut out);
     d3_entries(&mut out);
     d5_entries(&mut out);
@@ -4838,6 +4839,48 @@ fn giveaways(out: &mut Vec<Def>) {
     ));
 }
 
+/// Reaction roles: the post, the private answers to a member, and the DMs. The text of each
+/// answer is a default the server can change in Bot Messages.
+fn reaction_roles(out: &mut Vec<Def>) {
+    let g = "Reaction roles";
+    out.push(def(
+        "rr.post",
+        "Reaction roles post",
+        g,
+        false,
+        &["rr_roles"],
+        embed(
+            "{e:autorole} Pick your roles",
+            ORANGE,
+            &[
+                "Choose the roles you want.".into(),
+                String::new(),
+                "{rr_roles}".into(),
+            ],
+        ),
+    ));
+    let rows: &[(&str, &str, &[&'static str], &str)] = &[
+        ("rr.picked", "Roles given and taken", &["roles_added", "roles_taken"], "{e:success} Added: {roles_added}. Removed: {roles_taken}."),
+        ("rr.added", "Roles given", &["roles_added"], "{e:success} Added: {roles_added}."),
+        ("rr.removed", "Roles taken", &["roles_taken"], "{e:success} Removed: {roles_taken}."),
+        ("rr.nothing", "Nothing changed", &[], "Nothing changed."),
+        ("rr.saving", "Saving the roles", &[], "Saving your roles..."),
+        ("rr.list", "The private list", &[], "{e:autorole} Tick the roles you want, then close the list."),
+        ("rr.verify_first", "Not verified yet", &[], "Verify first, then pick your roles."),
+        ("rr.paused", "Paused during an attack", &[], "Role picking is paused right now."),
+        ("rr.not_now", "Quarantined or timed out", &[], "You cannot pick roles right now."),
+        ("rr.limit", "Too many roles picked", &["limit"], "You can pick at most {limit} roles from this menu."),
+        ("rr.out_of_date", "Menu out of date", &[], "This menu is out of date."),
+        ("rr.busy", "Brim is busy", &[], "Brim is busy. Try again in a minute."),
+        ("rr.failed", "Roles could not be changed", &[], "Brim could not change your roles. Tell an admin of the server."),
+        ("rr.skipped", "Roles Brim may not give", &["roles"], "Brim did not change {roles}. An admin has to check them."),
+        ("rr.held", "Join question roles held (DM)", &[], "Verify first. The roles you chose in Discord's join questions come back when you have verified."),
+    ];
+    for (key, name, vars, text) in rows {
+        out.push(say(key, name, g, vars, text));
+    }
+}
+
 /// The question a form sends in a DM when its owner chose an embed (the form's option "Send DM
 /// questions as an embed"). Without that option the question is plain text.
 fn forms(out: &mut Vec<Def>) {
@@ -6581,7 +6624,9 @@ pub fn area(d: &Def) -> Option<(&'static str, &'static str)> {
         "Tickets" if d.name.starts_with("Reply:") => ("Tickets", "Ticket replies"),
         "Tickets" => ("Tickets", "Ticket messages"),
         "Ticket commands" => ("Tickets", g),
-        "Verification" | "Welcome" | "Feeds" | "Giveaways" | "Forms" => ("Members and server", g),
+        "Verification" | "Welcome" | "Feeds" | "Giveaways" | "Forms" | "Reaction roles" => {
+            ("Members and server", g)
+        }
         "Giveaway commands" => ("Commands", g),
         OUTSIDE | "Owner DMs" => ("Members and server", "Bot owner"),
         "Security" => {
@@ -6606,6 +6651,10 @@ pub fn area(d: &Def) -> Option<(&'static str, &'static str)> {
 
 /// (variable, name in the editor, example for the preview and the test DM).
 const VAR_INFO: &[(&str, &str, &str)] = &[
+    ("rr_roles", "The roles of the post, one line each, with the emoji and the description", "@News Updates about the server\n@Events Game nights and meetups"),
+    ("roles_added", "The roles Brim gave", "@News"),
+    ("roles_taken", "The roles Brim took", "@Events"),
+    ("limit", "How many roles the menu allows", "3"),
     ("form_title", "The form's name", "Staff application"),
     ("question_number", "The number of this question", "2"),
     ("question_count", "How many questions the form has", "5"),
@@ -6896,6 +6945,7 @@ const KEPT_NAMES: &[&str] = &[
 const FUNCTIONS: &[(&str, &str, &[&str])] = &[
     ("giveaway.", "ga", &["giveaway"]),
     ("form.", "fm", &["form"]),
+    ("rr.", "rr", &[]),
     ("reply.giveaway.", "ga", &["giveaway"]),
     ("ticket.", "tk", &["ticket"]),
     ("reply.ticket.", "tk", &["ticket"]),

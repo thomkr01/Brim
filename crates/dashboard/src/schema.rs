@@ -1525,6 +1525,14 @@ pub fn schema() -> Vec<Value> {
             ],
         ),
         (
+            "reaction_roles",
+            "Reaction roles",
+            vec![hp(
+                dv(ti(fg("General", "enabled", "bool"), "Use reaction roles"), false),
+                "Off: the menus stop giving roles. Brim then holds roles from Discord's join questions until a member verifies.",
+            )],
+        ),
+        (
             "giveaways",
             "Giveaways",
             vec![
