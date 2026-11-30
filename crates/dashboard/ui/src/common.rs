@@ -1469,9 +1469,9 @@ pub fn HubRow(
     </button> }
 }
 
-/// The three grey lines on a sortable row (design rule "Sortable list"). A mouse drags the whole row (native drag
-/// on the row); a finger drags from these lines only, so the rest of the row still scrolls the page.
-/// shortcut: the finger drag is provisional (owner decision 2026-11-20); to remove it, delete the pointer handlers and `.touch-grip`.
+/// The three grey lines on a sortable row (design rule "Sortable list"). Mouse, finger and pen drag from these lines:
+/// the row itself follows the pointer, lifted above the others, the orange line shows where it lands, and on release
+/// it glides into that place before the order changes. A row is the `[data-i]` ancestor of the lines.
 #[component]
 pub fn Grip(
     i: usize,
@@ -1480,23 +1480,65 @@ pub fn Grip(
     #[prop(into)] drop: Callback<(usize, usize)>,
 ) -> impl IntoView {
     use wasm_bindgen::JsCast;
-    let armed = StoredValue::new(false);
-    let end = move || {
-        armed.set_value(false);
+    // The row, the pointer's start (y and page scroll) and the row's top then.
+    let st = StoredValue::new_local(None::<(web_sys::HtmlElement, i32, f64, f64)>);
+    let px = |dy: f64| format!("0 calc({dy}px / var(--z))");
+    let reset = move |row: &web_sys::HtmlElement| {
+        for k in ["translate", "pointer-events", "position", "z-index", "transition"] {
+            let _ = row.style().remove_property(k);
+        }
         drag.set(None);
         over.set(None);
     };
+    let finish = move || {
+        let Some((row, ..)) = st.try_update_value(Option::take).flatten() else { return };
+        reset(&row)
+    };
     view! { <span class="grip touch-grip" aria-hidden="true" title="Drag to move"
-    on:pointerdown=move |e| if e.pointer_type() != "mouse" {
+    // No native drag from the lines: the row is moved by the pointer events below.
+    on:mousedown=|e| e.prevent_default()
+    on:pointerdown=move |e| {
+        if e.pointer_type() == "mouse" && e.button() != 0 { return }
         e.prevent_default();
+        let Some(row) = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .and_then(|t| t.closest("[data-i]").ok().flatten()).and_then(|r| r.dyn_into::<web_sys::HtmlElement>().ok()) else { return };
         if let Some(t) = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) { let _ = t.set_pointer_capture(e.pointer_id()); }
-        armed.set_value(true);
+        let top = row.get_bounding_client_rect().top();
+        st.set_value(Some((row, e.client_y(), window().scroll_y().unwrap_or(0.0), top)));
     }
     // The row lifts on the first move, so a plain tap does not flash it.
-    on:pointermove=move |e| if armed.get_value() { drag.set(Some(i)); over.set(row_at(e.client_x(), e.client_y())) }
-    on:pointerup=move |_| { if armed.get_value() && drag.get_untracked() == Some(i) { if let Some(to) = over.get_untracked() { drop.run((i, to)) } } end() }
-    // A mouse drag is native: the browser cancels the pointer when it starts, which must not end the drag.
-    on:pointercancel=move |e| if e.pointer_type() != "mouse" { end() }>
+    on:pointermove=move |e| {
+        let Some((row, y0, s0, _)) = st.get_value() else { return };
+        drag.set(Some(i));
+        let dy = f64::from(e.client_y() - y0) + window().scroll_y().unwrap_or(0.0) - s0;
+        let s = row.style();
+        let _ = s.set_property("translate", &px(dy));
+        let _ = s.set_property("pointer-events", "none");
+        let _ = s.set_property("position", "relative");
+        let _ = s.set_property("z-index", "5");
+        // Between two rows the last place stays, so the line does not blink.
+        if let Some(r) = row_at(e.client_x(), e.client_y()) { over.set(Some(r)) }
+    }
+    on:pointerup=move |_| {
+        let Some((row, _, _, top)) = st.get_value() else { return };
+        let to = over.get_untracked().filter(|_| drag.get_untracked() == Some(i));
+        // Glide to the place under the line, then change the order: no jump.
+        let slot = to.filter(|t| *t != i).and_then(|t| {
+            let sib = row.parent_element()?.query_selector(&format!(":scope > [data-i=\"{t}\"]")).ok()??;
+            let r = sib.get_bounding_client_rect();
+            Some(if t > i { r.bottom() - row.get_bounding_client_rect().height() } else { r.top() })
+        });
+        let dy = slot.map_or(0.0, |s| s - top);
+        let _ = row.style().set_property("transition", "translate var(--dur-fast) var(--ease)");
+        let _ = row.style().set_property("translate", &px(dy));
+        let moved = to.filter(|_| slot.is_some());
+        st.set_value(None);
+        set_timeout(move || {
+            reset(&row);
+            if let Some(t) = moved { drop.run((i, t)) }
+        }, Duration::from_millis(150));
+    }
+    on:pointercancel=move |_| finish()>
     {crate::icons::icon("menu")}</span> }
 }
 

@@ -225,11 +225,11 @@ button.menu { display:block; width:100%; margin:8px 0; text-align:left; text-tra
 /* Sortable list (design rule): rows in a card; three grey lines at 25% on the left; a mouse drags the whole row, a finger
    drags from the lines (.touch-grip, provisional); a fixed row shows a lock; the drop line is orange. */
 .slist { display:flex; flex-direction:column; gap:var(--space-4); }
-.srow { display:flex; align-items:center; gap:var(--space-12); min-height:48px; padding:var(--space-8) var(--space-12); border-radius:var(--radius-row); transition:box-shadow var(--dur) var(--ease), transform var(--dur) var(--ease); } .srow .sname { flex:1; min-width:0; display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-4) var(--space-8); overflow-wrap:anywhere; } .srow:not(.fixed) { cursor:grab; }
+.srow { display:flex; align-items:center; gap:var(--space-12); min-height:48px; padding:var(--space-8) var(--space-12); border-radius:var(--radius-row); transition:box-shadow var(--dur) var(--ease), transform var(--dur) var(--ease), scale var(--dur-fast) var(--ease); } .srow .sname { flex:1; min-width:0; display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-4) var(--space-8); overflow-wrap:anywhere; } .srow:not(.fixed) { cursor:grab; }
 .grip { display:flex; align-items:center; justify-content:center; flex:none; width:24px; color:var(--muted); opacity:.25; } .grip .i, .cs .h .i { width:16px; height:16px; filter:grayscale(1) brightness(1.6); }
 .touch-grip { touch-action:none; } @media (pointer:coarse) { .touch-grip { width:40px; height:40px; } }
 @media (hover:hover) { .srow:not(.fixed):hover, .cs .tr:hover, .mlist .mrow:hover { box-shadow:var(--ol-hover); } }
-.srow.moving, .srow.moving:hover { box-shadow:var(--ol-pick), var(--lift); transform:translateY(-2px); }
+.srow.moving, .srow.moving:hover { box-shadow:var(--ol-pick), var(--lift); }
 .srow.above, .srow.above:hover { box-shadow:inset 0 2px 0 var(--primary); } .srow.below, .srow.below:hover { box-shadow:inset 0 -2px 0 var(--primary); }
 
 /* Table card (layout step 5): every table is table.data inside a card, with one header style. .tact is a button column. */
@@ -982,9 +982,10 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 .fsplit { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:var(--space-16); align-items:start; } .fside, .fview { min-width:0; }
 @media (max-width:900px) { .fsplit { grid-template-columns:minmax(0,1fr); } }
 .fq .fqh { margin:0; } .fq { --grip:24px; } @media (pointer:coarse) { .fq { --grip:40px; } } .fq .fqc { margin:var(--space-4) 0 0 calc(var(--grip) + 8px); } .fq .fqt { flex:1 1 calc(var(--space-48) * 2); overflow-wrap:break-word; } .fq .fqb { padding-top:var(--space-8); } .fq .fqb input:not([type=checkbox]), .fq .fqb select { flex:1 1 calc(var(--space-48) * 2); min-width:0; } .fq .fo input { flex:1 1 calc(var(--space-48) * 2); min-width:0; }
-.fq, .fo { position:relative; } .fq.moving, .fo.moving { opacity:.6; } .fq, .fo { transition:opacity var(--dur-fast) var(--ease), box-shadow var(--dur) var(--ease); }
+.fq, .fo { position:relative; } .fq, .fo { transition:scale var(--dur-fast) var(--ease), box-shadow var(--dur) var(--ease); }
+/* The row that is dragged: a layer on its own shape, a little bigger, above the others. */
+.fq.moving, .fo.moving, .srow.moving { scale:1.02; box-shadow:var(--ol-pick), var(--lift); }
 /* The drop line sits in the gap between two boxes and fades in (no move). */
-.fq.landed, .fo.landed { animation:settle var(--dur-fast) var(--ease); } @keyframes settle { from { opacity:.6; } }
 .fq::after, .fo::after { content:""; position:absolute; left:0; right:0; height:3px; border-radius:2px; background:var(--primary); opacity:0; pointer-events:none; transition:opacity var(--dur-fast) var(--ease); }
 .fq.above::after, .fq.below::after, .fo.above::after, .fo.below::after { opacity:1; }
 .fq.above::after { top:calc(var(--space-24) / -2 - 1.5px); } .fq.below::after { bottom:calc(var(--space-24) / -2 - 1.5px); } .fo.above::after { top:-5.5px; } .fo.below::after { bottom:-5.5px; }

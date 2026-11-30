@@ -868,7 +868,16 @@ fs.mkdirSync(out, { recursive: true });
   if (!(await page.locator('.fprev h2:has-text("Staff application")').count())) failed.push('forms: no website preview');
   // A mouse drag from the grip moves a question; the preview follows the new order.
   const firstQ = (await page.locator('.fq .fqt').first().innerText()).trim();
-  await page.locator('.fq .grip').first().dragTo(page.locator('.fq').nth(2), { timeout: 5000 }).catch(() => failed.push('forms: the drag did not run'));
+  {
+    const g = await page.locator('.fq .grip').first().boundingBox(), t3 = await page.locator('.fq').nth(2).boundingBox();
+    await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(g.x + 10, t3.y + t3.height / 2, { steps: 20 });
+    const lifted = await page.locator('.fq.moving').count();
+    if (lifted !== 1) failed.push('forms: the dragged question is not lifted');
+    await page.mouse.up();
+    await page.waitForTimeout(400);
+  }
   if ((await page.locator('.fq .fqt').nth(2).innerText().catch(() => '')).trim() !== firstQ) failed.push('forms: dragging a question did not move it');
   if (!(await page.locator('.fprev label').nth(2).innerText().catch(() => '')).includes(firstQ)) failed.push('forms: the preview did not follow the new order');
   await page.locator('.fq').first().locator('button:text-is("Edit")').click();
