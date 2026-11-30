@@ -342,9 +342,15 @@ fn components_ok(m: &Value) -> Result<(), String> {
                     "answer",
                     "answer_from",
                     "actions",
+                    "count",
                 ],
             )
             .map_err(|e| format!("button row {n}: {e}"))?;
+            if o.get("count").is_some_and(|c| !c.is_boolean() || o.get("action").is_none_or(|a| a != "answer")) {
+                return Err(format!(
+                    "button row {n}: count is on or off, and only a private answer button counts"
+                ));
+            }
             if let Some(a) = o.get("action") {
                 let style = b["style"].as_u64().is_some_and(|s| (1..=4).contains(&s));
                 if b["type"] != 2
@@ -2147,9 +2153,29 @@ async fn sends(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i64
     .bind(guild)
     .fetch_all(&st.db)
     .await?;
+    // Presses of the buttons that count, for the newest copies only (a count reads every press).
+    let counts: Vec<(i64, Option<String>, i64)> = sqlx::query_as(
+        "select p.send_id, max(s.body #>> array['components', (p.slot / 5)::text, 'components', (p.slot % 5)::text, 'label']), count(*)
+         from button_presses p join message_sends s on s.id = p.send_id
+         where s.id in (select id from message_sends where embed_id = $1 and guild_id = $2 and source <> 'sticky'
+                        order by sent_at desc, id desc limit 25)
+         group by p.send_id, p.slot order by p.send_id, p.slot",
+    )
+    .bind(id)
+    .bind(guild)
+    .fetch_all(&st.db)
+    .await?;
+    let presses = |sid: i64| -> Vec<Value> {
+        counts
+            .iter()
+            .filter(|c| c.0 == sid)
+            .map(|c| json!({"label": c.1, "n": c.2}))
+            .collect()
+    };
     Ok(Json(json!(rows
         .into_iter()
         .map(|(sid, c, p, detail, at, edited, gone, by, warning, dm)| json!({
+            "presses": presses(sid),
             "id": sid, "channel": c.to_string(), "posted": p.map(|p| p.to_string()), "detail": detail,
             "at": at.timestamp(), "edited": edited.map(|e| e.timestamp()),
             "hook_gone": gone.map(|g| json!({"at": g.timestamp(), "by": by.map(|b| b.to_string())})),

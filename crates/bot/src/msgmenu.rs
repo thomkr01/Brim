@@ -145,6 +145,9 @@ enum Act {
     Info(String),
     /// The steps of a chain, in order (`actions` of the button).
     Chain(Vec<Value>),
+    /// An answer button that counts its presses: the first press counts and answers, a second
+    /// press takes the count back.
+    Count(Said),
 }
 
 /// The action at `spot` of a copy's body, as [`said`] reads an answer.
@@ -159,7 +162,33 @@ fn act(body: &Value, spot: Spot) -> Option<Act> {
             return Some(Act::Info(kind.into()));
         }
     }
-    said(body, spot).map(Act::Say)
+    let counts = matches!(spot, Spot::Button(row, b)
+        if body.pointer(&format!("/components/{row}/components/{b}/count")).is_some_and(|c| c == true));
+    said(body, spot).map(if counts { Act::Count } else { Act::Say })
+}
+
+/// Counts the press of `user` on the button at `slot` of copy `send`, or takes it back when it
+/// was counted. One statement and one small write, no call to Discord. True when it counted.
+async fn toggle(app: &App, guild: i64, send: i64, slot: usize, user: i64) -> Result<bool> {
+    let counted: Option<i32> = sqlx::query_scalar(
+        "WITH gone AS (DELETE FROM button_presses WHERE send_id = $1 AND slot = $2 AND user_id = $3 RETURNING 1)
+         INSERT INTO button_presses (send_id, slot, user_id)
+         SELECT $1, $2, $3 WHERE NOT EXISTS (SELECT 1 FROM gone) RETURNING 1",
+    )
+    .bind(send)
+    .bind(slot as i16)
+    .bind(user)
+    .fetch_optional(&app.pool)
+    .await?;
+    brim_core::stats::spawn(
+        &app.pool,
+        guild,
+        "button_press",
+        "message",
+        if counted.is_some() { 1 } else { -1 },
+        None,
+    );
+    Ok(counted.is_some())
 }
 
 /// An embed of an answer with its variables filled. Only what Discord takes in an answer stays:
@@ -639,6 +668,20 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
         },
         (None, Some(Act::Say(a))) => answer_out(app, i, a).await,
         (None, Some(Act::Chain(steps))) => run_chain(app, i, &steps).await,
+        (None, Some(Act::Count(a))) => match (i.guild_id, spot) {
+            (Some(g), Some((_, Some(send), place))) => {
+                // Place of the button in the copy; a copy from before the Sent log has no row to count on.
+                match toggle(app, g.get() as i64, send, place.slot(), user as i64).await {
+                    Ok(true) => answer_out(app, i, a).await,
+                    Ok(false) => refusal(app, i.guild_id, "reply.menu.count_off").await,
+                    Err(e) => {
+                        tracing::warn!("button count: {e:#}");
+                        refusal(app, i.guild_id, "reply.menu.button_unused").await
+                    }
+                }
+            }
+            _ => answer_out(app, i, a).await,
+        },
         (None, None) => refusal(app, i.guild_id, "reply.menu.button_unused").await,
     };
     let content: String = out.content.chars().take(2000).collect();
@@ -892,6 +935,48 @@ mod tests {
         super::handle(&t.app, &press(g, 2, post, &format!("mb:{e}:{send}:0:b1"), &[])).await.unwrap();
         assert_eq!(t.calls("Before the stop"), 1);
         assert_eq!(t.calls("Never shown"), 0, "the chain stopped at the giveaway");
+        t.exec("DELETE FROM embeds WHERE guild_id = $1").await;
+        t.cleanup().await;
+    }
+
+    /// A counting button counts one press for each member; a second press takes it back. 10,000
+    /// members press inside a minute: every press is one small write and no call to Discord.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_counting_button_counts_each_member_once() {
+        let Some(t) = crate::test_support::T::new(633).await else {
+            return;
+        };
+        let (e, _) = copy(&t, 600).await;
+        let body = json!({"components": [{"type": 1, "components": [
+            {"type": 2, "style": 1, "label": "In", "action": "answer", "count": true, "answer": {"content": "Counted"}}]}]});
+        let send: i64 = sqlx::query_scalar(
+            "INSERT INTO message_sends (embed_id, guild_id, channel_id, posted_id, body, sent_by, detail)
+             VALUES ($1, $2, 1, $3, $4, 1, '') RETURNING id")
+            .bind(e).bind(t.base as i64).bind(t.base as i64 + 52).bind(body)
+            .fetch_one(&t.app.pool).await.unwrap();
+        let (g, post) = (t.g(0).get(), t.base + 52);
+        let id = format!("mb:{e}:{send}:0:b0");
+        let n = || async { sqlx::query_scalar::<_, i64>("SELECT count(*) FROM button_presses WHERE send_id = $1")
+            .bind(send).fetch_one(&t.app.pool).await.unwrap() };
+        super::handle(&t.app, &press(g, 1, post, &id, &[])).await.unwrap();
+        assert_eq!((t.calls("Counted"), n().await), (1, 1));
+        // The same member after the 3 seconds: the press is taken back.
+        assert!(super::toggle(&t.app, t.base as i64, send, 5, 1).await.unwrap() == false);
+        assert_eq!(n().await, 0);
+        let started = std::time::Instant::now();
+        let mut work = tokio::task::JoinSet::new();
+        for chunk in 0..100i64 {
+            let (app, base) = (t.app.clone(), t.base as i64);
+            work.spawn(async move {
+                for u in 0..100i64 {
+                    assert!(super::toggle(&app, base, send, 5, 10_000 + chunk * 100 + u).await.unwrap());
+                }
+            });
+        }
+        while work.join_next().await.is_some() {}
+        eprintln!("10,000 counted presses took {:?}", started.elapsed());
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
+        assert_eq!(n().await, 10_000);
         t.exec("DELETE FROM embeds WHERE guild_id = $1").await;
         t.cleanup().await;
     }

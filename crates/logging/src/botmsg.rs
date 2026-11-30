@@ -5355,6 +5355,12 @@ fn confirm_and_button_replies(out: &mut Vec<Def>) {
             "This button is no longer in use.",
         ),
         (
+            "menu.count_off",
+            "Button: press taken back",
+            &[],
+            "Your press is taken back. Press again to count it.",
+        ),
+        (
             "menu.info_off",
             "Button: info not shown",
             &[],

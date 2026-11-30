@@ -117,6 +117,7 @@ pub const TOPICS: &[Topic] = &[
         &["giveaway_option"],
     ),
     t("form_response", "Form responses", &["form_response"]),
+    t("button_press", "Button presses", &["button_press"]),
     level("members_total", "Members now", &["members_total"]),
     Topic {
         id: "servers",

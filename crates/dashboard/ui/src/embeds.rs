@@ -1221,6 +1221,7 @@ fn pop_body(
                     if a != "answer" {
                         o.remove("answer");
                         o.remove("answer_from");
+                        o.remove("count");
                     }
                     if a != "chain" {
                         o.remove("actions");
@@ -1272,6 +1273,9 @@ fn pop_body(
                 <div class="row"><label>"Emoji"</label><button class="ghost eslot" aria-label="button emoji" on:click=move |e| parts.open(Sub::Emoji(Dest::Button(r, b)), e.current_target().and_then(|t| t.dyn_into().ok()).as_ref())>
                     {move || crate::msgparts::face(cur.with(|c| c.pointer(&ptr("emoji")).cloned()))}</button></div>
                 <Show when=move || action() == "answer">
+                    <div class="row"><label>"Count"</label><label class="check"><input type="checkbox" aria-label="count who pressed this button"
+                        prop:checked=move || cur.with(|c| c.pointer(&ptr("count")).is_some_and(|v| v == true))
+                        on:change=move |e| { let on = event_target_checked(&e); cur.update(|c| if let Some(o) = c.pointer_mut(ptr("").trim_end_matches('/')).and_then(Value::as_object_mut) { if on { o.insert("count".into(), json!(true)); } else { o.remove("count"); } }) } />" One press for each member. A second press takes it back."</label></div>
                     <div class="row"><label>"Answer"</label>
                     <button class="ans ghost" class:need=move || !has_answer(&cur.get(), r, b) on:click=move |_| pop.update(|p| if let Some((q, _, _)) = p { *q = Pop::Said(r, b) })>{crate::icons::icon("message")}"Edit the answer"</button></div>
                 </Show>
@@ -2552,6 +2556,8 @@ pub fn Embeds(
                             "Brim's webhook for this copy was deleted in Discord on {}, so it can no longer be edited. Send a new copy, then delete this one with its trash button.",
                             crate::discord::time(r["hook_gone"]["at"].as_i64().unwrap_or(0), "f")
                         ));
+                        // Presses of its buttons that count: "Join: 12, Maybe: 3".
+                        let counted = r["presses"].as_array().filter(|p| !p.is_empty()).map(|p| format!("Presses: {}", p.iter().map(|x| format!("{}: {}", x["label"].as_str().unwrap_or("Button"), x["n"])).collect::<Vec<_>>().join(", ")));
                         // A trigger answer sent by DM: only the member sees it; it is not edited.
                         let dm = r["dm_user"].as_str().map(String::from);
                         let editable = gone.is_none() && dm.is_none();
@@ -2577,7 +2583,7 @@ pub fn Embeds(
                             }
                         });
                         view! { <li>
-                            <div><b>{at}</b>{place}<div class="muted small">{r["detail"].as_str().unwrap_or("").to_string()}{edited}</div>{gone.map(|g| view! { <div class="err small">{g}</div> })}{r["warning"].as_str().map(|w| view! { <div class="warn small">{w.to_string()}</div> })}{again}</div>
+                            <div><b>{at}</b>{place}<div class="muted small">{r["detail"].as_str().unwrap_or("").to_string()}{edited}</div>{counted.map(|t| view! { <div class="small">{t}</div> })}{gone.map(|g| view! { <div class="err small">{g}</div> })}{r["warning"].as_str().map(|w| view! { <div class="warn small">{w.to_string()}</div> })}{again}</div>
                             <span class="sp"></span>
                             {link.clone().map(|u| view! { <a class="btn ghost" href=u target="_blank" rel="noopener">"Jump"</a> })}
                             <button class="ghost" disabled=move || !editable || link.is_none() || sid.is_none() || why().is_some() || busy.get().is_some() on:click=move |_| save(sid)>{busy_label(move || sid.is_some() && busy.get() == Some(sid), "Edit message")}</button>
