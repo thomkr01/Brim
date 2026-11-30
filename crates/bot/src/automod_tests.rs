@@ -122,6 +122,30 @@ async fn a_failed_strike_timeout_still_locks_at_the_cap() {
     t.cleanup().await;
 }
 
+/// A heat timeout files its case as `automod_heat`, so the statistics tell it from a filter.
+#[tokio::test]
+async fn a_heat_timeout_is_counted_as_automod_heat() {
+    let Some(t) = T::new(702).await else { return };
+    let gid = t.g(0);
+    t.set(|m| {
+        m.members.insert((gid.get(), t.base + 5), vec![]);
+    });
+    t.server_config(0, t.owner(), json!({"automod": {"enabled": true}}))
+        .await;
+    let cfg = t.app.cfg(gid.get()).await.unwrap();
+    let user = Id::new(t.base + 5);
+    let _ = strike_member(&t.app, &cfg, gid, (user, "x"), Id::new(7), None, None).await;
+    let n = t
+        .count("SELECT count(*) FROM mod_actions WHERE guild_id = $1 AND kind = 'timeout' AND feature = 'automod_heat'")
+        .await;
+    assert_eq!(n, 1);
+    t.exec("DELETE FROM automod_strikes WHERE guild_id BETWEEN $1 AND $1 + 9")
+        .await;
+    t.exec("DELETE FROM mod_actions WHERE guild_id BETWEEN $1 AND $1 + 9")
+        .await;
+    t.cleanup().await;
+}
+
 /// The restore job belongs to its membership, and a member who left or waits for verification
 /// gets nothing (and no retried job).
 #[tokio::test]
