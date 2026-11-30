@@ -362,6 +362,18 @@ pub(crate) async fn temp_channels(
         lock: ids(|r| r.2),
         form: HashSet::new(),
     };
+    // A temporary voice channel: it goes when its members leave.
+    let voice = sqlx::query_scalar::<_, i64>(
+        "SELECT channel_id FROM temp_voice_channels WHERE guild_id = $1 AND channel_id = ANY($2)",
+    )
+    .bind(guild)
+    .bind(&ids_i)
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .map(|c| c as u64);
+    t.open.extend(voice.clone());
+    t.all.extend(voice);
     t.open.extend(&form);
     t.all.extend(&form);
     t.form = form;
@@ -1166,7 +1178,16 @@ mod tests {
         .execute(&db)
         .await
         .unwrap();
-        let ids = [c, c + 1, c + 2, c + 3].map(|i| i as u64);
+        let ids = [c, c + 1, c + 2, c + 3, c + 4].map(|i| i as u64);
+        sqlx::query(
+            "INSERT INTO temp_voice_channels (channel_id, guild_id, creator_id, owner_id)
+             VALUES ($2 + 4, $1, 5, 5)",
+        )
+        .bind(g)
+        .bind(c)
+        .execute(&db)
+        .await
+        .unwrap();
         sqlx::query(
             "INSERT INTO lock_snapshots (guild_id, kind, snapshot, state)
              VALUES ($1, 'Some(Server)', jsonb_build_object('locked_channel', $2 + 3), 'locked'),
@@ -1181,12 +1202,13 @@ mod tests {
         for sql in [
             "DELETE FROM tickets WHERE guild_id = $1",
             "DELETE FROM lock_snapshots WHERE guild_id = $1",
+            "DELETE FROM temp_voice_channels WHERE guild_id = $1",
         ] {
             sqlx::query(sql).bind(g).execute(&db).await.unwrap();
         }
         let c = c as u64;
-        assert_eq!(t.open, HashSet::from([c, c + 2, c + 3]));
-        assert_eq!(t.all, HashSet::from([c, c + 1, c + 2, c + 3]));
+        assert_eq!(t.open, HashSet::from([c, c + 2, c + 3, c + 4]));
+        assert_eq!(t.all, HashSet::from([c, c + 1, c + 2, c + 3, c + 4]));
         assert_eq!(t.lock, HashSet::from([c + 3]), "the lock's #server-locked");
         // Another server's ticket record does not count here.
         let none = temp_channels(&db, g + 1, ids.into_iter()).await.unwrap();

@@ -440,6 +440,13 @@ pub const TICKETS: &[Card] = &[Card {
     ], ticket_preview))
 }];
 
+pub const VOICE: &[Card] = &[Card {
+    notes: &["Turn it on and save: Brim makes a Voice category and one create channel. More create channels and the rest are on the Voice page."],
+    ..card("Temporary voice channels", "Do you want temporary private channels for your own use?", &[("voice.enabled", "Enable temporary voice channels")], |_, _| {
+        view! { <p class="muted">"A member joins the create channel and gets a voice channel of their own, with a panel to rename it, lock it and invite friends. It goes when it is empty."</p> }.into_any()
+    })
+}];
+
 /// Setup score in percent: 16 points over the steps, as the wizard ring shows it.
 /// `c` is the config, `dc` the server's roles with `bot_roles`, `guild` the id of @everyone.
 pub fn score(c: &Value, dc: &Value, guild: &str) -> usize {

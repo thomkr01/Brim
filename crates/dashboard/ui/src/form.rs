@@ -952,7 +952,9 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
  if let Some(a) = cur.as_array_mut() { a.push(json!({"events": [], "channel": null})); } set(cur) } />
             </div> }.into_any()
         }
-        "creators" => view! { <div class="pick">
+        "creators" => {
+            let full = move || get().as_array().map_or(0, Vec::len) >= 10;
+            view! { <div class="pick">
             {move || (0..get().as_array().map_or(0, Vec::len)).map(|i| {
                 let text = move |k: &'static str| get()[i][k].as_str().unwrap_or("").to_string();
                 let put = move |k: &'static str, v: Value| { let mut cur = get(); cur[i][k] = v; set(cur) };
@@ -964,9 +966,10 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
                     <button class="ghost" on:click=move |_| { let mut cur = get(); if let Some(a) = cur.as_array_mut() { a.remove(i); } set(cur) }>"Remove"</button>
                 </div> }
             }).collect_view()}
-            <AddButton label="Add a create channel" attr:disabled=move || get().as_array().map_or(0, Vec::len) >= 10 on:click=move |_| { let mut cur = get(); if !cur.is_array() { cur = json!([]); }
+            <AddButton label="Add a create channel" attr:disabled=full on:click=move |_| { let mut cur = get(); if !cur.is_array() { cur = json!([]); }
  if let Some(a) = cur.as_array_mut() { a.push(json!({"channel": null, "name": "{member.display_name}'s channel", "limit": 0})); } set(cur) } />
-        </div> }.into_any(),
+            </div> }.into_any()
+        }
         "channel" | "role" => {
             let key = match kind.as_str() { "channel" => "channels", "category" => "categories", _ => "roles" };
             // A log route/event entry is unset by dropping its key: the bot cannot parse a null channel there.

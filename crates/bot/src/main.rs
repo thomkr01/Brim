@@ -82,6 +82,8 @@ mod staff_hoist;
 mod sticky;
 mod tags;
 mod targets;
+mod temp_voice;
+mod temp_voice_panel;
 #[cfg(test)]
 mod test_support;
 mod tickets;
@@ -91,8 +93,6 @@ mod undo;
 mod users_only;
 mod verify;
 mod voice_nuke;
-mod temp_voice;
-mod temp_voice_panel;
 mod voice_raid;
 mod webhooks;
 mod welcome;

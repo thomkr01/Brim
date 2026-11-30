@@ -156,7 +156,14 @@ pub async fn save(app: &App, gid: Id<GuildMarker>, by: Option<u64>) -> Result<St
     if !cfg.enabled {
         anyhow::bail!("Backups are turned off for this server. Turn on Backups status on the dashboard first.");
     }
-    let image = snapshot(&app.http, gid).await?;
+    let mut image = snapshot(&app.http, gid).await?;
+    // An open temporary voice channel goes by itself; a restore must not bring it back.
+    let temp: Vec<i64> = brim_core::temp_voice::of_guild(&app.pool, gid.get() as i64)
+        .await?
+        .iter()
+        .map(|r| r.channel_id)
+        .collect();
+    image.channels.retain(|c| !temp.contains(&(c.id as i64)));
     // After the snapshot (seconds of reads), so it also holds for the dashboard's job and the automatic
     // loop: a lock, panic or nuke may have started since the backup was asked for.
     if under_attack(app, gid.get()) || locked_or_panic(app, gid).await? {

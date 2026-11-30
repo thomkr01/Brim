@@ -822,7 +822,9 @@ pub async fn put_section(
     if section == "voice" {
         let was = config_was_on(&cur_voice);
         let on = config["voice"]["enabled"] == true;
-        let none = config["voice"]["creators"].as_array().is_none_or(Vec::is_empty);
+        let none = config["voice"]["creators"]
+            .as_array()
+            .is_none_or(Vec::is_empty);
         if on && none {
             crate::sections::voice_channels(&st, guild, &mut config).await?;
         } else if was && !on {

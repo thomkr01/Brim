@@ -119,6 +119,11 @@ pub const TOPICS: &[Topic] = &[
     ),
     t("form_response", "Form responses", &["form_response"]),
     t("button_press", "Button presses", &["button_press"]),
+    t(
+        "temp_voice_made",
+        "Temporary voice channels made",
+        &["temp_voice_made"],
+    ),
     level("members_total", "Members now", &["members_total"]),
     Topic {
         id: "servers",

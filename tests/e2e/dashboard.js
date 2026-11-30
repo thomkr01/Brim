@@ -864,6 +864,17 @@ fs.mkdirSync(out, { recursive: true });
   await page.screenshot({ path: `${out}/giveaway_show_older.png` });
   psql(`delete from giveaway_plans where guild_id = ${gid}`);
   psql(`delete from giveaways where guild_id = ${gid}`);
+  // Voice: the page opens from the sidebar, a create channel row is added and removed, and the
+  // wizard has its question.
+  await page.goto(`${base}/#/${gid}/voice`);
+  await page.waitForSelector('text=Use temporary voice channels', { timeout: 8000 }).catch(() => failed.push('voice: no page'));
+  await page.locator('button.add:has-text("Add a create channel")').click({ timeout: 5000 }).catch(() => failed.push('voice: no Add a create channel button'));
+  if ((await page.locator('input[aria-label="member limit"]').count()) < 1) failed.push('voice: the new create channel row is not shown');
+  await page.screenshot({ path: `${out}/voice_page.png` });
+  await page.locator('.pick .row button.ghost:has-text("Remove")').first().click({ timeout: 5000 }).catch(() => failed.push('voice: no Remove button'));
+  await page.goto(`${base}/#/${gid}/wizard`);
+  await page.locator('#wizsteps button:has-text("Voice"), .steps button:has-text("Voice")').first().click({ timeout: 5000 }).catch(() => failed.push('voice: the wizard has no Voice step'));
+  await page.waitForSelector('text=Do you want temporary private channels for your own use?', { timeout: 5000 }).catch(() => failed.push('voice: the wizard does not ask'));
   // Forms: a starter opens the editor, a question is changed and added (the pop-up preview gets a
   // second page), the form is saved, switched off, answered (a row seeded here) and the response accepted.
   psql(`delete from forms where guild_id = ${gid}`);

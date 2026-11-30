@@ -10,11 +10,11 @@ use brim_core::{
 };
 use brim_logging::{embed::Log, LogKind};
 use serde_json::{json, Value};
-use twilight_http::request::AuditLogReason;
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, LazyLock, Mutex},
 };
+use twilight_http::request::AuditLogReason;
 use twilight_model::{
     channel::{
         permission_overwrite::{PermissionOverwrite, PermissionOverwriteType},
@@ -64,7 +64,9 @@ fn lock_of(g: u64) -> Arc<tokio::sync::Mutex<()>> {
 
 /// A channel Brim made as a temporary channel (and has not seen deleted yet).
 pub(crate) fn is_own(channel: u64) -> bool {
-    OWN.lock().unwrap_or_else(|e| e.into_inner()).contains(&channel)
+    OWN.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&channel)
 }
 
 fn own(channel: u64, on: bool) {
@@ -92,8 +94,11 @@ pub(crate) fn overwrites(
 ) -> Vec<PermissionOverwrite> {
     let (locked, hidden) = state;
     let (me, owner, access) = people;
-    let shut = (if locked { CONNECT } else { Permissions::empty() })
-        | (if hidden { VIEW } else { Permissions::empty() });
+    let shut = (if locked {
+        CONNECT
+    } else {
+        Permissions::empty()
+    }) | (if hidden { VIEW } else { Permissions::empty() });
     let mut out: Vec<PermissionOverwrite> = vec![];
     let mut seen_everyone = false;
     for o in source {
@@ -153,11 +158,11 @@ pub(crate) async fn paused(app: &App, gid: Id<GuildMarker>) -> bool {
         .get(&gid.get())
         .is_some_and(|r| r.active(now))
         || app
-        .voice_raids
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&gid.get())
-        .is_some_and(|r| r.active(now))
+            .voice_raids
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&gid.get())
+            .is_some_and(|r| r.active(now))
         || app
             .panic_runs
             .lock()
@@ -179,7 +184,11 @@ fn inside(app: &App, gid: Id<GuildMarker>, ch: Id<ChannelMarker>) -> Vec<Id<User
 }
 
 /// A voice update; `old` is the member's channel before it (from the logger).
-pub async fn on_voice(app: &Arc<App>, v: &VoiceState, old: Option<Id<ChannelMarker>>) -> Result<()> {
+pub async fn on_voice(
+    app: &Arc<App>,
+    v: &VoiceState,
+    old: Option<Id<ChannelMarker>>,
+) -> Result<()> {
     let (Some(gid), new) = (v.guild_id, v.channel_id) else {
         return Ok(());
     };
@@ -198,7 +207,7 @@ pub async fn on_voice(app: &Arc<App>, v: &VoiceState, old: Option<Id<ChannelMark
     }
     let cfg = app.cfg(gid.get()).await?;
     if cfg.voice.enabled && cfg.voice.creator(n).is_some() {
-        spawn_make(app, gid, v.user_id, n, v.member.as_ref().map(|m| names(m)));
+        spawn_make(app, gid, v.user_id, n, v.member.as_ref().map(names));
     }
     Ok(())
 }
@@ -290,7 +299,12 @@ async fn make(
         return Ok(());
     }
     let cfg = app.cfg(gid.get()).await?;
-    let Some(cr) = cfg.voice.enabled.then(|| cfg.voice.creator(creator)).flatten() else {
+    let Some(cr) = cfg
+        .voice
+        .enabled
+        .then(|| cfg.voice.creator(creator))
+        .flatten()
+    else {
         return Ok(());
     };
     // One channel for each member: the one they own takes them back in.
@@ -365,8 +379,14 @@ async fn make(
         }
     };
     own(made.id.get(), true);
-    if !store::insert(&app.pool, g, made.id.get() as i64, creator.get() as i64, user.get() as i64)
-        .await?
+    if !store::insert(
+        &app.pool,
+        g,
+        made.id.get() as i64,
+        creator.get() as i64,
+        user.get() as i64,
+    )
+    .await?
     {
         remove_channel(app, gid, made.id).await;
         return Ok(());
@@ -399,12 +419,7 @@ async fn stopped(app: &App, gid: Id<GuildMarker>, why: &str) {
         }
         l.insert(gid.get(), now);
     }
-    log(
-        app,
-        gid,
-        crate::temp_voice_panel::stopped_log(why),
-    )
-    .await;
+    log(app, gid, crate::temp_voice_panel::stopped_log(why)).await;
 }
 
 /// Deletes the channel at Discord. A channel that is gone already is fine.
@@ -424,7 +439,12 @@ pub(crate) async fn end(app: &App, gid: Id<GuildMarker>, ch: Id<ChannelMarker>) 
     remove_channel(app, gid, ch).await;
     if store::remove(&app.pool, ch.get() as i64).await? {
         if let Some(r) = row {
-            log(app, gid, crate::temp_voice_panel::removed_log(r.owner_id as u64)).await;
+            log(
+                app,
+                gid,
+                crate::temp_voice_panel::removed_log(r.owner_id as u64),
+            )
+            .await;
         }
     }
     Ok(())
@@ -481,12 +501,26 @@ async fn left(
     let at = now_ms() / 1000 + EMPTY_SECS;
     if inside(app, gid, ch).is_empty() {
         if store::mark_empty(&app.pool, row.channel_id).await? {
-            jobs::enqueue(&app.pool, g, END_JOB, json!({"channel": row.channel_id}), at).await?;
+            jobs::enqueue(
+                &app.pool,
+                g,
+                END_JOB,
+                json!({"channel": row.channel_id}),
+                at,
+            )
+            .await?;
         }
     } else if row.owner_id == user.get() as i64
         && store::mark_claimable(&app.pool, row.channel_id).await?
     {
-        jobs::enqueue(&app.pool, g, CLAIM_JOB, json!({"channel": row.channel_id}), at).await?;
+        jobs::enqueue(
+            &app.pool,
+            g,
+            CLAIM_JOB,
+            json!({"channel": row.channel_id}),
+            at,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -588,7 +622,14 @@ pub(crate) async fn restart(app: &Arc<App>, gid: Id<GuildMarker>) -> Result<()> 
         } else if !here.iter().any(|u| u.get() as i64 == r.owner_id)
             && store::mark_claimable(&app.pool, r.channel_id).await?
         {
-            jobs::enqueue(&app.pool, g, CLAIM_JOB, json!({"channel": r.channel_id}), at).await?;
+            jobs::enqueue(
+                &app.pool,
+                g,
+                CLAIM_JOB,
+                json!({"channel": r.channel_id}),
+                at,
+            )
+            .await?;
         }
     }
     // Members waiting in a create channel get their channel.
@@ -609,7 +650,12 @@ mod tests {
     use crate::test_support::T;
     use std::time::Duration;
 
-    fn ow(id: u64, kind: PermissionOverwriteType, allow: Permissions, deny: Permissions) -> PermissionOverwrite {
+    fn ow(
+        id: u64,
+        kind: PermissionOverwriteType,
+        allow: Permissions,
+        deny: Permissions,
+    ) -> PermissionOverwrite {
         PermissionOverwrite {
             allow,
             deny,
@@ -622,15 +668,15 @@ mod tests {
         v.iter().find(|o| o.id.get() == id).unwrap()
     }
 
-
     /// What the gateway tells after a member joins, moves to or leaves a channel.
     async fn voice(t: &T, user: u64, to: Option<u64>) {
         let gid = t.g(0);
-        let old = t.app.logger.lock().unwrap().voice_update(
-            gid,
-            Id::new(user),
-            to.map(Id::new),
-        );
+        let old = t
+            .app
+            .logger
+            .lock()
+            .unwrap()
+            .voice_update(gid, Id::new(user), to.map(Id::new));
         let v: VoiceState = serde_json::from_value(json!({
             "channel_id": to.map(|c| c.to_string()), "deaf": false, "guild_id": gid.to_string(),
             "mute": false, "self_deaf": false, "self_mute": false, "self_video": false,
@@ -670,14 +716,21 @@ mod tests {
 
     async fn wait_for(t: &T, rows: i64) {
         for _ in 0..400 {
-            if store::open_count(&t.app.pool, t.g(0).get() as i64).await.unwrap() == rows {
+            if store::open_count(&t.app.pool, t.g(0).get() as i64)
+                .await
+                .unwrap()
+                == rows
+            {
                 // The member's move comes after the row: let it land.
                 tokio::time::sleep(Duration::from_millis(30)).await;
                 return;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        panic!("the channels did not come: {:?}", t.mock.lock().unwrap().log);
+        panic!(
+            "the channels did not come: {:?}",
+            t.mock.lock().unwrap().log
+        );
     }
 
     #[tokio::test]
@@ -687,11 +740,24 @@ mod tests {
         let (g, u) = (t.g(0).get(), member(&t, 1));
         voice(&t, u, Some(CREATE)).await;
         wait_for(&t, 1).await;
-        let row = store::owned(&t.app.pool, g as i64, u as i64).await.unwrap().unwrap();
-        assert_eq!((row.channel_id, row.creator_id, row.locked, row.hidden), (first(&t) as i64, CREATE as i64, true, true));
+        let row = store::owned(&t.app.pool, g as i64, u as i64)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (row.channel_id, row.creator_id, row.locked, row.hidden),
+            (first(&t) as i64, CREATE as i64, true, true)
+        );
         assert_eq!(t.calls(&format!("POST /guilds/{g}/channels")), 1);
-        assert_eq!(t.calls(&format!("PATCH /guilds/{g}/members/{u} ")), 1, "the member is moved");
-        assert!(t.calls(&format!("POST /channels/{}/messages", first(&t))) >= 1, "the panel");
+        assert_eq!(
+            t.calls(&format!("PATCH /guilds/{g}/members/{u} ")),
+            1,
+            "the member is moved"
+        );
+        assert!(
+            t.calls(&format!("POST /channels/{}/messages", first(&t))) >= 1,
+            "the panel"
+        );
         // The move shows up as a join of the new channel; joining the create channel again moves
         // the member back, never into a second channel.
         voice(&t, u, Some(first(&t))).await;
@@ -734,7 +800,12 @@ mod tests {
     async fn the_member_inside_longest_gets_a_channel_whose_owner_stayed_away() {
         let Some(t) = T::new(888).await else { return };
         server(&t, json!({})).await;
-        let (g, owner, a, b) = (t.g(0).get() as i64, member(&t, 1), member(&t, 2), member(&t, 3));
+        let (g, owner, a, b) = (
+            t.g(0).get() as i64,
+            member(&t, 1),
+            member(&t, 2),
+            member(&t, 3),
+        );
         voice(&t, owner, Some(CREATE)).await;
         wait_for(&t, 1).await;
         for u in [owner, b, a] {
@@ -746,16 +817,31 @@ mod tests {
         assert_eq!(jobs.len(), 1, "the wait for a claim starts");
         // Too early: nothing changes.
         claim_job(&t.app, t.g(0), &jobs[0].1).await.unwrap();
-        assert_eq!(store::get(&t.app.pool, first(&t) as i64).await.unwrap().unwrap().owner_id, owner as i64);
-        sqlx::query("UPDATE temp_voice_channels SET claimable_since = now() - interval '61 seconds'")
-            .execute(&t.app.pool)
-            .await
-            .unwrap();
+        assert_eq!(
+            store::get(&t.app.pool, first(&t) as i64)
+                .await
+                .unwrap()
+                .unwrap()
+                .owner_id,
+            owner as i64
+        );
+        sqlx::query(
+            "UPDATE temp_voice_channels SET claimable_since = now() - interval '61 seconds'",
+        )
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
         claim_job(&t.app, t.g(0), &jobs[0].1).await.unwrap();
-        let row = store::get(&t.app.pool, first(&t) as i64).await.unwrap().unwrap();
+        let row = store::get(&t.app.pool, first(&t) as i64)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(row.owner_id, b as i64, "b came in before a");
         assert!(row.claimable_since.is_none());
-        assert!(store::owned(&t.app.pool, g, owner as i64).await.unwrap().is_none());
+        assert!(store::owned(&t.app.pool, g, owner as i64)
+            .await
+            .unwrap()
+            .is_none());
         t.cleanup().await;
     }
 
@@ -776,7 +862,11 @@ mod tests {
         voice(&t, a, None).await;
         voice(&t, a, Some(CREATE)).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
-        assert_eq!(t.calls(&format!("POST /guilds/{g}/channels")), 1, "one a minute for a member");
+        assert_eq!(
+            t.calls(&format!("POST /guilds/{g}/channels")),
+            1,
+            "one a minute for a member"
+        );
         t.cleanup().await;
     }
 
@@ -789,7 +879,12 @@ mod tests {
         voice(&t, u, Some(CREATE)).await;
         voice(&t, u, None).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
-        assert_eq!(store::open_count(&t.app.pool, t.g(0).get() as i64).await.unwrap(), 0);
+        assert_eq!(
+            store::open_count(&t.app.pool, t.g(0).get() as i64)
+                .await
+                .unwrap(),
+            0
+        );
         t.cleanup().await;
     }
 
@@ -797,6 +892,8 @@ mod tests {
     async fn two_hundred_joins_in_a_burst_give_each_member_one_channel() {
         let Some(t) = T::new(891).await else { return };
         server(&t, json!({"max_open": 200})).await;
+        // Far from the ids other tests use: the rows are keyed by channel id.
+        t.set(|m| m.next_channel = t.base + 10_000_000);
         let g = t.g(0).get();
         let users: Vec<u64> = (0..200).map(|i| member(&t, i)).collect();
         let started = std::time::Instant::now();
@@ -804,11 +901,19 @@ mod tests {
             voice(&t, *u, Some(CREATE)).await;
         }
         wait_for(&t, 200).await;
-        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
         let rows = store::of_guild(&t.app.pool, g as i64).await.unwrap();
         let owners: HashSet<i64> = rows.iter().map(|r| r.owner_id).collect();
         let channels: HashSet<i64> = rows.iter().map(|r| r.channel_id).collect();
-        assert_eq!((owners.len(), channels.len()), (200, 200), "no duplicate channel");
+        assert_eq!(
+            (owners.len(), channels.len()),
+            (200, 200),
+            "no duplicate channel"
+        );
         assert_eq!(t.calls(&format!("POST /guilds/{g}/channels")), 200);
         t.cleanup().await;
     }
@@ -824,7 +929,10 @@ mod tests {
         assert!(e.deny.contains(IN) && !e.allow.intersects(IN));
         assert!(find(&v, 7).allow.contains(IN));
         assert!(find(&v, 1).allow.contains(ME));
-        assert!(v.iter().all(|o| o.id.get() != 5), "a member of the create channel is not copied");
+        assert!(
+            v.iter().all(|o| o.id.get() != 5),
+            "a member of the create channel is not copied"
+        );
     }
 
     #[test]
@@ -842,7 +950,12 @@ mod tests {
 
     #[test]
     fn unlock_and_show_give_back_what_the_create_channel_allowed() {
-        let src = [ow(10, PermissionOverwriteType::Role, IN, Permissions::empty())];
+        let src = [ow(
+            10,
+            PermissionOverwriteType::Role,
+            IN,
+            Permissions::empty(),
+        )];
         let open = overwrites(10, &src, (false, false), (1, 7, &[]), None);
         assert_eq!(find(&open, 10).allow, IN);
         let locked = overwrites(10, &src, (true, false), (1, 7, &[]), None);
@@ -852,7 +965,13 @@ mod tests {
 
     #[test]
     fn an_invited_member_comes_in_and_a_removed_member_cannot() {
-        let v = overwrites(10, &[], (true, true), (1, 7, &[(30, true), (31, false)]), None);
+        let v = overwrites(
+            10,
+            &[],
+            (true, true),
+            (1, 7, &[(30, true), (31, false)]),
+            None,
+        );
         assert!(find(&v, 30).allow.contains(IN));
         assert_eq!(find(&v, 31).deny, CONNECT);
         assert!(find(&v, 31).allow.is_empty());

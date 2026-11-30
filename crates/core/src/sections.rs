@@ -1604,13 +1604,24 @@ pub async fn restore_keep(
     .bind(guild)
     .fetch_all(pool)
     .await?;
+    // Open temporary voice channels: they are newer than the backup and go by themselves.
+    let voice: Vec<i64> =
+        sqlx::query_scalar("SELECT channel_id FROM temp_voice_channels WHERE guild_id = $1")
+            .bind(guild)
+            .fetch_all(pool)
+            .await?;
     let permits = crate::permits::permit_roles(pool, guild).await?;
-    keep.extend(open.into_iter().chain(permits).map(|i| i as u64));
+    keep.extend(
+        open.into_iter()
+            .chain(voice)
+            .chain(permits)
+            .map(|i| i as u64),
+    );
     Ok(keep)
 }
 
 /// The config fields `restore_keep` keeps: an id, a list of ids, or a map's values.
-const KEEP_FIELDS: [&str; 14] = [
+const KEEP_FIELDS: [&str; 15] = [
     "/antinuke/quarantine_role",
     "/appeals/channel",
     "/catch/channel",
@@ -1625,6 +1636,7 @@ const KEEP_FIELDS: [&str; 14] = [
     "/tickets/public_channel_id",
     "/verification/channel",
     "/verification/roles",
+    "/voice/category",
 ];
 
 fn config_ids(config: &serde_json::Value) -> std::collections::HashSet<u64> {
@@ -1645,6 +1657,16 @@ fn config_ids(config: &serde_json::Value) -> std::collections::HashSet<u64> {
     // Each ticket panel's own category.
     if let Some(V::Array(panels)) = config.pointer("/tickets/panels") {
         out.extend(panels.iter().filter_map(|p| p.get("category").and_then(id)));
+    }
+    // The create channels of Temporary voice channels, and the categories new channels go to.
+    if let Some(V::Array(list)) = config.pointer("/voice/creators") {
+        for c in list {
+            out.extend(
+                ["channel", "category"]
+                    .iter()
+                    .filter_map(|k| c.get(k).and_then(id)),
+            );
+        }
     }
     out
 }
@@ -1818,12 +1840,16 @@ mod tests {
                         "panels": [{"id": "help", "category": "22", "ping_roles": ["23"]}]},
             "verification": {"channel": "19", "roles": ["20"]},
             "catch": {"channel": "24", "category": "25"},
+            "voice": {"category": "26", "creators": [{"channel": "27", "category": "28"}, {"channel": "29"}]},
             // Any other field, even an id list, shields nothing.
             "automod": {"exempt_roles": ["1570002257523511317"]},
             "sticky": {"roles": ["21"]},
             "misc": {"timeout": "600"}
         }));
-        assert_eq!(keep, (11..=20).chain([22, 24, 25]).collect());
+        assert_eq!(
+            keep,
+            (11..=20).chain([22, 24, 25, 26, 27, 28, 29]).collect()
+        );
     }
     use serde_json::{json, Value};
 

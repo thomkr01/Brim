@@ -2010,7 +2010,11 @@ fn d3_entries(out: &mut Vec<Def>) {
         (
             "temporary_channel_made",
             "Temporary Channel Made",
-            vec![l("Owner", "{channel_owner}"), l("Channel", "{channel}"), l("Name", "{new_name}")],
+            vec![
+                l("Owner", "{channel_owner}"),
+                l("Channel", "{channel}"),
+                l("Name", "{new_name}"),
+            ],
             &["channel_owner", "channel", "new_name"][..],
             "the owner, the channel and its name",
         ),
@@ -2031,14 +2035,22 @@ fn d3_entries(out: &mut Vec<Def>) {
         (
             "temporary_channel_renamed",
             "Temporary Channel Renamed",
-            vec![l("Member", "{member}"), l("Channel", "{channel}"), l("What", "{what}")],
+            vec![
+                l("Member", "{member}"),
+                l("Channel", "{channel}"),
+                l("What", "{what}"),
+            ],
             &["member", "channel", "what"][..],
             "who renamed the channel and the new name",
         ),
         (
             "temporary_channel_member_removed",
             "Temporary Channel Member Removed",
-            vec![l("Member", "{member}"), l("Channel", "{channel}"), l("What", "{what}")],
+            vec![
+                l("Member", "{member}"),
+                l("Channel", "{channel}"),
+                l("What", "{what}"),
+            ],
             &["member", "channel", "what"][..],
             "who removed members from the channel, and which",
         ),
@@ -4957,7 +4969,14 @@ fn voice(out: &mut Vec<Def>) {
         ],
     );
     panel["content"] = "{channel_owner}".into();
-    let mut p = def("voice.panel", "Temporary channel panel", g, false, &["channel_owner"], panel);
+    let mut p = def(
+        "voice.panel",
+        "Temporary channel panel",
+        g,
+        false,
+        &["channel_owner"],
+        panel,
+    );
     p.what = "";
     out.push(p);
     let mut changed = embed(

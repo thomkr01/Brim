@@ -1482,7 +1482,11 @@ pub(crate) async fn voice_cleanup(st: &AppState, guild: i64, config: &mut Value)
     let Some(category) = own(&config["voice"]["category"]) else {
         return;
     };
-    if brim_core::temp_voice::open_count(&st.db, guild).await.unwrap_or(1) > 0 {
+    if brim_core::temp_voice::open_count(&st.db, guild)
+        .await
+        .unwrap_or(1)
+        > 0
+    {
         return;
     }
     let creators: Vec<String> = config["voice"]["creators"]
@@ -1492,7 +1496,11 @@ pub(crate) async fn voice_cleanup(st: &AppState, guild: i64, config: &mut Value)
         .filter_map(|c| own(&c["channel"]))
         .collect();
     for id in creators.iter().chain([&category]) {
-        if let Err(e) = st.discord.call(Method::DELETE, &format!("/channels/{id}"), None).await {
+        if let Err(e) = st
+            .discord
+            .call(Method::DELETE, &format!("/channels/{id}"), None)
+            .await
+        {
             if !not_found(&e) {
                 tracing::warn!(?e, guild, "removing a voice create channel failed");
                 return;

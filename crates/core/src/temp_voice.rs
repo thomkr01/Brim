@@ -76,15 +76,25 @@ pub fn check(v: &serde_json::Value) -> Result<(), String> {
     }
     let mut seen = std::collections::HashSet::new();
     for c in list {
-        if let Some(ch) = c.get("channel").and_then(|x| x.as_str()).filter(|x| !x.is_empty()) {
+        if let Some(ch) = c
+            .get("channel")
+            .and_then(|x| x.as_str())
+            .filter(|x| !x.is_empty())
+        {
             if !seen.insert(ch) {
                 return Err("A create channel is in the list twice.".into());
             }
         }
-        if c.get("name").and_then(|x| x.as_str()).is_some_and(|n| n.chars().count() > 100) {
+        if c.get("name")
+            .and_then(|x| x.as_str())
+            .is_some_and(|n| n.chars().count() > 100)
+        {
             return Err("A channel name is at most 100 letters.".into());
         }
-        if c.get("limit").and_then(|x| x.as_u64()).is_some_and(|l| l > 99) {
+        if c.get("limit")
+            .and_then(|x| x.as_u64())
+            .is_some_and(|l| l > 99)
+        {
             return Err("A channel holds at most 99 members.".into());
         }
     }
@@ -166,25 +176,25 @@ macro_rules! select {
 
 pub async fn get(pool: &PgPool, channel: i64) -> sqlx::Result<Option<Row>> {
     sqlx::query_as(select!("WHERE channel_id = $1"))
-    .bind(channel)
-    .fetch_optional(pool)
-    .await
+        .bind(channel)
+        .fetch_optional(pool)
+        .await
 }
 
 /// The channel `owner` has in the server.
 pub async fn owned(pool: &PgPool, guild: i64, owner: i64) -> sqlx::Result<Option<Row>> {
     sqlx::query_as(select!("WHERE guild_id = $1 AND owner_id = $2"))
-    .bind(guild)
-    .bind(owner)
-    .fetch_optional(pool)
-    .await
+        .bind(guild)
+        .bind(owner)
+        .fetch_optional(pool)
+        .await
 }
 
 pub async fn of_guild(pool: &PgPool, guild: i64) -> sqlx::Result<Vec<Row>> {
     sqlx::query_as(select!("WHERE guild_id = $1 ORDER BY made_at"))
-    .bind(guild)
-    .fetch_all(pool)
-    .await
+        .bind(guild)
+        .fetch_all(pool)
+        .await
 }
 
 pub async fn open_count(pool: &PgPool, guild: i64) -> sqlx::Result<i64> {
@@ -410,7 +420,10 @@ mod tests {
     #[test]
     fn a_name_is_filled_cut_and_never_empty() {
         assert_eq!(channel_name("", "Ana", "ana1"), "Ana's channel");
-        assert_eq!(channel_name("{member.username} room", "Ana", "ana1"), "ana1 room");
+        assert_eq!(
+            channel_name("{member.username} room", "Ana", "ana1"),
+            "ana1 room"
+        );
         assert_eq!(clean_name("  \n "), FALLBACK_NAME);
         assert_eq!(clean_name(&"x".repeat(150)).chars().count(), 100);
         assert_eq!(clean_name("a\nb"), "a b");
@@ -429,7 +442,9 @@ mod tests {
         sorted.sort();
         sorted.dedup();
         assert_eq!(sorted.len(), 10);
-        assert!(ids.iter().all(|i| i.starts_with(PANEL_ID) && i.len() <= 100));
+        assert!(ids
+            .iter()
+            .all(|i| i.starts_with(PANEL_ID) && i.len() <= 100));
     }
 
     #[test]
@@ -442,7 +457,14 @@ mod tests {
         assert_eq!(c.creator(Id::new(5)).unwrap().limit, 4);
         assert_eq!(c.creator(Id::new(6)).unwrap().name, DEFAULT_NAME);
         assert!(c.creator(Id::new(7)).is_none());
-        assert_eq!(VoiceCfg { max_open: 0, ..c.clone() }.cap(), 1);
+        assert_eq!(
+            VoiceCfg {
+                max_open: 0,
+                ..c.clone()
+            }
+            .cap(),
+            1
+        );
         assert_eq!(VoiceCfg { max_open: 900, ..c }.cap(), 200);
     }
 }

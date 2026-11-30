@@ -1,7 +1,7 @@
 use crate::common::*;
 use crate::form::Section;
 use crate::modules;
-use crate::wizard::{Card, MISC, TICKETS, WHITELIST};
+use crate::wizard::{Card, MISC, TICKETS, VOICE, WHITELIST};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
 
@@ -38,19 +38,21 @@ const OPTIONAL_LOGS: [(&str, &str); 10] = [
 
 #[component]
 pub fn Wizard(guild: String) -> impl IntoView {
-    const STEPS: [&str; 7] = [
+    const STEPS: [&str; 8] = [
         "Auto Setup",
         "Misc",
         "Security",
         "Whitelist",
         "Tickets",
+        "Voice",
         "Rescue",
         "Wrap",
     ];
-    const CARDS: [(&str, &[Card]); 3] = [
+    const CARDS: [(&str, &[Card]); 4] = [
         ("misc", MISC),
         ("whitelist", WHITELIST),
         ("tickets", TICKETS),
+        ("voice", VOICE),
     ];
     // Step and Auto Setup picks are kept per server in this browser, so leaving the wizard and
     // coming back resumes it; the last step clears them. Nothing secret is stored.
@@ -316,8 +318,8 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 </div> }.into_any())
             }
             2 => arrows(view! { <crate::security_step::Security guild=g.clone() /> }.into_any()),
-            5 => arrows(view! { <Rescue guild=g.clone() /> }.into_any()),
-            6 => { if !marked.get_value() { marked.set_value(true); let g = g.clone(); spawn_local(async move { let _ = api("POST", &format!("/api/guilds/{g}/wizard/done"), None).await; }) }
+            6 => arrows(view! { <Rescue guild=g.clone() /> }.into_any()),
+            7 => { if !marked.get_value() { marked.set_value(true); let g = g.clone(); spawn_local(async move { let _ = api("POST", &format!("/api/guilds/{g}/wizard/done"), None).await; }) }
                 view! { <div class="card"><Pose pose=Brim::ThumbsUp class="pose-side" /><h2>"All done!"</h2><p>"Brim is set up. Every setting can be changed later on its own page, and the Overview shows your security score."</p><a class="btn go" href=format!("#/{}/overview", g)>"Go to Overview"</a></div> }.into_any() }
             i => { let (name, cards) = CARDS[if i > 2 { i - 2 } else { i - 1 }]; view! { <Section guild=g.clone() name=name.to_string() cards next=Callback::new(move |_| step.update(|i| *i += 1)) /> }.into_any() }
         }}</div> }

@@ -232,7 +232,11 @@ impl Logger {
     }
 
     /// The members the logger last saw in a voice channel.
-    pub fn voice_members(&self, guild: Id<GuildMarker>, channel: Id<ChannelMarker>) -> Vec<Id<UserMarker>> {
+    pub fn voice_members(
+        &self,
+        guild: Id<GuildMarker>,
+        channel: Id<ChannelMarker>,
+    ) -> Vec<Id<UserMarker>> {
         self.voice
             .iter()
             .filter(|((g, _), c)| *g == guild && **c == channel)

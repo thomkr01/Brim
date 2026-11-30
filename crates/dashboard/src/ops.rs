@@ -264,6 +264,7 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
     rows.extend(crate::forms::overview_check(&st, guild, &l.image.channels).await?);
     rows.extend(crate::msgdead::overview_check(&st, guild, &config).await?);
     rows.extend(crate::feeds::overview_check(&st, guild, &l.image.channels).await?);
+    rows.extend(crate::voice::overview_check(&config, &l.image.channels));
     // Its rows name paused and kept permit holders, which Viewers do not see (security review).
     if level > Level::Viewer {
         rows.extend(handover_check(&st, guild).await?);
