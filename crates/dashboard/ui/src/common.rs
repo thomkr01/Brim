@@ -1528,10 +1528,14 @@ pub fn Grip(
         let _ = s.set_property("pointer-events", "none");
         let _ = s.set_property("position", "relative");
         let _ = s.set_property("z-index", "5");
-        // Between two rows the last place stays, so the line does not blink.
-        if let Some(r) = row_at(e.client_x(), e.client_y()) { if over.get_untracked() != Some(r) { over.set(Some(r)) } }
-        // The rows between the row and its place move aside, as far as the row is tall.
-        let to = over.get_untracked().unwrap_or(i);
+        // The place is the row whose first position is nearest to the middle of the dragged row. It is read from the
+        // positions at the start, not from what is under the pointer, because the rows that make room move.
+        let to = st.with_value(|v| v.as_ref().and_then(|(_, _, _, sibs, _)| {
+            let h = sibs.iter().find(|x| x.0 == i)?.3;
+            let mid = sibs.iter().find(|x| x.0 == i)?.2 + dy + h / 2.0;
+            sibs.iter().min_by(|a, b| (a.2 + a.3 / 2.0 - mid).abs().total_cmp(&(b.2 + b.3 / 2.0 - mid).abs())).map(|x| x.0)
+        })).unwrap_or(i);
+        if over.get_untracked() != Some(to) { over.set(Some(to)) }
         st.update_value(|v| if let Some((_, _, _, sibs, last)) = v {
             if *last == Some(to) { return }
             *last = Some(to);
@@ -1721,17 +1725,6 @@ fn drop_at(x: i32, y: i32) -> Option<String> {
         .closest("[data-drop]")
         .ok()??
         .get_attribute("data-drop")
-}
-
-/// The sortable row (`data-i`) under a finger.
-fn row_at(x: i32, y: i32) -> Option<usize> {
-    document()
-        .element_from_point(x as f32, y as f32)?
-        .closest("[data-i]")
-        .ok()??
-        .get_attribute("data-i")?
-        .parse()
-        .ok()
 }
 
 /// Where the settings cards grid splits: the first `k` cards make the left column, the rest the right one,
