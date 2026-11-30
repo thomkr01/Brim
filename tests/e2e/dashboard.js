@@ -274,8 +274,18 @@ fs.mkdirSync(out, { recursive: true });
   await page.locator('.pop .ed[aria-label="Embed title"]').click();
   await page.keyboard.type('Rules in short');
   if (!(await page.locator('.pvwrap', { hasText: 'Read the pinned rules' }).locator('.eph').count()) || !(await page.locator('.pvwrap', { hasText: 'Rules in short' }).count())) failed.push('embeds: the preview shows no private answer of the button');
+  await page.check('input[aria-label="count who pressed this button"]');
   await page.click('.pop button:has-text("Done")');
   if (await page.locator('.dbtn.need').count()) failed.push('embeds: an answer button with an answer is still marked red');
+  // Several steps: a chain starts with two steps, takes more, and keeps at least two.
+  await page.locator('.live .drow button.add:not(.ghost)').first().click();
+  await page.locator('.live .dbtn.link-b').nth(2).click();
+  await page.selectOption('select[aria-label="what the button does"]', 'chain');
+  if ((await page.locator('.pop .opts .fo').count()) !== 2) failed.push('embeds: a chain does not start with two steps');
+  if (!(await page.locator('.pop button[aria-label="remove this step"]').first().isDisabled())) failed.push('embeds: a chain of two steps can lose a step');
+  await page.click('.pop button:has-text("Add a step")');
+  if ((await page.locator('.pop .opts .fo').count()) !== 3) failed.push('embeds: Add a step adds no step');
+  await page.click('.pop button:has-text("Done")');
   await page.locator('.mside .mcard').screenshot({ path: `${out}/embed_builder.png` });
   await page.click('.tabs button:has-text("Send")');
   if (!(await page.locator('.chbtn.need').count())) failed.push('embeds: no channel is not marked red');

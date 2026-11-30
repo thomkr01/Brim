@@ -34,10 +34,10 @@ pub struct Out {
 /// A refusal is the key of a short reply entry.
 pub type Run = Result<std::result::Result<Out, &'static str>>;
 
-/// A banner is drawn again at most this often per server, picture and period.
+/// A banner is drawn again at most this often per server and period.
 const FRESH: Duration = Duration::from_secs(600);
 
-type Drawn = HashMap<(u64, char, String), (Instant, Arc<Vec<u8>>)>;
+type Drawn = HashMap<(u64, String), (Instant, Arc<Vec<u8>>)>;
 static BANNERS: LazyLock<Mutex<Drawn>> = LazyLock::new(Default::default);
 
 fn embed_out(e: Embed, rows: Vec<Component>) -> Out {
@@ -93,7 +93,7 @@ pub async fn run(app: &App, i: &Interaction, kind: &str) -> Run {
             embed_out(reply::answer(app, gid, "reply.info.numbers", &vars).await, vec![])
         }
         _ => Out {
-            picture: Some(banner(app, gid.get(), &cfg.misc.info_banner, days).await?),
+            picture: Some(banner(app, gid.get(), days).await?),
             ..Default::default()
         },
     };
@@ -164,9 +164,8 @@ async fn mine(
 
 /// The banner picture of the server's numbers, kept in memory for 10 minutes so many presses
 /// draw it once. One lock around the draw: the first press draws, the others wait and use it.
-async fn banner(app: &App, guild: u64, picture: &str, days: Option<i32>) -> Result<Arc<Vec<u8>>> {
-    let pic = picture.chars().next().filter(|c| "abc".contains(*c)).unwrap_or('a');
-    let key = (guild, pic, period_text(days));
+async fn banner(app: &App, guild: u64, days: Option<i32>) -> Result<Arc<Vec<u8>>> {
+    let key = (guild, period_text(days));
     let mut all = BANNERS.lock().await;
     all.retain(|_, (at, _)| at.elapsed() < FRESH);
     if let Some((_, png)) = all.get(&key) {
@@ -180,7 +179,7 @@ async fn banner(app: &App, guild: u64, picture: &str, days: Option<i32>) -> Resu
         (number(verified), "members verified".to_string()),
     ];
     let title = format!("Protected: {}", period_text(days));
-    let png = tokio::task::spawn_blocking(move || brim_automod::banner::draw(pic, &title, &items))
+    let png = tokio::task::spawn_blocking(move || brim_automod::banner::draw(&title, &items))
         .await?
         .ok_or_else(|| anyhow::anyhow!("the banner picture could not be drawn"))?;
     let png = Arc::new(png);

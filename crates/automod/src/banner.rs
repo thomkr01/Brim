@@ -1,46 +1,55 @@
-//! The protection banner: a few numbers drawn on a card over one of the three banner pictures
-//! (`assets/banner/giveaway-a|b|c.png`). The card covers the picture's own words, has a dark fill,
-//! and the text colour is picked from the fill, so the numbers read the same on every picture.
-//! Plain ASCII only (the font has no more).
+//! The protection banner: a few numbers drawn on Brim's own background, the orange gradient of the
+//! dashboard with four-point stars and the Brim mascot (`assets/banner/protection-mascot.png`, the
+//! "on guard" pose). The text is near-black and sits on the lighter left part, so it reads on the
+//! whole banner. Plain ASCII only (the font has no more).
 use crate::captcha::{blend, FONT};
 use ab_glyph::{Font, PxScale, ScaleFont};
 use image::{Rgba, RgbaImage};
 
-static PICTURES: [&[u8]; 3] = [
-    include_bytes!("../../../assets/banner/giveaway-a.png"),
-    include_bytes!("../../../assets/banner/giveaway-b.png"),
-    include_bytes!("../../../assets/banner/giveaway-c.png"),
-];
+static MASCOT: &[u8] = include_bytes!("../../../assets/banner/protection-mascot.png");
 
-/// Brim's orange, for the numbers when it reads on the card.
-const ORANGE: [u8; 3] = [0xf5, 0x82, 0x20];
+const INK: [u8; 3] = [20, 20, 24];
+const SIZE: (u32, u32) = (1024, 576);
+/// Text stays left of this x, where the background is light enough for near-black text.
+const TEXT_W: f32 = 600.0;
 
-/// Where the card sits on a picture (it covers the picture's own words) and how it is laid out.
-struct Look {
-    card: [u8; 3],
-    /// x, y, width, height.
-    rect: (f32, f32, f32, f32),
-    /// Numbers side by side (a wide card) or one under the other.
-    row: bool,
+/// The background at a point: the dashboard's orange gradient, 135 degrees.
+fn bg(x: f32, y: f32) -> [u8; 3] {
+    let t = ((x + y) / (SIZE.0 + SIZE.1) as f32).clamp(0.0, 1.0);
+    let (a, b, c) = ([0xff, 0xc2, 0x7a], [0xf5, 0x82, 0x20], [0xd4, 0x58, 0x1a]);
+    let (from, to, k) = if t < 0.55 { (a, b, t / 0.55) } else { (b, c, (t - 0.55) / 0.45) };
+    let m = |i: usize| (from[i] as f32 + (to[i] as f32 - from[i] as f32) * k).round() as u8;
+    [m(0), m(1), m(2)]
 }
 
-fn look(picture: char) -> Look {
-    match picture {
-        'b' => Look {
-            card: [0x24, 0x2a, 0x35],
-            rect: (40.0, 56.0, 944.0, 200.0),
-            row: true,
-        },
-        'c' => Look {
-            card: [0x15, 0x17, 0x1d],
-            rect: (40.0, 110.0, 580.0, 380.0),
-            row: false,
-        },
-        _ => Look {
-            card: [0x14, 0x17, 0x1e],
-            rect: (40.0, 110.0, 580.0, 380.0),
-            row: false,
-        },
+/// Four-point stars: centre x, centre y, radius. Away from the text.
+const STARS: [(f32, f32, f32); 6] = [
+    (700.0, 70.0, 34.0),
+    (930.0, 130.0, 22.0),
+    (640.0, 250.0, 20.0),
+    (985.0, 235.0, 26.0),
+    (760.0, 190.0, 16.0),
+    (590.0, 60.0, 14.0),
+];
+
+/// Draws one four-point star (a filled astroid) with soft edges.
+fn star(img: &mut RgbaImage, (cx, cy, r): (f32, f32, f32)) {
+    let inside = |x: f32, y: f32| {
+        (x.abs() / r).powf(2.0 / 3.0) + (y.abs() / r).powf(2.0 / 3.0) <= 1.0
+    };
+    for py in (cy - r) as i64..=(cy + r) as i64 + 1 {
+        for px in (cx - r) as i64..=(cx + r) as i64 + 1 {
+            let mut hit = 0;
+            for sy in 0..3 {
+                for sx in 0..3 {
+                    let (x, y) = (px as f32 + (sx as f32 + 0.5) / 3.0 - cx, py as f32 + (sy as f32 + 0.5) / 3.0 - cy);
+                    hit += inside(x, y) as u32;
+                }
+            }
+            if hit > 0 {
+                blend(img, px, py, Rgba([255, 247, 232, 255]), hit as f32 / 9.0);
+            }
+        }
     }
 }
 
@@ -61,24 +70,6 @@ fn luminance([r, g, b]: [u8; 3]) -> f32 {
 pub fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
     let (x, y) = (luminance(a), luminance(b));
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
-}
-
-/// The text colour for a fill: white on a dark one, near-black on a light one.
-pub fn text_on(fill: [u8; 3]) -> [u8; 3] {
-    if contrast(fill, [255, 255, 255]) >= contrast(fill, [20, 20, 24]) {
-        [255, 255, 255]
-    } else {
-        [20, 20, 24]
-    }
-}
-
-/// The colour of the numbers: Brim's orange when it reads on the fill (4.5 to 1), else the text colour.
-pub fn accent_on(fill: [u8; 3]) -> [u8; 3] {
-    if contrast(fill, ORANGE) >= 4.5 {
-        ORANGE
-    } else {
-        text_on(fill)
-    }
 }
 
 /// `1234567` as `1,234,567`.
@@ -138,57 +129,29 @@ fn text(img: &mut RgbaImage, s: &str, x: f32, y: f32, px: f32, max: f32, color: 
     }
 }
 
-/// A rounded rectangle with a thin orange border.
-fn card(img: &mut RgbaImage, (x, y, w, h): (f32, f32, f32, f32), fill: [u8; 3]) {
-    let r = 28.0;
-    let inside = |px: f32, py: f32, grow: f32| {
-        let (cx, cy) = (px.clamp(x + r, x + w - r), py.clamp(y + r, y + h - r));
-        let (dx, dy) = (px - cx, py - cy);
-        dx * dx + dy * dy <= (r + grow) * (r + grow)
-    };
-    for py in (y as i64 - 4)..(y + h) as i64 + 4 {
-        for px in (x as i64 - 4)..(x + w) as i64 + 4 {
-            let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
-            let color = if inside(fx, fy, -4.0) {
-                Rgba([fill[0], fill[1], fill[2], 255])
-            } else if inside(fx, fy, 0.0) {
-                Rgba([ORANGE[0], ORANGE[1], ORANGE[2], 255])
-            } else {
-                continue;
-            };
-            blend(img, px, py, color, 1.0);
-        }
+/// The banner: `title` on top and one (number, what) per item, two by two. Returns the PNG, or
+/// `None` when the mascot cannot be read.
+pub fn draw(title: &str, items: &[(String, String)]) -> Option<Vec<u8>> {
+    let mut img = RgbaImage::from_fn(SIZE.0, SIZE.1, |x, y| {
+        let [r, g, b] = bg(x as f32 + 0.5, y as f32 + 0.5);
+        Rgba([r, g, b, 255])
+    });
+    for s in STARS {
+        star(&mut img, s);
     }
-}
-
-/// The banner on `picture` (`a`, `b` or `c`): `title` on top and one (number, what) per item.
-/// Returns the PNG, or `None` when the picture cannot be read.
-pub fn draw(picture: char, title: &str, items: &[(String, String)]) -> Option<Vec<u8>> {
-    let n = (picture as u8).wrapping_sub(b'a').min(2) as usize;
-    let mut img = image::load_from_memory_with_format(PICTURES[n], image::ImageFormat::Png)
+    let mascot = image::load_from_memory_with_format(MASCOT, image::ImageFormat::Png)
         .ok()?
         .to_rgba8();
-    let l = look(picture);
-    card(&mut img, l.rect, l.card);
-    let (text_c, number_c) = (text_on(l.card), accent_on(l.card));
-    let (x, y, w, h) = l.rect;
-    text(&mut img, title, x + 36.0, y + 52.0, 30.0, w - 72.0, text_c);
-    let count = items.len().max(1) as f32;
-    let (left, top) = (x + 36.0, y + 72.0);
-    for (i, (number, what)) in items.iter().enumerate() {
-        let i = i as f32;
-        if l.row {
-            let col = (w - 72.0) / count;
-            let cx = left + i * col;
-            text(&mut img, number, cx, top + 56.0, 60.0, col - 24.0, number_c);
-            text(&mut img, what, cx, top + 92.0, 24.0, col - 24.0, text_c);
-        } else {
-            let row = (h - 72.0 - 24.0) / count;
-            let by = top + i * row;
-            let np = (row * 0.62).min(58.0);
-            text(&mut img, number, left, by + np, np, w - 72.0, number_c);
-            text(&mut img, what, left, by + np + (row * 0.3).min(30.0), 24.0, w - 72.0, text_c);
-        }
+    let (ox, oy) = (SIZE.0 as i64 - mascot.width() as i64 - 24, SIZE.1 as i64 - mascot.height() as i64 - 8);
+    for (x, y, p) in mascot.enumerate_pixels() {
+        blend(&mut img, ox + x as i64, oy + y as i64, Rgba([p[0], p[1], p[2], 255]), p[3] as f32 / 255.0);
+    }
+    text(&mut img, title, 56.0, 84.0, 36.0, TEXT_W - 56.0, INK);
+    let col = (TEXT_W - 56.0) / 2.0;
+    for (i, (number, what)) in items.iter().take(4).enumerate() {
+        let (cx, cy) = (56.0 + (i % 2) as f32 * col, 170.0 + (i / 2) as f32 * 190.0);
+        text(&mut img, number, cx, cy + 62.0, 68.0, col - 20.0, INK);
+        text(&mut img, what, cx, cy + 104.0, 24.0, col - 20.0, INK);
     }
     let mut png = Vec::new();
     img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
@@ -208,28 +171,25 @@ mod tests {
     }
 
     #[test]
-    fn the_text_reads_on_every_card() {
-        for p in ['a', 'b', 'c'] {
-            let l = look(p);
-            assert!(contrast(l.card, text_on(l.card)) >= 7.0, "text on {p}");
-            assert!(contrast(l.card, accent_on(l.card)) >= 4.5, "numbers on {p}");
+    fn the_text_reads_on_the_background() {
+        // Every point of the text area, by the corner and the middle of each column and row.
+        for y in (0..SIZE.1).step_by(24) {
+            for x in (0..TEXT_W as u32).step_by(24) {
+                assert!(contrast(bg(x as f32, y as f32), INK) >= 4.5, "text at {x},{y}");
+            }
         }
-        // A light fill gets dark text.
-        assert_eq!(text_on([250, 250, 250]), [20, 20, 24]);
     }
 
     #[test]
-    fn draws_a_png_on_each_picture() {
+    fn draws_a_png() {
         let items = vec![
             ("12,345".to_string(), "raid accounts stopped".to_string()),
             ("678".to_string(), "spam messages removed".to_string()),
             ("40".to_string(), "links blocked".to_string()),
             ("9".to_string(), "members verified".to_string()),
         ];
-        for p in ['a', 'b', 'c'] {
-            let png = draw(p, "Protected in the last 30 days", &items).unwrap();
-            let img = image::load_from_memory(&png).unwrap();
-            assert_eq!((img.width(), img.height()), (1024, 576));
-        }
+        let png = draw("Protected: the last 30 days", &items).unwrap();
+        let img = image::load_from_memory(&png).unwrap();
+        assert_eq!((img.width(), img.height()), SIZE);
     }
 }

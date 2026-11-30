@@ -1163,10 +1163,6 @@ pub fn schema() -> Vec<Value> {
             ti(dv(choice("Advanced", "info_period", &["7 days", "30 days", "all time"]), "30 days"), "Protection numbers cover"),
             "How far back the numbers of the protection info reach.",
         ),
-        hp(
-            ti(dv(pictures("Advanced", "info_banner", &["a", "b", "c"]), "a"), "Protection banner picture"),
-            "The picture the protection numbers are drawn on.",
-        ),
         sx(
             "retention",
             hp(

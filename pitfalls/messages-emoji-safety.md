@@ -89,3 +89,13 @@ The ticket sent, reply, greeting and closing messages, the two usage lines, the 
 ## Indexing a JSON value with `["key"]` in a mutable call adds the key (2026-11-30)
 
 `e["fields"].as_array_mut()` on an embed that had no `fields` wrote `"fields": null` into it (`IndexMut` makes the key), and the embed then failed to parse as a Discord embed, so a private answer with a plain embed showed no embed. *Avoid:* to change a part that may be missing, use `get_mut("key").and_then(Value::as_array_mut)`; read with `["key"]` only through a shared reference. Same place: an image or thumbnail whose only key was removed must go as a whole (an empty `image` object has no `url`).
+
+## Greying out, Show info, chains and counted presses (2026-11-30)
+
+**A dead button must not be edited again and again.** The grey-out pass (`msgdead::sweep_one`) finds actions on copies of the last 30 days whose target is gone and edits only the buttons of the newest 30 copies of each message. It writes `disabled: true` into that copy's Sent log body even when Discord refused the edit, so a copy Brim cannot edit is not tried again every 5 minutes. A staff "Edit message" puts the live message back and the next pass greys it again.
+
+**Show info must show only the presser's own data.** `infobtn::run` builds "My info" from the interaction and the presser's own rows (`reply.info.mine`); it never calls `info::user_info`, which holds whitelists, heat and webhooks. Never add the security score, another member's data, whitelists or permits of others to an `info:` kind. The banner font has printable ASCII only (`assets/captcha-font.ttf`): draw only numbers and fixed English words on it, never a server name.
+
+**A chain step cannot open a pop-up or run the rules button.** `chain_ok` allows answer, `info:` and giveaway steps only. A chain press is answered once (`run_chain` joins the lines), so a step that must answer the press on its own (form, ticket, rules) would send a second answer. The retry (`fixable`) is only for passing failures (Discord 429 or 5xx, a timeout, a busy database); a refusal stops the chain.
+
+**A counted press is one write, never a call to Discord.** `msgmenu::toggle` inserts or deletes the member's row in `button_presses` in one statement. Count only on a copy that has a Sent log row (a copy from before the Sent log has none).

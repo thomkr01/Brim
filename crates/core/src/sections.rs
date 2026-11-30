@@ -1141,8 +1141,6 @@ pub struct MiscCfg {
     pub info_kinds: Vec<String>,
     /// How far back the protection numbers of the info buttons reach: `7 days`, `30 days` or `all time`.
     pub info_period: String,
-    /// The picture the protection banner is drawn on: `a`, `b` or `c`.
-    pub info_banner: String,
 }
 
 impl Default for MiscCfg {
@@ -1179,7 +1177,6 @@ impl Default for MiscCfg {
             answers_per_minute: 600,
             info_kinds: crate::msgaction::INFO.iter().map(|k| k.1.to_string()).collect(),
             info_period: "30 days".into(),
-            info_banner: "a".into(),
         }
     }
 }
