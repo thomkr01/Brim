@@ -67,3 +67,6 @@ The CONGRATS word was a fixed first line of the ended giveaway card, so a giveaw
 
 ## The test send of a default message posted raw emoji tags
 "Send test to me" posted `{e:trophy}` and the CONGRATS tags as text in winners, reroll and every other message whose text sits above the embeds, because `fill_emoji` fills only the title, description, footer and fields of embeds. *Avoid:* the test send fills every text of the message with `fill_all` (all strings, like the bot's own `fill_tags`), so it matches the real post.
+
+## A new message group needs its variables known to the logging tests (Reaction roles)
+`every_default_uses_only_its_variables` rejects `{e:name}` tags in a group unless `unknown_vars` exempts its key prefix, and `every_variable_has_a_name_and_example` needs every variable (also a plain `roles`) in `VAR_INFO`. *Avoid:* when you add a group of Bot Messages, run `cargo test -p brim-logging` (not only the tests with your feature's name): cargo stops at the first failing test binary in CI and hides what comes after it.

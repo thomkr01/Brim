@@ -6652,6 +6652,7 @@ pub fn area(d: &Def) -> Option<(&'static str, &'static str)> {
 /// (variable, name in the editor, example for the preview and the test DM).
 const VAR_INFO: &[(&str, &str, &str)] = &[
     ("rr_roles", "The roles of the post, one line each, with the emoji and the description", "@News Updates about the server\n@Events Game nights and meetups"),
+    ("roles", "The roles Brim did not change", "@Helpers, @Trial"),
     ("roles_added", "The roles Brim gave", "@News"),
     ("roles_taken", "The roles Brim took", "@Events"),
     ("limit", "How many roles the menu allows", "3"),
@@ -7569,7 +7570,8 @@ pub fn unknown_vars(key: &str, msg: &Value) -> Vec<String> {
         !d.vars.iter().any(|v| public_name(key, v) == *n)
             && !((key == "ticket.panel"
                 || key.starts_with("giveaway.")
-                || key.starts_with("form."))
+                || key.starts_with("form.")
+                || key.starts_with("rr."))
                 && n.starts_with("e:"))
     });
     found.sort();
