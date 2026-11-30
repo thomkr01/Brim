@@ -866,20 +866,50 @@ fs.mkdirSync(out, { recursive: true });
   if ((await page.inputValue('#fm-name').catch(() => '')) !== 'Staff application') failed.push('forms: the starter did not fill the name');
   if ((await page.locator('.fq').count()) !== 5) failed.push('forms: the staff starter should show 5 questions');
   if (!(await page.locator('.fprev h2:has-text("Staff application")').count())) failed.push('forms: no website preview');
-  // A mouse drag from the grip moves a question; the preview follows the new order.
+  // A mouse drag from the grip lifts the question and moves it; the preview follows. Then it goes back.
   const firstQ = (await page.locator('.fq .fqt').first().innerText()).trim();
-  {
-    const g = await page.locator('.fq .grip').first().boundingBox(), t3 = await page.locator('.fq').nth(2).boundingBox();
+  const dragQ = async (from, to) => {
+    await page.locator('.fq .grip').nth(from).scrollIntoViewIfNeeded();
+    const g = await page.locator('.fq .grip').nth(from).boundingBox(), t2 = await page.locator('.fq').nth(to).boundingBox();
     await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2);
     await page.mouse.down();
-    await page.mouse.move(g.x + 10, t3.y + t3.height / 2, { steps: 20 });
-    const lifted = await page.locator('.fq.moving').count();
-    if (lifted !== 1) failed.push('forms: the dragged question is not lifted');
+    await page.mouse.move(g.x + 10, t2.y + t2.height / 2, { steps: 20 });
+    if ((await page.locator('.fq.moving').count()) !== 1) failed.push('forms: the dragged question is not lifted');
     await page.mouse.up();
     await page.waitForTimeout(400);
+  };
+  await dragQ(0, 1);
+  if ((await page.locator('.fq .fqt').nth(1).innerText().catch(() => '')).trim() !== firstQ) failed.push('forms: dragging a question did not move it');
+  if (!(await page.locator('.fprev label').nth(1).innerText().catch(() => '')).includes(firstQ)) failed.push('forms: the preview did not follow the new order');
+  await dragQ(1, 0);
+  if ((await page.locator('.fq .fqt').first().innerText().catch(() => '')).trim() !== firstQ) failed.push('forms: the question did not go back');
+  // On a short screen a row held at the bottom edge scrolls the page and goes to the end; held at the top edge it goes back.
+  await page.setViewportSize({ width: 1400, height: 560 });
+  {
+    const grabAndHold = async (idx, y, ms) => {
+      await page.locator('.fq .grip').nth(idx).scrollIntoViewIfNeeded();
+      const g = await page.locator('.fq .grip').nth(idx).boundingBox();
+      await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(g.x + 10, g.y + 150, { steps: 10 });
+      const s0 = await page.evaluate(() => window.scrollY);
+      await page.mouse.move(g.x + 10, y, { steps: 10 });
+      await page.waitForTimeout(ms);
+      const s1 = await page.evaluate(() => window.scrollY);
+      await page.mouse.up();
+      await page.waitForTimeout(400);
+      return [s0, s1];
+    };
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const [d0, d1] = await grabAndHold(0, 545, 1500);
+    if (d1 <= d0) failed.push(`forms: the page did not scroll at the bottom edge (${d0} -> ${d1})`);
+    const n = (await page.locator('.fq').count()) - 1;
+    if ((await page.locator('.fq .fqt').nth(n).innerText().catch(() => '')).trim() !== firstQ) failed.push('forms: a row held at the bottom edge did not go to the end');
+    const [u0, u1] = await grabAndHold(n, 15, 2500);
+    if (u1 >= u0) failed.push(`forms: the page did not scroll at the top edge (${u0} -> ${u1})`);
+    if ((await page.locator('.fq .fqt').first().innerText().catch(() => '')).trim() !== firstQ) failed.push('forms: a row held at the top edge did not go back to the start');
   }
-  if ((await page.locator('.fq .fqt').nth(2).innerText().catch(() => '')).trim() !== firstQ) failed.push('forms: dragging a question did not move it');
-  if (!(await page.locator('.fprev label').nth(2).innerText().catch(() => '')).includes(firstQ)) failed.push('forms: the preview did not follow the new order');
+  await page.setViewportSize({ width: 1400, height: 900 });
   await page.locator('.fq').first().locator('button:text-is("Edit")').click();
   await page.locator('.fq .fqb input[maxlength="45"]').first().waitFor({ timeout: 3000 }).catch(() => failed.push('forms: a question did not open'));
   await page.locator('.fq .fqb input[maxlength="45"]').first().fill('Your time zone?');

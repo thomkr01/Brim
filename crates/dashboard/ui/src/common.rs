@@ -1469,6 +1469,29 @@ pub fn HubRow(
     </button> }
 }
 
+/// While a row is dragged, the page scrolls when the pointer is within 64 px of the top or bottom edge, faster the
+/// closer it is. `apply` puts the row under the pointer again after each step. It stops when the drag ends.
+fn autoscroll<F: Fn(i32) + Copy + 'static, S: 'static>(
+    st: StoredValue<Option<S>, LocalStorage>,
+    last_y: StoredValue<i32, LocalStorage>,
+    scrolling: StoredValue<bool, LocalStorage>,
+    apply: F,
+) {
+    request_animation_frame(move || {
+        if scrolling.is_disposed() { return }
+        let y = last_y.get_value();
+        let h = window().inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let depth = if f64::from(y) < 64.0 { (64.0 - f64::from(y)) / 64.0 } else if f64::from(y) > h - 64.0 { -(f64::from(y) - (h - 64.0)) / 64.0 } else { 0.0 };
+        if st.with_value(Option::is_none) || depth == 0.0 {
+            scrolling.set_value(false);
+            return;
+        }
+        window().scroll_by_with_x_and_y(0.0, -(2.0 + 14.0 * depth.abs().min(1.0)) * depth.signum());
+        apply(y);
+        autoscroll(st, last_y, scrolling, apply);
+    });
+}
+
 /// The three grey lines on a sortable row (design rule "Sortable list"). Mouse, finger and pen drag from these lines:
 /// the row itself follows the pointer, lifted above the others, the orange line shows where it lands, and on release
 /// it glides into that place before the order changes. A row is the `[data-i]` ancestor of the lines.
@@ -1485,6 +1508,45 @@ pub fn Grip(
     type Sib = (usize, web_sys::HtmlElement, f64, f64);
     let st = StoredValue::new_local(None::<(web_sys::HtmlElement, i32, f64, Vec<Sib>, Option<usize>)>);
     let px = |dy: f64| format!("0 calc({dy}px / var(--z))");
+    // The row follows the pointer at height `y`; the rows between it and its place move aside.
+    let apply = move |y: i32| {
+        let Some((row, y0, s0)) = st.with_value(|v| v.as_ref().map(|x| (x.0.clone(), x.1, x.2))) else { return };
+        if drag.get_untracked() != Some(i) { drag.set(Some(i)) }
+        let dy = f64::from(y - y0) + window().scroll_y().unwrap_or(0.0) - s0;
+        // The row stays inside its list: past the ends it would make the page longer and the scroll would not stop.
+        let dy = st.with_value(|v| v.as_ref().and_then(|(_, _, _, sibs, _)| {
+            let (top, h) = sibs.iter().find(|x| x.0 == i).map(|x| (x.2, x.3))?;
+            let first = sibs.iter().map(|x| x.2).fold(f64::MAX, f64::min);
+            let end = sibs.iter().map(|x| x.2 + x.3).fold(f64::MIN, f64::max);
+            Some(dy.clamp(first - top, end - top - h))
+        })).unwrap_or(dy);
+        let s = row.style();
+        let _ = s.set_property("translate", &px(dy));
+        let _ = s.set_property("pointer-events", "none");
+        let _ = s.set_property("position", "relative");
+        let _ = s.set_property("z-index", "5");
+        // The place is the row whose first position is nearest to the middle of the dragged row. It is read from the
+        // positions at the start, not from what is under the pointer, because the rows that make room move.
+        let to = st.with_value(|v| v.as_ref().and_then(|(_, _, _, sibs, _)| {
+            let h = sibs.iter().find(|x| x.0 == i)?.3;
+            let mid = sibs.iter().find(|x| x.0 == i)?.2 + dy + h / 2.0;
+            sibs.iter().min_by(|a, b| (a.2 + a.3 / 2.0 - mid).abs().total_cmp(&(b.2 + b.3 / 2.0 - mid).abs())).map(|x| x.0)
+        })).unwrap_or(i);
+        if over.get_untracked() != Some(to) { over.set(Some(to)) }
+        st.update_value(|v| if let Some((_, _, _, sibs, last)) = v {
+            if *last == Some(to) { return }
+            *last = Some(to);
+            let h = sibs.iter().find(|x| x.0 == i).map_or(0.0, |x| x.3);
+            let gap = if sibs.len() > 1 { sibs[1].2 - sibs[0].2 - sibs[0].3 } else { 0.0 };
+            for (k, el, ..) in sibs.iter().filter(|x| x.0 != i) {
+                let by = if to > i && *k > i && *k <= to { -(h + gap) } else if to < i && *k >= to && *k < i { h + gap } else { 0.0 };
+                let _ = el.style().set_property("transition", "translate 150ms var(--ease)");
+                let _ = el.style().set_property("translate", &px(by));
+            }
+        });
+    };
+    let last_y = StoredValue::new_local(0i32);
+    let scrolling = StoredValue::new_local(false);
     let reset = move |row: &web_sys::HtmlElement, sibs: &[Sib]| {
         for el in sibs.iter().map(|s| &s.1).chain([row]) {
             for k in ["translate", "pointer-events", "position", "z-index", "transition"] {
@@ -1520,33 +1582,11 @@ pub fn Grip(
     }
     // The row lifts on the first move, so a plain tap does not flash it.
     on:pointermove=move |e| {
-        let Some((row, y0, s0, _, _)) = st.get_value() else { return };
-        if drag.get_untracked() != Some(i) { drag.set(Some(i)) }
-        let dy = f64::from(e.client_y() - y0) + window().scroll_y().unwrap_or(0.0) - s0;
-        let s = row.style();
-        let _ = s.set_property("translate", &px(dy));
-        let _ = s.set_property("pointer-events", "none");
-        let _ = s.set_property("position", "relative");
-        let _ = s.set_property("z-index", "5");
-        // The place is the row whose first position is nearest to the middle of the dragged row. It is read from the
-        // positions at the start, not from what is under the pointer, because the rows that make room move.
-        let to = st.with_value(|v| v.as_ref().and_then(|(_, _, _, sibs, _)| {
-            let h = sibs.iter().find(|x| x.0 == i)?.3;
-            let mid = sibs.iter().find(|x| x.0 == i)?.2 + dy + h / 2.0;
-            sibs.iter().min_by(|a, b| (a.2 + a.3 / 2.0 - mid).abs().total_cmp(&(b.2 + b.3 / 2.0 - mid).abs())).map(|x| x.0)
-        })).unwrap_or(i);
-        if over.get_untracked() != Some(to) { over.set(Some(to)) }
-        st.update_value(|v| if let Some((_, _, _, sibs, last)) = v {
-            if *last == Some(to) { return }
-            *last = Some(to);
-            let h = sibs.iter().find(|x| x.0 == i).map_or(0.0, |x| x.3);
-            let gap = if sibs.len() > 1 { sibs[1].2 - sibs[0].2 - sibs[0].3 } else { 0.0 };
-            for (k, el, ..) in sibs.iter().filter(|x| x.0 != i) {
-                let by = if to > i && *k > i && *k <= to { -(h + gap) } else if to < i && *k >= to && *k < i { h + gap } else { 0.0 };
-                let _ = el.style().set_property("transition", "translate 150ms var(--ease)");
-                let _ = el.style().set_property("translate", &px(by));
-            }
-        });
+        if st.with_value(Option::is_none) { return }
+        last_y.set_value(e.client_y());
+        apply(e.client_y());
+        // Near the top or bottom edge the page scrolls while the row is held.
+        if !scrolling.get_value() { scrolling.set_value(true); autoscroll(st, last_y, scrolling, apply) }
     }
     on:pointerup=move |_| {
         let Some((row, _, _, sibs, _)) = st.get_value() else { return };
