@@ -997,6 +997,41 @@ fs.mkdirSync(out, { recursive: true });
   if (psql(`select status from form_responses where guild_id = ${gid}`) !== 'accepted') failed.push('forms: the response is not accepted in the database');
   psql(`delete from forms where guild_id = ${gid}`);
   psql(`delete from form_templates where guild_id = ${gid}`);
+  // Reaction roles: a post with a menu is made, saved and posted; the Overview says nothing yet. A role
+  // left off its menu shows the "Remove role from members or Keep" row, and Keep takes the row away.
+  psql(`delete from reaction_posts where guild_id = ${gid}`);
+  psql(`delete from rr_dropped_roles where guild_id = ${gid}`);
+  await page.goto(`${base}/#/${gid}/reaction_roles`);
+  await page.waitForSelector('text=No posts yet', { timeout: 8000 }).catch(() => failed.push('reaction roles: no empty state'));
+  await page.locator('button.add:has-text("New post")').first().click({ timeout: 5000 }).catch(() => failed.push('reaction roles: no New post button'));
+  await page.locator('input[placeholder="only you see it"]').fill('Pick your games').catch(() => failed.push('reaction roles: no name field'));
+  await page.locator('input[aria-label="add a role"]').first().click({ timeout: 5000 }).catch(() => failed.push('reaction roles: no role picker'));
+  await page.locator('[role="option"]:has-text("Gamer")').first().click({ timeout: 5000 }).catch(() => failed.push('reaction roles: Gamer not offered'));
+  await page.locator('input[aria-label="add a role"]').first().click({ timeout: 5000 }).catch(() => {});
+  await page.locator('[role="option"]:has-text("Artist")').first().click({ timeout: 5000 }).catch(() => failed.push('reaction roles: Artist not offered'));
+  await page.waitForSelector('.dmsg', { timeout: 5000 }).catch(() => failed.push('reaction roles: no preview of the post'));
+  await page.screenshot({ path: `${out}/reaction_roles_editor.png`, fullPage: true });
+  await page.locator('button:text-is("Save")').click({ timeout: 5000 }).catch(() => failed.push('reaction roles: no Save button'));
+  await page.waitForSelector('text=Saved.', { timeout: 8000 }).catch(() => failed.push('reaction roles: the post was not saved'));
+  if (psql(`select count(*) from reaction_posts where guild_id = ${gid}`) !== '1') failed.push('reaction roles: the post is not in the database');
+  // A role Brim may not offer (Boss is above Brim's role) is refused at save.
+  await page.locator('li.card:has-text("Pick your games") button:text-is("Edit")').click({ timeout: 5000 }).catch(() => failed.push('reaction roles: no Edit button'));
+  await page.locator('input[aria-label="add a role"]').first().click({ timeout: 5000 }).catch(() => {});
+  await page.locator('[role="option"]:has-text("Boss")').first().click({ timeout: 5000 }).catch(() => failed.push('reaction roles: Boss not offered'));
+  await page.locator('button:text-is("Save")').click({ timeout: 5000 }).catch(() => {});
+  await page.waitForSelector('text=not below Brim', { timeout: 5000 }).catch(() => failed.push('reaction roles: a role above Brim was not refused'));
+  if (psql(`select count(*) from reaction_posts where guild_id = ${gid} and menus::text like '%400000000000000008%'`) !== '0') failed.push('reaction roles: a role above Brim was saved');
+  // A role that left its menu: the Overview asks what to do with its members.
+  psql(`delete from reaction_posts where guild_id = ${gid}`);
+  psql(`insert into rr_dropped_roles (guild_id, role_id) values (${gid}, 400000000000000004) on conflict do nothing`);
+  await page.goto(`${base}/#/${gid}/overview`);
+  await page.waitForSelector('text=Members hold a role no reaction role menu offers any more', { timeout: 10000 }).catch(() => failed.push('reaction roles: no left-over role row'));
+  await page.locator('button:text-is("Remove role from members")').first().waitFor({ timeout: 3000 }).catch(() => failed.push('reaction roles: no Remove role from members button'));
+  await page.locator('.chk button:text-is("Keep")').first().click({ timeout: 3000 }).catch(() => failed.push('reaction roles: no Keep button'));
+  await page.locator('.card.ask button:text-is("Keep")').click({ timeout: 3000 }).catch(() => {});
+  await page.waitForFunction(() => !document.body.innerText.includes('Members hold a role no reaction role menu offers any more'), null, { timeout: 8000 }).catch(() => failed.push('reaction roles: Keep did not take the row away'));
+  psql(`delete from reaction_posts where guild_id = ${gid}`);
+  psql(`delete from rr_dropped_roles where guild_id = ${gid}`);
   // Leaving a page while its requests run (or fail, as while the dashboard restarts) must not read disposed signals.
   // The two modes share no state, so each runs in its own tab at the same time.
   await Promise.all(['slow', 'fail'].map(async (mode) => {

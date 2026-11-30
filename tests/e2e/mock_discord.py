@@ -25,6 +25,11 @@ ROLES = [
     {"id": "400000000000000001", "name": "Editors", "position": 3, "permissions": "0"},
     {"id": "400000000000000002", "name": "Viewers", "position": 2, "permissions": "0"},
     {"id": "400000000000000003", "name": "Case staff", "position": 1, "permissions": "0"},
+    # Harmless roles a Reaction roles menu may offer, Brim's own role above them, and one above Brim.
+    {"id": "400000000000000004", "name": "Gamer", "position": 4, "permissions": "0"},
+    {"id": "400000000000000005", "name": "Artist", "position": 5, "permissions": "0"},
+    {"id": "400000000000000009", "name": "Brim", "position": 10, "permissions": "0"},
+    {"id": "400000000000000008", "name": "Boss", "position": 11, "permissions": "0"},
 ]
 # Roles the dashboard made named "Staff": kept, so the Staff role reads as live; staff hold it.
 MADE = []
@@ -86,7 +91,7 @@ class H(BaseHTTPRequestHandler):
         elif p.endswith("/emojis") and gid:
             self.reply([{"id": "400000000000000001", "name": "tb_wave", "animated": False}])
         elif p == "/applications/1/emojis":
-            self.reply({"items": []})
+            self.reply({"items": [{"id": "700000000000000001", "name": "docs", "animated": False}, {"id": "700000000000000002", "name": "star", "animated": False}]})
         elif p.endswith("/roles"):
             self.reply([{"id": gid or GUILD["id"], "name": "@everyone", "position": 0, "permissions": "0"}, *ROLES, *MADE])
         elif p.endswith("/auto-moderation/rules"):
@@ -100,7 +105,7 @@ class H(BaseHTTPRequestHandler):
             uid = parts[-1]
             if uid == BOT["id"]:
                 # the Raider List report checks how long the bot has been in the server
-                self.reply({"user": BOT, "roles": [], "joined_at": "2026-01-01T00:00:00+00:00"})
+                self.reply({"user": BOT, "roles": ["400000000000000009"], "joined_at": "2026-01-01T00:00:00+00:00"})
             elif uid in ROLES_OF:
                 u = next(u for u, _ in USERS.values() if u["id"] == uid)
                 self.reply({"user": u, "roles": ROLES_OF[uid]})

@@ -61,7 +61,7 @@ fn module_key(part: &str) -> Option<&'static str> {
     match part {
         "joingate" | "joinraid" | "verification" | "raider_list" => Some("server_joins"),
         "catch" => Some("moderation"),
-        "giveaways" => Some("messages"),
+        "giveaways" | "reaction_roles" => Some("messages"),
         _ => None,
     }
 }

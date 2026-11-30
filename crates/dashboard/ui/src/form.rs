@@ -297,7 +297,8 @@ pub fn ListPick(
         fn run(open: RwSignal<bool>, follow: impl Fn() + Copy + 'static) {
             follow();
             request_animation_frame(move || {
-                if open.get_untracked() {
+                // The picker can be gone (its page drew again) while a frame is waiting.
+                if open.try_get_untracked() == Some(true) {
                     run(open, follow)
                 }
             });

@@ -60,3 +60,6 @@ On a message page the preview card began at the hint, the editor card at the too
 
 The message page split into two columns from 901 px, but the page keeps a 285 px menu, so each column was about 240 px at 1000 px and the editor text wrapped one letter per line. It was already so before the level change (the columns were never changed). *Avoid:* judge a split by the room left after the menu, not the window width: `.msplit.two` is two columns only from 1280 px and stacks (preview under the editor) below that. Check a layout change at 1070, 1000 and 800 px in a real browser, since 1070 px is the owner's window.
 - **A new component class named `ring` took over the old score ring.** The chart ring of the statistics used `class="chart ring"`, and `.ring` already is the score ring in `style.css` (136 px, grid, animated), so the chart collapsed to a 150 px square. *Avoid:* `grep -n "\.name" crates/dashboard/ui/style.css` before a new class name, and prefix a component's classes with its own name (`donut-`, `chart-`).
+
+## An unbraced attribute with an operator froze the page
+In a Leptos `view!`, `disabled=ii == 0 aria-label=...` is mis-parsed and the page re-rendered without end. *Avoid:* brace every attribute expression that is not one plain name: `disabled={ii == 0}`. Find such a freeze with a CDP `Debugger.pause` on a dev `trunk build`.

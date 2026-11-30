@@ -4,6 +4,7 @@
 use crate::common::*;
 use crate::form::{items, name_of, ListPick, Section};
 use crate::giveaways::s;
+use crate::msgparts::{sub_view, Dest, EmojiField, Parts};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
 
@@ -12,6 +13,21 @@ const STYLES: [(&str, &str); 3] = [
     ("menu", "Menu: a drop-down on the post"),
     ("reaction", "Reaction: members press a reaction"),
 ];
+
+/// What Brim adds to the post, for the styles the post uses.
+fn note(menus: &[Value]) -> String {
+    let mut out: Vec<&str> = vec![];
+    for (style, text) in [
+        ("button", "Brim adds the button. It opens a list only the member sees."),
+        ("menu", "Brim adds the drop-down under the post."),
+        ("reaction", "Brim adds the reactions. A member presses one to get or lose its role."),
+    ] {
+        if menus.iter().any(|m| style_of(m) == style) {
+            out.push(text)
+        }
+    }
+    out.join(" ")
+}
 
 fn style_of(m: &Value) -> &str {
     m["style"].as_str().unwrap_or("button")
@@ -28,9 +44,10 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
     let busy = RwSignal::new(false);
     let tab = RwSignal::new("posts");
     // The post being made or changed: {"id": null | n, "name", "menus": [...]}.
-    let draft = RwSignal::new(None::<Value>);
+    // Null while no post is open.
+    let draft = RwSignal::new(Value::Null);
+    let parts = Parts::new(draft, g);
     let channel = RwSignal::new(String::new());
-    let made = RwSignal::new(String::new());
     let preview = RwSignal::new(Value::Null);
     let turn = StoredValue::new(0u32);
     let load = move || {
@@ -58,15 +75,11 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
     };
     load_roles();
     let menus = move || {
-        draft.with(|d| {
-            d.as_ref()
-                .and_then(|d| d["menus"].as_array().cloned())
-                .unwrap_or_default()
-        })
+        draft.with(|d| d["menus"].as_array().cloned().unwrap_or_default())
     };
     let set_menus = move |m: Vec<Value>| {
         draft.update(|d| {
-            if let Some(d) = d {
+            if !d.is_null() {
                 d["menus"] = json!(m)
             }
         })
@@ -77,7 +90,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
     // The message as Discord gets it, drawn by the server.
     Effect::new(move |_| {
         let m = menus();
-        if draft.with(|d| d.is_none()) || m.is_empty() || m.iter().any(|x| x["items"].as_array().is_none_or(Vec::is_empty)) {
+        if draft.with(Value::is_null) || m.is_empty() || m.iter().any(|x| x["items"].as_array().is_none_or(Vec::is_empty)) {
             preview.set(Value::Null);
             return;
         }
@@ -87,7 +100,13 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
             let url = format!("{}/preview", base());
             if let Ok(v) = api("POST", &url, Some(json!({"menus": m}))).await {
                 if turn.try_get_value() == Some(me) {
-                    preview.try_set(v["message"].clone());
+                    // Discord draws a role mention as the role's name; so does this preview.
+                    let mut text = v["message"].to_string();
+                    for (id, name) in items(&dc.get_untracked(), "roles") {
+                        let name = serde_json::to_string(&name).unwrap_or_default();
+                        text = text.replace(&format!("<@&{id}>"), name.trim_matches('"'));
+                    }
+                    preview.try_set(serde_json::from_str(&text).unwrap_or_default());
                 }
             }
         })
@@ -107,9 +126,10 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
         })
     };
     let save = move |post: bool| {
-        let Some(d) = draft.get_untracked() else {
+        let d = draft.get_untracked();
+        if d.is_null() {
             return;
-        };
+        }
         let id = d["id"].as_i64();
         let url = match id {
             Some(id) => format!("{}/{id}", base()),
@@ -124,11 +144,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
                 (Ok(v), true) => {
                     let pid = id.or(v["id"].as_i64()).unwrap_or(0);
                     // A failed post leaves the saved post: the next press changes it, not a copy.
-                    draft.try_update(|d| {
-                        if let Some(d) = d {
-                            d["id"] = json!(pid)
-                        }
-                    });
+                    draft.try_update(|d| d["id"] = json!(pid));
                     api("POST", &format!("{}/{pid}/post", base()), Some(json!({"channel": ch}))).await
                 }
                 (r, _) => r,
@@ -139,33 +155,28 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
             match r {
                 Ok(_) => {
                     msg.done(if post { "Posted." } else { "Saved." });
-                    draft.set(None);
+                    draft.set(Value::Null);
                     load()
                 }
                 Err(e) => msg.err(e),
             }
         })
     };
-    let create_role = move || {
-        let name = made.get_untracked();
+    let create_role = move |mi: usize, name: RwSignal<String>| {
+        let text = name.get_untracked();
         busy.set(true);
         spawn_local(async move {
-            let r = api("POST", &format!("{}/create-role", base()), Some(json!({"name": name}))).await;
+            let r = api("POST", &format!("{}/create-role", base()), Some(json!({"name": text}))).await;
             if busy.try_set(false).is_some() {
                 return;
             }
             match r {
                 Ok(v) => {
-                    made.set(String::new());
+                    name.try_set(String::new());
                     load_roles();
-                    let Some(mi) = draft.with_untracked(|d| d.as_ref().and_then(|d| d["last"].as_u64())) else {
-                        return;
-                    };
                     let mut l = menus();
-                    if let Some(m) = l.get_mut(mi as usize) {
-                        if let Some(a) = m["items"].as_array_mut() {
-                            a.push(json!({"role": v["id"], "label": v["name"], "description": "", "emoji": ""}));
-                        }
+                    if let Some(a) = l.get_mut(mi).and_then(|m| m["items"].as_array_mut()) {
+                        a.push(json!({"role": v["id"], "label": v["name"], "description": "", "emoji": ""}));
                     }
                     set_menus(l);
                     msg.done("Role made. It has no permissions.");
@@ -187,24 +198,37 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
             l[mi]["items"][ii][k] = v;
             set_menus(l)
         };
+        let made = RwSignal::new(String::new());
         let n = m["items"].as_array().map_or(0, Vec::len);
         let room = if reaction { limit("reactions", 20) } else { limit("list", 25) };
         let pick = s(&m["pick"]);
+        let (drag, over) = (RwSignal::new(None::<usize>), RwSignal::new(None::<usize>));
+        let reorder = Callback::new(move |(from, to): (usize, usize)| {
+            let mut l = menus();
+            if let Some(a) = l[mi]["items"].as_array_mut().filter(|a| from != to && from < a.len() && to < a.len()) {
+                let x = a.remove(from);
+                a.insert(to, x);
+                set_menus(l)
+            }
+        });
         let rows = m["items"].as_array().cloned().unwrap_or_default().into_iter().enumerate().map(|(ii, x)| {
             let role = s(&x["role"]);
-            let nm = name_of(&dc.get_untracked(), "roles", &role);
-            view! { <li class="card">
-                <div class="row"><b>{nm.clone()}</b><span class="sp"></span>
-                    <button class="ghost" disabled=ii == 0 aria-label="move up" on:click=move |_| { let mut l = menus(); l[mi]["items"].as_array_mut().unwrap().swap(ii, ii - 1); set_menus(l) }>"↑"</button>
-                    <button class="ghost" disabled=ii + 1 >= n aria-label="move down" on:click=move |_| { let mut l = menus(); l[mi]["items"].as_array_mut().unwrap().swap(ii, ii + 1); set_menus(l) }>"↓"</button>
-                    <button class="danger" aria-label="remove the role from the menu" on:click=move |_| { let mut l = menus(); l[mi]["items"].as_array_mut().unwrap().remove(ii); set_menus(l) }>"Remove"</button></div>
-                <div class="row"><label>"Text"</label>
-                    <input placeholder=nm maxlength="100" prop:value=s(&x["label"]) on:change=move |e| item_upd(ii, "label", json!(event_target_value(&e))) /></div>
-                {(!reaction).then(|| view! { <div class="row"><label>"Description"</label>
-                    <input maxlength="100" prop:value=s(&x["description"]) on:change=move |e| item_upd(ii, "description", json!(event_target_value(&e))) /></div> })}
-                <div class="row"><label>"Emoji"</label>
-                    <input placeholder=if reaction { "needed, like {e:docs} or a standard emoji" } else { "none" } maxlength="80" prop:value=s(&x["emoji"]) on:change=move |e| item_upd(ii, "emoji", json!(event_target_value(&e))) /></div>
-            </li> }
+            let nm = Signal::derive(move || name_of(&dc.get(), "roles", &role).trim_start_matches('@').to_string());
+            view! { <div class="card fq rr" role="listitem" data-i=ii.to_string()
+                class:moving=move || drag.get() == Some(ii) class:above=move || over.get() == Some(ii) && drag.get().is_some_and(|x| x > ii)
+                class:below=move || over.get() == Some(ii) && drag.get().is_some_and(|x| x < ii)>
+                <div class="row fqh"><Grip i=ii drag over drop=reorder /><b class="fqt">{move || format!("@{}", nm.get())}</b>
+                    <button class="danger" aria-label="remove the role from the menu" on:click=move |_| { let mut l = menus(); if let Some(a) = l[mi]["items"].as_array_mut().filter(|a| ii < a.len()) { a.remove(ii); set_menus(l) } }>"Remove"</button></div>
+                <div class="fqb">
+                    <div class="row"><label>"Text"</label>
+                        <input placeholder=move || nm.get() maxlength="100" prop:value=s(&x["label"]) on:change=move |e| item_upd(ii, "label", json!(event_target_value(&e))) /></div>
+                    {(!reaction).then(|| view! { <div class="row"><label>"Description"</label>
+                        <input maxlength="100" prop:value=s(&x["description"]) on:change=move |e| item_upd(ii, "description", json!(event_target_value(&e))) /></div> })}
+                    <div class="row"><label>"Emoji"</label>
+                        <EmojiField p=parts dest=Dest::Rr(mi, ii, reaction) value=Signal::derive(move || draft.with(|d| s(&d["menus"][mi]["items"][ii]["emoji"]))) />
+                        {reaction.then(|| view! { <span class="muted small">"needed"</span> })}</div>
+                </div>
+            </div> }
         }).collect_view();
         let on: Vec<String> = m["items"].as_array().into_iter().flatten().map(|x| s(&x["role"])).collect();
         let left = move || {
@@ -212,7 +236,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
         };
         view! { <div class="card">
             <div class="row"><h3>{format!("Menu {}", mi + 1)}</h3><span class="sp"></span>
-                <button class="danger" aria-label="remove this menu" on:click=move |_| { let mut l = menus(); l.remove(mi); set_menus(l) }>"Remove menu"</button></div>
+                <button class="danger" aria-label="remove this menu" on:click=move |_| { let mut l = menus(); if mi < l.len() { l.remove(mi); set_menus(l) } }>"Remove menu"</button></div>
             <div class="row"><label>"Style"</label>
                 <select aria-label="style" on:change=move |e| upd("style", json!(event_target_value(&e)))>
                     {STYLES.iter().map(|(v, l)| { let sel = style == *v; view! { <option value=*v prop:selected=sel>{*l}</option> } }).collect_view()}
@@ -223,18 +247,17 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
             })}
             {(style == "button").then(|| view! {
                 <div class="row"><label>"Button emoji"</label>
-                    <input placeholder="none" maxlength="80" prop:value=s(&m["emoji"]) on:change=move |e| upd("emoji", json!(event_target_value(&e))) /></div>
+                    <EmojiField p=parts dest=Dest::Rr(mi, usize::MAX, false) value=Signal::derive(move || draft.with(|d| s(&d["menus"][mi]["emoji"]))) /></div>
             })}
-            <ul class="stack">{rows}</ul>
+            <div role="list">{rows}</div>
             <div class="row"><label>"Add a role"</label>
                 <ListPick items=Signal::derive(left) get=Signal::derive(String::new)
                     set=Callback::new(move |r: String| { let mut l = menus(); if let Some(a) = l[mi]["items"].as_array_mut() { a.push(json!({"role": r, "label": "", "description": "", "emoji": ""})) } set_menus(l) })
                     none="pick a role" label="add a role" disabled=Signal::derive(move || n >= room) /></div>
             <div class="row"><label>"New role"</label>
                 <input placeholder="a name; Brim makes the role with no permissions" maxlength="100" prop:value=move || made.get()
-                    on:focus=move |_| draft.update(|d| { if let Some(d) = d { d["last"] = json!(mi) } })
-                    on:input=move |e| { made.set(event_target_value(&e)); draft.update(|d| { if let Some(d) = d { d["last"] = json!(mi) } }) } />
-                <button class="ghost" disabled={move || busy.get() || made.get().trim().is_empty() || n >= room} on:click=move |_| create_role()>"Create role"</button></div>
+                    on:input=move |e| made.set(event_target_value(&e)) />
+                <button class="ghost" disabled={move || busy.get() || made.get().trim().is_empty() || n >= room} on:click=move |_| create_role(mi, made)>"Create role"</button></div>
             <p class="muted small hint">{format!("{n} of {room} roles.")}</p>
             {(!reaction).then(|| view! {
                 <div class="row"><label>"Members may pick"</label>
@@ -258,29 +281,24 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
         </div> }
     };
     let editor = move || {
-        let d = draft.get()?;
+        let d = draft.get();
+        if d.is_null() {
+            return None;
+        }
         let id = d["id"].as_i64();
         let m = menus();
         let max = limit("menus", 5);
         Some(view! {
-            <div class="row"><button class="ghost" on:click=move |_| draft.set(None)>"← Posts"</button></div>
+            <div class="row"><button class="ghost" on:click=move |_| draft.set(Value::Null)>"← Posts"</button></div>
+            <div class="fsplit"><div class="fside">
             <div class="card">
                 <h2>{if id.is_some() { "Edit post" } else { "New post" }}</h2>
                 <p class="muted small hint">"One post can hold up to 5 button or drop-down menus. A reaction menu takes the whole post."</p>
                 <div class="row"><label>"Name"</label>
-                    <input maxlength="45" placeholder="only you see it" prop:value=s(&d["name"]) on:change=move |e| { let v = event_target_value(&e); draft.update(|d| { if let Some(d) = d { d["name"] = json!(v) } }) } /></div>
+                    <input maxlength="45" placeholder="only you see it" prop:value=s(&d["name"]) on:change=move |e| { let v = event_target_value(&e); draft.update(|d| d["name"] = json!(v)) } /></div>
                 {m.into_iter().enumerate().map(|(i, x)| menu_card(i, x)).collect_view()}
                 <div class="row"><AddButton label="Add a menu" attr:disabled={move || menus().len() >= max || menus().first().is_some_and(|x| style_of(x) == "reaction")}
                     on:click=move |_| { let mut l = menus(); l.push(json!({"style": "button", "items": []})); set_menus(l) } /></div>
-            </div>
-            <div class="card">
-                <h2>"The message"</h2>
-                {move || { let m = preview.get(); (!m.is_null()).then(|| view! {
-                    {crate::discord::bot(&m)}
-                    <p class="added-note">{crate::icons::icon("info")}<span><b>"Brim adds the buttons and lists itself. A button opens a list only the member sees."</b></span></p> }) }}
-                <div class="row"><button class="ghost" on:click=move |_| {
-                    let to = format!("/{}/bot_messages/rr.post", g.get_value());
-                    crate::guard::leave(move || { let _ = web_sys::window().unwrap().location().set_hash(&to); }) }>"Edit message"</button></div>
             </div>
             <div class="card">
                 <h2>"Post it"</h2>
@@ -292,6 +310,17 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
                     <button class="ghost" disabled=move || busy.get() || menus().is_empty() on:click=move |_| save(false)>"Save"</button>
                     <button disabled=move || busy.get() || menus().is_empty() || channel.get().is_empty() on:click=move |_| save(true)>"Save and post"</button></div>
             </div>
+            </div><div class="fview">
+            <div class="card">
+                <h2>"The message"</h2>
+                {move || { let m = preview.get(); (!m.is_null()).then(|| view! {
+                    {crate::discord::bot(&m)}
+                    <p class="added-note">{crate::icons::icon("info")}<span><b>{note(&menus())}</b></span></p> }) }}
+                <div class="row"><button class="ghost" on:click=move |_| {
+                    let to = format!("/{}/bot_messages/rr.post", g.get_value());
+                    crate::guard::leave(move || { let _ = web_sys::window().unwrap().location().set_hash(&to); }) }>"Edit message"</button></div>
+            </div>
+            </div></div>
         })
     };
     let list = move || {
@@ -306,24 +335,26 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
         let none = all.is_empty();
         view! {
             <div class="row"><h2>"Posts"</h2><span class="sp"></span>
-                <AddButton label="New post" attr:disabled=!can_add on:click=move |_| { channel.set(String::new()); draft.set(Some(json!({"id": null, "name": "", "menus": [{"style": "button", "items": []}]}))) } /></div>
+                <AddButton label="New post" attr:disabled=!can_add on:click=move |_| { channel.set(String::new()); draft.set(json!({"id": null, "name": "", "menus": [{"style": "button", "items": []}]})) } /></div>
             {none.then(|| view! { <p class="muted">"No posts yet. A post is a message where members pick their roles."</p> })}
             <ul class="stack">{all.into_iter().map(|p| {
                 let id = p["id"].as_i64().unwrap_or(0);
                 let name = s(&p["name"]);
                 let n: usize = p["menus"].as_array().into_iter().flatten().map(|m| m["items"].as_array().map_or(0, Vec::len)).sum();
                 let posted = s(&p["channel"]);
-                let line = if p["gone"] == true { "The post was deleted in Discord".to_string() }
-                    else if posted.is_empty() { "Not posted yet".to_string() }
-                    else { format!("Posted in {}", name_of(&dc.get_untracked(), "channels", &posted)) };
+                let gone = p["gone"] == true;
+                let posted2 = posted.clone();
+                let line = move || if gone { "The post was deleted in Discord".to_string() }
+                    else if posted2.is_empty() { "Not posted yet".to_string() }
+                    else { format!("Posted in {}", name_of(&dc.get(), "channels", &posted2)) };
                 let (d, nm) = (json!({"id": id, "name": name.clone(), "menus": p["menus"]}), name.clone());
                 view! { <li class="card"><div class="row">
                     <div class="grow">
                         <div class="row"><b>{name}</b></div>
-                        <div class="muted small">{format!("{n} role{} · {line}", if n == 1 { "" } else { "s" })}</div>
+                        <div class="muted small">{move || format!("{n} role{} · {}", if n == 1 { "" } else { "s" }, line())}</div>
                     </div>
                     <div class="row">
-                        <button class="ghost" disabled=move || busy.get() on:click=move |_| { channel.set(posted.clone()); draft.set(Some(d.clone())) }>"Edit"</button>
+                        <button class="ghost" disabled=move || busy.get() on:click=move |_| { channel.set(posted.clone()); draft.set(d.clone()) }>"Edit"</button>
                         <button class="danger" aria-label="delete this post" disabled=move || busy.get() on:click=move |_| ask(
                             Ask::new(format!("Delete “{nm}”?")).text("The message is taken down. Members keep the roles they picked.").yes("Delete").danger(),
                             move |_| act(format!("{}/{id}/delete", base()), "Deleted."))>"Delete"</button>
@@ -341,6 +372,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
             "messages" => view! { <crate::botmsgs::MessageSwitch guild=g2.clone() keys=vec![("rr.post", "The post"), ("rr.list", "The private list"), ("rr.picked", "Roles saved"), ("rr.verify_first", "Verify first"), ("rr.held", "Roles held back")] /> }.into_any(),
             _ => match editor() { Some(e) => e.into_any(), None => list() },
         }}
+        {sub_view(parts)}
         <Toast msg />
     }
 }

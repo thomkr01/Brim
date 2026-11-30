@@ -566,6 +566,9 @@ pub enum Dest {
     Text,
     Button(usize, usize),
     Opt(usize, usize),
+    /// A Reaction roles menu (`usize::MAX` for its button) or one of its roles; `true` lets the server's
+    /// own and standard emojis in, `false` only Brim's. The emoji is kept as text there.
+    Rr(usize, usize, bool),
 }
 
 impl Dest {
@@ -574,6 +577,8 @@ impl Dest {
             Dest::Text => None,
             Dest::Button(r, b) => Some(format!("/body/components/{r}/components/{b}")),
             Dest::Opt(r, o) => Some(format!("/body/components/{r}/components/0/options/{o}")),
+            Dest::Rr(m, usize::MAX, _) => Some(format!("/menus/{m}")),
+            Dest::Rr(m, i, _) => Some(format!("/menus/{m}/items/{i}")),
         }
     }
 }
@@ -870,7 +875,8 @@ fn emoji_body(p: Parts, d: Dest) -> AnyView {
                 .and_then(|v| v["error"].as_str().map(String::from))
         })
     };
-    let tab = RwSignal::new("server");
+    let brim_only = matches!(d, Dest::Rr(_, _, false));
+    let tab = RwSignal::new(if brim_only { "bot" } else { "server" });
     let q = RwSignal::new(String::new());
     let search = NodeRef::<leptos::html::Input>::new();
     focus_soon(search);
@@ -897,6 +903,7 @@ fn emoji_body(p: Parts, d: Dest) -> AnyView {
                 AT.with(|a| a.borrow_mut().take());
                 p.cur.update(|c| {
                     if let Some(o) = c.pointer_mut(&ptr).and_then(Value::as_object_mut) {
+                        let e = if matches!(d, Dest::Rr(..)) { json!(emoji_text(&e)) } else { e };
                         o.insert("emoji".into(), e);
                     }
                 })
@@ -976,16 +983,34 @@ fn emoji_body(p: Parts, d: Dest) -> AnyView {
     };
     let has = d.ptr().is_some_and(|ptr| {
         p.cur
-            .with_untracked(|c| c.pointer(&ptr).is_some_and(|o| !o["emoji"].is_null()))
+            .with_untracked(|c| c.pointer(&ptr).is_some_and(|o| !o["emoji"].is_null() && o["emoji"] != ""))
     });
     view! {
         {head(p, "emoji", "Emoji".into())}
-        <div class="seg wrap">{[("server", "This server"), ("bot", "Brim"), ("std", "Standard")].map(|(k, l)| view! {
+        <div class="seg wrap">{[("server", "This server"), ("bot", "Brim"), ("std", "Standard")].into_iter().filter(|x| !brim_only || x.0 == "bot").map(|(k, l)| view! {
             <button class:on=move || tab.get() == k on:click=move |_| tab.set(k)>{l}</button> }).collect_view()}</div>
         <input node_ref=search placeholder="Search emojis" aria-label="search emojis" prop:value=move || q.get() on:input=move |e| q.set(event_target_value(&e)) />
         <div class="elist">{move || match tab.get() { "std" => standard(), k => custom(k) }}</div>
-        {has.then(|| view! { <div class="row"><button class="ghost" on:click=move |_| { p.sub.set(None); p.cur.update(|c| { if let Some(o) = d.ptr().and_then(|ptr| c.pointer_mut(&ptr)).and_then(Value::as_object_mut) { o.remove("emoji"); } }) }>"Remove emoji"</button></div> })}
+        {has.then(|| view! { <div class="row"><button class="ghost" on:click=move |_| { p.sub.set(None); p.cur.update(|c| { if let Some(o) = d.ptr().and_then(|ptr| c.pointer_mut(&ptr)).and_then(Value::as_object_mut) { if matches!(d, Dest::Rr(..)) { o.insert("emoji".into(), json!("")); } else { o.remove("emoji"); } } }) }>"Remove emoji"</button></div> })}
     }.into_any()
+}
+
+/// A picked emoji as text: `<:name:id>` (or `<a:name:id>`) for a custom one, the character for a standard one.
+fn emoji_text(e: &Value) -> String {
+    let name = e["name"].as_str().unwrap_or("");
+    match e["id"].as_str() {
+        Some(id) => format!("<{}:{name}:{id}>", if e["animated"] == true { "a" } else { "" }),
+        None => name.to_string(),
+    }
+}
+
+/// The emoji of a Reaction roles menu or role: a button that shows it (a grey icon when none) and opens the
+/// same emoji picker as the message editor.
+#[component]
+pub fn EmojiField(p: Parts, dest: Dest, #[prop(into)] value: Signal<String>) -> impl IntoView {
+    view! { <button class="ghost eslot" title="Emoji" aria-label="emoji" on:click=move |e| {
+        if let Some(el) = event_target::<web_sys::Element>(&e).closest("button").ok().flatten() { p.open(Sub::Emoji(dest), Some(&el)) }
+    }>{move || { let v = value.get(); if v.trim().is_empty() { face(None) } else { view! { <span inner_html=chip(v.trim())></span> }.into_any() } }}</button> }
 }
 
 /// A button's or option's emoji in the editor; a grey emoji icon when there is none.
