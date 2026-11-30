@@ -300,16 +300,30 @@ pub fn Update() -> impl IntoView {
                 let more = move || (now.get() - fetched.get_value()).max(0.0) / 1000.0;
                 let est2 = est.clone();
                 let elapsed = move || data.with(|d| d["run"]["step_elapsed"].as_i64().unwrap_or(0));
+                // The bar's width and how long it takes to get there. A step that ended sooner than
+                // estimated moves the bar on at once: the glide is shorter, so it lands fast and does not wait.
+                // This card is built again when the step changes. The new bar first draws where the old
+                // one was, and the next tick moves it on, so the move is a glide and not a jump.
+                let first = StoredValue::new(true);
                 let share = move || {
+                    // Read first, so the first draw also follows the clock.
+                    let _ = now.get();
+                    if first.get_value() {
+                        first.set_value(false);
+                        return format!("--s:{:.1};--t:300ms", high.get_value() * 100.0);
+                    }
                     let k = step.min(est.len() - 1);
                     let done = est[..k].iter().sum::<i64>() as f64 + (elapsed() as f64 + more()).clamp(0.0, est[k] as f64);
-                    let now = (done / est.iter().sum::<i64>().max(1) as f64).max(high.get_value());
+                    // Never the full bar while the update runs: only the finished run shows that.
+                    let before = high.get_value();
+                    let now = (done / est.iter().sum::<i64>().max(1) as f64).min(0.99).max(before);
                     high.set_value(now);
-                    now
+                    let ms = if now - before > 0.03 { 500 } else { 300 };
+                    format!("--s:{:.1};--t:{ms}ms", now * 100.0)
                 };
                 let left = move || progress(&est2, step, elapsed()).1 - more() as i64;
                 view! {
-                    <div class="wizprog live" style=move || format!("--s:{:.1}", share() * 100.0)><div class="line" role="progressbar" aria-label="update progress"><i></i></div></div>
+                    <div class="wizprog live" style=share><div class="line" role="progressbar" aria-label="update progress"><i></i></div></div>
                     <p class="muted">{move || format!("About {} left", dur(left().max(1)))}{move || away.get().then_some(". The dashboard is restarting, this page reconnects by itself.")}</p>
                 }.into_any()
             }

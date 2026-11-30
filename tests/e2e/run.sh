@@ -66,6 +66,7 @@ psql "$matrix_db" -q -f tests/e2e/levels.sql
 DATABASE_URL=$matrix_db DISCORD_API_BASE=http://127.0.0.1:9101 DASHBOARD_URL=http://127.0.0.1:8081 E2E_OUT=${E2E_OUT:-/tmp/e2e}/matrix \
   DEEP_ONLY=matrix,proofs node tests/e2e/deep.js > /tmp/e2e-matrix.log 2>&1 & matrix=$!
 sweep=0; node tests/e2e/dashboard.js || sweep=$?
+node tests/e2e/update_bar.js || sweep=$?
 deep=0; wait $matrix || deep=$?
 cat /tmp/e2e-matrix.log
 echo "dashboard.js: exit $sweep. Matrix and proofs: exit $deep."
