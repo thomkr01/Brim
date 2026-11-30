@@ -337,6 +337,11 @@ fn added_buttons() -> Value {
         "reply.report.user_cases": [crate::reports::pager(1, 0, 3)],
         "welcome.added": [links(&["Setup Wizard", "Support"])],
         "reply.help.invite": [links(&["Add Brim", "Dashboard", "Support"])],
+        // The post of a button menu: Brim adds its button (`reaction_roles.rs`).
+        "rr.post": brim_core::reaction_roles::post_message(
+            None,
+            &[brim_core::reaction_roles::Menu::default()],
+        )["components"],
     });
     // One link button, with the label the sender gives it.
     for (label, keys) in [
@@ -436,6 +441,7 @@ const SENDS_WITH_BUTTONS: &[(&str, usize)] = &[
     ("bot/src/raiders/join.rs", 1),
     ("bot/src/raiders/review.rs", 2),
     ("bot/src/raiders/tasks.rs", 1),
+    ("bot/src/reaction_roles.rs", 4),
     ("bot/src/reply.rs", 7),
     ("bot/src/reports.rs", 6),
     ("bot/src/scheduler.rs", 1),
