@@ -865,6 +865,45 @@ mod tests {
         t.cleanup().await;
     }
 
+    /// A chain gives the lines of its steps in one private answer, and a step that is refused stops it.
+    #[tokio::test]
+    async fn a_chain_joins_its_steps_and_stops_at_a_refusal() {
+        let Some(t) = crate::test_support::T::new(632).await else {
+            return;
+        };
+        let (e, _) = copy(&t, 600).await;
+        let body = json!({"components": [{"type": 1, "components": [
+            {"type": 2, "style": 1, "label": "Go", "action": "chain", "actions": [
+                {"action": "answer", "answer": {"content": "Step one for {member.username}"}},
+                {"action": "answer", "answer": {"content": "Step two"}}]},
+            {"type": 2, "style": 1, "label": "Stop", "action": "chain", "actions": [
+                {"action": "answer", "answer": {"content": "Before the stop"}},
+                {"action": "giveaway:987654321"},
+                {"action": "answer", "answer": {"content": "Never shown"}}]}]}]});
+        let send: i64 = sqlx::query_scalar(
+            "INSERT INTO message_sends (embed_id, guild_id, channel_id, posted_id, body, sent_by, detail)
+             VALUES ($1, $2, 1, $3, $4, 1, '') RETURNING id")
+            .bind(e).bind(t.base as i64).bind(t.base as i64 + 51).bind(body)
+            .fetch_one(&t.app.pool).await.unwrap();
+        let (g, post) = (t.g(0).get(), t.base + 51);
+        super::handle(&t.app, &press(g, 1, post, &format!("mb:{e}:{send}:0:b0"), &[])).await.unwrap();
+        assert_eq!(t.calls("Step one for ann"), 1);
+        assert_eq!(t.calls("Step two"), 1, "one reply holds both lines");
+        super::handle(&t.app, &press(g, 2, post, &format!("mb:{e}:{send}:0:b1"), &[])).await.unwrap();
+        assert_eq!(t.calls("Before the stop"), 1);
+        assert_eq!(t.calls("Never shown"), 0, "the chain stopped at the giveaway");
+        t.exec("DELETE FROM embeds WHERE guild_id = $1").await;
+        t.cleanup().await;
+    }
+
+    #[test]
+    fn only_passing_failures_are_tried_again() {
+        use super::fixable;
+        assert!(fixable(&anyhow::Error::new(sqlx::Error::PoolTimedOut)));
+        assert!(!fixable(&anyhow::anyhow!("no permission")));
+        assert!(!fixable(&anyhow::Error::new(sqlx::Error::RowNotFound)));
+    }
+
     #[test]
     fn reads_the_answer_of_a_button_and_of_a_menu_option() {
         use super::{said, Spot};

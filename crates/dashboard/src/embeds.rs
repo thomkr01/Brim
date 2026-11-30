@@ -2552,6 +2552,8 @@ mod tests {
             btn("giveaway:7"),
             btn("giveaway_plan:3"),
             btn("info:banner"),
+            json!({"type": 2, "style": 1, "label": "x", "action": "chain", "actions": [
+                {"action": "answer", "answer": {"content": "a"}}, {"action": "info:me"}, {"action": "giveaway:7"}]}),
             answer.clone(),
         ] {
             assert!(limits(&row(good.clone())).is_ok(), "{good}");
@@ -2561,6 +2563,12 @@ mod tests {
             btn("form:"),
             btn("form:x"),
             btn("info:"),
+            btn("chain"),
+            json!({"type": 2, "style": 1, "label": "x", "action": "chain", "actions": [{"action": "answer", "answer": {"content": "a"}}]}),
+            json!({"type": 2, "style": 1, "label": "x", "action": "chain", "actions": [{"action": "form:1"}, {"action": "info:me"}]}),
+            json!({"type": 2, "style": 1, "label": "x", "action": "chain", "actions": [{"action": "rules"}, {"action": "info:me"}]}),
+            json!({"type": 2, "style": 1, "label": "x", "action": "chain", "actions": (0..11).map(|_| json!({"action": "info:me"})).collect::<Vec<_>>()}),
+            json!({"type": 2, "style": 1, "label": "x", "action": "answer", "actions": [{"action": "info:me"}, {"action": "info:me"}]}),
             btn("info:security"),
             btn("giveaway:1:2"),
             btn("giveaway_plan:-1"),

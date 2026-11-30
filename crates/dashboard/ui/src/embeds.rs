@@ -805,6 +805,48 @@ fn open_link(url: String) {
 }
 
 /// The ready-made buttons a server's config offers: (action, what it does).
+/// The steps of a chain (2 to 10): each a private answer (text), a Show info or a giveaway entry,
+/// moved with the shared grip.
+#[component]
+fn ChainSteps(cur: RwSignal<Value>, at: String, parts: Parts) -> impl IntoView {
+    let at = StoredValue::new(at);
+    let steps = move || cur.with(|c| c.pointer(&at.get_value()).and_then(Value::as_array).cloned().unwrap_or_default());
+    let edit = move |f: &dyn Fn(&mut Vec<Value>)| cur.update(|c| if let Some(a) = c.pointer_mut(&at.get_value()).and_then(Value::as_array_mut) { f(a) });
+    let count = Memo::new(move |_| steps().len());
+    let (drag, over) = (RwSignal::new(None::<usize>), RwSignal::new(None::<usize>));
+    let reorder = Callback::new(move |(from, to): (usize, usize)| {
+        edit(&|a| if from != to && from < a.len() && to < a.len() { let o = a.remove(from); a.insert(to, o); })
+    });
+    let action = move |i: usize| steps().get(i).map(|x| get_str(x, "/action")).unwrap_or_default();
+    let choices = move || parts.ready.get().into_iter().filter(|(k, _)| k == "answer" || k.starts_with("info:") || k.starts_with("giveaway")).collect::<Vec<_>>();
+    view! {
+        <div class="opts">
+            {move || (0..count.get()).map(|i| view! {
+                <div class="row fo" data-i=i.to_string()
+                    class:moving=move || drag.get() == Some(i) class:above=move || over.get() == Some(i) && drag.get().is_some_and(|x| x > i) class:below=move || over.get() == Some(i) && drag.get().is_some_and(|x| x < i)>
+                    <Grip i drag over drop=reorder />
+                    <select aria-label="what this step does" on:change=move |e| {
+                        let v = event_target_value(&e);
+                        edit(&|a| { let keep = get_str(&a[i], "/answer/content"); a[i] = if v == "answer" { json!({"action": v, "answer": {"content": keep}}) } else { json!({"action": v}) } })
+                    }>
+                        {move || { let now = action(i); let mut list = choices();
+                            if !list.iter().any(|(k, _)| *k == now) { list.push((now.clone(), "The saved choice (not offered right now)".into())) }
+                            list.into_iter().map(|(k, n)| { let sel = k == now; view! { <option value=k selected=sel>{n}</option> } }).collect_view() }}
+                    </select>
+                    <Show when=move || action(i) == "answer">
+                        <input aria-label="what this step says" maxlength="2000" placeholder="Answer"
+                            prop:value=move || steps().get(i).map(|x| get_str(x, "/answer/content")).unwrap_or_default()
+                            on:input=move |e| { let t = event_target_value(&e); edit(&|a| a[i]["answer"] = json!({"content": t})) } />
+                    </Show>
+                    <button class="link" aria-label="remove this step" disabled=move || count.get() <= 2 on:click=move |_| edit(&|a| { a.remove(i); })>"×"</button>
+                </div>
+            }).collect_view()}
+            <div class="row"><AddButton label="Add a step" attr:disabled=move || { count.get() >= 10 } on:click=move |_| edit(&|a| a.push(json!({"action": "answer", "answer": {"content": ""}})))/>
+                <span class="muted small">{move || format!("{} / 10", count.get())}</span></div>
+        </div>
+    }
+}
+
 /// What a saved button points at when the server no longer has it, or `None` for a kind that may
 /// only be turned off (a ticket type, the rules).
 fn gone_text(action: &str) -> Option<&'static str> {
@@ -1175,10 +1217,18 @@ fn pop_body(
                     else {
                         return;
                     };
-                    // Only an answer button keeps an answer.
+                    // Only an answer button keeps an answer, and only a chain its steps.
                     if a != "answer" {
                         o.remove("answer");
                         o.remove("answer_from");
+                    }
+                    if a != "chain" {
+                        o.remove("actions");
+                    } else {
+                        o.entry("actions").or_insert(json!([
+                            {"action": "answer", "answer": {"content": ""}},
+                            {"action": "answer", "answer": {"content": ""}}
+                        ]));
                     }
                     if a.is_empty() {
                         o.remove("action");
@@ -1212,6 +1262,7 @@ fn pop_body(
                         list.into_iter().map(|(k, n)| { let sel = k == now; view! { <option value=k selected=sel>{n}</option> } }).collect_view() }}
                 </select></div>
                 {move || { let now = action(); (parts.known.get() && !parts.ready.get().iter().any(|(k, _)| *k == now)).then(|| gone_text(&now)).flatten().map(|t| view! { <p class="err small">{t}" Brim greys the button out on copies sent in the last 30 days. Pick another thing for it to do, or remove it."</p> }) }}
+                <Show when=move || action() == "chain"><ChainSteps cur at=ptr("actions") parts /></Show>
                 <div class="row"><label>"Label"</label><input maxlength="80" aria-label="button label" class:need=move || get("label")().trim().is_empty()
                     prop:value=get("label") on:input=move |e| { let v = event_target_value(&e); cur.update(|c| put(c, &ptr("label"), v)) } /></div>
                 <Show when=move || action().is_empty()>
@@ -1228,6 +1279,7 @@ fn pop_body(
                     "" => "A click opens the link.",
                     "rules" => "A click gives the member the verification roles. A member who must solve a captcha is sent to the Verify button instead, and a quarantined member stays quarantined.",
                     "answer" => "A click gives the member a reply that only they can see. It does not work in a DM copy.",
+                    "chain" => "A click runs the steps in order and gives one private reply with what each step said. It stops at a step that is refused, and says why. A step that fails for a reason that passes by itself is tried again, up to 3 times. A form, a ticket and the rules button open a pop-up or answer on their own, so they are not steps. It does not work in a DM copy.",
                     a if a.starts_with("info:") => "A click shows this info to the member who pressed, in a reply only they can see. It shows only that member's own data. Which kinds are on, the period and the banner picture are set in Advanced settings on Miscellaneous. It does not work in a DM copy.",
                     a if a.starts_with("form:") => "A click opens the form, with the same checks as the form's own panel. It does not work in a DM copy.",
                     a if a.starts_with("giveaway_plan:") => "A click enters the round of this repeating giveaway that runs now, with the same entry rules. With no round running, the member is told when the next one starts. It does not work in a DM copy.",
@@ -2093,7 +2145,10 @@ pub fn Embeds(
         if !matches!(c["level"].as_str(), Some("admin" | "owner")) {
             return;
         }
-        let mut list = vec![("answer".to_string(), "Private answer".to_string())];
+        let mut list = vec![
+            ("answer".to_string(), "Private answer".to_string()),
+            ("chain".to_string(), "Several steps".to_string()),
+        ];
         list.extend(ready_buttons(&c["config"]));
         // Show info: the kinds the server has not turned off in Advanced.
         let on = c["config"]["misc"]["info_kinds"].as_array().cloned();
