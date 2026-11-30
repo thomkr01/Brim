@@ -1480,19 +1480,23 @@ pub fn Grip(
     #[prop(into)] drop: Callback<(usize, usize)>,
 ) -> impl IntoView {
     use wasm_bindgen::JsCast;
-    // The row, the pointer's start (y and page scroll) and the row's top then.
-    let st = StoredValue::new_local(None::<(web_sys::HtmlElement, i32, f64, f64)>);
+    // The pointer's start (y and page scroll), the row and all rows of its list as they stood then
+    // (index, element, top, height), and the place the others have made room for.
+    type Sib = (usize, web_sys::HtmlElement, f64, f64);
+    let st = StoredValue::new_local(None::<(web_sys::HtmlElement, i32, f64, Vec<Sib>, Option<usize>)>);
     let px = |dy: f64| format!("0 calc({dy}px / var(--z))");
-    let reset = move |row: &web_sys::HtmlElement| {
-        for k in ["translate", "pointer-events", "position", "z-index", "transition"] {
-            let _ = row.style().remove_property(k);
+    let reset = move |row: &web_sys::HtmlElement, sibs: &[Sib]| {
+        for el in sibs.iter().map(|s| &s.1).chain([row]) {
+            for k in ["translate", "pointer-events", "position", "z-index", "transition"] {
+                let _ = el.style().remove_property(k);
+            }
         }
         drag.set(None);
         over.set(None);
     };
     let finish = move || {
-        let Some((row, ..)) = st.try_update_value(Option::take).flatten() else { return };
-        reset(&row)
+        let Some((row, _, _, sibs, _)) = st.try_update_value(Option::take).flatten() else { return };
+        reset(&row, &sibs)
     };
     view! { <span class="grip touch-grip" aria-hidden="true" title="Drag to move"
     // No native drag from the lines: the row is moved by the pointer events below.
@@ -1500,16 +1504,24 @@ pub fn Grip(
     on:pointerdown=move |e| {
         if e.pointer_type() == "mouse" && e.button() != 0 { return }
         e.prevent_default();
-        let Some(row) = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok())
-            .and_then(|t| t.closest("[data-i]").ok().flatten()).and_then(|r| r.dyn_into::<web_sys::HtmlElement>().ok()) else { return };
-        if let Some(t) = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) { let _ = t.set_pointer_capture(e.pointer_id()); }
-        let top = row.get_bounding_client_rect().top();
-        st.set_value(Some((row, e.client_y(), window().scroll_y().unwrap_or(0.0), top)));
+        let Some(grip) = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else { return };
+        let Some(row) = grip.closest("[data-i]").ok().flatten().and_then(|r| r.dyn_into::<web_sys::HtmlElement>().ok()) else { return };
+        let _ = grip.set_pointer_capture(e.pointer_id());
+        let mut sibs = Vec::new();
+        if let Some(list) = row.parent_element().and_then(|p| p.query_selector_all(":scope > [data-i]").ok()) {
+            for n in 0..list.length() {
+                if let Some(el) = list.item(n).and_then(|n| n.dyn_into::<web_sys::HtmlElement>().ok()) {
+                    let r = el.get_bounding_client_rect();
+                    if let Some(k) = el.get_attribute("data-i").and_then(|v| v.parse().ok()) { sibs.push((k, el, r.top(), r.height())) }
+                }
+            }
+        }
+        st.set_value(Some((row, e.client_y(), window().scroll_y().unwrap_or(0.0), sibs, None)));
     }
     // The row lifts on the first move, so a plain tap does not flash it.
     on:pointermove=move |e| {
-        let Some((row, y0, s0, _)) = st.get_value() else { return };
-        drag.set(Some(i));
+        let Some((row, y0, s0, _, _)) = st.get_value() else { return };
+        if drag.get_untracked() != Some(i) { drag.set(Some(i)) }
         let dy = f64::from(e.client_y() - y0) + window().scroll_y().unwrap_or(0.0) - s0;
         let s = row.style();
         let _ = s.set_property("translate", &px(dy));
@@ -1517,24 +1529,34 @@ pub fn Grip(
         let _ = s.set_property("position", "relative");
         let _ = s.set_property("z-index", "5");
         // Between two rows the last place stays, so the line does not blink.
-        if let Some(r) = row_at(e.client_x(), e.client_y()) { over.set(Some(r)) }
+        if let Some(r) = row_at(e.client_x(), e.client_y()) { if over.get_untracked() != Some(r) { over.set(Some(r)) } }
+        // The rows between the row and its place move aside, as far as the row is tall.
+        let to = over.get_untracked().unwrap_or(i);
+        st.update_value(|v| if let Some((_, _, _, sibs, last)) = v {
+            if *last == Some(to) { return }
+            *last = Some(to);
+            let h = sibs.iter().find(|x| x.0 == i).map_or(0.0, |x| x.3);
+            let gap = if sibs.len() > 1 { sibs[1].2 - sibs[0].2 - sibs[0].3 } else { 0.0 };
+            for (k, el, ..) in sibs.iter().filter(|x| x.0 != i) {
+                let by = if to > i && *k > i && *k <= to { -(h + gap) } else if to < i && *k >= to && *k < i { h + gap } else { 0.0 };
+                let _ = el.style().set_property("transition", "translate 150ms var(--ease)");
+                let _ = el.style().set_property("translate", &px(by));
+            }
+        });
     }
     on:pointerup=move |_| {
-        let Some((row, _, _, top)) = st.get_value() else { return };
+        let Some((row, _, _, sibs, _)) = st.get_value() else { return };
         let to = over.get_untracked().filter(|_| drag.get_untracked() == Some(i));
-        // Glide to the place under the line, then change the order: no jump.
-        let slot = to.filter(|t| *t != i).and_then(|t| {
-            let sib = row.parent_element()?.query_selector(&format!(":scope > [data-i=\"{t}\"]")).ok()??;
-            let r = sib.get_bounding_client_rect();
-            Some(if t > i { r.bottom() - row.get_bounding_client_rect().height() } else { r.top() })
-        });
-        let dy = slot.map_or(0.0, |s| s - top);
-        let _ = row.style().set_property("transition", "translate var(--dur-fast) var(--ease)");
-        let _ = row.style().set_property("translate", &px(dy));
+        // Glide to the place that was made room for, then change the order: no jump.
+        let place = |k: usize| sibs.iter().find(|x| x.0 == k).map(|x| (x.2, x.3));
+        let (top, h) = place(i).unwrap_or((0.0, 0.0));
+        let slot = to.filter(|t| *t != i).and_then(|t| place(t).map(|(tt, th)| if t > i { tt + th - h } else { tt }));
+        let _ = row.style().set_property("transition", "translate 150ms var(--ease)");
+        let _ = row.style().set_property("translate", &px(slot.map_or(0.0, |s| s - top)));
         let moved = to.filter(|_| slot.is_some());
         st.set_value(None);
         set_timeout(move || {
-            reset(&row);
+            reset(&row, &sibs);
             if let Some(t) = moved { drop.run((i, t)) }
         }, Duration::from_millis(150));
     }
