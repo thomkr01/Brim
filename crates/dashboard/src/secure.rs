@@ -230,11 +230,13 @@ mod tests {
     use axum::extract::Path;
 
     /// Its own database: the press touches every session, token and update run, which the other
-    /// DB tests running in parallel use.
+    /// DB tests running in parallel use. The main test database is migrated first: roles belong to
+    /// the whole Postgres server, so two migration runs at once on two databases can both create the
+    /// same role and one fails.
     async fn own_db() -> Option<sqlx::PgPool> {
         let url = brim_core::db::test_url().ok()?;
         let (base, _) = url.split('?').next().unwrap().rsplit_once('/').unwrap();
-        let admin = sqlx::PgPool::connect(&url).await.unwrap();
+        let admin = brim_core::db::connect(&url).await.unwrap();
         let _ = sqlx::query("create database secure_account_test")
             .execute(&admin)
             .await;

@@ -40,14 +40,17 @@ cargo build -q --release -p brim-dashboard
 target/release/brim-dashboard & dash=$!
 dash2=
 trap 'kill $mock $mock2 $dash $dash2 2>/dev/null' EXIT
+up() { for _ in $(seq 600); do curl -s "$1/api/me" -o /dev/null -w "%{http_code}" | grep -q 401 && return; sleep 1; done; echo "$1 did not answer in 10 minutes" >&2; return 1; }
+up $DASHBOARD_URL
+# The second dashboard starts only after the first has run its migrations. Roles belong to the whole
+# Postgres server, not to one database, so two migration runs at once on two databases can both
+# create the same role (migration 2700) and one of them fails.
 if [ -z "${DEEP:-}" ]; then
   psql "$DATABASE_URL" -q -c "drop database if exists matrix_$db_name" -c "create database matrix_$db_name"
   DATABASE_URL=$matrix_db DISCORD_API_BASE=http://127.0.0.1:9101 DASHBOARD_URL=http://127.0.0.1:8081 BIND=127.0.0.1:8081 \
     target/release/brim-dashboard & dash2=$!
+  up http://127.0.0.1:8081
 fi
-up() { for _ in $(seq 600); do curl -s "$1/api/me" -o /dev/null -w "%{http_code}" | grep -q 401 && return; sleep 1; done; }
-up $DASHBOARD_URL
-[ -n "$dash2" ] && up http://127.0.0.1:8081
 
 # dashboard.js counts rows of these tables, so a second run on the same database starts clean.
 # The bot saves the buttons it adds under its messages at start; the mock has no bot, so seed the Enter button.
