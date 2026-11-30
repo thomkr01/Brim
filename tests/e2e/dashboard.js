@@ -581,18 +581,6 @@ fs.mkdirSync(out, { recursive: true });
   if (!(await page.locator('.head small a:has-text("Backups")').count())) failed.push('backups: detail crumb has no link back to Backups');
   if (await page.locator('main button:has-text("Go back")').count()) failed.push('backups: a Go back button is left');
   if (!(await page.locator('button:has-text("Create backup")').isVisible())) failed.push('backups: list hidden after an unknown code');
-  // Bot statistics, Sharing tab: what this copy sends, and (on the owner's main copy) the copies
-  // with verified and other ones apart. The list comes from the count Worker, so it is faked here.
-  await page.route('**/api/count', (r) => r.fulfill({ json: { id: '1a2b3c4d', last_sent_at: '2026-11-29T21:12:00Z', last_body: { version: 'v1.2.3', rows: [['2026-11-28', 'ban', 'staff', 3, 1]] }, central: true,
-    installs: [{ id: '9f8e7d6c', full: '9f8e7d6c'.repeat(4), grp: 'other', first_at: 1764400000, last_at: 1764450000, version: 'v1.2.3', servers_now: 2, held: 'not an official release build', own: 0 },
-      { id: '1a2b3c4d', full: '1a2b3c4d'.repeat(4), grp: 'verified', first_at: 1764400000, last_at: 1764450000, version: 'v1.2.3', servers_now: 5, held: null, own: 1 }] } }));
-  await page.goto(`${base}/#/bot-stats`);
-  await page.locator('button:text-is("Other copies")').click({ timeout: 8000 }).catch(() => failed.push('bot stats: no Other copies tab'));
-  await page.locator('button:text-is("Sharing")').click({ timeout: 8000 }).catch(() => failed.push('bot stats: no Sharing tab'));
-  await page.waitForSelector('text=What this copy sends', { timeout: 5000 }).catch(() => failed.push('bot stats: Sharing does not say what is sent'));
-  if (!(await page.locator('tr', { hasText: '9f8e7d6c' }).locator('button:text-is("Count")').count())) failed.push('bot stats: a held copy has no Count button');
-  if (await page.locator('tr', { hasText: 'This copy' }).locator('button').count()) failed.push('bot stats: this copy can be dropped');
-  await page.unroute('**/api/count');
   // Update page: the mock user owns the app; no updater runs here, so the page says how to start it.
   await page.goto(`${base}/#/update`);
   await page.waitForSelector('text=The updater is not running', { timeout: 5000 }).catch(() => failed.push('update: no updater notice'));

@@ -11,7 +11,6 @@ mod catch;
 mod cmdcfg;
 mod commands;
 mod confirm;
-mod count_send;
 #[cfg(test)]
 mod d3_texts_tests;
 #[cfg(test)]

@@ -518,8 +518,6 @@ pub async fn purge_left(app: std::sync::Arc<App>) {
                 "adding the finished days to the stats of all servers failed"
             );
         }
-        // The finished days go to the one count of every copy (owner decision 2026-11-29).
-        crate::count_send::hourly(&app.pool);
         for q in [
             // Expired and idle logins still hold the Discord access token (idle: 24 hours).
             "DELETE FROM dash_session WHERE expires_at < now() OR last_seen_at < now() - interval '24 hours'",

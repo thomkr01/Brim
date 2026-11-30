@@ -6,7 +6,6 @@ mod botmsgs;
 mod channels;
 mod chart;
 mod commands;
-mod copies;
 mod common;
 mod datareq;
 mod discord;

@@ -339,13 +339,6 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
     // The owner page: the most active servers, and the one server the graphs are about (none: all).
     let top = RwSignal::new(Value::Null);
     let only = RwSignal::new(String::new());
-    // The owner page: the other copies instead of this copy and the verified ones (migration
-    // 4110), and what this copy sends (the Sharing tab).
-    let other = RwSignal::new(false);
-    let info = RwSignal::new(Value::Null);
-    if owner {
-        crate::copies::load(info);
-    }
 
     let load = move || {
         spawn_local(async move {
@@ -362,17 +355,13 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
             let cards = lay.candidates(owner);
             let mut body = json!({ "cards": cards.iter().map(Item::ask).collect::<Vec<_>>() });
             let one = only.get_untracked();
-            if owner && other.get_untracked() {
-                body["other"] = json!(true);
-            } else if owner && !one.is_empty() {
+            if owner && !one.is_empty() {
                 // A number, not text: the route reads a server id.
                 body["guild"] = one.parse::<i64>().map_or(Value::Null, |g| json!(g));
             }
-            let asked = other.get_untracked();
             match api("POST", &format!("{base}/batch"), Some(body)).await {
                 Ok(v) => {
-                    // A later tab change wins: an older answer is dropped.
-                    if loaded.is_disposed() || other.get_untracked() != asked {
+                    if loaded.is_disposed() {
                         return;
                     }
                     let got = v["cards"].as_array().cloned().unwrap_or_default();
@@ -630,31 +619,8 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                 active=Signal::derive(move || tab.get().to_string())
                 on_pick=Callback::new(move |k| { tab.set(k); if k == "recent" { open_recent() } }) />
         })}
-        {owner.then_some(move || {
-            // Verified and other copies are kept apart (owner decision 2026-11-29).
-            let tabs = if info.with(|i| i["central"] == true) {
-                vec![Tab::state("graphs", "Verified copies"), Tab::state("other", "Other copies"), Tab::state("sharing", "Sharing")]
-            } else {
-                vec![Tab::state("graphs", "Graphs"), Tab::state("sharing", "Sharing")]
-            };
-            view! {
-                <PageTabs tabs
-                    active=Signal::derive(move || tab.get().to_string())
-                    on_pick=Callback::new(move |k: &'static str| {
-                        tab.set(k);
-                        if k == "sharing" {
-                            crate::copies::load(info);
-                        } else {
-                            other.set(k == "other");
-                            load();
-                        }
-                    }) />
-            }
-        })}
         {move || if tab.get() == "recent" {
             recent_tab()
-        } else if tab.get() == "sharing" {
-            view! { <crate::copies::Sharing info reload=Callback::new(move |_| crate::copies::load(info)) /> }.into_any()
         } else {
             view! {
                 <div class="row stat-bar">
@@ -668,7 +634,7 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                         }).collect_view()}
                     </div>
                 </div>
-                <Show when=move || owner && !other.get()>
+                {owner.then(|| view! {
                     <div class="row stat-only">
                         <label for="stat-only">"Servers"</label>
                         <select id="stat-only" on:change=move |e| { only.set(event_target_value(&e)); load() }>
@@ -681,14 +647,14 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                             }).collect_view()}
                         </select>
                     </div>
-                </Show>
+                })}
                 {form}
                 <Show when=move || loaded.get() && items.with(|i| i.is_empty()) fallback=|| ()>
                     <p class="card empty muted">"Nothing counted yet. Graphs show up here as Brim counts things."</p>
                 </Show>
                 <div class="stat-cards">{move || items.get().into_iter().map(card).collect_view()}</div>
                 {owner.then(|| view! {
-                    <Show when=move || !other.get() && only.get().is_empty() && top.with(|t| t["servers"].as_array().is_some_and(|s| !s.is_empty()))>
+                    <Show when=move || only.get().is_empty() && top.with(|t| t["servers"].as_array().is_some_and(|s| !s.is_empty()))>
                         <div class="card scroll stat-top"><h3>"Most active servers, last 30 days"</h3>
                             <table class="data stats">
                                 <thead><tr><th>"Server"</th><th>"Members"</th><th>"Actions"</th></tr></thead>

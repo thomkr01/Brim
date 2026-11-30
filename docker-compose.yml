@@ -77,9 +77,6 @@ services:
       NSFW_THREADS: ${NSFW_THREADS:-1}
     volumes:
       - logs:/logs
-      # The host key of the owner's own machines signs this copy's counts (DEPLOY.md "Shared
-      # counts"). On any other machine the folder is empty and nothing changes.
-      - /etc/brim-count:/run/brim-count:ro
 
   dashboard:
     image: ghcr.io/thomkr01/brim-dashboard:${BRIM_TAG:-${TOMMYBOT_TAG:-latest}}
@@ -106,8 +103,6 @@ services:
       # Optional: raises GitHub's limit for followed repositories from 60 to 5000 requests an hour.
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       FORMS_KEY: ${FORMS_KEY:-}
-      # Only on the bot owner's main copy: reads the one count of every copy (DEPLOY.md "Shared counts").
-      COUNT_OWNER_KEY: ${COUNT_OWNER_KEY:-}
       TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
       TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
       SUPPORT_URL: ${SUPPORT_URL:-}
