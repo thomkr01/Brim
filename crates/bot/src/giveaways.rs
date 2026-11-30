@@ -821,7 +821,7 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
             .take(store::CODE_LEN.1)
             .collect();
         let text = match enter(app, i, id.parse().unwrap_or(0), Some(&typed)).await {
-            Ok(Answer::Text(t)) => t,
+            Ok(Answer::Text(t) | Answer::Refused(t)) => t,
             Ok(Answer::AskCode(_)) => "Something went wrong. Try again in a moment.".into(),
             Err(e) => {
                 tracing::warn!(?e, "a giveaway code entry failed");
@@ -841,7 +841,7 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
     if let Some(id) = c.custom_id.strip_prefix(ENTER) {
         let id: i64 = id.parse().unwrap_or(0);
         let answer = match enter(app, i, id, None).await {
-            Ok(Answer::Text(t)) => crate::verify::ephemeral(
+            Ok(Answer::Text(t) | Answer::Refused(t)) => crate::verify::ephemeral(
                 InteractionResponseType::ChannelMessageWithSource,
                 Some(&t),
             ),
@@ -859,7 +859,7 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
     }
     if let Some(plan) = c.custom_id.strip_prefix(PLAN) {
         let answer = match enter_plan(app, i, plan.parse().unwrap_or(0)).await {
-            Ok(Answer::Text(t)) => crate::verify::ephemeral(
+            Ok(Answer::Text(t) | Answer::Refused(t)) => crate::verify::ephemeral(
                 InteractionResponseType::ChannelMessageWithSource,
                 Some(&t),
             ),
@@ -927,6 +927,8 @@ fn code_form(id: i64) -> InteractionResponse {
 /// The answer to an Enter press: a private text, or the entry code form of this giveaway.
 enum Answer {
     Text(String),
+    /// A line that says why nobody was entered (a chain stops on it).
+    Refused(String),
     AskCode(i64),
 }
 
@@ -1028,10 +1030,10 @@ async fn admit(app: &App, g: &Giveaway, m: Who<'_>, code: Option<&str>) -> Resul
 /// The private answer to an Enter press or to the code form.
 async fn enter(app: &App, i: &Interaction, id: i64, code: Option<&str>) -> Result<Answer> {
     let (Some(gid), Some(member)) = (i.guild_id, i.member.as_ref()) else {
-        return Ok(Answer::Text("This button works only in a server.".into()));
+        return Ok(Answer::Refused("This button works only in a server.".into()));
     };
     let Some(user) = member.user.as_ref().or(i.user.as_ref()) else {
-        return Ok(Answer::Text("This button works only in a server.".into()));
+        return Ok(Answer::Refused("This button works only in a server.".into()));
     };
     let g = store::get(&app.pool, gid.get() as i64, id).await?;
     let prize = g.as_ref().map_or(String::new(), |g| g.prize.clone());
@@ -1045,7 +1047,7 @@ async fn enter(app: &App, i: &Interaction, id: i64, code: Option<&str>) -> Resul
         .await
     };
     let Some(g) = g else {
-        return Ok(Answer::Text(
+        return Ok(Answer::Refused(
             line(app, gid, "reply.giveaway.gone", &[]).await,
         ));
     };
@@ -1061,7 +1063,9 @@ async fn enter(app: &App, i: &Interaction, id: i64, code: Option<&str>) -> Resul
         let vars = [("prize", prize), ("entries", entries.as_str())];
         line(app, gid, "giveaway.entry_again", &vars).await
     };
-    Ok(Answer::Text(match admit(app, &g, who, code).await? {
+    let admitted = admit(app, &g, who, code).await?;
+    let entered = matches!(admitted, Admit::New(..) | Admit::Again(_));
+    let text = match admitted {
         Admit::NeedsCode => return Ok(Answer::AskCode(g.id)),
         Admit::Closed => denied("this giveaway has ended.").await,
         Admit::Off => reply::say_line(app, gid, "reply.giveaway.off", &[]).await,
@@ -1095,13 +1099,17 @@ async fn enter(app: &App, i: &Interaction, id: i64, code: Option<&str>) -> Resul
             ];
             line(app, gid, "giveaway.entry_ok", &vars).await
         }
-    }))
+    };
+    Ok(if entered {
+        Answer::Text(text)
+    } else {
+        Answer::Refused(text)
+    })
 }
 
 /// The answer to a press of a saved message's button for a repeating giveaway: enters the round
 /// that runs now, or says when the next one starts. Only a copy Brim sent with that button counts.
 async fn enter_plan(app: &App, i: &Interaction, plan: i64) -> Result<Answer> {
-    use brim_core::giveaway_plans::{round, Round};
     let (Some(gid), Some(msg)) = (i.guild_id, i.message.as_ref()) else {
         return Ok(Answer::Text("This button works only in a server.".into()));
     };
@@ -1110,6 +1118,16 @@ async fn enter_plan(app: &App, i: &Interaction, plan: i64) -> Result<Answer> {
     if !brim_core::msgaction::sent_with(&app.pool, g, msg.id.get() as i64, &action).await? {
         return Ok(Answer::Text("This button is out of date.".into()));
     }
+    plan_answer(app, i, plan).await
+}
+
+/// The answer of a series button, once the press is known to be on a copy Brim sent.
+async fn plan_answer(app: &App, i: &Interaction, plan: i64) -> Result<Answer> {
+    use brim_core::giveaway_plans::{round, Round};
+    let Some(gid) = i.guild_id else {
+        return Ok(Answer::Refused("This button works only in a server.".into()));
+    };
+    let g = gid.get() as i64;
     Ok(match round(&app.pool, g, plan).await? {
         Round::Running(id) => return enter(app, i, id, None).await,
         Round::Next(t) => {
@@ -1121,10 +1139,29 @@ async fn enter_plan(app: &App, i: &Interaction, plan: i64) -> Result<Answer> {
             } else {
                 "in a moment".into()
             };
-            Answer::Text(line(app, gid, "reply.giveaway.plan_next", &[("ends", &when)]).await)
+            Answer::Refused(line(app, gid, "reply.giveaway.plan_next", &[("ends", &when)]).await)
         }
-        Round::Over => Answer::Text(line(app, gid, "reply.giveaway.plan_over", &[]).await),
-        Round::Gone => Answer::Text(line(app, gid, "reply.giveaway.gone", &[]).await),
+        Round::Over => Answer::Refused(line(app, gid, "reply.giveaway.plan_over", &[]).await),
+        Round::Gone => Answer::Refused(line(app, gid, "reply.giveaway.gone", &[]).await),
+    })
+}
+
+/// A giveaway step of a button chain: the line and whether the member was entered. The press is
+/// already known to be on a copy Brim sent (the chain is in that copy). A giveaway that wants an
+/// entry code cannot ask for it inside a chain.
+pub(crate) async fn chain_step(app: &App, i: &Interaction, action: &str) -> Result<(String, bool)> {
+    let a = match (action.strip_prefix("giveaway_plan:"), action.strip_prefix("giveaway:")) {
+        (Some(id), _) => plan_answer(app, i, id.parse().unwrap_or(0)).await?,
+        (_, Some(id)) => enter(app, i, id.parse().unwrap_or(0), None).await?,
+        _ => return Ok((String::new(), false)),
+    };
+    Ok(match a {
+        Answer::Text(t) => (t, true),
+        Answer::Refused(t) => (t, false),
+        Answer::AskCode(_) => (
+            "This giveaway needs an entry code. Use its own Enter button.".into(),
+            false,
+        ),
     })
 }
 

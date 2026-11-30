@@ -143,12 +143,18 @@ fn said(body: &Value, spot: Spot) -> Option<Said> {
 enum Act {
     Say(Said),
     Info(String),
+    /// The steps of a chain, in order (`actions` of the button).
+    Chain(Vec<Value>),
 }
 
 /// The action at `spot` of a copy's body, as [`said`] reads an answer.
 fn act(body: &Value, spot: Spot) -> Option<Act> {
     if let Spot::Button(row, b) = spot {
         let a = body.pointer(&format!("/components/{row}/components/{b}/action"));
+        if a.is_some_and(|a| a == "chain") {
+            let steps = body.pointer(&format!("/components/{row}/components/{b}/actions"));
+            return steps.and_then(Value::as_array).cloned().map(Act::Chain);
+        }
         if let Some(kind) = a.and_then(Value::as_str).and_then(|a| a.strip_prefix("info:")) {
             return Some(Act::Info(kind.into()));
         }
@@ -428,6 +434,104 @@ async fn refusal(app: &App, guild: Option<Id<GuildMarker>>, key: &str) -> Out {
     }
 }
 
+/// Tries of one chain step that fails for a reason that passes by itself.
+const TRIES: u64 = 3;
+
+/// Whether waiting can fix a failure: Discord says "too many requests", has an error of its own or
+/// does not answer in time, or Brim's database is busy. Anything else (no permission, a closed
+/// target, a refusal) stays.
+fn fixable(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<sqlx::Error>()
+            .is_some_and(|s| matches!(s, sqlx::Error::PoolTimedOut | sqlx::Error::Io(_)))
+            || c.downcast_ref::<twilight_http::Error>().is_some_and(|t| {
+                matches!(t.kind(), twilight_http::error::ErrorType::RequestTimedOut)
+                    || crate::http_err::status(t).is_some_and(|s| s == 429 || s >= 500)
+            })
+    })
+}
+
+/// One step of a chain: its answer and whether it went through.
+async fn run_step(app: &App, i: &Interaction, step: &Value) -> Result<(Out, bool)> {
+    let action = step["action"].as_str().unwrap_or_default();
+    if let Some(kind) = action.strip_prefix("info:") {
+        return Ok(match crate::infobtn::run(app, i, kind).await? {
+            Ok(out) => (out, true),
+            Err(key) => (refusal(app, i.guild_id, key).await, false),
+        });
+    }
+    if action.starts_with("giveaway") {
+        let (text, ok) = crate::giveaways::chain_step(app, i, action).await?;
+        return Ok((
+            Out {
+                content: text,
+                ..Default::default()
+            },
+            ok,
+        ));
+    }
+    let a = &step["answer"];
+    let said = Said {
+        content: a["content"].as_str().unwrap_or_default().into(),
+        embeds: a["embeds"].as_array().cloned().unwrap_or_default(),
+    };
+    if said.content.trim().is_empty() && said.embeds.is_empty() {
+        return Ok((Out::default(), true));
+    }
+    Ok((answer_out(app, i, said).await, true))
+}
+
+/// The steps of a chain in order, joined into one private answer. A step that fails for a
+/// passing reason is tried again (3 tries in all). The chain stops at a step that is refused or
+/// cannot be fixed, and the member reads the lines of the steps that ran and why it stopped.
+async fn run_chain(app: &App, i: &Interaction, steps: &[Value]) -> Out {
+    let mut out = Out::default();
+    let mut lines: Vec<String> = vec![];
+    for (n, step) in steps.iter().enumerate() {
+        let mut tried = 0;
+        let r = loop {
+            tried += 1;
+            match run_step(app, i, step).await {
+                Err(e) if tried < TRIES && fixable(&e) => {
+                    tokio::time::sleep(std::time::Duration::from_secs(tried)).await
+                }
+                r => break r,
+            }
+        };
+        let (o, ok) = match r {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("button chain step {}: {e:#}", n + 1);
+                lines.push(format!(
+                    "Step {} stopped: Brim could not finish it. Try again in a moment.",
+                    n + 1
+                ));
+                break;
+            }
+        };
+        if !o.content.trim().is_empty() {
+            lines.push(o.content);
+        }
+        out.embeds.extend(o.embeds);
+        out.embeds.truncate(10);
+        // Discord takes 6000 characters in all the embeds of a message.
+        while out.embeds.iter().map(embed_len).sum::<usize>() > 6000 {
+            out.embeds.pop();
+        }
+        if !o.rows.is_empty() {
+            out.rows = o.rows;
+        }
+        if o.picture.is_some() {
+            out.picture = o.picture;
+        }
+        if !ok {
+            break;
+        }
+    }
+    out.content = lines.join("\n");
+    out
+}
+
 /// A typed answer with its variables filled in, as embeds Discord takes.
 async fn answer_out(app: &App, i: &Interaction, a: Said) -> Out {
     // A failed lookup (a hidden category, no member list) leaves those variables as typed.
@@ -534,6 +638,7 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
             }
         },
         (None, Some(Act::Say(a))) => answer_out(app, i, a).await,
+        (None, Some(Act::Chain(steps))) => run_chain(app, i, &steps).await,
         (None, None) => refusal(app, i.guild_id, "reply.menu.button_unused").await,
     };
     let content: String = out.content.chars().take(2000).collect();

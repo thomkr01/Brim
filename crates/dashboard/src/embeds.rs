@@ -173,6 +173,7 @@ fn action_ok(a: &str) -> bool {
     let number = |id: &str| (1..=18).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit());
     a == "rules"
         || a == "answer"
+        || a == "chain"
         || a.strip_prefix("info:").is_some_and(|k| {
             brim_core::msgaction::INFO.iter().any(|i| i.0 == k)
         })
@@ -211,11 +212,50 @@ fn action_id(a: &str, key: &str, row: usize, button: usize) -> String {
         format!("gw:p:{}", tail("giveaway_plan:"))
     } else if a.starts_with("giveaway:") {
         format!("gw:e:{}", tail("giveaway:"))
-    } else if a == "answer" || a.starts_with("info:") {
+    } else if a == "answer" || a == "chain" || a.starts_with("info:") {
         format!("mb:{key}:{row}:b{button}")
     } else {
         brim_logging::embed::VERIFY_ACCEPT.into()
     }
+}
+
+/// Most steps of a button chain.
+const CHAIN_MAX: usize = 10;
+
+/// The steps of a chain: 2 to 10, each a private answer, an info, or entering a giveaway or a
+/// repeating giveaway. A form, a ticket and the rules button open a pop-up or answer by
+/// themselves and cannot be a step. A step has the keys of an answer button.
+fn chain_ok(steps: &Value) -> Result<(), String> {
+    let Some(list) = steps.as_array().filter(|l| (2..=CHAIN_MAX).contains(&l.len())) else {
+        return Err(format!("a chain has 2 to {CHAIN_MAX} steps"));
+    };
+    for (i, st) in list.iter().enumerate() {
+        let n = i + 1;
+        let Some(o) = st.as_object() else {
+            return Err(format!("step {n} must be an object"));
+        };
+        keys_ok(o, &["action", "answer", "answer_from"]).map_err(|e| format!("step {n}: {e}"))?;
+        let a = o.get("action").and_then(Value::as_str).unwrap_or("");
+        if a == "chain" || a == "rules" || a.starts_with("form:") || a.starts_with("ticket:") || !action_ok(a) {
+            return Err(format!(
+                "step {n}: a step is a private answer, a Show info or a giveaway entry"
+            ));
+        }
+        let (answer, from) = (o.get("answer"), o.get("answer_from"));
+        if (answer.is_some() || from.is_some()) && a != "answer" {
+            return Err(format!("step {n}: only an answer step has an answer"));
+        }
+        if answer.is_some() && from.is_some() {
+            return Err(format!("step {n}: an answer is typed or taken from a saved message, not both"));
+        }
+        if let Some(a) = answer {
+            answer_ok(a).map_err(|e| format!("step {n}: the answer: {e}"))?;
+        }
+        if from.is_some_and(|f| f.as_i64().is_none_or(|f| f < 1)) {
+            return Err(format!("step {n}: answer_from must be a saved message id"));
+        }
+    }
+    Ok(())
 }
 
 /// What an answer button says: text and embeds as in a message, nothing else.
@@ -301,6 +341,7 @@ fn components_ok(m: &Value) -> Result<(), String> {
                     "action",
                     "answer",
                     "answer_from",
+                    "actions",
                 ],
             )
             .map_err(|e| format!("button row {n}: {e}"))?;
@@ -314,6 +355,14 @@ fn components_ok(m: &Value) -> Result<(), String> {
                     return Err(format!(
                         "button row {n}: a ready-made button is type 2 with style 1 to 4, no link, and an action: rules, answer, info:, ticket:, form:, giveaway: or giveaway_plan: plus an id"
                     ));
+                }
+                if (a == "chain") != o.contains_key("actions") {
+                    return Err(format!(
+                        "button row {n}: a chain has a list of steps, and only a chain has one"
+                    ));
+                }
+                if let Some(steps) = o.get("actions") {
+                    chain_ok(steps).map_err(|e| format!("button row {n}: {e}"))?;
                 }
                 let (answer, from) = (o.get("answer"), o.get("answer_from"));
                 if (answer.is_some() || from.is_some()) && a != "answer" {
@@ -814,6 +863,7 @@ pub(crate) fn discord_body(m: &Value, key: &str, ctx: &msgvars::Ctx) -> Value {
                             // The answer stays in the Sent log's copy, never in what Discord gets.
                             o.remove("answer");
                             o.remove("answer_from");
+                            o.remove("actions");
                             o.remove("action")
                         });
                         if let Some(a) = action.as_ref().and_then(Value::as_str) {
@@ -1477,15 +1527,22 @@ pub(crate) struct Ready {
 /// and embeds now, so the Sent log holds what this copy says; later edits of the saved message
 /// change new copies only, as for every part of a send.
 async fn copy_answers(st: &AppState, guild: i64, msg: &mut Value) -> Result<(), ApiError> {
-    let mut from: Vec<(usize, usize, i64)> = vec![];
+    // Where a copy is wanted: the button, or a step of its chain.
+    let mut from: Vec<(String, i64)> = vec![];
     for (r, row) in rows(msg).iter().enumerate() {
         for (n, b) in buttons(row).iter().enumerate() {
+            let at = format!("/components/{r}/components/{n}");
             if let Some(f) = b["answer_from"].as_i64() {
-                from.push((r, n, f));
+                from.push((at.clone(), f));
+            }
+            for (k, step) in b["actions"].as_array().into_iter().flatten().enumerate() {
+                if let Some(f) = step["answer_from"].as_i64() {
+                    from.push((format!("{at}/actions/{k}"), f));
+                }
             }
         }
     }
-    for (r, n, from) in from {
+    for (at, from) in from {
         let src: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "select {MSG} from embeds where id = $1 and guild_id = $2"
         )))
@@ -1505,10 +1562,7 @@ async fn copy_answers(st: &AppState, guild: i64, msg: &mut Value) -> Result<(), 
                     .into(),
             ));
         }
-        if let Some(o) = msg
-            .pointer_mut(&format!("/components/{r}/components/{n}"))
-            .and_then(Value::as_object_mut)
-        {
+        if let Some(o) = msg.pointer_mut(&at).and_then(Value::as_object_mut) {
             o.remove("answer_from");
             o.insert("answer".into(), copy);
         }
