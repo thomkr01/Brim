@@ -129,34 +129,50 @@ fn place(d: &mut Value, t: &[Value], id: &str, parent_id: Option<String>, at: us
     }
 }
 
-/// Where a row dropped on `target` goes: just before it. A channel dropped on a category goes first in
-/// it; a category dropped on a channel goes before that channel's category.
-fn drop_target(t: &[Value], dragged: &str, target: &str) -> Option<(Option<String>, usize)> {
-    let (d, tg) = (find(t, dragged)?, find(t, target)?);
-    if dragged == target || gone(t, target) || parent(t, tg).is_some_and(|p| gone(t, &p)) {
+/// Where a row dropped between two rows of the tree goes. `from`, `prev` and `next` are places in the tree's order:
+/// `prev` is the row right above the drop. A channel goes after `prev` in its category (first in it right after the
+/// category's row, last in the category above when dropped under its last channel); a category goes before the
+/// category of `next`, or last. None when it may not go there (a deleted category takes nothing).
+fn landing_place(
+    t: &[Value],
+    from: usize,
+    prev: Option<usize>,
+    next: Option<usize>,
+) -> Option<(Option<String>, usize)> {
+    let d = t.get(from)?;
+    let dragged = s(&d["id"]);
+    if is_cat(d) {
+        let cats = |end: usize| {
+            t[..end]
+                .iter()
+                .filter(|c| is_cat(c) && c["id"] != dragged.as_str())
+                .count()
+        };
+        return Some((None, cats(next.unwrap_or(t.len()).min(t.len()))));
+    }
+    let p = prev.and_then(|p| t.get(p));
+    let parent_id = p.and_then(|p| {
+        if is_cat(p) {
+            Some(s(&p["id"]))
+        } else {
+            parent(t, p)
+        }
+    });
+    if parent_id.as_deref().is_some_and(|c| gone(t, c)) {
         return None;
     }
-    if is_cat(d) {
-        let c = if is_cat(tg) {
-            target.to_string()
-        } else {
-            parent(t, tg)?
-        };
-        let list: Vec<String> = siblings(t, None, true)
-            .into_iter()
-            .filter(|x| x != dragged)
-            .collect();
-        return Some((None, list.iter().position(|x| *x == c)?));
-    }
-    if is_cat(tg) {
-        return Some((Some(target.to_string()), 0));
-    }
-    let p = parent(t, tg);
-    let list: Vec<String> = siblings(t, p.as_deref(), false)
-        .into_iter()
-        .filter(|x| x != dragged)
-        .collect();
-    Some((p, list.iter().position(|x| x == target)?))
+    let at = prev.map_or(0, |p| {
+        t[..=p.min(t.len() - 1)]
+            .iter()
+            .filter(|r| {
+                !is_cat(r)
+                    && r["id"] != dragged.as_str()
+                    && r["temp"].is_null()
+                    && parent(t, r) == parent_id
+            })
+            .count()
+    });
+    Some((parent_id, at))
 }
 
 /// Applies an issue's fix to the draft: `{strip: target}` adds the target to the item's strip list,
@@ -475,13 +491,6 @@ fn temp_note(kind: &str) -> &'static str {
     }
 }
 
-/// The ⋮ menu on touch screens and for keyboard users: drag is off on touch (plan 3.2a).
-pub(crate) fn coarse_pointer() -> bool {
-    web_sys::window()
-        .and_then(|w| w.match_media("(pointer: coarse)").ok().flatten())
-        .is_some_and(|m| m.matches())
-}
-
 #[component]
 pub fn ChannelSetup(guild: String) -> impl IntoView {
     let data = RwSignal::new(Value::Null);
@@ -489,7 +498,6 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
     let sel = RwSignal::new(None::<String>);
     // (id, true when the name is edited in the right panel rather than in the tree)
     let editing = RwSignal::new(None::<(String, bool)>);
-    let (drag, over) = (RwSignal::new(None::<String>), RwSignal::new(None::<String>));
     let kind_pick = NodeRef::<html::Select>::new();
     // Some(true): push stopped by issues; Some(false): confirm the push.
     let dialog = RwSignal::new(None::<bool>);
@@ -783,40 +791,18 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         .into_any()
     };
 
-    // A drop on a row (`target`), or at the end of a category (`p`) or of the channels without one; the
-    // last end also takes a category, which then goes last.
-    let drop_row = move |d: String, target: &str| {
-        if let Some((p, at)) = drop_target(&tree.get_untracked(), &d, target) {
-            ask_move(d, p, at)
-        }
-    };
-    let drop_slot = move |d: String, p: Option<String>, last: bool| {
-        let t = tree.get_untracked();
-        match find(&t, &d) {
-            Some(n) if is_cat(n) => {
-                if last {
-                    move_to(d, None, siblings(&t, None, true).len())
-                }
-            }
-            Some(_) if !p.as_deref().is_some_and(|p| gone(&t, p)) => {
-                let at = siblings(&t, p.as_deref(), false).len();
+    // A drop between two rows: the places are the rows' places in the tree.
+    let sorter = Sorter::new(Callback::new(move |l: crate::sortplan::Landing| {
+        if let Some((p, at)) = landing_place(&tree.get_untracked(), l.from, l.prev, l.next) {
+            if let Some(d) = tree.get_untracked().get(l.from).map(|n| s(&n["id"])) {
                 ask_move(d, p, at)
             }
-            _ => {}
         }
-    };
-    // A slot's `data-drop` is "|<category id>|<last>"; a row's is its id.
-    let drop_at =
-        move |d: String, place: &str| match place.strip_prefix('|').and_then(|r| r.split_once('|'))
-        {
-            Some((p, last)) => drop_slot(d, (!p.is_empty()).then(|| p.to_string()), last == "1"),
-            None => drop_row(d, place),
-        };
-    let hold = HoldDrag::new();
+    }));
 
-    // `sel` and `over` are read per row: rebuilding the tree on every dragover would replace the dragged row.
     // `up`: the menu opens upwards, so on the last rows it is not cut off by the page end or the push bar.
-    let row = move |n: Value, up: bool| {
+    // `place`: the row's place in the tree; `block`: for a category, how many rows follow it in the tree.
+    let row = move |n: Value, up: bool, place: usize, block: Option<usize>| {
         let t = tree.get_untracked();
         let id = s(&n["id"]);
         let (cat, deleted) = (is_cat(&n), n["deleted"] == true);
@@ -827,14 +813,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             .map(|i| s(&i["title"]))
             .collect::<Vec<_>>()
             .join(" ");
-        let (i1, i2, i3, i4, i5, i6) = (
-            id.clone(),
-            id.clone(),
-            id.clone(),
-            id.clone(),
-            id.clone(),
-            id.clone(),
-        );
+        let (i1, i5, i6) = (id.clone(), id.clone(), id.clone());
         // Order inside its list, for Alt+Up / Alt+Down and the ⋮ menu.
         let (pv, list) = {
             let p = if cat { None } else { parent(&t, &n) };
@@ -854,7 +833,9 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 refocus(".cs-grid", rl.get_value());
             }
         };
-        let drag_ok = !ed && !ticket && !coarse_pointer();
+        let drag_ok = !ed && !ticket;
+        let nodrop =
+            ticket || deleted || parent(&t, &n).is_some_and(|c| gone(&t, &c)) || gone(&t, &id);
         let menu = (!deleted && !ticket).then(|| {
             let (m1, m2, m3) = (id.clone(), id.clone(), id.clone());
             let (p1, p2) = (pv.clone(), pv.clone());
@@ -863,7 +844,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                     let _ = d.remove_attribute("open");
                 }
             };
-            view! { <details class="rowmenu" class:up=up on:click=|e| e.stop_propagation() on:touchstart=|e| e.stop_propagation() on:dragstart=|e| { e.prevent_default(); e.stop_propagation() }
+            view! { <details class="rowmenu" class:up=up on:click=|e| e.stop_propagation() on:touchstart=|e| e.stop_propagation()
                 on:keydown=|e| { e.stop_propagation(); if e.key() == "Escape" { if let Some(d) = event_target::<web_sys::Element>(&e).closest("details").ok().flatten() { let _ = d.remove_attribute("open"); } } }><summary class="link" title="More" aria-label="more actions">"⋮"</summary><div>
                 <button disabled={at == 0} on:click=move |e| { close(&e); step(m1.clone(), p1.clone(), false) }>"Move up"</button>
                 <button disabled={at >= last} on:click=move |e| { close(&e); step(m2.clone(), p2.clone(), true) }>"Move down"</button>
@@ -889,30 +870,15 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             view! { <button class="link nm">{s(&n["name"])}</button> }.into_any()
         };
         view! {
-            <div class="tr" class:cat=cat class:child={!cat && parent(&t, &n).is_some()} class:sel=move || sel.get().as_deref() == Some(i6.as_str()) class:del=deleted class:risk={!issues.is_empty()} class:moving={ let id = id.clone(); move || drag.get().as_deref() == Some(id.as_str()) } class:over={ let id = id.clone(); move || over.get().as_deref() == Some(id.as_str()) }
-                draggable={ if drag_ok { "true" } else { "false" } }
+            <div class="tr" class:cat=cat class:child={!cat && parent(&t, &n).is_some()} class:sel=move || sel.get().as_deref() == Some(i6.as_str()) class:del=deleted class:risk={!issues.is_empty()}
+                data-i=place.to_string() data-b=block.map(|b| b.to_string()) data-nodrop=nodrop.then_some("")
                 on:click=move |_| sel.set(Some(i1.clone()))
                 tabindex="0" aria-label=row_label
                 on:keydown=move |e| {
                     let typing = event_target::<web_sys::Element>(&e).tag_name() == "INPUT";
                     if !typing && e.alt_key() && (e.key() == "ArrowUp" || e.key() == "ArrowDown") { e.prevent_default(); step(k1.clone(), pv2.clone(), e.key() == "ArrowDown") }
-                }
-                on:dragstart=move |e| { if let Some(dt) = e.data_transfer() { let _ = dt.set_data("text/plain", &i2); } drag.set(Some(i2.clone())) }
-                on:dragover=move |e| { if drag.get_untracked().is_some() { e.prevent_default(); over.set(Some(i3.clone())) } }
-                on:dragend=move |_| { drag.set(None); over.set(None) }
-                on:drop=move |e| {
-                    e.prevent_default();
-                    over.set(None);
-                    let Some(d) = drag.get_untracked() else { return };
-                    drag.set(None);
-                    drop_row(d, &i4)
-                }
-                data-drop=id.clone()
-                on:touchstart={ let id = id.clone(); move |e| { let id = id.clone(); hold.start(&e, !ed && !ticket && sel.get_untracked().as_deref() == Some(id.as_str()), move || drag.set(Some(id.clone()))) } }
-                on:touchmove=move |e| hold.moved(&e, |o| over.set(o))
-                on:touchend=move |e| { if drag.is_disposed() { return } let d = drag.get_untracked(); hold.end(&e, |to| { drag.set(None); over.set(None); if let (Some(d), Some(to)) = (d, to) { drop_at(d, &to) } }); }
-                on:touchcancel=move |_| { if drag.is_disposed() { return } hold.stop(); drag.set(None); over.set(None) }>
-                <span class="h" title="Drag to move" style:visibility=ticket.then_some("hidden")>{icon("menu")}</span>
+                }>
+                {if drag_ok { view! { <Grip sorter /> }.into_any() } else { view! { <span class="h" style:visibility="hidden">{icon("menu")}</span> }.into_any() }}
                 {icon(kind_icon(n["kind"].as_u64().unwrap_or(0)))}
                 {name}
                 {(n["new"] == true).then(|| view! { <span class="chip blue">"New"</span> })}
@@ -927,32 +893,17 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         }
     };
 
-    // A drop slot at the end of a category (`p`) or of the channels without one; the last one also
-    // takes a category, which then goes last.
-    let slot = move |p: Option<String>, last: bool| {
-        let place = format!("|{}|{}", p.clone().unwrap_or_default(), u8::from(last));
-        view! { <div class="slot" class:on=move || drag.get().is_some() class:over={ let pl = place.clone(); move || over.get().as_deref() == Some(pl.as_str()) } aria-hidden="true" data-drop=place
-        on:dragover=move |e| { if drag.get_untracked().is_some() { e.prevent_default(); over.set(None) } }
-        on:drop=move |e| {
-            e.prevent_default();
-            let Some(d) = drag.get_untracked() else { return };
-            drag.set(None);
-            drop_slot(d, p.clone(), last)
-        }></div> }
-    };
     let rows = move || {
         let t = tree.get();
-        let mut out = vec![];
-        let mut group = None::<String>;
         let len = t.len();
-        for (i, n) in t.into_iter().enumerate() {
-            if is_cat(&n) {
-                out.push(slot(group.replace(s(&n["id"])), false).into_any());
-            }
-            out.push(row(n, len > 4 && i + 3 >= len).into_any());
-        }
-        out.push(slot(group, true).into_any());
-        out.collect_view()
+        // A category carries the rows after it, up to the next category.
+        let blocks: Vec<Option<usize>> = (0..len)
+            .map(|i| is_cat(&t[i]).then(|| t[i + 1..].iter().take_while(|x| !is_cat(x)).count()))
+            .collect();
+        t.into_iter()
+            .enumerate()
+            .map(|(i, n)| row(n, len > 4 && i + 3 >= len, i, blocks[i]).into_any())
+            .collect_view()
     };
 
     let panel = move || {
@@ -1402,7 +1353,11 @@ mod tests {
         let mut t = tree();
         t.push(json!({"id": "tk", "name": "ticket-1", "kind": 0, "parent": "c1", "position": 2, "temp": "Ticket"}));
         assert_eq!(siblings(&t, Some("c1"), false), ["a", "b"]);
-        assert_eq!(drop_target(&t, "r", "tk"), None);
+        // Dropped under the ticket's row it goes last among the ones that are not temporary.
+        assert_eq!(
+            landing_place(&t, 0, Some(7), None),
+            Some((Some("c1".into()), 2))
+        );
         let mut d = json!({"items": {}});
         place(&mut d, &t, "b", Some("c1".into()), 0);
         assert!(d["items"].get("tk").is_none());
@@ -1420,16 +1375,29 @@ mod tests {
         assert_eq!(d["items"]["b"]["position"], 0);
         assert_eq!(d["items"]["a"]["position"], 1);
         assert!(d["items"]["b"].get("parent").is_none());
-        // A channel dropped on a category goes first in it and changes parent.
-        assert_eq!(drop_target(&t, "r", "c2"), Some((Some("c2".into()), 0)));
+        // A channel dropped right under a category's row goes first in it and changes parent.
+        assert_eq!(
+            landing_place(&t, 0, Some(5), Some(6)),
+            Some((Some("c2".into()), 0))
+        );
         let mut d = json!({});
         place(&mut d, &t, "r", Some("c2".into()), 0);
         assert_eq!(d["items"]["r"]["parent"], "c2");
         assert_eq!(d["items"]["v"]["position"], 1);
-        // A category dropped on a channel goes before that channel's category.
-        assert_eq!(drop_target(&t, "c2", "a"), Some((None, 0)));
-        assert_eq!(drop_target(&t, "c2", "r"), None);
-        assert_eq!(drop_target(&t, "b", "a"), Some((Some("c1".into()), 0)));
+        // A category dropped before the first category goes first; after the last it goes last.
+        assert_eq!(landing_place(&t, 5, Some(1), Some(2)), Some((None, 0)));
+        assert_eq!(landing_place(&t, 2, Some(6), None), Some((None, 1)));
+        // A channel dropped under the last channel of a category stays in that category.
+        assert_eq!(
+            landing_place(&t, 0, Some(4), Some(5)),
+            Some((Some("c1".into()), 2))
+        );
+        assert_eq!(
+            landing_place(&t, 4, Some(2), Some(3)),
+            Some((Some("c1".into()), 0))
+        );
+        // Above everything it is loose and first.
+        assert_eq!(landing_place(&t, 4, None, Some(0)), Some((None, 0)));
     }
 
     #[test]
@@ -1465,7 +1433,7 @@ mod tests {
         let mut d = json!({"items": {}});
         place(&mut d, &t, "w", Some("c1".into()), 0);
         assert_eq!(d["items"], json!({}));
-        assert_eq!(drop_target(&t, "r", "c3"), None);
-        assert_eq!(drop_target(&t, "r", "z"), None);
+        assert_eq!(landing_place(&t, 0, Some(8), None), None);
+        assert_eq!(landing_place(&t, 0, Some(9), None), None);
     }
 }

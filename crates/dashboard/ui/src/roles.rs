@@ -136,7 +136,6 @@ where
     E: Fn(&dyn Fn(&mut Value, &[Value])) + Copy + Send + Sync + 'static,
 {
     let sel = RwSignal::new(None::<String>);
-    let (drag, over) = (RwSignal::new(None::<String>), RwSignal::new(None::<String>));
     let roles =
         Memo::new(move |_| data.with(|v| v["roles"].as_array().cloned().unwrap_or_default()));
     let set = move |id: String, f: &'static str, v: Value| {
@@ -172,31 +171,26 @@ where
     };
     let undo = move |id: String| set(id, "delete", json!(false));
 
-    let drop_on = move |d: String, target: &str| {
-        if let Some(at) = movable(&roles.get_untracked())
-            .iter()
-            .position(|x| x == target)
-        {
-            move_to(d, at)
+    // A drop gives the place in the movable roles (their order is the keys).
+    let sorter = Sorter::new(Callback::new(move |l: crate::sortplan::Landing| {
+        let (from, to) = l.pair();
+        if let Some(id) = movable(&roles.get_untracked()).get(from) {
+            move_to(id.clone(), to)
         }
-    };
-    let hold = crate::common::HoldDrag::new();
+    }));
 
     let row = move |r: Value| {
         let id = s(&r["id"]);
         let order = movable(&roles.get_untracked());
         let at = order.iter().position(|x| *x == id);
         let last = order.len().saturating_sub(1);
-        let can_drag = at.is_some() && !crate::channels::coarse_pointer();
-        let (i1, i2, i3, i4, i5) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+        let (i1, i3, i4) = (id.clone(), id.clone(), id.clone());
         let name = s(&r["name"]);
         let label = name.clone();
         let locked = r["locked"].as_str().map(String::from);
         view! {
             <div class="tr" class:sel=move || sel.get().as_deref() == Some(i1.as_str()) class:del={r["deleted"] == true}
-                class:over=move || over.get().as_deref() == Some(i2.as_str())
-                class:moving={ let id = id.clone(); move || drag.get().as_deref() == Some(id.as_str()) }
-                draggable={ if can_drag { "true" } else { "false" } } tabindex="0" aria-label=label
+                data-i=at.map(|a| a.to_string()) tabindex="0" aria-label=label
                 on:click=move |_| sel.set(Some(i3.clone()))
                 on:keydown=move |e| {
                     let Some(at) = at else { return };
@@ -208,23 +202,8 @@ where
                             crate::channels::refocus(".cs-grid", event_target::<web_sys::Element>(&e).get_attribute("aria-label").unwrap_or_default());
                         }
                     }
-                }
-                on:dragstart=move |e| { if let Some(dt) = e.data_transfer() { let _ = dt.set_data("text/plain", &i5); } drag.set(Some(i5.clone())) }
-                on:dragover={ let id = id.clone(); move |e| { if drag.get_untracked().is_some() && at.is_some() { e.prevent_default(); over.set(Some(id.clone())) } } }
-                on:dragend=move |_| { drag.set(None); over.set(None) }
-                on:drop={ let id = id.clone(); move |e| {
-                    e.prevent_default();
-                    over.set(None);
-                    let Some(d) = drag.get_untracked() else { return };
-                    drag.set(None);
-                    drop_on(d, &id)
-                } }
-                data-drop=at.map(|_| id.clone())
-                on:touchstart={ let id = id.clone(); move |e| { let id = id.clone(); hold.start(&e, at.is_some() && sel.get_untracked().as_deref() == Some(id.as_str()), move || drag.set(Some(id.clone()))) } }
-                on:touchmove=move |e| hold.moved(&e, |o| over.set(o))
-                on:touchend=move |e| { if drag.is_disposed() { return } let d = drag.get_untracked(); hold.end(&e, |to| { drag.set(None); over.set(None); if let (Some(d), Some(to)) = (d, to) { drop_on(d, &to) } }); }
-                on:touchcancel=move |_| { if drag.is_disposed() { return } hold.stop(); drag.set(None); over.set(None) }>
-                <span class="h" title=if can_drag { "Drag to move" } else { "" }>{if at.is_some() { icon("menu") } else { icon("lock") }}</span>
+                }>
+                {if at.is_some() { view! { <Grip sorter /> }.into_any() } else { view! { <span class="h">{icon("lock")}</span> }.into_any() }}
                 <span class="rdot" style=dot(r["color"].as_u64().unwrap_or(0)) aria-hidden="true"></span>
                 <span class="nm">{name}</span>
                 {(r["new"] == true).then(|| view! { <span class="chip blue">"New"</span> })}

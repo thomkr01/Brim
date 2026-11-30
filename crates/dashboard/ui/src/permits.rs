@@ -158,11 +158,7 @@ pub fn Permits(guild: String) -> impl IntoView {
             </div>
         </div></div> }
     };
-    let (drag, over, said) = (
-        RwSignal::new(None::<usize>),
-        RwSignal::new(None::<usize>),
-        RwSignal::new(String::new()),
-    );
+    let said = RwSignal::new(String::new());
     let name = move |i: usize| {
         cfg.get_untracked()["custom"][i]["name"]
             .as_str()
@@ -178,6 +174,9 @@ pub fn Permits(guild: String) -> impl IntoView {
         let n = cfg.with_untracked(|c| c["custom"].as_array().map_or(0, Vec::len));
         said.set(format!("{} moved to place {} of {}.", name(to), to + 1, n));
     };
+    let sorter = Sorter::new(Callback::new(move |l: crate::sortplan::Landing| {
+        reorder(l.pair())
+    }));
     let delete = move |i: usize| {
         cfg.update(|c| {
             c["custom"].as_array_mut().map(|a| a.remove(i));
@@ -206,12 +205,8 @@ pub fn Permits(guild: String) -> impl IntoView {
             <div class="card slist" role="list">
                 <div class="srow fixed" role="listitem"><span class="grip" title="Fixed place">{crate::icons::icon("lock")}</span><span class="sname"><b>"Extra Owner"</b><span class="chip">"OWNER"</span><span class="chip">"IMMUNITY"</span></span><button class="ghost" title="Edit Permit" on:click=move |_| start(-1)>"Edit"</button></div>
                 <div class="srow fixed" role="listitem"><span class="grip" title="Fixed place">{crate::icons::icon("lock")}</span><span class="sname"><b>"Trusted Admin"</b><span class="chip">"IMMUNITY"</span></span><button class="ghost" title="Edit Permit" on:click=move |_| start(-2)>"Edit"</button></div>
-                {move || { let n = cfg.get()["custom"].as_array().map_or(0, Vec::len); let drag_ok = !crate::channels::coarse_pointer(); (0..n).map(|i| view! {
+                {move || { let n = cfg.get()["custom"].as_array().map_or(0, Vec::len); (0..n).map(|i| view! {
                     <div class="srow" role="listitem" tabindex="0" aria-label=name(i) aria-describedby="sort-hint" data-i=i.to_string()
-                        draggable=if drag_ok { "true" } else { "false" }
-                        class:moving=move || drag.get() == Some(i)
-                        class:above=move || over.get() == Some(i) && drag.get().is_some_and(|d| d > i)
-                        class:below=move || over.get() == Some(i) && drag.get().is_some_and(|d| d < i)
                         on:keydown=move |e| {
                             // Keys typed on the Edit button are not moves.
                             if e.target() != e.current_target() { return; }
@@ -220,11 +215,8 @@ pub fn Permits(guild: String) -> impl IntoView {
                             reorder((i, to));
                             focus_row(to);
                         }
-                        on:dragstart=move |e| { if let Some(dt) = e.data_transfer() { let _ = dt.set_data("text/plain", ""); } drag.set(Some(i)) }
-                        on:dragover=move |e| { if drag.get_untracked().is_some() { e.prevent_default(); over.set(Some(i)) } }
-                        on:dragend=move |_| { drag.set(None); over.set(None) }
-                        on:drop=move |e| { e.prevent_default(); if let Some(d) = drag.get_untracked() { reorder((d, i)) } drag.set(None); over.set(None) }>
-                        <Grip i drag over drop=Callback::new(reorder) />
+                        >
+                        <Grip sorter />
                         <span class="sname"><b>{name(i)}</b></span>
                         <button class="ghost" title="Edit Permit" on:click=move |_| start(i as i32)>"Edit"</button>
                     </div>

@@ -331,14 +331,11 @@ nav a.on .i [fill^="url"] { fill:currentColor; } nav a.on .i [stroke^="url"] { s
 @media (max-width:900px) { .cs-grid { grid-template-columns:minmax(0,1fr); } .cs .tr .mini { max-width:7em; } .cs .tr.child { padding-left:var(--space-16); } .cs .tr:not(.sel):not(.del) .acts, .cs .tr:not(.sel) .h { display:none; } }
 .cs .ttl { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:8px; } .cs .ttl h2 { margin:0; overflow-wrap:anywhere; } .cs .ttl h2 .i { margin-right:8px; } .cs .ttl input { flex:1; min-width:0; }
 .cs .end { justify-content:flex-end; align-items:center; } .cs button.link { gap:4px; }
-.cs .tr { display:flex; align-items:center; gap:6px; min-height:26px; padding:1px 6px; line-height:1.3; border-radius:var(--radius-row); cursor:pointer; transition:background-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
+.cs .tr { display:flex; align-items:center; gap:6px; min-height:26px; padding:1px 6px; line-height:1.3; border-radius:var(--radius-row); cursor:pointer; transition:background-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), scale var(--dur-fast) var(--ease); position:relative; }
 .cs .tr:hover { background:color-mix(in srgb, var(--b3) 60%, transparent); }
 .cs .tr.sel, .cs .tr.sel:hover { background:color-mix(in srgb, var(--primary) 18%, transparent); box-shadow:var(--ol-pick); }
-.cs .tr.over, .cs .tr.over:hover { box-shadow:inset 0 2px 0 var(--primary); }
-/* A finger holds the selected row to lift it (HoldDrag): no text selection or iOS callout during the hold. */
-@media (pointer:coarse) { .cs .tr.sel { -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; } }
-.cs .tr.moving, .cs .tr.moving:hover, .cs .tr.sel.moving { box-shadow:var(--ol-pick), var(--lift); transform:translateY(-2px); }
-.cs .slot { height:2px; border-radius:var(--radius-row); transition:height var(--dur) var(--ease); } .cs .slot:not(.on) { border:0; background:none; } .cs .slot.on { height:14px; } .cs .slot.on:hover, .cs .slot.on.over { box-shadow:inset 0 2px 0 var(--primary); }
+/* On a phone the grey lines are the whole height of the row. */
+@media (pointer:coarse) { .cs .tr .touch-grip { height:auto; align-self:stretch; } }
 .cs .tr.child { padding-left:22px; } .cs .tr.cat { margin-top:6px; font-size:var(--fs-caption); font-weight:600; text-transform:uppercase; color:var(--muted); }
 .cs .tr > .i, .cs .tr .tip .i, .cs .acts .i { width:16px; height:16px; flex:none; } .cs .tr .tip { margin-left:0; width:16px; height:16px; }
 .cs .nm { min-width:0; overflow-wrap:anywhere; text-align:left; } .cs .tr input.nm { flex:1; padding:1px 6px; }
@@ -465,9 +462,7 @@ button:has(> .working) { background:none; border-color:transparent; color:var(--
 .mlist .mrow .acts { grid-column:3; grid-row:1 / 3; display:flex; gap:4px; } .mlist .mrow .acts button { padding:var(--space-4) var(--space-8); }
 /* Saved messages in categories (msgcats.rs): the Default messages rows (`HubRow`, `.hubsubs`), no grip; a row moves by drag or the arrow keys. */
 .msort { display:flex; } .msort > .mrow { flex:1; min-width:0; } .msort:focus-visible { outline:none; } .msort:focus-visible > .mrow { box-shadow:var(--ol-pick); }
-.msort.moving > .mrow, .mcathead.moving > .hub { box-shadow:var(--ol-pick), var(--lift); transform:translateY(-2px); }
-.msort.above > .mrow, .mcathead.above > .hub { box-shadow:inset 0 2px 0 var(--primary); } .msort.below > .mrow, .mcathead.below > .hub { box-shadow:inset 0 -2px 0 var(--primary); }
-.mcathead { position:relative; } .mcathead.target > .hub { box-shadow:var(--ol-pick); }
+.mcathead { position:relative; }
 /* Rename and Delete on the open category row, left of the count (the row keeps its own size). */
 .mcattools { position:absolute; top:50%; right:calc(var(--space-56) + var(--space-40)); transform:translateY(-50%); display:flex; gap:4px; } .mcattools button { padding:var(--space-4) var(--space-8); }
 .mcathead:has(.mcattools) > .hub .txt { padding-right:calc(var(--space-56) * 2); }
@@ -991,6 +986,14 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 /* The drop line sits in the gap between two boxes and fades in (no move). */
 .fq::after, .fo::after { content:""; position:absolute; left:0; right:0; height:var(--space-4); border-radius:var(--radius-row); background:var(--primary); opacity:0; pointer-events:none; transition:opacity var(--dur-fast) var(--ease); }
 .fq.above::after, .fq.below::after, .fo.above::after, .fo.below::after { opacity:1; }
+/* The same lift and line on the rows of Channel Setup, Roles and the saved messages list (one drag, `Sorter`). */
+.cs .tr.moving, .cs .tr.moving:hover, .cs .tr.sel.moving { scale:1.02; box-shadow:var(--ol-pick), var(--lift); }
+.msort, .mcathead { transition:scale var(--dur-fast) var(--ease); } .msort { position:relative; } .msort.moving, .mcathead.moving { scale:1.02; }
+.msort.moving > .mrow, .mcathead.moving > .hub { box-shadow:var(--ol-pick), var(--lift); }
+.cs .tr::after, .msort::after, .mcathead::after { content:""; position:absolute; left:0; right:0; height:var(--space-4); border-radius:var(--radius-row); background:var(--primary); opacity:0; pointer-events:none; transition:opacity var(--dur-fast) var(--ease); }
+.cs .tr.above::after, .cs .tr.below::after, .msort.above::after, .msort.below::after, .mcathead.above::after, .mcathead.below::after { opacity:1; }
+.cs .tr.above::after, .msort.above::after, .mcathead.above::after { top:calc(var(--space-4) / -2); } .cs .tr.below::after, .msort.below::after, .mcathead.below::after { bottom:calc(var(--space-4) / -2); }
+.msort, .mcathead { -webkit-user-select:none; user-select:none; }
 .fq.above::after { top:calc(var(--space-12) * -1 - var(--space-4) / 2); } .fq.below::after { bottom:calc(var(--space-12) * -1 - var(--space-4) / 2); } .fo.above::after { top:calc(var(--space-4) * -1 - var(--space-4) / 2); } .fo.below::after { bottom:calc(var(--space-4) * -1 - var(--space-4) / 2); }
 .fprev { pointer-events:none; } .fprev textarea { min-height:0; } .fprev .fqw { margin:var(--space-12) 0; } .fprev label { display:block; font-weight:600; } .fprev label.opt { display:flex; gap:var(--space-8); align-items:center; font-weight:400; } .fprev input:not([type=radio]):not([type=checkbox]), .fprev textarea, .fprev select { width:100%; }
 .fmodal { background:#313338; color:#dbdee1; border-radius:var(--radius-row); padding:var(--space-16); margin-top:var(--space-8); } .fmodal .muted { color:#949ba4; }

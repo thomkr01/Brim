@@ -47,6 +47,7 @@ mod roles;
 mod search;
 mod secure;
 mod security_step;
+mod sortplan;
 mod stat_cards;
 mod stats_page;
 mod styleguide;

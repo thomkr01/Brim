@@ -415,7 +415,12 @@ fn Advanced(
             d.update(|v| v["req"][key] = json!(n))
         }
     };
-    let mode = move |m: &'static str| d.with(|v| v["body"]["channel"]["mode"] == m || (m == "none" && v["body"]["channel"]["mode"].is_null()));
+    let mode = move |m: &'static str| {
+        d.with(|v| {
+            v["body"]["channel"]["mode"] == m
+                || (m == "none" && v["body"]["channel"]["mode"].is_null())
+        })
+    };
     let set_mode = move |m: &'static str| {
         d.update(|v| {
             v["body"]["channel"] = json!({"mode": m, "id": null});
@@ -532,7 +537,6 @@ fn Advanced(
 #[component]
 fn Questions(d: RwSignal<Value>, guild: String, limits: Signal<Value>) -> impl IntoView {
     let ids = Memo::new(move |_| d.with(|v| qs(v).iter().map(|q| s(&q["id"])).collect::<Vec<_>>()));
-    let (drag, over) = (RwSignal::new(None::<usize>), RwSignal::new(None::<usize>));
     let open = RwSignal::new(String::new());
     let fresh = RwSignal::new(String::new());
     let to_add = RwSignal::new("short");
@@ -548,6 +552,9 @@ fn Questions(d: RwSignal<Value>, guild: String, limits: Signal<Value>) -> impl I
             }
         })
     };
+    let sorter = Sorter::new(Callback::new(move |l: crate::sortplan::Landing| {
+        reorder(l.pair())
+    }));
     let max_q = move || limits.with(|l| l["questions"].as_u64().unwrap_or(100)) as usize;
     let add = move || {
         let k = to_add.get_untracked();
@@ -627,7 +634,7 @@ fn Questions(d: RwSignal<Value>, guild: String, limits: Signal<Value>) -> impl I
                         return view! { <p class="muted">"No questions yet. Pick a type below and press Add question."</p> }.into_any();
                     }
                     let n = list.len();
-                    list.into_iter().enumerate().map(|(i, id)| view! { <QRow i n id d open fresh drag over reorder=Callback::new(reorder) limits /> }).collect_view().into_any()
+                    list.into_iter().enumerate().map(|(i, id)| view! { <QRow i n id d open fresh sorter limits /> }).collect_view().into_any()
                 }}
                 <div class="row">
                     <select aria-label="kind to add" on:change=move |e| to_add.set(match event_target_value(&e).as_str() {
@@ -660,9 +667,7 @@ fn QRow(
     d: RwSignal<Value>,
     open: RwSignal<String>,
     fresh: RwSignal<String>,
-    drag: RwSignal<Option<usize>>,
-    over: RwSignal<Option<usize>>,
-    reorder: Callback<(usize, usize)>,
+    sorter: Sorter,
     limits: Signal<Value>,
 ) -> impl IntoView {
     let id = StoredValue::new(id);
@@ -738,11 +743,9 @@ fn QRow(
         }
     };
     view! {
-        <div class="card fq" role="listitem" aria-describedby="fq-hint" data-i=i.to_string()
-            class:moving=move || drag.get() == Some(i) class:above=move || over.get() == Some(i) && drag.get().is_some_and(|x| x > i)
-            class:below=move || over.get() == Some(i) && drag.get().is_some_and(|x| x < i)>
+        <div class="card fq" role="listitem" aria-describedby="fq-hint" data-i=i.to_string()>
             <div class="row fqh">
-                <Grip i drag over drop=reorder />
+                <Grip sorter />
                 <b class="fqt">{summary}</b>
                 <button class="ghost" aria-expanded=move || is_open.get().to_string() on:click=move |_| open.set(if is_open.get_untracked() { String::new() } else { id.get_value() })>{move || if is_open.get() { "Close" } else { "Edit" }}</button>
             </div>
@@ -835,21 +838,20 @@ fn Options(d: RwSignal<Value>, id: String, limits: Signal<Value>) -> impl IntoVi
                 .unwrap_or(10)
         }) as usize
     };
-    let (drag, over) = (RwSignal::new(None::<usize>), RwSignal::new(None::<usize>));
-    let reorder = Callback::new(move |(from, to): (usize, usize)| {
+    let sorter = Sorter::new(Callback::new(move |l: crate::sortplan::Landing| {
+        let (from, to) = l.pair();
         edit(&|a| {
             if from != to && from < a.len() && to < a.len() {
                 let o = a.remove(from);
                 a.insert(to, o);
             }
         })
-    });
+    }));
     view! {
         <div class="opts">
             {move || { let n = opts().len(); (0..n).map(|i| view! {
-                <div class="row fo" data-i=i.to_string()
-                    class:moving=move || drag.get() == Some(i) class:above=move || over.get() == Some(i) && drag.get().is_some_and(|x| x > i) class:below=move || over.get() == Some(i) && drag.get().is_some_and(|x| x < i)>
-                    <Grip i drag over drop=reorder />
+                <div class="row fo" data-i=i.to_string()>
+                    <Grip sorter />
                     <input aria-label="option" maxlength="100" placeholder="Option" prop:value=move || s(&opts()[i]["label"]) on:input=move |e| { let t = event_target_value(&e); edit(&|a| a[i]["label"] = json!(t)) } />
                     <input aria-label="option help text" maxlength="100" placeholder="Help text" prop:value=move || s(&opts()[i]["description"]) on:input=move |e| { let t = event_target_value(&e); edit(&|a| a[i]["description"] = json!(t)) } />
                     <button class="link" aria-label="remove this option" disabled=move || opts().len() <= 2 on:click=move |_| edit(&|a| { a.remove(i); })>"×"</button>

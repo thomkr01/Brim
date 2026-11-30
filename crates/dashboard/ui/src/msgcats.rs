@@ -36,40 +36,65 @@ fn flat(rows: &[Value], cats: &[Value]) -> Vec<(String, String)> {
 /// Messages top down with their category, and the category ids top down.
 type Order = (Vec<(String, String)>, Vec<String>);
 
-/// A move of `from` to `to`. Places below `n` are messages; `n + k` is category `k`'s title. A
-/// message dropped on a title goes to the end of that category; a title dropped on a title moves
-/// the category. None when nothing changes.
+/// A category moves to another's place: `from` and `to` are the titles' places (`n + k`). None when
+/// nothing changes.
 pub fn moved(
-    mut order: Vec<(String, String)>,
+    order: Vec<(String, String)>,
     mut cats: Vec<String>,
     (from, to): (usize, usize),
 ) -> Option<Order> {
     let n = order.len();
-    if from == to || from >= n + cats.len() || to >= n + cats.len() {
+    if from == to || from < n || to < n || from >= n + cats.len() || to >= n + cats.len() {
         return None;
     }
-    match (from < n, to < n) {
-        (true, true) => {
-            let mut m = order.remove(from);
-            // The target row sits one place higher once the dragged row is out (when dragged down).
-            m.1 = order
-                .get(if from < to { to - 1 } else { to })
-                .map_or(m.1.clone(), |o| o.1.clone());
-            // The dropped row takes the target's place: above it when dragged up, below when down.
-            order.insert(to, m);
-        }
-        (true, false) => {
-            let mut m = order.remove(from);
-            m.1 = cats[to - n].clone();
-            order.push(m);
-        }
-        (false, false) => {
-            let c = cats.remove(from - n);
-            cats.insert(to - n, c);
-        }
-        (false, true) => return None,
-    }
+    let c = cats.remove(from - n);
+    cats.insert(to - n, c);
     Some((order, cats))
+}
+
+/// A drop between the rows `prev` and `next` of the page (keys: a message is its place `0..n`, category `k`'s
+/// title is `n + k`, the Uncategorized title is `n + categories`). A message lands after `prev` in that row's
+/// category (right after a title: first in that category); a category (dropped with its messages) lands before the
+/// category of `next`, or last. Returns the new order and the dropped row's new place; None when nothing changes.
+pub fn landed(
+    order: Vec<(String, String)>,
+    cats: Vec<String>,
+    from: usize,
+    prev: Option<usize>,
+    next: Option<usize>,
+) -> Option<(Order, usize)> {
+    let n = order.len();
+    let seq = |cats: &[String], c: &str| cats.iter().position(|x| x == c).unwrap_or(cats.len());
+    if from >= n {
+        // A category: before the one that follows it on the page, else last.
+        let k = from - n;
+        let mut moved = cats.clone();
+        let c = moved.remove(k);
+        let at = next
+            .filter(|q| (n..n + cats.len()).contains(q))
+            .map_or(moved.len(), |q| if q - n > k { q - n - 1 } else { q - n });
+        moved.insert(at, c);
+        return (moved != cats).then_some(((order, moved), n + at));
+    }
+    let mut rest = order.clone();
+    let m = rest.remove(from);
+    let (cat, at) = match prev {
+        Some(p) if p < n => {
+            let p = if p > from { p - 1 } else { p };
+            (rest[p].1.clone(), p + 1)
+        }
+        Some(p) => {
+            let c = cats.get(p - n).cloned().unwrap_or_default();
+            let at = rest.iter().position(|o| o.1 == c).unwrap_or(rest.len());
+            (c, at)
+        }
+        None => (String::new(), 0),
+    };
+    rest.insert(at, (m.0.clone(), cat));
+    // Keep the list grouped as the page shows it (an empty category had no place yet).
+    rest.sort_by_key(|o| seq(&cats, &o.1));
+    let to = rest.iter().position(|o| o.0 == m.0)?;
+    (rest != order).then_some(((rest, cats), to))
 }
 
 /// An arrow key on message `from`: one place up or down inside its category; past the edge it goes
@@ -111,6 +136,24 @@ pub fn step(
     Some((order, cats))
 }
 
+/// What moved a row: an arrow key (down), a category title to another's place, or a drop between two rows.
+#[derive(Clone, Copy)]
+enum How {
+    Key(bool),
+    Cat,
+    Drop(Option<usize>, Option<usize>),
+}
+
+/// The row under a mouse press (a finger scrolls instead of dragging, and a press on a field or the arrow-key target
+/// text is left alone).
+fn mouse_row(e: &web_sys::PointerEvent) -> Option<web_sys::HtmlElement> {
+    use wasm_bindgen::JsCast;
+    if e.pointer_type() != "mouse" || e.button() != 0 {
+        return None;
+    }
+    e.current_target()?.dyn_into().ok()
+}
+
 /// The grouped list. `row` draws one message row; `changed` reloads the page's lists.
 #[component]
 pub fn Grouped(
@@ -123,13 +166,11 @@ pub fn Grouped(
     msg: Msg,
 ) -> impl IntoView {
     let opened = RwSignal::new(HashSet::<String>::new());
-    let drag = RwSignal::new(None::<usize>);
-    let over = RwSignal::new(None::<usize>);
     // What a screen reader hears after a move.
     let said = RwSignal::new(String::new());
     let base = move || format!("/api/guilds/{}/message-categories", guild.get_value());
-    // `key`: an arrow key on a message (Some(down)), else a drop of `from` on `to`.
-    let go = move |from: usize, to: usize, key: Option<bool>| {
+    // An arrow key on a message, a category moved to another's place, or a drop between two rows.
+    let go = move |from: usize, to: usize, how: How| {
         let ids = cats.with_untracked(|c| {
             c.iter()
                 .map(|x| x["id"].as_str().unwrap_or("").to_string())
@@ -138,9 +179,13 @@ pub fn Grouped(
         let order = rows.with_untracked(|r| cats.with_untracked(|c| flat(r, c)));
         let n = order.len();
         let who = order.get(from).map(|m| m.0.clone());
-        let new = match key {
-            Some(down) => step(order, ids, from, down),
-            None => moved(order, ids, (from, to)),
+        let (new, to) = match how {
+            How::Key(down) => (step(order, ids, from, down), to),
+            How::Cat => (moved(order, ids, (from, to)), to),
+            How::Drop(p, q) => match landed(order, ids, from, p, q) {
+                Some((new, to)) => (Some(new), to),
+                None => return,
+            },
         };
         let Some((order, ids)) = new else { return };
         let new_i = match &who {
@@ -229,7 +274,9 @@ pub fn Grouped(
             }
         });
     };
-    let place = move |(from, to): (usize, usize)| go(from, to, None);
+    let sorter = Sorter::new(Callback::new(move |l: crate::sortplan::Landing| {
+        go(l.from, l.from, How::Drop(l.prev, l.next))
+    }));
     let rename = move |id: String, name: String| {
         ask(
             Ask::new("Rename category").yes("Rename").input(name),
@@ -265,7 +312,6 @@ pub fn Grouped(
             },
         );
     };
-    let drag_ok = !crate::channels::coarse_pointer();
     // Outside the redrawn part, so a screen reader hears each move.
     let list = move || {
         let needle = q.get().trim().to_lowercase();
@@ -288,19 +334,16 @@ pub fn Grouped(
         };
         let line = move |i: usize, m: Value| {
             view! {
-                <div class="msort" data-i=i.to_string() draggable=if drag_ok { "true" } else { "false" }
-                    class:moving=move || drag.get() == Some(i)
-                    class:above=move || over.get() == Some(i) && drag.get().is_some_and(|d| d > i)
-                    class:below=move || over.get() == Some(i) && drag.get().is_some_and(|d| d < i)
-                    on:dragstart=move |e| { if let Some(dt) = e.data_transfer() { let _ = dt.set_data("text/plain", ""); } drag.set(Some(i)) }
-                    on:dragover=move |e| { if drag.get_untracked().is_some() { e.prevent_default(); over.set(Some(i)) } }
-                    on:dragend=move |_| { drag.set(None); over.set(None) }
-                    on:drop=move |e| { e.prevent_default(); if let Some(d) = drag.get_untracked() { place((d, i)) } drag.set(None); over.set(None) }
+                <div class="msort" data-i=i.to_string()
+                    on:pointerdown=move |e| { if let Some(r) = mouse_row(&e) { sorter.down(&e, &r, 6) } }
+                    on:pointermove=move |e| sorter.moved(&e)
+                    on:pointerup=move |_| sorter.up()
+                    on:pointercancel=move |_| sorter.cancel()
                     on:keydown=move |e| {
                         if e.target() != e.current_target() { return; }
                         let down = match e.key().as_str() { "ArrowUp" => false, "ArrowDown" => true, _ => return };
                         e.prevent_default();
-                        go(i, i, Some(down));
+                        go(i, i, How::Key(down));
                     }
                     tabindex="0" aria-describedby="msort-hint">
                     {row.run(m)}
@@ -314,7 +357,7 @@ pub fn Grouped(
             .collect();
         if cs.is_empty() {
             // No categories yet: the plain list, still sortable.
-            return view! { <div class="mlist msorted">{shown.into_iter().map(|(i, m)| line(i, m)).collect_view()}</div> }.into_any();
+            return view! { <div class="mlist msorted" data-sort>{shown.into_iter().map(|(i, m)| line(i, m)).collect_view()}</div> }.into_any();
         }
         let searching = !needle.is_empty();
         let ncats = cs.len();
@@ -344,23 +387,19 @@ pub fn Grouped(
             let (id2, name2, id3, name3) = (id.clone(), name.clone(), id.clone(), name.clone());
             Some(view! {
                 <div class="hubarea mcat">
-                    <div class="mcathead" data-i=head_i.map(|h| h.to_string())
-                        draggable=if drag_ok && head_i.is_some() { "true" } else { "false" }
-                        class:moving=move || head_i.is_some() && drag.get() == head_i
-                        class:target=move || head_i.is_some() && over.get() == head_i && drag.get().is_some_and(|d| d < n)
-                        class:above=move || head_i.is_some() && over.get() == head_i && drag.get().is_some_and(|d| d >= n && Some(d) > head_i)
-                        class:below=move || head_i.is_some() && over.get() == head_i && drag.get().is_some_and(|d| d >= n && Some(d) < head_i)
-                        on:dragstart=move |e| if let Some(h) = head_i { if let Some(dt) = e.data_transfer() { let _ = dt.set_data("text/plain", ""); } drag.set(Some(h)) }
-                        on:dragover=move |e| if let (Some(h), true) = (head_i, drag.get_untracked().is_some()) { e.prevent_default(); over.set(Some(h)) }
-                        on:dragend=move |_| { drag.set(None); over.set(None) }
-                        on:drop=move |e| { e.prevent_default(); if let (Some(d), Some(h)) = (drag.get_untracked(), head_i) { place((d, h)) } drag.set(None); over.set(None) }>
+                    <div class="mcathead" data-i=head_i.unwrap_or(n + ncats).to_string()
+                        data-b=move || head_i.map(|_| if open() { count } else { 0 }.to_string())
+                        on:pointerdown=move |e| { if let (Some(r), Some(_)) = (mouse_row(&e), head_i) { sorter.down(&e, &r, 6) } }
+                        on:pointermove=move |e| sorter.moved(&e)
+                        on:pointerup=move |_| sorter.up()
+                        on:pointercancel=move |_| sorter.cancel()>
                         <HubRow label=name n=count open=Signal::derive(open)
                             flip=Callback::new(move |_| opened.update(|o| if !o.remove(&key2) { o.insert(key2.clone()); }))
                             attr:aria-describedby=head_i.map(|_| "msort-hint")
                             on:keydown=move |e: web_sys::KeyboardEvent| if let Some(h) = head_i {
                                 let to = match e.key().as_str() { "ArrowUp" if h > n => h - 1, "ArrowDown" if h + 1 < n + ncats => h + 1, _ => return };
                                 e.prevent_default();
-                                place((h, to));
+                                go(h, to, How::Cat);
                             } />
                         // Rename and Delete sit on the open row, left of the count, like the actions on a message row.
                         <Show when=open>
@@ -379,7 +418,7 @@ pub fn Grouped(
                 </div>
             })
         }).collect_view();
-        view! { {body} }.into_any()
+        view! { <div data-sort>{body}</div> }.into_any()
     };
     view! { <p class="sr" id="msort-hint">"Use the up and down arrow keys to move the focused message or category."</p><p class="sr" aria-live="polite">{move || said.get()}</p>{list} }
 }
@@ -435,7 +474,7 @@ pub fn tools(
 
 #[cfg(test)]
 mod tests {
-    use super::{moved, step};
+    use super::{landed, moved, step};
 
     fn o(v: &[(&str, &str)]) -> Vec<(String, String)> {
         v.iter()
@@ -447,23 +486,33 @@ mod tests {
     fn a_drop_moves_rows_and_categories() {
         let order = o(&[("1", "a"), ("2", "a"), ("3", "")]);
         let cats = vec!["a".to_string(), "b".to_string()];
-        // Down onto an Uncategorized row: it lands there and leaves its category.
-        let (r, _) = moved(order.clone(), cats.clone(), (0, 2)).unwrap();
-        assert_eq!(r, o(&[("2", "a"), ("3", ""), ("1", "")]));
+        // Keys: messages 0..3, title a = 3, title b = 4, Uncategorized title = 5.
+        // After message 2 (Uncategorized): it lands there and leaves its category.
+        let ((r, _), to) = landed(order.clone(), cats.clone(), 0, Some(2), None).unwrap();
+        assert_eq!((r, to), (o(&[("2", "a"), ("3", ""), ("1", "")]), 2));
         // Down one inside its category: it stays there.
-        let (r, _) = moved(order.clone(), cats.clone(), (0, 1)).unwrap();
+        let ((r, _), _) = landed(order.clone(), cats.clone(), 0, Some(1), Some(5)).unwrap();
         assert_eq!(r, o(&[("2", "a"), ("1", "a"), ("3", "")]));
-        // Up onto the last row of a: it joins a.
-        let (r, _) = moved(order.clone(), cats.clone(), (2, 1)).unwrap();
-        assert_eq!(r, o(&[("1", "a"), ("3", "a"), ("2", "a")]));
-        // Onto category b's title (place 3 + 1): it goes to the end of b.
-        let (r, _) = moved(order.clone(), cats.clone(), (2, 4)).unwrap();
+        // Up, right after the title of category a: first in a.
+        let ((r, _), to) = landed(order.clone(), cats.clone(), 2, Some(3), Some(0)).unwrap();
+        assert_eq!((r, to), (o(&[("3", "a"), ("1", "a"), ("2", "a")]), 0));
+        // After the title of the empty category b: it goes to b.
+        let ((r, _), _) = landed(order.clone(), cats.clone(), 2, Some(4), Some(5)).unwrap();
         assert_eq!(r.last().unwrap(), &("3".to_string(), "b".to_string()));
-        // A title onto a title: the categories swap.
+        // Between message 1 and the title of b: last in a, even though b follows.
+        let ((r, _), _) = landed(order.clone(), cats.clone(), 2, Some(1), Some(4)).unwrap();
+        assert_eq!(r, o(&[("1", "a"), ("2", "a"), ("3", "a")]));
+        // A title before the title of b is no move; before the title of a, or last, it is.
+        assert!(landed(order.clone(), cats.clone(), 3, Some(1), Some(4)).is_none());
+        let ((_, c), to) = landed(order.clone(), cats.clone(), 4, Some(1), Some(3)).unwrap();
+        assert_eq!((c, to), (vec!["b".to_string(), "a".to_string()], 3));
+        let ((_, c), _) = landed(order.clone(), cats.clone(), 3, Some(5), None).unwrap();
+        assert_eq!(c, ["b", "a"]);
+        // A title with the arrow keys: a swap.
         let (_, c) = moved(order.clone(), cats.clone(), (4, 3)).unwrap();
         assert_eq!(c, ["b", "a"]);
         assert!(moved(order.clone(), cats.clone(), (3, 0)).is_none());
-        assert!(moved(order, cats, (1, 1)).is_none());
+        assert!(moved(order, cats, (3, 3)).is_none());
     }
 
     #[test]

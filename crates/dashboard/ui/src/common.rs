@@ -1,3 +1,4 @@
+use crate::sortplan::{plan, Geo, Landing, Plan};
 use gloo_net::http::Request;
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
@@ -763,64 +764,64 @@ pub fn PageTabs(
     // The row stays while its tabs switch (main.rs router); a row built new puts its underline in place with no motion.
     let at = StoredValue::new(None::<(f64, f64)>);
     let go = move |fade: bool| {
-            use wasm_bindgen::JsCast;
-            let Some(row) = row.try_get_untracked().flatten() else {
-                return;
-            };
-            let row: &web_sys::HtmlElement = row.unchecked_ref();
-            let Ok(Some(on)) = row.query_selector(".on") else {
-                let _ = row.remove_attribute("data-slide");
-                return;
-            };
-            let on: web_sys::HtmlElement = on.unchecked_into();
-            // The line is as wide as the tab's text, not its padding.
-            let pad = |side: &str| {
-                web_sys::window()
-                    .and_then(|win| win.get_computed_style(&on).ok().flatten())
-                    .and_then(|cs| cs.get_property_value(side).ok())
-                    .and_then(|v| v.trim_end_matches("px").parse::<f64>().ok())
-                    .unwrap_or(0.0)
-            };
-            let (pl, pr) = (pad("padding-left"), pad("padding-right"));
-            let x = f64::from(on.offset_left()) + pl;
-            let w = (f64::from(on.offset_width()) - pl - pr).max(1.0);
-            // A row of many tabs scrolls on a phone: the open tab comes into view.
-            let (seen, left) = (f64::from(row.client_width()), f64::from(row.scroll_left()));
-            if x < left || x + w > left + seen {
-                row.set_scroll_left((x - (seen - w) / 2.0).max(0.0) as i32);
-            }
-            let Some(from) = at.try_update_value(|a| a.replace((x, w))) else {
-                return;
-            };
-            let first = from.is_none();
-            let st = row.style();
-            if first {
-                let _ = row.set_attribute("data-still", "");
-            }
-            if let Some((fx, fw)) = from {
-                let _ = st.set_property("--tx", &format!("{fx}px"));
-                let _ = st.set_property("--tw", &fw.to_string());
-                let _ = row.offset_width(); // the old place is drawn once, then the new one slides in
-            }
-            let _ = st.set_property("--tx", &format!("{x}px"));
-            let _ = st.set_property("--tw", &w.to_string());
-            let _ = row.set_attribute("data-slide", "");
-            if first {
-                let _ = row.offset_width();
-                let _ = row.remove_attribute("data-still");
-            }
-            if fade && !first && from != Some((x, w)) {
-                let mut next = row.next_element_sibling();
-                let flip = TAB_FADE.with(|f| f.replace(!f.get()));
-                while let Some(el) = next {
-                    let c = el.class_list();
-                    let _ = c.remove_2("tf-a", "tf-b");
-                    let _ = row.offset_width();
-                    let _ = c.add_1(if flip { "tf-a" } else { "tf-b" });
-                    next = el.next_element_sibling();
-                }
-            }
+        use wasm_bindgen::JsCast;
+        let Some(row) = row.try_get_untracked().flatten() else {
+            return;
         };
+        let row: &web_sys::HtmlElement = row.unchecked_ref();
+        let Ok(Some(on)) = row.query_selector(".on") else {
+            let _ = row.remove_attribute("data-slide");
+            return;
+        };
+        let on: web_sys::HtmlElement = on.unchecked_into();
+        // The line is as wide as the tab's text, not its padding.
+        let pad = |side: &str| {
+            web_sys::window()
+                .and_then(|win| win.get_computed_style(&on).ok().flatten())
+                .and_then(|cs| cs.get_property_value(side).ok())
+                .and_then(|v| v.trim_end_matches("px").parse::<f64>().ok())
+                .unwrap_or(0.0)
+        };
+        let (pl, pr) = (pad("padding-left"), pad("padding-right"));
+        let x = f64::from(on.offset_left()) + pl;
+        let w = (f64::from(on.offset_width()) - pl - pr).max(1.0);
+        // A row of many tabs scrolls on a phone: the open tab comes into view.
+        let (seen, left) = (f64::from(row.client_width()), f64::from(row.scroll_left()));
+        if x < left || x + w > left + seen {
+            row.set_scroll_left((x - (seen - w) / 2.0).max(0.0) as i32);
+        }
+        let Some(from) = at.try_update_value(|a| a.replace((x, w))) else {
+            return;
+        };
+        let first = from.is_none();
+        let st = row.style();
+        if first {
+            let _ = row.set_attribute("data-still", "");
+        }
+        if let Some((fx, fw)) = from {
+            let _ = st.set_property("--tx", &format!("{fx}px"));
+            let _ = st.set_property("--tw", &fw.to_string());
+            let _ = row.offset_width(); // the old place is drawn once, then the new one slides in
+        }
+        let _ = st.set_property("--tx", &format!("{x}px"));
+        let _ = st.set_property("--tw", &w.to_string());
+        let _ = row.set_attribute("data-slide", "");
+        if first {
+            let _ = row.offset_width();
+            let _ = row.remove_attribute("data-still");
+        }
+        if fade && !first && from != Some((x, w)) {
+            let mut next = row.next_element_sibling();
+            let flip = TAB_FADE.with(|f| f.replace(!f.get()));
+            while let Some(el) = next {
+                let c = el.class_list();
+                let _ = c.remove_2("tf-a", "tf-b");
+                let _ = row.offset_width();
+                let _ = c.add_1(if flip { "tf-a" } else { "tf-b" });
+                next = el.next_element_sibling();
+            }
+        }
+    };
 
     Effect::new(move |_| {
         active.track();
@@ -1469,302 +1470,331 @@ pub fn HubRow(
     </button> }
 }
 
-/// While a row is dragged, the page scrolls when the pointer is within 64 px of the top or bottom edge, faster the
-/// closer it is. `apply` puts the row under the pointer again after each step. It stops when the drag ends.
-fn autoscroll<F: Fn(i32) + Copy + 'static, S: 'static>(
-    st: StoredValue<Option<S>, LocalStorage>,
-    last_y: StoredValue<i32, LocalStorage>,
-    scrolling: StoredValue<bool, LocalStorage>,
-    apply: F,
-) {
-    request_animation_frame(move || {
-        if scrolling.is_disposed() { return }
-        let y = last_y.get_value();
-        let h = window().inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let depth = if f64::from(y) < 64.0 { (64.0 - f64::from(y)) / 64.0 } else if f64::from(y) > h - 64.0 { -(f64::from(y) - (h - 64.0)) / 64.0 } else { 0.0 };
-        if st.with_value(Option::is_none) || depth == 0.0 {
-            scrolling.set_value(false);
-            return;
-        }
-        window().scroll_by_with_x_and_y(0.0, -(2.0 + 14.0 * depth.abs().min(1.0)) * depth.signum());
-        apply(y);
-        autoscroll(st, last_y, scrolling, apply);
-    });
+/// What a drag keeps while a row is held: the pointer's start (y and page scroll), the rows of the list as they stood
+/// then, which of them is held (`d`, with `u` rows after it that move along) and what the others do now.
+struct Run {
+    y0: i32,
+    s0: f64,
+    els: Vec<web_sys::HtmlElement>,
+    geo: Vec<Geo>,
+    d: usize,
+    u: usize,
+    pitch: f64,
+    plan: Option<Plan>,
+    lifted: bool,
+    /// How far (px) the pointer must move before the row lifts, so a click on a row that holds buttons still clicks.
+    slop: i32,
 }
 
-/// The three grey lines on a sortable row (design rule "Sortable list"). Mouse, finger and pen drag from these lines:
-/// the row itself follows the pointer, lifted above the others, the orange line shows where it lands, and on release
-/// it glides into that place before the order changes. A row is the `[data-i]` ancestor of the lines.
-#[component]
-pub fn Grip(
-    i: usize,
-    drag: RwSignal<Option<usize>>,
-    over: RwSignal<Option<usize>>,
-    #[prop(into)] drop: Callback<(usize, usize)>,
-) -> impl IntoView {
-    use wasm_bindgen::JsCast;
-    // The pointer's start (y and page scroll), the row and all rows of its list as they stood then
-    // (index, element, top, height), and the place the others have made room for.
-    type Sib = (usize, web_sys::HtmlElement, f64, f64);
-    let st = StoredValue::new_local(None::<(web_sys::HtmlElement, i32, f64, Vec<Sib>, Option<usize>)>);
-    let px = |dy: f64| format!("0 calc({dy}px / var(--z))");
-    // The row follows the pointer at height `y`; the rows between it and its place move aside.
-    let apply = move |y: i32| {
-        let Some((row, y0, s0)) = st.with_value(|v| v.as_ref().map(|x| (x.0.clone(), x.1, x.2))) else { return };
-        if drag.get_untracked() != Some(i) { drag.set(Some(i)) }
-        let dy = f64::from(y - y0) + window().scroll_y().unwrap_or(0.0) - s0;
-        // The row stays inside its list: past the ends it would make the page longer and the scroll would not stop.
-        let dy = st.with_value(|v| v.as_ref().and_then(|(_, _, _, sibs, _)| {
-            let (top, h) = sibs.iter().find(|x| x.0 == i).map(|x| (x.2, x.3))?;
-            let first = sibs.iter().map(|x| x.2).fold(f64::MAX, f64::min);
-            let end = sibs.iter().map(|x| x.2 + x.3).fold(f64::MIN, f64::max);
-            Some(dy.clamp(first - top, end - top - h))
-        })).unwrap_or(dy);
-        let s = row.style();
-        let _ = s.set_property("translate", &px(dy));
-        let _ = s.set_property("pointer-events", "none");
-        let _ = s.set_property("position", "relative");
-        let _ = s.set_property("z-index", "5");
-        // The place is the row whose first position is nearest to the middle of the dragged row. It is read from the
-        // positions at the start, not from what is under the pointer, because the rows that make room move.
-        let to = st.with_value(|v| v.as_ref().and_then(|(_, _, _, sibs, _)| {
-            let h = sibs.iter().find(|x| x.0 == i)?.3;
-            let mid = sibs.iter().find(|x| x.0 == i)?.2 + dy + h / 2.0;
-            sibs.iter().min_by(|a, b| (a.2 + a.3 / 2.0 - mid).abs().total_cmp(&(b.2 + b.3 / 2.0 - mid).abs())).map(|x| x.0)
-        })).unwrap_or(i);
-        if over.get_untracked() != Some(to) { over.set(Some(to)) }
-        st.update_value(|v| if let Some((_, _, _, sibs, last)) = v {
-            if *last == Some(to) { return }
-            *last = Some(to);
-            let h = sibs.iter().find(|x| x.0 == i).map_or(0.0, |x| x.3);
-            let gap = if sibs.len() > 1 { sibs[1].2 - sibs[0].2 - sibs[0].3 } else { 0.0 };
-            for (k, el, ..) in sibs.iter().filter(|x| x.0 != i) {
-                let by = if to > i && *k > i && *k <= to { -(h + gap) } else if to < i && *k >= to && *k < i { h + gap } else { 0.0 };
-                let _ = el.style().set_property("transition", "translate 150ms var(--ease)");
-                let _ = el.style().set_property("translate", &px(by));
-            }
-        });
-    };
-    let last_y = StoredValue::new_local(0i32);
-    let scrolling = StoredValue::new_local(false);
-    let reset = move |row: &web_sys::HtmlElement, sibs: &[Sib]| {
-        for el in sibs.iter().map(|s| &s.1).chain([row]) {
-            for k in ["translate", "pointer-events", "position", "z-index", "transition"] {
-                let _ = el.style().remove_property(k);
+/// The drag of a sortable row (design rule "Sortable list"): the row follows the pointer, lifted above the others,
+/// the rows between it and its place move aside in 150 ms, an orange line shows where it lands, and on release it
+/// glides into that place before the order changes. One `Sorter` serves the rows of a page; only one is held at a
+/// time. A row is an element with `data-i` (its key); a root with `data-sort` makes the rows of nested lists
+/// count as one list, a row with `data-b="n"` carries the next `n` rows along, `data-nodrop` is never a place.
+#[derive(Clone, Copy)]
+pub struct Sorter {
+    st: StoredValue<Option<Run>, LocalStorage>,
+    last_y: StoredValue<i32, LocalStorage>,
+    scrolling: StoredValue<bool, LocalStorage>,
+    drop: Callback<Landing>,
+}
+
+impl Sorter {
+    pub fn new(drop: Callback<Landing>) -> Self {
+        Self {
+            st: StoredValue::new_local(None),
+            last_y: StoredValue::new_local(0),
+            scrolling: StoredValue::new_local(false),
+            drop,
+        }
+    }
+
+    /// The pointer went down on `row`; it lifts after the pointer moved `slop` px.
+    pub fn down(&self, e: &web_sys::PointerEvent, row: &web_sys::HtmlElement, slop: i32) {
+        use wasm_bindgen::JsCast;
+        let (root, sel) = match row.closest("[data-sort]").ok().flatten() {
+            Some(r) => (Some(r), "[data-i]"),
+            None => (row.parent_element(), ":scope > [data-i]"),
+        };
+        let Some(list) = root.and_then(|r| r.query_selector_all(sel).ok()) else {
+            return;
+        };
+        let (scroll, mut els, mut geo, mut parents) = (
+            window().scroll_y().unwrap_or(0.0),
+            Vec::new(),
+            Vec::new(),
+            Vec::<web_sys::Element>::new(),
+        );
+        for n in 0..list.length() {
+            let Some(el) = list
+                .item(n)
+                .and_then(|n| n.dyn_into::<web_sys::HtmlElement>().ok())
+            else {
+                continue;
+            };
+            let Some(k) = el.get_attribute("data-i").and_then(|v| v.parse().ok()) else {
+                continue;
+            };
+            let r = el.get_bounding_client_rect();
+            let parent = el.parent_element();
+            let parent = parents
+                .iter()
+                .position(|p| Some(p) == parent.as_ref())
+                .unwrap_or_else(|| {
+                    parents.extend(parent);
+                    parents.len() - 1
+                });
+            geo.push(Geo {
+                k,
+                top: r.top() + scroll,
+                h: r.height(),
+                block: el.get_attribute("data-b").and_then(|v| v.parse().ok()),
+                fixed: el.has_attribute("data-nodrop"),
+                parent,
+            });
+            els.push(el);
+        }
+        let Some(d) = els.iter().position(|x| x == row) else {
+            return;
+        };
+        let u = match geo[d].block {
+            Some(b) => b.min(els.len() - 1 - d),
+            None => 0,
+        };
+        // The room the row leaves: its height (with the rows it carries) and the gap after it, or before it if it is last.
+        let (first, last) = (
+            row.get_bounding_client_rect(),
+            els[d + u].get_bounding_client_rect(),
+        );
+        let gap = els[d + u]
+            .next_element_sibling()
+            .map(|s| s.get_bounding_client_rect().top() - last.bottom())
+            .or_else(|| {
+                row.previous_element_sibling()
+                    .map(|s| first.top() - s.get_bounding_client_rect().bottom())
+            })
+            .unwrap_or(0.0)
+            .max(0.0);
+        let pitch = last.bottom() - first.top() + gap;
+        self.st.set_value(Some(Run {
+            y0: e.client_y(),
+            s0: scroll,
+            els,
+            geo,
+            d,
+            u,
+            pitch,
+            plan: None,
+            lifted: false,
+            slop,
+        }));
+        self.scrolling.set_value(false);
+        if slop == 0 {
+            self.capture(e);
+        }
+    }
+
+    fn capture(&self, e: &web_sys::PointerEvent) {
+        use wasm_bindgen::JsCast;
+        if let Some(t) = e
+            .current_target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        {
+            let _ = t.set_pointer_capture(e.pointer_id());
+        }
+    }
+
+    pub fn moved(&self, e: &web_sys::PointerEvent) {
+        let Some((y0, lifted, slop)) = self
+            .st
+            .with_value(|r| r.as_ref().map(|r| (r.y0, r.lifted, r.slop)))
+        else {
+            return;
+        };
+        if !lifted && (e.client_y() - y0).abs() < slop {
+            return;
+        }
+        if !lifted {
+            // The row lifts where the pointer is now, so it does not jump by the slop.
+            self.st.update_value(|r| {
+                if let Some(r) = r {
+                    r.y0 = e.client_y();
+                    r.s0 = window().scroll_y().unwrap_or(0.0)
+                }
+            });
+            if slop > 0 {
+                self.capture(e);
             }
         }
-        drag.set(None);
-        over.set(None);
-    };
-    let finish = move || {
-        let Some((row, _, _, sibs, _)) = st.try_update_value(Option::take).flatten() else { return };
-        reset(&row, &sibs)
-    };
+        self.last_y.set_value(e.client_y());
+        self.apply(e.client_y());
+        // Near the top or bottom edge the page scrolls while the row is held.
+        if !self.scrolling.get_value() {
+            self.scrolling.set_value(true);
+            self.autoscroll();
+        }
+    }
+
+    /// The row follows the pointer at height `y`; the rows between it and its place move aside.
+    fn apply(&self, y: i32) {
+        self.st.update_value(|run| {
+            let Some(r) = run else { return };
+            r.lifted = true;
+            let (top, h) = (
+                r.geo[r.d].top,
+                r.geo[r.d + r.u].top + r.geo[r.d + r.u].h - r.geo[r.d].top,
+            );
+            let dy = f64::from(y - r.y0) + window().scroll_y().unwrap_or(0.0) - r.s0;
+            // The row stays inside its list: past the ends it would make the page longer and the scroll would not stop.
+            let first = r.geo.iter().map(|g| g.top).fold(f64::MAX, f64::min);
+            let end = r.geo.iter().map(|g| g.top + g.h).fold(f64::MIN, f64::max);
+            let dy = dy.clamp(first - top, (end - top - h).max(first - top));
+            for el in &r.els[r.d..=r.d + r.u] {
+                let s = el.style();
+                let _ = s.set_property("translate", &px(dy));
+                let _ = s.set_property("pointer-events", "none");
+                let _ = s.set_property("position", "relative");
+                let _ = s.set_property("z-index", "5");
+            }
+            let _ = r.els[r.d].class_list().add_1("moving");
+            // The place is read from the positions at the start, not from what is under the pointer, because the rows that make room move.
+            let Some(p) = plan(&r.geo, r.d, r.pitch, top + dy + h / 2.0) else {
+                return;
+            };
+            if r.plan
+                .as_ref()
+                .is_some_and(|o| o.landing == p.landing && o.stay == p.stay)
+            {
+                return;
+            }
+            // The line moves to the new place.
+            for el in &r.els {
+                let _ = el.class_list().remove_2("above", "below");
+            }
+            if let Some((i, below)) = p.line {
+                let _ = r.els[i]
+                    .class_list()
+                    .add_1(if below { "below" } else { "above" });
+            }
+            for (i, el) in r
+                .els
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i < r.d || *i > r.d + r.u)
+            {
+                let _ = el
+                    .style()
+                    .set_property("transition", "translate 150ms var(--ease)");
+                let _ = el.style().set_property("translate", &px(p.shift[i]));
+            }
+            r.plan = Some(p);
+        });
+    }
+
+    /// While a row is held the page scrolls when the pointer is within 64 px of the top or bottom edge, faster the
+    /// closer it is. It stops when the drag ends.
+    fn autoscroll(&self) {
+        let me = *self;
+        request_animation_frame(move || {
+            if me.scrolling.is_disposed() {
+                return;
+            }
+            let y = f64::from(me.last_y.get_value());
+            let h = window()
+                .inner_height()
+                .ok()
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let depth = if y < 64.0 {
+                (64.0 - y) / 64.0
+            } else if y > h - 64.0 {
+                -(y - (h - 64.0)) / 64.0
+            } else {
+                0.0
+            };
+            if me.st.with_value(Option::is_none) || depth == 0.0 {
+                me.scrolling.set_value(false);
+                return;
+            }
+            window()
+                .scroll_by_with_x_and_y(0.0, -(2.0 + 14.0 * depth.abs().min(1.0)) * depth.signum());
+            me.apply(me.last_y.get_value());
+            me.autoscroll();
+        });
+    }
+
+    fn reset(run: &Run) {
+        for el in &run.els {
+            for k in [
+                "translate",
+                "pointer-events",
+                "position",
+                "z-index",
+                "transition",
+            ] {
+                let _ = el.style().remove_property(k);
+            }
+            let _ = el.class_list().remove_3("moving", "above", "below");
+        }
+    }
+
+    /// Let go: the row glides to the place that was made room for, then the order changes (no jump).
+    pub fn up(&self) {
+        let Some(run) = self.st.try_update_value(Option::take).flatten() else {
+            return;
+        };
+        if !run.lifted {
+            return;
+        }
+        let moved = run.plan.as_ref().filter(|p| !p.stay).cloned();
+        let slot = moved.as_ref().map_or(0.0, |p| p.top - run.geo[run.d].top);
+        for el in &run.els[run.d..=run.d + run.u] {
+            let _ = el
+                .style()
+                .set_property("transition", "translate 150ms var(--ease)");
+            let _ = el.style().set_property("translate", &px(slot));
+        }
+        let drop = self.drop;
+        set_timeout(
+            move || {
+                Self::reset(&run);
+                if let Some(p) = moved {
+                    drop.run(p.landing)
+                }
+            },
+            Duration::from_millis(150),
+        );
+    }
+
+    pub fn cancel(&self) {
+        if let Some(run) = self.st.try_update_value(Option::take).flatten() {
+            Self::reset(&run);
+        }
+    }
+}
+
+fn px(dy: f64) -> String {
+    format!("0 calc({dy}px / var(--z))")
+}
+
+/// The three grey lines on a sortable row. Mouse, finger and pen drag from these lines (see `Sorter`). A row is the
+/// `[data-i]` ancestor of the lines.
+#[component]
+pub fn Grip(sorter: Sorter) -> impl IntoView {
+    use wasm_bindgen::JsCast;
     view! { <span class="grip touch-grip" aria-hidden="true" title="Drag to move"
     // No native drag from the lines: the row is moved by the pointer events below.
     on:mousedown=|e| e.prevent_default()
     on:pointerdown=move |e| {
         if e.pointer_type() == "mouse" && e.button() != 0 { return }
         e.prevent_default();
-        let Some(grip) = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else { return };
-        let Some(row) = grip.closest("[data-i]").ok().flatten().and_then(|r| r.dyn_into::<web_sys::HtmlElement>().ok()) else { return };
-        let _ = grip.set_pointer_capture(e.pointer_id());
-        let mut sibs = Vec::new();
-        if let Some(list) = row.parent_element().and_then(|p| p.query_selector_all(":scope > [data-i]").ok()) {
-            for n in 0..list.length() {
-                if let Some(el) = list.item(n).and_then(|n| n.dyn_into::<web_sys::HtmlElement>().ok()) {
-                    let r = el.get_bounding_client_rect();
-                    if let Some(k) = el.get_attribute("data-i").and_then(|v| v.parse().ok()) { sibs.push((k, el, r.top(), r.height())) }
-                }
-            }
-        }
-        st.set_value(Some((row, e.client_y(), window().scroll_y().unwrap_or(0.0), sibs, None)));
+        let row = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).and_then(|g| g.closest("[data-i]").ok().flatten()).and_then(|r| r.dyn_into::<web_sys::HtmlElement>().ok());
+        if let Some(row) = row { sorter.down(&e, &row, 0) }
     }
-    // The row lifts on the first move, so a plain tap does not flash it.
-    on:pointermove=move |e| {
-        if st.with_value(Option::is_none) { return }
-        last_y.set_value(e.client_y());
-        apply(e.client_y());
-        // Near the top or bottom edge the page scrolls while the row is held.
-        if !scrolling.get_value() { scrolling.set_value(true); autoscroll(st, last_y, scrolling, apply) }
-    }
-    on:pointerup=move |_| {
-        let Some((row, _, _, sibs, _)) = st.get_value() else { return };
-        let to = over.get_untracked().filter(|_| drag.get_untracked() == Some(i));
-        // Glide to the place that was made room for, then change the order: no jump.
-        let place = |k: usize| sibs.iter().find(|x| x.0 == k).map(|x| (x.2, x.3));
-        let (top, h) = place(i).unwrap_or((0.0, 0.0));
-        let slot = to.filter(|t| *t != i).and_then(|t| place(t).map(|(tt, th)| if t > i { tt + th - h } else { tt }));
-        let _ = row.style().set_property("transition", "translate 150ms var(--ease)");
-        let _ = row.style().set_property("translate", &px(slot.map_or(0.0, |s| s - top)));
-        let moved = to.filter(|_| slot.is_some());
-        st.set_value(None);
-        set_timeout(move || {
-            reset(&row, &sibs);
-            if let Some(t) = moved { drop.run((i, t)) }
-        }, Duration::from_millis(150));
-    }
-    on:pointercancel=move |_| finish()>
+    on:pointermove=move |e| sorter.moved(&e)
+    on:pointerup=move |_| sorter.up()
+    on:pointercancel=move |_| sorter.cancel()>
     {crate::icons::icon("menu")}</span> }
-}
-
-/// Finger drag on a row that is already selected (owner decision 2026-11-21): a tap selects, then a press held
-/// still on the selected row lifts it and the finger slides it to its place. A finger that moves first
-/// scrolls the page, so scrolling never moves a row. A mouse keeps the native drag on the row.
-/// Every place a row can go carries `data-drop`; `over` and `drop` get that value (None: nowhere).
-#[derive(Clone, Copy)]
-pub struct HoldDrag {
-    timer: StoredValue<Option<TimeoutHandle>>,
-    row: StoredValue<Option<web_sys::HtmlElement>, LocalStorage>,
-    /// Where the finger went down: x, y and the page's scroll then.
-    from: StoredValue<(i32, i32, f64)>,
-    lifted: StoredValue<bool>,
-}
-
-impl HoldDrag {
-    const HOLD: Duration = Duration::from_millis(400);
-    /// How far (px) a finger may wander during the hold before it counts as a scroll.
-    const SLOP: i32 = 10;
-
-    pub fn new() -> Self {
-        Self {
-            timer: StoredValue::new(None),
-            row: StoredValue::new_local(None),
-            from: StoredValue::new((0, 0, 0.0)),
-            lifted: StoredValue::new(false),
-        }
-    }
-
-    pub fn start(&self, e: &web_sys::TouchEvent, selected: bool, lift: impl Fn() + 'static) {
-        // A touch outlives the page it started on: its row's handlers still run after a page change.
-        if self.lifted.is_disposed() {
-            return;
-        }
-        self.stop();
-        let Some(t) = e
-            .touches()
-            .get(0)
-            .filter(|_| selected && e.touches().length() == 1)
-        else {
-            return;
-        };
-        self.from.set_value((
-            t.client_x(),
-            t.client_y(),
-            window().scroll_y().unwrap_or(0.0),
-        ));
-        self.row.set_value(
-            e.current_target()
-                .and_then(|t| wasm_bindgen::JsCast::dyn_into(t).ok()),
-        );
-        let lifted = self.lifted;
-        self.timer.set_value(
-            set_timeout_with_handle(
-                move || {
-                    if !lifted.is_disposed() {
-                        lifted.set_value(true);
-                        lift()
-                    }
-                },
-                Self::HOLD,
-            )
-            .ok(),
-        );
-    }
-
-    pub fn moved(&self, e: &web_sys::TouchEvent, over: impl Fn(Option<String>)) {
-        if self.lifted.is_disposed() {
-            return;
-        }
-        let Some(t) = e.touches().get(0) else { return };
-        let (x, y) = (t.client_x(), t.client_y());
-        if !self.lifted.get_value() {
-            let (x0, y0, _) = self.from.get_value();
-            if (x - x0).abs() > Self::SLOP || (y - y0).abs() > Self::SLOP {
-                self.stop()
-            }
-            return;
-        }
-        // A lifted row: the finger moves the row, not the page; near the top or bottom edge the page scrolls.
-        e.prevent_default();
-        // The row follows the finger (zoomed px, see --z in style.css) and lets the place under it be found.
-        self.style(&[
-            (
-                "translate",
-                &format!("0 calc({}px / var(--z))", {
-                    let (_, y0, s0) = self.from.get_value();
-                    f64::from(y - y0) + window().scroll_y().unwrap_or(0.0) - s0
-                }),
-            ),
-            ("pointer-events", "none"),
-            ("position", "relative"),
-            ("z-index", "5"),
-        ]);
-        let h = window()
-            .inner_height()
-            .ok()
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0) as i32;
-        if y < 64 {
-            window().scroll_by_with_x_and_y(0.0, -12.0)
-        } else if y > h - 64 {
-            window().scroll_by_with_x_and_y(0.0, 12.0)
-        }
-        over(drop_at(x, y));
-    }
-
-    /// Returns true when a lifted row was let go (the page then gets no click from this touch).
-    pub fn end(&self, e: &web_sys::TouchEvent, drop: impl FnOnce(Option<String>)) -> bool {
-        if self.lifted.is_disposed() {
-            return false;
-        }
-        let lifted = self.lifted.get_value();
-        self.stop();
-        if lifted {
-            e.prevent_default();
-            drop(
-                e.changed_touches()
-                    .get(0)
-                    .and_then(|t| drop_at(t.client_x(), t.client_y())),
-            );
-        }
-        lifted
-    }
-
-    pub fn stop(&self) {
-        if self.lifted.is_disposed() {
-            return;
-        }
-        if let Some(h) = self.timer.try_update_value(Option::take).flatten() {
-            h.clear()
-        }
-        self.lifted.set_value(false);
-        self.style(&[
-            ("translate", ""),
-            ("pointer-events", ""),
-            ("position", ""),
-            ("z-index", ""),
-        ]);
-    }
-
-    fn style(&self, props: &[(&str, &str)]) {
-        self.row.with_value(|r| {
-            if let Some(r) = r {
-                for (k, v) in props {
-                    let _ = r.style().set_property(k, v);
-                }
-            }
-        });
-    }
-}
-
-/// The `data-drop` place under a finger.
-fn drop_at(x: i32, y: i32) -> Option<String> {
-    document()
-        .element_from_point(x as f32, y as f32)?
-        .closest("[data-drop]")
-        .ok()??
-        .get_attribute("data-drop")
 }
 
 /// Where the settings cards grid splits: the first `k` cards make the left column, the rest the right one,
