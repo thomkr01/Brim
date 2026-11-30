@@ -46,6 +46,21 @@ fs.mkdirSync(out, { recursive: true });
   // "#/" links was met by the header's links alone, before the sidebar had rendered.
   await page.waitForFunction(() => [...document.querySelectorAll('a[href^="#/"]')].some((a) => /^#\/\d+\/module\//.test(a.getAttribute('href'))), null, { timeout: 15000 });
 
+  // The orange line is as wide as the open tab's content (its text, and icon), not its padding: its left and right match within 1.5 px (ui/PITFALLS.md, "The tab line was wider than the text").
+  const lineOff = () => page.evaluate(() => {
+    for (const row of document.querySelectorAll('main .tabs[data-slide]')) {
+      const on = row.querySelector(':scope > .on');
+      if (!on) continue;
+      const r = document.createRange();
+      r.selectNodeContents(on);
+      const t = r.getBoundingClientRect(), b = row.getBoundingClientRect();
+      const k = b.width / row.offsetWidth || 1; // the screen scale
+      const left = (t.left - b.left) / k + row.scrollLeft - row.clientLeft, width = t.width / k;
+      const tx = parseFloat(row.style.getPropertyValue('--tx')), tw = parseFloat(row.style.getPropertyValue('--tw'));
+      if (Math.abs(tx - left) > 1.5 || Math.abs(tx + tw - (left + width)) > 1.5) return `tab line of "${on.textContent.trim()}" is ${tx}..${tx + tw}, the text is ${left.toFixed(1)}..${(left + width).toFixed(1)}`;
+    }
+    return '';
+  });
   const pageLinks = async () => [...new Set(await page.$$eval('a[href^="#/"]', (as) => as.map((a) => a.getAttribute('href'))))].filter((h) => /^#\/\d+\//.test(h));
   const failed = [];
   const links = await pageLinks();
@@ -83,6 +98,8 @@ fs.mkdirSync(out, { recursive: true });
       return '';
     });
     if (badTab) failed.push(`${h}: ${badTab}`);
+    const offTab = await lineOff();
+    if (offTab) failed.push(`${h}: ${offTab}`);
     if (errors.length || text.length < 40) failed.push(`${h}: ${errors.join(' | ') || 'blank page'}`);
     // A ">" in an unbraced view! attribute ends the tag, and the rest of the code shows up as page text.
     if (/move \||on:\w+=/i.test(text)) failed.push(`${h}: source code shown as text`);
@@ -615,6 +632,8 @@ fs.mkdirSync(out, { recursive: true });
     await page.locator('main .tabs > a', { hasText: tab }).first().click({ timeout: 5000 }).catch(() => failed.push(`route tabs: no ${tab} tab on ${from}`));
     await page.waitForFunction((t) => [...document.querySelectorAll('main .tabs > .on')].some((e) => e.textContent.trim() === t), tab, { timeout: 5000 }).catch(() => failed.push(`route tabs: ${tab} did not open on ${from}`));
     const { faults } = await page.evaluate(() => window.__mon.stop(900));
+    const offTab = await lineOff();
+    if (offTab) failed.push(`route tabs: ${from} -> ${tab}: ${offTab}`);
     if (faults.length) failed.push(`route tabs: ${from} -> ${tab} jumped: ${JSON.stringify(faults)}`);
     if (!(await page.locator('main .tabs[data-kept]').count())) failed.push(`route tabs: ${from} built its tab row again on a tab click`);
   }
