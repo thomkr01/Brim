@@ -183,11 +183,11 @@ On the owner's server (the Update button does not change `.env` or `docker-compo
 
 ```bash
 sudo mkdir -p /etc/brim-count && printf '%s\n' '<the host key>' | sudo tee /etc/brim-count/host.key >/dev/null && sudo chmod 600 /etc/brim-count/host.key
-cd ~/brim && printf '\nCOUNT_OWNER_KEY=%s\n' '<the owner key>' >> .env
+cd ~/brim && sed -i '/^COUNT_OWNER_KEY=/d' .env && printf '\nCOUNT_OWNER_KEY=%s\n' '<the owner key>' >> .env
 git pull && docker compose pull && docker compose up -d && docker image prune -f
 ```
 
-Every copy on that server reads `/etc/brim-count/host.key` and is verified. Only the copy with `COUNT_OWNER_KEY` shows the one count and the list of copies (Bot statistics, tabs Verified copies, Other copies and Sharing). On any other machine `/etc/brim-count` is an empty folder that Docker makes, and the copy sends as an other copy. Keep the host key secret: anyone with it can send as a verified copy. If it leaks, make a new one and replace it in both places.
+Every copy on that server reads `/etc/brim-count/host.key` and is verified. Only the copy with `COUNT_OWNER_KEY` shows the one count and the list of copies (Bot statistics, tabs Verified copies, Other copies and Sharing). On any other machine `/etc/brim-count` is an empty folder that Docker makes, and the copy sends as an other copy. The bot reads the key as root with no extra rights, so a root-owned file with mode 600 works. A key file it cannot read gives the warning "the host key cannot be read" in the bot log, and the copy sends as an other copy. The commands are safe to run again: they replace the key file and the `COUNT_OWNER_KEY` line. Keep the host key secret: anyone with it can send as a verified copy. If it leaks, make a new one and replace it in both places.
 
 Tests of the Worker: `cd tools/count-worker && npm ci && npm test`.
 

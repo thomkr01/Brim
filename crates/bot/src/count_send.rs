@@ -59,10 +59,15 @@ pub async fn send(pool: &PgPool, url: &str) -> anyhow::Result<()> {
     let version = std::env::var("BRIM_VERSION").unwrap_or_else(|_| "dev".into());
     let mark = std::env::var("BRIM_MARK").unwrap_or_default();
     let host_key = std::env::var("COUNT_HOST_KEY_FILE").unwrap_or_else(|_| HOST_KEY.into());
-    let host_key = std::fs::read_to_string(host_key)
-        .ok()
-        .map(|k| k.trim().to_string())
-        .filter(|k| !k.is_empty());
+    // No file: an other copy. A file that cannot be read is a setup fault: say so in the log.
+    let host_key = match std::fs::read_to_string(&host_key) {
+        Ok(k) => Some(k.trim().to_string()).filter(|k| !k.is_empty()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            tracing::warn!(error = %e, file = %host_key, "the host key cannot be read: this copy sends as an other copy");
+            None
+        }
+    };
     let days = count::changed_days(pool).await?;
     let hashes: std::collections::HashMap<_, _> = days.iter().map(|d| (d.0, d.1.clone())).collect();
     let mut last = None;
