@@ -37,6 +37,9 @@ pub struct VoiceCfg {
     /// The category Brim made for its create channels.
     pub category: Option<Id<ChannelMarker>>,
     pub creators: Vec<Creator>,
+    /// Brim made `category` and the first create channel; only then does turning off remove them.
+    /// Only the server sets it.
+    pub made: bool,
     /// Open temporary channels in the server at most.
     pub max_open: u32,
 }
@@ -47,6 +50,7 @@ impl Default for VoiceCfg {
             enabled: false,
             category: None,
             creators: vec![],
+            made: false,
             max_open: 50,
         }
     }

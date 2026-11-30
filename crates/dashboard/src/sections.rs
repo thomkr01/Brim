@@ -1473,13 +1473,16 @@ pub(crate) async fn voice_channels(
     .await?;
     config["voice"]["category"] = json!(category);
     config["voice"]["creators"] = json!([{"channel": channel}]);
+    config["voice"]["made"] = json!(true);
     Ok(())
 }
 
-/// Turning Temporary voice channels off: the create channels and the category Brim made go,
-/// when no temporary channel is open. Best effort; a refusal leaves them.
-pub(crate) async fn voice_cleanup(st: &AppState, guild: i64, config: &mut Value) {
-    let Some(category) = own(&config["voice"]["category"]) else {
+/// Turning Temporary voice channels off: the category and create channel Brim made go, when no
+/// temporary channel is open. `stored` is the saved config, never the submitted one. Each channel
+/// must still belong to this server and sit where Brim put it. Best effort; a refusal leaves them.
+pub(crate) async fn voice_cleanup(st: &AppState, guild: i64, stored: &Value, config: &mut Value) {
+    let v = &stored["voice"];
+    let (true, Some(category)) = (v["made"] == true, own(&v["category"])) else {
         return;
     };
     if brim_core::temp_voice::open_count(&st.db, guild)
@@ -1489,13 +1492,38 @@ pub(crate) async fn voice_cleanup(st: &AppState, guild: i64, config: &mut Value)
     {
         return;
     }
-    let creators: Vec<String> = config["voice"]["creators"]
+    let mine = |c: &Value, kind: u64| {
+        c["guild_id"].as_str() == Some(&guild.to_string()) && c["type"] == kind
+    };
+    let creators: Vec<String> = v["creators"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|c| own(&c["channel"]))
         .collect();
-    for id in creators.iter().chain([&category]) {
+    let mut remove = vec![];
+    for id in &creators {
+        let got = st
+            .discord
+            .call(Method::GET, &format!("/channels/{id}"), None)
+            .await;
+        if let Ok(c) = got {
+            if mine(&c, 2) && c["parent_id"].as_str() == Some(&category) {
+                remove.push(id.clone());
+            }
+        }
+    }
+    let Ok(c) = st
+        .discord
+        .call(Method::GET, &format!("/channels/{category}"), None)
+        .await
+    else {
+        return;
+    };
+    if mine(&c, 4) {
+        remove.push(category);
+    }
+    for id in remove {
         if let Err(e) = st
             .discord
             .call(Method::DELETE, &format!("/channels/{id}"), None)
@@ -1509,6 +1537,7 @@ pub(crate) async fn voice_cleanup(st: &AppState, guild: i64, config: &mut Value)
     }
     config["voice"]["category"] = Value::Null;
     config["voice"]["creators"] = json!([]);
+    config["voice"]["made"] = json!(false);
 }
 
 /// Moves the ticket log channel into the Logs category, made when missing, with the other log

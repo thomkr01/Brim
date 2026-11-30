@@ -807,7 +807,13 @@ pub async fn put_section(
         require(&st, &s, guild, min, step_up).await?;
     }
     let cur_voice = config["voice"].clone();
+    let stored_voice = json!({"voice": &cur_voice});
     let mut value = b.value;
+    if section == "voice" {
+        // Only the server sets them: they name the channels Brim made.
+        value["category"] = cur_voice["category"].clone();
+        value["made"] = cur_voice["made"].clone();
+    }
     if let Some(m) = module {
         if !config["modules"].is_object() {
             config["modules"] = json!({});
@@ -819,18 +825,41 @@ pub async fn put_section(
         value["public_channel_id"] = config["tickets"]["public_channel_id"].clone();
     }
     config[&section] = value;
+    let mut voice_on = false;
     if section == "voice" {
         let was = config_was_on(&cur_voice);
         let on = config["voice"]["enabled"] == true;
         let none = config["voice"]["creators"]
             .as_array()
             .is_none_or(Vec::is_empty);
-        if on && none {
-            crate::sections::voice_channels(&st, guild, &mut config).await?;
-        } else if was && !on {
-            crate::sections::voice_cleanup(&st, guild, &mut config).await;
+        if was && !on {
+            crate::sections::voice_cleanup(&st, guild, &stored_voice, &mut config).await;
         }
+        voice_on = on && none;
     }
+    // Held until the commit, like Tickets: a second tab makes no second set of channels.
+    let _voice_lock = if voice_on {
+        let mut lock = st.db.begin().await?;
+        let free: bool = sqlx::query_scalar(
+            "select pg_try_advisory_xact_lock(hashtextextended('voice_setup:' || $1, 0))",
+        )
+        .bind(guild)
+        .fetch_one(&mut *lock)
+        .await?;
+        if !free {
+            return Err(ApiError::Busy(
+                "Voice channels are being set up in another tab; reload in a moment",
+            ));
+        }
+        let cur = store::current(&st.db, guild).await?.0;
+        if cur != b.expected_version {
+            return Err(ApiError::Conflict(cur));
+        }
+        crate::sections::voice_channels(&st, guild, &mut config).await?;
+        Some(lock)
+    } else {
+        None
+    };
     // Held until the commit: a second tab turning Tickets on waits, so it makes no second category.
     let _tickets_lock = if tickets_on {
         let mut lock = st.db.begin().await?;

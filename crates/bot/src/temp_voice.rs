@@ -106,7 +106,9 @@ pub(crate) fn overwrites(
         if o.kind != PermissionOverwriteType::Role {
             continue;
         }
-        let (mut allow, mut deny) = (o.allow, o.deny);
+        // A dangerous permission on the create channel never reaches the members' channels.
+        let danger = Permissions::from_bits_truncate(brim_antinuke::DANGEROUS_PERMS);
+        let (mut allow, mut deny) = (o.allow & !danger, o.deny);
         let everyone = o.id.get() == guild;
         seen_everyone |= everyone;
         if Some(o.id.get()) != staff {
@@ -272,6 +274,12 @@ async fn move_to(
     }
 }
 
+/// Discord answered 10003: the channel does not exist.
+fn is_unknown_channel(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<twilight_http::Error>()
+        .is_some_and(|e| http_err::api_code(e) == Some(10003))
+}
+
 /// One line in the Voice log; a failed log never stops the work.
 pub(crate) async fn log(app: &App, gid: Id<GuildMarker>, l: Log) {
     if let Err(e) = send_log(app, gid.get(), LogKind::Voice, l).await {
@@ -310,10 +318,14 @@ async fn make(
     // One channel for each member: the one they own takes them back in.
     if let Some(row) = store::owned(&app.pool, g, user.get() as i64).await? {
         let ch = Id::new(row.channel_id as u64);
-        if !move_to(app, gid, user, ch).await? {
-            return Ok(());
+        match move_to(app, gid, user, ch).await {
+            Ok(_) => return Ok(()),
+            // The channel is gone and its delete event was missed: the record goes, a new one is made.
+            Err(e) if is_unknown_channel(&e) => {
+                store::remove(&app.pool, row.channel_id).await?;
+            }
+            Err(e) => return Err(e),
         }
-        return Ok(());
     }
     let now = now_ms();
     {
@@ -388,7 +400,7 @@ async fn make(
     )
     .await?
     {
-        remove_channel(app, gid, made.id).await;
+        remove_channel(app, gid, made.id).await?;
         return Ok(());
     }
     MADE.lock()
@@ -423,20 +435,20 @@ async fn stopped(app: &App, gid: Id<GuildMarker>, why: &str) {
 }
 
 /// Deletes the channel at Discord. A channel that is gone already is fine.
-async fn remove_channel(app: &App, gid: Id<GuildMarker>, ch: Id<ChannelMarker>) {
+async fn remove_channel(app: &App, gid: Id<GuildMarker>, ch: Id<ChannelMarker>) -> Result<()> {
     // Brim's own removal: the gateway event it causes is not a nuke.
     crate::verify::given::mark_own(gid, ch.get());
-    if let Err(e) = app.http.delete_channel(ch).await {
-        if !http_err::gone(&e) {
-            tracing::warn!(?e, %gid, "removing a temporary voice channel failed");
-        }
+    match app.http.delete_channel(ch).await {
+        Err(e) if !http_err::gone(&e) => Err(e.into()),
+        _ => Ok(()),
     }
 }
 
 /// Removes the channel and its record, and logs it. The channel's own delete event is Brim's.
 pub(crate) async fn end(app: &App, gid: Id<GuildMarker>, ch: Id<ChannelMarker>) -> Result<()> {
     let row = store::get(&app.pool, ch.get() as i64).await?;
-    remove_channel(app, gid, ch).await;
+    // A refusal keeps the record, so the job tries again.
+    remove_channel(app, gid, ch).await?;
     if store::remove(&app.pool, ch.get() as i64).await? {
         if let Some(r) = row {
             log(
@@ -584,7 +596,9 @@ pub(crate) async fn claim_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Res
         {
             continue;
         }
-        return crate::temp_voice_panel::give(app, gid, ch, row.owner_id, u).await;
+        return crate::temp_voice_panel::give(app, gid, ch, row.owner_id, u)
+            .await
+            .map(drop);
     }
     Ok(())
 }
@@ -616,9 +630,9 @@ pub(crate) async fn restart(app: &Arc<App>, gid: Id<GuildMarker>) -> Result<()> 
         let at = now_ms() / 1000 + EMPTY_SECS;
         let g = gid.get() as i64;
         if here.is_empty() {
-            if store::mark_empty(&app.pool, r.channel_id).await? {
-                jobs::enqueue(&app.pool, g, END_JOB, json!({"channel": r.channel_id}), at).await?;
-            }
+            // Also when `empty_since` is set already: the job may be lost, and it is idempotent.
+            store::mark_empty(&app.pool, r.channel_id).await?;
+            jobs::enqueue(&app.pool, g, END_JOB, json!({"channel": r.channel_id}), at).await?;
         } else if !here.iter().any(|u| u.get() as i64 == r.owner_id)
             && store::mark_claimable(&app.pool, r.channel_id).await?
         {

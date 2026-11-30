@@ -46,7 +46,7 @@ pub(crate) fn made_log(owner: u64, channel: u64, name: &str) -> Log {
         .entry("log.voice.temporary_channel_made")
         .user_fact("Owner", "channel_owner", owner)
         .fact("Channel", "channel", &brim_logging::embed::channel(channel))
-        .fact("Name", "new_name", name)
+        .fact("Name", "new_name", &brim_core::msgvars::escape(name))
 }
 
 pub(crate) fn removed_log(owner: u64) -> Log {
@@ -142,9 +142,9 @@ pub(crate) async fn give(
     ch: Id<ChannelMarker>,
     from: i64,
     to: Id<UserMarker>,
-) -> Result<()> {
+) -> Result<bool> {
     if !store::set_owner(&app.pool, ch.get() as i64, from, to.get() as i64).await? {
-        return Ok(());
+        return Ok(false);
     }
     if let Some(row) = store::get(&app.pool, ch.get() as i64).await? {
         apply(app, gid, &row).await?;
@@ -152,7 +152,7 @@ pub(crate) async fn give(
     if let Err(e) = post(app, gid, ch, "voice.owner_changed", to, false).await {
         tracing::warn!(?e, %gid, "telling the new owner of a temporary channel failed");
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Brings the channel's rights in line with its record: one list, so any retry ends the same.
@@ -448,6 +448,14 @@ async fn route(
                 .iter()
                 .filter_map(|v| v.parse::<u64>().ok().and_then(Id::new_checked))
                 .collect();
+            if what == "invite" && lockdown_on(app, gid).await {
+                return Ok(tell(
+                    app,
+                    gid,
+                    "The server is in lockdown. This works again when it ends.",
+                )
+                .await);
+            }
             picked_members(app, gid, &row, user, what, &picked).await?
         }
         _ => tell(app, gid, "That button does nothing here.").await,
@@ -482,7 +490,21 @@ async fn claim(
     {
         return Ok(tell(app, gid, "You own another channel already.").await);
     }
-    give(app, gid, ch, row.owner_id, user).await?;
+    // The owner must have been away for a while: a short drop does not hand the channel over.
+    let waited = row.claimable_since.is_some_and(|t| {
+        (sqlx::types::chrono::Utc::now() - t).num_seconds() >= brim_core::temp_voice::EMPTY_SECS
+    });
+    if !waited {
+        return Ok(tell(
+            app,
+            gid,
+            "The owner has only just left. Try again in a minute.",
+        )
+        .await);
+    }
+    if !give(app, gid, ch, row.owner_id, user).await? {
+        return Ok(tell(app, gid, "The channel has a new owner already.").await);
+    }
     Ok(tell(app, gid, "You own the channel now.").await)
 }
 
@@ -542,7 +564,7 @@ async fn rename(
             "log.voice.temporary_channel_renamed",
             user.get(),
             ch.get(),
-            &name,
+            &brim_core::msgvars::escape(&name),
         ),
     )
     .await;
@@ -599,7 +621,9 @@ async fn picked_members(
             {
                 return Ok(tell(app, gid, "That member owns a channel already.").await);
             }
-            give(app, gid, ch, row.owner_id, to).await?;
+            if !give(app, gid, ch, row.owner_id, to).await? {
+                return Ok(tell(app, gid, "The channel changed owner already. Try again.").await);
+            }
             return Ok(tell(app, gid, "The channel has a new owner.").await);
         }
         "invite" | "remove" => {
@@ -624,6 +648,12 @@ async fn picked_members(
                     "blocked"
                 };
                 if !store::set_access(&app.pool, c, u.get() as i64, kind).await? {
+                    // The ones saved before the cap still take effect.
+                    if done > 0 {
+                        if let Some(r) = store::get(&app.pool, c).await? {
+                            apply(app, gid, &r).await?;
+                        }
+                    }
                     return Ok(tell(
                         app,
                         gid,
@@ -949,6 +979,17 @@ mod tests {
             .lock()
             .unwrap()
             .voice_update(t.g(0), Id::new(b), None);
+        // Just left: a short drop does not hand the channel over.
+        let said = go(&t, a, press(&t, a, "claim", &[])).await;
+        assert!(said.contains("only just left"), "{said}");
+        store::mark_claimable(&t.app.pool, first(&t) as i64)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE temp_voice_channels SET claimable_since = now() - interval '2 minutes' WHERE channel_id = $1")
+            .bind(first(&t) as i64)
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
         let said = go(&t, a, press(&t, a, "claim", &[])).await;
         assert!(said.contains("own the channel now"), "{said}");
         assert_eq!(row(&t).await.owner_id, a as i64);
