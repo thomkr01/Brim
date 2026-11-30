@@ -197,10 +197,20 @@ async fn an_unverified_member_may_not_pick() {
 #[tokio::test]
 async fn a_reaction_gives_the_role_and_taking_it_back_takes_the_role() {
     let Some(t) = T::new(965).await else { return };
-    setup(&t, on(), Style::Reaction, &[11, 12], &[]).await;
+    let id = setup(&t, on(), Style::Reaction, &[11, 12], &[]).await;
     let add: ReactionAdd = serde_json::from_value(reaction(&t, "🎫", &[])).unwrap();
     on_reaction_add(&t.app, &add).await.unwrap();
     assert!(seen(&t, &put(&t, USER, 11)).await);
+    // The pick is recorded just after the role call: wait for it.
+    for _ in 0..100 {
+        if store::picked(&t.app.pool, id, 11)
+            .await
+            .is_ok_and(|s| !s.is_empty())
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let gone: ReactionRemove = serde_json::from_value(reaction(&t, "🎫", &[11])).unwrap();
     on_reaction_remove(&t.app, &gone).await.unwrap();
     assert!(seen(&t, &del(&t, USER, 11)).await);
@@ -309,5 +319,49 @@ async fn a_flood_of_picks_stays_inside_the_queue_bound() {
     }
     assert_eq!(taken + refused, 10_000);
     assert!(taken >= 1);
+    t.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_role_from_another_source_stays_when_the_reaction_goes() {
+    let Some(t) = T::new(968).await else { return };
+    setup(&t, on(), Style::Reaction, &[11, 12], &[11]).await;
+    // The member holds the role, but Brim never gave it through this reaction.
+    let gone: ReactionRemove = serde_json::from_value(reaction(&t, "🎫", &[11])).unwrap();
+    on_reaction_remove(&t.app, &gone).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(t.calls(&del(&t, USER, 11)), 0);
+    t.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_role_with_a_dangerous_channel_overwrite_is_refused_at_the_pick() {
+    let Some(t) = T::new(969).await else { return };
+    setup(&t, on(), Style::Reaction, &[11, 12], &[]).await;
+    // Mention Everyone (bit 17) in a channel, given to role 11 after the menu was saved.
+    let g = t.g(0).get();
+    t.set(|m| {
+        m.channels.insert(g, json!([{"id": "700", "type": 0, "guild_id": g.to_string(), "name": "news", "position": 0,
+            "permission_overwrites": [{"id": "11", "type": 0, "allow": (1u64 << 17).to_string(), "deny": "0"}]}]));
+    });
+    let add: ReactionAdd = serde_json::from_value(reaction(&t, "🎫", &[])).unwrap();
+    on_reaction_add(&t.app, &add).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(t.calls(&put(&t, USER, 11)), 0);
+    t.cleanup().await;
+}
+
+#[tokio::test]
+async fn the_strip_job_only_takes_a_role_that_left_the_menus() {
+    let Some(t) = T::new(970).await else { return };
+    setup(&t, on(), Style::Reaction, &[11, 12], &[]).await;
+    t.set(|m| {
+        m.members.insert((t.g(0).get(), USER), vec![50]);
+    });
+    // Role 50 never was on a menu: nothing may be stripped.
+    strip_job(&t.app, t.g(0), &json!({"role": 50}))
+        .await
+        .unwrap();
+    assert_eq!(t.calls(&del(&t, USER, 50)), 0);
     t.cleanup().await;
 }

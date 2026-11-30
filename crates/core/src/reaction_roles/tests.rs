@@ -129,7 +129,7 @@ fn most_is_what_the_list_may_tick() {
 #[test]
 fn the_checks_follow_discord_limits() {
     let ok = menu(Style::Button, &[1, 2]);
-    assert_eq!(check(&[ok.clone()]), Ok(()));
+    assert_eq!(check(std::slice::from_ref(&ok)), Ok(()));
     assert!(check(&[]).is_err());
     assert!(check(&vec![ok.clone(); 6]).is_err());
     let big = menu(Style::Button, &(1..=26).collect::<Vec<_>>());
@@ -354,4 +354,28 @@ fn a_reaction_post_has_no_rows_and_the_list_ticks_what_is_held() {
     assert_eq!(s["max_values"], 1);
     assert_eq!(s["options"][1]["default"], true);
     assert_eq!(s["options"][0]["default"], false);
+}
+
+#[tokio::test]
+async fn forgetting_picks_clears_one_role_or_the_whole_post() {
+    let Some((pool, gid)) = pool(3).await else {
+        return;
+    };
+    let id = save(&pool, gid, None, "p", None, &[menu(Style::Button, &[1, 2])])
+        .await
+        .unwrap()
+        .unwrap();
+    for role in [1, 2] {
+        pick(&pool, id, gid, 7, role).await.unwrap();
+    }
+    forget_picks(&pool, id, Some(1)).await.unwrap();
+    assert!(picked(&pool, id, 1).await.unwrap().is_empty());
+    assert_eq!(picked(&pool, id, 2).await.unwrap().len(), 1);
+    forget_picks(&pool, id, None).await.unwrap();
+    assert!(picked(&pool, id, 2).await.unwrap().is_empty());
+    sqlx::query("DELETE FROM reaction_posts WHERE guild_id = $1")
+        .bind(gid)
+        .execute(&pool)
+        .await
+        .unwrap();
 }

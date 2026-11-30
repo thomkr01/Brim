@@ -51,9 +51,7 @@ fn now() -> i64 {
 // ---------------------------------------------------------------------------------------------
 // What Discord says about the roles
 
-/// A permission a channel overwrite must not give a role that a menu offers: Manage Channel,
-/// Manage Messages, Mention Everyone, Manage Webhooks, Manage Threads.
-const CHANNEL_DANGER: u64 = (1 << 4) | (1 << 13) | (1 << 17) | (1 << 29) | (1 << 34);
+use brim_core::reaction_roles::CHANNEL_DANGER;
 
 /// The live roles of the server, with the rules that say which may be offered.
 struct Know<'a> {
@@ -259,6 +257,26 @@ async fn queue_react(
 }
 
 /// The emoji of the old reaction menu that the new one does not use.
+/// The picks of roles whose reaction emoji changed: the new emoji has no reactors, and the catch-up
+/// must not read that as members taking the reaction off.
+async fn forget_changed(
+    st: &AppState,
+    post: i64,
+    old: &[Menu],
+    drop: &[String],
+) -> Result<(), ApiError> {
+    for i in old
+        .iter()
+        .filter(|m| m.style == Style::Reaction)
+        .flat_map(|m| &m.items)
+    {
+        if drop.contains(&i.emoji) {
+            store::forget_picks(&st.db, post, Some(i.role.get() as i64)).await?;
+        }
+    }
+    Ok(())
+}
+
 fn dropped_emoji(old: &[Menu], new: &[Menu]) -> Vec<String> {
     let used: Vec<&str> = new
         .iter()
@@ -316,7 +334,9 @@ async fn save(
     if let Some(old) = old {
         if let Some(now) = store::post(&st.db, guild, id).await? {
             edit_in_place(&st, guild, &now).await?;
-            queue_react(&st, guild, &now, dropped_emoji(&old.menus.0, &b.menus)).await?;
+            let drop = dropped_emoji(&old.menus.0, &b.menus);
+            forget_changed(&st, now.id, &old.menus.0, &drop).await?;
+            queue_react(&st, guild, &now, drop).await?;
         }
     }
     audit(
@@ -362,6 +382,8 @@ async fn send(st: &AppState, guild: i64, p: &Post, channel: i64) -> Result<i64, 
         .and_then(|m| m.parse().ok())
         .ok_or_else(|| anyhow::anyhow!("no message id"))?;
     store::record_post(&st.db, guild, p.id, channel, message).await?;
+    // A new message has no reactions: picks of the old one must not be read as "took the reaction off".
+    store::forget_picks(&st.db, p.id, None).await?;
     if let (Some(c), Some(m)) = (p.channel_id, p.message_id) {
         take_down(st, c, m).await;
     }
@@ -672,6 +694,10 @@ pub(crate) async fn fix(st: &AppState, s: &Sess, guild: i64, config: &Value, set
         "rr_strip" => {
             if store::offered(&st.db, guild).await?.contains(&n) {
                 return Err(bad("a menu offers this role again"));
+            }
+            // Only a role that left the menus: this Fix must not take any other role from members.
+            if !store::dropped(&st.db, guild).await?.contains(&n) {
+                return Err(bad("this is not a left-over reaction role"));
             }
             brim_core::jobs::enqueue(&st.db, guild, "rr_strip", json!({"role": n}), now()).await?;
             "queued taking a left-over reaction role from its members"

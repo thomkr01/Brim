@@ -153,6 +153,33 @@ fn dm_room(gid: u64) -> bool {
 /// The roles of `list` Brim may give now (the ones it may not, with why). Checked at every pick:
 /// the role is in this server, below Brim's role, not managed, no dangerous permission, and tied to
 /// no permit, level, verification, quarantine or giveaway winner role.
+/// Roles that a channel overwrite gives a dangerous permission (Manage Channel, Mention Everyone, ...).
+/// The channel list is read at most once a minute for each server.
+async fn overwrite_danger(app: &App, gid: Id<GuildMarker>) -> Result<HashSet<u64>> {
+    type Seen = (Instant, HashSet<u64>);
+    static SEEN: LazyLock<Mutex<HashMap<u64, Seen>>> = LazyLock::new(Default::default);
+    if let Some((at, set)) = SEEN.lock().unwrap().get(&gid.get()) {
+        if at.elapsed() < Duration::from_secs(60) {
+            return Ok(set.clone());
+        }
+    }
+    let mut set = HashSet::new();
+    for c in app.http.guild_channels(gid).await?.models().await? {
+        for o in c.permission_overwrites.iter().flatten() {
+            if o.kind
+                == twilight_model::channel::permission_overwrite::PermissionOverwriteType::Role
+                && o.allow.bits() & brim_core::reaction_roles::CHANNEL_DANGER != 0
+            {
+                set.insert(o.id.get());
+            }
+        }
+    }
+    SEEN.lock()
+        .unwrap()
+        .insert(gid.get(), (Instant::now(), set.clone()));
+    Ok(set)
+}
+
 async fn allowed(
     app: &App,
     gid: Id<GuildMarker>,
@@ -185,13 +212,14 @@ async fn allowed(
         );
     }
     let tied = Tied::with(&app.pool, gid.get() as i64, listed).await?;
+    let danger = overwrite_danger(app, gid).await?;
     let (mut ok, mut no) = (vec![], vec![]);
     for r in list {
         let facts = info.role_perms.get(r).map(|p| store::Facts {
             managed: info.managed.contains(r),
             rank: info.roles.get(r).copied().unwrap_or(0),
             perms: *p,
-            channel: false,
+            channel: danger.contains(&r.get()),
         });
         match store::refusal(
             gid.get(),
@@ -254,6 +282,7 @@ static QUEUES: LazyLock<Mutex<HashMap<u64, Queue>>> = LazyLock::new(Default::def
 
 /// Puts a job in its server's queue. The job comes back when the queue is full or the member has
 /// a pick waiting.
+#[allow(clippy::result_large_err)] // the refused job comes back to its caller, who retries it
 fn push(app: &Arc<App>, job: Job) -> Result<(), Job> {
     let g = job.gid.get();
     let start = {
@@ -397,13 +426,14 @@ async fn run(app: &Arc<App>, j: &Job) -> Result<Done> {
     let Some(menu) = post.menus.0.get(j.menu) else {
         return Ok(Done::Said("rr.out_of_date"));
     };
-    // The roles the press carried, or the member as Discord has them now.
+    // The roles the press carried, or the member as Discord has them now. A reaction waits in the
+    // queue (up to minutes in a flood): its member is read now, not as at the reaction.
     let (have, bot, joined, timeout): (
         Vec<Id<RoleMarker>>,
         bool,
         Option<Timestamp>,
         Option<Timestamp>,
-    ) = match &j.have {
+    ) = match j.have.as_ref().filter(|_| j.reaction.is_none()) {
         Some(h) => (h.clone(), false, None, None),
         None => match http_err::member(&app.http, gid, j.user).await? {
             Some(m) => (
@@ -749,8 +779,8 @@ fn same_emoji(a: &EmojiReactionType, b: &Emoji) -> bool {
 
 /// The messages of each server's reaction menus, and when they were read: a reaction on any other
 /// message costs no database read.
-static MESSAGES: LazyLock<Mutex<HashMap<u64, (HashSet<i64>, i64)>>> =
-    LazyLock::new(Default::default);
+type Seen = (HashSet<i64>, i64);
+static MESSAGES: LazyLock<Mutex<HashMap<u64, Seen>>> = LazyLock::new(Default::default);
 const MESSAGES_TTL_MS: i64 = 60_000;
 
 fn created_ms(message: u64) -> i64 {
@@ -876,6 +906,14 @@ pub async fn on_reaction_remove(app: &Arc<App>, r: &ReactionRemove) -> Result<()
     // Paused during an attack: the catch-up takes the role when it is over.
     if app.mod_commands_locked(gid.get()) || crate::lockdown::raid_or_lock(app, gid).await? {
         jobs::enqueue_once(&app.pool, gid.get() as i64, CATCHUP_JOB, now_secs() + 600).await?;
+        return Ok(());
+    }
+    // Only a role Brim gave through this reaction goes with it. A refused reaction (taken back by Brim
+    // itself) never gave one, and a role from another source stays.
+    if !store::picked(&app.pool, post.id, item.role.get() as i64)
+        .await?
+        .contains(&(r.user_id.get() as i64))
+    {
         return Ok(());
     }
     let at = post
@@ -1005,11 +1043,15 @@ pub async fn catchup_job(app: &Arc<App>, gid: Id<GuildMarker>) -> Result<()> {
                 .copied()
                 .filter(|u| !gave.contains(u) && *u != app.me.get() as i64)
                 .collect();
-            let take: Vec<i64> = gave
-                .iter()
-                .copied()
-                .filter(|u| !reactors.contains(u))
-                .collect();
+            // A list cut at the cap is not everyone: nobody is taken from on a partial list.
+            let take: Vec<i64> = if reactors.len() >= MAX_REACTORS {
+                vec![]
+            } else {
+                gave.iter()
+                    .copied()
+                    .filter(|u| !reactors.contains(u))
+                    .collect()
+            };
             for (users, want) in [(add, Want::Add(item.role)), (take, Want::Remove(item.role))] {
                 for u in users {
                     let job = Job {
@@ -1107,10 +1149,14 @@ pub async fn strip_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()>
     let Some(role) = p["role"].as_u64().and_then(Id::<RoleMarker>::new_checked) else {
         return Ok(());
     };
-    // A role a menu offers again is not stripped.
-    if store::offered(&app.pool, gid.get() as i64)
+    // Only a role that left the menus is stripped, and not one a menu offers again.
+    let g = gid.get() as i64;
+    if store::offered(&app.pool, g)
         .await?
         .contains(&(role.get() as i64))
+        || !store::dropped(&app.pool, g)
+            .await?
+            .contains(&(role.get() as i64))
     {
         return Ok(());
     }
@@ -1176,14 +1222,21 @@ pub async fn hold_join_roles(
     if hold.is_empty() {
         return Ok(());
     }
+    // A failed call must not lose the roles already taken: they are recorded first, the error comes after.
     let mut taken = vec![];
+    let mut failed = None;
     for r in &hold {
-        if change_role(app, gid, user, *r, false).await? {
-            taken.push(r.get() as i64);
+        match change_role(app, gid, user, *r, false).await {
+            Ok(true) => taken.push(r.get() as i64),
+            Ok(false) => {}
+            Err(e) => {
+                failed = Some(e);
+                break;
+            }
         }
     }
     if taken.is_empty() {
-        return Ok(());
+        return failed.map_or(Ok(()), Err);
     }
     // One row for the member; a second change adds to it. `asked_at` rate limits the DM.
     let asked: Option<bool> = sqlx::query_scalar(
@@ -1203,7 +1256,7 @@ pub async fn hold_join_roles(
     if asked == Some(true) {
         crate::reply::dm_msg(app, Some(gid), user, "rr.held", &[], &[]).await;
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
 }
 
 /// A member has verified: the roles Brim held come back (the ones Brim may still give).
@@ -1225,10 +1278,28 @@ pub async fn give_back(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) ->
         return Ok(());
     }
     let (ok, _) = allowed(app, gid, &list).await?;
+    // A failed call must not lose the roles after it: they go back into the row for the next try.
+    let (mut left, mut failed) = (vec![], None);
     for r in ok {
-        change_role(app, gid, user, r, true).await?;
+        if failed.is_some() {
+            left.push(r.get() as i64);
+        } else if let Err(e) = change_role(app, gid, user, r, true).await {
+            left.push(r.get() as i64);
+            failed = Some(e);
+        }
     }
-    Ok(())
+    if !left.is_empty() {
+        sqlx::query(
+            "INSERT INTO rr_held_roles (guild_id, user_id, roles) VALUES ($1, $2, $3)
+             ON CONFLICT (guild_id, user_id) DO UPDATE SET roles = ARRAY(SELECT DISTINCT unnest(rr_held_roles.roles || $3))",
+        )
+        .bind(g)
+        .bind(user.get() as i64)
+        .bind(&left)
+        .execute(&app.pool)
+        .await?;
+    }
+    failed.map_or(Ok(()), Err)
 }
 
 /// A member's roles changed or they joined: hold what the join questions gave.

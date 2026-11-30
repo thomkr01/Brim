@@ -295,6 +295,10 @@ pub struct Facts {
     pub channel: bool,
 }
 
+/// A permission a channel overwrite must not give a role that a menu offers: Manage Channel,
+/// Manage Messages, Mention Everyone, Manage Webhooks, Manage Threads.
+pub const CHANNEL_DANGER: u64 = (1 << 4) | (1 << 13) | (1 << 17) | (1 << 29) | (1 << 34);
+
 /// Roles that Brim's own settings tie to something: never offered.
 #[derive(Default)]
 pub struct Tied(pub HashMap<i64, Why>);
@@ -478,6 +482,17 @@ pub async fn unpick(pool: &PgPool, post: i64, user: i64, role: i64) -> Result<()
     sqlx::query("DELETE FROM rr_picks WHERE post_id = $1 AND user_id = $2 AND role_id = $3")
         .bind(post)
         .bind(user)
+        .bind(role)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Forgets who picked through reactions on this post: all of it (the post is a new message with no
+/// reactions yet) or one role (its emoji changed). The members keep their roles.
+pub async fn forget_picks(pool: &PgPool, post: i64, role: Option<i64>) -> Result<()> {
+    sqlx::query("DELETE FROM rr_picks WHERE post_id = $1 AND ($2::bigint IS NULL OR role_id = $2)")
+        .bind(post)
         .bind(role)
         .execute(pool)
         .await?;
