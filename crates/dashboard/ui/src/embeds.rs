@@ -813,18 +813,17 @@ fn ChainSteps(cur: RwSignal<Value>, at: String, parts: Parts) -> impl IntoView {
     let steps = move || cur.with(|c| c.pointer(&at.get_value()).and_then(Value::as_array).cloned().unwrap_or_default());
     let edit = move |f: &dyn Fn(&mut Vec<Value>)| cur.update(|c| if let Some(a) = c.pointer_mut(&at.get_value()).and_then(Value::as_array_mut) { f(a) });
     let count = Memo::new(move |_| steps().len());
-    let (drag, over) = (RwSignal::new(None::<usize>), RwSignal::new(None::<usize>));
-    let reorder = Callback::new(move |(from, to): (usize, usize)| {
+    let reorder = move |(from, to): (usize, usize)| {
         edit(&|a| if from != to && from < a.len() && to < a.len() { let o = a.remove(from); a.insert(to, o); })
-    });
+    };
+    let sorter = Sorter::new(Callback::new(move |l: crate::sortplan::Landing| reorder(l.pair())));
     let action = move |i: usize| steps().get(i).map(|x| get_str(x, "/action")).unwrap_or_default();
     let choices = move || parts.ready.get().into_iter().filter(|(k, _)| k == "answer" || k.starts_with("info:") || k.starts_with("giveaway")).collect::<Vec<_>>();
     view! {
         <div class="opts">
             {move || (0..count.get()).map(|i| view! {
-                <div class="row fo" data-i=i.to_string()
-                    class:moving=move || drag.get() == Some(i) class:above=move || over.get() == Some(i) && drag.get().is_some_and(|x| x > i) class:below=move || over.get() == Some(i) && drag.get().is_some_and(|x| x < i)>
-                    <Grip i drag over drop=reorder />
+                <div class="row fo" data-i=i.to_string()>
+                    <Grip sorter />
                     <select aria-label="what this step does" on:change=move |e| {
                         let v = event_target_value(&e);
                         edit(&|a| { let keep = get_str(&a[i], "/answer/content"); a[i] = if v == "answer" { json!({"action": v, "answer": {"content": keep}}) } else { json!({"action": v}) } })

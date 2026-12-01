@@ -202,22 +202,20 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
         let n = m["items"].as_array().map_or(0, Vec::len);
         let room = if reaction { limit("reactions", 20) } else { limit("list", 25) };
         let pick = s(&m["pick"]);
-        let (drag, over) = (RwSignal::new(None::<usize>), RwSignal::new(None::<usize>));
-        let reorder = Callback::new(move |(from, to): (usize, usize)| {
+        let reorder = move |(from, to): (usize, usize)| {
             let mut l = menus();
             if let Some(a) = l[mi]["items"].as_array_mut().filter(|a| from != to && from < a.len() && to < a.len()) {
                 let x = a.remove(from);
                 a.insert(to, x);
                 set_menus(l)
             }
-        });
+        };
+        let sorter = Sorter::new(Callback::new(move |l: crate::sortplan::Landing| reorder(l.pair())));
         let rows = m["items"].as_array().cloned().unwrap_or_default().into_iter().enumerate().map(|(ii, x)| {
             let role = s(&x["role"]);
             let nm = Signal::derive(move || name_of(&dc.get(), "roles", &role).trim_start_matches('@').to_string());
-            view! { <div class="card fq rr" role="listitem" data-i=ii.to_string()
-                class:moving=move || drag.get() == Some(ii) class:above=move || over.get() == Some(ii) && drag.get().is_some_and(|x| x > ii)
-                class:below=move || over.get() == Some(ii) && drag.get().is_some_and(|x| x < ii)>
-                <div class="row fqh"><Grip i=ii drag over drop=reorder /><b class="fqt">{move || format!("@{}", nm.get())}</b>
+            view! { <div class="card fq rr" role="listitem" data-i=ii.to_string()>
+                <div class="row fqh"><Grip sorter /><b class="fqt">{move || format!("@{}", nm.get())}</b>
                     <button class="danger" aria-label="remove the role from the menu" on:click=move |_| { let mut l = menus(); if let Some(a) = l[mi]["items"].as_array_mut().filter(|a| ii < a.len()) { a.remove(ii); set_menus(l) } }>"Remove"</button></div>
                 <div class="fqb">
                     <div class="row"><label>"Text"</label>

@@ -1695,7 +1695,10 @@ impl Sorter {
             if !p.stay {
                 // The outline has the size and width of the held row, where it will land.
                 let rect = r.els[r.d].get_bounding_client_rect();
-                let (x, w) = (rect.left() + window().scroll_x().unwrap_or(0.0), rect.width());
+                let (x, w) = (
+                    rect.left() + window().scroll_x().unwrap_or(0.0),
+                    rect.width(),
+                );
                 let (y, oh) = (p.top, h);
                 let (line, gen) = (line.clone(), r.gen.clone());
                 set_timeout(

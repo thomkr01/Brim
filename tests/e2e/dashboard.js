@@ -564,9 +564,15 @@ fs.mkdirSync(out, { recursive: true });
   if (focused !== 'P1') failed.push(`permits: focus left the moved row (${focused})`);
   const rowBtns = await page.$$eval('.slist .srow button', (b) => b.map((x) => x.textContent.trim()).filter((t) => t !== 'Edit'));
   if (rowBtns.length) failed.push(`permits: row buttons other than Edit: ${rowBtns}`);
-  // A mouse drags the whole row (native drag); Delete is in Edit and asks first.
-  await page.dragAndDrop('.slist .srow[data-i="1"]', '.slist .srow[data-i="0"]');
-  await page.waitForTimeout(300);
+  // A mouse drags the row from its grip (the shared drag); Delete is in Edit and asks first.
+  {
+    const g = await page.locator('.slist .srow[data-i="1"] .grip').boundingBox(), t = await page.locator('.slist .srow[data-i="0"]').boundingBox();
+    await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(g.x + 10, t.y + 4, { steps: 20 });
+    await page.mouse.up();
+  }
+  await page.waitForTimeout(500);
   if ((await rowNames()).join() !== 'P1,P2') failed.push(`permits: drag did not move the row (${await rowNames()})`);
   await page.click('.slist .srow[data-i="0"] button:has-text("Edit")');
   await page.click('.modal button.danger:has-text("Delete")');
