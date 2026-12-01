@@ -4047,3 +4047,188 @@ async fn the_staff_role_follows_the_staff_permits_at_scale() {
     eprintln!("staff role sync, 100,000 members: first run {first:?} (500 gives), second {second:?} (200 changes)");
     t.cleanup().await;
 }
+
+/// A big server of `n` plain members (ids from the test's base), the owner, the bot, and two
+/// permits (Mods: ROLE and AUTOROLE, Links: VERIFIED). Returns the first member id.
+async fn big_server(t: &T, n: u64) -> u64 {
+    server(
+        t,
+        0,
+        json!({"antinuke": {"enabled": true, "quarantine_role": Q.to_string()}}),
+    )
+    .await;
+    listed_permits(t, 0).await;
+    let g = t.g(0).get();
+    let base = t.base * 1_000_000;
+    t.set(|m| {
+        for u in 0..n {
+            m.members.insert((g, base + u), vec![]);
+        }
+        m.members.insert((g, t.owner()), vec![]);
+    });
+    t.exec("INSERT INTO permit_members_migrated (guild_id) VALUES ($1)")
+        .await;
+    base
+}
+
+async fn list(t: &T, user: u64, permit: &'static str) {
+    sqlx::query(
+        "INSERT INTO permit_members (permit_id, guild_id, user_id)
+         SELECT id, guild_id, $2 FROM permits WHERE guild_id = $1 AND name = $3",
+    )
+    .bind(t.g(0).get() as i64)
+    .bind(user as i64)
+    .bind(permit)
+    .execute(&t.app.pool)
+    .await
+    .unwrap();
+}
+
+async fn unlist(t: &T, user: u64) {
+    sqlx::query("DELETE FROM permit_members WHERE guild_id = $1 AND user_id = $2")
+        .bind(t.g(0).get() as i64)
+        .bind(user as i64)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+}
+
+/// Requests since `from` in the mock's log: (member pages, one member by id, role counts, audit
+/// log pages, all).
+fn asked(t: &T, from: usize) -> (usize, usize, usize, usize, usize) {
+    let m = t.mock.lock().unwrap();
+    let part = &m.log[from..];
+    let n = |what: &str| part.iter().filter(|l| l.contains(what)).count();
+    (
+        n("/members?"),
+        part.iter()
+            .filter(|l| l.starts_with("GET") && l.contains("/members/"))
+            .count(),
+        n("member-counts"),
+        n("/audit-logs"),
+        part.len(),
+    )
+}
+
+fn mark(t: &T) -> usize {
+    t.mock.lock().unwrap().log.len()
+}
+
+/// The audit entry (made now) that `actor` added `role` to `target`.
+fn entry_now(t: &T, actor: u64, target: u64, role: u64) -> Value {
+    json!({
+        "id": (crate::permit_sync::snowflake_now() + 1000).to_string(), "action_type": 25,
+        "guild_id": t.g(0).to_string(), "target_id": target.to_string(), "user_id": actor.to_string(),
+        "reason": null, "changes": [{"key": "$add", "new_value": [{"id": role.to_string(), "name": "r"}]}],
+    })
+}
+
+/// A member's roles in order of id (the gives come in no fixed order).
+fn held(t: &T, u: u64) -> Vec<u64> {
+    let mut r = roles(t, 0, u).unwrap_or_default();
+    r.sort_unstable();
+    r
+}
+
+/// A save in the dashboard and a start, on a server of 100,000 members: what is asked of Discord
+/// and what ends up on the members. Prints the request counts (`--nocapture`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn permit_sync_after_a_save_and_at_start_on_a_big_server() {
+    let Some(t) = T::new(623).await else { return };
+    let base = big_server(&t, 100_000).await;
+    let g = t.g(0);
+    let (a, b, c, d) = (base + 1, base + 2, base + 3, base + 4);
+    list(&t, a, "Mods").await;
+    list(&t, d, "Links").await;
+    t.set(|m| {
+        m.members.insert((g.get(), d), vec![VERIFIED]);
+        m.members.insert((g.get(), c), vec![ROLE]);
+    });
+    // The first run pages once (and notes where the audit log stands).
+    crate::permit_sync::sync(&t.app, g).await.unwrap();
+    assert_eq!(held(&t, a), [ROLE, AUTOROLE]);
+    assert_eq!(roles(&t, 0, c), Some(vec![]), "a hand-given role is taken");
+    // A start: nothing changed.
+    let from = mark(&t);
+    crate::permit_sync::sync(&t.app, g).await.unwrap();
+    let start = asked(&t, from);
+    // A save: `d` is taken off the list and `b` is listed.
+    unlist(&t, d).await;
+    list(&t, b, "Mods").await;
+    let from = mark(&t);
+    crate::permit_sync::sync(&t.app, g).await.unwrap();
+    let save = asked(&t, from);
+    assert_eq!(
+        roles(&t, 0, d),
+        Some(vec![]),
+        "taken off the list: role taken"
+    );
+    assert_eq!(held(&t, b), [ROLE, AUTOROLE], "newly listed: given");
+    assert_eq!(held(&t, a), [ROLE, AUTOROLE], "listed: kept");
+    eprintln!(
+        "permit sync, 100,000 members. start: {start:?}, save: {save:?} (member pages, member by id, role counts, audit pages, all requests)"
+    );
+    t.cleanup().await;
+}
+
+/// The sync by id never strips a listed member, strips every unlisted holder (the audit log
+/// names them, or the members are paged), and survives a failed count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn permit_sync_by_id_strips_every_unlisted_holder() {
+    let Some(t) = T::new(624).await else { return };
+    let base = big_server(&t, 30_000).await;
+    let g = t.g(0);
+    let (a, b, c, left) = (base + 1, base + 2, base + 3, base + 4);
+    list(&t, a, "Mods").await;
+    list(&t, left, "Mods").await;
+    t.set(|m| {
+        m.members.insert((g.get(), a), vec![ROLE, AUTOROLE]);
+    });
+    // The first run pages: nobody is known yet.
+    let from = mark(&t);
+    crate::permit_sync::sync(&t.app, g).await.unwrap();
+    assert!(asked(&t, from).0 >= 30, "paged once");
+    assert_eq!(
+        t.count("SELECT count(*) FROM permit_audit_seen WHERE guild_id = $1")
+            .await,
+        1,
+        "the place is saved"
+    );
+    assert_eq!(held(&t, a), [ROLE, AUTOROLE]);
+    // Someone else gives a role by hand; the audit log names who. A listed member left.
+    t.set(|m| {
+        m.members.insert((g.get(), c), vec![AUTOROLE]);
+        m.audit = vec![entry_now(&t, base + 9, c, AUTOROLE)];
+    });
+    let from = mark(&t);
+    crate::permit_sync::sync(&t.app, g).await.unwrap();
+    let (pages, by_id, counts, audit, _) = asked(&t, from);
+    assert_eq!(pages, 0, "no paging");
+    assert_eq!((counts, audit), (1, 1));
+    assert!(by_id >= 3, "listed members are looked up by id");
+    assert_eq!(roles(&t, 0, c), Some(vec![]), "the audit log named them");
+    assert_eq!(held(&t, a), [ROLE, AUTOROLE], "a listed member is kept");
+    // A change the audit log does not show (late or missing): the members are paged only up to
+    // the stray holder, and nobody is looked up again.
+    t.set(|m| {
+        m.members.insert((g.get(), b), vec![ROLE]);
+        m.audit = vec![];
+    });
+    let from = mark(&t);
+    crate::permit_sync::sync(&t.app, g).await.unwrap();
+    let (pages, again, ..) = asked(&t, from);
+    assert_eq!(pages, 1, "stopped at the page with the stray holder");
+    assert_eq!(again, 2, "listed members looked up once, not again");
+    assert_eq!(roles(&t, 0, b), Some(vec![]));
+    // A failed count: the members are paged to the end, the job does not fail.
+    t.set(|m| {
+        m.members.insert((g.get(), b), vec![ROLE]);
+        m.fail_counts = true;
+    });
+    let from = mark(&t);
+    crate::permit_sync::sync(&t.app, g).await.unwrap();
+    assert!(asked(&t, from).0 >= 30);
+    assert_eq!(roles(&t, 0, b), Some(vec![]));
+    assert_eq!(held(&t, a), [ROLE, AUTOROLE]);
+    t.cleanup().await;
+}

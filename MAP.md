@@ -56,7 +56,7 @@ Where things are. Open the path, do not search. Paths are from the repo root.
 - Prefix and slash dispatch: `crates/bot/src/commands.rs`, `prefix.rs`, `slash.rs`. Catalog and help: `crates/bot/src/general.rs` (`catalog`, `help_embed`, `ARGS`). Moderation commands: `modcmds.rs`, `modslash.rs`, `purge.rs`, `slowmode.rs`, `lockdown.rs`. Who may run which: `crates/core/src/cmdcfg.rs`. Reply helpers: `reply.rs`, `confirm.rs`.
 
 ## Permits and access checks
-- Permit levels and flags: `crates/core/src/permits.rs`. In the bot: `crates/bot/src/hierarchy.rs`, `protected.rs`, `permit_sync.rs`, `whitelist.rs`. In the dashboard: `crates/dashboard/src/api.rs` (`level_of`, `require`), `access.rs`, `channel_access.rs`, `crates/dashboard/ui/src/guard.rs`. Step-up 2FA: `secure.rs`, `otp.rs`.
+- Permit levels and flags: `crates/core/src/permits.rs`. In the bot: `crates/bot/src/hierarchy.rs`, `protected.rs`, `permit_sync.rs` (`sync`: `lean` by id, count and audit log; `walk` pages every member; tables of `4151_permit_sync_lean.sql`), `whitelist.rs`. In the dashboard: `crates/dashboard/src/api.rs` (`level_of`, `require`), `access.rs`, `channel_access.rs`, `crates/dashboard/ui/src/guard.rs`. Step-up 2FA: `secure.rs`, `otp.rs`.
 
 ## Migrations
 - `crates/core/migrations/NNNN_name.sql`, applied by sqlx (`crates/core/src/db.rs`). Never edit an applied file (checksums). Keep them additive: an older binary must start on a newer schema. The next number is the highest file number plus one: `ls crates/core/migrations | tail -1`. Parallel work takes separate number ranges.

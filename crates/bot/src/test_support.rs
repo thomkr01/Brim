@@ -59,6 +59,8 @@ pub(crate) struct Mock {
     pub(crate) audit: Vec<Value>,
     /// The next this many audit log lookups fail with 500.
     pub(crate) fail_audit: u32,
+    /// Role member count lookups fail with 500.
+    pub(crate) fail_counts: bool,
     /// Permission overwrites by channel, as a channel lookup returns them.
     pub(crate) overwrites: HashMap<u64, Vec<Value>>,
     /// The guild an `overwrites` channel answers with; none when not set.
@@ -133,6 +135,19 @@ fn role((id, managed, perms, position): (u64, bool, u64, i64), bot: Option<&u64>
     let tags = bot.map(|b| json!({"bot_id": b.to_string()}));
     json!({"tags": tags, "id": id.to_string(), "name": format!("r{id}"), "color": 0, "colors": {"primary_color": 0}, "hoist": false, "managed": managed,
            "mentionable": false, "permissions": perms.to_string(), "position": position, "flags": 0})
+}
+
+/// Role member counts of a guild. Apart from `route`: its debug frame is large and runs on a
+/// worker thread with a 2 MB stack.
+#[inline(never)]
+fn member_counts(m: &Mock, g: u64) -> (u16, String) {
+    let mut counts: HashMap<String, u64> = HashMap::new();
+    for ((gg, _), roles) in &m.members {
+        for r in roles.iter().filter(|_| *gg == g) {
+            *counts.entry(r.to_string()).or_default() += 1;
+        }
+    }
+    (200, json!(counts).to_string())
 }
 
 fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -> (u16, String) {
@@ -242,6 +257,8 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
             (200, j.to_string())
         }
         ("DELETE", ["channels", _]) if m.fail_delete_channel => err(500, 0),
+        ("GET", ["guilds", _, "roles", "member-counts"]) if m.fail_counts => err(500, 0),
+        ("GET", ["guilds", g, "roles", "member-counts"]) => member_counts(m, n(g)),
         ("GET", ["guilds", _, "audit-logs"]) if m.fail_audit > 0 => {
             m.fail_audit -= 1;
             err(500, 0)
@@ -717,6 +734,9 @@ impl T {
             "DELETE FROM rr_dropped_roles WHERE guild_id BETWEEN $1 AND $1 + 9",
             "DELETE FROM rr_held_roles WHERE guild_id BETWEEN $1 AND $1 + 9",
             "DELETE FROM temp_voice_channels WHERE guild_id BETWEEN $1 AND $1 + 9",
+            // After the permits: deleting them notes their members in permit_strip.
+            "DELETE FROM permit_strip WHERE guild_id BETWEEN $1 AND $1 + 9",
+            "DELETE FROM permit_audit_seen WHERE guild_id BETWEEN $1 AND $1 + 9",
         ] {
             self.exec(sql).await;
         }

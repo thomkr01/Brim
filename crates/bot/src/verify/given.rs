@@ -670,7 +670,7 @@ pub async fn catch_up(
     }
     let read = async {
         let gate = gate(app, gid, &v.roles, &[]).await?;
-        let newest = newest_changes(app, gid, &gate).await?;
+        let newest = newest_changes(app, gid, &gate.roles, 0).await?;
         anyhow::Ok((gate, newest))
     };
     let (gate, (by, capped)) = match read.await {
@@ -776,7 +776,7 @@ async fn cap_note(app: &App, gid: Id<GuildMarker>, oldest: u64) {
     }
 }
 
-type Newest = HashMap<(Id<UserMarker>, Id<RoleMarker>), (Id<UserMarker>, bool)>;
+pub(crate) type Newest = HashMap<(Id<UserMarker>, Id<RoleMarker>), (Id<UserMarker>, bool)>;
 
 /// Actors whose grants [`catch_up`] takes back: other bots, and humans without a permit.
 type Takers = HashSet<Id<UserMarker>>;
@@ -787,12 +787,13 @@ fn from_taker(by: &Newest, takers: &Takers, u: Id<UserMarker>, r: &Id<RoleMarker
         .is_some_and(|(a, add)| *add && takers.contains(a))
 }
 
-/// (member, role) -> (who changed it last, whether that was an add), for candidate roles, and
-/// the oldest entry id read when the page cap was hit. Entries come newest first.
-async fn newest_changes(
+/// (member, role) -> (who changed it last, whether that was an add), for the given roles, the
+/// oldest entry id read when the page cap was hit. Entries come newest first; those with an id up to `after` are not read (0 reads all).
+pub(crate) async fn newest_changes(
     app: &App,
     gid: Id<GuildMarker>,
-    gate: &Gate,
+    roles: &HashSet<Id<RoleMarker>>,
+    after: u64,
 ) -> Result<(Newest, Option<u64>)> {
     let mut by = Newest::new();
     let mut before = None;
@@ -808,21 +809,21 @@ async fn newest_changes(
             None => req,
         };
         let log = req.await?.model().await?;
-        for e in &log.entries {
+        for e in log.entries.iter().filter(|e| e.id.get() > after) {
             let (Some(actor), Some(t)) = (e.user_id, e.target_id) else {
                 continue;
             };
             for add in [true, false] {
                 for r in roles_changed(e, add)
                     .into_iter()
-                    .filter(|r| gate.roles.contains(r))
+                    .filter(|r| roles.contains(r))
                 {
                     by.entry((t.cast(), r)).or_insert((actor, add));
                 }
             }
         }
         match log.entries.last() {
-            Some(e) if log.entries.len() == 100 => before = Some(e.id.get()),
+            Some(e) if log.entries.len() == 100 && e.id.get() > after => before = Some(e.id.get()),
             _ => return Ok((by, None)),
         }
     }

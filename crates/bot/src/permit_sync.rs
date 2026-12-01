@@ -3,8 +3,9 @@
 use anyhow::Result;
 use brim_core::permits::{self, Level};
 use brim_logging::{overlay::security_log, Log, LogKind};
+use futures_util::StreamExt;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{Arc, LazyLock, Mutex},
 };
 use twilight_http::request::AuditLogReason;
@@ -31,14 +32,269 @@ fn run_lock(gid: Id<GuildMarker>) -> Arc<tokio::sync::Mutex<()>> {
     all.entry(gid.get()).or_default().clone()
 }
 
-/// GuildCreate and job `permit_sync` (the dashboard queues it after a permits save). Pages every
-/// member first and changes nothing when the paging fails: a cut-short list would drop listed
-/// people as gone. Moves role holders to user ids once, forgets listed people who are gone, gives
-/// listed members their permit's roles and takes permit roles from everyone else. Nobody is punished.
+/// GuildCreate and job `permit_sync` (the dashboard queues it after a permits save). A big
+/// server that was paged once is synced by id ([`lean`]); everything else pages every member
+/// ([`walk`]). Nobody is punished.
 pub async fn sync(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     // One run per guild: GuildCreate and a queued job can meet.
     let _one = run_lock(gid).lock_owned().await;
+    // A failure inside `lean` fails the job to retry: paging at once would repeat the look-ups.
+    if Box::pin(lean(app, gid)).await? {
+        return Ok(());
+    }
+    Box::pin(walk(app, gid)).await
+}
+
+/// Server size in member pages from which the sync saves where it stands, to go on by id.
+const LEAN_PAGES: usize = 3;
+/// Most members the audit log may name before paging is cheaper.
+const AUDIT_NAMES: usize = 100;
+/// Entries are read from this long before the saved one: Discord may list an entry late.
+const AUDIT_SLACK_MS: u64 = 60_000;
+
+/// Syncs without paging the members. Looks up only the members the permits name (listed, level
+/// members, and those taken off a list since the last sync) and counts each permit role's holders
+/// with one request. A count above the holders found means someone else holds the role: the audit
+/// log since the saved place names them; if that is not enough, the members are paged, skipping
+/// those already looked up and stopping at the last missing holder. Work done is never repeated:
+/// `false` comes only before any change (a server never paged, a cheaper page count, a server
+/// not yet moved to ids, a failed look-up of a named member), and a later failure fails the job to retry, not to start over. A
+/// count never fails the job. Strips only by the same rules as [`roles`].
+async fn lean(app: &App, gid: Id<GuildMarker>) -> Result<bool> {
     let g = gid.get() as i64;
+    let place = snowflake_now();
+    let Some((seen, size)): Option<(i64, i64)> =
+        sqlx::query_as("SELECT entry_id, members FROM permit_audit_seen WHERE guild_id = $1")
+            .bind(g)
+            .fetch_optional(&app.pool)
+            .await?
+    else {
+        return Ok(false);
+    };
+    if !permits::members_migrated(&app.pool, g).await? {
+        return Ok(false);
+    }
+    let info = app.guild_info(gid).await?;
+    let strip: Vec<i64> =
+        sqlx::query_scalar("SELECT user_id FROM permit_strip WHERE guild_id = $1")
+            .bind(g)
+            .fetch_all(&app.pool)
+            .await?;
+    let owner = info.owner.get() as i64;
+    let mut named: BTreeSet<i64> = strip.iter().copied().collect();
+    named.extend(
+        permits::members(&app.pool, g)
+            .await?
+            .into_iter()
+            .map(|m| m.0),
+    );
+    named.extend(
+        permits::level_members(&app.pool, g, owner)
+            .await?
+            .into_iter()
+            .map(|m| m.0),
+    );
+    // Paging costs one request per page: by id wins only when it is cheaper.
+    if (size as usize).div_ceil(MEMBER_PAGE) <= named.len() + 2 {
+        return Ok(false);
+    }
+    let Some((mut members, absent)) = Box::pin(look_up(app, gid, &named)).await else {
+        return Ok(false);
+    };
+    Box::pin(strays(app, gid, &info, seen, &mut members, &mut named)).await?;
+    let listed: Vec<i64> = sqlx::query_scalar(
+        "SELECT user_id FROM permit_members WHERE guild_id = $1
+         UNION SELECT user_id FROM extra_owners WHERE guild_id = $1
+         UNION SELECT user_id FROM trusted_admins WHERE guild_id = $1",
+    )
+    .bind(g)
+    .fetch_all(&app.pool)
+    .await?;
+    let gone: Vec<i64> = listed
+        .into_iter()
+        .filter(|u| absent.contains(u) && *u != owner)
+        .collect();
+    let mut changed = false;
+    if !gone.is_empty() {
+        changed |= forget(app, gid, &gone).await?;
+    }
+    changed |= roles(app, gid, &info, &members).await?;
+    if changed {
+        app.forget_guild_levels(gid.get());
+    }
+    sqlx::query("DELETE FROM permit_strip WHERE guild_id = $1 AND user_id = ANY($2)")
+        .bind(g)
+        .bind(&strip)
+        .execute(&app.pool)
+        .await?;
+    sqlx::query("UPDATE permit_audit_seen SET entry_id = $2 WHERE guild_id = $1")
+        .bind(g)
+        .bind(place)
+        .execute(&app.pool)
+        .await?;
+    Ok(true)
+}
+
+/// Looks the named members up by id, 8 at a time: those found, and those Discord says are not
+/// in the server. `None` when a look-up fails (nothing is changed yet).
+async fn look_up(
+    app: &App,
+    gid: Id<GuildMarker>,
+    named: &BTreeSet<i64>,
+) -> Option<(Vec<Member>, HashSet<i64>)> {
+    let mut members = vec![];
+    let mut absent = HashSet::new();
+    let found = futures_util::stream::iter(named.iter().copied().filter(|u| *u > 0))
+        .map(|u| async move {
+            (
+                u,
+                crate::http_err::member(&app.http, gid, Id::new(u as u64)).await,
+            )
+        })
+        .buffer_unordered(8)
+        .collect::<Vec<_>>()
+        .await;
+    for (u, m) in found {
+        match m {
+            Ok(Some(m)) => members.push(m),
+            Ok(None) => {
+                absent.insert(u);
+            }
+            // Nothing is changed yet: the members are paged instead, as for a server never paged.
+            Err(e) => {
+                tracing::warn!(?e, user = u, "looking up a permit member failed, paging");
+                return None;
+            }
+        }
+    }
+    Some((members, absent))
+}
+
+/// Finds the unlisted holders of the permit roles that the named members do not show: the count
+/// says how many are missing, the audit log or the paging says who. They are added to `members`.
+async fn strays(
+    app: &App,
+    gid: Id<GuildMarker>,
+    info: &crate::hierarchy::GuildInfo,
+    seen: i64,
+    members: &mut Vec<Member>,
+    named: &mut BTreeSet<i64>,
+) -> Result<()> {
+    let g = gid.get() as i64;
+    let fits = fitting(app, g, info).await?;
+    let wanted: Vec<i64> = permits::permit_roles(&app.pool, g)
+        .await?
+        .into_iter()
+        .filter(|r| fits(*r))
+        .collect();
+    if !wanted.is_empty() {
+        // A failed count is no failure: the members are then searched without knowing how many.
+        let counts = match app.http.role_member_counts(gid).await {
+            Ok(r) => r.model().await.ok(),
+            Err(e) => {
+                tracing::warn!(?e, "role member counts failed, searching the members");
+                None
+            }
+        };
+        // Holders of each role not yet found (every role when the count is unknown).
+        let missing = |members: &[Member]| -> HashMap<Id<RoleMarker>, Option<u64>> {
+            wanted
+                .iter()
+                .map(|r| Id::new(*r as u64))
+                .filter_map(|r| {
+                    let held = members.iter().filter(|m| m.roles.contains(&r)).count() as u64;
+                    match &counts {
+                        Some(c) => {
+                            let left = c.get(&r).copied().unwrap_or(0).saturating_sub(held);
+                            (left > 0).then_some((r, Some(left)))
+                        }
+                        None => Some((r, None)),
+                    }
+                })
+                .collect()
+        };
+        let mut left = missing(members);
+        if !left.is_empty() && counts.is_some() {
+            // The audit log since the saved place names who got the roles. A failed read or a
+            // long list only means the search below does the work.
+            let after = (seen as u64).saturating_sub(AUDIT_SLACK_MS << 22);
+            let roles: HashSet<_> = left.keys().copied().collect();
+            if let Ok((by, None)) =
+                crate::verify::given::newest_changes(app, gid, &roles, after).await
+            {
+                let more: BTreeSet<i64> = by
+                    .keys()
+                    .map(|(u, _)| u.get() as i64)
+                    .filter(|u| !named.contains(u))
+                    .collect();
+                if more.len() <= AUDIT_NAMES {
+                    for u in more {
+                        named.insert(u);
+                        // A failed look-up leaves the holder missing: the search below finds them.
+                        if let Ok(Some(m)) =
+                            crate::http_err::member(&app.http, gid, Id::new(u as u64)).await
+                        {
+                            members.push(m);
+                        }
+                    }
+                    left = missing(members);
+                }
+            }
+        }
+        if !left.is_empty() {
+            // Last resort: page the members, skipping those already looked up, and stop when
+            // every missing holder is found (no stop when the count is unknown).
+            let mut after = None;
+            loop {
+                let page = members_page(app, gid, after).await?;
+                let more = page.len() == MEMBER_PAGE;
+                after = page.last().map(|m| m.user.id);
+                for m in page {
+                    if named.contains(&(m.user.id.get() as i64)) {
+                        continue;
+                    }
+                    let mut holds = false;
+                    for r in m.roles.iter() {
+                        if let Some(n) = left.get_mut(r) {
+                            holds = true;
+                            *n = n.map(|n| n.saturating_sub(1));
+                        }
+                    }
+                    if holds {
+                        members.push(m);
+                    }
+                }
+                let found = left.values().all(|n| *n == Some(0));
+                if !more || found {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Discord's snowflake for this moment: an audit entry with a larger id is newer.
+pub(crate) fn snowflake_now() -> i64 {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    (ms - 1_420_070_400_000).max(0) << 22
+}
+
+/// Pages every member first and changes nothing when the paging fails: a cut-short list would drop
+/// listed people as gone. Moves role holders to user ids once, forgets listed people who are gone,
+/// gives listed members their permit's roles and takes permit roles from everyone else. On a big
+/// server it then saves where the audit log stands, so the next sync can go by id.
+async fn walk(app: &App, gid: Id<GuildMarker>) -> Result<()> {
+    let g = gid.get() as i64;
+    let strip: Vec<i64> =
+        sqlx::query_scalar("SELECT user_id FROM permit_strip WHERE guild_id = $1")
+            .bind(g)
+            .fetch_all(&app.pool)
+            .await?;
+    // Taken before the paging: a change during it is read again next time.
+    let place = snowflake_now();
     let members = all_members(app, gid).await?;
     let info = app.guild_info(gid).await?;
     let mut changed = false;
@@ -112,7 +368,44 @@ pub async fn sync(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     if changed {
         app.forget_guild_levels(gid.get());
     }
+    sqlx::query("DELETE FROM permit_strip WHERE guild_id = $1 AND user_id = ANY($2)")
+        .bind(g)
+        .bind(&strip)
+        .execute(&app.pool)
+        .await?;
+    if members.len().div_ceil(MEMBER_PAGE) >= LEAN_PAGES {
+        sqlx::query(
+            "INSERT INTO permit_audit_seen (guild_id, entry_id, members) VALUES ($1, $2, $3)
+             ON CONFLICT (guild_id) DO UPDATE SET entry_id = $2, members = $3",
+        )
+        .bind(g)
+        .bind(place)
+        .bind(members.len() as i64)
+        .execute(&app.pool)
+        .await?;
+    }
     Ok(())
+}
+
+/// Roles Brim may change: not managed, not given by Discord, below its top role.
+async fn fitting<'a>(
+    app: &App,
+    g: i64,
+    info: &'a crate::hierarchy::GuildInfo,
+) -> Result<impl Fn(i64) -> bool + 'a> {
+    let discord: HashSet<i64> =
+        sqlx::query_scalar("SELECT role_id FROM unpermittable_roles WHERE guild_id = $1")
+            .bind(g)
+            .fetch_all(&app.pool)
+            .await?
+            .into_iter()
+            .collect();
+    Ok(move |r: i64| {
+        let id = Id::new(r as u64);
+        !info.managed.contains(&id)
+            && !discord.contains(&r)
+            && info.roles.get(&id).is_some_and(|p| *p < info.bot_top)
+    })
 }
 
 /// Gives listed members the roles of their permit and takes permit roles from everyone else.
@@ -143,19 +436,7 @@ async fn roles(
             .await?
             .into_iter()
             .collect();
-    let discord: HashSet<i64> =
-        sqlx::query_scalar("SELECT role_id FROM unpermittable_roles WHERE guild_id = $1")
-            .bind(g)
-            .fetch_all(&app.pool)
-            .await?
-            .into_iter()
-            .collect();
-    let fits = |r: i64| {
-        let id = Id::new(r as u64);
-        !info.managed.contains(&id)
-            && !discord.contains(&r)
-            && info.roles.get(&id).is_some_and(|p| *p < info.bot_top)
-    };
+    let fits = fitting(app, g, info).await?;
     let mut changed = false;
     let mut taken = vec![];
     'members: for m in members {
