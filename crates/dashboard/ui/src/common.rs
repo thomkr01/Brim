@@ -1486,6 +1486,9 @@ struct Run {
     slop: i32,
 }
 
+/// How long rows make room, the held row glides in and rows settle (ms). Eased out hard (`--quint`) so it starts fast and lands softly.
+const DRAG_MS: u32 = 220;
+
 /// The drag of a sortable row (design rule "Sortable list"): the row follows the pointer, lifted above the others,
 /// the rows between it and its place move aside in 150 ms, an orange line shows where it lands, and on release it
 /// glides into that place before the order changes. One `Sorter` serves the rows of a page; only one is held at a
@@ -1673,6 +1676,20 @@ impl Sorter {
                 let _ = el.class_list().remove_1("line");
             }
             if let Some((i, below)) = p.line {
+                // The line sits in the middle of the gap between the two rows it is drawn between.
+                let nb = if below { i + 1 } else { i.wrapping_sub(1) };
+                let gap = r.geo.get(nb).map_or(0.0, |n| {
+                    let g = &r.geo[i];
+                    if below {
+                        n.top - (g.top + g.h)
+                    } else {
+                        g.top - (n.top + n.h)
+                    }
+                });
+                let _ = r.els[i].style().set_property(
+                    "--lg",
+                    &format!("calc({:.1}px / var(--z))", gap.max(0.0) / 2.0),
+                );
                 let l = r.els[i].class_list();
                 let _ = l.remove_1(if below { "above" } else { "below" });
                 let _ = l.add_2(if below { "below" } else { "above" }, "line");
@@ -1685,7 +1702,8 @@ impl Sorter {
             {
                 let _ = el
                     .style()
-                    .set_property("transition", "translate 150ms var(--ease)");
+                    .set_property("transition", &format!("translate {DRAG_MS}ms var(--quint)"));
+                let _ = el.style().set_property("will-change", "translate");
                 let _ = el.style().set_property("translate", &px(p.shift[i]));
             }
             r.plan = Some(p);
@@ -1732,6 +1750,8 @@ impl Sorter {
                 "position",
                 "z-index",
                 "transition",
+                "will-change",
+                "--lg",
             ] {
                 let _ = el.style().remove_property(k);
             }
@@ -1754,7 +1774,7 @@ impl Sorter {
             // It glides into its place and shrinks to its size in the same 150 ms.
             let _ = el.style().set_property(
                 "transition",
-                "translate 150ms var(--ease), scale 150ms var(--ease), box-shadow 150ms var(--ease)",
+                &format!("translate {DRAG_MS}ms var(--quint), scale {DRAG_MS}ms var(--quint), box-shadow {DRAG_MS}ms var(--quint)"),
             );
             let _ = el.style().set_property("translate", &px(slot));
         }
@@ -1789,7 +1809,7 @@ impl Sorter {
                     None => Self::reset(&run),
                 }
             },
-            Duration::from_millis(150),
+            Duration::from_millis(u64::from(DRAG_MS)),
         );
     }
 
@@ -1808,16 +1828,22 @@ fn hold(run: Run, seen: Vec<(String, f64)>) {
     let seen = std::rc::Rc::new(seen);
     let done = std::rc::Rc::new(std::cell::Cell::new(false));
     let (r2, s2, d2) = (run.clone(), seen.clone(), done.clone());
-    let cb = Closure::<dyn FnMut(js_sys::Array, web_sys::MutationObserver)>::new(move |_: js_sys::Array, obs: web_sys::MutationObserver| {
-        obs.disconnect();
-        if !d2.replace(true) {
-            Sorter::reset(&r2);
-            settle(&s2);
-        }
-    });
-    let Ok(obs) = web_sys::MutationObserver::new(cb.as_ref().unchecked_ref()) else { return Sorter::reset(&run) };
+    let cb = Closure::<dyn FnMut(js_sys::Array, web_sys::MutationObserver)>::new(
+        move |_: js_sys::Array, obs: web_sys::MutationObserver| {
+            obs.disconnect();
+            if !d2.replace(true) {
+                Sorter::reset(&r2);
+                settle(&s2);
+            }
+        },
+    );
+    let Ok(obs) = web_sys::MutationObserver::new(cb.as_ref().unchecked_ref()) else {
+        return Sorter::reset(&run);
+    };
     cb.forget();
-    let Some(body) = document().body() else { return Sorter::reset(&run) };
+    let Some(body) = document().body() else {
+        return Sorter::reset(&run);
+    };
     let opts = web_sys::MutationObserverInit::new();
     opts.set_child_list(true);
     opts.set_subtree(true);
@@ -1859,7 +1885,7 @@ fn settle(seen: &[(String, f64)]) {
         for el in moved {
             let _ = el
                 .style()
-                .set_property("transition", "translate 150ms var(--ease)");
+                .set_property("transition", &format!("translate {DRAG_MS}ms var(--quint)"));
             let _ = el.style().set_property("translate", "0 0");
             set_timeout(
                 move || {
