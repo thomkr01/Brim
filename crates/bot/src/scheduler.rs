@@ -70,6 +70,22 @@ async fn dispatch(app: &App, job: &Job) -> Result<()> {
         dropped_log(app, gid, job, why).await;
         return Ok(());
     }
+    // The kinds are split over boxed functions: in a debug build one frame holds the locals of
+    // every arm of its match, and a worker thread (2 MB in a test) polls it.
+    if Box::pin(dispatch_a(app, gid, job)).await? {
+        return Ok(());
+    }
+    if Box::pin(dispatch_b(app, gid, job)).await? {
+        return Ok(());
+    }
+    if Box::pin(dispatch_c(app, gid, job)).await? {
+        return Ok(());
+    }
+    Box::pin(dispatch_d(app, gid, job)).await?;
+    Ok(())
+}
+
+async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> {
     match job.kind.as_str() {
         "unban" => {
             let u = user(&job.payload)?;
@@ -177,6 +193,13 @@ async fn dispatch(app: &App, job: &Job) -> Result<()> {
         "appeal_accept" => crate::appeals::accept_job(app, gid, &job.payload).await?,
         "owner_check" => crate::owner::owner_check_job(app, gid).await?,
         "rescue_expired" => crate::owner::rescue_expired_job(app, gid).await?,
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+async fn dispatch_b(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> {
+    match job.kind.as_str() {
         "permit_sync" => crate::permit_sync::sync(app, gid).await?,
         crate::exempt_roles::KIND => crate::exempt_roles::run(app, gid, &job.payload).await?,
         "staff_role_off" => {
@@ -227,6 +250,13 @@ async fn dispatch(app: &App, job: &Job) -> Result<()> {
             crate::joingate::raid_count(app, gid, "raid_stopped", "join_raid", 1);
         }
         "voice_raid_end" => crate::voice_raid::end(app, gid, &job.payload).await?,
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+async fn dispatch_c(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> {
+    match job.kind.as_str() {
         "nuke_revert" => {
             let p = &job.payload;
             let actor = Id::new(p["actor"].as_u64().context("job payload has no actor")?);
@@ -267,6 +297,13 @@ async fn dispatch(app: &App, job: &Job) -> Result<()> {
         brim_core::giveaways::CLAIM_JOB => {
             crate::giveaways::claim_job(app, gid, &job.payload).await?
         }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+async fn dispatch_d(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> {
+    match job.kind.as_str() {
         "ticket_close_check" => crate::tickets::close_check(app, gid, &job.payload).await?,
         // Boxed: each arm of this large match adds its future to the frame of every job (a test
         // thread has 2 MB).
@@ -316,7 +353,7 @@ async fn dispatch(app: &App, job: &Job) -> Result<()> {
         }
         other => tracing::warn!(kind = other, "unknown job kind"),
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Jobs a person queues on the dashboard. Each runs only while that person may still do it: a job
@@ -679,7 +716,7 @@ async fn run_one(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
 async fn settle(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
     let _held = Forget(job.id);
     let max = job_max(lane);
-    let ran = tokio::time::timeout(max, dispatch(app, &job))
+    let ran = tokio::time::timeout(max, Box::pin(dispatch(app, &job)))
         .await
         .unwrap_or_else(|_| {
             Err(anyhow::anyhow!(
