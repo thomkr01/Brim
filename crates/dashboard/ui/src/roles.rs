@@ -190,7 +190,7 @@ where
         let locked = r["locked"].as_str().map(String::from);
         view! {
             <div class="tr" class:sel=move || sel.get().as_deref() == Some(i1.as_str()) class:del={r["deleted"] == true}
-                data-i=at.map(|a| a.to_string()) tabindex="0" aria-label=label
+                data-key=id.clone() data-i=at.map(|a| a.to_string()) tabindex="0" aria-label=label
                 on:click=move |_| sel.set(Some(i3.clone()))
                 on:keydown=move |e| {
                     let Some(at) = at else { return };

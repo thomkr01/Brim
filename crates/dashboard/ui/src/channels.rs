@@ -871,7 +871,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         };
         view! {
             <div class="tr" class:cat=cat class:child={!cat && parent(&t, &n).is_some()} class:sel=move || sel.get().as_deref() == Some(i6.as_str()) class:del=deleted class:risk={!issues.is_empty()}
-                data-i=place.to_string() data-b=block.map(|b| b.to_string()) data-nodrop=nodrop.then_some("")
+                data-key=id.clone() data-i=place.to_string() data-b=block.map(|b| b.to_string()) data-nodrop=nodrop.then_some("")
                 on:click=move |_| sel.set(Some(i1.clone()))
                 tabindex="0" aria-label=row_label
                 on:keydown=move |e| {

@@ -1803,6 +1803,16 @@ impl Sorter {
                 // server), so nothing snaps back in between.
                 match moved {
                     Some(p) => {
+                        // For a moment the new rows take their look at once (a selected row must not fade in again).
+                        if let Some(b) = document().body() {
+                            let _ = b.class_list().add_1("dropped");
+                            set_timeout(
+                                move || {
+                                    let _ = b.class_list().remove_1("dropped");
+                                },
+                                Duration::from_millis(500),
+                            );
+                        }
                         drop.run(p.landing);
                         hold(run, seen);
                     }

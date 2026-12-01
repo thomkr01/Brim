@@ -992,6 +992,8 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 .msort.moving > .mrow, .mcathead.moving > .hub { box-shadow:var(--ol-pick), var(--lift); }
 .cs .tr::after, .msort::after, .mcathead::after { scale:.9 1; box-shadow:0 0 12px color-mix(in srgb, var(--primary) 50%, transparent); content:""; position:absolute; left:0; right:0; height:var(--space-4); border-radius:var(--radius-row); background:var(--primary); opacity:0; pointer-events:none; transition:opacity 180ms var(--quint), scale 180ms var(--quint); }
 .cs .tr.dropline::after, .msort.dropline::after, .mcathead.dropline::after { opacity:.9; scale:1; }
+/* Right after a drop the new rows show their look at once (a row that moved does not fade its selection in again). */
+body.dropped [data-i]:not([style*="translate"]), body.dropped [data-i]:not([style*="translate"]) * { transition:none !important; }
 .msort, .mcathead { -webkit-user-select:none; user-select:none; }
 /* One place for every list: the line is centred in the gap (`--lg` is half the gap, set by the drag), eased in, with a soft glow. */
 .fq.above::after, .fo.above::after, .cs .tr.above::after, .msort.above::after, .mcathead.above::after { top:calc(var(--lg, 0px) * -1 - var(--space-4) / 2); }
