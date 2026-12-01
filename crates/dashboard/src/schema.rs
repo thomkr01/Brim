@@ -1582,7 +1582,7 @@ pub fn schema() -> Vec<Value> {
                     "A member joins a create channel and gets a private voice channel of their own, with a panel to rename, lock, hide and invite. The channel goes when it is empty. Turning this on makes a Voice category and one create channel.",
                 ),
                 fg("General", "creators", "creators"),
-                ti(dv(fg("Advanced", "max_open", "int"), 50), "Open temporary channels at once"),
+                ti(dv(fg("General", "max_open", "int"), 50), "Open temporary channels at once"),
             ],
         ),
         ("panic", "Panic mode", panic),

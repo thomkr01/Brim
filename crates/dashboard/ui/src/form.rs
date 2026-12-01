@@ -1731,15 +1731,17 @@ pub fn Section(
                         let look = (sec == "tickets" && g == "Messages").then(|| view! { <TicketPreview guild=gs.get_value() val greeting=true edit=format!("#/{}/bot_messages/ticket.greeting/from-tickets", gs.get_value()) /> });
                         (weight, view! { <div class="card" id=gid class:off=ring><h2>{g}</h2>{fields}{captcha}{look}<crate::common::Grow when=ring><p class="offnote"><crate::common::Tip text=Signal::derive(text.clone()) />"Not in use right now"</p></crate::common::Grow></div> }.into_any())
                     }).collect::<Vec<_>>();
-                    // Temporary voice channels: one box per create channel, then a small box to add one, after the General card.
-                    let mut cards = cards;
+                    // Temporary voice channels: General on top over the full width, the create channels side by side as boxes of their own, then a small centered box to add one.
                     if sec == "voice" {
                         let n = creator_count.get();
-                        let boxes = (0..n).map(|i| (8, view! { <CreatorBox i val dc /> }.into_any())).chain(std::iter::once((3, view! { <AddCreatorBox val /> }.into_any())));
-                        let at = cards.len().min(1);
-                        cards.splice(at..at, boxes);
+                        let top = cards.into_iter().map(|(_, c)| c).collect_view();
+                        return view! { <div class="voicepage">
+                            {top}
+                            <div class="vgrid">{(0..n).map(|i| view! { <CreatorBox i val dc /> }).collect_view()}</div>
+                            <div class="vadd"><AddCreatorBox val /></div>
+                        </div> }.into_any();
                     }
-                    view! { <crate::common::Cards cards /> }
+                    view! { <crate::common::Cards cards /> }.into_any()
                 }}
             </div>
             <details><summary>"Advanced (raw JSON)"</summary>
