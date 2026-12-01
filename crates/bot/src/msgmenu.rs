@@ -988,12 +988,9 @@ mod tests {
             .unwrap();
         assert_eq!((t.calls("Counted"), n().await), (1, 1));
         // The same member after the 3 seconds: the press is taken back.
-        assert!(
-            super::toggle(&t.app, t.base as i64, send, 5, 1)
-                .await
-                .unwrap()
-                == false
-        );
+        assert!(!super::toggle(&t.app, t.base as i64, send, 5, 1)
+            .await
+            .unwrap());
         assert_eq!(n().await, 0);
         let started = std::time::Instant::now();
         let mut work = tokio::task::JoinSet::new();
