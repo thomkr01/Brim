@@ -958,33 +958,6 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
  if let Some(a) = cur.as_array_mut() { a.push(json!({"events": [], "channel": null})); } set(cur) } />
             </div> }.into_any()
         }
-        "creators" => {
-            let full = move || get().as_array().map_or(0, Vec::len) >= 10;
-            view! { <div class="vstack">
-                {move || (0..get().as_array().map_or(0, Vec::len)).map(|i| {
-                    let text = move |k: &'static str| get()[i][k].as_str().unwrap_or("").to_string();
-                    let put = move |k: &'static str, v: Value| { let mut cur = get(); cur[i][k] = v; set(cur) };
-                    view! { <div class="card fq">
-                        <div class="row fqh">
-                            <b class="fqt">{format!("Create channel {}", i + 1)}</b>
-                            <button class="ghost" on:click=move |_| { let mut cur = get(); if let Some(a) = cur.as_array_mut() { a.remove(i); } set(cur) }>"Remove"</button>
-                        </div>
-                        <div class="fqb">
-                            <div class="row"><label>"Create channel"</label>
-                                <ListPick items=Signal::derive(move || items(&dc.get(), "voices")) get=Signal::derive(move || text("channel")) set=Callback::new(move |v: String| put("channel", json!(v))) none="choose a channel" label="create channel" /></div>
-                            <div class="row"><label>"Category"</label>
-                                <ListPick items=Signal::derive(move || items(&dc.get(), "categories")) get=Signal::derive(move || text("category")) set=Callback::new(move |v: String| put("category", if v.is_empty() { Value::Null } else { json!(v) })) none="same category as the create channel" label="category" /></div>
-                            <div class="row"><label>"Name of new channels"</label>
-                                <input aria-label="channel name" maxlength="100" placeholder="{member.display_name}'s channel" prop:value=move || text("name") on:change=move |e| put("name", json!(event_target_value(&e))) /></div>
-                            <div class="row"><label>"Member limit (0 is no limit)"</label>
-                                <input aria-label="member limit" type="number" min="0" max="99" prop:value=move || get()[i]["limit"].as_u64().unwrap_or(0).to_string() on:change=move |e| put("limit", json!(event_target_value(&e).parse::<u64>().unwrap_or(0).min(99))) /></div>
-                        </div>
-                    </div> }
-                }).collect_view()}
-                <div><AddButton label="Add a create channel" attr:disabled=full on:click=move |_| { let mut cur = get(); if !cur.is_array() { cur = json!([]); }
- if let Some(a) = cur.as_array_mut() { a.push(json!({"channel": null, "name": "{member.display_name}'s channel", "limit": 0})); } set(cur) } /></div>
-            </div> }.into_any()
-        }
         "channel" | "role" => {
             let key = match kind.as_str() { "channel" => "channels", "category" => "categories", _ => "roles" };
             // A log route/event entry is unset by dropping its key: the bot cannot parse a null channel there.
@@ -1707,6 +1680,8 @@ pub fn Section(
             move || save(()),
         );
     }
+    // The boxes of the create channels are rebuilt only when one is added or removed, not on every keystroke.
+    let creator_count = Memo::new(move |_| val.with(|v| v["voice"]["creators"].as_array().map_or(0, Vec::len)));
     // Read per card, not in the grouping closure: rebuilding the cards on every switch flip cut the knob's animation.
     // A missing key reads as the switch's own default, like the switch shows it (every system starts off).
     // A section without a master switch (Logging, Lockdown, ...) is never off.
@@ -1729,6 +1704,8 @@ pub fn Section(
                     let all = fields.get();
                     let hits: Vec<Value> = all.iter().filter(|f| crate::search::field_score(f, &q) > 0).cloned().collect();
                     for f in if hits.is_empty() { all } else { hits } {
+                        // The create channels are boxes of their own (`CreatorBox`), not a field of a card.
+                        if f["kind"] == "creators" { continue; }
                         let p = f["path"].as_str().unwrap_or("").split_once('.').map_or("", |(_, p)| p);
                         let g = f["group"].as_str().map_or_else(|| p.rsplit_once('.').map_or("General".to_string(), |(g, _)| g.replace(['.', '_'], " ")), String::from);
                         match groups.iter_mut().find(|(k, _)| *k == g) { Some((_, v)) => v.push(f), None => groups.push((g, vec![f])) }
@@ -1754,6 +1731,14 @@ pub fn Section(
                         let look = (sec == "tickets" && g == "Messages").then(|| view! { <TicketPreview guild=gs.get_value() val greeting=true edit=format!("#/{}/bot_messages/ticket.greeting/from-tickets", gs.get_value()) /> });
                         (weight, view! { <div class="card" id=gid class:off=ring><h2>{g}</h2>{fields}{captcha}{look}<crate::common::Grow when=ring><p class="offnote"><crate::common::Tip text=Signal::derive(text.clone()) />"Not in use right now"</p></crate::common::Grow></div> }.into_any())
                     }).collect::<Vec<_>>();
+                    // Temporary voice channels: one box per create channel, then a small box to add one, after the General card.
+                    let mut cards = cards;
+                    if sec == "voice" {
+                        let n = creator_count.get();
+                        let boxes = (0..n).map(|i| (8, view! { <CreatorBox i val dc /> }.into_any())).chain(std::iter::once((3, view! { <AddCreatorBox val /> }.into_any())));
+                        let at = cards.len().min(1);
+                        cards.splice(at..at, boxes);
+                    }
                     view! { <crate::common::Cards cards /> }
                 }}
             </div>
@@ -1766,6 +1751,41 @@ pub fn Section(
         </Fade>
         <Toast msg />
     }
+}
+
+/// One create channel of Temporary voice channels, as a box of its own.
+#[component]
+fn CreatorBox(i: usize, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoView {
+    let text = move |k: &'static str| val.with(|v| v["voice"]["creators"][i][k].as_str().unwrap_or("").to_string());
+    let put = move |k: &'static str, x: Value| val.update(|v| v["voice"]["creators"][i][k] = x);
+    view! { <div class="card fq">
+        <div class="row fqh">
+            <b class="fqt">{format!("Voice channel {}", i + 1)}</b>
+            <button class="ghost" on:click=move |_| val.update(|v| { if let Some(a) = v["voice"]["creators"].as_array_mut() { a.remove(i); } })>"Remove"</button>
+        </div>
+        <div class="fqb">
+            <div class="row"><label>"Create channel"</label>
+                <ListPick items=Signal::derive(move || items(&dc.get(), "voices")) get=Signal::derive(move || text("channel")) set=Callback::new(move |x: String| put("channel", json!(x))) none="choose a channel" label="create channel" /></div>
+            <div class="row"><label>"Category"</label>
+                <ListPick items=Signal::derive(move || items(&dc.get(), "categories")) get=Signal::derive(move || text("category")) set=Callback::new(move |x: String| put("category", if x.is_empty() { Value::Null } else { json!(x) })) none="same category as the create channel" label="category" /></div>
+            <div class="row"><label>"Name of new channels"</label>
+                <input aria-label="channel name" maxlength="100" placeholder="{member.display_name}'s channel" prop:value=move || text("name") on:change=move |e| put("name", json!(event_target_value(&e))) /></div>
+            <div class="row"><label>"Member limit (0 is no limit)"</label>
+                <input aria-label="member limit" type="number" min="0" max="99" prop:value=move || val.with(|v| v["voice"]["creators"][i]["limit"].as_u64().unwrap_or(0).to_string()) on:change=move |e| put("limit", json!(event_target_value(&e).parse::<u64>().unwrap_or(0).min(99))) /></div>
+        </div>
+    </div> }
+}
+
+/// The small box after the last create channel.
+#[component]
+fn AddCreatorBox(val: RwSignal<Value>) -> impl IntoView {
+    let full = move || val.with(|v| v["voice"]["creators"].as_array().map_or(0, Vec::len)) >= 10;
+    view! { <div class="card">
+        <AddButton label="Create a voice channel" attr:disabled=full on:click=move |_| val.update(|v| {
+            if !v["voice"]["creators"].is_array() { v["voice"]["creators"] = json!([]); }
+            if let Some(a) = v["voice"]["creators"].as_array_mut() { a.push(json!({"channel": null, "name": "{member.display_name}'s channel", "limit": 0})); }
+        }) />
+    </div> }
 }
 
 #[cfg(test)]
