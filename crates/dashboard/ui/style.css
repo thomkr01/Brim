@@ -85,7 +85,7 @@ textarea { width:100%; min-height:320px; font-family:ui-monospace, monospace; fo
 /* Settings cards grid (universal layout PR 4, owner decision 2026-11-20 "no empty spaces"): two fixed columns from 900 px, one below.
    Each card sits right under the card above it; Cards in common.rs splits the list so the columns are about equal.
    Not CSS columns: those rebalance, so a card that grows (a switch shows more rows) would jump to the other column. */
-.voicepage { display:grid; gap:var(--space-24); } .vgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap:var(--space-24); align-items:start; } .vadd { display:flex; justify-content:center; } .vadd .card { display:flex; justify-content:center; }
+.voicepage { display:grid; grid-template-columns:minmax(0, 1fr); gap:var(--space-24); } .voicepage > *, .vgrid > * { min-width:0; } .voicepage input:not([type=checkbox]) { min-width:0; } .vgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap:var(--space-24); align-items:start; } .vadd { display:flex; justify-content:center; } .vadd .card { display:flex; justify-content:center; }
 .cards { display:flex; gap:var(--space-24); align-items:flex-start; }
 .cards > .col { flex:1 1 0; min-width:0; display:flex; flex-direction:column; gap:var(--space-24); }
 @media (max-width:900px) { .cards { flex-direction:column; align-items:stretch; } .cards > .col { flex:none; } .cards > .col:empty { display:none; } }
