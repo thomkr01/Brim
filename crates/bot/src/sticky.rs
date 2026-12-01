@@ -586,6 +586,11 @@ async fn prune(pool: &PgPool, on: &[i64]) -> Result<()> {
     .bind(KEEP_DAYS)
     .execute(pool)
     .await?;
+    // Turned on again, a server is read again from the first member: its rows are gone.
+    sqlx::query("DELETE FROM member_reads WHERE kind = 'sticky' AND guild_id <> ALL($1)")
+        .bind(on)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -600,6 +605,11 @@ async fn sync(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     };
     let mut after = read.after;
     loop {
+        // Looked at again for each page: turned off meanwhile ends the sync (the hourly prune
+        // removes its rows and its place).
+        if !app.cfg(gid.get()).await?.misc.sticky_roles {
+            return Ok(());
+        }
         let req = app.http.guild_members(gid).limit(1000);
         let req = match after {
             Some(a) => req.after(a),

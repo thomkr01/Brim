@@ -196,6 +196,9 @@ pub async fn set_dashboard_role(pool: &PgPool, pw: &str) -> Result<()> {
         // Members' stored names and avatars (migration 4044): it only counts them for a data
         // request. The bot deletes them (leave, retention, data delete request, server purge).
         "REVOKE INSERT, UPDATE, DELETE ON profile_snapshot FROM brim_dashboard",
+        // The state of the bot's daily member reads (migration 4152): a wrong start would make the
+        // bot mark sticky roles as left and delete stored names. Only the bot writes it.
+        "REVOKE INSERT, UPDATE, DELETE ON member_reads FROM brim_dashboard",
         // History and log lines the dashboard adds (a case or note edit, a staff action, a raider
         // report) and never changes or deletes: only the columns its statements name, so the id
         // and time are the defaults (a chosen id would block the bot's next line). A case's or
@@ -473,6 +476,9 @@ mod tests {
             "INSERT INTO profile_snapshot SELECT * FROM profile_snapshot WHERE false",
             "UPDATE profile_snapshot SET username = 'x' WHERE false",
             "DELETE FROM profile_snapshot WHERE false",
+            "INSERT INTO member_reads SELECT * FROM member_reads WHERE false",
+            "UPDATE member_reads SET after = 1 WHERE false",
+            "DELETE FROM member_reads WHERE false",
             "UPDATE mod_actions SET mod_id = 1 WHERE false",
             "UPDATE raider_evidence SET user_id = 1 WHERE false",
             "DELETE FROM case_edits WHERE false",

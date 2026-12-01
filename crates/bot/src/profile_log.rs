@@ -54,6 +54,11 @@ pub async fn sweep(app: &App, only: Option<i64>) -> Result<()> {
     .await?;
     for g in guilds {
         if !routed(app, Id::new(g as u64)).await.unwrap_or(false) {
+            // Sent nowhere: nothing is stored now, so a later read starts again from the first member.
+            sqlx::query("DELETE FROM member_reads WHERE guild_id = $1 AND kind = 'names'")
+                .bind(g)
+                .execute(&app.pool)
+                .await?;
             continue;
         }
         if let Err(e) = sync(app, Id::new(g as u64)).await {
@@ -80,6 +85,10 @@ async fn sync(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     let now = || sqlx::query_scalar::<_, DateTime<Utc>>("SELECT now()").fetch_one(&app.pool);
     let mut after = read.after;
     loop {
+        // Looked at again for each page: a server that stops sending the logs ends the read.
+        if !routed(app, gid).await? {
+            return Ok(());
+        }
         // A row an event wrote after this page was asked for is newer than the page: left alone.
         let asked = now().await?;
         let req = app.http.guild_members(gid).limit(1000);
