@@ -436,6 +436,7 @@ const SENDS_WITH_BUTTONS: &[(&str, usize)] = &[
     ("bot/src/giveaways.rs", 8),
     ("bot/src/invite_cmds.rs", 1),
     ("bot/src/joingate.rs", 1),
+    ("bot/src/msgmenu.rs", 1),
     ("bot/src/nsfw.rs", 1),
     ("bot/src/owner.rs", 2),
     ("bot/src/raiders/join.rs", 1),
@@ -460,6 +461,7 @@ const SENDS_WITH_BUTTONS: &[(&str, usize)] = &[
     ("dashboard/src/appeals.rs", 1),
     ("dashboard/src/discord.rs", 1),
     ("dashboard/src/embeds.rs", 2),
+    ("dashboard/src/msgdead.rs", 1),
     ("dashboard/src/sections.rs", 1),
 ];
 
