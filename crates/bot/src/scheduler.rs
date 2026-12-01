@@ -499,8 +499,9 @@ const HEAVY_JOB_MAX: Duration = Duration::from_secs(3600);
 /// The servers that have heavy jobs claimed and not yet done.
 type Busy = Arc<std::sync::Mutex<std::collections::HashSet<i64>>>;
 
-/// Frees a server in [`Busy`] when its task ends, also when the task panics.
-struct Free(Busy, i64);
+/// Frees a server in [`Busy`] when its task ends, also when the task panics, and wakes the worker
+/// so the free place is used at once, not at the next tick.
+struct Free(Busy, i64, Arc<tokio::sync::Notify>);
 
 impl Drop for Free {
     fn drop(&mut self) {
@@ -508,6 +509,7 @@ impl Drop for Free {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.1);
+        self.2.notify_one();
     }
 }
 
@@ -516,7 +518,7 @@ impl Drop for Free {
 /// free places out of [`HEAVY_PARALLEL`]; rows of more servers go back. Each server's jobs run one
 /// after the other in the order claimed (important kinds first, see [`jobs::LAST`]) on a task of
 /// their own, so servers use more than one core.
-async fn heavy_round(app: &Arc<App>, busy: &Busy) {
+async fn heavy_round(app: &Arc<App>, busy: &Busy, wake: &Arc<tokio::sync::Notify>) {
     let (skip, free): (Vec<i64>, usize) = {
         let b = busy.lock().unwrap_or_else(|e| e.into_inner());
         (
@@ -549,7 +551,7 @@ async fn heavy_round(app: &Arc<App>, busy: &Busy) {
     }
     for (guild, list) in servers {
         busy.lock().unwrap_or_else(|e| e.into_inner()).insert(guild);
-        let (app, free) = (app.clone(), Free(busy.clone(), guild));
+        let (app, free) = (app.clone(), Free(busy.clone(), guild, wake.clone()));
         tokio::spawn(async move {
             let _free = free;
             for job in list {
@@ -717,9 +719,14 @@ pub async fn run(app: Arc<App>) {
 pub async fn run_restore(app: Arc<App>) {
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     let busy = Busy::default();
+    let wake = Arc::new(tokio::sync::Notify::new());
     loop {
-        tick.tick().await;
-        heavy_round(&app, &busy).await;
+        // A server that ends its jobs wakes the worker; the tick is the fallback.
+        tokio::select! {
+            _ = tick.tick() => {}
+            _ = wake.notified() => {}
+        }
+        heavy_round(&app, &busy, &wake).await;
     }
 }
 
