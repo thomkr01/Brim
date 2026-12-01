@@ -3,7 +3,7 @@
 use crate::common::*;
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::Value;
-use std::time::Duration;
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 /// The repository of the builds.
 const GH: &str = "https://github.com/thomkr01/Brim";
@@ -58,13 +58,51 @@ fn dur(s: i64) -> String {
     }
 }
 
-/// Share done (0 to 1) and seconds left, from the per-step estimate and the time spent in the current step.
-fn progress(est: &[i64], step: usize, elapsed: i64) -> (f64, i64) {
+/// Share done (0 to 1) and seconds left, from the per-step estimate and the seconds spent in the current step.
+fn progress(est: &[i64], step: usize, elapsed: f64) -> (f64, i64) {
     let step = step.min(est.len() - 1);
-    let total: i64 = est.iter().sum::<i64>().max(1);
-    let done = est[..step].iter().sum::<i64>() + elapsed.clamp(0, est[step]);
-    let left = est[step + 1..].iter().sum::<i64>() + (est[step] - elapsed).max(1);
-    (done as f64 / total as f64, left)
+    let total = est.iter().sum::<i64>().max(1) as f64;
+    let done = est[..step].iter().sum::<i64>() as f64 + elapsed.clamp(0.0, est[step] as f64);
+    let left =
+        est[step + 1..].iter().sum::<i64>() + ((est[step] as f64 - elapsed).ceil() as i64).max(1);
+    (done / total, left)
+}
+
+/// The seconds each step takes, from the server (the mean of earlier runs).
+fn estimate(d: &Value) -> Vec<i64> {
+    d["estimate"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_i64).collect())
+        .filter(|e: &Vec<i64>| e.len() == STEPS.len())
+        .unwrap_or_else(|| vec![10; STEPS.len()])
+}
+
+/// How fast the bar follows its goal (per second). A spring with no bounce: the bar eases into a
+/// new pace and out of it, so a step that ends early or late changes its speed and never jumps.
+const PULL: f64 = 5.0;
+
+/// Moves the bar `x` with speed `v` toward `goal` for `dt` seconds, in small steps so a long frame
+/// (a hidden tab) stays smooth. The bar never moves back.
+fn glide(x: &mut f64, v: &mut f64, goal: f64, dt: f64) {
+    let n = (dt * 240.0).ceil().max(1.0);
+    let h = dt / n;
+    for _ in 0..n as usize {
+        let a = PULL * PULL * (goal - *x) - 2.0 * PULL * *v;
+        *v = (*v + a * h).max(0.0);
+        *x += *v * h;
+    }
+}
+
+/// Calls `tick` once per frame of the screen (60 times a second) until it returns false.
+fn every_frame(tick: impl FnMut() -> bool + 'static) {
+    fn go(tick: Rc<RefCell<dyn FnMut() -> bool>>) {
+        request_animation_frame(move || {
+            if (tick.borrow_mut())() {
+                go(tick)
+            }
+        });
+    }
+    go(Rc::new(RefCell::new(tick)));
 }
 
 #[component]
@@ -75,22 +113,17 @@ pub fn Update() -> impl IntoView {
     // Set when the first answer failed: the page then says so instead of waiting for ever.
     let failed = RwSignal::new(false);
     let loaded_sha = StoredValue::new(None::<Value>);
-    // The server's step time is whole seconds and only as fresh as the last answer, so the page
-    // counts on from it with its own clock: the time left and the bar move smoothly, not once per
-    // slow answer.
-    let (fetched, now) = (
-        StoredValue::new(js_sys::Date::now()),
-        RwSignal::new(js_sys::Date::now()),
+    // The step the page counts and when it began on the page's own clock. It is set once per step
+    // from the server's whole seconds, so later answers (or none, while the dashboard restarts)
+    // do not move the clock back or on.
+    let begun = StoredValue::new((usize::MAX, 0.0_f64));
+    // The bar's place (0 to 1, below 0 before the first frame) and the seconds left, moved on each
+    // frame of the screen: the bar follows the clock and never jumps, the time left only counts down.
+    let (bar, speed, left) = (
+        RwSignal::new(-1.0_f64),
+        StoredValue::new(0.0_f64),
+        RwSignal::new(0_i64),
     );
-    let clock = set_interval_with_handle(
-        move || now.set(js_sys::Date::now()),
-        Duration::from_millis(250),
-    );
-    on_cleanup(move || {
-        if let Ok(h) = clock {
-            h.clear()
-        }
-    });
     let msg = Msg::default();
     let need = step_up();
     // Set from the click until the page has the queued run, so the button shows the working sign at
@@ -108,7 +141,14 @@ pub fn Update() -> impl IntoView {
                     if loaded_sha.get_value().is_none() {
                         loaded_sha.set_value(Some(v["current"].clone()))
                     }
-                    fetched.set_value(js_sys::Date::now());
+                    let r = &v["run"];
+                    let step = r["step"].as_u64().unwrap_or(0) as usize;
+                    if r["status"] == "running" && begun.get_value().0 != step {
+                        // The server rounds the step's time to whole seconds.
+                        let at = js_sys::Date::now()
+                            - r["step_elapsed"].as_f64().unwrap_or(0.0) * 1000.0;
+                        begun.set_value((step, at));
+                    }
                     data.set(v);
                     away.set(false);
                 }
@@ -125,6 +165,47 @@ pub fn Update() -> impl IntoView {
         })
     };
     load(false);
+    let mut last = 0.0;
+    every_frame(move || {
+        if bar.is_disposed() {
+            return false;
+        }
+        let t = js_sys::Date::now();
+        let run = data.with_untracked(|d| {
+            (d["run"]["status"] == "running")
+                .then(|| (estimate(d), d["run"]["step"].as_u64().unwrap_or(0) as usize))
+        });
+        let (k, at) = begun.get_value();
+        match run {
+            Some((est, step)) if step == k => {
+                let (goal, secs) = progress(&est, step, (t - at) / 1000.0);
+                // Never the full bar while the update runs: only the finished run shows that.
+                let goal = goal.min(0.99);
+                let (mut x, mut v) = (bar.get_untracked(), speed.get_value());
+                if x < 0.0 {
+                    x = goal;
+                } else {
+                    glide(&mut x, &mut v, goal, ((t - last) / 1000.0).clamp(0.0, 10.0));
+                }
+                bar.set(x);
+                speed.set_value(v);
+                if left.get_untracked() == 0 || secs < left.get_untracked() {
+                    left.set(secs)
+                }
+            }
+            Some(_) => {}
+            None => {
+                if bar.get_untracked() >= 0.0 {
+                    bar.set(-1.0);
+                    left.set(0);
+                }
+                speed.set_value(0.0);
+                begun.set_value((usize::MAX, 0.0));
+            }
+        }
+        last = t;
+        true
+    });
     let active = move || {
         matches!(
             data.get()["run"]["status"].as_str(),
@@ -255,24 +336,16 @@ pub fn Update() -> impl IntoView {
         }
     };
 
-    // The run card is rebuilt only when something but the step's clock changed, so the bar element
-    // stays and its width glides (a rebuilt bar starts at its new width and jumps).
+    // The run card is rebuilt only when something but the step's clock changed.
     let still = Memo::new(move |_| {
         let mut d = data.get();
         d["run"]["step_elapsed"] = Value::Null;
         d
     });
-    // Never moves back: the server's whole seconds can be a little behind the page's own clock.
-    let high = StoredValue::new(0.0_f64);
     let run = move || {
         let d = still.get();
         let r = &d["run"];
         let status = r["status"].as_str()?.to_string();
-        let est: Vec<i64> = d["estimate"]
-            .as_array()
-            .map(|a| a.iter().filter_map(Value::as_i64).collect())
-            .filter(|e: &Vec<i64>| e.len() == STEPS.len())
-            .unwrap_or_else(|| vec![10; STEPS.len()]);
         let step = r["step"].as_u64().unwrap_or(0) as usize;
         let live = status == "running";
         let rows = STEPS
@@ -296,35 +369,11 @@ pub fn Update() -> impl IntoView {
         let summary = match status.as_str() {
             "queued" => view! { <p class="muted"><Working />" Waiting for the updater to pick it up..."</p> }.into_any(),
             "running" => {
-                // Whole seconds from the server, plus the time since that answer.
-                let more = move || (now.get() - fetched.get_value()).max(0.0) / 1000.0;
-                let est2 = est.clone();
-                let elapsed = move || data.with(|d| d["run"]["step_elapsed"].as_i64().unwrap_or(0));
-                // The bar's width and how long it takes to get there. A step that ended sooner than
-                // estimated moves the bar on at once: the glide is shorter, so it lands fast and does not wait.
-                // This card is built again when the step changes. The new bar first draws where the old
-                // one was, and the next tick moves it on, so the move is a glide and not a jump.
-                let first = StoredValue::new(true);
-                let share = move || {
-                    // Read first, so the first draw also follows the clock.
-                    let _ = now.get();
-                    if first.get_value() {
-                        first.set_value(false);
-                        return format!("--s:{:.1};--t:300ms", high.get_value() * 100.0);
-                    }
-                    let k = step.min(est.len() - 1);
-                    let done = est[..k].iter().sum::<i64>() as f64 + (elapsed() as f64 + more()).clamp(0.0, est[k] as f64);
-                    // Never the full bar while the update runs: only the finished run shows that.
-                    let before = high.get_value();
-                    let now = (done / est.iter().sum::<i64>().max(1) as f64).min(0.99).max(before);
-                    high.set_value(now);
-                    let ms = if now - before > 0.03 { 500 } else { 300 };
-                    format!("--s:{:.1};--t:{ms}ms", now * 100.0)
-                };
-                let left = move || progress(&est2, step, elapsed()).1 - more() as i64;
+                // A card built again (a new step) draws the bar where it is now, so it does not jump.
+                let share = move || format!("--s:{:.3}", bar.get().max(0.0) * 100.0);
                 view! {
                     <div class="wizprog live" style=share><div class="line" role="progressbar" aria-label="update progress"><i></i></div></div>
-                    <p class="muted">{move || format!("About {} left", dur(left().max(1)))}{move || away.get().then_some(". The dashboard is restarting, this page reconnects by itself.")}</p>
+                    <p class="muted">{move || format!("About {} left", dur(left.get().max(1)))}{move || away.get().then_some(". The dashboard is restarting, this page reconnects by itself.")}</p>
                 }.into_any()
             }
             "done" => {
@@ -380,9 +429,35 @@ mod tests {
     #[test]
     fn progress_follows_the_estimate_and_never_runs_out() {
         let est = [2, 60, 10, 10, 18];
-        assert_eq!(progress(&est, 0, 0), (0.0, 100));
-        assert_eq!(progress(&est, 1, 30), (0.32, 68));
+        assert_eq!(progress(&est, 0, 0.0), (0.0, 100));
+        assert_eq!(progress(&est, 1, 30.0), (0.32, 68));
+        // Part of a second still counts as a second left.
+        assert_eq!(progress(&est, 1, 29.5).1, 69);
         // Slower than estimated: the bar waits at the step's end and says about a second is left for it.
-        assert_eq!(progress(&est, 4, 99), (1.0, 1));
+        assert_eq!(progress(&est, 4, 99.0), (1.0, 1));
+    }
+
+    #[test]
+    fn the_bar_eases_to_a_new_goal_without_a_jump_and_never_moves_back() {
+        let (mut x, mut v) = (0.2, 0.0);
+        let mut prev = x;
+        // A step ends early: the goal moves on by 40 % at once. One 60 fps frame at a time.
+        for _ in 0..120 {
+            glide(&mut x, &mut v, 0.6, 1.0 / 60.0);
+            assert!(
+                x >= prev && x - prev < 0.015,
+                "moved {} in one frame",
+                x - prev
+            );
+            prev = x;
+        }
+        assert!((0.59..=0.6).contains(&x), "did not land: {x}");
+        // The goal falls behind (a late answer): the bar waits, it does not go back.
+        glide(&mut x, &mut v, 0.5, 1.0);
+        assert!(x >= prev);
+        // A long frame (a hidden tab) still lands, without overshooting far.
+        let (mut x, mut v) = (0.1, 0.0);
+        glide(&mut x, &mut v, 0.5, 10.0);
+        assert!((0.49..=0.51).contains(&x), "{x}");
     }
 }
