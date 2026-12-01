@@ -1673,7 +1673,7 @@ impl Sorter {
             // The line moves to the new place.
             // The old line fades out where it is (its side class stays, so it does not move while it fades).
             for el in &r.els {
-                let _ = el.class_list().remove_1("line");
+                let _ = el.class_list().remove_1("dropline");
             }
             if let Some((i, below)) = p.line {
                 // The line sits in the middle of the gap between the two rows it is drawn between.
@@ -1692,7 +1692,7 @@ impl Sorter {
                 );
                 let l = r.els[i].class_list();
                 let _ = l.remove_1(if below { "above" } else { "below" });
-                let _ = l.add_2(if below { "below" } else { "above" }, "line");
+                let _ = l.add_2(if below { "below" } else { "above" }, "dropline");
             }
             for (i, el) in r
                 .els
@@ -1756,7 +1756,7 @@ impl Sorter {
                 let _ = el.style().remove_property(k);
             }
             let _ = el.class_list().remove_3("moving", "above", "below");
-            let _ = el.class_list().remove_1("line");
+            let _ = el.class_list().remove_1("dropline");
         }
     }
 
@@ -1781,7 +1781,7 @@ impl Sorter {
         let _ = run.els[run.d].class_list().remove_1("moving");
         // The line fades out while the row glides in.
         for el in &run.els {
-            let _ = el.class_list().remove_1("line");
+            let _ = el.class_list().remove_1("dropline");
         }
         let drop = self.drop;
         set_timeout(

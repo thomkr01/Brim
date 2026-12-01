@@ -231,7 +231,7 @@ button.menu { display:block; width:100%; margin:8px 0; text-align:left; text-tra
 .touch-grip { touch-action:none; } @media (pointer:coarse) { .touch-grip { width:40px; height:40px; } }
 @media (hover:hover) { .srow:not(.fixed):hover, .cs .tr:hover, .mlist .mrow:hover { box-shadow:var(--ol-hover); } }
 .srow.moving, .srow.moving:hover { box-shadow:var(--ol-pick), var(--lift); }
-.srow.line.above, .srow.line.above:hover { box-shadow:inset 0 2px 0 var(--primary); } .srow.line.below, .srow.line.below:hover { box-shadow:inset 0 -2px 0 var(--primary); }
+.srow.dropline.above, .srow.dropline.above:hover { box-shadow:inset 0 2px 0 var(--primary); } .srow.dropline.below, .srow.dropline.below:hover { box-shadow:inset 0 -2px 0 var(--primary); }
 
 /* Table card (layout step 5): every table is table.data inside a card, with one header style. .tact is a button column. */
 table.data { width:100%; border-collapse:collapse; } table.data td { vertical-align:top; }
@@ -985,13 +985,13 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 .fq.moving, .fo.moving, .srow.moving { scale:1.02; box-shadow:var(--ol-pick), var(--lift); }
 /* The drop line sits in the gap between two boxes and fades in (no move). */
 .fq::after, .fo::after { scale:.9 1; box-shadow:0 0 12px color-mix(in srgb, var(--primary) 50%, transparent); content:""; position:absolute; left:0; right:0; height:var(--space-4); border-radius:var(--radius-row); background:var(--primary); opacity:0; pointer-events:none; transition:opacity 180ms var(--quint), scale 180ms var(--quint); }
-.fq.line::after, .fo.line::after { opacity:.9; scale:1; }
+.fq.dropline::after, .fo.dropline::after { opacity:.9; scale:1; }
 /* The same lift and line on the rows of Channel Setup, Roles and the saved messages list (one drag, `Sorter`). */
 .cs .tr.moving, .cs .tr.moving:hover, .cs .tr.sel.moving { scale:1.02; box-shadow:var(--ol-pick), var(--lift); }
 .msort, .mcathead { transition:scale 220ms var(--quint); } .msort { position:relative; } .msort.moving, .mcathead.moving { scale:1.02; }
 .msort.moving > .mrow, .mcathead.moving > .hub { box-shadow:var(--ol-pick), var(--lift); }
 .cs .tr::after, .msort::after, .mcathead::after { scale:.9 1; box-shadow:0 0 12px color-mix(in srgb, var(--primary) 50%, transparent); content:""; position:absolute; left:0; right:0; height:var(--space-4); border-radius:var(--radius-row); background:var(--primary); opacity:0; pointer-events:none; transition:opacity 180ms var(--quint), scale 180ms var(--quint); }
-.cs .tr.line::after, .msort.line::after, .mcathead.line::after { opacity:.9; scale:1; }
+.cs .tr.dropline::after, .msort.dropline::after, .mcathead.dropline::after { opacity:.9; scale:1; }
 .msort, .mcathead { -webkit-user-select:none; user-select:none; }
 /* One place for every list: the line is centred in the gap (`--lg` is half the gap, set by the drag), eased in, with a soft glow. */
 .fq.above::after, .fo.above::after, .cs .tr.above::after, .msort.above::after, .mcathead.above::after { top:calc(var(--lg, 0px) * -1 - var(--space-4) / 2); }
