@@ -1493,7 +1493,7 @@ struct Run {
 const DRAG_MS: u32 = 220;
 
 /// The drag of a sortable row (design rule "Sortable list"): the row follows the pointer, lifted above the others,
-/// the rows between it and its place move aside in 150 ms, an orange line shows where it lands, and on release it
+/// the rows between it and its place move aside in 150 ms, an orange outline shows where it lands, and on release it
 /// glides into that place before the order changes. One `Sorter` serves the rows of a page; only one is held at a
 /// time. A row is an element with `data-i` (its key); a root with `data-sort` makes the rows of nested lists
 /// count as one list, a row with `data-b="n"` carries the next `n` rows along, `data-nodrop` is never a place.
@@ -1675,8 +1675,8 @@ impl Sorter {
             {
                 return;
             }
-            // The line fades out where it is, then fades in at the middle of the room made for the row. It is one
-            // element on the page, in front of everything, so it never moves with a row and the row never covers it.
+            // The outline fades out where it is, then fades in at the place the row will land (in the room the other rows
+            // made). It is one element on the page, so it never moves with a row.
             let n = r.gen.get() + 1;
             r.gen.set(n);
             let line = r.line.get_or_insert_with(|| {
@@ -1692,10 +1692,11 @@ impl Sorter {
                 el
             });
             let _ = line.class_list().remove_1("on");
-            if let (Some((i, _)), false) = (p.line, p.stay) {
-                let rect = r.els[i].get_bounding_client_rect();
+            if !p.stay {
+                // The outline has the size and width of the held row, where it will land.
+                let rect = r.els[r.d].get_bounding_client_rect();
                 let (x, w) = (rect.left() + window().scroll_x().unwrap_or(0.0), rect.width());
-                let y = p.top + h / 2.0;
+                let (y, oh) = (p.top, h);
                 let (line, gen) = (line.clone(), r.gen.clone());
                 set_timeout(
                     move || {
@@ -1703,7 +1704,8 @@ impl Sorter {
                             let s = line.style();
                             let _ = s.set_property("left", &format!("{x}px"));
                             let _ = s.set_property("width", &format!("{w}px"));
-                            let _ = s.set_property("top", &format!("calc({y}px - var(--space-4) / 2)"));
+                            let _ = s.set_property("top", &format!("{y}px"));
+                            let _ = s.set_property("height", &format!("{oh}px"));
                             let _ = line.class_list().add_1("on");
                         }
                     },

@@ -977,9 +977,9 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 .fsplit { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:var(--space-16); align-items:start; } .fside, .fview { min-width:0; }
 @media (max-width:900px) { .fsplit { grid-template-columns:minmax(0,1fr); } }
 .fq .fqh { margin:0; } .fq { --grip:24px; } @media (pointer:coarse) { .fq { --grip:40px; } } .fq .fqc { margin:var(--space-4) 0 0 calc(var(--grip) + 8px); } .fq .fqt { flex:1 1 calc(var(--space-48) * 2); overflow-wrap:break-word; } .fq .fqb { padding-top:var(--space-8); } .fq .fqb input:not([type=checkbox]), .fq .fqb select { flex:1 1 calc(var(--space-48) * 2); min-width:0; } .fq .fo input { flex:1 1 calc(var(--space-48) * 2); min-width:0; } .opts .fo select[aria-label="what this step does"] { min-width:calc(var(--space-48) * 3 + var(--space-16)); } .opts .fo { flex-wrap:wrap; } .opts .fo input[aria-label="what this step says"] { flex:1 1 calc(100% - var(--space-48)); min-width:calc(var(--space-48) * 2); }
-/* The drop line: one element, in front of everything, centred in the room made for the row; it fades out and in, never moves. */
-.droplin { position:absolute; z-index:60; height:var(--space-4); border-radius:var(--radius-row); background:var(--primary); box-shadow:0 0 12px color-mix(in srgb, var(--primary) 50%, transparent); opacity:0; scale:.9 1; pointer-events:none; transition:opacity 90ms var(--quint), scale 90ms var(--quint); }
-.droplin.on { opacity:.95; scale:1; transition-duration:180ms; }
+/* The place the held row will land: one outline on the page, under the held row, in the room the other rows made. It fades out and in, never moves. */
+.droplin { position:absolute; z-index:4; box-sizing:border-box; border:2px solid var(--primary); border-radius:var(--radius-row); background:color-mix(in srgb, var(--primary) 10%, transparent); opacity:0; scale:.97; pointer-events:none; transition:opacity 90ms var(--quint), scale 90ms var(--quint); }
+.droplin.on { opacity:1; scale:1; transition-duration:180ms; }
 .fq, .fo { position:relative; } .fq, .fo { transition:scale 220ms var(--quint), box-shadow 220ms var(--quint); }
 /* A role of a Reaction roles menu: its name takes what is left, so Remove stays on the line; no empty strip under the last row. */
 .fq.rr .fqt { flex-basis:0; min-width:0; } .fq.rr .fqb > .row:last-child { margin-bottom:0; }
