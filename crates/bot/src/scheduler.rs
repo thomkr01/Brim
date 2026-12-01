@@ -305,6 +305,9 @@ async fn dispatch(app: &App, job: &Job) -> Result<()> {
         brim_core::temp_voice::END_JOB => {
             crate::temp_voice::end_job(app, gid, &job.payload).await?
         }
+        brim_core::temp_voice::DISCONNECT_JOB => {
+            crate::temp_voice::disconnect_all(app, gid).await?
+        }
         brim_core::temp_voice::CLAIM_JOB => {
             Box::pin(crate::temp_voice::claim_job(app, gid, &job.payload)).await?
         }

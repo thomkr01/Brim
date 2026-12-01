@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, LazyLock, Mutex},
+    time::Duration,
 };
 use twilight_http::request::AuditLogReason;
 use twilight_model::{
@@ -533,6 +534,7 @@ async fn left(
             at,
         )
         .await?;
+        crate::temp_voice_panel::claim_open(app, gid, ch, user).await;
     }
     Ok(())
 }
@@ -603,6 +605,67 @@ pub(crate) async fn claim_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Res
     Ok(())
 }
 
+/// Members moved per step, and the wait between steps (Discord's member bucket is shared).
+const DISCONNECT_STEP: usize = 5;
+
+/// True while a lockdown that locks the channels is on.
+async fn channels_locked(app: &App, gid: Id<GuildMarker>) -> bool {
+    crate::lockdown::active(app, gid)
+        .await
+        .map(|l| l.iter().any(|k| k.covers().0))
+        .unwrap_or(false)
+}
+
+/// A lockdown on the channels: everyone inside a temporary channel is disconnected. Only members
+/// in Brim's own open channels are touched, and each is checked again right before its call (a
+/// member who moved on is left alone). Small steps; a call is repeated only for Discord's rate
+/// limit and server errors.
+pub(crate) async fn disconnect_all(app: &App, gid: Id<GuildMarker>) -> Result<()> {
+    disconnect(app, gid, true).await
+}
+
+async fn disconnect(app: &App, gid: Id<GuildMarker>, need_lock: bool) -> Result<()> {
+    let mut users = Vec::new();
+    for r in store::of_guild(&app.pool, gid.get() as i64).await? {
+        let ch = Id::new(r.channel_id as u64);
+        users.extend(inside(app, gid, ch).into_iter().map(|u| (u, ch)));
+    }
+    for step in users.chunks(DISCONNECT_STEP) {
+        // The lock may have ended while this ran.
+        if need_lock && !channels_locked(app, gid).await {
+            return Ok(());
+        }
+        for (u, ch) in step {
+            for try_ in 0..3 {
+                if !inside(app, gid, *ch).contains(u) {
+                    break;
+                }
+                let r = app
+                    .http
+                    .update_guild_member(gid, *u)
+                    .channel_id(None)
+                    .reason("Lockdown")
+                    .await;
+                match r {
+                    Ok(_) => break,
+                    Err(e)
+                        if matches!(http_err::status(&e), Some(429) | Some(500..=599))
+                            && try_ < 2 =>
+                    {
+                        tokio::time::sleep(Duration::from_millis(500)).await
+                    }
+                    Err(e) => {
+                        tracing::warn!(?e, user = u.get(), "lockdown: disconnecting failed");
+                        break;
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    Ok(())
+}
+
 /// After a restart: a channel that is gone drops its row, an empty one is removed, and a channel
 /// whose owner is not inside becomes claimable. Run when the server's voice states are known.
 pub(crate) async fn restart(app: &Arc<App>, gid: Id<GuildMarker>) -> Result<()> {
@@ -646,6 +709,11 @@ pub(crate) async fn restart(app: &Arc<App>, gid: Id<GuildMarker>) -> Result<()> 
             .await?;
         }
     }
+    // A lockdown that was on before the restart: the job may have run before the voice states
+    // were known.
+    if channels_locked(app, gid).await {
+        disconnect_all(app, gid).await?;
+    }
     // Members waiting in a create channel get their channel.
     let cfg = app.cfg(gid.get()).await?;
     if cfg.voice.enabled {
@@ -662,7 +730,6 @@ pub(crate) async fn restart(app: &Arc<App>, gid: Id<GuildMarker>) -> Result<()> 
 mod tests {
     use super::*;
     use crate::test_support::T;
-    use std::time::Duration;
 
     fn ow(
         id: u64,
@@ -826,7 +893,13 @@ mod tests {
             voice(&t, u, Some(first(&t))).await;
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        let posts = t.calls(&format!("POST /channels/{}/messages", first(&t)));
         voice(&t, owner, None).await;
+        assert_eq!(
+            t.calls(&format!("POST /channels/{}/messages", first(&t))),
+            posts + 1,
+            "the claim notice with @here"
+        );
         let jobs = t.take(CLAIM_JOB).await;
         assert_eq!(jobs.len(), 1, "the wait for a claim starts");
         // Too early: nothing changes.
@@ -853,6 +926,53 @@ mod tests {
         assert_eq!(row.owner_id, b as i64, "b came in before a");
         assert!(row.claimable_since.is_none());
         assert!(store::owned(&t.app.pool, g, owner as i64)
+            .await
+            .unwrap()
+            .is_none());
+        t.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn a_lockdown_disconnects_only_members_inside_temporary_channels() {
+        let Some(t) = T::new(881).await else { return };
+        server(&t, json!({})).await;
+        let (g, a, b, out) = (t.g(0).get(), member(&t, 1), member(&t, 2), member(&t, 3));
+        voice(&t, a, Some(CREATE)).await;
+        wait_for(&t, 1).await;
+        voice(&t, a, Some(first(&t))).await;
+        voice(&t, b, Some(first(&t))).await;
+        voice(&t, out, Some(777)).await;
+        let before = t.calls(&format!("PATCH /guilds/{g}/members/"));
+        disconnect(&t.app, t.g(0), false).await.unwrap();
+        assert_eq!(
+            t.calls(&format!("PATCH /guilds/{g}/members/{a} ")),
+            2,
+            "moved in, then out"
+        );
+        assert_eq!(t.calls(&format!("PATCH /guilds/{g}/members/{b} ")), 1);
+        assert_eq!(t.calls(&format!("PATCH /guilds/{g}/members/{out} ")), 0);
+        assert_eq!(t.calls(&format!("PATCH /guilds/{g}/members/")), before + 2);
+        t.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn the_restart_pass_drops_rows_of_channels_that_are_gone() {
+        let Some(t) = T::new(882).await else { return };
+        server(&t, json!({})).await;
+        let (a, b) = (member(&t, 1), member(&t, 2));
+        voice(&t, a, Some(CREATE)).await;
+        wait_for(&t, 1).await;
+        // The owner is away and b sits inside: after a restart the channel can be claimed.
+        voice(&t, a, Some(first(&t))).await;
+        voice(&t, b, Some(first(&t))).await;
+        t.app
+            .logger
+            .lock()
+            .unwrap()
+            .voice_update(t.g(0), Id::new(a), None);
+        // The mock server lists no channels, so every row counts as gone and is dropped.
+        restart(&t.app, t.g(0)).await.unwrap();
+        assert!(store::get(&t.app.pool, first(&t) as i64)
             .await
             .unwrap()
             .is_none());

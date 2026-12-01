@@ -110,6 +110,7 @@ icons!(
     "user_id",
     "star",
     "members",
+    "owner",
     "more"
 );
 

@@ -4999,6 +4999,20 @@ fn voice(out: &mut Vec<Def>) {
         &["channel_owner"],
         changed,
     ));
+    let mut open = embed(
+        "{e:owner} Claim this channel",
+        ORANGE,
+        &["{channel_owner} left. Press **Claim** on the panel above to take this channel. After one minute the member who has been inside longest gets it.".into()],
+    );
+    open["content"] = "@here".into();
+    out.push(def(
+        "voice.claim_open",
+        "Temporary channel owner left",
+        g,
+        false,
+        &["channel_owner"],
+        open,
+    ));
     let mut reply = say(
         "voice.reply",
         "Temporary channel answer to a member",

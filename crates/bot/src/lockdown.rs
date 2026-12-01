@@ -173,6 +173,16 @@ pub async fn lock_marked(
     }
     apply(app, gid, plan).await?;
     announce(app, gid, state_log(false)).await;
+    if kind.covers().0 {
+        // Temporary voice channels: everyone inside is disconnected, by a job that survives a restart.
+        brim_core::jobs::enqueue_once(
+            &app.pool,
+            gid.get() as i64,
+            brim_core::temp_voice::DISCONNECT_JOB,
+            now_secs(),
+        )
+        .await?;
+    }
     if panic_key.is_some() {
         count(app, gid, "lockdown", "panic", 1);
     }

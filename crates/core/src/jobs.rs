@@ -58,7 +58,7 @@ pub async fn enqueue_once<'e>(
 /// Jobs that fail this many times are dropped by the scheduler.
 pub const MAX_ATTEMPTS: i32 = 5;
 /// Kinds that can run for minutes; a separate worker takes them so they never delay unbans or unlocks.
-pub const HEAVY: [&str; 13] = [
+pub const HEAVY: [&str; 14] = [
     // Review posts, roles and tickets of form responses: Discord's rate limits slow them, so they
     // have their own worker and never hold back unbans or unlocks.
     "form_response",
@@ -79,6 +79,8 @@ pub const HEAVY: [&str; 13] = [
     // Pages every member to move the holders of old exempt roles to user ids.
     "exempt_roles_move",
     "verify_sweep",
+    // Lockdown: disconnects everyone in temporary voice channels, a few at a time.
+    "temp_voice_disconnect",
 ];
 /// Protection that must start at once: its own worker, so no other server's heavy job delays it
 /// (security review-11-17, s02:t-cap-job-fifo). Can run for minutes too.

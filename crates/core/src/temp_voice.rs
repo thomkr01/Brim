@@ -27,6 +27,7 @@ pub const FALLBACK_NAME: &str = "Temporary channel";
 /// member who was inside longest.
 pub const END_JOB: &str = "temp_voice_end";
 pub const CLAIM_JOB: &str = "temp_voice_claim";
+pub const DISCONNECT_JOB: &str = "temp_voice_disconnect";
 
 /// The `voice` section.
 #[derive(Debug, Clone, Deserialize)]

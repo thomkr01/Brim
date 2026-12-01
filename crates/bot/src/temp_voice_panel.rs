@@ -105,8 +105,17 @@ async fn post(
     } else {
         vec![]
     };
+    // `@here` pings only while the channel is hidden, so it reaches only those who may see it.
+    let private = store::get(&app.pool, ch.get() as i64)
+        .await?
+        .is_some_and(|r| r.hidden);
     let mentions = AllowedMentions {
         users: vec![owner],
+        parse: if key == "voice.claim_open" && private {
+            vec![twilight_model::channel::message::MentionType::Everyone]
+        } else {
+            vec![]
+        },
         ..Default::default()
     };
     app.http
@@ -117,6 +126,32 @@ async fn post(
         .allowed_mentions(Some(&mentions))
         .await?;
     Ok(())
+}
+
+/// The owner left and others are inside: tells them in the channel's chat that Claim is open.
+pub(crate) async fn claim_open(
+    app: &App,
+    gid: Id<GuildMarker>,
+    ch: Id<ChannelMarker>,
+    owner: Id<UserMarker>,
+) {
+    // An owner who leaves and returns again and again pings once a minute at most.
+    {
+        static LAST: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u64, i64>>> =
+            std::sync::LazyLock::new(Default::default);
+        let mut m = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        let now = crate::automod::now_ms();
+        if m.len() > 10_000 {
+            m.retain(|_, t| now - *t < 60_000);
+        }
+        if m.get(&ch.get()).is_some_and(|t| now - *t < 60_000) {
+            return;
+        }
+        m.insert(ch.get(), now);
+    }
+    if let Err(e) = post(app, gid, ch, "voice.claim_open", owner, false).await {
+        tracing::warn!(?e, %gid, "telling that a temporary channel can be claimed failed");
+    }
 }
 
 /// A new channel: the Voice log line and the panel, tagging the owner.
