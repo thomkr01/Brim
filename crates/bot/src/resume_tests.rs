@@ -184,3 +184,26 @@ async fn the_rejoin_check_reads_few_members_by_id() {
     t.cleanup().await;
     eprintln!("rejoin check (3 rows, {PAGES} pages): {all} member requests in {took:?}");
 }
+
+/// A menu answer that shows `{role.member_count}` on a server of 20 pages, where 15,000 members
+/// hold the role: the requests and the count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_count_is_one_request() {
+    let Some(t) = T::new(177).await else { return };
+    let g = t.g(0).get();
+    members(&t, 20);
+    t.set(|m| {
+        for u in 0..15_000 {
+            m.members.insert((g, t.base + 100 + u), vec![70]);
+        }
+    });
+    let start = Instant::now();
+    let counts = crate::msgmenu::role_counts(&t.app, t.g(0)).await.unwrap();
+    let took = start.elapsed();
+    let all = t.calls(&format!("GET /guilds/{g}/"));
+    t.cleanup().await;
+    eprintln!(
+        "role count (20 pages): {all} requests in {took:?}, count {:?} of 15000",
+        counts.get(&70)
+    );
+}

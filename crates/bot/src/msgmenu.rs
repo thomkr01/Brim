@@ -385,12 +385,12 @@ async fn vars(app: &App, i: &Interaction, text: &str) -> Result<Ctx> {
     Ok(c)
 }
 
-/// Role member counts per server, kept a minute: each count pages the member list, and menu
-/// clicks must not make the bot page it again and again.
+/// Role member counts per server, kept a minute, so many menu clicks do not ask Discord each time.
 type Counts = HashMap<u64, (std::time::Instant, HashMap<u64, u64>)>;
 static ROLE_COUNTS: LazyLock<Mutex<Counts>> = LazyLock::new(Default::default);
 
-async fn role_counts(app: &App, gid: Id<GuildMarker>) -> Result<HashMap<u64, u64>> {
+/// One request for every role's member count (Discord's role member counts), for any server size.
+pub(crate) async fn role_counts(app: &App, gid: Id<GuildMarker>) -> Result<HashMap<u64, u64>> {
     const FRESH: std::time::Duration = std::time::Duration::from_secs(60);
     {
         let mut all = ROLE_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -399,27 +399,15 @@ async fn role_counts(app: &App, gid: Id<GuildMarker>) -> Result<HashMap<u64, u64
             return Ok(counts.clone());
         }
     }
-    let mut counts = HashMap::new();
-    {
-        // shortcut: counts the first 10 000 members; page further for bigger servers.
-        let mut after = None;
-        for _ in 0..10 {
-            let mut req = app.http.guild_members(gid).limit(1000);
-            if let Some(a) = after {
-                req = req.after(a);
-            }
-            let page = req.await?.models().await?;
-            for m in &page {
-                for r in &m.roles {
-                    *counts.entry(r.get()).or_default() += 1;
-                }
-            }
-            match page.last() {
-                Some(m) if page.len() == 1000 => after = Some(m.user.id),
-                _ => break,
-            }
-        }
-    }
+    let counts: HashMap<u64, u64> = app
+        .http
+        .role_member_counts(gid)
+        .await?
+        .model()
+        .await?
+        .into_iter()
+        .map(|(r, n)| (r.get(), n))
+        .collect();
     let mut all = ROLE_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
     all.insert(gid.get(), (std::time::Instant::now(), counts.clone()));
     Ok(counts)
