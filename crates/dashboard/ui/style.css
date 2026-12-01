@@ -231,7 +231,7 @@ button.menu { display:block; width:100%; margin:8px 0; text-align:left; text-tra
 .touch-grip { touch-action:none; } @media (pointer:coarse) { .touch-grip { width:40px; height:40px; } }
 @media (hover:hover) { .srow:not(.fixed):hover, .cs .tr:hover, .mlist .mrow:hover { box-shadow:var(--ol-hover); } }
 .srow.moving, .srow.moving:hover { box-shadow:var(--ol-pick), var(--lift); }
-.srow.above, .srow.above:hover { box-shadow:inset 0 2px 0 var(--primary); } .srow.below, .srow.below:hover { box-shadow:inset 0 -2px 0 var(--primary); }
+.srow.line.above, .srow.line.above:hover { box-shadow:inset 0 2px 0 var(--primary); } .srow.line.below, .srow.line.below:hover { box-shadow:inset 0 -2px 0 var(--primary); }
 
 /* Table card (layout step 5): every table is table.data inside a card, with one header style. .tact is a button column. */
 table.data { width:100%; border-collapse:collapse; } table.data td { vertical-align:top; }
@@ -985,13 +985,13 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 .fq.moving, .fo.moving, .srow.moving { scale:1.02; box-shadow:var(--ol-pick), var(--lift); }
 /* The drop line sits in the gap between two boxes and fades in (no move). */
 .fq::after, .fo::after { content:""; position:absolute; left:0; right:0; height:var(--space-4); border-radius:var(--radius-row); background:var(--primary); opacity:0; pointer-events:none; transition:opacity var(--dur-fast) var(--ease); }
-.fq.above::after, .fq.below::after, .fo.above::after, .fo.below::after { opacity:1; }
+.fq.line::after, .fo.line::after { opacity:1; }
 /* The same lift and line on the rows of Channel Setup, Roles and the saved messages list (one drag, `Sorter`). */
 .cs .tr.moving, .cs .tr.moving:hover, .cs .tr.sel.moving { scale:1.02; box-shadow:var(--ol-pick), var(--lift); }
 .msort, .mcathead { transition:scale var(--dur-fast) var(--ease); } .msort { position:relative; } .msort.moving, .mcathead.moving { scale:1.02; }
 .msort.moving > .mrow, .mcathead.moving > .hub { box-shadow:var(--ol-pick), var(--lift); }
 .cs .tr::after, .msort::after, .mcathead::after { content:""; position:absolute; left:0; right:0; height:var(--space-4); border-radius:var(--radius-row); background:var(--primary); opacity:0; pointer-events:none; transition:opacity var(--dur-fast) var(--ease); }
-.cs .tr.above::after, .cs .tr.below::after, .msort.above::after, .msort.below::after, .mcathead.above::after, .mcathead.below::after { opacity:1; }
+.cs .tr.line::after, .msort.line::after, .mcathead.line::after { opacity:1; }
 .cs .tr.above::after, .msort.above::after, .mcathead.above::after { top:calc(var(--space-4) / -2); } .cs .tr.below::after, .msort.below::after, .mcathead.below::after { bottom:calc(var(--space-4) / -2); }
 .msort, .mcathead { -webkit-user-select:none; user-select:none; }
 .fq.above::after { top:calc(var(--space-12) * -1 - var(--space-4) / 2); } .fq.below::after { bottom:calc(var(--space-12) * -1 - var(--space-4) / 2); } .fo.above::after { top:calc(var(--space-4) * -1 - var(--space-4) / 2); } .fo.below::after { bottom:calc(var(--space-4) * -1 - var(--space-4) / 2); }

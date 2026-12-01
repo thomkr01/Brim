@@ -1668,13 +1668,14 @@ impl Sorter {
                 return;
             }
             // The line moves to the new place.
+            // The old line fades out where it is (its side class stays, so it does not move while it fades).
             for el in &r.els {
-                let _ = el.class_list().remove_2("above", "below");
+                let _ = el.class_list().remove_1("line");
             }
             if let Some((i, below)) = p.line {
-                let _ = r.els[i]
-                    .class_list()
-                    .add_1(if below { "below" } else { "above" });
+                let l = r.els[i].class_list();
+                let _ = l.remove_1(if below { "above" } else { "below" });
+                let _ = l.add_2(if below { "below" } else { "above" }, "line");
             }
             for (i, el) in r
                 .els
@@ -1735,6 +1736,7 @@ impl Sorter {
                 let _ = el.style().remove_property(k);
             }
             let _ = el.class_list().remove_3("moving", "above", "below");
+            let _ = el.class_list().remove_1("line");
         }
     }
 
@@ -1759,7 +1761,7 @@ impl Sorter {
         let _ = run.els[run.d].class_list().remove_1("moving");
         // The line fades out while the row glides in.
         for el in &run.els {
-            let _ = el.class_list().remove_2("above", "below");
+            let _ = el.class_list().remove_1("line");
         }
         let drop = self.drop;
         set_timeout(
