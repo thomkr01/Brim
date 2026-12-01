@@ -1484,6 +1484,9 @@ struct Run {
     lifted: bool,
     /// How far (px) the pointer must move before the row lifts, so a click on a row that holds buttons still clicks.
     slop: i32,
+    /// The drop line (one element on the page) and the number of the plan it shows.
+    line: Option<web_sys::HtmlElement>,
+    gen: std::rc::Rc<std::cell::Cell<u32>>,
 }
 
 /// How long rows make room, the held row glides in and rows settle (ms). Eased out hard (`--quint`) so it starts fast and lands softly.
@@ -1590,6 +1593,8 @@ impl Sorter {
             plan: None,
             lifted: false,
             slop,
+            line: None,
+            gen: Default::default(),
         }));
         self.scrolling.set_value(false);
         if slop == 0 {
@@ -1670,29 +1675,40 @@ impl Sorter {
             {
                 return;
             }
-            // The line moves to the new place.
-            // The old line fades out where it is (its side class stays, so it does not move while it fades).
-            for el in &r.els {
-                let _ = el.class_list().remove_1("dropline");
-            }
-            if let Some((i, below)) = p.line {
-                // The line sits in the middle of the gap between the two rows it is drawn between.
-                let nb = if below { i + 1 } else { i.wrapping_sub(1) };
-                let gap = r.geo.get(nb).map_or(0.0, |n| {
-                    let g = &r.geo[i];
-                    if below {
-                        n.top - (g.top + g.h)
-                    } else {
-                        g.top - (n.top + n.h)
-                    }
-                });
-                let _ = r.els[i].style().set_property(
-                    "--lg",
-                    &format!("calc({:.1}px / var(--z))", gap.max(0.0) / 2.0),
+            // The line fades out where it is, then fades in at the middle of the room made for the row. It is one
+            // element on the page, in front of everything, so it never moves with a row and the row never covers it.
+            let n = r.gen.get() + 1;
+            r.gen.set(n);
+            let line = r.line.get_or_insert_with(|| {
+                let el = document()
+                    .create_element("div")
+                    .ok()
+                    .and_then(|e| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(e).ok())
+                    .expect("div");
+                el.set_class_name("droplin");
+                if let Some(b) = document().body() {
+                    let _ = b.append_child(&el);
+                }
+                el
+            });
+            let _ = line.class_list().remove_1("on");
+            if let (Some((i, _)), false) = (p.line, p.stay) {
+                let rect = r.els[i].get_bounding_client_rect();
+                let (x, w) = (rect.left() + window().scroll_x().unwrap_or(0.0), rect.width());
+                let y = p.top + h / 2.0;
+                let (line, gen) = (line.clone(), r.gen.clone());
+                set_timeout(
+                    move || {
+                        if gen.get() == n {
+                            let s = line.style();
+                            let _ = s.set_property("left", &format!("{x}px"));
+                            let _ = s.set_property("width", &format!("{w}px"));
+                            let _ = s.set_property("top", &format!("calc({y}px - var(--space-4) / 2)"));
+                            let _ = line.class_list().add_1("on");
+                        }
+                    },
+                    Duration::from_millis(100),
                 );
-                let l = r.els[i].class_list();
-                let _ = l.remove_1(if below { "above" } else { "below" });
-                let _ = l.add_2(if below { "below" } else { "above" }, "dropline");
             }
             for (i, el) in r
                 .els
@@ -1743,6 +1759,9 @@ impl Sorter {
     }
 
     fn reset(run: &Run) {
+        if let Some(l) = &run.line {
+            l.remove();
+        }
         for el in &run.els {
             for k in [
                 "translate",
@@ -1751,12 +1770,10 @@ impl Sorter {
                 "z-index",
                 "transition",
                 "will-change",
-                "--lg",
             ] {
                 let _ = el.style().remove_property(k);
             }
-            let _ = el.class_list().remove_3("moving", "above", "below");
-            let _ = el.class_list().remove_1("dropline");
+            let _ = el.class_list().remove_1("moving");
         }
     }
 
@@ -1780,8 +1797,9 @@ impl Sorter {
         }
         let _ = run.els[run.d].class_list().remove_1("moving");
         // The line fades out while the row glides in.
-        for el in &run.els {
-            let _ = el.class_list().remove_1("dropline");
+        run.gen.set(run.gen.get() + 1);
+        if let Some(l) = &run.line {
+            let _ = l.class_list().remove_1("on");
         }
         let drop = self.drop;
         set_timeout(
