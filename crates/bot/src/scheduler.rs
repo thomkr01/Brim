@@ -480,7 +480,6 @@ const ONE_TARGET: [&str; 7] = [
 /// Runs one claim round for one lane's kinds; failures are logged, never fatal.
 async fn round(app: &Arc<App>, lane: jobs::Lane) {
     match jobs::claim_due(&app.pool, 50, lane).await {
-        Ok(due) if lane == jobs::Lane::Heavy => heavy(app, due).await,
         Ok(due) => {
             for job in due {
                 run_one(app, lane, job).await;
@@ -493,37 +492,70 @@ async fn round(app: &Arc<App>, lane: jobs::Lane) {
 /// How many servers' heavy jobs run at the same time. The pool has 10 connections and the light
 /// and urgent workers need theirs.
 const HEAVY_PARALLEL: usize = 4;
+/// A heavy job that runs longer than this is stopped and counts as a failed try (the lease and the
+/// attempt limit apply), so a hung job never holds its server's heavy work for ever.
+const HEAVY_JOB_MAX: Duration = Duration::from_secs(3600);
 
-/// One heavy round: each server's jobs run one after the other in the order claimed (important
-/// kinds first, see [`jobs::LAST`]), and up to [`HEAVY_PARALLEL`] servers run at the same time, each
-/// on its own task so they use more than one core. The round ends when all of them end.
-async fn heavy(app: &Arc<App>, due: Vec<jobs::Job>) {
+/// The servers that have heavy jobs claimed and not yet done.
+type Busy = Arc<std::sync::Mutex<std::collections::HashSet<i64>>>;
+
+/// Frees a server in [`Busy`] when its task ends, also when the task panics.
+struct Free(Busy, i64);
+
+impl Drop for Free {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.1);
+    }
+}
+
+/// One heavy claim. It skips the servers that still have heavy jobs running, so a long job of one
+/// server never holds the work of the others, and it starts at most as many servers as there are
+/// free places out of [`HEAVY_PARALLEL`]; rows of more servers go back. Each server's jobs run one
+/// after the other in the order claimed (important kinds first, see [`jobs::LAST`]) on a task of
+/// their own, so servers use more than one core.
+async fn heavy_round(app: &Arc<App>, busy: &Busy) {
+    let (skip, free): (Vec<i64>, usize) = {
+        let b = busy.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            b.iter().copied().collect(),
+            HEAVY_PARALLEL.saturating_sub(b.len()),
+        )
+    };
+    if free == 0 {
+        return;
+    }
+    let due = match jobs::claim_due_skipping(&app.pool, 50, jobs::Lane::Heavy, &skip).await {
+        Ok(due) => due,
+        Err(e) => return tracing::warn!(?e, "claiming jobs failed"),
+    };
     let mut servers: Vec<(i64, Vec<jobs::Job>)> = Vec::new();
+    let mut back = Vec::new();
     for job in due {
-        match servers.iter_mut().find(|s| s.0 == job.guild_id) {
-            Some(s) => s.1.push(job),
-            None => servers.push((job.guild_id, vec![job])),
+        if let Some(i) = servers.iter().position(|s| s.0 == job.guild_id) {
+            servers[i].1.push(job);
+        } else if servers.len() < free {
+            servers.push((job.guild_id, vec![job]));
+        } else {
+            back.push(job.id);
         }
     }
-    let gate = Arc::new(tokio::sync::Semaphore::new(HEAVY_PARALLEL));
-    let mut running = tokio::task::JoinSet::new();
-    for (_, list) in servers {
-        // The permit comes before the task, so servers start in the order claimed.
-        let Ok(permit) = gate.clone().acquire_owned().await else {
-            return;
-        };
-        let app = app.clone();
-        running.spawn(async move {
+    if !back.is_empty() {
+        if let Err(e) = jobs::release(&app.pool, &back).await {
+            tracing::warn!(?e, "giving heavy jobs back failed");
+        }
+    }
+    for (guild, list) in servers {
+        busy.lock().unwrap_or_else(|e| e.into_inner()).insert(guild);
+        let (app, free) = (app.clone(), Free(busy.clone(), guild));
+        tokio::spawn(async move {
+            let _free = free;
             for job in list {
                 run_one(&app, jobs::Lane::Heavy, job).await;
             }
-            drop(permit);
         });
-    }
-    while let Some(ended) = running.join_next().await {
-        if let Err(e) = ended {
-            tracing::warn!(?e, "a heavy job task stopped");
-        }
     }
 }
 
@@ -568,7 +600,14 @@ async fn run_one(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
         });
         return;
     }
-    let done = match dispatch(app, &job).await {
+    let ran = if lane == jobs::Lane::Heavy {
+        tokio::time::timeout(HEAVY_JOB_MAX, dispatch(app, &job))
+            .await
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("it ran longer than an hour")))
+    } else {
+        dispatch(app, &job).await
+    };
+    let done = match ran {
         Ok(()) => {
             metrics::JOBS_DONE.fetch_add(1, Relaxed);
             true
@@ -677,9 +716,10 @@ pub async fn run(app: Arc<App>) {
 /// HTTP client, so a long restore never holds up the timers in [`run`].
 pub async fn run_restore(app: Arc<App>) {
     let mut tick = tokio::time::interval(Duration::from_secs(2));
+    let busy = Busy::default();
     loop {
         tick.tick().await;
-        round(&app, jobs::Lane::Heavy).await;
+        heavy_round(&app, &busy).await;
     }
 }
 

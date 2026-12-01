@@ -125,11 +125,29 @@ pub async fn replace(
 /// SKIP LOCKED keeps two instances from claiming the same row, and a crashed claimer's jobs
 /// return after the lease.
 pub async fn claim_due(pool: &PgPool, limit: i64, lane: Lane) -> Result<Vec<Job>> {
-    claim_in(pool, limit, lane, None).await
+    claim_in(pool, limit, lane, None, &[]).await
+}
+
+/// [`claim_due`] without the rows of the servers in `skip`: the heavy worker names the servers
+/// that still run a job, so a long job of one server never holds the work of the others and a
+/// server's next job never starts beside its running one.
+pub async fn claim_due_skipping(
+    pool: &PgPool,
+    limit: i64,
+    lane: Lane,
+    skip: &[i64],
+) -> Result<Vec<Job>> {
+    claim_in(pool, limit, lane, None, skip).await
 }
 
 /// [`claim_due`], for one server when `guild` is set (tests claim only their own rows).
-async fn claim_in(pool: &PgPool, limit: i64, lane: Lane, guild: Option<i64>) -> Result<Vec<Job>> {
+async fn claim_in(
+    pool: &PgPool,
+    limit: i64,
+    lane: Lane,
+    guild: Option<i64>,
+    skip: &[i64],
+) -> Result<Vec<Job>> {
     let (kinds, light): (Vec<&str>, bool) = match lane {
         Lane::Urgent => (URGENT.to_vec(), false),
         Lane::Heavy => (HEAVY.to_vec(), false),
@@ -143,6 +161,7 @@ async fn claim_in(pool: &PgPool, limit: i64, lane: Lane, guild: Option<i64>) -> 
                  SELECT id FROM scheduled_jobs
                  WHERE run_at <= now() AND (locked_until IS NULL OR locked_until < now())
                    AND (kind = ANY($4)) <> $3 AND ($6::bigint IS NULL OR guild_id = $6)
+                   AND NOT (guild_id = ANY($7))
                  ORDER BY (kind = ANY($5)), run_at FOR UPDATE SKIP LOCKED LIMIT $1)
              RETURNING id, guild_id, kind, payload, run_at, attempts)
          SELECT id, guild_id, kind, payload, attempts FROM c ORDER BY (kind = ANY($5)), run_at",
@@ -153,8 +172,21 @@ async fn claim_in(pool: &PgPool, limit: i64, lane: Lane, guild: Option<i64>) -> 
     .bind(&kinds)
     .bind(LAST.to_vec())
     .bind(guild)
+    .bind(skip)
     .fetch_all(pool)
     .await?)
+}
+
+/// Gives claimed rows back untouched (the lease ends and the try is not counted), for rows a
+/// worker took and has no room to run.
+pub async fn release(pool: &PgPool, ids: &[i64]) -> Result<()> {
+    sqlx::query(
+        "UPDATE scheduled_jobs SET locked_until = NULL, attempts = attempts - 1 WHERE id = ANY($1)",
+    )
+    .bind(ids)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 pub async fn finish(pool: &PgPool, id: i64) -> Result<()> {
@@ -354,6 +386,41 @@ mod tests {
         each_lane_claims_only_its_kinds(&pool, gid).await;
         lease_expiry_and_replace(&pool, gid).await;
         form_kinds_go_last(&pool, gid).await;
+        busy_servers_are_skipped(&pool, gid).await;
+    }
+
+    /// Called from the claim test. A server the worker still runs a job for is skipped, and its
+    /// rows are claimed once it is free; a row is never handed out twice.
+    async fn busy_servers_are_skipped(pool: &PgPool, gid: i64) {
+        let other = gid + 5;
+        clean(pool, other).await;
+        for g in [gid, other] {
+            enqueue(pool, g, "backup_load", Value::Null, oldest(1))
+                .await
+                .unwrap();
+        }
+        let guilds = |v: Vec<Job>| -> Vec<i64> { v.into_iter().map(|j| j.guild_id).collect() };
+        // My rows are the oldest, so one row is mine: the other server's, as the first is skipped.
+        let first = claim_in(pool, 1, Lane::Heavy, None, &[gid]).await.unwrap();
+        assert_eq!(guilds(first), [other]);
+        let freed = claim_in(pool, 1, Lane::Heavy, Some(gid), &[])
+            .await
+            .unwrap();
+        let freed_id = freed[0].id;
+        assert_eq!(guilds(freed), [gid], "the skipped server's row waited");
+        let again = claim_in(pool, 1, Lane::Heavy, Some(other), &[])
+            .await
+            .unwrap();
+        assert!(again.is_empty(), "a leased row is not handed out twice");
+        // A row given back is free at once and the try is not counted.
+        release(pool, &[freed_id]).await.unwrap();
+        let back = claim_in(pool, 1, Lane::Heavy, Some(gid), &[])
+            .await
+            .unwrap();
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].attempts, 1);
+        clean(pool, other).await;
+        clean(pool, gid).await;
     }
 
     /// Called from the claim test. Old form rows wait behind newer important rows, and are claimed
@@ -374,12 +441,20 @@ mod tests {
             k.sort();
             k
         };
-        let first = kinds(claim_in(pool, 3, Lane::Heavy, Some(gid)).await.unwrap());
+        let first = kinds(
+            claim_in(pool, 3, Lane::Heavy, Some(gid), &[])
+                .await
+                .unwrap(),
+        );
         assert_eq!(
             first,
             ["backup_load", "giveaway_end", "temp_voice_disconnect"]
         );
-        let then = kinds(claim_in(pool, 3, Lane::Heavy, Some(gid)).await.unwrap());
+        let then = kinds(
+            claim_in(pool, 3, Lane::Heavy, Some(gid), &[])
+                .await
+                .unwrap(),
+        );
         assert_eq!(then, ["form_response", "form_roles", "form_ticket"]);
         clean(pool, gid).await;
     }

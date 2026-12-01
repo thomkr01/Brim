@@ -275,6 +275,74 @@ async fn many_servers_heavy_jobs_run_together_and_before_waiting_form_answers() 
     );
 }
 
+/// Server A has a long member scan (6 s here, 15 minutes for a big backup load) and a second job
+/// waiting behind it. Server B queues a scan 1 s after A's began. B's scan begins at the next tick
+/// of the worker, not when A's scan ends, and A's second job waits for A's first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_long_heavy_job_in_one_server_does_not_hold_another_servers_heavy_job() {
+    let _turn = WORKERS.lock().await;
+    let Some(t) = T::new(983).await else { return };
+    const A_PAGES: u64 = 60;
+    for i in 0..2 {
+        t.server_config(
+            i,
+            t.owner(),
+            json!({"raider_list": {"enabled": true, "scan_members": true}}),
+        )
+        .await;
+    }
+    t.set(|m| {
+        m.delay_ms = RTT_MS;
+        for u in 0..A_PAGES * 2 {
+            m.members.insert((t.g(0).get(), t.base + 100 + u), vec![]);
+        }
+        for u in 0..4 {
+            m.members.insert((t.g(1).get(), t.base + 100 + u), vec![]);
+        }
+    });
+    let (a, b) = (t.g(0).get() as i64, t.g(1).get() as i64);
+    let now = crate::app::now_secs();
+    brim_core::jobs::enqueue(&t.app.pool, a, "raider_scan", json!({}), now - 2)
+        .await
+        .unwrap();
+    let worker = tokio::spawn(crate::scheduler::run_restore(t.app.clone()));
+    let pages = |g: i64| t.calls(&format!("GET /guilds/{g}/members"));
+    wait(|| pages(a) > 0).await;
+    let second = brim_core::jobs::enqueue(&t.app.pool, a, "raider_scan", json!({}), now - 1)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    brim_core::jobs::enqueue(
+        &t.app.pool,
+        b,
+        "raider_scan",
+        json!({}),
+        crate::app::now_secs(),
+    )
+    .await
+    .unwrap();
+    let queued = Instant::now();
+    let waited = wait(|| pages(b) > 0).await;
+    let a_pages_then = pages(a);
+    let (tries,): (i32,) = sqlx::query_as("SELECT attempts FROM scheduled_jobs WHERE id = $1")
+        .bind(second)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+    eprintln!(
+        "heavy: B's scan began {waited:?} after it was queued while A's {A_PAGES}-page scan ran \
+         ({a_pages_then} of {A_PAGES} pages done, A's second job tried {tries} times); {:?} in all",
+        queued.elapsed()
+    );
+    worker.abort();
+    t.cleanup().await;
+    assert!(
+        waited < BUDGET && (a_pages_then as u64) < A_PAGES,
+        "B waited {waited:?} behind A's scan ({a_pages_then} pages done)"
+    );
+    assert_eq!(tries, 0, "A's second job started beside A's first");
+}
+
 /// s02:t-life-left-guild: a READY that leaves out a server the bot is in marks it left (its data
 /// is purged 30 days later), and only that server's GuildCreate clears the mark.
 #[tokio::test]
