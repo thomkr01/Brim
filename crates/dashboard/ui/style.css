@@ -983,7 +983,6 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 .fsplit { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:var(--space-16); align-items:start; } .fside, .fview { min-width:0; }
 @media (max-width:900px) { .fsplit { grid-template-columns:minmax(0,1fr); } }
 .fq .fqh { margin:0; } .fq { --grip:24px; } @media (pointer:coarse) { .fq { --grip:40px; } } .fq .fqc { margin:var(--space-4) 0 0 calc(var(--grip) + 8px); } .fq .fqt { flex:1 1 calc(var(--space-48) * 2); overflow-wrap:break-word; } .fq .fqb { padding-top:var(--space-8); } .fq .fqb input:not([type=checkbox]), .fq .fqb select { flex:1 1 calc(var(--space-48) * 2); min-width:0; } .fq .fo input { flex:1 1 calc(var(--space-48) * 2); min-width:0; } .opts .fo select[aria-label="what this step does"] { min-width:calc(var(--space-48) * 3 + var(--space-16)); } .opts .fo { flex-wrap:wrap; } .opts .fo input[aria-label="what this step says"] { flex:1 1 calc(100% - var(--space-48)); min-width:calc(var(--space-48) * 2); }
-.vstack > .card.fq { min-width:0; } .vstack > .card.fq .fqb input:not([type=checkbox]) { min-width:0; width:100%; }
 .fq, .fo { position:relative; } .fq, .fo { transition:scale var(--dur-fast) var(--ease), box-shadow var(--dur) var(--ease); }
 /* A role of a Reaction roles menu: its name takes what is left, so Remove stays on the line; no empty strip under the last row. */
 .fq.rr .fqt { flex-basis:0; min-width:0; } .fq.rr .fqb > .row:last-child { margin-bottom:0; }
