@@ -252,6 +252,13 @@ mod tests {
             .as_secs() as i64
     }
 
+    /// A run time older than any row another test makes. `claim_due` takes the oldest rows of every
+    /// server first, so a test that enqueues at this time and claims with a limit of its own row
+    /// count gets its rows, and only its rows, however many due rows other tests hold.
+    fn oldest(secs: i64) -> i64 {
+        1_000_000_000 + secs
+    }
+
     /// Skips (None) without DATABASE_URL. Other tests share the tables, so each uses its own guild.
     async fn setup(offset: i64) -> Option<(PgPool, i64)> {
         let url = crate::db::test_url().ok()?;
@@ -279,12 +286,16 @@ mod tests {
             return;
         };
         let n = now();
-        enqueue(&pool, gid, "b", Value::Null, n - 10).await.unwrap();
-        enqueue(&pool, gid, "a", Value::Null, n - 20).await.unwrap();
+        enqueue(&pool, gid, "b", Value::Null, oldest(2))
+            .await
+            .unwrap();
+        enqueue(&pool, gid, "a", Value::Null, oldest(1))
+            .await
+            .unwrap();
         enqueue(&pool, gid, "later", Value::Null, n + 3600)
             .await
             .unwrap();
-        let got = claim_due(&pool, 1000, Lane::Light).await.unwrap();
+        let got = claim_due(&pool, 2, Lane::Light).await.unwrap();
         let kinds: Vec<_> = got
             .iter()
             .filter(|j| j.guild_id == gid)
@@ -292,7 +303,7 @@ mod tests {
             .collect();
         assert_eq!(kinds, ["a", "b"]);
         // Leased jobs are not handed out again until finished or the lease runs out.
-        let again = claim_due(&pool, 1000, Lane::Light).await.unwrap();
+        let again = claim_due(&pool, 1, Lane::Light).await.unwrap();
         assert!(again.iter().all(|j| j.guild_id != gid));
         for j in got.iter().filter(|j| j.guild_id == gid) {
             finish(&pool, j.id).await.unwrap();
@@ -306,9 +317,10 @@ mod tests {
         assert_eq!(left, 1);
         clean(&pool, gid).await;
 
-        // Same test on purpose: claim_due takes every guild's rows, so parallel tests would steal from each other.
+        // Same test on purpose: claim_due takes every guild's rows, so a test that claims must
+        // hold the oldest rows and ask for no more than it made (see `oldest`).
         for i in 0..20 {
-            enqueue(&pool, gid, "k", Value::from(i), now() - 5)
+            enqueue(&pool, gid, "k", Value::from(i), oldest(i))
                 .await
                 .unwrap();
         }
@@ -333,7 +345,7 @@ mod tests {
 
     async fn each_lane_claims_only_its_kinds(pool: &PgPool, gid: i64) {
         for k in ["unban", "backup_load", "panic_start"] {
-            enqueue(pool, gid, k, Value::Null, now() - 5).await.unwrap();
+            enqueue(pool, gid, k, Value::Null, oldest(1)).await.unwrap();
         }
         let kinds = |v: Vec<Job>| -> Vec<String> {
             v.into_iter()
@@ -342,15 +354,15 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            kinds(claim_due(pool, 1000, Lane::Heavy).await.unwrap()),
+            kinds(claim_due(pool, 1, Lane::Heavy).await.unwrap()),
             ["backup_load"]
         );
         assert_eq!(
-            kinds(claim_due(pool, 1000, Lane::Urgent).await.unwrap()),
+            kinds(claim_due(pool, 1, Lane::Urgent).await.unwrap()),
             ["panic_start"]
         );
         assert_eq!(
-            kinds(claim_due(pool, 1000, Lane::Light).await.unwrap()),
+            kinds(claim_due(pool, 1, Lane::Light).await.unwrap()),
             ["unban"]
         );
         clean(pool, gid).await;
@@ -416,10 +428,10 @@ mod tests {
     /// Called from the claim test: claim_due takes every guild's rows, so it cannot run in parallel.
     async fn lease_expiry_and_replace(pool: &PgPool, gid: i64) {
         let pool = pool.clone();
-        enqueue(&pool, gid, "x", Value::Null, now() - 5)
+        enqueue(&pool, gid, "x", Value::Null, oldest(1))
             .await
             .unwrap();
-        let first = claim_due(&pool, 1000, Lane::Light).await.unwrap();
+        let first = claim_due(&pool, 1, Lane::Light).await.unwrap();
         assert!(first.iter().any(|j| j.guild_id == gid && j.attempts == 1));
         // Simulate a crash: the claimer never finished and the lease ran out.
         sqlx::query("UPDATE scheduled_jobs SET locked_until = now() - interval '1 second' WHERE guild_id=$1")
@@ -427,7 +439,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let second = claim_due(&pool, 1000, Lane::Light).await.unwrap();
+        let second = claim_due(&pool, 1, Lane::Light).await.unwrap();
         assert!(second.iter().any(|j| j.guild_id == gid && j.attempts == 2));
         clean(&pool, gid).await;
 
