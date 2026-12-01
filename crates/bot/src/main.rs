@@ -41,6 +41,7 @@ mod joingate;
 #[cfg(test)]
 mod load_tests;
 mod lockdown;
+mod member_reads;
 mod metrics;
 #[cfg(test)]
 mod mod_texts_tests;
@@ -74,6 +75,8 @@ mod reaction_roles;
 mod relink;
 mod reply;
 mod reports;
+#[cfg(test)]
+mod resume_tests;
 mod retention;
 mod scheduler;
 mod settings;

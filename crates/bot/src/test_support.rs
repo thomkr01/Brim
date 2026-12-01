@@ -737,6 +737,7 @@ impl T {
             // After the permits: deleting them notes their members in permit_strip.
             "DELETE FROM permit_strip WHERE guild_id BETWEEN $1 AND $1 + 9",
             "DELETE FROM permit_audit_seen WHERE guild_id BETWEEN $1 AND $1 + 9",
+            "DELETE FROM member_reads WHERE guild_id BETWEEN $1 AND $1 + 9",
         ] {
             self.exec(sql).await;
         }

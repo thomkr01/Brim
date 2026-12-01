@@ -332,7 +332,7 @@ async fn dispatch_d(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
             crate::reaction_roles::react_job(app, gid, &job.payload).await?
         }
         crate::reaction_roles::STRIP_JOB => {
-            crate::reaction_roles::strip_job(app, gid, &job.payload).await?
+            crate::reaction_roles::strip_job(app, gid, &job.payload, &Walk::of(job)).await?
         }
         crate::reaction_roles::CATCHUP_JOB => {
             // The queue's worker is a task of its own and needs the shared `App`.

@@ -1144,8 +1144,14 @@ pub async fn on_leave(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> 
 // Taking a role from its holders
 
 /// The job `rr_strip`: takes the role from every member who holds it, one call at a time through
-/// the server's queue pace. The Overview Fix queues it after the owner chose "Remove role".
-pub async fn strip_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()> {
+/// the server's queue pace. The Overview Fix queues it after the owner chose "Remove role". A
+/// failed run goes on after the last finished page (`walk`).
+pub async fn strip_job(
+    app: &App,
+    gid: Id<GuildMarker>,
+    p: &Value,
+    walk: &crate::scheduler::Walk,
+) -> Result<()> {
     let Some(role) = p["role"].as_u64().and_then(Id::<RoleMarker>::new_checked) else {
         return Ok(());
     };
@@ -1160,21 +1166,18 @@ pub async fn strip_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()>
     {
         return Ok(());
     }
-    let mut after: Option<Id<UserMarker>> = None;
+    let mut after = walk.after();
     loop {
-        let req = app.http.guild_members(gid).limit(1000);
-        let list = match after {
-            Some(a) => req.after(a).await?,
-            None => req.await?,
-        }
-        .models()
-        .await?;
+        let list = crate::permit_sync::members_page(app, gid, after).await?;
         for m in list.iter().filter(|m| m.roles.contains(&role)) {
             change_role(app, gid, m.user.id, role, false).await?;
         }
         after = list.last().map(|m| m.user.id);
-        if list.len() < 1000 {
-            break;
+        match after {
+            Some(last) if list.len() == crate::permit_sync::MEMBER_PAGE => {
+                walk.done_to(app, last).await
+            }
+            _ => break,
         }
     }
     store::forget_dropped(&app.pool, gid.get() as i64, role.get() as i64).await?;

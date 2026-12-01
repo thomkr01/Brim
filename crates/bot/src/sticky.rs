@@ -12,7 +12,7 @@ use sqlx::{
     types::chrono::{DateTime, Utc},
     PgPool,
 };
-use std::{collections::HashMap, time::Instant};
+use std::collections::HashMap;
 use twilight_http::request::AuditLogReason;
 use twilight_model::{
     gateway::payload::incoming::{MemberAdd, MemberUpdate},
@@ -27,7 +27,7 @@ use crate::{
     app::{now_secs, App},
     events::send_log,
     hierarchy::GuildInfo,
-    http_err,
+    http_err, member_reads,
 };
 
 /// Job that gives back the roles past the per-guild cap.
@@ -37,7 +37,6 @@ const REASON: &str = "Sticky roles: rejoined";
 /// bans, so a mass rejoin must not hold back punishments.
 const PER_MIN: u32 = 20;
 const KEEP_DAYS: i32 = 30;
-const SYNC_SECS: u64 = 86_400;
 
 fn at(t: Timestamp) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp_micros(t.as_micros())
@@ -549,10 +548,10 @@ pub(crate) fn restorable(
     (give, skipped)
 }
 
-/// Hourly from `welcome::purge_left`: syncs each guild with sticky roles on once a day (`synced`
-/// is in memory, so a restart syncs once more), then deletes rows past retention and rows of
-/// guilds with the setting off.
-pub async fn sweep(app: &App, synced: &mut HashMap<u64, Instant>) -> Result<()> {
+/// Hourly from `welcome::purge_left`: syncs each guild with sticky roles on once a day
+/// (`member_reads`: a restart does not sync again, a failed sync goes on from its place), then
+/// deletes rows past retention and rows of guilds with the setting off.
+pub async fn sweep(app: &App) -> Result<()> {
     let rows: Vec<(i64, bool)> = sqlx::query_as(
         "SELECT guild_id, guild_id IN (SELECT guild_id FROM guild_left) FROM
            (SELECT DISTINCT ON (guild_id) guild_id, config FROM guild_config
@@ -568,13 +567,9 @@ pub async fn sweep(app: &App, synced: &mut HashMap<u64, Instant>) -> Result<()> 
             continue;
         }
         on.push(g);
-        let due = synced
-            .get(&(g as u64))
-            .is_none_or(|t| t.elapsed().as_secs() >= SYNC_SECS);
-        if gone || !due {
+        if gone {
             continue;
         }
-        synced.insert(g as u64, Instant::now());
         if let Err(e) = sync(app, Id::new(g as u64)).await {
             tracing::warn!(?e, guild = g, "sticky roles sync failed");
         }
@@ -594,15 +589,16 @@ async fn prune(pool: &PgPool, on: &[i64]) -> Result<()> {
     Ok(())
 }
 
-/// Stores every member's roles, then marks the rows of everyone not listed as left. Marking runs
-/// only after a complete paging: a cut-short list would let retention delete roles of members.
+/// When due, stores every member's roles, then marks the rows of everyone not listed as left: a
+/// listed member's row was written after the sync began. Marking runs only after a complete
+/// paging: a cut-short list would let retention delete roles of members. A sync that stopped goes
+/// on after its last finished page with its first start.
 async fn sync(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     let g = gid.get() as i64;
-    let start: DateTime<Utc> = sqlx::query_scalar("SELECT now()")
-        .fetch_one(&app.pool)
-        .await?;
-    let mut seen = vec![];
-    let mut after = None;
+    let Some(read) = member_reads::due(&app.pool, g, "sticky").await? else {
+        return Ok(());
+    };
+    let mut after = read.after;
     loop {
         let req = app.http.guild_members(gid).limit(1000);
         let req = match after {
@@ -610,23 +606,46 @@ async fn sync(app: &App, gid: Id<GuildMarker>) -> Result<()> {
             None => req,
         };
         let page = req.await?.models().await?;
-        let (mut users, mut roles, mut joined) = (vec![], vec![], vec![]);
-        for m in page.iter().filter(|m| !m.user.bot) {
-            if let Some(j) = m.joined_at.and_then(at) {
-                users.push(m.user.id.get() as i64);
-                let list: Vec<String> = ids(&m.roles).iter().map(i64::to_string).collect();
-                roles.push(format!("{{{}}}", list.join(",")));
-                joined.push(j);
+        let (mut users, mut roles, mut joined, mut other) = (vec![], vec![], vec![], vec![]);
+        for m in &page {
+            match m.joined_at.and_then(at).filter(|_| !m.user.bot) {
+                Some(j) => {
+                    users.push(m.user.id.get() as i64);
+                    let list: Vec<String> = ids(&m.roles).iter().map(i64::to_string).collect();
+                    roles.push(format!("{{{}}}", list.join(",")));
+                    joined.push(j);
+                }
+                None => other.push(m.user.id.get() as i64),
             }
         }
         upsert(&app.pool, g, &users, &roles, &joined).await?;
-        seen.extend(page.iter().map(|m| m.user.id.get() as i64));
+        seen(&app.pool, g, &other).await?;
         match page.last() {
-            Some(m) if page.len() == 1000 => after = Some(m.user.id),
+            Some(m) if page.len() == 1000 => {
+                after = Some(m.user.id);
+                read.page_done(&app.pool, m.user.id).await?;
+            }
             _ => break,
         }
     }
-    mark_left(&app.pool, g, &seen, start).await
+    mark_left(&app.pool, g, read.start).await?;
+    read.finish(&app.pool).await
+}
+
+/// A listed member whose roles are not stored (a bot, no join time) still has a row only from an
+/// event: it is in the server, so it is marked as seen and not as left.
+async fn seen(pool: &PgPool, g: i64, users: &[i64]) -> Result<()> {
+    if users.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE member_roles SET updated_at = now() WHERE guild_id = $1 AND user_id = ANY($2)",
+    )
+    .bind(g)
+    .bind(users)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// `roles` are Postgres array literals, one per member, since UNNEST cannot take an array of arrays.
@@ -665,14 +684,14 @@ async fn upsert(
     Ok(())
 }
 
-/// Rows touched since `start` (a join during the paging) are left alone.
-async fn mark_left(pool: &PgPool, g: i64, seen: &[i64], start: DateTime<Utc>) -> Result<()> {
+/// Rows not written since `start` are of members not listed. Rows touched since `start` by an
+/// event (a join during the paging) are left alone too.
+async fn mark_left(pool: &PgPool, g: i64, start: DateTime<Utc>) -> Result<()> {
     sqlx::query(
         "UPDATE member_roles SET left_at = now() WHERE guild_id = $1 AND left_at IS NULL
-           AND user_id <> ALL($2) AND updated_at < $3",
+           AND updated_at < $2",
     )
     .bind(g)
-    .bind(seen)
     .bind(start)
     .execute(pool)
     .await?;
@@ -682,7 +701,7 @@ async fn mark_left(pool: &PgPool, g: i64, seen: &[i64], start: DateTime<Utc>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
+    use std::{collections::HashSet, time::Instant};
 
     fn id<T>(n: u64) -> Id<T> {
         Id::new(n)
@@ -983,7 +1002,8 @@ mod tests {
         save(p, g, 1, &[5], t(100)).await.unwrap();
         save(p, g, 2, &[5], t(100)).await.unwrap();
         left(p, g, 1).await.unwrap();
-        let start: DateTime<Utc> = sqlx::query_scalar("SELECT now() + interval '1 second'")
+        // The sync starts after the rows above were written; the listed rows are written after it.
+        let start: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(p)
             .await
             .unwrap();
@@ -997,7 +1017,7 @@ mod tests {
         )
         .await
         .unwrap();
-        mark_left(p, g, &[1, 3], start).await.unwrap();
+        mark_left(p, g, start).await.unwrap();
         assert_eq!(row(p, g, 1).await, Some((vec![6, 7], false, false)));
         assert_eq!(row(p, g, 2).await, Some((vec![5], true, false)));
         assert_eq!(row(p, g, 3).await, Some((vec![8], false, false)));

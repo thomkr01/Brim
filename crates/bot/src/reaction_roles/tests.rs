@@ -359,9 +359,14 @@ async fn the_strip_job_only_takes_a_role_that_left_the_menus() {
         m.members.insert((t.g(0).get(), USER), vec![50]);
     });
     // Role 50 never was on a menu: nothing may be stripped.
-    strip_job(&t.app, t.g(0), &json!({"role": 50}))
-        .await
-        .unwrap();
+    strip_job(
+        &t.app,
+        t.g(0),
+        &json!({"role": 50}),
+        &crate::scheduler::Walk::whole(),
+    )
+    .await
+    .unwrap();
     assert_eq!(t.calls(&del(&t, USER, 50)), 0);
     t.cleanup().await;
 }

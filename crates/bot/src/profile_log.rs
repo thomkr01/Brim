@@ -9,7 +9,6 @@ use brim_logging::{
     LogEvent, LogKind,
 };
 use sqlx::types::chrono::{DateTime, Utc};
-use std::{collections::HashMap, time::Instant};
 use twilight_model::{
     gateway::payload::incoming::MemberUpdate,
     id::{
@@ -19,10 +18,7 @@ use twilight_model::{
     user::User,
 };
 
-use crate::app::App;
-
-/// How often a server's whole member list is read again.
-const SYNC_SECS: u64 = 86_400;
+use crate::{app::App, member_reads};
 
 /// (username, display name, avatar hash).
 pub(crate) type Seen = (String, Option<String>, Option<String>);
@@ -44,10 +40,11 @@ async fn routed(app: &App, guild: Id<GuildMarker>) -> Result<bool> {
 }
 
 /// Hourly from `welcome::purge_left`: reads the whole member list of each server that sends one of
-/// the two logs somewhere, once a day (`synced` is in memory, so a restart reads once more, and a
-/// server that turns the logs on is read within the hour). So a member's first change is logged
-/// too, and a leave missed while the bot was offline is caught. `only`: one server (tests).
-pub async fn sweep(app: &App, synced: &mut HashMap<u64, Instant>, only: Option<i64>) -> Result<()> {
+/// the two logs somewhere, once a day (`member_reads`: a restart does not read again, a failed read
+/// goes on from its place, and a server that turns the logs on is read within the hour). So a
+/// member's first change is logged too, and a leave missed while the bot was offline is caught.
+/// `only`: one server (tests).
+pub async fn sweep(app: &App, only: Option<i64>) -> Result<()> {
     let guilds: Vec<i64> = sqlx::query_scalar(
         "SELECT guild_id FROM guild_owners WHERE guild_id NOT IN (SELECT guild_id FROM guild_left)
            AND ($1::bigint IS NULL OR guild_id = $1)",
@@ -56,13 +53,9 @@ pub async fn sweep(app: &App, synced: &mut HashMap<u64, Instant>, only: Option<i
     .fetch_all(&app.pool)
     .await?;
     for g in guilds {
-        let due = synced
-            .get(&(g as u64))
-            .is_none_or(|t| t.elapsed().as_secs() >= SYNC_SECS);
-        if !due || !routed(app, Id::new(g as u64)).await.unwrap_or(false) {
+        if !routed(app, Id::new(g as u64)).await.unwrap_or(false) {
             continue;
         }
-        synced.insert(g as u64, Instant::now());
         if let Err(e) = sync(app, Id::new(g as u64)).await {
             tracing::warn!(
                 ?e,
@@ -74,15 +67,18 @@ pub async fn sweep(app: &App, synced: &mut HashMap<u64, Instant>, only: Option<i
     Ok(())
 }
 
-/// Stores every member as seen now, then deletes the rows of everyone not listed (they left).
-/// The delete runs only after a complete paging: a cut-short list would drop members' rows.
-/// Nothing is logged here: a change made while the bot was offline only updates the row.
-/// One request per 1,000 members, one after the other, so Discord's rate limit is kept.
+/// When due, stores every member as seen now, then deletes the rows of everyone not listed (they
+/// left). The delete runs only after a complete paging: a cut-short list would drop members' rows.
+/// A read that stopped goes on after its last finished page with its first start, so the delete
+/// stays right. Nothing is logged here: a change made while the bot was offline only updates the
+/// row. One request per 1,000 members, one after the other, so Discord's rate limit is kept.
 async fn sync(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     let g = gid.get() as i64;
+    let Some(read) = member_reads::due(&app.pool, g, "names").await? else {
+        return Ok(());
+    };
     let now = || sqlx::query_scalar::<_, DateTime<Utc>>("SELECT now()").fetch_one(&app.pool);
-    let start = now().await?;
-    let mut after = None;
+    let mut after = read.after;
     loop {
         // A row an event wrote after this page was asked for is newer than the page: left alone.
         let asked = now().await?;
@@ -117,16 +113,19 @@ async fn sync(app: &App, gid: Id<GuildMarker>) -> Result<()> {
         .execute(&app.pool)
         .await?;
         match page.last() {
-            Some(m) if page.len() == 1000 => after = Some(m.user.id),
+            Some(m) if page.len() == 1000 => {
+                after = Some(m.user.id);
+                read.page_done(&app.pool, m.user.id).await?;
+            }
             _ => break,
         }
     }
     sqlx::query("DELETE FROM profile_snapshot WHERE guild_id = $1 AND seen_at < $2")
         .bind(g)
-        .bind(start)
+        .bind(read.start)
         .execute(&app.pool)
         .await?;
-    Ok(())
+    read.finish(&app.pool).await
 }
 
 /// Stores what `user` looks like now and returns what was stored before. `None`: this is the first
@@ -358,18 +357,29 @@ mod tests {
             "a member only read from the list has an old value"
         );
         // The hourly sweep reads a server with a channel for the logs once a day, others never.
-        let mut synced = HashMap::new();
+        let reads =
+            || t.count("SELECT count(*) FROM member_reads WHERE guild_id BETWEEN $1 AND $1 + 9");
+        t.exec("DELETE FROM member_reads WHERE guild_id BETWEEN $1 AND $1 + 9")
+            .await;
         t.exec("DELETE FROM profile_snapshot WHERE guild_id BETWEEN $1 AND $1 + 9")
             .await;
         for g in [g0, t.g(1).get()] {
-            sweep(&t.app, &mut synced, Some(g as i64)).await.unwrap();
+            sweep(&t.app, Some(g as i64)).await.unwrap();
         }
         assert_eq!(rows().await, 2);
-        assert!(synced.contains_key(&g0) && !synced.contains_key(&t.g(1).get()));
+        assert_eq!(
+            reads().await,
+            1,
+            "only the server with a channel for the logs"
+        );
         t.exec("DELETE FROM profile_snapshot WHERE guild_id BETWEEN $1 AND $1 + 9")
             .await;
-        sweep(&t.app, &mut synced, Some(g0 as i64)).await.unwrap();
-        assert_eq!(rows().await, 0, "not read again within the day");
+        sweep(&t.app, Some(g0 as i64)).await.unwrap();
+        assert_eq!(
+            rows().await,
+            0,
+            "not read again within the day, also after a restart"
+        );
         t.cleanup().await;
     }
 

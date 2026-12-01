@@ -421,15 +421,13 @@ pub(crate) async fn purge_removed(app: &App) -> Result<()> {
 /// Hourly: [`purge_removed`] and the other prunes.
 pub async fn purge_left(app: std::sync::Arc<App>) {
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
-    let mut sticky_synced = std::collections::HashMap::new();
-    let mut names_synced = std::collections::HashMap::new();
     loop {
         tick.tick().await;
         // First: the counts from before the stats, while the old rows are still there (done once).
         if let Err(e) = brim_core::stats::backfill(&app.pool).await {
             tracing::warn!(?e, "filling the stats from the old tables failed");
         }
-        if let Err(e) = crate::sticky::sweep(&app, &mut sticky_synced).await {
+        if let Err(e) = crate::sticky::sweep(&app).await {
             tracing::warn!(?e, "sticky roles sync and cleanup failed");
         }
         if let Err(e) = purge_removed(&app).await {
@@ -553,7 +551,7 @@ pub async fn purge_left(app: std::sync::Arc<App>) {
         }
         crate::raiders::sweep(&app).await;
         // Last: a very large server's member list takes many requests.
-        if let Err(e) = crate::profile_log::sweep(&app, &mut names_synced, None).await {
+        if let Err(e) = crate::profile_log::sweep(&app, None).await {
             tracing::warn!(?e, "reading member lists for the name logs failed");
         }
     }
