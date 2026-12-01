@@ -1030,10 +1030,14 @@ async fn admit(app: &App, g: &Giveaway, m: Who<'_>, code: Option<&str>) -> Resul
 /// The private answer to an Enter press or to the code form.
 async fn enter(app: &App, i: &Interaction, id: i64, code: Option<&str>) -> Result<Answer> {
     let (Some(gid), Some(member)) = (i.guild_id, i.member.as_ref()) else {
-        return Ok(Answer::Refused("This button works only in a server.".into()));
+        return Ok(Answer::Refused(
+            "This button works only in a server.".into(),
+        ));
     };
     let Some(user) = member.user.as_ref().or(i.user.as_ref()) else {
-        return Ok(Answer::Refused("This button works only in a server.".into()));
+        return Ok(Answer::Refused(
+            "This button works only in a server.".into(),
+        ));
     };
     let g = store::get(&app.pool, gid.get() as i64, id).await?;
     let prize = g.as_ref().map_or(String::new(), |g| g.prize.clone());
@@ -1125,7 +1129,9 @@ async fn enter_plan(app: &App, i: &Interaction, plan: i64) -> Result<Answer> {
 async fn plan_answer(app: &App, i: &Interaction, plan: i64) -> Result<Answer> {
     use brim_core::giveaway_plans::{round, Round};
     let Some(gid) = i.guild_id else {
-        return Ok(Answer::Refused("This button works only in a server.".into()));
+        return Ok(Answer::Refused(
+            "This button works only in a server.".into(),
+        ));
     };
     let g = gid.get() as i64;
     Ok(match round(&app.pool, g, plan).await? {
@@ -1150,7 +1156,10 @@ async fn plan_answer(app: &App, i: &Interaction, plan: i64) -> Result<Answer> {
 /// already known to be on a copy Brim sent (the chain is in that copy). A giveaway that wants an
 /// entry code cannot ask for it inside a chain.
 pub(crate) async fn chain_step(app: &App, i: &Interaction, action: &str) -> Result<(String, bool)> {
-    let a = match (action.strip_prefix("giveaway_plan:"), action.strip_prefix("giveaway:")) {
+    let a = match (
+        action.strip_prefix("giveaway_plan:"),
+        action.strip_prefix("giveaway:"),
+    ) {
         (Some(id), _) => plan_answer(app, i, id.parse().unwrap_or(0)).await?,
         (_, Some(id)) => enter(app, i, id.parse().unwrap_or(0), None).await?,
         _ => return Ok((String::new(), false)),

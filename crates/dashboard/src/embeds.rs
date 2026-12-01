@@ -174,9 +174,8 @@ fn action_ok(a: &str) -> bool {
     a == "rules"
         || a == "answer"
         || a == "chain"
-        || a.strip_prefix("info:").is_some_and(|k| {
-            brim_core::msgaction::INFO.iter().any(|i| i.0 == k)
-        })
+        || a.strip_prefix("info:")
+            .is_some_and(|k| brim_core::msgaction::INFO.iter().any(|i| i.0 == k))
         || a.strip_prefix("ticket:").is_some_and(|id| {
             (1..=32).contains(&id.len())
                 && id
@@ -226,7 +225,10 @@ const CHAIN_MAX: usize = 10;
 /// repeating giveaway. A form, a ticket and the rules button open a pop-up or answer by
 /// themselves and cannot be a step. A step has the keys of an answer button.
 fn chain_ok(steps: &Value) -> Result<(), String> {
-    let Some(list) = steps.as_array().filter(|l| (2..=CHAIN_MAX).contains(&l.len())) else {
+    let Some(list) = steps
+        .as_array()
+        .filter(|l| (2..=CHAIN_MAX).contains(&l.len()))
+    else {
         return Err(format!("a chain has 2 to {CHAIN_MAX} steps"));
     };
     for (i, st) in list.iter().enumerate() {
@@ -236,7 +238,12 @@ fn chain_ok(steps: &Value) -> Result<(), String> {
         };
         keys_ok(o, &["action", "answer", "answer_from"]).map_err(|e| format!("step {n}: {e}"))?;
         let a = o.get("action").and_then(Value::as_str).unwrap_or("");
-        if a == "chain" || a == "rules" || a.starts_with("form:") || a.starts_with("ticket:") || !action_ok(a) {
+        if a == "chain"
+            || a == "rules"
+            || a.starts_with("form:")
+            || a.starts_with("ticket:")
+            || !action_ok(a)
+        {
             return Err(format!(
                 "step {n}: a step is a private answer, a Show info or a giveaway entry"
             ));
@@ -246,7 +253,9 @@ fn chain_ok(steps: &Value) -> Result<(), String> {
             return Err(format!("step {n}: only an answer step has an answer"));
         }
         if answer.is_some() && from.is_some() {
-            return Err(format!("step {n}: an answer is typed or taken from a saved message, not both"));
+            return Err(format!(
+                "step {n}: an answer is typed or taken from a saved message, not both"
+            ));
         }
         if let Some(a) = answer {
             answer_ok(a).map_err(|e| format!("step {n}: the answer: {e}"))?;
@@ -346,7 +355,9 @@ fn components_ok(m: &Value) -> Result<(), String> {
                 ],
             )
             .map_err(|e| format!("button row {n}: {e}"))?;
-            if o.get("count").is_some_and(|c| !c.is_boolean() || o.get("action").is_none_or(|a| a != "answer")) {
+            if o.get("count")
+                .is_some_and(|c| !c.is_boolean() || o.get("action").is_none_or(|a| a != "answer"))
+            {
                 return Err(format!(
                     "button row {n}: count is on or off, and only a private answer button counts"
                 ));

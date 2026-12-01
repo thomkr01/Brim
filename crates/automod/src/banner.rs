@@ -17,7 +17,11 @@ const TEXT_W: f32 = 600.0;
 fn bg(x: f32, y: f32) -> [u8; 3] {
     let t = ((x + y) / (SIZE.0 + SIZE.1) as f32).clamp(0.0, 1.0);
     let (a, b, c) = ([0xff, 0xc2, 0x7a], [0xf5, 0x82, 0x20], [0xd4, 0x58, 0x1a]);
-    let (from, to, k) = if t < 0.55 { (a, b, t / 0.55) } else { (b, c, (t - 0.55) / 0.45) };
+    let (from, to, k) = if t < 0.55 {
+        (a, b, t / 0.55)
+    } else {
+        (b, c, (t - 0.55) / 0.45)
+    };
     let m = |i: usize| (from[i] as f32 + (to[i] as f32 - from[i] as f32) * k).round() as u8;
     [m(0), m(1), m(2)]
 }
@@ -34,15 +38,17 @@ const STARS: [(f32, f32, f32); 6] = [
 
 /// Draws one four-point star (a filled astroid) with soft edges.
 fn star(img: &mut RgbaImage, (cx, cy, r): (f32, f32, f32)) {
-    let inside = |x: f32, y: f32| {
-        (x.abs() / r).powf(2.0 / 3.0) + (y.abs() / r).powf(2.0 / 3.0) <= 1.0
-    };
+    let inside =
+        |x: f32, y: f32| (x.abs() / r).powf(2.0 / 3.0) + (y.abs() / r).powf(2.0 / 3.0) <= 1.0;
     for py in (cy - r) as i64..=(cy + r) as i64 + 1 {
         for px in (cx - r) as i64..=(cx + r) as i64 + 1 {
             let mut hit = 0;
             for sy in 0..3 {
                 for sx in 0..3 {
-                    let (x, y) = (px as f32 + (sx as f32 + 0.5) / 3.0 - cx, py as f32 + (sy as f32 + 0.5) / 3.0 - cy);
+                    let (x, y) = (
+                        px as f32 + (sx as f32 + 0.5) / 3.0 - cx,
+                        py as f32 + (sy as f32 + 0.5) / 3.0 - cy,
+                    );
                     hit += inside(x, y) as u32;
                 }
             }
@@ -142,9 +148,18 @@ pub fn draw(title: &str, items: &[(String, String)]) -> Option<Vec<u8>> {
     let mascot = image::load_from_memory_with_format(MASCOT, image::ImageFormat::Png)
         .ok()?
         .to_rgba8();
-    let (ox, oy) = (SIZE.0 as i64 - mascot.width() as i64 - 24, SIZE.1 as i64 - mascot.height() as i64 - 8);
+    let (ox, oy) = (
+        SIZE.0 as i64 - mascot.width() as i64 - 24,
+        SIZE.1 as i64 - mascot.height() as i64 - 8,
+    );
     for (x, y, p) in mascot.enumerate_pixels() {
-        blend(&mut img, ox + x as i64, oy + y as i64, Rgba([p[0], p[1], p[2], 255]), p[3] as f32 / 255.0);
+        blend(
+            &mut img,
+            ox + x as i64,
+            oy + y as i64,
+            Rgba([p[0], p[1], p[2], 255]),
+            p[3] as f32 / 255.0,
+        );
     }
     text(&mut img, title, 56.0, 84.0, 36.0, TEXT_W - 56.0, INK);
     let col = (TEXT_W - 56.0) / 2.0;
@@ -175,7 +190,10 @@ mod tests {
         // Every point of the text area, by the corner and the middle of each column and row.
         for y in (0..SIZE.1).step_by(24) {
             for x in (0..TEXT_W as u32).step_by(24) {
-                assert!(contrast(bg(x as f32, y as f32), INK) >= 4.5, "text at {x},{y}");
+                assert!(
+                    contrast(bg(x as f32, y as f32), INK) >= 4.5,
+                    "text at {x},{y}"
+                );
             }
         }
     }

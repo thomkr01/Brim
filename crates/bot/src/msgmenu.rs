@@ -158,7 +158,10 @@ fn act(body: &Value, spot: Spot) -> Option<Act> {
             let steps = body.pointer(&format!("/components/{row}/components/{b}/actions"));
             return steps.and_then(Value::as_array).cloned().map(Act::Chain);
         }
-        if let Some(kind) = a.and_then(Value::as_str).and_then(|a| a.strip_prefix("info:")) {
+        if let Some(kind) = a
+            .and_then(Value::as_str)
+            .and_then(|a| a.strip_prefix("info:"))
+        {
             return Some(Act::Info(kind.into()));
         }
     }
@@ -685,10 +688,13 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
         (None, None) => refusal(app, i.guild_id, "reply.menu.button_unused").await,
     };
     let content: String = out.content.chars().take(2000).collect();
-    let file = out
-        .picture
-        .as_ref()
-        .map(|p| [Attachment::from_bytes("protection.png".into(), p.to_vec(), 1)]);
+    let file = out.picture.as_ref().map(|p| {
+        [Attachment::from_bytes(
+            "protection.png".into(),
+            p.to_vec(),
+            1,
+        )]
+    });
     let no_pings = AllowedMentions::default();
     let mut done = client
         .update_response(&i.token)
@@ -929,12 +935,26 @@ mod tests {
             .bind(e).bind(t.base as i64).bind(t.base as i64 + 51).bind(body)
             .fetch_one(&t.app.pool).await.unwrap();
         let (g, post) = (t.g(0).get(), t.base + 51);
-        super::handle(&t.app, &press(g, 1, post, &format!("mb:{e}:{send}:0:b0"), &[])).await.unwrap();
+        super::handle(
+            &t.app,
+            &press(g, 1, post, &format!("mb:{e}:{send}:0:b0"), &[]),
+        )
+        .await
+        .unwrap();
         assert_eq!(t.calls("Step one for ann"), 1);
         assert_eq!(t.calls("Step two"), 1, "one reply holds both lines");
-        super::handle(&t.app, &press(g, 2, post, &format!("mb:{e}:{send}:0:b1"), &[])).await.unwrap();
+        super::handle(
+            &t.app,
+            &press(g, 2, post, &format!("mb:{e}:{send}:0:b1"), &[]),
+        )
+        .await
+        .unwrap();
         assert_eq!(t.calls("Before the stop"), 1);
-        assert_eq!(t.calls("Never shown"), 0, "the chain stopped at the giveaway");
+        assert_eq!(
+            t.calls("Never shown"),
+            0,
+            "the chain stopped at the giveaway"
+        );
         t.exec("DELETE FROM embeds WHERE guild_id = $1").await;
         t.cleanup().await;
     }
@@ -956,12 +976,24 @@ mod tests {
             .fetch_one(&t.app.pool).await.unwrap();
         let (g, post) = (t.g(0).get(), t.base + 52);
         let id = format!("mb:{e}:{send}:0:b0");
-        let n = || async { sqlx::query_scalar::<_, i64>("SELECT count(*) FROM button_presses WHERE send_id = $1")
-            .bind(send).fetch_one(&t.app.pool).await.unwrap() };
-        super::handle(&t.app, &press(g, 1, post, &id, &[])).await.unwrap();
+        let n = || async {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM button_presses WHERE send_id = $1")
+                .bind(send)
+                .fetch_one(&t.app.pool)
+                .await
+                .unwrap()
+        };
+        super::handle(&t.app, &press(g, 1, post, &id, &[]))
+            .await
+            .unwrap();
         assert_eq!((t.calls("Counted"), n().await), (1, 1));
         // The same member after the 3 seconds: the press is taken back.
-        assert!(super::toggle(&t.app, t.base as i64, send, 5, 1).await.unwrap() == false);
+        assert!(
+            super::toggle(&t.app, t.base as i64, send, 5, 1)
+                .await
+                .unwrap()
+                == false
+        );
         assert_eq!(n().await, 0);
         let started = std::time::Instant::now();
         let mut work = tokio::task::JoinSet::new();
@@ -969,7 +1001,9 @@ mod tests {
             let (app, base) = (t.app.clone(), t.base as i64);
             work.spawn(async move {
                 for u in 0..100i64 {
-                    assert!(super::toggle(&app, base, send, 5, 10_000 + chunk * 100 + u).await.unwrap());
+                    assert!(super::toggle(&app, base, send, 5, 10_000 + chunk * 100 + u)
+                        .await
+                        .unwrap());
                 }
             });
         }

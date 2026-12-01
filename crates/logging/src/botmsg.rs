@@ -4331,41 +4331,47 @@ fn answer_entries(out: &mut Vec<Def>) {
             what: "Brim's version and numbers",
         },
     );
-    d6(out, D6 {
-        key: "reply.info.mine",
-        name: "Answer: your own info (button)",
-        title: "Your info:".into(),
-        color: BLUE,
-        lines: vec![
-            l("Account created", "{member.created_at}"),
-            l("Joined", "{member.joined_at}"),
-            l("Roles", "{member.roles}"),
-            l("Warn Points", "{warn_points}"),
-            l("Active Strikes", "{strikes}"),
-            l("Brim Permit", "{permits}"),
-            l("Last Case", "{last_case}"),
-        ],
-        fields: none(),
-        footer: "Only you can see this".into(),
-        required: &["member.created_at"],
-        what: "the member's own account, warn points, strikes, permit and last case",
-    });
-    d6(out, D6 {
-        key: "reply.info.numbers",
-        name: "Answer: protection numbers (button)",
-        title: "Protection, {period}:".into(),
-        color: GREEN,
-        lines: vec![
-            l("Raid accounts stopped", "`{raids}`"),
-            l("Spam messages removed", "`{spam}`"),
-            l("Links blocked", "`{links}`"),
-            l("Members verified", "`{verified}`"),
-        ],
-        fields: none(),
-        footer: String::new(),
-        required: &["raids"],
-        what: "what Brim did for the server",
-    });
+    d6(
+        out,
+        D6 {
+            key: "reply.info.mine",
+            name: "Answer: your own info (button)",
+            title: "Your info:".into(),
+            color: BLUE,
+            lines: vec![
+                l("Account created", "{member.created_at}"),
+                l("Joined", "{member.joined_at}"),
+                l("Roles", "{member.roles}"),
+                l("Warn Points", "{warn_points}"),
+                l("Active Strikes", "{strikes}"),
+                l("Brim Permit", "{permits}"),
+                l("Last Case", "{last_case}"),
+            ],
+            fields: none(),
+            footer: "Only you can see this".into(),
+            required: &["member.created_at"],
+            what: "the member's own account, warn points, strikes, permit and last case",
+        },
+    );
+    d6(
+        out,
+        D6 {
+            key: "reply.info.numbers",
+            name: "Answer: protection numbers (button)",
+            title: "Protection, {period}:".into(),
+            color: GREEN,
+            lines: vec![
+                l("Raid accounts stopped", "`{raids}`"),
+                l("Spam messages removed", "`{spam}`"),
+                l("Links blocked", "`{links}`"),
+                l("Members verified", "`{verified}`"),
+            ],
+            fields: none(),
+            footer: String::new(),
+            required: &["raids"],
+            what: "what Brim did for the server",
+        },
+    );
     d6(out, D6 {
         key: "reply.ping.status",
         name: "Answer: ping",
@@ -6760,10 +6766,8 @@ pub fn area(d: &Def) -> Option<(&'static str, &'static str)> {
         "Tickets" if d.name.starts_with("Reply:") => ("Tickets", "Ticket replies"),
         "Tickets" => ("Tickets", "Ticket messages"),
         "Ticket commands" => ("Tickets", g),
-        "Verification" | "Welcome" | "Feeds" | "Giveaways" | "Forms" | "Reaction roles" => {
-        "Verification" | "Welcome" | "Feeds" | "Giveaways" | "Forms" | "Voice" => {
-            ("Members and server", g)
-        }
+        "Verification" | "Welcome" | "Feeds" | "Giveaways" | "Forms" | "Reaction roles"
+        | "Voice" => ("Members and server", g),
         "Giveaway commands" => ("Commands", g),
         OUTSIDE | "Owner DMs" => ("Members and server", "Bot owner"),
         "Security" => {

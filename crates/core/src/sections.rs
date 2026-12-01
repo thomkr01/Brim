@@ -1178,7 +1178,10 @@ impl Default for MiscCfg {
             invite_max_age_secs: 86_400,
             invite_max_uses: 0,
             answers_per_minute: 600,
-            info_kinds: crate::msgaction::INFO.iter().map(|k| k.1.to_string()).collect(),
+            info_kinds: crate::msgaction::INFO
+                .iter()
+                .map(|k| k.1.to_string())
+                .collect(),
             info_period: "30 days".into(),
         }
     }

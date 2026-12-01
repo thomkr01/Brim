@@ -74,7 +74,19 @@ pub async fn run(app: &App, i: &Interaction, kind: &str) -> Run {
         "commands" => {
             let owner = app.guild_info(gid).await?.owner;
             let level = app.level(gid, owner, user).await?;
-            from_command(crate::general::answer(app, gid, user, &level, None, true, "commands", &["commands"]).await?)
+            from_command(
+                crate::general::answer(
+                    app,
+                    gid,
+                    user,
+                    &level,
+                    None,
+                    true,
+                    "commands",
+                    &["commands"],
+                )
+                .await?,
+            )
         }
         "server" => {
             let (e, pages) = crate::info::server_page(app, gid, 0).await?;
@@ -82,7 +94,8 @@ pub async fn run(app: &App, i: &Interaction, kind: &str) -> Run {
         }
         "me" => embed_out(mine(app, i, gid, user).await?, vec![]),
         "numbers" => {
-            let [raids, spam, links, verified] = stats::protection(&app.pool, gid.get() as i64, days).await?;
+            let [raids, spam, links, verified] =
+                stats::protection(&app.pool, gid.get() as i64, days).await?;
             let vars = [
                 ("raids", number(raids)),
                 ("spam", number(spam)),
@@ -90,7 +103,10 @@ pub async fn run(app: &App, i: &Interaction, kind: &str) -> Run {
                 ("verified", number(verified)),
                 ("period", period_text(days)),
             ];
-            embed_out(reply::answer(app, gid, "reply.info.numbers", &vars).await, vec![])
+            embed_out(
+                reply::answer(app, gid, "reply.info.numbers", &vars).await,
+                vec![],
+            )
         }
         _ => Out {
             picture: Some(banner(app, gid.get(), days).await?),
@@ -149,7 +165,11 @@ async fn mine(
         ),
         (
             "member.roles",
-            if roles.is_empty() { "None".into() } else { roles.join(", ") },
+            if roles.is_empty() {
+                "None".into()
+            } else {
+                roles.join(", ")
+            },
         ),
         ("warn_points", format!("`{points}`")),
         ("strikes", format!("`{strikes}`")),
