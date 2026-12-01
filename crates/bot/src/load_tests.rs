@@ -21,6 +21,10 @@ const RTT_MS: u64 = 100;
 /// guild_left take turns.
 static GUILD_LEFT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// The two tests that run the job workers take turns: a worker takes every server's due jobs,
+/// also those of the other test, which has another mock Discord.
+static WORKERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Polls until `done` or 120 s, and returns the time it took.
 async fn wait(done: impl Fn() -> bool) -> Duration {
     let start = Instant::now();
@@ -158,10 +162,15 @@ async fn flood() {
 /// how long until B's panic mode starts (3.25 s when panic start shared the scan's worker).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_big_job_in_one_server_does_not_delay_another_servers_panic_start() {
+    let _turn = WORKERS.lock().await;
     let Some(t) = T::new(993).await else { return };
     const PAGES: u64 = 30;
-    t.server_config(0, t.owner(), json!({"raider_list": {"scan_members": true}}))
-        .await;
+    t.server_config(
+        0,
+        t.owner(),
+        json!({"raider_list": {"enabled": true, "scan_members": true}}),
+    )
+    .await;
     t.server_config(1, t.owner(), json!({})).await;
     // A page is 2 members in tests (1000 live): PAGES pages stand for a server of PAGES * 1000.
     t.set(|m| {
@@ -202,6 +211,67 @@ async fn a_big_job_in_one_server_does_not_delay_another_servers_panic_start() {
     assert!(
         started < BUDGET,
         "B's panic start waited {started:?} behind A's scan"
+    );
+}
+
+/// Eight servers each have a member scan (the slow kind of heavy job) and a pile of waiting form
+/// answers that are older than the scans, 300 in all. Brim takes the scans first, and runs
+/// different servers' scans at the same time, so all eight end after a fraction of the time one
+/// after the other would take (6.4 s here). Prints when the first scan began and when all ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_servers_heavy_jobs_run_together_and_before_waiting_form_answers() {
+    let _turn = WORKERS.lock().await;
+    let Some(t) = T::new(984).await else { return };
+    const SERVERS: u64 = 8;
+    const PAGES: u64 = 8;
+    for i in 0..SERVERS {
+        t.server_config(
+            i,
+            t.owner(),
+            json!({"raider_list": {"enabled": true, "scan_members": true}}),
+        )
+        .await;
+    }
+    t.set(|m| {
+        m.delay_ms = RTT_MS;
+        for i in 0..SERVERS {
+            for u in 0..PAGES * 2 {
+                m.members.insert((t.g(i).get(), t.base + 100 + u), vec![]);
+            }
+        }
+    });
+    let now = crate::app::now_secs();
+    for n in 0..300 {
+        let g = t.g(n % SERVERS).get() as i64;
+        brim_core::jobs::enqueue(&t.app.pool, g, "form_response", json!({"id": n}), now - 60)
+            .await
+            .unwrap();
+    }
+    for i in 0..SERVERS {
+        brim_core::jobs::enqueue(
+            &t.app.pool,
+            t.g(i).get() as i64,
+            "raider_scan",
+            json!({}),
+            now - 2,
+        )
+        .await
+        .unwrap();
+    }
+    let worker = tokio::spawn(crate::scheduler::run_restore(t.app.clone()));
+    let pages = |i: u64| t.calls(&format!("GET /guilds/{}/members", t.g(i)));
+    let first = wait(|| (0..SERVERS).any(|i| pages(i) > 0)).await;
+    let all = wait(|| (0..SERVERS).all(|i| pages(i) as u64 >= PAGES)).await + first;
+    worker.abort();
+    eprintln!(
+        "heavy: first scan began after {first:?}, all {SERVERS} scans ({PAGES} pages at {RTT_MS} ms) \
+         ended after {all:?}, with 300 older form answers waiting"
+    );
+    t.cleanup().await;
+    assert!(
+        all < Duration::from_millis(SERVERS * PAGES * RTT_MS * 2 / 3),
+        "the scans took {all:?}, one after the other they would take {} ms",
+        SERVERS * PAGES * RTT_MS
     );
 }
 

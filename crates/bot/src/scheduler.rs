@@ -480,83 +480,126 @@ const ONE_TARGET: [&str; 7] = [
 /// Runs one claim round for one lane's kinds; failures are logged, never fatal.
 async fn round(app: &Arc<App>, lane: jobs::Lane) {
     match jobs::claim_due(&app.pool, 50, lane).await {
+        Ok(due) if lane == jobs::Lane::Heavy => heavy(app, due).await,
         Ok(due) => {
             for job in due {
-                // A guard whose run is still alive here: that run deletes the job when it ends,
-                // and the lease brings it back only if this process dies first.
-                if job.kind == "nuke_revert"
-                    && job.payload["actor"]
-                        .as_u64()
-                        .is_some_and(|a| crate::antinuke::nuke_running(app, job.guild_id as u64, a))
-                {
-                    continue;
-                }
-                // Startup catch-ups page members or the audit log for minutes: they run beside the
-                // worker, so they never hold back panic_start or nuke_revert. Each takes its own
-                // per-guild lock. The row is done only on Ok; on an error it stays leased, so the
-                // lease, the attempt limit and the give-up log apply as for any job.
-                // Urgent jobs each get a task too, so one server's long nuke revert does not hold
-                // another server's panic start.
-                if SPAWNED.contains(&job.kind.as_str()) || lane == jobs::Lane::Urgent {
-                    let app = app.clone();
-                    tokio::spawn(async move {
-                        match dispatch(&app, &job).await {
-                            Ok(()) => {
-                                metrics::JOBS_DONE.fetch_add(1, Relaxed);
-                                if let Err(e) = jobs::finish(&app.pool, job.id).await {
-                                    tracing::warn!(?e, id = job.id, "finishing job failed");
-                                }
-                            }
-                            Err(e) => {
-                                tracing::warn!(?e, id = job.id, kind = %job.kind, "job failed");
-                                metrics::JOBS_FAILED.fetch_add(1, Relaxed);
-                                if job.attempts >= jobs::MAX_ATTEMPTS {
-                                    give_up_log(&app, &job, &e).await;
-                                    if let Err(e) = jobs::finish(&app.pool, job.id).await {
-                                        tracing::warn!(?e, id = job.id, "finishing job failed");
-                                    }
-                                }
-                            }
-                        }
-                    });
-                    continue;
-                }
-                let done = match dispatch(app, &job).await {
-                    Ok(()) => {
-                        metrics::JOBS_DONE.fetch_add(1, Relaxed);
-                        true
-                    }
-                    // One-target jobs whose member left, ban was lifted by hand or message is gone:
-                    // nothing left to do, and retrying would only fail again.
-                    Err(e) if ONE_TARGET.contains(&job.kind.as_str()) && http_err::gone_any(&e) => {
-                        tracing::info!(id = job.id, kind = %job.kind, "job target is gone");
-                        true
-                    }
-                    Err(e) => {
-                        tracing::warn!(?e, id = job.id, kind = %job.kind, "job failed");
-                        metrics::JOBS_FAILED.fetch_add(1, Relaxed);
-                        // Otherwise the lease expires and it runs again.
-                        let last = job.attempts >= jobs::MAX_ATTEMPTS;
-                        if last {
-                            give_up_log(app, &job, &e).await;
-                            if job.kind == "raider_lift" {
-                                crate::raiders::lift_gave_up(app, &job, &e).await;
-                            }
-                            if job.kind == crate::datareq::KIND {
-                                crate::datareq::gave_up(app, &job).await;
-                            }
-                        }
-                        last
-                    }
-                };
-                if done {
+                run_one(app, lane, job).await;
+            }
+        }
+        Err(e) => tracing::warn!(?e, "claiming jobs failed"),
+    }
+}
+
+/// How many servers' heavy jobs run at the same time. The pool has 10 connections and the light
+/// and urgent workers need theirs.
+const HEAVY_PARALLEL: usize = 4;
+
+/// One heavy round: each server's jobs run one after the other in the order claimed (important
+/// kinds first, see [`jobs::LAST`]), and up to [`HEAVY_PARALLEL`] servers run at the same time, each
+/// on its own task so they use more than one core. The round ends when all of them end.
+async fn heavy(app: &Arc<App>, due: Vec<jobs::Job>) {
+    let mut servers: Vec<(i64, Vec<jobs::Job>)> = Vec::new();
+    for job in due {
+        match servers.iter_mut().find(|s| s.0 == job.guild_id) {
+            Some(s) => s.1.push(job),
+            None => servers.push((job.guild_id, vec![job])),
+        }
+    }
+    let gate = Arc::new(tokio::sync::Semaphore::new(HEAVY_PARALLEL));
+    let mut running = tokio::task::JoinSet::new();
+    for (_, list) in servers {
+        // The permit comes before the task, so servers start in the order claimed.
+        let Ok(permit) = gate.clone().acquire_owned().await else {
+            return;
+        };
+        let app = app.clone();
+        running.spawn(async move {
+            for job in list {
+                run_one(&app, jobs::Lane::Heavy, job).await;
+            }
+            drop(permit);
+        });
+    }
+    while let Some(ended) = running.join_next().await {
+        if let Err(e) = ended {
+            tracing::warn!(?e, "a heavy job task stopped");
+        }
+    }
+}
+
+/// Runs one claimed job and finishes it when it is done.
+async fn run_one(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
+    // A guard whose run is still alive here: that run deletes the job when it ends,
+    // and the lease brings it back only if this process dies first.
+    if job.kind == "nuke_revert"
+        && job.payload["actor"]
+            .as_u64()
+            .is_some_and(|a| crate::antinuke::nuke_running(app, job.guild_id as u64, a))
+    {
+        return;
+    }
+    // Startup catch-ups page members or the audit log for minutes: they run beside the
+    // worker, so they never hold back panic_start or nuke_revert. Each takes its own
+    // per-guild lock. The row is done only on Ok; on an error it stays leased, so the
+    // lease, the attempt limit and the give-up log apply as for any job.
+    // Urgent jobs each get a task too, so one server's long nuke revert does not hold
+    // another server's panic start.
+    if SPAWNED.contains(&job.kind.as_str()) || lane == jobs::Lane::Urgent {
+        let app = app.clone();
+        tokio::spawn(async move {
+            match dispatch(&app, &job).await {
+                Ok(()) => {
+                    metrics::JOBS_DONE.fetch_add(1, Relaxed);
                     if let Err(e) = jobs::finish(&app.pool, job.id).await {
                         tracing::warn!(?e, id = job.id, "finishing job failed");
                     }
                 }
+                Err(e) => {
+                    tracing::warn!(?e, id = job.id, kind = %job.kind, "job failed");
+                    metrics::JOBS_FAILED.fetch_add(1, Relaxed);
+                    if job.attempts >= jobs::MAX_ATTEMPTS {
+                        give_up_log(&app, &job, &e).await;
+                        if let Err(e) = jobs::finish(&app.pool, job.id).await {
+                            tracing::warn!(?e, id = job.id, "finishing job failed");
+                        }
+                    }
+                }
             }
+        });
+        return;
+    }
+    let done = match dispatch(app, &job).await {
+        Ok(()) => {
+            metrics::JOBS_DONE.fetch_add(1, Relaxed);
+            true
         }
-        Err(e) => tracing::warn!(?e, "claiming jobs failed"),
+        // One-target jobs whose member left, ban was lifted by hand or message is gone:
+        // nothing left to do, and retrying would only fail again.
+        Err(e) if ONE_TARGET.contains(&job.kind.as_str()) && http_err::gone_any(&e) => {
+            tracing::info!(id = job.id, kind = %job.kind, "job target is gone");
+            true
+        }
+        Err(e) => {
+            tracing::warn!(?e, id = job.id, kind = %job.kind, "job failed");
+            metrics::JOBS_FAILED.fetch_add(1, Relaxed);
+            // Otherwise the lease expires and it runs again.
+            let last = job.attempts >= jobs::MAX_ATTEMPTS;
+            if last {
+                give_up_log(app, &job, &e).await;
+                if job.kind == "raider_lift" {
+                    crate::raiders::lift_gave_up(app, &job, &e).await;
+                }
+                if job.kind == crate::datareq::KIND {
+                    crate::datareq::gave_up(app, &job).await;
+                }
+            }
+            last
+        }
+    };
+    if done {
+        if let Err(e) = jobs::finish(&app.pool, job.id).await {
+            tracing::warn!(?e, id = job.id, "finishing job failed");
+        }
     }
 }
 

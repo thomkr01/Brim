@@ -898,7 +898,7 @@ pub(crate) async fn response_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> 
         jobs::enqueue(&app.pool, g, ROLES_JOB, serde_json::json!({"id": id}), at).await?;
     }
     if !edited && body.ticket_each && r.ticket_number.is_none() && r.user_id.is_some() {
-        // One ticket after the other (this job runs one at a time): a burst does not hit Discord's
+        // One ticket after the other (a server's heavy jobs run one at a time): a burst does not hit Discord's
         // channel limits. A refusal is kept on the response.
         let _ = ticket_of(app, gid, &r).await?;
     }

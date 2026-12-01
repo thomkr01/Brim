@@ -64,7 +64,7 @@ pub const HEAVY: [&str; 14] = [
     "form_response",
     "form_roles",
     "form_ticket",
-    // Makes or removes a channel and a post; the heavy worker runs one at a time.
+    // Makes or removes a channel and a post; the heavy worker runs one server's jobs one at a time.
     "form_channel",
     "backup_load",
     // A draw checks each picked winner with Discord; 100 winners can take a minute.
@@ -82,6 +82,10 @@ pub const HEAVY: [&str; 14] = [
     // Lockdown: disconnects everyone in temporary voice channels, a few at a time.
     "temp_voice_disconnect",
 ];
+/// Heavy kinds that come in floods (one row per form answer). The claim takes them after every other
+/// kind, so a backup load, a giveaway end or a lockdown disconnect never waits behind them. They
+/// still run when nothing else is due.
+pub const LAST: [&str; 3] = ["form_response", "form_roles", "form_ticket"];
 /// Protection that must start at once: its own worker, so no other server's heavy job delays it
 /// (security review-11-17, s02:t-cap-job-fifo). Can run for minutes too.
 pub const URGENT: [&str; 2] = ["panic_start", "nuke_revert"];
@@ -115,11 +119,17 @@ pub async fn replace(
         .map(drop)
 }
 
-/// Leases due jobs of one [`Lane`] ([`URGENT`], [`HEAVY`] or all others) and returns them; call
+/// Leases due jobs of one [`Lane`] ([`URGENT`], [`HEAVY`] or all others) and returns them, the
+/// [`LAST`] kinds after the others and each group oldest first; call
 /// [`finish`] when done.
 /// SKIP LOCKED keeps two instances from claiming the same row, and a crashed claimer's jobs
 /// return after the lease.
 pub async fn claim_due(pool: &PgPool, limit: i64, lane: Lane) -> Result<Vec<Job>> {
+    claim_in(pool, limit, lane, None).await
+}
+
+/// [`claim_due`], for one server when `guild` is set (tests claim only their own rows).
+async fn claim_in(pool: &PgPool, limit: i64, lane: Lane, guild: Option<i64>) -> Result<Vec<Job>> {
     let (kinds, light): (Vec<&str>, bool) = match lane {
         Lane::Urgent => (URGENT.to_vec(), false),
         Lane::Heavy => (HEAVY.to_vec(), false),
@@ -132,15 +142,17 @@ pub async fn claim_due(pool: &PgPool, limit: i64, lane: Lane) -> Result<Vec<Job>
              WHERE id IN (
                  SELECT id FROM scheduled_jobs
                  WHERE run_at <= now() AND (locked_until IS NULL OR locked_until < now())
-                   AND (kind = ANY($4)) <> $3
-                 ORDER BY run_at FOR UPDATE SKIP LOCKED LIMIT $1)
+                   AND (kind = ANY($4)) <> $3 AND ($6::bigint IS NULL OR guild_id = $6)
+                 ORDER BY (kind = ANY($5)), run_at FOR UPDATE SKIP LOCKED LIMIT $1)
              RETURNING id, guild_id, kind, payload, run_at, attempts)
-         SELECT id, guild_id, kind, payload, attempts FROM c ORDER BY run_at",
+         SELECT id, guild_id, kind, payload, attempts FROM c ORDER BY (kind = ANY($5)), run_at",
     )
     .bind(limit)
     .bind(if light { LEASE_SECS } else { HEAVY_LEASE_SECS })
     .bind(light)
     .bind(&kinds)
+    .bind(LAST.to_vec())
+    .bind(guild)
     .fetch_all(pool)
     .await?)
 }
@@ -341,6 +353,35 @@ mod tests {
         clean(&pool, gid).await;
         each_lane_claims_only_its_kinds(&pool, gid).await;
         lease_expiry_and_replace(&pool, gid).await;
+        form_kinds_go_last(&pool, gid).await;
+    }
+
+    /// Called from the claim test. Old form rows wait behind newer important rows, and are claimed
+    /// when nothing else is due: a flood of form answers does not starve and does not block.
+    async fn form_kinds_go_last(pool: &PgPool, gid: i64) {
+        for k in ["form_response", "form_roles", "form_ticket"] {
+            enqueue(pool, gid, k, Value::Null, oldest(1)).await.unwrap();
+        }
+        for k in ["backup_load", "giveaway_end", "temp_voice_disconnect"] {
+            enqueue(pool, gid, k, Value::Null, oldest(5)).await.unwrap();
+        }
+        let kinds = |v: Vec<Job>| -> Vec<String> {
+            let mut k: Vec<_> = v
+                .into_iter()
+                .filter(|j| j.guild_id == gid)
+                .map(|j| j.kind)
+                .collect();
+            k.sort();
+            k
+        };
+        let first = kinds(claim_in(pool, 3, Lane::Heavy, Some(gid)).await.unwrap());
+        assert_eq!(
+            first,
+            ["backup_load", "giveaway_end", "temp_voice_disconnect"]
+        );
+        let then = kinds(claim_in(pool, 3, Lane::Heavy, Some(gid)).await.unwrap());
+        assert_eq!(then, ["form_response", "form_roles", "form_ticket"]);
+        clean(pool, gid).await;
     }
 
     async fn each_lane_claims_only_its_kinds(pool: &PgPool, gid: i64) {
