@@ -142,3 +142,45 @@ async fn the_role_removal_goes_on_where_it_failed() {
         "role removal ({PAGES} pages, failure at page 30): {all} page requests, both runs took {took:?}, holders left {holders}"
     );
 }
+
+/// After downtime on a server of 100,000 members, 3 members have a quarantine row: one rejoined,
+/// one is still in the same membership, one is gone. The requests until the check is done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_rejoin_check_reads_few_members_by_id() {
+    const PAGES: u64 = 100;
+    let Some(t) = T::new(981).await else { return };
+    let g = t.g(0).get();
+    t.server_config(
+        0,
+        t.owner(),
+        json!({"antinuke": {"quarantine_role": "500"}}),
+    )
+    .await;
+    members(&t, PAGES);
+    let users = [t.base + 100 + 5, t.base + 100 + 50_000, t.base * 10];
+    for u in users {
+        sqlx::query(
+            "INSERT INTO quarantines (guild_id, user_id, saved_roles, created_at)
+             VALUES ($1, $2, '{}', '2019-01-01')",
+        )
+        .bind(g as i64)
+        .bind(u as i64)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+    }
+    t.exec(
+        "INSERT INTO stat_members (guild_id, n) VALUES ($1, 100000)
+         ON CONFLICT (guild_id) DO UPDATE SET n = EXCLUDED.n",
+    )
+    .await;
+    let start = Instant::now();
+    crate::joingate::requarantine_missed(&t.app, t.g(0), &[], false, None)
+        .await
+        .unwrap();
+    let took = start.elapsed();
+    let all = t.calls(&format!("GET /guilds/{g}/members"));
+    t.exec("DELETE FROM stat_members WHERE guild_id = $1").await;
+    t.cleanup().await;
+    eprintln!("rejoin check (3 rows, {PAGES} pages): {all} member requests in {took:?}");
+}

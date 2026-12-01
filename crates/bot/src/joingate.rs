@@ -278,8 +278,9 @@ pub async fn on_join(app: &std::sync::Arc<App>, m: &MemberAdd, spammer: bool) ->
 /// quarantined again, through the rejoin path (a join quarantine with verification off ends there).
 /// One who joined before is in the same membership, still held or released by hand (Quarantine
 /// Whitelist, Quarantine Hold off), and is left alone. `known`: GuildCreate's members, the whole
-/// list when `complete`; otherwise the member list is paged (its own rate-limit bucket, not the
-/// one punishments use). During a raid or lock the check waits in one job per guild, 5 minutes at
+/// list when `complete`; otherwise each member with a row is read by ID, one at a time, when
+/// they are 10 at most and no more than the server's member pages, else the member list is paged (both in their own rate-limit
+/// buckets, not the one punishments use). During a raid or lock the check waits in one job per guild, 5 minutes at
 /// a time and 30 minutes at most from the first wait, then runs anyway (`job`: the job's payload
 /// with `first` and `tries`). A failed run queues the job too, 5 times at most. Runs one at a time per guild: a second run sees the first's
 /// `quarantine` action_log rows and skips those members, so a restart's job and GuildCreate never
@@ -345,7 +346,29 @@ async fn missed(
         .filter(|m| since.contains_key(&m.user.id.get()))
         .map(|m| (m.user.id.get(), m.joined_at.map(|j| j.as_micros())))
         .collect();
-    if !complete {
+    // Few rows on a big server: each member is read by ID, one at a time with a gap, so a kick or
+    // role edit never waits behind a burst. More rows, or fewer pages: the member list as before.
+    let n: Option<i64> = sqlx::query_scalar("SELECT n FROM stat_members WHERE guild_id = $1")
+        .bind(gid.get() as i64)
+        .fetch_optional(&app.pool)
+        .await?;
+    let by_id = since.len() <= BY_ID_MAX && n.is_some_and(|n| since.len() as i64 <= n / 1000);
+    if !complete && by_id {
+        joined.clear();
+        for (i, &user) in since.keys().enumerate() {
+            if i > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(BY_ID_GAP_MS)).await;
+            }
+            match app.http.guild_member(gid, Id::new(user)).await {
+                Ok(r) => {
+                    let m = r.model().await?;
+                    joined.push((user, m.joined_at.map(|j| j.as_micros())));
+                }
+                Err(e) if crate::http_err::api_code(&e) == Some(10007) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    } else if !complete {
         joined.clear();
         let mut after = None;
         // shortcut: stops after 500 pages (500k members); a bigger server is checked only that far.
@@ -385,6 +408,11 @@ async fn missed(
     }
     Ok(())
 }
+
+/// At most this many members with a row are read by ID; more page the member list.
+const BY_ID_MAX: usize = 10;
+/// The gap between two reads by ID.
+const BY_ID_GAP_MS: u64 = 250;
 
 /// The job that runs [`requarantine_missed`] again once a raid or lock is over.
 pub(crate) const MISSED_REJOINS: &str = "requarantine_missed";

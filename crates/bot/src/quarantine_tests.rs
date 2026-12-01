@@ -4232,3 +4232,53 @@ async fn permit_sync_by_id_strips_every_unlisted_holder() {
     assert_eq!(held(&t, a), [ROLE, AUTOROLE]);
     t.cleanup().await;
 }
+
+/// D17 on a big server: a few rows are read by ID, not the whole member list, with the same result.
+#[tokio::test]
+async fn a_rejoin_on_a_big_server_is_read_by_id() {
+    let Some(t) = T::new(175).await else { return };
+    server(
+        &t,
+        0,
+        json!({"antinuke": {"quarantine_role": Q.to_string()}}),
+    )
+    .await;
+    let [back, held_live, gone] = [1, 3, 4].map(|n| t.base * 10 + n);
+    for u in [back, held_live, gone] {
+        row(&t, 0, u, &[ROLE as i64]).await;
+    }
+    let g = t.g(0).get() as i64;
+    for sql in [
+        "UPDATE quarantines SET created_at = '2019-01-01' WHERE guild_id = $1",
+        "INSERT INTO stat_members (guild_id, n) VALUES ($1, 100000)
+         ON CONFLICT (guild_id) DO UPDATE SET n = EXCLUDED.n",
+    ] {
+        t.exec(sql).await;
+    }
+    sqlx::query("INSERT INTO action_log (guild_id, actor_id, action, target_id) VALUES ($1, $2, 'quarantine', $3)")
+        .bind(g)
+        .bind(ME as i64)
+        .bind(held_live as i64)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+    t.set(|m| {
+        for u in [back, held_live] {
+            m.members.insert((t.g(0).get(), u), vec![ROLE]);
+        }
+    });
+    crate::joingate::requarantine_missed(&t.app, t.g(0), &[], false, None)
+        .await
+        .unwrap();
+    assert_eq!(roles(&t, 0, back), Some(vec![Q]), "rejoined while down");
+    assert_eq!(roles(&t, 0, held_live), Some(vec![ROLE]), "same membership");
+    let reads = |what: String| t.calls(&what);
+    assert_eq!(
+        reads(format!("GET /guilds/{g}/members?")),
+        0,
+        "no list read"
+    );
+    assert_eq!(reads(format!("GET /guilds/{g}/members/{gone}")), 1);
+    t.exec("DELETE FROM stat_members WHERE guild_id = $1").await;
+    t.cleanup().await;
+}
