@@ -373,13 +373,19 @@ pub(crate) fn items(dc: &Value, key: &str) -> Vec<(String, String)> {
     let (list, pre) = match key {
         "roles" => ("roles", "@"),
         "categories" => ("channels", ""),
+        "voices" => ("channels", ""),
         _ => ("channels", "#"),
     };
     dc[list]
         .as_array()
         .map(|a| {
             a.iter()
-                .filter(|x| list == "roles" || (x["kind"] == "category") == (key == "categories"))
+                .filter(|x| match key {
+                    "roles" => true,
+                    "categories" => x["kind"] == "category",
+                    "voices" => x["kind"] == "voice",
+                    _ => x["kind"] != "category" && x["kind"] != "voice",
+                })
                 .map(|x| {
                     (
                         x["id"].as_str().unwrap_or("").to_string(),
@@ -958,17 +964,21 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
                 {move || (0..get().as_array().map_or(0, Vec::len)).map(|i| {
                     let text = move |k: &'static str| get()[i][k].as_str().unwrap_or("").to_string();
                     let put = move |k: &'static str, v: Value| { let mut cur = get(); cur[i][k] = v; set(cur) };
-                    view! { <div class="vstack tight">
-                        {(i > 0).then(|| view! { <hr /> })}
-                        <span class="muted">"Create channel: members join it to get their own channel"</span>
-                        <ListPick items=Signal::derive(move || items(&dc.get(), "channels")) get=Signal::derive(move || text("channel")) set=Callback::new(move |v: String| put("channel", json!(v))) none="choose a channel" label="create channel" />
-                        <span class="muted">"Category for the new channels (empty: the category of the create channel)"</span>
-                        <ListPick items=Signal::derive(move || items(&dc.get(), "categories")) get=Signal::derive(move || text("category")) set=Callback::new(move |v: String| put("category", if v.is_empty() { Value::Null } else { json!(v) })) none="same category" label="category" />
-                        <span class="muted">"Name of the new channels"</span>
-                        <input aria-label="channel name" maxlength="100" placeholder="{member.display_name}'s channel" prop:value=move || text("name") on:change=move |e| put("name", json!(event_target_value(&e))) />
-                        <span class="muted">"Member limit (0 is no limit)"</span>
-                        <input aria-label="member limit" type="number" min="0" max="99" prop:value=move || get()[i]["limit"].as_u64().unwrap_or(0).to_string() on:change=move |e| put("limit", json!(event_target_value(&e).parse::<u64>().unwrap_or(0).min(99))) />
-                        <div><button class="ghost" on:click=move |_| { let mut cur = get(); if let Some(a) = cur.as_array_mut() { a.remove(i); } set(cur) }>"Remove"</button></div>
+                    view! { <div class="card fq">
+                        <div class="row fqh">
+                            <b class="fqt">{format!("Create channel {}", i + 1)}</b>
+                            <button class="ghost" on:click=move |_| { let mut cur = get(); if let Some(a) = cur.as_array_mut() { a.remove(i); } set(cur) }>"Remove"</button>
+                        </div>
+                        <div class="fqb">
+                            <div class="row"><label>"Create channel"</label>
+                                <ListPick items=Signal::derive(move || items(&dc.get(), "voices")) get=Signal::derive(move || text("channel")) set=Callback::new(move |v: String| put("channel", json!(v))) none="choose a channel" label="create channel" /></div>
+                            <div class="row"><label>"Category"</label>
+                                <ListPick items=Signal::derive(move || items(&dc.get(), "categories")) get=Signal::derive(move || text("category")) set=Callback::new(move |v: String| put("category", if v.is_empty() { Value::Null } else { json!(v) })) none="same category as the create channel" label="category" /></div>
+                            <div class="row"><label>"Name of new channels"</label>
+                                <input aria-label="channel name" maxlength="100" placeholder="{member.display_name}'s channel" prop:value=move || text("name") on:change=move |e| put("name", json!(event_target_value(&e))) /></div>
+                            <div class="row"><label>"Member limit (0 is no limit)"</label>
+                                <input aria-label="member limit" type="number" min="0" max="99" prop:value=move || get()[i]["limit"].as_u64().unwrap_or(0).to_string() on:change=move |e| put("limit", json!(event_target_value(&e).parse::<u64>().unwrap_or(0).min(99))) /></div>
+                        </div>
                     </div> }
                 }).collect_view()}
                 <div><AddButton label="Add a create channel" attr:disabled=full on:click=move |_| { let mut cur = get(); if !cur.is_array() { cur = json!([]); }

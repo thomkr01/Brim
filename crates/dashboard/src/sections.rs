@@ -162,6 +162,8 @@ async fn discord_route(State(st): State<AppState>, s: Sess, Path(guild): Path<i6
             0 => "text",
             4 => "category",
             5 => "announcement",
+            // Only the voice pickers list these (`items(.., "voices")` in the web app).
+            2 => "voice",
             _ => return None,
         };
         Some(json!({"id": c["id"], "name": c["name"], "kind": kind}))

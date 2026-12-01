@@ -1,8 +1,10 @@
-//! Overview rows of Temporary voice channels. They only name the problem; the settings are on
-//! the Voice page.
+//! Overview rows of Temporary voice channels and their Fix (it removes a bad pick; the settings
+//! are on the Voice page).
 
+use crate::{auth::Sess, store, ApiError};
+use axum::Json;
 use brim_antinuke::{
-    security::{Check, Severity},
+    security::{Check, Fix, Severity},
     ChannelImg,
 };
 use brim_core::temp_voice::{VoiceCfg, CATEGORY_CAP};
@@ -27,8 +29,8 @@ pub(crate) fn overview_check(config: &Value, chans: &[ChannelImg]) -> Vec<Check>
             id: "voice_create_gone".into(),
             severity: Severity::Warn,
             title: "A voice create channel was deleted",
-            detail: "Members cannot join it to get a channel of their own. Pick another create channel on the Voice page.".into(),
-            fix: None,
+            detail: "Members cannot join it to get a channel of their own. The Fix takes it off the list; pick another create channel on the Voice page.".into(),
+            fix: Some(fix()),
             steps: vec![],
         });
     }
@@ -44,12 +46,73 @@ pub(crate) fn overview_check(config: &Value, chans: &[ChannelImg]) -> Vec<Check>
             id: "voice_category_full".into(),
             severity: Severity::Warn,
             title: "A voice category is full",
-            detail: "Discord allows 50 channels in a category. Brim makes no new temporary channel there. Pick another category on the Voice page.".into(),
-            fix: None,
+            detail: "Discord allows 50 channels in a category. Brim makes no new temporary channel there. The Fix takes the category off the list; pick another one on the Voice page.".into(),
+            fix: Some(fix()),
             steps: vec![],
         });
     }
     rows
+}
+
+pub(crate) const FIX: &str = "voice_picks";
+
+fn fix() -> Fix {
+    Fix {
+        label: "Remove the bad pick",
+        role_id: None,
+        channel_id: None,
+        setting: Some(FIX),
+        move_under_bot: false,
+    }
+}
+
+/// The Fix: takes a create channel that is gone off the list, and a full category off its row.
+/// It changes only the saved picks and gives Brim no right.
+pub(crate) async fn remove_bad_picks(
+    st: &crate::AppState,
+    s: &Sess,
+    guild: i64,
+    version: i32,
+    config: &Value,
+    chans: &[ChannelImg],
+) -> Result<Json<Value>, ApiError> {
+    if chans.is_empty() {
+        return Err(ApiError::BadRequest(
+            "Brim could not read the server's channels. Try again.".into(),
+        ));
+    }
+    let mut config = config.clone();
+    let id = |v: &Value| v.as_str().and_then(|x| x.parse::<u64>().ok());
+    let live = |id: u64| chans.iter().any(|c| c.id == id);
+    let full = |id: u64| chans.iter().filter(|c| c.parent == Some(id)).count() >= CATEGORY_CAP;
+    let list = config["voice"]["creators"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let kept: Vec<Value> = list
+        .into_iter()
+        .filter(|c| id(&c["channel"]).is_none_or(live))
+        .map(|mut c| {
+            if id(&c["category"]).is_some_and(|k| !live(k) || full(k)) {
+                c["category"] = Value::Null;
+            }
+            c
+        })
+        .collect();
+    config["voice"]["creators"] = Value::Array(kept);
+    let mut tx = st.db.begin().await?;
+    let version = store::commit(&mut tx, guild, version, &config, s.user_id).await?;
+    tx.commit().await?;
+    crate::api::log_by(
+        st,
+        s,
+        guild,
+        &config,
+        Some(version),
+        "removed bad voice channel picks from the security score",
+    )
+    .await;
+    Ok(Json(serde_json::json!({"version": version})))
 }
 
 #[cfg(test)]

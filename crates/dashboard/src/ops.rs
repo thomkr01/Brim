@@ -982,6 +982,10 @@ async fn fix(
     if b.setting.as_deref() == Some(crate::exempt_roles::FIX) {
         return crate::exempt_roles::fix(&st, &s, guild, &c).await;
     }
+    if b.setting.as_deref() == Some(crate::voice::FIX) {
+        let l = live(&st, guild, &c).await?;
+        return crate::voice::remove_bad_picks(&st, &s, guild, cur, &c, &l.image.channels).await;
+    }
     if b.setting.as_deref() == Some(crate::forms::CHANNEL_FIX) {
         return crate::forms::make_channels_again(&st, &s, guild, &c).await;
     }
