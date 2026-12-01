@@ -686,7 +686,7 @@ const STARTED_REASON: &str = "Verification turned on: members already here count
 /// ([`on_saved`]); while one runs it waits. Skips bots, quarantined members, anyone with a
 /// permit or Owner, Extra Owner or Trusted Admin, members who have a limit running, and servers
 /// where only suspicious joiners must verify.
-pub async fn sweep(app: &App, gid: Id<GuildMarker>) -> Result<()> {
+pub async fn sweep(app: &App, gid: Id<GuildMarker>, walk: &crate::scheduler::Walk) -> Result<()> {
     let cfg = app.cfg(gid.get()).await?;
     let v = &cfg.verification;
     if !v.enabled
@@ -712,7 +712,6 @@ pub async fn sweep(app: &App, gid: Id<GuildMarker>) -> Result<()> {
         }
         _ => return Ok(()),
     }
-    let members = crate::permit_sync::all_members(app, gid).await?;
     let held = quarantined(app, gid).await?;
     let running: Vec<i64> = sqlx::query_scalar(
         "SELECT (payload->>'user')::bigint FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2",
@@ -724,35 +723,57 @@ pub async fn sweep(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     let owner = app.guild_info(gid).await?.owner;
     let server = guild_name(app, gid).await;
     let now = now_secs();
-    for m in &members {
-        let id = m.user.id.get() as i64;
-        if m.user.bot
-            || held.contains(&id)
-            || running.contains(&id)
-            || m.roles.iter().any(|r| v.roles.contains(r))
+    let mut after = walk.after();
+    loop {
+        // Looked at again for each page: turned off meanwhile ends the sweep.
+        let cfg = app.cfg(gid.get()).await?;
+        let v = &cfg.verification;
+        if !v.enabled
+            || v.roles.is_empty()
+            || v.verify.on_fail == FailAction::Nothing
+            || !must_verify(&v.verify, false, false)
         {
-            continue;
+            return Ok(());
         }
-        let level =
-            permits::resolve(&app.pool, gid.get() as i64, owner.get() as i64, id, false).await?;
-        if level != Level::None {
-            continue;
+        let page = crate::permit_sync::members_page(app, gid, after).await?;
+        for m in &page {
+            let id = m.user.id.get() as i64;
+            if m.user.bot
+                || held.contains(&id)
+                || running.contains(&id)
+                || m.roles.iter().any(|r| v.roles.contains(r))
+            {
+                continue;
+            }
+            let level =
+                permits::resolve(&app.pool, gid.get() as i64, owner.get() as i64, id, false)
+                    .await?;
+            if level != Level::None {
+                continue;
+            }
+            let timeout = m.communication_disabled_until.map(|t| t.as_secs());
+            let (at, paused) =
+                paused_deadline(now, now + v.verify.time_limit_ms / 1000, timeout, None);
+            jobs::enqueue(
+                &app.pool,
+                gid.get() as i64,
+                DEADLINE,
+                deadline_job(m.user.id, paused),
+                at,
+            )
+            .await?;
+            let (server, time) = (server.to_string(), period(v.verify.time_limit_ms));
+            let vars = [("guild.name", server.as_str()), ("time", time.as_str())];
+            crate::reply::dm_msg(app, Some(gid), m.user.id, "dm.verify_reminder", &vars, &[]).await;
         }
-        let timeout = m.communication_disabled_until.map(|t| t.as_secs());
-        let (at, paused) = paused_deadline(now, now + v.verify.time_limit_ms / 1000, timeout, None);
-        jobs::enqueue(
-            &app.pool,
-            gid.get() as i64,
-            DEADLINE,
-            deadline_job(m.user.id, paused),
-            at,
-        )
-        .await?;
-        let (server, time) = (server.to_string(), period(v.verify.time_limit_ms));
-        let vars = [("guild.name", server.as_str()), ("time", time.as_str())];
-        crate::reply::dm_msg(app, Some(gid), m.user.id, "dm.verify_reminder", &vars, &[]).await;
+        match page.last() {
+            Some(m) if page.len() == crate::permit_sync::MEMBER_PAGE => {
+                after = Some(m.user.id);
+                walk.done_to(app, m.user.id).await;
+            }
+            _ => return Ok(()),
+        }
     }
-    Ok(())
 }
 
 const SWEEP: &str = "verify_sweep";
@@ -1224,6 +1245,15 @@ pub(crate) fn not_verified_log(u: &User, outcome: &str, dm_note: &str) -> Log {
 
 pub(crate) use brim_automod::captcha::new_captcha;
 
+/// [`new_captcha`] off the async threads, as the dashboard draws its images: a drawing takes some
+/// milliseconds of CPU, and a raid brings hundreds of Verify clicks at once.
+pub(crate) async fn draw_captcha(c: &brim_automod::join::CaptchaCfg) -> (String, Vec<u8>) {
+    let c = c.clone();
+    tokio::task::spawn_blocking(move || new_captcha(&c))
+        .await
+        .expect("drawing a captcha panicked")
+}
+
 /// Wrong answers one captcha takes before it is dropped.
 const MAX_TRIES: u8 = 3;
 
@@ -1284,7 +1314,7 @@ async fn regenerate(
     let stop = expires.min(now_secs() * 1000 + 14 * 60_000);
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(every as u64)).await;
-        let (code, png) = new_captcha(&v.captcha);
+        let (code, png) = draw_captcha(&v.captcha).await;
         let live = {
             let mut codes = app.captchas.lock().unwrap();
             // A newer Verify click replaces the entry (new expiry): this message is then stale.
@@ -1456,7 +1486,7 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
                             (a, None, q)
                         }
                         _ => {
-                            let (code, png) = new_captcha(&v.captcha);
+                            let (code, png) = draw_captcha(&v.captcha).await;
                             (code, Some(png), PROMPT.to_string())
                         }
                     };

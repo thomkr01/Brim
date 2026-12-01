@@ -437,8 +437,12 @@ async fn alerts_and_checks_happen_once_and_a_5xx_retries() {
         }
     });
     t.list(t.u(4), "confirmed", "spam", None).await;
-    scan_job(&t.app, t.g(0)).await.unwrap();
-    scan_job(&t.app, t.g(0)).await.unwrap();
+    scan_job(&t.app, t.g(0), &crate::scheduler::Walk::whole())
+        .await
+        .unwrap();
+    scan_job(&t.app, t.g(0), &crate::scheduler::Walk::whole())
+        .await
+        .unwrap();
     let rows = t
         .count("SELECT count(*) FROM raider_actions WHERE guild_id = $1")
         .await;

@@ -413,49 +413,74 @@ fn ids(roles: &[Id<RoleMarker>]) -> Vec<i64> {
 /// Job `staff_role_off`: the owner turned the Staff role off and it was a role of theirs, so it
 /// stays; Brim takes it from every member who holds it. Skipped when the role is a level or
 /// permit role again (turned on again meanwhile): then `sync` owns it.
-pub async fn staff_role_off(app: &App, gid: Id<GuildMarker>, role: u64) -> Result<()> {
+pub async fn staff_role_off(
+    app: &App,
+    gid: Id<GuildMarker>,
+    role: u64,
+    walk: &crate::scheduler::Walk,
+) -> Result<()> {
     let g = gid.get() as i64;
     let Some(role) = Id::<RoleMarker>::new_checked(role) else {
         return Ok(());
     };
     let _one = run_lock(gid).lock_owned().await;
-    if permits::permit_roles(&app.pool, g)
-        .await?
-        .contains(&(role.get() as i64))
-    {
-        return Ok(());
-    }
     let info = app.guild_info(gid).await?;
     if info.roles.get(&role).is_none_or(|p| *p >= info.bot_top) {
         return Ok(());
     }
-    for m in all_members(app, gid).await? {
-        if !m.roles.contains(&role) {
-            continue;
+    let mut after = walk.after();
+    loop {
+        // Looked at again for each page: turned on again meanwhile (a level or permit role), then
+        // `sync` owns the role and the walk stops.
+        if permits::permit_roles(&app.pool, g)
+            .await?
+            .contains(&(role.get() as i64))
+        {
+            return Ok(());
         }
-        let take = app
-            .http
-            .remove_guild_member_role(gid, m.user.id, role)
-            .reason("Staff role: turned off in the dashboard")
-            .await;
-        if let Err(e) = take {
-            tracing::warn!(?e, user = m.user.id.get(), "taking the Staff role failed");
+        let page = members_page(app, gid, after).await?;
+        for m in page.iter().filter(|m| m.roles.contains(&role)) {
+            let take = app
+                .http
+                .remove_guild_member_role(gid, m.user.id, role)
+                .reason("Staff role: turned off in the dashboard")
+                .await;
+            if let Err(e) = take {
+                tracing::warn!(?e, user = m.user.id.get(), "taking the Staff role failed");
+            }
+        }
+        match page.last() {
+            Some(m) if page.len() == MEMBER_PAGE => {
+                after = Some(m.user.id);
+                walk.done_to(app, m.user.id).await;
+            }
+            _ => return Ok(()),
         }
     }
-    Ok(())
+}
+
+pub(crate) const MEMBER_PAGE: usize = 1000;
+
+/// One page of members in id order, after `after`.
+pub(crate) async fn members_page(
+    app: &App,
+    gid: Id<GuildMarker>,
+    after: Option<Id<UserMarker>>,
+) -> Result<Vec<Member>> {
+    let req = app.http.guild_members(gid).limit(MEMBER_PAGE as u16);
+    let req = match after {
+        Some(a) => req.after(a),
+        None => req,
+    };
+    Ok(req.await?.models().await?)
 }
 
 pub(crate) async fn all_members(app: &App, gid: Id<GuildMarker>) -> Result<Vec<Member>> {
     let mut all = vec![];
     let mut after = None;
     loop {
-        let req = app.http.guild_members(gid).limit(1000);
-        let req = match after {
-            Some(a) => req.after(a),
-            None => req,
-        };
-        let page = req.await?.models().await?;
-        let more = page.len() == 1000;
+        let page = members_page(app, gid, after).await?;
+        let more = page.len() == MEMBER_PAGE;
         after = page.last().map(|m| m.user.id);
         all.extend(page);
         if !more {

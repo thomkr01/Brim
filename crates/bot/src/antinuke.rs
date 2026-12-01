@@ -3176,7 +3176,7 @@ async fn quarantine_and_revert(
         let payload = json!({"actor": actor.get(), "why": why, "since": since});
         // One guard job per actor: a run that fails (an unread level) keeps it, and the next run
         // takes it over instead of queueing another, with a fresh due time and its lease dropped
-        // (a failed heavy job stays leased for 15 minutes). No run of it is mid-way: a job runs
+        // (a failed job waits for its retry time). No run of it is mid-way: a job runs
         // only under this claim (`resume_nuke`). A failed write runs without a guard: the
         // containment must not wait for the database.
         let pending: Option<i64> = sqlx::query_scalar(

@@ -1281,14 +1281,20 @@ async fn verification_turned_on_lets_existing_members_in_once_then_sweeps() {
     // While a grant is still running, the sweep only looks again later.
     t.exec("UPDATE verify_started SET granted = false, claimed_at = now() WHERE guild_id = $1")
         .await;
-    crate::verify::sweep(&t.app, t.g(0)).await.unwrap();
+    crate::verify::sweep(&t.app, t.g(0), &crate::scheduler::Walk::whole())
+        .await
+        .unwrap();
     assert!(t.take("verify_deadline").await.is_empty());
     assert_eq!(t.take("verify_sweep").await.len(), 1);
     t.exec("UPDATE verify_started SET granted = true, claimed_at = NULL WHERE guild_id = $1")
         .await;
     // Started already: the sweep gives 851 the time limit and a DM, once.
-    crate::verify::sweep(&t.app, t.g(0)).await.unwrap();
-    crate::verify::sweep(&t.app, t.g(0)).await.unwrap();
+    crate::verify::sweep(&t.app, t.g(0), &crate::scheduler::Walk::whole())
+        .await
+        .unwrap();
+    crate::verify::sweep(&t.app, t.g(0), &crate::scheduler::Walk::whole())
+        .await
+        .unwrap();
     let jobs = t.take("verify_deadline").await;
     let users: Vec<u64> = jobs
         .iter()

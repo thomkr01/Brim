@@ -23,6 +23,7 @@ use super::{
 use crate::{
     app::{now_secs, App},
     commands, http_err,
+    scheduler::Walk,
     scheduler::{id_of, need},
 };
 
@@ -142,15 +143,16 @@ pub async fn check_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()>
 }
 
 /// `raider_scan`: once when a server turns the list on, every member is checked, alert only.
-pub async fn scan_job(app: &App, gid: Id<GuildMarker>) -> Result<()> {
-    let cfg = app.cfg(gid.get()).await?;
-    let c = &cfg.raider_list;
-    // Off since it was queued (the list, or the Server Joins module): no scan.
-    if !c.enabled || !c.scan_members {
-        return Ok(());
-    }
-    let mut after = None;
+pub async fn scan_job(app: &App, gid: Id<GuildMarker>, walk: &Walk) -> Result<()> {
+    let mut after = walk.after();
     loop {
+        // Read again for each page: turned off meanwhile (the list, or the Server Joins module)
+        // ends the scan.
+        let cfg = app.cfg(gid.get()).await?;
+        let c = &cfg.raider_list;
+        if !c.enabled || !c.scan_members {
+            return Ok(());
+        }
         let req = app.http.guild_members(gid).limit(PAGE);
         let req = match after {
             Some(a) => req.after(a),
@@ -175,7 +177,10 @@ pub async fn scan_job(app: &App, gid: Id<GuildMarker>) -> Result<()> {
             }
         }
         match page.last() {
-            Some(m) if page.len() == usize::from(PAGE) => after = Some(m.user.id),
+            Some(m) if page.len() == usize::from(PAGE) => {
+                after = Some(m.user.id);
+                walk.done_to(app, m.user.id).await;
+            }
             _ => break,
         }
     }

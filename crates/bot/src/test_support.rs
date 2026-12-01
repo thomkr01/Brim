@@ -88,6 +88,12 @@ pub(crate) struct Mock {
     pub(crate) next_channel: u64,
     /// Load tests: how long each answer takes (Discord's round trip); also sends large rate limits.
     pub(crate) delay_ms: u64,
+    /// Member list pages asked for so far, and the one (counting from 1; 0 for none) that fails with 500.
+    pub(crate) member_pages: usize,
+    pub(crate) fail_member_page: usize,
+    /// Requests being answered now, and the most at once.
+    pub(crate) inflight: usize,
+    pub(crate) max_inflight: usize,
 }
 
 fn decode(s: &str) -> String {
@@ -200,6 +206,14 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
             Some(r) => (200, member(g, u, r).to_string()),
             None => err(404, 10007),
         },
+        ("GET", ["guilds", _, "members"])
+            if {
+                m.member_pages += 1;
+                m.member_pages == m.fail_member_page
+            } =>
+        {
+            err(500, 0)
+        }
         ("GET", ["guilds", g, "members"]) => {
             let mut all: Vec<_> = m.members.iter().filter(|x| x.0 .0 == n(g)).collect();
             all.sort_by_key(|x| x.0 .1);
@@ -498,10 +512,16 @@ async fn answer(mut s: TcpStream, mock: Arc<StdMutex<Mock>>) {
     let (method, target) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
     let target = target.split_once("/api/v10").map_or(target, |p| p.1);
     let reason = decode(&header("x-audit-log-reason").unwrap_or_default());
-    let delay = mock.lock().unwrap().delay_ms;
+    let delay = {
+        let mut m = mock.lock().unwrap();
+        m.inflight += 1;
+        m.max_inflight = m.max_inflight.max(m.inflight);
+        m.delay_ms
+    };
     if delay > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
     }
+    mock.lock().unwrap().inflight -= 1;
     let (status, out) = route(&mut mock.lock().unwrap(), method, target, reason, &body);
     // Load tests: one large bucket, so only the bot-wide limit of 50 a second binds.
     let limits = match delay {

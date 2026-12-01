@@ -2,6 +2,10 @@
 use anyhow::Result;
 use serde_json::Value;
 use sqlx::PgPool;
+use std::{
+    collections::BTreeSet,
+    sync::{Mutex, MutexGuard},
+};
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct Job {
@@ -98,8 +102,124 @@ pub enum Lane {
     Urgent,
 }
 
+impl Lane {
+    /// The worker that takes a job of this kind.
+    pub fn of(kind: &str) -> Lane {
+        if URGENT.contains(&kind) {
+            Lane::Urgent
+        } else if HEAVY.contains(&kind) {
+            Lane::Heavy
+        } else {
+            Lane::Light
+        }
+    }
+}
+
+/// How long a claim holds a row. The process renews it ([`renew`]) every [`RENEW_SECS`] for every
+/// row it holds, so only a dead process lets it end: a crash costs about a minute, not the time of
+/// the longest job.
 const LEASE_SECS: i32 = 60;
-const HEAVY_LEASE_SECS: i32 = 900;
+/// Seconds between two [`renew`] calls.
+pub const RENEW_SECS: u64 = 20;
+
+/// The rows this process has claimed and not ended: renewed while they run or wait, given back at
+/// shutdown.
+static HELD: Mutex<BTreeSet<i64>> = Mutex::new(BTreeSet::new());
+
+/// Held while [`renew`] reads the set and writes the leases, and taken by everything that changes
+/// a held row's lease (a retry, a release, a give back) before it leaves the set: so a renew that
+/// read the set earlier can never write over the new lease.
+static RENEWING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Takes rows out of the set, after a renew in progress.
+async fn unhold(ids: &[i64]) {
+    let _wait = RENEWING.lock().await;
+    held().retain(|id| !ids.contains(id));
+}
+
+fn held() -> MutexGuard<'static, BTreeSet<i64>> {
+    HELD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Stops holding these rows (no write): for a task that ended without finishing them, a panic
+/// included. The lease then ends within a minute and the rows run again.
+pub fn forget(ids: &[i64]) {
+    held().retain(|id| !ids.contains(id));
+}
+
+/// Seconds to wait before the next try of a job that failed `tries` times: short first, as most
+/// failures are a Discord hiccup, then longer. Urgent work (panic start, nuke revert) goes first.
+pub fn retry_in(lane: Lane, tries: i32) -> i32 {
+    let steps = match lane {
+        Lane::Urgent => [2, 10, 30, 30],
+        _ => [10, 60, 300, 900],
+    };
+    steps[(tries.max(1) as usize - 1).min(steps.len() - 1)]
+}
+
+/// Holds a claimed row back for `secs` seconds, so the next claim takes it then. A failed try
+/// counts; with `counted` false it does not (a guard, not a failure, held it back).
+pub async fn retry(pool: &PgPool, id: i64, secs: i32, counted: bool) -> Result<()> {
+    unhold(&[id]).await;
+    sqlx::query(
+        "UPDATE scheduled_jobs SET locked_until = now() + make_interval(secs => $2),
+                attempts = attempts - $3 WHERE id = $1",
+    )
+    .bind(id)
+    .bind(secs)
+    .bind(i32::from(!counted))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Saves where a member walk stopped (`after`: the last member id it finished) in the job's payload,
+/// so a try after a failure starts there and not at the first member.
+pub async fn save_cursor(pool: &PgPool, id: i64, after: u64) -> Result<()> {
+    sqlx::query(
+        "UPDATE scheduled_jobs
+         SET payload = CASE WHEN jsonb_typeof(payload) = 'object' THEN payload ELSE '{}'::jsonb END
+                       || jsonb_build_object('after', $2::text)
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(after.to_string())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Extends the lease of every row this process holds. Called every [`RENEW_SECS`].
+pub async fn renew(pool: &PgPool) -> Result<()> {
+    let _only = RENEWING.lock().await;
+    let ids: Vec<i64> = held().iter().copied().collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE scheduled_jobs SET locked_until = now() + make_interval(secs => $2)
+         WHERE id = ANY($1)",
+    )
+    .bind(ids)
+    .bind(LEASE_SECS)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// At shutdown: gives back every row this process holds, so the next process takes them at once
+/// and not when the lease ends. The tries are not counted.
+pub async fn give_back(pool: &PgPool) -> Result<usize> {
+    let _wait = RENEWING.lock().await;
+    let ids: Vec<i64> = std::mem::take(&mut *held()).into_iter().collect();
+    sqlx::query(
+        "UPDATE scheduled_jobs SET locked_until = NULL, attempts = attempts - 1 WHERE id = ANY($1)",
+    )
+    .bind(&ids)
+    .execute(pool)
+    .await?;
+    Ok(ids.len())
+}
 
 /// Replaces any pending job of the same guild and kind (e.g. panic mode restarted).
 pub async fn replace(
@@ -153,7 +273,7 @@ async fn claim_in(
         Lane::Heavy => (HEAVY.to_vec(), false),
         Lane::Light => ([HEAVY.as_slice(), URGENT.as_slice()].concat(), true),
     };
-    Ok(sqlx::query_as(
+    let due: Vec<Job> = sqlx::query_as(
         "WITH c AS (
              UPDATE scheduled_jobs
              SET locked_until = now() + make_interval(secs => $2), attempts = attempts + 1
@@ -167,19 +287,22 @@ async fn claim_in(
          SELECT id, guild_id, kind, payload, attempts FROM c ORDER BY (kind = ANY($5)), run_at",
     )
     .bind(limit)
-    .bind(if light { LEASE_SECS } else { HEAVY_LEASE_SECS })
+    .bind(LEASE_SECS)
     .bind(light)
     .bind(&kinds)
     .bind(LAST.to_vec())
     .bind(guild)
     .bind(skip)
     .fetch_all(pool)
-    .await?)
+    .await?;
+    held().extend(due.iter().map(|j| j.id));
+    Ok(due)
 }
 
 /// Gives claimed rows back untouched (the lease ends and the try is not counted), for rows a
 /// worker took and has no room to run.
 pub async fn release(pool: &PgPool, ids: &[i64]) -> Result<()> {
+    unhold(ids).await;
     sqlx::query(
         "UPDATE scheduled_jobs SET locked_until = NULL, attempts = attempts - 1 WHERE id = ANY($1)",
     )
@@ -190,6 +313,7 @@ pub async fn release(pool: &PgPool, ids: &[i64]) -> Result<()> {
 }
 
 pub async fn finish(pool: &PgPool, id: i64) -> Result<()> {
+    held().remove(&id);
     sqlx::query("DELETE FROM scheduled_jobs WHERE id = $1")
         .bind(id)
         .execute(pool)
@@ -387,6 +511,111 @@ mod tests {
         lease_expiry_and_replace(&pool, gid).await;
         form_kinds_go_last(&pool, gid).await;
         busy_servers_are_skipped(&pool, gid).await;
+        held_rows_are_renewed_retried_and_given_back(&pool, gid).await;
+    }
+
+    /// Seconds until the row's lease ends (negative: it ended).
+    async fn lease_left(pool: &PgPool, id: i64) -> f64 {
+        sqlx::query_scalar(
+            "SELECT coalesce(extract(epoch FROM locked_until - now()), -1)::float8
+             FROM scheduled_jobs WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// Called from the claim test. A claimed row stays leased while the process holds it (renewed),
+    /// a failed try waits its retry time, and a row given back at shutdown is free at once.
+    ///
+    /// `give_back` drains every row the process holds: only this test claims in the core test
+    /// process, so a new core test that claims must run inside this one.
+    async fn held_rows_are_renewed_retried_and_given_back(pool: &PgPool, gid: i64) {
+        clean(pool, gid).await;
+        let id = enqueue(pool, gid, "backup_load", Value::Null, oldest(1))
+            .await
+            .unwrap();
+        let got = claim_in(pool, 1, Lane::Heavy, Some(gid), &[])
+            .await
+            .unwrap();
+        assert_eq!(got[0].id, id);
+        // 58 s of the lease went by while the job ran: renewing sets it back to the full lease, so
+        // the row is not claimed a second time under the job that still runs.
+        sqlx::query(
+            "UPDATE scheduled_jobs SET locked_until = now() + interval '2 seconds' WHERE id = $1",
+        )
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+        renew(pool).await.unwrap();
+        assert!(lease_left(pool, id).await > 50.0);
+        // A failed try waits its retry time, not the lease; a guard's wait is not a try.
+        retry(pool, id, 10, true).await.unwrap();
+        let left = lease_left(pool, id).await;
+        assert!((5.0..=10.0).contains(&left), "{left}");
+        renew(pool).await.unwrap();
+        assert!(
+            lease_left(pool, id).await < 11.0,
+            "a retry row is not held any more"
+        );
+        sqlx::query("UPDATE scheduled_jobs SET locked_until = NULL WHERE id = $1")
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+        let again = claim_in(pool, 1, Lane::Heavy, Some(gid), &[])
+            .await
+            .unwrap();
+        assert_eq!(again[0].attempts, 2);
+        retry(pool, id, 10, false).await.unwrap();
+        sqlx::query("UPDATE scheduled_jobs SET locked_until = NULL WHERE id = $1")
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+        let third = claim_in(pool, 1, Lane::Heavy, Some(gid), &[])
+            .await
+            .unwrap();
+        assert_eq!(third[0].attempts, 2, "a held back look is not counted");
+        // Shutdown: the lease ends at once and the try is not counted.
+        assert!(lease_left(pool, id).await > 50.0);
+        let n = give_back(pool).await.unwrap();
+        assert!(n >= 1);
+        assert!(lease_left(pool, id).await < 0.0);
+        let back = claim_in(pool, 1, Lane::Heavy, Some(gid), &[])
+            .await
+            .unwrap();
+        assert_eq!(back[0].attempts, 2);
+        // A task that ended without finishing its row (a panic) stops renewing it: the lease ends.
+        forget(&[id]);
+        sqlx::query(
+            "UPDATE scheduled_jobs SET locked_until = now() + interval '2 seconds' WHERE id = $1",
+        )
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+        renew(pool).await.unwrap();
+        assert!(lease_left(pool, id).await < 3.0);
+        clean(pool, gid).await;
+    }
+
+    #[test]
+    fn retries_start_in_seconds_and_grow() {
+        assert_eq!(
+            [1, 2, 3, 4, 5, 9].map(|n| retry_in(Lane::Urgent, n)),
+            [2, 10, 30, 30, 30, 30]
+        );
+        assert_eq!(
+            [1, 2, 3, 4, 5].map(|n| retry_in(Lane::Heavy, n)),
+            [10, 60, 300, 900, 900]
+        );
+        assert_eq!(retry_in(Lane::Light, 0), 10);
+        assert_eq!(Lane::of("panic_start"), Lane::Urgent);
+        assert_eq!(Lane::of("backup_load"), Lane::Heavy);
+        assert_eq!(Lane::of("unban"), Lane::Light);
     }
 
     /// Called from the claim test. A server the worker still runs a job for is skipped, and its

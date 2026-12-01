@@ -181,7 +181,7 @@ async fn dispatch(app: &App, job: &Job) -> Result<()> {
         crate::exempt_roles::KIND => crate::exempt_roles::run(app, gid, &job.payload).await?,
         "staff_role_off" => {
             let role = need(&job.payload, "role")?;
-            crate::permit_sync::staff_role_off(app, gid, role).await?
+            crate::permit_sync::staff_role_off(app, gid, role, &Walk::of(job)).await?
         }
         "keyword_rule_sync" => crate::automod::rule_sync_job(app, gid.get()).await,
         "delete_message" => crate::reply::run_delete(app, &job.payload).await?,
@@ -198,7 +198,7 @@ async fn dispatch(app: &App, job: &Job) -> Result<()> {
             crate::joingate::requarantine_missed(app, gid, &[], false, Some(&job.payload)).await?
         }
         "verify_deadline" => verify::deadline(app, gid, user(&job.payload)?).await?,
-        "verify_sweep" => verify::sweep(app, gid).await?,
+        "verify_sweep" => verify::sweep(app, gid, &Walk::of(job)).await?,
         "verify_blocked" => {
             let list = job.payload["list"].as_str().unwrap_or("VPN");
             verify::web_blocked(app, gid, user(&job.payload)?, list).await?
@@ -239,7 +239,7 @@ async fn dispatch(app: &App, job: &Job) -> Result<()> {
         crate::sticky::KIND => crate::sticky::run_job(app, gid, &job.payload).await?,
         "slowmode_off" => crate::slowmode::off(app, gid, &job.payload).await?,
         "raider_check" => crate::raiders::check_job(app, gid, &job.payload).await?,
-        "raider_scan" => crate::raiders::scan_job(app, gid).await?,
+        "raider_scan" => crate::raiders::scan_job(app, gid, &Walk::of(job)).await?,
         "raider_lift" => crate::raiders::lift_job(app, gid, &job.payload).await?,
         brim_core::giveaways::END_JOB => {
             crate::giveaways::end_job(app, gid, job.id, &job.payload).await?
@@ -477,34 +477,84 @@ const ONE_TARGET: [&str; 7] = [
     "raider_lift",
 ];
 
-/// Runs one claim round for one lane's kinds; failures are logged, never fatal.
-async fn round(app: &Arc<App>, lane: jobs::Lane) {
-    match jobs::claim_due(&app.pool, 50, lane).await {
-        Ok(due) => {
-            for job in due {
-                run_one(app, lane, job).await;
-            }
-        }
-        Err(e) => tracing::warn!(?e, "claiming jobs failed"),
+/// How many servers' light jobs run at the same time. A light job waits on Discord and holds a
+/// database connection only while it reads or writes; the pool has 10.
+const LIGHT_PARALLEL: usize = 8;
+/// How many servers' heavy jobs run at the same time. The pool has 10 connections and the light
+/// and urgent workers need theirs. (8 places with a pool of 16 were tried: scans under Discord's
+/// limit ended 25 % sooner, but the busy mix was no faster and a little slower.)
+const HEAVY_PARALLEL: usize = 4;
+/// How long a job may run, by lane. A job that runs longer is stopped and counts as a failed try,
+/// so a hung call never holds its server's work for ever.
+fn job_max(lane: jobs::Lane) -> Duration {
+    Duration::from_secs(match lane {
+        jobs::Lane::Light => 15 * 60,
+        jobs::Lane::Urgent => 30 * 60,
+        jobs::Lane::Heavy => 60 * 60,
+    })
+}
+/// Side tasks (DMs, thread fills, catch-ups) that run at once; the rest wait their turn, so a flood
+/// of them never takes the database connections the events and the lanes need.
+const SIDE_TASKS: usize = 8;
+static SIDE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(SIDE_TASKS);
+
+/// One signal per lane: a job that is due when it is queued ([`listen`]) or a free place wakes
+/// the worker at once; its tick stays as the fallback.
+struct Wakes {
+    light: tokio::sync::Notify,
+    heavy: tokio::sync::Notify,
+    urgent: tokio::sync::Notify,
+}
+
+static WAKES: Wakes = Wakes {
+    light: tokio::sync::Notify::const_new(),
+    heavy: tokio::sync::Notify::const_new(),
+    urgent: tokio::sync::Notify::const_new(),
+};
+
+fn wake_of(lane: jobs::Lane) -> &'static tokio::sync::Notify {
+    match lane {
+        jobs::Lane::Light => &WAKES.light,
+        jobs::Lane::Heavy => &WAKES.heavy,
+        jobs::Lane::Urgent => &WAKES.urgent,
     }
 }
 
-/// How many servers' heavy jobs run at the same time. The pool has 10 connections and the light
-/// and urgent workers need theirs.
-const HEAVY_PARALLEL: usize = 4;
-/// A heavy job that runs longer than this is stopped and counts as a failed try (the lease and the
-/// attempt limit apply), so a hung job never holds its server's heavy work for ever.
-const HEAVY_JOB_MAX: Duration = Duration::from_secs(3600);
+/// Wakes the worker of each new job's lane (the `jobs` signal of migration 4150). Never returns.
+pub async fn listen(pool: sqlx::PgPool) {
+    loop {
+        if let Err(e) = listen_once(&pool).await {
+            tracing::warn!(?e, "the job signal stopped, retrying");
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
 
-/// The servers that have heavy jobs claimed and not yet done.
+async fn listen_once(pool: &sqlx::PgPool) -> Result<()> {
+    let mut l = sqlx::postgres::PgListener::connect_with(pool).await?;
+    l.listen("jobs").await?;
+    loop {
+        match l.try_recv().await? {
+            Some(n) => wake_of(jobs::Lane::of(n.payload())).notify_one(),
+            // The connection dropped and came back: a signal may have been lost.
+            None => [jobs::Lane::Light, jobs::Lane::Heavy, jobs::Lane::Urgent]
+                .into_iter()
+                .for_each(|l| wake_of(l).notify_one()),
+        }
+    }
+}
+
+/// The servers that have jobs of one lane claimed and not yet done.
 type Busy = Arc<std::sync::Mutex<std::collections::HashSet<i64>>>;
 
 /// Frees a server in [`Busy`] when its task ends, also when the task panics, and wakes the worker
-/// so the free place is used at once, not at the next tick.
-struct Free(Busy, i64, Arc<tokio::sync::Notify>);
+/// so the free place is used at once, not at the next tick. The rows of the task that did not end
+/// are no longer renewed: a panic must not keep a row leased for ever.
+struct Free(Busy, i64, &'static tokio::sync::Notify, Vec<i64>);
 
 impl Drop for Free {
     fn drop(&mut self) {
+        jobs::forget(&self.3);
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -513,23 +563,32 @@ impl Drop for Free {
     }
 }
 
-/// One heavy claim. It skips the servers that still have heavy jobs running, so a long job of one
-/// server never holds the work of the others, and it starts at most as many servers as there are
-/// free places out of [`HEAVY_PARALLEL`]; rows of more servers go back. Each server's jobs run one
-/// after the other in the order claimed (important kinds first, see [`jobs::LAST`]) on a task of
-/// their own, so servers use more than one core.
-async fn heavy_round(app: &Arc<App>, busy: &Busy, wake: &Arc<tokio::sync::Notify>) {
+/// [`jobs::forget`] for a row when its task ends in any way.
+struct Forget(i64);
+
+impl Drop for Forget {
+    fn drop(&mut self) {
+        jobs::forget(&[self.0]);
+    }
+}
+
+/// One claim of a light or heavy lane. It skips the servers that still have jobs of the lane
+/// running, so a long job of one server never holds the work of the others, and it starts at most
+/// as many servers as there are free places out of `parallel`; rows of more servers go back. Each
+/// server's jobs run one after the other in the order claimed (important kinds first, see
+/// [`jobs::LAST`]) on a task of their own, so servers use more than one core.
+async fn server_round(app: &Arc<App>, lane: jobs::Lane, busy: &Busy, parallel: usize) {
     let (skip, free): (Vec<i64>, usize) = {
         let b = busy.lock().unwrap_or_else(|e| e.into_inner());
         (
             b.iter().copied().collect(),
-            HEAVY_PARALLEL.saturating_sub(b.len()),
+            parallel.saturating_sub(b.len()),
         )
     };
     if free == 0 {
         return;
     }
-    let due = match jobs::claim_due_skipping(&app.pool, 50, jobs::Lane::Heavy, &skip).await {
+    let due = match jobs::claim_due_skipping(&app.pool, 50, lane, &skip).await {
         Ok(due) => due,
         Err(e) => return tracing::warn!(?e, "claiming jobs failed"),
     };
@@ -546,69 +605,88 @@ async fn heavy_round(app: &Arc<App>, busy: &Busy, wake: &Arc<tokio::sync::Notify
     }
     if !back.is_empty() {
         if let Err(e) = jobs::release(&app.pool, &back).await {
-            tracing::warn!(?e, "giving heavy jobs back failed");
+            tracing::warn!(?e, "giving jobs back failed");
         }
     }
     for (guild, list) in servers {
+        // Side tasks start at once on tasks of their own, each with its own guard; the rest of the
+        // server's rows wait in order.
+        let (side, list): (Vec<_>, Vec<_>) = list
+            .into_iter()
+            .partition(|j| SPAWNED.contains(&j.kind.as_str()));
+        for job in side {
+            run_one(app, lane, job).await;
+        }
+        if list.is_empty() {
+            continue;
+        }
         busy.lock().unwrap_or_else(|e| e.into_inner()).insert(guild);
-        let (app, free) = (app.clone(), Free(busy.clone(), guild, wake.clone()));
+        let ids = list.iter().map(|j| j.id).collect();
+        let (app, free) = (app.clone(), Free(busy.clone(), guild, wake_of(lane), ids));
         tokio::spawn(async move {
             let _free = free;
             for job in list {
-                run_one(&app, jobs::Lane::Heavy, job).await;
+                run_one(&app, lane, job).await;
             }
         });
     }
 }
 
+/// One claim of the urgent lane: each job on a task of its own, so one server's long nuke revert
+/// does not hold another server's panic start.
+async fn urgent_round(app: &Arc<App>) {
+    match jobs::claim_due(&app.pool, 50, jobs::Lane::Urgent).await {
+        Ok(due) => {
+            for job in due {
+                let app = app.clone();
+                tokio::spawn(async move { run_one(&app, jobs::Lane::Urgent, job).await });
+            }
+        }
+        Err(e) => tracing::warn!(?e, "claiming jobs failed"),
+    }
+}
+
 /// Runs one claimed job and finishes it when it is done.
 async fn run_one(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
-    // A guard whose run is still alive here: that run deletes the job when it ends,
-    // and the lease brings it back only if this process dies first.
+    // A guard whose run is still alive here: that run deletes the job when it ends. Look again
+    // soon, and do not count the look as a try.
     if job.kind == "nuke_revert"
         && job.payload["actor"]
             .as_u64()
             .is_some_and(|a| crate::antinuke::nuke_running(app, job.guild_id as u64, a))
     {
+        if let Err(e) = jobs::retry(&app.pool, job.id, 15, false).await {
+            tracing::warn!(?e, id = job.id, "holding a guard job back failed");
+        }
         return;
     }
-    // Startup catch-ups page members or the audit log for minutes: they run beside the
-    // worker, so they never hold back panic_start or nuke_revert. Each takes its own
-    // per-guild lock. The row is done only on Ok; on an error it stays leased, so the
-    // lease, the attempt limit and the give-up log apply as for any job.
-    // Urgent jobs each get a task too, so one server's long nuke revert does not hold
-    // another server's panic start.
-    if SPAWNED.contains(&job.kind.as_str()) || lane == jobs::Lane::Urgent {
+    // Startup catch-ups page members or the audit log for minutes and DMs can wait up to 3 s: they
+    // run beside the server's other jobs, so they never hold back panic_start or an unban. At most
+    // SIDE_TASKS run at once; each takes its own per-guild lock. The lease is renewed while one waits.
+    if SPAWNED.contains(&job.kind.as_str()) {
         let app = app.clone();
         tokio::spawn(async move {
-            match dispatch(&app, &job).await {
-                Ok(()) => {
-                    metrics::JOBS_DONE.fetch_add(1, Relaxed);
-                    if let Err(e) = jobs::finish(&app.pool, job.id).await {
-                        tracing::warn!(?e, id = job.id, "finishing job failed");
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(?e, id = job.id, kind = %job.kind, "job failed");
-                    metrics::JOBS_FAILED.fetch_add(1, Relaxed);
-                    if job.attempts >= jobs::MAX_ATTEMPTS {
-                        give_up_log(&app, &job, &e).await;
-                        if let Err(e) = jobs::finish(&app.pool, job.id).await {
-                            tracing::warn!(?e, id = job.id, "finishing job failed");
-                        }
-                    }
-                }
-            }
+            let _turn = SIDE.acquire().await;
+            settle(&app, lane, job).await;
         });
         return;
     }
-    let ran = if lane == jobs::Lane::Heavy {
-        tokio::time::timeout(HEAVY_JOB_MAX, dispatch(app, &job))
-            .await
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("it ran longer than an hour")))
-    } else {
-        dispatch(app, &job).await
-    };
+    settle(app, lane, job).await;
+}
+
+/// Runs the job and ends it: done, tried again soon ([`jobs::retry_in`]) or given up after
+/// [`jobs::MAX_ATTEMPTS`] tries.
+async fn settle(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
+    let _held = Forget(job.id);
+    let max = job_max(lane);
+    let ran = tokio::time::timeout(max, dispatch(app, &job))
+        .await
+        .unwrap_or_else(|_| {
+            Err(anyhow::anyhow!(
+                "it ran longer than {} minutes",
+                max.as_secs() / 60
+            ))
+        });
     let done = match ran {
         Ok(()) => {
             metrics::JOBS_DONE.fetch_add(1, Relaxed);
@@ -623,7 +701,6 @@ async fn run_one(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
         Err(e) => {
             tracing::warn!(?e, id = job.id, kind = %job.kind, "job failed");
             metrics::JOBS_FAILED.fetch_add(1, Relaxed);
-            // Otherwise the lease expires and it runs again.
             let last = job.attempts >= jobs::MAX_ATTEMPTS;
             if last {
                 give_up_log(app, &job, &e).await;
@@ -632,6 +709,19 @@ async fn run_one(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
                 }
                 if job.kind == crate::datareq::KIND {
                     crate::datareq::gave_up(app, &job).await;
+                }
+            } else {
+                let secs = jobs::retry_in(lane, job.attempts);
+                match jobs::retry(&app.pool, job.id, secs, true).await {
+                    // The worker looks again when the time is up, not at its next tick.
+                    Ok(()) => {
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_secs(secs as u64)).await;
+                            wake_of(lane).notify_one();
+                        });
+                    }
+                    // The lease ends and the job runs again, later.
+                    Err(e) => tracing::warn!(?e, id = job.id, "setting the retry time failed"),
                 }
             }
             last
@@ -679,9 +769,27 @@ pub(crate) fn give_up(kind: &str, e: &anyhow::Error, tries: impl std::fmt::Displ
 pub async fn run(app: Arc<App>) {
     let mut tick = tokio::time::interval(Duration::from_secs(5));
     let mut n: u32 = 0;
+    let busy = Busy::default();
     loop {
-        tick.tick().await;
-        round(&app, jobs::Lane::Light).await;
+        // A new job or a free place wakes the worker; the tick finds jobs that fall due later.
+        let ticked = tokio::select! {
+            _ = tick.tick() => true,
+            _ = WAKES.light.notified() => false,
+        };
+        server_round(&app, jobs::Lane::Light, &busy, LIGHT_PARALLEL).await;
+        if !ticked {
+            continue;
+        }
+        // Every RENEW_SECS (4 ticks): the leases of the rows this process holds. Own task, so a
+        // slow write never delays the next claim.
+        if n.is_multiple_of(jobs::RENEW_SECS as u32 / 5) {
+            let pool = app.pool.clone();
+            tokio::spawn(async move {
+                if let Err(e) = jobs::renew(&pool).await {
+                    tracing::warn!(?e, "renewing the job leases failed");
+                }
+            });
+        }
         // About once an hour (720 ticks of 5 s), and once soon after start.
         // Own task: its deletes must not hold up due jobs.
         if n % 720 == 12 {
@@ -719,14 +827,12 @@ pub async fn run(app: Arc<App>) {
 pub async fn run_restore(app: Arc<App>) {
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     let busy = Busy::default();
-    let wake = Arc::new(tokio::sync::Notify::new());
     loop {
-        // A server that ends its jobs wakes the worker; the tick is the fallback.
         tokio::select! {
             _ = tick.tick() => {}
-            _ = wake.notified() => {}
+            _ = WAKES.heavy.notified() => {}
         }
-        heavy_round(&app, &busy, &wake).await;
+        server_round(&app, jobs::Lane::Heavy, &busy, HEAVY_PARALLEL).await;
     }
 }
 
@@ -735,14 +841,55 @@ pub async fn run_restore(app: Arc<App>) {
 pub async fn run_urgent(app: Arc<App>) {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
-        tick.tick().await;
-        round(&app, jobs::Lane::Urgent).await;
+        tokio::select! {
+            _ = tick.tick() => {}
+            _ = WAKES.urgent.notified() => {}
+        }
+        urgent_round(&app).await;
     }
 }
 
 #[cfg(test)]
 #[path = "lifecycle_tests.rs"]
 mod lifecycle_tests;
+
+/// Where a member walk starts and where it saves its place. A walk pages the members in id order;
+/// after each page it calls [`Walk::done_to`], so a try after a failure goes on from the last page
+/// done and not from the first member.
+pub(crate) struct Walk {
+    id: i64,
+    after: Option<Id<UserMarker>>,
+}
+
+impl Walk {
+    pub(crate) fn of(job: &Job) -> Walk {
+        Walk {
+            id: job.id,
+            after: id_of(&job.payload, "after").and_then(Id::new_checked),
+        }
+    }
+
+    /// A walk that starts at the first member and saves nothing (a call outside a job).
+    #[cfg(test)]
+    pub(crate) fn whole() -> Walk {
+        Walk { id: 0, after: None }
+    }
+
+    /// The member to start after, or None for the first page.
+    pub(crate) fn after(&self) -> Option<Id<UserMarker>> {
+        self.after
+    }
+
+    /// Saves that every member up to `last` is done. A failed write only costs a longer redo.
+    pub(crate) async fn done_to(&self, app: &App, last: Id<UserMarker>) {
+        if self.id == 0 {
+            return;
+        }
+        if let Err(e) = jobs::save_cursor(&app.pool, self.id, last.get()).await {
+            tracing::warn!(?e, id = self.id, "saving the member walk place failed");
+        }
+    }
+}
 
 /// An id in a job payload, as a number or a string.
 pub(crate) fn id_of(p: &Value, k: &str) -> Option<u64> {

@@ -35,6 +35,8 @@ mod info;
 mod infobtn;
 mod invite_cmds;
 mod invites;
+#[cfg(test)]
+mod job_line_tests;
 mod joingate;
 #[cfg(test)]
 mod load_tests;
@@ -202,6 +204,7 @@ async fn main() -> Result<()> {
     appeals::load_accepted(&app.pool).await;
     tokio::spawn(metrics::keep_seen(app.pool.clone()));
     metrics::STARTED.store(app::now_secs() as u64, std::sync::atomic::Ordering::Relaxed);
+    tokio::spawn(scheduler::listen(app.pool.clone()));
     tokio::spawn(scheduler::run(app.clone()));
     tokio::spawn(metrics::heartbeat());
     tokio::spawn({
@@ -315,6 +318,11 @@ async fn main() -> Result<()> {
     }
     tracing::info!("shutting down");
     events::shutdown(&app).await;
+    // Last: the jobs this process holds go back now, and the next process takes them at once.
+    match brim_core::jobs::give_back(&app.pool).await {
+        Ok(n) => tracing::info!(n, "gave the claimed jobs back"),
+        Err(e) => tracing::warn!(?e, "giving the claimed jobs back failed"),
+    }
     Ok(())
 }
 

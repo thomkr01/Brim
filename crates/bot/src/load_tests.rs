@@ -15,7 +15,7 @@ use crate::{automod::more_tests::msg, events, test_support::T};
 /// How long B may wait for its own protection.
 const BUDGET: Duration = Duration::from_secs(3);
 /// Discord's round trip for one request, as the mock answers it.
-const RTT_MS: u64 = 100;
+pub(crate) const RTT_MS: u64 = 100;
 
 /// The READY test marks every configured server in the shared test DB, so the tests that read
 /// guild_left take turns.
@@ -23,10 +23,10 @@ static GUILD_LEFT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The two tests that run the job workers take turns: a worker takes every server's due jobs,
 /// also those of the other test, which has another mock Discord.
-static WORKERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static WORKERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Polls until `done` or 120 s, and returns the time it took.
-async fn wait(done: impl Fn() -> bool) -> Duration {
+pub(crate) async fn wait(done: impl Fn() -> bool) -> Duration {
     let start = Instant::now();
     while !done() && start.elapsed() < Duration::from_secs(120) {
         tokio::time::sleep(Duration::from_millis(5)).await;
