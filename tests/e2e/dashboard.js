@@ -267,6 +267,7 @@ fs.mkdirSync(out, { recursive: true });
   await page.waitForFunction(() => [...document.querySelectorAll('select[aria-label="what the button does"] option')].some((o) => o.value === 'answer'), null, { timeout: 8000 }).catch(() => failed.push('embeds: the Does list has no private answer'));
   await page.selectOption('select[aria-label="what the button does"]', 'answer');
   if (!(await page.locator('.dbtn.need').count())) failed.push('embeds: an answer button with no answer is not marked red');
+  await page.check('input[aria-label="count who pressed this button"]');
   await page.click('.pop button:has-text("Edit the answer")');
   await page.locator('.pop .ansbox .ed').first().click();
   await page.keyboard.type('Read the pinned rules');
@@ -274,7 +275,6 @@ fs.mkdirSync(out, { recursive: true });
   await page.locator('.pop .ed[aria-label="Embed title"]').click();
   await page.keyboard.type('Rules in short');
   if (!(await page.locator('.pvwrap', { hasText: 'Read the pinned rules' }).locator('.eph').count()) || !(await page.locator('.pvwrap', { hasText: 'Rules in short' }).count())) failed.push('embeds: the preview shows no private answer of the button');
-  await page.check('input[aria-label="count who pressed this button"]');
   await page.click('.pop button:has-text("Done")');
   if (await page.locator('.dbtn.need').count()) failed.push('embeds: an answer button with an answer is still marked red');
   // Several steps: a chain starts with two steps, takes more, and keeps at least two.
