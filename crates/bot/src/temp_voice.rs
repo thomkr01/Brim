@@ -814,6 +814,17 @@ mod tests {
         );
     }
 
+    /// The panel is posted after the member's move, so a test waits for it before it counts posts.
+    async fn wait_for_panel(t: &T) {
+        let url = format!("POST /channels/{}/messages", first(t));
+        for _ in 0..200 {
+            if t.calls(&url) >= 1 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
     #[tokio::test]
     async fn a_member_who_joins_the_create_channel_gets_a_private_channel_and_a_panel() {
         let Some(t) = T::new(886).await else { return };
@@ -835,6 +846,7 @@ mod tests {
             1,
             "the member is moved"
         );
+        wait_for_panel(&t).await;
         assert!(
             t.calls(&format!("POST /channels/{}/messages", first(&t))) >= 1,
             "the panel"
@@ -893,6 +905,7 @@ mod tests {
             voice(&t, u, Some(first(&t))).await;
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        wait_for_panel(&t).await;
         let posts = t.calls(&format!("POST /channels/{}/messages", first(&t)));
         voice(&t, owner, None).await;
         assert_eq!(

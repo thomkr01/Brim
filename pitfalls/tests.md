@@ -104,3 +104,6 @@ In CI the browser sweep failed with `FAIL matrix: crashed: page.evaluate: TypeEr
 
 ## A wrong local test database password makes DB tests hang, not fail (2026-12-01)
 Some tests call `db::connect` again with the password that `tests/e2e/run.sh` assumes for the `postgres` user. When the local test database uses another password, the first tests pass and the rest wait many minutes at connect before they fail with "password authentication failed", so the run looks stuck. A test of an untouched area fails the same way, so the cause is the setup. *Avoid:* the password in `DATABASE_URL` must match the one `run.sh` sets, and the database name must end in `_test` (or `BRIM_TEST_DB=1`). When a run is slow, run one failing test alone and read its panic first.
+
+## A temp voice test counted the panel post before the panel was posted (2026-12-01)
+`wait_for` waits for the channel row and the move, but the panel is posted after the move. A test that asserted at once that the panel was posted failed in CI on one run and passed on the next, and a test that took a count of posts as its baseline could count the panel as the new post. *Avoid:* wait for the post itself (`wait_for_panel`) before you assert or count in the temporary voice tests.
