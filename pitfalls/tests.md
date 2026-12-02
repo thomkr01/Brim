@@ -110,3 +110,9 @@ Some tests call `db::connect` again with the password that `tests/e2e/run.sh` as
 
 ## A temp voice test counted the panel post before the panel was posted (2026-12-01)
 `wait_for` waits for the channel row and the move, but the panel is posted after the move. A test that asserted at once that the panel was posted failed in CI on one run and passed on the next, and a test that took a count of posts as its baseline could count the panel as the new post. *Avoid:* wait for the post itself (`wait_for_panel`) before you assert or count in the temporary voice tests.
+
+## A load test queued more tasks than the pool could serve in 30 s (2026-11-24)
+`forms::tests::ten_thousand_members_send_one_form` failed on a slow runner with "pool timed out while waiting for an open connection". The engine was not at fault: every send locks the form row (`FOR UPDATE`) so numbers have no gaps, and one send takes about 3 ms. The test starts all 10,000 sends at once on a pool of 10, so the last task waits about 30 s, the default `acquire_timeout`. A real member never waits that long (a Discord interaction ends after 3 s). *Avoid:* a test that queues many tasks on a small pool sets its own long `acquire_timeout`, so the speed of the runner cannot decide the result. Fixed in `crates/core/src/forms/tests.rs`.
+
+## A join test raced the runner's speed (2026-11-24)
+`a_join_is_credited_and_a_raid_does_not_wait` failed on a busy CI runner. It asserted that a raid join returned in less than the tracker's batch time (window plus settle). The join itself took longer than that on the runner, although it never waited for the tracker. *Avoid:* a test that proves "A does not wait for B" holds B back (here the mock's invite list waits on a flag, `hang_invites`) and gives A a generous timeout. It never compares A's time with B's usual time.
