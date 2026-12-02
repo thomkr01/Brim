@@ -619,6 +619,7 @@ mod tests {
             include_str!("pages.rs"),
             include_str!("discord.rs"),
             include_str!("form.rs"),
+            include_str!("settings_import.rs"),
         ]
         .concat();
         // Sample data a scene shows (names, ids, times) is not a setting.
