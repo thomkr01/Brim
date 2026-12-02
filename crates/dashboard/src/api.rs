@@ -902,7 +902,10 @@ pub async fn put_section(
         &if fixed.is_empty() {
             format!("changed `{section}`")
         } else {
-            format!("changed `{section}`; {} values not allowed were set to their default", fixed.len())
+            format!(
+                "changed `{section}`; {} values not allowed were set to their default",
+                fixed.len()
+            )
         },
     )
     .await;
@@ -1544,7 +1547,9 @@ pub async fn import(
         },
     )
     .await;
-    Ok(Json(json!({"version": version, "cleared": cleared, "fixed": fixed})))
+    Ok(Json(
+        json!({"version": version, "cleared": cleared, "fixed": fixed}),
+    ))
 }
 
 /// A Commands page save: settings only for commands the bot has, and an alias only when it is
@@ -1890,13 +1895,19 @@ mod logging_validate_tests {
     fn imports_put_new_numbers_outside_their_range_at_default() {
         let nuke = |n: i64| json!({"antinuke": {"limits": {"Ban": {"heat": n}}}});
         let (new, _, said) = import_config(&nuke(100), &json!({}), None).unwrap();
-        assert_eq!((new["antinuke"]["limits"]["Ban"]["heat"].clone(), said.len()), (json!(100), 0));
+        assert_eq!(
+            (new["antinuke"]["limits"]["Ban"]["heat"].clone(), said.len()),
+            (json!(100), 0)
+        );
         let (new, _, said) = import_config(&nuke(0), &json!({}), None).unwrap();
         assert_ne!(new["antinuke"]["limits"]["Ban"]["heat"], json!(0));
         assert_eq!(said.len(), 1);
         // An old 0 already saved here may come back unchanged.
         let (new, _, said) = import_config(&nuke(0), &nuke(0), None).unwrap();
-        assert_eq!((new["antinuke"]["limits"]["Ban"]["heat"].clone(), said.len()), (json!(0), 0));
+        assert_eq!(
+            (new["antinuke"]["limits"]["Ban"]["heat"].clone(), said.len()),
+            (json!(0), 0)
+        );
         // The range check stays as the backstop for a number the form has no field for.
         let age = json!({"joingate": {"min_age_override_ms": 4_999}});
         let r = import_config(&age, &json!({}), None);
@@ -2099,7 +2110,10 @@ mod logging_validate_tests {
         assert_eq!(new["permits"], now["permits"]);
         assert_eq!(pick(&[]), now);
         // The bar follows the chosen set only.
-        assert_eq!(import_bar(&pick(&["automod"]), &now), (Level::Editor, false));
+        assert_eq!(
+            import_bar(&pick(&["automod"]), &now),
+            (Level::Editor, false)
+        );
         assert_eq!(import_bar(&pick(&["permits"]), &now), (Level::Admin, true));
         // A bad file is still refused, whatever is chosen.
         let bad = json!({"nope": {}});
@@ -2143,7 +2157,10 @@ mod logging_validate_tests {
             json!({"automod": 5}),
         ] {
             assert!(
-                matches!(import_config(&file, &now, None), Err(ApiError::BadRequest(_))),
+                matches!(
+                    import_config(&file, &now, None),
+                    Err(ApiError::BadRequest(_))
+                ),
                 "{file}"
             );
         }

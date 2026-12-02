@@ -1781,55 +1781,94 @@ fn bool_help(sec: &str, path: &str, card: &str) -> Option<String> {
 pub fn fix_values(section: &str, doc: &mut Value, old: &Value) -> Vec<String> {
     static SCHEMA: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
     let mut done = vec![];
-    for sec in SCHEMA.get_or_init(schema) {
-        for fd in sec["fields"].as_array().into_iter().flatten() {
-            if fd["section"].as_str().or(sec["name"].as_str()) != Some(section) {
-                continue;
-            }
-            let Some(path) = fd["path"].as_str() else { continue };
-            let ptr = format!("/{}", path.replace('.', "/"));
-            let Some(at) = doc.pointer(&ptr).filter(|v| !v.is_null()) else { continue };
-            if old.pointer(&ptr) == Some(at) {
-                continue;
-            }
-            // A heat weight may reach the section's own max heat.
-            let max = fd["max_path"]
-                .as_str()
-                .and_then(|m| doc.pointer(&format!("/{}", m.replace('.', "/")))?.as_f64())
-                .or(fd["max"].as_f64());
-            let min = fd["min"].as_f64();
-            let ok = match fd["kind"].as_str().unwrap_or_default() {
-                "int" => (at.is_i64() || at.is_u64()) && at.as_f64().is_some_and(|n| min.is_none_or(|m| n >= m) && max.is_none_or(|m| n <= m)),
-                "pct" => at.as_f64().is_some_and(|n| n.is_finite() && min.is_none_or(|m| n >= m) && max.is_none_or(|m| n <= m)),
-                "float" => at.as_f64().is_some_and(|n| n.is_finite() && min.is_none_or(|m| n >= m) && max.is_none_or(|m| n <= m)),
-                "bool" => at.is_boolean(),
-                "text" => at.is_string(),
-                "choice" => at.as_str().is_some_and(|x| fd["options"].as_array().is_some_and(|o| o.iter().any(|y| y == x))),
-                "multi" => at.as_array().is_some_and(|a| {
-                    a.iter().all(|x| x.as_str().is_some_and(|x| fd["options"].as_array().is_some_and(|o| o.iter().any(|y| y == x))))
-                }),
-                _ => true,
-            };
-            if ok {
-                continue;
-            }
-            let shown = at.to_string();
-            let parts: Vec<_> = path.split('.').collect();
-            let mut cur = &mut *doc;
-            for p in &parts[..parts.len() - 1] {
-                cur = &mut cur[*p];
-            }
-            let last = parts[parts.len() - 1];
-            let to = if fd["default"].is_null() {
-                if let Some(o) = cur.as_object_mut() {
-                    o.remove(last);
+    // Twice: a heat weight is held to the max heat of the same file, which the first pass may reset.
+    for _ in 0..2 {
+        for sec in SCHEMA.get_or_init(schema) {
+            for fd in sec["fields"].as_array().into_iter().flatten() {
+                if fd["section"].as_str().or(sec["name"].as_str()) != Some(section) {
+                    continue;
                 }
-                "its default".to_string()
-            } else {
-                cur[last] = fd["default"].clone();
-                format!("the default {}", fd["default"])
-            };
-            done.push(format!("{section}.{path}: {shown} is not allowed, set to {to}"));
+                let Some(path) = fd["path"].as_str() else {
+                    continue;
+                };
+                let ptr = format!("/{}", path.replace('.', "/"));
+                let Some(at) = doc.pointer(&ptr).filter(|v| !v.is_null()) else {
+                    continue;
+                };
+                if old.pointer(&ptr) == Some(at) {
+                    continue;
+                }
+                // A heat weight may reach the section's own max heat.
+                let max = fd["max_path"]
+                    .as_str()
+                    .and_then(|m| doc.pointer(&format!("/{}", m.replace('.', "/")))?.as_f64())
+                    .or(fd["max"].as_f64());
+                let min = fd["min"].as_f64();
+                let ok = match fd["kind"].as_str().unwrap_or_default() {
+                    "int" => {
+                        (at.is_i64() || at.is_u64())
+                            && at.as_f64().is_some_and(|n| {
+                                min.is_none_or(|m| n >= m) && max.is_none_or(|m| n <= m)
+                            })
+                    }
+                    "pct" => at.as_f64().is_some_and(|n| {
+                        n.is_finite() && min.is_none_or(|m| n >= m) && max.is_none_or(|m| n <= m)
+                    }),
+                    "float" => at.as_f64().is_some_and(|n| {
+                        n.is_finite() && min.is_none_or(|m| n >= m) && max.is_none_or(|m| n <= m)
+                    }),
+                    "bool" => at.is_boolean(),
+                    "text" => at.is_string(),
+                    // A choice with a number (`{"Timeout": ms}`) is stored as an object of its name.
+                    "choice" => at
+                        .as_str()
+                        .or_else(|| {
+                            at.as_object().filter(|o| o.len() == 1).and_then(|o| {
+                                o.iter()
+                                    .next()
+                                    .filter(|(_, n)| n.is_u64())
+                                    .map(|(k, _)| k.as_str())
+                            })
+                        })
+                        .is_some_and(|x| {
+                            fd["options"]
+                                .as_array()
+                                .is_some_and(|o| o.iter().any(|y| y == x))
+                        }),
+                    "multi" => at.as_array().is_some_and(|a| {
+                        a.iter().all(|x| {
+                            x.as_str().is_some_and(|x| {
+                                fd["options"]
+                                    .as_array()
+                                    .is_some_and(|o| o.iter().any(|y| y == x))
+                            })
+                        })
+                    }),
+                    _ => true,
+                };
+                if ok {
+                    continue;
+                }
+                let shown = at.to_string();
+                let parts: Vec<_> = path.split('.').collect();
+                let mut cur = &mut *doc;
+                for p in &parts[..parts.len() - 1] {
+                    cur = &mut cur[*p];
+                }
+                let last = parts[parts.len() - 1];
+                let to = if fd["default"].is_null() {
+                    if let Some(o) = cur.as_object_mut() {
+                        o.remove(last);
+                    }
+                    "its default".to_string()
+                } else {
+                    cur[last] = fd["default"].clone();
+                    format!("the default {}", fd["default"])
+                };
+                done.push(format!(
+                    "{section}.{path}: {shown} is not allowed, set to {to}"
+                ));
+            }
         }
     }
     done
@@ -2085,6 +2124,11 @@ mod tests {
         // A value as stored before stays, as with the range check.
         let mut d = json!({"strike": {"cap": 5000}});
         assert!(fix_values("automod", &mut d, &json!({"strike": {"cap": 5000}})).is_empty());
+        // A timeout action keeps its time; the max heat is fixed before the weights are held to it.
+        let mut d = json!({"heat": {"max": 1e9, "base": 1e9}});
+        assert_eq!(fix_values("automod", &mut d, &none).len(), 2);
+        let mut d = json!({"action": {"Timeout": 43_200_000}});
+        assert!(fix_values("joingate", &mut d, &none).is_empty());
         // A switch that is no switch.
         let mut d = json!({"enabled": "yes"});
         assert_eq!(fix_values("automod", &mut d, &none).len(), 1);

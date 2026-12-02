@@ -418,7 +418,7 @@ button:has(> .working) { background:none; border-color:transparent; color:var(--
 .chip.warn .tip { width:14px; height:14px; margin-left:4px; } .chip.warn .tip .i, .chip.warn .tip svg { width:14px; height:14px; }
 
 /* Security score fixes */
-.modal p.muted { white-space:pre-line; }
+.modal p.muted { white-space:pre-line; } .modal p.wrapline { overflow-wrap:anywhere; margin:0; }
 .note.chk > .acts { flex:none; margin-left:auto; display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:flex-end; }
 .note.chk ol.manual { margin:8px 0 0; padding-left:var(--space-20); font-size:var(--fs-caption); }
 .note.chk ol.manual li { margin:4px 0; }
