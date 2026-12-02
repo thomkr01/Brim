@@ -290,39 +290,34 @@ fn ranged_sections() -> Vec<&'static str> {
     s
 }
 
-/// Every stored number outside its range, as `section.path = value`: saved before the limits, so
-/// the save never refused it. The bot reads each at its default ([`drop_outside`]).
+/// Every stored number outside its range, as `section.path = value (used as n)`: saved before
+/// the limits, so the save never refused it. The bot reads it at the nearest end of its range
+/// ([`clamp_stored`]), never weaker than the strictest allowed value.
 pub fn stored_outside(config: &Value) -> Vec<String> {
+    let mut used = config.clone();
+    clamp_stored(&mut used);
     ranged_sections()
         .into_iter()
         .flat_map(|s| {
+            let used = &used[s];
             outside(s, &config[s], &Value::Null)
                 .into_iter()
-                .map(move |(p, v, _)| format!("{s}.{p} = {v}"))
+                .map(move |(p, v, _)| match used.pointer(&pointer(&p)) {
+                    Some(n) if n != v => format!("{s}.{p} = {v} (used as {n})"),
+                    _ => format!("{s}.{p} = {v}"),
+                })
+                .collect::<Vec<_>>()
         })
         .collect()
 }
 
-/// Removes every number outside its range from the whole config, so the reader uses its default.
-/// Returns `section.path` per removed value.
-pub fn drop_outside(config: &mut Value) -> Vec<String> {
+/// [`clamp`] on every section of a whole stored config, for the bot's read. A value that is not a
+/// number is left for the reader, which uses its default.
+pub fn clamp_stored(config: &mut Value) -> Vec<String> {
     let mut done = vec![];
     for s in ranged_sections() {
-        let bad: Vec<String> = outside(s, &config[s], &Value::Null)
-            .into_iter()
-            .map(|(p, _, _)| p)
-            .collect();
-        for p in bad {
-            let (parent, key) = p.rsplit_once('.').map_or(("", p.as_str()), |(a, b)| (a, b));
-            let at = if parent.is_empty() {
-                format!("/{s}")
-            } else {
-                format!("/{s}{}", pointer(parent))
-            };
-            if let Some(Value::Object(o)) = config.pointer_mut(&at) {
-                o.remove(key);
-                done.push(format!("{s}.{p}"));
-            }
+        if let Some(v) = config.get_mut(s) {
+            done.extend(clamp(s, v, &Value::Null));
         }
     }
     done
@@ -363,39 +358,40 @@ mod tests {
     #[test]
     fn stored_values_outside_their_range_are_listed() {
         let c = json!({"panic": {"window_secs": 0, "executors": 0}, "joinraid": {"count": 10}});
-        assert_eq!(stored_outside(&c), ["panic.window_secs = 0"]);
+        assert_eq!(stored_outside(&c), ["panic.window_secs = 0 (used as 1)"]);
         assert!(stored_outside(&json!({})).is_empty());
         let slow = json!({"automod": {"auto_slowmode": {"slowmode_secs": 21_600}}});
         assert_eq!(
             stored_outside(&slow),
-            ["automod.auto_slowmode.slowmode_secs = 21600"]
+            ["automod.auto_slowmode.slowmode_secs = 21600 (used as 120)"]
         );
     }
 
     #[test]
-    fn stored_values_outside_their_range_are_dropped_for_their_default() {
+    fn stored_values_outside_their_range_are_read_at_the_nearest_end() {
         let mut c = json!({
             "panic": {"window_secs": 0, "executors": 0},
             "joinraid": {"count": 10, "id_margin_ms": i64::MAX},
             "verification": {"captcha": {"width": 100_000, "height": 100}},
             "misc": {"warn_actions": [{"points": 0, "action": "Kick"}]},
+            "antinuke": {"limits": {"Ban": {"per_minute": 1, "per_hour": "x"}}},
         });
-        let done = drop_outside(&mut c);
         assert_eq!(
-            done,
+            stored_outside(&c),
             [
-                "joinraid.id_margin_ms",
-                "misc.warn_actions.0.points",
-                "panic.window_secs",
-                "verification.captcha.width"
+                "antinuke.limits.Ban.per_minute = 1 (used as 2)",
+                "antinuke.limits.Ban.per_hour = \"x\"",
+                "joinraid.id_margin_ms = 9223372036854775807 (used as 2592000000)",
+                "misc.warn_actions.0.points = 0 (used as 1)",
+                "panic.window_secs = 0 (used as 1)",
+                "verification.captcha.width = 100000 (used as 300)",
             ]
         );
-        assert_eq!(c["joinraid"], json!({"count": 10}));
-        assert_eq!(c["panic"], json!({"executors": 0}));
-        assert_eq!(c["verification"]["captcha"], json!({"height": 100}));
-        assert_eq!(c["misc"]["warn_actions"][0], json!({"action": "Kick"}));
-        assert!(stored_outside(&c).is_empty());
-        assert!(drop_outside(&mut json!({})).is_empty());
+        assert_eq!(clamp_stored(&mut c).len(), 5);
+        assert_eq!(c["joinraid"]["id_margin_ms"], json!(30 * 86_400_000_i64));
+        assert_eq!(c["misc"]["warn_actions"][0]["points"], json!(1));
+        assert_eq!(c["antinuke"]["limits"]["Ban"]["per_hour"], json!("x"));
+        assert!(clamp_stored(&mut json!({})).is_empty());
     }
 
     #[test]

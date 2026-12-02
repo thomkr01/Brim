@@ -1603,9 +1603,9 @@ mod tests {
         }
         assert!(age("1.5").unwrap_err().contains("whole number"));
         assert!(age("soon").is_err());
-        // A stored age outside the range reads as the default.
+        // A stored age outside the range reads as the nearest limit.
         let cfg = GuildCfg::parse(&json!({"joingate": {"min_age_override_ms": 0}}));
-        assert_eq!((row(&JOINGATE, "3c").get)(&cfg), "5d");
+        assert_eq!((row(&JOINGATE, "3c").get)(&cfg), "5s");
         // Max heat above 0, decay strictly between 0% and 100% per second.
         assert_eq!(
             set(&HEAT, "3", "0"),

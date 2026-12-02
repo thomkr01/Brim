@@ -86,10 +86,27 @@ fn section<T: DeserializeOwned + Default>(
                 serde_path_to_error::Segment::Unknown => None,
             })
             .collect();
-        let Some(last) = at.pop().filter(|_| e.path().iter().count() == at.len() + 1) else {
+        // A flattened struct hides the path: find the one top-level key whose removal reads.
+        if e.path().iter().count() == 0 {
+            let culprit = v
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, _)| k.clone())
+                .find(|k| {
+                    let mut w = v.clone();
+                    w.as_object_mut().map(|o| o.remove(k));
+                    serde_json::from_value::<T>(w).is_ok()
+                });
+            match culprit {
+                Some(k) => at.push(k),
+                None => break,
+            }
+        }
+        let Some(last) = at.pop().filter(|_| e.path().iter().count() <= at.len() + 1) else {
             break;
         };
-        let parent = at.iter().fold(Some(&mut v), |v, k| match v? {
+        let parent = at.iter().try_fold(&mut v, |v, k| match v {
             Value::Object(o) => o.get_mut(k),
             Value::Array(a) => a.get_mut(k.parse::<usize>().ok()?),
             _ => None,
@@ -160,10 +177,10 @@ impl GuildCfg {
 
     pub(crate) fn parse(cfg: &Value) -> Self {
         // A number outside its range (saved before the limits, or written past the checks) is never
-        // used: it reads as its default.
+        // used: it reads at the nearest end of its range, so a strict old value stays strict.
         let mut cfg = cfg.clone();
-        for path in brim_core::limits::drop_outside(&mut cfg) {
-            tracing::warn!(%path, "config value out of range, using its default");
+        for change in brim_core::limits::clamp_stored(&mut cfg) {
+            tracing::warn!(%change, "config value out of range, using the nearest allowed value");
         }
         let cfg = &cfg;
         let mut f = vec![];
@@ -900,16 +917,20 @@ mod tests {
     #[test]
     fn a_bad_value_does_not_switch_its_module_off() {
         let c = GuildCfg::parse(&json!({
-            "antinuke": {"enabled": true, "limits": {"Ban": {"per_minute": "x", "per_hour": 10}}},
+            "antinuke": {"enabled": true, "limits": {"Ban": {"per_minute": 1, "per_hour": 10}}},
             "automod": {"enabled": true, "anti_spam": "no", "filters": {"inactive_hours": 4_294_967_296_u64}},
             "joinraid": {"enabled": true, "count": 5, "span_ms": 60_000, "active_ms": 600_000, "id_margin_ms": i64::MAX},
         }));
         assert!(c.antinuke.enabled && c.automod.enabled);
         assert_eq!(c.joinraid.as_ref().unwrap().count, 5);
-        // Out of range: read as a missing value; the Overview lists it, so the owner gets no DM.
-        assert_eq!(c.joinraid.as_ref().unwrap().id_margin_ms, 0);
+        // Out of range: read at the nearest end; the Overview lists it, so the owner gets no DM.
+        assert_eq!(c.joinraid.as_ref().unwrap().id_margin_ms, 30 * 86_400_000);
         assert_eq!(c.antinuke.limit(NukeAction::Ban).unwrap().0.per_hour, 10);
         assert_eq!(c.fallbacks, ["automod.anti_spam"]);
+        // Verification's flattened part: the bad key alone goes.
+        let v = GuildCfg::parse(&json!({"verification": {"enabled": true, "mode": "Nope"}}));
+        assert!(v.verification.enabled);
+        assert_eq!(v.fallbacks, ["verification.mode"]);
     }
 
     /// D70. The bot's own defaults (what an empty section means) sit inside every new range.

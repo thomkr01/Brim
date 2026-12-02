@@ -950,7 +950,16 @@ pub async fn fallback_alert(
     if !alert_due(&mut LAST.lock().unwrap(), gid.get(), now_secs(), 86_400) {
         return;
     }
-    let list = sections.join(", ");
+    // Capped: the list holds paths from stored config, and a DM has at most 2000 characters.
+    let mut list = sections
+        .iter()
+        .take(10)
+        .map(|s| s.chars().take(80).collect::<String>())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if sections.len() > 10 {
+        list.push_str(&format!(" and {} more", sections.len() - 10));
+    }
     let name = md(&crate::verify::guild_name(app, gid).await);
     let text = format!(
         "{WARNING} Brim could not read these settings of **{name}** and uses their defaults until they are saved again: {list}. Defaults are off for most systems, Anti-nuke too. This happens after a rollback to an older Brim version; update it again, or open the dashboard and save these settings."
