@@ -51,8 +51,8 @@ pub async fn on_guild_delete(app: &App, ev: &GuildDelete) -> Result<()> {
     Ok(())
 }
 
-/// Starts the countdown for servers that removed the bot while it was offline. One shard, so
-/// `Ready` lists every server the bot is in.
+/// Starts the countdown for servers that removed the bot while it was offline. `Ready` lists
+/// every server of its shard.
 pub async fn on_ready(
     app: &App,
     ev: &twilight_model::gateway::payload::incoming::Ready,
@@ -99,7 +99,7 @@ pub async fn on_ready(
     }
     catch_up_retrying(app, todo).await;
     // The reactions made while Brim was away: the catch-up of each server with a reaction menu.
-    if let Err(e) = crate::reaction_roles::on_ready(app).await {
+    if let Err(e) = crate::reaction_roles::on_ready(app, ev.shard).await {
         tracing::warn!(?e, "queueing the reaction role catch-up failed");
     }
     Ok(())

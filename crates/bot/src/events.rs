@@ -303,6 +303,7 @@ async fn send_with(
     rows: &[Component],
     mentions: &AllowedMentions,
     files: &[Attachment],
+    gather: bool,
 ) -> Result<Id<MessageMarker>> {
     let embed = &framed_with(app, gid, key, embed, meta).await;
     if public(app, gid, channel).await? {
@@ -311,7 +312,8 @@ async fn send_with(
             "not logging to {channel}: @everyone can read it, pick a private log channel"
         );
     }
-    if pings.is_empty() && rows.is_empty() && files.is_empty() {
+    // Only for a log whose message nobody edits or replies to later: a gathered post holds others.
+    if gather && pings.is_empty() && rows.is_empty() && files.is_empty() {
         return post_gathered(app, channel, embed.clone()).await;
     }
     Ok(app
@@ -328,14 +330,17 @@ async fn send_with(
         .id)
 }
 
-/// Logs waiting for a channel's post under way, with where each one learns its message.
+/// What a waiting log learns: its message, or that it posts next for the channel.
+pub enum Turn {
+    Done(Result<Id<MessageMarker>, String>),
+    Post,
+}
+
+/// Logs waiting for a channel's post under way, with where each one learns its [`Turn`].
 pub type LogPosts = std::sync::Mutex<
     std::collections::HashMap<
         Id<ChannelMarker>,
-        Vec<(
-            Embed,
-            tokio::sync::oneshot::Sender<Result<Id<MessageMarker>, String>>,
-        )>,
+        std::collections::VecDeque<(Embed, tokio::sync::oneshot::Sender<Turn>)>,
     >,
 >;
 
@@ -344,9 +349,10 @@ const GATHER_MAX: usize = 10;
 const GATHER_CHARS: usize = 6000;
 
 /// Posts `embed` in `channel`. While a post to the channel is under way, the logs that come in
-/// wait and go together in the next post (up to 10): Discord allows about 5 posts in 5 seconds
-/// per channel, so a wave of joins or bans would otherwise fall minutes behind. A quiet channel
-/// gets each log at once, as before.
+/// wait; the next post takes the first of them and up to 9 more: Discord allows about 5 posts
+/// in 5 seconds per channel, so a wave of joins or bans would otherwise fall minutes behind. A
+/// quiet channel gets each log at once, as before. No caller waits for more than its own post
+/// and the one before it.
 async fn post_gathered(
     app: &App,
     channel: Id<ChannelMarker>,
@@ -357,63 +363,83 @@ async fn post_gathered(
         match q.get_mut(&channel) {
             Some(waiting) => {
                 let (tx, rx) = tokio::sync::oneshot::channel();
-                waiting.push((embed.clone(), tx));
+                waiting.push_back((embed.clone(), tx));
                 Some(rx)
             }
             None => {
-                q.insert(channel, Vec::new());
+                q.insert(channel, Default::default());
                 None
             }
         }
     };
     if let Some(rx) = rx {
-        return match rx.await {
-            Ok(r) => r.map_err(anyhow::Error::msg),
+        match rx.await {
+            Ok(Turn::Done(r)) => return r.map_err(anyhow::Error::msg),
+            Ok(Turn::Post) => {}
             // The posting task stopped before this log: it goes alone.
-            Err(_) => post_embeds(app, channel, std::slice::from_ref(&embed)).await,
-        };
+            Err(_) => return post_embeds(app, channel, std::slice::from_ref(&embed)).await,
+        }
     }
-    // This task posts for the channel until nobody waits. The guard frees the channel even when
-    // the task stops early; the logs still waiting then go alone.
-    struct Free<'a>(&'a App, Id<ChannelMarker>);
+    // This log posts now, with the first waiting ones. The guard frees the channel when this
+    // task stops early; the logs still waiting then go alone.
+    struct Free<'a>(&'a App, Id<ChannelMarker>, bool);
     impl Drop for Free<'_> {
         fn drop(&mut self) {
-            self.0.log_posts.lock().unwrap().remove(&self.1);
+            if self.2 {
+                self.0.log_posts.lock().unwrap().remove(&self.1);
+            }
         }
     }
-    let _free = Free(app, channel);
-    let own = post_embeds(app, channel, std::slice::from_ref(&embed)).await;
-    loop {
-        let batch = {
-            let mut q = app.log_posts.lock().unwrap();
-            let Some(waiting) = q.get_mut(&channel).filter(|w| !w.is_empty()) else {
+    let mut free = Free(app, channel, true);
+    let batch: Vec<_> = {
+        let mut q = app.log_posts.lock().unwrap();
+        let waiting = q.entry(channel).or_default();
+        let mut chars = embed_chars(&embed);
+        let mut n = 0;
+        while n + 1 < GATHER_MAX && n < waiting.len() {
+            let c = embed_chars(&waiting[n].0);
+            if chars + c > GATHER_CHARS {
                 break;
-            };
-            let (mut n, mut chars) = (0, 0);
-            while n < waiting.len().min(GATHER_MAX) {
-                let c = embed_chars(&waiting[n].0);
-                if n > 0 && chars + c > GATHER_CHARS {
+            }
+            (n, chars) = (n + 1, chars + c);
+        }
+        waiting.drain(..n).collect()
+    };
+    let embeds: Vec<Embed> = std::iter::once(embed.clone())
+        .chain(batch.iter().map(|w| w.0.clone()))
+        .collect();
+    let own = match post_embeds(app, channel, &embeds).await {
+        Ok(id) => {
+            for (_, tx) in batch {
+                drop(tx.send(Turn::Done(Ok(id))));
+            }
+            Ok(id)
+        }
+        // One bad log must not lose the others: each goes alone.
+        Err(_) if !batch.is_empty() => {
+            for (e, tx) in batch {
+                let r = post_embeds(app, channel, std::slice::from_ref(&e)).await;
+                drop(tx.send(Turn::Done(r.map_err(|e| format!("{e:#}")))));
+            }
+            post_embeds(app, channel, std::slice::from_ref(&embed)).await
+        }
+        Err(e) => Err(e),
+    };
+    // The next waiting log posts next; none waiting frees the channel.
+    let mut q = app.log_posts.lock().unwrap();
+    if let Some(waiting) = q.get_mut(&channel) {
+        while let Some((e, tx)) = waiting.pop_front() {
+            match tx.send(Turn::Post) {
+                Ok(()) => {
+                    free.2 = false;
                     break;
                 }
-                (n, chars) = (n + 1, chars + c);
+                // Its task stopped: the log is dropped with it, as before.
+                Err(_) => drop(e),
             }
-            waiting.drain(..n).collect::<Vec<_>>()
-        };
-        let embeds: Vec<Embed> = batch.iter().map(|w| w.0.clone()).collect();
-        match post_embeds(app, channel, &embeds).await {
-            Ok(id) => batch.into_iter().for_each(|(_, tx)| drop(tx.send(Ok(id)))),
-            // One bad log must not lose the others: each goes alone.
-            Err(_) if batch.len() > 1 => {
-                for (e, tx) in batch {
-                    let r = post_embeds(app, channel, std::slice::from_ref(&e)).await;
-                    drop(tx.send(r.map_err(|e| format!("{e:#}"))));
-                }
-            }
-            Err(e) => batch
-                .into_iter()
-                .for_each(|(_, tx)| drop(tx.send(Err(format!("{e:#}"))))),
         }
     }
+    drop(q);
     own
 }
 
@@ -518,6 +544,7 @@ async fn send_entry(app: &App, m: &LogMessage) -> Result<()> {
         &rows,
         &mentions,
         &[],
+        m.file.is_none(),
     )
     .await?;
     if let Some((name, text)) = &m.file {
@@ -567,6 +594,7 @@ pub(crate) async fn send_private(
         &[],
         &AllowedMentions::default(),
         &[],
+        false,
     )
     .await?;
     let file = match file {
@@ -578,7 +606,7 @@ pub(crate) async fn send_private(
 
 /// Every log sent here ends with the date and time it happened.
 pub async fn send_log(app: &App, guild: u64, kind: LogKind, embed: Log) -> Result<()> {
-    send_log_files(app, guild, kind, embed, &[], &[], &[])
+    log_files(app, guild, kind, embed, (&[], &[], &[]), true)
         .await
         .map(drop)
 }
@@ -593,6 +621,18 @@ pub async fn send_log_files(
     files: &[(String, String)],
     attach: &[Attachment],
     rows: &[Component],
+) -> Result<Option<(Id<ChannelMarker>, Id<MessageMarker>)>> {
+    log_files(app, guild, kind, embed, (files, attach, rows), false).await
+}
+
+/// `gather`: the caller does not use the message (see `post_gathered`).
+async fn log_files(
+    app: &App,
+    guild: u64,
+    kind: LogKind,
+    embed: Log,
+    (files, attach, rows): (&[(String, String)], &[Attachment], &[Component]),
+    gather: bool,
 ) -> Result<Option<(Id<ChannelMarker>, Id<MessageMarker>)>> {
     let Some(ch) = app.cfg(guild).await?.logging.target(kind, None) else {
         return Ok(None);
@@ -610,6 +650,7 @@ pub async fn send_log_files(
         rows,
         &mentions,
         attach,
+        gather && files.is_empty(),
     )
     .await?;
     for (name, text) in files {
@@ -647,6 +688,7 @@ pub async fn send_log_pinging(
         &[],
         &mentions,
         &[],
+        false,
     )
     .await
     .map(drop)
@@ -687,6 +729,7 @@ pub async fn send_log_rows(
         rows,
         &mentions,
         &[],
+        false,
     )
     .await
     .map(drop)

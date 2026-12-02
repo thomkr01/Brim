@@ -256,7 +256,8 @@ pub type LogChannel = (
 
 pub struct App {
     pub http: Client,
-    /// Own client and rate-limit bucket for backup restore and panic mode.
+    /// Own client for backup restore and panic mode. It shares the one rate limiter: Discord
+    /// counts the bot's requests together.
     pub restore_http: Client,
     pub pool: PgPool,
     pub api: Api,

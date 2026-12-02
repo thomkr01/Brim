@@ -1476,7 +1476,7 @@ pub(crate) async fn answer(
             } else {
                 format!("{gw}ms")
             };
-            // One process is one shard.
+            // The latest shard to report (one shard below 2,500 servers).
             let vars = [
                 ("latency", gw),
                 ("api", format!("{rest_ms}ms")),

@@ -1118,11 +1118,12 @@ async fn reactors(
 
 /// Queues the catch-up of every server that has a reaction menu, a few seconds apart. Called once
 /// the gateway is ready.
-pub async fn on_ready(app: &App) -> Result<()> {
+pub async fn on_ready(app: &App, shard: Option<twilight_model::gateway::ShardId>) -> Result<()> {
     let now = now_secs();
     for (n, g) in store::reaction_guilds(&app.pool)
         .await?
         .into_iter()
+        .filter(|g| crate::welcome::on_shard(*g as u64, shard))
         .enumerate()
     {
         jobs::enqueue_once(&app.pool, g, CATCHUP_JOB, now + 5 + 3 * n as i64).await?;
