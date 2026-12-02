@@ -98,6 +98,8 @@ pub(crate) struct Mock {
     /// Requests being answered now, and the most at once.
     pub(crate) inflight: usize,
     pub(crate) max_inflight: usize,
+    /// When each request came in.
+    pub(crate) at: Vec<std::time::Instant>,
 }
 
 fn decode(s: &str) -> String {
@@ -154,6 +156,7 @@ fn member_counts(m: &Mock, g: u64) -> (u16, String) {
 
 fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -> (u16, String) {
     m.log.push(format!("{method} {target} {body}"));
+    m.at.push(std::time::Instant::now());
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let q = |k: &str| {
         query
@@ -588,16 +591,14 @@ impl T {
                 tokio::spawn(answer(s, m.clone()));
             }
         });
+        // As the bot: one real limiter (Discord's 50 requests a second) for both clients.
+        let limiter = limited.then(twilight_http_ratelimiting::RateLimiter::default);
         let http = || {
-            let b = twilight_http::Client::builder()
+            twilight_http::Client::builder()
                 .proxy(addr.clone(), true)
-                .token("Bot test".into());
-            // The builder's default limiter is the real one.
-            match limited {
-                true => b,
-                false => b.ratelimiter(None),
-            }
-            .build()
+                .token("Bot test".into())
+                .ratelimiter(limiter.clone())
+                .build()
         };
         let mut app = App::new(
             http(),

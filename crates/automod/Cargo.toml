@@ -24,6 +24,7 @@ ab_glyph = "0.2"
 fst = "0.4"
 libc = "0.2"
 feed-rs = "3"
+twilight-http-ratelimiting.workspace = true
 
 [dev-dependencies]
 brim-core.workspace = true

@@ -251,3 +251,58 @@ fn join_burst_requests() {
         t.cleanup().await;
     });
 }
+
+/// Most requests Discord would see in any one second.
+fn peak(at: &[Instant]) -> usize {
+    let mut at = at.to_vec();
+    at.sort();
+    (0..at.len())
+        .map(|i| {
+            at[i..]
+                .iter()
+                .take_while(|t| t.duration_since(at[i]) < Duration::from_secs(1))
+                .count()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Normal work and a restore send at once: Discord allows 50 requests a second for the whole bot.
+#[test]
+#[ignore]
+fn normal_work_and_a_restore_share_discords_limit() {
+    rt().block_on(async {
+        let Some(t) = T::with_limiter(995, true).await else {
+            return;
+        };
+        const EACH: u64 = 150;
+        let start = Instant::now();
+        let mut tasks = vec![];
+        for i in 0..EACH {
+            let app = t.app.clone();
+            tasks.push(tokio::spawn(async move {
+                let _ = app
+                    .http
+                    .channel(twilight_model::id::Id::new(5000 + i))
+                    .await;
+            }));
+            let app = t.app.clone();
+            tasks.push(tokio::spawn(async move {
+                let _ = app
+                    .restore_http
+                    .roles(twilight_model::id::Id::new(9000 + i))
+                    .await;
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+        let at = t.mock.lock().unwrap().at.clone();
+        eprintln!(
+            "SHARED LIMIT {} requests in {:?}; most in one second {}",
+            at.len(),
+            start.elapsed(),
+            peak(&at)
+        );
+    });
+}

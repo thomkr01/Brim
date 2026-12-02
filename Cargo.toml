@@ -18,6 +18,7 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 chrono = { version = "0.4", features = ["serde"] }
 twilight-gateway = "0.18"
 twilight-http = "0.18"
+twilight-http-ratelimiting = "0.18"
 twilight-model = "0.18"
 twilight-util = { version = "0.18", features = ["builder", "permission-calculator"] }
 brim-core = { path = "crates/core" }

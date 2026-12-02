@@ -3,6 +3,7 @@ use anyhow::{bail, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
+use twilight_http_ratelimiting::{Endpoint, Method, RateLimitHeaders, RateLimiter};
 
 const API: &str = "https://discord.com/api/v10";
 /// Name of the keyword rule the bot keeps in step with the word lists.
@@ -147,6 +148,33 @@ async fn image_data_uri(res: reqwest::Response) -> Result<String> {
     ))
 }
 
+/// The rate limit bucket of a request to [`API`]; none for any other URL.
+fn endpoint(req: &reqwest::RequestBuilder) -> Option<Endpoint> {
+    let r = req.try_clone()?.build().ok()?;
+    let path = r.url().path().strip_prefix("/api/v10/")?.to_string();
+    let method = match *r.method() {
+        reqwest::Method::GET => Method::Get,
+        reqwest::Method::POST => Method::Post,
+        reqwest::Method::PUT => Method::Put,
+        reqwest::Method::PATCH => Method::Patch,
+        reqwest::Method::DELETE => Method::Delete,
+        _ => return None,
+    };
+    Some(Endpoint { method, path })
+}
+
+/// The bucket headers of an answer, as twilight reads them.
+fn headers(h: &reqwest::header::HeaderMap) -> Option<RateLimitHeaders> {
+    let get = |k: &str| h.get(k)?.to_str().ok();
+    let reset: f64 = get(RateLimitHeaders::RESET_AFTER)?.parse().ok()?;
+    Some(RateLimitHeaders {
+        bucket: get(RateLimitHeaders::BUCKET)?.as_bytes().to_vec(),
+        limit: get(RateLimitHeaders::LIMIT)?.parse().ok()?,
+        remaining: get(RateLimitHeaders::REMAINING)?.parse().ok()?,
+        reset_at: std::time::Instant::now() + Duration::from_secs_f64(reset.max(0.0)),
+    })
+}
+
 /// `retry_after` seconds from a 429 body, one second if missing, capped at `MAX_WAIT`.
 fn retry_after(body: &str) -> Duration {
     let secs = serde_json::from_str::<Value>(body)
@@ -160,6 +188,8 @@ fn retry_after(body: &str) -> Duration {
 pub struct Api {
     http: reqwest::Client,
     token: String,
+    /// The bot's one rate limiter: Discord counts every client of the token together.
+    limiter: Option<RateLimiter>,
 }
 
 #[derive(Debug, Deserialize, serde::Serialize)]
@@ -185,7 +215,14 @@ impl Api {
                 .build()
                 .unwrap_or_default(),
             token: token.into(),
+            limiter: None,
         }
+    }
+
+    /// Waits on `limiter` (the one the twilight clients use) before each request.
+    pub fn with_limiter(mut self, limiter: RateLimiter) -> Self {
+        self.limiter = Some(limiter);
+        self
     }
 
     /// The client with the timeout and User-Agent, for downloads that need no token.
@@ -210,13 +247,22 @@ impl Api {
         } else {
             req
         };
+        let endpoint = endpoint(&req);
         // On 429 wait what Discord says and retry; a few tries, then give up with the error.
         for n in 1..=tries {
+            let permit = match (&self.limiter, &endpoint) {
+                (Some(l), Some(e)) => Some(l.acquire(e.clone()).await),
+                _ => None,
+            };
             let res = req
                 .try_clone()
                 .expect("json body is cloneable")
                 .send()
-                .await?;
+                .await;
+            if let Some(p) = permit {
+                p.complete(res.as_ref().ok().and_then(|r| headers(r.headers())));
+            }
+            let res = res?;
             let status = res.status();
             let text = res.text().await?;
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
@@ -733,6 +779,32 @@ fn keyword_rule_body(words: &[String], regex: &[String], exempt_roles: &[String]
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn requests_map_to_twilights_buckets() {
+        let c = reqwest::Client::new();
+        let e = endpoint(&c.put(format!("{API}/guilds/5/incident-actions"))).unwrap();
+        assert_eq!(
+            (e.method, e.path.as_str()),
+            (Method::Put, "guilds/5/incident-actions")
+        );
+        assert!(endpoint(&c.get("https://cdn.discordapp.com/icons/1/a.png")).is_none());
+        let mut h = reqwest::header::HeaderMap::new();
+        assert!(headers(&h).is_none());
+        for (k, v) in [
+            ("x-ratelimit-bucket", "abc"),
+            ("x-ratelimit-limit", "5"),
+            ("x-ratelimit-remaining", "4"),
+            ("x-ratelimit-reset-after", "1.5"),
+        ] {
+            h.insert(k, v.parse().unwrap());
+        }
+        let r = headers(&h).unwrap();
+        assert_eq!(
+            (r.bucket.as_slice(), r.limit, r.remaining),
+            (&b"abc"[..], 5, 4)
+        );
+    }
+
     use super::*;
 
     /// Runs only when DATABASE_URL points at a scratch Postgres. The copy is served before the CDN

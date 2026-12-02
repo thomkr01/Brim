@@ -141,7 +141,15 @@ async fn main() -> Result<()> {
 
     let cfg = Config::from_env()?;
     let pool = db::connect(&cfg.database_url).await?;
-    let http = twilight_http::Client::new(cfg.discord_token.clone());
+    // One rate limiter for every client: Discord counts the token's requests together.
+    let limiter = twilight_http_ratelimiting::RateLimiter::default();
+    let client = || {
+        twilight_http::Client::builder()
+            .token(cfg.discord_token.clone())
+            .ratelimiter(Some(limiter.clone()))
+            .build()
+    };
+    let http = client();
     let me = http.current_user().await?.model().await?.id;
     let version = std::env::var("BRIM_SHA").unwrap_or_else(|_| "dev".into());
     tracing::info!(%version, bot = %me, "starting");
@@ -154,9 +162,9 @@ async fn main() -> Result<()> {
     let bot_owner = bot_owner(&http).await;
     let mut app = app::App::new(
         http,
-        twilight_http::Client::new(cfg.discord_token.clone()),
+        client(),
         pool,
-        brim_automod::discord_api::Api::new(&cfg.discord_token),
+        brim_automod::discord_api::Api::new(&cfg.discord_token).with_limiter(limiter),
         me,
     );
     app.bot_owner = bot_owner;
