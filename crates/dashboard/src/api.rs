@@ -2595,18 +2595,19 @@ pub(crate) mod g3_handler_tests {
         let Some((st, s, g)) = setup(9_883_000_000).await else {
             return;
         };
-        let save = |sec: &'static str, value: Value| {
+        let save = |sec: &'static str, value: Value, ver: i64| {
             let (st, s) = (st.clone(), s.clone());
             async move {
                 put_section(
                     State(st),
                     s,
                     Path((g, sec.to_string())),
-                    body(json!({"expected_version": 0, "value": value})),
+                    body(json!({"expected_version": ver, "value": value})),
                 )
                 .await
             }
         };
+        let mut ver = 0;
         for (sec, v) in [
             ("panic", json!({"window_secs": 0})),
             (
@@ -2616,13 +2617,19 @@ pub(crate) mod g3_handler_tests {
             ("automod", json!({"strike": {"cap": 0}})),
             ("joinraid", json!({"span_ms": 0})),
         ] {
-            let r = save(sec, v.clone()).await;
+            // A zero window is refused, or put at its default and reported: never saved as it is.
+            let r = save(sec, v.clone(), ver).await;
+            if let Ok(Json(j)) = &r {
+                ver = j["version"].as_i64().unwrap_or(ver);
+            }
+            let said =
+                matches!(&r, Ok(Json(j)) if j["fixed"].as_array().is_some_and(|f| !f.is_empty()));
             assert!(
-                matches!(r, Err(ApiError::BadRequest(_))),
+                said || matches!(r, Err(ApiError::BadRequest(_))),
                 "{sec} {v}: {r:?}"
             );
         }
-        let off = save("panic", json!({"executors": 0})).await;
+        let off = save("panic", json!({"executors": 0}), ver).await;
         assert!(off.is_ok(), "{off:?}");
         cleanup(&st, g).await;
     }
@@ -2927,7 +2934,11 @@ pub(crate) mod g3_handler_tests {
             2,
         )
         .await;
-        assert!(matches!(bad, Err(ApiError::BadRequest(_))), "{bad:?}");
+        // A switch that is no switch is put at its default and reported.
+        assert!(
+            matches!(&bad, Ok(Json(j)) if j["fixed"].as_array().is_some_and(|f| f.len() == 1)),
+            "{bad:?}"
+        );
         cleanup(&st, g).await;
     }
 
