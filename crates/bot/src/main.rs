@@ -109,7 +109,7 @@ use anyhow::Result;
 use brim_core::{config::Config, db};
 use std::sync::Arc;
 use twilight_gateway::{
-    error::ReceiveMessageError, Event, EventTypeFlags, Intents, Message, Shard, ShardId,
+    error::ReceiveMessageError, Event, EventTypeFlags, Intents, Message, Shard,
 };
 use twilight_model::gateway::event::GatewayEventDeserializer;
 
@@ -276,14 +276,27 @@ async fn main() -> Result<()> {
         | Intents::GUILD_MESSAGE_POLLS
         | Intents::GUILD_SCHEDULED_EVENTS
         | Intents::DIRECT_MESSAGES;
-    let mut shard = Shard::new(ShardId::ONE, cfg.discord_token, intents);
+    // Discord asks for one shard per 2,500 servers; a copy in fewer servers gets one.
+    let config = twilight_gateway::Config::new(cfg.discord_token, intents);
+    let total = match app.http.gateway().authed().await {
+        Ok(r) => r.model().await.map_or(1, |i| i.shards.max(1)),
+        Err(e) => {
+            tracing::warn!(?e, "reading the shard count failed, using one shard");
+            1
+        }
+    };
+    let shards: Vec<Shard> = (0..total)
+        .map(|i| Shard::with_config(twilight_gateway::ShardId::new(i, total), config.clone()))
+        .collect();
+    tracing::info!(shards = shards.len(), "connecting");
     tokio::spawn({
-        let (pool, sender) = (app.pool.clone(), shard.sender());
+        let pool = app.pool.clone();
+        let senders: Vec<_> = shards.iter().map(Shard::sender).collect();
         async move {
             // Like the config listener: a dashboard change must not wait for the next READY.
             loop {
-                if let Err(e) = presence::listen(pool.clone(), sender.clone()).await {
-                    if pool.is_closed() || sender.is_closed() {
+                if let Err(e) = presence::listen(pool.clone(), &senders).await {
+                    if pool.is_closed() || senders.iter().all(|s| s.is_closed()) {
                         break;
                     }
                     tracing::error!(?e, "presence listener stopped, retrying");
@@ -293,11 +306,37 @@ async fn main() -> Result<()> {
         }
     });
 
-    let stop = shutdown_signal();
-    tokio::pin!(stop);
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let mut runs = tokio::task::JoinSet::new();
+    for shard in shards {
+        runs.spawn(run_shard(app.clone(), shard, stop_rx.clone()));
+    }
+    // A signal, or a shard that ends (a fatal close such as a bad token), stops them all.
+    tokio::select! {
+        _ = shutdown_signal() => {}
+        _ = runs.join_next() => {}
+    }
+    let _ = stop_tx.send(true);
+    while runs.join_next().await.is_some() {}
+    tracing::info!("shutting down");
+    events::shutdown(&app).await;
+    // Last: the jobs this process holds go back now, and the next process takes them at once.
+    match brim_core::jobs::give_back(&app.pool).await {
+        Ok(n) => tracing::info!(n, "gave the claimed jobs back"),
+        Err(e) => tracing::warn!(?e, "giving the claimed jobs back failed"),
+    }
+    Ok(())
+}
+
+/// One shard's events, in gateway order, until `stop`.
+async fn run_shard(
+    app: Arc<app::App>,
+    mut shard: Shard,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) {
     loop {
         let msg = tokio::select! {
-            _ = &mut stop => break,
+            _ = stop.changed() => break,
             m = next_message(&mut shard) => m,
         };
         let Some(msg) = msg else { break };
@@ -310,11 +349,12 @@ async fn main() -> Result<()> {
                     metrics::LATENCY_MS
                         .store(d.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
                 }
-                if matches!(event, Event::Ready(_)) {
-                    welcome::note_ready(&app);
+                if let Event::Ready(r) = &event {
+                    welcome::note_ready(&app, r.shard);
                     let (pool, sender) = (app.pool.clone(), shard.sender());
                     tokio::spawn(async move {
-                        if let Err(e) = presence::apply(&pool, &sender).await {
+                        if let Err(e) = presence::apply(&pool, std::slice::from_ref(&sender)).await
+                        {
                             tracing::warn!(?e, "setting the bot presence failed");
                         }
                     });
@@ -329,14 +369,6 @@ async fn main() -> Result<()> {
             }
         }
     }
-    tracing::info!("shutting down");
-    events::shutdown(&app).await;
-    // Last: the jobs this process holds go back now, and the next process takes them at once.
-    match brim_core::jobs::give_back(&app.pool).await {
-        Ok(n) => tracing::info!(n, "gave the claimed jobs back"),
-        Err(e) => tracing::warn!(?e, "giving the claimed jobs back failed"),
-    }
-    Ok(())
 }
 
 /// The next websocket message. Read raw (not `next_event`) so `to_event` sees the JSON before twilight parses it.

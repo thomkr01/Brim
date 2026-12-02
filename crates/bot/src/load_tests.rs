@@ -400,6 +400,45 @@ async fn a_partial_ready_marks_the_missing_server_left() {
     t.cleanup().await;
 }
 
+/// With more than one shard, each READY names only its own shard's servers: it marks none of
+/// another shard's servers left.
+#[tokio::test]
+async fn a_ready_of_one_shard_leaves_the_other_shards_servers_alone() {
+    use twilight_model::gateway::{payload::incoming::Ready, ShardId};
+    let _turn = GUILD_LEFT.lock().await;
+    let Some(t) = T::new(997).await else { return };
+    for i in 0..2 {
+        t.server_config(i, t.owner(), json!({})).await;
+    }
+    let mine = ((t.g(0).get() >> 22) % 2) as u32;
+    assert_eq!(mine, ((t.g(1).get() >> 22) % 2) as u32);
+    let ready = |shard: u32| -> Ready {
+        let mut r: Ready =
+            serde_json::from_value(json!({"application": {"id": "1", "flags": 0}, "guilds": [],
+            "resume_gateway_url": "wss://x", "session_id": "s", "v": 10,
+            "user": {"id": "1", "username": "bot", "discriminator": "0", "avatar": null,
+                "bot": true, "mfa_enabled": false, "flags": 0, "public_flags": 0}}))
+            .unwrap();
+        r.shard = Some(ShardId::new(shard, 2));
+        r
+    };
+    let left = || async {
+        t.count("SELECT count(*) FROM guild_left WHERE guild_id BETWEEN $1 AND $1 + 9")
+            .await
+    };
+    crate::welcome::on_ready(&t.app, &ready(1 - mine))
+        .await
+        .unwrap();
+    assert_eq!(left().await, 0, "another shard's READY marks nothing");
+    crate::welcome::on_ready(&t.app, &ready(mine))
+        .await
+        .unwrap();
+    assert_eq!(left().await, 2, "the servers' own shard names neither");
+    t.exec("DELETE FROM guild_left WHERE guild_id BETWEEN $1 AND $1 + 9")
+        .await;
+    t.cleanup().await;
+}
+
 /// A server marked left 31 days ago is purged only when Discord says the bot is not in it (404, or
 /// 403 Missing Access). One Discord still answers for (a wrong mark) keeps its data and loses the
 /// mark, also before it is due; a Cloudflare 403 or a 5xx is no answer and keeps both.

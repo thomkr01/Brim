@@ -14,6 +14,7 @@ use twilight_model::{
 };
 
 use crate::app::App;
+use twilight_model::gateway::ShardId;
 
 /// Only a join in the last two minutes counts, so the GuildCreate burst at startup stays quiet.
 const FRESH_SECS: i64 = 120;
@@ -59,13 +60,28 @@ pub async fn on_ready(
     tracing::info!(guilds = ev.guilds.len(), "gateway ready");
     let ids: Vec<i64> = ev.guilds.iter().map(|g| g.id.get() as i64).collect();
     // Before the first await: a second `Ready` meanwhile adds to the floor, never replaces it.
-    let floor = std::mem::take(&mut *app.audit_floor.lock().unwrap());
+    // Only this shard's servers: another shard's `Ready` brings the others.
+    let floor: Vec<(u64, u64)> = {
+        let mut f = app.audit_floor.lock().unwrap();
+        let mine: Vec<u64> = f
+            .keys()
+            .copied()
+            .filter(|g| on_shard(*g, ev.shard))
+            .collect();
+        mine.into_iter()
+            .filter_map(|g| f.remove_entry(&g))
+            .collect()
+    };
+    let (shard, total) = ev.shard.map_or((0, 1), |s| (s.number(), s.total()));
     sqlx::query(
         "INSERT INTO guild_left (guild_id) SELECT guild_id FROM guild_config \
-         WHERE guild_id <> ALL($1) UNION SELECT guild_id FROM guild_owners WHERE guild_id <> ALL($1) \
+         WHERE guild_id <> ALL($1) AND (guild_id >> 22) % $3 = $2 \
+         UNION SELECT guild_id FROM guild_owners WHERE guild_id <> ALL($1) AND (guild_id >> 22) % $3 = $2 \
          ON CONFLICT DO NOTHING",
     )
     .bind(&ids)
+    .bind(i64::from(shard))
+    .bind(i64::from(total))
     .execute(&app.pool)
     .await?;
     // The guild_owners rows stay, so an owner change while the bot was out is caught at the
@@ -93,16 +109,21 @@ pub async fn on_ready(
 /// Taken later, a live entry right after `Ready` could raise it past the gap.
 /// A gap not read yet (its catch-up still retrying, or failed) keeps its older start, here and in
 /// what `flush_audit` saves (`audit_pinned`), so neither a reconnect nor a restart skips it.
-pub fn note_ready(app: &App) {
+pub fn note_ready(app: &App, shard: Option<ShardId>) {
     let seen = app.last_audit.lock().unwrap().clone();
     let mut pinned = app.audit_pinned.lock().unwrap();
     let mut floor = app.audit_floor.lock().unwrap();
-    for (g, last) in seen {
+    for (g, last) in seen.into_iter().filter(|(g, _)| on_shard(*g, shard)) {
         let start = pinned.get(&g).map_or(last, |p| (*p).min(last));
         let f = floor.entry(g).or_insert(start);
         *f = (*f).min(start);
         pinned.insert(g, *f);
     }
+}
+
+/// Whether Discord sends `guild`'s events to `shard` (none: the only shard).
+pub fn on_shard(guild: u64, shard: Option<ShardId>) -> bool {
+    shard.is_none_or(|s| (guild >> 22) % u64::from(s.total()) == u64::from(s.number()))
 }
 
 /// True the first time an audit entry is seen this run, false for one already handled: the live

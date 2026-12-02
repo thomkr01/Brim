@@ -12,27 +12,30 @@ use twilight_model::gateway::{
 type Row = (String, Option<String>, Option<String>);
 
 /// Sends the saved presence. Discord forgets it at every new session, so this runs at each READY.
-pub async fn apply(pool: &PgPool, sender: &MessageSender) -> Result<()> {
+pub async fn apply(pool: &PgPool, senders: &[MessageSender]) -> Result<()> {
     // READY and a NOTIFY can run at once; without this an older read could be sent last.
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = ONE.lock().await;
     let row: Option<Row> = sqlx::query_as("SELECT status, kind, text FROM bot_presence")
         .fetch_optional(pool)
         .await?;
-    sender.command(&payload(row))?;
+    let p = payload(row);
+    for sender in senders {
+        sender.command(&p)?;
+    }
     Ok(())
 }
 
 /// Applies every saved change; never returns `Ok`, so the caller restarts it after an error.
-pub async fn listen(pool: PgPool, sender: MessageSender) -> Result<()> {
+pub async fn listen(pool: PgPool, senders: &[MessageSender]) -> Result<()> {
     let mut l = PgListener::connect_with(&pool).await?;
     l.listen("bot_presence").await?;
     // A restarted listener missed what was saved while it was down.
-    apply(&pool, &sender).await?;
+    apply(&pool, senders).await?;
     loop {
         // None: the connection dropped and reconnects; a change saved meanwhile was not announced.
         l.try_recv().await?;
-        apply(&pool, &sender).await?;
+        apply(&pool, senders).await?;
     }
 }
 
