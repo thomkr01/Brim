@@ -64,7 +64,7 @@ Built: Add button (`AddButton` in `common.rs`, also inside `Empty`; `tools/ui-si
 - An entry with a required placeholder (`{text}`, "Bot text") shows one notice at the top of its editor: yellow while the placeholder is in the first embed, red with an "Insert Bot text" button when it is not. The notice says what Brim puts there. The save is refused while it is missing.
 - A short reply (one sentence, like "You are already verified.") is an entry of its own, named "Reply: ..." and listed in the group of its area. Its default is message text with no embed; it has no required placeholder.
 - A list row whose edited version has no required placeholder carries a red "Needs Bot text" chip next to "Edited".
-- A button whose target is gone (a form, giveaway, series or ticket type that was deleted) is greyed out on the newest copies of the message, in small batches so Discord's edit limit holds, and the Overview names the message (owner decision, 2026-12-02: "Sure"). A press on an older copy still gets a private line of its own kind. The pass is `msgdead.rs`.
+- A button whose target is gone (a form, giveaway, series or ticket type that was deleted) is greyed out on the newest copies of the message, in small steps (a few edits at a time, so Discord's edit limit holds), and the Overview names the message (owner decision, 2026-12-02: "Sure"). A press on an older copy still gets a private line of its own kind. The pass is `msgdead.rs`.
 
 ## Feeds page (feeds plan F1, 2026-11-20)
 
