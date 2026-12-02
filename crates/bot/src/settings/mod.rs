@@ -841,8 +841,10 @@ async fn save_with<E: From<NotSaved>>(
         return Ok(Err(e));
     }
     for s in sections.iter().filter(|s| !doc[**s].is_null()) {
-        if let Err(e) = crate::app::check_section(s, &doc[*s], &before[*s]) {
-            return Ok(Err(NotSaved(e.to_string()).into()));
+        if let Err(e) = crate::app::check_section(s, &doc[*s], &before[*s])
+            .and_then(|()| brim_core::limits::check(s, &doc[*s], &before[*s]))
+        {
+            return Ok(Err(NotSaved(e).into()));
         }
     }
     let touches = sections
@@ -1601,9 +1603,9 @@ mod tests {
         }
         assert!(age("1.5").unwrap_err().contains("whole number"));
         assert!(age("soon").is_err());
-        // A stored age outside the range reads as the nearest limit.
+        // A stored age outside the range reads as the default.
         let cfg = GuildCfg::parse(&json!({"joingate": {"min_age_override_ms": 0}}));
-        assert_eq!((row(&JOINGATE, "3c").get)(&cfg), "5s");
+        assert_eq!((row(&JOINGATE, "3c").get)(&cfg), "5d");
         // Max heat above 0, decay strictly between 0% and 100% per second.
         assert_eq!(
             set(&HEAT, "3", "0"),

@@ -55,7 +55,7 @@ pub const ANSWERS_MINUTE: (i64, i64) = (30, 600);
 
 /// Numbers at a fixed path whose 0 or out-of-range value would quietly switch their feature off:
 /// (section, path, range). `panic.executors` may be 0: that turns panic mode off.
-const FIXED: [(&str, &str, (i64, i64)); 40] = [
+const FIXED: [(&str, &str, (i64, i64)); 52] = [
     ("automod", "strike.cap", STRIKE_CAP),
     ("automod", "strike.multiplier_pct", STRIKE_MULTIPLIER),
     (
@@ -126,6 +126,24 @@ const FIXED: [(&str, &str, (i64, i64)); 40] = [
     ("giveaways", "min_account_age_days", (0, 3650)),
     ("giveaways", "min_member_hours", (0, 87_600)),
     ("voice", "max_open", crate::temp_voice::MAX_OPEN),
+    // Above these the number overflows where the bot adds or multiplies it, or makes huge work.
+    ("automod", "filters.inactive_messages", (1, 1_000)),
+    ("automod", "filters.inactive_hours", (1, 8_760)),
+    ("automod", "heat.free_chars", (0, 4_000)),
+    (
+        "joinraid",
+        "flag_younger_than_ms",
+        (60_000, 3_650 * 86_400_000),
+    ),
+    ("joinraid", "id_margin_ms", (0, 30 * 86_400_000)),
+    ("misc", "default_timeout_secs", (0, TIMEOUT_MAX_MS / 1_000)),
+    ("misc", "delete_replies_secs", (1, 86_400)),
+    ("verification", "regen_ms", (5_000, 3_600_000)),
+    // The captcha drawing's own limits (`captcha::new_captcha`).
+    ("verification", "captcha.width", (150, 300)),
+    ("verification", "captcha.height", (60, 200)),
+    ("verification", "captcha.length", (3, 7)),
+    ("verification", "captcha.font_size", (30, 60)),
 ];
 
 /// The range of the number at `path` (below the section, e.g. `limits.Ban.per_hour`), if it has one.
@@ -260,53 +278,54 @@ pub fn check(section: &str, doc: &Value, old: &Value) -> Result<(), String> {
     }
 }
 
-/// Cards the bot pulls inside their ranges when it reads them (`AutoSlowmodeCfg::clamped`,
-/// `HeatCfg::clamped`), so an old value there still works at the nearest end.
-const CLAMPED_ON_READ: [&str; 4] = [
-    "automod.auto_slowmode.",
-    "automod.heat.",
-    "automod.filters.nsfw_threshold",
-    "verification.time_limit_ms",
-];
-
-/// Every stored number outside its range, as `section.path = value`: saved before the
-/// limits, so the save never refused it. A 0 window or count there switches its feature off.
-/// A value the bot clamps on read says what it is used as: `(used as 120)`.
-pub fn stored_outside(config: &Value) -> Vec<String> {
-    let sections = [
-        "antinuke",
-        "joingate",
-        "automod",
-        "panic",
-        "joinraid",
-        "misc",
-        "backups",
-        "verification",
-    ];
-    sections
+/// The sections that have numbers with a range.
+fn ranged_sections() -> Vec<&'static str> {
+    let mut s: Vec<&str> = FIXED
         .iter()
+        .map(|f| f.0)
+        .chain(["antinuke", "joingate"])
+        .collect();
+    s.sort_unstable();
+    s.dedup();
+    s
+}
+
+/// Every stored number outside its range, as `section.path = value`: saved before the limits, so
+/// the save never refused it. The bot reads each at its default ([`drop_outside`]).
+pub fn stored_outside(config: &Value) -> Vec<String> {
+    ranged_sections()
+        .into_iter()
         .flat_map(|s| {
-            outside(s, &config[*s], &Value::Null)
+            outside(s, &config[s], &Value::Null)
                 .into_iter()
-                .map(move |(p, v, _)| {
-                    let full = format!("{s}.{p}");
-                    let used = CLAMPED_ON_READ
-                        .iter()
-                        .any(|c| full.starts_with(c))
-                        .then(|| {
-                            let (lo, hi) = for_path(s, &p)
-                                .map(|(a, b)| (a as f64, b as f64))
-                                .or(float_range(s, &p, &config[*s]))?;
-                            v.as_f64().map(|n| n.clamp(lo, hi))
-                        })
-                        .flatten();
-                    match used {
-                        Some(n) => format!("{full} = {v} (used as {n})"),
-                        None => format!("{full} = {v}"),
-                    }
-                })
+                .map(move |(p, v, _)| format!("{s}.{p} = {v}"))
         })
         .collect()
+}
+
+/// Removes every number outside its range from the whole config, so the reader uses its default.
+/// Returns `section.path` per removed value.
+pub fn drop_outside(config: &mut Value) -> Vec<String> {
+    let mut done = vec![];
+    for s in ranged_sections() {
+        let bad: Vec<String> = outside(s, &config[s], &Value::Null)
+            .into_iter()
+            .map(|(p, _, _)| p)
+            .collect();
+        for p in bad {
+            let (parent, key) = p.rsplit_once('.').map_or(("", p.as_str()), |(a, b)| (a, b));
+            let at = if parent.is_empty() {
+                format!("/{s}")
+            } else {
+                format!("/{s}{}", pointer(parent))
+            };
+            if let Some(Value::Object(o)) = config.pointer_mut(&at) {
+                o.remove(key);
+                done.push(format!("{s}.{p}"));
+            }
+        }
+    }
+    done
 }
 
 /// [`check`] that moves an out-of-range number to the nearest end of its range instead of refusing
@@ -349,8 +368,34 @@ mod tests {
         let slow = json!({"automod": {"auto_slowmode": {"slowmode_secs": 21_600}}});
         assert_eq!(
             stored_outside(&slow),
-            ["automod.auto_slowmode.slowmode_secs = 21600 (used as 120)"]
+            ["automod.auto_slowmode.slowmode_secs = 21600"]
         );
+    }
+
+    #[test]
+    fn stored_values_outside_their_range_are_dropped_for_their_default() {
+        let mut c = json!({
+            "panic": {"window_secs": 0, "executors": 0},
+            "joinraid": {"count": 10, "id_margin_ms": i64::MAX},
+            "verification": {"captcha": {"width": 100_000, "height": 100}},
+            "misc": {"warn_actions": [{"points": 0, "action": "Kick"}]},
+        });
+        let done = drop_outside(&mut c);
+        assert_eq!(
+            done,
+            [
+                "joinraid.id_margin_ms",
+                "misc.warn_actions.0.points",
+                "panic.window_secs",
+                "verification.captcha.width"
+            ]
+        );
+        assert_eq!(c["joinraid"], json!({"count": 10}));
+        assert_eq!(c["panic"], json!({"executors": 0}));
+        assert_eq!(c["verification"]["captcha"], json!({"height": 100}));
+        assert_eq!(c["misc"]["warn_actions"][0], json!({"action": "Kick"}));
+        assert!(stored_outside(&c).is_empty());
+        assert!(drop_outside(&mut json!({})).is_empty());
     }
 
     #[test]

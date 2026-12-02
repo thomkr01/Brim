@@ -46,6 +46,10 @@ pub async fn commit(
     if cur != expected {
         return Err(ApiError::Conflict(cur));
     }
+    // The one range check of every write: a number the save path did not check is still refused.
+    for (k, v) in config.as_object().into_iter().flatten() {
+        brim_core::limits::check(k, v, &before[k]).map_err(ApiError::BadRequest)?;
+    }
     let mut config = config.clone();
     config["permits"] = read_permits(tx, guild).await?;
     // A changed EO/TA list or level role: the roles follow (`permit_sync`).

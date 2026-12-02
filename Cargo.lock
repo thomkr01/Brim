@@ -267,6 +267,7 @@ dependencies = [
  "rqrr",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "sha2",
  "sqlx",
  "tokio",

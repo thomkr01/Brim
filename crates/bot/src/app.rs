@@ -54,27 +54,66 @@ pub struct GuildCfg {
     pub modules: brim_core::sections::ModulesCfg,
     /// Per-command settings (`cmdcfg`); empty on a server that changed none.
     pub commands: brim_core::cmdcfg::CommandsCfg,
-    /// Sections that failed to parse and run on their defaults; the owner is told.
-    pub fallbacks: Vec<&'static str>,
+    /// Values that failed to parse and run on their defaults (`section.path`,
+    /// or the section alone when all of it failed); the owner is told.
+    pub fallbacks: Vec<String>,
 }
 
-/// One dashboard section; a section that fails to parse falls back to its default and is noted.
+/// One dashboard section. A value of the wrong type goes alone to its default: the rest of the
+/// section is kept, so one bad value cannot switch a whole module off. Each is noted.
 fn section<T: DeserializeOwned + Default>(
     cfg: &Value,
     name: &'static str,
-    fallbacks: &mut Vec<&'static str>,
+    fallbacks: &mut Vec<String>,
 ) -> T {
-    match cfg.get(name).cloned().map(serde_json::from_value) {
-        Some(Ok(v)) => v,
-        Some(Err(e)) => {
-            tracing::warn!(section = name, %e, "bad config section, using defaults");
-            if !fallbacks.contains(&name) {
-                fallbacks.push(name);
-            }
-            T::default()
+    let Some(mut v) = cfg.get(name).cloned() else {
+        return T::default();
+    };
+    // A bound, so a value that will not go away cannot loop.
+    for _ in 0..20 {
+        let e = match serde_path_to_error::deserialize::<_, T>(v.clone()) {
+            Ok(t) => return t,
+            Err(e) => e,
+        };
+        tracing::warn!(section = name, path = %e.path(), err = %e.inner(), "bad config value, using its default");
+        let mut at: Vec<String> = e
+            .path()
+            .iter()
+            .filter_map(|s| match s {
+                serde_path_to_error::Segment::Map { key } => Some(key.clone()),
+                serde_path_to_error::Segment::Enum { variant } => Some(variant.clone()),
+                serde_path_to_error::Segment::Seq { index } => Some(index.to_string()),
+                serde_path_to_error::Segment::Unknown => None,
+            })
+            .collect();
+        let Some(last) = at.pop().filter(|_| e.path().iter().count() == at.len() + 1) else {
+            break;
+        };
+        let parent = at.iter().fold(Some(&mut v), |v, k| match v? {
+            Value::Object(o) => o.get_mut(k),
+            Value::Array(a) => a.get_mut(k.parse::<usize>().ok()?),
+            _ => None,
+        });
+        let gone = match parent {
+            Some(Value::Object(o)) => o.remove(&last).is_some(),
+            Some(Value::Array(a)) => match last.parse::<usize>() {
+                Ok(i) if i < a.len() => {
+                    a.remove(i);
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if !gone {
+            break;
         }
-        None => T::default(),
+        at.push(last);
+        fallbacks.push(format!("{name}.{}", at.join(".")));
     }
+    tracing::warn!(section = name, "bad config section, using defaults");
+    fallbacks.push(name.to_string());
+    T::default()
 }
 
 /// Strict parse of one section for writes from Discord: a bad value is refused, not defaulted.
@@ -120,6 +159,13 @@ impl GuildCfg {
     }
 
     pub(crate) fn parse(cfg: &Value) -> Self {
+        // A number outside its range (saved before the limits, or written past the checks) is never
+        // used: it reads as its default.
+        let mut cfg = cfg.clone();
+        for path in brim_core::limits::drop_outside(&mut cfg) {
+            tracing::warn!(%path, "config value out of range, using its default");
+        }
+        let cfg = &cfg;
         let mut f = vec![];
         let lockdown: LockdownCfg = section(cfg, "lockdown", &mut f);
         let mut verification: VerificationCfg = section(cfg, "verification", &mut f);
@@ -152,6 +198,8 @@ impl GuildCfg {
             commands: section(cfg, "commands", &mut f),
             fallbacks: vec![],
         };
+        f.sort_unstable();
+        f.dedup();
         c.fallbacks = f;
         // A module switched off turns its parts off here, so every handler sees them off; the
         // stored settings are kept for when it is on again.
@@ -845,7 +893,23 @@ mod tests {
         assert!(c.fallbacks.is_empty());
         let bad = GuildCfg::parse(&json!({"antinuke": {"enabled": "yes"}}));
         assert!(!bad.antinuke.enabled);
-        assert_eq!(bad.fallbacks, ["antinuke"]);
+        assert_eq!(bad.fallbacks, ["antinuke.enabled"]);
+    }
+
+    /// One bad value goes alone to its default: the rest of the section stays as saved.
+    #[test]
+    fn a_bad_value_does_not_switch_its_module_off() {
+        let c = GuildCfg::parse(&json!({
+            "antinuke": {"enabled": true, "limits": {"Ban": {"per_minute": "x", "per_hour": 10}}},
+            "automod": {"enabled": true, "anti_spam": "no", "filters": {"inactive_hours": 4_294_967_296_u64}},
+            "joinraid": {"enabled": true, "count": 5, "span_ms": 60_000, "active_ms": 600_000, "id_margin_ms": i64::MAX},
+        }));
+        assert!(c.antinuke.enabled && c.automod.enabled);
+        assert_eq!(c.joinraid.as_ref().unwrap().count, 5);
+        // Out of range: read as a missing value; the Overview lists it, so the owner gets no DM.
+        assert_eq!(c.joinraid.as_ref().unwrap().id_margin_ms, 0);
+        assert_eq!(c.antinuke.limit(NukeAction::Ban).unwrap().0.per_hour, 10);
+        assert_eq!(c.fallbacks, ["automod.anti_spam"]);
     }
 
     /// D70. The bot's own defaults (what an empty section means) sit inside every new range.

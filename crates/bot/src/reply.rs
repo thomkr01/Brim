@@ -943,7 +943,7 @@ pub async fn alert_owner(app: &App, gid: Id<GuildMarker>, what: &str, kind: LogK
 pub async fn fallback_alert(
     app: &App,
     gid: Id<GuildMarker>,
-    sections: &[&str],
+    sections: &[String],
     main_roles: &[Id<twilight_model::id::marker::RoleMarker>],
 ) {
     static LAST: Mutex<BTreeMap<u64, i64>> = Mutex::new(BTreeMap::new());
@@ -988,7 +988,10 @@ pub async fn fallback_alert(
     // Only to a channel @everyone cannot see: "Anti-nuke is off" helps a raider (R-h3 round 2, 4).
     // Without readable main roles the check sees only @everyone, so a members-only channel
     // would pass as private (R-h3 round 3, 1).
-    if sections.contains(&"lockdown") {
+    if sections
+        .iter()
+        .any(|s| s == "lockdown" || s.starts_with("lockdown.main_roles"))
+    {
         tracing::warn!(%gid, "settings-not-read log skipped: main roles unknown");
         return;
     }

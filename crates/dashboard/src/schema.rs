@@ -2088,6 +2088,31 @@ mod tests {
         assert!(bad.is_empty(), "{bad:#?}");
     }
 
+    /// Every number field has a lowest and a highest value, so no save path can store a number
+    /// that overflows or makes huge work where the bot uses it.
+    #[test]
+    fn every_number_field_has_a_range() {
+        let mut open = vec![];
+        for sec in schema() {
+            for fd in sec["fields"].as_array().into_iter().flatten() {
+                let number = matches!(fd["kind"].as_str(), Some("int" | "float" | "pct"));
+                if number
+                    && (fd["min"].is_null() || fd["max"].is_null() && fd["max_path"].is_null())
+                {
+                    open.push(format!(
+                        "{}.{}",
+                        fd["section"]
+                            .as_str()
+                            .or(sec["name"].as_str())
+                            .unwrap_or(""),
+                        fd["path"]
+                    ));
+                }
+            }
+        }
+        assert!(open.is_empty(), "{open:#?}");
+    }
+
     /// Values the form cannot make go to their default, with a line saying so (owner rule 2026-12-02).
     #[test]
     fn values_outside_the_form_go_to_their_default() {

@@ -344,7 +344,7 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
             steps: brim_antinuke::security::steps("sections_unread"),
         });
     }
-    // D70b: old zero values are left as they are, but the owner should see them.
+    // D70b: old values are left as they are (the bot reads them at their default), but the owner should see them.
     let old = brim_core::limits::stored_outside(&config);
     if !old.is_empty() {
         rows.push(Check {
@@ -352,7 +352,7 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
             severity: Severity::Warn,
             title: "Settings outside their range",
             detail: format!(
-                "Saved before the limits: {}. A 0 window or count switches that protection off; a value marked \"used as\" still works at that value.",
+                "Saved before the limits: {}. Brim uses the default for each until it is moved into range.",
                 old.join(", ")
             ),
             fix: Some(Fix {
