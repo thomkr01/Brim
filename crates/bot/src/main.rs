@@ -78,6 +78,8 @@ mod reports;
 #[cfg(test)]
 mod resume_tests;
 mod retention;
+#[cfg(test)]
+mod scale_tests;
 mod scheduler;
 mod settings;
 mod setup;

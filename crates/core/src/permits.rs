@@ -1027,33 +1027,44 @@ pub async fn resolve(
     user_id: UserId,
     bot: bool,
 ) -> anyhow::Result<Level> {
-    if user_id == bot_owner(pool, guild_id, owner_id).await? {
-        return Ok(Level::Owner);
-    }
-    if bot {
-        return Ok(custom(top_permit(pool, guild_id, user_id).await?));
-    }
-    let (eo,): (bool,) = sqlx::query_as(
-        "SELECT EXISTS(SELECT 1 FROM extra_owners WHERE guild_id=$1 AND user_id=$2)",
+    // One round trip: events ask this for most messages and joins.
+    type Row = (
+        i64,
+        bool,
+        bool,
+        Option<i32>,
+        Option<Vec<String>>,
+        Option<Vec<String>>,
+        Option<serde_json::Value>,
+    );
+    let (owner, eo, ta, rank, perms, whitelist, limits): Row = sqlx::query_as(
+        "SELECT COALESCE((SELECT user_id FROM rescue_owners WHERE server_id = $1), $3),
+                EXISTS (SELECT 1 FROM extra_owners WHERE guild_id = $1 AND user_id = $2),
+                EXISTS (SELECT 1 FROM trusted_admins WHERE guild_id = $1 AND user_id = $2),
+                p.rank, p.perms, p.whitelist, p.limits
+         FROM (SELECT 1) one LEFT JOIN LATERAL (
+           SELECT p.rank, p.perms, p.whitelist, p.limits FROM permits p
+           WHERE p.guild_id = $1
+             AND EXISTS (SELECT 1 FROM permit_members pm WHERE pm.permit_id = p.id AND pm.user_id = $2)
+             -- A quarantine strips the roles and the permit with them: it still does.
+             AND NOT EXISTS (SELECT 1 FROM quarantines q WHERE q.guild_id = $1 AND q.user_id = $2)
+           ORDER BY p.rank DESC, p.id LIMIT 1) p ON true",
     )
     .bind(guild_id)
     .bind(user_id)
+    .bind(owner_id)
     .fetch_one(pool)
     .await?;
-    if eo {
-        return Ok(Level::ExtraOwner);
-    }
-    let (ta,): (bool,) = sqlx::query_as(
-        "SELECT EXISTS(SELECT 1 FROM trusted_admins WHERE guild_id=$1 AND user_id=$2)",
-    )
-    .bind(guild_id)
-    .bind(user_id)
-    .fetch_one(pool)
-    .await?;
-    if ta {
-        return Ok(Level::TrustedAdmin);
-    }
-    Ok(custom(top_permit(pool, guild_id, user_id).await?))
+    let permit = || Some((rank?, perms?, whitelist?, limits?));
+    Ok(if user_id == owner {
+        Level::Owner
+    } else if !bot && eo {
+        Level::ExtraOwner
+    } else if !bot && ta {
+        Level::TrustedAdmin
+    } else {
+        custom(permit())
+    })
 }
 
 /// Every user [`resolve`] gives a level above `None` (bot accounts aside), read in one query: the
