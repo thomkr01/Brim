@@ -265,6 +265,8 @@ pub struct App {
     pub bot_owner: Option<Id<UserMarker>>,
     cfgs: RwLock<CfgCache>,
     pub logger: Mutex<Logger>,
+    /// Logs waiting for their channel's post under way (`events::post_gathered`).
+    pub log_posts: crate::events::LogPosts,
     /// Whether @everyone can read a log channel of a server, and when that was checked.
     pub log_public: Mutex<HashMap<LogChannel, (bool, std::time::Instant)>>,
     /// A log author's or executor's roles for the role ignore list, and when they were read.
@@ -427,6 +429,7 @@ impl App {
             bot_owner: None,
             cfgs: Default::default(),
             logger: Mutex::new(Logger::new(me)),
+            log_posts: Default::default(),
             log_public: Default::default(),
             log_roles: Default::default(),
             antinuke: Mutex::new(AntiNuke::new(HashMap::new())),

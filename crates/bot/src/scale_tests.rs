@@ -194,60 +194,50 @@ fn per_message_and_per_join_cost() {
     });
 }
 
+/// A wave of joins with Discord's real limits: 50 requests a second for the bot, 5 posts per 5
+/// seconds per channel. How long until every join is in the log channel.
 #[test]
 #[ignore]
-fn join_burst_requests() {
+fn join_wave_log() {
     rt().block_on(async {
-        let Some(t) = T::new(994).await else { return };
+        let Some(t) = T::with_limiter(994, true).await else { return };
         t.server_config(0, t.owner(), cfg()).await;
         seed(&t);
         const R: u64 = 500;
         t.set(|m| {
-            m.delay_ms = 20;
+            m.delay_ms = 50;
+            m.post_limit = Some(Default::default());
             for c in [2011u64, 2012, 2010, 2009] {
                 m.text_channels.insert(c, (t.g(0).get(), false));
             }
             for i in 0..R {
-                m.members
-                    .insert((t.g(0).get(), t.base + 300_000 + i), vec![]);
+                m.members.insert((t.g(0).get(), t.base + 300_000 + i), vec![]);
             }
         });
         reset(&t).await;
         let start = Instant::now();
         for i in 0..R {
-            tokio::spawn(events::handle(
-                t.app.clone(),
-                join(&t, t.base + 300_000 + i),
-                Default::default(),
-            ));
+            tokio::spawn(events::handle(t.app.clone(), join(&t, t.base + 300_000 + i), Default::default()));
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        tokio::time::sleep(Duration::from_secs(20)).await;
-        let log = t.mock.lock().unwrap().log.clone();
-        let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
-        for l in &log {
-            let k: String = l.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
-            *kinds
-                .entry(k.chars().filter(|c| !c.is_ascii_digit()).collect())
-                .or_default() += 1;
+        let arrived = start.elapsed();
+        let logged = || {
+            let m = t.mock.lock().unwrap();
+            m.log.iter().filter(|l| l.starts_with("POST /channels/2010/messages")).map(|l| l.matches("Member Join").count()).sum::<usize>()
+        };
+        while (logged() as u64) < R && start.elapsed() < Duration::from_secs(900) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let mut full: std::collections::BTreeMap<String, usize> = Default::default();
-        for l in &log {
-            *full
-                .entry(l.split_whitespace().take(2).collect::<Vec<_>>().join(" "))
-                .or_default() += 1;
+        let done = start.elapsed();
+        let (n, st) = (logged(), stmts(&t).await);
+        {
+            let m = t.mock.lock().unwrap();
+            let posts = m.log.iter().filter(|l| l.starts_with("POST /channels/2010/messages")).count();
+            eprintln!(
+                "JOIN WAVE {R} joins in {arrived:?}: all {} in the log after {:?}; {posts} log posts; {} answers 429; {} Discord requests; DB statements {}",
+                n, arrived.max(done), m.too_many, m.log.len(), st
+            );
         }
-        let mut v: Vec<_> = full.into_iter().filter(|x| x.1 > 3).collect();
-        v.sort_by_key(|x| std::cmp::Reverse(x.1));
-        eprintln!(
-            "JOIN BURST {R} joins over {:?}: Discord requests {} DB statements {}",
-            start.elapsed(),
-            log.len(),
-            stmts(&t).await
-        );
-        eprintln!("burst requests by kind: {kinds:?}");
-        eprintln!("burst top targets: {v:?}");
-        top(&t, "burst of joins").await;
         t.cleanup().await;
     });
 }
@@ -305,4 +295,49 @@ fn normal_work_and_a_restore_share_discords_limit() {
             peak(&at)
         );
     });
+}
+
+/// Logs that arrive while a post to their channel is under way go together, up to 10 a post,
+/// and every log still gets out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn logs_that_wait_go_together() {
+    let Some(t) = T::new(996).await else { return };
+    t.server_config(0, t.owner(), json!({"logging": {"fallback": "2010"}}))
+        .await;
+    seed(&t);
+    t.set(|m| {
+        m.delay_ms = 50;
+        m.text_channels.insert(2010, (t.g(0).get(), false));
+    });
+    let tasks: Vec<_> = (0..23)
+        .map(|i| {
+            let app = t.app.clone();
+            let g = t.g(0).get();
+            tokio::spawn(async move {
+                let log = brim_logging::Log::new(&format!("Test {i}"), 0);
+                events::send_log(&app, g, brim_logging::LogKind::Member, log).await
+            })
+        })
+        .collect();
+    for task in tasks {
+        task.await.unwrap().unwrap();
+    }
+    let posts: Vec<String> = t
+        .mock
+        .lock()
+        .unwrap()
+        .log
+        .iter()
+        .filter(|l| l.starts_with("POST /channels/2010/messages"))
+        .cloned()
+        .collect();
+    let logs: usize = posts.iter().map(|l| l.matches("Test ").count()).sum();
+    assert_eq!(logs, 23, "every log is posted once");
+    assert!(
+        posts.len() >= 3 && posts.len() < 23,
+        "{} posts for 23 logs",
+        posts.len()
+    );
+    assert!(posts.iter().all(|l| l.matches("Test ").count() <= 10));
+    t.cleanup().await;
 }

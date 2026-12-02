@@ -311,6 +311,9 @@ async fn send_with(
             "not logging to {channel}: @everyone can read it, pick a private log channel"
         );
     }
+    if pings.is_empty() && rows.is_empty() && files.is_empty() {
+        return post_gathered(app, channel, embed.clone()).await;
+    }
     Ok(app
         .http
         .create_message(channel)
@@ -323,6 +326,124 @@ async fn send_with(
         .model()
         .await?
         .id)
+}
+
+/// Logs waiting for a channel's post under way, with where each one learns its message.
+pub type LogPosts = std::sync::Mutex<
+    std::collections::HashMap<
+        Id<ChannelMarker>,
+        Vec<(
+            Embed,
+            tokio::sync::oneshot::Sender<Result<Id<MessageMarker>, String>>,
+        )>,
+    >,
+>;
+
+/// Discord allows 10 embeds and 6,000 characters in one message.
+const GATHER_MAX: usize = 10;
+const GATHER_CHARS: usize = 6000;
+
+/// Posts `embed` in `channel`. While a post to the channel is under way, the logs that come in
+/// wait and go together in the next post (up to 10): Discord allows about 5 posts in 5 seconds
+/// per channel, so a wave of joins or bans would otherwise fall minutes behind. A quiet channel
+/// gets each log at once, as before.
+async fn post_gathered(
+    app: &App,
+    channel: Id<ChannelMarker>,
+    embed: Embed,
+) -> Result<Id<MessageMarker>> {
+    let rx = {
+        let mut q = app.log_posts.lock().unwrap();
+        match q.get_mut(&channel) {
+            Some(waiting) => {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                waiting.push((embed.clone(), tx));
+                Some(rx)
+            }
+            None => {
+                q.insert(channel, Vec::new());
+                None
+            }
+        }
+    };
+    if let Some(rx) = rx {
+        return match rx.await {
+            Ok(r) => r.map_err(anyhow::Error::msg),
+            // The posting task stopped before this log: it goes alone.
+            Err(_) => post_embeds(app, channel, std::slice::from_ref(&embed)).await,
+        };
+    }
+    // This task posts for the channel until nobody waits. The guard frees the channel even when
+    // the task stops early; the logs still waiting then go alone.
+    struct Free<'a>(&'a App, Id<ChannelMarker>);
+    impl Drop for Free<'_> {
+        fn drop(&mut self) {
+            self.0.log_posts.lock().unwrap().remove(&self.1);
+        }
+    }
+    let _free = Free(app, channel);
+    let own = post_embeds(app, channel, std::slice::from_ref(&embed)).await;
+    loop {
+        let batch = {
+            let mut q = app.log_posts.lock().unwrap();
+            let Some(waiting) = q.get_mut(&channel).filter(|w| !w.is_empty()) else {
+                break;
+            };
+            let (mut n, mut chars) = (0, 0);
+            while n < waiting.len().min(GATHER_MAX) {
+                let c = embed_chars(&waiting[n].0);
+                if n > 0 && chars + c > GATHER_CHARS {
+                    break;
+                }
+                (n, chars) = (n + 1, chars + c);
+            }
+            waiting.drain(..n).collect::<Vec<_>>()
+        };
+        let embeds: Vec<Embed> = batch.iter().map(|w| w.0.clone()).collect();
+        match post_embeds(app, channel, &embeds).await {
+            Ok(id) => batch.into_iter().for_each(|(_, tx)| drop(tx.send(Ok(id)))),
+            // One bad log must not lose the others: each goes alone.
+            Err(_) if batch.len() > 1 => {
+                for (e, tx) in batch {
+                    let r = post_embeds(app, channel, std::slice::from_ref(&e)).await;
+                    drop(tx.send(r.map_err(|e| format!("{e:#}"))));
+                }
+            }
+            Err(e) => batch
+                .into_iter()
+                .for_each(|(_, tx)| drop(tx.send(Err(format!("{e:#}"))))),
+        }
+    }
+    own
+}
+
+async fn post_embeds(
+    app: &App,
+    channel: Id<ChannelMarker>,
+    embeds: &[Embed],
+) -> Result<Id<MessageMarker>> {
+    Ok(app
+        .http
+        .create_message(channel)
+        .embeds(embeds)
+        .allowed_mentions(Some(&AllowedMentions::default()))
+        .await?
+        .model()
+        .await?
+        .id)
+}
+
+/// The characters Discord counts toward a message's 6,000.
+fn embed_chars(e: &Embed) -> usize {
+    let n = |s: &Option<String>| s.as_deref().map_or(0, |s| s.chars().count());
+    n(&e.title)
+        + n(&e.description)
+        + e.footer.as_ref().map_or(0, |f| f.text.chars().count())
+        + e.author.as_ref().map_or(0, |a| a.name.chars().count())
+        + e.fields
+            .iter()
+            .map(|f| f.name.chars().count() + f.value.chars().count())
+            .sum::<usize>()
 }
 
 /// Sends a log a purge held back, when the purge failed before its own entry.

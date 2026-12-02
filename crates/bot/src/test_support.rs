@@ -100,6 +100,11 @@ pub(crate) struct Mock {
     pub(crate) max_inflight: usize,
     /// When each request came in.
     pub(crate) at: Vec<std::time::Instant>,
+    /// Message posts get Discord's limit of 5 per 5 seconds per channel (with `delay_ms`):
+    /// channel -> (window start, posts in it).
+    pub(crate) post_limit: Option<HashMap<u64, (std::time::Instant, u32)>>,
+    /// Answers with 429.
+    pub(crate) too_many: usize,
 }
 
 fn decode(s: &str) -> String {
@@ -547,10 +552,47 @@ async fn answer(mut s: TcpStream, mock: Arc<StdMutex<Mock>>) {
         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
     }
     mock.lock().unwrap().inflight -= 1;
+    let post = (method == "POST")
+        .then(|| {
+            target
+                .strip_prefix("/channels/")?
+                .strip_suffix("/messages")?
+                .parse::<u64>()
+                .ok()
+        })
+        .flatten();
+    let channel_limit = post.and_then(|c| {
+        let mut m = mock.lock().unwrap();
+        let now = std::time::Instant::now();
+        let w = m.post_limit.as_mut()?.entry(c).or_insert((now, 0));
+        if now.duration_since(w.0) >= std::time::Duration::from_secs(5) {
+            *w = (now, 0);
+        }
+        w.1 += 1;
+        let reset = 5.0 - now.duration_since(w.0).as_secs_f64();
+        Some((w.1, reset))
+    });
+    if let Some((_, reset)) = channel_limit.filter(|(n, _)| *n > 5) {
+        mock.lock().unwrap().too_many += 1;
+        let out = format!(
+            r#"{{"message":"You are being rate limited.","retry_after":{reset:.3},"global":false}}"#
+        );
+        let resp = format!(
+            "HTTP/1.1 429 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-RateLimit-Bucket: post\r\nX-RateLimit-Limit: 5\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset-After: {reset:.3}\r\nRetry-After: {}\r\nX-RateLimit-Scope: user\r\nConnection: close\r\n\r\n{out}",
+            out.len(),
+            reset.ceil() as u64
+        );
+        let _ = s.write_all(resp.as_bytes()).await;
+        return;
+    }
     let (status, out) = route(&mut mock.lock().unwrap(), method, target, reason, &body);
     // Load tests: one large bucket, so only the bot-wide limit of 50 a second binds.
-    let limits = match delay {
-        0 => "",
+    let posts = channel_limit.map(|(n, reset)| {
+        format!("X-RateLimit-Bucket: post\r\nX-RateLimit-Limit: 5\r\nX-RateLimit-Remaining: {}\r\nX-RateLimit-Reset-After: {reset:.3}\r\n", 5 - n)
+    });
+    let limits = match (delay, &posts) {
+        (0, _) => "",
+        (_, Some(p)) => p.as_str(),
         _ => "X-RateLimit-Bucket: load\r\nX-RateLimit-Limit: 10000\r\nX-RateLimit-Remaining: 9999\r\nX-RateLimit-Reset-After: 1\r\n",
     };
     let resp = format!(
