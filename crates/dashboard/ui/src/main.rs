@@ -327,6 +327,23 @@ fn page_pose(p: &str) -> Option<Brim> {
 }
 
 /// The sidebar page a page belongs to: a tab page (Raid Log, Join Gate Log ...) counts as its first tab.
+/// A settings section as the sidebar and the page titles name it: the module for its first page
+/// ("Auto Mod"), "Module · Page" for another, the page title for a page outside the modules.
+pub(crate) fn section_name(section: &str) -> Option<String> {
+    for (group, items) in NAV {
+        if modules::slug(group) == section {
+            return Some(group.to_string());
+        }
+        if let Some(i) = items.iter().position(|(k, _)| *k == section) {
+            if modules::GENERAL_GROUPS.contains(group) {
+                return Some(items[i].1.to_string());
+            }
+            return Some(if i == 0 { group.to_string() } else { format!("{group} · {}", items[i].1) });
+        }
+    }
+    TOP.iter().find(|(k, _)| *k == section).map(|(_, t)| t.to_string())
+}
+
 fn nav_key(p: &str) -> &str {
     match p {
         "raid_log" => "joinraid",

@@ -30,6 +30,8 @@ pub fn ImportPanel(
     let shown = Memo::new(move |prev: Option<&Option<Value>>| preview.get().or(prev.cloned().flatten()));
     // Counts the previews asked for, so a slow answer to an earlier switch cannot fill a later one.
     let seq = StoredValue::new(0u32);
+    // True from a switch until its preview arrives: Import waits, so it never applies more than the diff shows.
+    let wait = RwSignal::new(false);
     let ask = move |apply: bool| {
         let (g, cfg, secs, v) = (guild.get_value(), file.get_untracked(), chosen.get_untracked(), version.get_untracked());
         async move {
@@ -38,14 +40,17 @@ pub fn ImportPanel(
     };
     // Nothing chosen is nothing to ask the server.
     let refresh = move || {
-        if chosen.with_untracked(Vec::is_empty) {
-            return preview.set(Some(json!({"diff": [], "cleared": []})));
-        }
         seq.update_value(|n| *n += 1);
         let mine = seq.get_value();
+        if chosen.with_untracked(Vec::is_empty) {
+            wait.set(false);
+            return preview.set(Some(json!({"diff": [], "cleared": []})));
+        }
+        wait.set(true);
         run_resumable(move || ask(false), msg, need, move |p| {
             if !seq.is_disposed() && seq.get_value() == mine {
-                preview.set(Some(p))
+                preview.set(Some(p));
+                wait.set(false);
             }
         });
     };
@@ -90,7 +95,7 @@ pub fn ImportPanel(
             if version.is_disposed() {
                 return;
             }
-            let mut m: Vec<(String, String)> = names.iter().map(|n| (n.clone(), crate::histdiff::section_title(&schema, n))).collect();
+            let mut m: Vec<(String, String)> = names.iter().map(|n| (n.clone(), crate::section_name(n).unwrap_or_else(|| crate::histdiff::section_title(&schema, n)))).collect();
             m.sort_by(|a, b| a.1.cmp(&b.1));
             chosen.set(names);
             mods.set(m);
@@ -110,6 +115,11 @@ pub fn ImportPanel(
     let all = move |on: bool| {
         chosen.set(if on { mods.get_untracked().into_iter().map(|m| m.0).collect() } else { vec![] });
         refresh();
+    };
+    // A preview still on its way must not open the box again.
+    let abort = move || {
+        seq.update_value(|n| *n += 1);
+        preview.set(None);
     };
     let apply = move |_| {
         preview.set(None);
@@ -135,6 +145,7 @@ pub fn ImportPanel(
             let cleared = csv(&p["cleared"]);
             let lines = changes.iter().map(|c| format!("{}: {}", c["path"].as_str().unwrap_or(""), if c["new"].is_null() { "removed".into() } else { c["new"].to_string() })).collect::<Vec<_>>().join("\n");
             let empty = changes.is_empty();
+            let none_chosen = chosen.with(Vec::is_empty);
             let list = only.get_value().is_none().then(|| view! {
                 <div class="row"><button class="ghost" on:click=move |_| all(true)>"All on"</button><button class="ghost" on:click=move |_| all(false)>"All off"</button></div>
                 <For each=move || mods.get() key=|m| m.0.clone() let:m>{
@@ -144,12 +155,12 @@ pub fn ImportPanel(
                         <input type="checkbox" class="sw" aria-label=m.1.clone() prop:checked=move || chosen.with(|c| c.contains(&n1)) on:change=move |e| switch(n2.clone(), event_target_checked(&e)) /></div> }
                 }</For>
             });
-            view! { <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Import settings" on:keydown=move |e| dialog_keys(&e, || preview.set(None))><div class="card">
+            view! { <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Import settings" on:keydown=move |e| dialog_keys(&e, abort)><div class="card">
                 <b>"Import settings"</b>
                 {list}
-                {if empty { view! { <p class="muted">"This file changes nothing on this server."</p> }.into_any() } else { view! { <p>{format!("{} changes:", changes.len())}</p><pre>{lines}</pre> }.into_any() }}
+                {if none_chosen { view! { <p class="muted">"Nothing is chosen."</p> }.into_any() } else if empty { view! { <p class="muted">"This file changes nothing on this server."</p> }.into_any() } else { view! { <p>{if changes.len() == 1 { "1 change:".to_string() } else { format!("{} changes:", changes.len()) }}</p><pre>{lines}</pre> }.into_any() }}
                 {(!cleared.is_empty()).then(|| view! { <p class="info">{format!("Ids from the other server are cleared; set these again after the import: {cleared}")}</p> })}
-                <div class="row"><button class="ghost" on:click=move |_| preview.set(None)>"Abort"</button><button disabled=empty on:click=apply>"Import"</button></div>
+                <div class="row"><button class="ghost" on:click=move |_| abort()>"Abort"</button><button disabled=move || empty || wait.get() on:click=apply>"Import"</button></div>
             </div></div> }
         })}</Fade>
         <Toast msg />
