@@ -127,7 +127,12 @@ pub fn ImportPanel(
         run_change_resumable(move || ask(true), msg, need, move |v| {
             done.run(());
             let cleared = csv(&v["cleared"]);
-            msg.done(if cleared.is_empty() { "Imported!".to_string() } else { format!("Imported! Set these again, their ids were cleared: {cleared}") });
+            let fixed = v["fixed"].as_array().map_or(0, Vec::len);
+            let mut text = if cleared.is_empty() { "Imported!".to_string() } else { format!("Imported! Set these again, their ids were cleared: {cleared}") };
+            if fixed > 0 {
+                text.push_str(&format!(" {fixed} values were not allowed and are set to their default."));
+            }
+            msg.done(text);
         });
     };
     let picker = NodeRef::<leptos::html::Input>::new();
@@ -143,6 +148,7 @@ pub fn ImportPanel(
             focus_on_open(r);
             let changes = p["diff"].as_array().cloned().unwrap_or_default();
             let cleared = csv(&p["cleared"]);
+            let fixed = p["fixed"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default();
             let lines = changes.iter().map(|c| format!("{}: {}", c["path"].as_str().unwrap_or(""), if c["new"].is_null() { "removed".into() } else { c["new"].to_string() })).collect::<Vec<_>>().join("\n");
             let empty = changes.is_empty();
             let none_chosen = chosen.with(Vec::is_empty);
@@ -159,6 +165,7 @@ pub fn ImportPanel(
                 <b>"Import settings"</b>
                 {list}
                 {if none_chosen { view! { <p class="muted">"Nothing is chosen."</p> }.into_any() } else if empty { view! { <p class="muted">"This file changes nothing on this server."</p> }.into_any() } else { view! { <p>{if changes.len() == 1 { "1 change:".to_string() } else { format!("{} changes:", changes.len()) }}</p><pre>{lines}</pre> }.into_any() }}
+                {(!fixed.is_empty()).then(|| view! { <p class="info">"These values are not allowed, so they are set to their default:"</p><pre>{fixed}</pre> })}
                 {(!cleared.is_empty()).then(|| view! { <p class="info">{format!("Ids from the other server are cleared; set these again after the import: {cleared}")}</p> })}
                 <div class="row"><button class="ghost" on:click=move |_| abort()>"Abort"</button><button disabled=move || empty || wait.get() on:click=apply>"Import"</button></div>
             </div></div> }

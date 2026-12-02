@@ -761,7 +761,7 @@ pub async fn put_section(
     State(st): State<AppState>,
     s: Sess,
     Path((guild, section)): Path<(i64, String)>,
-    Json(b): Json<Put>,
+    Json(mut b): Json<Put>,
 ) -> Res {
     if !access::SECTIONS.contains(&section.as_str()) {
         return Err(ApiError::NotFound);
@@ -778,6 +778,8 @@ pub async fn put_section(
     if cur != b.expected_version {
         return Err(ApiError::Conflict(cur));
     }
+    // A value the form could not have made (a raw JSON edit) goes to its default and is reported.
+    let fixed = crate::schema::fix_values(&section, &mut b.value, &config[&section]);
     validate(&section, &b.value, &config[&section])?;
     if section == "commands" {
         commands_known(&st, &b.value, &config["commands"]).await?;
@@ -897,10 +899,14 @@ pub async fn put_section(
         guild,
         &config,
         Some(version),
-        &format!("changed `{section}`"),
+        &if fixed.is_empty() {
+            format!("changed `{section}`")
+        } else {
+            format!("changed `{section}`; {} values not allowed were set to their default", fixed.len())
+        },
     )
     .await;
-    Ok(Json(json!({"version": version})))
+    Ok(Json(json!({"version": version, "fixed": fixed})))
 }
 
 fn config_was_on(v: &Value) -> bool {
@@ -1412,11 +1418,11 @@ fn import_config(
     file: &Value,
     now: &Value,
     chosen: Option<&[String]>,
-) -> Result<(Value, Vec<String>), ApiError> {
+) -> Result<(Value, Vec<String>, Vec<String>), ApiError> {
     let file = file
         .as_object()
         .ok_or_else(|| ApiError::BadRequest("this is not a Brim settings export".into()))?;
-    let (mut new, mut cleared) = (now.clone(), vec![]);
+    let (mut new, mut cleared, mut fixed) = (now.clone(), vec![], vec![]);
     for (k, v) in file {
         // Removed sections (the old Channel Setup, Ban Sync); exports made before still carry them.
         if k == "channel_profiles" || k == "ban_sync" {
@@ -1461,12 +1467,14 @@ fn import_config(
                     cleared.push("logging.custom (log types without a channel removed)".into());
                 }
             }
+            // A value the form could not have made goes to its default, and the preview says so.
+            fixed.extend(crate::schema::fix_values(k, &mut v, &now[k]));
             validate(k, &v, &now[k])?;
             limits::check(k, &v, &now[k]).map_err(ApiError::BadRequest)?;
         }
         new[k] = v;
     }
-    Ok((new, cleared))
+    Ok((new, cleared, fixed))
 }
 
 /// Level and step-up an import needs: the bar of every section it changes, Admin + step-up for permits.
@@ -1502,7 +1510,7 @@ pub async fn import(
     let (_, mut now) = store::current(&st.db, guild).await?;
     let mut tx = st.db.begin().await?;
     now["permits"] = store::read_permits(&mut tx, guild).await?;
-    let (mut new, cleared) = import_config(&b.config, &now, b.sections.as_deref())?;
+    let (mut new, cleared, fixed) = import_config(&b.config, &now, b.sections.as_deref())?;
     if new["tickets"].is_object() {
         // Only the bot sets it (see put_section).
         new["tickets"]["public_channel_id"] = now["tickets"]["public_channel_id"].clone();
@@ -1513,7 +1521,7 @@ pub async fn import(
     web_mode_ok(&new, &now)?;
     if !b.apply {
         return Ok(Json(
-            json!({"diff": diff::diff(&now, &new), "cleared": cleared}),
+            json!({"diff": diff::diff(&now, &new), "cleared": cleared, "fixed": fixed}),
         ));
     }
     if new["permits"] != now["permits"] {
@@ -1529,10 +1537,14 @@ pub async fn import(
         guild,
         &new,
         Some(version),
-        "imported settings from another server",
+        &if fixed.is_empty() {
+            "imported settings from another server".to_string()
+        } else {
+            format!("imported settings from another server; {} values not allowed were set to their default", fixed.len())
+        },
     )
     .await;
-    Ok(Json(json!({"version": version, "cleared": cleared})))
+    Ok(Json(json!({"version": version, "cleared": cleared, "fixed": fixed})))
 }
 
 /// A Commands page save: settings only for commands the bot has, and an alias only when it is
@@ -1875,33 +1887,41 @@ mod logging_validate_tests {
     }
 
     #[test]
-    fn imports_refuse_new_numbers_outside_their_range() {
+    fn imports_put_new_numbers_outside_their_range_at_default() {
         let nuke = |n: i64| json!({"antinuke": {"limits": {"Ban": {"heat": n}}}});
-        assert!(import_config(&nuke(100), &json!({}), None).is_ok());
-        assert!(import_config(&nuke(0), &json!({}), None).is_err());
+        let (new, _, said) = import_config(&nuke(100), &json!({}), None).unwrap();
+        assert_eq!((new["antinuke"]["limits"]["Ban"]["heat"].clone(), said.len()), (json!(100), 0));
+        let (new, _, said) = import_config(&nuke(0), &json!({}), None).unwrap();
+        assert_ne!(new["antinuke"]["limits"]["Ban"]["heat"], json!(0));
+        assert_eq!(said.len(), 1);
         // An old 0 already saved here may come back unchanged.
-        assert!(import_config(&nuke(0), &nuke(0), None).is_ok());
+        let (new, _, said) = import_config(&nuke(0), &nuke(0), None).unwrap();
+        assert_eq!((new["antinuke"]["limits"]["Ban"]["heat"].clone(), said.len()), (json!(0), 0));
+        // The range check stays as the backstop for a number the form has no field for.
         let age = json!({"joingate": {"min_age_override_ms": 4_999}});
-        assert!(import_config(&age, &json!({}), None).is_err());
+        let r = import_config(&age, &json!({}), None);
+        assert!(r.is_err() || !r.unwrap().2.is_empty());
         // Exports from before the Channel Setup rebuild still import; the old section is dropped.
         let old = json!({"channel_profiles": {"profiles": []}, "automod": {}});
-        let (new, _) = import_config(&old, &json!({}), None).unwrap();
+        let (new, _, _) = import_config(&old, &json!({}), None).unwrap();
         assert!(new.get("channel_profiles").is_none());
         let old = json!({"ban_sync": {"enabled": true, "receive": "ban"}, "automod": {}});
-        let (new, _) = import_config(&old, &json!({}), None).unwrap();
+        let (new, _, _) = import_config(&old, &json!({}), None).unwrap();
         assert!(new.get("ban_sync").is_none());
     }
 
     #[test]
     fn import_never_turns_raider_list_on() {
         let file = json!({"raider_list": {"enabled": true, "action": "kick"}});
-        let (new, _) = import_config(&file, &json!({}), None).unwrap();
+        let (new, _, _) = import_config(&file, &json!({}), None).unwrap();
         assert_eq!(
             new["raider_list"],
             json!({"enabled": false, "action": "kick"})
         );
         let bad = json!({"raider_list": {"categories": ["nuke", "bad"]}});
-        assert!(import_config(&bad, &json!({}), None).is_err());
+        let (new, _, said) = import_config(&bad, &json!({}), None).unwrap();
+        assert_eq!(said.len(), 1);
+        assert!(!new["raider_list"]["categories"].to_string().contains("bad"));
         assert_eq!(import_bar(&new, &json!({})), (Level::Owner, true));
     }
 
@@ -1973,7 +1993,7 @@ mod logging_validate_tests {
             "permits": {"eo": [us], "ta": [us], "custom": [{"name": "Mod", "rank": 2, "perms": ["ban"], "roles": [ro]}]},
         });
         let now = json!({"tickets": {"enabled": false}, "permits": {"eo": ["5"], "ta": [], "custom": []}});
-        let (new, cleared) = import_config(&file, &now, None).unwrap();
+        let (new, cleared, _) = import_config(&file, &now, None).unwrap();
         assert_eq!(new["automod"], file["automod"]);
         assert_eq!(
             new["logging"],
@@ -2004,7 +2024,7 @@ mod logging_validate_tests {
         }
         assert!(!cleared.iter().any(|p| p.starts_with("permits.eo")));
         // Importing the result again changes nothing and clears nothing.
-        let (again, cleared) = import_config(&new, &new, None).unwrap();
+        let (again, cleared, _) = import_config(&new, &new, None).unwrap();
         assert_eq!((again, cleared.len()), (new, 0));
     }
 
@@ -2040,7 +2060,7 @@ mod logging_validate_tests {
     fn import_needs_the_bar_of_every_changed_section() {
         let now = json!({"permits": {"eo": [], "ta": [], "custom": []}});
         let bar = |file| {
-            let (new, _) = import_config(&file, &now, None).unwrap();
+            let (new, _, _) = import_config(&file, &now, None).unwrap();
             import_bar(&new, &now)
         };
         assert_eq!(
@@ -2092,7 +2112,7 @@ mod logging_validate_tests {
         let file = json!({"automod": {"enabled": true}, "antinuke": {"enabled": true}});
         let bar = |c: &[&str]| {
             let c: Vec<String> = c.iter().map(|s| s.to_string()).collect();
-            let (new, _) = import_config(&file, &now, Some(&c)).unwrap();
+            let (new, _, _) = import_config(&file, &now, Some(&c)).unwrap();
             import_bar(&new, &now)
         };
         assert_eq!(bar(&["automod"]), (Level::Editor, false));
@@ -2105,7 +2125,7 @@ mod logging_validate_tests {
         let now = json!({"automod": {"enabled": false}, "misc": {}, "permits": {"eo": [], "ta": [], "custom": []}});
         let whole = json!({"automod": {"enabled": true}, "misc": {"x": 1},
             "permits": {"custom": [{"name": "Mod", "perms": []}]}});
-        let (new, _) = import_config(&whole, &now, Some(&["automod".to_string()])).unwrap();
+        let (new, _, _) = import_config(&whole, &now, Some(&["automod".to_string()])).unwrap();
         assert_eq!(new["automod"]["enabled"], true);
         assert_eq!(new["misc"], now["misc"]);
         assert_eq!(new["permits"], now["permits"]);
@@ -2121,8 +2141,6 @@ mod logging_validate_tests {
             json!([1]),
             json!({"nope": {}}),
             json!({"automod": 5}),
-            json!({"automod": {"heat": {"max": 0}}}),
-            json!({"tickets": {"enabled": "yes"}}),
         ] {
             assert!(
                 matches!(import_config(&file, &now, None), Err(ApiError::BadRequest(_))),

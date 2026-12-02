@@ -1574,6 +1574,7 @@ pub fn Section(
         </div> }
     });
     let saving = RwSignal::new(false);
+    let reload_save = reload.clone();
     let do_save = move |_: ()| {
         // A second click while a save runs would send the same version again and get a conflict.
         if saving.get_untracked() {
@@ -1599,10 +1600,12 @@ pub fn Section(
                     .then_some(c.action?.1)
             });
         let act = act.clone();
+        let reload = reload_save.clone();
         run_change(
             async move {
                 let r = async {
                     let mut last = json!({"version": version.get_untracked()});
+                    let mut fixed: Vec<Value> = vec![];
                     for s in names
                         .iter()
                         .filter(|s| cur[s.as_str()] != before[s.as_str()])
@@ -1614,8 +1617,10 @@ pub fn Section(
                         // Only a stored section counts as saved: a refused or 2FA-held one keeps the
                         // Save bar, and a later section builds on the version this one made.
                         version.try_set(last["version"].as_i64().unwrap_or(0));
+                        fixed.extend(last["fixed"].as_array().cloned().unwrap_or_default());
                         orig.try_update(|o| o[s.as_str()] = cur[s.as_str()].clone());
                     }
+                    last["fixed"] = json!(fixed);
                     Ok(last)
                 }
                 .await;
@@ -1626,7 +1631,14 @@ pub fn Section(
             need,
             move |v| {
                 version.set(v["version"].as_i64().unwrap_or(0));
-                msg.done("Saved!");
+                // The server put values the form cannot make at their default: show what is saved now.
+                match v["fixed"].as_array().filter(|a| !a.is_empty()) {
+                    Some(f) => {
+                        msg.err(format!("Saved, but some values were not allowed and are set to their default: {}", f.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")));
+                        reload(version.get_untracked());
+                    }
+                    None => msg.done("Saved!"),
+                }
                 if let Some(c) = on_save {
                     c.run(())
                 }

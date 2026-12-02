@@ -1772,6 +1772,69 @@ fn bool_help(sec: &str, path: &str, card: &str) -> Option<String> {
     }.into())
 }
 
+/// Puts every value of the section `doc` that the form could not have made at its default: a number
+/// out of range or not a number, a switch that is no switch, a choice that is not one of the options.
+/// Returns what it did, one short line per value. The limits are the form's own (`schema()`); a field
+/// without a limit is only checked for its type. Without a default the value is dropped (the bot
+/// then uses its own default). A value equal to the stored one (`old`) stays: it was saved before the
+/// limits and the bot reads it inside them.
+pub fn fix_values(section: &str, doc: &mut Value, old: &Value) -> Vec<String> {
+    static SCHEMA: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
+    let mut done = vec![];
+    for sec in SCHEMA.get_or_init(schema) {
+        for fd in sec["fields"].as_array().into_iter().flatten() {
+            if fd["section"].as_str().or(sec["name"].as_str()) != Some(section) {
+                continue;
+            }
+            let Some(path) = fd["path"].as_str() else { continue };
+            let ptr = format!("/{}", path.replace('.', "/"));
+            let Some(at) = doc.pointer(&ptr).filter(|v| !v.is_null()) else { continue };
+            if old.pointer(&ptr) == Some(at) {
+                continue;
+            }
+            // A heat weight may reach the section's own max heat.
+            let max = fd["max_path"]
+                .as_str()
+                .and_then(|m| doc.pointer(&format!("/{}", m.replace('.', "/")))?.as_f64())
+                .or(fd["max"].as_f64());
+            let min = fd["min"].as_f64();
+            let ok = match fd["kind"].as_str().unwrap_or_default() {
+                "int" => (at.is_i64() || at.is_u64()) && at.as_f64().is_some_and(|n| min.is_none_or(|m| n >= m) && max.is_none_or(|m| n <= m)),
+                "pct" => at.as_f64().is_some_and(|n| n.is_finite() && min.is_none_or(|m| n >= m) && max.is_none_or(|m| n <= m)),
+                "float" => at.as_f64().is_some_and(|n| n.is_finite() && min.is_none_or(|m| n >= m) && max.is_none_or(|m| n <= m)),
+                "bool" => at.is_boolean(),
+                "text" => at.is_string(),
+                "choice" => at.as_str().is_some_and(|x| fd["options"].as_array().is_some_and(|o| o.iter().any(|y| y == x))),
+                "multi" => at.as_array().is_some_and(|a| {
+                    a.iter().all(|x| x.as_str().is_some_and(|x| fd["options"].as_array().is_some_and(|o| o.iter().any(|y| y == x))))
+                }),
+                _ => true,
+            };
+            if ok {
+                continue;
+            }
+            let shown = at.to_string();
+            let parts: Vec<_> = path.split('.').collect();
+            let mut cur = &mut *doc;
+            for p in &parts[..parts.len() - 1] {
+                cur = &mut cur[*p];
+            }
+            let last = parts[parts.len() - 1];
+            let to = if fd["default"].is_null() {
+                if let Some(o) = cur.as_object_mut() {
+                    o.remove(last);
+                }
+                "its default".to_string()
+            } else {
+                cur[last] = fd["default"].clone();
+                format!("the default {}", fd["default"])
+            };
+            done.push(format!("{section}.{path}: {shown} is not allowed, set to {to}"));
+        }
+    }
+    done
+}
+
 /// Ids held in `v`: a string or number, or an array of them.
 fn flat(v: &Value, out: &mut Vec<String>) {
     match v {
@@ -1984,6 +2047,47 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// Values the form cannot make go to their default, with a line saying so (owner rule 2026-12-02).
+    #[test]
+    fn values_outside_the_form_go_to_their_default() {
+        let none = json!({});
+        let fix = |doc: Value| {
+            let mut d = doc;
+            let said = fix_values("automod", &mut d, &none);
+            (d, said)
+        };
+        // Too high, too low, wrong type: the default, and a line each.
+        let (d, said) = fix(json!({"strike": {"cap": 5000}}));
+        assert_eq!(d["strike"]["cap"], 3);
+        assert_eq!(said.len(), 1);
+        let (d, _) = fix(json!({"strike": {"cap": 0}}));
+        assert_eq!(d["strike"]["cap"], 3);
+        let (d, _) = fix(json!({"strike": {"cap": "many"}}));
+        assert_eq!(d["strike"]["cap"], 3);
+        // At each limit: kept, nothing said.
+        for n in [1, 100] {
+            let (d, said) = fix(json!({"strike": {"cap": n}}));
+            assert_eq!((d["strike"]["cap"].clone(), said.len()), (json!(n), 0));
+        }
+        // Nested: heat inside automod; the rest of the file stays.
+        let (d, said) = fix(json!({"heat": {"max": 100000000.0}, "strike": {"cap": 7}}));
+        assert_eq!(said.len(), 1);
+        assert_ne!(d["heat"]["max"], json!(100000000.0));
+        assert_eq!(d["strike"]["cap"], 7);
+        // A heat weight may reach the max heat of the same file.
+        let (d, said) = fix(json!({"heat": {"max": 5000.0, "base": 4000.0}}));
+        assert_eq!((said.len(), d["heat"]["base"].clone()), (0, json!(4000.0)));
+        let (d, said) = fix(json!({"heat": {"max": 5000.0, "base": 6000.0}}));
+        assert_eq!(said.len(), 1);
+        assert_ne!(d["heat"]["base"], json!(6000.0));
+        // A value as stored before stays, as with the range check.
+        let mut d = json!({"strike": {"cap": 5000}});
+        assert!(fix_values("automod", &mut d, &json!({"strike": {"cap": 5000}})).is_empty());
+        // A switch that is no switch.
+        let mut d = json!({"enabled": "yes"});
+        assert_eq!(fix_values("automod", &mut d, &none).len(), 1);
     }
 
     #[test]
