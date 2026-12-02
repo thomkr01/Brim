@@ -17,7 +17,8 @@
 @media (min-width:900px) { :root { --z:1.1; } } @media (min-width:1800px) { :root { --z:1.2; } } @media (min-width:1920px) { :root { --z:1.25; } }
 .tb-page { min-height:calc(100 * var(--vh)); }
 :root { --fs-figure:26px; --fs-page-title-phone:32px; --w-wide:1200px; } /* big figures (score, stats) and the page title on a phone: sizes the design system's components use */
-:root { --dur-fast:120ms; --dur:200ms; --dur-slow:320ms; --ease:cubic-bezier(.2,0,0,1); --quint:cubic-bezier(.23,1,.32,1); --brand:linear-gradient(135deg,#FFA36C,#FF6F91,#9B7BFF,#4FC3F7); }
+:root { --dur-fast:120ms; --dur:200ms; --dur-slow:320ms; --ease:cubic-bezier(.2,0,0,1); --quint:cubic-bezier(.23,1,.32,1); --brand:linear-gradient(135deg,#FFA36C,#FF6F91,#9B7BFF,#4FC3F7);
+  --bar:linear-gradient(135deg,#FFA36C,#FF6F91,#9B7BFF,var(--ok)); }
 @property --p { syntax:'<number>'; inherits:false; initial-value:0; }
 @keyframes enter { from { opacity:0; transform:translateY(6px); } }
 @keyframes fade { from { opacity:0; } }
@@ -104,15 +105,19 @@ textarea { width:100%; min-height:320px; font-family:ui-monospace, monospace; fo
 .row label:has(> input)::first-letter, .tog label::first-letter, .io a::first-letter { text-transform:none; }
 .row input:not([type=checkbox]), .row select { flex:1; min-width:120px; }
 .tog label { flex:1 1 0; min-width:0; font-weight:600; text-transform:none; order:1; } .tog > input.sw { order:2; }
-input[type=checkbox].sw { appearance:none; width:44px; height:24px; padding:0; border-radius:var(--radius-button); background:var(--bad); position:relative; flex:none; cursor:pointer; border:0; }
-input[type=checkbox].sw::after { content:""; position:absolute; top:4px; left:4px; width:16px; height:16px; border-radius:50%; background:#fff; transition:transform var(--dur) var(--ease); }
-input[type=checkbox].sw:checked { background:var(--ok); } input[type=checkbox].sw:checked::after { transform:translateX(20px); }
+/* Label first, then the switch, also where the switch is written before its text (Apple style: the knob is white, the label stands first). */
+label:has(> input.sw) > input.sw, .row2 > input.sw { order:9; }
+label.row2:has(> input.sw), label.row:has(> input.sw) { flex:1 1 100%; justify-content:space-between; }
+input[type=checkbox].sw { --sw-w:44px; --sw-h:24px; --sw-pad:calc(var(--space-4) / 2); appearance:none; width:var(--sw-w); height:var(--sw-h); padding:0; border-radius:var(--radius-button); background:var(--switch-off); position:relative; flex:none; cursor:pointer; border:0; }
+/* Apple's proportion: the knob is the track height less 2 px on each side (iOS: track 51 x 31, knob 27). OFF is Apple's grey, never red. */
+input[type=checkbox].sw::after { content:""; position:absolute; top:var(--sw-pad); left:var(--sw-pad); width:calc(var(--sw-h) - 2 * var(--sw-pad)); height:calc(var(--sw-h) - 2 * var(--sw-pad)); border-radius:50%; background:#fff; transition:transform var(--dur) var(--ease); }
+input[type=checkbox].sw:checked { background:var(--ok); } input[type=checkbox].sw:checked::after { transform:translateX(calc(var(--sw-w) - var(--sw-h))); }
 input[type=checkbox].sw:disabled { opacity:.6; cursor:progress; }
 /* Number steppers: the - and + are small circles beside the field (design rule "Round buttons"). */
 .step { display:flex; flex:1; min-width:200px; align-items:center; flex-wrap:wrap; gap:var(--space-8); } .step input { flex:1 1 64px; text-align:center; min-width:64px !important; }
 .step button { flex:none; width:32px; height:32px; padding:0; border-radius:50%; display:grid; place-items:center; background:var(--b3); border-color:var(--line); color:var(--fg); }
 .step span, .step select { padding:var(--space-8) var(--space-12); background:var(--b3); border:1px solid var(--line); border-radius:var(--radius-field); color:var(--muted); }
-.chip { display:inline-block; font-size:var(--fs-caption); font-weight:600; text-transform:uppercase; padding:0 var(--space-8); border-radius:var(--radius-button); background:var(--line); color:var(--fg); }
+.chip { display:inline-block; font-size:var(--fs-ui); line-height:var(--space-16); font-weight:600; padding:var(--space-4) var(--space-12); border-radius:var(--radius-button); background:var(--chip); color:var(--fg); } /* Apple way (owner 2026-12-02): a grey capsule, white text in normal letters, the UI text size (the page has five text sizes only). */
 progress { width:100%; height:10px; accent-color:var(--primary); }
 .wline { flex:0 0 100%; order:3; font-size:var(--fs-caption); }
 .err { color:var(--bad); } .muted { color:var(--muted); } .warn { color:var(--warn); } .ok { color:var(--ok); } .info { color:var(--info); }
@@ -149,7 +154,7 @@ details { margin:12px 0; }
 .ring.small { width:64px; height:64px; } .ring.small .num { font-size:var(--fs-ui); }
 .ring.small .track, .ring.small .arc { stroke-width:14; }
 
-.split { display:flex; gap:24px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
+.split { display:flex; gap:24px; align-items:center; justify-content:space-between; flex-wrap:wrap; } .split > * { min-width:0; max-width:100%; } .wizbody .fullrow, .wizbody .io { min-width:0; max-width:100%; } .wizbody input:not(.sw):not([type=checkbox]) { max-width:100%; min-width:0; }
 .stat { display:inline-flex; align-items:baseline; gap:8px; min-width:0; } .stat > span { font-size:var(--fs-caption); color:var(--muted); } .stat b { overflow-wrap:anywhere; }
 /* Overview Details: the title and the stats on one line, wrapping on a phone. */
 .facts { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 24px; padding:var(--space-8) var(--space-16); } .facts h2 { margin:0; }
@@ -168,7 +173,7 @@ details { margin:12px 0; }
 .wizhead .acts { display:flex; gap:8px; flex-wrap:wrap; } .wizhead button.go { padding:var(--space-12) var(--space-24); font-size:var(--fs-ui); } .wizhead a.btn.ghost { background:none; color:var(--fg); border-color:var(--line); padding:var(--space-12) var(--space-20); }
 .wizprog { display:flex; align-items:center; gap:12px; margin:20px 4px 16px; } .wizprog span { font-size:var(--fs-caption); color:var(--muted); white-space:nowrap; font-variant-numeric:tabular-nums; }
 .wizprog .line { position:relative; flex:1; height:12px; border-radius:var(--radius-button); background:var(--b3); box-shadow:inset 0 2px 4px #0008, 0 1px 0 #ffffff10; }
-.wizprog .line i { position:absolute; inset:0 auto 0 0; width:max(12px, calc(var(--s) * 1%)); border-radius:inherit; background:var(--brand); box-shadow:inset 0 1px 0 #ffffff55, 0 0 5px #9B7BFF88; transition:width 700ms var(--quint); }
+.wizprog .line i { position:absolute; inset:0 auto 0 0; width:max(12px, calc(var(--s) * 1%)); border-radius:inherit; background:var(--bar); box-shadow:inset 0 1px 0 #ffffff55, 0 0 5px #9B7BFF88; transition:width 700ms var(--quint); }
 .wizprog .line i::after { content:""; position:absolute; right:-4px; top:50%; width:16px; height:16px; border-radius:50%; transform:translateY(-50%); background:#fff; box-shadow:0 0 7px 2px #9B7BFFcc, 0 0 6px #FF6F91aa; animation:head 1.6s var(--ease) infinite alternate; }
 /* The update bar uses the wizard's bar; the page moves it on each frame, so no transition. */
 .wizprog.live .line i { transition:none; }
@@ -198,7 +203,7 @@ details.more { margin:0 0 12px; } details.more summary { cursor:pointer; color:v
 .tabs a, .tabs button { flex:none; white-space:nowrap; text-decoration:none; background:none; border:0; border-bottom:2px solid transparent; border-radius:0; padding:var(--space-8) var(--space-20); color:var(--muted); font-weight:400; } .tabs a.on, .tabs button.on { color:var(--fg); border-bottom-color:var(--primary); }
 .link { display:flex; align-items:center; gap:16px; text-decoration:none; } .link .ico { width:56px; height:56px; flex:none; } .link .ico .i { width:100%; height:100%; } .link > .i { width:24px; height:24px; flex:none; } @media (max-width:600px) { .link:has(> .sw) { gap:var(--space-12); } .link:has(> .sw) .ico { width:40px; height:40px; } .link:has(> .sw) > .i { display:none; } }
 .chip > .link { display:inline; gap:0; } .pick > .chip { flex:none; white-space:nowrap; align-self:center; } /* a chip in a picked list keeps name and × on one line: the row shrank it until the × wrapped */
-.chips { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; } .chips .chip { font-size:var(--fs-caption); padding:var(--space-4) var(--space-12); } .chip.bad { background:var(--bad); color:var(--on-status); } .chip.info { background:var(--info); color:var(--on-status); }
+.chips { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; } .chips .chip { padding:var(--space-4) var(--space-12); } .chip.bad { background:var(--bad); color:var(--on-status); } .chip.info { background:var(--info); color:var(--on-status); }
 .hide { display:none; } header .menu-btn.hide { display:none; }
 /* Server cards on the Servers page, after Discord's own: banner (16:9) on top, round icon overlapping it, name below. */
 .gcards { width:100%; display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:var(--space-20); max-width:var(--w-wide); margin:0 auto var(--space-24); }
@@ -259,8 +264,9 @@ main { overflow-x:clip; }
 .wiz .nav { width:32px; flex:none; font-size:var(--fs-section-title); padding:0; background:var(--ok); border-color:var(--ok); }
 .wiz .nav.back { background:var(--bad); border-color:var(--bad); }
 .wiz .nav:disabled { opacity:.3; }
+@media (max-width:600px) { .card.wiz { gap:var(--space-8); padding:var(--space-12); } .wiz .nav { width:24px; } }
 .enter { animation:enter var(--dur-slow) var(--ease); }
-.wiz .preview { background:var(--b3); border-radius:var(--radius-row); padding:var(--space-8) var(--space-12); min-width:220px; }
+.wiz .preview { background:var(--b3); border-radius:var(--radius-row); padding:var(--space-8) var(--space-12); min-width:min(220px,100%); }
 .note { background:var(--b3); border:1px solid var(--line); border-radius:var(--radius-row); padding:var(--space-4) var(--space-12); margin:4px 0; font-size:var(--fs-caption); }
 /* Security rows: title and detail flow as one text block, the fix button stays at the right edge. */
 .note.chk { flex-wrap:nowrap; } .note.chk > div { flex:1; min-width:0; overflow-wrap:anywhere; } .note.chk > button { flex:none; margin-left:auto; }
@@ -276,7 +282,7 @@ textarea.short { min-height:100px; font-family:inherit; }
 header .search { position:relative; } header .search input { width:240px; max-width:calc(40 * var(--vw)); }
 header .search .results { position:absolute; left:0; top:48px; width:max(100%, 320px); max-height:calc(60 * var(--vh)); overflow:auto; background:var(--b2); border-radius:var(--radius-row); padding:var(--space-8); box-shadow:0 4px 16px #0008; z-index:40; }
 header .search .results a { display:flex; flex-direction:column; padding:var(--space-8) var(--space-12); border-radius:var(--radius-row); text-decoration:none; } header .search .results a:hover { background:color-mix(in srgb, var(--b3) 50%, transparent); }
-.chip.hits { margin-left:8px; font-size:var(--fs-caption); }
+.chip.hits { margin-left:8px; } .emoword { display:inline-block; white-space:nowrap; } .conf { white-space:nowrap; }
 /* Embed builder: Discord-coloured live preview that stays in view while the form scrolls */
 .eb > .card:last-child { position:sticky; top:96px; }
 .tools { display:flex; flex-wrap:wrap; gap:4px; position:sticky; top:80px; z-index:2; background:var(--b2); padding:var(--space-4) 0; } .tools button { padding:var(--space-4) var(--space-12); min-width:34px; text-transform:none; }
@@ -303,7 +309,7 @@ header details div p { margin:0; padding:var(--space-8) var(--space-12); }
 button.link.err { color:var(--bad); } button.link.err.on { border:1px solid var(--bad); border-radius:var(--radius-row); padding:var(--space-4) var(--space-8); background:color-mix(in srgb, var(--bad) 15%, transparent); }
 /* Wizard: the sub-options of a switch, ringed red with a note while the switch is off. */
 .atit { background:var(--b3); border-radius:var(--radius-row); padding:var(--space-8) var(--space-12); margin:8px 0; box-shadow:0 0 0 2px transparent; transition:box-shadow var(--dur) var(--ease); } .atit.off { box-shadow:0 0 0 2px var(--bad); }
-.atit input[type=checkbox].sw, nav a input[type=checkbox].sw { width:36px; height:20px; } .atit input[type=checkbox].sw::after, nav a input[type=checkbox].sw::after { width:12px; height:12px; } .atit input[type=checkbox].sw:checked::after, nav a input[type=checkbox].sw:checked::after { transform:translateX(16px); }
+.atit input[type=checkbox].sw, nav a input[type=checkbox].sw { --sw-w:36px; --sw-h:20px; }
 .atit > i { display:block; font-size:var(--fs-ui); font-weight:600; margin-bottom:4px; }
 .chip.dot::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%; background:#fff; margin-right:8px; vertical-align:middle; }
 /* A field that belongs to a switch slides open under it. */
@@ -330,7 +336,7 @@ nav a.on .i [fill^="url"] { fill:currentColor; } nav a.on .i [stroke^="url"] { s
 @media (max-width:900px) { .cs-grid { grid-template-columns:minmax(0,1fr); } .cs .tr .mini { max-width:7em; } .cs .tr.child { padding-left:var(--space-16); } .cs .tr:not(.sel):not(.del) .acts, .cs .tr:not(.sel) .h { display:none; } }
 .cs .ttl { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:8px; } .cs .ttl h2 { margin:0; overflow-wrap:anywhere; } .cs .ttl h2 .i { margin-right:8px; } .cs .ttl input { flex:1; min-width:0; }
 .cs .end { justify-content:flex-end; align-items:center; } .cs button.link { gap:4px; }
-.cs .tr { display:flex; align-items:center; gap:6px; min-height:26px; padding:1px 6px; line-height:1.3; border-radius:var(--radius-row); cursor:pointer; transition:background-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), scale var(--dur-fast) var(--ease); position:relative; }
+.cs .tr { display:flex; align-items:center; gap:var(--space-8); min-height:26px; padding:1px 6px; line-height:1.3; border-radius:var(--radius-row); cursor:pointer; transition:background-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), scale var(--dur-fast) var(--ease); position:relative; }
 .cs .tr:hover { background:color-mix(in srgb, var(--b3) 60%, transparent); }
 .cs .tr.sel, .cs .tr.sel:hover { background:color-mix(in srgb, var(--primary) 18%, transparent); box-shadow:var(--ol-pick); }
 /* On a phone the grey lines are the whole height of the row. */
@@ -346,7 +352,7 @@ nav a.on .i [fill^="url"] { fill:currentColor; } nav a.on .i [stroke^="url"] { s
 .cs .mini { font-size:var(--fs-caption); font-weight:600; text-transform:none; padding:var(--space-4) var(--space-8); border-radius:var(--radius-row); border:1px solid var(--line); background:var(--b3); color:var(--fg); white-space:nowrap; max-width:12em; overflow:hidden; text-overflow:ellipsis; flex:none; }
 .cs .mini.r { background:color-mix(in srgb, var(--rc, var(--primary)) 22%, var(--b3)); border-color:color-mix(in srgb, var(--rc, var(--primary)) 60%, transparent); }
 .cs .mini.big { display:inline-flex; gap:8px; align-items:center; font-size:var(--fs-caption); padding:var(--space-4) var(--space-12); max-width:100%; }
-.cs .tr .mini { padding:0 6px; line-height:1.5; } .cs .tr .acts { gap:6px; } .cs .tr .rowmenu { margin:0; }
+.cs .tr .mini { padding:0 6px; line-height:1.5; } .cs .tr .acts { gap:var(--space-8); } .cs .tr .rowmenu { margin:0; }
 /* The gradient icons recoloured: yellow for an exception, red for a problem. */
 .cs .exc .i [fill^="url"] { fill:var(--warn); } .cs .exc .i [stroke^="url"] { stroke:var(--warn); }
 .cs .risk-i .i [fill^="url"] { fill:var(--bad); } .cs .risk-i .i [stroke^="url"] { stroke:var(--bad); }
@@ -582,7 +588,7 @@ input.hue::-webkit-slider-thumb { appearance:none; width:16px; height:16px; bord
 .cs .lg .acts { opacity:1; }
 
 /* Update page bar: grows in 1 s linear steps, so it moves with the clock (owner decision 2026-11-18). */
-.pbar { height:8px; border-radius:var(--radius-row); background:var(--b3); overflow:hidden; margin:8px 0; } .pbar i { display:block; height:100%; background:var(--brand); border-radius:var(--radius-row); transition:width 1s linear; }
+.pbar { height:8px; border-radius:var(--radius-row); background:var(--b3); overflow:hidden; margin:8px 0; } .pbar i { display:block; height:100%; background:var(--bar); border-radius:var(--radius-row); transition:width 1s linear; }
 /* Accent rule: a problem row's own Fix button is a row action, so it is quiet; the view's main button keeps the accent. */
 .note.chk > button:not(.go):not(.danger):not(.warn), .note.chk > .acts > button:not(.go):not(.danger):not(.warn) { background:none; color:var(--fg); border-color:var(--line); }
 
@@ -999,10 +1005,28 @@ body.dropped [data-i]:not([style*="translate"]), body.dropped [data-i]:not([styl
 @media (hover:hover) { button.card.big:hover { box-shadow:var(--ol-hover); } }
 .newform h3 { margin:var(--space-24) 0 var(--space-12); } @media (min-width:900px) { .newform .home-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 .row > .tog { display:flex; align-items:center; gap:var(--space-12); margin:0; } .row > .tog label { flex:none; }
+/* List card: the title and the grey line on the left. On a phone the label with its switch and all buttons sit on their own rows under them. On a wider screen the buttons stand together on the right, centered next to the text, and the red button (Cancel) is alone under them; with a switch, the switch is alone on top and all buttons, the red one last, are under it. The card is `.card > .row` holding `.grow` and a button group; one rule for every list card. */
+@media (min-width:601px) {
+  .card > .row:has(> .grow):has(> .row) > .row { align-self:center; justify-content:flex-end; } .card > .row:has(> .grow):has(> .row) > .row::after { content:""; flex:1 0 100%; order:2; height:0; margin:-4px 0 0; }
+  .card > .row:has(> .grow):has(> .row) > .row > :not(.danger) { order:1; } .card > .row:has(> .grow):has(> .row) > .row > .danger { order:3; margin-left:auto; }
+  .card > .row:has(> .grow):has(> .row) > .row:has(> .tog)::after { display:none; } .card > .row:has(> .grow):has(> .row) > .row:has(> .tog) > .danger { order:1; margin-left:0; } .card > .row:has(> .grow):has(> .row) > .row > .tog { order:0; flex:1 0 100%; display:flex; align-items:center; justify-content:flex-end; }
+}
+@media (max-width:600px) {
+  .card > .row:has(> .grow):has(> .row) { gap:var(--space-8); }
+  .card > .row:has(> .grow):has(> .row) > .grow { flex:1 1 100%; }
+  .card > .row:has(> .grow):has(> .row) > .row { display:contents; }
+  .card > .row:has(> .grow):has(> .row) > .row::after { display:none; }
+  .card > .row:has(> .grow):has(> .row) > .row > .tog { flex:1 1 100%; order:1; }
+  .card > .row:has(> .grow):has(> .row) > .row > :not(.tog):not(.danger) { order:2; }
+  .card > .row:has(> .grow):has(> .row) > .row > .danger { order:2; margin-left:auto; }
+}
 @media (max-width:600px) { .tabs a, .tabs button { padding:var(--space-8) var(--space-4); } }
 .ed .h1 { font-size:1.5em; font-weight:700; } .ed .h2 { font-size:1.25em; font-weight:700; } .ed .h3 { font-size:1.1em; font-weight:700; } .ed .sub { font-size:.8em; color:#949ba4; }
 .ed .q { border-left:4px solid #4e5058; padding-left:var(--space-12); box-decoration-break:clone; -webkit-box-decoration-break:clone; } .ed .li::before { content:"•"; margin-right:.5em; }
 .ed .cb .mk { height:0; vertical-align:top; } .ed .cb { background:#1e1f22; border-radius:var(--radius-row); font-family:monospace; font-size:.9em; }
+/* The CONGRATS letters never break apart in the editor: no wrap between them. */
+.ed .vemo[data-tok^="{e:congrats_"] { display:inline; white-space:nowrap; } .ed .vemo[data-tok^="{e:congrats_"]:not([data-tok="{e:congrats_8}"])::after { content:"\2060"; }
+@media (max-width:600px) { .ed .vemo[data-tok^="{e:congrats_"] .i.emo, .ed .vemo[data-tok="{e:confetti}"] .i.emo { width:1em; height:1em; } }
 .ed .vemo { display:inline-block; user-select:none; vertical-align:-.25em; } .ed .vemo .i.emo { display:inline-block; width:1.3em; height:1.3em; }
 
 .mcard.marks .ed .mk { width:auto; overflow:visible; opacity:.45; } .mcard.marks .ed .cb .mk { height:auto; } .mcard.marks .ed .cb { display:block; margin-bottom:-1lh; } .mcard.marks .ed .co, .mcard.marks .ed .cc { display:block; } .mcard.marks .ed .cc { margin-top:-1lh; }
@@ -1051,3 +1075,9 @@ body.dropped [data-i]:not([style*="translate"]), body.dropped [data-i]:not([styl
 .stat-card h3 { margin:0; }
 .stat-form select, .stat-form input { max-width:100%; }
 .stat-recent { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:var(--space-8); }
+
+/* CONGRATS never wraps in a preview or the editor: when the line gets too narrow the first confetti goes, then the last one, so only the word stays. The widths are what the whole line and the line without the first confetti need, in em of the box (measured; the editor icons are 1em wide on a phone). */
+.md { container:emomd / inline-size; } .ed { container:emoed / inline-size; }
+@container emomd (max-width:13.34em) { .conf.lead { display:none; } } @container emomd (max-width:11.76em) { .conf { display:none; } }
+@media (min-width:601px) { @container emoed (max-width:13.34em) { .ed .vemo[data-tok="{e:confetti}"]:has(~ .vemo[data-tok="{e:congrats_1}"]) { display:none; } } @container emoed (max-width:12.05em) { .ed .vemo[data-tok="{e:congrats_8}"] ~ .vemo[data-tok="{e:confetti}"] { display:none; } } }
+@media (max-width:600px) { @container emoed (max-width:10.34em) { .ed .vemo[data-tok="{e:confetti}"]:has(~ .vemo[data-tok="{e:congrats_1}"]) { display:none; } } @container emoed (max-width:9.34em) { .ed .vemo[data-tok="{e:congrats_8}"] ~ .vemo[data-tok="{e:confetti}"] { display:none; } } }

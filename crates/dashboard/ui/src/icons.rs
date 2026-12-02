@@ -17,6 +17,11 @@ icons!(
     "image",
     "calendar",
     "clock",
+    "crab",
+    "reason",
+    "quarantine_role",
+    "toggle_on",
+    "toggle_off",
     "pin",
     "mail",
     "send",
@@ -107,6 +112,7 @@ icons!(
     "congrats_6",
     "congrats_7",
     "congrats_8",
+    "confetti",
     "user_id",
     "star",
     "members",
@@ -134,24 +140,48 @@ pub fn tag_html(name: &str) -> Option<String> {
     ))
 }
 
-/// Text with each `{e:name}` tag that has an icon drawn as one.
+/// Text with each `{e:name}` tag that has an icon drawn as one. The letters of the CONGRATS word
+/// (`congrats_1` to `congrats_8`) form one group that never breaks inside, so a narrow preview
+/// breaks only at the spaces around it. The confetti around the word carry the class `conf` (the
+/// first also holds the space after it) so a narrow preview can drop them: see `.conf` in style.css.
 pub fn fill_tags(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
+    let mut word = false;
     while let Some(at) = rest.find("{e:") {
+        if at > 0 && std::mem::take(&mut word) {
+            out.push_str("</span>");
+        }
         out.push_str(&rest[..at]);
         rest = &rest[at..];
         let end = rest.find('}').map_or(rest.len(), |i| i + 1);
         let tag = &rest[..end];
-        match tag
-            .strip_prefix("{e:")
-            .and_then(|t| t.strip_suffix('}'))
-            .and_then(tag_html)
-        {
-            Some(h) => out.push_str(&h),
+        let name = tag.strip_prefix("{e:").and_then(|t| t.strip_suffix('}'));
+        match name.and_then(tag_html) {
+            Some(h) => {
+                let letter = name.is_some_and(|n| n.starts_with("congrats_"));
+                let confetti = name == Some("confetti");
+                let after_word = word;
+                if letter != word {
+                    out.push_str(if letter { "<span class=\"emoword\">" } else { "</span>" });
+                    word = letter;
+                }
+                if confetti && rest[end..].starts_with(" {e:congrats_1}") {
+                    out.push_str(&format!("<span class=\"conf lead\">{h} </span>"));
+                    rest = &rest[end + 1..];
+                    continue;
+                } else if confetti && after_word {
+                    out.push_str(&format!("<span class=\"conf\">{h}</span>"))
+                } else {
+                    out.push_str(&h)
+                }
+            }
             None => out.push_str(tag),
         }
         rest = &rest[end..];
+    }
+    if word {
+        out.push_str("</span>");
     }
     out.push_str(rest);
     out
@@ -167,4 +197,17 @@ pub fn icon(name: &'static str) -> AnyView {
         .replace(&format!("\"{name}-"), &format!("\"{name}{n}-"))
         .replace(&format!("#{name}-"), &format!("#{name}{n}-"));
     view! { <span class="i" aria-hidden="true" inner_html=svg></span> }.into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    /// The CONGRATS letters sit in one group, so a narrow preview cannot break the word.
+    #[test]
+    fn the_congrats_letters_form_one_group() {
+        let tags: String = (1..=8).map(|i| format!("{{e:congrats_{i}}}")).collect();
+        let h = super::fill_tags(&format!("{{e:confetti}} {tags}{{e:confetti}}"));
+        assert_eq!(h.matches("<span class=\"emoword\">").count(), 1, "{h}");
+        assert!(h.contains("<span class=\"conf lead\">") && h.contains("<span class=\"conf\">"), "{h}");
+        assert!(h.starts_with("<span class=\"conf lead\">") && !h.contains("</span> <span"), "{h}");
+    }
 }

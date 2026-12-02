@@ -70,3 +70,5 @@ The CONGRATS word was a fixed first line of the ended giveaway card, so a giveaw
 
 ## A new message group needs its variables known to the logging tests (Reaction roles)
 `every_default_uses_only_its_variables` rejects `{e:name}` tags in a group unless `unknown_vars` exempts its key prefix, and `every_variable_has_a_name_and_example` needs every variable (also a plain `roles`) in `VAR_INFO`. *Avoid:* when you add a group of Bot Messages, run `cargo test -p brim-logging` (not only the tests with your feature's name): cargo stops at the first failing test binary in CI and hides what comes after it.
+
+- **A variable hint showed `{e:error}` as raw text.** Hints (the second text of a variable) are plain words in the editor chips; only sample values and message text are drawn through `fill_tags`. *Avoid:* a hint never holds an emoji tag; say "yes or no mark". Test `no_variable_hint_holds_an_emoji_tag`.

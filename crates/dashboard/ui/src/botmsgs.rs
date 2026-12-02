@@ -692,6 +692,7 @@ pub fn BotMessages(
                     // What it is and an example, on hover.
                     let tip = info.iter().find(|(n, ..)| format!("{{{n}}}") == v).map_or(String::new(), |(_, l, ex)| match ex.is_empty() {
                         true => format!("{l}. "),
+                        false if ex.contains("{e:") => format!("{l}, shown as an emoji. "),
                         false => format!("{l}, for example “{}”. ", ex.replace(['*', '`'], "")),
                     }) + &format!("Keep it {place}.{hide} Click to copy.");
                     let t = v.clone();
