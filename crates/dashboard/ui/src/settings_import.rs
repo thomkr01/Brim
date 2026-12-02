@@ -1,0 +1,157 @@
+//! Export and import of settings: the whole server (History page, one switch per module) or one
+//! module page (under its "Advanced" part). One preview and one server route for both.
+use crate::common::*;
+use leptos::{prelude::*, task::spawn_local};
+use serde_json::{json, Value};
+
+/// Sections an old export may still carry; the server skips them.
+const REMOVED: [&str; 2] = ["channel_profiles", "ban_sync"];
+
+/// Export and Import buttons with the preview box.
+/// `only`: the page's own section; without it the file's modules each get a switch.
+/// `version`: the saved settings version. `done`: runs after a good import.
+#[component]
+pub fn ImportPanel(
+    guild: String,
+    version: RwSignal<i64>,
+    #[prop(optional, into)] only: Option<String>,
+    done: Callback<()>,
+) -> impl IntoView {
+    let (msg, need) = (Msg::default(), step_up());
+    let access = expect_context::<Access>();
+    let only = StoredValue::new(only);
+    let guild = StoredValue::new(guild);
+    // The file's settings, its modules (name, title) and the ones switched on.
+    let file = RwSignal::new(Value::Null);
+    let mods = RwSignal::new(Vec::<(String, String)>::new());
+    let chosen = RwSignal::new(Vec::<String>::new());
+    // (the diff and the cleared ids) of the chosen modules; the memo keeps the last one for the fade-out.
+    let preview = RwSignal::new(None::<Value>);
+    let shown = Memo::new(move |prev: Option<&Option<Value>>| preview.get().or(prev.cloned().flatten()));
+    // Counts the previews asked for, so a slow answer to an earlier switch cannot fill a later one.
+    let seq = StoredValue::new(0u32);
+    let ask = move |apply: bool| {
+        let (g, cfg, secs, v) = (guild.get_value(), file.get_untracked(), chosen.get_untracked(), version.get_untracked());
+        async move {
+            api("POST", &format!("/api/guilds/{g}/import"), Some(json!({"expected_version": v, "config": cfg, "apply": apply, "sections": secs}))).await
+        }
+    };
+    // Nothing chosen is nothing to ask the server.
+    let refresh = move || {
+        if chosen.with_untracked(Vec::is_empty) {
+            return preview.set(Some(json!({"diff": [], "cleared": []})));
+        }
+        seq.update_value(|n| *n += 1);
+        let mine = seq.get_value();
+        run_resumable(move || ask(false), msg, need, move |p| {
+            if !seq.is_disposed() && seq.get_value() == mine {
+                preview.set(Some(p))
+            }
+        });
+    };
+    let export = move |_| {
+        let (g, only) = (guild.get_value(), only.get_value());
+        spawn_local(async move {
+            match api("GET", &format!("/api/guilds/{g}/config"), None).await {
+                Ok(v) => {
+                    let (name, config) = match &only {
+                        Some(s) => (format!("brim-{s}-{g}.json"), json!({ s: v["config"][s] })),
+                        None => (format!("brim-settings-{g}.json"), v["config"].clone()),
+                    };
+                    download(&name, &format!("data:application/json;charset=utf-8,{}", js_sys::encode_uri_component(&serde_json::to_string_pretty(&json!({"version": v["version"], "config": config})).unwrap_or_default())));
+                }
+                Err(e) => msg.err(e),
+            }
+        })
+    };
+    let read = move |e: leptos::ev::Event| {
+        let input = event_target::<web_sys::HtmlInputElement>(&e);
+        let Some(f) = input.files().and_then(|l| l.get(0)) else { return };
+        input.set_value("");
+        spawn_local(async move {
+            let text = wasm_bindgen_futures::JsFuture::from(f.text()).await.ok().and_then(|t| t.as_string()).unwrap_or_default();
+            if version.is_disposed() {
+                return;
+            }
+            let Ok(f) = serde_json::from_str::<Value>(&text) else {
+                return msg.err("This file is not valid JSON");
+            };
+            let Some(cfg) = f["config"].as_object().cloned() else {
+                return msg.err("This is not a Brim settings file");
+            };
+            let mut names: Vec<String> = cfg.keys().filter(|k| !REMOVED.contains(&k.as_str())).cloned().collect();
+            if let Some(o) = only.get_value() {
+                if !names.contains(&o) {
+                    return msg.err("This file has no settings for this page");
+                }
+                names = vec![o];
+            }
+            let schema = api("GET", &format!("/api/guilds/{}/schema", guild.get_value()), None).await.unwrap_or_default();
+            if version.is_disposed() {
+                return;
+            }
+            let mut m: Vec<(String, String)> = names.iter().map(|n| (n.clone(), crate::histdiff::section_title(&schema, n))).collect();
+            m.sort_by(|a, b| a.1.cmp(&b.1));
+            chosen.set(names);
+            mods.set(m);
+            file.set(Value::Object(cfg));
+            refresh();
+        });
+    };
+    let switch = move |name: String, on: bool| {
+        chosen.update(|c| {
+            c.retain(|x| *x != name);
+            if on {
+                c.push(name);
+            }
+        });
+        refresh();
+    };
+    let all = move |on: bool| {
+        chosen.set(if on { mods.get_untracked().into_iter().map(|m| m.0).collect() } else { vec![] });
+        refresh();
+    };
+    let apply = move |_| {
+        preview.set(None);
+        // The Import button is gone with the preview, so a 2FA code resumes this import itself.
+        run_change_resumable(move || ask(true), msg, need, move |v| {
+            done.run(());
+            let cleared = csv(&v["cleared"]);
+            msg.done(if cleared.is_empty() { "Imported!".to_string() } else { format!("Imported! Set these again, their ids were cleared: {cleared}") });
+        });
+    };
+    let picker = NodeRef::<leptos::html::Input>::new();
+    let locked = move || access.rank() < 2;
+    view! {
+        <div class="row">
+            <button class="ghost" disabled=locked title=move || if locked() { "Viewers cannot export the settings" } else { "" } on:click=export>"Export settings"</button>
+            <button class="ghost" disabled=locked on:click=move |_| { if let Some(i) = picker.get() { i.click() } }>"Import settings"</button>
+            <input type="file" accept=".json,application/json" hidden=true node_ref=picker on:change=read />
+        </div>
+        <Fade when=Signal::derive(move || preview.get().is_some())>{move || shown.get().map(|p| {
+            let r = NodeRef::new();
+            focus_on_open(r);
+            let changes = p["diff"].as_array().cloned().unwrap_or_default();
+            let cleared = csv(&p["cleared"]);
+            let lines = changes.iter().map(|c| format!("{}: {}", c["path"].as_str().unwrap_or(""), if c["new"].is_null() { "removed".into() } else { c["new"].to_string() })).collect::<Vec<_>>().join("\n");
+            let empty = changes.is_empty();
+            let list = only.get_value().is_none().then(|| view! {
+                <div class="row"><button class="ghost" on:click=move |_| all(true)>"All on"</button><button class="ghost" on:click=move |_| all(false)>"All off"</button></div>
+                <For each=move || mods.get() key=|m| m.0.clone() let:m>{
+                    let n = m.0.clone();
+                    let (n1, n2) = (n.clone(), n.clone());
+                    view! { <div class="row tog"><label>{m.1.clone()}</label>
+                        <input type="checkbox" class="sw" aria-label=m.1.clone() prop:checked=move || chosen.with(|c| c.contains(&n1)) on:change=move |e| switch(n2.clone(), event_target_checked(&e)) /></div> }
+                }</For>
+            });
+            view! { <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Import settings" on:keydown=move |e| dialog_keys(&e, || preview.set(None))><div class="card">
+                <b>"Import settings"</b>
+                {list}
+                {if empty { view! { <p class="muted">"This file changes nothing on this server."</p> }.into_any() } else { view! { <p>{format!("{} changes:", changes.len())}</p><pre>{lines}</pre> }.into_any() }}
+                {(!cleared.is_empty()).then(|| view! { <p class="info">{format!("Ids from the other server are cleared; set these again after the import: {cleared}")}</p> })}
+                <div class="row"><button class="ghost" on:click=move |_| preview.set(None)>"Abort"</button><button disabled=empty on:click=apply>"Import"</button></div>
+            </div></div> }
+        })}</Fade>
+        <Toast msg />
+    }
+}

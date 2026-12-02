@@ -1744,7 +1744,9 @@ pub fn Section(
                     view! { <crate::common::Cards cards /> }.into_any()
                 }}
             </div>
-            <details><summary>"Advanced (raw JSON)"</summary>
+            <details><summary>"Advanced"</summary>
+                <crate::settings_import::ImportPanel guild=gs.get_value() version only=n.get_value() done=Callback::new({ let reload = reload.clone(); move |_| reload(0) }) />
+                <p class="muted">"Raw JSON"</p>
                 {raw_editor(val, n.get_value(), msg)}
             </details>
         </Show>

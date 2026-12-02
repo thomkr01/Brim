@@ -1407,7 +1407,12 @@ fn strip_ids(v: &mut Value, path: &str, cleared: &mut Vec<String>) {
 
 /// `now` with the sections of an exported config copied over, minus the ids of the server it came
 /// from (they do not exist here). EO/TA stay as they are; custom permits come over without roles.
-fn import_config(file: &Value, now: &Value) -> Result<(Value, Vec<String>), ApiError> {
+/// `chosen` lists the sections to take (None: all of them); the others stay as they are.
+fn import_config(
+    file: &Value,
+    now: &Value,
+    chosen: Option<&[String]>,
+) -> Result<(Value, Vec<String>), ApiError> {
     let file = file
         .as_object()
         .ok_or_else(|| ApiError::BadRequest("this is not a Brim settings export".into()))?;
@@ -1422,6 +1427,9 @@ fn import_config(file: &Value, now: &Value) -> Result<(Value, Vec<String>), ApiE
         }
         if !v.is_object() {
             return Err(ApiError::BadRequest(format!("{k} must be an object")));
+        }
+        if chosen.is_some_and(|c| !c.contains(k)) {
+            continue;
         }
         let mut v = v.clone();
         strip_ids(&mut v, k, &mut cleared);
@@ -1477,6 +1485,9 @@ pub struct Import {
     config: Value,
     #[serde(default)]
     apply: bool,
+    /// The sections of the file to take; without it, all of them.
+    #[serde(default)]
+    sections: Option<Vec<String>>,
 }
 
 /// Copies another server's exported settings here; without `apply` it only previews the diff.
@@ -1491,7 +1502,7 @@ pub async fn import(
     let (_, mut now) = store::current(&st.db, guild).await?;
     let mut tx = st.db.begin().await?;
     now["permits"] = store::read_permits(&mut tx, guild).await?;
-    let (mut new, cleared) = import_config(&b.config, &now)?;
+    let (mut new, cleared) = import_config(&b.config, &now, b.sections.as_deref())?;
     if new["tickets"].is_object() {
         // Only the bot sets it (see put_section).
         new["tickets"]["public_channel_id"] = now["tickets"]["public_channel_id"].clone();
@@ -1866,31 +1877,31 @@ mod logging_validate_tests {
     #[test]
     fn imports_refuse_new_numbers_outside_their_range() {
         let nuke = |n: i64| json!({"antinuke": {"limits": {"Ban": {"heat": n}}}});
-        assert!(import_config(&nuke(100), &json!({})).is_ok());
-        assert!(import_config(&nuke(0), &json!({})).is_err());
+        assert!(import_config(&nuke(100), &json!({}), None).is_ok());
+        assert!(import_config(&nuke(0), &json!({}), None).is_err());
         // An old 0 already saved here may come back unchanged.
-        assert!(import_config(&nuke(0), &nuke(0)).is_ok());
+        assert!(import_config(&nuke(0), &nuke(0), None).is_ok());
         let age = json!({"joingate": {"min_age_override_ms": 4_999}});
-        assert!(import_config(&age, &json!({})).is_err());
+        assert!(import_config(&age, &json!({}), None).is_err());
         // Exports from before the Channel Setup rebuild still import; the old section is dropped.
         let old = json!({"channel_profiles": {"profiles": []}, "automod": {}});
-        let (new, _) = import_config(&old, &json!({})).unwrap();
+        let (new, _) = import_config(&old, &json!({}), None).unwrap();
         assert!(new.get("channel_profiles").is_none());
         let old = json!({"ban_sync": {"enabled": true, "receive": "ban"}, "automod": {}});
-        let (new, _) = import_config(&old, &json!({})).unwrap();
+        let (new, _) = import_config(&old, &json!({}), None).unwrap();
         assert!(new.get("ban_sync").is_none());
     }
 
     #[test]
     fn import_never_turns_raider_list_on() {
         let file = json!({"raider_list": {"enabled": true, "action": "kick"}});
-        let (new, _) = import_config(&file, &json!({})).unwrap();
+        let (new, _) = import_config(&file, &json!({}), None).unwrap();
         assert_eq!(
             new["raider_list"],
             json!({"enabled": false, "action": "kick"})
         );
         let bad = json!({"raider_list": {"categories": ["nuke", "bad"]}});
-        assert!(import_config(&bad, &json!({})).is_err());
+        assert!(import_config(&bad, &json!({}), None).is_err());
         assert_eq!(import_bar(&new, &json!({})), (Level::Owner, true));
     }
 
@@ -1921,7 +1932,7 @@ mod logging_validate_tests {
         let old = json!({"enabled": true, "strict_mode": true, "strict_member_roles": true,
                          "monitor_channel_perms": true});
         assert!(validate("antinuke", &old, &json!({})).is_ok());
-        assert!(import_config(&json!({ "antinuke": old }), &json!({})).is_ok());
+        assert!(import_config(&json!({ "antinuke": old }), &json!({}), None).is_ok());
     }
 
     #[test]
@@ -1962,7 +1973,7 @@ mod logging_validate_tests {
             "permits": {"eo": [us], "ta": [us], "custom": [{"name": "Mod", "rank": 2, "perms": ["ban"], "roles": [ro]}]},
         });
         let now = json!({"tickets": {"enabled": false}, "permits": {"eo": ["5"], "ta": [], "custom": []}});
-        let (new, cleared) = import_config(&file, &now).unwrap();
+        let (new, cleared) = import_config(&file, &now, None).unwrap();
         assert_eq!(new["automod"], file["automod"]);
         assert_eq!(
             new["logging"],
@@ -1993,7 +2004,7 @@ mod logging_validate_tests {
         }
         assert!(!cleared.iter().any(|p| p.starts_with("permits.eo")));
         // Importing the result again changes nothing and clears nothing.
-        let (again, cleared) = import_config(&new, &new).unwrap();
+        let (again, cleared) = import_config(&new, &new, None).unwrap();
         assert_eq!((again, cleared.len()), (new, 0));
     }
 
@@ -2029,7 +2040,7 @@ mod logging_validate_tests {
     fn import_needs_the_bar_of_every_changed_section() {
         let now = json!({"permits": {"eo": [], "ta": [], "custom": []}});
         let bar = |file| {
-            let (new, _) = import_config(&file, &now).unwrap();
+            let (new, _) = import_config(&file, &now, None).unwrap();
             import_bar(&new, &now)
         };
         assert_eq!(
@@ -2053,6 +2064,55 @@ mod logging_validate_tests {
     }
 
     #[test]
+    fn a_section_switched_off_is_not_written() {
+        let now = json!({"automod": {"enabled": false}, "logging": {"enabled": false},
+            "permits": {"eo": ["1"], "ta": [], "custom": []}});
+        let file = json!({"automod": {"enabled": true}, "logging": {"enabled": true},
+            "permits": {"custom": [{"name": "Mod", "perms": []}]}});
+        let pick = |c: &[&str]| {
+            let c: Vec<String> = c.iter().map(|s| s.to_string()).collect();
+            import_config(&file, &now, Some(&c)).unwrap().0
+        };
+        let new = pick(&["automod"]);
+        assert_eq!(new["automod"]["enabled"], true);
+        assert_eq!(new["logging"], now["logging"]);
+        assert_eq!(new["permits"], now["permits"]);
+        assert_eq!(pick(&[]), now);
+        // The bar follows the chosen set only.
+        assert_eq!(import_bar(&pick(&["automod"]), &now), (Level::Editor, false));
+        assert_eq!(import_bar(&pick(&["permits"]), &now), (Level::Admin, true));
+        // A bad file is still refused, whatever is chosen.
+        let bad = json!({"nope": {}});
+        assert!(import_config(&bad, &now, Some(&["automod".to_string()])).is_err());
+    }
+
+    #[test]
+    fn a_sensitive_section_in_the_chosen_set_needs_its_bar() {
+        let now = json!({"permits": {"eo": [], "ta": [], "custom": []}});
+        let file = json!({"automod": {"enabled": true}, "antinuke": {"enabled": true}});
+        let bar = |c: &[&str]| {
+            let c: Vec<String> = c.iter().map(|s| s.to_string()).collect();
+            let (new, _) = import_config(&file, &now, Some(&c)).unwrap();
+            import_bar(&new, &now)
+        };
+        assert_eq!(bar(&["automod"]), (Level::Editor, false));
+        assert_eq!(bar(&["antinuke"]), (Level::Owner, true));
+        assert_eq!(bar(&["automod", "antinuke"]), (Level::Owner, true));
+    }
+
+    #[test]
+    fn a_page_import_cannot_write_another_section() {
+        let now = json!({"automod": {"enabled": false}, "misc": {}, "permits": {"eo": [], "ta": [], "custom": []}});
+        let whole = json!({"automod": {"enabled": true}, "misc": {"x": 1},
+            "permits": {"custom": [{"name": "Mod", "perms": []}]}});
+        let (new, _) = import_config(&whole, &now, Some(&["automod".to_string()])).unwrap();
+        assert_eq!(new["automod"]["enabled"], true);
+        assert_eq!(new["misc"], now["misc"]);
+        assert_eq!(new["permits"], now["permits"]);
+        assert_eq!(import_bar(&new, &now), (Level::Editor, false));
+    }
+
+    #[test]
     fn malformed_imports_are_refused() {
         let now = json!({});
         for file in [
@@ -2065,7 +2125,7 @@ mod logging_validate_tests {
             json!({"tickets": {"enabled": "yes"}}),
         ] {
             assert!(
-                matches!(import_config(&file, &now), Err(ApiError::BadRequest(_))),
+                matches!(import_config(&file, &now, None), Err(ApiError::BadRequest(_))),
                 "{file}"
             );
         }

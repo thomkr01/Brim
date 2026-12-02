@@ -50,7 +50,7 @@ fn field<'a>(schema: &'a Value, section: &str, rest: &str) -> Option<(&'a Value,
 }
 
 /// The section's title from the schema, else its name made readable.
-fn section_title(schema: &Value, section: &str) -> String {
+pub(crate) fn section_title(schema: &Value, section: &str) -> String {
     schema
         .as_array()
         .into_iter()
