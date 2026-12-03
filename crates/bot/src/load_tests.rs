@@ -17,9 +17,7 @@ const BUDGET: Duration = Duration::from_secs(3);
 /// Discord's round trip for one request, as the mock answers it.
 pub(crate) const RTT_MS: u64 = 100;
 
-/// The READY test marks every configured server in the shared test DB, so the tests that read
-/// guild_left take turns.
-static GUILD_LEFT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+use crate::test_support::GUILD_LEFT;
 
 /// The two tests that run the job workers take turns: a worker takes every server's due jobs,
 /// also those of the other test, which has another mock Discord.

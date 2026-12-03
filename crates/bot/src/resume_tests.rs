@@ -28,6 +28,8 @@ fn pages(t: &T) -> usize {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_daily_member_read_goes_on_after_a_restart_or_a_failure() {
     const PAGES: u64 = 10;
+    // The sweeps skip servers marked left: a READY test beside it would mark this one.
+    let _turn = crate::test_support::GUILD_LEFT.lock().await;
     let Some(t) = T::new(980).await else { return };
     let g = t.g(0).get() as i64;
     t.server_config(

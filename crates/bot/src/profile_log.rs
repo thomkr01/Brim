@@ -275,6 +275,8 @@ mod tests {
     /// removes the row.
     #[tokio::test]
     async fn a_change_is_logged_against_the_last_seen_values() {
+        // The sweep skips servers marked left: a READY test beside it would mark this one.
+        let _turn = crate::test_support::GUILD_LEFT.lock().await;
         let Some(t) = T::new(701).await else { return };
         let (user, quiet) = (t.base + 5, t.base + 6);
         t.exec("DELETE FROM profile_snapshot WHERE guild_id BETWEEN $1 AND $1 + 9")

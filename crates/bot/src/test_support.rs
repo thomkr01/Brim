@@ -15,6 +15,10 @@ use twilight_model::id::{marker::GuildMarker, Id};
 pub(crate) const ME: u64 = 1;
 pub(crate) const BOT_OWNER: u64 = 2;
 
+/// A READY test marks every configured server in the shared test DB as left (as the bot does with
+/// the servers a READY leaves out), so it and every test whose sweep skips left servers take turns.
+pub(crate) static GUILD_LEFT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[derive(Default)]
 pub(crate) struct Mock {
     pub(crate) bans: HashMap<(u64, u64), String>,
