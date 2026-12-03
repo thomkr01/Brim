@@ -290,27 +290,6 @@ fn ranged_sections() -> Vec<&'static str> {
     s
 }
 
-/// Every stored number outside its range, as `section.path = value (used as n)`: saved before
-/// the limits, so the save never refused it. The bot reads it at the nearest end of its range
-/// ([`clamp_stored`]), never weaker than the strictest allowed value.
-pub fn stored_outside(config: &Value) -> Vec<String> {
-    let mut used = config.clone();
-    clamp_stored(&mut used);
-    ranged_sections()
-        .into_iter()
-        .flat_map(|s| {
-            let used = &used[s];
-            outside(s, &config[s], &Value::Null)
-                .into_iter()
-                .map(move |(p, v, _)| match used.pointer(&pointer(&p)) {
-                    Some(n) if n != v => format!("{s}.{p} = {v} (used as {n})"),
-                    _ => format!("{s}.{p} = {v}"),
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
 /// [`clamp`] on every section of a whole stored config, for the bot's read. A value that is not a
 /// number is left for the reader, which uses its default.
 pub fn clamp_stored(config: &mut Value) -> Vec<String> {
@@ -356,18 +335,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn stored_values_outside_their_range_are_listed() {
-        let c = json!({"panic": {"window_secs": 0, "executors": 0}, "joinraid": {"count": 10}});
-        assert_eq!(stored_outside(&c), ["panic.window_secs = 0 (used as 1)"]);
-        assert!(stored_outside(&json!({})).is_empty());
-        let slow = json!({"automod": {"auto_slowmode": {"slowmode_secs": 21_600}}});
-        assert_eq!(
-            stored_outside(&slow),
-            ["automod.auto_slowmode.slowmode_secs = 21600 (used as 120)"]
-        );
-    }
-
-    #[test]
     fn stored_values_outside_their_range_are_read_at_the_nearest_end() {
         let mut c = json!({
             "panic": {"window_secs": 0, "executors": 0},
@@ -377,17 +344,15 @@ mod tests {
             "antinuke": {"limits": {"Ban": {"per_minute": 1, "per_hour": "x"}}},
         });
         assert_eq!(
-            stored_outside(&c),
+            clamp_stored(&mut c),
             [
-                "antinuke.limits.Ban.per_minute = 1 (used as 2)",
-                "antinuke.limits.Ban.per_hour = \"x\"",
-                "joinraid.id_margin_ms = 9223372036854775807 (used as 2592000000)",
-                "misc.warn_actions.0.points = 0 (used as 1)",
-                "panic.window_secs = 0 (used as 1)",
-                "verification.captcha.width = 100000 (used as 300)",
+                "antinuke.limits.Ban.per_minute: 1 -> 2",
+                "joinraid.id_margin_ms: 9223372036854775807 -> 2592000000",
+                "misc.warn_actions.0.points: 0 -> 1",
+                "panic.window_secs: 0 -> 1",
+                "verification.captcha.width: 100000 -> 300",
             ]
         );
-        assert_eq!(clamp_stored(&mut c).len(), 5);
         assert_eq!(c["joinraid"]["id_margin_ms"], json!(30 * 86_400_000_i64));
         assert_eq!(c["misc"]["warn_actions"][0]["points"], json!(1));
         assert_eq!(c["antinuke"]["limits"]["Ban"]["per_hour"], json!("x"));

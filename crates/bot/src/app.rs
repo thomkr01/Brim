@@ -618,6 +618,24 @@ impl App {
         .bind(guild as i64)
         .fetch_optional(&self.pool)
         .await?;
+        // A stored number outside its range is read in range, and moved there in the database
+        // once by a job, so it is fixed at once and not left for the owner.
+        if row
+            .as_ref()
+            .is_some_and(|(v,)| !brim_core::limits::clamp_stored(&mut v.clone()).is_empty())
+        {
+            let now = now_secs();
+            if let Err(e) = brim_core::jobs::enqueue_once(
+                &self.pool,
+                guild as i64,
+                crate::settings::RANGES_JOB,
+                now,
+            )
+            .await
+            {
+                tracing::warn!(?e, guild, "could not queue the range fix");
+            }
+        }
         let cfg = Arc::new(row.map_or_else(GuildCfg::default, |(v,)| GuildCfg::parse(&v)));
         self.cfgs
             .write()

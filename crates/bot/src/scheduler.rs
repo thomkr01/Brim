@@ -201,6 +201,7 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
 async fn dispatch_b(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> {
     match job.kind.as_str() {
         "permit_sync" => crate::permit_sync::sync(app, gid).await?,
+        crate::settings::RANGES_JOB => crate::settings::fix_ranges(app, gid).await?,
         crate::exempt_roles::KIND => crate::exempt_roles::run(app, gid, &job.payload).await?,
         "staff_role_off" => {
             let role = need(&job.payload, "role")?;

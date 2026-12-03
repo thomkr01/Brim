@@ -857,6 +857,25 @@ async fn save_with<E: From<NotSaved>>(
     Ok(Ok(doc))
 }
 
+/// The job that moves stored numbers outside their range into it ([`fix_ranges`]).
+pub const RANGES_JOB: &str = "config_ranges";
+
+/// Moves every stored number outside its range to the nearest end and saves that as a new version,
+/// with a log line. Nothing to move: no version.
+pub async fn fix_ranges(app: &App, gid: Id<GuildMarker>) -> Result<()> {
+    let (tx, version, mut doc) = locked(app, gid).await?;
+    let moved = brim_core::limits::clamp_stored(&mut doc);
+    if moved.is_empty() {
+        return Ok(());
+    }
+    tracing::warn!(
+        guild = gid.get(),
+        ?moved,
+        "stored settings moved into their range"
+    );
+    append(app, tx, gid, version, &mut doc, app.me.get()).await
+}
+
 /// A transaction holding the guild's config lock, with the newest version and its config.
 pub(crate) async fn locked(
     app: &App,
@@ -1386,6 +1405,62 @@ mod tests {
         assert_eq!(c["permits"], json!({"eo": [], "ta": [], "custom": []}));
         assert_eq!(c["misc"]["prefix"], "x!", "the rest of the config is kept");
         for t in ["guild_config", "trusted_admins"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "delete from {t} where guild_id = $1"
+            )))
+            .bind(g)
+            .execute(&app.pool)
+            .await
+            .unwrap();
+        }
+    }
+
+    /// Runs only when DATABASE_URL points at a scratch Postgres. Reading a config with an old
+    /// out-of-range number queues the job, and the job saves it in range once.
+    #[tokio::test]
+    async fn old_out_of_range_values_are_moved_into_range_once() {
+        let Ok(url) = brim_core::db::test_url() else {
+            return;
+        };
+        let pool = brim_core::db::connect(&url).await.unwrap();
+        let app = App::new(
+            twilight_http::Client::new(String::new()),
+            twilight_http::Client::new(String::new()),
+            pool,
+            brim_automod::discord_api::Api::new(""),
+            Id::new(1),
+        );
+        let g = 9_840_000_000 + std::process::id() as i64;
+        let gid = Id::new(g as u64);
+        sqlx::query("insert into guild_config (guild_id, version, config) values ($1, 1, $2)")
+            .bind(g)
+            .bind(json!({"panic": {"window_secs": 0}, "misc": {"prefix": "x!"}}))
+            .execute(&app.pool)
+            .await
+            .unwrap();
+        assert_eq!(app.cfg(g as u64).await.unwrap().panic.window_secs, 1);
+        let queued: i64 = sqlx::query_scalar(
+            "select count(*) from scheduled_jobs where guild_id = $1 and kind = $2",
+        )
+        .bind(g)
+        .bind(RANGES_JOB)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+        assert_eq!(queued, 1);
+        fix_ranges(&app, gid).await.unwrap();
+        fix_ranges(&app, gid).await.unwrap();
+        let (v, c): (i32, Value) = sqlx::query_as(
+            "select version, config from guild_config where guild_id = $1 order by version desc limit 1",
+        )
+        .bind(g)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+        assert_eq!(v, 2, "one new version, the second run finds nothing");
+        assert_eq!(c["panic"]["window_secs"], 1);
+        assert_eq!(c["misc"]["prefix"], "x!");
+        for t in ["guild_config", "scheduled_jobs"] {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "delete from {t} where guild_id = $1"
             )))

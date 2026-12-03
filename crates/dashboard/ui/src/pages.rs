@@ -600,10 +600,6 @@ fn confirm_text(r: &Value, detail: &str) -> String {
             let m: Vec<String> = r["changes"].as_array().into_iter().flatten().map(|c| format!("- {}", s(c))).collect();
             format!("{detail}\n{}", m.join("\n"))
         }
-        Some("clamp_stored") => {
-            let m: Vec<String> = r["moves"].as_array().into_iter().flatten().map(s).collect();
-            format!("These values change: {}.", m.join(", "))
-        }
         _ => detail.to_string(),
     }
 }
@@ -661,9 +657,8 @@ pub fn Score(guild: String) -> impl IntoView {
         label.starts_with("Strip") || label.starts_with("Remove") || label == "Move to main roles"
     };
     // What Fix all runs: every fix that needs no choice. Keep and Dismiss are the owner's choice,
-    // as are Move to main roles (who loses access) and Move into range (a stored 0 may mean off,
-    // D70b); Strip all covers each role and overwrite strip. The quarantine and Member roles go
-    // first, as other fixes build on them.
+    // as is Move to main roles (who loses access); Strip all covers each role and overwrite
+    // strip. The quarantine and Member roles go first, as other fixes build on them.
     let todo = move || {
         let r = rows.get();
         let bulk = r
@@ -678,7 +673,6 @@ pub fn Score(guild: String) -> impl IntoView {
                 // The recommended setup changes many sections at once: the owner presses it on purpose.
                 ![
                     "everyone_to_main",
-                    "clamp_stored",
                     "enforce_permits",
                     "exempt_roles",
                     "security_profile",

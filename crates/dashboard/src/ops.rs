@@ -344,27 +344,6 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
             steps: brim_antinuke::security::steps("sections_unread"),
         });
     }
-    // D70b: old values are left as they are (the bot reads them at the nearest end of their range), but the owner should see them.
-    let old = brim_core::limits::stored_outside(&config);
-    if !old.is_empty() {
-        rows.push(Check {
-            id: "stored_out_of_range".into(),
-            severity: Severity::Warn,
-            title: "Settings outside their range",
-            detail: format!(
-                "Saved before the limits: {}. Brim uses the value after \"used as\" until it is moved into range.",
-                old.join(", ")
-            ),
-            fix: Some(Fix {
-                label: "Move into range",
-                role_id: None,
-                channel_id: None,
-                setting: Some(CLAMP),
-                move_under_bot: false,
-            }),
-            steps: vec![],
-        });
-    }
     // Owner decision 2026-11-22: suspicious accounts, and members whose appeal was accepted in the
     // last week, get a little more heat.
     let automod = &config["automod"];
@@ -394,21 +373,6 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
     if let Some(r) = rows.as_array_mut() {
         r.extend(rr);
         r.extend(crate::security_setup::rows(&config));
-    }
-    // Move into range's confirm names each value and where it goes.
-    if let Some(r) = rows
-        .as_array_mut()
-        .into_iter()
-        .flatten()
-        .find(|r| r["fix"]["setting"] == CLAMP)
-    {
-        let mut c = config.clone();
-        let moves: Vec<String> = crate::access::SECTIONS
-            .iter()
-            .filter_map(|k| Some(brim_core::limits::clamp(k, c.get_mut(*k)?, &Value::Null)))
-            .flatten()
-            .collect();
-        r["moves"] = json!(moves);
     }
     // Move to main roles and the standard set ask first how many members they lock out.
     // Read once for both rows: the member list is up to 20 pages.
@@ -501,9 +465,6 @@ pub(crate) async fn member_pages(
     }
     Ok(true)
 }
-
-/// The [`Fix::setting`] that moves every stored number outside its range to the nearest end.
-const CLAMP: &str = "clamp_stored";
 
 /// The [`Fix::setting`] that turns on the automod's Suspicious account filter.
 const SUSPICION: &str = "enable_suspicion";
@@ -1682,31 +1643,6 @@ async fn setup_fix(
             );
             let version = save_fix(st, s, guild, cur, &config, &what).await?;
             done(json!({"ok": true, "version": version, "changed": keys}))
-        }
-        CLAMP => {
-            let mut moved = vec![];
-            for k in crate::access::SECTIONS {
-                let Some(v) = config.get_mut(*k) else {
-                    continue;
-                };
-                let m = brim_core::limits::clamp(k, v, &Value::Null);
-                if m.is_empty() {
-                    continue;
-                }
-                if level < crate::access::write_bar(k).0 {
-                    return Err(ApiError::Forbidden(
-                        "only owners can change some of these settings",
-                    ));
-                }
-                crate::api::validate(k, v, &c[*k])?;
-                moved.extend(m);
-            }
-            if moved.is_empty() {
-                return done(json!({"ok": true}));
-            }
-            let what = format!("moved into range: {}", moved.join(", "));
-            let version = save_fix(st, s, guild, cur, &config, &what).await?;
-            done(json!({"ok": true, "version": version, "clamped": moved}))
         }
         _ => {
             let Some((name, section, _)) = MODULES.iter().find(|m| m.2 == setting) else {
@@ -3561,14 +3497,6 @@ mod tests {
         .await
         .unwrap()
         .is_none());
-        // Move into range: an old 0 goes to the lowest allowed value.
-        let mut c = c;
-        c["panic"]["window_secs"] = json!(0);
-        let r = setup_fix(&st, &s, g, Level::Owner, v, &c, Some(CLAMP), None)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(r.0["clamped"], json!(["panic.window_secs: 0 -> 1"]));
         // The Suspicious account filter goes on, also with no filters saved yet.
         let (v, mut c) = crate::store::current(&st.db, g).await.unwrap();
         c["automod"] = json!({"enabled": true});
