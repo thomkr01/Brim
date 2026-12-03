@@ -130,7 +130,7 @@ pub struct Logger {
     leaves: VecDeque<HeldLeave>,
     /// The voice channel each member is in, to tell joins, leaves and moves apart.
     voice: HashMap<(Id<GuildMarker>, Id<UserMarker>), Id<ChannelMarker>>,
-    /// Recent polls, for the question of a delete and the answers of a vote. Memory only.
+    /// Recent polls, for the question and author of a delete. Memory only.
     polls: HashMap<(Id<GuildMarker>, Id<MessageMarker>), render::PollInfo>,
     poll_order: VecDeque<(Id<GuildMarker>, Id<MessageMarker>)>,
     /// Polls already logged as ended, so a later update of the same message does not log it again.
@@ -624,20 +624,6 @@ impl Logger {
                 actor: Some(m.member.user.id),
             }),
             Event::GuildAuditLogEntryCreate(e) => self.audit(&e.0, now),
-            Event::MessagePollVoteAdd(v) => self.vote(
-                cfg,
-                true,
-                v.guild_id?,
-                (v.channel_id, v.message_id),
-                (v.user_id, v.answer_id),
-            ),
-            Event::MessagePollVoteRemove(v) => self.vote(
-                cfg,
-                false,
-                v.guild_id?,
-                (v.channel_id, v.message_id),
-                (v.user_id, v.answer_id),
-            ),
             Event::GuildScheduledEventCreate(e) => {
                 self.remember_event(e.guild_id, e.id, &e.name);
                 None
@@ -732,35 +718,6 @@ impl Logger {
             }
             _ => render::audit(e),
         }
-    }
-
-    /// A poll vote, named with the poll's question and answer when the poll was seen.
-    fn vote(
-        &self,
-        cfg: &LogConfig,
-        add: bool,
-        guild: Id<GuildMarker>,
-        (channel, message): (Id<ChannelMarker>, Id<MessageMarker>),
-        (user, answer): (Id<UserMarker>, u8),
-    ) -> Option<Entry> {
-        let event = if add {
-            LogEvent::PollVoteAdd
-        } else {
-            LogEvent::PollVoteRemove
-        };
-        // Votes are many: nothing is built unless a channel is picked for them.
-        cfg.target(LogKind::Poll, Some(event))?;
-        let info = self.polls.get(&(guild, message));
-        let (embed, link) =
-            render::poll_vote(add, (user, channel, message, answer), guild.get(), info);
-        Some(Entry {
-            kind: LogKind::Poll,
-            event: Some(event),
-            channel: Some(channel),
-            embed,
-            link,
-            actor: Some(user),
-        })
     }
 
     /// A scheduled event sign-up, named when the event was seen.
@@ -1517,15 +1474,6 @@ mod tests {
         ))
     }
 
-    fn vote(add: bool) -> Event {
-        let v = serde_json::json!({"answer_id": 2, "channel_id": "3", "guild_id": "9", "message_id": "5", "user_id": "8"});
-        if add {
-            Event::MessagePollVoteAdd(serde_json::from_value(v).unwrap())
-        } else {
-            Event::MessagePollVoteRemove(serde_json::from_value(v).unwrap())
-        }
-    }
-
     #[test]
     fn poll_is_logged_when_made_ended_and_deleted() {
         let cfg = LogConfig {
@@ -1581,37 +1529,6 @@ mod tests {
         };
         logger.handle(G, &ignoring, &del, now);
         assert!(logger.flush(now + HOLD).is_empty());
-    }
-
-    #[test]
-    fn poll_votes_are_off_until_their_own_channel_is_picked() {
-        let mut cfg = LogConfig {
-            fallback: Some(Id::new(1)),
-            routes: [(LogKind::Poll, Id::new(2))].into(),
-            ..Default::default()
-        };
-        let (mut logger, now) = (Logger::new(Id::new(1)), Instant::now());
-        logger.handle(G, &cfg, &created(message(poll_json(false))), now);
-        assert!(logger.handle(G, &cfg, &vote(true), now).is_empty());
-        cfg.events.insert(LogEvent::PollVoteAdd, Id::new(4));
-        let out = logger.handle(G, &cfg, &vote(true), now);
-        assert_eq!(out[0].channel_id, Id::new(4));
-        assert_eq!(out[0].embed.title.as_deref(), Some("Poll Vote Added"));
-        let text = out[0].embed.description.as_deref().unwrap();
-        assert!(text.contains("<@8>") && text.contains("Pizza?") && text.contains("No"));
-        // Taking a vote back has its own event, still off.
-        assert!(logger.handle(G, &cfg, &vote(false), now).is_empty());
-        // A poll the logger never saw shows the answer number.
-        let out = Logger::new(Id::new(1)).handle(G, &cfg, &vote(true), now);
-        assert!(out[0]
-            .embed
-            .description
-            .as_deref()
-            .unwrap()
-            .contains("Answer 2"));
-        // The ignore lists hide a voter.
-        cfg.ignored_users.insert(Id::new(8));
-        assert!(logger.handle(G, &cfg, &vote(true), now).is_empty());
     }
 
     #[test]

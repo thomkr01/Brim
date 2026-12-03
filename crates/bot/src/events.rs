@@ -44,8 +44,6 @@ async fn ignored_thread(
         Event::MessageUpdate(m) => m.0.channel_id,
         Event::MessageDelete(m) => m.channel_id,
         Event::MessageDeleteBulk(m) => m.channel_id,
-        Event::MessagePollVoteAdd(v) => v.channel_id,
-        Event::MessagePollVoteRemove(v) => v.channel_id,
         _ => return None,
     };
     if cfg.ignored_channels.contains(&ch) {
@@ -66,8 +64,6 @@ fn guild_of(ev: &Event) -> Option<u64> {
         Event::GuildAuditLogEntryCreate(e) => e.0.guild_id,
         Event::AutoModerationActionExecution(e) => Some(e.guild_id),
         Event::VoiceStateUpdate(v) => v.0.guild_id,
-        Event::MessagePollVoteAdd(v) => v.guild_id,
-        Event::MessagePollVoteRemove(v) => v.guild_id,
         Event::GuildScheduledEventCreate(e) => Some(e.guild_id),
         Event::GuildScheduledEventUpdate(e) => Some(e.guild_id),
         Event::GuildScheduledEventDelete(e) => Some(e.guild_id),

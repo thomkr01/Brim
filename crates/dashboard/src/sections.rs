@@ -2028,7 +2028,7 @@ fn log_gaps(
     let unset: Vec<String> = if wanted("discord-logs") {
         LogEvent::ALL
             .iter()
-            // Votes and event sign-ups stay off until a person picks a channel for them.
+            // Event sign-ups stay off until a person picks a channel for them.
             .filter(|e| !e.quiet())
             .filter_map(|e| serde_json::to_value(e).ok()?.as_str().map(String::from))
             .filter(|e| config["logging"]["events"][e].is_null())

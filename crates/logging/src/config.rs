@@ -36,7 +36,7 @@ pub enum LogKind {
     Appeal,
     /// Voice joins, leaves and moves; only sent once a channel is picked for them.
     Voice,
-    /// Polls made and ended; the votes are events that need a channel of their own.
+    /// Polls made and ended.
     Poll,
     /// A member's own avatar and name changes (the only logs that need stored member data).
     User,
@@ -97,11 +97,9 @@ pub enum LogEvent {
     MemberTimeoutEnd,
     PollCreate,
     PollEnd,
-    /// Votes name members and are many: only sent to a channel picked for this event ([`LogEvent::quiet`]).
-    PollVoteAdd,
-    PollVoteRemove,
     MessagePublish,
-    /// Like the poll votes: only sent to a channel picked for the event.
+    /// Sign-ups name members and are many: only sent to a channel picked for this event
+    /// ([`LogEvent::quiet`]).
     GuildScheduledEventSubscribe,
     GuildScheduledEventUnsubscribe,
     StageStart,
@@ -117,7 +115,7 @@ pub enum LogEvent {
 }
 
 impl LogEvent {
-    pub const ALL: [LogEvent; 62] = [
+    pub const ALL: [LogEvent; 60] = [
         LogEvent::GuildUpdate,
         LogEvent::ChannelCreate,
         LogEvent::ChannelUpdate,
@@ -168,8 +166,6 @@ impl LogEvent {
         LogEvent::MemberTimeoutEnd,
         LogEvent::PollCreate,
         LogEvent::PollEnd,
-        LogEvent::PollVoteAdd,
-        LogEvent::PollVoteRemove,
         LogEvent::MessagePublish,
         LogEvent::GuildScheduledEventSubscribe,
         LogEvent::GuildScheduledEventUnsubscribe,
@@ -183,14 +179,11 @@ impl LogEvent {
     ];
 
     /// Events that are off until a channel is picked for the event itself: no kind route, no
-    /// general channel, and Auto Setup makes none. Votes and event sign-ups would flood a log.
+    /// general channel, and Auto Setup makes none. Event sign-ups would flood a log.
     pub fn quiet(self) -> bool {
         matches!(
             self,
-            Self::PollVoteAdd
-                | Self::PollVoteRemove
-                | Self::GuildScheduledEventSubscribe
-                | Self::GuildScheduledEventUnsubscribe
+            Self::GuildScheduledEventSubscribe | Self::GuildScheduledEventUnsubscribe
         )
     }
 
@@ -408,20 +401,34 @@ mod tests {
     fn quiet_events_need_a_channel_of_their_own() {
         let mut cfg = LogConfig {
             fallback: Some(Id::new(1)),
-            routes: HashMap::from([(LogKind::Poll, Id::new(2))]),
+            routes: HashMap::from([(LogKind::ScheduledEvent, Id::new(2))]),
             ..Default::default()
         };
-        let vote = Some(LogEvent::PollVoteAdd);
-        assert_eq!(cfg.target(LogKind::Poll, vote), None);
-        assert_eq!(cfg.target(LogKind::Poll, None), Some(Id::new(2)));
-        cfg.events.insert(LogEvent::PollVoteAdd, Id::new(3));
-        assert_eq!(cfg.target(LogKind::Poll, vote), Some(Id::new(3)));
-        assert_eq!(
-            cfg.target(LogKind::Poll, Some(LogEvent::PollVoteRemove)),
-            None
-        );
         let sub = Some(LogEvent::GuildScheduledEventSubscribe);
         assert_eq!(cfg.target(LogKind::ScheduledEvent, sub), None);
+        assert_eq!(cfg.target(LogKind::ScheduledEvent, None), Some(Id::new(2)));
+        cfg.events
+            .insert(LogEvent::GuildScheduledEventSubscribe, Id::new(3));
+        assert_eq!(cfg.target(LogKind::ScheduledEvent, sub), Some(Id::new(3)));
+        assert_eq!(
+            cfg.target(
+                LogKind::ScheduledEvent,
+                Some(LogEvent::GuildScheduledEventUnsubscribe)
+            ),
+            None
+        );
+    }
+
+    /// Poll votes had a log until 2026-12: a saved channel for them is dropped, the rest stays.
+    #[test]
+    fn a_saved_poll_vote_channel_is_dropped() {
+        let cfg: LogConfig = serde_json::from_value(serde_json::json!({
+            "events": {"poll_vote_add": "3", "poll_vote_remove": "3", "poll_end": "4"},
+            "custom": [{"events": ["poll_vote_add", "poll_create"], "channel": "5"}]
+        }))
+        .unwrap();
+        assert_eq!(cfg.events, HashMap::from([(LogEvent::PollEnd, Id::new(4))]));
+        assert_eq!(cfg.custom[0].events, vec![LogEvent::PollCreate]);
     }
 
     #[test]

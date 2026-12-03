@@ -36,12 +36,11 @@ fn message_link(label: &'static str, guild: u64, channel: u64, id: u64) -> Link 
     )
 }
 
-/// What the logger keeps of a poll: its question for the delete log, its answers for the votes.
+/// What the logger keeps of a poll: its question and author for the delete log.
 #[derive(Clone, Debug)]
 pub(crate) struct PollInfo {
     pub question: String,
     pub author: Id<UserMarker>,
-    pub answers: Vec<(u8, String)>,
 }
 
 impl PollInfo {
@@ -49,19 +48,7 @@ impl PollInfo {
         Self {
             author,
             question: p.question.text.clone().unwrap_or_default(),
-            answers: p
-                .answers
-                .iter()
-                .map(|a| (a.answer_id, answer_text(a)))
-                .collect(),
         }
-    }
-
-    fn answer(&self, id: u8) -> String {
-        self.answers
-            .iter()
-            .find(|a| a.0 == id)
-            .map_or(format!("Answer {id}"), |a| a.1.clone())
     }
 }
 
@@ -142,43 +129,6 @@ pub fn poll_end(msg: &Message, poll: &Poll) -> (Log, Option<Link>) {
 fn poll_link(msg: &Message) -> Option<Link> {
     msg.guild_id
         .map(|g| message_link(GO_POLL, g.get(), msg.channel_id.get(), msg.id.get()))
-}
-
-/// A vote added or taken back. `poll` names the question and answer when the logger saw the poll.
-pub fn poll_vote(
-    add: bool,
-    v: (Id<UserMarker>, Id<ChannelMarker>, Id<MessageMarker>, u8),
-    guild: u64,
-    poll: Option<&PollInfo>,
-) -> (Log, Option<Link>) {
-    let (user, channel, message, answer) = v;
-    let log = Log::new(
-        if add {
-            "Poll Vote Added"
-        } else {
-            "Poll Vote Removed"
-        },
-        if add { GREEN } else { RED },
-    )
-    .fact("Target", "member", &embed::user(user.get()))
-    .fact("Channel", "channel", &embed::channel(channel.get()))
-    .fact(
-        "Poll",
-        "poll",
-        &poll.map_or(format!("`{message}`"), |p| embed::clip(&p.question, 200)),
-    )
-    .fact(
-        "Answer",
-        "answer",
-        &poll.map_or(format!("Answer {answer}"), |p| {
-            embed::clip(&p.answer(answer), 100)
-        }),
-    )
-    .time();
-    (
-        log,
-        Some(message_link(GO_POLL, guild, channel.get(), message.get())),
-    )
 }
 
 /// An announcement the server published to the channels that follow it.

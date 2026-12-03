@@ -915,28 +915,6 @@ pub const EVENT_LOGS: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
-        "poll",
-        "Poll Vote Added",
-        &[
-            "Target|{member}",
-            "Channel|{channel}",
-            "Poll|{poll}",
-            "Answer|{answer}",
-            "{when}",
-        ],
-    ),
-    (
-        "poll",
-        "Poll Vote Removed",
-        &[
-            "Target|{member}",
-            "Channel|{channel}",
-            "Poll|{poll}",
-            "Answer|{answer}",
-            "{when}",
-        ],
-    ),
-    (
         "user",
         "User Avatar Changed",
         &[
@@ -1046,12 +1024,6 @@ const FACT_VARS: &[(&str, &str, &str)] = &[
         "Each answer with its votes",
         "1. Pizza: **4**\n2. Pasta: **2**",
     ),
-    (
-        "poll",
-        "The poll's question (its ID when unknown)",
-        "Pizza or pasta?",
-    ),
-    ("answer", "The answer voted for", "Pizza"),
     ("sent", "When the message was sent", "<t:1700000000:F>"),
     (
         "attachments",
@@ -6440,15 +6412,7 @@ pub const LOG_TYPES: &[(&str, &[&str])] = &[
             "Temporary Channel Member Removed",
         ],
     ),
-    (
-        "poll",
-        &[
-            "Poll Created",
-            "Poll Ended",
-            "Poll Vote Added",
-            "Poll Vote Removed",
-        ],
-    ),
+    ("poll", &["Poll Created", "Poll Ended"]),
     ("user", &["User Avatar Changed", "User Name Changed"]),
     ("ticket", &["New Ticket", "Ticket Closed", "Ticket Updated"]),
 ];
@@ -9113,8 +9077,6 @@ mod tests {
                         // Gateway logs with their own titles, and the stage titles in `render::audit`.
                         | LogEvent::PollCreate
                         | LogEvent::PollEnd
-                        | LogEvent::PollVoteAdd
-                        | LogEvent::PollVoteRemove
                         | LogEvent::MessagePublish
                         | LogEvent::GuildScheduledEventSubscribe
                         | LogEvent::GuildScheduledEventUnsubscribe

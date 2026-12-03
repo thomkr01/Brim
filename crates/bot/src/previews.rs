@@ -371,15 +371,7 @@ fn added_buttons() -> Value {
                 "log.message.message_published",
             ][..],
         ),
-        (
-            GO_POLL,
-            &[
-                "log.poll.poll_created",
-                "log.poll.poll_ended",
-                "log.poll.poll_vote_added",
-                "log.poll.poll_vote_removed",
-            ],
-        ),
+        (GO_POLL, &["log.poll.poll_created", "log.poll.poll_ended"]),
         (
             GO_CHANNEL,
             &[

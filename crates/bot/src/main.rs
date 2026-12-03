@@ -273,7 +273,6 @@ async fn main() -> Result<()> {
         | Intents::GUILD_VOICE_STATES
         | Intents::GUILD_MESSAGE_REACTIONS
         | Intents::GUILD_INVITES
-        | Intents::GUILD_MESSAGE_POLLS
         | Intents::GUILD_SCHEDULED_EVENTS
         | Intents::DIRECT_MESSAGES;
     // Discord asks for one shard per 2,500 servers; a copy in fewer servers gets one.
