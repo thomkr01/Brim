@@ -364,8 +364,6 @@ pub fn Landing(
     #[prop(optional)]
     signed_in: bool,
 ) -> impl IntoView {
-    // Head (the page header a scene shows) reads the server list from the context; the front page has none.
-    provide_context(signal(Vec::<serde_json::Value>::new()).0);
     // A ban DM links to #/appeal/<id>, and the login comes back to the page that was open.
     let hash = web_sys::window()
         .unwrap()

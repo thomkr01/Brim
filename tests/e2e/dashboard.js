@@ -40,6 +40,11 @@ fs.mkdirSync(out, { recursive: true });
   await page.goto(`${base}/auth/callback?code=x&state=s`);
   await page.waitForSelector('a.gcard', { timeout: 15000 });
   await page.screenshot({ path: `${out}/servers.png` });
+  // The front page (the logo) and back to the server list: the server list stays the app's, so the card still opens its server.
+  await page.evaluate(() => { location.hash = '#/front'; });
+  await page.waitForFunction(() => !document.querySelector('a.gcard'), null, { timeout: 15000 });
+  await page.evaluate(() => { location.hash = '#/'; });
+  await page.waitForSelector('a.gcard', { timeout: 15000 });
   await page.locator('a.gcard').first().click();
   await page.waitForSelector('nav a, .side a, aside a', { timeout: 15000 });
   // Wait for the thing the test reads next: the sidebar's module links of this server. A count of all
