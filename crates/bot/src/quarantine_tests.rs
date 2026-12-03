@@ -770,7 +770,8 @@ async fn a_join_quarantine_rejoin_keeps_sticky_roles_for_verification() {
 #[tokio::test]
 async fn a_logged_raider_loses_saved_sticky_roles() {
     let Some(t) = T::new(84).await else { return };
-    let raid = json!({"enabled": true, "count": 1, "span_ms": 60000, "suspicious_only": false,
+    // The lowest allowed count: a first joiner before the raider makes the raid.
+    let raid = json!({"enabled": true, "count": 2, "span_ms": 60000, "suspicious_only": false,
                       "active_ms": 60000, "string_patterns": [], "flag_younger_than_ms": null,
                       "flag_no_avatar": true, "flag_spammer": false, "action": "Log"});
     let cfg = json!({"antinuke": {"quarantine_role": Q.to_string()}, "joinraid": raid,
@@ -786,21 +787,27 @@ async fn a_logged_raider_loses_saved_sticky_roles() {
     .execute(&t.app.pool)
     .await
     .unwrap();
+    let first = u + 1;
     t.set(|m| {
         m.members.insert((t.g(0).get(), u), vec![]);
+        m.members.insert((t.g(0).get(), first), vec![]);
     });
-    let m: MemberAdd = serde_json::from_value(json!({
-        "guild_id": t.g(0).to_string(), "roles": [], "joined_at": "2026-01-01T00:00:00.000000+00:00",
-        "deaf": false, "mute": false, "flags": 0,
-        "user": {"id": u.to_string(), "username": "raider", "discriminator": "0", "avatar": null},
-    }))
-    .unwrap();
-    crate::joingate::on_join(&t.app, &m, false).await.unwrap();
-    let flagged: i64 = sqlx::query_scalar("SELECT count(*) FROM raid_log WHERE guild_id = $1")
-        .bind(g)
-        .fetch_one(&t.app.pool)
-        .await
+    for (id, name) in [(first, "first"), (u, "raider")] {
+        let m: MemberAdd = serde_json::from_value(json!({
+            "guild_id": t.g(0).to_string(), "roles": [], "joined_at": "2026-01-01T00:00:00.000000+00:00",
+            "deaf": false, "mute": false, "flags": 0,
+            "user": {"id": id.to_string(), "username": name, "discriminator": "0", "avatar": null},
+        }))
         .unwrap();
+        crate::joingate::on_join(&t.app, &m, false).await.unwrap();
+    }
+    let flagged: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM raid_log WHERE guild_id = $1 AND user_id = $2")
+            .bind(g)
+            .bind(u as i64)
+            .fetch_one(&t.app.pool)
+            .await
+            .unwrap();
     assert_eq!(flagged, 1, "the join raid flagged them");
     assert_eq!(roles(&t, 0, u), Some(vec![]), "nothing given back");
     let kept: (Vec<i64>, bool) = sqlx::query_as(
