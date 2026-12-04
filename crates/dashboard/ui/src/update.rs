@@ -317,7 +317,13 @@ pub fn Update() -> impl IntoView {
         let builds: Vec<Value> = d["builds"].as_array().cloned().unwrap_or_default();
         let can =
             d["updater"].as_bool().unwrap_or(false) && !d["updater_sha"].is_null() && !active();
-        let rows = builds.into_iter().filter(|b| b["sha"].as_str() != Some(cur.as_str())).map(|b| {
+        // Newest is offered by the Update button above, so it is not older yet.
+        let new = d["latest"]["sha"].as_str().map(String::from);
+        let offer = d["newer"]
+            .as_bool()
+            .unwrap_or_else(|| !cur.is_empty() && new.is_some() && new.as_deref() != Some(cur.as_str()));
+        let newest = new.filter(|_| offer).unwrap_or_default();
+        let rows = builds.into_iter().filter(|b| b["sha"].as_str() != Some(cur.as_str()) && b["sha"].as_str() != Some(newest.as_str())).map(|b| {
             let sha = b["sha"].as_str().unwrap_or("").to_string();
             let at = b["at"].as_str().unwrap_or("").replace('T', " ").chars().take(16).collect::<String>();
             let (pick, mine) = (sha.clone(), sha.clone());
