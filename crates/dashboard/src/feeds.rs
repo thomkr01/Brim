@@ -560,6 +560,19 @@ struct Ask {
     what: String,
 }
 
+/// The feed's state for `ask`. `asked` is null when nothing is waiting, so it needs `coalesce`.
+async fn ask_row(
+    db: &sqlx::PgPool,
+    guild: i64,
+    id: i64,
+) -> Result<(bool, String, bool, bool), sqlx::Error> {
+    sqlx::query_as("select state = 'paused', kind, secret is not null, coalesce(asked = 'test', false) from feeds where id = $1 and guild_id = $2")
+        .bind(id)
+        .bind(guild)
+        .fetch_one(db)
+        .await
+}
+
 /// Send latest (the newest item, now; a good one also turns a stopped feed on again) or a check.
 async fn ask(
     State(st): State<AppState>,
@@ -569,12 +582,7 @@ async fn ask(
 ) -> Res {
     api::require(&st, &s, guild, Level::Admin, false).await?;
     let what = label(&st, guild, id).await?;
-    let (paused, kind, webhook, waiting): (bool, String, bool, bool) =
-        sqlx::query_as("select state = 'paused', kind, secret is not null, asked = 'test' from feeds where id = $1 and guild_id = $2")
-            .bind(id)
-            .bind(guild)
-            .fetch_one(&st.db)
-            .await?;
+    let (paused, kind, webhook, waiting) = ask_row(&st.db, guild, id).await?;
     if paused && b.what == "check" {
         return Err(bad("the feed is paused: turn it on to check it"));
     }
@@ -794,6 +802,32 @@ mod tests {
         );
         assert_eq!(gitlab_path("https://gitlab.com/group"), None);
         assert_eq!(gitlab_path(""), None);
+    }
+
+    /// Send latest on a feed with nothing waiting: `asked` is null and must not fail the read.
+    #[tokio::test]
+    async fn ask_reads_a_feed_with_nothing_waiting() {
+        let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_498_000_000).await else {
+            return;
+        };
+        let (id,): (i64,) = sqlx::query_as("insert into feeds (guild_id, channel_id, kind, target, created_by, state) values ($1, 1, 'rss', 'https://a.example/f', 7, 'on') returning id")
+            .bind(g)
+            .fetch_one(&st.db)
+            .await
+            .unwrap();
+        let row = super::ask_row(&st.db, g, id).await.unwrap();
+        assert_eq!(row, (false, "rss".to_string(), false, false));
+        sqlx::query("update feeds set asked = 'test' where id = $1")
+            .bind(id)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        assert!(super::ask_row(&st.db, g, id).await.unwrap().3);
+        sqlx::query("delete from feeds where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
     }
 
     /// Limits and the broken-feed warning, on a real database.
