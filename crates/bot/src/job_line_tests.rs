@@ -77,6 +77,12 @@ async fn second_try(n: u64, kind: &str, lane: &str) -> Duration {
     let Some(t) = T::new(n).await else {
         return Duration::ZERO;
     };
+    // The workers claim every server's jobs. Rows that other tests left behind long ago would take
+    // the lane's places and delay this job, so they go first.
+    sqlx::query("DELETE FROM scheduled_jobs WHERE run_at < now() - interval '1 minute'")
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
     let workers = [
         tokio::spawn(scheduler::run(t.app.clone())),
         tokio::spawn(scheduler::run_restore(t.app.clone())),
