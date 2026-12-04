@@ -91,6 +91,7 @@ icons!(
     "verification",
     "nsfw_filter",
     "webhook",
+    "autorole",
     "role",
     "dropdown",
     "suspicious_account",
