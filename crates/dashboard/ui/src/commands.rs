@@ -431,9 +431,8 @@ pub fn Commands() -> impl IntoView {
         let get = move |key: &'static str| draft.with(|d| val(d, key));
         let tog = move |key: &'static str, label: &'static str, help: String, locked: bool| view! {
             <div class="row tog" role="group" aria-label=label>
-                <label>{label}</label>
+                <div class="tt"><label>{label}</label><span class="muted">{help}</span></div>
                 <input type="checkbox" class="sw" aria-label=label disabled=locked prop:checked=move || get(key) == true on:change=move |e| set(key, json!(event_target_checked(&e))) />
-                <span class="muted">{help}</span>
             </div>
         };
         let most = |key: &str, fallback: usize| limit(key).unwrap_or(fallback).to_string();

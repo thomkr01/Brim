@@ -141,7 +141,7 @@ pub fn Permits(guild: String) -> impl IntoView {
                                             <input type="checkbox" class="sw" aria-label=it["label"].as_str().unwrap_or("").to_string() disabled=locked
                                                 prop:checked=move || has(&cfg.get(), n, field, &k)
                                                 on:change=move |e| { let on = event_target_checked(&e); let k = key.clone(); cfg.update(|c| toggle(c, n, field, &k, on)) } />
-                                            <label>{it["label"].as_str().unwrap_or("").to_string()}</label><span class="muted">{it["help"].as_str().unwrap_or("").to_string()}</span>
+                                            <div class="tt"><label>{it["label"].as_str().unwrap_or("").to_string()}</label><span class="muted">{it["help"].as_str().unwrap_or("").to_string()}</span></div>
                                         </div>
                                     }
                                 }).collect_view()}

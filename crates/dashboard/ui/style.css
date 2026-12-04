@@ -105,6 +105,8 @@ textarea { width:100%; min-height:320px; font-family:ui-monospace, monospace; fo
 .row label:has(> input)::first-letter, .tog label::first-letter, .io a::first-letter { text-transform:none; }
 .row input:not([type=checkbox]), .row select { flex:1; min-width:120px; }
 .tog label { flex:1 1 0; min-width:0; font-weight:600; text-transform:none; order:1; } .tog > input.sw { order:2; }
+/* A switch row with a grey details line: the label and the line stand together on the left, the switch on the right. */
+.tog > .tt { flex:1 1 0; min-width:0; order:1; display:flex; flex-direction:column; gap:var(--space-4); } .tog > .tt label { flex:none; order:0; }
 /* Label first, then the switch, also where the switch is written before its text (Apple style: the knob is white, the label stands first). */
 label:has(> input.sw) > input.sw, .row2 > input.sw { order:9; }
 label.row2:has(> input.sw), label.row:has(> input.sw) { flex:1 1 100%; justify-content:space-between; }
@@ -857,7 +859,7 @@ nav a .chip { float:right; } nav a .sw { float:right; margin:0; }
 .cmds summary > input[type=checkbox] { flex:none; margin:0; } .cmds summary .kebab { flex:none; padding:0 var(--space-12); font-size:var(--fs-section-title); line-height:1; border-color:transparent; }
 .cmds summary .chip + .kebab, .cmds summary .chip.warn + .kebab { margin-left:0; } .cmds .cmdbulk { position:sticky; top:calc(80px + var(--space-8)); z-index:5; background:var(--b2); border:1px solid var(--line); border-radius:var(--radius-card); padding:var(--space-8) var(--space-12); margin:0; }
 .cmds .cmdbulk select, .cmds .cmdbulk input { flex:1 1 160px; min-width:0; }
-.modal .card.cmdset { width:min(calc(92 * var(--vw)),560px); } .cmdset h2 { margin:0 0 var(--space-4); } .cmdset .acts { display:flex; gap:var(--space-8); justify-content:flex-end; margin-top:var(--space-16); } .cmdset .row .chip { text-transform:none; display:inline-flex; align-items:center; gap:var(--space-4); }
+.modal .card.cmdset { width:min(calc(92 * var(--vw)),560px); } .cmdset h2 { margin:0 0 var(--space-4); } .cmdset .acts { display:flex; gap:var(--space-8); justify-content:flex-end; margin-top:var(--space-16); position:sticky; bottom:calc(-1 * var(--space-20)); background:var(--b2); padding:var(--space-8) 0 var(--space-20); } .cmdset .row .chip { text-transform:none; display:inline-flex; align-items:center; gap:var(--space-4); }
 @media (max-width:600px) { .cmds summary > span:not(.chip) { flex:1 1 100%; order:5; } }
 /* The 2FA prompt can open from inside another dialog (per-command settings): it goes above it, below the toast. */
 .modal.top { z-index:55; }
