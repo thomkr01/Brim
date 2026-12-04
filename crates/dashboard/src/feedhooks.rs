@@ -181,7 +181,7 @@ async fn take(st: &AppState, id: i64, h: &HeaderMap, body: &[u8]) -> Result<Stat
     }
     let first = !primed;
     if first {
-        // The first signed delivery shows the feed works ("connected" on the Feeds page, one log line).
+        // The first signed delivery shows the feed works ("connected" on the Webhooks page, one log line).
         let now: bool = sqlx::query_scalar(
             "update feeds set primed = true where id = $1 and not primed returning true",
         )

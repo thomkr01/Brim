@@ -152,7 +152,7 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
         &[
             ("embeds", "Custom messages"),
             ("bot_messages", "Default messages"),
-            ("feeds", "Feeds"),
+            ("feeds", "Webhooks"),
             ("giveaways", "Giveaways"),
             ("forms", "Forms"),
             ("reaction_roles", "Reaction roles"),

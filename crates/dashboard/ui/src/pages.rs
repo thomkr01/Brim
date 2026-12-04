@@ -425,7 +425,7 @@ const MODULE_CARDS: [(&str, &str); 4] = [
     ),
     (
         "Messages",
-        "Your own messages, the messages Brim sends by itself, and feeds.",
+        "Your own messages, the messages Brim sends by itself, and webhooks.",
     ),
     ("Logging", "Choose where Brim logs what happens."),
 ];

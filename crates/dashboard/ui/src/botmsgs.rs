@@ -149,7 +149,7 @@ fn area_info(area: &str) -> (&'static str, &'static str) {
         ),
         "Members and server" => (
             "member_join",
-            "Verification, welcome, feeds and messages to the bot owner.",
+            "Verification, welcome, webhooks and messages to the bot owner.",
         ),
         "Security" => (
             "lock",

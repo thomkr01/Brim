@@ -214,7 +214,7 @@ async fn done(app: &App, r: &Row, res: Result<(), Fail>) -> Result<()> {
             .line("Why", &error.unwrap_or_default())
             .line(
                 "Effect",
-                "Brim stops checking it. Fix the cause, then click Send latest on the dashboard's Feeds page.",
+                "Brim stops checking it. Fix the cause, then click Send latest on the dashboard's Webhooks page.",
             );
         send_log(app, r.guild_id as u64, LogKind::Webhook, log).await?;
     }

@@ -5126,7 +5126,7 @@ fn feeds(out: &mut Vec<Def>) {
         let mut d = def(
             key,
             name,
-            "Feeds",
+            "Webhooks",
             false,
             &[
                 "title", "link", "author", "summary", "image", "feed", "ping",
@@ -5145,7 +5145,7 @@ fn feeds(out: &mut Vec<Def>) {
         let mut d = def(
             &format!("feed.github.{event}"),
             name,
-            "Feeds",
+            "Webhooks",
             false,
             GITHUB_VARS,
             json!({"content": "{ping}", "embeds": [{
@@ -6744,7 +6744,7 @@ pub fn area(d: &Def) -> Option<(&'static str, &'static str)> {
         "Tickets" if d.name.starts_with("Reply:") => ("Tickets", "Ticket replies"),
         "Tickets" => ("Tickets", "Ticket messages"),
         "Ticket commands" => ("Tickets", g),
-        "Verification" | "Welcome" | "Feeds" | "Giveaways" | "Forms" | "Reaction roles"
+        "Verification" | "Welcome" | "Webhooks" | "Giveaways" | "Forms" | "Reaction roles"
         | "Voice" => ("Members and server", g),
         "Giveaway commands" => ("Commands", g),
         OUTSIDE | "Owner DMs" => ("Members and server", "Bot owner"),

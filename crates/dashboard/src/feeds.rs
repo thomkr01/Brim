@@ -774,7 +774,7 @@ pub(crate) async fn overview_check(
                 severity: Severity::Warn,
                 title: "Feed stopped",
                 detail: format!(
-                    "The feed “{name}” in {at} stopped: {why}. Fix that, then click Send latest on the Feeds page."
+                    "The feed “{name}” in {at} stopped: {why}. Fix that, then click Send latest on the Webhooks page."
                 ),
                 fix: None,
                 steps: steps("feed_broken"),
