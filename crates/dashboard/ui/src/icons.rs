@@ -92,6 +92,14 @@ icons!(
     "nsfw_filter",
     "webhook",
     "autorole",
+    "approve",
+    "deny",
+    "docs",
+    "eye_off",
+    "giveaway_enter",
+    "invite",
+    "kick",
+    "unlock",
     "role",
     "dropdown",
     "suspicious_account",
@@ -202,6 +210,23 @@ pub fn icon(name: &'static str) -> AnyView {
 
 #[cfg(test)]
 mod tests {
+    /// Every Brim emoji a default message or button uses, and that has a picture file, previews as an icon.
+    #[test]
+    fn every_emoji_the_bot_uses_has_a_preview_icon() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+        let mut lost = std::collections::BTreeSet::new();
+        for f in ["crates/logging/src/botmsg.rs", "crates/core/src/temp_voice.rs", "crates/core/src/forms/discord.rs", "crates/core/src/giveaways.rs"] {
+            let text = std::fs::read_to_string(format!("{dir}/{f}")).unwrap();
+            for part in text.split("{e:").skip(1) {
+                let Some(name) = part.split('}').next().filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')) else { continue };
+                if std::path::Path::new(&format!("{dir}/assets/icons/{name}.svg")).exists() && super::svg(name).is_empty() {
+                    lost.insert(name.to_string());
+                }
+            }
+        }
+        assert!(lost.is_empty(), "add to the icon list in icons.rs: {lost:?}");
+    }
+
     /// The CONGRATS letters sit in one group, so a narrow preview cannot break the word.
     #[test]
     fn the_congrats_letters_form_one_group() {
