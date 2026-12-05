@@ -1522,6 +1522,18 @@ fn import_bar(new: &Value, now: &Value) -> (Level, bool) {
     (rollback_bar(new, now).max(floor), step_up)
 }
 
+/// The bar of every section the file names and the import takes, as if each one changed.
+fn named_bar(file: &Value, chosen: Option<&[String]>) -> (Level, bool) {
+    let keys = file.as_object().into_iter().flat_map(|o| o.keys());
+    keys.filter(|k| chosen.is_none_or(|c| c.contains(k)))
+        .map(|k| match k.as_str() {
+            "permits" => (Level::Admin, true),
+            k if access::SECTIONS.contains(&k) => access::write_bar(k),
+            _ => (Level::Editor, false),
+        })
+        .fold((Level::Editor, false), |a, b| (a.0.max(b.0), a.1 || b.1))
+}
+
 #[derive(Deserialize)]
 pub struct Import {
     expected_version: i32,
@@ -1545,7 +1557,15 @@ pub async fn import(
     let (_, mut now) = store::current(&st.db, guild).await?;
     let mut tx = st.db.begin().await?;
     now["permits"] = store::read_permits(&mut tx, guild).await?;
-    let (mut new, cleared, fixed) = import_config(&b.config, &now, b.sections.as_deref())?;
+    let (mut new, cleared, fixed) = match import_config(&b.config, &now, b.sections.as_deref()) {
+        Ok(r) => r,
+        Err(e) => {
+            // Access first: the error shows only to someone who may write what the file names.
+            let (min, step_up) = named_bar(&b.config, b.sections.as_deref());
+            require(&st, &s, guild, min, step_up).await?;
+            return Err(e);
+        }
+    };
     store::keep_current_members(&mut new["permits"], &now["permits"]);
     let (min, step_up) = import_bar(&new, &now);
     let level = require(&st, &s, guild, min, step_up).await?;
@@ -2214,6 +2234,17 @@ mod logging_validate_tests {
                 "{file}"
             );
         }
+    }
+
+    /// A bad file shows its error only to someone with the bar of what it names.
+    #[test]
+    fn a_bad_import_needs_the_bar_of_what_it_names() {
+        let file = json!({"automod": {}, "antinuke": 5, "permits": {}});
+        assert_eq!(named_bar(&file, None), (Level::Owner, true));
+        let only = ["automod".to_string()];
+        assert_eq!(named_bar(&file, Some(&only)), (Level::Editor, false));
+        let perm = ["permits".to_string()];
+        assert_eq!(named_bar(&file, Some(&perm)), (Level::Admin, true));
     }
 
     #[test]
