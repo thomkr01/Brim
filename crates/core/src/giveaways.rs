@@ -794,10 +794,12 @@ pub async fn entered_running(pool: &PgPool, guild: i64, user: i64) -> Result<Vec
     Ok(out)
 }
 
-/// Removes one entry; true when there was one.
+/// Removes one entry of a running giveaway; true when there was one. An ended giveaway keeps its
+/// entries: the draw may be reading them.
 pub async fn remove_entry(pool: &PgPool, guild: i64, id: i64, user: i64) -> Result<bool> {
     Ok(sqlx::query(
-        "DELETE FROM giveaway_entries WHERE giveaway_id = $1 AND guild_id = $2 AND user_id = $3",
+        "DELETE FROM giveaway_entries WHERE giveaway_id = $1 AND guild_id = $2 AND user_id = $3
+         AND EXISTS (SELECT 1 FROM giveaways WHERE id = $1 AND guild_id = $2 AND status = 'running')",
     )
     .bind(id)
     .bind(guild)
