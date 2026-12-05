@@ -145,7 +145,17 @@ pub(crate) struct Live {
     pub guild: Value,
 }
 
-pub(crate) async fn live(st: &AppState, guild: i64, config: &Value) -> Result<Live, ApiError> {
+/// What one `live` reads from Discord: the guild, its roles and channels, and the bot's own role ids.
+#[derive(Clone)]
+pub(crate) struct Reads {
+    g: Value,
+    roles: Value,
+    channels: Value,
+    me: String,
+    mine: Vec<String>,
+}
+
+async fn read(st: &AppState, guild: i64) -> Result<Reads, ApiError> {
     let get = |path: String| async move { st.discord.call(Method::GET, &path, None).await };
     let (g, roles, channels, me) = tokio::try_join!(
         get(format!("/guilds/{guild}")),
@@ -153,8 +163,94 @@ pub(crate) async fn live(st: &AppState, guild: i64, config: &Value) -> Result<Li
         get(format!("/guilds/{guild}/channels")),
         get("/users/@me".into()),
     )?;
-    let me = me["id"].as_str().unwrap_or_default();
-    let mine = st.discord.member_roles(guild, me).await?;
+    let me = me["id"].as_str().unwrap_or_default().to_string();
+    let mine = st.discord.member_roles(guild, &me).await?;
+    Ok(Reads {
+        g,
+        roles,
+        channels,
+        me,
+        mine,
+    })
+}
+
+type Stored = std::collections::HashMap<(String, i64), (std::time::Instant, Reads)>;
+
+/// The last Discord read of a server, for the Channel Setup edits (which write nothing to Discord).
+static READS: std::sync::Mutex<Option<Stored>> = std::sync::Mutex::new(None);
+/// An edit uses an older read too, and renews it in the background.
+const READS_FRESH: std::time::Duration = std::time::Duration::from_secs(20);
+/// Past this age an edit waits for a new read.
+const READS_MAX: std::time::Duration = std::time::Duration::from_secs(600);
+
+async fn read_stored(st: &AppState, guild: i64) -> Result<Reads, ApiError> {
+    let r = read(st, guild).await?;
+    READS
+        .lock()
+        .unwrap()
+        .get_or_insert_with(Default::default)
+        .insert(
+            (st.discord.api.clone(), guild),
+            (std::time::Instant::now(), r.clone()),
+        );
+    Ok(r)
+}
+
+/// A push changed Discord: the next edit reads again.
+pub(crate) fn forget_reads(st: &AppState, guild: i64) {
+    if let Some(m) = READS.lock().unwrap().as_mut() {
+        m.remove(&(st.discord.api.clone(), guild));
+    }
+}
+
+/// [`live`] for the Channel Setup edits. Nothing is sent to Discord before Push, so an edit works on the
+/// last read (the page load made it) instead of waiting for five Discord calls; Push reads fresh.
+pub(crate) async fn live_edit(st: &AppState, guild: i64, config: &Value) -> Result<Live, ApiError> {
+    let key = (st.discord.api.clone(), guild);
+    let stored = READS
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|m| m.get(&key).cloned())
+        .filter(|(at, _)| at.elapsed() < READS_MAX);
+    let r = match stored {
+        Some((at, r)) => {
+            if at.elapsed() >= READS_FRESH {
+                let st = st.clone();
+                tokio::spawn(async move {
+                    let _ = read_stored(&st, guild).await;
+                });
+            }
+            r
+        }
+        None => read_stored(st, guild).await?,
+    };
+    live_from(st, guild, config, r).await
+}
+
+/// [`live`] for the Channel Setup page load: the read is kept for the edits that follow.
+pub(crate) async fn live_keep(st: &AppState, guild: i64, config: &Value) -> Result<Live, ApiError> {
+    let r = read_stored(st, guild).await?;
+    live_from(st, guild, config, r).await
+}
+
+pub(crate) async fn live(st: &AppState, guild: i64, config: &Value) -> Result<Live, ApiError> {
+    let r = read(st, guild).await?;
+    live_from(st, guild, config, r).await
+}
+
+async fn live_from(
+    st: &AppState,
+    guild: i64,
+    config: &Value,
+    Reads {
+        g,
+        roles,
+        channels,
+        me,
+        mine,
+    }: Reads,
+) -> Result<Live, ApiError> {
     let image = crate::recovery::live_image(guild, &roles, &channels);
     let bot_pos = image
         .roles

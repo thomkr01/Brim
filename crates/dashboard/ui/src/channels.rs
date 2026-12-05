@@ -108,6 +108,30 @@ fn access(roles: &[String], staff: bool, limited: bool) -> Value {
     json!({"roles": roles, "staff": staff, "limited": limited})
 }
 
+/// The row under a mouse press that may start a drag: not on the grip (it drags itself), not in a text box.
+fn row_start(e: &web_sys::PointerEvent) -> Option<web_sys::HtmlElement> {
+    use wasm_bindgen::JsCast;
+    if e.pointer_type() != "mouse" || e.button() != 0 || on_grip(e) {
+        return None;
+    }
+    let typing = e
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        .is_some_and(|t| t.closest("input, select, textarea").ok().flatten().is_some());
+    if typing {
+        return None;
+    }
+    e.current_target()?.dyn_into().ok()
+}
+
+/// Whether the event came from the three grey lines of a row.
+fn on_grip(e: &web_sys::PointerEvent) -> bool {
+    use wasm_bindgen::JsCast;
+    e.target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        .is_some_and(|t| t.closest(".grip").ok().flatten().is_some())
+}
+
 /// Puts `id` at index `at` among the siblings in `parent` and renumbers the ones that moved.
 fn place(d: &mut Value, t: &[Value], id: &str, parent_id: Option<String>, at: usize) {
     // A temporary channel never moves (the server drops such a move too).
@@ -873,6 +897,10 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             <div class="tr" class:cat=cat class:child={!cat && parent(&t, &n).is_some()} class:sel=move || sel.get().as_deref() == Some(i6.as_str()) class:del=deleted class:risk={!issues.is_empty()}
                 data-key=id.clone() data-i=place.to_string() data-b=block.map(|b| b.to_string()) data-nodrop=nodrop.then_some("")
                 on:click=move |_| sel.set(Some(i1.clone()))
+                on:pointerdown=move |e| { if drag_ok { if let Some(r) = row_start(&e) { sorter.down(&e, &r, 6) } } }
+                on:pointermove=move |e| { if drag_ok && !on_grip(&e) { sorter.moved(&e) } }
+                on:pointerup=move |e| { if drag_ok && !on_grip(&e) { sorter.up() } }
+                on:pointercancel=move |e| { if drag_ok && !on_grip(&e) { sorter.cancel() } }
                 tabindex="0" aria-label=row_label
                 on:keydown=move |e| {
                     let typing = event_target::<web_sys::Element>(&e).tag_name() == "INPUT";
@@ -1259,6 +1287,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                         </select>
                         <AddButton label="Add" attr:aria-label="add it" attr:disabled=move || data.with(Value::is_null) on:click=move |_| { if let Some(k) = kind_pick.get_untracked().and_then(|s| s.value().parse().ok()) { create(k) } } /></span>
                     </div>
+                    <p class="muted">"Drag any row to move it. On a phone, drag the three lines."</p>
                     {move || if data.with(Value::is_null) { view! { <p class="loading"><Working /></p> }.into_any() } else { rows().into_any() }}
                 </div>
                 {panel}
