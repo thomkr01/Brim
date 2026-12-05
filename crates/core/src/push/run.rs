@@ -645,6 +645,16 @@ pub async fn pin(db: &PgPool, guild: i64, pinned: &Draft) -> sqlx::Result<bool> 
     .await
 }
 
+/// A step ended: the job's failed tries start again from none. A long push with a few Discord
+/// hiccups, each followed by progress, is not stopped by the limit of tries in a row.
+pub async fn progressed(db: &PgPool, job: i64) -> sqlx::Result<()> {
+    sqlx::query("UPDATE scheduled_jobs SET attempts = 0 WHERE id = $1 AND attempts > 0")
+        .bind(job)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// Writes the state the page shows (merged into what is there), while a push is sent. After a
 /// Stop or a Cancel the row is not touched: a late write of the bot would hide "Push stopped".
 pub async fn set_state(db: &PgPool, guild: i64, state: Value) -> sqlx::Result<()> {

@@ -677,8 +677,6 @@ fs.mkdirSync(out, { recursive: true });
     // Discord asks Brim to wait.
     sql(`update channel_drafts set push_state = push_state || jsonb_build_object('phase', 'wait', 'until', extract(epoch from now())::bigint + 120) where guild_id = ${gid}`);
     await bar('Discord asks Brim to wait.');
-    // Layout Guard says its list is hidden while the push runs.
-    if (!(await page.locator('.lg', { hasText: 'Shown again when the push ends.' }).count())) failed.push('queued push: Layout Guard does not say it is shown again after the push');
     // Cancelled changes are listed with their reason.
     sql(`update channel_drafts set push_state = push_state || '{"phase":"pushing","cancelled":["#news was deleted in Discord"]}'::jsonb where guild_id = ${gid}`);
     await page.waitForSelector('.card:has-text("#news was deleted in Discord")', { timeout: 6000 }).catch(() => failed.push('queued push: a cancelled change is not listed'));

@@ -594,6 +594,10 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
             done += 1;
             rereads = 0;
             run::set_state(&app.pool, guild, json!({"done": done})).await?;
+            if done == done_before + 1 {
+                // Once per run is enough: the next failure counts from this run on.
+                run::progressed(&app.pool, job.id).await?;
+            }
         }
         // A Roll back during the push made a newer layout version: read again and check against
         // it, so the push is saved on top of it (owner decision Q20).

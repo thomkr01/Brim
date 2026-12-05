@@ -326,6 +326,19 @@ mod db {
             live(&pool, gid).await.items.keys().collect::<Vec<_>>(),
             ["7"]
         );
+        // A step that ended starts the job's failed tries again from none.
+        sqlx::query("UPDATE scheduled_jobs SET attempts = 3 WHERE id = $1")
+            .bind(j10)
+            .execute(&pool)
+            .await
+            .unwrap();
+        progressed(&pool, j10).await.unwrap();
+        let tries: i32 = sqlx::query_scalar("SELECT attempts FROM scheduled_jobs WHERE id = $1")
+            .bind(j10)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(tries, 0);
         // A late write of the bot after a Stop does not hide it.
         set_state(&pool, gid, json!({"phase": "paused"}))
             .await
