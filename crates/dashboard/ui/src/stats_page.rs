@@ -587,7 +587,7 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
     };
     let recent_tab = move || {
         let Some(rows) = recent.get() else {
-            return view! { <Working /> }.into_any();
+            return view! { <p><Working /></p> }.into_any();
         };
         if rows.is_empty() {
             return view! { <p class="card empty muted">"Nothing counted yet."</p> }.into_any();

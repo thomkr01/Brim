@@ -484,7 +484,7 @@ pub fn StaffRole(guild: String) -> impl IntoView {
             </div>
             <p class="muted">"Brim gives this role to all staff and takes it from everyone else. It gives no rights. Staff are the Owner, Extra Owners, Trusted Admins and every permit from Moderators up."</p>
             {move || match state.get() {
-                None => view! { <p role="status"><Working />" Loading"</p> }.into_any(),
+                None => view! { <p role="status"><Working /></p> }.into_any(),
                 Some(v) if v["on"] == true => {
                     let id = v["role"].as_str().unwrap_or("").to_string();
                     let name = roles.with(|l| l.iter().find(|(i, _)| *i == id).map(|(_, n)| n.clone()));

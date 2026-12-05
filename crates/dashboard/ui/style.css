@@ -421,6 +421,9 @@ table.stats tr.detail ul { margin:0; padding-left:var(--space-20); white-space:n
 .working .word { background:var(--brand); -webkit-background-clip:text; background-clip:text; color:transparent; }
 /* While a button works it shows only the dots and the word, without the button box (owner decision 2026-11-18). */
 button:has(> .working) { background:none; border-color:transparent; color:var(--fg); text-transform:none; padding-left:0; padding-right:0; }
+/* A block that holds only the working sign puts it in the middle. A whole page that waits puts it in the middle of the free room under the title; a card or list puts it in the middle of its own box. */
+:is(p, div):has(> .working:only-child) { text-align:center; }
+main > p:has(> .working:only-child) { display:grid; place-items:center; min-height:calc(50 * var(--vh)); margin:0; }
 /* Info icons, Misc, AutoMod pause */
 .row label .tip { margin-left:8px; }
 .chip.warn { background:var(--warn); color:#000; }
