@@ -445,7 +445,9 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
                 None => err(404, 10007),
             }
         }
-        ("PUT" | "DELETE", ["channels", _, "permissions", _]) => (204, String::new()),
+        ("PUT" | "DELETE", ["channels", _, "permissions", _])
+        | ("PATCH", ["guilds", _, "channels"]) => (204, String::new()),
+        ("DELETE", ["channels", c]) => (200, json!({"id": c, "type": 0}).to_string()),
         ("POST", ["guilds", g, "channels"]) => {
             let b: Value = serde_json::from_str(body).unwrap_or_default();
             let id = if m.next_channel > 0 {

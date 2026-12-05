@@ -62,7 +62,7 @@ pub async fn enqueue_once<'e>(
 /// Jobs that fail this many times are dropped by the scheduler.
 pub const MAX_ATTEMPTS: i32 = 5;
 /// Kinds that can run for minutes; a separate worker takes them so they never delay unbans or unlocks.
-pub const HEAVY: [&str; 14] = [
+pub const HEAVY: [&str; 15] = [
     // Review posts, roles and tickets of form responses: Discord's rate limits slow them, so they
     // have their own worker and never hold back unbans or unlocks.
     "form_response",
@@ -85,6 +85,8 @@ pub const HEAVY: [&str; 14] = [
     "verify_sweep",
     // Lockdown: disconnects everyone in temporary voice channels, a few at a time.
     "temp_voice_disconnect",
+    // A Channel Setup push: one per server, it waits as long as Discord asks.
+    crate::push::run::KIND,
 ];
 /// Heavy kinds that come in floods (one row per form answer). The claim takes them after every other
 /// kind, so a backup load, a giveaway end or a lockdown disconnect never waits behind them. They

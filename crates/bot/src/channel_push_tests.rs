@@ -1,0 +1,179 @@
+use super::*;
+use crate::test_support::{ME, T};
+use brim_core::push::channels::{Draft, Item};
+
+/// Server 0 of test `n`: @everyone and Brim's role, text channels 20 and 21, and a draft that
+/// renames 20, makes #news, deletes 21 and renames 22 (deleted in Discord before the push).
+async fn server(n: u64) -> Option<(T, i64)> {
+    let t = T::new(n).await?;
+    let g = t.g(0).get();
+    t.server_config(0, t.owner(), json!({})).await;
+    let chans = json!([
+        {"id": "20", "name": "old", "type": 0, "position": 0, "permission_overwrites": []},
+        {"id": "21", "name": "bye", "type": 0, "position": 1, "permission_overwrites": []},
+    ]);
+    t.set(|m| {
+        m.roles.insert(g, vec![(g, false, 0, 0), (900, true, 8, 5)]);
+        m.members.insert((g, ME), vec![900]);
+        m.channels.insert(g, chans);
+        m.next_channel = 700;
+    });
+    let item = |f: fn(&mut Item)| {
+        let mut i = Item::default();
+        f(&mut i);
+        i
+    };
+    let mut d = Draft::default();
+    d.items
+        .insert("20".into(), item(|i| i.name = Some("new".into())));
+    d.items.insert("21".into(), item(|i| i.delete = true));
+    d.items
+        .insert("22".into(), item(|i| i.name = Some("gone".into())));
+    d.items.insert(
+        "new-0".into(),
+        item(|i| {
+            i.kind = Some(0);
+            i.name = Some("news".into())
+        }),
+    );
+    let guild = g as i64;
+    for sql in [
+        "DELETE FROM channel_drafts WHERE guild_id = $1",
+        "DELETE FROM dashboard_audit WHERE guild_id = $1",
+        "DELETE FROM backups WHERE guild_id = $1",
+    ] {
+        sqlx::query(sql)
+            .bind(guild)
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO channel_drafts (guild_id, draft, updated_by) VALUES ($1, $2, 1)")
+        .bind(guild)
+        .bind(sqlx::types::Json(&d))
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+    Some((t, guild))
+}
+
+fn job_of(t: &T, guild: i64, twofa_at: i64) -> Job {
+    Job {
+        id: 4_000_000 + guild % 1_000_000,
+        guild_id: guild,
+        kind: KIND.into(),
+        payload: json!({"by": t.owner().to_string(), "twofa_at": twofa_at}),
+        attempts: 1,
+    }
+}
+
+async fn state(t: &T, guild: i64) -> (Value, Value, bool) {
+    let (draft, state, pushing): (Value, Value, bool) = sqlx::query_as(
+        "SELECT draft, coalesce(push_state, '{}'), pushing IS NOT NULL FROM channel_drafts WHERE guild_id = $1",
+    )
+    .bind(guild)
+    .fetch_one(&t.app.pool)
+    .await
+    .unwrap();
+    (draft, state, pushing)
+}
+
+async fn history(t: &T, guild: i64) -> Vec<String> {
+    sqlx::query_scalar("SELECT text FROM dashboard_audit WHERE guild_id = $1 ORDER BY id")
+        .bind(guild)
+        .fetch_all(&t.app.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_push_goes_on_after_a_failure_and_never_makes_a_channel_twice() {
+    let Some((t, guild)) = server(801).await else {
+        return;
+    };
+    let j = job_of(&t, guild, now_secs());
+    // Discord fails the delete: the job line tries again later.
+    t.set(|m| m.fail_delete_channel = true);
+    assert!(job(&t.app, t.g(0), &j).await.is_err());
+    assert_eq!(t.calls("POST /guilds/"), 1);
+    let (_, st, pushing) = state(&t, guild).await;
+    assert!(pushing && st["started"] == true, "{st}");
+    // The made channel's id is in the copy it sends, so the next try does not make it again.
+    t.set(|m| {
+        m.fail_delete_channel = false;
+        // Discord now has the made channel and the renamed one.
+        let g = t.g(0).get();
+        m.channels.insert(
+            g,
+            json!([
+                {"id": "20", "name": "new", "type": 0, "position": 0, "permission_overwrites": []},
+                {"id": "21", "name": "bye", "type": 0, "position": 1, "permission_overwrites": []},
+                {"id": "700", "name": "news", "type": 0, "position": 2, "permission_overwrites": []},
+            ]),
+        );
+    });
+    job(&t.app, t.g(0), &j).await.unwrap();
+    assert_eq!(t.calls("POST /guilds/"), 1, "made twice");
+    assert_eq!(t.calls("PATCH /channels/20"), 1, "renamed twice");
+    assert_eq!(t.calls("DELETE /channels/21"), 2);
+    let (draft, st, pushing) = state(&t, guild).await;
+    assert!(!pushing);
+    assert_eq!(st["phase"], "done");
+    assert_eq!(draft["items"], json!({}), "{draft}");
+    // One backup, taken before the first step only.
+    let backups: i64 = sqlx::query_scalar("SELECT count(*) FROM backups WHERE guild_id = $1")
+        .bind(guild)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+    assert_eq!(backups, 1);
+    let h = history(&t, guild).await;
+    assert!(
+        h[0].contains("cancelled what no longer applies: #22 was deleted in Discord"),
+        "{h:?}"
+    );
+    assert!(
+        h.iter()
+            .filter(|l| l.contains("started a channel setup push"))
+            .count()
+            == 1
+    );
+    assert!(
+        h.last().unwrap().contains("pushed the channel setup"),
+        "{h:?}"
+    );
+}
+
+#[tokio::test]
+async fn protection_goes_first_and_the_push_waits_without_a_try() {
+    let Some((t, guild)) = server(802).await else {
+        return;
+    };
+    sqlx::query("INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at) VALUES ($1, 'backup_load', '{}', now())")
+        .bind(guild)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+    let j = job_of(&t, guild, now_secs());
+    let e = job(&t.app, t.g(0), &j).await.unwrap_err();
+    assert!(e.is::<Held>());
+    assert_eq!(t.calls("POST /guilds/") + t.calls("PATCH /channels"), 0);
+    let (_, st, pushing) = state(&t, guild).await;
+    assert!(pushing);
+    assert_eq!(st["phase"], "paused");
+}
+
+#[tokio::test]
+async fn a_push_does_not_start_an_hour_after_the_2fa_check() {
+    let Some((t, guild)) = server(803).await else {
+        return;
+    };
+    let j = job_of(&t, guild, now_secs() - 3700);
+    job(&t.app, t.g(0), &j).await.unwrap();
+    assert_eq!(t.calls("POST /guilds/") + t.calls("PATCH /channels"), 0);
+    let (draft, st, pushing) = state(&t, guild).await;
+    assert!(!pushing);
+    assert_eq!(st["phase"], "2fa");
+    // Every change stays for the next Push.
+    assert_eq!(draft["items"].as_object().unwrap().len(), 4);
+}

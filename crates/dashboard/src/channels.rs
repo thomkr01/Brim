@@ -5,7 +5,7 @@ use crate::{
     access::Level,
     api::{log_by, log_change, require, Res},
     auth::Sess,
-    ops::{self, overwrite_body},
+    ops,
     recovery::live_image,
     store, ApiError, AppState,
 };
@@ -16,7 +16,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use brim_antinuke::{security, ChannelImg, RoleImg};
+use brim_antinuke::{security, ChannelImg};
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -493,90 +493,28 @@ async fn push_locked(
     let (w, l) = world_live(&st, guild).await?;
     // Read before anything runs: the push's layout version is built on this one, or not saved.
     let base = crate::layout::base(&st.db, guild).await?;
-    let (mut draft, version) = load(&st, guild).await?;
+    let (draft, version) = load(&st, guild).await?;
     // Push runs exactly the draft the user reviewed.
     if b["version"].as_str() != Some(version.as_str()) {
         return Err(ApiError::Busy(
             "the draft changed since you looked at it; check it again, then push",
         ));
     }
-    prune(&mut draft, &w.channels);
-    crate::roles::prune(&mut draft, &w.ctx.roles);
-    hold_fixed(&mut draft, &w);
-    validate(&mut draft, &w.channels, &w.ctx)
-        .and_then(|_| {
-            crate::roles::validate(&mut draft, &w.channels, &w.config, &w.rc(), section_title)
-        })
-        .map_err(ApiError::BadRequest)?;
-    if let Some(c) = crate::roles::server_uses_deleted(&draft) {
-        return Err(ApiError::BadRequest(format!(
-            "<#{c}> is deleted in this draft: pick another AFK or system messages channel first"
-        )));
-    }
-    let (tree, issues, _) = view(&w, &draft, level, &version);
-    let role_nodes = crate::roles::desired(&w.ctx.roles, &draft, &w.rc());
-    let server = draft
-        .server
-        .as_ref()
-        .and_then(|s| crate::roles::server_body(&w.settings, s));
-    // A role or server change must not bring a serious problem (the quarantine role below
-    // another one) or a weaker server; the channel part is checked by `issues`.
-    if role_nodes.iter().any(|n| n.changed) || server.is_some() {
-        let want =
-            crate::roles::want_settings(&w.settings, &draft.server.clone().unwrap_or_default());
-        if let Some(why) = crate::roles::weaker(&w.settings, &want) {
-            return Err(ApiError::BadRequest(format!(
-                "this push would make the server less safe: {why}"
-            )));
+    use brim_core::push::run::{check, Ready, Refused};
+    let ready = check(&st.db, &w, &l, draft, level >= Level::Owner, section_title).await?;
+    let Ready {
+        tree,
+        reviewed,
+        draft,
+        steps,
+    } = match ready {
+        Ok(r) => r,
+        Err(Refused::Issues(issues)) => {
+            let body = json!({"error": "the draft is not safe yet", "issues": issues});
+            return Ok((StatusCode::CONFLICT, Json(body)).into_response());
         }
-        let safety = crate::layout::safety_with(&l, Some(&want));
-        let roles: Vec<RoleImg> = role_nodes
-            .iter()
-            .filter(|n| !n.deleted)
-            .map(|n| n.img.clone())
-            .collect();
-        let c = &w.config;
-        // New roles renumber the list, Brim's role too.
-        let top = crate::roles::bot_top(&roles, &w.ctx, l.bot_pos);
-        let after =
-            crate::layout::blocking(&st.db, guild, c, &l, &safety, top, &roles, &w.channels)
-                .await?;
-        let before = crate::layout::blocking(
-            &st.db,
-            guild,
-            c,
-            &l,
-            &l.safety,
-            l.bot_pos,
-            &w.ctx.roles,
-            &w.channels,
-        )
-        .await?;
-        let new: Vec<&str> = after
-            .iter()
-            .filter(|a| !before.iter().any(|b| b.id == a.id))
-            .map(|a| a.title)
-            .collect();
-        if !new.is_empty() {
-            return Err(ApiError::BadRequest(format!(
-                "this push would bring a serious problem: {}",
-                new.join("; ")
-            )));
-        }
-    }
-    if level < Level::Owner && !unstaffed(&tree, &w.channels, &w.ctx).is_empty() {
-        return Err(ApiError::Forbidden(unstaff_refusal(&w.ctx)));
-    }
-    if !issues.is_empty() {
-        let body = json!({"error": "the draft is not safe yet", "issues": issues});
-        return Ok((StatusCode::CONFLICT, Json(body)).into_response());
-    }
-    let (pre, post) = crate::roles::plan(&w.ctx.roles, &role_nodes, &w.ctx, server);
-    let steps: Vec<Step> = pre
-        .into_iter()
-        .chain(plan(&w.channels, &tree))
-        .chain(post)
-        .collect();
+        Err(Refused::Text(t)) => return Err(ApiError::BadRequest(t)),
+    };
     if steps.is_empty() {
         let empty = Draft {
             next: draft.next,
@@ -599,9 +537,6 @@ async fn push_locked(
         ),
     };
     let named = crate::recovery::backup_named(backup);
-    // The layout takes the draft as the user made it, before Push pins live followers.
-    let reviewed = draft.clone();
-    pin_follows(&mut draft, &tree);
     save(&st, guild, &draft, s.user_id).await?;
     let who = format!("{} (<@{}>)", s.username, s.user_id);
     let summary = outline(&steps, &tree);
@@ -840,144 +775,13 @@ async fn run(
     step: &Step,
     made: &HashMap<String, String>,
 ) -> anyhow::Result<Option<(String, String)>> {
-    let resolve = |k: &str| -> anyhow::Result<String> {
-        if is_new(k) {
-            made.get(k)
-                .cloned()
-                .ok_or_else(|| anyhow::anyhow!("its category was not created"))
-        } else {
-            Ok(k.into())
-        }
-    };
-    let call = |m: Method, path: String, body: Option<Value>| async move {
-        st.discord.call(m, &path, body).await
-    };
-    match step {
-        Step::Create {
-            key,
-            kind,
-            name,
-            parent,
-            position,
-            overwrites,
-        } => {
-            let parent = parent.as_deref().map(resolve).transpose()?;
-            let ows: Vec<Value> = overwrites
-                .iter()
-                .map(|o| {
-                    let mut b = overwrite_body(o);
-                    b["id"] = json!(o.target.to_string());
-                    b
-                })
-                .collect();
-            let r = call(
-                Method::POST,
-                format!("/guilds/{guild}/channels"),
-                Some(json!({"name": name, "type": kind, "parent_id": parent, "position": position, "permission_overwrites": ows})),
-            )
-            .await?;
-            let id = r["id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("discord returned no id"))?;
-            return Ok(Some((key.clone(), id.into())));
-        }
-        Step::Rename { id, name } => {
-            call(
-                Method::PATCH,
-                format!("/channels/{id}"),
-                Some(json!({"name": name})),
-            )
-            .await?;
-        }
-        Step::Positions(moves) => {
-            let mut body = vec![];
-            for m in moves {
-                let mut e = json!({"id": m.id.to_string(), "position": m.position});
-                if let Some(p) = &m.parent {
-                    e["parent_id"] = json!(p.as_deref().map(resolve).transpose()?);
-                }
-                body.push(e);
-            }
-            call(
-                Method::PATCH,
-                format!("/guilds/{guild}/channels"),
-                Some(json!(body)),
-            )
-            .await?;
-        }
-        Step::Overwrite { channel, ow } => {
-            call(
-                Method::PUT,
-                format!("/channels/{channel}/permissions/{}", ow.target),
-                Some(overwrite_body(ow)),
-            )
-            .await?;
-        }
-        Step::DropOverwrite { channel, target } => {
-            call(
-                Method::DELETE,
-                format!("/channels/{channel}/permissions/{target}"),
-                None,
-            )
-            .await?;
-        }
-        Step::Delete { id } => {
-            call(Method::DELETE, format!("/channels/{id}"), None).await?;
-        }
-        Step::RoleCreate { key, body } => {
-            let r = call(
-                Method::POST,
-                format!("/guilds/{guild}/roles"),
-                Some(body.clone()),
-            )
-            .await?;
-            let id = r["id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("discord returned no id"))?;
-            return Ok(Some((key.clone(), id.into())));
-        }
-        Step::RoleEdit { id, body } => {
-            call(
-                Method::PATCH,
-                format!("/guilds/{guild}/roles/{id}"),
-                Some(body.clone()),
-            )
-            .await?;
-        }
-        Step::RoleOrder(list) => {
-            let mut body = vec![];
-            for (k, position) in list {
-                body.push(json!({"id": resolve(k)?, "position": position}));
-            }
-            call(
-                Method::PATCH,
-                format!("/guilds/{guild}/roles"),
-                Some(json!(body)),
-            )
-            .await?;
-        }
-        Step::RoleDelete { id } => {
-            call(Method::DELETE, format!("/guilds/{guild}/roles/{id}"), None).await?;
-        }
-        Step::Server(body) => {
-            let g = call(
-                Method::PATCH,
-                format!("/guilds/{guild}"),
-                Some(body.clone()),
-            )
-            .await?;
-            // The layout keeps the icon's new hash. Discord answers 200 with no hash for image
-            // data it cannot use (PITFALLS.md), so a new icon without one is a failure.
-            if let Some(icon) = body.get("icon") {
-                let hash = g["icon"].as_str().unwrap_or_default();
-                if icon.is_string() && hash.is_empty() {
-                    anyhow::bail!("Discord did not take the icon");
-                }
-                return Ok(Some((ICON.into(), hash.into())));
-            }
-        }
-    }
-    Ok(None)
+    let r = brim_core::push::run::request(guild, step, made)?;
+    let method = Method::from_bytes(r.method.as_bytes())?;
+    let answer = st
+        .discord
+        .call(method, &format!("/{}", r.path), r.body)
+        .await?;
+    brim_core::push::run::made(step, &answer)
 }
 
 #[cfg(test)]

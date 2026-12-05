@@ -1,0 +1,543 @@
+//! Runs a queued Channel Setup push (job `channel_push`, heavy lane) with the bot's one Discord
+//! client and rate limiter. Protection goes first: before each step the push pauses while the
+//! server is under attack or a protection or priority job runs, and gives its place back. A pause,
+//! a restart or a passing error goes on later from what is left: the server is read again, the
+//! checks run again, and each change whose target was deleted is cancelled and named.
+use anyhow::Result;
+use brim_core::{
+    jobs::{self, Job},
+    permits::Level,
+    push::{
+        channels::{outline, what, world_of},
+        layout,
+        live::{live_from, live_image, no_backup_now, Reads},
+        run,
+    },
+};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use twilight_http::{
+    api_error::ApiError,
+    error::ErrorType,
+    request::{Method, RequestBuilder},
+};
+use twilight_model::id::{marker::GuildMarker, Id};
+
+use crate::app::{now_secs, App};
+
+pub(crate) use run::KIND;
+
+/// The job gave itself back for later without a counted try: a pause, a long Discord wait or a
+/// long run. The scheduler leaves the row as it is.
+#[derive(Debug)]
+pub(crate) struct Held;
+
+impl std::fmt::Display for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("held for later")
+    }
+}
+
+impl std::error::Error for Held {}
+
+/// How long a pause waits before it looks again.
+const PAUSE_SECS: i32 = 15;
+/// A push gives its place back after this long, so it stays inside the heavy lane's limit and other
+/// servers get their turn; it goes on from the next step.
+const SLICE: Duration = Duration::from_secs(40 * 60);
+/// A Discord wait up to this long is waited in place; a longer one gives the place back.
+const WAIT_HERE: f64 = 30.0;
+/// A Discord wait longer than this stops the push (owner decision Q26).
+const WAIT_MAX: f64 = 3600.0;
+
+/// Jobs that go before a push of the same server: protection and the dashboard actions that take
+/// priority (backup load, lock, panic, nuke revert, Staff role off).
+const BEFORE: [&str; 6] = [
+    "backup_load",
+    "lock",
+    "panic_start",
+    "nuke_revert",
+    "staff_role_off",
+    "temp_voice_disconnect",
+];
+
+/// Channels and roles deleted in Discord while a push of their server runs, from the gateway
+/// events: the push checks them before each step without asking Discord. Only servers with a
+/// running push have an entry.
+static GONE: Mutex<Option<HashMap<u64, HashSet<u64>>>> = Mutex::new(None);
+
+fn gone() -> std::sync::MutexGuard<'static, Option<HashMap<u64, HashSet<u64>>>> {
+    GONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A channel or role delete event: noted when a push of that server runs.
+pub(crate) fn deleted(guild: u64, id: u64) {
+    if let Some(s) = gone().as_mut().and_then(|m| m.get_mut(&guild)) {
+        s.insert(id);
+    }
+}
+
+/// Watches the deletes of one server while its push runs; forgets them when the run ends.
+struct Watch(u64);
+
+impl Watch {
+    fn new(guild: u64) -> Watch {
+        gone()
+            .get_or_insert_with(HashMap::new)
+            .insert(guild, HashSet::new());
+        Watch(guild)
+    }
+
+    /// The ids deleted since the last read, which the next read takes in.
+    fn any(&self, ids: &[u64]) -> bool {
+        gone()
+            .as_ref()
+            .and_then(|m| m.get(&self.0))
+            .is_some_and(|s| ids.iter().any(|i| s.contains(i)))
+    }
+
+    fn clear(&self) {
+        if let Some(s) = gone().as_mut().and_then(|m| m.get_mut(&self.0)) {
+            s.clear();
+        }
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        if let Some(m) = gone().as_mut() {
+            m.remove(&self.0);
+        }
+    }
+}
+
+/// Why the push must wait now, or None when the server is safe. Protection first (owner decision
+/// 2026-12-05): a raid, voice raid, anti-nuke case, panic mode, any lock, a nuke revert, a backup
+/// load, Staff role off, and the dashboard actions that hold the draft lock (Roll back, Auto Setup,
+/// "+ New channel").
+async fn paused(app: &App, gid: Id<GuildMarker>) -> Result<Option<&'static str>> {
+    let g = gid.get();
+    let now = crate::automod::now_ms();
+    let raid = app
+        .raids
+        .lock()
+        .unwrap()
+        .get(&g)
+        .is_some_and(|r| r.active(now))
+        || app
+            .voice_raids
+            .lock()
+            .unwrap()
+            .get(&g)
+            .is_some_and(|r| r.active(now));
+    if raid {
+        return Ok(Some("a raid"));
+    }
+    if crate::feeds::under_attack(app, g) {
+        return Ok(Some("panic mode or anti-nuke"));
+    }
+    if !crate::lockdown::active_locks(app, g).await?.is_empty() {
+        return Ok(Some("a lockdown"));
+    }
+    let guild = g as i64;
+    if no_backup_now(&app.pool, guild).await? {
+        return Ok(Some("a lockdown, panic mode or a nuke revert"));
+    }
+    let before: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind = ANY($2))",
+    )
+    .bind(guild)
+    .bind(BEFORE.to_vec())
+    .fetch_one(&app.pool)
+    .await?;
+    if before {
+        return Ok(Some("a protection or priority job"));
+    }
+    // The dashboard's draft lock: a try in a transaction that ends at once, so it is never held.
+    let mut tx = app.pool.begin().await?;
+    let free: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended('channel_drafts:' || $1, 0))",
+    )
+    .bind(guild)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.rollback().await?;
+    Ok((!free).then_some("a dashboard change that goes first"))
+}
+
+/// Gives the job back for `secs` without a counted try.
+async fn hold(app: &App, job: &Job, secs: i32) -> Result<()> {
+    jobs::retry(&app.pool, job.id, secs, false).await?;
+    Err(Held.into())
+}
+
+/// One raw call through the bot's client, so the one rate limiter sees it.
+async fn call(app: &App, method: Method, path: String, body: Option<&Value>) -> Result<Value> {
+    let mut b = RequestBuilder::raw(method, path);
+    if let Some(body) = body {
+        b = b.json(body);
+    }
+    let bytes = app.http.request::<()>(b.build()?).await?.bytes().await?;
+    Ok(serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+fn method(m: &str) -> Method {
+    match m {
+        "POST" => Method::Post,
+        "PATCH" => Method::Patch,
+        "PUT" => Method::Put,
+        "DELETE" => Method::Delete,
+        _ => Method::Get,
+    }
+}
+
+/// The wait in seconds Discord asked for, when it answered 429.
+fn rate_wait(e: &anyhow::Error) -> Option<f64> {
+    match e.downcast_ref::<twilight_http::Error>()?.kind() {
+        ErrorType::Response {
+            error: ApiError::Ratelimited(r),
+            ..
+        } => Some(r.retry_after),
+        ErrorType::Response { status, .. } if status.get() == 429 => Some(1.0),
+        _ => None,
+    }
+}
+
+/// The server as Channel Setup reads it, with the bot's own client.
+async fn read(app: &App, guild: i64) -> Result<Reads> {
+    let get = |p: String| call(app, Method::Get, p, None);
+    let me = app.me.get().to_string();
+    let (g, roles, channels, member) = tokio::try_join!(
+        get(format!("guilds/{guild}")),
+        get(format!("guilds/{guild}/roles")),
+        get(format!("guilds/{guild}/channels")),
+        get(format!("guilds/{guild}/members/{me}")),
+    )?;
+    let mine = member["roles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r.as_str().map(String::from))
+        .collect();
+    Ok(Reads {
+        g,
+        roles,
+        channels,
+        me,
+        mine,
+    })
+}
+
+/// The bot has no page titles: a text that names a setting says "a Brim setting", never its key.
+fn titles(_: &str) -> Option<String> {
+    Some("a Brim setting".into())
+}
+
+/// Everyone whose changes the push holds: who pressed last (`by`) and the others (`also`).
+pub(crate) fn pressers(p: &Value) -> Vec<u64> {
+    crate::scheduler::id_of(p, "by")
+        .into_iter()
+        .chain(
+            p["also"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok())),
+        )
+        .collect()
+}
+
+/// "<@a>, <@b>" for History.
+fn named(ids: &[u64]) -> String {
+    ids.iter()
+        .map(|u| format!("<@{u}>"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Ends the push with every change kept, the reason on the page and in History.
+pub(crate) async fn stop(app: &App, gid: Id<GuildMarker>, by: &[u64], phase: &str, why: &str) {
+    let guild = gid.get() as i64;
+    let state = json!({"phase": phase, "why": why, "until": null});
+    if let Err(e) = run::end(&app.pool, guild, false, state).await {
+        tracing::warn!(?e, guild, "ending a channel push failed");
+    }
+    let who = by.first().copied().unwrap_or_default() as i64;
+    let text = format!("{} channel setup push stopped: {why}", named(by));
+    run::history(&app.pool, guild, who, &text).await;
+}
+
+/// The job: sends the changes left, from the last step done.
+pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()> {
+    let guild = gid.get() as i64;
+    let by = pressers(&job.payload);
+    let watch = Watch::new(gid.get());
+    let begun = Instant::now();
+    // Names of the last read, for changes whose target is gone before the next one.
+    let mut names: HashMap<u64, String> = HashMap::new();
+    // A queued push takes the draft as it is when its turn comes: edits made while it waited join
+    // it (owner decision Q3). Once per job, so a Stop is not undone by the next look.
+    let twofa_at = job.payload["twofa_at"].as_i64().unwrap_or(0);
+    let by_id = by.first().copied().unwrap_or_default() as i64;
+    run::take(&app.pool, guild, job.id, by_id, twofa_at).await?;
+    // Reads again because Discord said a target is gone. A fresh read cancels what is gone, so a
+    // third "gone" in a row is no deleted target: the push stops and does not loop.
+    let mut rereads = 0;
+    'read: loop {
+        let Some(s) = run::sending(&app.pool, guild).await? else {
+            // Cancelled or stopped on the dashboard: nothing to send.
+            return Ok(());
+        };
+        if let Some(why) = paused(app, gid).await? {
+            let state = json!({"phase": "paused", "why": why});
+            run::set_state(&app.pool, guild, state).await?;
+            return hold(app, job, PAUSE_SECS).await;
+        }
+        let started = s.state["started"] == true;
+        // The 2FA of the people who pressed is good for starting within the hour; a started push
+        // may finish.
+        if !started && now_secs() > s.twofa_at + run::START_SECS {
+            stop(app, gid, &by, "2fa", "Confirm with 2FA to send").await;
+            return Ok(());
+        }
+        let config: Value = sqlx::query_scalar(
+            "SELECT config FROM guild_config WHERE guild_id = $1 ORDER BY version DESC LIMIT 1",
+        )
+        .bind(guild)
+        .fetch_optional(&app.pool)
+        .await?
+        .unwrap_or_else(|| json!({}));
+        watch.clear();
+        let l = live_from(&app.pool, guild, &config, read(app, guild).await?).await?;
+        let w = world_of(&app.pool, guild, app.me.get(), config, &l).await?;
+        // Read before anything runs: the layout version is built on this one (after a Roll back
+        // too), or not saved.
+        let base = layout::base(&app.pool, guild).await?;
+        let mut sent = s.sent.clone();
+        let cancelled = run::cancel_gone(&mut sent, &w.channels, &w.ctx.roles, &names);
+        names = w
+            .channels
+            .iter()
+            .map(|c| (c.id, c.name.clone()))
+            .chain(w.ctx.roles.iter().map(|r| (r.id, r.name.clone())))
+            .collect();
+        if !cancelled.is_empty() {
+            // A cancelled change leaves the live draft too, unless it was edited after the press.
+            let kept = run::update(&app.pool, guild, |sent_now, live| {
+                live.items.retain(|k, it| {
+                    sent.items.contains_key(k) || sent_now.items.get(k) != Some(it)
+                });
+                live.roles
+                    .retain(|k, r| sent.roles.contains_key(k) || sent_now.roles.get(k) != Some(r));
+                *sent_now = sent.clone();
+                true
+            })
+            .await?;
+            if !kept {
+                return Ok(());
+            }
+            let mut list: Vec<Value> = s.state["cancelled"].as_array().cloned().unwrap_or_default();
+            list.extend(cancelled.iter().map(|c| json!(c)));
+            run::set_state(&app.pool, guild, json!({"cancelled": list})).await?;
+            let text = format!(
+                "{} channel setup push: cancelled what no longer applies: {}",
+                named(&by),
+                cancelled.join("; ")
+            );
+            run::history(&app.pool, guild, s.by, &text).await;
+        }
+        // The people who pressed were Owner or Extra Owner, checked again before the job ran.
+        let ready = match run::check(&app.pool, &w, &l, sent, true, titles).await? {
+            Ok(r) => r,
+            Err(r) => {
+                stop(app, gid, &by, "stopped", &r.text()).await;
+                return Ok(());
+            }
+        };
+        let done_before = s.state["done"].as_u64().unwrap_or(0);
+        let total = done_before + ready.steps.len() as u64;
+        let summary = outline(&ready.steps, &ready.tree);
+        if !started && !ready.steps.is_empty() {
+            // Not while locked or in panic mode: that state must not become the newest backup.
+            // Taken once: a resume takes no second one.
+            let backup: Option<i64> = match no_backup_now(&app.pool, guild).await? {
+                true => None,
+                false => Some(
+                    sqlx::query_scalar(
+                        "INSERT INTO backups (guild_id, image) VALUES ($1, $2) RETURNING id",
+                    )
+                    .bind(guild)
+                    .bind(sqlx::types::Json(live_image(guild, &w.raw.0, &w.raw.1)))
+                    .fetch_one(&app.pool)
+                    .await?,
+                ),
+            };
+            let state = json!({"phase": "pushing", "started": true, "backup": backup, "done": 0, "total": total, "why": null});
+            run::set_state(&app.pool, guild, state).await?;
+            let named_backup = backup.map_or(
+                "no backup (the server is locked, in panic mode or under attack)".into(),
+                |b| format!("backup #{b}"),
+            );
+            let text = format!(
+                "{} started a channel setup push: {summary}, {named_backup}",
+                named(&by)
+            );
+            run::history(&app.pool, guild, s.by, &text).await;
+        }
+        if !run::pin(&app.pool, guild, &ready.draft).await? {
+            return Ok(());
+        }
+        let mut made: HashMap<String, String> = HashMap::new();
+        let mut done = done_before;
+        for step in &ready.steps {
+            if begun.elapsed() > SLICE {
+                return hold(app, job, 1).await;
+            }
+            if let Some(why) = paused(app, gid).await? {
+                let state = json!({"phase": "paused", "why": why});
+                run::set_state(&app.pool, guild, state).await?;
+                return hold(app, job, PAUSE_SECS).await;
+            }
+            // Stop on the dashboard: nothing more goes out, every change not sent stays.
+            if !run::pushing(&app.pool, guild).await? {
+                let text = format!("{} channel setup push stopped on the dashboard", named(&by));
+                run::history(&app.pool, guild, s.by, &text).await;
+                return Ok(());
+            }
+            // A channel or role this step needs was deleted: read again, cancel what needs it.
+            if watch.any(&run::needs(step)) {
+                continue 'read;
+            }
+            let state = json!({"phase": "pushing", "done": done, "total": total, "until": null, "why": null});
+            run::set_state(&app.pool, guild, state).await?;
+            let r = run::request(guild, step, &made)?;
+            let answer = loop {
+                match call(app, method(r.method), r.path.clone(), r.body.as_ref()).await {
+                    Ok(a) => break a,
+                    Err(e) => match rate_wait(&e) {
+                        // The limiter now knows the bucket: the next try waits as Discord asked.
+                        Some(t) if t <= WAIT_HERE => {
+                            tokio::time::sleep(Duration::from_secs_f64(t)).await;
+                        }
+                        Some(t) if t > WAIT_MAX => {
+                            let why = format!(
+                                "Discord asked Brim to wait {} hours; push again later",
+                                (t / 3600.0).ceil()
+                            );
+                            stop(app, gid, &by, "stopped", &why).await;
+                            return Ok(());
+                        }
+                        Some(t) => {
+                            let until = now_secs() + t.ceil() as i64;
+                            let state = json!({"phase": "wait", "until": until});
+                            run::set_state(&app.pool, guild, state).await?;
+                            return hold(app, job, t.ceil() as i32).await;
+                        }
+                        // Deleted by hand between the check and the call.
+                        None if crate::http_err::gone_any(&e) && rereads < 2 => {
+                            rereads += 1;
+                            continue 'read;
+                        }
+                        // Missing permission, a role above Brim, a refused name, a limit: the
+                        // same call fails again. The rest stays for the next Push.
+                        None if crate::http_err::refused(&e) => {
+                            let why = format!("{}: {}", what(step), crate::http_err::why(&e));
+                            stop(app, gid, &by, "stopped", &why).await;
+                            return Ok(());
+                        }
+                        // Discord down or no answer: the job line tries again.
+                        None => return Err(e.context(what(step))),
+                    },
+                }
+            };
+            match run::made(step, &answer) {
+                Ok(Some((key, id))) => {
+                    // Without the new id stored, a resume would make it again.
+                    if !run::swap(&app.pool, guild, &key, &id).await? {
+                        let text =
+                            format!("{} channel setup push stopped on the dashboard", named(&by));
+                        run::history(&app.pool, guild, s.by, &text).await;
+                        return Ok(());
+                    }
+                    made.insert(key, id);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    let why = format!("{}: {e}", what(step));
+                    stop(app, gid, &by, "stopped", &why).await;
+                    return Ok(());
+                }
+            }
+            done += 1;
+            rereads = 0;
+        }
+        let at = layout::Push {
+            w: &w,
+            l: &l,
+            base,
+            made: &made,
+        };
+        let recorded = layout::after_push(&app.pool, at, &ready.reviewed, s.by, &summary).await;
+        let state =
+            json!({"phase": "done", "done": done, "total": total, "until": null, "why": null});
+        run::end(&app.pool, guild, true, state).await?;
+        let text = format!(
+            "{} pushed the channel setup: {done} of {total} step(s) done{}",
+            named(&by),
+            recorded.log_text()
+        );
+        run::history(&app.pool, guild, s.by, &text).await;
+        return Ok(());
+    }
+}
+
+/// The job line gave up after its tries (Discord kept failing): the push ends, every change stays.
+pub(crate) async fn gave_up(app: &App, job: &Job, e: &anyhow::Error) {
+    let why = format!("Discord did not answer: {}", crate::http_err::why(e));
+    let gid = Id::new(job.guild_id as u64);
+    stop(app, gid, &pressers(&job.payload), "stopped", &why).await;
+}
+
+/// A dropped job (a person who pressed is no longer Owner or Extra Owner): the push ends, every
+/// change stays.
+pub(crate) async fn dropped(app: &App, gid: Id<GuildMarker>, job: &Job, why: &str) {
+    stop(app, gid, &pressers(&job.payload), "stopped", why).await;
+}
+
+/// Whether every person who pressed is still Owner or Extra Owner (owner decision Q13).
+pub(crate) async fn allowed(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<bool> {
+    let owner = app.guild_info(gid).await?.owner;
+    let ids = pressers(p);
+    if ids.is_empty() {
+        return Ok(false);
+    }
+    for u in ids {
+        let Some(u) = Id::new_checked(u) else {
+            return Ok(false);
+        };
+        if !matches!(
+            app.level(gid, owner, u).await?,
+            Level::Owner | Level::ExtraOwner
+        ) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// At start: a push whose job an older bot dropped gets its job back.
+pub(crate) async fn requeue_lost(app: &App) {
+    match run::requeue_lost(&app.pool).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(n, "channel pushes without a job queued again"),
+        Err(e) => tracing::warn!(?e, "queueing lost channel pushes failed"),
+    }
+}
+
+#[cfg(test)]
+#[path = "channel_push_tests.rs"]
+mod tests;

@@ -1066,7 +1066,10 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             app.invalidate_object(r.guild_id, r.role.id.get());
             app.log_public.lock().unwrap().clear();
         }
-        Event::RoleDelete(r) => app.invalidate_guild(r.guild_id),
+        Event::RoleDelete(r) => {
+            crate::channel_push::deleted(r.guild_id.get(), r.role_id.get());
+            app.invalidate_guild(r.guild_id)
+        }
         Event::ChannelCreate(c) => {
             app.note_parent(&c.0);
             c.guild_id.into_iter().for_each(|g| app.invalidate_guild(g));
@@ -1113,6 +1116,9 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
         }
         Event::ChannelDelete(c) => {
             app.note_parent(&c.0);
+            if let Some(g) = c.guild_id {
+                crate::channel_push::deleted(g.get(), c.id.get());
+            }
             if let Err(e) = crate::temp_voice::on_delete(app, c.id).await {
                 tracing::warn!(?e, channel = %c.id, "forgetting a deleted temporary channel failed");
             }
