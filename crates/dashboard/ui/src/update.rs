@@ -50,7 +50,7 @@ fn updater_down(d: &Value) -> bool {
     !d.is_null() && !d["updater"].as_bool().unwrap_or(false)
 }
 
-fn dur(s: i64) -> String {
+pub(crate) fn dur(s: i64) -> String {
     if s >= 60 {
         format!("{} min {} s", s / 60, s % 60)
     } else {
@@ -83,7 +83,7 @@ const PULL: f64 = 5.0;
 
 /// Moves the bar `x` with speed `v` toward `goal` for `dt` seconds, in small steps so a long frame
 /// (a hidden tab) stays smooth. The bar never moves back.
-fn glide(x: &mut f64, v: &mut f64, goal: f64, dt: f64) {
+pub(crate) fn glide(x: &mut f64, v: &mut f64, goal: f64, dt: f64) {
     let n = (dt * 240.0).ceil().max(1.0);
     let h = dt / n;
     for _ in 0..n as usize {
@@ -94,7 +94,7 @@ fn glide(x: &mut f64, v: &mut f64, goal: f64, dt: f64) {
 }
 
 /// Calls `tick` once per frame of the screen (60 times a second) until it returns false.
-fn every_frame(tick: impl FnMut() -> bool + 'static) {
+pub(crate) fn every_frame(tick: impl FnMut() -> bool + 'static) {
     fn go(tick: Rc<RefCell<dyn FnMut() -> bool>>) {
         request_animation_frame(move || {
             if (tick.borrow_mut())() {
@@ -267,6 +267,7 @@ pub fn Update() -> impl IntoView {
                 {(more > 0).then(|| view! { <li class="muted">{format!("and {more} more")}</li> })}
             </ul>
         });
+        let push = (d["push_running"] == true).then(|| view! { <p class="muted">"A Channel Setup push is running. It goes on after the update."</p> });
         let latest_sha = d["latest"]["sha"].as_str().unwrap_or("").to_string();
         // Up to date but on another commit: what runs is newer than the list, so it is the newest.
         let newest = if fresh {
@@ -293,6 +294,7 @@ pub fn Update() -> impl IntoView {
                 <p><b>"Newest: "</b>{if d["latest"].is_null() { view! { <span class="muted">{format!("Could not ask GitHub: {}.", d["error"].as_str().unwrap_or("no answer"))}</span> }.into_any() } else { view! { <code>{name(&d, newest)}</code>" "{news} }.into_any() }}</p>
                 {d["error"].as_str().filter(|_| !d["latest"].is_null()).map(|e| view! { <p class="warn">{format!("GitHub could not be asked just now ({e}); the list may be out of date.")}</p> })}
                 {changes}
+                {push}
                 {side}
                 {if updater_down(&d) {
                     view! { <p class="warn">"The updater is not running, so updates cannot start. On the server run "<code>"cd ~/brim && docker compose up -d updater"</code>" once."</p> }.into_any()

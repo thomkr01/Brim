@@ -285,12 +285,6 @@ fn summary(t: &[Value], n: u64) -> String {
     format!("{n} change{}{more}", if n == 1 { "" } else { "s" })
 }
 
-/// A count that the server may send as a number or as a list.
-fn count(v: &Value) -> usize {
-    v.as_u64()
-        .map_or_else(|| v.as_array().map_or(0, Vec::len), |n| n as usize)
-}
-
 /// How open a channel or category is, for the safe default after a move (plan 3.2a): higher is
 /// more open. Uses the server's badge and access, so it matches what the row shows.
 fn openness(n: &Value) -> u8 {
@@ -515,6 +509,10 @@ fn temp_note(kind: &str) -> &'static str {
     }
 }
 
+async fn api_post(path: String) -> Result<Value, String> {
+    api("POST", &path, None).await
+}
+
 #[component]
 pub fn ChannelSetup(guild: String) -> impl IntoView {
     let data = RwSignal::new(Value::Null);
@@ -553,7 +551,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
     // One request at a time: two PUTs in flight could be stored in the wrong order. Edits made
     // meanwhile stay in the local draft, and the newest one is sent when the reply is back.
     let pending = RwSignal::new(false);
-    // A push is running: it waits for Discord's rate limit when asked and goes on by itself.
+    // The press of Push is on its way to the server.
     let pushing = RwSignal::new(false);
     let queued = StoredValue::new(false);
     let sender = StoredValue::new_local(None::<Box<dyn Fn(&'static str)>>);
@@ -1117,6 +1115,90 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         });
     };
     let layout_tick = RwSignal::new(0u32);
+    // The page reads the server's answer again, unless an edit is on its way: that edit is newer.
+    // A page left open while a push ended (or while someone else edited) would otherwise send its old
+    // draft back with the next edit, for example an icon that was sent already (PITFALLS.md).
+    let refresh = move || {
+        if data.is_disposed() || pending.get_untracked() {
+            return;
+        }
+        let (p, n) = (path(), seq.get_value());
+        leptos::task::spawn_local(async move {
+            let r = api("GET", &p, None).await;
+            if data.is_disposed() || seq.get_value() != n || pending.get_untracked() {
+                return;
+            }
+            let Ok(v) = r else { return };
+            let before = data.with_untracked(|d| d["push"].clone());
+            let (was, now) = (crate::pushbar::active(&before), crate::pushbar::active(&v["push"]));
+            data.set(v.clone());
+            // Layout Guard hides its list while a push runs.
+            if was != now {
+                layout_tick.update(|n| *n += 1);
+            }
+            if was && !now {
+                load();
+                if v["push"]["phase"] == "done" {
+                    let n = before["total"].as_u64().unwrap_or(0);
+                    msg.ok(format!("Pushed {n} change{}.", if n == 1 { "" } else { "s" }));
+                }
+            }
+        });
+    };
+    let poll = set_interval_with_handle(
+        move || {
+            if !data.is_disposed() && data.with_untracked(|v| crate::pushbar::active(&v["push"])) {
+                refresh()
+            }
+        },
+        std::time::Duration::from_secs(2),
+    );
+    on_cleanup(move || {
+        if let Ok(h) = poll {
+            h.clear()
+        }
+    });
+    // Back to the page after some time away: it may have missed a push.
+    window_event_listener(leptos::ev::focus, move |_| refresh());
+    window_event_listener(leptos::ev::visibilitychange, move |_| {
+        if !document().hidden() {
+            refresh()
+        }
+    });
+    let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
+    let me = expect_context::<ReadSignal<Option<Value>>>();
+    let my_id = move || me.with_untracked(|m| m.as_ref().and_then(|m| m["user_id"].as_str().map(String::from)).unwrap_or_default());
+    // The people whose changes a push holds, with their names for the dialog.
+    let others = move || data.with_untracked(|v| crate::pushbar::others(&v["push"], &my_id()));
+    let learn_names = move || {
+        let want: Vec<String> = names.with_untracked(|n| others().into_iter().filter(|u| !n.contains_key(u)).collect());
+        if want.is_empty() {
+            return;
+        }
+        let url = format!("/api/guilds/{}/members?ids={}", g.get_value(), want.join(","));
+        leptos::task::spawn_local(async move {
+            if let Ok(v) = api("GET", &url, None).await {
+                let l: Vec<(String, String)> = arr(&v).iter().map(|m| (s(&m["id"]), s(&m["name"]))).collect();
+                names.try_update(|n| n.extend(l));
+            }
+        });
+    };
+    let cancel_push = move || {
+        let p = format!("{}/push/cancel", path());
+        run_act(api_post(p), msg, need, move |_| refresh());
+    };
+    let stop_push = move || {
+        ask(
+            Ask::new("Stop the push?")
+                .text("Changes already sent stay in Discord. The rest is not sent and stays here as changes. Nothing is undone.")
+                .yes("Stop")
+                .danger(),
+            move |_| {
+                let p = format!("{}/push/stop", path());
+                run_act(api_post(p), msg, need, move |_| refresh());
+            },
+        );
+    };
     let push = move || {
         dialog.set(None);
         let p = path();
@@ -1145,28 +1227,11 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 r
             }
         };
+        // The bot sends the changes: the answer says whether the push goes now or waits, and the bar
+        // follows it from there (every 2 s while it waits or runs).
         run_resumable(make, msg, need, move |v| {
-            let failed = strs(&v["failed"]);
-            let done = count(&v["done"]);
-            let backup = v["backup"]
-                .as_i64()
-                .map_or(String::new(), |b| format!(" Backup #{b} was taken first."));
-            let layout = match &v["layout"] {
-                    l if l["version"].is_number() => " Saved.".into(),
-                    l if l["unsafe"].is_array() => format!(" Not saved in the server layout, it has a serious problem: {}.", strs(&l["unsafe"]).join("; ")),
-                    l if l["skipped"] == true => " The server layout changed during the push, so the push is not in it: check Layout Guard.".into(),
-                    l if l["failed"] == true => " The server layout could not be saved: check Layout Guard.".into(),
-                    _ => String::new(),
-                };
-            layout_tick.update(|n| *n += 1);
-            if failed.is_empty() {
-                msg.ok(format!("Pushed {done} change(s).{backup}{layout}"));
-            } else {
-                msg.err(format!(
-                    "Pushed {done} change(s), {} failed.{backup}\n{}",
-                    failed.len(),
-                    failed.join("\n")
-                ));
+            if v["push"].is_object() {
+                data.update(|d| d["push"] = v["push"].clone());
             }
             load();
         });
@@ -1198,13 +1263,21 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         let r = NodeRef::new();
         focus_on_open(r);
         let (t, issues, n) = data.with_untracked(|v| {
+            // A push is running: this press sends what is beyond it.
+            let beyond = v["push"]["running"] == true;
             (
-                arr(&v["tree"]),
+                if beyond { vec![] } else { arr(&v["tree"]) },
                 arr(&v["issues"]),
-                v["changes"].as_u64().unwrap_or(0),
+                if beyond { v["push"]["queued"].as_u64().unwrap_or(0) } else { v["changes"].as_u64().unwrap_or(0) },
             )
         });
         let sum = summary(&t, n);
+        let busy = data.with_untracked(|v| crate::pushbar::active(&v["push"]));
+        learn_names();
+        let also = move || {
+            let list: Vec<String> = others().into_iter().map(|u| names.with(|n| n.get(&u).cloned().unwrap_or_else(|| "someone".into()))).collect();
+            crate::pushbar::also_line(&list)
+        };
         let body = if stopped {
             let fixable = issues.iter().any(|i| i["fix"].is_object());
             let list = issues.iter().map(|i| {
@@ -1223,6 +1296,8 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             view! {
                 <h2>"Push to Discord?"</h2>
                 <p>{format!("This push makes {sum}.")}</p>
+                {busy.then(|| view! { <p class="muted">"It starts when the push before it ends."</p> })}
+                {move || also().map(|l| view! { <p class="muted">{l}</p> })}
                 {moves(&t)}
                 <p class="muted">"A backup is taken first, so Backups can undo it."</p>
                 <div class="row end"><button class="ghost" on:click=move |_| dialog.set(None)>"Cancel"</button><button class="go" on:click=move |_| push()>"Push"</button></div>
@@ -1272,6 +1347,13 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         <div class="cs">
             <Fade when=Signal::derive(move || moving.get().is_some())>{move || shown_move.get().map(move_view)}</Fade>
             <crate::layout::LayoutGuard guild=g.get_value() msg reload=layout_tick />
+            {move || {
+                let c = data.with(|v| strs(&v["push"]["cancelled"]));
+                (!c.is_empty()).then(|| view! {
+                    <div class="card"><h2>"Not sent"</h2><p class="muted">"These changes no longer fit the server."</p>
+                        <ul>{c.into_iter().map(|t| view! { <li>{t}</li> }).collect_view()}</ul></div>
+                })
+            }}
             <div class="seg cs-tabs" role="tablist" aria-label="what to set up">
                 {[("channels", "Channels"), ("roles", "Roles"), ("server", "Server")].map(|(k, name)| view! {
                     <button role="tab" class:on=move || tab.get() == k aria-selected=move || (tab.get() == k).to_string() on:click=move |_| tab.set(k)>{name}</button>
@@ -1297,12 +1379,11 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 {panel}
             </div>
             <Fade when=Signal::derive(move || dialog.get().is_some())>{move || dlg.get().map(dialog_view)}</Fade>
-            <Fade when=Signal::derive(move || { changes() > 0 })>
-                <div class="bar cs-bar"><span class="dot"></span><span>{move || if pushing.get() { view! { <b>"Pushing…"</b>" Discord may make Brim wait. It goes on by itself." }.into_any() } else { view! { <b>{format!("{} change{}", changes(), if changes() == 1 { "" } else { "s" })}</b>" not pushed yet" }.into_any() }}</span>
-                    <button class="ghost" disabled=move || pending.get() || pushing.get() on:click=move |_| { ask(Ask::new(format!("Discard all {} change(s)?", changes())).text("Discord is not touched.").yes("Discard").danger(), move |_| { send("DELETE"); }) }>"Discard"</button>
-                    <button class="go" disabled=move || pending.get() || pushing.get() on:click=move |_| dialog.set(Some(data.with_untracked(|v| v["issues"].as_array().is_some_and(|a| !a.is_empty()))))>"Push"</button>
-                </div>
-            </Fade>
+            <crate::pushbar::PushBar data pending pressing=pushing
+                discard=Callback::new(move |_| { ask(Ask::new(format!("Discard all {} change(s)?", changes())).text("Discord is not touched.").yes("Discard").danger(), move |_| { send("DELETE"); }) })
+                open=Callback::new(move |_| dialog.set(Some(data.with_untracked(|v| v["issues"].as_array().is_some_and(|a| !a.is_empty())))))
+                cancel=Callback::new(move |_| cancel_push())
+                stop=Callback::new(move |_| stop_push()) />
             <Toast msg />
         </div>
     }

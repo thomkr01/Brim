@@ -370,7 +370,8 @@ nav a.on .i [fill^="url"] { fill:currentColor; } nav a.on .i [stroke^="url"] { s
 .cs .line button.link { display:inline; color:var(--info); text-decoration:underline; }
 .cs .modal h2 { display:flex; gap:8px; align-items:center; } .cs .modal h2 .i { width:22px; height:22px; flex:none; }
 .cs .issue { background:var(--b3); border-left:3px solid var(--bad); border-radius:var(--radius-row); padding:var(--space-8) var(--space-12); margin:8px 0; overflow-wrap:anywhere; } .cs .issue small { display:block; color:var(--muted); }
-.cs { padding-bottom:calc(var(--space-56) + var(--space-8)); } .cs-bar { border:1px solid var(--warn); flex-wrap:wrap; justify-content:center; width:max-content; } .cs-bar .dot { width:8px; height:8px; border-radius:50%; background:var(--warn); flex:none; }
+.cs { padding-bottom:calc(var(--space-56) + var(--space-8)); } .cs-bar { border:1px solid var(--warn); flex-wrap:wrap; justify-content:center; width:max-content; } .cs-bar .dot { width:8px; height:8px; border-radius:50%; background:var(--warn); flex:none; } .cs-bar .cs-text { flex:1 1 12em; text-align:left; } .cs-bar .nw { white-space:nowrap; } .cs-bar .cs-acts { display:flex; gap:8px; flex:none; } .cs-bar .cs-prog { order:3; flex:1 0 100%; margin:0; } .cs-bar.run { width:min(40em, calc(calc(100 * var(--vw)) - 32px)); } /* Push bar (queued push): the words, the Update page's progress bar under them, the buttons at the right; on a phone the buttons go on their own row under the text. */
+@media (max-width:600px) { .cs-bar .cs-acts { flex:1 0 100%; justify-content:flex-end; } }
 /* One backup (Backups > View) */
 .hide { display:none !important; }
 .bk .bh { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:var(--space-24); }

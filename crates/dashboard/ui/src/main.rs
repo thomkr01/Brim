@@ -38,6 +38,7 @@ mod msgsticky;
 mod msgtags;
 mod msgtrig;
 mod pages;
+mod pushbar;
 mod permits;
 mod profile;
 mod raiders;

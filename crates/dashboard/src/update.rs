@@ -583,6 +583,11 @@ async fn status(State(st): State<AppState>, s: Sess) -> Res {
     )
     .fetch_all(&st.db)
     .await?;
+    // A Channel Setup push runs in the bot and goes on after the update (owner decision Q17).
+    let push_running: bool =
+        sqlx::query_scalar("select exists(select 1 from channel_drafts where pushing is not null)")
+            .fetch_one(&st.db)
+            .await?;
     let current = std::env::var("BRIM_SHA").ok().filter(|v| v.len() == 40);
     let builds = with_changes(&st, builds(&st).await).await;
     let latest = builds.first().cloned();
@@ -621,6 +626,7 @@ async fn status(State(st): State<AppState>, s: Sess) -> Res {
         // Why GitHub could not be asked, when the last call failed.
         "error": WHY.lock().unwrap().clone(),
         "run": run,
+        "push_running": push_running,
         "estimate": estimate(&done),
     })))
 }

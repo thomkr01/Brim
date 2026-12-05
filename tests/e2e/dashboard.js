@@ -651,6 +651,61 @@ fs.mkdirSync(out, { recursive: true });
   }
   await page.locator('.cs-tabs button', { hasText: 'Channels' }).click();
   if (!(await page.locator('.cs-grid:has(select.addch)').isVisible())) failed.push('channel setup: Channels did not come back');
+  // Queued push: the bot runs the push (the e2e has none), so the rows it writes are seeded here. A page that was
+  // away reads the server again when it is shown (the stale-page fix), the bar shows each state, Stop and Cancel work.
+  {
+    const db = process.env.DATABASE_URL;
+    const sql = (q) => require('child_process').execFileSync('psql', [db, '-q', '-A', '-t', '-c', q]).toString();
+    const comeBack = () => page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    const bar = (t) => page.waitForSelector(`.cs-bar b:text-is("${t}")`, { timeout: 6000 }).catch(() => failed.push(`queued push: the bar never said "${t}"`));
+    const uid = await page.evaluate(() => fetch('/api/me').then((r) => r.json()).then((m) => m.user_id));
+    sql(`delete from scheduled_jobs where kind = 'channel_push' and guild_id = ${gid}; delete from channel_drafts where guild_id = ${gid}`);
+    await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1channel_setup')}`);
+    await page.waitForSelector('.cs-grid button[aria-label="add it"]:not([disabled])', { timeout: 8000 });
+    await page.click('.cs-grid button[aria-label="add it"]');
+    await page.waitForSelector('.cs-bar button:text-is("Push"):not([disabled])', { timeout: 5000 }).catch(() => failed.push('queued push: no Push button after an edit'));
+    // A push runs: 3 of 10 steps. The page was not told, it reads again when it is shown.
+    sql(`update channel_drafts set pushing = draft, push_state = '{"phase":"pushing","done":3,"total":10,"job":1}'::jsonb where guild_id = ${gid}`);
+    await comeBack();
+    await bar('Pushing: 3 of 10 changes');
+    if (!(await page.locator('.cs-bar .wizprog .line[role=progressbar]').count())) failed.push('queued push: no progress bar while a push runs');
+    if (!(await page.locator('.cs-bar button:text-is("Push")').isDisabled())) failed.push('queued push: Push is on while nothing is beyond the running push');
+    // The bar moves each frame and never back.
+    const seen = [];
+    for (let i = 0; i < 6; i++) { seen.push(await page.$eval('.cs-bar .wizprog', (e) => parseFloat(getComputedStyle(e).getPropertyValue('--s')))); await page.waitForTimeout(250); }
+    if (seen.some((v, i) => i && v < seen[i - 1]) || seen[5] <= seen[0]) failed.push(`queued push: the bar did not move forward only (${seen.join(', ')})`);
+    // Discord asks Brim to wait.
+    sql(`update channel_drafts set push_state = push_state || jsonb_build_object('phase', 'wait', 'until', extract(epoch from now())::bigint + 120) where guild_id = ${gid}`);
+    await bar('Discord asks Brim to wait');
+    // Layout Guard says its list is hidden while the push runs.
+    if (!(await page.locator('.lg', { hasText: 'Shown again when the push ends.' }).count())) failed.push('queued push: Layout Guard does not say it is shown again after the push');
+    // Cancelled changes are listed with their reason.
+    sql(`update channel_drafts set push_state = push_state || '{"phase":"pushing","cancelled":["#news was deleted in Discord"]}'::jsonb where guild_id = ${gid}`);
+    await page.waitForSelector('.card:has-text("#news was deleted in Discord")', { timeout: 6000 }).catch(() => failed.push('queued push: a cancelled change is not listed'));
+    // Stop asks first; after it the push is stopped and the changes stay.
+    await page.click('.cs-bar button:text-is("Stop")');
+    await page.click('.modal button:text-is("Stop")');
+    await bar('Push stopped');
+    if (await page.locator('.cs-bar button:text-is("Push")').isDisabled()) failed.push('queued push: Push is off after Stop');
+    // A push waits: Cancel takes it back and the changes stay.
+    sql(`update channel_drafts set push_state = '{}'::jsonb where guild_id = ${gid}; insert into scheduled_jobs (guild_id, kind, payload, run_at) values (${gid}, 'channel_push', '{"by": "${uid}", "also": [], "twofa_at": 0}', now())`);
+    await comeBack();
+    await bar('Waiting to push');
+    if (!(await page.locator('.cs-bar button:text-is("Push")').isDisabled())) failed.push('queued push: Push is on while the same person already waits');
+    await page.click('.cs-bar button:text-is("Cancel")');
+    await page.waitForSelector('.cs-bar b:text-is("1 change")', { timeout: 6000 }).catch(() => failed.push('queued push: Cancel did not bring the changes back'));
+    if (sql(`select count(*) from scheduled_jobs where kind = 'channel_push' and guild_id = ${gid}`).trim() !== '0') failed.push('queued push: Cancel left the job');
+    // The Update page says a push goes on after the update.
+    sql(`update channel_drafts set pushing = draft where guild_id = ${gid}`);
+    await page.goto(`${base}/#/update`);
+    await page.waitForSelector('text=A Channel Setup push is running. It goes on after the update.', { timeout: 6000 }).catch(() => failed.push('queued push: the Update page does not say a push is running'));
+    // A page that missed that everything was sent shows the empty draft when it is shown again.
+    await page.goBack();
+    await page.waitForSelector('.cs-bar', { timeout: 5000 });
+    sql(`delete from channel_drafts where guild_id = ${gid}`);
+    await comeBack();
+    await page.waitForSelector('.cs-bar', { state: 'detached', timeout: 6000 }).catch(() => failed.push('queued push: a page left open shows changes the server no longer has'));
+  }
   // A route tab click keeps its tab row: the page is not built again, so nothing blanks, fades twice or jumps (ui/PITFALLS.md, "A route tab built the whole page again").
   for (const [from, tab] of [['tickets', 'Panels'], ['logging/brim/essential', 'discord'], ['lockdown', 'Settings']]) {
     await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, `$1${from}`)}`);

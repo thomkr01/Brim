@@ -126,6 +126,8 @@ pub fn LayoutGuard(
             <div class="ttl"><h2>{icon("shield")}"Layout Guard"</h2><span class="sp"></span>{move || saved().then(status)}{button}</div>
             {move || if data.with(Value::is_null) {
                 view! { <p class="loading"><Working /></p> }.into_any()
+            } else if data.with(|v| v["pushing"] == true) {
+                view! { <p class="muted">"Shown again when the push ends."</p> }.into_any()
             } else if !saved() {
                 view! { <p class="muted">"No server layout is saved yet. Save the server as it is now, and this list shows every change made in Discord after that. Nothing in Discord changes."</p> }.into_any()
             } else if diffs().is_empty() {
