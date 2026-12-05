@@ -1,10 +1,13 @@
 //! Public Commands page: every bot command and message variable, as the bot published them at startup.
 use crate::common::{
     api, busy_label, dialog_keys, focus_on_open, limit, room, run_change, step_up, Access,
-    AddButton, Count, Head, Msg, Toast,
+    AddButton, Count, Head, Msg, Tip, Toast,
 };
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
+
+/// Bulk edit of several commands is switched off. Set to `true` to show the tick boxes and the bar again.
+const BULK_SELECT: bool = false;
 
 fn s(v: &Value) -> String {
     v.as_str().unwrap_or("").to_string()
@@ -21,6 +24,44 @@ fn show(v: &Value) -> String {
 
 fn strs(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().map(s).collect()
+}
+
+/// The kind of one word of a usage line, for its colour: `cmd` the command, `arg` a CAPS argument or a role,
+/// `flag` a `?flag` or `-flag`, `sub` any other word (a subcommand), `punct` brackets and bars.
+fn kind(w: &str) -> &'static str {
+    let b = w.trim_start_matches('?').trim_start_matches('-');
+    if w.starts_with('?') || w.starts_with('-') { "flag" }
+    else if w.starts_with('@') || (b.chars().any(|c| c.is_ascii_uppercase()) && !b.chars().any(|c| c.is_ascii_lowercase())) { "arg" }
+    else { "sub" }
+}
+
+/// A usage line cut into (kind, text) parts. The first word is the command; `[`, `]` and `|` are punctuation.
+fn usage_parts(u: &str) -> Vec<(&'static str, String)> {
+    let mut out: Vec<(&'static str, String)> = vec![];
+    let mut word = String::new();
+    let mut first = true;
+    let mut flush = |word: &mut String, out: &mut Vec<(&'static str, String)>| {
+        if !word.is_empty() {
+            out.push((if std::mem::take(&mut first) { "cmd" } else { kind(word) }, std::mem::take(word)));
+        }
+    };
+    for ch in u.chars() {
+        match ch {
+            '[' | ']' | '|' => { flush(&mut word, &mut out); out.push(("punct", ch.to_string())); }
+            c if c.is_whitespace() => { flush(&mut word, &mut out); out.push(("punct", " ".into())); }
+            c => word.push(c),
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
+/// An argument explanation cut at its first ": " or ". ": the few plain words and the rest for the info icon.
+fn short(t: &str) -> (String, String) {
+    match [": ", ". "].iter().filter_map(|m| t.find(m)).min() {
+        Some(i) => (t[..i].to_string(), t.to_string()),
+        None => (t.to_string(), String::new()),
+    }
 }
 
 /// Whether the list `v` holds the word.
@@ -358,9 +399,9 @@ pub fn Commands() -> impl IntoView {
             let rows = cmds.iter().filter(|c| s(&c["category"]) == cat).map(|c| {
                 let p = pfx.clone();
                 let line = |label: &'static str, v: String| (!v.is_empty()).then(|| view! { <p><b>{label}</b>" "<code>{v}</code></p> });
-                let aliases = c["aliases"].as_array().map(|a| a.iter().map(s).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                let aliases = c["aliases"].as_array().map(|a| a.iter().map(s).collect::<Vec<_>>()).unwrap_or_default();
                 let has_slash = c["slash"].as_array().is_some_and(|a| !a.is_empty());
-                let slash = c["slash"].as_array().map(|a| a.iter().map(s).collect::<Vec<_>>().join("  ·  ")).unwrap_or_default();
+                let slash = c["slash"].as_array().map(|a| a.iter().map(s).collect::<Vec<_>>().join("\n")).unwrap_or_default();
                 let name = s(&c["name"]);
                 let no = denied(&name);
                 let safety = has(&d["safety"], &name);
@@ -371,8 +412,8 @@ pub fn Commands() -> impl IntoView {
                 view! {
                     <details class="card" class:na=no>
                         <summary>
-                            {edit.then(|| view! { <input type="checkbox" aria-label=format!("select {name}") prop:checked=move || picked.with(|l| l.contains(&n1)) on:click=move |e| e.stop_propagation() on:change=move |e| picked.update(|l| { l.retain(|x| *x != n2); if event_target_checked(&e) { l.push(n2.clone()) } }) /> })}
-                            <code>{format!("{p}{name}")}</code><span>{s(&c["what"])}</span>
+                            {(edit && BULK_SELECT).then(|| view! { <input type="checkbox" aria-label=format!("select {name}") prop:checked=move || picked.with(|l| l.contains(&n1)) on:click=move |e| e.stop_propagation() on:change=move |e| picked.update(|l| { l.retain(|x| *x != n2); if event_target_checked(&e) { l.push(n2.clone()) } }) /> })}
+                            <div class="grow"><code>{format!("{p}{name}")}</code><span class="muted">{s(&c["what"])}</span></div>
                             {move || (entry("prefix") == false).then(|| view! { <span class="chip warn" title="The prefix form is turned off on this server">"Prefix off"</span> })}
                             {move || (has_slash && entry2("slash") == false).then(|| view! { <span class="chip warn" title="The slash form is turned off on this server">"Slash off"</span> })}
                             <span class="chip">{s(&c["who"])}</span>{no.then(|| view! { <span class="chip warn" title="Your permit on this server does not include this command">"No access"</span> })}
@@ -380,10 +421,12 @@ pub fn Commands() -> impl IntoView {
                         </summary>
                         <div class="cmd-body">
                         {(!s(&c["who"]).is_empty()).then(|| view! { <p><b>"Who may use it"</b>" "{s(&c["who"])}</p> })}
-                        {line("Usage", format!("{p}{}", s(&c["usage"])))}
-                        <ul>{c["args"].as_array().into_iter().flatten().map(|a| view! { <li><code>{s(&a[0])}</code>" "{s(&a[1])}</li> }).collect_view()}</ul>
+                        {let parts = usage_parts(&format!("{p}{}", s(&c["usage"]))); let keyed = parts.iter().any(|p| matches!(p.0, "sub" | "arg" | "flag"));
+                        view! { <p><b>"Usage"</b><code class="usage">{parts.into_iter().map(|(k, w)| view! { <span class=k>{w}</span> }).collect_view()}</code>
+                            {keyed.then(|| view! { <span class="muted key"><span class="sub">"subcommand"</span><span class="arg">"argument"</span><span class="flag">"flag"</span></span> })}</p> }}
+                        <ul>{c["args"].as_array().into_iter().flatten().map(|a| view! { {let (short, full) = short(&s(&a[1])); view! { <li><code class=kind(&s(&a[0]))>{s(&a[0])}</code><span class="why">{let (head, last) = short.rsplit_once(' ').map_or((String::new(), short.clone()), |(h, l)| (format!("{h} "), l.to_string())); view! { {head}<span class="nb">{last}{(!full.is_empty()).then(|| view! { <Tip text=full /> })}</span> }}</span></li> }} }).collect_view()}</ul>
                         {line("Example", format!("{p}{}", s(&c["example"])))}
-                        {(!aliases.is_empty()).then(|| view! { <p><b>"Aliases"</b>" "{aliases}</p> })}
+                        {(!aliases.is_empty()).then(|| view! { <p><b>"Aliases"</b><span class="chips">{aliases.into_iter().map(|a| view! { <span class="chip">{a}</span> }).collect_view()}</span></p> })}
                         {line("Slash", slash)}
                         </div>
                     </details>
@@ -515,6 +558,13 @@ pub fn Commands() -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn usage_words_get_their_kind() {
+        let k: Vec<_> = super::usage_parts("t!giveaway [end ID | ?r REASON]").into_iter().filter(|p| p.0 != "punct").map(|p| p.0).collect();
+        assert_eq!(k, ["cmd", "sub", "arg", "flag", "arg"]);
+        assert_eq!(super::short("A member: @mention").0, "A member");
+        assert_eq!(super::short("Free text").1, "");
+    }
     #[test]
     fn filter_matches_every_word() {
         let c = serde_json::json!({"name": "ban", "aliases": ["b"], "what": "Ban, softban with ?s", "usage": "ban MEMBERS"});
