@@ -237,7 +237,7 @@ button.menu { display:block; width:100%; margin:8px 0; text-align:left; text-tra
 .grip { display:flex; align-items:center; justify-content:center; flex:none; width:24px; color:var(--muted); opacity:.25; } .grip .i, .cs .h .i { width:16px; height:16px; filter:grayscale(1) brightness(1.6); }
 .touch-grip { touch-action:none; } @media (pointer:coarse) { .touch-grip { width:40px; height:40px; } }
 @media (hover:hover) { .srow:not(.fixed):hover, .cs .tr:hover, .mlist .mrow:hover { box-shadow:var(--ol-hover); } }
-.srow.moving, .srow.moving:hover { box-shadow:var(--ol-pick); }
+.srow.moving, .srow.moving:hover { box-shadow:var(--ol-pick), var(--lift); }
 
 /* Table card (layout step 5): every table is table.data inside a card, with one header style. .tact is a button column. */
 table.data { width:100%; border-collapse:collapse; } table.data td { vertical-align:top; }
@@ -994,11 +994,11 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 /* A role of a Reaction roles menu: its name takes what is left, so Remove stays on the line; no empty strip under the last row. */
 .fq.rr .fqt { flex-basis:0; min-width:0; } .fq.rr .fqb > .row:last-child { margin-bottom:0; }
 /* The row that is dragged: a layer on its own shape, a little bigger, above the others. */
-.fq.moving, .fo.moving, .srow.moving { scale:1.02; box-shadow:var(--ol-pick); }
+.fq.moving, .fo.moving, .srow.moving { scale:1.02; box-shadow:var(--ol-pick), var(--lift); }
 /* The same lift on the rows of Channel Setup, Roles and the saved messages list (one drag, `Sorter`). */
-.cs .tr.moving, .cs .tr.moving:hover, .cs .tr.sel.moving { scale:1.02; box-shadow:none; }
+.cs .tr.moving, .cs .tr.moving:hover, .cs .tr.sel.moving { scale:1.02; box-shadow:var(--lift); }
 .msort, .mcathead { transition:scale 220ms var(--quint); } .msort { position:relative; } .msort.moving, .mcathead.moving { scale:1.02; }
-.msort.moving > .mrow, .mcathead.moving > .hub { box-shadow:var(--ol-pick); }
+.msort.moving > .mrow, .mcathead.moving > .hub { box-shadow:var(--ol-pick), var(--lift); }
 /* Right after a drop the new rows show their look at once (a row that moved does not fade its selection in again). */
 body.dropped [data-i]:not([style*="translate"]), body.dropped [data-i]:not([style*="translate"]) * { transition:none !important; }
 .msort, .mcathead { -webkit-user-select:none; user-select:none; }

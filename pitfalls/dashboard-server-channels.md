@@ -83,7 +83,3 @@ Each edit is a `PUT` of the draft, and the page shows the tree of the reply. The
 **A big Push stopped at the first long rate-limit wait, and a long request would die at the proxy.**
 The shared Discord client waits at most 15 s in all for a 429 and then returns it, so a Push with many steps stopped at the step that hit a longer limit and the owner had to press Push again. The Push is one web request; behind Cloudflare a request with no answer for about 100 s is cut, so a long wait could show an error while the Push went on.
 *Avoid:* the Push task runs with `discord::PATIENT` (waits as long as Discord asks, no 3-try cap; other callers keep 15 s; a real Discord error still stops the Push and keeps the rest). A Push that is not done in 20 s answers at once with a body of a space every 15 s and the result at the end (`push` in `channels.rs`); errors after that point come as `failed` in that body. The page shows "Pushing…" and locks Push and Discard (`pushing`). Tested against a mock with a 20 s and a 45 s retry-after.
-
-**Rows under a carried row turned darker.**
-The shared drag's lift shadow (`--lift`, 40% black, 4 px down, 12 px blur) fell on the row under the carried one. Owner rule: during a drag no other row turns darker; a hover look is fine only when nothing is dragged.
-*Avoid:* a carried row has no shadow (`.moving` rules in `style.css`); it is told apart by its outline (Channel Setup: none) and the landing outline.
