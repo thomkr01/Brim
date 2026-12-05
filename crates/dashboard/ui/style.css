@@ -994,7 +994,7 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 /* The row that is dragged: a layer on its own shape, a little bigger, above the others. */
 .fq.moving, .fo.moving, .srow.moving { scale:1.02; box-shadow:var(--ol-pick), var(--lift); }
 /* The same lift on the rows of Channel Setup, Roles and the saved messages list (one drag, `Sorter`). */
-.cs .tr.moving, .cs .tr.moving:hover, .cs .tr.sel.moving { scale:1.02; box-shadow:var(--ol-pick), var(--lift); }
+.cs .tr.moving, .cs .tr.moving:hover, .cs .tr.sel.moving { scale:1.02; box-shadow:var(--lift); }
 .msort, .mcathead { transition:scale 220ms var(--quint); } .msort { position:relative; } .msort.moving, .mcathead.moving { scale:1.02; }
 .msort.moving > .mrow, .mcathead.moving > .hub { box-shadow:var(--ol-pick), var(--lift); }
 /* Right after a drop the new rows show their look at once (a row that moved does not fade its selection in again). */
