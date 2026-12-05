@@ -103,49 +103,59 @@ fn plural(n: u64) -> String {
     format!("{n} change{}", if n == 1 { "" } else { "s" })
 }
 
-/// The title and the second line of the bar.
+fn capital(t: &str) -> String {
+    let mut c = t.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+}
+
+/// The bold start and the rest of the bar's text; the two read as sentences.
 pub(crate) fn words(p: &Value, changes: u64, now_s: i64) -> (String, String) {
     let queued = p["queued"].as_u64().unwrap_or(0);
-    let (done, total) = (p["done"].as_u64().unwrap_or(0), p["total"].as_u64().unwrap_or(0));
-    let running = format!("{done} of {} done.", plural(total));
+    let (done, total) = (
+        p["done"].as_u64().unwrap_or(0),
+        p["total"].as_u64().unwrap_or(0),
+    );
+    // Beyond the running push: "queued" goes by itself (a push waits for it), "not pushed yet"
+    // needs a press of Push.
     let more = match (queued, p["waiting"].is_object()) {
         (0, _) => String::new(),
-        (n, true) => format!(" {n} queued."),
-        (n, false) => format!(" {n} more not pushed yet."),
+        (n, true) => format!("{n} queued."),
+        (n, false) => format!("{n} not pushed yet."),
     };
-    let why = p["why"].as_str().unwrap_or("").to_string();
+    let why = capital(p["why"].as_str().unwrap_or("").trim_end_matches('.'));
     match mode(p) {
         Mode::Idle => (plural(changes), "not pushed yet".into()),
         Mode::Waiting => (
-            "Waiting to push".into(),
+            "Waiting to push.".into(),
             format!("{}. It starts in a moment.", plural(queued)),
         ),
-        Mode::Pushing => (format!("Pushing: {done} of {}", plural(total)), more.trim().to_string()),
+        Mode::Pushing => (format!("Pushing: {done} of {}.", plural(total)), more),
         Mode::Paused => (
-            "Paused to protect the server".into(),
-            format!("{running} It goes on when it is safe.{more}"),
+            "Paused to protect the server.".into(),
+            "It goes on when it is safe.".into(),
         ),
         Mode::Discord => {
             let left = p["until"].as_i64().map(|u| (u - now_s).max(1));
             (
-                "Discord asks Brim to wait".into(),
+                "Discord asks Brim to wait.".into(),
                 format!(
-                    "{}{running} It goes on by itself.{more}",
+                    "{}It goes on by itself.",
                     left.map_or(String::new(), |s| format!("About {} left. ", dur(s)))
                 ),
             )
         }
-        Mode::Stopped => (
-            "Push stopped".into(),
-            format!(
-                "{}{} left. Push again to finish.",
-                if why.is_empty() { String::new() } else { format!("{why}. ") },
-                plural(changes)
-            ),
-        ),
+        Mode::Stopped => {
+            let end = if why.to_lowercase().contains("push again") { "" } else { " Push again to finish." };
+            match why.strip_prefix("Stopped ") {
+                // "Stopped by Sam": the bold "Push stopped" and the rest are one sentence.
+                Some(by) => ("Push stopped".into(), format!("{by}. {} left.{end}", plural(changes))),
+                None if why.is_empty() => ("Push stopped.".into(), format!("{} left.{end}", plural(changes))),
+                None => ("Push stopped.".into(), format!("{why}. {} left.{end}", plural(changes))),
+            }
+        }
         Mode::TwoFa => (
-            "Confirm with 2FA to send".into(),
-            format!("{} stay. Press Push to confirm.", plural(changes)),
+            "Confirm with 2FA to send.".into(),
+            format!("Your {} {}.", plural(changes), if changes == 1 { "stays" } else { "stay" }),
         ),
     }
 }
@@ -260,7 +270,7 @@ pub fn PushBar(
     let text = move || {
         let (t, d) = words(&push(), changes(), now_s.get());
         let left_line = move || {
-            (matches!(m.get(), Mode::Pushing | Mode::Paused) && left.get() > 0)
+            (m.get() == Mode::Pushing && left.get() > 0)
                 .then(|| view! { " " <span class="nw">{format!("About {} left.", dur(left.get()))}</span> })
         };
         view! { <b>{t}</b>" "{d}{left_line} }
@@ -270,8 +280,7 @@ pub fn PushBar(
     view! {
         <Fade when=shown>
             <div class="bar cs-bar" class:run=live>
-                <span class="dot"></span>
-                <span class="cs-text">{text}</span>
+                <span class="cs-text"><span class="dot"></span><span>{text}</span></span>
                 {move || live().then(|| view! {
                     <div class="wizprog live cs-prog" style=share_style><div class="line" role="progressbar" aria-label="push progress"><i></i></div></div>
                 })}
@@ -317,18 +326,20 @@ mod tests {
     #[test]
     fn the_words_are_the_owners() {
         let run = json!({"running": true, "phase": "pushing", "done": 12, "total": 40, "queued": 3, "waiting": {"by": ["1"]}});
-        assert_eq!(words(&run, 43, 0), ("Pushing: 12 of 40 changes".into(), "3 queued.".into()));
+        assert_eq!(words(&run, 43, 0), ("Pushing: 12 of 40 changes.".into(), "3 queued.".into()));
+        let press = json!({"running": true, "phase": "pushing", "done": 1, "total": 2, "queued": 3});
+        assert_eq!(words(&press, 5, 0).1, "3 not pushed yet.");
         let wait = json!({"running": true, "phase": "wait", "done": 1, "total": 2, "until": 190, "queued": 0});
-        let (t, d) = words(&wait, 2, 100);
-        assert_eq!(t, "Discord asks Brim to wait");
-        assert!(d.starts_with("About 1 min 30 s left."), "{d}");
-        let w = json!({"running": false, "waiting": {"by": ["1"]}, "queued": 5});
-        assert_eq!(words(&w, 5, 0).0, "Waiting to push");
-        let behind = json!({"running": true, "phase": "pushing", "waiting": {"by": ["1"]}, "queued": 5});
-        assert_eq!(words(&behind, 5, 0).1, "5 queued.");
+        assert_eq!(words(&wait, 2, 100), ("Discord asks Brim to wait.".into(), "About 1 min 30 s left. It goes on by itself.".into()));
+        assert_eq!(words(&json!({"running": true, "phase": "paused"}), 2, 0), ("Paused to protect the server.".into(), "It goes on when it is safe.".into()));
+        let w = json!({"running": false, "waiting": {"by": ["1"]}, "queued": 1});
+        assert_eq!(words(&w, 1, 0), ("Waiting to push.".into(), "1 change. It starts in a moment.".into()));
         let s = json!({"running": false, "phase": "stopped", "why": "stopped by Sam"});
-        assert_eq!(words(&s, 4, 0), ("Push stopped".into(), "stopped by Sam. 4 changes left. Push again to finish.".into()));
-        assert_eq!(words(&json!({"running": false, "phase": "2fa"}), 1, 0).0, "Confirm with 2FA to send");
+        assert_eq!(words(&s, 4, 0), ("Push stopped".into(), "by Sam. 4 changes left. Push again to finish.".into()));
+        let long = json!({"running": false, "phase": "stopped", "why": "Discord asked Brim to wait 3 hours; push again later"});
+        assert_eq!(words(&long, 2, 0), ("Push stopped.".into(), "Discord asked Brim to wait 3 hours; push again later. 2 changes left.".into()));
+        assert_eq!(words(&json!({"running": false, "phase": "2fa"}), 2, 0), ("Confirm with 2FA to send.".into(), "Your 2 changes stay.".into()));
+        assert_eq!(words(&json!({"running": false, "phase": "2fa"}), 1, 0).1, "Your 1 change stays.");
     }
 
     #[test]

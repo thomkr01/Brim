@@ -667,7 +667,7 @@ fs.mkdirSync(out, { recursive: true });
     // A push runs: 3 of 10 steps. The page was not told, it reads again when it is shown.
     sql(`update channel_drafts set pushing = draft, push_state = '{"phase":"pushing","done":3,"total":10,"job":1}'::jsonb where guild_id = ${gid}`);
     await comeBack();
-    await bar('Pushing: 3 of 10 changes');
+    await bar('Pushing: 3 of 10 changes.');
     if (!(await page.locator('.cs-bar .wizprog .line[role=progressbar]').count())) failed.push('queued push: no progress bar while a push runs');
     if (!(await page.locator('.cs-bar button:text-is("Push")').isDisabled())) failed.push('queued push: Push is on while nothing is beyond the running push');
     // The bar moves each frame and never back.
@@ -676,7 +676,7 @@ fs.mkdirSync(out, { recursive: true });
     if (seen.some((v, i) => i && v < seen[i - 1]) || seen[5] <= seen[0]) failed.push(`queued push: the bar did not move forward only (${seen.join(', ')})`);
     // Discord asks Brim to wait.
     sql(`update channel_drafts set push_state = push_state || jsonb_build_object('phase', 'wait', 'until', extract(epoch from now())::bigint + 120) where guild_id = ${gid}`);
-    await bar('Discord asks Brim to wait');
+    await bar('Discord asks Brim to wait.');
     // Layout Guard says its list is hidden while the push runs.
     if (!(await page.locator('.lg', { hasText: 'Shown again when the push ends.' }).count())) failed.push('queued push: Layout Guard does not say it is shown again after the push');
     // Cancelled changes are listed with their reason.
@@ -690,7 +690,7 @@ fs.mkdirSync(out, { recursive: true });
     // A push waits: Cancel takes it back and the changes stay.
     sql(`update channel_drafts set push_state = '{}'::jsonb where guild_id = ${gid}; insert into scheduled_jobs (guild_id, kind, payload, run_at) values (${gid}, 'channel_push', '{"by": "${uid}", "also": [], "twofa_at": 0}', now())`);
     await comeBack();
-    await bar('Waiting to push');
+    await bar('Waiting to push.');
     if (!(await page.locator('.cs-bar button:text-is("Push")').isDisabled())) failed.push('queued push: Push is on while the same person already waits');
     await page.click('.cs-bar button:text-is("Cancel")');
     await page.waitForSelector('.cs-bar b:text-is("1 change")', { timeout: 6000 }).catch(() => failed.push('queued push: Cancel did not bring the changes back'));
