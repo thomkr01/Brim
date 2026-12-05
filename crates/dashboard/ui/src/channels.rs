@@ -553,6 +553,8 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
     // One request at a time: two PUTs in flight could be stored in the wrong order. Edits made
     // meanwhile stay in the local draft, and the newest one is sent when the reply is back.
     let pending = RwSignal::new(false);
+    // A push is running: it waits for Discord's rate limit when asked and goes on by itself.
+    let pushing = RwSignal::new(false);
     let queued = StoredValue::new(false);
     let sender = StoredValue::new_local(None::<Box<dyn Fn(&'static str)>>);
     let send = move |method: &'static str| sender.with_value(|f| f.as_ref().map(|f| f(method)));
@@ -1125,7 +1127,9 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         let make = move || {
             let (p, body) = (p.clone(), body.clone());
             async move {
+                pushing.set(true);
                 let r = api("POST", &format!("{p}/push"), Some(body)).await;
+                pushing.set(false);
                 // Refused (unsafe or changed since): show the server's draft and what stops it.
                 if r.as_ref().is_err_and(|e| e != "step_up_required") {
                     if let Ok(v) = api("GET", &p, None).await {
@@ -1294,9 +1298,9 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             </div>
             <Fade when=Signal::derive(move || dialog.get().is_some())>{move || dlg.get().map(dialog_view)}</Fade>
             <Fade when=Signal::derive(move || { changes() > 0 })>
-                <div class="bar cs-bar"><span class="dot"></span><span><b>{move || format!("{} change{}", changes(), if changes() == 1 { "" } else { "s" })}</b>" not pushed yet"</span>
-                    <button class="ghost" disabled=move || pending.get() on:click=move |_| { ask(Ask::new(format!("Discard all {} change(s)?", changes())).text("Discord is not touched.").yes("Discard").danger(), move |_| { send("DELETE"); }) }>"Discard"</button>
-                    <button class="go" disabled=move || pending.get() on:click=move |_| dialog.set(Some(data.with_untracked(|v| v["issues"].as_array().is_some_and(|a| !a.is_empty()))))>"Push"</button>
+                <div class="bar cs-bar"><span class="dot"></span><span>{move || if pushing.get() { view! { <b>"Pushing…"</b>" Discord may make Brim wait. It goes on by itself." }.into_any() } else { view! { <b>{format!("{} change{}", changes(), if changes() == 1 { "" } else { "s" })}</b>" not pushed yet" }.into_any() }}</span>
+                    <button class="ghost" disabled=move || pending.get() || pushing.get() on:click=move |_| { ask(Ask::new(format!("Discard all {} change(s)?", changes())).text("Discord is not touched.").yes("Discard").danger(), move |_| { send("DELETE"); }) }>"Discard"</button>
+                    <button class="go" disabled=move || pending.get() || pushing.get() on:click=move |_| dialog.set(Some(data.with_untracked(|v| v["issues"].as_array().is_some_and(|a| !a.is_empty()))))>"Push"</button>
                 </div>
             </Fade>
             <Toast msg />

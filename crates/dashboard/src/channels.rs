@@ -1686,13 +1686,65 @@ async fn push(
     let level = require(&st, &s, guild, Level::Owner, true).await?;
     let lock = lock(&st, guild, true).await?;
     // A task, so the push finishes and releases the lock also when this request is dropped.
-    tokio::spawn(async move {
-        let r = push_locked(st.clone(), s, guild, b, level).await;
+    let mut task = tokio::spawn(async move {
+        // The push waits as long as Discord's rate limit asks and goes on by itself.
+        let r = crate::discord::PATIENT
+            .scope((), push_locked(st.clone(), s, guild, b, level))
+            .await;
         ops::forget_reads(&st, guild);
         release(lock).await;
         r
-    })
-    .await?
+    });
+    // A quick push answers as always. A long one (a rate-limit wait) answers at once with a body
+    // that gets a space every 15 s and the result at the end: a proxy such as Cloudflare cuts a
+    // request that gets no answer for 100 s, and the push must not look failed while it goes on.
+    if let Ok(r) = tokio::time::timeout(std::time::Duration::from_secs(20), &mut task).await {
+        return r?;
+    }
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::convert::Infallible>>(4);
+    tokio::spawn(async move {
+        let r = loop {
+            tokio::select! {
+                r = &mut task => break r,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => {
+                    if tx.send(Ok(" ".into())).await.is_err() {
+                        // The page is gone; the push goes on.
+                        let _ = task.await;
+                        return;
+                    }
+                }
+            }
+        };
+        let body = match r {
+            Ok(Ok(resp)) => {
+                let ok = resp.status().is_success();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap_or_default();
+                if ok {
+                    bytes
+                } else {
+                    let e = serde_json::from_slice::<Value>(&bytes)
+                        .ok()
+                        .and_then(|v| v["error"].as_str().map(String::from))
+                        .unwrap_or_else(|| "the push did not run".into());
+                    json!({"done": 0, "failed": [e], "backup": null}).to_string().into()
+                }
+            }
+            Ok(Err(e)) => {
+                let bytes = axum::body::to_bytes(e.into_response().into_body(), 1 << 20).await.unwrap_or_default();
+                let e = serde_json::from_slice::<Value>(&bytes)
+                    .ok()
+                    .and_then(|v| v["error"].as_str().map(String::from))
+                    .unwrap_or_else(|| "the push did not run".into());
+                json!({"done": 0, "failed": [e], "backup": null}).to_string().into()
+            }
+            Err(_) => json!({"done": 0, "failed": ["the push stopped unexpectedly"], "backup": null}).to_string().into(),
+        };
+        let _ = tx.send(Ok(body)).await;
+    });
+    Ok(Response::builder()
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx)))
+        .map_err(|e| ApiError::Internal(e.into()))?)
 }
 
 async fn push_locked(
