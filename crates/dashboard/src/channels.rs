@@ -1235,6 +1235,20 @@ async fn world(st: &AppState, guild: i64) -> Result<World, ApiError> {
     Ok(world_live(st, guild).await?.0)
 }
 
+/// [`world`] for the page load: it reads Discord and keeps the read for the edits.
+async fn world_keep(st: &AppState, guild: i64) -> Result<World, ApiError> {
+    let (_, config) = store::current(&st.db, guild).await?;
+    let l = ops::live_keep(st, guild, &config).await?;
+    world_of(st, guild, config, &l).await
+}
+
+/// [`world`] for an edit: nothing is written to Discord before Push, so it works on the last read.
+async fn world_edit(st: &AppState, guild: i64) -> Result<World, ApiError> {
+    let (_, config) = store::current(&st.db, guild).await?;
+    let l = ops::live_edit(st, guild, &config).await?;
+    world_of(st, guild, config, &l).await
+}
+
 /// [`world`] with the live read it came from, for the layout checks after a push.
 async fn world_live(st: &AppState, guild: i64) -> Result<(World, ops::Live), ApiError> {
     let (_, config) = store::current(&st.db, guild).await?;
@@ -1576,7 +1590,7 @@ fn view(w: &World, draft: &Draft, level: Level, version: &str) -> (Vec<Node>, Ve
 
 async fn get_draft(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     let level = require(&st, &s, guild, Level::Admin, false).await?;
-    let w = world(&st, guild).await?;
+    let w = world_keep(&st, guild).await?;
     let (mut draft, version) = load(&st, guild).await?;
     prune(&mut draft, &w.channels);
     crate::roles::prune(&mut draft, &w.ctx.roles);
@@ -1602,7 +1616,7 @@ async fn put_draft(
         .draft;
     let lock = lock(&st, guild, false).await?;
     let r: Res = async {
-        let w = world(&st, guild).await?;
+        let w = world_edit(&st, guild).await?;
         prune(&mut draft, &w.channels);
         crate::roles::prune(&mut draft, &w.ctx.roles);
         hold_fixed(&mut draft, &w);
@@ -1655,7 +1669,7 @@ async fn discard(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) ->
             ..Default::default()
         };
         let version = save(&st, guild, &empty, s.user_id).await?;
-        let w = world(&st, guild).await?;
+        let w = world_edit(&st, guild).await?;
         Ok(Json(view(&w, &empty, level, &version).2))
     }
     .await;
@@ -1673,7 +1687,8 @@ async fn push(
     let lock = lock(&st, guild, true).await?;
     // A task, so the push finishes and releases the lock also when this request is dropped.
     tokio::spawn(async move {
-        let r = push_locked(st, s, guild, b, level).await;
+        let r = push_locked(st.clone(), s, guild, b, level).await;
+        ops::forget_reads(&st, guild);
         release(lock).await;
         r
     })
