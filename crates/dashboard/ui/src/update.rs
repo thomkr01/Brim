@@ -400,7 +400,7 @@ pub fn Update() -> impl IntoView {
             _ => view! { <p class="err">{r["error"].as_str().unwrap_or("The update failed.").to_string()}</p> }.into_any(),
         };
         Some(
-            view! { <div class="card"><h3>{if live { "Updating" } else { "Last update" }}</h3>{(status != "done").then(|| view! { <ul class="checks">{rows}</ul> })}{summary}</div> },
+            view! { <div class="card"><h3>{if live { view! { <span class="working"><span class="dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span>"Updating"</span> }.into_any() } else { "Last update".into_any() }}</h3>{(status != "done").then(|| view! { <ul class="checks">{rows}</ul> })}{summary}</div> },
         )
     };
 
@@ -409,6 +409,7 @@ pub fn Update() -> impl IntoView {
         {move || match (data.with(Value::is_null), failed.get()) {
             (true, false) => view! { <p><Working /></p> }.into_any(),
             (true, true) => view! { <p class="err">"The update page could not be loaded. Reload the page to try again."</p> }.into_any(),
+            _ if still.with(|d| d["run"]["status"] == "running") => view! { {run} {head} {earlier} }.into_any(),
             _ => view! { {head} {run} {earlier} }.into_any(),
         }}
         <Toast msg />
