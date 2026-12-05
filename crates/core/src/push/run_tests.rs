@@ -326,6 +326,18 @@ mod db {
             live(&pool, gid).await.items.keys().collect::<Vec<_>>(),
             ["7"]
         );
+        // A late write of the bot after a Stop does not hide it.
+        set_state(&pool, gid, json!({"phase": "paused"}))
+            .await
+            .unwrap();
+        let phase: Option<String> = sqlx::query_scalar(
+            "SELECT push_state->>'phase' FROM channel_drafts WHERE guild_id = $1",
+        )
+        .bind(gid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(phase.as_deref(), Some("stopped"));
     }
 
     #[tokio::test]

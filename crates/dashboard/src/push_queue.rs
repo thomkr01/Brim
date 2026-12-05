@@ -195,8 +195,7 @@ pub(crate) async fn edited(
     if t + START_SECS <= now() {
         return Ok(None);
     }
-    let also: Vec<i64> = editors.keys().filter_map(|u| u.parse().ok()).collect();
-    jobs::enqueue(&mut *db, guild, KIND, payload(user, &also, t), now()).await?;
+    jobs::enqueue(&mut *db, guild, KIND, payload(user, &after, t), now()).await?;
     Ok(Some(
         "queued a channel setup push: it starts when the push before it ends",
     ))
@@ -225,10 +224,13 @@ pub(crate) async fn press(
     live: &Draft,
 ) -> anyhow::Result<Pressed> {
     let q = locked(&mut *db, guild).await?;
+    // Only people who edited after the last press: an earlier press holds the rest, or sent it.
+    let since = q.state["pressed_at"].as_i64().unwrap_or(0);
     let editors: Vec<i64> = q.state["editors"]
         .as_object()
         .into_iter()
         .flatten()
+        .filter(|(_, at)| at.as_i64().unwrap_or(0) >= since)
         .filter_map(|(u, _)| u.parse().ok())
         .collect();
     if left(live, &q) == 0 {

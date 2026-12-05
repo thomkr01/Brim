@@ -645,11 +645,12 @@ pub async fn pin(db: &PgPool, guild: i64, pinned: &Draft) -> sqlx::Result<bool> 
     .await
 }
 
-/// Writes the state the page shows (merged into what is there).
+/// Writes the state the page shows (merged into what is there), while a push is sent. After a
+/// Stop or a Cancel the row is not touched: a late write of the bot would hide "Push stopped".
 pub async fn set_state(db: &PgPool, guild: i64, state: Value) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE channel_drafts SET push_state = coalesce(push_state, '{}'::jsonb) || $2
-         WHERE guild_id = $1",
+         WHERE guild_id = $1 AND pushing IS NOT NULL",
     )
     .bind(guild)
     .bind(state)

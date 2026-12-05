@@ -331,11 +331,13 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
         return Ok(());
     };
     if !taken.mine {
-        // Another push of this server was held for later and runs again soon: this one waits.
-        if run::pushing(&app.pool, guild).await? {
-            return hold(app, job, PAUSE_SECS).await;
+        // Another push of this server was held for later and runs again soon: this one waits. Not
+        // dropped when that push ended just now: the next look takes the draft. A job that took
+        // the draft before and was stopped has nothing left to do.
+        if !run::pushing(&app.pool, guild).await? && run::owns(&app.pool, guild, job.id).await? {
+            return Ok(());
         }
-        return Ok(());
+        return hold(app, job, PAUSE_SECS).await;
     }
     let payload = taken.payload;
     // An editor who joined after the claim is checked too, as everyone it holds.
@@ -494,6 +496,11 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
         }
         let mut made: HashMap<String, String> = HashMap::new();
         let mut done = done_before;
+        // The page shows "pushing" again after a pause or a wait; `done` is written after each step,
+        // so a hold at any place goes on from the right count.
+        let state =
+            json!({"phase": "pushing", "done": done, "total": total, "until": null, "why": null});
+        run::set_state(&app.pool, guild, state).await?;
         for step in &ready.steps {
             if begun.elapsed() > SLICE {
                 return hold(app, job, 1).await;
@@ -512,8 +519,6 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
             if watch.any(&run::needs(step)) {
                 continue 'read;
             }
-            let state = json!({"phase": "pushing", "done": done, "total": total, "until": null, "why": null});
-            run::set_state(&app.pool, guild, state).await?;
             let r = run::request(guild, step, &made)?;
             if let Step::Create { key, .. } | Step::RoleCreate { key, .. } = step {
                 // A margin for the clocks of Brim and Discord.
@@ -588,6 +593,7 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
             }
             done += 1;
             rereads = 0;
+            run::set_state(&app.pool, guild, json!({"done": done})).await?;
         }
         // A Roll back during the push made a newer layout version: read again and check against
         // it, so the push is saved on top of it (owner decision Q20).

@@ -266,7 +266,10 @@ pub fn PushBar(
             h.clear()
         }
     });
-    let shown = Signal::derive(move || changes() > 0 || !matches!(m.get(), Mode::Idle));
+    // A stopped or held push with no change left has nothing to show.
+    let shown = Signal::derive(move || {
+        changes() > 0 || !matches!(m.get(), Mode::Idle | Mode::Stopped | Mode::TwoFa)
+    });
     let text = move || {
         let (t, d) = words(&push(), changes(), now_s.get());
         let left_line = move || {
@@ -285,7 +288,7 @@ pub fn PushBar(
                     <div class="wizprog live cs-prog" style=share_style><div class="line" role="progressbar" aria-label="push progress"><i></i></div></div>
                 })}
                 <span class="cs-acts">
-                    {move || (m.get() == Mode::Waiting).then(|| view! {
+                    {move || push().get("waiting").is_some_and(Value::is_object).then(|| view! {
                         <button class="ghost" on:click=move |_| cancel.run(())>"Cancel"</button>
                     })}
                     {move || {

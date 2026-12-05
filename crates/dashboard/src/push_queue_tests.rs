@@ -195,3 +195,24 @@ async fn an_edit_during_a_push_queues_the_next_only_with_fresh_2fa_and_stop_ends
         (&json!("stopped"), &json!("stopped by Alex"))
     );
 }
+
+#[tokio::test]
+async fn a_press_holds_only_the_people_who_edited_since_the_last_press() {
+    let Some((db, g)) = setup(3).await else {
+        return;
+    };
+    let d = draft(&["1"]);
+    store(&db, g, &d).await;
+    // 7 edited, then 5 pressed: that press sent 7's change, who has left since.
+    sqlx::query(
+        "UPDATE channel_drafts SET push_state = jsonb_build_object(
+           'editors', jsonb_build_object('7', 100, '8', 300), 'pressed_at', 200::bigint)
+         WHERE guild_id = $1",
+    )
+    .bind(g)
+    .execute(&db)
+    .await
+    .unwrap();
+    press_as(&db, g, 5, chrono::Utc::now().timestamp(), &d).await;
+    assert_eq!(jobs(&db, g).await[0]["also"], json!(["8"]));
+}
