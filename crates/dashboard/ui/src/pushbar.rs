@@ -1,6 +1,6 @@
 //! The Channel Setup push bar: what the server says about a queued push (`push` in the answer of
 //! `GET channel-setup`, built by `crates/dashboard/src/push_queue.rs::page`) as words, a bar and the
-//! buttons Cancel and Stop. The words are the owner's (Q28 to Q30, Q35 of the push plan).
+//! buttons Cancel and Stop. The words are the owner's.
 use crate::common::*;
 use crate::update::{dur, every_frame, glide};
 use leptos::prelude::*;
@@ -72,13 +72,13 @@ pub(crate) fn others(p: &Value, me: &str) -> Vec<String> {
     out
 }
 
-/// The line of the dialog about other people's changes (owner decision Q5).
+/// The line of the dialog about other people's changes.
 pub(crate) fn also_line(names: &[String]) -> Option<String> {
     (!names.is_empty()).then(|| format!("Also sends changes by {}.", names.join(", ")))
 }
 
 /// Whether a press of Push adds something: it does nothing when no change is left beyond the
-/// running push, or when the waiting push already holds this person's changes (Q4, C26).
+/// running push, or when the waiting push already holds this person's changes.
 pub(crate) fn can_push(p: &Value, me: &str, changes: u64) -> bool {
     let beyond = if p["running"] == true {
         p["queued"].as_u64().unwrap_or(0)

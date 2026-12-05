@@ -600,7 +600,7 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
             }
         }
         // A Roll back during the push made a newer layout version: read again and check against
-        // it, so the push is saved on top of it (owner decision Q20).
+        // it, so the push is saved on top of it.
         if layout::base(&app.pool, guild).await?.map(|b| b.0) != base.as_ref().map(|b| b.0) {
             run::set_state(&app.pool, guild, json!({"done": done})).await?;
             continue 'read;

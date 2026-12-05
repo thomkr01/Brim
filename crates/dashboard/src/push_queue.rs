@@ -45,7 +45,7 @@ fn payload(by: i64, also: &[i64], twofa_at: i64) -> Value {
 
 /// Unix seconds of the oldest of the newest 2FA checks for `guild` of each of `users`. Someone with
 /// no 2FA check for this server on record counts as 0, so a push that holds their change does not
-/// start before someone confirms it with 2FA (owner decision Q14).
+/// start before someone confirms it with 2FA.
 pub(crate) async fn twofa_at(
     db: &mut PgConnection,
     guild: i64,
@@ -147,8 +147,8 @@ fn left(live: &Draft, q: &Queue) -> usize {
     run::queued(live, q.sending.as_ref().unwrap_or(&Draft::default()))
 }
 
-/// After `user` saved `live`, inside the transaction of the save. Owner decisions Q3, Q13, Q33:
-/// an edit joins the waiting push (its editor is checked as Owner or Extra Owner when it starts,
+/// After `user` saved `live`, inside the transaction of the save.
+/// An edit joins the waiting push (its editor is checked as Owner or Extra Owner when it starts,
 /// and its 2FA must be under an hour old then), or, while a push runs, becomes the next push when
 /// every editor since the last press confirmed 2FA in the last hour; else it is a change for Push.
 /// A waiting push left with nothing to send goes. Returns a History line to log after the commit.
@@ -204,7 +204,7 @@ pub(crate) async fn edited(
 /// What a press did.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Pressed {
-    /// Nothing to add to the push that waits or runs (owner decision Q4).
+    /// Nothing to add to the push that waits or runs.
     Nothing,
     /// It joined the waiting push.
     Joined,
@@ -215,7 +215,7 @@ pub(crate) enum Pressed {
 }
 
 /// A press of Push by `user`, whose 2FA was at `twofa`, after the checks passed: the presser saw
-/// every change, so their 2FA covers them all. Owner decisions Q3 to Q5.
+/// every change, so their 2FA covers them all.
 pub(crate) async fn press(
     db: &mut PgConnection,
     guild: i64,
@@ -263,14 +263,14 @@ pub(crate) async fn press(
     })
 }
 
-/// Cancel: the waiting push goes, its changes stay (owner decision Q7). True when one waited.
+/// Cancel: the waiting push goes, its changes stay. True when one waited.
 pub(crate) async fn cancel(db: &mut PgConnection, guild: i64) -> sqlx::Result<bool> {
     let q = locked(&mut *db, guild).await?;
     drop_waiting(&mut *db, &q).await
 }
 
 /// Stop: nothing more goes to Discord after the current step; what was sent stays, the rest stays
-/// as changes and is not queued again, so a waiting push goes too (owner decisions Q8, Q36, Q37).
+/// as changes and is not queued again, so a waiting push goes too.
 /// The bot sees it before its next step. True when a push ran.
 pub(crate) async fn stop(db: &mut PgConnection, guild: i64, by: &str) -> sqlx::Result<bool> {
     let q = locked(&mut *db, guild).await?;

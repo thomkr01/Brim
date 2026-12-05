@@ -440,7 +440,7 @@ async fn put_draft(
 }
 
 /// Discard: drops the changes a running push does not send, and cancels a waiting push. The
-/// running push is never touched (owner decision Q6).
+/// running push is never touched.
 async fn discard(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     let level = require(&st, &s, guild, Level::Owner, false).await?;
     let w = world_edit(&st, guild).await?;
@@ -468,7 +468,7 @@ async fn discard(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) ->
 }
 
 /// Push: the same checks as before the queue, then the push is queued for the bot and the answer
-/// comes at once (owner decisions Q1 to Q5). Needs the Owner or an Extra Owner, by Discord user
+/// comes at once. Needs the Owner or an Extra Owner, by Discord user
 /// id, with a fresh 2FA step-up; the payload holds only that session's id and stored 2FA times.
 async fn push(
     State(st): State<AppState>,
@@ -555,7 +555,7 @@ async fn push(
     )
 }
 
-/// Cancel: the waiting push goes; its changes stay as changes (owner decision Q7).
+/// Cancel: the waiting push goes; its changes stay as changes.
 async fn cancel(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     require(&st, &s, guild, Level::Owner, false).await?;
     let mut tx = st.db.begin().await?;
@@ -577,7 +577,7 @@ async fn cancel(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> 
 }
 
 /// Stop: the running push ends after its current step; sent steps stay in Discord, the rest stays
-/// as changes, and a waiting push is cancelled too (owner decisions Q8, Q36, Q37).
+/// as changes, and a waiting push is cancelled too.
 async fn stop(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     require(&st, &s, guild, Level::Owner, false).await?;
     let mut tx = st.db.begin().await?;

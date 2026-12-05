@@ -583,7 +583,7 @@ async fn status(State(st): State<AppState>, s: Sess) -> Res {
     )
     .fetch_all(&st.db)
     .await?;
-    // A Channel Setup push runs in the bot and goes on after the update (owner decision Q17).
+    // A Channel Setup push runs in the bot and goes on after the update.
     let push_running: bool =
         sqlx::query_scalar("select exists(select 1 from channel_drafts where pushing is not null)")
             .fetch_one(&st.db)

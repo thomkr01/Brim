@@ -381,8 +381,7 @@ async fn view(st: &AppState, guild: i64, level: Level) -> Res {
         "saved_at": at.format("%Y-%m-%d %H:%M UTC").to_string(),
         "saved_by": by.to_string(),
     });
-    // Discord differs from the layout until a Channel Setup push ends: no differences meanwhile
-    // (owner decision Q19).
+    // Discord differs from the layout until a Channel Setup push ends: no differences meanwhile.
     if brim_core::push::run::pushing(&st.db, guild).await? {
         return Ok(Json(json!({
             "layout": layout, "differences": [], "pushing": true, "can_save_again": can_save_again,
