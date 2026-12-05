@@ -161,7 +161,12 @@ async fn discord_route(State(st): State<AppState>, s: Sess, Path(guild): Path<i6
     let cat_pos: std::collections::HashMap<String, i64> = raw
         .iter()
         .filter(|c| c["type"] == 4)
-        .map(|c| (c["id"].as_str().unwrap_or("").to_string(), c["position"].as_i64().unwrap_or(0)))
+        .map(|c| {
+            (
+                c["id"].as_str().unwrap_or("").to_string(),
+                c["position"].as_i64().unwrap_or(0),
+            )
+        })
         .collect();
     raw.sort_by_key(|c| {
         let pos = c["position"].as_i64().unwrap_or(0);
@@ -175,18 +180,18 @@ async fn discord_route(State(st): State<AppState>, s: Sess, Path(guild): Path<i6
     });
     let channels = raw
         .into_iter()
-    .filter_map(|c| {
-        let kind = match c["type"].as_i64()? {
-            0 => "text",
-            4 => "category",
-            5 => "announcement",
-            // Only the voice pickers list these (`items(.., "voices")` in the web app).
-            2 => "voice",
-            _ => return None,
-        };
-        Some(json!({"id": c["id"], "name": c["name"], "kind": kind}))
-    })
-    .collect::<Vec<_>>();
+        .filter_map(|c| {
+            let kind = match c["type"].as_i64()? {
+                0 => "text",
+                4 => "category",
+                5 => "announcement",
+                // Only the voice pickers list these (`items(.., "voices")` in the web app).
+                2 => "voice",
+                _ => return None,
+            };
+            Some(json!({"id": c["id"], "name": c["name"], "kind": kind}))
+        })
+        .collect::<Vec<_>>();
     let roles = list(st.discord.call(Method::GET, &format!("/guilds/{guild}/roles"), None).await?).into_iter()
         .map(|r| json!({"id": r["id"], "name": r["name"], "managed": r["managed"], "position": r["position"], "permissions": r["permissions"], "color": r["color"]}))
         .collect::<Vec<_>>();

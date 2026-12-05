@@ -86,7 +86,9 @@ pub fn check(v: &serde_json::Value) -> Result<(), String> {
             .and_then(|x| x.as_str())
             .filter(|x| !x.is_empty())
         else {
-            return Err("Pick a voice channel under Create channel for each Voice channel card.".into());
+            return Err(
+                "Pick a voice channel under Create channel for each Voice channel card.".into(),
+            );
         };
         if !seen.insert(ch) {
             return Err("A create channel is in the list twice.".into());
@@ -484,7 +486,10 @@ mod check_tests {
     fn a_create_channel_with_no_pick_says_what_to_pick() {
         let v = json!({"creators": [{"channel": "", "name": "x", "limit": 0}]});
         let e = check(&v).unwrap_err();
-        assert_eq!(e, "Pick a voice channel under Create channel for each Voice channel card.");
+        assert_eq!(
+            e,
+            "Pick a voice channel under Create channel for each Voice channel card."
+        );
         let v = json!({"creators": [{"name": "x"}]});
         assert!(check(&v).is_err());
         let v = json!({"creators": [{"channel": "5", "name": "x", "limit": 0}]});
