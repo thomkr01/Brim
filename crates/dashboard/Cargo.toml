@@ -11,6 +11,7 @@ brim-automod = { path = "../automod" }
 brim-logging = { path = "../logging" }
 anyhow.workspace = true
 tokio.workspace = true
+tokio-stream = "0.1"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 serde.workspace = true

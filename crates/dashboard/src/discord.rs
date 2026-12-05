@@ -13,6 +13,20 @@ const MEMO_TTL: Duration = Duration::from_secs(30);
 const GET_TTL: Duration = Duration::from_secs(2);
 /// The most a request waits in all for Discord's rate limit before its 429 goes back.
 const WAIT_BUDGET: f64 = 15.0;
+
+tokio::task_local! {
+    /// Set around a Channel Setup push: its calls wait as long as Discord asks (the push goes on by itself).
+    pub(crate) static PATIENT: ();
+}
+
+/// The wait one request may spend on Discord's rate limit, and how many 429 it retries.
+fn budget() -> (f64, u32) {
+    if PATIENT.try_with(|_| ()).is_ok() {
+        (3600.0, u32::MAX)
+    } else {
+        (WAIT_BUDGET, 3)
+    }
+}
 const ADMINISTRATOR: u64 = 1 << 3;
 /// [`Discord::unpermittable_roles`]'s reason for a role an Onboarding prompt gives.
 pub(crate) const ONBOARDING_WHY: &str =
@@ -544,11 +558,12 @@ impl Discord {
         body: Option<serde_json::Value>,
     ) -> Result<reqwest::Response> {
         // A 429, or a bucket Discord said is used up, waits the time Discord asks for and tries
-        // again, up to 3 times and 15 s in all. A longer wait returns the 429 at once: the page
+        // again, up to 3 times and 15 s in all (a Channel Setup push, `PATIENT`, waits as long as Discord asks). A longer wait returns the 429 at once: the page
         // then says to try again, instead of retrying too early and failing after 30 s anyway
         // (the test server, 11-18). The wait is shared: other requests on that path wait too.
         let key = format!("{method} {}", path.split('?').next().unwrap_or(path));
         let (mut tries, mut waited) = (0, 0.0);
+        let (budget, max_tries) = budget();
         loop {
             let open = {
                 let u = self.limits.until.lock().unwrap();
@@ -562,7 +577,7 @@ impl Discord {
                 let wait = at
                     .saturating_duration_since(Instant::now())
                     .as_secs_f64()
-                    .min(WAIT_BUDGET - waited);
+                    .min(budget - waited);
                 if wait > 0.0 {
                     waited += wait;
                     tokio::time::sleep(Duration::from_secs_f64(wait)).await;
@@ -610,7 +625,7 @@ impl Discord {
                     Instant::now() + Duration::from_secs_f64(wait.clamp(0.0, 60.0)),
                 );
             }
-            if !limited || tries == 3 || waited + wait.unwrap_or(0.0) > WAIT_BUDGET {
+            if !limited || tries == max_tries || waited + wait.unwrap_or(0.0) > budget {
                 return Ok(res);
             }
             tries += 1;
