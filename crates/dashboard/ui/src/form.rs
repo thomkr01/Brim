@@ -242,6 +242,7 @@ pub fn ListPick(
     none: &'static str,
     label: &'static str,
     #[prop(optional, into)] disabled: Signal<bool>,
+    #[prop(optional, into)] need: Signal<bool>,
 ) -> impl IntoView {
     let (open, q, hi) = (
         RwSignal::new(false),
@@ -334,7 +335,7 @@ pub fn ListPick(
     let input = |e: &web_sys::Event| event_target::<web_sys::HtmlInputElement>(e);
     view! {
         <div class="lp">
-            <input node_ref=field role="combobox" aria-expanded=move || open.get().to_string() aria-label=label autocomplete="off" prop:disabled=disabled
+            <input node_ref=field role="combobox" aria-expanded=move || open.get().to_string() aria-label=label autocomplete="off" prop:disabled=disabled class:need=need
                 placeholder=move || Some(name(&get.get())).filter(|n| !n.is_empty()).unwrap_or_else(|| "Search".into()) prop:value=move || if open.get() { q.get() } else { name(&get.get()) }
                 on:focus=move |_| { q.set(String::new()); hi.set(0); open.set(true) }
                 on:click=move |_| open.set(true)
@@ -1780,8 +1781,8 @@ fn CreatorBox(i: usize, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoV
             <button class="ghost" on:click=move |_| val.update(|v| { if let Some(a) = v["voice"]["creators"].as_array_mut() { a.remove(i); } })>"Remove"</button>
         </div>
         <div class="fqb">
-            <div class="row" class:miss=move || text("channel").is_empty()><label>"Create channel"</label>
-                <ListPick items=Signal::derive(move || items(&dc.get(), "voices")) get=Signal::derive(move || text("channel")) set=Callback::new(move |x: String| put("channel", json!(x))) none="choose a channel" label="create channel" /></div>
+            <div class="row"><label>"Create channel"</label>
+                <ListPick items=Signal::derive(move || items(&dc.get(), "voices")) get=Signal::derive(move || text("channel")) set=Callback::new(move |x: String| put("channel", json!(x))) none="choose a channel" label="create channel" need=Signal::derive(move || text("channel").is_empty()) /></div>
             <div class="row"><label>"Category"</label>
                 <ListPick items=Signal::derive(move || items(&dc.get(), "categories")) get=Signal::derive(move || text("category")) set=Callback::new(move |x: String| put("category", if x.is_empty() { Value::Null } else { json!(x) })) none="same category as the create channel" label="category" /></div>
             <div class="row"><label>"Name of new channels"</label>

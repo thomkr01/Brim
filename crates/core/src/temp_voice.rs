@@ -474,3 +474,20 @@ mod tests {
         assert_eq!(VoiceCfg { max_open: 900, ..c }.cap(), 200);
     }
 }
+
+#[cfg(test)]
+mod check_tests {
+    use super::check;
+    use serde_json::json;
+
+    #[test]
+    fn a_create_channel_with_no_pick_says_what_to_pick() {
+        let v = json!({"creators": [{"channel": "", "name": "x", "limit": 0}]});
+        let e = check(&v).unwrap_err();
+        assert_eq!(e, "Pick a voice channel under Create channel for each Voice channel card.");
+        let v = json!({"creators": [{"name": "x"}]});
+        assert!(check(&v).is_err());
+        let v = json!({"creators": [{"channel": "5", "name": "x", "limit": 0}]});
+        assert!(check(&v).is_ok());
+    }
+}
