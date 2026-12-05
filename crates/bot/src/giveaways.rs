@@ -50,6 +50,8 @@ const ANSWER: &str = "gw:a:";
 /// The button of a saved message that enters the running round of a repeating giveaway.
 const PLAN: &str = "gw:p:";
 const CLAIM: &str = "gw:c:";
+/// The red Leave button under the "already in" answer.
+const LEAVE: &str = "gw:l:";
 /// The entry code form.
 const CODE: &str = "gw:k:";
 
@@ -821,7 +823,7 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
             .take(store::CODE_LEN.1)
             .collect();
         let text = match enter(app, i, id.parse().unwrap_or(0), Some(&typed)).await {
-            Ok(Answer::Text(t) | Answer::Refused(t)) => t,
+            Ok(Answer::Text(t) | Answer::Refused(t) | Answer::Again(t, _)) => t,
             Ok(Answer::AskCode(_)) => "Something went wrong. Try again in a moment.".into(),
             Err(e) => {
                 tracing::warn!(?e, "a giveaway code entry failed");
@@ -841,11 +843,7 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
     if let Some(id) = c.custom_id.strip_prefix(ENTER) {
         let id: i64 = id.parse().unwrap_or(0);
         let answer = match enter(app, i, id, None).await {
-            Ok(Answer::Text(t) | Answer::Refused(t)) => crate::verify::ephemeral(
-                InteractionResponseType::ChannelMessageWithSource,
-                Some(&t),
-            ),
-            Ok(Answer::AskCode(id)) => code_form(id),
+            Ok(a) => answer_response(a),
             Err(e) => {
                 tracing::warn!(?e, "a giveaway entry failed");
                 crate::verify::ephemeral(
@@ -857,13 +855,24 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
         client.create_response(i.id, &i.token, &answer).await?;
         return Ok(true);
     }
+    if let Some(id) = c.custom_id.strip_prefix(LEAVE) {
+        let text = match leave(app, i, id.parse().unwrap_or(0)).await {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!(?e, "a giveaway leave failed");
+                "Something went wrong. Try again in a moment.".into()
+            }
+        };
+        let answer = crate::verify::ephemeral(
+            InteractionResponseType::ChannelMessageWithSource,
+            Some(&text),
+        );
+        client.create_response(i.id, &i.token, &answer).await?;
+        return Ok(true);
+    }
     if let Some(plan) = c.custom_id.strip_prefix(PLAN) {
         let answer = match enter_plan(app, i, plan.parse().unwrap_or(0)).await {
-            Ok(Answer::Text(t) | Answer::Refused(t)) => crate::verify::ephemeral(
-                InteractionResponseType::ChannelMessageWithSource,
-                Some(&t),
-            ),
-            Ok(Answer::AskCode(id)) => code_form(id),
+            Ok(a) => answer_response(a),
             Err(e) => {
                 tracing::warn!(?e, "a giveaway series entry failed");
                 crate::verify::ephemeral(
@@ -924,9 +933,69 @@ fn code_form(id: i64) -> InteractionResponse {
     }
 }
 
+/// The private reply to an Enter press: the text (with the Leave button when the member is in
+/// already), or the entry code form.
+fn answer_response(a: Answer) -> InteractionResponse {
+    let text = |t: &str, components| {
+        let mut r =
+            crate::verify::ephemeral(InteractionResponseType::ChannelMessageWithSource, Some(t));
+        if let Some(d) = r.data.as_mut() {
+            d.components = components;
+        }
+        r
+    };
+    match a {
+        Answer::Text(t) | Answer::Refused(t) => text(&t, None),
+        Answer::Again(t, id) => {
+            let button = Component::Button(Button {
+                id: None,
+                custom_id: Some(format!("{LEAVE}{id}")),
+                disabled: false,
+                emoji: None,
+                label: Some("Leave Giveaway".into()),
+                style: ButtonStyle::Danger,
+                url: None,
+                sku_id: None,
+            });
+            let row = Component::ActionRow(ActionRow {
+                id: None,
+                components: vec![button],
+            });
+            text(&t, Some(vec![row]))
+        }
+        Answer::AskCode(id) => code_form(id),
+    }
+}
+
+/// The Leave button: takes the member's own entry out of a running giveaway. A second press, or
+/// a press after the draw, changes nothing.
+async fn leave(app: &App, i: &Interaction, id: i64) -> Result<String> {
+    let (Some(gid), Some(user)) = (
+        i.guild_id,
+        i.member
+            .as_ref()
+            .and_then(|m| m.user.as_ref())
+            .or(i.user.as_ref()),
+    ) else {
+        return Ok("This button works only in a server.".into());
+    };
+    let Some(g) = store::get(&app.pool, gid.get() as i64, id).await? else {
+        return Ok(line(app, gid, "reply.giveaway.gone", &[]).await);
+    };
+    if !g.running() {
+        return Ok("This giveaway has ended.".into());
+    }
+    if store::remove_entry(&app.pool, g.guild_id, g.id, user.id.get() as i64).await? {
+        queue_refresh(app, gid).await;
+    }
+    Ok(line(app, gid, "giveaway.entry_left", &[("prize", &g.prize)]).await)
+}
+
 /// The answer to an Enter press: a private text, or the entry code form of this giveaway.
 enum Answer {
     Text(String),
+    /// The member is in already: the text and the giveaway, for the Leave button.
+    Again(String, i64),
     /// A line that says why nobody was entered (a chain stops on it).
     Refused(String),
     AskCode(i64),
@@ -1074,7 +1143,7 @@ async fn enter(app: &App, i: &Interaction, id: i64, code: Option<&str>) -> Resul
         Admit::Closed => denied("this giveaway has ended.").await,
         Admit::Off => reply::say_line(app, gid, "reply.giveaway.off", &[]).await,
         Admit::Paused => denied(PAUSED).await,
-        Admit::Again(w) => again(w).await,
+        Admit::Again(w) => return Ok(Answer::Again(again(w).await, g.id)),
         Admit::Refused(r) => denied(&r.text()).await,
         Admit::WrongCode(left) => {
             let tries = if left == 1 { "try" } else { "tries" };
@@ -1165,7 +1234,7 @@ pub(crate) async fn chain_step(app: &App, i: &Interaction, action: &str) -> Resu
         _ => return Ok((String::new(), false)),
     };
     Ok(match a {
-        Answer::Text(t) => (t, true),
+        Answer::Text(t) | Answer::Again(t, _) => (t, true),
         Answer::Refused(t) => (t, false),
         Answer::AskCode(_) => (
             "This giveaway needs an entry code. Use its own Enter button.".into(),

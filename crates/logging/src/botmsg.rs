@@ -4683,6 +4683,11 @@ fn giveaways(out: &mut Vec<Def>) {
         );
         m
     };
+    // The number the giveaway commands take, small, at the bottom.
+    let numbered = |mut m: Value| {
+        m["embeds"][0]["footer"] = json!({"text": "Giveaway ID: {id}"});
+        m
+    };
     out.push(msg(
         "giveaway.running",
         "Giveaway message (running)",
@@ -4699,7 +4704,7 @@ fn giveaways(out: &mut Vec<Def>) {
             "id",
         ],
         &["prize", "ends"],
-        fielded(
+        numbered(fielded(
             pictures(
                 true,
                 card(
@@ -4717,7 +4722,7 @@ fn giveaways(out: &mut Vec<Def>) {
                 ("{e:members} Entries", "{entries}", true),
                 ("{e:trophy} Winners", "{winners}", true),
             ],
-        ),
+        )),
     ));
     out.push(msg(
         "giveaway.ended",
@@ -4737,7 +4742,7 @@ fn giveaways(out: &mut Vec<Def>) {
             "id",
         ],
         &["prize", "winners"],
-        fielded(
+        numbered(fielded(
             pictures(
                 true,
                 card(
@@ -4757,7 +4762,7 @@ fn giveaways(out: &mut Vec<Def>) {
                 ("{e:trophy} Winners", "{ga_winner_count}", true),
                 ("Result", "{winners}", false),
             ],
-        ),
+        )),
     ));
     out.push(msg(
         "giveaway.cancelled",
@@ -4847,6 +4852,7 @@ fn giveaways(out: &mut Vec<Def>) {
     let rows: &[(&str, &str, &[&'static str], &str)] = &[
         ("giveaway.entry_ok", "Enter: entered", &["prize", "entries", "why"], "{e:success} You entered **{prize}**. You have **{entries}** entries.\n{why}"),
         ("giveaway.entry_again", "Enter: already in", &["prize", "entries"], "You are already in **{prize}**, with **{entries}** entries."),
+        ("giveaway.entry_left", "Leave: left", &["prize"], "{e:success} You left **{prize}**."),
         ("giveaway.claimed", "Claim: claimed", &["prize"], "{e:success} You claimed **{prize}**."),
         ("giveaway.claim_denied", "Claim: refused", &["prize", "reason"], "{e:error} You cannot claim **{prize}**: {reason}"),
         ("reply.giveaway.claim_time", "claim time set", &["id", "claim"], "Winners of giveaway `#{id}` now have {claim} to claim."),
@@ -8250,6 +8256,7 @@ mod tests {
                     ("entries", "42"),
                     ("winners", "2"),
                     ("requirements", ""),
+                    ("id", "12"),
                 ],
             )
         };
@@ -8274,11 +8281,13 @@ mod tests {
                 ("ga_winner_count", "2"),
                 ("winners", "<@3>"),
                 ("note", ""),
+                ("id", "12"),
             ],
         );
         assert_eq!(field(&m, "Ends").as_deref(), Some("Ended"));
         assert_eq!(field(&m, "Result").as_deref(), Some("<@3>"));
         assert_eq!(field(&m, "Winners").as_deref(), Some("2"));
+        assert_eq!(m["embeds"][0]["footer"]["text"], "Giveaway ID: 12");
         for k in ["giveaway.running", "giveaway.ended"] {
             assert!(missing_text(k, &find(k).unwrap().template).is_none(), "{k}");
         }
