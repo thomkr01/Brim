@@ -156,7 +156,7 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
             ("giveaways", "Giveaways"),
             ("forms", "Forms"),
             ("reaction_roles", "Reaction roles"),
-            ("voice", "Voice"),
+            ("voice", "Temporary channels"),
         ],
     ),
     (
