@@ -169,6 +169,35 @@ fn a_change_whose_target_was_deleted_is_cancelled_with_what_needs_it() {
 }
 
 #[test]
+fn a_made_channel_is_found_again_by_name_kind_category_and_time() {
+    let mut d = Draft::default();
+    d.items.insert(
+        "new-0".into(),
+        item(|i| {
+            i.kind = Some(0);
+            i.name = Some("news".into());
+            i.parent = Some(Some("100".into()));
+        }),
+    );
+    // Discord's first second; an id made 5000 ms after it.
+    const E: i64 = 1_420_070_400_000;
+    let id = 5000u64 << 22;
+    let mut c = ch(id, Some(100));
+    c.name = "news".into();
+    let old = ch(1 << 22, Some(100));
+    assert_eq!(
+        adopt(&d, "new-0", E + 4000, &[c.clone(), old.clone()], &[]),
+        Some(id)
+    );
+    // Made before the press: not ours.
+    assert_eq!(adopt(&d, "new-0", E + 6000, &[c.clone()], &[]), None);
+    // Two that fit: none is taken.
+    let mut c2 = c.clone();
+    c2.id += 1;
+    assert_eq!(adopt(&d, "new-0", E + 4000, &[c, c2], &[]), None);
+}
+
+#[test]
 fn a_finished_push_leaves_only_the_changes_made_after_the_press() {
     let mut sent = Draft::default();
     sent.items
@@ -202,7 +231,16 @@ mod db {
         Some((pool, gid))
     }
 
+    /// The draft and its push job: `end_lost` of a test beside it ends a push without one.
     async fn draft(pool: &PgPool, gid: i64, d: &Draft) {
+        sqlx::query("DELETE FROM scheduled_jobs WHERE guild_id = $1")
+            .bind(gid)
+            .execute(pool)
+            .await
+            .unwrap();
+        crate::jobs::enqueue(pool, gid, KIND, json!({}), 4_000_000_000)
+            .await
+            .unwrap();
         sqlx::query("INSERT INTO channel_drafts (guild_id, draft, updated_by) VALUES ($1, $2, 1)")
             .bind(gid)
             .bind(sqlx::types::Json(d))
@@ -277,31 +315,46 @@ mod db {
     }
 
     #[tokio::test]
-    async fn a_push_without_its_job_gets_it_back_once() {
+    async fn a_push_without_its_job_ends_with_its_changes_kept() {
         let Some((pool, gid)) = setup(2).await else {
             return;
         };
-        let clean = || async {
-            sqlx::query("DELETE FROM scheduled_jobs WHERE guild_id = $1")
-                .bind(gid)
-                .execute(&pool)
-                .await
-                .unwrap();
-        };
-        clean().await;
-        draft(&pool, gid, &Draft::default()).await;
+        let mut d = Draft::default();
+        d.items
+            .insert("7".into(), item(|i| i.name = Some("x".into())));
+        draft(&pool, gid, &d).await;
+        sqlx::query("DELETE FROM scheduled_jobs WHERE guild_id = $1")
+            .bind(gid)
+            .execute(&pool)
+            .await
+            .unwrap();
         take(&pool, gid, 1, 5, 1_000).await.unwrap();
-        requeue_lost(&pool).await.unwrap();
-        requeue_lost(&pool).await.unwrap();
-        let n: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2 AND payload->>'by' = '5'",
-        )
-        .bind(gid)
-        .bind(KIND)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(n, 1);
-        clean().await;
+        end_lost(&pool).await.unwrap();
+        assert!(!pushing(&pool, gid).await.unwrap());
+        assert_eq!(live(&pool, gid).await, d);
+    }
+
+    #[tokio::test]
+    async fn a_channel_made_during_a_stop_keeps_its_id() {
+        let Some((pool, gid)) = setup(3).await else {
+            return;
+        };
+        let mut d = Draft::default();
+        d.items.insert(
+            "new-0".into(),
+            item(|i| {
+                i.kind = Some(0);
+                i.name = Some("a".into())
+            }),
+        );
+        draft(&pool, gid, &d).await;
+        take(&pool, gid, 1, 5, 1_000).await.unwrap();
+        end(&pool, gid, false, json!({"phase": "stopped"}))
+            .await
+            .unwrap();
+        // Discord answered after the Stop: the live draft still takes the id.
+        assert!(!swap(&pool, gid, "new-0", "600").await.unwrap());
+        let l = live(&pool, gid).await;
+        assert!(l.items.contains_key("600") && l.next == 1, "{l:?}");
     }
 }

@@ -202,3 +202,6 @@ Sticky roles and the name logs read the whole member list of each server once a 
 
 **The captcha was drawn on the async threads.**
 `new_captcha` takes milliseconds of CPU (about 40 ms in a debug build); a raid's Verify clicks stalled event handling. Call `verify::draw_captcha`, which uses `spawn_blocking`.
+
+**A queued push could make a channel twice, loop on a 404, and hold the heavy lane (2026-12-05, before it landed).**
+The id of a made channel or role was stored only when the push was still running: a Stop, a crash or the lane's time limit between Discord's answer and the save lost it, and the next run made a second one. A 404 always read the server again, so a 404 that was not a deleted target looped for ever. A slice of 40 minutes let four pushes hold all heavy places from other servers' backup loads. *Avoid:* the live draft takes a made id also after a Stop (`run::swap`); before each create the job writes what it makes (`creating`), and a resume takes the one Discord made after that time (`run::adopt`); a 404 reads again at most twice in a row; a push gives its place back every 3 minutes; a rate-limit wait checks the protection pause again before it sends the step.

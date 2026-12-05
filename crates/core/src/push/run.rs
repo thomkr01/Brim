@@ -442,28 +442,44 @@ pub async fn pushing(db: &PgPool, guild: i64) -> sqlx::Result<bool> {
 
 /// Changes the sent copy and the live draft together, under the row lock: the live draft gets
 /// edits meanwhile, so both are read and written in one go. `f` returns false to write nothing.
-/// Returns false when no push is being sent (it was stopped).
+/// Returns false when no push is being sent (it was stopped); then nothing is written.
 pub async fn update(
     db: &PgPool,
     guild: i64,
     f: impl FnOnce(&mut Draft, &mut Draft) -> bool,
 ) -> sqlx::Result<bool> {
+    change(db, guild, false, f).await
+}
+
+/// [`update`]; with `stopped` the live draft is written also when the push was stopped (the sent
+/// copy is then empty and not written).
+async fn change(
+    db: &PgPool,
+    guild: i64,
+    stopped: bool,
+    f: impl FnOnce(&mut Draft, &mut Draft) -> bool,
+) -> sqlx::Result<bool> {
     let mut tx = db.begin().await?;
-    let row: Option<(Value, Value)> = sqlx::query_as(
-        "SELECT pushing, draft FROM channel_drafts
-         WHERE guild_id = $1 AND pushing IS NOT NULL FOR UPDATE",
-    )
-    .bind(guild)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let row: Option<(Option<Value>, Value)> =
+        sqlx::query_as("SELECT pushing, draft FROM channel_drafts WHERE guild_id = $1 FOR UPDATE")
+            .bind(guild)
+            .fetch_optional(&mut *tx)
+            .await?;
     let Some((sent, live)) = row else {
         return Ok(false);
     };
-    let mut sent: Draft = serde_json::from_value(sent).unwrap_or_default();
+    let pushing = sent.is_some();
+    if !pushing && !stopped {
+        return Ok(false);
+    }
+    let mut sent: Draft = sent
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
     let mut live: Draft = serde_json::from_value(live).unwrap_or_default();
     if f(&mut sent, &mut live) {
         sqlx::query(
-            "UPDATE channel_drafts SET pushing = $2, draft = $3, updated_at = now()
+            "UPDATE channel_drafts SET pushing = CASE WHEN pushing IS NULL THEN NULL ELSE $2 END,
+                    draft = $3, updated_at = now()
              WHERE guild_id = $1",
         )
         .bind(guild)
@@ -473,13 +489,27 @@ pub async fn update(
         .await?;
     }
     tx.commit().await?;
-    Ok(true)
+    Ok(pushing)
 }
 
 /// After `key` was made as `id`: both copies take the new id, so a later push or a resume never
-/// makes it twice.
+/// makes it twice. The live draft takes it also when the push was stopped while Discord made it.
+/// A new server icon leaves both copies, so a resume does not send it again. Returns false when
+/// the push was stopped.
 pub async fn swap(db: &PgPool, guild: i64, key: &str, id: &str) -> sqlx::Result<bool> {
-    update(db, guild, |sent, live| {
+    change(db, guild, true, |sent, live| {
+        if key == ICON {
+            let icon = |d: &Draft| d.server.as_ref().map(|s| s.icon.clone());
+            if icon(live) == icon(sent) {
+                if let Some(s) = &mut live.server {
+                    s.icon = None;
+                }
+            }
+            if let Some(s) = &mut sent.server {
+                s.icon = None;
+            }
+            return true;
+        }
         for d in [sent, live] {
             remap(d, key, id);
             if let Some(n) = super::channels::new_num(key) {
@@ -489,6 +519,44 @@ pub async fn swap(db: &PgPool, guild: i64, key: &str, id: &str) -> sqlx::Result<
         true
     })
     .await
+}
+
+/// The channel or role Discord made for `key` before a crash or a stop kept its id from being
+/// stored: one with the same name (and kind and category for a channel) made at `after_ms` or
+/// later (owner decision 2026-12-05). None when there is none, or more than one.
+pub fn adopt(
+    sent: &Draft,
+    key: &str,
+    after_ms: i64,
+    channels: &[ChannelImg],
+    roles: &[RoleImg],
+) -> Option<u64> {
+    // Discord ids hold the time they were made.
+    let new = |id: u64| ((id >> 22) as i64 + 1_420_070_400_000) >= after_ms;
+    let one = |mut ids: Vec<u64>| (ids.len() == 1).then(|| ids.remove(0));
+    if let Some(it) = sent.items.get(key) {
+        let parent = it
+            .parent
+            .clone()
+            .flatten()
+            .and_then(|p| p.parse::<u64>().ok());
+        return one(channels
+            .iter()
+            .filter(|c| new(c.id) && Some(c.kind) == it.kind && c.parent == parent)
+            .filter(|c| {
+                it.name
+                    .as_deref()
+                    .is_some_and(|n| c.name.eq_ignore_ascii_case(n))
+            })
+            .map(|c| c.id)
+            .collect());
+    }
+    let r = sent.roles.get(key)?;
+    one(roles
+        .iter()
+        .filter(|x| new(x.id) && r.name.as_deref() == Some(x.name.as_str()))
+        .map(|x| x.id)
+        .collect())
 }
 
 /// Writes `pinned` (the sent copy with its followers pinned) as the sent copy, and pins the same
@@ -534,9 +602,10 @@ pub async fn end(db: &PgPool, guild: i64, done: bool, state: Value) -> sqlx::Res
         })
         .await?;
     }
+    // What belongs to this push only goes: the next one takes its own backup and 2FA check.
     sqlx::query(
         "UPDATE channel_drafts SET pushing = NULL,
-                push_state = coalesce(push_state, '{}'::jsonb) || $2
+                push_state = (coalesce(push_state, '{}'::jsonb) - 'started' - 'backup' - 'creating') || $2
          WHERE guild_id = $1",
     )
     .bind(guild)
@@ -560,12 +629,14 @@ pub async fn history(db: &PgPool, guild: i64, by: i64, text: &str) {
     }
 }
 
-/// Pushes whose job is gone (an older bot dropped a kind it did not know): each gets its job back.
-pub async fn requeue_lost(db: &PgPool) -> sqlx::Result<u64> {
+/// Pushes whose job is gone (an older bot dropped a kind it did not know) end with every change
+/// kept: the job held who pressed, so it is not made again without them.
+pub async fn end_lost(db: &PgPool) -> sqlx::Result<u64> {
     Ok(sqlx::query(
-        "INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at)
-         SELECT d.guild_id, $1, jsonb_build_object('by', coalesce(d.pushing_by, d.updated_by)::text), now()
-         FROM channel_drafts d WHERE d.pushing IS NOT NULL AND NOT EXISTS (
+        "UPDATE channel_drafts d SET pushing = NULL,
+                push_state = (coalesce(push_state, '{}'::jsonb) - 'started' - 'backup' - 'creating')
+                  || '{\"phase\": \"stopped\", \"why\": \"Brim was updated while it pushed; push again to finish\"}'
+         WHERE d.pushing IS NOT NULL AND NOT EXISTS (
            SELECT 1 FROM scheduled_jobs j WHERE j.guild_id = d.guild_id AND j.kind = $1)",
     )
     .bind(KIND)

@@ -216,7 +216,7 @@ async fn main() -> Result<()> {
     });
     metrics::load_seen(&app.pool).await;
     appeals::load_accepted(&app.pool).await;
-    channel_push::requeue_lost(&app).await;
+    channel_push::end_lost(&app).await;
     tokio::spawn(metrics::keep_seen(app.pool.clone()));
     metrics::STARTED.store(app::now_secs() as u64, std::sync::atomic::Ordering::Relaxed);
     tokio::spawn(scheduler::listen(app.pool.clone()));

@@ -48,6 +48,10 @@ async fn server(n: u64) -> Option<(T, i64)> {
             .await
             .unwrap();
     }
+    // The push job's row: a push without one is ended at start (`end_lost`, also by other tests).
+    jobs::enqueue(&t.app.pool, guild, KIND, json!({}), now_secs() + 86_400)
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO channel_drafts (guild_id, draft, updated_by) VALUES ($1, $2, 1)")
         .bind(guild)
         .bind(sqlx::types::Json(&d))

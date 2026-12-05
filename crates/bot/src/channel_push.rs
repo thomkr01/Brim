@@ -8,7 +8,7 @@ use brim_core::{
     jobs::{self, Job},
     permits::Level,
     push::{
-        channels::{outline, what, world_of},
+        channels::{outline, what, world_of, Step},
         layout,
         live::{live_from, live_image, no_backup_now, Reads},
         run,
@@ -48,10 +48,12 @@ impl std::error::Error for Held {}
 const PAUSE_SECS: i32 = 15;
 /// A push gives its place back after this long, so it stays inside the heavy lane's limit and other
 /// servers get their turn; it goes on from the next step.
-const SLICE: Duration = Duration::from_secs(40 * 60);
+/// Short, so four servers that push never hold the heavy lane's places from other servers' backup
+/// loads and member walks for long (the run goes on at once if nothing else waits).
+const SLICE: Duration = Duration::from_secs(3 * 60);
 /// A Discord wait up to this long is waited in place; a longer one gives the place back.
 const WAIT_HERE: f64 = 30.0;
-/// A Discord wait longer than this stops the push (owner decision Q26).
+/// A Discord wait longer than this stops the push (owner decision 2026-12-05).
 const WAIT_MAX: f64 = 3600.0;
 
 /// Jobs that go before a push of the same server: protection and the dashboard actions that take
@@ -280,8 +282,12 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
     // Names of the last read, for changes whose target is gone before the next one.
     let mut names: HashMap<u64, String> = HashMap::new();
     // A queued push takes the draft as it is when its turn comes: edits made while it waited join
-    // it (owner decision Q3). Once per job, so a Stop is not undone by the next look.
-    let twofa_at = job.payload["twofa_at"].as_i64().unwrap_or(0);
+    // it (owner decision 2026-12-05). Once per job, so a Stop is not undone by the next look.
+    // Never later than now: a time to come would keep the hour open.
+    let twofa_at = job.payload["twofa_at"]
+        .as_i64()
+        .unwrap_or(0)
+        .min(now_secs());
     let by_id = by.first().copied().unwrap_or_default() as i64;
     run::take(&app.pool, guild, job.id, by_id, twofa_at).await?;
     // Reads again because Discord said a target is gone. A fresh read cancels what is gone, so a
@@ -300,7 +306,7 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
         let started = s.state["started"] == true;
         // The 2FA of the people who pressed is good for starting within the hour; a started push
         // may finish.
-        if !started && now_secs() > s.twofa_at + run::START_SECS {
+        if !started && now_secs() > s.twofa_at.min(now_secs()) + run::START_SECS {
             stop(app, gid, &by, "2fa", "Confirm with 2FA to send").await;
             return Ok(());
         }
@@ -312,10 +318,36 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
         .await?
         .unwrap_or_else(|| json!({}));
         watch.clear();
-        let l = live_from(&app.pool, guild, &config, read(app, guild).await?).await?;
+        let reads = match read(app, guild).await {
+            Ok(r) => r,
+            // A rate limit is no failure: wait as Discord asks, as for the steps.
+            Err(e) => match rate_wait(&e) {
+                Some(t) if t > WAIT_MAX => {
+                    let why = format!(
+                        "Discord asked Brim to wait {} hours; push again later",
+                        (t / 3600.0).ceil()
+                    );
+                    stop(app, gid, &by, "stopped", &why).await;
+                    return Ok(());
+                }
+                Some(t) => return hold(app, job, (t.ceil() as i32).max(1)).await,
+                None => return Err(e),
+            },
+        };
+        let l = live_from(&app.pool, guild, &config, reads).await?;
         let w = world_of(&app.pool, guild, app.me.get(), config, &l).await?;
         // Read before anything runs: the layout version is built on this one (after a Roll back
         // too), or not saved.
+        // A create whose answer was lost (a crash, a stop or a timeout after Discord made it):
+        // take the one Discord made, never make a second.
+        if let Some(key) = s.state["creating"]["key"].as_str() {
+            let at = s.state["creating"]["at"].as_i64().unwrap_or(i64::MAX);
+            if let Some(id) = run::adopt(&s.sent, key, at, &w.channels, &w.ctx.roles) {
+                run::swap(&app.pool, guild, key, &id.to_string()).await?;
+            }
+            run::set_state(&app.pool, guild, json!({"creating": null})).await?;
+            continue 'read;
+        }
         let base = layout::base(&app.pool, guild).await?;
         let mut sent = s.sent.clone();
         let cancelled = run::cancel_gone(&mut sent, &w.channels, &w.ctx.roles, &names);
@@ -364,6 +396,8 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
         if !started && !ready.steps.is_empty() {
             // Not while locked or in panic mode: that state must not become the newest backup.
             // Taken once: a resume takes no second one.
+            // The backup and "started" are one write, so a crash between them takes no second one.
+            let mut tx = app.pool.begin().await?;
             let backup: Option<i64> = match no_backup_now(&app.pool, guild).await? {
                 true => None,
                 false => Some(
@@ -372,12 +406,20 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
                     )
                     .bind(guild)
                     .bind(sqlx::types::Json(live_image(guild, &w.raw.0, &w.raw.1)))
-                    .fetch_one(&app.pool)
+                    .fetch_one(&mut *tx)
                     .await?,
                 ),
             };
             let state = json!({"phase": "pushing", "started": true, "backup": backup, "done": 0, "total": total, "why": null});
-            run::set_state(&app.pool, guild, state).await?;
+            sqlx::query(
+                "UPDATE channel_drafts SET push_state = coalesce(push_state, '{}'::jsonb) || $2
+                 WHERE guild_id = $1",
+            )
+            .bind(guild)
+            .bind(state)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
             let named_backup = backup.map_or(
                 "no backup (the server is locked, in panic mode or under attack)".into(),
                 |b| format!("backup #{b}"),
@@ -415,6 +457,12 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
             let state = json!({"phase": "pushing", "done": done, "total": total, "until": null, "why": null});
             run::set_state(&app.pool, guild, state).await?;
             let r = run::request(guild, step, &made)?;
+            if let Step::Create { key, .. } | Step::RoleCreate { key, .. } = step {
+                // A margin for the clocks of Brim and Discord.
+                let at = crate::automod::now_ms() - 30_000;
+                let state = json!({"creating": {"key": key, "at": at}});
+                run::set_state(&app.pool, guild, state).await?;
+            }
             let answer = loop {
                 match call(app, method(r.method), r.path.clone(), r.body.as_ref()).await {
                     Ok(a) => break a,
@@ -422,6 +470,16 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
                         // The limiter now knows the bucket: the next try waits as Discord asked.
                         Some(t) if t <= WAIT_HERE => {
                             tokio::time::sleep(Duration::from_secs_f64(t)).await;
+                            // Protection that started during the wait goes first: the step was
+                            // planned on the read before it.
+                            if let Some(why) = paused(app, gid).await? {
+                                let state = json!({"phase": "paused", "why": why});
+                                run::set_state(&app.pool, guild, state).await?;
+                                return hold(app, job, PAUSE_SECS).await;
+                            }
+                            if begun.elapsed() > SLICE || !run::pushing(&app.pool, guild).await? {
+                                return hold(app, job, 1).await;
+                            }
                         }
                         Some(t) if t > WAIT_MAX => {
                             let why = format!(
@@ -463,6 +521,7 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
                         run::history(&app.pool, guild, s.by, &text).await;
                         return Ok(());
                     }
+                    run::set_state(&app.pool, guild, json!({"creating": null})).await?;
                     made.insert(key, id);
                 }
                 Ok(None) => {}
@@ -508,11 +567,17 @@ pub(crate) async fn dropped(app: &App, gid: Id<GuildMarker>, job: &Job, why: &st
     stop(app, gid, &pressers(&job.payload), "stopped", why).await;
 }
 
-/// Whether every person who pressed is still Owner or Extra Owner (owner decision Q13).
+/// Whether every person who pressed is still Owner or Extra Owner (owner decision 2026-12-05).
 pub(crate) async fn allowed(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<bool> {
     let owner = app.guild_info(gid).await?.owner;
     let ids = pressers(p);
-    if ids.is_empty() {
+    // An entry that names nobody fails the check; it is never skipped.
+    let listed = match &p["also"] {
+        Value::Null => 0,
+        Value::Array(a) => a.len(),
+        _ => return Ok(false),
+    };
+    if ids.is_empty() || ids.len() != listed + 1 {
         return Ok(false);
     }
     for u in ids {
@@ -529,12 +594,12 @@ pub(crate) async fn allowed(app: &App, gid: Id<GuildMarker>, p: &Value) -> Resul
     Ok(true)
 }
 
-/// At start: a push whose job an older bot dropped gets its job back.
-pub(crate) async fn requeue_lost(app: &App) {
-    match run::requeue_lost(&app.pool).await {
+/// At start: a push whose job an older bot dropped ends, with every change kept.
+pub(crate) async fn end_lost(app: &App) {
+    match run::end_lost(&app.pool).await {
         Ok(0) => {}
-        Ok(n) => tracing::info!(n, "channel pushes without a job queued again"),
-        Err(e) => tracing::warn!(?e, "queueing lost channel pushes failed"),
+        Ok(n) => tracing::info!(n, "channel pushes without a job ended"),
+        Err(e) => tracing::warn!(?e, "ending lost channel pushes failed"),
     }
 }
 
