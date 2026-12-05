@@ -249,6 +249,14 @@ mod db {
             .unwrap();
     }
 
+    /// A push job pressed by `by` with its 2FA at `twofa_at`.
+    async fn job(pool: &PgPool, gid: i64, by: i64, twofa_at: i64) -> i64 {
+        let p = json!({"by": by.to_string(), "twofa_at": twofa_at});
+        crate::jobs::enqueue(pool, gid, KIND, p, 4_000_000_000)
+            .await
+            .unwrap()
+    }
+
     async fn live(pool: &PgPool, gid: i64) -> Draft {
         let v: Value = sqlx::query_scalar("SELECT draft FROM channel_drafts WHERE guild_id = $1")
             .bind(gid)
@@ -272,7 +280,12 @@ mod db {
             }),
         );
         draft(&pool, gid, &d).await;
-        take(&pool, gid, 9, 5, 1_000).await.unwrap();
+        // A cancelled job takes nothing.
+        assert!(take(&pool, gid, -1).await.unwrap().is_none());
+        assert!(!pushing(&pool, gid).await.unwrap());
+        let j9 = job(&pool, gid, 5, 1_000).await;
+        let p = take(&pool, gid, j9).await.unwrap().unwrap();
+        assert_eq!((&p.payload["by"], p.mine), (&json!("5"), true));
         let s = sending(&pool, gid).await.unwrap().unwrap();
         assert_eq!((s.sent.clone(), s.by, s.twofa_at), (d.clone(), 5, 1_000));
         // An edit after the press goes to the live draft only.
@@ -298,10 +311,11 @@ mod db {
             ["7"]
         );
         // A second look of the same job takes nothing again (a Stop stays a Stop).
-        take(&pool, gid, 9, 5, 1_000).await.unwrap();
+        assert!(take(&pool, gid, j9).await.unwrap().is_some());
         assert!(!pushing(&pool, gid).await.unwrap());
         // The next job takes the rest.
-        take(&pool, gid, 10, 6, 2_000).await.unwrap();
+        let j10 = job(&pool, gid, 6, 2_000).await;
+        take(&pool, gid, j10).await.unwrap();
         assert!(pushing(&pool, gid).await.unwrap());
         // Stopped: nothing is sent, every change stays.
         end(&pool, gid, false, json!({"phase": "stopped"}))
@@ -323,12 +337,14 @@ mod db {
         d.items
             .insert("7".into(), item(|i| i.name = Some("x".into())));
         draft(&pool, gid, &d).await;
+        let j = job(&pool, gid, 5, 1_000).await;
+        take(&pool, gid, j).await.unwrap();
+        assert!(pushing(&pool, gid).await.unwrap());
         sqlx::query("DELETE FROM scheduled_jobs WHERE guild_id = $1")
             .bind(gid)
             .execute(&pool)
             .await
             .unwrap();
-        take(&pool, gid, 1, 5, 1_000).await.unwrap();
         end_lost(&pool).await.unwrap();
         assert!(!pushing(&pool, gid).await.unwrap());
         assert_eq!(live(&pool, gid).await, d);
@@ -348,7 +364,8 @@ mod db {
             }),
         );
         draft(&pool, gid, &d).await;
-        take(&pool, gid, 1, 5, 1_000).await.unwrap();
+        let j = job(&pool, gid, 5, 1_000).await;
+        take(&pool, gid, j).await.unwrap();
         end(&pool, gid, false, json!({"phase": "stopped"}))
             .await
             .unwrap();

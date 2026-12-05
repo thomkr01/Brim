@@ -29,6 +29,7 @@ mod msgtrig;
 mod ops;
 mod otp;
 mod profile;
+mod push_queue;
 mod raiders;
 mod reaction_roles;
 mod records;

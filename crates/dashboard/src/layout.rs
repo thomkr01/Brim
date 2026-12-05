@@ -376,6 +376,18 @@ async fn view(st: &AppState, guild: i64, level: Level) -> Res {
             json!({"layout": null, "can_save_again": can_save_again}),
         ));
     };
+    let layout = json!({
+        "version": version,
+        "saved_at": at.format("%Y-%m-%d %H:%M UTC").to_string(),
+        "saved_by": by.to_string(),
+    });
+    // Discord differs from the layout until a Channel Setup push ends: no differences meanwhile
+    // (owner decision Q19).
+    if brim_core::push::run::pushing(&st.db, guild).await? {
+        return Ok(Json(json!({
+            "layout": layout, "differences": [], "pushing": true, "can_save_again": can_save_again,
+        })));
+    }
     let (_, config) = store::current(&st.db, guild).await?;
     let l = ops::live(st, guild, &config).await?;
     let live = image_of(&l);
@@ -392,11 +404,7 @@ async fn view(st: &AppState, guild: i64, level: Level) -> Res {
         }
     }
     Ok(Json(json!({
-        "layout": {
-            "version": version,
-            "saved_at": at.format("%Y-%m-%d %H:%M UTC").to_string(),
-            "saved_by": by.to_string(),
-        },
+        "layout": layout,
         "differences": out,
         "can_save_again": can_save_again,
     })))

@@ -18,7 +18,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 use std::time::{Duration as StdDuration, Instant};
 
-const STEP_UP_MINUTES: i64 = 10;
+pub(crate) const STEP_UP_MINUTES: i64 = 10;
 /// A session nobody used for this long has ended.
 const IDLE_HOURS: i32 = 24;
 /// Wrong TOTP codes allowed per user within `TOTP_WINDOW_MINUTES`.

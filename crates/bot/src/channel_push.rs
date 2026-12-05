@@ -14,6 +14,7 @@ use brim_core::{
         run,
     },
 };
+use brim_logging::{embed::BLUE, Log};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -25,7 +26,10 @@ use twilight_http::{
     error::ErrorType,
     request::{Method, RequestBuilder},
 };
-use twilight_model::id::{marker::GuildMarker, Id};
+use twilight_model::{
+    channel::message::AllowedMentions,
+    id::{marker::GuildMarker, Id},
+};
 
 use crate::app::{now_secs, App};
 
@@ -261,6 +265,50 @@ fn named(ids: &[u64]) -> String {
         .join(", ")
 }
 
+/// A History line of the push, posted also to the config-changes log as the dashboard posts its
+/// change lines (`log_change`): a queued push is logged where a Push always was.
+async fn history(app: &App, guild: i64, by: i64, text: &str) {
+    run::history(&app.pool, guild, by, text).await;
+    let ch: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT config->'logging'->>'config_changes' FROM guild_config
+         WHERE guild_id = $1 ORDER BY version DESC LIMIT 1",
+    )
+    .bind(guild)
+    .fetch_optional(&app.pool)
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!(?e, guild, "channel push log: config read failed");
+        None
+    });
+    let Some(ch) = ch
+        .flatten()
+        .and_then(|c| c.parse().ok())
+        .and_then(Id::new_checked)
+    else {
+        return;
+    };
+    let gid = Id::new(guild as u64);
+    // Never where every member can read it, as every log.
+    match crate::events::public(app, gid, ch).await {
+        Ok(false) => {}
+        Ok(true) => {
+            return tracing::warn!(guild, "channel push log skipped: the channel is public")
+        }
+        Err(e) => return tracing::warn!(?e, guild, "channel push log skipped"),
+    }
+    let log = Log::new("Configuration Changed", BLUE).text(text).time();
+    let embed = crate::events::framed_log(app, gid, "log.config_changes", log).await;
+    let sent = app
+        .http
+        .create_message(ch)
+        .embeds(&[embed])
+        .allowed_mentions(Some(&AllowedMentions::default()))
+        .await;
+    if let Err(e) = sent {
+        tracing::warn!(?e, guild, "channel push log not sent");
+    }
+}
+
 /// Ends the push with every change kept, the reason on the page and in History.
 pub(crate) async fn stop(app: &App, gid: Id<GuildMarker>, by: &[u64], phase: &str, why: &str) {
     let guild = gid.get() as i64;
@@ -270,26 +318,37 @@ pub(crate) async fn stop(app: &App, gid: Id<GuildMarker>, by: &[u64], phase: &st
     }
     let who = by.first().copied().unwrap_or_default() as i64;
     let text = format!("{} channel setup push stopped: {why}", named(by));
-    run::history(&app.pool, guild, who, &text).await;
+    history(app, guild, who, &text).await;
 }
 
 /// The job: sends the changes left, from the last step done.
 pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()> {
     let guild = gid.get() as i64;
-    let by = pressers(&job.payload);
+    // A queued push takes the draft as it is when its turn comes: edits made while it waited join
+    // it (owner decision 2026-12-05), with their editors in the payload read here. Once per job, so
+    // a Stop is not undone by the next look. A job cancelled on the dashboard takes nothing.
+    let Some(taken) = run::take(&app.pool, guild, job.id).await? else {
+        return Ok(());
+    };
+    if !taken.mine {
+        // Another push of this server was held for later and runs again soon: this one waits.
+        if run::pushing(&app.pool, guild).await? {
+            return hold(app, job, PAUSE_SECS).await;
+        }
+        return Ok(());
+    }
+    let payload = taken.payload;
+    // An editor who joined after the claim is checked too, as everyone it holds.
+    if payload != job.payload && !allowed(app, gid, &payload).await? {
+        let why = "a person whose change it holds is no longer Owner or Extra Owner";
+        stop(app, gid, &pressers(&payload), "stopped", why).await;
+        return Ok(());
+    }
+    let by = pressers(&payload);
     let watch = Watch::new(gid.get());
     let begun = Instant::now();
     // Names of the last read, for changes whose target is gone before the next one.
     let mut names: HashMap<u64, String> = HashMap::new();
-    // A queued push takes the draft as it is when its turn comes: edits made while it waited join
-    // it (owner decision 2026-12-05). Once per job, so a Stop is not undone by the next look.
-    // Never later than now: a time to come would keep the hour open.
-    let twofa_at = job.payload["twofa_at"]
-        .as_i64()
-        .unwrap_or(0)
-        .min(now_secs());
-    let by_id = by.first().copied().unwrap_or_default() as i64;
-    run::take(&app.pool, guild, job.id, by_id, twofa_at).await?;
     // Reads again because Discord said a target is gone. A fresh read cancels what is gone, so a
     // third "gone" in a row is no deleted target: the push stops and does not loop.
     let mut rereads = 0;
@@ -380,7 +439,7 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
                 named(&by),
                 cancelled.join("; ")
             );
-            run::history(&app.pool, guild, s.by, &text).await;
+            history(app, guild, s.by, &text).await;
         }
         // The people who pressed were Owner or Extra Owner, checked again before the job ran.
         let ready = match run::check(&app.pool, &w, &l, sent, true, titles).await? {
@@ -428,7 +487,7 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
                 "{} started a channel setup push: {summary}, {named_backup}",
                 named(&by)
             );
-            run::history(&app.pool, guild, s.by, &text).await;
+            history(app, guild, s.by, &text).await;
         }
         if !run::pin(&app.pool, guild, &ready.draft).await? {
             return Ok(());
@@ -444,10 +503,9 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
                 run::set_state(&app.pool, guild, state).await?;
                 return hold(app, job, PAUSE_SECS).await;
             }
-            // Stop on the dashboard: nothing more goes out, every change not sent stays.
+            // Stop on the dashboard (it logs who stopped it): nothing more goes out, every change
+            // not sent stays.
             if !run::pushing(&app.pool, guild).await? {
-                let text = format!("{} channel setup push stopped on the dashboard", named(&by));
-                run::history(&app.pool, guild, s.by, &text).await;
                 return Ok(());
             }
             // A channel or role this step needs was deleted: read again, cancel what needs it.
@@ -516,9 +574,6 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
                 Ok(Some((key, id))) => {
                     // Without the new id stored, a resume would make it again.
                     if !run::swap(&app.pool, guild, &key, &id).await? {
-                        let text =
-                            format!("{} channel setup push stopped on the dashboard", named(&by));
-                        run::history(&app.pool, guild, s.by, &text).await;
                         return Ok(());
                     }
                     run::set_state(&app.pool, guild, json!({"creating": null})).await?;
@@ -533,6 +588,12 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
             }
             done += 1;
             rereads = 0;
+        }
+        // A Roll back during the push made a newer layout version: read again and check against
+        // it, so the push is saved on top of it (owner decision Q20).
+        if layout::base(&app.pool, guild).await?.map(|b| b.0) != base.as_ref().map(|b| b.0) {
+            run::set_state(&app.pool, guild, json!({"done": done})).await?;
+            continue 'read;
         }
         let at = layout::Push {
             w: &w,
@@ -549,7 +610,7 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
             named(&by),
             recorded.log_text()
         );
-        run::history(&app.pool, guild, s.by, &text).await;
+        history(app, guild, s.by, &text).await;
         return Ok(());
     }
 }
@@ -558,13 +619,28 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
 pub(crate) async fn gave_up(app: &App, job: &Job, e: &anyhow::Error) {
     let why = format!("Discord did not answer: {}", crate::http_err::why(e));
     let gid = Id::new(job.guild_id as u64);
-    stop(app, gid, &pressers(&job.payload), "stopped", &why).await;
+    end_job(app, gid, job, &why).await;
+}
+
+/// Ends job `job`'s push with every change kept. A job that never took the draft ends alone: the
+/// push that runs belongs to another job.
+async fn end_job(app: &App, gid: Id<GuildMarker>, job: &Job, why: &str) {
+    let by = pressers(&job.payload);
+    match run::owns(&app.pool, gid.get() as i64, job.id).await {
+        Ok(true) => stop(app, gid, &by, "stopped", why).await,
+        Ok(false) => {
+            let text = format!("{} queued channel setup push dropped: {why}", named(&by));
+            let who = by.first().copied().unwrap_or_default() as i64;
+            history(app, gid.get() as i64, who, &text).await;
+        }
+        Err(e) => tracing::warn!(?e, "channel push owner read failed"),
+    }
 }
 
 /// A dropped job (a person who pressed is no longer Owner or Extra Owner): the push ends, every
 /// change stays.
 pub(crate) async fn dropped(app: &App, gid: Id<GuildMarker>, job: &Job, why: &str) {
-    stop(app, gid, &pressers(&job.payload), "stopped", why).await;
+    end_job(app, gid, job, why).await;
 }
 
 /// Whether every person who pressed is still Owner or Extra Owner (owner decision 2026-12-05).

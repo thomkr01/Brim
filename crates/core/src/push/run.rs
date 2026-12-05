@@ -252,6 +252,17 @@ pub fn minus(live: &mut Draft, sent: &Draft) {
     live.next = live.next.max(sent.next);
 }
 
+/// How many changes of `live` are not in `sent` as they are: the changes made after the press,
+/// which a push that runs now does not send.
+pub fn queued(live: &Draft, sent: &Draft) -> usize {
+    let mut l = live.clone();
+    minus(&mut l, sent);
+    l.items.len()
+        + l.roles.len()
+        + usize::from(l.role_order.is_some())
+        + usize::from(l.server.is_some())
+}
+
 /// What a push sends, after its checks.
 pub struct Ready {
     pub tree: Vec<Node>,
@@ -409,25 +420,80 @@ pub async fn sending(db: &PgPool, guild: i64) -> sqlx::Result<Option<Sending>> {
     }))
 }
 
+/// What [`take`] found.
+pub struct Taken {
+    /// The job's payload as it is now.
+    pub payload: Value,
+    /// The push being sent (or stopped) is this job's. When false, another push of the server
+    /// runs (it was held for later and this job was claimed meanwhile): this job waits for it.
+    pub mine: bool,
+}
+
 /// Starts the push of job `job`: the live draft becomes the copy it sends, unless a copy is there
-/// already (the dashboard made it at the press, or a run of this job took it) or this job took
-/// one before (it was stopped since). `twofa_at`: unix seconds of the oldest 2FA check of the
-/// people who pressed.
-pub async fn take(db: &PgPool, guild: i64, job: i64, by: i64, twofa_at: i64) -> sqlx::Result<()> {
+/// already (a run of this job or of another job took it) or this job took one before (it was
+/// stopped since). The payload is read under the draft's row lock: an edit that joins the waiting
+/// push writes its editor and 2FA time into the payload in the same lock, so the push never takes
+/// a change without its editor. None when the job was cancelled: nothing is taken.
+/// The 2FA time (`twofa_at`, unix seconds) is never later than now.
+pub async fn take(db: &PgPool, guild: i64, job: i64) -> sqlx::Result<Option<Taken>> {
+    let mut tx = db.begin().await?;
+    sqlx::query("SELECT 1 FROM channel_drafts WHERE guild_id = $1 FOR UPDATE")
+        .bind(guild)
+        .execute(&mut *tx)
+        .await?;
+    let payload: Option<Value> =
+        sqlx::query_scalar("SELECT payload FROM scheduled_jobs WHERE id = $1 AND kind = $2")
+            .bind(job)
+            .bind(KIND)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(p) = payload else {
+        tx.rollback().await?;
+        return Ok(None);
+    };
+    let by = p["by"]
+        .as_i64()
+        .or_else(|| p["by"].as_str()?.parse().ok())
+        .unwrap_or_default();
     sqlx::query(
         "UPDATE channel_drafts SET pushing = draft, pushing_by = $3,
-                pushing_at = to_timestamp($4::float8),
-                push_state = jsonb_build_object('job', $2::bigint, 'phase', 'pushing')
+                pushing_at = least(to_timestamp($4::float8), now()),
+                push_state = jsonb_strip_nulls(jsonb_build_object(
+                  'editors', push_state->'editors', 'pressed_at', push_state->'pressed_at',
+                  'job', $2::bigint, 'phase', 'pushing'))
          WHERE guild_id = $1 AND pushing IS NULL
            AND coalesce((push_state->>'job')::bigint, 0) <> $2",
     )
     .bind(guild)
     .bind(job)
     .bind(by)
-    .bind(twofa_at as f64)
-    .execute(db)
+    .bind(p["twofa_at"].as_i64().unwrap_or(0) as f64)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    let mine: Option<bool> = sqlx::query_scalar(
+        "SELECT coalesce((push_state->>'job')::bigint, 0) = $2 FROM channel_drafts WHERE guild_id = $1",
+    )
+    .bind(guild)
+    .bind(job)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some(Taken {
+        payload: p,
+        mine: mine.unwrap_or(false),
+    }))
+}
+
+/// Whether the push of `guild` (running or stopped) is job `job`'s.
+pub async fn owns(db: &PgPool, guild: i64, job: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM channel_drafts WHERE guild_id = $1
+                         AND coalesce((push_state->>'job')::bigint, 0) = $2)",
+    )
+    .bind(guild)
+    .bind(job)
+    .fetch_one(db)
+    .await
 }
 
 /// Whether a push is being sent (it was not stopped), without reading the draft.
@@ -479,7 +545,7 @@ async fn change(
     if f(&mut sent, &mut live) {
         sqlx::query(
             "UPDATE channel_drafts SET pushing = CASE WHEN pushing IS NULL THEN NULL ELSE $2 END,
-                    draft = $3, updated_at = now()
+                    draft = $3
              WHERE guild_id = $1",
         )
         .bind(guild)
@@ -595,24 +661,41 @@ pub async fn set_state(db: &PgPool, guild: i64, state: Value) -> sqlx::Result<()
 /// Ends the push: nothing more is sent. With `done`, the changes it sent leave the live draft;
 /// without, every change stays for the next Push. `state` is what the page shows after.
 pub async fn end(db: &PgPool, guild: i64, done: bool, state: Value) -> sqlx::Result<()> {
+    // One transaction under the row lock: an edit saved between the two writes would lose its
+    // editor from the list.
+    let mut tx = db.begin().await?;
+    let row: Option<(Option<Value>, Value)> =
+        sqlx::query_as("SELECT pushing, draft FROM channel_drafts WHERE guild_id = $1 FOR UPDATE")
+            .bind(guild)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((sent, live)) = row else {
+        return Ok(());
+    };
+    let mut live: Draft = serde_json::from_value(live).unwrap_or_default();
     if done {
-        update(db, guild, |sent, live| {
-            minus(live, sent);
-            true
-        })
-        .await?;
+        if let Some(sent) = sent.and_then(|v| serde_json::from_value::<Draft>(v).ok()) {
+            minus(&mut live, &sent);
+        }
     }
-    // What belongs to this push only goes: the next one takes its own backup and 2FA check.
+    // What belongs to this push only goes: the next one takes its own backup and 2FA check. With
+    // no change left, nobody's change waits, so the list of editors goes too.
+    let gone: &[&str] = match done && live.is_empty() {
+        true => &["started", "backup", "creating", "editors", "pressed_at"],
+        false => &["started", "backup", "creating"],
+    };
     sqlx::query(
-        "UPDATE channel_drafts SET pushing = NULL,
-                push_state = (coalesce(push_state, '{}'::jsonb) - 'started' - 'backup' - 'creating') || $2
+        "UPDATE channel_drafts SET pushing = NULL, draft = $4,
+                push_state = (coalesce(push_state, '{}'::jsonb) - $3::text[]) || $2
          WHERE guild_id = $1",
     )
     .bind(guild)
     .bind(state)
-    .execute(db)
+    .bind(gone)
+    .bind(sqlx::types::Json(&live))
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    tx.commit().await
 }
 
 /// A History line of the push, as the dashboard's change lines.

@@ -95,7 +95,11 @@ fn sees(base: Permissions, overwrites: &[(Permissions, Permissions)]) -> bool {
 /// Logs carry deleted messages and staff actions, so they never go where @everyone, or a main
 /// role every member gets, can read them. Err when the channel is not in `gid`: a stored id from
 /// before the save-time checks must not post one server's logs into another.
-async fn public(app: &App, gid: Id<GuildMarker>, channel: Id<ChannelMarker>) -> Result<bool> {
+pub(crate) async fn public(
+    app: &App,
+    gid: Id<GuildMarker>,
+    channel: Id<ChannelMarker>,
+) -> Result<bool> {
     let cached = app.log_public.lock().unwrap().get(&(gid, channel)).copied();
     if let Some((p, _)) = cached.filter(|(_, at)| at.elapsed() < PUBLIC_TTL) {
         return Ok(p);

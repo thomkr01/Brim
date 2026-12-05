@@ -1,12 +1,12 @@
 //! Channel Setup: a per-guild draft of channel changes (create, rename, move, delete, who can see
 //! it). Nothing reaches Discord until Push, which checks the result with the security score's
-//! rules, takes a backup and then runs the steps.
+//! rules and queues the push for the bot (`push_queue`), which takes a backup and runs the steps.
 use crate::{
     access::Level,
     api::{log_by, log_change, require, Res},
     auth::Sess,
     ops,
-    recovery::live_image,
+    push_queue::{self, Pressed},
     store, ApiError, AppState,
 };
 use axum::{
@@ -49,6 +49,11 @@ pub fn routes() -> Router<AppState> {
             get(get_draft).put(put_draft).delete(discard),
         )
         .route("/api/guilds/{guild}/channel-setup/push", post(push))
+        .route(
+            "/api/guilds/{guild}/channel-setup/push/cancel",
+            post(cancel),
+        )
+        .route("/api/guilds/{guild}/channel-setup/push/stop", post(stop))
 }
 
 async fn world(st: &AppState, guild: i64) -> Result<World, ApiError> {
@@ -99,14 +104,40 @@ async fn load(st: &AppState, guild: i64) -> Result<(Draft, String), ApiError> {
         .unwrap_or_default())
 }
 
-/// Stores the draft and returns its new version; an empty one without a `next` is deleted.
-async fn save(st: &AppState, guild: i64, draft: &Draft, user: i64) -> sqlx::Result<String> {
-    if draft.is_empty() && draft.next == 0 {
-        sqlx::query("DELETE FROM channel_drafts WHERE guild_id = $1")
+/// [`load`] in `tx`, locking the draft's row until it ends: the bot writes the ids a push makes
+/// into the same row, so a save never overwrites one (`run::update`).
+async fn load_locked(tx: &mut sqlx::PgConnection, guild: i64) -> sqlx::Result<Draft> {
+    let row: Option<Value> =
+        sqlx::query_scalar("SELECT draft FROM channel_drafts WHERE guild_id = $1 FOR UPDATE")
             .bind(guild)
-            .execute(&st.db)
+            .fetch_optional(tx)
             .await?;
-        return Ok(String::new());
+    Ok(row
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default())
+}
+
+/// Stores the draft and returns its new version; an empty one without a `next` is deleted, unless
+/// a push waits or runs (its row holds the push).
+async fn save(
+    tx: &mut sqlx::PgConnection,
+    guild: i64,
+    draft: &Draft,
+    user: i64,
+) -> sqlx::Result<String> {
+    if draft.is_empty() && draft.next == 0 {
+        let gone = sqlx::query(
+            "DELETE FROM channel_drafts d WHERE guild_id = $1 AND pushing IS NULL
+               AND NOT EXISTS (SELECT 1 FROM scheduled_jobs j
+                               WHERE j.guild_id = d.guild_id AND j.kind = $2)",
+        )
+        .bind(guild)
+        .bind(brim_core::push::run::KIND)
+        .execute(&mut *tx)
+        .await?;
+        if gone.rows_affected() > 0 {
+            return Ok(String::new());
+        }
     }
     sqlx::query_scalar(
         "INSERT INTO channel_drafts (guild_id, draft, updated_by) VALUES ($1, $2, $3)
@@ -116,22 +147,23 @@ async fn save(st: &AppState, guild: i64, draft: &Draft, user: i64) -> sqlx::Resu
     .bind(guild)
     .bind(sqlx::types::Json(draft))
     .bind(user)
-    .fetch_one(&st.db)
+    .fetch_one(tx)
     .await
 }
 
 /// The guild's draft lock, held until the transaction ends (also when it is dropped or the process
-/// dies). Push holds it exclusively for its whole run; PUT and DELETE share it while they save, so
-/// they are refused during a push instead of overwriting the draft it writes back.
+/// dies), by the dashboard actions that go before a push: Staff role off and "+ New channel" alone,
+/// Auto Setup's channel steps shared. The bot's push pauses while anyone holds it. Edits do not
+/// take it (each would pause the push); they lock the draft's row (`load_locked`).
 /// Every holder ends it with `release` before answering: a dropped transaction only queues its
 /// ROLLBACK, so the lock outlives the request and the next try-lock is refused (PITFALLS.md).
 async fn lock(
     st: &AppState,
     guild: i64,
-    push: bool,
+    alone: bool,
 ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, ApiError> {
     let mut tx = st.db.begin().await?;
-    let sql = if push {
+    let sql = if alone {
         "SELECT pg_try_advisory_xact_lock(hashtextextended('channel_drafts:' || $1, 0))"
     } else {
         "SELECT pg_try_advisory_xact_lock_shared(hashtextextended('channel_drafts:' || $1, 0))"
@@ -141,17 +173,15 @@ async fn lock(
         .fetch_one(&mut *tx)
         .await?;
     if !ok {
-        return Err(ApiError::Busy(if push {
-            "a push is running or the draft is being saved; try again in a moment"
-        } else {
-            "a push is running; wait for it to finish, then reload"
-        }));
+        return Err(ApiError::Busy(
+            "another Channel Setup change is running; try again in a moment",
+        ));
     }
     Ok(tx)
 }
 
-/// Holds off Channel Setup pushes, draft saves and Auto Setup (the draft lock, alone) until
-/// [`release_pushes`]: turning the Staff role off.
+/// Pauses a Channel Setup push and holds off Auto Setup and "+ New channel" (the draft lock,
+/// alone) until [`release_pushes`]: turning the Staff role off.
 pub(crate) async fn hold_pushes(
     st: &AppState,
     guild: i64,
@@ -159,8 +189,8 @@ pub(crate) async fn hold_pushes(
     lock(st, guild, true).await
 }
 
-/// The draft lock, shared with pushes waiting: Auto Setup's channel steps, so the Staff role
-/// cannot be turned off between its read and its overwrites.
+/// The draft lock, shared: Auto Setup's channel steps, so the Staff role cannot be turned off
+/// between its read and its overwrites. A push pauses meanwhile.
 pub(crate) async fn hold_shared(
     st: &AppState,
     guild: i64,
@@ -188,13 +218,13 @@ pub(crate) async fn queue_staff_role(
     guild: i64,
     user: i64,
 ) -> Result<usize, ApiError> {
-    let tx = lock(st, guild, false).await?;
-    let r = async {
-        let w = world(st, guild).await?;
-        let Some(role) = w.ctx.staff_role else {
-            return Ok(0);
-        };
-        let (mut draft, _) = load(st, guild).await?;
+    let w = world(st, guild).await?;
+    let Some(role) = w.ctx.staff_role else {
+        return Ok(0);
+    };
+    let mut tx = st.db.begin().await?;
+    let n = {
+        let mut draft = load_locked(&mut tx, guild).await?;
         prune(&mut draft, &w.channels);
         let tickets = crate::tickets::categories(&w.config);
         let mut n = 0;
@@ -219,14 +249,26 @@ pub(crate) async fn queue_staff_role(
                 n += 1;
             }
         }
+        let mut queued = None;
         if n > 0 {
-            save(st, guild, &draft, user).await?;
+            save(&mut tx, guild, &draft, user).await?;
+            queued = push_queue::edited(&mut tx, guild, user, &draft).await?;
         }
-        Ok(n)
+        (n, queued)
+    };
+    tx.commit().await?;
+    if let Some(line) = n.1 {
+        log_change(
+            st,
+            guild,
+            user,
+            &w.config,
+            None,
+            format!("<@{user}> {line}"),
+        )
+        .await;
     }
-    .await;
-    release(tx).await;
-    r
+    Ok(n.0)
 }
 
 /// The Overview's row for an unpushed draft that Push would refuse, by Channel Setup's own rules.
@@ -307,13 +349,27 @@ fn view(w: &World, draft: &Draft, level: Level, version: &str) -> (Vec<Node>, Ve
     (tree, issues, reply)
 }
 
+/// The answer of every route: the tree with its issues and the push state.
+async fn reply(
+    st: &AppState,
+    guild: i64,
+    w: &World,
+    draft: &Draft,
+    level: Level,
+    version: &str,
+) -> Res {
+    let mut r = view(w, draft, level, version).2;
+    r["push"] = push_queue::page(&st.db, guild, draft).await?;
+    Ok(Json(r))
+}
+
 async fn get_draft(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     let level = require(&st, &s, guild, Level::Admin, false).await?;
     let w = world_keep(&st, guild).await?;
     let (mut draft, version) = load(&st, guild).await?;
     prune(&mut draft, &w.channels);
     crate::roles::prune(&mut draft, &w.ctx.roles);
-    Ok(Json(view(&w, &draft, level, &version).2))
+    reply(&st, guild, &w, &draft, level, &version).await
 }
 
 #[derive(Deserialize)]
@@ -322,6 +378,8 @@ struct PutBody {
     draft: Draft,
 }
 
+/// Saves an edit. Allowed while a push waits or runs: it joins the waiting push or queues the
+/// next one by itself (`push_queue::edited`).
 async fn put_draft(
     State(st): State<AppState>,
     s: Sess,
@@ -333,71 +391,85 @@ async fn put_draft(
     let mut draft = serde_json::from_value::<PutBody>(b)
         .map_err(|e| ApiError::BadRequest(format!("invalid draft: {e}")))?
         .draft;
-    let lock = lock(&st, guild, false).await?;
-    let r: Res = async {
-        let w = world_edit(&st, guild).await?;
-        prune(&mut draft, &w.channels);
-        crate::roles::prune(&mut draft, &w.ctx.roles);
-        hold_fixed(&mut draft, &w);
-        // The draft's own key means nothing to the person who typed the name.
-        validate(&mut draft, &w.channels, &w.ctx)
-            .and_then(|_| {
-                crate::roles::validate(&mut draft, &w.channels, &w.config, &w.rc(), section_title)
-            })
-            .map_err(|e| ApiError::BadRequest(e.replace("new-0: ", "")))?;
-        let (mut before, _) = load(&st, guild).await?;
-        prune(&mut before, &w.channels);
-        draft.next = before.next;
-        let old_icon = before
-            .server
-            .as_ref()
-            .and_then(|s| s.icon.clone())
-            .flatten();
-        if let Some(sv) = &mut draft.server {
-            crate::roles::clean_icon(sv, old_icon.as_deref())
-                .await
-                .map_err(ApiError::BadRequest)?;
-        }
-        let reused = draft.items.keys().chain(draft.roles.keys()).any(|k| {
-            !before.items.contains_key(k)
-                && !before.roles.contains_key(k)
-                && new_num(k).is_some_and(|n| n < before.next)
-        });
-        if reused {
-            return Err(ApiError::Busy(
-                "this draft is older than the last push; reload the page",
-            ));
-        }
-        // What an owner already put in the draft may stay while someone else edits the rest.
-        let hidden = |d: &Draft| unstaffed(&desired(&w.channels, d, &w.ctx), &w.channels, &w.ctx);
-        if level < Level::Owner && !hidden(&draft).is_subset(&hidden(&before)) {
-            return Err(ApiError::Forbidden(unstaff_refusal(&w.ctx)));
-        }
-        let version = save(&st, guild, &draft, s.user_id).await?;
-        Ok(Json(view(&w, &draft, level, &version).2))
+    let w = world_edit(&st, guild).await?;
+    prune(&mut draft, &w.channels);
+    crate::roles::prune(&mut draft, &w.ctx.roles);
+    hold_fixed(&mut draft, &w);
+    // The draft's own key means nothing to the person who typed the name.
+    validate(&mut draft, &w.channels, &w.ctx)
+        .and_then(|_| {
+            crate::roles::validate(&mut draft, &w.channels, &w.config, &w.rc(), section_title)
+        })
+        .map_err(|e| ApiError::BadRequest(e.replace("new-0: ", "")))?;
+    let mut tx = st.db.begin().await?;
+    let mut before = load_locked(&mut tx, guild).await?;
+    prune(&mut before, &w.channels);
+    draft.next = before.next;
+    let old_icon = before
+        .server
+        .as_ref()
+        .and_then(|s| s.icon.clone())
+        .flatten();
+    if let Some(sv) = &mut draft.server {
+        crate::roles::clean_icon(sv, old_icon.as_deref())
+            .await
+            .map_err(ApiError::BadRequest)?;
     }
-    .await;
-    release(lock).await;
-    r
+    let reused = draft.items.keys().chain(draft.roles.keys()).any(|k| {
+        !before.items.contains_key(k)
+            && !before.roles.contains_key(k)
+            && new_num(k).is_some_and(|n| n < before.next)
+    });
+    if reused {
+        return Err(ApiError::Busy(
+            "this draft is older than the last push; reload the page",
+        ));
+    }
+    // What an owner already put in the draft may stay while someone else edits the rest.
+    let hidden = |d: &Draft| unstaffed(&desired(&w.channels, d, &w.ctx), &w.channels, &w.ctx);
+    if level < Level::Owner && !hidden(&draft).is_subset(&hidden(&before)) {
+        return Err(ApiError::Forbidden(unstaff_refusal(&w.ctx)));
+    }
+    let version = save(&mut tx, guild, &draft, s.user_id).await?;
+    let queued = push_queue::edited(&mut tx, guild, s.user_id, &draft).await?;
+    tx.commit().await?;
+    if let Some(line) = queued {
+        log_by(&st, &s, guild, &w.config, None, line).await;
+    }
+    reply(&st, guild, &w, &draft, level, &version).await
 }
 
+/// Discard: drops the changes a running push does not send, and cancels a waiting push. The
+/// running push is never touched (owner decision Q6).
 async fn discard(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     let level = require(&st, &s, guild, Level::Owner, false).await?;
-    let lock = lock(&st, guild, false).await?;
-    let r: Res = async {
-        let empty = Draft {
-            next: load(&st, guild).await?.0.next,
-            ..Default::default()
-        };
-        let version = save(&st, guild, &empty, s.user_id).await?;
-        let w = world_edit(&st, guild).await?;
-        Ok(Json(view(&w, &empty, level, &version).2))
+    let w = world_edit(&st, guild).await?;
+    let mut tx = st.db.begin().await?;
+    let next = load_locked(&mut tx, guild).await?.next;
+    let q = push_queue::locked(&mut tx, guild).await?;
+    let mut kept = q.sending.unwrap_or_default();
+    kept.next = kept.next.max(next);
+    let cancelled = push_queue::cancel(&mut tx, guild).await?;
+    let version = save(&mut tx, guild, &kept, s.user_id).await?;
+    push_queue::edited(&mut tx, guild, s.user_id, &kept).await?;
+    tx.commit().await?;
+    if cancelled {
+        log_by(
+            &st,
+            &s,
+            guild,
+            &w.config,
+            None,
+            "cancelled the waiting channel setup push (Discard)",
+        )
+        .await;
     }
-    .await;
-    release(lock).await;
-    r
+    reply(&st, guild, &w, &kept, level, &version).await
 }
 
+/// Push: the same checks as before the queue, then the push is queued for the bot and the answer
+/// comes at once (owner decisions Q1 to Q5). Needs the Owner or an Extra Owner, by Discord user
+/// id, with a fresh 2FA step-up; the payload holds only that session's id and stored 2FA times.
 async fn push(
     State(st): State<AppState>,
     s: Sess,
@@ -405,109 +477,25 @@ async fn push(
     Json(b): Json<Value>,
 ) -> Result<Response, ApiError> {
     let level = require(&st, &s, guild, Level::Owner, true).await?;
-    let lock = lock(&st, guild, true).await?;
-    // A task, so the push finishes and releases the lock also when this request is dropped.
-    let mut task = tokio::spawn(async move {
-        // The push waits as long as Discord's rate limit asks and goes on by itself.
-        let r = crate::discord::PATIENT
-            .scope((), push_locked(st.clone(), s, guild, b, level))
-            .await;
-        ops::forget_reads(&st, guild);
-        release(lock).await;
-        r
-    });
-    // A quick push answers as always. A long one (a rate-limit wait) answers at once with a body
-    // that gets a space every 15 s and the result at the end: a proxy such as Cloudflare cuts a
-    // request that gets no answer for 100 s, and the push must not look failed while it goes on.
-    if let Ok(r) = tokio::time::timeout(std::time::Duration::from_secs(20), &mut task).await {
-        return r?;
-    }
-    let (tx, rx) =
-        tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::convert::Infallible>>(4);
-    tokio::spawn(async move {
-        let r = loop {
-            tokio::select! {
-                r = &mut task => break r,
-                _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => {
-                    if tx.send(Ok(" ".into())).await.is_err() {
-                        // The page is gone; the push goes on.
-                        let _ = task.await;
-                        return;
-                    }
-                }
-            }
-        };
-        let body = match r {
-            Ok(Ok(resp)) => {
-                let ok = resp.status().is_success();
-                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
-                    .await
-                    .unwrap_or_default();
-                if ok {
-                    bytes
-                } else {
-                    let e = serde_json::from_slice::<Value>(&bytes)
-                        .ok()
-                        .and_then(|v| v["error"].as_str().map(String::from))
-                        .unwrap_or_else(|| "the push did not run".into());
-                    json!({"done": 0, "failed": [e], "backup": null})
-                        .to_string()
-                        .into()
-                }
-            }
-            Ok(Err(e)) => {
-                let bytes = axum::body::to_bytes(e.into_response().into_body(), 1 << 20)
-                    .await
-                    .unwrap_or_default();
-                let e = serde_json::from_slice::<Value>(&bytes)
-                    .ok()
-                    .and_then(|v| v["error"].as_str().map(String::from))
-                    .unwrap_or_else(|| "the push did not run".into());
-                json!({"done": 0, "failed": [e], "backup": null})
-                    .to_string()
-                    .into()
-            }
-            Err(_) => {
-                json!({"done": 0, "failed": ["the push stopped unexpectedly"], "backup": null})
-                    .to_string()
-                    .into()
-            }
-        };
-        let _ = tx.send(Ok(body)).await;
-    });
-    Response::builder()
-        .header("content-type", "application/json")
-        .body(axum::body::Body::from_stream(
-            tokio_stream::wrappers::ReceiverStream::new(rx),
-        ))
-        .map_err(|e| ApiError::Internal(e.into()))
-}
-
-async fn push_locked(
-    st: AppState,
-    s: Sess,
-    guild: i64,
-    b: Value,
-    level: Level,
-) -> Result<Response, ApiError> {
     let (w, l) = world_live(&st, guild).await?;
-    // Read before anything runs: the push's layout version is built on this one, or not saved.
-    let base = crate::layout::base(&st.db, guild).await?;
     let (draft, version) = load(&st, guild).await?;
-    // Push runs exactly the draft the user reviewed.
+    // Push queues exactly the draft the user reviewed.
+    let stale =
+        || ApiError::Busy("the draft changed since you looked at it; check it again, then push");
     if b["version"].as_str() != Some(version.as_str()) {
-        return Err(ApiError::Busy(
-            "the draft changed since you looked at it; check it again, then push",
-        ));
+        return Err(stale());
     }
     use brim_core::push::run::{check, Ready, Refused};
-    let ready = check(&st.db, &w, &l, draft, level >= Level::Owner, section_title).await?;
-    let Ready {
-        tree,
-        reviewed,
-        draft,
-        steps,
-    } = match ready {
+    let ready = check(
+        &st.db,
+        &w,
+        &l,
+        draft.clone(),
+        level >= Level::Owner,
+        section_title,
+    )
+    .await?;
+    let Ready { steps, .. } = match ready {
         Ok(r) => r,
         Err(Refused::Issues(issues)) => {
             let body = json!({"error": "the draft is not safe yet", "issues": issues});
@@ -515,72 +503,99 @@ async fn push_locked(
         }
         Err(Refused::Text(t)) => return Err(ApiError::BadRequest(t)),
     };
-    if steps.is_empty() {
+    let mut tx = st.db.begin().await?;
+    let now: Option<String> = sqlx::query_scalar(
+        "SELECT updated_at::text FROM channel_drafts WHERE guild_id = $1 FOR UPDATE",
+    )
+    .bind(guild)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if now.unwrap_or_default() != version {
+        return Err(stale());
+    }
+    let idle = push_queue::locked(&mut tx, guild).await?;
+    let pressed = if steps.is_empty() && idle.sending.is_none() && idle.waiting.is_none() {
+        // Discord already looks like the draft: nothing to send, the draft empties.
         let empty = Draft {
             next: draft.next,
             ..Default::default()
         };
-        save(&st, guild, &empty, s.user_id).await?;
-        return Ok(Json(json!({"done": 0, "failed": [], "backup": null})).into_response());
+        save(&mut tx, guild, &empty, s.user_id).await?;
+        push_queue::edited(&mut tx, guild, s.user_id, &empty).await?;
+        Pressed::Nothing
+    } else {
+        // The step-up is under STEP_UP_MINUTES old: its start is the 2FA time, or that long ago.
+        let floor = chrono::Utc::now().timestamp() - crate::auth::STEP_UP_MINUTES * 60;
+        let twofa = push_queue::twofa_at(&mut tx, guild, &[s.user_id])
+            .await?
+            .max(floor);
+        push_queue::press(&mut tx, guild, s.user_id, twofa, &draft).await?
+    };
+    tx.commit().await?;
+    if pressed == Pressed::Waiting {
+        log_by(
+            &st,
+            &s,
+            guild,
+            &w.config,
+            None,
+            "queued a channel setup push: it starts when the push before it ends",
+        )
+        .await;
     }
-    // Not while locked or in panic mode: that state must not become the newest backup.
-    let backup: Option<i64> = match crate::recovery::no_backup_now(&st.db, guild).await? {
-        true => None,
-        false => Some(
-            sqlx::query_scalar(
-                "INSERT INTO backups (guild_id, image) VALUES ($1, $2) RETURNING id",
-            )
-            .bind(guild)
-            .bind(sqlx::types::Json(live_image(guild, &w.raw.0, &w.raw.1)))
-            .fetch_one(&st.db)
-            .await?,
-        ),
+    let queued = match pressed {
+        Pressed::Nothing => Value::Null,
+        Pressed::Pushing => json!("pushing"),
+        Pressed::Joined | Pressed::Waiting => json!("waiting"),
     };
-    let named = crate::recovery::backup_named(backup);
-    save(&st, guild, &draft, s.user_id).await?;
-    let who = format!("{} (<@{}>)", s.username, s.user_id);
-    let summary = outline(&steps, &tree);
-    log_change(
-        &st,
-        guild,
-        s.user_id,
-        &w.config,
-        None,
-        format!("{who} started a channel setup push: {summary}, {named}"),
-    )
-    .await;
-    let n = steps.len();
-    let (done, failed, made) = run_steps(st.clone(), guild, s.user_id, draft, steps).await;
-    // A push that stopped halfway keeps its draft; the next push finishes it and saves the layout.
-    let layout = match failed.is_empty() {
-        true => {
-            let at = crate::layout::Push {
-                w: &w,
-                l: &l,
-                base,
-                made: &made,
-            };
-            crate::layout::after_push(&st.db, at, &reviewed, s.user_id, &summary).await
-        }
-        false => crate::layout::Recorded::None,
-    };
-    log_change(
-        &st,
-        guild,
-        s.user_id,
-        &w.config,
-        None,
-        format!(
-            "{who} pushed the channel setup: {done} of {n} step(s) done, {} failed, {named}{}",
-            failed.len(),
-            layout.log_text()
-        ),
-    )
-    .await;
+    let page = push_queue::page(&st.db, guild, &draft).await?;
     Ok(
-        Json(json!({"done": done, "failed": failed, "backup": backup, "layout": layout.reply()}))
+        Json(json!({"queued": queued, "push": page, "done": 0, "failed": [], "backup": null}))
             .into_response(),
     )
+}
+
+/// Cancel: the waiting push goes; its changes stay as changes (owner decision Q7).
+async fn cancel(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+    require(&st, &s, guild, Level::Owner, false).await?;
+    let mut tx = st.db.begin().await?;
+    let done = push_queue::cancel(&mut tx, guild).await?;
+    tx.commit().await?;
+    if done {
+        let (_, config) = store::current(&st.db, guild).await?;
+        log_by(
+            &st,
+            &s,
+            guild,
+            &config,
+            None,
+            "cancelled the waiting channel setup push",
+        )
+        .await;
+    }
+    Ok(Json(json!({"cancelled": done})))
+}
+
+/// Stop: the running push ends after its current step; sent steps stay in Discord, the rest stays
+/// as changes, and a waiting push is cancelled too (owner decisions Q8, Q36, Q37).
+async fn stop(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+    require(&st, &s, guild, Level::Owner, false).await?;
+    let mut tx = st.db.begin().await?;
+    let done = push_queue::stop(&mut tx, guild, &s.username).await?;
+    tx.commit().await?;
+    if done {
+        let (_, config) = store::current(&st.db, guild).await?;
+        log_by(
+            &st,
+            &s,
+            guild,
+            &config,
+            None,
+            "stopped the channel setup push: what was sent stays, the rest stays as changes",
+        )
+        .await;
+    }
+    Ok(Json(json!({"stopped": done})))
 }
 
 /// One new text channel made outside a draft (the Message Builder's "+ New channel"), with Channel
@@ -720,52 +735,6 @@ async fn create_locked(
         .await;
         Ok(id)
     }
-}
-
-/// Runs the steps in Discord and stops at the first failure: the plan is diff-based, so the next
-/// push resumes there. Created ids are written back into the draft as they happen.
-/// Returns the steps done, the failures and the channels made (draft key -> new id).
-async fn run_steps(
-    st: AppState,
-    guild: i64,
-    user: i64,
-    mut draft: Draft,
-    steps: Vec<Step>,
-) -> (usize, Vec<String>, HashMap<String, String>) {
-    let (mut done, mut failed) = (0, vec![]);
-    let mut made: HashMap<String, String> = HashMap::new();
-    for step in &steps {
-        match run(&st, guild, step, &made).await {
-            Ok(Some((key, id))) => {
-                remap(&mut draft, &key, &id);
-                if let Some(n) = new_num(&key) {
-                    draft.next = draft.next.max(n + 1);
-                }
-                made.insert(key, id);
-                done += 1;
-                // Without the new id in the store, the next push would create it again.
-                if let Err(e) = save(&st, guild, &draft, user).await {
-                    failed.push(format!("save the draft after {}: {e}", what(step)));
-                    break;
-                }
-            }
-            Ok(None) => done += 1,
-            Err(e) => {
-                failed.push(format!("{}: {e:#}", what(step)));
-                break;
-            }
-        }
-    }
-    if failed.is_empty() {
-        draft = Draft {
-            next: draft.next,
-            ..Default::default()
-        };
-    }
-    if let Err(e) = save(&st, guild, &draft, user).await {
-        failed.push(format!("save the draft: {e}"));
-    }
-    (done, failed, made)
 }
 
 /// One step in Discord; a create returns (draft key, new id).
@@ -984,7 +953,7 @@ mod db_tests {
         )
         .await;
         assert_eq!(code, 409);
-        // A saved server layout: the push lands in it as v2.
+        // A saved server layout: Layout Guard shows no differences while the push runs.
         let saved = brim_antinuke::Image {
             guild: g as u64,
             channels: vec![ChannelImg {
@@ -999,58 +968,70 @@ mod db_tests {
             }],
             ..Default::default()
         };
-        sqlx::query("insert into server_layouts (guild_id, version, image, source, created_by) values ($1, 1, $2, 'import', $3)")
-            .bind(g)
-            .bind(sqlx::types::Json(&saved))
-            .bind(owner)
-            .execute(&db)
+        let mut fixed_img = saved.clone();
+        fixed_img.channels[0].overwrites = vec![ow(5, 0)];
+        for (v, img, source) in [(1, &saved, "import"), (2, &fixed_img, "dashboard push")] {
+            sqlx::query("insert into server_layouts (guild_id, version, image, source, created_by) values ($1, $2, $3, $4, $5)")
+                .bind(g)
+                .bind(v)
+                .bind(sqlx::types::Json(img))
+                .bind(source)
+                .bind(owner)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        // Push queues the bot's job at once; the dashboard sends nothing to Discord.
+        let push = Some(json!({ "version": r["version"] }));
+        let (code, r) = send("POST", "/channel-setup/push", owner, true, push.clone()).await;
+        assert_eq!((code, &r["queued"]), (200, &json!("pushing")), "{r}");
+        assert!(calls.lock().unwrap().is_empty(), "the bot runs the steps");
+        let job: (i64, Value) = sqlx::query_as(
+            "select id, payload from scheduled_jobs where guild_id = $1 and kind = 'channel_push'",
+        )
+        .bind(g)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(job.1["by"], owner.to_string());
+        let now = chrono::Utc::now().timestamp();
+        assert!(
+            job.1["twofa_at"].as_i64().unwrap() >= now - 610,
+            "{}",
+            job.1
+        );
+        // The same press again adds nothing.
+        let (code, r) = send("POST", "/channel-setup/push", owner, true, push).await;
+        assert_eq!((code, &r["queued"]), (200, &Value::Null), "{r}");
+        // The bot starts it. An edit then reads Discord again: the stored read is from before.
+        assert_eq!(crate::ops::stored_mark(&st, g).as_deref(), Some(":false"));
+        brim_core::push::run::take(&db, g, job.0).await.unwrap();
+        // Refused after the read: the AFK channel must be a voice channel.
+        let bad = json!({"draft": {"server": {"afk_channel": "300"}}});
+        assert_eq!(
+            send("PUT", "/channel-setup", owner, false, Some(bad.clone()))
+                .await
+                .0,
+            400
+        );
+        let running = format!("{}:true", job.0);
+        assert_eq!(crate::ops::stored_mark(&st, g), Some(running));
+        let (code, r) = send("GET", "/layout", owner, false, None).await;
+        assert_eq!(
+            (code, &r["pushing"], &r["differences"]),
+            (200, &json!(true), &json!([])),
+            "{r}"
+        );
+        let (_, r) = send("GET", "/channel-setup", owner, false, None).await;
+        assert_eq!(
+            (&r["push"]["running"], &r["push"]["queued"]),
+            (&json!(true), &json!(0)),
+            "{r}"
+        );
+        // The bot made new-1: a stale tab that sends new-1 again is refused.
+        brim_core::push::run::swap(&db, g, "new-1", "301")
             .await
             .unwrap();
-        let push = Some(json!({ "version": r["version"] }));
-        let (code, r) = send("POST", "/channel-setup/push", owner, true, push).await;
-        assert_eq!(code, 200, "{r}");
-        assert_eq!(
-            (r["done"].as_i64(), r["failed"].as_array().map(Vec::len)),
-            (Some(4), Some(0))
-        );
-        assert!(r["backup"].is_i64());
-        assert_eq!(r["layout"], json!({"version": 2}), "{r}");
-        let layout = || async {
-            sqlx::query_as::<_, (i32, sqlx::types::Json<brim_antinuke::Image>, String)>(
-                "select version, image, source from server_layouts where guild_id = $1 order by version desc limit 1",
-            )
-            .bind(g)
-            .fetch_one(&db)
-            .await
-            .unwrap()
-        };
-        let (_, sqlx::types::Json(img), source) = layout().await;
-        assert_eq!(source, "dashboard push");
-        let names: Vec<(u64, &str, Vec<OverwriteImg>)> = img
-            .channels
-            .iter()
-            .map(|c| (c.id, c.name.as_str(), c.overwrites.clone()))
-            .collect();
-        assert_eq!(
-            names,
-            [(300, "lobby", vec![ow(5, 0)]), (301, "news", vec![])],
-            "renamed, stripped and made, with the new id"
-        );
-        assert_eq!(
-            *calls.lock().unwrap(),
-            [
-                "create \"news\"",
-                "rename \"lobby\"",
-                "positions [{\"id\":\"300\",\"position\":0}]",
-                "put 300 5 \"0\""
-            ]
-        );
-        assert_eq!(
-            stored().await,
-            Some(json!({"items": {}, "next": 2})),
-            "a full push empties the draft and keeps the used keys"
-        );
-        // A stale tab sends new-1 again: it was created, so it is refused.
         let stale = json!({"draft": {"items": {"new-1": {"kind": 0, "name": "news"}}}});
         assert_eq!(
             send("PUT", "/channel-setup", owner, false, Some(stale))
@@ -1058,35 +1039,30 @@ mod db_tests {
                 .0,
             409
         );
-
-        // The rename fails: the push stops there.
-        calls.lock().unwrap().clear();
-        let two = json!({"draft": {"items": {"new-2": {"kind": 0, "name": "a"}, "300": {"name": "b", "strip": ["5"]}}}});
-        let (code, r) = send("PUT", "/channel-setup", owner, false, Some(two)).await;
-        assert_eq!(code, 200, "{r}");
-        let push = Some(json!({ "version": r["version"] }));
-        let (code, r) = send("POST", "/channel-setup/push", owner, true, push).await;
-        assert_eq!(code, 200, "{r}");
+        // Stop ends it; the changes stay.
+        let (code, r) = send("POST", "/channel-setup/push/stop", owner, false, None).await;
+        assert_eq!((code, &r["stopped"]), (200, &json!(true)), "{r}");
+        let (_, r) = send("POST", "/channel-setup/push/cancel", owner, false, None).await;
+        assert_eq!(r["cancelled"], false, "nothing waits");
+        // The read taken while it ran is not used after it ended.
         assert_eq!(
-            (r["done"].as_i64(), r["failed"].as_array().map(Vec::len)),
-            (Some(1), Some(1))
+            send("PUT", "/channel-setup", owner, false, Some(bad))
+                .await
+                .0,
+            400
         );
-        assert_eq!(
-            *calls.lock().unwrap(),
-            ["create \"a\""],
-            "no step after the failure"
-        );
+        let ended = format!("{}:false", job.0);
+        assert_eq!(crate::ops::stored_mark(&st, g), Some(ended));
         let left = stored().await.unwrap();
         assert_eq!(
             (&left["next"], left["items"].get("301").is_some()),
-            (&json!(3), true)
+            (&json!(2), true)
         );
-        assert_eq!(
-            r["layout"],
-            Value::Null,
-            "a push that stopped saves no layout"
-        );
-        assert_eq!(layout().await.0, 2);
+        sqlx::query("delete from scheduled_jobs where guild_id = $1")
+            .bind(g)
+            .execute(&db)
+            .await
+            .unwrap();
         // History lists the versions; only the Owner or an EO rolls back, and not onto the newest.
         let (code, r) = send("GET", "/layout/versions", owner, false, None).await;
         assert_eq!(code, 200, "{r}");
@@ -1120,9 +1096,9 @@ mod db_tests {
         // v1 holds the role overwrite that grants Manage Channels: not saved as correct.
         let (code, r) = send("POST", "/layout/1/rollback", owner, true, back(2)).await;
         assert_eq!((code, &r["saved"]), (200, &json!(false)), "{r}");
-        assert_eq!(layout().await.0, 2);
 
-        // While a push holds the lock, PUT and DELETE are refused.
+        // Edits do not take the draft lock, so a priority action that holds it (it pauses the
+        // push) never refuses them.
         let mut tx = db.begin().await.unwrap();
         sqlx::query("select pg_advisory_xact_lock(hashtextextended('channel_drafts:' || $1, 0))")
             .bind(g)
@@ -1134,11 +1110,7 @@ mod db_tests {
             send("PUT", "/channel-setup", owner, false, Some(empty))
                 .await
                 .0,
-            409
-        );
-        assert_eq!(
-            send("DELETE", "/channel-setup", owner, false, None).await.0,
-            409
+            200
         );
         tx.rollback().await.unwrap();
 
@@ -1150,8 +1122,14 @@ mod db_tests {
             200
         );
         let (code, r) = send("DELETE", "/channel-setup", owner, false, None).await;
-        assert_eq!((code, &r["draft"]), (200, &json!({"items": {}, "next": 3})));
-        for t in ["backups", "channel_drafts", "server_layouts"] {
+        assert_eq!((code, &r["draft"]), (200, &json!({"items": {}, "next": 2})));
+        for t in [
+            "backups",
+            "channel_drafts",
+            "server_layouts",
+            "scheduled_jobs",
+            "dashboard_audit",
+        ] {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "delete from {t} where guild_id = $1"
             )))
@@ -1323,32 +1301,49 @@ mod db_tests {
             403
         );
         let (code, r) = send("POST", "/channel-setup/push", true, Some(v)).await;
-        assert_eq!((code, &r["failed"]), (200, &json!([])), "{r}");
-        let got = calls.lock().unwrap().clone();
+        assert_eq!((code, &r["queued"]), (200, &json!("pushing")), "{r}");
+        assert!(calls.lock().unwrap().is_empty(), "the bot runs the steps");
+        // The steps the bot sends for this draft, in order: roles first, the delete last.
+        let (w, l) = super::world_live(&st, g).await.unwrap();
+        let (draft, _) = super::load(&st, g).await.unwrap();
+        let ready = brim_core::push::run::check(&db, &w, &l, draft, true, super::section_title)
+            .await
+            .unwrap()
+            .unwrap();
+        let made = std::collections::HashMap::from([("new-1".to_string(), "700".to_string())]);
+        let got: Vec<String> = ready
+            .steps
+            .iter()
+            .map(|s| {
+                let r = brim_core::push::run::request(g, s, &made).unwrap();
+                format!("{} {} {}", r.method, r.path, r.body.unwrap_or_default())
+            })
+            .collect();
         assert_eq!(
             got,
             [
-                "create \"Helpers\"".to_string(),
                 format!(
-                    "edit 5 {}",
+                    "POST guilds/{g}/roles {}",
+                    json!({"color": 0, "hoist": false, "mentionable": false, "name": "Helpers", "permissions": "0"})
+                ),
+                format!(
+                    "PATCH guilds/{g}/roles/5 {}",
                     json!({"name": "Moderators", "permissions": (8u64 | (1 << 15)).to_string()})
                 ),
                 format!(
-                    "order {}",
+                    "PATCH guilds/{g}/roles {}",
                     json!([{"id": "700", "position": 3}, {"id": "5", "position": 2}, {"id": "6", "position": 1}])
                 ),
-                format!("server {}", json!({"name": "Home Base"})),
-                "delete 6".to_string(),
+                format!("PATCH guilds/{g} {}", json!({"name": "Home Base"})),
+                format!("DELETE guilds/{g}/roles/6 null"),
             ]
         );
-        // The draft is empty again, its numbers kept.
-        let (_, r) = send("GET", "/channel-setup", false, None).await;
-        assert_eq!(r["draft"], json!({"items": {}, "next": 2}));
         for t in [
             "backups",
             "channel_drafts",
             "server_layouts",
             "dashboard_audit",
+            "scheduled_jobs",
         ] {
             let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
                 "delete from {t} where guild_id = $1"

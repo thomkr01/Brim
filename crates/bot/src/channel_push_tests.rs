@@ -61,12 +61,23 @@ async fn server(n: u64) -> Option<(T, i64)> {
     Some((t, guild))
 }
 
-fn job_of(t: &T, guild: i64, twofa_at: i64) -> Job {
+/// The push job as the dashboard queues it: the run reads its payload from the row.
+async fn job_of(t: &T, guild: i64, twofa_at: i64) -> Job {
+    let payload = json!({"by": t.owner().to_string(), "twofa_at": twofa_at});
+    let id = jobs::enqueue(
+        &t.app.pool,
+        guild,
+        KIND,
+        payload.clone(),
+        now_secs() + 86_400,
+    )
+    .await
+    .unwrap();
     Job {
-        id: 4_000_000 + guild % 1_000_000,
+        id,
         guild_id: guild,
         kind: KIND.into(),
-        payload: json!({"by": t.owner().to_string(), "twofa_at": twofa_at}),
+        payload,
         attempts: 1,
     }
 }
@@ -95,7 +106,7 @@ async fn a_push_goes_on_after_a_failure_and_never_makes_a_channel_twice() {
     let Some((t, guild)) = server(801).await else {
         return;
     };
-    let j = job_of(&t, guild, now_secs());
+    let j = job_of(&t, guild, now_secs()).await;
     // Discord fails the delete: the job line tries again later.
     t.set(|m| m.fail_delete_channel = true);
     assert!(job(&t.app, t.g(0), &j).await.is_err());
@@ -158,7 +169,7 @@ async fn protection_goes_first_and_the_push_waits_without_a_try() {
         .execute(&t.app.pool)
         .await
         .unwrap();
-    let j = job_of(&t, guild, now_secs());
+    let j = job_of(&t, guild, now_secs()).await;
     let e = job(&t.app, t.g(0), &j).await.unwrap_err();
     assert!(e.is::<Held>());
     assert_eq!(t.calls("POST /guilds/") + t.calls("PATCH /channels"), 0);
@@ -172,7 +183,7 @@ async fn a_push_does_not_start_an_hour_after_the_2fa_check() {
     let Some((t, guild)) = server(803).await else {
         return;
     };
-    let j = job_of(&t, guild, now_secs() - 3700);
+    let j = job_of(&t, guild, now_secs() - 3700).await;
     job(&t.app, t.g(0), &j).await.unwrap();
     assert_eq!(t.calls("POST /guilds/") + t.calls("PATCH /channels"), 0);
     let (draft, st, pushing) = state(&t, guild).await;
