@@ -68,6 +68,9 @@ The appeal blacklist add and remove routes needed only an Editor, with no `appea
 **An MCP change stuck in `running` kept its body.**
 A restart between the claim and the final update left the row `running` with its body, and expired bodies were cleared only on the next MCP call. *Avoid:* `mcp::service` and the bot's hourly prune (`welcome::purge_left`) close `running` rows older than 15 minutes and expire pending ones, both with `body = null`.
 
+**Settings import took ids and Brim-set keys that a save refuses.**
+Import cleared an id from the file only when it was 17-20 plain digits, but the bot's id parse (`u64`) also reads `"+<id>"` and `"000<id>"`. Import also skipped the save's checks that ask Discord (`check_ids`, `check_held_roles`, `users_only`, `commands_known`), and it took `voice.category` and `voice.made` from the file. A file with `made: true` and a real category of the server made the next Voice off delete that category. Root cause: import had its own copy of the save rules, and an id test that did not match how the bot reads ids. *Avoid:* `is_id` uses the bot's parse; a save and an import run the same `section_ok` and `keep_server_keys` (test `import_clears_ids_in_every_form_and_keeps_server_keys`). A new check of a section save goes into those, not into one route.
+
 - **Check access before you look at the body.** `put_section` and `import` validated the input before the level check, so someone without access learned the shape of a section from the error. *Avoid:* call `require` first, then validate.
 
 - **A section struct without `#[serde(default)]` breaks the first save.** `RaidCfg` had required fields, so turning Join Raid on for a server that never saved it was refused ("missing field `suspicious_only`"). *Avoid:* a config struct with a `Default` impl gets `#[serde(default)]` on the struct.
