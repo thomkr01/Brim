@@ -1091,3 +1091,4 @@ body.dropped [data-i]:not([style*="translate"]), body.dropped [data-i]:not([styl
 .cmds li { display:flex; align-items:center; gap:var(--space-4); } .cmds li code { flex:none; }
 .cmds li .why { min-width:0; } .cmds li .why .tip { display:inline-flex; vertical-align:middle; margin-left:var(--space-4); }
 .cmds li .why .nb { white-space:nowrap; }
+.row.miss > label { color:var(--bad); }

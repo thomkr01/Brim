@@ -1780,7 +1780,7 @@ fn CreatorBox(i: usize, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoV
             <button class="ghost" on:click=move |_| val.update(|v| { if let Some(a) = v["voice"]["creators"].as_array_mut() { a.remove(i); } })>"Remove"</button>
         </div>
         <div class="fqb">
-            <div class="row"><label>"Create channel"</label>
+            <div class="row" class:miss=move || text("channel").is_empty()><label>"Create channel"</label>
                 <ListPick items=Signal::derive(move || items(&dc.get(), "voices")) get=Signal::derive(move || text("channel")) set=Callback::new(move |x: String| put("channel", json!(x))) none="choose a channel" label="create channel" /></div>
             <div class="row"><label>"Category"</label>
                 <ListPick items=Signal::derive(move || items(&dc.get(), "categories")) get=Signal::derive(move || text("category")) set=Callback::new(move |x: String| put("category", if x.is_empty() { Value::Null } else { json!(x) })) none="same category as the create channel" label="category" /></div>
