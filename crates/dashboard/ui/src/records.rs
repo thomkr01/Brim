@@ -638,7 +638,7 @@ pub fn ModStats(guild: String) -> impl IntoView {
                 </tr>
                 <Show when={ let id = id.clone(); move || open.get().as_deref() == Some(&id) }>
                     <tr class="detail"><td colspan=span.clone()>
-                        <Show when=move || !detail.get().is_empty() fallback=|| view! { <Working /> }>
+                        <Show when=move || !detail.get().is_empty() fallback=|| view! { <p><Working /></p> }>
                             <ul>{move || detail.get().into_iter().map(|r| {
                                 let t = s(&r["target_id"]);
                                 let case = r["case_no"].as_i64().map(|n| format!(" (case #{n})")).unwrap_or_default();
