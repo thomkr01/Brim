@@ -1502,6 +1502,18 @@ fn import_config(
                     cleared.push("logging.custom (log types without a channel removed)".into());
                 }
             }
+            // A create channel cannot exist without its channel: the import drops the ids, so the
+            // cards would stay empty and the save check would refuse the whole file.
+            let creators = v.get_mut("creators").and_then(Value::as_array_mut);
+            if let Some(list) = creators.filter(|_| k == "voice") {
+                let n = list.len();
+                list.retain(|c| c["channel"].as_str().is_some_and(|x| !x.is_empty()));
+                if list.len() < n {
+                    cleared.retain(|p| !p.starts_with("voice.creators."));
+                    cleared
+                        .push("voice.creators (create channels without a channel removed)".into());
+                }
+            }
             // A value the form could not have made goes to its default, and the preview says so.
             fixed.extend(crate::schema::fix_values(k, &mut v, &now[k]));
             validate(k, &v, &now[k])?;
@@ -2091,6 +2103,20 @@ mod logging_validate_tests {
         // Importing the result again changes nothing and clears nothing.
         let (again, cleared, _) = import_config(&new, &new, None).unwrap();
         assert_eq!((again, cleared.len()), (new, 0));
+    }
+
+    /// The import drops every id, so a create channel card comes over without its channel. The
+    /// card is dropped and the preview says so; the save check does not refuse the whole file.
+    #[test]
+    fn import_drops_create_channel_cards_without_a_channel() {
+        let file =
+            json!({"voice": {"creators": [{"channel": "323456789012345678", "name": "Room"}]}});
+        let (new, cleared, _) = import_config(&file, &json!({"voice": {}}), None).unwrap();
+        assert_eq!(new["voice"]["creators"], json!([]));
+        assert!(
+            cleared.iter().any(|p| p.starts_with("voice.creators")),
+            "{cleared:?}"
+        );
     }
 
     /// The bot reads "+<id>" and "000<id>" as ids too, and only Brim sets the channels it made.
