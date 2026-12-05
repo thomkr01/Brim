@@ -81,14 +81,15 @@ pub fn check(v: &serde_json::Value) -> Result<(), String> {
     }
     let mut seen = std::collections::HashSet::new();
     for c in list {
-        if let Some(ch) = c
+        let Some(ch) = c
             .get("channel")
             .and_then(|x| x.as_str())
             .filter(|x| !x.is_empty())
-        {
-            if !seen.insert(ch) {
-                return Err("A create channel is in the list twice.".into());
-            }
+        else {
+            return Err("Pick a voice channel under Create channel for each Voice channel card.".into());
+        };
+        if !seen.insert(ch) {
+            return Err("A create channel is in the list twice.".into());
         }
         if c.get("name")
             .and_then(|x| x.as_str())

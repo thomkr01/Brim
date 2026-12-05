@@ -151,12 +151,30 @@ fn coverage(config: &Value, permits: &Value) -> Value {
 async fn discord_route(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     api::require(&st, &s, guild, Level::Viewer, false).await?;
     let list = |v: Value| v.as_array().cloned().unwrap_or_default();
-    let channels = list(
+    let mut raw = list(
         st.discord
             .call(Method::GET, &format!("/guilds/{guild}/channels"), None)
             .await?,
-    )
-    .into_iter()
+    );
+    // Discord's order: channels without a category first, then each category with its channels. Inside a
+    // group the text channels come before the voice ones, as Channel Setup lists them.
+    let cat_pos: std::collections::HashMap<String, i64> = raw
+        .iter()
+        .filter(|c| c["type"] == 4)
+        .map(|c| (c["id"].as_str().unwrap_or("").to_string(), c["position"].as_i64().unwrap_or(0)))
+        .collect();
+    raw.sort_by_key(|c| {
+        let pos = c["position"].as_i64().unwrap_or(0);
+        let is_cat = c["type"] == 4;
+        let (group, group_pos) = match c["parent_id"].as_str() {
+            Some(p) => (1, cat_pos.get(p).copied().unwrap_or(0)),
+            None if is_cat => (1, pos),
+            None => (0, 0),
+        };
+        (group, group_pos, !is_cat, c["type"] == 2, pos)
+    });
+    let channels = raw
+        .into_iter()
     .filter_map(|c| {
         let kind = match c["type"].as_i64()? {
             0 => "text",
