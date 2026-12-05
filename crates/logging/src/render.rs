@@ -737,16 +737,16 @@ fn show(key: &str, kind: LogKind, v: Option<&Value>) -> String {
 
 fn channel_type(t: u64) -> &'static str {
     match t {
-        0 => "Text",
-        2 => "Voice",
+        0 => "Text channel",
+        2 => "Voice channel",
         4 => "Category",
-        5 => "Announcement",
+        5 => "Announcement channel",
         10 => "Announcement Thread",
         11 => "Public Thread",
         12 => "Private Thread",
-        13 => "Stage",
-        15 => "Forum",
-        16 => "Media",
+        13 => "Stage channel",
+        15 => "Forum channel",
+        16 => "Media channel",
         _ => "Other",
     }
 }
@@ -874,7 +874,7 @@ mod tests {
         }))
         .unwrap();
         let d = audit(&e).unwrap().embed.build().description.unwrap();
-        assert!(d.ends_with("**Settings**\n▸ **Type:** Text"), "{d}");
+        assert!(d.ends_with("**Settings**\n▸ **Type:** Text channel"), "{d}");
         let v = serde_json::json!("5");
         assert_eq!(value("channel_id", LogKind::Invite, Some(&v)), "<#5> *`5`*");
         assert_eq!(show("channel_id", LogKind::Invite, Some(&v)), "5");
