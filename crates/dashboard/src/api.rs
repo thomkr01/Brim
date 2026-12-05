@@ -622,6 +622,10 @@ pub(crate) async fn permit_roles_ok(
     if added.is_empty() {
         return Ok(());
     }
+    // The checks below compare text, but the store reads "+1" or "01" as role 1.
+    if let Some(r) = added.iter().find(|r| !plain_id(r)) {
+        return Err(ApiError::BadRequest(format!("{r} is not a role id")));
+    }
     if added.contains(&guild.to_string()) {
         return Err(ApiError::BadRequest(
             "@everyone cannot be a permit role: everyone holds it. Pick a role that only Brim hands out.".into(),
@@ -779,17 +783,13 @@ pub async fn put_section(
         return Err(ApiError::Conflict(cur));
     }
     // A value the form could not have made (a raw JSON edit) goes to its default and is reported.
+    keep_server_keys(&section, &mut b.value, &config[&section]);
     let fixed = crate::schema::fix_values(&section, &mut b.value, &config[&section]);
     validate(&section, &b.value, &config[&section])?;
-    if section == "commands" {
-        commands_known(&st, &b.value, &config["commands"]).await?;
-    }
     if section == "lockdown" && main_roles_guarded(&config, &b.value, &config["lockdown"]) {
         require(&st, &s, guild, Level::Owner, true).await?;
     }
-    check_ids(&st, guild, &section, &b.value, &config[&section]).await?;
-    check_held_roles(&st, guild, &section, &b.value, &config[&section]).await?;
-    users_only(&st, &json!({ (section.as_str()): &b.value }), &config).await?;
+    section_ok(&st, guild, &section, &b.value, &config[&section]).await?;
     limits::check(&section, &b.value, &config[&section]).map_err(ApiError::BadRequest)?;
     // Turning Tickets on is the whole setup: its category and log channel are made here.
     let tickets_on = section == "tickets"
@@ -810,23 +810,13 @@ pub async fn put_section(
     }
     let cur_voice = config["voice"].clone();
     let stored_voice = json!({"voice": &cur_voice});
-    let mut value = b.value;
-    if section == "voice" {
-        // Only the server sets them: they name the channels Brim made.
-        value["category"] = cur_voice["category"].clone();
-        value["made"] = cur_voice["made"].clone();
-    }
     if let Some(m) = module {
         if !config["modules"].is_object() {
             config["modules"] = json!({});
         }
         config["modules"][m] = json!(true);
     }
-    if section == "tickets" {
-        // Only the bot sets it: it is the channel the bot deletes when the setting goes off.
-        value["public_channel_id"] = config["tickets"]["public_channel_id"].clone();
-    }
-    config[&section] = value;
+    config[&section] = b.value;
     let mut voice_on = false;
     if section == "voice" {
         let was = config_was_on(&cur_voice);
@@ -1379,13 +1369,54 @@ fn rollback_bar(old: &Value, now: &Value) -> Level {
         .unwrap_or(Level::None)
 }
 
-/// A Discord snowflake: channel, role, user, webhook and message ids are 17-20 digits.
+/// A Discord snowflake as the bot reads one: a `u64` of 10^16 and more. The parse also takes a
+/// leading `+` and zeros, so `"+0123…"` is an id too.
 fn is_id(v: &Value) -> bool {
-    match v {
-        Value::String(s) => (17..=20).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit()),
-        Value::Number(n) => n.as_u64().is_some_and(|n| n >= 10u64.pow(16)),
-        _ => false,
+    let n = match v {
+        Value::String(s) => s.parse::<u64>().ok(),
+        Value::Number(n) => n.as_u64(),
+        _ => None,
+    };
+    n.is_some_and(|n| n >= 10u64.pow(16))
+}
+
+/// An id written as the bot writes it back: no sign, no leading zero. Ids are compared as text.
+fn plain_id(s: &str) -> bool {
+    s.parse::<u64>().is_ok_and(|n| n.to_string() == s)
+}
+
+/// Keys only Brim sets (the channels it made and deletes when the part goes off): a save and an
+/// import keep the stored ones.
+fn keep_server_keys(section: &str, v: &mut Value, stored: &Value) {
+    let keys: &[&str] = match section {
+        "voice" => &["category", "made"],
+        "tickets" => &["public_channel_id"],
+        _ => &[],
+    };
+    for k in keys {
+        match stored.get(*k) {
+            Some(x) => v[*k] = x.clone(),
+            None => {
+                v.as_object_mut().map(|o| o.remove(*k));
+            }
+        }
     }
+}
+
+/// The checks of a section save that ask Discord or the database. A save and an import run them.
+async fn section_ok(
+    st: &AppState,
+    guild: i64,
+    section: &str,
+    new: &Value,
+    old: &Value,
+) -> Result<(), ApiError> {
+    if section == "commands" {
+        commands_known(st, new, old).await?;
+    }
+    check_ids(st, guild, section, new, old).await?;
+    check_held_roles(st, guild, section, new, old).await?;
+    users_only(st, &json!({ section: new }), &json!({ section: old })).await
 }
 
 /// Drops every id (as a value, list item or map key) and records where, as `section.field`.
@@ -1442,6 +1473,7 @@ fn import_config(
         }
         let mut v = v.clone();
         strip_ids(&mut v, k, &mut cleared);
+        keep_server_keys(k, &mut v, &now[k]);
         // An import never switches a cross-server feature on.
         if k == "raider_list" {
             v["enabled"] = json!(false);
@@ -1514,14 +1546,16 @@ pub async fn import(
     let mut tx = st.db.begin().await?;
     now["permits"] = store::read_permits(&mut tx, guild).await?;
     let (mut new, cleared, fixed) = import_config(&b.config, &now, b.sections.as_deref())?;
-    if new["tickets"].is_object() {
-        // Only the bot sets it (see put_section).
-        new["tickets"]["public_channel_id"] = now["tickets"]["public_channel_id"].clone();
-    }
     store::keep_current_members(&mut new["permits"], &now["permits"]);
     let (min, step_up) = import_bar(&new, &now);
     let level = require(&st, &s, guild, min, step_up).await?;
     web_mode_ok(&new, &now)?;
+    for k in access::SECTIONS
+        .iter()
+        .filter(|k| new.get(**k) != now.get(**k))
+    {
+        section_ok(&st, guild, k, &new[*k], &now[*k]).await?;
+    }
     if !b.apply {
         return Ok(Json(
             json!({"diff": diff::diff(&now, &new), "cleared": cleared, "fixed": fixed}),
@@ -2037,6 +2071,22 @@ mod logging_validate_tests {
         // Importing the result again changes nothing and clears nothing.
         let (again, cleared, _) = import_config(&new, &new, None).unwrap();
         assert_eq!((again, cleared.len()), (new, 0));
+    }
+
+    /// The bot reads "+<id>" and "000<id>" as ids too, and only Brim sets the channels it made.
+    #[test]
+    fn import_clears_ids_in_every_form_and_keeps_server_keys() {
+        let id = "123456789012345678";
+        let file = json!({
+            "logging": {"fallback": format!("+{id}"), "ignored_channels": [format!("000{id}")]},
+            "voice": {"enabled": false, "made": true, "category": format!("+{id}")},
+            "permits": {"eo": [], "ta": [], "custom": [{"name": "All", "perms": [], "roles": [format!("+{id}")]}]},
+        });
+        let now = json!({"voice": {"enabled": false, "made": false}, "permits": {"eo": [], "ta": [], "custom": []}});
+        let (new, _, _) = import_config(&file, &now, None).unwrap();
+        assert!(!new.to_string().contains(id), "{new}");
+        assert_eq!(new["voice"], now["voice"]);
+        assert!(plain_id(id) && !plain_id(&format!("+{id}")) && !plain_id(&format!("0{id}")));
     }
 
     #[test]
