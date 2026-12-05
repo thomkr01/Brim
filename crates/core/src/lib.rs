@@ -19,6 +19,7 @@ pub mod msgvars;
 pub mod notes;
 pub mod permits;
 pub mod persondata;
+pub mod push;
 pub mod raiders;
 pub mod ratelimit;
 pub mod reaction_roles;

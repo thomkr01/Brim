@@ -7,7 +7,7 @@ use crate::{
     access::Level,
     api::{log_by, require, Res},
     auth::Sess,
-    channels::{desired, normalized, Ctx, Draft, World},
+    channels::normalized,
     ops, store, ApiError, AppState,
 };
 use axum::{
@@ -16,9 +16,7 @@ use axum::{
     Json, Router,
 };
 use brim_antinuke::{
-    map_overwrites, plan, same_overwrites,
-    security::{checks, Severity},
-    ChannelImg, Image, RoleImg, Settings, CATEGORY, DANGEROUS_PERMS,
+    map_overwrites, plan, same_overwrites, ChannelImg, Image, RoleImg, CATEGORY, DANGEROUS_PERMS,
 };
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -29,8 +27,7 @@ const AGAIN: ApiError = ApiError::Forbidden(
     "a server layout is already saved; only the Owner or an Extra Owner can save it again",
 );
 
-/// Versions kept per server (plan 2.2).
-const KEEP: i32 = 50;
+pub(crate) use brim_core::push::layout::*;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -301,101 +298,6 @@ pub fn differences(saved: &Image, live: &Image) -> Vec<Difference> {
     out
 }
 
-/// The server settings a layout keeps, from Discord's guild JSON.
-pub(crate) fn settings_of(g: &Value) -> Settings {
-    let id = |k: &str| g[k].as_str().and_then(|x| x.parse().ok());
-    let n = |k: &str| g[k].as_u64().unwrap_or(0);
-    Settings {
-        name: g["name"].as_str().unwrap_or_default().into(),
-        verification: n("verification_level") as u8,
-        notifications: n("default_message_notifications") as u8,
-        content_filter: n("explicit_content_filter") as u8,
-        afk_channel: id("afk_channel_id"),
-        afk_timeout: n("afk_timeout"),
-        system_channel: id("system_channel_id"),
-        locale: g["preferred_locale"].as_str().unwrap_or_default().into(),
-        icon: g["icon"].as_str().map(String::from),
-    }
-}
-
-/// The temporary channels among `ids`: ticket channels and the lockdown's `#server-locked`, from
-/// Brim's own ticket and lock records (never from a name or a category, so nobody can hide a
-/// channel from the guard). `open` are the channels of tickets not closed yet and of locks still
-/// held, which are never part of a layout; `all` also holds the channels of closed tickets, so a
-/// layout saved with a ticket channel in it does not miss it once it closes. `lock` is the lock
-/// part of `open`. One query by the channel ids the page already has, however many are open.
-pub(crate) async fn temp_channels(
-    db: &sqlx::PgPool,
-    guild: i64,
-    ids: impl Iterator<Item = u64>,
-) -> sqlx::Result<Temp> {
-    let ids_i: Vec<i64> = ids.map(|i| i as i64).collect();
-    let ids = &ids_i;
-    let rows: Vec<(i64, bool, bool)> = sqlx::query_as(
-        "SELECT channel_id, status <> 'closed', false FROM tickets
-         WHERE guild_id = $1 AND channel_id = ANY($2)
-         UNION ALL
-         SELECT (snapshot->>'locked_channel')::bigint, true, true FROM lock_snapshots
-         WHERE guild_id = $1 AND (snapshot->>'locked_channel')::bigint = ANY($2)",
-    )
-    .bind(guild)
-    .bind(ids)
-    .fetch_all(db)
-    .await?;
-    let ids = |f: fn(&(i64, bool, bool)) -> bool| {
-        rows.iter().filter(|r| f(r)).map(|r| r.0 as u64).collect()
-    };
-    // A channel Brim made for a form: temporary until the form closes.
-    let form: HashSet<u64> = sqlx::query_scalar::<_, i64>(
-        "SELECT channel_id FROM forms WHERE guild_id = $1 AND channel_made AND channel_id = ANY($2)",
-    )
-    .bind(guild)
-    .bind(&ids_i)
-    .fetch_all(db)
-    .await?
-    .into_iter()
-    .map(|c| c as u64)
-    .collect();
-    let mut t = Temp {
-        open: ids(|r| r.1),
-        all: ids(|_| true),
-        lock: ids(|r| r.2),
-        form: HashSet::new(),
-    };
-    // A temporary voice channel: it goes when its members leave.
-    let voice = sqlx::query_scalar::<_, i64>(
-        "SELECT channel_id FROM temp_voice_channels WHERE guild_id = $1 AND channel_id = ANY($2)",
-    )
-    .bind(guild)
-    .bind(&ids_i)
-    .fetch_all(db)
-    .await?
-    .into_iter()
-    .map(|c| c as u64);
-    t.open.extend(voice.clone());
-    t.all.extend(voice);
-    t.open.extend(&form);
-    t.all.extend(&form);
-    t.form = form;
-    Ok(t)
-}
-
-/// See [`temp_channels`].
-#[derive(Default)]
-pub(crate) struct Temp {
-    pub open: HashSet<u64>,
-    pub all: HashSet<u64>,
-    pub lock: HashSet<u64>,
-    /// The part of `open` made for a form.
-    pub form: HashSet<u64>,
-}
-
-/// `img` without the channels in `ids`.
-pub(crate) fn without(mut img: Image, ids: &HashSet<u64>) -> Image {
-    img.channels.retain(|c| !ids.contains(&c.id));
-    img
-}
-
 /// The live server as a layout image: ranked roles, index channel positions, server settings.
 fn image_of(l: &ops::Live) -> Image {
     Image {
@@ -467,26 +369,9 @@ fn attribute(out: &mut [Difference], audit: &Value, since_ms: i64, bot: u64) {
     }
 }
 
-type Row = (
-    i32,
-    sqlx::types::Json<Image>,
-    chrono::DateTime<chrono::Utc>,
-    i64,
-);
-
-pub(crate) async fn newest(st: &AppState, guild: i64) -> sqlx::Result<Option<Row>> {
-    sqlx::query_as(
-        "SELECT version, image, created_at, created_by FROM server_layouts
-         WHERE guild_id = $1 ORDER BY version DESC LIMIT 1",
-    )
-    .bind(guild)
-    .fetch_optional(&st.db)
-    .await
-}
-
 async fn view(st: &AppState, guild: i64, level: Level) -> Res {
     let can_save_again = level >= Level::Owner;
-    let Some((version, sqlx::types::Json(saved), at, by)) = newest(st, guild).await? else {
+    let Some((version, sqlx::types::Json(saved), at, by)) = newest(&st.db, guild).await? else {
         return Ok(Json(
             json!({"layout": null, "can_save_again": can_save_again}),
         ));
@@ -528,13 +413,13 @@ async fn get_layout(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>)
 async fn save(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     let level = require(&st, &s, guild, Level::Admin, true).await?;
     // A clear answer before any Discord read; the INSERT below is the real guard.
-    if level < Level::Owner && newest(&st, guild).await?.is_some() {
+    if level < Level::Owner && newest(&st.db, guild).await?.is_some() {
         return Err(AGAIN);
     }
     let (_, config) = store::current(&st.db, guild).await?;
     let l = ops::live(&st, guild, &config).await?;
     let blocking = blocking(
-        &st,
+        &st.db,
         guild,
         &config,
         &l,
@@ -566,7 +451,7 @@ async fn save(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
     let Some(version) = version else {
         return Err(AGAIN);
     };
-    prune(&st, guild, version).await?;
+    prune(&st.db, guild, version).await?;
     log_by(
         &st,
         &s,
@@ -583,390 +468,6 @@ async fn save(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
         "differences": [],
         "can_save_again": level >= Level::Owner,
     })))
-}
-
-/// The serious problems that stop roles and channels from being saved as the correct layout, read
-/// with the live server's settings and staff roles.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn blocking(
-    st: &AppState,
-    guild: i64,
-    config: &Value,
-    l: &ops::Live,
-    safety: &brim_antinuke::security::GuildSafety,
-    bot_pos: i64,
-    roles: &[RoleImg],
-    channels: &[ChannelImg],
-) -> Result<Vec<brim_antinuke::security::Check>, ApiError> {
-    let staff: Vec<u64> = brim_core::permits::all_staff_roles(&st.db, guild)
-        .await?
-        .into_iter()
-        .map(|r| r as u64)
-        .collect();
-    let mut out: Vec<_> = checks(safety, roles, channels, bot_pos, &l.setup)
-        .into_iter()
-        .filter(|c| c.severity == Severity::Bad)
-        .collect();
-    // A staff or log channel members can see is the first thing a guard must not take as correct.
-    out.extend(crate::channel_access::staff_access_check(
-        channels,
-        &crate::channel_access::live_staff(&staff, roles),
-        &ops::log_channel_ids(config),
-    ));
-    Ok(out)
-}
-
-/// The live server's safety numbers with the verification level and content filter of `s`.
-pub(crate) fn safety_with(
-    l: &ops::Live,
-    s: Option<&Settings>,
-) -> brim_antinuke::security::GuildSafety {
-    brim_antinuke::security::GuildSafety {
-        id: l.safety.id,
-        mfa: l.safety.mfa,
-        notifications: l.safety.notifications,
-        verification: s.map_or(l.safety.verification, |s| s.verification),
-        content_filter: s.map_or(l.safety.content_filter, |s| s.content_filter),
-    }
-}
-
-/// Keeps the newest `KEEP` versions.
-async fn prune(st: &AppState, guild: i64, version: i32) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM server_layouts WHERE guild_id = $1 AND version <= $2")
-        .bind(guild)
-        .bind(version - KEEP)
-        .execute(&st.db)
-        .await
-        .map(drop)
-}
-
-/// Saves `image` as the next version, only while `expected` is still the newest one: a change
-/// made on top of an older version must not hide a newer one. `None` when it was not the newest.
-async fn record(
-    st: &AppState,
-    guild: i64,
-    image: &Image,
-    source: &str,
-    user: i64,
-    note: &str,
-    expected: i32,
-) -> sqlx::Result<Option<i32>> {
-    let note: String = note.chars().take(200).collect();
-    let version: Option<i32> = sqlx::query_scalar(
-        "INSERT INTO server_layouts (guild_id, version, image, source, created_by, note)
-         SELECT $1, max(version) + 1, $2, $3, $4, $5 FROM server_layouts
-         WHERE guild_id = $1 HAVING max(version) = $6
-         ON CONFLICT DO NOTHING RETURNING version",
-    )
-    .bind(guild)
-    .bind(sqlx::types::Json(image))
-    .bind(source)
-    .bind(user)
-    .bind(note)
-    .bind(expected)
-    .fetch_optional(&st.db)
-    .await?;
-    if let Some(v) = version {
-        prune(st, guild, v).await?;
-    }
-    Ok(version)
-}
-
-/// The saved layout with a pushed draft on top: the layout's own channels (moved onto the live ids
-/// `plan` matches them to) take exactly the draft's edits, and the channels the push made take
-/// their new ids. Discord's own differences on other channels stay differences: nothing made in
-/// Discord is adopted. A live channel the draft edits that the layout lacks (made by a push that
-/// stopped halfway, or in Discord) is taken in with its category, since the push was reviewed with
-/// it; the caller checks the result with [`blocking`]. `Ok(None)` when the channels do not change,
-/// an error when a made channel has no id.
-pub(crate) fn with_draft(
-    saved: &Image,
-    live: &Image,
-    draft: &Draft,
-    ctx: &Ctx,
-    made: &HashMap<String, String>,
-) -> Result<Option<Image>, &'static str> {
-    let map = plan(saved, live, &HashSet::new(), false).id_map;
-    let own: HashSet<u64> = saved.channels.iter().map(|c| c.id).collect();
-    let m = |id: u64| match own.contains(&id) {
-        true => map.get(&id).copied().unwrap_or(id),
-        false => id,
-    };
-    let mut base: Vec<ChannelImg> = saved
-        .channels
-        .iter()
-        .map(|c| ChannelImg {
-            id: m(c.id),
-            parent: c.parent.map(m),
-            ..c.clone()
-        })
-        .collect();
-    let before = normalized(base.clone());
-    let mut want: Vec<u64> = draft
-        .items
-        .iter()
-        .flat_map(|(k, it)| {
-            [
-                Some(k.as_str()),
-                it.parent.as_ref().and_then(|p| p.as_deref()),
-            ]
-        })
-        .flatten()
-        .filter_map(|k| k.parse().ok())
-        .collect();
-    while let Some(id) = want.pop() {
-        if base.iter().any(|c| c.id == id) {
-            continue;
-        }
-        if let Some(c) = live.channels.iter().find(|c| c.id == id) {
-            want.extend(c.parent);
-            base.push(c.clone());
-        }
-    }
-    let nodes = desired(&normalized(base), draft, ctx);
-    let stand_in: HashMap<u64, u64> = nodes
-        .iter()
-        .filter(|n| n.new && !n.deleted)
-        .map(|n| Some((n.img.id, made.get(&n.id)?.parse().ok()?)))
-        .collect::<Option<_>>()
-        .ok_or("a channel the push made has no id")?;
-    let real = |id: u64| stand_in.get(&id).copied().unwrap_or(id);
-    let roles = roles_with(saved, live, &map, draft, ctx, made)?;
-    let gone: HashSet<u64> = saved
-        .roles
-        .iter()
-        .map(|r| map.get(&r.id).copied().unwrap_or(r.id))
-        .filter(|id| !roles.iter().any(|r| r.id == *id))
-        .collect();
-    let mut channels = normalized(
-        nodes
-            .into_iter()
-            .filter(|n| !n.deleted)
-            .map(|n| ChannelImg {
-                id: real(n.img.id),
-                parent: n.img.parent.map(real),
-                ..n.img
-            })
-            .collect(),
-    );
-    // Discord drops the overwrites of a deleted role.
-    for c in &mut channels {
-        c.overwrites
-            .retain(|o| !(o.is_role && gone.contains(&o.target)));
-    }
-    // A channel the draft deletes is no longer the AFK or system messages channel.
-    let kept = |id: Option<u64>| id.map(m).filter(|i| channels.iter().any(|c| c.id == *i));
-    let settings = saved.settings.clone().map(|mut s| {
-        s.afk_channel = kept(s.afk_channel);
-        s.system_channel = kept(s.system_channel);
-        if let Some(d) = &draft.server {
-            s = crate::roles::want_settings(&s, d);
-            if let Some(h) = made.get(crate::channels::ICON) {
-                s.icon = (!h.is_empty()).then(|| h.clone());
-            }
-        }
-        s
-    });
-    if channels == before && roles == saved.roles && settings == saved.settings {
-        return Ok(None);
-    }
-    Ok(Some(Image {
-        channels,
-        roles,
-        settings,
-        ..saved.clone()
-    }))
-}
-
-/// The saved roles with the pushed role edits, new roles and order on top. Roles the draft does not
-/// name are not taken in from Discord. Without role edits the saved roles stay exactly as they are.
-fn roles_with(
-    saved: &Image,
-    live: &Image,
-    map: &HashMap<u64, u64>,
-    draft: &Draft,
-    ctx: &Ctx,
-    made: &HashMap<String, String>,
-) -> Result<Vec<RoleImg>, &'static str> {
-    if draft.roles.is_empty() && draft.role_order.is_none() {
-        return Ok(saved.roles.clone());
-    }
-    let mut base: Vec<RoleImg> = saved
-        .roles
-        .iter()
-        .map(|r| RoleImg {
-            id: map.get(&r.id).copied().unwrap_or(r.id),
-            ..r.clone()
-        })
-        .collect();
-    for k in draft.roles.keys() {
-        let Ok(id) = k.parse::<u64>() else { continue };
-        if !base.iter().any(|r| r.id == id) {
-            base.extend(live.roles.iter().find(|r| r.id == id).cloned());
-        }
-    }
-    let rc = crate::roles::RoleCtx { ctx, permit: &[] };
-    // shortcut: a saved role deleted in Discord since sorts with the roles above Brim, as its
-    // live place is unknown; L9's restore puts it back where Discord has room.
-    crate::roles::desired(&base, draft, &rc)
-        .into_iter()
-        .filter(|n| !n.deleted)
-        .map(|n| {
-            let id = match n.new {
-                true => made
-                    .get(&n.id)
-                    .and_then(|i| i.parse().ok())
-                    .ok_or("a role the push made has no id")?,
-                false => n.img.id,
-            };
-            Ok(RoleImg { id, ..n.img })
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(|mut v| {
-            // Top first: renumber without the gaps of deleted roles.
-            let n = v.len() as i64;
-            for (i, r) in v.iter_mut().enumerate() {
-                r.position = if r.id == saved.guild {
-                    0
-                } else {
-                    n - 1 - i as i64
-                };
-            }
-            v
-        })
-}
-
-/// What a push did to the server layout.
-pub(crate) enum Recorded {
-    /// No layout is saved, or the push changed nothing in it.
-    None,
-    Saved(i32),
-    /// The layout changed while the push ran; the push is not in it.
-    Skipped,
-    /// The layout with the push has a serious problem, so it is not saved as correct.
-    Unsafe(Vec<String>),
-    Failed,
-}
-
-impl Recorded {
-    pub(crate) fn reply(&self) -> Value {
-        match self {
-            Recorded::None => Value::Null,
-            Recorded::Saved(v) => json!({"version": v}),
-            Recorded::Skipped => json!({"skipped": true}),
-            Recorded::Unsafe(t) => json!({"unsafe": t}),
-            Recorded::Failed => json!({"failed": true}),
-        }
-    }
-
-    pub(crate) fn log_text(&self) -> String {
-        match self {
-            Recorded::None => String::new(),
-            Recorded::Saved(v) => format!(", saved as server layout v{v}"),
-            Recorded::Skipped => {
-                ", not saved in the server layout (it changed during the push)".into()
-            }
-            Recorded::Unsafe(t) => format!(
-                ", not saved in the server layout (serious problem: {})",
-                t.join("; ")
-            ),
-            Recorded::Failed => ", the server layout could not be saved".into(),
-        }
-    }
-}
-
-/// The newest layout version, read inside the push lock before the push runs.
-pub(crate) async fn base(st: &AppState, guild: i64) -> sqlx::Result<Option<(i32, Image)>> {
-    Ok(newest(st, guild)
-        .await?
-        .map(|(v, sqlx::types::Json(img), ..)| (v, img)))
-}
-
-/// What a push read before it ran.
-pub(crate) struct Push<'a> {
-    pub w: &'a World,
-    pub l: &'a ops::Live,
-    /// [`base`], or `None` without a saved layout.
-    pub base: Option<(i32, Image)>,
-    /// Draft key -> id of each channel the push made.
-    pub made: &'a HashMap<String, String>,
-}
-
-/// After a push that finished: saves the layout it read first with the pushed draft on top as a
-/// new version, unless another version came in meanwhile or the result has a serious problem.
-pub(crate) async fn after_push(
-    st: &AppState,
-    p: Push<'_>,
-    draft: &Draft,
-    user: i64,
-    note: &str,
-) -> Recorded {
-    let guild = p.w.ctx.guild as i64;
-    let Some((version, saved)) = p.base else {
-        return Recorded::None;
-    };
-    // Ticket and lock channels stay out: the live ones cannot be taken in, and an older layout that
-    // holds a ticket channel drops it.
-    let saved = match temp_channels(&st.db, guild, saved.channels.iter().map(|c| c.id)).await {
-        Ok(t) => without(saved, &t.all),
-        Err(e) => {
-            tracing::warn!("layout: temporary channel read after a push in {guild} failed: {e}");
-            return Recorded::Failed;
-        }
-    };
-    let live = Image {
-        guild: p.w.ctx.guild,
-        roles: p.w.ctx.roles.clone(),
-        channels: p.w.channels.clone(),
-        ..Default::default()
-    };
-    let live = without(live, &p.w.temp.open);
-    let image = match with_draft(&saved, &live, draft, &p.w.ctx, p.made) {
-        Ok(Some(i)) => i,
-        Ok(None) => return Recorded::None,
-        Err(e) => {
-            tracing::warn!("layout: push in {guild}: {e}");
-            return Recorded::Failed;
-        }
-    };
-    // Only a problem the push brings stops it: one the saved layout already has (anti-nuke off,
-    // no quarantine role) is the Overview's, and must not keep every push out of the layout.
-    let c = &p.w.config;
-    let (sa, sb) = (
-        safety_with(p.l, image.settings.as_ref()),
-        safety_with(p.l, saved.settings.as_ref()),
-    );
-    // Made roles renumber the list: Brim's top is read from the image it is checked with.
-    let ctx = &p.w.ctx;
-    let (ba, bb) = (
-        crate::roles::bot_top(&image.roles, ctx, p.l.bot_pos),
-        crate::roles::bot_top(&saved.roles, ctx, p.l.bot_pos),
-    );
-    let after = blocking(st, guild, c, p.l, &sa, ba, &image.roles, &image.channels).await;
-    let before = blocking(st, guild, c, p.l, &sb, bb, &saved.roles, &saved.channels).await;
-    let (after, before) = match (after, before) {
-        (Ok(a), Ok(b)) => (a, b),
-        (Err(e), _) | (_, Err(e)) => {
-            tracing::warn!("layout: check after a push in {guild} failed: {e:?}");
-            return Recorded::Failed;
-        }
-    };
-    let new: Vec<String> = after
-        .into_iter()
-        .filter(|c| !before.iter().any(|b| b.id == c.id))
-        .map(|c| c.title.to_string())
-        .collect();
-    if !new.is_empty() {
-        return Recorded::Unsafe(new);
-    }
-    match record(st, guild, &image, "dashboard push", user, note, version).await {
-        Ok(Some(v)) => Recorded::Saved(v),
-        Ok(None) => Recorded::Skipped,
-        Err(e) => {
-            tracing::warn!("layout: save after a push in {guild} failed: {e}");
-            Recorded::Failed
-        }
-    }
 }
 
 type VersionRow = (
@@ -1019,7 +520,7 @@ async fn rollback(
     require(&st, &s, guild, Level::Owner, true).await?;
     const STALE: ApiError =
         ApiError::Busy("the server layout changed since you looked at it; reload, then roll back");
-    let newest = newest(&st, guild).await?.map(|r| r.0);
+    let newest = newest(&st.db, guild).await?.map(|r| r.0);
     if newest != Some(b.expected_version) {
         return Err(STALE);
     }
@@ -1040,7 +541,7 @@ async fn rollback(
     let (_, config) = store::current(&st.db, guild).await?;
     let l = ops::live(&st, guild, &config).await?;
     let blocking = blocking(
-        &st,
+        &st.db,
         guild,
         &config,
         &l,
@@ -1058,7 +559,7 @@ async fn rollback(
     let image = without(image, &t.all);
     let note = format!("Rolled back to v{version}");
     let Some(new) = record(
-        &st,
+        &st.db,
         guild,
         &image,
         "rollback",
@@ -1079,6 +580,8 @@ async fn rollback(
 mod tests {
     use super::*;
     use brim_antinuke::OverwriteImg;
+    use brim_antinuke::Settings;
+    use brim_core::push::channels::{Ctx, Draft};
 
     fn role(id: u64, name: &str, position: i64) -> RoleImg {
         RoleImg {

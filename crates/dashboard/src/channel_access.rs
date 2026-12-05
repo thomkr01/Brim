@@ -9,16 +9,17 @@ use crate::{
 use brim_antinuke::{
     security::{
         role_overwrite, standard_access as plan, standard_access_check, synced_children, Check,
-        Standard, LOGS_CATEGORY,
+        Standard,
     },
     ChannelImg, OverwriteImg, RoleImg, CATEGORY,
 };
 use reqwest::Method;
 use serde_json::{json, Value};
 
-const VIEW: u64 = 1 << 10;
-const SEND: u64 = 1 << 11;
-const HISTORY: u64 = 1 << 16;
+pub(crate) use brim_core::push::access::{
+    live_staff, staff_access_check, staff_plan, with_allow, HISTORY, SEND, STAFF_ACCESS,
+    STAFF_CATEGORY, STAFF_CHAT_CATEGORY, VIEW,
+};
 const MENTION_EVERYONE: u64 = 1 << 17;
 /// Add Reactions and Embed Links: what nobody gets in the golden channel. Attach Files stays
 /// allowed: a spam bot that posts only a picture must be able to write there to be caught.
@@ -34,14 +35,6 @@ const BOT_CATCH: u64 = 93184;
 
 /// The category for updates and announcements; members read it, staff write.
 pub(crate) const INFORMATION: &str = "Information";
-/// The category Auto Setup keeps the staff-facing channels in: #staff-chat and Staff Voice for
-/// all staff, and the optional admin-chat and owner-chat with their own access (owner decision 2026-11-18).
-const STAFF_CATEGORY: &str = "Staff";
-/// The old name of the staff chat and voice category (11-17 to 11-18): still recognised, and
-/// renamed to [`STAFF_CATEGORY`] while a server has no Staff category.
-const STAFF_CHAT_CATEGORY: &str = "Staff Chat";
-/// Connect and Speak, for Staff Voice.
-const VOICE_TALK: u64 = (1 << 20) | (1 << 21);
 /// Discord's own names for a new server's categories (owner decision 2026-11-17).
 const TEXT_CATEGORY: &str = "Text Channels";
 const VOICE_CATEGORY: &str = "Voice Channels";
@@ -80,22 +73,6 @@ fn alive(ids: &[u64], roles: &[RoleImg]) -> Vec<u64> {
         .filter(|id| roles.iter().any(|r| r.id == *id))
         .collect()
 }
-
-/// The staff roles that need channel access: alive, and without Administrator (those see every
-/// channel already). The Overview row and every fix use this one list.
-pub(crate) fn live_staff(staff: &[u64], roles: &[RoleImg]) -> Vec<u64> {
-    staff
-        .iter()
-        .copied()
-        .filter(|id| {
-            roles
-                .iter()
-                .any(|r| r.id == *id && r.permissions & ADMINISTRATOR == 0)
-        })
-        .collect()
-}
-
-const ADMINISTRATOR: u64 = 1 << 3;
 
 async fn channels(st: &AppState, guild: i64) -> Result<Vec<ChannelImg>, ApiError> {
     let list = st
@@ -178,55 +155,12 @@ async fn put(st: &AppState, channel: u64, o: &OverwriteImg) -> Result<(), ApiErr
     )))
 }
 
-/// The overwrite of `target` on `c` with the `allow` bits added that it neither allows nor
-/// denies yet; None when nothing is missing.
-fn with_allow(c: &ChannelImg, target: u64, allow: u64) -> Option<OverwriteImg> {
-    let o = role_overwrite(c, target);
-    let add = allow & !(o.allow | o.deny);
-    (add != 0).then_some(OverwriteImg {
-        allow: o.allow | add,
-        ..o
-    })
-}
-
 fn role(target: u64, allow: u64, deny: u64) -> Value {
     json!({"id": target.to_string(), "type": 0, "allow": allow.to_string(), "deny": deny.to_string()})
 }
 
 fn bot(st: &AppState, allow: u64) -> Value {
     json!({"id": st.discord.client_id, "type": 1, "allow": allow.to_string()})
-}
-
-/// Each change [`staff_access`] makes, as (channel, overwrite): every staff role gets `allow`
-/// on the bot's Logs (View, History) and Staff (also Send) categories, their synced channels and
-/// the log channels in them. The Admin-only and Owner-only chats keep their own access.
-fn staff_plan(chans: &[ChannelImg], staff: &[u64], logs: &[u64]) -> Vec<(u64, OverwriteImg)> {
-    let mut out = vec![];
-    for (name, allow) in [
-        (LOGS_CATEGORY, VIEW | HISTORY),
-        (STAFF_CATEGORY, VIEW | SEND | HISTORY | VOICE_TALK),
-        (STAFF_CHAT_CATEGORY, VIEW | SEND | HISTORY | VOICE_TALK),
-    ] {
-        for cat in chans
-            .iter()
-            .filter(|c| c.kind == CATEGORY && c.name == name)
-        {
-            let synced = synced_children(chans, cat);
-            let inside = chans.iter().filter(|c| {
-                synced.iter().any(|s| s.id == c.id)
-                    || (c.parent == Some(cat.id) && logs.contains(&c.id))
-            });
-            for c in std::iter::once(cat).chain(inside) {
-                out.extend(
-                    staff
-                        .iter()
-                        .filter_map(|&r| with_allow(c, r, allow))
-                        .map(|o| (c.id, o)),
-                );
-            }
-        }
-    }
-    out
 }
 
 /// Lets every staff role into the Logs and Staff categories (owner decision 2026-11-16: "by default
@@ -370,48 +304,6 @@ pub(crate) async fn staff_lounge(
     }
     Ok(made)
 }
-
-/// The Overview row when a staff role cannot use the Logs or Staff category (or an old Staff Chat one), or a
-/// synced or log channel in it ([`staff_plan`]). Its Fix runs [`staff_access`].
-pub(crate) fn staff_access_check(
-    chans: &[ChannelImg],
-    staff: &[u64],
-    logs: &[u64],
-) -> Option<Check> {
-    let mut ids: Vec<u64> = staff_plan(chans, staff, logs)
-        .into_iter()
-        .map(|(c, _)| c)
-        .collect();
-    ids.dedup();
-    let names: Vec<String> = ids
-        .iter()
-        .filter_map(|id| chans.iter().find(|c| c.id == *id))
-        .map(|c| match c.kind {
-            CATEGORY => format!("category {}", c.name),
-            _ => format!("#{}", c.name),
-        })
-        .collect();
-    (!names.is_empty()).then(|| Check {
-        id: "staff_access".into(),
-        severity: brim_antinuke::security::Severity::Warn,
-        title: "Staff cannot use their channels",
-        detail: format!(
-            "Some staff roles cannot see or use: {}. The fix only adds access for the staff roles.",
-            names.join(", ")
-        ),
-        fix: Some(brim_antinuke::security::Fix {
-            label: "Fix",
-            role_id: None,
-            channel_id: None,
-            setting: Some(STAFF_ACCESS),
-            move_under_bot: false,
-        }),
-        steps: vec![],
-    })
-}
-
-/// Fix setting for [`staff_access_check`].
-pub(crate) const STAFF_ACCESS: &str = "staff_access";
 
 /// The optional chats in the Staff category: "admin-chat" for Admins and up, "owner-chat" for
 /// the Owner role (the server owner and Extra Owners). One that exists is kept as it is.
@@ -1081,6 +973,7 @@ pub(crate) async fn standard_access(st: &AppState, guild: i64, config: &Value) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brim_core::push::access::VOICE_TALK;
 
     fn chan(
         id: u64,

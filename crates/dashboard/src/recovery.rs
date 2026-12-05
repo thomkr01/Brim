@@ -11,7 +11,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use brim_antinuke::{describe, plan, ChannelImg, Image, OverwriteImg, RoleImg};
+use brim_antinuke::{describe, plan, Image};
 use brim_core::{jobs, sections::BackupsCfg};
 use brim_logging::perm_names;
 use reqwest::Method;
@@ -60,7 +60,7 @@ async fn announce(st: &AppState, s: &Sess, guild: i64, what: &str) -> Result<(),
 /// The newest backup is anti-nuke's restore source, so taking one has the delete bar minus 2FA (owner decision 11-16).
 async fn create(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     require(&st, &s, guild, Level::Owner, false).await?;
-    if busy(&st, guild).await? {
+    if busy(&st.db, guild).await? {
         return Err(ApiError::BadRequest(
             "The server is locked or in panic mode, so a backup now would save that state. End it first."
                 .into(),
@@ -122,59 +122,7 @@ async fn detail(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i6
     })))
 }
 
-fn num<T: std::str::FromStr + Default>(v: &Value) -> T {
-    v.as_str().and_then(|s| s.parse().ok()).unwrap_or_default()
-}
-
-/// Roles and channels as Discord's REST API returns them, in the shape backups use.
-pub(crate) fn live_image(guild: i64, roles: &Value, channels: &Value) -> Image {
-    let items = |v: &Value| v.as_array().cloned().unwrap_or_default();
-    let mut img = Image {
-        guild: guild as u64,
-        name: String::new(),
-        settings: None,
-        webhooks: None,
-        roles: items(roles)
-            .iter()
-            .map(|r| RoleImg {
-                id: num(&r["id"]),
-                name: r["name"].as_str().unwrap_or("").into(),
-                color: r["color"].as_u64().unwrap_or(0) as u32,
-                permissions: num(&r["permissions"]),
-                position: r["position"].as_i64().unwrap_or(0),
-                hoist: r["hoist"].as_bool().unwrap_or(false),
-                mentionable: r["mentionable"].as_bool().unwrap_or(false),
-                managed: r["managed"].as_bool().unwrap_or(false),
-            })
-            .collect(),
-        channels: items(channels)
-            .iter()
-            .map(|c| ChannelImg {
-                id: num(&c["id"]),
-                name: c["name"].as_str().unwrap_or("").into(),
-                kind: c["type"].as_u64().unwrap_or(0) as u8,
-                parent: c["parent_id"].as_str().and_then(|p| p.parse().ok()),
-                position: c["position"].as_i64().unwrap_or(0),
-                topic: c["topic"].as_str().map(String::from),
-                nsfw: c["nsfw"].as_bool().unwrap_or(false),
-                overwrites: items(&c["permission_overwrites"])
-                    .iter()
-                    .map(|o| OverwriteImg {
-                        target: num(&o["id"]),
-                        is_role: o["type"].as_u64() == Some(0),
-                        allow: num(&o["allow"]),
-                        deny: num(&o["deny"]),
-                    })
-                    .collect(),
-            })
-            .collect(),
-    };
-    let rank = brim_core::roles::ranks(img.roles.iter().map(|r| (r.id, r.position)), guild as u64);
-    for r in &mut img.roles {
-        r.position = rank[&r.id];
-    }
-    img
-}
+pub(crate) use brim_core::push::live::{busy, live_image, no_backup_now};
 
 async fn preview(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i64, i64)>) -> Res {
     require(&st, &s, guild, Level::Editor, false).await?;
@@ -198,7 +146,7 @@ async fn load(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i64,
     // Owner level as `t!backups load`; the bot refuses it again during a lock or panic.
     require(&st, &s, guild, Level::Owner, true).await?;
     owned_image(&st, guild, id).await?;
-    if busy(&st, guild).await? {
+    if busy(&st.db, guild).await? {
         return Err(ApiError::BadRequest(
             "The server is locked or in panic mode. End it before loading a backup.".into(),
         ));
@@ -222,33 +170,10 @@ pub(crate) fn backup_named(b: Option<i64>) -> String {
     )
 }
 
-/// Locked, in panic mode, or a nuke revert running (its guard job): that state must not become
-/// the newest backup, which anti-nuke restores from. As the bot's `backup::save` refuses.
-pub(crate) async fn no_backup_now(st: &AppState, guild: i64) -> Result<bool, ApiError> {
-    let nuke: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind IN ('nuke_revert', 'panic_start'))",
-    )
-    .bind(guild)
-    .fetch_one(&st.db)
-    .await?;
-    Ok(nuke || busy(st, guild).await?)
-}
-
-/// A lock or panic mode is on: loading or deleting a backup waits until it ends.
-async fn busy(st: &AppState, guild: i64) -> Result<bool, ApiError> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM lock_snapshots WHERE guild_id = $1 AND state <> 'unlocking') \
-         OR EXISTS(SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'panic_end')",
-    )
-    .bind(guild)
-    .fetch_one(&st.db)
-    .await?)
-}
-
 /// Ten deletes clear anti-nuke's restore source, so the bar of `t!backups clear` (S-h3 2).
 async fn delete(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i64, i64)>) -> Res {
     require(&st, &s, guild, Level::Owner, true).await?;
-    if busy(&st, guild).await? {
+    if busy(&st.db, guild).await? {
         return Err(ApiError::BadRequest(
             "The server is locked or in panic mode. End it before deleting a backup.".into(),
         ));
@@ -308,6 +233,7 @@ async fn panic_end(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brim_antinuke::OverwriteImg;
 
     /// S-h3 2: a dashboard delete has the bar of a clear: Owner, 2FA, and no lock or panic.
     #[tokio::test]

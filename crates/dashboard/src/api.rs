@@ -1312,7 +1312,7 @@ pub async fn purge(
             .bind(guild)
             .fetch_one(&st.db)
             .await?;
-    if held || locked || crate::recovery::no_backup_now(&st, guild).await? {
+    if held || locked || crate::recovery::no_backup_now(&st.db, guild).await? {
         return Err(ApiError::BadRequest(
             "a lock, panic mode, anti-nuke revert or quarantine is running, and the purge would delete what it gives back: end it, release the quarantined members, then try again".into(),
         ));

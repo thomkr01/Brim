@@ -28,7 +28,7 @@ A live nuke test got 403 because Brim's role was tied with the attacker's. A rol
 
 **Tied role positions were compared as equal.**
 On a server whose roles were never reordered, every role sits at position 1. Discord breaks the tie by id, with the older role ranking higher, but Brim compared only the numbers. So `/kick` and `/ban` refused any target with a role, anti-nuke would not strip Admins from a nuker, lockdown and `tshoot lockdown` skipped every role, the security score read them all as level with the bot, and Auto Setup never moved the quarantine role. `security.rs` already ranked ties by id, but other code called it with raw positions.
-*Avoid:* rank roles once where they are read from Discord: `hierarchy::ranked` in the bot, `ops::roles_of` and `recovery::live_image` in the dashboard, all built on `brim_core::roles::ranks`. Every role list that is compared or written back goes through one of them. Never compare `Role::position` straight from Discord.
+*Avoid:* rank roles once where they are read from Discord: `hierarchy::ranked` in the bot, `ops::roles_of` in the dashboard and `brim_core::push::live::live_image`, all built on `brim_core::roles::ranks`. Every role list that is compared or written back goes through one of them. Never compare `Role::position` straight from Discord.
 
 **Member edits share one rate-limit bucket.**
 Nick changes, role adds, timeouts and kicks all use Discord's member bucket, so a burst of automatic renames or role restores slows the punishments of a raid.

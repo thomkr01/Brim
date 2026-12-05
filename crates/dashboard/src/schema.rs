@@ -1924,6 +1924,14 @@ pub fn ids(section: &str, v: &Value) -> (Vec<String>, Vec<String>) {
 
 #[cfg(test)]
 mod tests {
+    /// Channel Setup names the section that uses a channel or role by its page title.
+    #[test]
+    fn a_section_is_named_by_its_page_title() {
+        let title = |k| crate::channels::section_title(k);
+        assert_eq!(title("logging").as_deref(), Some("Logging"));
+        assert_eq!(title("no_such_section"), None);
+    }
+
     #[test]
     fn every_toggle_has_a_help_line() {
         for s in super::schema() {

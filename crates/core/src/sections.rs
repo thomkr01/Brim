@@ -703,6 +703,23 @@ impl Default for TicketPanel {
 }
 
 /// Most ticket types: one Discord select menu.
+/// The ticket category and every panel's own category: ticket channels live in these.
+/// It reads the raw config, so a panel that does not parse still keeps its category covered.
+pub fn ticket_categories(config: &Value) -> Vec<&str> {
+    let t = &config["tickets"];
+    std::iter::once(&t["category"])
+        .chain(
+            t["panels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| &p["category"]),
+        )
+        .filter_map(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 pub const MAX_TICKET_TYPES: usize = 25;
 
 /// Ticket snippets per server at most (the same as other per-server lists of 100).

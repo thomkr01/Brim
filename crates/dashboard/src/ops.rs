@@ -12,10 +12,9 @@ use axum::{
 use brim_antinuke::{
     security::{
         checks, expression_targets, log_overwrites, move_under_bot, overwrite_targets, setting_fix,
-        strip_targets, stripped, stripped_overwrite, synced_children, Check, Fix, GuildSafety,
-        Setup, Severity, CATCH_CHANNEL, EVERYONE_TO_MAIN, EXPRESSIONS, EXPRESSION_PERMS,
-        LOG_FALLBACK, MEMBER_ROLE, MODULES, MOD_LOG, PRIVATE, QUARANTINE_CHANNELS, QUARANTINE_ROLE,
-        STANDARD_ACCESS,
+        strip_targets, stripped, stripped_overwrite, synced_children, Check, Fix, Severity,
+        CATCH_CHANNEL, EVERYONE_TO_MAIN, EXPRESSIONS, EXPRESSION_PERMS, LOG_FALLBACK, MEMBER_ROLE,
+        MODULES, MOD_LOG, PRIVATE, QUARANTINE_CHANNELS, QUARANTINE_ROLE, STANDARD_ACCESS,
     },
     Inverse, RoleImg,
 };
@@ -132,28 +131,7 @@ async fn roles_and_mine(st: &AppState, guild: i64) -> Result<(Vec<Role>, Vec<Str
     Ok((roles, mine))
 }
 
-/// What the security score reads from Discord, fetched once for the check and its fixes.
-pub(crate) struct Live {
-    pub safety: GuildSafety,
-    pub setup: Setup,
-    pub bot_pos: i64,
-    pub image: brim_antinuke::Image,
-    /// Raw role and channel JSON, kept for the backup a fix takes first.
-    pub roles: Value,
-    pub channels: Value,
-    /// Raw guild JSON (`GET /guilds/{id}`), for the server settings of a saved layout.
-    pub guild: Value,
-}
-
-/// What one `live` reads from Discord: the guild, its roles and channels, and the bot's own role ids.
-#[derive(Clone)]
-pub(crate) struct Reads {
-    g: Value,
-    roles: Value,
-    channels: Value,
-    me: String,
-    mine: Vec<String>,
-}
+pub(crate) use brim_core::push::live::{live_from, log_channel_ids, overwrite_body, Live, Reads};
 
 async fn read(st: &AppState, guild: i64) -> Result<Reads, ApiError> {
     let get = |path: String| async move { st.discord.call(Method::GET, &path, None).await };
@@ -225,110 +203,18 @@ pub(crate) async fn live_edit(st: &AppState, guild: i64, config: &Value) -> Resu
         }
         None => read_stored(st, guild).await?,
     };
-    live_from(st, guild, config, r).await
+    Ok(live_from(&st.db, guild, config, r).await?)
 }
 
 /// [`live`] for the Channel Setup page load: the read is kept for the edits that follow.
 pub(crate) async fn live_keep(st: &AppState, guild: i64, config: &Value) -> Result<Live, ApiError> {
     let r = read_stored(st, guild).await?;
-    live_from(st, guild, config, r).await
+    Ok(live_from(&st.db, guild, config, r).await?)
 }
 
 pub(crate) async fn live(st: &AppState, guild: i64, config: &Value) -> Result<Live, ApiError> {
     let r = read(st, guild).await?;
-    live_from(st, guild, config, r).await
-}
-
-async fn live_from(
-    st: &AppState,
-    guild: i64,
-    config: &Value,
-    Reads {
-        g,
-        roles,
-        channels,
-        me,
-        mine,
-    }: Reads,
-) -> Result<Live, ApiError> {
-    let image = crate::recovery::live_image(guild, &roles, &channels);
-    let bot_pos = image
-        .roles
-        .iter()
-        .filter(|r| mine.contains(&r.id.to_string()))
-        .map(|r| r.position)
-        .max()
-        .unwrap_or(0);
-    let extra: Vec<i64> =
-        sqlx::query_scalar("select user_id from extra_owners where guild_id = $1")
-            .bind(guild)
-            .fetch_all(&st.db)
-            .await?;
-    let id = |v: &Value| v.as_str().and_then(|x| x.parse::<u64>().ok());
-    let n = |k: &str| g[k].as_u64().unwrap_or(0) as u8;
-    Ok(Live {
-        safety: GuildSafety {
-            id: guild as u64,
-            mfa: n("mfa_level"),
-            verification: n("verification_level"),
-            content_filter: n("explicit_content_filter"),
-            notifications: n("default_message_notifications"),
-        },
-        setup: Setup {
-            quarantine_role: id(&config["antinuke"]["quarantine_role"]),
-            log_fallback: config["logging"]["fallback"]
-                .as_str()
-                .is_some_and(|f| !f.is_empty()),
-            unwhitelisted_staff: brim_core::permits::unwhitelisted_staff(&st.db, guild).await?,
-            bot_roles: mine.iter().filter_map(|r| r.parse().ok()).collect(),
-            mod_log: config["logging"]["routes"]["mod_command"].is_string(),
-            // Every module defaults to off, so a missing switch reads as off.
-            modules: MODULES
-                // A part is off while its module is off (`modules`, a missing switch is on).
-                .map(|(name, k, _)| {
-                    let module = brim_core::sections::module_of(k)
-                        .is_none_or(|m| config["modules"][m] != false);
-                    (name, config[k]["enabled"] == true && module)
-                })
-                .to_vec(),
-            main_roles: config["lockdown"]["main_roles"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(id)
-                .collect(),
-            mod_roles: brim_core::permits::mod_roles(&st.db, guild)
-                .await?
-                .into_iter()
-                .map(|r| r as u64)
-                .collect(),
-            trusted: extra
-                .into_iter()
-                .map(|u| u as u64)
-                .chain(id(&g["owner_id"]))
-                .chain(me.parse().ok())
-                .collect(),
-            log_channels: log_channel_ids(config),
-            bot: me.parse().unwrap_or_default(),
-            verification_channel: id(&config["verification"]["channel"]),
-            verification_roles: config["verification"]["roles"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(id)
-                .collect(),
-            staff_roles: brim_core::permits::all_staff_roles(&st.db, guild)
-                .await?
-                .into_iter()
-                .map(|r| r as u64)
-                .collect(),
-        },
-        bot_pos,
-        image,
-        roles,
-        channels,
-        guild: g,
-    })
+    Ok(live_from(&st.db, guild, config, r).await?)
 }
 
 async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
@@ -485,19 +371,6 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
         }
     }
     Ok(Json(json!({"rows": rows, "setup_done": setup_done})))
-}
-
-/// Every channel a log goes to: the log routes, appeals and the ticket log.
-pub(crate) fn log_channel_ids(config: &Value) -> Vec<u64> {
-    let id = |v: &Value| v.as_str().and_then(|x| x.parse::<u64>().ok());
-    serde_json::from_value::<brim_logging::LogConfig>(config["logging"].clone())
-        .unwrap_or_default()
-        .channels()
-        .iter()
-        .map(|c| c.get())
-        .chain(id(&config["appeals"]["channel"]))
-        .chain(id(&config["tickets"]["log_channel"]))
-        .collect()
 }
 
 /// Pages of 1000 members [`members_without`] reads at most.
@@ -1444,7 +1317,7 @@ async fn fix(
 /// A backup of the live roles and channels, so Backups can put a fix's changes back. None while
 /// the server is locked or in panic mode: that state must not become the newest backup.
 pub(crate) async fn backup(st: &AppState, guild: i64, l: &Live) -> Result<Option<i64>, ApiError> {
-    if crate::recovery::no_backup_now(st, guild).await? {
+    if crate::recovery::no_backup_now(&st.db, guild).await? {
         return Ok(None);
     }
     Ok(Some(
@@ -1768,11 +1641,6 @@ async fn setup_fix(
             done(json!({"ok": true, "version": version}))
         }
     }
-}
-
-/// The body of Discord's edit-channel-permissions call.
-pub(crate) fn overwrite_body(o: &brim_antinuke::OverwriteImg) -> Value {
-    json!({"type": if o.is_role { 0 } else { 1 }, "allow": o.allow.to_string(), "deny": o.deny.to_string()})
 }
 
 /// Hides a public log channel (@everyone and the main roles lose View Channel, the bot keeps
