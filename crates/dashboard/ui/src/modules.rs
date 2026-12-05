@@ -263,6 +263,8 @@ pub fn blurb(p: &str) -> &'static str {
         "feeds" => "New YouTube videos and RSS posts, posted in your channels.",
         "giveaways" => "Members press Enter to join; Brim draws the winners at the end time.",
         "forms" => "Forms members answer on a website, in a pop-up or in DMs, and the answers.",
+        "reaction_roles" => "Members press a button, menu or reaction on a post to get or lose a role.",
+        "voice" => "Members join a channel to get their own voice channel with a control panel. Brim removes it when it is empty.",
         "permits" => "Who may do what with Brim.",
         "backups" => "Backups of your server, by hand or on a schedule.",
         "logging/brim" => "The channel for Brim's logs and mod logs, and what to ignore.",
