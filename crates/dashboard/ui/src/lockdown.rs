@@ -11,7 +11,7 @@ fn s(v: &Value) -> String {
 /// The check's role and member mentions (`<@&id>`, `<@id>`) as names, members from `dc["members"]`;
 /// a role missing from `dc` says so, a member missing keeps its id.
 /// The server names the channels itself, as Discord shows them.
-fn named(text: &str, dc: &Value) -> String {
+pub(crate) fn named(text: &str, dc: &Value) -> String {
     let find = |key: &str, id: &str| {
         crate::form::items(dc, key)
             .into_iter()
@@ -44,10 +44,12 @@ fn named(text: &str, dc: &Value) -> String {
 }
 
 /// The member ids the check's lines mention (`<@id>`), once each.
-fn members_in(problems: &Value) -> Vec<String> {
+/// The member ids the lines mention (`<@id>`), in their title, text or detail.
+pub(crate) fn members_in(problems: &Value) -> Vec<String> {
     let mut ids: Vec<String> = vec![];
-    for p in problems.as_array().into_iter().flatten() {
-        for part in s(&p["text"]).split("<@").skip(1) {
+    let all = problems.as_array().into_iter().flatten();
+    for t in all.flat_map(|p| ["title", "text", "detail"].map(|k| s(&p[k]))) {
+        for part in t.split("<@").skip(1) {
             let id: String = part.chars().take_while(char::is_ascii_digit).collect();
             if !id.is_empty() && part[id.len()..].starts_with('>') && !ids.contains(&id) {
                 ids.push(id);
@@ -57,9 +59,10 @@ fn members_in(problems: &Value) -> Vec<String> {
     ids
 }
 
-/// A check line that Fix issues can correct.
+/// A check line that Fix issues corrects: one that waits for its own press (`own`) is fixed from
+/// its Overview row.
 fn has_fix(p: &Value) -> bool {
-    p["fixes"].as_array().is_some_and(|f| !f.is_empty())
+    p["fixes"].as_array().is_some_and(|f| !f.is_empty()) && p["own"] != true
 }
 
 fn later(ms: i32, f: impl Fn() + 'static) {
@@ -295,6 +298,7 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
                 .map(|p| s(&p["id"]))
                 .collect()
         });
+        let n = shown.len();
         let body = json!({"shown": shown});
         run_act(
             guard(busy, async move {
@@ -307,7 +311,14 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
             }),
             msg,
             need,
-            move |_| check(),
+            move |_| {
+                // The same words as Overview's Fix all.
+                msg.done(match n {
+                    1 => "Done. 1 issue has been fixed.".to_string(),
+                    n => format!("Done. {n} issues have been fixed."),
+                });
+                check()
+            },
         )
     };
     view! {
@@ -315,7 +326,7 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
             <div class="row"><h2>"Compatibility check"</h2>
                 <Show when=move || problems.get().is_some_and(|p| !p.is_empty())><span class="chip">{move || format!("{} ISSUES", problems.get().map_or(0, |p| p.len()))}</span></Show>
                 <Show when=move || problems.get().is_some_and(|p| p.iter().any(has_fix))><button on:click=move |_| fix() disabled=move || busy.get()>{busy_label(move || busy.get(), "Fix issues")}</button></Show></div>
-            <p class="muted">"Checks that a lockdown stops every member. Staff roles keep writing during a lock, so they are not listed. Fix issues takes the permissions away from @everyone and the main roles, and from other roles that have them in every channel. Another role or a member allowed in one channel is only listed."</p>
+            <p class="muted">"Checks that a lockdown stops every member. Staff roles keep writing during a lock, so they are not listed. Fix issues takes the permissions away from @everyone and the main roles, and from other roles that have them in every channel. Another role or a member allowed in one channel has its own Fix on Overview."</p>
             <Show when=move || problems.get().is_some_and(|p| p.is_empty())><p class="ok">"No issues found."</p></Show>
             <Show when=move || problems.get().is_some_and(|p| !p.is_empty())>
             <ul class="checks warn vlist">{move || problems.get().unwrap_or_default().into_iter().map(|p| {

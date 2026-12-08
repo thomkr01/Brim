@@ -534,9 +534,7 @@ fn action(r: &Value) -> String {
             "Give members who verify your main roles".into()
         }
         (Some("member_role"), _) => "Create a Member role and make it the main role".into(),
-        (Some("lockdown_check"), _) => {
-            "Take writing away from the main roles and other roles that get around a lock".into()
-        }
+        (Some("lockdown_check"), _) => format!("Fix: {title}"),
         (Some("staff_access"), _) => {
             "Let every staff role into the Logs and Staff categories".into()
         }
@@ -606,23 +604,53 @@ fn confirm_text(r: &Value, detail: &str) -> String {
             let m: Vec<String> = r["changes"].as_array().into_iter().flatten().map(|c| format!("- {}", s(c))).collect();
             format!("{detail}\n{}", m.join("\n"))
         }
-        _ => detail.to_string(),
+        // A fix that says what it changes (the lock check rows).
+        _ => match r["fix"]["does"].as_str() {
+            Some(d) => format!("{detail} {d}"),
+            None => detail.to_string(),
+        },
     }
 }
 
 #[component]
 pub fn Score(guild: String) -> impl IntoView {
-    let rows = RwSignal::new(Vec::<Value>::new());
+    let raw = RwSignal::new(Vec::<Value>::new());
+    // The first score has come: until then the ring shows the loading mark, never an empty 0%.
+    let loaded = RwSignal::new(false);
+    // The score came from Brim's last read, because Discord held a new one back: ask once more.
+    let stale = RwSignal::new(false);
+    let asked_again = StoredValue::new(false);
     let (msg, need) = (Msg::default(), step_up());
     let guilds = expect_context::<ReadSignal<Vec<Value>>>();
     let access = expect_context::<Access>();
-    let members = RwSignal::new(Value::Null);
+    // The server's channels and roles, and the members the lock check rows name.
+    let dc = RwSignal::new(Value::Null);
     let all = RwSignal::new(None::<Value>);
     let g = guild.clone();
     spawn_local(async move {
         if let Ok(d) = api("GET", &format!("/api/guilds/{g}/discord"), None).await {
-            members.set(d["members"].clone())
+            dc.update(|v| {
+                let found = v["members"].take();
+                *v = d;
+                v["found"] = found;
+            })
         }
+    });
+    // The lock check rows mention roles and members as the Lockdown page shows them: by name.
+    let rows = Memo::new(move |_| {
+        let mut d = dc.get();
+        d["members"] = d["found"].take();
+        raw.get()
+            .into_iter()
+            .map(|mut r| {
+                if s(&r["id"]).starts_with("lockdown_") {
+                    for k in ["title", "detail"] {
+                        r[k] = json!(crate::lockdown::named(&s(&r[k]), &d));
+                    }
+                }
+                r
+            })
+            .collect::<Vec<Value>>()
     });
     let setup_done = RwSignal::new(true);
     // The row whose fix runs ("*" for Fix all); every fix button waits for it.
@@ -634,7 +662,23 @@ pub fn Score(guild: String) -> impl IntoView {
         match api("GET", &format!("/api/guilds/{g}/score"), None).await {
             Ok(v) => {
                 setup_done.set(v["setup_done"] != false);
-                rows.set(v["rows"].as_array().cloned().unwrap_or_default())
+                let list = v["rows"].as_array().cloned().unwrap_or_default();
+                // Members a lock check row names, by the member lookup the pickers use (25 a call).
+                let ids = crate::lockdown::members_in(&json!(list));
+                let mut found = vec![];
+                for ids in ids.chunks(25) {
+                    let url = format!("/api/guilds/{g}/members?ids={}", ids.join(","));
+                    if let Ok(m) = api("GET", &url, None).await {
+                        found.extend(m.as_array().cloned().unwrap_or_default());
+                    }
+                }
+                dc.update(|d| d["found"] = json!(found));
+                raw.set(list);
+                loaded.set(true);
+                if v["fresh"] == false && !asked_again.get_value() {
+                    asked_again.set_value(true);
+                    stale.set(true);
+                }
             }
             Err(e) => msg.err(e),
         }
@@ -685,6 +729,8 @@ pub fn Score(guild: String) -> impl IntoView {
                 ]
                 .contains(&x["fix"]["setting"].as_str().unwrap_or_default())
             })
+            // A lock check line set on purpose maybe (another role or one member): its own Fix only.
+            .filter(|x| x["fix"]["own"] != true)
             // Taking a role from its members, or deleting it, is the owner's choice: not in Fix all.
             .filter(|x| {
                 let f = x["fix"]["setting"].as_str().unwrap_or_default();
@@ -814,6 +860,19 @@ pub fn Score(guild: String) -> impl IntoView {
     // land after another switch's save and show that switch in its old state.
     let gs = guild.clone();
     let refresh = Callback::new(move |_| spawn_local(score(gs.clone())));
+    Effect::new(move |_| {
+        if stale.get() {
+            set_timeout(
+                move || {
+                    if !stale.is_disposed() && stale.get_untracked() {
+                        stale.set(false);
+                        refresh.run(());
+                    }
+                },
+                std::time::Duration::from_secs(5),
+            );
+        }
+    });
     // The module cards use the sidebar's config, so the checks follow their switches too.
     let side = expect_context::<modules::Cfg>().0;
     Effect::new(move |first: Option<()>| {
@@ -877,7 +936,6 @@ pub fn Score(guild: String) -> impl IntoView {
             _ if r["page"].is_string() => to(&s(&r["page"]), r["page_label"].as_str().unwrap_or("Open page")),
             "whitelist" => to("permits", "Open Permits"),
             "channel_setup_draft" => to("channel_setup", "Open Channel Setup"),
-            "lockdown_check" => to("lockdown_settings", "Open Lockdown"),
             i if i.starts_with("message_webhook_gone_") => to(&format!("embeds/{}", &i["message_webhook_gone_".len()..]), "Open message"),
             i if i.starts_with("message_dead_button_") => to(&format!("embeds/{}", &i["message_dead_button_".len()..]), "Open message"),
             i if i.starts_with("feed_broken_") => to("feeds", "Open Webhooks"),
@@ -916,9 +974,9 @@ pub fn Score(guild: String) -> impl IntoView {
                 <Stat label="Server Name" value=s(&x["name"]) />
                 <Stat label="Server ID" value=s(&x["id"]) />
                 })}
-            {move || (!members.get().is_null()).then(|| view! { <Stat label="Members" value=s(&members.get()) copy=false /> })}
+            {move || dc.with(|d| d["members"].clone()).as_u64().map(|n| view! { <Stat label="Members" value=n.to_string() copy=false /> })}
         </div>
-        <div class="card"><div class="row"><h2>"Security score"</h2><Ring pct small=true /></div>
+        <div class="card"><div class="row"><h2>"Security score"</h2>{move || if loaded.get() { view! { <Ring pct small=true /> }.into_any() } else { view! { <span class="loading"><Working /></span> }.into_any() }}</div>
         {move || if !setup_done.get() {
             view! { <div class="note setup-first"><b>"Run the setup wizard first"</b><span class="muted">"Most fixes here build on the roles and log channels the wizard sets up."</span><a class="btn go" href=format!("#/{g3}/wizard")>"Open the wizard"</a></div> }.into_any()
         } else {

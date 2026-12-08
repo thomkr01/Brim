@@ -545,8 +545,18 @@ pub(crate) fn overview_check(
             row["page"] = json!("lockdown_settings");
             row["page_label"] = json!("Open Lockdown");
             if row["fix"].is_object() {
+                // What Fix changes, for its question.
+                let does = match p.id.split('_').next() {
+                    Some("intended") => "Fix lets them write there again.",
+                    Some("main") => "Fix gives the role View Channel and Send Messages.",
+                    Some("admin") => "Fix takes Administrator away from the role.",
+                    Some("bypass") => "Fix takes these permissions away from the role.",
+                    _ if p.own => "Fix takes these permissions away from them in that channel.",
+                    _ => "Fix takes these permissions away in that channel. Members still write by their role, which a lock takes.",
+                };
                 row["fix"]["shown"] = json!(p.id);
                 row["fix"]["own"] = json!(p.own);
+                row["fix"]["does"] = json!(does);
             }
             row
         })
