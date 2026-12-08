@@ -302,7 +302,13 @@ pub fn parse(body: &[u8], base: &str) -> Result<Feed, String> {
     let mut entries = f.entries;
     // Newest first, items without a date after them; a feed without dates keeps its own order
     // (most list the newest first). The sort is stable.
-    entries.sort_by_key(|e| std::cmp::Reverse(e.published.or(e.updated)));
+    entries.sort_by(|a, b| {
+        let (da, db) = (
+            a.published.as_ref().or(a.updated.as_ref()),
+            b.published.as_ref().or(b.updated.as_ref()),
+        );
+        db.cmp(&da)
+    });
     // Only the newest 100: a 2 MB feed can list tens of thousands, and each one is remembered.
     entries.truncate(MAX_ITEMS);
     let items = entries
