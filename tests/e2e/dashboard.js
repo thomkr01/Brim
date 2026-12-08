@@ -328,7 +328,7 @@ fs.mkdirSync(out, { recursive: true });
   await goneRow.waitFor({ timeout: 8000 }).catch(() => failed.push('embeds: Overview has no deleted-webhook warning'));
   if (!(await goneRow.count()) || !(await goneRow.innerText()).includes('Send again here')) failed.push('embeds: deleted-webhook warning does not say how to resend');
   await page.screenshot({ path: `${out}/overview_webhook_gone.png` });
-  await goneRow.locator('a:text-is("Open page")').click().catch(() => failed.push('embeds: deleted-webhook warning has no link'));
+  await goneRow.locator('button:text-is("Open message")').click().catch(() => failed.push('embeds: deleted-webhook warning has no link'));
   await page.waitForSelector('.sentlog button:text-is("Send again here")', { timeout: 8000 }).catch(() => failed.push('embeds: link does not open the Sent log with Send again here'));
   await page.screenshot({ path: `${out}/embed_send_again.png` });
   if (!(await page.locator('.sentlog li', { hasText: 'can no longer be edited' }).locator('button:text-is("Edit message")').isDisabled())) failed.push('embeds: Edit message stays on for a copy whose webhook is gone');
