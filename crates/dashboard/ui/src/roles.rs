@@ -205,13 +205,13 @@ where
                 }>
                 {if at.is_some() { view! { <Grip sorter /> }.into_any() } else { view! { <span class="h">{icon("lock")}</span> }.into_any() }}
                 <span class="rdot" style=dot(r["color"].as_u64().unwrap_or(0)) aria-hidden="true"></span>
-                <span class="nm">{name}</span>
+                <span class="nmw"><span class="nm">{name}</span>
                 // A row the running push sends shows "Pushing" in place of "New", so the name keeps its room.
                 {let (k, new) = (id.clone(), r["new"] == true); move || match data.with(|d| crate::pushbar::sending(&d["push"], "roles", &k)) {
                     true => Some(view! { <span class="chip">"Pushing"</span> }.into_any()),
                     false => new.then(|| view! { <span class="chip blue">"New"</span> }.into_any()),
                 }}
-                {locked.map(|t| view! { <Tip icon="lock" text=t /> })}
+                {locked.map(|t| view! { <Tip icon="lock" text=t /> })}</span>
                 <span class="sp"></span>
                 {r["tag"].as_str().map(|t| view! { <span class="mini">{t.to_string()}</span> })}
             </div>
