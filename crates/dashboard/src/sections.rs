@@ -1373,10 +1373,17 @@ async fn tickets_setup(
     if cur != b.expected_version {
         return Err(ApiError::Conflict(cur));
     }
-    let log = ticket_channels(&st, guild, &mut config).await?;
-    let mut tx = st.db.begin().await?;
-    let version = store::commit(&mut tx, guild, b.expected_version, &config, s.user_id).await?;
-    tx.commit().await?;
+    let held = hold(&st, guild, cur, false, true).await?;
+    let saved = async {
+        let log = ticket_channels(&st, guild, &mut config).await?;
+        let mut tx = st.db.begin().await?;
+        let version = store::commit(&mut tx, guild, cur, &config, s.user_id).await?;
+        tx.commit().await?;
+        Ok::<_, ApiError>((version, log))
+    }
+    .await;
+    held.done().await;
+    let (version, log) = saved?;
     api::log_by(&st, &s, guild, &config, Some(version), "set up tickets").await;
     Ok(Json(json!({"version": version, "channel": log})))
 }
@@ -1500,6 +1507,164 @@ pub(crate) async fn voice_channels(
     config["voice"]["creators"] = json!([{"channel": channel}]);
     config["voice"]["made"] = json!(true);
     Ok(())
+}
+
+/// The locks of [`module_channels`], held until the config is saved. `done` ends them: a dropped
+/// transaction keeps its advisory locks until its ROLLBACK runs later (PITFALLS database.md).
+pub(crate) struct Held(Option<sqlx::Transaction<'static, sqlx::Postgres>>);
+
+impl Held {
+    /// Ends the locks when `r` failed; else gives them back to hold until the commit.
+    async fn or_done(self, r: Result<(), ApiError>) -> Result<Held, ApiError> {
+        match r {
+            Ok(()) => Ok(self),
+            Err(e) => {
+                self.done().await;
+                Err(e)
+            }
+        }
+    }
+
+    pub(crate) async fn done(self) {
+        if let Some(tx) = self.0 {
+            if let Err(e) = tx.rollback().await {
+                tracing::warn!("module channel lock release failed: {e}");
+            }
+        }
+    }
+}
+
+/// Why Brim makes or removes no channels now: protection goes first (owner decision 2026-12-05).
+/// A lockdown, panic mode or an anti-nuke case (`embeds::emergency`), a join raid in the last 10
+/// minutes, or a protection job that waits (backup load, lock, panic, nuke revert).
+pub(crate) async fn protecting(
+    st: &AppState,
+    guild: i64,
+) -> Result<Option<&'static str>, ApiError> {
+    if let Some(why) = crate::embeds::emergency(st, guild).await? {
+        return Ok(Some(why));
+    }
+    let (raid, jobs): (bool, bool) = sqlx::query_as(
+        "select exists(select 1 from raid_log where guild_id = $1 and created_at > now() - interval '10 minutes'),
+                exists(select 1 from scheduled_jobs where guild_id = $1 and kind = any($2))",
+    )
+    .bind(guild)
+    .bind(&["backup_load", "lock", "panic_start", "nuke_revert"][..])
+    .fetch_one(&st.db)
+    .await?;
+    Ok(if raid {
+        Some("a raid is on")
+    } else if jobs {
+        Some("protection work is running")
+    } else {
+        None
+    })
+}
+
+fn protected(why: &str) -> ApiError {
+    ApiError::BadRequest(format!(
+        "Brim is protecting the server ({why}), so it makes or removes no channels now. Try again when it ends."
+    ))
+}
+
+/// The channels a part needs when it goes on, made by the one code of a section save and a
+/// settings import: Tickets (category and #ticket-logs) and Temporary voice (Voice category and one
+/// create channel). Turning Temporary voice off removes what Brim made. `stored` is the saved
+/// config at `expected`, `config` the one to save. Refused while Brim protects the server. Holds
+/// the Channel Setup draft lock shared (a running push pauses) and one setup lock per part, so a
+/// second tab makes no second set; the caller ends them with [`Held::done`] after its commit.
+pub(crate) async fn module_channels(
+    st: &AppState,
+    guild: i64,
+    expected: i32,
+    stored: &Value,
+    config: &mut Value,
+) -> Result<Held, ApiError> {
+    let unset = |v: &Value| v.as_str().is_none_or(str::is_empty);
+    let changed = |c: &Value, k: &str| c[k] != stored[k];
+    let t = &config["tickets"];
+    let tickets = changed(config, "tickets")
+        && t["enabled"] == true
+        && (unset(&t["category"]) || unset(&t["log_channel"]));
+    let v = &config["voice"];
+    let on = v["enabled"] == true;
+    let voice =
+        changed(config, "voice") && on && v["creators"].as_array().is_none_or(Vec::is_empty);
+    let off = stored["voice"]["enabled"] == true && !on;
+    let cleanup = off && stored["voice"]["made"] == true;
+    if !(tickets || voice || cleanup) {
+        return Ok(Held(None));
+    }
+    let held = hold(st, guild, expected, voice || cleanup, tickets).await?;
+    let made = async {
+        if off {
+            voice_cleanup(st, guild, stored, config).await;
+        }
+        if voice {
+            voice_channels(st, guild, config).await?;
+        }
+        if tickets {
+            ticket_channels(st, guild, config).await?;
+        }
+        Ok(())
+    }
+    .await;
+    held.or_done(made).await
+}
+
+/// The checks and locks before Brim makes or removes a part's channels: refused while Brim protects
+/// the server; the Channel Setup draft lock shared (a running push pauses) and the part's own setup
+/// lock (a second tab makes no second set), all in one transaction; then the version read again
+/// under the locks, before any Discord call.
+async fn hold(
+    st: &AppState,
+    guild: i64,
+    expected: i32,
+    voice: bool,
+    tickets: bool,
+) -> Result<Held, ApiError> {
+    if let Some(why) = protecting(st, guild).await? {
+        return Err(protected(why));
+    }
+    let mut held = Held(Some(st.db.begin().await?));
+    let locked = async {
+        let tx = held.0.as_mut().expect("just made");
+        let shared = "select pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))";
+        let alone = "select pg_try_advisory_xact_lock(hashtextextended($1, 0))";
+        if !try_lock(tx, shared, &format!("channel_drafts:{guild}")).await? {
+            return Err(ApiError::Busy(
+                "another Channel Setup change is running; try again in a moment",
+            ));
+        }
+        if voice && !try_lock(tx, alone, &format!("voice_setup:{guild}")).await? {
+            return Err(ApiError::Busy(
+                "Voice channels are being set up in another tab; reload in a moment",
+            ));
+        }
+        if tickets && !try_lock(tx, alone, &format!("tickets_setup:{guild}")).await? {
+            return Err(ApiError::Busy(
+                "Tickets are being turned on in another tab; reload in a moment",
+            ));
+        }
+        let cur = store::current(&st.db, guild).await?.0;
+        if cur != expected {
+            return Err(ApiError::Conflict(cur));
+        }
+        Ok(())
+    }
+    .await;
+    held.or_done(locked).await
+}
+
+async fn try_lock(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    sql: &'static str,
+    key: &str,
+) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar(sql)
+        .bind(key)
+        .fetch_one(&mut **tx)
+        .await?)
 }
 
 /// Turning Temporary voice channels off: the category and create channel Brim made go, when no

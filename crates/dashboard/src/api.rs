@@ -791,11 +791,6 @@ pub async fn put_section(
     }
     section_ok(&st, guild, &section, &b.value, &config[&section]).await?;
     limits::check(&section, &b.value, &config[&section]).map_err(ApiError::BadRequest)?;
-    // Turning Tickets on is the whole setup: its category and log channel are made here.
-    let tickets_on = section == "tickets"
-        && b.value["enabled"] == true
-        && (b.value["category"].as_str().is_none_or(str::is_empty)
-            || b.value["log_channel"].as_str().is_none_or(str::is_empty));
     // Turning a part on (the wizard's recommended setup, a part switch, its page) turns its module
     // on too, so one switch shows what runs. That needs the module switch's bar as well.
     let module = brim_core::sections::module_to_turn_on(
@@ -808,8 +803,7 @@ pub async fn put_section(
         let (min, step_up) = access::write_bar("modules");
         require(&st, &s, guild, min, step_up).await?;
     }
-    let cur_voice = config["voice"].clone();
-    let stored_voice = json!({"voice": &cur_voice});
+    let stored = config.clone();
     if let Some(m) = module {
         if !config["modules"].is_object() {
             config["modules"] = json!({});
@@ -817,72 +811,23 @@ pub async fn put_section(
         config["modules"][m] = json!(true);
     }
     config[&section] = b.value;
-    let mut voice_on = false;
-    if section == "voice" {
-        let was = config_was_on(&cur_voice);
-        let on = config["voice"]["enabled"] == true;
-        let none = config["voice"]["creators"]
-            .as_array()
-            .is_none_or(Vec::is_empty);
-        if was && !on {
-            crate::sections::voice_cleanup(&st, guild, &stored_voice, &mut config).await;
-        }
-        voice_on = on && none;
-    }
-    // Held until the commit, like Tickets: a second tab makes no second set of channels.
-    let _voice_lock = if voice_on {
-        let mut lock = st.db.begin().await?;
-        let free: bool = sqlx::query_scalar(
-            "select pg_try_advisory_xact_lock(hashtextextended('voice_setup:' || $1, 0))",
-        )
-        .bind(guild)
-        .fetch_one(&mut *lock)
-        .await?;
-        if !free {
-            return Err(ApiError::Busy(
-                "Voice channels are being set up in another tab; reload in a moment",
-            ));
-        }
-        let cur = store::current(&st.db, guild).await?.0;
-        if cur != b.expected_version {
-            return Err(ApiError::Conflict(cur));
-        }
-        crate::sections::voice_channels(&st, guild, &mut config).await?;
-        Some(lock)
-    } else {
-        None
-    };
-    // Held until the commit: a second tab turning Tickets on waits, so it makes no second category.
-    let _tickets_lock = if tickets_on {
-        let mut lock = st.db.begin().await?;
-        let free: bool = sqlx::query_scalar(
-            "select pg_try_advisory_xact_lock(hashtextextended('tickets_setup:' || $1, 0))",
-        )
-        .bind(guild)
-        .fetch_one(&mut *lock)
-        .await?;
-        if !free {
-            return Err(ApiError::Busy(
-                "Tickets are being turned on in another tab; reload in a moment",
-            ));
-        }
-        // Read again under the lock: a setup that just finished bumped the version.
-        let cur = store::current(&st.db, guild).await?.0;
-        if cur != b.expected_version {
-            return Err(ApiError::Conflict(cur)); // before any Discord side effect
-        }
-        crate::sections::ticket_channels(&st, guild, &mut config).await?;
-        Some(lock)
-    } else {
-        None
-    };
     let web = matches!(section.as_str(), "verification" | "lockdown");
     if let Some(e) = brim_automod::join::web_mode_error(&config).filter(|_| web) {
         return Err(ApiError::BadRequest(e.into()));
     }
-    let mut tx = st.db.begin().await?;
-    let version = store::commit(&mut tx, guild, b.expected_version, &config, s.user_id).await?;
-    tx.commit().await?;
+    // Turning Tickets or Temporary voice on is the whole setup: their channels are made here.
+    let held =
+        crate::sections::module_channels(&st, guild, b.expected_version, &stored, &mut config)
+            .await?;
+    let saved = async {
+        let mut tx = st.db.begin().await?;
+        let version = store::commit(&mut tx, guild, b.expected_version, &config, s.user_id).await?;
+        tx.commit().await?;
+        Ok::<_, ApiError>(version)
+    }
+    .await;
+    held.done().await;
+    let version = saved?;
     log_by(
         &st,
         &s,
@@ -900,10 +845,6 @@ pub async fn put_section(
     )
     .await;
     Ok(Json(json!({"version": version, "fixed": fixed})))
-}
-
-fn config_was_on(v: &Value) -> bool {
-    v["enabled"] == true
 }
 
 /// Replaces EO/TA lists and custom permits; recorded as a config version so it can be rolled back.
@@ -1514,6 +1455,21 @@ fn import_config(
                         .push("voice.creators (create channels without a channel removed)".into());
                 }
             }
+            // This server's own Tickets and Voice channels stay where the file's ids were dropped,
+            // so a part the import turns on reuses them and Brim makes none twice.
+            let own: &[&str] = match k.as_str() {
+                "tickets" => &["category", "log_channel"],
+                "voice" => &["creators"],
+                _ => &[],
+            };
+            for key in own {
+                let none = v.get(*key).is_none_or(|x| {
+                    x.is_null() || x == "" || x.as_array().is_some_and(Vec::is_empty)
+                });
+                if let Some(x) = now[k].get(*key).filter(|_| none) {
+                    v[*key] = x.clone();
+                }
+            }
             // A value the form could not have made goes to its default, and the preview says so.
             fixed.extend(crate::schema::fix_values(k, &mut v, &now[k]));
             validate(k, &v, &now[k])?;
@@ -1567,8 +1523,9 @@ pub async fn import(
     // The floor first, so a file is never checked against a server the user cannot edit.
     require(&st, &s, guild, Level::Editor, false).await?;
     let (_, mut now) = store::current(&st.db, guild).await?;
-    let mut tx = st.db.begin().await?;
-    now["permits"] = store::read_permits(&mut tx, guild).await?;
+    let mut read = st.db.begin().await?;
+    now["permits"] = store::read_permits(&mut read, guild).await?;
+    read.rollback().await?;
     let (mut new, cleared, fixed) = match import_config(&b.config, &now, b.sections.as_deref()) {
         Ok(r) => r,
         Err(e) => {
@@ -1593,13 +1550,27 @@ pub async fn import(
             json!({"diff": diff::diff(&now, &new), "cleared": cleared, "fixed": fixed}),
         ));
     }
-    if new["permits"] != now["permits"] {
+    let permits = new["permits"] != now["permits"];
+    if permits {
         permit_roles_ok(&st, guild, &new["permits"], &now["permits"]).await?;
-        store::write_permits(&mut tx, guild, &new["permits"], s.user_id).await?;
-        keep_exemptions(&mut tx, guild, level, &now["permits"]).await?;
     }
-    let version = store::commit(&mut tx, guild, b.expected_version, &new, s.user_id).await?;
-    tx.commit().await?;
+    // Turning Tickets or Temporary voice on makes their channels, as a save of the section does.
+    // Before the config lock below: no save waits while Discord answers.
+    let held =
+        crate::sections::module_channels(&st, guild, b.expected_version, &now, &mut new).await?;
+    let saved = async {
+        let mut tx = st.db.begin().await?;
+        if permits {
+            store::write_permits(&mut tx, guild, &new["permits"], s.user_id).await?;
+            keep_exemptions(&mut tx, guild, level, &now["permits"]).await?;
+        }
+        let version = store::commit(&mut tx, guild, b.expected_version, &new, s.user_id).await?;
+        tx.commit().await?;
+        Ok::<_, ApiError>(version)
+    }
+    .await;
+    held.done().await;
+    let version = saved?;
     log_by(
         &st,
         &s,
@@ -2119,6 +2090,30 @@ mod logging_validate_tests {
         );
     }
 
+    /// The file's ids are dropped; this server's own Tickets and Voice channels stay, so turning
+    /// the part on makes none twice.
+    #[test]
+    fn import_keeps_this_servers_ticket_and_voice_channels() {
+        let file = json!({
+            "tickets": {"enabled": true, "category": "323456789012345678", "log_channel": "323456789012345679"},
+            "voice": {"enabled": true, "creators": [{"channel": "323456789012345670"}]},
+        });
+        let now = json!({
+            "tickets": {"enabled": false, "category": "11", "log_channel": "12"},
+            "voice": {"enabled": false, "creators": [{"channel": "13"}]},
+        });
+        let (new, _, _) = import_config(&file, &now, None).unwrap();
+        assert_eq!(
+            new["tickets"],
+            json!({"enabled": true, "category": "11", "log_channel": "12"})
+        );
+        assert_eq!(new["voice"]["creators"], json!([{"channel": "13"}]));
+        // A server without them gets none from the file.
+        let (new, _, _) = import_config(&file, &json!({}), None).unwrap();
+        assert_eq!(new["tickets"], json!({"enabled": true}));
+        assert_eq!(new["voice"]["creators"], json!([]));
+    }
+
     /// The bot reads "+<id>" and "000<id>" as ids too, and only Brim sets the channels it made.
     #[test]
     fn import_clears_ids_in_every_form_and_keeps_server_keys() {
@@ -2535,6 +2530,131 @@ pub(crate) mod g3_handler_tests {
         )
         .await;
         assert!(matches!(r, Err(ApiError::Conflict(2))), "{r:?}");
+        cleanup(&st, g).await;
+    }
+
+    /// An import that turns Temporary voice on makes its channels as the switch does, and makes
+    /// none while Brim protects the server. The locks are free again after each answer.
+    #[tokio::test]
+    async fn an_import_turning_voice_on_makes_its_channels_unless_protecting() {
+        use axum::routing::post;
+        let Some((mut st, s, g)) = setup(9_776_000_000).await else {
+            return;
+        };
+        let made: crate::Shared<String, Value> = Default::default();
+        let (m, seen) = (made.clone(), made.clone());
+        let app = axum::Router::new()
+            .route(
+                &format!("/guilds/{g}"),
+                axum::routing::get(|| async { Json(json!({"owner_id": "7", "name": "T", "roles": []})) }),
+            )
+            .route(
+                &format!("/guilds/{g}/channels"),
+                post(move |Json(v): Json<Value>| async move {
+                    let mut l = m.lock().unwrap();
+                    let id = format!("{}", 900 + l.len());
+                    l.insert(id.clone(), v);
+                    Json(json!({"id": id}))
+                })
+                .get(move || async move {
+                    let l = seen.lock().unwrap();
+                    let list: Vec<Value> = l.iter().map(|(id, v)| json!({"id": id, "type": v["type"], "parent_id": v["parent_id"], "name": v["name"]})).collect();
+                    Json(json!(list))
+                }),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        st.discord.api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await });
+        put_version(&st, g, 1, json!({"voice": {"enabled": false}})).await;
+        let file =
+            json!({"voice": {"enabled": true, "creators": [{"channel": "323456789012345678"}]}});
+        let go = |v: i32| body(json!({"expected_version": v, "config": file, "apply": true}));
+        // A lockdown: refused, nothing made, nothing saved.
+        sqlx::query(
+            "insert into lock_snapshots (guild_id, kind, snapshot) values ($1, 'test', '{}')",
+        )
+        .bind(g)
+        .execute(&st.db)
+        .await
+        .unwrap();
+        let r = import(State(st.clone()), s.clone(), Path(g), go(1)).await;
+        assert!(
+            matches!(&r, Err(ApiError::BadRequest(e)) if e.contains("protecting")),
+            "{r:?}"
+        );
+        assert!(made.lock().unwrap().is_empty());
+        sqlx::query("delete from lock_snapshots where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        // Safe again: the Voice category and one create channel in it.
+        let _ = import(State(st.clone()), s.clone(), Path(g), go(1))
+            .await
+            .unwrap();
+        let (_, c) = store::current(&st.db, g).await.unwrap();
+        assert_eq!(c["voice"]["enabled"], true);
+        assert_eq!(c["voice"]["made"], true);
+        assert_eq!(c["voice"]["category"], "900");
+        assert_eq!(c["voice"]["creators"], json!([{"channel": "901"}]));
+        assert_eq!(made.lock().unwrap()["901"]["parent_id"], "900");
+        // The same file again: this server's create channel stays, nothing is made twice.
+        let (v, _) = store::current(&st.db, g).await.unwrap();
+        let _ = import(State(st.clone()), s.clone(), Path(g), go(v))
+            .await
+            .unwrap();
+        assert_eq!(made.lock().unwrap().len(), 2);
+        let (_, c) = store::current(&st.db, g).await.unwrap();
+        assert_eq!(c["voice"]["creators"], json!([{"channel": "901"}]));
+        // The setup and draft locks were ended with the answer.
+        let free: bool = sqlx::query_scalar(
+            "select pg_try_advisory_lock(hashtextextended('voice_setup:' || $1, 0))
+                and pg_try_advisory_lock(hashtextextended('channel_drafts:' || $1, 0))",
+        )
+        .bind(g)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        assert!(free);
+        sqlx::query("select pg_advisory_unlock_all()")
+            .execute(&st.db)
+            .await
+            .unwrap();
+        cleanup(&st, g).await;
+    }
+
+    /// The switch takes the same path: during a raid, turning Tickets on makes no channels and
+    /// saves nothing.
+    #[tokio::test]
+    async fn tickets_go_on_with_no_channels_made_during_a_raid() {
+        let Some((st, s, g)) = setup(9_776_100_000).await else {
+            return;
+        };
+        put_version(&st, g, 1, json!({"tickets": {"enabled": false}})).await;
+        sqlx::query(
+            "insert into raid_log (guild_id, raid_ms, user_id, name) values ($1, 1, 2, 'x')",
+        )
+        .bind(g)
+        .execute(&st.db)
+        .await
+        .unwrap();
+        let r = put_section(
+            State(st.clone()),
+            s.clone(),
+            Path((g, "tickets".to_string())),
+            body(json!({"expected_version": 1, "value": {"enabled": true}})),
+        )
+        .await;
+        assert!(
+            matches!(&r, Err(ApiError::BadRequest(e)) if e.contains("a raid is on")),
+            "{r:?}"
+        );
+        assert_eq!(store::current(&st.db, g).await.unwrap().0, 1);
+        sqlx::query("delete from raid_log where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
         cleanup(&st, g).await;
     }
 
