@@ -117,12 +117,13 @@ jobs:
             echo dashboard=false >> "$GITHUB_OUTPUT"
           fi
 
-  # Slow, so it runs for a release tag, on request, and on a push that changed the dashboard, its web
-  # app or the browser test. On any other push it is skipped, and a skipped job counts as passed. The
-  # Images workflow builds a release only when this job passed on its tag.
+  # Slow, so it runs once when all work is done: for a release tag, on request, and on a push to a
+  # join/* branch (the finished work joined in one line) that changed the dashboard, its web app or
+  # the browser test. Work branches and main skip it, and a skipped job counts as passed. The Images
+  # workflow builds a release only when this job passed on its tag.
   e2e:
     needs: changes
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.dashboard == 'true'
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || (startsWith(github.ref, 'refs/heads/join/') && needs.changes.outputs.dashboard == 'true')
     runs-on: ubuntu-latest
     services:
       postgres:

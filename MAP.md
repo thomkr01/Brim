@@ -68,7 +68,7 @@ Where things are. Open the path, do not search. Paths are from the repo root.
 - Browser sweep (e2e): `tests/e2e/run.sh` (local Postgres, `mock_discord.py`, `dashboard.js` opens every page; `jumps.js` is the jump detector it injects); `DEEP=1` adds `deep.js`; `tests/e2e/updater.sh` tests the updater; `tests/verify/run.sh` tests the build-record check with a real signature; `tests/e2e/live.sh` and `live.py` need a real test bot and never run against production.
 
 ## CI and release
-- `.github/workflows/ci.yml`: runs on every push and on tags. Jobs: `check` (fmt, clippy, tests), `supply-chain` (cargo audit), `dashboard-ui`, `changes`, `e2e`. `e2e` runs on a tag, on request, and on a push that changes `crates/dashboard/`, `tests/e2e/` or `ci.yml`.
+- `.github/workflows/ci.yml`: runs on every push and on tags. Jobs: `check` (fmt, clippy, tests), `supply-chain` (cargo audit), `dashboard-ui`, `changes`, `e2e`. `e2e` runs on a tag, on request, and on a push to a `join/*` branch that changes `crates/dashboard/`, `tests/e2e/` or `ci.yml`; work branches and `main` skip it.
 - `audit.yml`: weekly (Monday) and on request. `graphify.yml`: builds the code graph on every push. `image-cache.yml` and `images.yml`: start after CI on a `v*` tag; `images.yml` publishes the four images (bot, dashboard, updater, mcp) to GHCR and moves `latest`.
 - Release: a `vX.Y.Z` tag on a commit of `main`. Steps and rules: `DEPLOY.md` (images, update, rollback). Changes: `CHANGELOG.md`. `Dockerfile` builds all images.
 
