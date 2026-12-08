@@ -3,7 +3,8 @@ use anyhow::Result;
 use brim_automod::{
     discord_api::MAX_INVITE_PAUSE_MS,
     lockdown::{
-        missing, plan, unlock_ops, JoinLock, LockKind, Op, Plan, RoleInfo, Snapshot, SILENCE,
+        hide_allowed, missing, plan, unlock_ops, JoinLock, LockKind, Op, Plan, RoleInfo, Snapshot,
+        SILENCE, VIEW_CHANNEL,
     },
     store,
 };
@@ -39,8 +40,12 @@ async fn exec(app: &App, gid: Id<GuildMarker>, op: &Op, snap: &Snapshot) -> Resu
                 .permissions(perms)
                 .await?;
         }
-        Op::DenyChannelSend { channel, role } => {
+        Op::DenyChannelSend { channel, role } | Op::HideChannel { channel, role } => {
             crate::verify::given::mark_own(gid, *channel);
+            let take = match op {
+                Op::HideChannel { .. } => SILENCE | VIEW_CHANNEL,
+                _ => SILENCE,
+            };
             // Other bits of an existing overwrite stay; unlock puts the old one back.
             let (allow, deny) = snap
                 .prior
@@ -50,8 +55,8 @@ async fn exec(app: &App, gid: Id<GuildMarker>, op: &Op, snap: &Snapshot) -> Resu
             let o = PermissionOverwrite {
                 id: Id::new(*role),
                 kind: PermissionOverwriteType::Role,
-                allow: Some(Permissions::from_bits_retain(allow & !SILENCE)),
-                deny: Some(Permissions::from_bits_retain(deny | SILENCE)),
+                allow: Some(Permissions::from_bits_retain(allow & !take)),
+                deny: Some(Permissions::from_bits_retain(deny | take)),
             };
             app.http
                 .update_channel_permission(Id::new(*channel), &o)
@@ -251,6 +256,28 @@ async fn plan_now(app: &App, gid: Id<GuildMarker>, kind: &LockKind) -> Result<Pl
             .filter(|o| plan.snapshot.channel_denies.contains(&(c, o.id.get())))
             .map(|o| (c, o.id.get(), o.allow.bits(), o.deny.bits()))
             .collect();
+    }
+    if *kind == LockKind::Blind {
+        // A main role's own View allow on a channel keeps it in sight: those are hidden one by one.
+        let ows: Vec<(u64, u64, u64, u64)> = app
+            .http
+            .guild_channels(gid)
+            .await?
+            .models()
+            .await?
+            .iter()
+            .flat_map(|c| {
+                c.permission_overwrites
+                    .iter()
+                    .flatten()
+                    .filter(|o| {
+                        o.kind
+                            == twilight_model::channel::permission_overwrite::PermissionOverwriteType::Role
+                    })
+                    .map(move |o| (c.id.get(), o.id.get(), o.allow.bits(), o.deny.bits()))
+            })
+            .collect();
+        hide_allowed(&mut plan, gid.get(), &main_roles, &ows);
     }
     if !cfg.lockdown_prefs.pause_invites {
         plan.ops.retain(|o| *o != Op::PauseInvites);

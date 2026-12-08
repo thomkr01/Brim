@@ -184,6 +184,12 @@ pub enum Op {
         channel: u64,
         role: u64,
     },
+    /// Deny View Channel and what a lock takes for `role` on `channel` (blind lock): the role's own
+    /// View allow there would keep the channel in sight.
+    HideChannel {
+        channel: u64,
+        role: u64,
+    },
     CreateLockedChannel,
     EnableJoinLock(JoinLock),
     PauseInvites,
@@ -297,6 +303,34 @@ pub fn plan(
         }
     }
     p
+}
+
+/// Adds to a blind lock's plan the channels whose own overwrite lets a main role (or @everyone
+/// without one) see them: taking View Channel from the role does not hide those (the standard
+/// set gives every open channel such an allow). Each is saved in the snapshot as it is, so the
+/// unlock puts it back exactly. `overwrites` are (channel, role, allow, deny) of role overwrites.
+pub fn hide_allowed(
+    p: &mut Plan,
+    guild_id: u64,
+    main_roles: &[u64],
+    overwrites: &[(u64, u64, u64, u64)],
+) {
+    let main: Vec<u64> = if main_roles.is_empty() {
+        vec![guild_id]
+    } else {
+        main_roles.to_vec()
+    };
+    for &(channel, role, allow, deny) in overwrites {
+        if !main.contains(&role)
+            || allow & VIEW_CHANNEL == 0
+            || p.snapshot.channel_denies.contains(&(channel, role))
+        {
+            continue;
+        }
+        p.snapshot.channel_denies.push((channel, role));
+        p.snapshot.prior.push((channel, role, allow, deny));
+        p.ops.push(Op::HideChannel { channel, role });
+    }
 }
 
 /// The first lock permit `kind` needs that the actor lacks (`has` answers per permit).
@@ -1400,5 +1434,37 @@ mod tests {
         );
         let seen = p.iter().find(|p| p.id == "overwrite_8_0_10").unwrap();
         assert!(seen.fixes.is_empty());
+    }
+
+    /// A blind lock hides a channel that lets a main role in by its own allow, and the unlock
+    /// data holds the overwrite exactly as it was. Other roles and channels without the allow
+    /// are left alone.
+    #[test]
+    fn blind_lock_hides_channels_a_main_role_is_allowed_in() {
+        let mut p = plan(&LockKind::Blind, G, &[10], &roles(), 5, false);
+        let ow = [
+            (7, 10, VIEW_CHANNEL | (1 << 16), 0),
+            (8, 10, 1 << 16, 0),
+            (9, 11, VIEW_CHANNEL, 0),
+            (7, 10, VIEW_CHANNEL, 0),
+        ];
+        hide_allowed(&mut p, G, &[10], &ow);
+        assert!(p.ops.contains(&Op::HideChannel {
+            channel: 7,
+            role: 10
+        }));
+        assert_eq!(
+            p.ops
+                .iter()
+                .filter(|o| matches!(o, Op::HideChannel { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(p.snapshot.channel_denies, [(7, 10)]);
+        assert_eq!(p.snapshot.prior, [(7, 10, VIEW_CHANNEL | (1 << 16), 0)]);
+        // Without a main role, @everyone's own allow counts.
+        let mut q = plan(&LockKind::Blind, G, &[], &roles(), 5, false);
+        hide_allowed(&mut q, G, &[], &[(7, G, VIEW_CHANNEL, 0)]);
+        assert_eq!(q.snapshot.channel_denies, [(7, G)]);
     }
 }
