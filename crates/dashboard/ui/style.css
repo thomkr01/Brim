@@ -824,7 +824,7 @@ nav a:active, .tabs a:active, a.btn:active, a.ghost:active, label.ghost:active {
 .feeds-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:var(--space-12); }
 .frow { display:flex; align-items:center; gap:var(--space-12); padding:var(--space-12) var(--space-20); background:var(--b2); border:1px solid var(--line); border-radius:var(--radius-card); } .frow:hover { border-color:var(--muted); } .frow.off .fmain { opacity:.7; }
 .frow .ico, .frow .rowmenu summary { width:24px; height:24px; display:grid; place-items:center; flex:none; } .frow .ico svg, .frow .rowmenu summary svg { width:20px; height:20px; } .frow .fmain { min-width:0; } .frow .fmain .chip { margin-left:var(--space-8); }
-.frow .rowmenu { margin:0; } .frow .rowmenu summary { width:40px; height:40px; border-radius:50%; padding:0; }
+.frow .rowmenu { margin:0; } .frow .rowmenu summary { width:40px; height:40px; border-radius:50%; padding:0; } .frow > button { flex:none; white-space:nowrap; }
 /* A phone (owner's layout): icon, title and switch on the top line (the title wraps); the details
    and error lines under it use the whole width of the row; the ⋯ menu and Edit on the last line at
    its right end. `.fmain` gives its lines to the grid (`display:contents`). */
