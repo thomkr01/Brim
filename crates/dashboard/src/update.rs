@@ -90,7 +90,7 @@ fn why(
     }
 }
 
-fn has_token() -> bool {
+pub(crate) fn has_token() -> bool {
     std::env::var("GITHUB_TOKEN").is_ok_and(|t| !t.trim().is_empty())
 }
 

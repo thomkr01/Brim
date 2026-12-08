@@ -1,7 +1,7 @@
 //! Followed GitHub repositories: a GitHub feed with no webhook (no secret). Anyone can follow a
 //! public repository this way, with no admin rights on it.
 //!
-//! Every 30 s the dashboard reads the due feeds (each 10 minutes, or asked for by Send latest) from
+//! Every 30 s the dashboard reads the due feeds (see `every`, or asked for by Send latest) from
 //! GitHub's public list of the repository's events, and turns each new event into the body the
 //! webhook would have sent. Then the same `feedhooks::github_post` makes the post, and the same
 //! `feed_events` queue takes it, so a followed repository posts the same events, with the same
@@ -12,7 +12,8 @@
 //!
 //! Limits (said in the dialog): GitHub's list can be some minutes late, it holds only the newest
 //! events, and it has no check results (CI). Without `GITHUB_TOKEN`, GitHub allows 60 requests an
-//! hour from the server; a check with no new events costs nothing (conditional request).
+//! hour from the server, and an unchanged answer (304) counts too; with it, 5000 an hour and an
+//! unchanged answer is free.
 //! Requests start only at api.github.com, through the guarded feed client (a redirect must
 //! still go to a public https address).
 use crate::{feedhooks, AppState};
@@ -26,6 +27,18 @@ const API: &str = "https://api.github.com/";
 const MAX_FAILS: i32 = 5;
 /// Events turned into posts per check: each can cost one more request.
 const PER_CHECK: usize = 20;
+/// Requests of one check with nothing new: the events list and the commits.
+const PER_FEED: u64 = 2;
+
+/// Seconds between two checks of one followed repository: as short as GitHub allows, inside its
+/// limits for all followed repositories together. Without a token: 40 of the 60 requests an hour
+/// (the rest is for new events and the Update page). With one: GitHub's own poll interval (60 s),
+/// and at most 500 requests a minute (its limit for many requests in a short time is 900).
+fn every(feeds: u64, token: bool) -> u64 {
+    let (least, per_hour) = if token { (60, 30_000) } else { (180, 40) };
+    (feeds * PER_FEED * 3600).div_ceil(per_hour).max(least)
+}
+
 /// Send latest on a webhook feed whose repository Brim cannot read.
 const NO_REPO: &str = "Brim cannot read this repository: it is private, or no event has come yet. To test the webhook, open it in GitHub's settings, then Recent Deliveries, and click Redeliver";
 /// Send latest reads at most this many of the newest events to find one the feed posts.
@@ -316,15 +329,22 @@ pub async fn run(st: AppState) {
 }
 
 async fn round(st: &AppState, etags: &mut Etags) -> anyhow::Result<()> {
+    let feeds: i64 = sqlx::query_scalar(
+        "select count(*) from feeds where kind = 'github' and secret is null and state = 'on'",
+    )
+    .fetch_one(&st.db)
+    .await?;
+    let secs = every(feeds.max(0) as u64, crate::update::has_token()) as f64;
     let due: Vec<Due> = sqlx::query_as(
         "select id, case when secret is null then target else source_name end as target, events,
                 primed, asked, fails, source_picture, secret is not null as hook from feeds
          where kind = 'github'
            and ((state <> 'paused' and (asked = 'test' or (secret is null and asked is not null)))
              or (secret is null and state = 'on'
-                 and (last_check is null or last_check < now() - interval '10 minutes')))
+                 and (last_check is null or last_check < now() - make_interval(secs => $1))))
          order by last_check nulls first limit 50",
     )
+    .bind(secs)
     .fetch_all(&st.db)
     .await?;
     for r in due {
@@ -651,6 +671,23 @@ async fn commits(st: &AppState, r: &Due, etags: &mut Etags) -> Result<(), Why> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checks_stay_inside_githubs_limits() {
+        // Without a token: one repository every 3 minutes, more repositories share 40 an hour.
+        assert_eq!(every(0, false), 180);
+        assert_eq!(every(1, false), 180);
+        assert_eq!(every(10, false), 1800);
+        for n in [1, 7, 100, 10_000] {
+            let per_hour = 3600 / every(n, false) * n * PER_FEED;
+            assert!(per_hour <= 40, "{n}: {per_hour}");
+            let per_minute = 60 * n * PER_FEED / every(n, true);
+            assert!(per_minute <= 500, "{n}: {per_minute}");
+        }
+        // With a token: every minute up to 250 repositories.
+        assert_eq!(every(250, true), 60);
+        assert!(every(1000, true) > 60);
+    }
 
     #[test]
     fn repository_names() {
