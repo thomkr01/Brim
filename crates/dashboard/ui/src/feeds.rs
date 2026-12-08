@@ -168,6 +168,48 @@ const EVENTS: &[(&str, &str)] = &[
     ("public", "Repository made public"),
 ];
 
+/// The source's name, and for GitHub and GitLab how the feed gets its events.
+fn kind_name(f: &Value) -> String {
+    let name = source_of(f).1;
+    if !repo(f) {
+        name.into()
+    } else if hooked(f) {
+        format!("{name} webhook")
+    } else {
+        format!("{name} followed")
+    }
+}
+
+/// The provider's name for a GitHub or GitLab feed row, else the feed kind.
+fn provider(kind: &Value) -> &'static str {
+    if kind == "gitlab" {
+        "GitLab"
+    } else {
+        "GitHub"
+    }
+}
+
+/// A webhook call that Brim refused: what happened and what to do.
+fn refusal(f: &Value) -> Option<String> {
+    let r = f["refused"].as_object()?;
+    let who = provider(&f["kind"]);
+    let ago = ago(&r["last"]);
+    Some(match r["why"].as_str() {
+        Some("off") => format!("{who} called this feed {ago}, but the feed is off. Turn it on, or remove the webhook at {who}."),
+        _ => format!("{who} called this feed {ago}, but the secret did not match. Make a new secret and paste it at {who}."),
+    })
+}
+
+/// A deleted feed whose webhook still calls Brim.
+fn gone_text(g: &Value) -> String {
+    let who = provider(&g["kind"]);
+    format!(
+        "{who} still calls the deleted feed “{}” (last call {}). Remove that webhook in the {who} settings of the repository.",
+        s(&g["label"]),
+        ago(&g["last"])
+    )
+}
+
 /// The source's icon and name.
 fn source_of(f: &Value) -> (&'static str, &'static str) {
     match f["kind"].as_str() {
@@ -183,6 +225,8 @@ pub fn Feeds(guild: String) -> impl IntoView {
     let g = StoredValue::new(guild);
     let base = move || format!("/api/guilds/{}/feeds", g.get_value());
     let feeds = RwSignal::new(None::<Vec<Value>>);
+    // Deleted webhook feeds that GitHub or GitLab still calls.
+    let gone = RwSignal::new(Vec::<Value>::new());
     let max = RwSignal::new(10usize);
     let dc = RwSignal::new(json!({}));
     let msg = Msg::default();
@@ -221,6 +265,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
             match r {
                 Ok(v) => {
                     max.set(v["max"].as_u64().unwrap_or(10) as usize);
+                    gone.set(v["gone"].as_array().cloned().unwrap_or_default());
                     feeds.set(Some(v["feeds"].as_array().cloned().unwrap_or_default()))
                 }
                 Err(e) => msg.err(e),
@@ -462,6 +507,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
             _ => None,
         };
         let asked = f["asked"].as_str().map(|a| view! { <div class="muted small">{if a == "test" { "Sending the latest item. It shows in the channel within 30 seconds." } else { "Checking the feed. This takes up to 30 seconds." }}</div> });
+        let refused = refusal(&f).map(|e| view! { <div class="err small">{e}</div> });
         let error = f["last_error"]
             .as_str()
             .map(|e| view! { <div class="err small">{format!("Last check: {e}")}</div> });
@@ -482,10 +528,10 @@ pub fn Feeds(guild: String) -> impl IntoView {
         view! {
             <li class="frow" class:off=!on>
                 <input type="checkbox" class="sw" role="switch" aria-label=format!("{} on", name_of(&f)) prop:checked=on disabled=move || busy.get() || !admin() on:change=toggle />
-                <span class="ico" title=source.1>{icon(source.0)}</span>
+                <span class="ico" title=kind_name(&f)>{icon(source.0)}</span>
                 <div class="fmain"><div class="ftitle"><b>{name_of(&f)}</b>{chip}</div>
-                    <div class="muted small">{source.1}" · "{line.join(" · ")}</div>
-                    {asked}{error}
+                    <div class="muted small">{kind_name(&f)}" · "{line.join(" · ")}</div>
+                    {asked}{error}{refused}
                 </div>
                 <span class="sp"></span>
                 {move || (busy.get() && doing.get().starts_with(&format!("{i3}:"))).then(|| view! { <Working /> })}
@@ -535,6 +581,8 @@ pub fn Feeds(guild: String) -> impl IntoView {
                 </div>
                 {add_btn}
             </div>
+            {move || gone.get().into_iter().map(|g| { let id = g["id"].to_string(); view! { <div class="row"><span class="err small">{gone_text(&g)}</span><span class="sp"></span>
+                <button class="ghost" disabled=move || busy.get() on:click=move |_| act(format!("gone/{id}/dismiss"), json!({}), "gone".into(), "Hidden. It shows again if the calls come again.")>"Hide"</button></div> } }).collect_view()}
             <ul class="feeds-list">{rows.into_iter().map(row_view).collect_view()}</ul>
             {(!admin()).then(|| view! { <p class="muted small">"Only the Owner, Extra Owners and Trusted Admins change feeds."</p> })}
         }.into_any()

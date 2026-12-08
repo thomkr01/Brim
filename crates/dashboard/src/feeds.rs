@@ -43,6 +43,7 @@ pub fn routes() -> Router<AppState> {
         .route(&format!("{g}/{{id}}/message"), post(message))
         .route(&format!("{g}/{{id}}/delete"), post(delete))
         .route(&format!("{g}/{{id}}/secret"), post(secret))
+        .route(&format!("{g}/gone/{{id}}/dismiss"), post(dismiss))
 }
 
 #[derive(sqlx::FromRow)]
@@ -88,12 +89,24 @@ async fn rows(st: &AppState, guild: i64, id: Option<i64>) -> Result<Vec<Value>, 
     .fetch_all(&st.db)
     .await?;
     let base = crate::msghooks::base(st);
+    // Refused webhook calls of the last 30 days. A paused feed's "off" is shown only while it is off.
+    let refused: Vec<(i64, String, i32, f64)> = sqlx::query_as(
+        "select r.feed_id, r.why, r.n, extract(epoch from r.last_at)::float8
+         from feed_refused r join feeds f on f.id = r.feed_id
+         where r.guild_id = $1 and r.n > 0 and r.last_at > now() - interval '30 days'
+           and (r.why <> 'off' or f.state <> 'on')",
+    )
+    .bind(guild)
+    .fetch_all(&st.db)
+    .await?;
     Ok(r.into_iter()
         .map(|r| {
             // The secret is never listed: it is shown once, when it is made.
             let hook = (hooked(&r.kind) && r.webhook).then(|| format!("{base}/hooks/feed/{}", r.id));
             let entry = (!hooked(&r.kind)).then(|| format!("feed.{}", r.kind));
+            let refused = refused.iter().find(|x| x.0 == r.id).map(|x| json!({"why": x.1, "n": x.2, "last": x.3 as i64}));
             json!({
+                "refused": refused,
                 "id": r.id, "kind": r.kind, "target": r.target, "channel": r.channel_id.to_string(),
                 "ping_role": r.ping_role.map(|p| p.to_string()), "name": r.name, "picture": r.picture,
                 "source_name": r.source_name, "source_picture": r.source_picture,
@@ -109,7 +122,21 @@ async fn rows(st: &AppState, guild: i64, id: Option<i64>) -> Result<Vec<Value>, 
 async fn list(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     // Admin like the page: a private feed address can hold a key.
     api::require(&st, &s, guild, Level::Admin, false).await?;
+    // Calls to feeds that were deleted: the webhook is still set at GitHub or GitLab.
+    let gone: Vec<(i64, String, String, i32, f64)> = sqlx::query_as(
+        "select feed_id, kind, label, n, extract(epoch from last_at)::float8 from feed_refused
+         where guild_id = $1 and gone and n > 0 and last_at > now() - interval '30 days'
+         order by last_at desc limit 20",
+    )
+    .bind(guild)
+    .fetch_all(&st.db)
+    .await?;
+    let gone: Vec<Value> = gone
+        .into_iter()
+        .map(|g| json!({"id": g.0, "kind": g.1, "label": g.2, "n": g.3, "last": g.4 as i64}))
+        .collect();
     Ok(Json(json!({
+        "gone": gone,
         "feeds": rows(&st, guild, None).await?,
         "max": MAX_FEEDS, "per_channel": MAX_PER_CHANNEL,
     })))
@@ -718,6 +745,11 @@ async fn secret(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i6
     .bind(&new)
     .execute(&st.db)
     .await?;
+    sqlx::query("update feed_refused set n = 0 where feed_id = $1 and guild_id = $2")
+        .bind(id)
+        .bind(guild)
+        .execute(&st.db)
+        .await?;
     if done.rows_affected() == 0 {
         return Err(bad("only GitHub and GitLab feeds have a secret"));
     }
@@ -733,14 +765,43 @@ async fn secret(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i6
     Ok(Json(row))
 }
 
-async fn delete(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i64, i64)>) -> Res {
+/// Hides the warning about a deleted feed's webhook. A new refused call shows it again.
+async fn dismiss(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i64, i64)>) -> Res {
     api::require(&st, &s, guild, Level::Admin, false).await?;
-    let what = label(&st, guild, id).await?;
-    sqlx::query("delete from feeds where id = $1 and guild_id = $2")
+    sqlx::query("update feed_refused set n = 0 where feed_id = $1 and guild_id = $2 and gone")
         .bind(id)
         .bind(guild)
         .execute(&st.db)
         .await?;
+    Ok(Json(json!({})))
+}
+
+async fn delete(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i64, i64)>) -> Res {
+    api::require(&st, &s, guild, Level::Admin, false).await?;
+    let what = label(&st, guild, id).await?;
+    // A webhook feed leaves a row, so calls that still come from GitHub or GitLab can be shown to
+    // this server (the id is the only link, and ids are never used again). Old rows go.
+    let mut tx = st.db.begin().await?;
+    sqlx::query(
+        "insert into feed_refused (feed_id, guild_id, kind, label, gone)
+         select id, guild_id, kind, left($3, 80), true from feeds
+         where id = $1 and guild_id = $2 and kind in ('github', 'gitlab') and secret is not null
+         on conflict (feed_id) do update set gone = true, label = excluded.label, n = 0",
+    )
+    .bind(id)
+    .bind(guild)
+    .bind(&what)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("delete from feed_refused where coalesce(last_at, made_at) < now() - interval '90 days'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("delete from feeds where id = $1 and guild_id = $2")
+        .bind(id)
+        .bind(guild)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     audit(&st, &s, guild, format!("deleted the feed “{what}”")).await?;
     // Its webhook goes too when nothing else in that channel uses it.
     crate::msghooks::forget_unused(&st, guild).await?;

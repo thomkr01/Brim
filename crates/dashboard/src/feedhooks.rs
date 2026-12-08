@@ -94,6 +94,40 @@ async fn receive(
     }
 }
 
+/// Counts a refused call, so the Feeds page can say so. Nothing from the call is kept: no body, no
+/// header, no address. Only an id that is a webhook feed now, or was one (its row stays in
+/// `feed_refused` from the delete on), gets a row; a call to any other id writes nothing, so
+/// counting ids fills no table. At most one count every 20 seconds for each id, held in the row's own time (no map keyed by the id: a caller picks ids). A failure here never
+/// changes the answer.
+async fn refused(st: &AppState, id: i64, why: &str) {
+    // A deleted feed: its row was made at the delete. Any other id: no row, nothing written.
+    let r = if why == "gone" {
+        sqlx::query(
+            "update feed_refused set n = least(n + 1, 1000000), why = 'gone', last_at = now()
+             where feed_id = $1 and gone and (last_at is null or last_at < now() - interval '20 seconds')",
+        )
+        .bind(id)
+        .execute(&st.db)
+        .await
+    } else {
+        sqlx::query(
+            "insert into feed_refused (feed_id, guild_id, kind, label, why, n, last_at)
+             select id, guild_id, kind, left(coalesce(nullif(name, ''), nullif(source_name, ''), target), 80), $2, 1, now()
+             from feeds where id = $1 and kind in ('github', 'gitlab') and secret is not null
+             on conflict (feed_id) do update
+                set n = least(feed_refused.n + 1, 1000000), why = $2, last_at = now()
+                where feed_refused.last_at is null or feed_refused.last_at < now() - interval '20 seconds'",
+        )
+        .bind(id)
+        .bind(why)
+        .execute(&st.db)
+        .await
+    };
+    if let Err(e) = r {
+        tracing::warn!(feed = id, "a refused call could not be counted: {e}");
+    }
+}
+
 enum Taken {
     /// Unknown, paused or broken feed, or a wrong signature: 404.
     No,
@@ -111,16 +145,23 @@ impl From<sqlx::Error> for Taken {
 }
 
 async fn take(st: &AppState, id: i64, h: &HeaderMap, body: &[u8]) -> Result<StatusCode, Taken> {
-    let row: Option<(String, Option<String>, Vec<String>, bool)> = sqlx::query_as(
-        "select kind, secret, events, primed from feeds
-         where id = $1 and kind in ('github', 'gitlab') and state = 'on'",
+    let row: Option<(String, Option<String>, Vec<String>, bool, String)> = sqlx::query_as(
+        "select kind, secret, events, primed, state from feeds
+         where id = $1 and kind in ('github', 'gitlab')",
     )
     .bind(id)
     .fetch_optional(&st.db)
     .await?;
-    let Some((kind, Some(secret), events, primed)) = row else {
+    let Some((kind, Some(secret), events, primed, state)) = row else {
+        // A deleted feed (or one never made) has no row: `refused` knows an id that was a webhook
+        // feed and writes nothing for any other.
+        refused(st, id, "gone").await;
         return Err(Taken::No);
     };
+    if state != "on" {
+        refused(st, id, "off").await;
+        return Err(Taken::No);
+    }
     let github = kind == "github";
     let signed = if github {
         signed_github(secret.as_bytes(), header(h, "x-hub-signature-256"), body)
@@ -128,8 +169,15 @@ async fn take(st: &AppState, id: i64, h: &HeaderMap, body: &[u8]) -> Result<Stat
         same(secret.as_bytes(), header(h, "x-gitlab-token").as_bytes())
     };
     if !signed {
+        refused(st, id, "secret").await;
         return Err(Taken::No);
     }
+    // A good call ends the warning.
+    // A failure here must not turn a good call into an error.
+    let _ = sqlx::query("update feed_refused set n = 0 where feed_id = $1 and n > 0")
+        .bind(id)
+        .execute(&st.db)
+        .await;
     if !brim_core::ratelimit::take(&st.rate, &format!("hook-feed:{id}"), 60.0, 2.0) {
         return Err(Taken::TooMany);
     }
@@ -1263,6 +1311,74 @@ mod tests {
         h.insert("x-github-delivery", delivery.parse().unwrap());
         h.insert("content-type", "application/json".parse().unwrap());
         h
+    }
+
+    /// Refused calls are counted for a webhook feed, also after it is deleted; an unknown id
+    /// writes nothing.
+    #[tokio::test]
+    async fn refused_calls_are_counted_only_for_known_feeds() {
+        let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_497_000_000).await else {
+            return;
+        };
+        let id: i64 = sqlx::query_scalar(
+            "insert into feeds (guild_id, channel_id, kind, target, created_by, secret, events, name)
+             values ($1, 1, 'github', '', 7, 'abc', '{push}', 'Repo') returning id",
+        )
+        .bind(g)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        let row = || async {
+            sqlx::query_as::<_, (String, i32, bool)>(
+                "select why, n, gone from feed_refused where feed_id = $1",
+            )
+            .bind(id)
+            .fetch_optional(&st.db)
+            .await
+            .unwrap()
+        };
+        let h = HeaderMap::new();
+        assert!(matches!(take(&st, id, &h, b"{}").await, Err(Taken::No)));
+        assert_eq!(row().await, Some(("secret".into(), 1, false)));
+        sqlx::query("update feeds set state = 'paused' where id = $1")
+            .bind(id)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        sqlx::query("update feed_refused set last_at = now() - interval '1 minute' where feed_id = $1")
+            .bind(id)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        assert!(matches!(take(&st, id, &h, b"{}").await, Err(Taken::No)));
+        assert_eq!(row().await, Some(("off".into(), 2, false)));
+        // An id that never existed writes nothing.
+        let none = id + 1_000_000;
+        assert!(matches!(take(&st, none, &h, b"{}").await, Err(Taken::No)));
+        let n: i64 = sqlx::query_scalar("select count(*) from feed_refused where feed_id = $1")
+            .bind(none)
+            .fetch_one(&st.db)
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
+        // The delete leaves the row; calls to the gone id count for the same server.
+        sqlx::query("update feed_refused set gone = true where feed_id = $1")
+            .bind(id)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        sqlx::query("delete from feeds where id = $1")
+            .bind(id)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        sqlx::query("update feed_refused set last_at = now() - interval '1 minute' where feed_id = $1")
+            .bind(id)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        assert!(matches!(take(&st, id, &h, b"{}").await, Err(Taken::No)));
+        assert_eq!(row().await, Some(("gone".into(), 3, true)));
     }
 
     /// The endpoint on a real database: signature, toggles, repeated deliveries, the limit.
