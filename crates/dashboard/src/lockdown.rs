@@ -397,6 +397,8 @@ fn problems_of(
         .collect();
     let num = |v: &Value| v.as_str().and_then(|s| s.parse().ok()).unwrap_or(0);
     let tickets = crate::tickets::categories(c);
+    // The golden channel lets the main roles write on purpose: whoever writes there is caught.
+    let golden = num(&c["catch"]["channel"]);
     let staff: Vec<u64> = staff.iter().map(|&r| r as u64).collect();
     let list = channels.as_array().cloned().unwrap_or_default();
     // Each channel as Discord shows it, so the list never says "unknown" for a category or a
@@ -416,6 +418,7 @@ fn problems_of(
     };
     let overwrites: Vec<Overwrite> = list
         .iter()
+        .filter(|c| golden == 0 || num(&c["id"]) != golden)
         .flat_map(|c| {
             // A ticket's member and the bot itself are let in on purpose.
             let ticket = c["parent_id"]
@@ -448,11 +451,11 @@ fn problems_of(
     )
 }
 
-/// Ids of the lines Fix issues runs without a tick: the `shown` of [`FixPick`].
+/// Ids of the lines Fix issues changes: the `shown` of [`FixPick`].
 fn automatic(problems: &[Problem]) -> Vec<String> {
     let mut ids: Vec<String> = problems
         .iter()
-        .filter(|p| !p.fixes.is_empty() && !p.opt_in)
+        .filter(|p| !p.fixes.is_empty())
         .map(|p| p.id.clone())
         .collect();
     ids.sort();
@@ -465,7 +468,7 @@ pub const FIX: &str = "lockdown_check";
 /// The Overview row when a lock would not stop every member from writing, from what Overview
 /// already read. Only while the lock takes writing (its channel part), and never while a lock,
 /// panic mode or a nuke revert is on (`locked`). Its Fix runs the same automatic fixes as Fix
-/// issues; lines that need a tick stay on the Lockdown page.
+/// issues; lines Brim only reports stay on the Lockdown page.
 pub(crate) fn overview_check(
     guild: i64,
     c: &Value,
@@ -536,30 +539,26 @@ async fn check(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
 
 #[derive(Deserialize, Default)]
 struct FixPick {
-    /// Ids of opt-in problems (an @everyone allow) the user ticked.
-    #[serde(default)]
-    picked: Vec<String>,
     /// Ids of the automatic fixes the page showed: Apply Fix runs only what was reviewed.
     #[serde(default)]
     shown: Vec<String>,
 }
 
-/// The fixes to run: every automatic one and the ticked opt-in ones, or `None` when the automatic
-/// ones found now are not the ones the page showed (`shown`).
+/// The fixes to run, or `None` when the lines with a fix found now are not the ones the page
+/// showed (`shown`).
 fn chosen(problems: &[Problem], b: &FixPick) -> Option<Vec<Fix>> {
     let mut shown = b.shown.clone();
     shown.sort();
     (automatic(problems) == shown).then(|| {
         problems
             .iter()
-            .filter(|p| !p.opt_in || b.picked.contains(&p.id))
             .flat_map(|p| p.fixes.iter().copied())
             .collect()
     })
 }
 
-/// Single Apply Fix button: applies every automatic fix the check found, and the opt-in ones
-/// the user ticked. Refused when the automatic fixes are not the ones the page showed.
+/// Fix issues: applies every fix the check found. Refused when they are not the ones the page
+/// showed.
 async fn fix(
     State(st): State<AppState>,
     s: Sess,
@@ -608,7 +607,6 @@ async fn run_fixes(st: &AppState, s: &Sess, guild: i64, b: &FixPick) -> Res {
 /// never a line that needs a tick. The route already asked for a Trusted Admin and 2FA.
 pub(crate) async fn overview_fix(st: &AppState, s: &Sess, guild: i64, shown: &str) -> Res {
     let pick = FixPick {
-        picked: vec![],
         shown: shown
             .split(',')
             .filter(|x| !x.is_empty())
@@ -1288,27 +1286,21 @@ mod tests {
 
     #[test]
     fn apply_fix_runs_only_the_automatic_fixes_the_page_showed() {
-        let p = |id: &str, opt_in, n| Problem {
+        let p = |id: &str, n| Problem {
             id: id.into(),
             text: String::new(),
             fixes: vec![Fix::SetRolePerms { role: 1, perms: 0 }; n],
-            opt_in,
         };
-        // "a" is one channel's line for two main roles: both fixes run.
-        let list = [p("a", false, 2), p("b", false, 1), p("e", true, 1)];
-        let pick = |shown: &[&str], picked: &[&str]| FixPick {
+        // "a" is one channel's line for two main roles: both fixes run. "r" only reports.
+        let list = [p("a", 2), p("b", 1), p("r", 0)];
+        let pick = |shown: &[&str]| FixPick {
             shown: shown.iter().map(|s| s.to_string()).collect(),
-            picked: picked.iter().map(|s| s.to_string()).collect(),
         };
         assert_eq!(
-            super::chosen(&list, &pick(&["b", "a"], &[])).map(|f| f.len()),
+            super::chosen(&list, &pick(&["b", "a"])).map(|f| f.len()),
             Some(3)
         );
-        assert_eq!(
-            super::chosen(&list, &pick(&["a", "b"], &["e"])).map(|f| f.len()),
-            Some(4)
-        );
-        // A new automatic fix appeared since the page loaded.
-        assert!(super::chosen(&list, &pick(&["a"], &[])).is_none());
+        // A new fix appeared since the page loaded.
+        assert!(super::chosen(&list, &pick(&["a"])).is_none());
     }
 }

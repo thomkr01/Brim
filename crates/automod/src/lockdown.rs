@@ -349,11 +349,9 @@ pub enum Fix {
 pub struct Problem {
     pub id: String,
     pub text: String,
-    /// What Fix issues changes for this line; empty when it only reports.
+    /// What Fix issues changes for this line; empty when it only reports. A security issue gets
+    /// no choice on its line (owner rule 2026-12-08): what Brim can fix, Fix issues fixes.
     pub fixes: Vec<Fix>,
-    /// Apply Fix runs these fixes only when the user ticked the line: an @everyone allow beside the
-    /// main roles can be on purpose (a greeting channel), and the bot cannot undo it.
-    pub opt_in: bool,
 }
 
 /// What stops a lock from holding. A lock takes writing from the main roles only, so staff keep
@@ -393,7 +391,6 @@ pub fn tshoot(
                     r.id
                 ),
                 fixes: vec![],
-                opt_in: false,
             });
         } else if r.perms & (VIEW_CHANNEL | SEND_MESSAGES) != VIEW_CHANNEL | SEND_MESSAGES {
             out.push(Problem {
@@ -406,7 +403,6 @@ pub fn tshoot(
                     role: r.id,
                     perms: r.perms | VIEW_CHANNEL | SEND_MESSAGES,
                 }],
-                opt_in: false,
             });
         }
     }
@@ -422,7 +418,6 @@ pub fn tshoot(
                     r.id
                 ),
                 fixes: vec![],
-                opt_in: false,
             });
         } else if r.perms & takes != 0 {
             let fixable = r.position < bot_position;
@@ -441,7 +436,6 @@ pub fn tshoot(
                     })
                     .into_iter()
                     .collect(),
-                opt_in: false,
             });
         }
     }
@@ -457,18 +451,19 @@ pub fn tshoot(
         .iter()
         .filter(|o| o.allow & takes != 0 && (o.member || !(managed(o.role) || staff(o.role))))
     {
+        // The members' roles (the main roles and @everyone) are fixed; other roles and members
+        // are only reported, since Brim cannot tell who should keep them.
         let kind = match o.role {
-            _ if o.member => 2,
-            r if main.contains(&r) => 0,
-            g if g == guild_id => 1,
-            _ => 2,
+            _ if o.member => 1,
+            r if main.contains(&r) || r == guild_id => 0,
+            _ => 1,
         };
         let who = match o.role {
             _ if o.member => format!("<@{}>", o.role),
             g if g == guild_id => "@everyone".into(),
             r => format!("<@&{r}>"),
         };
-        let fix = (kind < 2).then_some(Fix::SetOverwrite(Overwrite {
+        let fix = (kind == 0).then_some(Fix::SetOverwrite(Overwrite {
             allow: o.allow & !takes,
             ..*o
         }));
@@ -508,7 +503,6 @@ pub fn tshoot(
                     perm_names(bits),
                 ),
                 fixes,
-                opt_in: kind > 0,
             }),
     );
     out
@@ -917,24 +911,24 @@ mod tests {
             vec![
                 "bypass_1",
                 "admin_12",
-                "overwrite_7_0_10",
-                "overwrite_7_2_11-99",
-                "overwrite_7_1_1"
+                "overwrite_7_0_1-10",
+                "overwrite_7_1_11-99"
             ]
         );
+        // The members' roles are fixed with no choice (@everyone beside the main roles too);
+        // other roles and members are only reported.
         let fixes: Vec<usize> = p[2..].iter().map(|p| p.fixes.len()).collect();
-        assert_eq!(fixes, [1, 0, 1]);
-        // D76b: @everyone beside set main roles is ticked by hand; with no main roles it is the main role.
-        let opt: Vec<bool> = p[2..].iter().map(|p| p.opt_in).collect();
-        assert_eq!(opt, [false, true, true]);
+        assert_eq!(fixes, [2, 0]);
         let solo = tshoot(G, &[], &[], &roles(), &[o(G, false)], name, 5, 0);
-        assert!(solo.iter().any(|p| p.id == "overwrite_7_0_1" && !p.opt_in));
+        assert!(solo
+            .iter()
+            .any(|p| p.id == "overwrite_7_0_1" && p.fixes.len() == 1));
         // One line per channel and kind, the channel by name, the roles and members listed.
         assert_eq!(
             p[3].text,
             "#c7 lets <@&11> and <@99> write there during a lock. [Send Messages]"
         );
-        assert!(p[4].text.contains("lets @everyone write"));
+        assert!(p[2].text.contains("lets <@&10> and @everyone write"));
         assert_eq!(
             p[0].fixes,
             vec![Fix::SetRolePerms {
@@ -943,8 +937,8 @@ mod tests {
             }]
         );
         assert_eq!(
-            p[2].fixes,
-            vec![Fix::SetOverwrite(Overwrite {
+            p[2].fixes[..1],
+            [Fix::SetOverwrite(Overwrite {
                 channel: 7,
                 role: 10,
                 allow: VIEW_CHANNEL,
@@ -958,12 +952,7 @@ mod tests {
         let ids: Vec<&str> = staff.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(
             ids,
-            vec![
-                "bypass_1",
-                "overwrite_7_0_10",
-                "overwrite_7_2_99",
-                "overwrite_7_1_1"
-            ]
+            vec!["bypass_1", "overwrite_7_0_1-10", "overwrite_7_1_99"]
         );
         assert_eq!(
             staff[2].text,
