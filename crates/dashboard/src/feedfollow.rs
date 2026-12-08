@@ -7,6 +7,9 @@
 //! `feed_events` queue takes it, so a followed repository posts the same events, with the same
 //! switches and the same look, as a webhook feed. The bot posts the queue.
 //!
+//! Pushes are the exception: GitHub's list adds them hours or days late and out of order, so the
+//! pushes to the default branch are read from its newest commits instead (`commits`).
+//!
 //! Limits (said in the dialog): GitHub's list can be some minutes late, it holds only the newest
 //! events, and it has no check results (CI). Without `GITHUB_TOKEN`, GitHub allows 60 requests an
 //! hour from the server; a check with no new events costs nothing (conditional request).
@@ -115,9 +118,11 @@ async fn get(path: &str, etag: Option<&str>) -> Result<Got, Why> {
         .and_then(|v| v.parse::<u32>().ok());
     match r.status() {
         StatusCode::NOT_MODIFIED => return Ok(Got::Same),
-        StatusCode::NOT_FOUND | StatusCode::GONE | StatusCode::UNPROCESSABLE_ENTITY => {
-            return Err(Why::Gone)
-        }
+        // 409: a repository with no commits yet.
+        StatusCode::NOT_FOUND
+        | StatusCode::GONE
+        | StatusCode::CONFLICT
+        | StatusCode::UNPROCESSABLE_ENTITY => return Err(Why::Gone),
         // The hourly limit, or GitHub's limit on requests in a short time.
         StatusCode::TOO_MANY_REQUESTS => return Err(Why::Limit),
         StatusCode::FORBIDDEN if left == Some(0) || r.headers().contains_key("retry-after") => {
@@ -259,17 +264,7 @@ async fn body(e: &Value, repo: &Value) -> Result<Option<(&'static str, Value)>, 
                 .cloned()
                 .unwrap_or_default()
         };
-        let commits: Vec<Value> = commits
-            .iter()
-            .map(|c| {
-                json!({
-                    "id": c["sha"],
-                    "url": c["html_url"],
-                    "message": c["commit"]["message"],
-                    "author": {"name": c["commit"]["author"]["name"], "username": c["author"]["login"]},
-                })
-            })
-            .collect();
+        let commits: Vec<Value> = commits.iter().map(commit).collect();
         p["head_commit"] = commits.last().cloned().unwrap_or(Value::Null);
         p["commits"] = json!(commits);
         p["after"] = json!(head);
@@ -281,6 +276,19 @@ async fn body(e: &Value, repo: &Value) -> Result<Option<(&'static str, Value)>, 
     }
     Ok(Some((name, p)))
 }
+
+/// One commit of GitHub's API as the webhook's push sends it.
+fn commit(c: &Value) -> Value {
+    json!({
+        "id": c["sha"],
+        "url": c["html_url"],
+        "message": c["commit"]["message"],
+        "author": {"name": c["commit"]["author"]["name"], "username": c["author"]["login"]},
+    })
+}
+
+/// The ETags of the last answers, per feed: the events list (`false`) and the commits (`true`).
+type Etags = HashMap<(i64, bool), String>;
 
 #[derive(sqlx::FromRow)]
 struct Due {
@@ -298,7 +306,7 @@ struct Due {
 /// Checks the due followed repositories every 30 s; never returns.
 pub async fn run(st: AppState) {
     let mut tick = tokio::time::interval(Duration::from_secs(30));
-    let mut etags: HashMap<i64, String> = HashMap::new();
+    let mut etags = Etags::new();
     loop {
         tick.tick().await;
         if let Err(e) = round(&st, &mut etags).await {
@@ -307,7 +315,7 @@ pub async fn run(st: AppState) {
     }
 }
 
-async fn round(st: &AppState, etags: &mut HashMap<i64, String>) -> anyhow::Result<()> {
+async fn round(st: &AppState, etags: &mut Etags) -> anyhow::Result<()> {
     let due: Vec<Due> = sqlx::query_as(
         "select id, case when secret is null then target else source_name end as target, events,
                 primed, asked, fails, source_picture, secret is not null as hook from feeds
@@ -363,8 +371,18 @@ async fn round(st: &AppState, etags: &mut HashMap<i64, String>) -> anyhow::Resul
     Ok(())
 }
 
-/// Reads one repository's new events and queues their posts.
-async fn check(st: &AppState, r: &Due, etags: &mut HashMap<i64, String>) -> Result<(), Why> {
+/// Reads one repository's new events and commits and queues their posts.
+async fn check(st: &AppState, r: &Due, etags: &mut Etags) -> Result<(), Why> {
+    events(st, r, etags).await?;
+    // A webhook feed gets its pushes by webhook.
+    if r.hook {
+        return Ok(());
+    }
+    commits(st, r, etags).await
+}
+
+/// Reads one repository's new events and queues their posts (pushes only for Send latest).
+async fn events(st: &AppState, r: &Due, etags: &mut Etags) -> Result<(), Why> {
     let db = |e: sqlx::Error| Why::Other(format!("the database failed: {e}"));
     let latest = r.asked.as_deref() == Some("test");
     // A webhook feed knows its repository from its first delivery (`feedhooks::take`).
@@ -375,7 +393,7 @@ async fn check(st: &AppState, r: &Due, etags: &mut HashMap<i64, String>) -> Resu
     let path = format!("repos/{target}/events?per_page=100");
     // A first check and Send latest read the whole list; otherwise only a changed one.
     let etag = (r.primed && !latest)
-        .then(|| etags.get(&r.id).cloned())
+        .then(|| etags.get(&(r.id, false)).cloned())
         .flatten();
     let got = get(&path, etag.as_deref()).await.map_err(|w| match w {
         Why::Gone if r.hook => Why::Other(NO_REPO.into()),
@@ -409,15 +427,7 @@ async fn check(st: &AppState, r: &Due, etags: &mut HashMap<i64, String>) -> Resu
             .bind(id)
             .execute(&st.db)
     };
-    let full = r.target.clone();
-    let owner = full.split('/').next().unwrap_or("");
-    let repo = json!({
-        "full_name": full,
-        "name": full.split('/').nth(1).unwrap_or(""),
-        "html_url": format!("https://github.com/{full}"),
-        "owner": {"login": owner, "avatar_url": r.source_picture.clone()
-            .unwrap_or_else(|| format!("https://github.com/{owner}.png"))},
-    });
+    let repo = repo_of_feed(r);
     if latest {
         // Send latest: the newest event of a kind this feed posts, now, even if it was posted
         // before. Then every listed event is remembered, so the timer does not post them again.
@@ -480,7 +490,8 @@ async fn check(st: &AppState, r: &Due, etags: &mut HashMap<i64, String>) -> Resu
         let skip = new.len().saturating_sub(PER_CHECK);
         for (i, e) in new.iter().rev().enumerate() {
             let id = e["id"].as_str().unwrap_or("").to_string();
-            if i >= skip {
+            // Pushes come from the commits (`commits`); here they are only remembered.
+            if i >= skip && e["type"] != "PushEvent" {
                 // Gone since (a deleted comment, a force-pushed branch): only that event is skipped,
                 // so it cannot stop the feed. Any other failure stops the check; it is read again.
                 let read = match body(e, &repo).await {
@@ -501,10 +512,15 @@ async fn check(st: &AppState, r: &Due, etags: &mut HashMap<i64, String>) -> Resu
             // Remembered only once queued or skipped: a stopped check reads it again.
             remember(format!("gh:{id}")).await.map_err(db)?;
         }
-        // Keep the newest 300 remembered events.
+        // Keep the newest 300 remembered events and the newest 100 commits, each apart, so many
+        // events never push out the commits that are still listed (they would post again).
         sqlx::query(
             "delete from feed_seen where feed_id = $1 and item not in
-               (select item from feed_seen where feed_id = $1 order by seen_at desc limit 300)",
+               ((select item from feed_seen where feed_id = $1 and item not like 'c:%'
+                 order by seen_at desc limit 300)
+                union all
+                (select item from feed_seen where feed_id = $1 and item like 'c:%'
+                 order by seen_at desc limit 100))",
         )
         .bind(r.id)
         .execute(&st.db)
@@ -512,7 +528,122 @@ async fn check(st: &AppState, r: &Due, etags: &mut HashMap<i64, String>) -> Resu
         .map_err(db)?;
     }
     if let Some(t) = tag {
-        etags.insert(r.id, t);
+        etags.insert((r.id, false), t);
+    }
+    Ok(())
+}
+
+/// The repository as the webhook sends it, from the feed's own row (no request).
+fn repo_of_feed(r: &Due) -> Value {
+    let full = &r.target;
+    let owner = full.split('/').next().unwrap_or("");
+    json!({
+        "full_name": full,
+        "name": full.split('/').nth(1).unwrap_or(""),
+        "html_url": format!("https://github.com/{full}"),
+        "owner": {"login": owner, "avatar_url": r.source_picture.clone()
+            .unwrap_or_else(|| format!("https://github.com/{owner}.png"))},
+    })
+}
+
+/// The webhook's push body for new commits of `branch`, listed newest first as GitHub lists them.
+fn push_of(r: &Due, branch: &str, new: &[&Value]) -> Value {
+    let full = &r.target;
+    let (newest, oldest) = (new[0], new[new.len() - 1]);
+    let head = newest["sha"].as_str().unwrap_or("");
+    let before = oldest["parents"][0]["sha"].as_str().unwrap_or("");
+    let commits: Vec<Value> = new.iter().rev().map(|c| commit(c)).collect();
+    // The pusher is not listed: the newest commit's GitHub user stands in for it.
+    let sender = if newest["author"].is_object() {
+        &newest["author"]
+    } else {
+        &newest["committer"]
+    };
+    json!({
+        "ref": format!("refs/heads/{branch}"),
+        "before": before,
+        "after": head,
+        "repository": repo_of_feed(r),
+        "sender": user(sender),
+        "head_commit": commits.last(),
+        "commits": commits,
+        "compare": format!(
+            "https://github.com/{full}/compare/{}...{}",
+            before.get(..12).unwrap_or(before),
+            head.get(..12).unwrap_or(head)
+        ),
+    })
+}
+
+/// Posts the new commits of the default branch as one push, oldest first. The first read only
+/// remembers the listed commits (also for a feed made before this read existed).
+async fn commits(st: &AppState, r: &Due, etags: &mut Etags) -> Result<(), Why> {
+    let db = |e: sqlx::Error| Why::Other(format!("the database failed: {e}"));
+    let full = &r.target;
+    let seen: Vec<String> =
+        sqlx::query_scalar("select item from feed_seen where feed_id = $1 and item like 'c:%'")
+            .bind(r.id)
+            .fetch_all(&st.db)
+            .await
+            .map_err(db)?;
+    let primed = !seen.is_empty();
+    let etag = primed.then(|| etags.get(&(r.id, true)).cloned()).flatten();
+    let (list, tag) = match get(
+        &format!("repos/{full}/commits?per_page={PER_CHECK}"),
+        etag.as_deref(),
+    )
+    .await
+    {
+        Ok(Got::Same) | Err(Why::Gone) => return Ok(()),
+        Ok(Got::Json(v, tag)) => (v, tag),
+        Err(w) => return Err(w),
+    };
+    let Some(list) = list.as_array() else {
+        return Err(Why::Other("GitHub's answer could not be read".into()));
+    };
+    // Newest first in the list.
+    let new: Vec<&Value> = list
+        .iter()
+        .filter(|c| {
+            c["sha"]
+                .as_str()
+                .is_some_and(|id| !seen.iter().any(|s| s.strip_prefix("c:") == Some(id)))
+        })
+        .collect();
+    if primed && !new.is_empty() {
+        // The list does not name the branch: one more request, only when there is something new.
+        let branch = json(&format!("repos/{full}")).await?["default_branch"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        let p = push_of(r, &branch, &new);
+        let head = p["after"].as_str().unwrap_or("");
+        if let Some(out) =
+            feedhooks::github_post("push", &p).filter(|o| r.events.iter().any(|t| t == o.toggle))
+        {
+            feedhooks::queue(
+                st,
+                r.id,
+                &format!("gh:c:{head}"),
+                out.entry,
+                &out.vars,
+                None,
+            )
+            .await
+            .map_err(db)?;
+        }
+    }
+    // Remembered only once queued: a failed check reads them again.
+    for c in &new {
+        sqlx::query("insert into feed_seen (feed_id, item) values ($1, $2) on conflict do nothing")
+            .bind(r.id)
+            .bind(format!("c:{}", c["sha"].as_str().unwrap_or("")))
+            .execute(&st.db)
+            .await
+            .map_err(db)?;
+    }
+    if let Some(t) = tag {
+        etags.insert((r.id, true), t);
     }
     Ok(())
 }
@@ -552,6 +683,38 @@ mod tests {
             Some(("watch", "started".into()))
         );
         assert_eq!(webhook_name("GollumEvent", ""), None);
+    }
+
+    /// New commits read from the branch make one push post, oldest commit first.
+    #[test]
+    fn new_commits_post_as_one_push() {
+        let r = Due {
+            id: 1,
+            target: "a/b".into(),
+            events: vec!["push".into()],
+            primed: true,
+            asked: None,
+            fails: 0,
+            source_picture: None,
+            hook: false,
+        };
+        let c = |sha: &str, parent: &str, msg: &str| {
+            json!({"sha": sha, "html_url": format!("https://github.com/a/b/commit/{sha}"),
+                   "commit": {"message": msg, "author": {"name": "X"}},
+                   "author": {"login": "x", "avatar_url": "https://a.example/x.png"},
+                   "parents": [{"sha": parent}]})
+        };
+        let (c2, c1) = (c("2222", "1111", "v0.2.5"), c("1111", "0000aaaa", "v0.2.4"));
+        let p = push_of(&r, "main", &[&c2, &c1]);
+        assert_eq!(p["before"], "0000aaaa");
+        assert_eq!(p["after"], "2222");
+        assert_eq!(p["head_commit"]["id"], "2222");
+        let out = feedhooks::github_post("push", &p).unwrap();
+        assert_eq!(out.toggle, "push");
+        assert_eq!(out.vars["headline"], "[b:main] 2 new commits");
+        let text = out.vars["summary"].as_str().unwrap_or("");
+        assert!(text.find("v0.2.4") < text.find("v0.2.5"), "{text}");
+        assert_eq!(out.vars["author"], "x");
     }
 
     /// A push read from the list makes the webhook's push post.
