@@ -1273,8 +1273,9 @@ pub fn staff_mention_note(roles: &[RoleImg], staff: &[i64]) -> Option<Check> {
 /// The [`Fix::setting`] that gives every open channel [`standard_overwrites`], as Auto Setup does.
 pub const STANDARD_ACCESS: &str = "standard_access";
 
-/// View Channel, Send Messages and Read Message History: what a main role gets in an open channel.
-pub const MEMBER_ACCESS: u64 = VIEW | (1 << 11) | (1 << 16);
+/// View Channel and Read Message History: what a main role gets in an open channel. Members write
+/// by the main role's own Send Messages, which a lock takes: a channel allow would beat the lock.
+pub const MEMBER_ACCESS: u64 = VIEW | (1 << 16);
 
 /// What the standard set needs to know about a server.
 pub struct Standard<'a> {
@@ -1307,7 +1308,7 @@ pub fn role_overwrite(c: &ChannelImg, id: u64) -> OverwriteImg {
 }
 
 /// The standard set for an open channel or category (owner decision 2026-11-16): @everyone cannot view,
-/// each main role (and each bot role) can view, send and read history. Only what is missing is
+/// each main role (and each bot role) can view and read history; they write by their role's Send. Only what is missing is
 /// added: a bit the role already allows or denies, or that @everyone denies besides View (a
 /// read-only channel), stays as it is. Empty for a channel with its own access, which Channel
 /// Setup handles: an overwrite for anyone but @everyone, a main or bot role or `known`,
@@ -1342,9 +1343,14 @@ pub fn standard_overwrites(c: &ChannelImg, s: &Standard) -> Vec<OverwriteImg> {
     }
     let kept = everyone.deny & !VIEW;
     let mut out = vec![];
-    let bots = s.bot_roles.iter().map(|&r| role_overwrite(c, r));
-    for o in mains.into_iter().chain(bots) {
-        let add = MEMBER_ACCESS & !(o.allow | o.deny | kept);
+    // Bots keep their Send allow: the lock does not cover them, and one may lack Send as a role.
+    let mains = mains.into_iter().map(|o| (o, MEMBER_ACCESS));
+    let bots = s
+        .bot_roles
+        .iter()
+        .map(|&r| (role_overwrite(c, r), MEMBER_ACCESS | (1 << 11)));
+    for (o, set) in mains.chain(bots) {
+        let add = set & !(o.allow | o.deny | kept);
         if add != 0 {
             out.push(OverwriteImg {
                 allow: o.allow | add,
@@ -1399,7 +1405,7 @@ pub fn standard_access_check(channels: &[ChannelImg], s: &Standard, more: &[u64]
         severity: Severity::Warn,
         title: "Channels without the standard permissions",
         detail: format!(
-            "{} open channel(s) let members who have not verified see them, or do not let the main role view and write: {}{}. The fix only adds what is missing and never removes an overwrite; channels with their own access are left to Channel Setup.",
+            "{} open channel(s) let members who have not verified see them, or do not let the main role see them: {}{}. The fix only adds what is missing and never removes an overwrite; channels with their own access are left to Channel Setup.",
             names.len(),
             names[..names.len().min(10)].join(", "),
             if names.len() > 10 { ", ..." } else { "" }
@@ -1729,7 +1735,7 @@ mod tests {
                 (30, 8, VIEW | (1 << 16), 0),
                 (30, 1, 0, VIEW | (1 << 11)),
                 (31, 2, MEMBER_ACCESS, 0),
-                (31, 8, MEMBER_ACCESS, 0),
+                (31, 8, MEMBER_ACCESS | (1 << 11), 0),
                 (31, 1, 0, VIEW),
             ]
         );
@@ -1756,7 +1762,7 @@ mod tests {
                 None,
                 vec![
                     o(1, true, 0, VIEW),
-                    o(8, true, MEMBER_ACCESS, 0),
+                    o(8, true, MEMBER_ACCESS | (1 << 11), 0),
                     o(5, true, 0, VIEW),
                 ],
             ),
@@ -1807,8 +1813,9 @@ mod tests {
             got,
             [
                 (50, 2, MEMBER_ACCESS),
-                (51, 2, MEMBER_ACCESS),
-                (51, 8, MEMBER_ACCESS)
+                // The Send it had stays: the Lockdown check takes it off.
+                (51, 2, MEMBER_ACCESS | (1 << 11)),
+                (51, 8, MEMBER_ACCESS | (1 << 11))
             ]
         );
         let row = standard_access_check(&channels, &s, &[]).unwrap();

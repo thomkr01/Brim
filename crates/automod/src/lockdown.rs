@@ -534,6 +534,49 @@ pub fn tshoot(
             )),
         }
     }
+    // Where @everyone denies a bit the main roles allow, members write only by that allow: taking
+    // it would stop them writing for good. When @everyone cannot see the channel, Fix also clears
+    // that deny, so members write by their role's own perms, which the lock takes. Else Brim
+    // cannot make the lock hold there without taking writing, and the line only reports.
+    let everyone = |ch: u64| {
+        overwrites
+            .iter()
+            .find(|o| o.channel == ch && o.role == guild_id && !o.member)
+            .copied()
+    };
+    for l in lines.iter_mut().filter(|l| l.1 == 0) {
+        let Some(e) = everyone(l.0) else { continue };
+        let gone = overwrites
+            .iter()
+            .filter(|o| {
+                o.channel == l.0 && !o.member && o.role != guild_id && main.contains(&o.role)
+            })
+            .fold(0, |a, o| a | extra(o))
+            & e.deny;
+        if gone == 0 {
+            continue;
+        }
+        if e.deny & VIEW_CHANNEL == 0 {
+            l.4.clear();
+            continue;
+        }
+        // @everyone's own fix, when it is on the line too, is the one to change: one write each.
+        let at =
+            l.4.iter()
+                .position(|f| matches!(f, Fix::SetOverwrite(o) if o.role == guild_id && !o.member));
+        let base = match at.map(|i| l.4.remove(i)) {
+            Some(Fix::SetOverwrite(o)) => o,
+            _ => e,
+        };
+        // First, so members never lose writing between the two writes.
+        l.4.insert(
+            0,
+            Fix::SetOverwrite(Overwrite {
+                deny: base.deny & !gone,
+                ..base
+            }),
+        );
+    }
     // The id holds every role and member of the line, so Apply Fix refuses when one joined a line
     // after the page showed it (`chosen` in the dashboard).
     out.extend(
@@ -1175,5 +1218,145 @@ mod tests {
         assert!(!p.on_raider_trigger(1000, 3, 10_000, 600_000));
         assert!(p.on_raider_trigger(2000, 3, 10_000, 600_000));
         assert!(p.active(5000) && !p.active(700_000));
+    }
+
+    /// The standard set and the lock check use one rule (2026-12-08): every channel the standard
+    /// set opens passes the check with no line, members write there by their role (also in a
+    /// category and in a voice channel's chat), and a lock that takes Send from the role stops them.
+    #[test]
+    fn the_standard_set_passes_the_lock_check_and_members_still_write() {
+        use brim_antinuke::{
+            reach::perms_in,
+            security::{standard_access, Standard},
+            ChannelImg, OverwriteImg, RoleImg, CATEGORY,
+        };
+        let chan = |id, kind| ChannelImg {
+            id,
+            name: format!("c{id}"),
+            kind,
+            parent: None,
+            position: 0,
+            topic: None,
+            nsfw: false,
+            overwrites: vec![],
+        };
+        let mut chans = vec![chan(20, CATEGORY), chan(21, 0), chan(22, 2)];
+        let s = Standard {
+            guild: G,
+            main_roles: &[10],
+            bot_roles: &[],
+            known: &[],
+            skip: &[],
+        };
+        for (c, o) in standard_access(&chans, &s) {
+            let ch = chans.iter_mut().find(|x| x.id == c).unwrap();
+            ch.overwrites.retain(|x| x.target != o.target);
+            ch.overwrites.push(o);
+        }
+        let ow: Vec<Overwrite> = chans
+            .iter()
+            .flat_map(|c| {
+                c.overwrites.iter().map(|o| Overwrite {
+                    channel: c.id,
+                    role: o.target,
+                    allow: o.allow,
+                    deny: o.deny,
+                    member: !o.is_role,
+                })
+            })
+            .collect();
+        let name = |c: u64| format!("#c{c}");
+        let rs = vec![role(G, 0, 0), role(10, VIEW_CHANNEL | SEND_MESSAGES, 1)];
+        assert_eq!(tshoot(G, &[10], &[], &rs, &ow, name, 5, 0, &[]), vec![]);
+        let img = |perms| {
+            vec![
+                RoleImg {
+                    id: G,
+                    name: "@everyone".into(),
+                    color: 0,
+                    permissions: 0,
+                    position: 0,
+                    hoist: false,
+                    mentionable: false,
+                    managed: false,
+                },
+                RoleImg {
+                    id: 10,
+                    name: "Member".into(),
+                    color: 0,
+                    permissions: perms,
+                    position: 1,
+                    hoist: false,
+                    mentionable: false,
+                    managed: false,
+                },
+            ]
+        };
+        let open = img(VIEW_CHANNEL | SEND_MESSAGES);
+        let locked = img(VIEW_CHANNEL);
+        for c in &chans {
+            assert_ne!(
+                perms_in(c, &open, G, &[10], None) & SEND_MESSAGES,
+                0,
+                "{}",
+                c.id
+            );
+            assert_eq!(
+                perms_in(c, &open, G, &[], None) & VIEW_CHANNEL,
+                0,
+                "{}",
+                c.id
+            );
+            assert_eq!(
+                perms_in(c, &locked, G, &[10], None) & SEND_MESSAGES,
+                0,
+                "{}",
+                c.id
+            );
+        }
+        // A read-only channel (@everyone denies Send) stays read-only: the set adds no Send.
+        let mut ro = chan(23, 0);
+        ro.overwrites.push(OverwriteImg {
+            target: G,
+            is_role: true,
+            allow: 0,
+            deny: SEND_MESSAGES,
+        });
+        for (_, o) in standard_access(std::slice::from_ref(&ro), &s) {
+            ro.overwrites.retain(|x| x.target != o.target);
+            ro.overwrites.push(o);
+        }
+        assert_eq!(perms_in(&ro, &open, G, &[10], None) & SEND_MESSAGES, 0);
+    }
+
+    /// A main role's Send allow where @everyone denies Send is how members write there: Fix clears
+    /// the deny too when @everyone cannot see the channel, and only reports when it can.
+    #[test]
+    fn a_member_allow_over_an_everyone_deny_keeps_members_writing() {
+        let o = |channel, role, allow, deny| Overwrite {
+            channel,
+            role,
+            allow,
+            deny,
+            member: false,
+        };
+        let ow = [
+            o(7, G, 0, VIEW_CHANNEL | SEND_MESSAGES),
+            o(7, 10, VIEW_CHANNEL | SEND_MESSAGES, 0),
+            o(8, G, 0, SEND_MESSAGES),
+            o(8, 10, SEND_MESSAGES, 0),
+        ];
+        let name = |c: u64| format!("#c{c}");
+        let p = tshoot(G, &[10], &[], &roles(), &ow, name, 5, 0, &[]);
+        let hidden = p.iter().find(|p| p.id == "overwrite_7_0_10").unwrap();
+        assert_eq!(
+            hidden.fixes,
+            vec![
+                Fix::SetOverwrite(o(7, G, 0, VIEW_CHANNEL)),
+                Fix::SetOverwrite(o(7, 10, VIEW_CHANNEL, 0)),
+            ]
+        );
+        let seen = p.iter().find(|p| p.id == "overwrite_8_0_10").unwrap();
+        assert!(seen.fixes.is_empty());
     }
 }

@@ -929,7 +929,7 @@ pub(crate) fn overview_check(
 }
 
 /// Gives every open channel the standard set: @everyone cannot view, the main roles (and the
-/// bot roles) view, send and read history. Returns how many overwrites it could not set (the
+/// bot roles) view and read history, and the bot roles send. Returns how many overwrites it could not set (the
 /// bot lacks Manage Roles there); `None` when the channels could not be listed. Callers check
 /// [`blocked`] first. Runs after a commit, so a failure here loses no setup.
 pub(crate) async fn standard_access(st: &AppState, guild: i64, config: &Value) -> Option<usize> {
