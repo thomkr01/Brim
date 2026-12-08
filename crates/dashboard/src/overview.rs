@@ -1,0 +1,1006 @@
+//! Overview rows for a feature that is on but cannot work on this server: an allow that beats
+//! what Brim sets on a log channel, a setting that points at something gone, a role Brim may no longer give, a
+//! problem a feature already noted, and a channel or permission Brim itself lacks. They read the
+//! Discord image and config the Overview already has, and a few small queries: no extra Discord
+//! call.
+use crate::{auth::Sess, ops::Live, ApiError, AppState};
+use axum::Json;
+use brim_antinuke::{
+    reach,
+    security::{Check, Fix, Severity},
+    ChannelImg, CATEGORY,
+};
+use brim_core::temp_voice::CATEGORY_CAP;
+use reqwest::Method;
+use serde_json::{json, Value};
+
+/// The [`Fix::setting`] that takes View Channel from the non-staff readers of a log channel.
+pub(crate) const LOG_READERS: &str = "log_readers";
+/// The [`Fix::setting`] that lets Brim into the channels it uses.
+pub(crate) const BOT_IN: &str = "bot_in";
+
+/// Sections whose broken setting leaves the server open: their rows are red.
+const PROTECTION: &[&str] = &[
+    "antinuke",
+    "panic",
+    "verification",
+    "joingate",
+    "joinraid",
+    "lockdown",
+    "logging",
+    "catch",
+];
+
+/// Fields whose own Overview row says when they are gone (quarantine role, main roles,
+/// verification roles, golden channel, voice create channels): the "gone" row leaves them to it,
+/// Brim's own access still checks them. Lists that only leave things out, where a deleted pick
+/// changes nothing and Brim needs no access, are not read.
+const SKIP: &[(&str, &str)] = &[
+    ("antinuke", "quarantine_role"),
+    ("lockdown", "main_roles"),
+    ("verification", "roles"),
+    ("catch", "channel"),
+    ("voice", "creators"),
+];
+/// Fields of channels Brim only reads: it needs View Channel there, nothing more.
+const READS: &[&str] = &["partner_channels", "ticket_categories"];
+const HARMLESS: &[&str] = &[
+    "ignored_channels",
+    "ignored_roles",
+    "whitelisted_categories",
+    "sticky_never",
+    "blocked_roles",
+];
+
+fn row(
+    id: String,
+    severity: Severity,
+    title: &'static str,
+    detail: String,
+    fix: Option<Fix>,
+    steps: Vec<String>,
+    page: Option<&str>,
+) -> Value {
+    let mut v = json!(Check {
+        id,
+        severity,
+        title,
+        detail,
+        fix,
+        steps,
+    });
+    // The page links its row with "Open page".
+    if let Some(p) = page {
+        v["page"] = json!(p);
+    }
+    v
+}
+
+fn fix(label: &'static str, setting: &'static str, channel: Option<u64>) -> Option<Fix> {
+    Some(Fix {
+        label,
+        role_id: None,
+        channel_id: channel.map(|c| c.to_string()),
+        setting: Some(setting),
+        move_under_bot: false,
+    })
+}
+
+/// "a, b and c".
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// At most 10 names, then how many more.
+fn some(items: &[String]) -> String {
+    if items.len() <= 10 {
+        return and_list(items);
+    }
+    format!("{} and {} more", items[..10].join(", "), items.len() - 10)
+}
+
+fn num(v: &Value) -> Option<u64> {
+    v.as_str()
+        .and_then(|s| s.parse().ok())
+        .or_else(|| v.as_u64())
+}
+
+/// Whether a config section runs: its switch is on (sections without one always run) and its
+/// module is not off.
+fn runs(schema: &[Value], config: &Value, k: &str) -> bool {
+    let has_switch = schema.iter().any(|s| {
+        s["fields"].as_array().into_iter().flatten().any(|f| {
+            f["path"] == "enabled" && f["section"].as_str().or(s["name"].as_str()) == Some(k)
+        })
+    });
+    (!has_switch || config[k]["enabled"] == true)
+        && brim_core::sections::module_of(k).is_none_or(|m| config["modules"][m] != false)
+}
+
+/// A channel, category or role a running section points at: (section, field title, what it must
+/// be, id, whether its own Overview row already says when it is gone, whether Brim only reads it).
+type Pick = (&'static str, String, crate::schema::Ref, u64, bool, bool);
+
+/// Every channel, category and role a running section points at, once.
+fn picks(config: &Value) -> Vec<Pick> {
+    let schema = crate::schema::schema();
+    let mut out: Vec<Pick> = vec![];
+    for &k in crate::access::SECTIONS {
+        if !runs(&schema, config, k) {
+            continue;
+        }
+        for (path, title, kind, id) in crate::schema::refs_in(&schema, k, &config[k]) {
+            let Ok(id) = id.parse::<u64>() else { continue };
+            if HARMLESS.iter().any(|h| path.ends_with(h)) {
+                continue;
+            }
+            if !out.iter().any(|x| x.0 == k && x.1 == title && x.3 == id) {
+                out.push((
+                    k,
+                    title,
+                    kind,
+                    id,
+                    SKIP.contains(&(k, path.as_str())),
+                    READS.iter().any(|r| path.ends_with(r)),
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn page_of(k: &str) -> Option<&'static str> {
+    crate::access::PAGES.iter().copied().find(|p| *p == k)
+}
+
+pub(crate) async fn rows(
+    st: &AppState,
+    guild: i64,
+    config: &Value,
+    l: &Live,
+) -> Result<Vec<Value>, ApiError> {
+    let mut out = vec![];
+    // An empty list is a failed Discord read, never a server without channels or roles.
+    if !l.image.channels.is_empty() && !l.image.roles.is_empty() {
+        let picks = picks(config);
+        out.extend(log_readers(st, guild, l).await?);
+        out.extend(gone(&picks, l));
+        out.extend(given(st, guild, config, l).await?);
+        out.extend(bot_access(&picks, l));
+        out.extend(level_gone(st, guild, l).await?);
+    }
+    out.extend(noted(st, guild, config).await?);
+    Ok(out)
+}
+
+/// The roles Discord made for bots: a booster or integration role is a member's role like any other.
+fn bot_roles(l: &Live) -> impl Iterator<Item = u64> + '_ {
+    l.roles
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["managed"] == true && !r["tags"]["bot_id"].is_null())
+        .filter_map(|r| num(&r["id"]))
+}
+
+/// Log channels that a role or member without a staff permit can read.
+async fn log_readers(st: &AppState, guild: i64, l: &Live) -> Result<Vec<Value>, ApiError> {
+    let open: Vec<&ChannelImg> = l
+        .image
+        .channels
+        .iter()
+        .filter(|c| l.setup.log_channels.contains(&c.id))
+        .collect();
+    if open.is_empty() {
+        return Ok(vec![]);
+    }
+    let (staff, ok) = readers_ok(st, guild, l).await?;
+    Ok(open
+        .into_iter()
+        .filter_map(|c| {
+            let who: Vec<String> =
+                reach::log_readers(c, l.safety.id, &l.setup.main_roles, &staff, &ok)
+                    .iter()
+                    .map(|o| match o.is_role {
+                        true => l
+                            .image
+                            .roles
+                            .iter()
+                            .find(|r| r.id == o.target)
+                            .map_or_else(|| "a deleted role".into(), |r| r.name.clone()),
+                        false => format!("member {}", o.target),
+                    })
+                    .collect();
+            (!who.is_empty()).then(|| {
+                row(
+                    format!("log_readers_{}", c.id),
+                    Severity::Bad,
+                    "Log channel is open to members without a staff permit",
+                    format!(
+                        "{} lets {} read it. Logs show deleted messages and staff actions. The Fix takes View Channel from them; staff with a permit keep it.",
+                        reach::place(c),
+                        some(&who)
+                    ),
+                    fix("Hide from them", LOG_READERS, Some(c.id)),
+                    vec![],
+                    None,
+                )
+            })
+        })
+        .collect())
+}
+
+/// Who may read a log channel: the staff roles by permits and the bot roles; the owner, the Extra
+/// Owners, Brim and the members of the staff permits.
+async fn readers_ok(st: &AppState, guild: i64, l: &Live) -> Result<(Vec<u64>, Vec<u64>), ApiError> {
+    let staff: Vec<u64> = l
+        .setup
+        .staff_roles
+        .iter()
+        .chain(&l.setup.bot_roles)
+        .copied()
+        .chain(bot_roles(l))
+        .collect();
+    let owner = num(&l.guild["owner_id"]).unwrap_or_default() as i64;
+    let ok: Vec<u64> = brim_core::permits::staff_users(&st.db, guild, owner)
+        .await?
+        .into_iter()
+        .map(|u| u as u64)
+        .chain(l.setup.trusted.iter().copied())
+        .collect();
+    Ok((staff, ok))
+}
+
+/// The Fix: View Channel off for the non-staff readers of one log channel, after a backup.
+pub(crate) async fn hide_log(
+    st: &AppState,
+    s: &Sess,
+    guild: i64,
+    config: &Value,
+    channel: Option<&str>,
+) -> crate::api::Res {
+    let l = crate::ops::live(st, guild, config).await?;
+    let c = l
+        .image
+        .channels
+        .iter()
+        .find(|c| {
+            Some(c.id.to_string().as_str()) == channel && l.setup.log_channels.contains(&c.id)
+        })
+        .ok_or(ApiError::NotFound)?;
+    let (staff, ok) = readers_ok(st, guild, &l).await?;
+    let ows = reach::log_readers(c, guild as u64, &l.setup.main_roles, &staff, &ok);
+    // Only with a backup, so Backups can put the old access back.
+    let Some(backup) = crate::ops::backup(st, guild, &l).await? else {
+        return Err(ApiError::BadRequest(
+            "Brim takes no backup during a lock, panic mode or a nuke revert. Try again when it ends.".into(),
+        ));
+    };
+    for o in &ows {
+        st.discord
+            .call(
+                Method::PUT,
+                &format!("/channels/{}/permissions/{}", c.id, o.target),
+                Some(crate::ops::overwrite_body(o)),
+            )
+            .await?;
+    }
+    crate::api::log_by(st, s, guild, config, None, &format!("took View Channel in the log channel <#{}> from {} role(s) and member(s) without a staff permit from the security score, {}", c.id, ows.len(), crate::recovery::backup_named(Some(backup)))).await;
+    Ok(Json(json!({"ok": true, "backup": backup})))
+}
+
+/// Settings that point at a channel, category or role that is gone or of the wrong kind, one row
+/// per page; ticket categories with no room for a new ticket.
+fn gone(picks: &[Pick], l: &Live) -> Vec<Value> {
+    use crate::schema::Ref;
+    let chan = |id: u64| l.image.channels.iter().find(|c| c.id == id);
+    let mut out = vec![];
+    let mut sections: Vec<&'static str> = picks.iter().map(|p| p.0).collect();
+    sections.dedup();
+    for k in sections {
+        let lines: Vec<String> = picks
+            .iter()
+            .filter(|p| p.0 == k && !p.4)
+            .filter_map(|(_, title, kind, id, _, _)| {
+                let why = match kind {
+                    Ref::Role if !l.image.roles.iter().any(|r| r.id == *id) => "a deleted role",
+                    Ref::Role => return None,
+                    _ => match chan(*id) {
+                        None => "a deleted channel",
+                        Some(c) if *kind == Ref::Category && c.kind != CATEGORY => {
+                            "a channel, not a category"
+                        }
+                        Some(c) if *kind == Ref::Channel && c.kind == CATEGORY => {
+                            "a category, not a channel"
+                        }
+                        Some(_) => return None,
+                    },
+                };
+                Some(format!("{title}: {why}"))
+            })
+            .collect();
+        if lines.is_empty() {
+            continue;
+        }
+        let name = crate::channels::section_title(k).unwrap_or_else(|| k.to_string());
+        out.push(row(
+            format!("setting_gone_{k}"),
+            if PROTECTION.contains(&k) {
+                Severity::Bad
+            } else {
+                Severity::Warn
+            },
+            "A setting points at something that is gone",
+            format!(
+                "{name}: {}. That part does not work until you pick a new one.",
+                lines.join("; ")
+            ),
+            None,
+            vec![format!("Open {name} and pick a new one.")],
+            page_of(k),
+        ));
+    }
+    let full: Vec<String> = picks
+        .iter()
+        .filter(|p| p.0 == "tickets" && p.2 == Ref::Category)
+        .filter_map(|p| chan(p.3))
+        .filter(|c| c.kind == CATEGORY)
+        .filter(|c| {
+            l.image
+                .channels
+                .iter()
+                .filter(|x| x.parent == Some(c.id))
+                .count()
+                >= CATEGORY_CAP
+        })
+        .map(|c| c.name.clone())
+        .collect();
+    if !full.is_empty() {
+        out.push(row(
+            "ticket_category_full".into(),
+            Severity::Warn,
+            "A ticket category is full",
+            format!(
+                "Discord allows 50 channels in a category, and {} has no room. Members cannot open a ticket there.",
+                and_list(&full)
+            ),
+            None,
+            vec!["Close old tickets, or add another ticket category on the Tickets page.".into()],
+            Some("tickets"),
+        ));
+    }
+    out
+}
+
+/// The Owner and Trusted Admin roles Auto Setup made, deleted in Discord (the Staff role has its
+/// own row with a Fix). Brim gives them to the members of those levels.
+async fn level_gone(st: &AppState, guild: i64, l: &Live) -> Result<Option<Value>, ApiError> {
+    let gone: Vec<String> = brim_core::permits::level_roles(&st.db, guild)
+        .await?
+        .into_iter()
+        .filter(|(level, r)| level != "staff" && !l.image.roles.iter().any(|x| x.id == *r as u64))
+        .map(|(level, _)| match level.as_str() {
+            "owner" => "Owner".to_string(),
+            _ => "Trusted Admin".to_string(),
+        })
+        .collect();
+    Ok((!gone.is_empty()).then(|| {
+        row(
+            "level_role_gone".into(),
+            Severity::Warn,
+            "A level role was deleted",
+            format!("The {} role was deleted in Discord, so its members do not get it and lose the channels it opens.", and_list(&gone)),
+            None,
+            vec!["Run Auto Setup again in the Setup wizard. It makes the role again.".into()],
+            Some("wizard"),
+        )
+    }))
+}
+
+/// Roles Brim hands out that it may not give now: gone, managed, not below Brim, holding a permit
+/// or dangerous permissions. Brim skips them (the same rule as `verify::safe_roles_of` and
+/// `giveaways::check_roles`).
+async fn given(
+    st: &AppState,
+    guild: i64,
+    config: &Value,
+    l: &Live,
+) -> Result<Vec<Value>, ApiError> {
+    let ids = |v: &Value| -> Vec<u64> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(num)
+            .chain(num(v))
+            .collect()
+    };
+    let mut uses: Vec<(&'static str, &'static str, Vec<u64>)> = vec![];
+    let schema = crate::schema::schema();
+    if runs(&schema, config, "verification") {
+        uses.push((
+            "Verification",
+            "verification",
+            ids(&config["verification"]["roles"]),
+        ));
+    }
+    // Giveaways and forms are parts of Messages: while it is off, they do not run.
+    let messages = config["modules"]["messages"] != false;
+    let won: Vec<u64> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT extras->>'winner_role' FROM giveaways WHERE guild_id = $1 AND status = 'running' AND extras ? 'winner_role'
+         UNION SELECT extras->>'winner_role' FROM giveaway_plans WHERE guild_id = $1 AND enabled AND extras ? 'winner_role'",
+    )
+    .bind(guild)
+    .fetch_all(&st.db)
+    .await?
+    .iter()
+    .filter_map(|r| r.as_deref()?.parse().ok())
+    .collect();
+    if messages {
+        uses.push(("Giveaways (winner role)", "giveaways", won));
+    }
+    let forms: Vec<Value> = sqlx::query_scalar(
+        "SELECT body->'roles_on_submit' FROM forms WHERE guild_id = $1 AND open AND jsonb_typeof(body->'roles_on_submit') = 'array'",
+    )
+    .bind(guild)
+    .fetch_all(&st.db)
+    .await?;
+    uses.push((
+        "Forms (roles on submit)",
+        "forms",
+        forms.iter().flat_map(ids).collect(),
+    ));
+    let permits = brim_core::permits::permit_roles(&st.db, guild).await?;
+    let out = uses
+        .into_iter()
+        .filter_map(|(what, page, roles)| {
+            let mut lines: Vec<String> = roles
+                .iter()
+                .filter_map(|&id| {
+                    let Some(r) = l.image.roles.iter().find(|r| r.id == id) else {
+                        // The schema's own picks are the "gone" row.
+                        return (page != "verification").then(|| "a deleted role".to_string());
+                    };
+                    let why =
+                        brim_core::roles::unfit(guild as u64, id, r.managed, r.position, l.bot_pos)
+                            .or_else(|| {
+                                permits
+                                    .contains(&(id as i64))
+                                    .then_some("it holds a permit")
+                            })
+                            .or_else(|| {
+                                brim_antinuke::has_dangerous(r.permissions)
+                                    .then_some("it has dangerous Discord permissions")
+                            })?;
+                    Some(format!("{} ({why})", r.name))
+                })
+                .collect();
+            lines.dedup();
+            (!lines.is_empty()).then(|| {
+                row(
+                    format!("given_role_{page}"),
+                    Severity::Warn,
+                    "Brim cannot give a role",
+                    format!(
+                        "{what}: {}. Brim skips it, so members do not get it.",
+                        some(&lines)
+                    ),
+                    None,
+                    vec!["Pick another role, or fix the role in Server Settings > Roles.".into()],
+                    Some(page),
+                )
+            })
+        })
+        .collect();
+    Ok(out)
+}
+
+/// Brim's own permissions: what its roles lack, and the channels it uses where an overwrite shuts
+/// it out. Nothing of this applies while Brim has Administrator.
+fn bot_access(picks: &[Pick], l: &Live) -> Vec<Value> {
+    let (roles, g, bot_roles, bot) = (&l.image.roles, l.safety.id, &l.setup.bot_roles, l.setup.bot);
+    let mut out = vec![];
+    let missing = reach::bot_missing(roles, g, bot_roles);
+    if !missing.is_empty() {
+        out.push(row(
+            "bot_missing_perms".into(),
+            Severity::Bad,
+            "Brim lacks permissions it needs",
+            format!(
+                "Brim's roles do not have {}. The parts of Brim that need them fail. Give Brim's role Administrator (see Bot role permissions).",
+                and_list(&missing.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+            ),
+            None,
+            // The "Bot role permissions" row has the steps.
+            vec![],
+            None,
+        ));
+    }
+    let want = wanted(picks, l);
+    let shut: Vec<&ChannelImg> = l
+        .image
+        .channels
+        .iter()
+        .filter(|c| {
+            want.iter()
+                .any(|&(id, w)| id == c.id && reach::bot_blocked(c, roles, g, bot_roles, bot, w))
+        })
+        .collect();
+    if !shut.is_empty() {
+        let names: Vec<String> = shut.iter().map(|c| reach::place(c)).collect();
+        out.push(row(
+            "bot_shut_out".into(),
+            Severity::Bad,
+            "Brim cannot use some channels it needs",
+            format!(
+                "An overwrite keeps Brim out of {}. The Fix gives Brim its own allow there: View Channel, Send Messages and Embed Links (Manage Channels in a category, Connect and Move Members in a voice channel).",
+                some(&names)
+            ),
+            fix("Let Brim in", BOT_IN, None),
+            vec![],
+            None,
+        ));
+    }
+    out
+}
+
+/// What Brim needs in each channel it uses: View Channel where it only reads, else
+/// [`reach::bot_wants`]. Log channels too.
+fn wanted(picks: &[Pick], l: &Live) -> Vec<(u64, u64)> {
+    let kind = |id: u64| l.image.channels.iter().find(|c| c.id == id).map(|c| c.kind);
+    picks
+        .iter()
+        .filter(|p| p.2 != crate::schema::Ref::Role)
+        .map(|p| (p.3, p.5))
+        .chain(l.setup.log_channels.iter().map(|&c| (c, false)))
+        .filter_map(|(id, reads)| {
+            let k = kind(id)?;
+            Some((
+                id,
+                if reads {
+                    reach::VIEW
+                } else {
+                    reach::bot_wants(k)
+                },
+            ))
+        })
+        .collect()
+}
+
+/// The Fix: Brim's own member overwrite gets what [`reach::bot_blocked`] wants, in every channel it
+/// uses. It only adds Brim's access: no backup needed.
+pub(crate) async fn let_bot_in(
+    st: &AppState,
+    s: &Sess,
+    guild: i64,
+    config: &Value,
+) -> crate::api::Res {
+    let l = crate::ops::live(st, guild, config).await?;
+    let (g, bot) = (l.safety.id, l.setup.bot);
+    let want = wanted(&picks(config), &l);
+    // Discord lets Brim allow itself only what its roles grant.
+    let base = reach::bot_base(&l.image.roles, g, &l.setup.bot_roles);
+    let (mut done, mut failed) = (0, 0);
+    for (c, want) in l.image.channels.iter().filter_map(|c| {
+        let (_, w) = want.iter().find(|&&(id, w)| {
+            id == c.id && reach::bot_blocked(c, &l.image.roles, g, &l.setup.bot_roles, bot, w)
+        })?;
+        Some((c, *w & base))
+    }) {
+        let (allow, deny) = c
+            .overwrites
+            .iter()
+            .find(|o| !o.is_role && o.target == bot)
+            .map_or((0, 0), |o| (o.allow, o.deny));
+        let o = brim_antinuke::OverwriteImg {
+            target: bot,
+            is_role: false,
+            allow: allow | want,
+            deny: deny & !want,
+        };
+        match st
+            .discord
+            .call(
+                Method::PUT,
+                &format!("/channels/{}/permissions/{bot}", c.id),
+                Some(crate::ops::overwrite_body(&o)),
+            )
+            .await
+        {
+            Ok(_) => done += 1,
+            Err(e) => {
+                tracing::warn!(?e, channel = c.id, "letting Brim into a channel failed");
+                failed += 1;
+            }
+        }
+    }
+    crate::api::log_by(
+        st,
+        s,
+        guild,
+        config,
+        None,
+        &format!(
+            "let Brim into {done} channel(s) it uses from the security score ({failed} failed)"
+        ),
+    )
+    .await;
+    Ok(Json(json!({"ok": true, "failed": failed})))
+}
+
+/// Problems the features already noted on their own rows, counted per feature, and work that keeps
+/// failing: one indexed query each.
+async fn noted(st: &AppState, guild: i64, config: &Value) -> Result<Vec<Value>, ApiError> {
+    let db = &st.db;
+    let mut out = vec![];
+    // Messages, giveaways and forms are parts of Messages: while it is off, they do not run.
+    let messages = config["modules"]["messages"] != false;
+    let (stopped, triggers): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE kind = 'schedule' AND NOT enabled),
+                count(*) FILTER (WHERE kind = 'trigger' AND enabled)
+         FROM message_rules WHERE guild_id = $1 AND issue IS NOT NULL",
+    )
+    .bind(guild)
+    .fetch_one(db)
+    .await?;
+    let sticky: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sticky_msgs WHERE guild_id = $1 AND issue IS NOT NULL",
+    )
+    .bind(guild)
+    .fetch_one(db)
+    .await?;
+    let mut msg = vec![];
+    if stopped > 0 {
+        msg.push(format!("{stopped} schedule(s) stopped"));
+    }
+    if triggers > 0 {
+        msg.push(format!("{triggers} trigger(s) lost a channel"));
+    }
+    if sticky > 0 {
+        msg.push(format!("{sticky} sticky message(s) have a problem"));
+    }
+    if messages && !msg.is_empty() {
+        out.push(row(
+            "messages_noted".into(),
+            Severity::Warn,
+            "Some messages do not run",
+            format!(
+                "{}. Each card on the Messages page says why.",
+                and_list(&msg)
+            ),
+            None,
+            vec!["Open Messages and fix the cards marked with a problem.".into()],
+            Some("embeds"),
+        ));
+    }
+    let (running, plans): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM giveaways WHERE guild_id = $1 AND status = 'running' AND issue IS NOT NULL),
+                (SELECT count(*) FROM giveaway_plans WHERE guild_id = $1 AND issue IS NOT NULL)",
+    )
+    .bind(guild)
+    .fetch_one(db)
+    .await?;
+    if messages && running + plans > 0 {
+        let mut g = vec![];
+        if running > 0 {
+            g.push(format!(
+                "{running} running giveaway(s) lost their message or channel"
+            ));
+        }
+        if plans > 0 {
+            g.push(format!("{plans} giveaway plan(s) stopped"));
+        }
+        out.push(row(
+            "giveaways_noted".into(),
+            Severity::Warn,
+            "Some giveaways do not run",
+            format!("{}. The Giveaways page says why.", and_list(&g)),
+            None,
+            vec!["Open Giveaways and fix the ones marked with a problem.".into()],
+            Some("giveaways"),
+        ));
+    }
+    if messages && !brim_core::forms::anonymous_ready() {
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM forms WHERE guild_id = $1 AND open AND body->>'anonymous' = 'true' ORDER BY id",
+        )
+        .bind(guild)
+        .fetch_all(db)
+        .await?;
+        if !names.is_empty() {
+            out.push(row(
+                "forms_no_key".into(),
+                Severity::Warn,
+                "Anonymous forms cannot take answers",
+                format!(
+                    "{} {} anonymous, and the server has no forms key, so every answer fails.",
+                    some(&names.iter().map(|n| format!("“{n}”")).collect::<Vec<_>>()),
+                    if names.len() == 1 { "is" } else { "are" }
+                ),
+                None,
+                vec![
+                    "Set FORMS_KEY in the server's .env (DEPLOY.md, Forms key) and restart Brim."
+                        .into(),
+                ],
+                Some("forms"),
+            ));
+        }
+    }
+    // A job is claimed once per try: two or more means it failed and waits for its next try.
+    let failing: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT kind FROM scheduled_jobs WHERE guild_id = $1 AND attempts >= 2 ORDER BY kind",
+    )
+    .bind(guild)
+    .fetch_all(db)
+    .await?;
+    if !failing.is_empty() {
+        out.push(row(
+            "jobs_failing".into(),
+            Severity::Warn,
+            "Brim is trying some work again",
+            format!(
+                "This work failed and waits for its next try: {}. Brim tries up to {} times and then posts the cause in the Brim logs. Check that Brim has its permissions and that the channels it uses still exist.",
+                some(&failing.iter().map(|k| k.replace('_', " ")).collect::<Vec<_>>()),
+                brim_core::jobs::MAX_ATTEMPTS
+            ),
+            None,
+            vec![],
+            None,
+        ));
+    }
+    out.extend(backups_late(st, guild, config).await?);
+    Ok(out)
+}
+
+/// Backups are on and none was taken for two intervals and an hour (since the newest backup, or
+/// since backups were last switched on). None while a lock or panic holds them back.
+async fn backups_late(st: &AppState, guild: i64, config: &Value) -> Result<Vec<Value>, ApiError> {
+    let db = &st.db;
+    let mut out = vec![];
+    let b = &config["backups"];
+    if b["enabled"] == true
+        && b["auto"] != false
+        && !brim_core::push::live::no_backup_now(db, guild).await?
+    {
+        let hours = b["interval_hours"].as_i64().unwrap_or(3).clamp(1, 24 * 7) as i32;
+        // Since the newest backup, or since backups were last switched on.
+        let late: bool = sqlx::query_scalar(
+            "SELECT coalesce(
+                (SELECT max(created_at) FROM backups WHERE guild_id = $1),
+                (SELECT min(created_at) FROM guild_config WHERE guild_id = $1 AND config->'backups'->>'enabled' = 'true'
+                   AND version > (SELECT coalesce(max(version), 0) FROM guild_config
+                                  WHERE guild_id = $1 AND config->'backups'->>'enabled' IS DISTINCT FROM 'true')),
+                now()) < now() - make_interval(hours => $2 * 2 + 1)",
+        )
+        .bind(guild)
+        .bind(hours)
+        .fetch_one(db)
+        .await?;
+        if late {
+            out.push(row(
+                "backups_late".into(),
+                Severity::Warn,
+                "Backups have stopped",
+                format!("Backups are on, but Brim has taken none in the last {} hours.", hours * 2 + 1),
+                None,
+                vec!["Check that Brim is online and has its permissions. The Brim logs show why a backup failed.".into()],
+                Some("backups"),
+            ));
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brim_antinuke::security::{GuildSafety, Setup};
+
+    const G: u64 = 1;
+
+    fn live(roles: Value, channels: Value, setup: Setup) -> Live {
+        Live {
+            safety: GuildSafety {
+                id: G,
+                mfa: 1,
+                verification: 2,
+                content_filter: 2,
+                notifications: 1,
+            },
+            setup,
+            bot_pos: 5,
+            image: brim_core::push::live::live_image(G as i64, &roles, &channels),
+            roles,
+            channels,
+            guild: json!({"owner_id": "9"}),
+        }
+    }
+
+    fn setup() -> Setup {
+        Setup {
+            quarantine_role: Some(2),
+            log_fallback: true,
+            unwhitelisted_staff: vec![],
+            bot_roles: vec![8],
+            mod_log: true,
+            modules: vec![],
+            main_roles: vec![3],
+            mod_roles: vec![],
+            trusted: vec![9, 7],
+            log_channels: vec![30],
+            bot: 7,
+            verification_channel: None,
+            verification_roles: vec![],
+            staff_roles: vec![4],
+        }
+    }
+
+    fn roles(bot_perms: u64) -> Value {
+        json!([
+            {"id": "1", "name": "@everyone", "permissions": "1024", "position": 0},
+            {"id": "2", "name": "Quarantine", "permissions": "0", "position": 1},
+            {"id": "3", "name": "Member", "permissions": "0", "position": 2},
+            {"id": "4", "name": "Mods", "permissions": "0", "position": 3},
+            {"id": "6", "name": "Server Booster", "permissions": "0", "position": 1, "managed": true, "tags": {"premium_subscriber": null}},
+            {"id": "8", "name": "Brim", "permissions": bot_perms.to_string(), "position": 5, "managed": true, "tags": {"bot_id": "7"}}
+        ])
+    }
+
+    /// One server with each problem: a log channel a role reads, deleted and
+    /// wrong-kind picks, and Brim without Administrator shut out of the log channel.
+    #[test]
+    fn rows_from_the_image_name_each_problem() {
+        let channels = json!([
+            {"id": "20", "type": 0, "name": "boosters", "position": 0, "permission_overwrites": [
+                {"id": "2", "type": 0, "allow": "0", "deny": "1024"},
+                {"id": "6", "type": 0, "allow": "1024", "deny": "0"}]},
+            {"id": "30", "type": 0, "name": "mod-logs", "position": 1, "permission_overwrites": [
+                {"id": "1", "type": 0, "allow": "0", "deny": "1024"},
+                {"id": "4", "type": 0, "allow": "1024", "deny": "0"},
+                {"id": "3", "type": 0, "allow": "0", "deny": "1024"},
+                {"id": "11", "type": 0, "allow": "1024", "deny": "0"},
+                {"id": "9", "type": 1, "allow": "1024", "deny": "0"},
+                {"id": "12", "type": 1, "allow": "1024", "deny": "0"}]},
+            {"id": "40", "type": 4, "name": "Support", "position": 2, "permission_overwrites": []}
+        ]);
+        let l = live(roles(1 << 28), channels, setup());
+        // Role 11 and member 12 read the log channel; Mods (staff) and the owner (9) may.
+        let r = reach::log_readers(&l.image.channels[1], G, &[3], &[4, 8], &[9, 7]);
+        assert_eq!(r.iter().map(|o| o.target).collect::<Vec<_>>(), vec![11, 12]);
+        let config = json!({
+            "logging": {"routes": {"mod_command": "30", "join_gate": "99"}, "ignored_channels": ["98"]},
+            "tickets": {"enabled": true, "category": "30", "log_channel": "40"},
+            "verification": {"enabled": false, "channel": "97"},
+            "antinuke": {"enabled": true, "quarantine_role": "96"}
+        });
+        let p = picks(&config);
+        // The off section, the ignored list and the quarantine role (its own row) are left out.
+        assert!(p.iter().all(|x| x.0 != "verification" && x.3 != 98));
+        assert!(p.iter().any(|x| x.3 == 96 && x.4));
+        let g = gone(&p, &l);
+        let ids: Vec<&str> = g.iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["setting_gone_tickets", "setting_gone_logging"]);
+        assert_eq!(g[0]["severity"], "warn");
+        assert_eq!(g[1]["severity"], "bad");
+        let t = g[0]["detail"].as_str().unwrap();
+        assert!(
+            t.contains("a channel, not a category") && t.contains("a category, not a channel"),
+            "{t}"
+        );
+        assert_eq!(g[0]["page"], "tickets");
+        let b = bot_access(&p, &l);
+        let ids: Vec<&str> = b.iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["bot_missing_perms", "bot_shut_out"]);
+        assert!(b[1]["detail"].as_str().unwrap().contains("#mod-logs"));
+        // With Administrator Brim is never shut out.
+        let admin = live(roles(1 << 3), l.channels.clone(), setup());
+        assert!(bot_access(&p, &admin).is_empty());
+    }
+
+    /// A ticket category with 50 channels has no room for a ticket.
+    #[test]
+    fn a_full_ticket_category_is_shown() {
+        let mut list = vec![
+            json!({"id": "40", "type": 4, "name": "Support", "position": 0, "permission_overwrites": []}),
+        ];
+        for i in 0..50 {
+            list.push(json!({"id": (100 + i).to_string(), "type": 0, "name": "t", "parent_id": "40", "position": i, "permission_overwrites": []}));
+        }
+        let l = live(roles(1 << 3), json!(list), setup());
+        let config = json!({"tickets": {"enabled": true, "category": "40"}});
+        let g = gone(&picks(&config), &l);
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0]["id"], "ticket_category_full");
+    }
+
+    /// Runs only when DATABASE_URL points at a scratch Postgres. The rows a feature noted, a job
+    /// that failed, late backups and a form role Brim may not give are read from the database.
+    #[tokio::test]
+    async fn noted_problems_and_given_roles_come_from_the_database() {
+        let Ok(url) = brim_core::db::test_url() else {
+            return;
+        };
+        let db = brim_core::db::connect(&url).await.unwrap();
+        let g = 9_955_000_000 + std::process::id() as i64;
+        let st = AppState {
+            db: db.clone(),
+            discord: crate::discord::Discord {
+                http: reqwest::Client::new(),
+                client_id: String::new(),
+                client_secret: String::new(),
+                bot_token: String::new(),
+                redirect_uri: String::new(),
+                api: String::new(),
+                memo: Default::default(),
+                limits: Default::default(),
+            },
+            secure: false,
+            rate: Default::default(),
+            ips: Default::default(),
+            vpn_logged: Default::default(),
+        };
+        let clean = || async {
+            for t in ["scheduled_jobs", "forms", "backups"] {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "delete from {t} where guild_id = $1"
+                )))
+                .bind(g)
+                .execute(&db)
+                .await
+                .unwrap();
+            }
+            sqlx::query("delete from guild_config where guild_id = $1")
+                .bind(g)
+                .execute(&db)
+                .await
+                .unwrap();
+        };
+        clean().await;
+        let config = json!({"backups": {"enabled": true, "interval_hours": 3}});
+        // Backups switched on 8 hours ago and none taken; one job failed once.
+        sqlx::query("insert into guild_config (guild_id, version, config, created_at) values ($1, 1, '{}', now() - interval '9 hours'), ($1, 2, $2, now() - interval '8 hours')")
+            .bind(g)
+            .bind(&config)
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("insert into scheduled_jobs (guild_id, kind, run_at, attempts) values ($1, 'giveaway_end', now(), 2), ($1, 'unban', now(), 1)")
+            .bind(g)
+            .execute(&db)
+            .await
+            .unwrap();
+        let rows = noted(&st, g, &config).await.unwrap();
+        let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["jobs_failing", "backups_late"]);
+        assert!(rows[0]["detail"].as_str().unwrap().contains("giveaway end"));
+        assert!(!rows[0]["detail"].as_str().unwrap().contains("unban"));
+        // A backup an hour old: on time.
+        sqlx::query("insert into backups (guild_id, image, created_at) values ($1, '{}', now() - interval '1 hour')")
+            .bind(g)
+            .execute(&db)
+            .await
+            .unwrap();
+        let rows = noted(&st, g, &config).await.unwrap();
+        assert!(rows.iter().all(|r| r["id"] != "backups_late"));
+        // An open form gives role 6, which Discord manages: Brim cannot give it.
+        sqlx::query("insert into forms (guild_id, kind, name, body, created_by) values ($1, 'form', 'f', $2, 1)")
+            .bind(g)
+            .bind(json!({"roles_on_submit": ["6", "3"]}))
+            .execute(&db)
+            .await
+            .unwrap();
+        let l = live(roles(1 << 3), json!([]), setup());
+        let rows = given(&st, g, &json!({}), &l).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], "given_role_forms");
+        let t = rows[0]["detail"].as_str().unwrap();
+        assert!(
+            t.contains("Server Booster (Discord manages it") && !t.contains("Member"),
+            "{t}"
+        );
+        clean().await;
+    }
+}

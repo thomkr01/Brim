@@ -566,6 +566,10 @@ fn action(r: &Value) -> String {
         }
         (Some("quarantine_channels"), _) => "Deny the quarantine role in every channel".into(),
         (Some("private_channel"), _) => "Hide a public log channel from members".into(),
+        (Some("log_readers"), _) => {
+            "Hide a log channel from roles and members without a staff permit".into()
+        }
+        (Some("bot_in"), _) => "Let Brim into the channels it uses".into(),
         (Some("expression_perms"), _) => {
             "Strip emoji, sticker, sound and event permissions from members and Moderators".into()
         }
@@ -869,6 +873,7 @@ pub fn Score(guild: String) -> impl IntoView {
         // Rows fixed on another dashboard page link there; the rest are done in Discord.
         // Update is for the bot owner only, so that row gets no link (steps only).
         let page = match id.as_str() {
+            _ if r["page"].is_string() => Some(Some(format!("#/{g}/{}", s(&r["page"])))),
             "whitelist" => Some(Some(format!("#/{g}/permits"))),
             "channel_setup_draft" => Some(Some(format!("#/{g}/channel_setup"))),
             "lockdown_check" => Some(Some(format!("#/{g}/lockdown_settings"))),

@@ -386,9 +386,11 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
         &st.discord.bot_id().await?,
         brim_core::push::live::no_backup_now(&st.db, guild).await?,
     );
+    let more = crate::overview::rows(&st, guild, &config, &l).await?;
     if let Some(r) = rows.as_array_mut() {
         r.extend(rr);
         r.extend(lock);
+        r.extend(more);
         r.extend(crate::security_setup::rows(&config));
     }
     // Move to main roles and the standard set ask first how many members they lock out.
@@ -965,6 +967,12 @@ async fn fix(
             b.shown.as_deref().unwrap_or_default(),
         )
         .await;
+    }
+    if b.setting.as_deref() == Some(crate::overview::LOG_READERS) {
+        return crate::overview::hide_log(&st, &s, guild, &c, b.channel_id.as_deref()).await;
+    }
+    if b.setting.as_deref() == Some(crate::overview::BOT_IN) {
+        return crate::overview::let_bot_in(&st, &s, guild, &c).await;
     }
     if b.setting.as_deref() == Some(crate::staff_role::FIX) {
         return crate::staff_role::make_again(&st, &s, guild, level).await;

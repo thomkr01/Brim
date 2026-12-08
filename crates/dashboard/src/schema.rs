@@ -1884,39 +1884,83 @@ fn flat(v: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// Channel and role ids the schema's fields of `section` hold in `v`, as (channels, roles).
-pub fn ids(section: &str, v: &Value) -> (Vec<String>, Vec<String>) {
-    let (mut ch, mut ro) = (vec![], vec![]);
-    for sec in schema() {
+/// What a schema field points at.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ref {
+    Channel,
+    Category,
+    Role,
+}
+
+/// Every channel, category and role id the schema's fields of `section` hold in `v`, with the
+/// field's path and title and what it must be.
+pub fn refs(section: &str, v: &Value) -> Vec<(String, String, Ref, String)> {
+    refs_in(&schema(), section, v)
+}
+
+/// [`refs`] with the schema read once by the caller.
+pub fn refs_in(schema: &[Value], section: &str, v: &Value) -> Vec<(String, String, Ref, String)> {
+    let mut out = vec![];
+    for sec in schema {
         for fd in sec["fields"].as_array().into_iter().flatten() {
             if fd["section"].as_str().or(sec["name"].as_str()) != Some(section) {
                 continue;
             }
-            let path = format!(
-                "/{}",
-                fd["path"].as_str().unwrap_or_default().replace('.', "/")
-            );
-            let at = v.pointer(&path).unwrap_or(&Value::Null);
+            let path = fd["path"].as_str().unwrap_or_default();
+            let title = fd["title"]
+                .as_str()
+                .or(fd["label"].as_str())
+                .unwrap_or(path);
+            let at = v
+                .pointer(&format!("/{}", path.replace('.', "/")))
+                .unwrap_or(&Value::Null);
             let items = || at.as_array().into_iter().flatten();
+            let mut add = |v: &Value, kind: Ref| {
+                let mut ids = vec![];
+                flat(v, &mut ids);
+                out.extend(
+                    ids.into_iter()
+                        .map(|id| (path.to_string(), title.to_string(), kind, id)),
+                );
+            };
             match fd["kind"].as_str().unwrap_or_default() {
-                "channel" | "channels" | "category" | "categories" => flat(at, &mut ch),
-                "role" | "roles" => flat(at, &mut ro),
-                "customs" => items().for_each(|c| flat(&c["channel"], &mut ch)),
+                "channel" | "channels" => add(at, Ref::Channel),
+                "category" | "categories" => add(at, Ref::Category),
+                "role" | "roles" => add(at, Ref::Role),
+                "customs" => items().for_each(|c| add(&c["channel"], Ref::Channel)),
                 "creators" => items().for_each(|c| {
-                    flat(&c["channel"], &mut ch);
-                    flat(&c["category"], &mut ch)
+                    add(&c["channel"], Ref::Channel);
+                    add(&c["category"], Ref::Category)
                 }),
                 "panels" => items().for_each(|p| {
-                    flat(&p["category"], &mut ch);
-                    flat(&p["ping_roles"], &mut ro)
+                    add(&p["category"], Ref::Category);
+                    add(&p["ping_roles"], Ref::Role)
                 }),
-                "route_pick" => at
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .for_each(|(_, c)| flat(c, &mut ch)),
+                "route_pick" => {
+                    for (key, c) in at.as_object().into_iter().flatten() {
+                        let mut ids = vec![];
+                        flat(c, &mut ids);
+                        let t = format!("{title} ({})", key.replace('_', " "));
+                        out.extend(
+                            ids.into_iter()
+                                .map(|id| (path.to_string(), t.clone(), Ref::Channel, id)),
+                        );
+                    }
+                }
                 _ => {}
             }
+        }
+    }
+    out
+}
+
+/// Channel and role ids the schema's fields of `section` hold in `v`, as (channels, roles).
+pub fn ids(section: &str, v: &Value) -> (Vec<String>, Vec<String>) {
+    let (mut ch, mut ro) = (vec![], vec![]);
+    for (_, _, kind, id) in refs(section, v) {
+        match kind {
+            Ref::Role => ro.push(id),
+            _ => ch.push(id),
         }
     }
     (ch, ro)
