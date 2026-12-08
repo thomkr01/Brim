@@ -1362,7 +1362,15 @@ pub fn place_bubble(e: &web_sys::Event) {
     let _ = b
         .style()
         .set_property("--dx", &format!("{}px", dx / screen_zoom()));
-    if r.top() < top {
+    // Above or below: the side with less text under the card (above when equal, below when the header covers above).
+    let i = t.get_bounding_client_rect();
+    let gap = 12.0 * screen_zoom();
+    let covered = |y0: f64| {
+        (0..4).flat_map(|c| (0..4).map(move |k| (c, k))).filter(|&(c, k)| text_at(r.left() + dx + r.width() * (c as f64 + 0.5) / 4.0, y0 + r.height() * (k as f64 + 0.5) / 4.0, &t)).count()
+    };
+    let above = i.top() - gap - r.height();
+    let below = i.bottom() + gap;
+    if above < top || (below + r.height() <= vh && covered(below) < covered(above)) {
         let _ = t.class_list().add_1("below");
     }
 }

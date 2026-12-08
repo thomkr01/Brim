@@ -293,7 +293,7 @@ pub fn Update() -> impl IntoView {
                 let lines = found.iter().map(change).collect_view();
                 let reload = loaded_sha.get_value().is_some_and(|s| s != d["current"]);
                 view! {
-                    <p class="ok">{format!("Updated to {}{}", name(&d, &r["to_sha"]), if n == 0 { "." } else { ":" })}</p>
+                    <p class="ok">{format!("Updated to {}{}", name(d, &r["to_sha"]), if n == 0 { "." } else { ":" })}</p>
                     <ul class="small">{lines}</ul>
                     {reload.then(|| view! { <button on:click=|_| { web_sys::window().unwrap().location().reload().ok(); }>"Reload the dashboard"</button> })}
                 }.into_any()
