@@ -1940,7 +1940,7 @@ pub fn refs_in(schema: &[Value], section: &str, v: &Value) -> Vec<(String, Strin
                     for (key, c) in at.as_object().into_iter().flatten() {
                         let mut ids = vec![];
                         flat(c, &mut ids);
-                        let t = format!("{title} ({})", key.replace('_', " "));
+                        let t = format!("{} log channel", key.replace('_', " "));
                         out.extend(
                             ids.into_iter()
                                 .map(|id| (path.to_string(), t.clone(), Ref::Channel, id)),

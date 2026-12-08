@@ -392,6 +392,10 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
         r.extend(lock);
         r.extend(more);
         r.extend(crate::security_setup::rows(&config));
+        // One row for missing permissions: the red one carries the steps.
+        if r.iter().any(|x| x["id"] == "bot_missing_perms") {
+            r.retain(|x| x["id"] != "bot_admin_only");
+        }
     }
     // Move to main roles and the standard set ask first how many members they lock out.
     // Read once for both rows: the member list is up to 20 pages.

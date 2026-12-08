@@ -59,7 +59,7 @@ fn row(
     detail: String,
     fix: Option<Fix>,
     steps: Vec<String>,
-    page: Option<&str>,
+    page: Option<(&str, &str)>,
 ) -> Value {
     let mut v = json!(Check {
         id,
@@ -69,9 +69,10 @@ fn row(
         fix,
         steps,
     });
-    // The page links its row with "Open page".
-    if let Some(p) = page {
+    // The row's button opens that page: "Open Tickets".
+    if let Some((p, name)) = page {
         v["page"] = json!(p);
+        v["page_label"] = json!(format!("Open {name}"));
     }
     v
 }
@@ -302,47 +303,61 @@ fn gone(picks: &[Pick], l: &Live) -> Vec<Value> {
     let mut sections: Vec<&'static str> = picks.iter().map(|p| p.0).collect();
     sections.dedup();
     for k in sections {
-        let lines: Vec<String> = picks
-            .iter()
-            .filter(|p| p.0 == k && !p.4)
-            .filter_map(|(_, title, kind, id, _, _)| {
-                let why = match kind {
-                    Ref::Role if !l.image.roles.iter().any(|r| r.id == *id) => "a deleted role",
-                    Ref::Role => return None,
-                    _ => match chan(*id) {
-                        None => "a deleted channel",
-                        Some(c) if *kind == Ref::Category && c.kind != CATEGORY => {
-                            "a channel, not a category"
-                        }
-                        Some(c) if *kind == Ref::Channel && c.kind == CATEGORY => {
-                            "a category, not a channel"
-                        }
-                        Some(_) => return None,
-                    },
-                };
-                Some(format!("{title}: {why}"))
-            })
-            .collect();
-        if lines.is_empty() {
-            continue;
+        let (mut deleted, mut wrong) = (vec![], vec![]);
+        for (_, title, kind, id, _, _) in picks.iter().filter(|p| p.0 == k && !p.4) {
+            let what = the(title);
+            match kind {
+                Ref::Role if !l.image.roles.iter().any(|r| r.id == *id) => {
+                    deleted.push(format!("{what} role"))
+                }
+                Ref::Role => {}
+                _ => match chan(*id) {
+                    None => deleted.push(what),
+                    Some(c) if *kind == Ref::Category && c.kind != CATEGORY => {
+                        wrong.push(format!("{what} is a channel, not a category"))
+                    }
+                    Some(c) if *kind == Ref::Channel && c.kind == CATEGORY => {
+                        wrong.push(format!("{what} is a category, not a channel"))
+                    }
+                    Some(_) => {}
+                },
+            }
         }
         let name = crate::channels::section_title(k).unwrap_or_else(|| k.to_string());
-        out.push(row(
-            format!("setting_gone_{k}"),
-            if PROTECTION.contains(&k) {
-                Severity::Bad
-            } else {
-                Severity::Warn
-            },
-            "A setting points at something that is gone",
-            format!(
-                "{name}: {}. That part does not work until you pick a new one.",
-                lines.join("; ")
-            ),
-            None,
-            vec![format!("Open {name} and pick a new one.")],
-            page_of(k),
-        ));
+        let sev = if PROTECTION.contains(&k) {
+            Severity::Bad
+        } else {
+            Severity::Warn
+        };
+        if !deleted.is_empty() {
+            out.push(row(
+                format!("setting_gone_{k}"),
+                sev,
+                "A setting points at something deleted",
+                format!(
+                    "{name}: {} {} deleted. That part does not work until you pick a new one.",
+                    and_list(&deleted),
+                    if deleted.len() == 1 { "was" } else { "were" }
+                ),
+                None,
+                vec![],
+                page_of(k).map(|p| (p, name.as_str())),
+            ));
+        }
+        if !wrong.is_empty() {
+            out.push(row(
+                format!("setting_kind_{k}"),
+                sev,
+                "A setting has the wrong kind of channel",
+                format!(
+                    "{name}: {}. That part does not work until you pick the right kind.",
+                    and_list(&wrong)
+                ),
+                None,
+                vec![],
+                page_of(k).map(|p| (p, name.as_str())),
+            ));
+        }
     }
     let full: Vec<String> = picks
         .iter()
@@ -365,12 +380,12 @@ fn gone(picks: &[Pick], l: &Live) -> Vec<Value> {
             Severity::Warn,
             "A ticket category is full",
             format!(
-                "Discord allows 50 channels in a category, and {} has no room. Members cannot open a ticket there.",
+                "Discord allows 50 channels in a category, and {} has no room. Members cannot open a ticket there. Close old tickets, or add another ticket category.",
                 and_list(&full)
             ),
             None,
-            vec!["Close old tickets, or add another ticket category on the Tickets page.".into()],
-            Some("tickets"),
+            vec![],
+            Some(("tickets", "Tickets")),
         ));
     }
     out
@@ -393,10 +408,10 @@ async fn level_gone(st: &AppState, guild: i64, l: &Live) -> Result<Option<Value>
             "level_role_gone".into(),
             Severity::Warn,
             "A level role was deleted",
-            format!("The {} role was deleted in Discord, so its members do not get it and lose the channels it opens.", and_list(&gone)),
+            format!("The {} role was deleted in Discord, so its members do not get it and lose the channels it opens. Run Auto Setup again in the Setup wizard to make it again.", and_list(&gone)),
             None,
-            vec!["Run Auto Setup again in the Setup wizard. It makes the role again.".into()],
-            Some("wizard"),
+            vec![],
+            Some(("wizard", "Setup wizard")),
         )
     }))
 }
@@ -448,11 +463,13 @@ async fn given(
     .bind(guild)
     .fetch_all(&st.db)
     .await?;
-    uses.push((
-        "Forms (roles on submit)",
-        "forms",
-        forms.iter().flat_map(ids).collect(),
-    ));
+    if messages {
+        uses.push((
+            "Forms (roles on submit)",
+            "forms",
+            forms.iter().flat_map(ids).collect(),
+        ));
+    }
     let permits = brim_core::permits::permit_roles(&st.db, guild).await?;
     let out = uses
         .into_iter()
@@ -485,12 +502,12 @@ async fn given(
                     Severity::Warn,
                     "Brim cannot give a role",
                     format!(
-                        "{what}: {}. Brim skips it, so members do not get it.",
+                        "{what}: {}. Brim skips it, so members do not get it. Pick another role, or fix the role in Server Settings > Roles.",
                         some(&lines)
                     ),
                     None,
-                    vec!["Pick another role, or fix the role in Server Settings > Roles.".into()],
-                    Some(page),
+                    vec![],
+                    Some((page, what.split(' ').next().unwrap_or(what))),
                 )
             })
         })
@@ -510,12 +527,12 @@ fn bot_access(picks: &[Pick], l: &Live) -> Vec<Value> {
             Severity::Bad,
             "Brim lacks permissions it needs",
             format!(
-                "Brim's roles do not have {}. The parts of Brim that need them fail. Give Brim's role Administrator (see Bot role permissions).",
+                "Brim's roles do not have {}. The parts of Brim that need them fail. Give Brim's role Administrator.",
                 and_list(&missing.iter().map(|s| s.to_string()).collect::<Vec<_>>())
             ),
             None,
-            // The "Bot role permissions" row has the steps.
-            vec![],
+            // This row carries the steps; Overview hides the "Bot role permissions" row then.
+            brim_antinuke::security::steps("bot_admin_only"),
             None,
         ));
     }
@@ -672,8 +689,8 @@ async fn noted(st: &AppState, guild: i64, config: &Value) -> Result<Vec<Value>, 
                 and_list(&msg)
             ),
             None,
-            vec!["Open Messages and fix the cards marked with a problem.".into()],
-            Some("embeds"),
+            vec![],
+            Some(("embeds", "Messages")),
         ));
     }
     let (running, plans): (i64, i64) = sqlx::query_as(
@@ -697,10 +714,13 @@ async fn noted(st: &AppState, guild: i64, config: &Value) -> Result<Vec<Value>, 
             "giveaways_noted".into(),
             Severity::Warn,
             "Some giveaways do not run",
-            format!("{}. The Giveaways page says why.", and_list(&g)),
+            format!(
+                "{}. The Giveaways page marks them and says why.",
+                and_list(&g)
+            ),
             None,
-            vec!["Open Giveaways and fix the ones marked with a problem.".into()],
-            Some("giveaways"),
+            vec![],
+            Some(("giveaways", "Giveaways")),
         ));
     }
     if messages && !brim_core::forms::anonymous_ready() {
@@ -725,7 +745,7 @@ async fn noted(st: &AppState, guild: i64, config: &Value) -> Result<Vec<Value>, 
                     "Set FORMS_KEY in the server's .env (DEPLOY.md, Forms key) and restart Brim."
                         .into(),
                 ],
-                Some("forms"),
+                Some(("forms", "Forms")),
             ));
         }
     }
@@ -740,19 +760,55 @@ async fn noted(st: &AppState, guild: i64, config: &Value) -> Result<Vec<Value>, 
         out.push(row(
             "jobs_failing".into(),
             Severity::Warn,
-            "Brim is trying some work again",
+            "Some work failed and waits for a new try",
             format!(
-                "This work failed and waits for its next try: {}. Brim tries up to {} times and then posts the cause in the Brim logs. Check that Brim has its permissions and that the channels it uses still exist.",
-                some(&failing.iter().map(|k| k.replace('_', " ")).collect::<Vec<_>>()),
+                "Brim could not finish {} and tries again, up to {} times. Most often Brim lacks a permission, or a channel or message it uses was deleted. When it gives up, the Brim logs say why.",
+                and_list(&failing.iter().map(|k| job_name(k)).collect::<Vec<_>>()),
                 brim_core::jobs::MAX_ATTEMPTS
             ),
             None,
             vec![],
-            None,
+            one_page(&failing),
         ));
     }
     out.extend(backups_late(st, guild, config).await?);
     Ok(out)
+}
+
+/// The page of a job kind, with its name for the button.
+fn job_page(kind: &str) -> Option<(&'static str, &'static str)> {
+    Some(match kind {
+        k if k.starts_with("giveaway") => ("giveaways", "Giveaways"),
+        k if k.starts_with("form") => ("forms", "Forms"),
+        "temp_voice_disconnect" => ("lockdown", "Lockdown"),
+        "backup_load" => ("backups", "Backups"),
+        k if k == brim_core::push::run::KIND => ("channel_setup", "Channel Setup"),
+        _ => return None,
+    })
+}
+
+/// A job kind in everyday words: "giveaway_end" is "a giveaway end".
+fn job_name(kind: &str) -> String {
+    format!("a {}", kind.replace('_', " "))
+}
+
+/// The one page all these jobs belong to, if there is one.
+fn one_page(kinds: &[String]) -> Option<(&'static str, &'static str)> {
+    let first = job_page(kinds.first()?)?;
+    kinds
+        .iter()
+        .all(|k| job_page(k) == Some(first))
+        .then_some(first)
+        .filter(|p| page_of(p.0).is_some())
+}
+
+/// "Ticket category" is "the ticket category".
+fn the(title: &str) -> String {
+    let mut c = title.chars();
+    match c.next() {
+        Some(f) => format!("the {}{}", f.to_lowercase(), c.as_str()),
+        None => String::new(),
+    }
 }
 
 /// Backups are on and none was taken for two intervals and an hour (since the newest backup, or
@@ -784,10 +840,10 @@ async fn backups_late(st: &AppState, guild: i64, config: &Value) -> Result<Vec<V
                 "backups_late".into(),
                 Severity::Warn,
                 "Backups have stopped",
-                format!("Backups are on, but Brim has taken none in the last {} hours.", hours * 2 + 1),
+                format!("Backups are on, but Brim has taken none in the last {} hours. Check that Brim is online and has its permissions; the Brim logs say why a backup failed.", hours * 2 + 1),
                 None,
-                vec!["Check that Brim is online and has its permissions. The Brim logs show why a backup failed.".into()],
-                Some("backups"),
+                vec![],
+                Some(("backups", "Backups")),
             ));
         }
     }
@@ -882,19 +938,24 @@ mod tests {
         assert!(p.iter().any(|x| x.3 == 96 && x.4));
         let g = gone(&p, &l);
         let ids: Vec<&str> = g.iter().map(|r| r["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, ["setting_gone_tickets", "setting_gone_logging"]);
+        assert_eq!(ids, ["setting_kind_tickets", "setting_gone_logging"]);
         assert_eq!(g[0]["severity"], "warn");
         assert_eq!(g[1]["severity"], "bad");
         let t = g[0]["detail"].as_str().unwrap();
         assert!(
-            t.contains("a channel, not a category") && t.contains("a category, not a channel"),
+            t.starts_with("Tickets: the ")
+                && t.contains("is a channel, not a category")
+                && t.contains("is a category, not a channel"),
             "{t}"
         );
         assert_eq!(g[0]["page"], "tickets");
+        assert_eq!(g[0]["page_label"], "Open Tickets");
+        assert!(g[1]["detail"].as_str().unwrap().contains("was deleted"));
         let b = bot_access(&p, &l);
         let ids: Vec<&str> = b.iter().map(|r| r["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["bot_missing_perms", "bot_shut_out"]);
         assert!(b[1]["detail"].as_str().unwrap().contains("#mod-logs"));
+        assert!(!b[0]["steps"].as_array().unwrap().is_empty());
         // With Administrator Brim is never shut out.
         let admin = live(roles(1 << 3), l.channels.clone(), setup());
         assert!(bot_access(&p, &admin).is_empty());
@@ -976,6 +1037,7 @@ mod tests {
         let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["jobs_failing", "backups_late"]);
         assert!(rows[0]["detail"].as_str().unwrap().contains("giveaway end"));
+        assert_eq!(rows[0]["page"], "giveaways");
         assert!(!rows[0]["detail"].as_str().unwrap().contains("unban"));
         // A backup an hour old: on time.
         sqlx::query("insert into backups (guild_id, image, created_at) values ($1, '{}', now() - interval '1 hour')")

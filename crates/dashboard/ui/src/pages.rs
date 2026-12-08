@@ -870,31 +870,38 @@ pub fn Score(guild: String) -> impl IntoView {
         let fix = button(&r);
         let keep = r["keep"].is_object().then(|| { let mut k = r.clone(); k["fix"] = r["keep"].clone(); k }).and_then(|k| button(&k));
         let steps: Vec<String> = r["steps"].as_array().into_iter().flatten().map(s).collect();
-        // Rows fixed on another dashboard page link there; the rest are done in Discord.
+        let steps_empty = steps.is_empty();
+        // Rows fixed on another dashboard page get one button to it; the rest are done in Discord.
         // Update is for the bot owner only, so that row gets no link (steps only).
+        let to = |key: &str, label: &str| Some(Some((format!("#/{g}/{key}"), label.to_string())));
         let page = match id.as_str() {
-            _ if r["page"].is_string() => Some(Some(format!("#/{g}/{}", s(&r["page"])))),
-            "whitelist" => Some(Some(format!("#/{g}/permits"))),
-            "channel_setup_draft" => Some(Some(format!("#/{g}/channel_setup"))),
-            "lockdown_check" => Some(Some(format!("#/{g}/lockdown_settings"))),
-            i if i.starts_with("message_webhook_gone_") => Some(Some(format!(
-                "#/{g}/embeds/{}",
-                &i["message_webhook_gone_".len()..]
-            ))),
-            i if i.starts_with("message_dead_button_") => Some(Some(format!(
-                "#/{g}/embeds/{}",
-                &i["message_dead_button_".len()..]
-            ))),
-            i if i.starts_with("feed_broken_") => Some(Some(format!("#/{g}/feeds"))),
+            _ if r["page"].is_string() => to(&s(&r["page"]), r["page_label"].as_str().unwrap_or("Open page")),
+            "whitelist" => to("permits", "Open Permits"),
+            "channel_setup_draft" => to("channel_setup", "Open Channel Setup"),
+            "lockdown_check" => to("lockdown_settings", "Open Lockdown"),
+            i if i.starts_with("message_webhook_gone_") => to(&format!("embeds/{}", &i["message_webhook_gone_".len()..]), "Open message"),
+            i if i.starts_with("message_dead_button_") => to(&format!("embeds/{}", &i["message_dead_button_".len()..]), "Open message"),
+            i if i.starts_with("feed_broken_") => to("feeds", "Open Webhooks"),
             "sections_unread" => Some(None),
-            i if i.starts_with("automod_paused") => Some(Some(format!("#/{g}/discord_automod"))),
+            i if i.starts_with("automod_paused") => to("discord_automod", "Open Discord AutoMod"),
             _ => None,
         };
-        let manual = (!steps.is_empty()).then(|| view! { <ol class="manual muted">{steps.into_iter().map(|t| view! { <li>{t}</li> }).collect_view()}</ol> });
-        let chip = manual.is_some().then(|| match page {
-            Some(href) => view! { <span class="chip warn">"On another page"</span>{href.map(|h| view! { <a class="btn" href=h>"Open page"</a> })} }.into_any(),
-            None => view! { <span class="chip warn">"In Discord"</span> }.into_any(),
-        });
+        // One step reads as a sentence of the row; more are a numbered list.
+        let (one, manual) = match steps.len() {
+            0 => (None, None),
+            1 => (steps.first().cloned(), None),
+            _ => (None, Some(view! { <ol class="manual muted">{steps.into_iter().map(|t| view! { <li>{t}</li> }).collect_view()}</ol> })),
+        };
+        let detail = match one {
+            Some(t) => format!("{detail} {t}"),
+            None => detail,
+        };
+        let chip = match page {
+            Some(Some((h, label))) => Some(view! { <button on:click=move |_| { let _ = window().location().set_hash(&h); }>{label}</button> }.into_any()),
+            Some(None) => Some(view! { <span class="chip warn">"On another page"</span> }.into_any()),
+            None if !steps_empty => Some(view! { <span class="chip warn">"In Discord"</span> }.into_any()),
+            None => None,
+        };
         let icon = match class {
             "ok" => "success",
             "warn" => "warning",
