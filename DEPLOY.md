@@ -81,12 +81,12 @@ COMPOSE_PROFILES=tunnel
 **(server)** Start:
 
 ```bash
-docker compose pull
+scripts/verify-release.sh
 docker compose up -d
 docker compose ps
 ```
 
-All services should show `running` (postgres `healthy`). Open `https://brim.example.com` and log in with Discord. The containers restart on their own after a crash or a reboot.
+`scripts/verify-release.sh` takes the newest release, not the newest commit of `main`. It checks before it installs: see "Updating" (section 5) for what it checks and what it needs. All services should show `running` (postgres `healthy`). Open `https://brim.example.com` and log in with Discord. The containers restart on their own after a crash or a reboot.
 
 ## 4. GitHub packages (images)
 
@@ -107,19 +107,28 @@ The same from a terminal: `git fetch origin main && git tag -a v1.0.0 -m v1.0.0 
 CI runs on the tag, with the slow **e2e** job (the dashboard in a browser and the updater against Docker), which other pushes skip; then **Images** builds it. While CI runs, the **Image cache** workflow already builds the images without publishing them, so Images takes only a few minutes (about 15 minutes in all). To run e2e before you tag: Actions > **CI** > **Run workflow** on `main`. The Images run refuses, and cancels itself, when CI failed or its e2e job did not pass (a failed e2e: fix it on `main` and tag the next PATCH version), when the tag was pushed by anyone but the repository owner, when the tag is not `v` plus three numbers, when the tag does not name the commit CI checked, or when the commit is not on `main`. Tag one release at a time and wait for its run: GitHub keeps only one waiting `latest` job, so with three at once the middle run is cancelled (re-run it from the Actions tab). Do not move or delete a tag after its images are out: the Update page and rollbacks name releases by it. A change to `scripts/updater.sh` or `docker-compose.yml` reaches a server only with the server command (section 5), so make a release before you run that command for such a change.
 
 - **Using these images as they are:** nothing to do; they are public.
-- **Running your own fork:** your Actions publish to `ghcr.io/<your-github-name>/brim-*`. Change the four `image:` lines in `docker-compose.yml` to your name. New packages start **private**, and the server then gets `denied` when it pulls. Make each package public once: GitHub > your profile > **Packages** > the package > **Package settings** (bottom right) > **Danger Zone** > **Change visibility** > **Public**, and type the name to confirm. A package only appears after its first build. This makes the image public, not your code or `.env`. To keep them private instead, log in on the server once with a classic personal access token that has only `read:packages`: `echo <token> | docker login ghcr.io -u <your-github-name> --password-stdin`.
+- **Running your own fork:** your Actions publish to `ghcr.io/<your-github-name>/brim-*`. Change the four `image:` lines in `docker-compose.yml` to your name, and `BRIM_REPO` in `scripts/attest.sh` (the check in `scripts/verify-release.sh` and the updater names that repository; on a fork it refuses until you change it). New packages start **private**, and the server then gets `denied` when it pulls. Make each package public once: GitHub > your profile > **Packages** > the package > **Package settings** (bottom right) > **Danger Zone** > **Change visibility** > **Public**, and type the name to confirm. A package only appears after its first build. This makes the image public, not your code or `.env`. To keep them private instead, log in on the server once with a classic personal access token that has only `read:packages`: `echo <token> | docker login ghcr.io -u <your-github-name> --password-stdin`.
 
 ## 5. Updating
 
 **(server)**
 
 ```bash
-cd ~/brim && git pull && docker compose pull && docker compose up -d && docker image prune -f
+cd ~/brim && scripts/verify-release.sh && docker compose up -d && docker image prune -f
 ```
+
+`scripts/verify-release.sh` installs the newest release and nothing else. It stops, and changes nothing, unless every check passes:
+
+1. It reads the newest release from GitHub.
+2. For the bot, dashboard, updater and MCP images of that release it takes the sha256 digest from the registry. GitHub must hold a signed build record (attestation) for that exact digest, made by the Images workflow on `main`, and the Sigstore signature of the record must be valid. The updater makes the same check, with the same file (`scripts/attest.sh`).
+3. It pulls the images by that digest. Their version and commit labels must match the release tag.
+4. Only then it moves the files of the folder (`docker-compose.yml`, scripts) to that release and points `latest` at the checked images.
+
+It needs `git`, `curl`, `tar`, `sha256sum` and `docker`, which the server already has. It downloads the GitHub CLI for the check and compares it with the checksum in `scripts/verifier.pin`; nothing is installed and no token is needed. It stops with a message when the folder is not a clone of `github.com/thomkr01/Brim` (a fork changes `BRIM_REPO` in `scripts/attest.sh` to its own repository) or when `BRIM_TAG` is set in `.env`. After it, the folder is on the files of the release (`git status` says "HEAD detached"): do not use `git pull`, run the script again. To go back to `main`: `git checkout main`.
 
 **Before the first update after 18 Nov 2026 (security review):** check that `DASHBOARD_URL` in `.env` starts with `https://` (`grep DASHBOARD_URL ~/brim/.env`). If it does not, the new dashboard stops at start with `DASHBOARD_URL must start with https://` in `docker compose logs dashboard`, and an update from the dashboard rolls back to the previous build.
 
-This installs the newest release (`latest`), not `main`'s newest commit. After you make a release, wait for its **Images** run on GitHub (Actions tab) to finish first, or you pull the previous release. `git pull` brings `main`'s newest `docker-compose.yml`, which can be newer than the release: a change to it must keep working with the release before it.
+This installs the newest release (`latest`), not `main`'s newest commit. After you make a release, wait for its **Images** run on GitHub (Actions tab) to finish first, or you install the previous release. The files of the folder come from the release too, so `docker-compose.yml` is the one that release was tested with.
 
 To build on the server instead of pulling (needed on amd64): `docker compose up -d --build`. Building takes a few GB of RAM and up to 20 minutes on a small arm64 server.
 
@@ -129,9 +138,9 @@ The updater image is plain Alpine with `psql` and the libraries it loads copied 
 
 ### From the dashboard
 
-The bot owner (the owner of the Discord application) sees **Update** in the dashboard header. It shows the running and the newest release by version (for example `v1.2.0`; a build from before releases shows its commit) and updates with one click, with live progress and a time estimate based on earlier updates. **Older releases** lists the newest 10 releases; **Install** puts any of them on the server, for example to go back to one that worked (the database stays as it is). The page warns when `scripts/updater.sh` or `docker-compose.yml` changed since the server was last updated by hand, and gives the command for it. It needs the `updater` service, which starts with the others; on a server set up before it existed, run `git pull && docker compose up -d` once.
+The bot owner (the owner of the Discord application) sees **Update** in the dashboard header. It shows the running and the newest release by version (for example `v1.2.0`; a build from before releases shows its commit) and updates with one click, with live progress and a time estimate based on earlier updates. **Older releases** lists the newest 10 releases; **Install** puts any of them on the server, for example to go back to one that worked (the database stays as it is). The page warns when `scripts/updater.sh` or `docker-compose.yml` changed since the server was last updated by hand, and gives the command for it. It needs the `updater` service, which starts with the others; on a server set up before it existed, run `scripts/verify-release.sh && docker compose up -d` once.
 
-The updater is the only container with the Docker socket. It has no open port and takes no input except an "install this build" row in the database, so the dashboard (which faces the internet) never controls Docker. It mounts the project folder read-only, `.env` with all its secrets included, so it can recreate the containers exactly as configured. When you click, the dashboard looks up each image's digest for that build in GHCR and accepts it only when GitHub holds the signed build record the Images workflow on `main` made for that image. The updater checks that record again itself for every digest before it pulls (it needs to reach `api.github.com`), so a row written into the database by anything else installs nothing. It also refuses an image without a release version label (`org.opencontainers.image.version`, for example `v1.2.0`), which the Images workflow sets only for a release tag on `main`; the label is part of the signed digest. So builds of `main` from before releases are not installed from the page either. The updater installs only builds whose Update page works this way, so builds from before it (17 Nov 2026 and older) cannot be installed from the page. The updater pulls exactly those digests for the bot, the dashboard and, when it is running, the MCP server (a stopped one stays stopped), refuses an image whose version label is another build, saves a database dump to `~/brim/pre-update/` (the newest three are kept; the update stops before any restart if the dump fails, takes over 15 minutes, or the disk has less free space than twice the database), recreates them, and checks that they stay up. If anything fails it puts the previous images back and restarts on them (they stay on disk under the `rollback` tag). It does not update itself or `docker-compose.yml`: run `cd ~/brim && git pull && docker compose pull && docker compose up -d` for those (an updater from before this must be replaced this way once; the page says so). The version check compares with `thomkr01/Brim` on GitHub (`crates/dashboard/src/update.rs`, `scripts/updater.sh`), also in a fork: a fork changes those URLs to its own repository. A record of the old repository `thomkr01/TommyBot` (kept as an archive) is never accepted, and the updater installs only dashboard images labelled `org.brim.update`. A server set up before the rename to Brim (folder `~/tommybot`, database user `tommybot`) must move to the Brim names first (see "Old names" below). With `BRIM_TAG` pinned (see Rolling back) the updater refuses to run: remove the pin first.
+The updater is the only container with the Docker socket. It has no open port and takes no input except an "install this build" row in the database, so the dashboard (which faces the internet) never controls Docker. It mounts the project folder read-only, `.env` with all its secrets included, so it can recreate the containers exactly as configured. When you click, the dashboard looks up each image's digest for that build in GHCR and accepts it only when GitHub holds the signed build record the Images workflow on `main` made for that image. The updater checks that record again itself for every digest before it pulls (it needs to reach `api.github.com`, and Sigstore's trusted root, which the GitHub CLI inside the updater image reads), and it checks the Sigstore signature of the record, not only that GitHub lists it. So a row written into the database by anything else installs nothing, and a record that GitHub's list shows but that is not validly signed does not count. The GitHub CLI in the image is pinned by checksum in `scripts/verifier.pin`. It also refuses an image without a release version label (`org.opencontainers.image.version`, for example `v1.2.0`), which the Images workflow sets only for a release tag on `main`; the label is part of the signed digest. So builds of `main` from before releases are not installed from the page either. The updater installs only builds whose Update page works this way, so builds from before it (17 Nov 2026 and older) cannot be installed from the page. The updater pulls exactly those digests for the bot, the dashboard and, when it is running, the MCP server (a stopped one stays stopped), refuses an image whose version label is another build, saves a database dump to `~/brim/pre-update/` (the newest three are kept; the update stops before any restart if the dump fails, takes over 15 minutes, or the disk has less free space than twice the database), recreates them, and checks that they stay up. If anything fails it puts the previous images back and restarts on them (they stay on disk under the `rollback` tag). It does not update itself or `docker-compose.yml`: run `cd ~/brim && scripts/verify-release.sh && docker compose up -d` for those (an updater from before this must be replaced this way once; the page says so). The version check compares with `thomkr01/Brim` on GitHub (`crates/dashboard/src/update.rs`, `scripts/updater.sh`), also in a fork: a fork changes those URLs to its own repository. A record of the old repository `thomkr01/TommyBot` (kept as an archive) is never accepted, and the updater installs only dashboard images labelled `org.brim.update`. A server set up before the rename to Brim (folder `~/tommybot`, database user `tommybot`) must move to the Brim names first (see "Old names" below). With `BRIM_TAG` pinned (see Rolling back) the updater refuses to run: remove the pin first.
 
 ### Dashboard database role
 
@@ -141,7 +150,7 @@ A server set up before this (18 Nov 2026) does this once, after the **Images** w
 
 ```bash
 cd ~/brim && grep -q '^DASHBOARD_DB_PASSWORD=.' .env || { p=$(openssl rand -hex 24) && [ -n "$p" ] && printf '\nDASHBOARD_DB_PASSWORD=%s\n' "$p" >> .env; }
-git pull && docker compose pull && docker compose up -d && docker image prune -f
+scripts/verify-release.sh && docker compose up -d && docker image prune -f
 docker compose ps
 docker compose logs dashboard | tail -20
 ```
@@ -162,7 +171,7 @@ Once, on the server (the Update button does not change `.env` or `docker-compose
 
 ```bash
 cd ~/brim && grep -q '^FORMS_KEY=.' .env || { k=$(openssl rand -hex 32) && [ -n "$k" ] && printf '\nFORMS_KEY=%s\n' "$k" >> .env; }
-git pull && docker compose pull && docker compose up -d && docker image prune -f
+scripts/verify-release.sh && docker compose up -d && docker image prune -f
 docker compose ps
 ```
 
@@ -171,7 +180,7 @@ docker compose ps
 The icons in `assets/icons` are the bot's custom emojis. After a change to them, upload them as application emojis (they get new ids, so restart the bot right after: the Update button does it). The upload needs `DISCORD_TOKEN` and `DISCORD_CLIENT_ID` in `.env`. It draws the PNGs with Playwright's own Docker image (Node and Chromium inside). The image stays on the server, so a later upload downloads nothing. On the server, from `~/brim`:
 
 ```
-cd ~/brim && git pull && docker run --rm --env-file .env -v "$PWD":/app -v brim-emoji-npm:/root/.npm -w /app mcr.microsoft.com/playwright:v1.64.1-noble sh -c 'npm install --no-save --prefer-offline playwright@1.64.1 && node tools/emojis.mjs "$@"; rm -rf node_modules' sh upload --replace
+cd ~/brim && scripts/verify-release.sh && docker run --rm --env-file .env -v "$PWD":/app -v brim-emoji-npm:/root/.npm -w /app mcr.microsoft.com/playwright:v1.64.1-noble sh -c 'npm install --no-save --prefer-offline playwright@1.64.1 && node tools/emojis.mjs "$@"; rm -rf node_modules' sh upload --replace
 ```
 
 For one emoji, replace the last words with its name: `sh upload mailbox`. The image is about 3.6 GB on disk. To remove it and the npm cache: `docker image rm mcr.microsoft.com/playwright:v1.64.1-noble && docker volume rm brim-emoji-npm`. The next upload pulls the image again.
@@ -180,7 +189,7 @@ The tool retries a Discord 429, 502, 503, 504 or network error and ends with the
 
 ### Rolling back
 
-Use **Install** on the Update page (see above). Without the dashboard: pin an older release in `.env` (its version, for example `BRIM_TAG=v1.1.0`, or its short sha; see the package versions on GitHub), then `docker compose pull && docker compose up -d`. Remove the line to follow `latest` again. Migrations only add to the database, so an older image keeps working on it, with one exception: migration 3989 removed the old `embeds.embed` column, so an image from before it (before 11-17) cannot save or show Message Builder messages. To bring the database back to its state before an update as well, restore the updater's dump from before it (see Restoring for real in section 8).
+Use **Install** on the Update page (see above). Without the dashboard: pin an older release in `.env` (its version, for example `BRIM_TAG=v1.1.0`, or its short sha; see the package versions on GitHub), then `docker compose pull && docker compose up -d` (this pull is not checked; **Install** on the Update page is). Remove the line to follow `latest` again. Migrations only add to the database, so an older image keeps working on it, with one exception: migration 3989 removed the old `embeds.embed` column, so an image from before it (before 11-17) cannot save or show Message Builder messages. To bring the database back to its state before an update as well, restore the updater's dump from before it (see Restoring for real in section 8).
 
 ```bash
 BRIM_TAG=v1.1.0
@@ -213,7 +222,7 @@ nano .env
 In nano, change `COMPOSE_PROFILES=tunnel` to `COMPOSE_PROFILES=tunnel,mcp`, save and close. Then:
 
 ```bash
-docker compose pull && docker compose up -d
+scripts/verify-release.sh && docker compose up -d
 docker compose logs mcp | tail -3
 ```
 
@@ -253,7 +262,7 @@ Some MCP clients cannot send a fixed token. They use OAuth, and the MCP server s
    echo "MCP_OWNER_ID=<your id>" >> .env
    echo "MCP_OAUTH_REDIRECTS=https://client.example.com/oauth/callback" >> .env
    grep MCP_ .env
-   docker compose pull mcp && docker compose up -d mcp
+   scripts/verify-release.sh && docker compose up -d mcp
    docker compose logs mcp | tail -3
    ```
 
@@ -294,7 +303,7 @@ Every tool call is logged by name only (`docker compose logs mcp`); arguments ca
 | `mcp` keeps restarting, log says `MCP_OWNER_ID must be a Discord user id` | The placeholder was pasted literally | `sed -i 's/^MCP_OWNER_ID=.*/MCP_OWNER_ID=<your id>/' .env`, then `docker compose up -d mcp` |
 | `propose_change` says `needs a token from the dashboard's MCP tokens page` | You are logged in with OAuth, which only reads | Use an MCP client with a dashboard token (steps 6.1 and 6.2) |
 | `propose_change` says `dashboard refused (401 Unauthorized)` | The token was revoked while the client was connected | Make a new token and add it again (step 6.2) |
-| `propose_change` says `dashboard refused (404 Not Found)` | The dashboard image is older than this feature | `git pull && docker compose pull && docker compose up -d` |
+| `propose_change` says `dashboard refused (404 Not Found)` | The dashboard image is older than this feature | `scripts/verify-release.sh && docker compose up -d` |
 | `propose_change` says `could not DM the bot owner` | Your DMs from the bot are closed | Allow DMs from server members in a server you share with the bot |
 | `mcp` log says `oauth off` | One of the three OAuth values is missing | Step 6.3.3; `grep MCP_ .env` shows which |
 | OAuth login ends on Discord with "Invalid OAuth2 redirect_uri" | The redirect is not in the Discord app | Step 1.2 |
@@ -302,7 +311,7 @@ Every tool call is logged by name only (`docker compose logs mcp`); arguments ca
 | OAuth login is refused with `invalid_redirect_uri` | The callback of the client is not in `MCP_OAUTH_REDIRECTS` | Add its exact callback URL (step 6.3) |
 | curl answers `{"error":"unauthorized"}` | Wrong, incomplete or revoked token | One space between `Bearer` and the token, no `<>`; the token starts with `tbmcp_`. Make a new one if it was revoked |
 | A tool says `the read could not be logged` | The read log is not in the database yet (the bot runs the migration at start) | `docker compose logs bot \| tail -20`; wait for the bot to start, then try again |
-| `logs_tail` says no logs | The `logs` volume is missing | `git pull && docker compose up -d` once |
+| `logs_tail` says no logs | The `logs` volume is missing | `scripts/verify-release.sh && docker compose up -d` once |
 | No log output at all | `RUST_LOG` too low | Compose sets `RUST_LOG=info`; keep it |
 
 ## 8. Database backup

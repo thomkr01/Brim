@@ -65,29 +65,19 @@ settled() {
   healthy
 }
 
-# Whether GitHub holds the signed build record (attestation) that the Images workflow on main of
-# the Brim repository built digest $2 as image $1: the updater checks it itself, so a queued row
-# alone (the dashboard's database role can write one) can never install other bytes. The dashboard
-# checks the same before it queues (crates/dashboard/src/update.rs `attests`). Prints the reason when
-# it is not.
-# shortcut: trusts GitHub's list without checking the Sigstore signature, as the dashboard does.
-ATTEST=${ATTEST_URL:-https://api.github.com/repos/thomkr01/Brim/attestations}
+# The check of GitHub's signed build record (attestation) for an image digest is scripts/attest.sh,
+# the same file scripts/verify-release.sh uses: `signed NAME DIGEST DIR`. The updater checks it itself,
+# so a queued row alone (the dashboard's database role can write one) can never install other bytes.
+# The dashboard checks the record before it queues (crates/dashboard/src/update.rs `attests`), but it
+# cannot check the Sigstore signature; this script does, with gh, before it pulls anything.
+# shortcut: GitHub's list tells which records exist; the signature of each is checked here.
+. "${ATTEST_LIB:-/usr/local/lib/attest.sh}"
+# attested NAME DIGEST: prints the reason when the record is not valid.
 attested() {
-  rm -f /tmp/attest.json
-  wget -q -T 20 -O /tmp/attest.json -U Brim-updater "$ATTEST/$2" 2> /dev/null || { echo "GitHub did not answer or holds no signed build record for it"; return 1; }
-  # psql reads the answer from the file (`\set` with backticks), so its size has no command-line limit.
-  ok=$(q -v name="$1" -v hex="${2#sha256:}" <<'SQL' 2> /dev/null
-\set j `cat /tmp/attest.json`
-select exists (
-  select 1 from jsonb_array_elements(:'j'::jsonb -> 'attestations') a,
-    lateral (select convert_from(decode(a #>> '{bundle,dsseEnvelope,payload}', 'base64'), 'UTF8')::jsonb s) st
-  where st.s -> 'subject' @> jsonb_build_array(jsonb_build_object('name', :'name', 'digest', jsonb_build_object('sha256', :'hex')))
-    and st.s #>> '{predicate,buildDefinition,externalParameters,workflow,repository}' = 'https://github.com/thomkr01/Brim'
-    and st.s #>> '{predicate,buildDefinition,externalParameters,workflow,path}' = '.github/workflows/images.yml'
-    and st.s #>> '{predicate,buildDefinition,externalParameters,workflow,ref}' = 'refs/heads/main');
-SQL
-)
-  [ "$ok" = t ] || { echo "GitHub holds no signed build record from the Images workflow on main for it"; return 1; }
+  wd=$(mktemp -d) || { echo "no temporary folder"; return 1; }
+  signed "$1" "$2" "$wd"; r=$?
+  rm -rf "$wd"
+  return $r
 }
 
 rev() { docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$1" 2> /dev/null; }

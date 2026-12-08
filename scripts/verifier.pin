@@ -1,0 +1,6 @@
+# The GitHub CLI that checks the signature of a build record (scripts/attest.sh), pinned by checksum.
+# Used by the updater image (Dockerfile, stage ghcli) and by scripts/verify-release.sh.
+# The checksums are in https://github.com/cli/cli/releases/download/v$GH_VERSION/gh_$GH_VERSION_checksums.txt
+GH_VERSION=2.89.0
+GH_SHA256_ARM64=9e64a623dfc242990aa5d9b3f507111149c4282f66b68eaad1dc79eeb13b9ce5
+GH_SHA256_AMD64=d0422caade520530e76c1c558da47daebaa8e1203d6b7ff10ad7d6faba3490d8

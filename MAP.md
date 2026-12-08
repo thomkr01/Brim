@@ -65,7 +65,7 @@ Where things are. Open the path, do not search. Paths are from the repo root.
 ## Tests
 - Unit and database: `cargo test --workspace` (set `DATABASE_URL`; only a scratch database, see README). Lint: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`.
 - Dashboard web app: in `crates/dashboard/ui`: `cargo test --locked`, `cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings`, `node ../../../tools/design-tokens.mjs --check`, `node ../../../tools/ui-sizes.mjs`. Build: `trunk build --release`.
-- Browser sweep (e2e): `tests/e2e/run.sh` (local Postgres, `mock_discord.py`, `dashboard.js` opens every page; `jumps.js` is the jump detector it injects); `DEEP=1` adds `deep.js`; `tests/e2e/updater.sh` tests the updater; `tests/e2e/live.sh` and `live.py` need a real test bot and never run against production.
+- Browser sweep (e2e): `tests/e2e/run.sh` (local Postgres, `mock_discord.py`, `dashboard.js` opens every page; `jumps.js` is the jump detector it injects); `DEEP=1` adds `deep.js`; `tests/e2e/updater.sh` tests the updater; `tests/verify/run.sh` tests the build-record check with a real signature; `tests/e2e/live.sh` and `live.py` need a real test bot and never run against production.
 
 ## CI and release
 - `.github/workflows/ci.yml`: runs on every push and on tags. Jobs: `check` (fmt, clippy, tests), `supply-chain` (cargo audit), `dashboard-ui`, `changes`, `e2e`. `e2e` runs on a tag, on request, and on a push that changes `crates/dashboard/`, `tests/e2e/` or `ci.yml`.
@@ -73,7 +73,7 @@ Where things are. Open the path, do not search. Paths are from the repo root.
 - Release: a `vX.Y.Z` tag on a commit of `main`. Steps and rules: `DEPLOY.md` (images, update, rollback). Changes: `CHANGELOG.md`. `Dockerfile` builds all images.
 
 ## Updater
-- `scripts/updater.sh` (runs in the `updater` container; pulls the approved release, recreates services, rolls back on failure), `crates/dashboard/src/update.rs` and `crates/dashboard/ui/src/update.rs` (Update page), `docker-compose.yml`. Backups: `scripts/backup.sh`, `restore*.sh`.
+- `scripts/updater.sh` (runs in the `updater` container; pulls the approved release, recreates services, rolls back on failure), `scripts/attest.sh` (the one check of a build record and its Sigstore signature, sourced by the updater and by `scripts/verify-release.sh`; `scripts/verifier.pin` pins the `gh` it runs; real-signature test `tests/verify/run.sh`), `scripts/verify-release.sh` (the server command: newest release, checked, then `docker compose up -d`), `crates/dashboard/src/update.rs` and `crates/dashboard/ui/src/update.rs` (Update page), `docker-compose.yml`. Backups: `scripts/backup.sh`, `restore*.sh`.
 
 ## MCP
 - `crates/mcp/`: reads in `tools.rs`, proposed changes in `writes.rs`, login in `oauth.rs`. Tokens page: `crates/dashboard/ui/src/mcp.rs`, `crates/dashboard/src/mcp.rs`. Setup: `DEPLOY.md` section 6.

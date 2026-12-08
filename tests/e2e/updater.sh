@@ -25,13 +25,28 @@ push() {
   docker inspect -f '{{index .RepoDigests 0}}' "127.0.0.1:5555/$1:latest" | sed 's/.*@//' > "$dir/$1.digest"
   attest "$1"
 }
-# attest <service>: GitHub's signed build record for the last pushed digest, as the stub GitHub serves it.
-# $REPO: the repository the record names (Brim by default).
+# attest <service>: GitHub's signed build record for the last pushed digest, as the stub GitHub serves it
+# (the list GitHub gives, one line, with the statement in the bundle as the Images workflow writes it).
+# $REPO: the repository the record names (Brim by default). $SIG: what the stand-in gh finds in the
+# record's signature (good by default).
 attest() {
   d=$(cat "$dir/$1.digest")
-  st=$(printf '{"subject":[{"name":"%s/%s","digest":{"sha256":"%s"}}],"predicate":{"buildDefinition":{"externalParameters":{"workflow":{"repository":"%s","path":".github/workflows/images.yml","ref":"refs/heads/main"}}}}}' "$reg" "$1" "${d#sha256:}" "${REPO:-https://github.com/thomkr01/Brim}" | base64 -w0)
-  printf '{"attestations":[{"bundle":{"dsseEnvelope":{"payload":"%s"}}}]}' "$st" > "$dir/att/$d"
+  st=$(printf '{"_type":"https://in-toto.io/Statement/v1","subject":[{"name":"%s/%s","digest":{"sha256":"%s"}}],"predicateType":"https://slsa.dev/provenance/v1","predicate":{"buildDefinition":{"externalParameters":{"workflow":{"ref":"refs/heads/main","repository":"%s","path":".github/workflows/images.yml"}}}}}' "$reg" "$1" "${d#sha256:}" "${REPO:-https://github.com/thomkr01/Brim}" | base64 -w0)
+  printf '{"attestations":[{"repository_id":1,"bundle_url":"","initiator":"user","bundle":{"dsseEnvelope":{"payload":"%s"},"sigtest":"%s"}}]}' "$st" "${SIG:-good}" > "$dir/att/$d"
 }
+# The stand-in for gh in the updater: real Sigstore signatures cannot be made here (tests/verify/run.sh
+# checks a real one). It must be called with the repository, the signer workflow and the ref, and it
+# accepts a record whose signature is marked good.
+cat > "$dir/gh" <<'SH'
+#!/bin/sh
+case "$*" in
+  "attestation verify "*"--repo thomkr01/Brim"*"--signer-workflow thomkr01/Brim/.github/workflows/images.yml"*"--source-ref refs/heads/main"*) ;;
+  *) echo "gh called with the wrong arguments: $*" >&2; exit 2 ;;
+esac
+while [ $# -gt 0 ]; do [ "$1" = --bundle ] && b=$2; shift; done
+grep -q '"sigtest":"good"' "$b" || { echo "signature is not valid" >&2; exit 1; }
+SH
+chmod +x "$dir/gh"
 # The marker in /m stands in for a newer migration: a version that finds it does not start.
 serve='[ ! -e /m/new ] || exit 1; mkdir -p /w && echo ok > /w/index.html && exec httpd -f -p 8080 -h /w'
 sha() { printf "$1%.0s" $(seq 40); }
@@ -53,7 +68,7 @@ services:
     depends_on: { postgres: { condition: service_healthy } }
     # Shorter health waits than on a server: these stand-in images start at once.
     environment: { DATABASE_URL: "postgres://postgres:x@postgres:5432/postgres", ATTEST_URL: "http://attest:8080", SETTLE_TRIES: 10, SETTLE_SECS: 5 }
-    volumes: ["/var/run/docker.sock:/var/run/docker.sock", ".:/project:ro", "$dir/b:/backups"]
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock", ".:/project:ro", "$dir/b:/backups", "$dir/gh:/usr/local/bin/gh:ro"]
 YML
 
 sql() { dc exec -T postgres psql -U postgres -Atqc "$1"; }
@@ -107,6 +122,16 @@ case $(sql "select error from update_runs order by id desc limit 1") in
   *"signed build record"*) ;; *) fail "missing build record not explained" ;;
 esac
 [ "$(label)" = "$(sha a)" ] || fail "dashboard changed by a run without a build record"
+
+# A record whose Sigstore signature is not valid is refused although GitHub lists it, nothing changed.
+SIG=bad attest bot
+r=$(update "$(sha b)")
+case $r in failed*) ;; *) fail "record with a bad signature: $r" ;; esac
+case $(sql "select error from update_runs order by id desc limit 1") in
+  *"signature of the build record is not valid"*) ;; *) fail "bad signature not explained" ;;
+esac
+[ "$(label)" = "$(sha a)" ] || fail "dashboard changed by a record with a bad signature"
+attest bot
 
 # A record from another repository (the old one too) is refused.
 REPO=https://github.com/thomkr01/TommyBot attest bot

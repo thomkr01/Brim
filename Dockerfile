@@ -78,6 +78,17 @@ FROM docker:29.10.1-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6
 # updater used to be built on), so the updater is plain Alpine plus these files and no package is installed.
 FROM postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f AS pgclient
 
+# The GitHub CLI, which checks the Sigstore signature of a build record (scripts/attest.sh). Pinned by
+# the checksum in scripts/verifier.pin: the download fails the build when it differs.
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS ghcli
+COPY scripts/verifier.pin /verifier.pin
+RUN . /verifier.pin \
+ && case "$(uname -m)" in aarch64) a=arm64; s=$GH_SHA256_ARM64 ;; x86_64) a=amd64; s=$GH_SHA256_AMD64 ;; *) exit 1 ;; esac \
+ && wget -q -O /gh.tgz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${a}.tar.gz" \
+ && echo "$s  /gh.tgz" | sha256sum -c - \
+ && tar -xzf /gh.tgz -C /tmp \
+ && mv "/tmp/gh_${GH_VERSION}_linux_${a}/bin/gh" /gh
+
 # Carries out updates started from the dashboard; see scripts/updater.sh.
 # psql from the Postgres image, the Docker CLI and compose plugin from Docker's: no package installs.
 # Same Alpine release as the Postgres image, so the copied libraries match the C library.
@@ -89,6 +100,8 @@ COPY --from=pgclient /usr/lib/libedit.so.0* /usr/lib/libncursesw.so.6* /usr/lib/
   /usr/lib/libkeyutils.so.1* /usr/lib/libldap.so.2* /usr/lib/liblber.so.2* /usr/lib/libsasl2.so.3* /usr/lib/
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=dockercli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
+COPY --from=ghcli /gh /usr/local/bin/gh
+COPY scripts/attest.sh /usr/local/lib/attest.sh
 COPY scripts/updater.sh /usr/local/bin/updater
 # Reported in its heartbeat: the dashboard warns when the updater is older than the newest build.
 ARG GIT_SHA=dev
