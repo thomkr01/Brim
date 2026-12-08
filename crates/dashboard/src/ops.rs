@@ -152,15 +152,21 @@ async fn read(st: &AppState, guild: i64) -> Result<Reads, ApiError> {
     })
 }
 
-type Stored = std::collections::HashMap<(String, i64), (std::time::Instant, String, Reads)>;
+/// A read, when it was taken, its push mark and the Discord write count when it began.
+type Stored = std::collections::HashMap<(String, i64), (std::time::Instant, String, u64, Reads)>;
 
-/// The last Discord read of a server, for the Channel Setup edits (which write nothing to Discord),
-/// with the push mark it was taken under.
+/// The last Discord read of a server, for the pages that must show at once (Overview, Channel Setup
+/// edits), with the push mark it was taken under.
 static READS: std::sync::Mutex<Option<Stored>> = std::sync::Mutex::new(None);
 /// An edit uses an older read too, and renews it in the background.
 const READS_FRESH: std::time::Duration = std::time::Duration::from_secs(20);
-/// Past this age an edit waits for a new read.
+/// A page load uses a read this young as it is, as the GET memo of `discord.rs` does.
+const READS_NOW: std::time::Duration = std::time::Duration::from_secs(2);
+/// Past this age a page waits for a new read.
 const READS_MAX: std::time::Duration = std::time::Duration::from_secs(600);
+/// A page load waits this long for a new read, then uses the last one: Discord's rate limit can
+/// hold a read for 15 s (the owner's server, 2026-12-08).
+const READ_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// Which push of the server ran, and whether it still runs. The bot's push changes Discord, so a
 /// read taken under another mark (before the push started or ended) is not used.
@@ -175,10 +181,11 @@ async fn push_mark(st: &AppState, guild: i64) -> Result<String, ApiError> {
     Ok(m.unwrap_or_default())
 }
 
-/// A fresh read, kept for the edits only when no push started or ended while it read: a read that
+/// A fresh read, kept for the pages only when no push started or ended while it read: a read that
 /// began before the end of a push holds the server as it was before (PITFALLS.md).
 async fn read_stored(st: &AppState, guild: i64) -> Result<Reads, ApiError> {
     let mark = push_mark(st, guild).await?;
+    let writes = st.discord.writes();
     let r = read(st, guild).await?;
     if push_mark(st, guild).await? == mark {
         READS
@@ -187,7 +194,7 @@ async fn read_stored(st: &AppState, guild: i64) -> Result<Reads, ApiError> {
             .get_or_insert_with(Default::default)
             .insert(
                 (st.discord.api.clone(), guild),
-                (std::time::Instant::now(), mark, r.clone()),
+                (std::time::Instant::now(), mark, writes, r.clone()),
             );
     }
     Ok(r)
@@ -205,10 +212,17 @@ pub(crate) fn stored_mark(st: &AppState, guild: i64) -> Option<String> {
         .map(|e| e.1.clone())
 }
 
-/// [`live`] for the Channel Setup edits. Nothing is sent to Discord before Push, so an edit works on the
-/// last read (the page load made it) instead of waiting for five Discord calls; Push reads fresh.
-/// A read from before a push started or ended is not used.
-pub(crate) async fn live_edit(st: &AppState, guild: i64, config: &Value) -> Result<Live, ApiError> {
+/// A Discord read of the server that never keeps a page waiting. `edit` (the Channel Setup edits,
+/// which send nothing to Discord before Push) uses the last read and renews an older one in the
+/// background. A page load uses a read of the last [`READS_NOW`] when nothing was written since,
+/// else asks Discord again but waits [`READ_WAIT`] at most, then uses the last read: Discord's
+/// rate limit can hold a read for 15 s. While the rate limit holds, it does not wait at all. A read from before a push started or ended is not used.
+/// `fresh` is false when the answer is the last read because Discord did not answer in time.
+pub(crate) async fn reads_cached(
+    st: &AppState,
+    guild: i64,
+    edit: bool,
+) -> Result<(Reads, bool), ApiError> {
     let key = (st.discord.api.clone(), guild);
     let mark = push_mark(st, guild).await?;
     let stored = READS
@@ -216,19 +230,46 @@ pub(crate) async fn live_edit(st: &AppState, guild: i64, config: &Value) -> Resu
         .unwrap()
         .as_ref()
         .and_then(|m| m.get(&key).cloned())
-        .filter(|(at, m, _)| at.elapsed() < READS_MAX && *m == mark);
-    let r = match stored {
-        Some((at, _, r)) => {
-            if at.elapsed() >= READS_FRESH {
-                let st = st.clone();
-                tokio::spawn(async move {
-                    let _ = read_stored(&st, guild).await;
-                });
-            }
-            r
-        }
-        None => read_stored(st, guild).await?,
+        .filter(|(at, m, ..)| at.elapsed() < READS_MAX && *m == mark);
+    let renew = || {
+        let st = st.clone();
+        tokio::spawn(async move { read_stored(&st, guild).await })
     };
+    Ok(match stored {
+        Some((at, .., r)) if edit => {
+            if at.elapsed() >= READS_FRESH {
+                renew();
+            }
+            (r, true)
+        }
+        Some((at, _, w, r)) if w == st.discord.writes() && at.elapsed() < READS_NOW => (r, true),
+        // Discord holds the channel list back now: the last read at once, a new one meanwhile.
+        Some((.., r)) if st.discord.held(&format!("/guilds/{guild}/channels")) => {
+            renew();
+            (r, false)
+        }
+        Some((.., r)) => match tokio::time::timeout(READ_WAIT, renew()).await {
+            Ok(Ok(Ok(new))) => (new, true),
+            _ => (r, false),
+        },
+        None => (read_stored(st, guild).await?, true),
+    })
+}
+
+/// [`live`] from [`reads_cached`] for a page load.
+pub(crate) async fn live_cached(
+    st: &AppState,
+    guild: i64,
+    config: &Value,
+) -> Result<(Live, bool), ApiError> {
+    let (r, fresh) = reads_cached(st, guild, false).await?;
+    Ok((live_from(&st.db, guild, config, r).await?, fresh))
+}
+
+/// [`live`] for the Channel Setup edits. Nothing is sent to Discord before Push, so an edit works on
+/// the last read (the page load made it) instead of waiting for five Discord calls; Push reads fresh.
+pub(crate) async fn live_edit(st: &AppState, guild: i64, config: &Value) -> Result<Live, ApiError> {
+    let (r, _) = reads_cached(st, guild, true).await?;
     Ok(live_from(&st.db, guild, config, r).await?)
 }
 
@@ -246,7 +287,7 @@ pub(crate) async fn live(st: &AppState, guild: i64, config: &Value) -> Result<Li
 async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     let level = require(&st, &s, guild, Level::Viewer, false).await?;
     let (_, config) = crate::store::current(&st.db, guild).await?;
-    let l = live(&st, guild, &config).await?;
+    let (l, fresh) = live_cached(&st, guild, &config).await?;
     let marked: bool =
         sqlx::query_scalar("select exists(select 1 from guild_setup_done where guild_id = $1)")
             .bind(guild)
@@ -412,7 +453,9 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
             r["members_lose_more"] = json!(more);
         }
     }
-    Ok(Json(json!({"rows": rows, "setup_done": setup_done})))
+    Ok(Json(
+        json!({"rows": rows, "setup_done": setup_done, "fresh": fresh}),
+    ))
 }
 
 /// Pages of 1000 members [`members_without`] reads at most.

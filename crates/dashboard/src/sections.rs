@@ -151,11 +151,9 @@ fn coverage(config: &Value, permits: &Value) -> Value {
 async fn discord_route(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     api::require(&st, &s, guild, Level::Viewer, false).await?;
     let list = |v: Value| v.as_array().cloned().unwrap_or_default();
-    let mut raw = list(
-        st.discord
-            .call(Method::GET, &format!("/guilds/{guild}/channels"), None)
-            .await?,
-    );
+    // The last read: every page lists channels and roles, so a page load never waits for Discord.
+    let (r, _) = crate::ops::reads_cached(&st, guild, false).await?;
+    let mut raw = list(r.channels);
     // Discord's order: channels without a category first, then each category with its channels. Inside a
     // group the text channels come before the voice ones, as Channel Setup lists them.
     let cat_pos: std::collections::HashMap<String, i64> = raw
@@ -192,9 +190,10 @@ async fn discord_route(State(st): State<AppState>, s: Sess, Path(guild): Path<i6
             Some(json!({"id": c["id"], "name": c["name"], "kind": kind}))
         })
         .collect::<Vec<_>>();
-    let roles = list(st.discord.call(Method::GET, &format!("/guilds/{guild}/roles"), None).await?).into_iter()
+    let roles = list(r.roles).into_iter()
         .map(|r| json!({"id": r["id"], "name": r["name"], "managed": r["managed"], "position": r["position"], "permissions": r["permissions"], "color": r["color"]}))
         .collect::<Vec<_>>();
+    // Only the member count: the lists above do not wait for it.
     let info = st
         .discord
         .call(
@@ -202,7 +201,8 @@ async fn discord_route(State(st): State<AppState>, s: Sess, Path(guild): Path<i6
             &format!("/guilds/{guild}?with_counts=true"),
             None,
         )
-        .await?;
+        .await
+        .unwrap_or_default();
     // The wizard's score checks the bot's own roles.
     let bot_roles = st
         .discord

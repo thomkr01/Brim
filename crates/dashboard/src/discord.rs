@@ -269,6 +269,23 @@ impl Discord {
     }
 
     /// Bot GET through [`Self::shared_get`] (2 s); None when Discord answers 404.
+    /// Whether Discord's rate limit holds GET `path` (or every request) right now.
+    pub fn held(&self, path: &str) -> bool {
+        let u = self.limits.until.lock().unwrap();
+        let now = Instant::now();
+        let key = format!("GET {path}");
+        let held = [u.get(&key), u.get("global")]
+            .into_iter()
+            .flatten()
+            .any(|at| *at > now);
+        held
+    }
+
+    /// How many writes this process sent to Discord: a read from before a write may be out of date.
+    pub fn writes(&self) -> u64 {
+        self.limits.writes.load(SeqCst)
+    }
+
     pub async fn get_json(&self, path: &str) -> Result<Option<serde_json::Value>> {
         self.shared_get(path, GET_TTL, true).await
     }
