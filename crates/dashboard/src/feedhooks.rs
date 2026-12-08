@@ -144,15 +144,31 @@ impl From<sqlx::Error> for Taken {
     }
 }
 
+#[derive(sqlx::FromRow)]
+struct Hook {
+    kind: String,
+    secret: Option<String>,
+    events: Vec<String>,
+    primed: bool,
+    state: String,
+}
+
 async fn take(st: &AppState, id: i64, h: &HeaderMap, body: &[u8]) -> Result<StatusCode, Taken> {
-    let row: Option<(String, Option<String>, Vec<String>, bool, String)> = sqlx::query_as(
+    let row: Option<Hook> = sqlx::query_as(
         "select kind, secret, events, primed, state from feeds
          where id = $1 and kind in ('github', 'gitlab')",
     )
     .bind(id)
     .fetch_optional(&st.db)
     .await?;
-    let Some((kind, Some(secret), events, primed, state)) = row else {
+    let Some(Hook {
+        kind,
+        secret: Some(secret),
+        events,
+        primed,
+        state,
+    }) = row
+    else {
         // A deleted feed (or one never made) has no row: `refused` knows an id that was a webhook
         // feed and writes nothing for any other.
         refused(st, id, "gone").await;
@@ -1345,11 +1361,13 @@ mod tests {
             .execute(&st.db)
             .await
             .unwrap();
-        sqlx::query("update feed_refused set last_at = now() - interval '1 minute' where feed_id = $1")
-            .bind(id)
-            .execute(&st.db)
-            .await
-            .unwrap();
+        sqlx::query(
+            "update feed_refused set last_at = now() - interval '1 minute' where feed_id = $1",
+        )
+        .bind(id)
+        .execute(&st.db)
+        .await
+        .unwrap();
         assert!(matches!(take(&st, id, &h, b"{}").await, Err(Taken::No)));
         assert_eq!(row().await, Some(("off".into(), 2, false)));
         // An id that never existed writes nothing.
@@ -1372,11 +1390,13 @@ mod tests {
             .execute(&st.db)
             .await
             .unwrap();
-        sqlx::query("update feed_refused set last_at = now() - interval '1 minute' where feed_id = $1")
-            .bind(id)
-            .execute(&st.db)
-            .await
-            .unwrap();
+        sqlx::query(
+            "update feed_refused set last_at = now() - interval '1 minute' where feed_id = $1",
+        )
+        .bind(id)
+        .execute(&st.db)
+        .await
+        .unwrap();
         assert!(matches!(take(&st, id, &h, b"{}").await, Err(Taken::No)));
         assert_eq!(row().await, Some(("gone".into(), 3, true)));
     }

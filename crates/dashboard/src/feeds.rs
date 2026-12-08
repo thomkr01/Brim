@@ -793,9 +793,11 @@ async fn delete(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i6
     .bind(&what)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("delete from feed_refused where coalesce(last_at, made_at) < now() - interval '90 days'")
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "delete from feed_refused where coalesce(last_at, made_at) < now() - interval '90 days'",
+    )
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("delete from feeds where id = $1 and guild_id = $2")
         .bind(id)
         .bind(guild)
