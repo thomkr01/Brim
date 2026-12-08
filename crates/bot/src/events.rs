@@ -842,8 +842,8 @@ pub async fn handle(app: Arc<App>, ev: Event, extra: Extra) {
     }
 }
 
-/// Last step before exit: lets running handlers finish (strikes and locks are written as they
-/// happen, so nothing else is pending), sends the held logs and closes the pool.
+/// Before the last step: lets running handlers finish (strikes and locks are written as they
+/// happen, so nothing else is pending), and sends the held logs. The caller closes the pool, after it gives the claimed jobs back.
 pub async fn shutdown(app: &App) {
     for _ in 0..50 {
         if metrics::IN_FLIGHT.load(Relaxed) == 0 {
@@ -862,7 +862,6 @@ pub async fn shutdown(app: &App) {
         }
     }
     crate::welcome::flush_audit(app).await;
-    app.pool.close().await;
 }
 
 async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {

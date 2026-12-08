@@ -326,6 +326,8 @@ async fn main() -> Result<()> {
         Ok(n) => tracing::info!(n, "gave the claimed jobs back"),
         Err(e) => tracing::warn!(?e, "giving the claimed jobs back failed"),
     }
+    // After the give back: it needs the pool.
+    app.pool.close().await;
     Ok(())
 }
 

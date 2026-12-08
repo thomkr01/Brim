@@ -569,6 +569,10 @@ fn wake_of(lane: jobs::Lane) -> &'static tokio::sync::Notify {
 pub async fn listen(pool: sqlx::PgPool) {
     loop {
         if let Err(e) = listen_once(&pool).await {
+            // The pool closes at shutdown; that ends the signal, it is not an error.
+            if pool.is_closed() {
+                break;
+            }
             tracing::warn!(?e, "the job signal stopped, retrying");
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
