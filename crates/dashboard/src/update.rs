@@ -637,11 +637,6 @@ struct Start {
     sha: String,
 }
 
-/// The command that updates what the Update button does not: the updater and docker-compose.yml.
-pub fn server_cmd() -> &'static str {
-    "cd ~/brim && git fetch -q origin main && git checkout -q main && git pull -q --ff-only && scripts/verify-release.sh && docker compose up -d --pull never"
-}
-
 async fn start(State(st): State<AppState>, s: Sess, Json(b): Json<Start>) -> Res {
     owner(&st, &s).await?;
     if !s.stepped_up {
@@ -650,14 +645,13 @@ async fn start(State(st): State<AppState>, s: Sess, Json(b): Json<Start>) -> Res
     let (online, updater_sha) = updater(&st).await?;
     if !online {
         return Err(ApiError::BadRequest(
-            "The updater is not running. Start it on the server: docker compose up -d updater"
+            "The updater is not running. Start it as DEPLOY.md in the Brim repository on GitHub says, section 5 \"Updating\", paragraph \"From the dashboard\"."
                 .into(),
         ));
     }
     if updater_sha.is_none() {
-        return Err(ApiError::BadRequest(format!(
-            "The updater on the server is too old to install an approved build. Run this on the server once: {}", server_cmd()
-        )));
+        return Err(ApiError::BadRequest("The updater on the server is too old to install an approved build. Follow the steps in DEPLOY.md in the Brim repository on GitHub, section 5 \"Updating\", paragraph \"When the script is missing or old\"."
+                .into()));
     }
     if std::env::var("BRIM_SHA").is_ok_and(|c| c == b.sha) {
         return Err(ApiError::BadRequest(
@@ -946,7 +940,6 @@ mod tests {
         // Not set: the Brim names.
         assert_eq!(package("bot"), "thomkr01/brim-bot");
         assert!(api("pulls/1").starts_with("https://api.github.com/repos/thomkr01/Brim/"));
-        assert!(server_cmd().starts_with("cd ~/brim && "));
 
         assert!(is_digest(&format!("sha256:{}", "0a".repeat(32))));
         assert!(!is_digest(&format!("sha256:{}", "0A".repeat(32))));
