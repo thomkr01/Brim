@@ -451,8 +451,12 @@ async fn events(st: &AppState, r: &Due, etags: &mut Etags) -> Result<(), Why> {
     if latest {
         // Send latest: the newest event of a kind this feed posts, now, even if it was posted
         // before. Then every listed event is remembered, so the timer does not post them again.
-        let mut sent = false;
+        // A followed repository's pushes in the list are late: its newest commit stands in.
+        let mut pick: Option<(feedhooks::Out, String, String)> = None;
         for e in list.iter().take(LATEST_TRIES) {
+            if !r.hook && e["type"] == "PushEvent" {
+                continue;
+            }
             let read = match body(e, &repo).await {
                 Err(Why::Gone) => None,
                 Err(w) => return Err(w),
@@ -462,18 +466,36 @@ async fn events(st: &AppState, r: &Due, etags: &mut Etags) -> Result<(), Why> {
             if let Some(out) =
                 feedhooks::github_post(name, &p).filter(|o| r.events.iter().any(|t| t == o.toggle))
             {
-                // A new delivery key each time, so a second Send latest posts again.
-                let key = format!(
-                    "gh:{}:latest:{}",
-                    e["id"].as_str().unwrap_or(""),
-                    chrono::Utc::now().timestamp_millis()
-                );
-                feedhooks::queue(st, r.id, &key, out.entry, &out.vars, None)
-                    .await
-                    .map_err(db)?;
-                sent = true;
+                let at = e["created_at"].as_str().unwrap_or("").to_string();
+                pick = Some((out, e["id"].as_str().unwrap_or("").to_string(), at));
                 break;
             }
+        }
+        if !r.hook && r.events.iter().any(|t| t == "push") {
+            let target = &r.target;
+            let newest = json(&format!("repos/{target}/commits?per_page=1")).await;
+            if let Some(c) = newest.ok().as_ref().and_then(|v| v.get(0)) {
+                // GitHub's times are all UTC in one format, so they compare as text.
+                let at = c["commit"]["committer"]["date"].as_str().unwrap_or("");
+                if pick.as_ref().is_none_or(|p| at > p.2.as_str()) {
+                    let branch = json(&format!("repos/{target}")).await?["default_branch"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string();
+                    if let Some(out) = feedhooks::github_post("push", &push_of(r, &branch, &[c])) {
+                        let sha = c["sha"].as_str().unwrap_or("");
+                        pick = Some((out, format!("c:{sha}"), at.to_string()));
+                    }
+                }
+            }
+        }
+        let sent = pick.is_some();
+        if let Some((out, id, _)) = pick {
+            // A new delivery key each time, so a second Send latest posts again.
+            let key = format!("gh:{id}:latest:{}", chrono::Utc::now().timestamp_millis());
+            feedhooks::queue(st, r.id, &key, out.entry, &out.vars, None)
+                .await
+                .map_err(db)?;
         }
         // A webhook feed's `primed` means "connected", and its events come by webhook: no list.
         if !r.hook {
