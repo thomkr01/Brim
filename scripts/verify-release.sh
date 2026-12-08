@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs the newest published release on the server, and only after checking it:
-#   cd ~/brim && scripts/verify-release.sh && docker compose up -d
+#   cd ~/brim && scripts/verify-release.sh && docker compose up -d --pull never
 # It needs only sh, git, curl, tar, sha256sum, base64 and docker. Nothing is moved until every check has passed:
 #  1. The newest release (a tag vX.Y.Z) is read from GitHub.
 #  2. For each of the four images, the registry gives the digest (sha256) of that release, and GitHub
@@ -15,6 +15,8 @@
 # Any failed download, any answer that is not as expected, and any check that fails stop it at once.
 set -eu
 
+# Nothing from the caller's environment may change what is trusted.
+unset VERIFY_SUBJECT ATTEST_URL VERIFY_API_URL GH_BIN BRIM_REPO
 . "$(dirname "$0")/attest.sh"
 . "$(dirname "$0")/verifier.pin"
 REPO=$BRIM_REPO
@@ -71,6 +73,12 @@ main() {
   commit=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") || fail "the tag $tag is not in the repository."
   printf '%s\n' "$commit" | grep -Eqx '[0-9a-f]{40}' || fail "the tag $tag gave no commit."
 
+  # Never back to an older release than the files of this folder (a release made on an old tag).
+  cur=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2> /dev/null || true)
+  if [ -n "$cur" ] && [ "$(printf '%s\n%s\n' "$cur" "$tag" | sort -V | tail -n 1)" != "$tag" ]; then
+    fail "the newest release on GitHub is $tag, older than $cur that this folder has. To go back, use Install on the Update page."
+  fi
+
   : > "$tmp/digests"
   for img in $IMAGES; do
     token=$(get "https://ghcr.io/token?scope=repository:$REPO_OWNER/brim-$img:pull" | sed -n 's/.*"token":"\([A-Za-z0-9._~+/=-]*\)".*/\1/p') || token=
@@ -89,17 +97,17 @@ main() {
   while read -r img digest; do
     docker pull -q "$PKG/brim-$img@$digest" > /dev/null || fail "could not download the $img image."
     ref="$PKG/brim-$img@$digest"
-    ver=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$ref")
-    rev=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")
+    ver=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$ref") || fail "could not read the $img image."
+    rev=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref") || fail "could not read the $img image."
     [ "$ver" = "$tag" ] || fail "the $img image says it is version '$ver', not $tag."
     [ "$rev" = "$commit" ] || fail "the $img image was built from commit '$rev', but the tag $tag names $commit."
   done < "$tmp/digests"
 
-  git checkout -q --detach "$commit" || fail "git could not move to $tag. A file you changed may be in the way: look at 'git status'."
   while read -r img digest; do
     docker tag "$PKG/brim-$img@$digest" "$PKG/brim-$img:latest"
   done < "$tmp/digests"
-  echo "Checked and ready: $tag ($commit). Now run: docker compose up -d"
+  git checkout -q --detach "$commit" || fail "git could not move to $tag. A file you changed may be in the way: look at 'git status'."
+  echo "Checked and ready: $tag ($commit). Now run: docker compose up -d --pull never"
 }
 
 # Sourced by tests/verify-release.sh, which sets VERIFY_RELEASE_SOURCE to run only the functions.

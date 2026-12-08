@@ -11,7 +11,6 @@
 # an answer that is not as expected and a gh that cannot run all count as failed, never as verified.
 BRIM_REPO=${BRIM_REPO:-thomkr01/Brim}
 ATTEST=${ATTEST_URL:-https://api.github.com/repos/$BRIM_REPO/attestations}
-GH=${GH_BIN:-gh}
 
 # fetch URL FILE
 fetch() {
@@ -51,7 +50,7 @@ signed() {
   [ -s "$3/records.jsonl" ] || { echo "GitHub holds no signed build record from the Images workflow on main for it"; return 1; }
   # No token and no account: the record is given with --bundle, so gh asks GitHub for nothing.
   # --signer-workflow with --source-ref: the signing certificate names this workflow on this ref.
-  HOME="$3" GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 GH_TOKEN= GITHUB_TOKEN= "$GH" attestation verify "${VERIFY_SUBJECT:-oci://$1@$2}" \
+  HOME="$3" GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 GH_TOKEN= GITHUB_TOKEN= "${GH_BIN:-gh}" attestation verify "${VERIFY_SUBJECT:-oci://$1@$2}" \
     --bundle "$3/records.jsonl" --repo "$BRIM_REPO" \
     --signer-workflow "$BRIM_REPO/.github/workflows/images.yml" --source-ref refs/heads/main \
     --predicate-type https://slsa.dev/provenance/v1 > /dev/null 2> "$3/gh.err" \
