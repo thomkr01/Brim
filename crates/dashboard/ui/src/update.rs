@@ -17,7 +17,7 @@ fn change(c: &Value) -> AnyView {
 
 /// What the Update button does not update: the updater and docker-compose.yml. As the dashboard's
 /// `update::server_cmd`.
-const SERVER_CMD: &str = "cd ~/brim && git pull && docker compose pull && docker compose up -d";
+const SERVER_CMD: &str = "cd ~/brim && git fetch -q origin main && git checkout -q main && git pull -q --ff-only && scripts/verify-release.sh && docker compose up -d --pull never";
 
 const STEPS: [&str; 5] = [
     "Checking the running version",

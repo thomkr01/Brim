@@ -152,7 +152,7 @@ SQL
   # out the dump from before a migration. The server's own pg_dump (a newer one writes settings an
   # older server refuses); -Z gzips the whole plain dump. timeout runs inside the container, so it
   # stops pg_dump itself, not only the exec client.
-  grep -q ' /backups ' /proc/mounts || { finish failed "No backup folder is mounted: run git pull && docker compose up -d on the server, then update again."; return; }
+  grep -q ' /backups ' /proc/mounts || { finish failed "No backup folder is mounted: run scripts/verify-release.sh && docker compose up -d --pull never on the server, then update again."; return; }
   free=$(df -Pk /backups | awk 'NR == 2 { print $4 }')
   size=$(q -c "select pg_database_size(current_database()) / 1024")
   if [ -z "$free" ] || [ -z "$size" ] || [ "$free" -lt $((size * 2)) ]; then

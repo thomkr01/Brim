@@ -639,7 +639,7 @@ struct Start {
 
 /// The command that updates what the Update button does not: the updater and docker-compose.yml.
 pub fn server_cmd() -> &'static str {
-    "cd ~/brim && git pull && docker compose pull && docker compose up -d"
+    "cd ~/brim && git fetch -q origin main && git checkout -q main && git pull -q --ff-only && scripts/verify-release.sh && docker compose up -d --pull never"
 }
 
 async fn start(State(st): State<AppState>, s: Sess, Json(b): Json<Start>) -> Res {

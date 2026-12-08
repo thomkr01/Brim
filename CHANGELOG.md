@@ -5,6 +5,7 @@ All notable changes to Brim (called by its earlier name before 2026-11-20) are l
 ## [Unreleased]
 
 ### Changed
+- Update page and DEPLOY.md: the server command on the Update page now goes back to `main`, pulls, and runs `scripts/verify-release.sh`. The old command (`git pull && docker compose pull`) failed on a folder left on a detached HEAD by a release install, and pulled images without the signature check. DEPLOY.md gives one line for a server on v1.7.9 or older without the script, and for a detached HEAD.
 - Emojis and dashboard icons: every icon now has a smooth orange gradient from left to right. Icons that mean pass, fail or caution end in green, red or amber instead of rust orange. The file names and the way the bot sends them are the same, so run the emoji upload with `--replace` to update them on Discord.
 
 ### Added
