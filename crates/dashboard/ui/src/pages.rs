@@ -145,11 +145,10 @@ pub fn Wizard(guild: String) -> impl IntoView {
         run_act(
             async move {
                 let r = async {
-                    let c = api("GET", &format!("/api/guilds/{g}/config"), None).await?;
-                    api(
-                        "POST",
+                    crate::common::post_fresh(
+                        &g,
                         &format!("/api/guilds/{g}/wizard/auto-setup"),
-                        Some(json!({"expected_version": c["version"], "logs": logs, "member_name": name, "admin_chat": chats.0, "owner_chat": chats.1, "staff_chat": lounge})),
+                        json!({"logs": logs, "member_name": name, "admin_chat": chats.0, "owner_chat": chats.1, "staff_chat": lounge}),
                     )
                     .await
                 }
@@ -1451,14 +1450,8 @@ pub fn Logging(
         let g = g.clone();
         run_act(
             guard(busy, async move {
-                let c = api("GET", &format!("/api/guilds/{g}/config"), None).await?;
                 let all: Vec<&str> = OPTIONAL_LOGS.iter().map(|(n, _)| *n).collect();
-                api(
-                    "POST",
-                    &format!("/api/guilds/{g}/logging/setup"),
-                    Some(json!({"expected_version": c["version"], "logs": all})),
-                )
-                .await
+                crate::common::post_fresh(&g, &format!("/api/guilds/{g}/logging/setup"), json!({"logs": all})).await
             }),
             msg,
             need,
@@ -1540,13 +1533,7 @@ pub fn Catch(guild: String) -> impl IntoView {
         let g = g.clone();
         run_act(
             guard(busy, async move {
-                let c = api("GET", &format!("/api/guilds/{g}/config"), None).await?;
-                api(
-                    "POST",
-                    &format!("/api/guilds/{g}/catch/setup"),
-                    Some(json!({"expected_version": c["version"]})),
-                )
-                .await
+                crate::common::post_fresh(&g, &format!("/api/guilds/{g}/catch/setup"), json!({})).await
             }),
             msg,
             need,
@@ -1608,13 +1595,7 @@ pub fn Tickets(guild: String, #[prop(into)] tab: Signal<String>) -> impl IntoVie
         let g = g.clone();
         run_act(
             guard(busy, async move {
-                let c = api("GET", &format!("/api/guilds/{g}/config"), None).await?;
-                api(
-                    "POST",
-                    &format!("/api/guilds/{g}/tickets/setup"),
-                    Some(json!({"expected_version": c["version"]})),
-                )
-                .await
+                crate::common::post_fresh(&g, &format!("/api/guilds/{g}/tickets/setup"), json!({})).await
             }),
             msg,
             need,

@@ -288,6 +288,21 @@ pub async fn api(method: &str, path: &str, body: Option<Value>) -> Result<Value,
     reply(req).await
 }
 
+/// A one-click setup that changes nothing the person typed: posts `body` with the config version read
+/// just now. A save of this page can still be on its way (a switch clicked just before); then the
+/// server answers "config changed" and this reads the version again and tries once more.
+pub async fn post_fresh(g: &str, path: &str, mut body: Value) -> Result<Value, String> {
+    let mut tries = 0;
+    loop {
+        let c = api("GET", &format!("/api/guilds/{g}/config"), None).await?;
+        body["expected_version"] = c["version"].clone();
+        match api("POST", path, Some(body.clone())).await {
+            Err(e) if e == "config changed, reload" && tries == 0 => tries += 1,
+            r => return r,
+        }
+    }
+}
+
 /// [`api`] with a file (or other blob) as the raw body, for image uploads.
 pub async fn api_file(method: &str, path: &str, file: web_sys::Blob) -> Result<Value, String> {
     let req = request(method, path)

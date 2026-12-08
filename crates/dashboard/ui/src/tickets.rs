@@ -98,15 +98,7 @@ pub fn Publish(guild: String, saved: RwSignal<u32>) -> impl IntoView {
         let body = json!({"channel": channel.get_untracked(), "panels": picked.get_untracked(), "menu": menu.get_untracked()});
         run_act(
             guard(busy, async move {
-                let c = api("GET", &format!("/api/guilds/{g}/config"), None).await?;
-                let mut body = body;
-                body["expected_version"] = c["version"].clone();
-                api(
-                    "POST",
-                    &format!("/api/guilds/{g}/tickets/panels/publish"),
-                    Some(body),
-                )
-                .await
+                crate::common::post_fresh(&g, &format!("/api/guilds/{g}/tickets/panels/publish"), body).await
             }),
             msg,
             need,
