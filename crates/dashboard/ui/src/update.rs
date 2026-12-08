@@ -18,6 +18,10 @@ fn change(c: &Value) -> AnyView {
 /// What the Update button does not update: the updater and docker-compose.yml. As the dashboard's
 /// `update::server_cmd`.
 const SERVER_CMD: &str = "cd ~/brim && git fetch -q origin main && git checkout -q main && git pull -q --ff-only && scripts/verify-release.sh && docker compose up -d --pull never";
+/// The server command in the page's `pre` block: it wraps only at spaces, never inside a word or flag.
+fn server_cmd_block() -> impl IntoView {
+    view! { <pre class="cmd">{SERVER_CMD.split(' ').map(|w| view! { <span>{w}</span>" " }).collect_view()}</pre> }
+}
 
 const STEPS: [&str; 5] = [
     "Checking the running version",
@@ -343,7 +347,7 @@ pub fn Update() -> impl IntoView {
             })
             .unwrap_or_default();
         let side = (!old_updater && !behind.is_empty()).then(|| view! {
-            <p class="warn">{format!("Changed since the server was last updated by hand: {}. The Update button does not update these. On the server run ", behind.join(", "))}<code>{SERVER_CMD}</code>" once."</p>
+            <p class="warn">{format!("Changed since the server was last updated by hand: {}. The Update button does not update these. Run this on the server once:", behind.join(", "))}</p>{server_cmd_block()}
         });
         let run_part = run(&d);
         let updating = active();
@@ -360,7 +364,7 @@ pub fn Update() -> impl IntoView {
                 {if updater_down(&d) {
                     view! { <p class="warn">"The updater is not running, so updates cannot start. On the server run "<code>"cd ~/brim && docker compose up -d updater"</code>" once."</p> }.into_any()
                 } else if old_updater {
-                    view! { <p class="warn">"The updater on the server is too old to install an approved build. On the server run "<code>{SERVER_CMD}</code>" once."</p> }.into_any()
+                    view! { <p class="warn">"The updater on the server is too old to install an approved build. Run this on the server once:"</p>{server_cmd_block()} }.into_any()
                 } else if fresh && !updating {
                     view! { <p class="ok">"Brim is up to date."</p> }.into_any()
                 // Only a known newer build offers the button: with Newest unknown it would start nothing.
