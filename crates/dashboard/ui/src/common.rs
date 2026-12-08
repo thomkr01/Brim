@@ -1273,9 +1273,30 @@ pub fn copy_label(state: Option<bool>) -> &'static str {
     }
 }
 
-/// Places the hover card (`.bubble`) of the hovered or focused element: centred over it; near an edge
-/// it is shifted to stay inside the page area (not under the sidebar or past the screen), and below it
-/// when the header would cover it.
+/// Whether text or a control of the page sits under the window point (x, y), seen from `skip` (the info icon itself does not count).
+fn text_at(x: f64, y: f64, skip: &web_sys::Element) -> bool {
+    use wasm_bindgen::JsCast;
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return false };
+    let Some(el) = doc.element_from_point(x as f32, y as f32) else { return false };
+    if skip.contains(Some(&el)) {
+        return false;
+    }
+    if el.closest("button,input,select,textarea,a,svg,img,canvas,code,.chip,.tip,.sw").ok().flatten().is_some() {
+        return true;
+    }
+    let kids = el.child_nodes();
+    (0..kids.length()).filter_map(|i| kids.item(i)).filter(|n| n.node_type() == web_sys::Node::TEXT_NODE && n.text_content().is_some_and(|s| !s.trim().is_empty())).any(|n| {
+        let Ok(r) = doc.create_range() else { return false };
+        let _ = r.select_node_contents(&n);
+        let Some(list) = r.get_client_rects() else { return false };
+        (0..list.length()).filter_map(|i| list.get(i)).filter_map(|d| d.dyn_into::<web_sys::DomRect>().ok()).any(|d| x >= d.left() && x <= d.right() && y >= d.top() && y <= d.bottom())
+    })
+}
+
+/// Places the hover card (`.bubble`) of the hovered or focused element, the one rule for every info icon:
+/// beside it on the same line (right, else left) when that space holds no text or control; else centred
+/// over it, below it when the header would cover it. It always stays inside the page area (or the dialog
+/// card), never under the sidebar or past the screen.
 pub fn place_bubble(e: &web_sys::Event) {
     use wasm_bindgen::JsCast;
     let Some(t) = e
@@ -1292,13 +1313,14 @@ pub fn place_bubble(e: &web_sys::Event) {
     else {
         return;
     };
-    let _ = t.class_list().remove_1("below");
+    for c in ["below", "right", "left"] {
+        let _ = t.class_list().remove_1(c);
+    }
     let _ = b.style().set_property("--dx", "0px");
     let r = b.get_bounding_client_rect();
-    let w = web_sys::window()
-        .and_then(|w| w.inner_width().ok())
-        .and_then(|x| x.as_f64())
-        .unwrap_or(r.right());
+    let win = web_sys::window();
+    let w = win.as_ref().and_then(|w| w.inner_width().ok()).and_then(|x| x.as_f64()).unwrap_or(r.right());
+    let vh = win.as_ref().and_then(|w| w.inner_height().ok()).and_then(|x| x.as_f64()).unwrap_or(f64::MAX);
     // Inside a dialog card (which scrolls, so it clips) the card is the edge; else the page area.
     let card = t.closest(".modal .card").ok().flatten();
     let (lo, hi) = card
@@ -1309,6 +1331,27 @@ pub fn place_bubble(e: &web_sys::Event) {
             (m.left(), m.right().min(w))
         });
     let top = card.map_or(88.0, |c| c.get_bounding_client_rect().top());
+    // Beside the icon (the card is wider there, so its text takes fewer lines): put the class on, read
+    // where the card really stands and count the probe points over text. A side is kept when no text
+    // is under the middle of the card (the first and last probe rows may touch a neighbour line); else the card goes above.
+    // The slide of the card is off while it is read (it would show the place the slide starts from).
+    let _ = b.style().set_property("transition", "opacity var(--dur) var(--ease)");
+    let mut placed = false;
+    for side in ["right", "left"] {
+        let _ = t.class_list().add_1(side);
+        let c = b.get_bounding_client_rect();
+        let (x0, y0, bw, bh) = (c.left(), c.top(), c.width(), c.height());
+        placed = x0 >= lo && x0 + bw <= hi && y0 >= top && y0 + bh <= vh
+            && (0..4).all(|c| (1..4).all(|k| !text_at(x0 + bw * (c as f64 + 0.5) / 4.0, y0 + 2.0 + (bh - 4.0) * k as f64 / 4.0, &t)));
+        if placed {
+            break;
+        }
+        let _ = t.class_list().remove_1(side);
+    }
+    let _ = b.style().remove_property("transition");
+    if placed {
+        return;
+    }
     let dx = if r.left() < lo + 8.0 {
         lo + 8.0 - r.left()
     } else if r.right() > hi - 8.0 {

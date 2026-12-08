@@ -641,7 +641,25 @@ fs.mkdirSync(out, { recursive: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: `${out}/update_phone.png`, fullPage: true });
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.unroute('**/api/update');
+  // A run (queued, running, done) shows in the one top card with Running and Newest, never in a card of its own and never moving.
+  const topOf = () => page.evaluate(() => { const c = document.querySelector('main .card'); return { text: c.innerText, top: Math.round(c.getBoundingClientRect().top), cards: document.querySelectorAll('main .card').length }; });
+  const base1 = { current: a, latest: { sha: b }, newer: true, updater: true, estimate: [2, 60, 10, 10, 20], changes: [], more: 0, builds: [{ sha: b, version: 'v1.1.0', at: '2026-11-21T18:00:00Z' }, { sha: a, version: 'v1.0.0', at: '2026-11-20T18:00:00Z' }] };
+  let beforeTop = null;
+  for (const run of [{ status: 'queued', step: 0 }, { status: 'running', step: 1, step_elapsed: 3, step_times: [2] }, { status: 'done', step: 4, to_sha: b, step_times: [2, 5, 5, 5, 5] }]) {
+    await page.route('**/api/update', (r) => r.fulfill({ json: { ...base1, current: run.status === 'done' ? b : a, newer: run.status !== 'done', run } }));
+    await page.reload();
+    await page.waitForSelector('main .card p:has-text("Running:")', { timeout: 5000 }).catch(() => failed.push(`update: no Running line in the ${run.status} state`));
+    const c = await topOf();
+    if (!c.text.includes('Running:') || !c.text.includes('Newest:')) failed.push(`update: the top card lacks Running or Newest in the ${run.status} state`);
+    if (await page.locator('h3:text-is("Last update")').count()) failed.push('update: a Last update card is shown');
+    if (beforeTop !== null && c.top !== beforeTop) failed.push(`update: the top card moved from ${beforeTop} to ${c.top} in the ${run.status} state`);
+    beforeTop = c.top;
+    if (run.status !== 'done' && !c.text.includes('Updating')) failed.push(`update: no Updating title in the ${run.status} state`);
+    if (run.status === 'running' && !(await page.locator('main .card .wizprog').count())) failed.push('update: no progress bar while running');
+    if (run.status !== 'done' && c.text.includes('up to date')) failed.push('update: shows up to date before the update is done');
+    if (run.status === 'done' && !c.text.includes('Updated to v1.1.0')) failed.push('update: the finished update is not in the top card');
+    await page.unroute('**/api/update');
+  }
   // Channel Setup tabs switch: the Channels grid is gone under Roles and Server, and back again.
   await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1channel_setup')}`);
   await page.waitForSelector('.cs-tabs button', { timeout: 5000 }).catch(() => failed.push('channel setup: no tabs'));

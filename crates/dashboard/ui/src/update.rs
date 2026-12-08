@@ -206,9 +206,16 @@ pub fn Update() -> impl IntoView {
         last = t;
         true
     });
+    // The page is built from this: it changes only when something but the step's clock changed, so the
+    // card is not drawn again every second (the bar and the dots would start over).
+    let still = Memo::new(move |_| {
+        let mut d = data.get();
+        d["run"]["step_elapsed"] = Value::Null;
+        d
+    });
     let active = move || {
         matches!(
-            data.get()["run"]["status"].as_str(),
+            still.with(|d| d["run"]["status"].as_str().map(String::from)).as_deref(),
             Some("queued" | "running")
         )
     };
@@ -246,116 +253,10 @@ pub fn Update() -> impl IntoView {
         )
     };
 
-    let head = move || {
-        let d = data.get();
-        let (cur, new) = (
-            d["current"].as_str().map(String::from),
-            d["latest"]["sha"].as_str().map(String::from),
-        );
-        // "Newest" can be older than what runs (it is cached, and a finished update may run images
-        // of a newer commit): only an answer that Newest is ahead offers the update.
-        let offer = d["newer"]
-            .as_bool()
-            .unwrap_or_else(|| cur.is_some() && new.is_some() && cur != new);
-        let fresh = cur.is_some() && new.is_some() && !offer;
-        let news = cur.zip(new).filter(|_| offer).map(|(c, n)| view! { " " <a href=format!("{GH}/compare/{c}...{n}") target="_blank" rel="noopener">"See what's new"</a> });
-        // What the update brings: one line per change, newest first (plain text).
-        let more = d["more"].as_u64().unwrap_or(0);
-        let changes = (offer && d["changes"].as_array().is_some_and(|a| !a.is_empty())).then(|| view! {
-            <ul class="small">
-                {d["changes"].as_array().cloned().unwrap_or_default().iter().map(change).collect_view()}
-                {(more > 0).then(|| view! { <li class="muted">{format!("and {more} more")}</li> })}
-            </ul>
-        });
-        let push = (d["push_running"] == true).then(|| view! { <p class="muted">"A Channel Setup push is running. It goes on after the update."</p> });
-        let latest_sha = d["latest"]["sha"].as_str().unwrap_or("").to_string();
-        // Up to date but on another commit: what runs is newer than the list, so it is the newest.
-        let newest = if fresh {
-            &d["current"]
-        } else {
-            &d["latest"]["sha"]
-        };
-        // An updater from before it reported its commit would pull whatever is tagged: it must go first.
-        let old_updater = d["updater"].as_bool().unwrap_or(false) && d["updater_sha"].is_null();
-        let behind: Vec<String> = d["behind"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|f| f.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let side = (!old_updater && !behind.is_empty()).then(|| view! {
-            <p class="warn">{format!("Changed since the server was last updated by hand: {}. The Update button does not update these. On the server run ", behind.join(", "))}<code>{SERVER_CMD}</code>" once."</p>
-        });
-        view! {
-            <div class="card">
-                <p><b>"Running: "</b><code>{name(&d, &d["current"])}</code></p>
-                <p><b>"Newest: "</b>{if d["latest"].is_null() { view! { <span class="muted">{format!("Could not ask GitHub: {}.", d["error"].as_str().unwrap_or("no answer"))}</span> }.into_any() } else { view! { <code>{name(&d, newest)}</code>" "{news} }.into_any() }}</p>
-                {d["error"].as_str().filter(|_| !d["latest"].is_null()).map(|e| view! { <p class="warn">{format!("GitHub could not be asked just now ({e}); the list may be out of date.")}</p> })}
-                {changes}
-                {push}
-                {side}
-                {if updater_down(&d) {
-                    view! { <p class="warn">"The updater is not running, so updates cannot start. On the server run "<code>"cd ~/brim && docker compose up -d updater"</code>" once."</p> }.into_any()
-                } else if old_updater {
-                    view! { <p class="warn">"The updater on the server is too old to install an approved build. On the server run "<code>{SERVER_CMD}</code>" once."</p> }.into_any()
-                } else if fresh {
-                    view! { <p class="ok">"Brim is up to date."</p> }.into_any()
-                // Only a known newer build offers the button: with Newest unknown it would start nothing.
-                } else if active() || !offer {
-                    ().into_any()
-                } else {
-                    view! { <button class="go" disabled=move || !busy.with(String::is_empty) on:click={ let s = latest_sha.clone(); move |_| start(s.clone()) }>{busy_label(move || !busy.with(String::is_empty), "Update now")}</button> }.into_any()
-                }}
-            </div>
-        }
-    };
-
-    // The other releases, to go back to one (GHCR keeps the newest 10).
-    let earlier = move || {
-        let d = data.get();
-        let cur = d["current"].as_str().unwrap_or("").to_string();
-        let builds: Vec<Value> = d["builds"].as_array().cloned().unwrap_or_default();
-        let can =
-            d["updater"].as_bool().unwrap_or(false) && !d["updater_sha"].is_null() && !active();
-        // Newest is offered by the Update button above, so it is not older yet.
-        let new = d["latest"]["sha"].as_str().map(String::from);
-        let offer = d["newer"]
-            .as_bool()
-            .unwrap_or_else(|| !cur.is_empty() && new.is_some() && new.as_deref() != Some(cur.as_str()));
-        let newest = new.filter(|_| offer).unwrap_or_default();
-        let rows = builds.into_iter().filter(|b| b["sha"].as_str() != Some(cur.as_str()) && b["sha"].as_str() != Some(newest.as_str())).map(|b| {
-            let sha = b["sha"].as_str().unwrap_or("").to_string();
-            let at = b["at"].as_str().unwrap_or("").replace('T', " ").chars().take(16).collect::<String>();
-            let (pick, mine) = (sha.clone(), sha.clone());
-            let lines = b["changes"].as_array().cloned().unwrap_or_default().iter().map(change).collect_view();
-            let label = b["version"].as_str().map_or_else(|| short(&b["sha"]), String::from);
-            view! { <li><a href=format!("{GH}/commit/{sha}") target="_blank" rel="noopener"><code>{label}</code></a>" "<span class="muted">{at}" UTC"</span>" "
-                {can.then(|| view! { <button class="ghost" disabled=move || !busy.with(String::is_empty) on:click={ let p = pick.clone(); move |_| start(p.clone()) }>{busy_label(move || busy.get() == mine, "Install")}</button> })}
-                <ul class="small builds">{lines}</ul></li> }
-        }).collect_view();
-        view! {
-            <div class="card">
-                <h3>"Older releases"</h3>
-                <p class="muted">"Install any of the recent releases, for example to go back to one that worked. The database stays as it is: the server keeps a backup from before each update."</p>
-                <ul class="checks">{rows}</ul>
-            </div>
-        }
-    };
-
-    // The run card is rebuilt only when something but the step's clock changed.
-    let still = Memo::new(move |_| {
-        let mut d = data.get();
-        d["run"]["step_elapsed"] = Value::Null;
-        d
-    });
-    let run = move || {
-        let d = still.get();
+    let run = move |d: &Value| -> Option<AnyView> {
         let r = &d["run"];
         let status = r["status"].as_str()?.to_string();
         let step = r["step"].as_u64().unwrap_or(0) as usize;
-        let live = status == "running";
         let rows = STEPS
             .iter()
             .enumerate()
@@ -399,9 +300,109 @@ pub fn Update() -> impl IntoView {
             }
             _ => view! { <p class="err">{r["error"].as_str().unwrap_or("The update failed.").to_string()}</p> }.into_any(),
         };
-        Some(
-            view! { <div class="card"><h3>{if live { view! { <span class="working"><span class="dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span>"Updating"</span> }.into_any() } else { "Last update".into_any() }}</h3>{(status != "done").then(|| view! { <ul class="checks">{rows}</ul> })}{summary}</div> },
-        )
+        Some(view! { {(status != "done").then(|| view! { <ul class="checks">{rows}</ul> })}{summary} }.into_any())
+    };
+
+    let head = move || {
+        let d = still.get();
+        let (cur, new) = (
+            d["current"].as_str().map(String::from),
+            d["latest"]["sha"].as_str().map(String::from),
+        );
+        // "Newest" can be older than what runs (it is cached, and a finished update may run images
+        // of a newer commit): only an answer that Newest is ahead offers the update.
+        let offer = d["newer"]
+            .as_bool()
+            .unwrap_or_else(|| cur.is_some() && new.is_some() && cur != new);
+        let fresh = cur.is_some() && new.is_some() && !offer;
+        let news = cur.zip(new).filter(|_| offer).map(|(c, n)| view! { " " <a href=format!("{GH}/compare/{c}...{n}") target="_blank" rel="noopener">"See what's new"</a> });
+        // What the update brings: one line per change, newest first (plain text).
+        let more = d["more"].as_u64().unwrap_or(0);
+        let changes = (offer && d["changes"].as_array().is_some_and(|a| !a.is_empty())).then(|| view! {
+            <ul class="small">
+                {d["changes"].as_array().cloned().unwrap_or_default().iter().map(change).collect_view()}
+                {(more > 0).then(|| view! { <li class="muted">{format!("and {more} more")}</li> })}
+            </ul>
+        });
+        let push = (d["push_running"] == true).then(|| view! { <p class="muted">"A Channel Setup push is running. It goes on after the update."</p> });
+        let latest_sha = d["latest"]["sha"].as_str().unwrap_or("").to_string();
+        // Up to date but on another commit: what runs is newer than the list, so it is the newest.
+        let newest = if fresh {
+            &d["current"]
+        } else {
+            &d["latest"]["sha"]
+        };
+        // An updater from before it reported its commit would pull whatever is tagged: it must go first.
+        let old_updater = d["updater"].as_bool().unwrap_or(false) && d["updater_sha"].is_null();
+        let behind: Vec<String> = d["behind"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|f| f.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let side = (!old_updater && !behind.is_empty()).then(|| view! {
+            <p class="warn">{format!("Changed since the server was last updated by hand: {}. The Update button does not update these. On the server run ", behind.join(", "))}<code>{SERVER_CMD}</code>" once."</p>
+        });
+        let run_part = run(&d);
+        let updating = active();
+        view! {
+            <div class="card">
+                {updating.then(|| view! { <h3><span class="working"><span class="dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span>"Updating"</span></h3> })}
+                <p><b>"Running: "</b><code>{name(&d, &d["current"])}</code></p>
+                <p><b>"Newest: "</b>{if d["latest"].is_null() { view! { <span class="muted">{format!("Could not ask GitHub: {}.", d["error"].as_str().unwrap_or("no answer"))}</span> }.into_any() } else { view! { <code>{name(&d, newest)}</code>" "{news} }.into_any() }}</p>
+                {d["error"].as_str().filter(|_| !d["latest"].is_null()).map(|e| view! { <p class="warn">{format!("GitHub could not be asked just now ({e}); the list may be out of date.")}</p> })}
+                {changes}
+                {push}
+                {side}
+                {run_part}
+                {if updater_down(&d) {
+                    view! { <p class="warn">"The updater is not running, so updates cannot start. On the server run "<code>"cd ~/brim && docker compose up -d updater"</code>" once."</p> }.into_any()
+                } else if old_updater {
+                    view! { <p class="warn">"The updater on the server is too old to install an approved build. On the server run "<code>{SERVER_CMD}</code>" once."</p> }.into_any()
+                } else if fresh && !updating {
+                    view! { <p class="ok">"Brim is up to date."</p> }.into_any()
+                // Only a known newer build offers the button: with Newest unknown it would start nothing.
+                } else if active() || !offer {
+                    ().into_any()
+                } else {
+                    view! { <button class="go" disabled=move || !busy.with(String::is_empty) on:click={ let s = latest_sha.clone(); move |_| start(s.clone()) }>{busy_label(move || !busy.with(String::is_empty), "Update now")}</button> }.into_any()
+                }}
+            </div>
+        }
+    };
+
+    // The other releases, to go back to one (GHCR keeps the newest 10).
+    let earlier = move || {
+        let d = still.get();
+        let cur = d["current"].as_str().unwrap_or("").to_string();
+        let builds: Vec<Value> = d["builds"].as_array().cloned().unwrap_or_default();
+        let can =
+            d["updater"].as_bool().unwrap_or(false) && !d["updater_sha"].is_null() && !active();
+        // Newest is offered by the Update button above, so it is not older yet.
+        let new = d["latest"]["sha"].as_str().map(String::from);
+        let offer = d["newer"]
+            .as_bool()
+            .unwrap_or_else(|| !cur.is_empty() && new.is_some() && new.as_deref() != Some(cur.as_str()));
+        let newest = new.filter(|_| offer).unwrap_or_default();
+        let rows = builds.into_iter().filter(|b| b["sha"].as_str() != Some(cur.as_str()) && b["sha"].as_str() != Some(newest.as_str())).map(|b| {
+            let sha = b["sha"].as_str().unwrap_or("").to_string();
+            let at = b["at"].as_str().unwrap_or("").replace('T', " ").chars().take(16).collect::<String>();
+            let (pick, mine) = (sha.clone(), sha.clone());
+            let lines = b["changes"].as_array().cloned().unwrap_or_default().iter().map(change).collect_view();
+            let label = b["version"].as_str().map_or_else(|| short(&b["sha"]), String::from);
+            view! { <li><a href=format!("{GH}/commit/{sha}") target="_blank" rel="noopener"><code>{label}</code></a>" "<span class="muted">{at}" UTC"</span>" "
+                {can.then(|| view! { <button class="ghost" disabled=move || !busy.with(String::is_empty) on:click={ let p = pick.clone(); move |_| start(p.clone()) }>{busy_label(move || busy.get() == mine, "Install")}</button> })}
+                <ul class="small builds">{lines}</ul></li> }
+        }).collect_view();
+        view! {
+            <div class="card">
+                <h3>"Older releases"</h3>
+                <p class="muted">"Install any of the recent releases, for example to go back to one that worked. The database stays as it is: the server keeps a backup from before each update."</p>
+                <ul class="checks">{rows}</ul>
+            </div>
+        }
     };
 
     view! {
@@ -409,8 +410,7 @@ pub fn Update() -> impl IntoView {
         {move || match (data.with(Value::is_null), failed.get()) {
             (true, false) => view! { <p><Working /></p> }.into_any(),
             (true, true) => view! { <p class="err">"The update page could not be loaded. Reload the page to try again."</p> }.into_any(),
-            _ if still.with(|d| d["run"]["status"] == "running") => view! { {run} {head} {earlier} }.into_any(),
-            _ => view! { {head} {run} {earlier} }.into_any(),
+            _ => view! { {head} {earlier} }.into_any(),
         }}
         <Toast msg />
     }

@@ -35,24 +35,47 @@ fn kind(w: &str) -> &'static str {
     else { "sub" }
 }
 
-/// A usage line cut into (kind, text) parts. The first word is the command; `[`, `]` and `|` are punctuation.
+/// A usage line cut into (kind, text) parts. The first word is the command; `[` and `]` are punctuation.
+/// A bar that is not inside a second pair of brackets ends the line: one choice per line, each one
+/// lined up under the first choice (after the command, or after the `[` that holds the choices).
 fn usage_parts(u: &str) -> Vec<(&'static str, String)> {
     let mut out: Vec<(&'static str, String)> = vec![];
     let mut word = String::new();
     let mut first = true;
-    let mut flush = |word: &mut String, out: &mut Vec<(&'static str, String)>| {
+    let mut skip = false;
+    // The column after the command and after each open `[`.
+    let (mut col, mut cmd_end, mut opens) = (0usize, 0usize, Vec::<usize>::new());
+    let mut flush = |word: &mut String, out: &mut Vec<(&'static str, String)>, col: &mut usize, cmd_end: &mut usize| {
         if !word.is_empty() {
+            *col += word.chars().count();
+            if first { *cmd_end = *col + 1; }
             out.push((if std::mem::take(&mut first) { "cmd" } else { kind(word) }, std::mem::take(word)));
         }
     };
     for ch in u.chars() {
         match ch {
-            '[' | ']' | '|' => { flush(&mut word, &mut out); out.push(("punct", ch.to_string())); }
-            c if c.is_whitespace() => { flush(&mut word, &mut out); out.push(("punct", " ".into())); }
-            c => word.push(c),
+            '[' | ']' | '|' => {
+                flush(&mut word, &mut out, &mut col, &mut cmd_end);
+                match ch {
+                    '|' if opens.len() <= 1 => {
+                        if matches!(out.last(), Some(l) if l.1 == " ") { out.pop(); }
+                        col = opens.first().copied().unwrap_or(cmd_end);
+                        out.push(("punct", format!("\n{}", " ".repeat(col))));
+                        skip = true;
+                    }
+                    '|' => { col += 1; out.push(("punct", "|".into())); }
+                    '[' => { col += 1; opens.push(col); out.push(("punct", "[".into())); }
+                    _ => { col += 1; opens.pop(); out.push(("punct", "]".into())); }
+                }
+            }
+            c if c.is_whitespace() => {
+                flush(&mut word, &mut out, &mut col, &mut cmd_end);
+                if !std::mem::take(&mut skip) { col += 1; out.push(("punct", " ".into())); }
+            }
+            c => { skip = false; word.push(c) }
         }
     }
-    flush(&mut word, &mut out);
+    flush(&mut word, &mut out, &mut col, &mut cmd_end);
     out
 }
 
@@ -161,6 +184,8 @@ fn secs(key: &str, typed: &str) -> Value {
 pub fn Commands() -> impl IntoView {
     let data = RwSignal::new(Value::Null);
     let (q, set_q) = signal(String::new());
+    // Folded groups (by name); every group starts open. A search opens all, so no match stays hidden.
+    let folded = RwSignal::new(Vec::<String>::new());
     let access = use_context::<Access>();
     let guilds = use_context::<ReadSignal<Vec<Value>>>();
     let denied = move |name: &str| {
@@ -366,6 +391,7 @@ pub fn Commands() -> impl IntoView {
     let list = move || {
         let d = data.get();
         let pfx = s(&d["prefix"]);
+        let searching = !q.with(|q| q.is_empty());
         let q = q.get().to_lowercase();
         let edit = can_edit.get();
         let cmds: Vec<Value> = d["commands"]
@@ -432,7 +458,10 @@ pub fn Commands() -> impl IntoView {
                     </details>
                 }
             }).collect_view();
-            view! { <h3>{cat}</h3>{rows} }
+            let (c1, c2) = (cat.clone(), cat.clone());
+            let open = Memo::new(move |_| searching || !folded.with(|f| f.contains(&c1)));
+            view! { <h3><button class="grp" disabled=searching aria-expanded=move || open.get().to_string() on:click=move |_| folded.update(|f| if let Some(i) = f.iter().position(|x| *x == c2) { f.remove(i); } else { f.push(c2.clone()) })>{cat}</button></h3>
+                <div class="cond" class:open=move || open.get() prop:inert=move || !open.get()><div>{rows}</div></div> }
         }).collect_view().into_any()
     };
     let apps = move || {
@@ -565,6 +594,15 @@ mod tests {
         assert_eq!(super::short("A member: @mention").0, "A member");
         assert_eq!(super::short("Free text").1, "");
     }
+    #[test]
+    fn each_choice_of_a_usage_is_on_its_own_line() {
+        let text = |u: &str| super::usage_parts(u).into_iter().map(|p| p.1).collect::<String>();
+        assert_eq!(text("t!raider check MEMBER | report MEMBER CATEGORY REASON"), "t!raider check MEMBER\n         report MEMBER CATEGORY REASON");
+        assert_eq!(text("t!invites [show [MEMBER] | top [PAGE]]"), "t!invites [show [MEMBER]\n           top [PAGE]]");
+        assert_eq!(text("t!ban MEMBERS [?r REASON]"), "t!ban MEMBERS [?r REASON]");
+        assert_eq!(text("t!x [a [b | c] | d]"), "t!x [a [b | c]\n     d]");
+    }
+
     #[test]
     fn filter_matches_every_word() {
         let c = serde_json::json!({"name": "ban", "aliases": ["b"], "what": "Ban, softban with ?s", "usage": "ban MEMBERS"});
