@@ -1728,7 +1728,7 @@ fn bool_help(sec: &str, path: &str, card: &str) -> Option<String> {
         ("joinraid", "suspicious_only") => "Only suspicious accounts count towards the minimum trigger.",
         ("joinraid", "flag_no_avatar") => "During a raid, joiners without a profile picture get the raid action.",
         ("lockdown", "channels") => "A server lock takes the chat permissions from your main roles in every channel.",
-        ("lockdown", "roles") => "A server lock takes the dangerous permissions from every role below Brim.",
+        ("lockdown", "roles") => "A server lock takes dangerous permissions, such as Ban Members and Manage Channels, from every role below Brim. Staff can still write.",
         ("lockdown", "joins") => "A server lock bans members who join while it is on.",
         ("lockdown", "updates") => "Posts each lock and unlock in the mod command log.",
         ("lockdown", "pause_invites") => "While a lock kicks new members, Discord invites and member DMs are paused too.",

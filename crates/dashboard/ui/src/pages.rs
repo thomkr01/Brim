@@ -535,6 +535,9 @@ fn action(r: &Value) -> String {
             "Give members who verify your main roles".into()
         }
         (Some("member_role"), _) => "Create a Member role and make it the main role".into(),
+        (Some("lockdown_check"), _) => {
+            "Take writing away from the main roles and other roles that get around a lock".into()
+        }
         (Some("staff_access"), _) => {
             "Let every staff role into the Logs and Staff categories".into()
         }
@@ -868,6 +871,7 @@ pub fn Score(guild: String) -> impl IntoView {
         let page = match id.as_str() {
             "whitelist" => Some(Some(format!("#/{g}/permits"))),
             "channel_setup_draft" => Some(Some(format!("#/{g}/channel_setup"))),
+            "lockdown_check" => Some(Some(format!("#/{g}/lockdown_settings"))),
             i if i.starts_with("message_webhook_gone_") => Some(Some(format!(
                 "#/{g}/embeds/{}",
                 &i["message_webhook_gone_".len()..]

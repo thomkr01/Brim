@@ -147,6 +147,11 @@ impl Default for LockdownPrefs {
 }
 
 impl LockdownPrefs {
+    /// What a lock with these settings takes from the main roles in every channel, for the check.
+    pub fn takes(&self) -> u64 {
+        SILENCE | if self.voice { VOICE } else { 0 }
+    }
+
     pub fn kind(&self) -> LockKind {
         if self.channels || self.roles || self.joins {
             LockKind::Mixed {
@@ -355,6 +360,7 @@ pub struct Problem {
 /// writing (owner decision 2026-12-08): `staff` are Brim's staff roles (Admins, Moderators and the
 /// level roles), and their role perms and channel allows are never an issue or a fix. `place`
 /// names a channel as Discord shows it ("#rules", "Category Staff").
+#[allow(clippy::too_many_arguments)]
 pub fn tshoot(
     guild_id: u64,
     main_roles: &[u64],
@@ -363,7 +369,10 @@ pub fn tshoot(
     overwrites: &[Overwrite],
     place: impl Fn(u64) -> String,
     bot_position: i32,
+    takes: u64,
 ) -> Vec<Problem> {
+    // What the lock takes from the main roles: writing always, plus `takes` (`LockdownPrefs::takes`).
+    let takes = takes | WRITE;
     let main: Vec<u64> = if main_roles.is_empty() {
         vec![guild_id]
     } else {
@@ -380,7 +389,7 @@ pub fn tshoot(
             out.push(Problem {
                 id: format!("main_above_bot_{}", r.id),
                 text: format!(
-                    "Main role <@&{}> is not below the bot, so it cannot be locked.",
+                    "Main role <@&{}> is above Brim, so a lock cannot change it.",
                     r.id
                 ),
                 fixes: vec![],
@@ -390,7 +399,7 @@ pub fn tshoot(
             out.push(Problem {
                 id: format!("main_missing_{}", r.id),
                 text: format!(
-                    "Member needs some permissions added. [MAIN ROLE <@&{}>: View Channel, Send Messages]",
+                    "Main role <@&{}> needs View Channel and Send Messages, so a lock has them to take.",
                     r.id
                 ),
                 fixes: vec![Fix::SetRolePerms {
@@ -409,25 +418,26 @@ pub fn tshoot(
             out.push(Problem {
                 id: format!("admin_{}", r.id),
                 text: format!(
-                    "Role <@&{}> has Administrator and ignores every lock.",
+                    "<@&{}> has Administrator, so a lock does not stop it.",
                     r.id
                 ),
                 fixes: vec![],
                 opt_in: false,
             });
-        } else if r.perms & WRITE != 0 {
+        } else if r.perms & takes != 0 {
             let fixable = r.position < bot_position;
             out.push(Problem {
                 id: format!("bypass_{}", r.id),
                 text: format!(
-                    "<@&{}> has some permissions that need to be removed. [{}]",
+                    "<@&{}> can {} in every channel during a lock. [{}]",
                     r.id,
-                    perm_names(r.perms & (WRITE | VIEW_CHANNEL | CONNECT)),
+                    verb(r.perms & takes),
+                    perm_names(r.perms & takes),
                 ),
                 fixes: fixable
                     .then_some(Fix::SetRolePerms {
                         role: r.id,
-                        perms: r.perms & !WRITE,
+                        perms: r.perms & !takes,
                     })
                     .into_iter()
                     .collect(),
@@ -445,7 +455,7 @@ pub fn tshoot(
     let mut lines: Vec<Line> = vec![];
     for o in overwrites
         .iter()
-        .filter(|o| o.allow & WRITE != 0 && (o.member || !(managed(o.role) || staff(o.role))))
+        .filter(|o| o.allow & takes != 0 && (o.member || !(managed(o.role) || staff(o.role))))
     {
         let kind = match o.role {
             _ if o.member => 2,
@@ -459,13 +469,13 @@ pub fn tshoot(
             r => format!("<@&{r}>"),
         };
         let fix = (kind < 2).then_some(Fix::SetOverwrite(Overwrite {
-            allow: o.allow & !WRITE,
+            allow: o.allow & !takes,
             ..*o
         }));
         match lines.iter_mut().find(|l| l.0 == o.channel && l.1 == kind) {
             Some(l) => {
                 l.2.push(who);
-                l.3 |= o.allow & WRITE;
+                l.3 |= o.allow & takes;
                 l.4.extend(fix);
                 l.5.push(o.role);
             }
@@ -473,7 +483,7 @@ pub fn tshoot(
                 o.channel,
                 kind,
                 vec![who],
-                o.allow & WRITE,
+                o.allow & takes,
                 fix.into_iter().collect(),
                 vec![o.role],
             )),
@@ -491,9 +501,10 @@ pub fn tshoot(
                     format!("overwrite_{channel}_{kind}_{}", ids.join("-"))
                 },
                 text: format!(
-                    "{} lets {} write there during a lock. [{}]",
+                    "{} lets {} {} there during a lock. [{}]",
                     place(channel),
                     and_list(&who),
+                    verb(bits),
                     perm_names(bits),
                 ),
                 fixes,
@@ -501,6 +512,15 @@ pub fn tshoot(
             }),
     );
     out
+}
+
+/// What `bits` let a member do: write, talk (voice) or both.
+fn verb(bits: u64) -> &'static str {
+    match (bits & !VOICE != 0, bits & VOICE != 0) {
+        (true, true) => "write and talk",
+        (false, true) => "talk",
+        _ => "write",
+    }
 }
 
 /// "a", "a and b", "a, b and c".
@@ -513,7 +533,7 @@ fn and_list(items: &[String]) -> String {
 }
 
 fn perm_names(bits: u64) -> String {
-    const NAMES: [(u64, &str); 11] = [
+    const NAMES: [(u64, &str); 13] = [
         (SEND_MESSAGES, "Send Messages"),
         (MENTION_EVERYONE, "Mention @everyone"),
         (VOICE_STATUS, "Set Voice Channel Status"),
@@ -523,8 +543,10 @@ fn perm_names(bits: u64) -> String {
         (REACTIONS, "Add Reactions"),
         (POLLS, "Create Polls"),
         (EXTERNAL_APPS, "Use External Apps"),
-        (VIEW_CHANNEL, "View Channel"),
         (CONNECT, "Connect"),
+        (1 << 21, "Speak"),
+        (1 << 42, "Use Soundboard"),
+        (1 << 9, "Video"),
     ];
     NAMES
         .iter()
@@ -888,7 +910,7 @@ mod tests {
             ..role(13, 0, 1)
         });
         let name = |c: u64| format!("#c{c}");
-        let p = tshoot(G, &[10], &[], &rs, &ow, name, 5);
+        let p = tshoot(G, &[10], &[], &rs, &ow, name, 5, 0);
         let ids: Vec<&str> = p.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -905,7 +927,7 @@ mod tests {
         // D76b: @everyone beside set main roles is ticked by hand; with no main roles it is the main role.
         let opt: Vec<bool> = p[2..].iter().map(|p| p.opt_in).collect();
         assert_eq!(opt, [false, true, true]);
-        let solo = tshoot(G, &[], &[], &roles(), &[o(G, false)], name, 5);
+        let solo = tshoot(G, &[], &[], &roles(), &[o(G, false)], name, 5, 0);
         assert!(solo.iter().any(|p| p.id == "overwrite_7_0_1" && !p.opt_in));
         // One line per channel and kind, the channel by name, the roles and members listed.
         assert_eq!(
@@ -932,7 +954,7 @@ mod tests {
         );
         // Staff roles keep writing during a lock: their role perms and allows are no issue, and
         // Fix issues never takes them. A main role that is staff too is still locked.
-        let staff = tshoot(G, &[10], &[10, 11, 12], &rs, &ow, name, 5);
+        let staff = tshoot(G, &[10], &[10, 11, 12], &rs, &ow, name, 5, 0);
         let ids: Vec<&str> = staff.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -947,11 +969,35 @@ mod tests {
             staff[2].text,
             "#c7 lets <@99> write there during a lock. [Send Messages]"
         );
-        assert!(tshoot(G, &[12], &[], &roles(), &[], name, 5)[0]
+        // With "Lock voice too" on, a voice allow beats the lock too; off, it is no issue.
+        let talk = Overwrite {
+            channel: 8,
+            role: 10,
+            allow: CONNECT,
+            deny: 0,
+            member: false,
+        };
+        let lines = |t| {
+            tshoot(G, &[10], &[], &roles(), &[talk], name, 5, t)
+                .into_iter()
+                .filter(|p| p.id.starts_with("overwrite"))
+                .collect::<Vec<_>>()
+        };
+        assert!(lines(0).is_empty());
+        let v = lines(VOICE);
+        assert_eq!(
+            v[0].text,
+            "#c8 lets <@&10> talk there during a lock. [Connect]"
+        );
+        assert_eq!(
+            v[0].fixes,
+            vec![Fix::SetOverwrite(Overwrite { allow: 0, ..talk })]
+        );
+        assert!(tshoot(G, &[12], &[], &roles(), &[], name, 5, 0)[0]
             .id
             .starts_with("main_above_bot"));
         assert_eq!(
-            tshoot(G, &[11], &[], &roles(), &[], name, 5)[0].id,
+            tshoot(G, &[11], &[], &roles(), &[], name, 5, 0)[0].id,
             "main_missing_11"
         );
         assert_eq!(kind_from("channel", None), None);

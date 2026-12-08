@@ -8,7 +8,8 @@ fn s(v: &Value) -> String {
     v.as_str().unwrap_or("").to_string()
 }
 
-/// The check's role and member mentions (`<@&id>`, `<@id>`) as names; a role missing from `dc` says so.
+/// The check's role and member mentions (`<@&id>`, `<@id>`) as names, members from `dc["members"]`;
+/// a role missing from `dc` says so, a member missing keeps its id.
 /// The server names the channels itself, as Discord shows them.
 fn named(text: &str, dc: &Value) -> String {
     let find = |key: &str, id: &str| {
@@ -26,7 +27,13 @@ fn named(text: &str, dc: &Value) -> String {
         out.push_str(&if let Some(id) = tok.strip_prefix("@&") {
             find("roles", id).unwrap_or_else(|| "an unknown role".into())
         } else if let Some(id) = tok.strip_prefix('@') {
-            format!("member {id}")
+            dc["members"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|m| m["id"].as_str() == Some(id))
+                .and_then(|m| m["name"].as_str())
+                .map_or_else(|| format!("a member ({id})"), |n| format!("@{n}"))
         } else {
             rest[i..=i + j].to_string()
         });
@@ -34,6 +41,20 @@ fn named(text: &str, dc: &Value) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The member ids the check's lines mention (`<@id>`), once each.
+fn members_in(problems: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = vec![];
+    for p in problems.as_array().into_iter().flatten() {
+        for part in s(&p["text"]).split("<@").skip(1) {
+            let id: String = part.chars().take_while(char::is_ascii_digit).collect();
+            if !id.is_empty() && part[id.len()..].starts_with('>') && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    ids
 }
 
 /// A check line that Fix issues can correct.
@@ -235,7 +256,7 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
                     Ok(d) => dc.set(d),
                     // Left null, so Check again tries the names again.
                     Err(e) => {
-                        msg.err(format!("The channel and role names could not be loaded, so the list says unknown: {e}"));
+                        msg.err(format!("The role names could not be loaded, so the list says unknown: {e}"));
                     }
                 }
             }
@@ -246,7 +267,19 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
             )
             .await
             {
-                Ok(v) => problems.set(v.as_array().cloned()),
+                Ok(v) => {
+                    // Members by name, through the member lookup the member pickers use.
+                    // The lookup names at most 25 members a call.
+                    let mut found = vec![];
+                    for ids in members_in(&v).chunks(25) {
+                        let url = format!("/api/guilds/{}/members?ids={}", g.get_value(), ids.join(","));
+                        if let Ok(m) = api("GET", &url, None).await {
+                            found.extend(m.as_array().cloned().unwrap_or_default());
+                        }
+                    }
+                    dc.update(|d| d["members"] = json!(found));
+                    problems.set(v.as_array().cloned())
+                }
                 Err(e) => msg.err(e),
             }
         })
@@ -285,7 +318,7 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
                 <Show when=move || problems.get().is_some_and(|p| !p.is_empty())><span class="chip">{move || format!("{} ISSUES", problems.get().map_or(0, |p| p.len()))}</span></Show>
                 <Show when=move || problems.get().is_some_and(|p| p.iter().any(has_fix))><button on:click=move |_| fix() disabled=move || busy.get()>{busy_label(move || busy.get(), "Fix issues")}</button></Show></div>
             <p class="muted">"Checks that a lockdown stops every member from writing. Staff roles keep writing during a lock, so they are not listed. Fix issues corrects the main role permissions. An @everyone allow in a channel can be on purpose, so it is only changed when you tick it."</p>
-            <Show when=move || problems.get().is_some_and(|p| p.is_empty())><p class="ok">"No lockdown compatibility issues found."</p></Show>
+            <Show when=move || problems.get().is_some_and(|p| p.is_empty())><p class="ok">"No issues found."</p></Show>
             <Show when=move || problems.get().is_some_and(|p| !p.is_empty())>
             <ul class="checks warn vlist">{move || problems.get().unwrap_or_default().into_iter().map(|p| {
                 let text = named(&s(&p["text"]), &dc.get());
@@ -590,20 +623,22 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
-    use super::named;
+    use super::{members_in, named};
     use serde_json::json;
 
     #[test]
     fn mentions_become_names() {
-        let dc = json!({"roles": [{"id": "2", "name": "Member"}]});
+        let dc = json!({"roles": [{"id": "2", "name": "Member"}], "members": [{"id": "8", "name": "Kim"}]});
         assert_eq!(
             named("#general lets <@&2> write there during a lock.", &dc),
             "#general lets @Member write there during a lock."
         );
         assert_eq!(
-            named("<@&9> and <@7> and <t:1>", &dc),
-            "an unknown role and member 7 and <t:1>"
+            named("<@&9> and <@7> and <@8> and <t:1>", &dc),
+            "an unknown role and a member (7) and @Kim and <t:1>"
         );
         assert_eq!(named("a < b", &dc), "a < b");
+        let p = json!([{"text": "#a lets <@&2> and <@7> and <@8> write"}, {"text": "#b lets <@7> write"}]);
+        assert_eq!(members_in(&p), ["7", "8"]);
     }
 }

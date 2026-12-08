@@ -14,7 +14,10 @@ use brim_automod::{
         approve_rule, rule_body, rule_fingerprint, BotAction, DiscordAutomodCfg, MentionScope,
         RuleSpec,
     },
-    lockdown::{kind_from, missing, tshoot, Fix, LockKind, Overwrite, Problem, RoleInfo, Snapshot},
+    lockdown::{
+        kind_from, missing, tshoot, Fix, LockKind, LockdownPrefs, Overwrite, Problem, RoleInfo,
+        Snapshot,
+    },
 };
 use brim_core::jobs;
 use reqwest::Method;
@@ -355,27 +358,46 @@ async fn roles(st: &AppState, guild: i64) -> Result<(Vec<RoleInfo>, i32), ApiErr
 }
 
 async fn problems(st: &AppState, guild: i64) -> Result<Vec<Problem>, ApiError> {
+    // A lock has taken writing from the main roles already, so the check would offer to give it
+    // back. Same for panic mode and a nuke revert.
+    if brim_core::push::live::no_backup_now(&st.db, guild).await? {
+        return Err(ApiError::Busy(
+            "a lock, panic mode or a nuke revert is on: check again when it ends",
+        ));
+    }
     let (_, c) = crate::store::current(&st.db, guild).await?;
+    let (info, bot_pos) = roles(st, guild).await?;
+    let channels = st
+        .discord
+        .call(Method::GET, &format!("/guilds/{guild}/channels"), None)
+        .await?;
+    let bot = st.discord.bot_id().await?;
+    let staff = brim_core::permits::all_staff_roles(&st.db, guild).await?;
+    Ok(problems_of(
+        guild, &c, &staff, &info, &channels, bot_pos, &bot,
+    ))
+}
+
+/// The check on roles and channels already read: `channels` is Discord's channel list, `me` the
+/// bot's user id. The Lockdown card and the Overview row both use it.
+fn problems_of(
+    guild: i64,
+    c: &Value,
+    staff: &[i64],
+    info: &[RoleInfo],
+    channels: &Value,
+    bot_pos: i32,
+    me: &str,
+) -> Vec<Problem> {
     let main: Vec<u64> = c["lockdown"]["main_roles"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|r| r.as_str()?.parse().ok())
         .collect();
-    let (info, bot_pos) = roles(st, guild).await?;
-    let channels = st
-        .discord
-        .call(Method::GET, &format!("/guilds/{guild}/channels"), None)
-        .await?;
     let num = |v: &Value| v.as_str().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let bot = st.discord.bot_id().await?;
-    let me = bot.as_str();
-    let tickets = crate::tickets::categories(&c);
-    let staff: Vec<u64> = brim_core::permits::all_staff_roles(&st.db, guild)
-        .await?
-        .into_iter()
-        .map(|r| r as u64)
-        .collect();
+    let tickets = crate::tickets::categories(c);
+    let staff: Vec<u64> = staff.iter().map(|&r| r as u64).collect();
     let list = channels.as_array().cloned().unwrap_or_default();
     // Each channel as Discord shows it, so the list never says "unknown" for a category or a
     // voice, stage or forum channel.
@@ -392,10 +414,8 @@ async fn problems(st: &AppState, guild: i64) -> Result<Vec<Problem>, ApiError> {
             _ => format!("#{name}"),
         }
     };
-    let overwrites: Vec<Overwrite> = channels
-        .as_array()
-        .into_iter()
-        .flatten()
+    let overwrites: Vec<Overwrite> = list
+        .iter()
         .flat_map(|c| {
             // A ticket's member and the bot itself are let in on purpose.
             let ticket = c["parent_id"]
@@ -415,15 +435,98 @@ async fn problems(st: &AppState, guild: i64) -> Result<Vec<Problem>, ApiError> {
                 })
         })
         .collect();
-    Ok(tshoot(
+    let prefs: LockdownPrefs = serde_json::from_value(c["lockdown"].clone()).unwrap_or_default();
+    tshoot(
         guild as u64,
         &main,
         &staff,
-        &info,
+        info,
         &overwrites,
         place,
         bot_pos,
-    ))
+        prefs.takes(),
+    )
+}
+
+/// Ids of the lines Fix issues runs without a tick: the `shown` of [`FixPick`].
+fn automatic(problems: &[Problem]) -> Vec<String> {
+    let mut ids: Vec<String> = problems
+        .iter()
+        .filter(|p| !p.fixes.is_empty() && !p.opt_in)
+        .map(|p| p.id.clone())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// Fix setting of the Overview row [`overview_check`].
+pub const FIX: &str = "lockdown_check";
+
+/// The Overview row when a lock would not stop every member from writing, from what Overview
+/// already read. Only while the lock takes writing (its channel part), and never while a lock,
+/// panic mode or a nuke revert is on (`locked`). Its Fix runs the same automatic fixes as Fix
+/// issues; lines that need a tick stay on the Lockdown page.
+pub(crate) fn overview_check(
+    guild: i64,
+    c: &Value,
+    staff: &[i64],
+    l: &brim_core::push::live::Live,
+    me: &str,
+    locked: bool,
+) -> Option<Value> {
+    let prefs: LockdownPrefs = serde_json::from_value(c["lockdown"].clone()).unwrap_or_default();
+    if locked || !prefs.kind().covers().0 {
+        return None;
+    }
+    let info: Vec<RoleInfo> = l
+        .image
+        .roles
+        .iter()
+        .map(|r| RoleInfo {
+            id: r.id,
+            perms: r.permissions,
+            position: r.position as i32,
+            managed: r.managed,
+        })
+        .collect();
+    let list = problems_of(guild, c, staff, &info, &l.channels, l.bot_pos as i32, me);
+    if list.is_empty() {
+        return None;
+    }
+    let auto = automatic(&list);
+    let n = list.len();
+    let mut row = json!(brim_antinuke::security::Check {
+        id: FIX.into(),
+        severity: brim_antinuke::security::Severity::Warn,
+        title: "A lockdown would not stop every member",
+        detail: format!(
+            "{} let members write during a lock. {}",
+            if n == 1 {
+                "1 thing would".to_string()
+            } else {
+                format!("{n} things would")
+            },
+            if auto.len() == n {
+                "Fix takes writing away from them."
+            } else if auto.is_empty() {
+                "The Lockdown page lists them; you decide there."
+            } else {
+                "Fix takes writing away where it can; the Lockdown page lists the rest."
+            },
+        ),
+        fix: (!auto.is_empty()).then_some(brim_antinuke::security::Fix {
+            label: "Fix",
+            role_id: None,
+            channel_id: None,
+            setting: Some(FIX),
+            move_under_bot: false,
+        }),
+        steps: vec![],
+    });
+    if !auto.is_empty() {
+        row["fix"]["shown"] = json!(auto.join(","));
+    }
+    Some(row)
 }
 
 async fn check(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
@@ -444,15 +547,9 @@ struct FixPick {
 /// The fixes to run: every automatic one and the ticked opt-in ones, or `None` when the automatic
 /// ones found now are not the ones the page showed (`shown`).
 fn chosen(problems: &[Problem], b: &FixPick) -> Option<Vec<Fix>> {
-    let mut auto: Vec<&String> = problems
-        .iter()
-        .filter(|p| !p.fixes.is_empty() && !p.opt_in)
-        .map(|p| &p.id)
-        .collect();
-    let mut shown: Vec<&String> = b.shown.iter().collect();
-    auto.sort();
+    let mut shown = b.shown.clone();
     shown.sort();
-    (auto == shown).then(|| {
+    (automatic(problems) == shown).then(|| {
         problems
             .iter()
             .filter(|p| !p.opt_in || b.picked.contains(&p.id))
@@ -471,7 +568,12 @@ async fn fix(
 ) -> Res {
     require(&st, &s, guild, Level::Admin, true).await?;
     let b = b.map(|b| b.0).unwrap_or_default();
-    let fixes = chosen(&problems(&st, guild).await?, &b).ok_or(ApiError::Busy(
+    run_fixes(&st, &s, guild, &b).await
+}
+
+/// Runs what [`chosen`] picks, for Fix issues and the Overview row's Fix.
+async fn run_fixes(st: &AppState, s: &Sess, guild: i64, b: &FixPick) -> Res {
+    let fixes = chosen(&problems(st, guild).await?, b).ok_or(ApiError::Busy(
         "the check finds other fixes than the page showed: check again and review them",
     ))?;
     for f in &fixes {
@@ -493,13 +595,27 @@ async fn fix(
         st.discord.call(method, &path, Some(body)).await?;
     }
     audit(
-        &st,
-        &s,
+        st,
+        s,
         guild,
         format!("applied {} lockdown compatibility fix(es)", fixes.len()),
     )
     .await?;
     Ok(Json(json!({"ok": true, "fixed": fixes.len()})))
+}
+
+/// The Overview row's Fix: the automatic fixes the row was drawn with (`shown`, comma separated),
+/// never a line that needs a tick. The route already asked for a Trusted Admin and 2FA.
+pub(crate) async fn overview_fix(st: &AppState, s: &Sess, guild: i64, shown: &str) -> Res {
+    let pick = FixPick {
+        picked: vec![],
+        shown: shown
+            .split(',')
+            .filter(|x| !x.is_empty())
+            .map(String::from)
+            .collect(),
+    };
+    run_fixes(st, s, guild, &pick).await
 }
 
 async fn rules(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
