@@ -8,6 +8,9 @@ use brim_antinuke::{
 pub const VIEW: u64 = 1 << 10;
 pub const SEND: u64 = 1 << 11;
 pub const HISTORY: u64 = 1 << 16;
+/// What staff and the ticket's member get in a ticket channel: View Channel, Send Messages,
+/// Read Message History, Attach Files, Embed Links and Add Reactions.
+pub const TICKET_ACCESS: u64 = VIEW | SEND | HISTORY | (1 << 15) | (1 << 14) | (1 << 6);
 /// The category Auto Setup keeps the staff-facing channels in: #staff-chat and Staff Voice for
 /// all staff, and the optional admin-chat and owner-chat with their own access (owner decision 2026-11-18).
 pub const STAFF_CATEGORY: &str = "Staff";

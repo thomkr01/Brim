@@ -368,6 +368,7 @@ pub fn tshoot(
     place: impl Fn(u64) -> String,
     bot_position: i32,
     takes: u64,
+    intended: &[(u64, u64)],
 ) -> Vec<Problem> {
     // What the lock takes from the main roles: writing always, plus `takes` (`LockdownPrefs::takes`).
     let takes = takes | WRITE;
@@ -443,13 +444,62 @@ pub fn tshoot(
     // their managed roles' allows. One line per channel and kind: the main roles (fixed by Fix
     // issues), @everyone beside main roles (fixed when ticked), and other roles and members
     // (only reported: they can be on purpose).
+    // `intended` is (channel, allow): what Brim's layout lets the main roles do there on purpose,
+    // such as writing in the golden channel. The check holds it to exactly that: a missing bit is
+    // an issue that Fix puts back, and only the bits beyond it count as getting around a lock.
+    let meant = |ch: u64, role: u64| {
+        intended
+            .iter()
+            .filter(|(c, _)| *c == ch && main.contains(&role) && role != guild_id)
+            .fold(0, |a, (_, b)| a | b)
+    };
+    for &(ch, bits) in intended {
+        for &m in main.iter().filter(|&&m| m != guild_id) {
+            let o = overwrites
+                .iter()
+                .find(|o| o.channel == ch && o.role == m && !o.member)
+                .copied()
+                .unwrap_or(Overwrite {
+                    channel: ch,
+                    role: m,
+                    allow: 0,
+                    deny: 0,
+                    member: false,
+                });
+            let missing = bits & !(o.allow & !o.deny);
+            if missing != 0 {
+                out.push(Problem {
+                    id: format!("intended_{ch}_{m}"),
+                    text: format!(
+                        "{} must let <@&{m}> write, or the golden channel catches nobody. [{}]",
+                        place(ch),
+                        perm_names(missing),
+                    ),
+                    fixes: vec![Fix::SetOverwrite(Overwrite {
+                        allow: o.allow | bits,
+                        deny: o.deny & !bits,
+                        ..o
+                    })],
+                });
+            }
+        }
+    }
     let managed = |id: u64| roles.iter().any(|r| r.id == id && r.managed);
+    let extra = |o: &Overwrite| {
+        o.allow
+            & takes
+            & !if o.member {
+                0
+            } else {
+                meant(o.channel, o.role)
+            }
+    };
     // (channel, kind, who, write bits, fixes, role and member ids)
     type Line = (u64, u8, Vec<String>, u64, Vec<Fix>, Vec<u64>);
     let mut lines: Vec<Line> = vec![];
     for o in overwrites
         .iter()
-        .filter(|o| o.allow & takes != 0 && (o.member || !(managed(o.role) || staff(o.role))))
+        .filter(|o| extra(o) != 0 && (o.member || !(managed(o.role) || staff(o.role))))
     {
         // The members' roles (the main roles and @everyone) are fixed; other roles and members
         // are only reported, since Brim cannot tell who should keep them.
@@ -464,13 +514,13 @@ pub fn tshoot(
             r => format!("<@&{r}>"),
         };
         let fix = (kind == 0).then_some(Fix::SetOverwrite(Overwrite {
-            allow: o.allow & !takes,
+            allow: o.allow & !extra(o),
             ..*o
         }));
         match lines.iter_mut().find(|l| l.0 == o.channel && l.1 == kind) {
             Some(l) => {
                 l.2.push(who);
-                l.3 |= o.allow & takes;
+                l.3 |= extra(o);
                 l.4.extend(fix);
                 l.5.push(o.role);
             }
@@ -478,7 +528,7 @@ pub fn tshoot(
                 o.channel,
                 kind,
                 vec![who],
-                o.allow & takes,
+                extra(o),
                 fix.into_iter().collect(),
                 vec![o.role],
             )),
@@ -527,7 +577,10 @@ fn and_list(items: &[String]) -> String {
 }
 
 fn perm_names(bits: u64) -> String {
-    const NAMES: [(u64, &str); 13] = [
+    const NAMES: [(u64, &str); 16] = [
+        (VIEW_CHANNEL, "View Channel"),
+        (1 << 16, "Read Message History"),
+        (1 << 15, "Attach Files"),
         (SEND_MESSAGES, "Send Messages"),
         (MENTION_EVERYONE, "Mention @everyone"),
         (VOICE_STATUS, "Set Voice Channel Status"),
@@ -904,7 +957,7 @@ mod tests {
             ..role(13, 0, 1)
         });
         let name = |c: u64| format!("#c{c}");
-        let p = tshoot(G, &[10], &[], &rs, &ow, name, 5, 0);
+        let p = tshoot(G, &[10], &[], &rs, &ow, name, 5, 0, &[]);
         let ids: Vec<&str> = p.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -919,7 +972,7 @@ mod tests {
         // other roles and members are only reported.
         let fixes: Vec<usize> = p[2..].iter().map(|p| p.fixes.len()).collect();
         assert_eq!(fixes, [2, 0]);
-        let solo = tshoot(G, &[], &[], &roles(), &[o(G, false)], name, 5, 0);
+        let solo = tshoot(G, &[], &[], &roles(), &[o(G, false)], name, 5, 0, &[]);
         assert!(solo
             .iter()
             .any(|p| p.id == "overwrite_7_0_1" && p.fixes.len() == 1));
@@ -948,7 +1001,7 @@ mod tests {
         );
         // Staff roles keep writing during a lock: their role perms and allows are no issue, and
         // Fix issues never takes them. A main role that is staff too is still locked.
-        let staff = tshoot(G, &[10], &[10, 11, 12], &rs, &ow, name, 5, 0);
+        let staff = tshoot(G, &[10], &[10, 11, 12], &rs, &ow, name, 5, 0, &[]);
         let ids: Vec<&str> = staff.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -967,7 +1020,7 @@ mod tests {
             member: false,
         };
         let lines = |t| {
-            tshoot(G, &[10], &[], &roles(), &[talk], name, 5, t)
+            tshoot(G, &[10], &[], &roles(), &[talk], name, 5, t, &[])
                 .into_iter()
                 .filter(|p| p.id.starts_with("overwrite"))
                 .collect::<Vec<_>>()
@@ -982,11 +1035,53 @@ mod tests {
             v[0].fixes,
             vec![Fix::SetOverwrite(Overwrite { allow: 0, ..talk })]
         );
-        assert!(tshoot(G, &[12], &[], &roles(), &[], name, 5, 0)[0]
+        // The golden channel: the main roles write there on purpose. Exactly that is kept, more
+        // is an issue, and a missing allow is put back.
+        const GOLD: u64 = VIEW_CHANNEL | SEND_MESSAGES;
+        let gold = |allow| Overwrite {
+            channel: 9,
+            role: 10,
+            allow,
+            deny: 0,
+            member: false,
+        };
+        let only = |p: Vec<Problem>| {
+            p.into_iter()
+                .filter(|p| !p.id.starts_with("bypass") && !p.id.starts_with("admin"))
+                .collect::<Vec<_>>()
+        };
+        assert!(only(tshoot(
+            G,
+            &[10],
+            &[],
+            &rs,
+            &[gold(GOLD)],
+            name,
+            5,
+            0,
+            &[(9, GOLD)]
+        ))
+        .is_empty());
+        let more = only(tshoot(
+            G,
+            &[10],
+            &[],
+            &rs,
+            &[gold(GOLD | REACTIONS)],
+            name,
+            5,
+            0,
+            &[(9, GOLD)],
+        ));
+        assert_eq!(more[0].fixes, vec![Fix::SetOverwrite(gold(GOLD))]);
+        let gone = only(tshoot(G, &[10], &[], &rs, &[], name, 5, 0, &[(9, GOLD)]));
+        assert_eq!(gone[0].id, "intended_9_10");
+        assert_eq!(gone[0].fixes, vec![Fix::SetOverwrite(gold(GOLD))]);
+        assert!(tshoot(G, &[12], &[], &roles(), &[], name, 5, 0, &[])[0]
             .id
             .starts_with("main_above_bot"));
         assert_eq!(
-            tshoot(G, &[11], &[], &roles(), &[], name, 5, 0)[0].id,
+            tshoot(G, &[11], &[], &roles(), &[], name, 5, 0, &[])[0].id,
             "main_missing_11"
         );
         assert_eq!(kind_from("channel", None), None);

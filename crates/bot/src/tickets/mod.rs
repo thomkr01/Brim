@@ -48,12 +48,7 @@ const MENU_SECS: i64 = 180;
 /// History read for the close log, newest first.
 const HISTORY_PAGES: usize = 100;
 
-const STAFF: Permissions = Permissions::VIEW_CHANNEL
-    .union(Permissions::SEND_MESSAGES)
-    .union(Permissions::READ_MESSAGE_HISTORY)
-    .union(Permissions::ATTACH_FILES)
-    .union(Permissions::EMBED_LINKS)
-    .union(Permissions::ADD_REACTIONS);
+const STAFF: Permissions = Permissions::from_bits_truncate(brim_core::push::access::TICKET_ACCESS);
 
 /// Hidden from @everyone (its role id is the guild id); the bot and staff get in. The member never
 /// sees the channel, everything reaches them by DM.

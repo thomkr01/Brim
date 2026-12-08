@@ -19,7 +19,7 @@ use brim_automod::{
         Snapshot,
     },
 };
-use brim_core::jobs;
+use brim_core::{jobs, push::access::TICKET_ACCESS};
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -397,8 +397,6 @@ fn problems_of(
         .collect();
     let num = |v: &Value| v.as_str().and_then(|s| s.parse().ok()).unwrap_or(0);
     let tickets = crate::tickets::categories(c);
-    // The golden channel lets the main roles write on purpose: whoever writes there is caught.
-    let golden = num(&c["catch"]["channel"]);
     let staff: Vec<u64> = staff.iter().map(|&r| r as u64).collect();
     let list = channels.as_array().cloned().unwrap_or_default();
     // Each channel as Discord shows it, so the list never says "unknown" for a category or a
@@ -418,25 +416,35 @@ fn problems_of(
     };
     let overwrites: Vec<Overwrite> = list
         .iter()
-        .filter(|c| golden == 0 || num(&c["id"]) != golden)
         .flat_map(|c| {
-            // A ticket's member and the bot itself are let in on purpose.
+            // A ticket's member may do what Brim's ticket layout gives them: only more counts.
             let ticket = c["parent_id"]
                 .as_str()
                 .is_some_and(|p| tickets.contains(&p));
+            let layout = if ticket { TICKET_ACCESS } else { 0 };
+            // Brim's own overwrite is the one that locks: it is not a way around a lock.
             c["permission_overwrites"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(move |o| o["type"] == 0 || (o["type"] == 1 && !ticket && o["id"] != me))
-                .map(|o| Overwrite {
+                .filter(move |o| o["type"] == 0 || (o["type"] == 1 && o["id"] != me))
+                .map(move |o| Overwrite {
                     channel: num(&c["id"]),
                     role: num(&o["id"]),
-                    allow: num(&o["allow"]),
+                    allow: num(&o["allow"]) & if o["type"] == 1 { !layout } else { !0 },
                     deny: num(&o["deny"]),
                     member: o["type"] == 1,
                 })
         })
+        .collect();
+    // The golden channel is checked against the layout Brim sets there, not skipped.
+    let golden = num(&c["catch"]["channel"]);
+    let catching = c["catch"]["enabled"] == true
+        && c["modules"]["moderation"] != false
+        && list.iter().any(|c| num(&c["id"]) == golden);
+    let intended: Vec<(u64, u64)> = catching
+        .then_some((golden, crate::channel_access::CATCH_ALLOW))
+        .into_iter()
         .collect();
     let prefs: LockdownPrefs = serde_json::from_value(c["lockdown"].clone()).unwrap_or_default();
     tshoot(
@@ -448,6 +456,7 @@ fn problems_of(
         place,
         bot_pos,
         prefs.takes(),
+        &intended,
     )
 }
 
@@ -1302,5 +1311,50 @@ mod tests {
         );
         // A new fix appeared since the page loaded.
         assert!(super::chosen(&list, &pick(&["a"])).is_none());
+    }
+
+    #[test]
+    fn golden_channel_is_checked_against_its_layout() {
+        use crate::channel_access::CATCH_ALLOW;
+        let c =
+            json!({"lockdown": {"main_roles": ["5"]}, "catch": {"enabled": true, "channel": "9"}});
+        // The main role has View Channel and Send Messages, so a lock has them to take.
+        let roles = [1, 5].map(|id| RoleInfo {
+            id,
+            perms: if id == 5 { 3 << 10 } else { 0 },
+            position: 1,
+            managed: false,
+        });
+        let ids = |allow: u64| {
+            let ch = json!([{"id": "9", "name": "caught", "type": 0, "permission_overwrites": [
+                {"id": "5", "type": 0, "allow": allow.to_string(), "deny": "0"}]}]);
+            problems_of(1, &c, &[], &roles, &ch, 10, "2")
+                .into_iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>()
+        };
+        // Brim's layout: nothing to report.
+        assert!(ids(CATCH_ALLOW).is_empty());
+        // Send was taken away: the golden channel catches nobody.
+        assert_eq!(ids(CATCH_ALLOW & !(1 << 11)), ["intended_9_5"]);
+        // More than the layout: the extra is a way around a lock.
+        assert_eq!(ids(CATCH_ALLOW | (1 << 17)), ["overwrite_9_0_5"]);
+    }
+
+    #[test]
+    fn ticket_member_is_checked_against_the_ticket_layout() {
+        let c = json!({"tickets": {"category": "8"}});
+        let ids = |allow: u64| {
+            let ch = json!([{"id": "9", "name": "ticket-1", "type": 0, "parent_id": "8",
+                "permission_overwrites": [{"id": "7", "type": 1, "allow": allow.to_string(), "deny": "0"}]}]);
+            problems_of(1, &c, &[], &[], &ch, 10, "2")
+                .into_iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>()
+        };
+        // The member may write in their own ticket, as Brim set it up.
+        assert!(ids(TICKET_ACCESS).is_empty());
+        // More than the ticket layout gives is listed.
+        assert_eq!(ids(TICKET_ACCESS | (1 << 17)), ["overwrite_9_1_7"]);
     }
 }

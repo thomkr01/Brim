@@ -26,6 +26,8 @@ const MENTION_EVERYONE: u64 = 1 << 17;
 const CATCH_DENY: u64 = 16448;
 /// Attach Files.
 pub(crate) const ATTACH: u64 = 1 << 15;
+/// What the main roles may do in the golden channel: whoever writes there is caught.
+pub(crate) const CATCH_ALLOW: u64 = VIEW | SEND | HISTORY | ATTACH;
 /// Create Public Threads, Create Private Threads, Send Messages in Threads.
 const THREADS: u64 = (1 << 35) | (1 << 36) | (1 << 38);
 /// View Channel, Send Messages, Embed Links: what the bot needs to post.
@@ -714,10 +716,7 @@ fn catch_overwrites(
             ..bot
         },
     ];
-    ows.extend(
-        main.iter()
-            .map(|&r| merge(r, VIEW | SEND | HISTORY | ATTACH, CATCH_DENY)),
-    );
+    ows.extend(main.iter().map(|&r| merge(r, CATCH_ALLOW, CATCH_DENY)));
     ows
 }
 
