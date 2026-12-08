@@ -535,11 +535,17 @@ fs.mkdirSync(out, { recursive: true });
   }
   const setup = await page.evaluate(async (g) => {
     const csrf = (await (await fetch('/api/me')).json()).csrf;
-    const { version } = await (await fetch(`/api/guilds/${g}/config`)).json();
-    const r = await fetch(`/api/guilds/${g}/logging/setup`, {
-      method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
-      body: JSON.stringify({ expected_version: version }),
-    });
+    // The switch above saves in the background, so its save can land after this read: read again then.
+    let r;
+    for (let i = 0; i < 5; i++) {
+      const { version } = await (await fetch(`/api/guilds/${g}/config`)).json();
+      r = await fetch(`/api/guilds/${g}/logging/setup`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
+        body: JSON.stringify({ expected_version: version }),
+      });
+      if (r.status !== 409) break;
+      await new Promise((ok) => setTimeout(ok, 500));
+    }
     return `${r.status} ${await r.text()}`;
   }, gid);
   const after = await (await fetch(`${mock}/sent`)).json();
