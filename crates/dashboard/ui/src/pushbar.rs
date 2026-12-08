@@ -46,6 +46,12 @@ pub(crate) fn mode(p: &Value) -> Mode {
     }
 }
 
+/// Whether the running push sends this row: `part` is "items" (channels and categories) or "roles".
+/// Only the data of the page's own poll: no request of its own.
+pub(crate) fn sending(p: &Value, part: &str, key: &str) -> bool {
+    p["sending"][part].as_array().is_some_and(|l| l.iter().any(|k| k == key))
+}
+
 /// A push goes on now or waits: the page polls.
 pub(crate) fn active(p: &Value) -> bool {
     p["running"] == true || p["waiting"].is_object()
@@ -317,6 +323,9 @@ mod tests {
     #[test]
     fn the_mode_follows_the_server() {
         assert_eq!(mode(&json!({"running": true, "phase": "pushing"})), Mode::Pushing);
+        let p = json!({"sending": {"items": ["5", "new-1"], "roles": ["7"], "server": false}});
+        assert!(sending(&p, "items", "new-1") && sending(&p, "roles", "7"));
+        assert!(!sending(&p, "items", "7") && !sending(&json!({}), "items", "5"));
         assert_eq!(mode(&json!({"running": true, "phase": "wait"})), Mode::Discord);
         assert_eq!(mode(&json!({"running": true, "phase": "paused"})), Mode::Paused);
         assert_eq!(mode(&json!({"running": false, "waiting": {"by": ["1"]}})), Mode::Waiting);

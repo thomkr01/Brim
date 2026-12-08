@@ -206,7 +206,11 @@ where
                 {if at.is_some() { view! { <Grip sorter /> }.into_any() } else { view! { <span class="h">{icon("lock")}</span> }.into_any() }}
                 <span class="rdot" style=dot(r["color"].as_u64().unwrap_or(0)) aria-hidden="true"></span>
                 <span class="nm">{name}</span>
-                {(r["new"] == true).then(|| view! { <span class="chip blue">"New"</span> })}
+                // A row the running push sends shows "Pushing" in place of "New", so the name keeps its room.
+                {let (k, new) = (id.clone(), r["new"] == true); move || match data.with(|d| crate::pushbar::sending(&d["push"], "roles", &k)) {
+                    true => Some(view! { <span class="chip">"Pushing"</span> }.into_any()),
+                    false => new.then(|| view! { <span class="chip blue">"New"</span> }.into_any()),
+                }}
                 {locked.map(|t| view! { <Tip icon="lock" text=t /> })}
                 <span class="sp"></span>
                 {r["tag"].as_str().map(|t| view! { <span class="mini">{t.to_string()}</span> })}
@@ -442,7 +446,8 @@ where
     };
     view! {
         <div class="card cs-server">
-            <div class="ttl"><h2>{icon("server")}"Server"</h2></div>
+            <div class="ttl"><h2>{icon("server")}"Server"</h2><span class="sp"></span>
+                {move || data.with(|d| d["push"]["sending"]["server"] == true).then(|| view! { <span class="chip">"Pushing"</span> })}</div>
             <p class="muted">"Layout Guard keeps these settings as saved here. Changes go out with Push."</p>
             {body}
             <Toast msg />

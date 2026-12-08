@@ -668,6 +668,8 @@ fs.mkdirSync(out, { recursive: true });
     sql(`update channel_drafts set pushing = draft, push_state = '{"phase":"pushing","done":3,"total":10,"job":1}'::jsonb where guild_id = ${gid}`);
     await comeBack();
     await bar('Pushing: 3 of 10 changes.');
+    // The rows the push sends show "Pushing"; the page reads it from its own poll.
+    await page.waitForSelector('.cs-grid .chip:text-is("Pushing")', { timeout: 6000 }).catch(() => failed.push('queued push: no "Pushing" chip on the row being sent'));
     if (!(await page.locator('.cs-bar .wizprog .line[role=progressbar]').count())) failed.push('queued push: no progress bar while a push runs');
     if (!(await page.locator('.cs-bar button:text-is("Push")').isDisabled())) failed.push('queued push: Push is on while nothing is beyond the running push');
     // The bar moves each frame and never back.
