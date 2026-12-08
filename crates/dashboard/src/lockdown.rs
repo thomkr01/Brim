@@ -371,6 +371,27 @@ async fn problems(st: &AppState, guild: i64) -> Result<Vec<Problem>, ApiError> {
     let bot = st.discord.bot_id().await?;
     let me = bot.as_str();
     let tickets = crate::tickets::categories(&c);
+    let staff: Vec<u64> = brim_core::permits::all_staff_roles(&st.db, guild)
+        .await?
+        .into_iter()
+        .map(|r| r as u64)
+        .collect();
+    let list = channels.as_array().cloned().unwrap_or_default();
+    // Each channel as Discord shows it, so the list never says "unknown" for a category or a
+    // voice, stage or forum channel.
+    let place = |id: u64| {
+        let Some(c) = list.iter().find(|c| num(&c["id"]) == id) else {
+            return format!("Channel {id}");
+        };
+        // The page reads `<...>` in the text as a mention, so a name never carries one.
+        let name = c["name"].as_str().unwrap_or("?").replace(['<', '>'], "");
+        match c["type"].as_i64() {
+            Some(4) => format!("Category {name}"),
+            Some(2) => format!("Voice channel {name}"),
+            Some(13) => format!("Stage channel {name}"),
+            _ => format!("#{name}"),
+        }
+    };
     let overwrites: Vec<Overwrite> = channels
         .as_array()
         .into_iter()
@@ -394,7 +415,15 @@ async fn problems(st: &AppState, guild: i64) -> Result<Vec<Problem>, ApiError> {
                 })
         })
         .collect();
-    Ok(tshoot(guild as u64, &main, &info, &overwrites, bot_pos))
+    Ok(tshoot(
+        guild as u64,
+        &main,
+        &staff,
+        &info,
+        &overwrites,
+        place,
+        bot_pos,
+    ))
 }
 
 async fn check(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
@@ -417,7 +446,7 @@ struct FixPick {
 fn chosen(problems: &[Problem], b: &FixPick) -> Option<Vec<Fix>> {
     let mut auto: Vec<&String> = problems
         .iter()
-        .filter(|p| p.fix.is_some() && !p.opt_in)
+        .filter(|p| !p.fixes.is_empty() && !p.opt_in)
         .map(|p| &p.id)
         .collect();
     let mut shown: Vec<&String> = b.shown.iter().collect();
@@ -427,7 +456,7 @@ fn chosen(problems: &[Problem], b: &FixPick) -> Option<Vec<Fix>> {
         problems
             .iter()
             .filter(|p| !p.opt_in || b.picked.contains(&p.id))
-            .filter_map(|p| p.fix)
+            .flat_map(|p| p.fixes.iter().copied())
             .collect()
     })
 }
@@ -1143,24 +1172,25 @@ mod tests {
 
     #[test]
     fn apply_fix_runs_only_the_automatic_fixes_the_page_showed() {
-        let p = |id: &str, opt_in| Problem {
+        let p = |id: &str, opt_in, n| Problem {
             id: id.into(),
             text: String::new(),
-            fix: Some(Fix::SetRolePerms { role: 1, perms: 0 }),
+            fixes: vec![Fix::SetRolePerms { role: 1, perms: 0 }; n],
             opt_in,
         };
-        let list = [p("a", false), p("b", false), p("e", true)];
+        // "a" is one channel's line for two main roles: both fixes run.
+        let list = [p("a", false, 2), p("b", false, 1), p("e", true, 1)];
         let pick = |shown: &[&str], picked: &[&str]| FixPick {
             shown: shown.iter().map(|s| s.to_string()).collect(),
             picked: picked.iter().map(|s| s.to_string()).collect(),
         };
         assert_eq!(
             super::chosen(&list, &pick(&["b", "a"], &[])).map(|f| f.len()),
-            Some(2)
+            Some(3)
         );
         assert_eq!(
             super::chosen(&list, &pick(&["a", "b"], &["e"])).map(|f| f.len()),
-            Some(3)
+            Some(4)
         );
         // A new automatic fix appeared since the page loaded.
         assert!(super::chosen(&list, &pick(&["a"], &[])).is_none());

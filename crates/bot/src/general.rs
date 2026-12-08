@@ -1132,7 +1132,8 @@ fn tshoot_embed(lines: &str, started: Instant) -> Embed {
 }
 
 /// `tshoot lockdown`: main roles (or @everyone when there are none) get View Channel and Send Messages,
-/// every other role below the bot loses them.
+/// every other role below the bot loses them. Brim's staff roles keep theirs: a lock stops members,
+/// and staff keep writing (owner decision 2026-12-08).
 async fn tshoot_lockdown(app: &App, gid: Id<GuildMarker>) -> Result<Embed> {
     let started = Instant::now();
     const BITS: u64 = (1 << 10) | (1 << 11);
@@ -1142,9 +1143,14 @@ async fn tshoot_lockdown(app: &App, gid: Id<GuildMarker>) -> Result<Embed> {
         [] => vec![gid.get()],
         r => r.iter().map(|r| r.get()).collect(),
     };
+    let staff = brim_core::permits::all_staff_roles(&app.pool, gid.get() as i64).await?;
     let mut tweaked = 0;
     for r in crate::hierarchy::ranked(gid, app.http.roles(gid).await?.models().await?) {
-        if r.managed || r.position >= info.bot_top {
+        let id = r.id.get();
+        if r.managed
+            || r.position >= info.bot_top
+            || (staff.contains(&(id as i64)) && !main.contains(&id))
+        {
             continue;
         }
         let p = r.permissions.bits();

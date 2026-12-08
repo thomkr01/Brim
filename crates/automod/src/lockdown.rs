@@ -344,17 +344,24 @@ pub enum Fix {
 pub struct Problem {
     pub id: String,
     pub text: String,
-    pub fix: Option<Fix>,
-    /// Apply Fix runs this fix only when the user ticked it: an @everyone allow beside the main
-    /// roles can be on purpose (a greeting channel), and the bot cannot undo it.
+    /// What Fix issues changes for this line; empty when it only reports.
+    pub fixes: Vec<Fix>,
+    /// Apply Fix runs these fixes only when the user ticked the line: an @everyone allow beside the
+    /// main roles can be on purpose (a greeting channel), and the bot cannot undo it.
     pub opt_in: bool,
 }
 
+/// What stops a lock from holding. A lock takes writing from the main roles only, so staff keep
+/// writing (owner decision 2026-12-08): `staff` are Brim's staff roles (Admins, Moderators and the
+/// level roles), and their role perms and channel allows are never an issue or a fix. `place`
+/// names a channel as Discord shows it ("#rules", "Category Staff").
 pub fn tshoot(
     guild_id: u64,
     main_roles: &[u64],
+    staff: &[u64],
     roles: &[RoleInfo],
     overwrites: &[Overwrite],
+    place: impl Fn(u64) -> String,
     bot_position: i32,
 ) -> Vec<Problem> {
     let main: Vec<u64> = if main_roles.is_empty() {
@@ -362,6 +369,8 @@ pub fn tshoot(
     } else {
         main_roles.to_vec()
     };
+    // A main role is always locked, even when it is a staff role too.
+    let staff = |id: u64| staff.contains(&id) && !main.contains(&id);
     let mut out = vec![];
     for r in roles
         .iter()
@@ -374,7 +383,7 @@ pub fn tshoot(
                     "Main role <@&{}> is not below the bot, so it cannot be locked.",
                     r.id
                 ),
-                fix: None,
+                fixes: vec![],
                 opt_in: false,
             });
         } else if r.perms & (VIEW_CHANNEL | SEND_MESSAGES) != VIEW_CHANNEL | SEND_MESSAGES {
@@ -384,15 +393,18 @@ pub fn tshoot(
                     "Member needs some permissions added. [MAIN ROLE <@&{}>: View Channel, Send Messages]",
                     r.id
                 ),
-                fix: Some(Fix::SetRolePerms {
+                fixes: vec![Fix::SetRolePerms {
                     role: r.id,
                     perms: r.perms | VIEW_CHANNEL | SEND_MESSAGES,
-                }),
+                }],
                 opt_in: false,
             });
         }
     }
-    for r in roles.iter().filter(|r| !main.contains(&r.id) && !r.managed) {
+    for r in roles
+        .iter()
+        .filter(|r| !main.contains(&r.id) && !r.managed && !staff(r.id))
+    {
         if r.perms & (1 << 3) != 0 {
             out.push(Problem {
                 id: format!("admin_{}", r.id),
@@ -400,7 +412,7 @@ pub fn tshoot(
                     "Role <@&{}> has Administrator and ignores every lock.",
                     r.id
                 ),
-                fix: None,
+                fixes: vec![],
                 opt_in: false,
             });
         } else if r.perms & WRITE != 0 {
@@ -412,45 +424,92 @@ pub fn tshoot(
                     r.id,
                     perm_names(r.perms & (WRITE | VIEW_CHANNEL | CONNECT)),
                 ),
-                fix: fixable.then_some(Fix::SetRolePerms {
-                    role: r.id,
-                    perms: r.perms & !WRITE,
-                }),
+                fixes: fixable
+                    .then_some(Fix::SetRolePerms {
+                        role: r.id,
+                        perms: r.perms & !WRITE,
+                    })
+                    .into_iter()
+                    .collect(),
                 opt_in: false,
             });
         }
     }
     // An explicit allow beats the stripped role perm, so the lock would not hold there. Bots keep
-    // their managed roles' allows.
+    // their managed roles' allows. One line per channel and kind: the main roles (fixed by Fix
+    // issues), @everyone beside main roles (fixed when ticked), and other roles and members
+    // (only reported: they can be on purpose).
     let managed = |id: u64| roles.iter().any(|r| r.id == id && r.managed);
+    // (channel, kind, who, write bits, fixes, role and member ids)
+    type Line = (u64, u8, Vec<String>, u64, Vec<Fix>, Vec<u64>);
+    let mut lines: Vec<Line> = vec![];
     for o in overwrites
         .iter()
-        .filter(|o| o.allow & WRITE != 0 && (o.member || !managed(o.role)))
+        .filter(|o| o.allow & WRITE != 0 && (o.member || !(managed(o.role) || staff(o.role))))
     {
+        let kind = match o.role {
+            _ if o.member => 2,
+            r if main.contains(&r) => 0,
+            g if g == guild_id => 1,
+            _ => 2,
+        };
         let who = match o.role {
             _ if o.member => format!("<@{}>", o.role),
             g if g == guild_id => "@everyone".into(),
             r => format!("<@&{r}>"),
         };
-        // Another role's or a member's allow can be on purpose (a staff channel), so only report it.
-        let fixable = !o.member && (main.contains(&o.role) || o.role == guild_id);
-        out.push(Problem {
-            id: format!("overwrite_{}_{}", o.channel, o.role),
-            text: format!(
-                "Channel <#{}> explicitly allows {} for {who}, so a lock does not apply there.",
+        let fix = (kind < 2).then_some(Fix::SetOverwrite(Overwrite {
+            allow: o.allow & !WRITE,
+            ..*o
+        }));
+        match lines.iter_mut().find(|l| l.0 == o.channel && l.1 == kind) {
+            Some(l) => {
+                l.2.push(who);
+                l.3 |= o.allow & WRITE;
+                l.4.extend(fix);
+                l.5.push(o.role);
+            }
+            None => lines.push((
                 o.channel,
-                perm_names(o.allow & WRITE),
-            ),
-            fix: fixable.then_some(Fix::SetOverwrite(Overwrite {
-                allow: o.allow & !WRITE,
-                ..*o
-            })),
-            // Only the main roles are changed by Apply Fix itself; @everyone (when main roles are set)
-            // is listed with its fix, for the user to tick.
-            opt_in: !main.contains(&o.role),
-        });
+                kind,
+                vec![who],
+                o.allow & WRITE,
+                fix.into_iter().collect(),
+                vec![o.role],
+            )),
+        }
     }
+    // The id holds every role and member of the line, so Apply Fix refuses when one joined a line
+    // after the page showed it (`chosen` in the dashboard).
+    out.extend(
+        lines
+            .into_iter()
+            .map(|(channel, kind, who, bits, fixes, mut ids)| Problem {
+                id: {
+                    ids.sort_unstable();
+                    let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
+                    format!("overwrite_{channel}_{kind}_{}", ids.join("-"))
+                },
+                text: format!(
+                    "{} lets {} write there during a lock. [{}]",
+                    place(channel),
+                    and_list(&who),
+                    perm_names(bits),
+                ),
+                fixes,
+                opt_in: kind > 0,
+            }),
+    );
     out
+}
+
+/// "a", "a and b", "a, b and c".
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 fn perm_names(bits: u64) -> String {
@@ -828,50 +887,73 @@ mod tests {
             managed: true,
             ..role(13, 0, 1)
         });
-        let p = tshoot(G, &[10], &rs, &ow, 5);
+        let name = |c: u64| format!("#c{c}");
+        let p = tshoot(G, &[10], &[], &rs, &ow, name, 5);
         let ids: Vec<&str> = p.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(
             ids,
             vec![
                 "bypass_1",
                 "admin_12",
-                "overwrite_7_10",
-                "overwrite_7_11",
-                "overwrite_7_99",
-                "overwrite_7_1"
+                "overwrite_7_0_10",
+                "overwrite_7_2_11-99",
+                "overwrite_7_1_1"
             ]
         );
-        let fixable: Vec<bool> = p[2..].iter().map(|p| p.fix.is_some()).collect();
-        assert_eq!(fixable, [true, false, false, true]);
+        let fixes: Vec<usize> = p[2..].iter().map(|p| p.fixes.len()).collect();
+        assert_eq!(fixes, [1, 0, 1]);
         // D76b: @everyone beside set main roles is ticked by hand; with no main roles it is the main role.
         let opt: Vec<bool> = p[2..].iter().map(|p| p.opt_in).collect();
-        assert_eq!(opt, [false, true, true, true]);
-        let solo = tshoot(G, &[], &roles(), &[o(G, false)], 5);
-        assert!(solo
-            .iter()
-            .any(|p| p.id == format!("overwrite_7_{G}") && !p.opt_in));
-        assert!(p[4].text.contains("<@99>") && p[5].text.contains("for @everyone"));
+        assert_eq!(opt, [false, true, true]);
+        let solo = tshoot(G, &[], &[], &roles(), &[o(G, false)], name, 5);
+        assert!(solo.iter().any(|p| p.id == "overwrite_7_0_1" && !p.opt_in));
+        // One line per channel and kind, the channel by name, the roles and members listed.
         assert_eq!(
-            p[0].fix,
-            Some(Fix::SetRolePerms {
+            p[3].text,
+            "#c7 lets <@&11> and <@99> write there during a lock. [Send Messages]"
+        );
+        assert!(p[4].text.contains("lets @everyone write"));
+        assert_eq!(
+            p[0].fixes,
+            vec![Fix::SetRolePerms {
                 role: 1,
                 perms: VIEW_CHANNEL
-            })
+            }]
         );
         assert_eq!(
-            p[2].fix,
-            Some(Fix::SetOverwrite(Overwrite {
+            p[2].fixes,
+            vec![Fix::SetOverwrite(Overwrite {
                 channel: 7,
                 role: 10,
                 allow: VIEW_CHANNEL,
                 deny: 0,
                 member: false,
-            }))
+            })]
         );
-        assert!(tshoot(G, &[12], &roles(), &[], 5)[0]
+        // Staff roles keep writing during a lock: their role perms and allows are no issue, and
+        // Fix issues never takes them. A main role that is staff too is still locked.
+        let staff = tshoot(G, &[10], &[10, 11, 12], &rs, &ow, name, 5);
+        let ids: Vec<&str> = staff.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "bypass_1",
+                "overwrite_7_0_10",
+                "overwrite_7_2_99",
+                "overwrite_7_1_1"
+            ]
+        );
+        assert_eq!(
+            staff[2].text,
+            "#c7 lets <@99> write there during a lock. [Send Messages]"
+        );
+        assert!(tshoot(G, &[12], &[], &roles(), &[], name, 5)[0]
             .id
             .starts_with("main_above_bot"));
-        assert_eq!(tshoot(G, &[11], &roles(), &[], 5)[0].id, "main_missing_11");
+        assert_eq!(
+            tshoot(G, &[11], &[], &roles(), &[], name, 5)[0].id,
+            "main_missing_11"
+        );
         assert_eq!(kind_from("channel", None), None);
         assert_eq!(kind_from("c", Some(7)), Some(LockKind::Channel(7)));
         assert_eq!(kind_from("sc", None), Some(LockKind::Server));

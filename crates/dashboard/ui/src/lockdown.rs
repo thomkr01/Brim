@@ -8,7 +8,8 @@ fn s(v: &Value) -> String {
     v.as_str().unwrap_or("").to_string()
 }
 
-/// The check's Discord mentions (`<#id>`, `<@&id>`, `<@id>`) as names; an id missing from `dc` says so.
+/// The check's role and member mentions (`<@&id>`, `<@id>`) as names; a role missing from `dc` says so.
+/// The server names the channels itself, as Discord shows them.
 fn named(text: &str, dc: &Value) -> String {
     let find = |key: &str, id: &str| {
         crate::form::items(dc, key)
@@ -24,10 +25,6 @@ fn named(text: &str, dc: &Value) -> String {
         let tok = &rest[i + 1..i + j];
         out.push_str(&if let Some(id) = tok.strip_prefix("@&") {
             find("roles", id).unwrap_or_else(|| "an unknown role".into())
-        } else if let Some(id) = tok.strip_prefix('#') {
-            find("channels", id)
-                .or_else(|| find("categories", id))
-                .unwrap_or_else(|| "an unknown channel".into())
         } else if let Some(id) = tok.strip_prefix('@') {
             format!("member {id}")
         } else {
@@ -37,6 +34,11 @@ fn named(text: &str, dc: &Value) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// A check line that Fix issues can correct.
+fn has_fix(p: &Value) -> bool {
+    p["fixes"].as_array().is_some_and(|f| !f.is_empty())
 }
 
 fn later(ms: i32, f: impl Fn() + 'static) {
@@ -258,7 +260,7 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
         let shown: Vec<String> = problems.with_untracked(|p| {
             p.iter()
                 .flatten()
-                .filter(|p| !p["fix"].is_null() && p["opt_in"] != true)
+                .filter(|p| has_fix(p) && p["opt_in"] != true)
                 .map(|p| s(&p["id"]))
                 .collect()
         });
@@ -281,18 +283,20 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
         <div class="card">
             <div class="row"><h2>"Compatibility check"</h2>
                 <Show when=move || problems.get().is_some_and(|p| !p.is_empty())><span class="chip">{move || format!("{} ISSUES", problems.get().map_or(0, |p| p.len()))}</span></Show>
-                <button on:click=move |_| fix() disabled=move || busy.get() || !problems.get().is_some_and(|p| p.iter().any(|p| !p["fix"].is_null()))>{busy_label(move || busy.get(), "Fix issues")}</button></div>
-            <p class="muted">"Checks that only the main roles can view and send, so a lockdown works in a few calls. Apply Fix corrects the role and channel permissions. An @everyone allow in a channel can be on purpose, so it is only changed when you tick it."</p>
+                <Show when=move || problems.get().is_some_and(|p| p.iter().any(has_fix))><button on:click=move |_| fix() disabled=move || busy.get()>{busy_label(move || busy.get(), "Fix issues")}</button></Show></div>
+            <p class="muted">"Checks that a lockdown stops every member from writing. Staff roles keep writing during a lock, so they are not listed. Fix issues corrects the main role permissions. An @everyone allow in a channel can be on purpose, so it is only changed when you tick it."</p>
             <Show when=move || problems.get().is_some_and(|p| p.is_empty())><p class="ok">"No lockdown compatibility issues found."</p></Show>
-            {move || problems.get().unwrap_or_default().into_iter().map(|p| {
+            <Show when=move || problems.get().is_some_and(|p| !p.is_empty())>
+            <ul class="checks warn vlist">{move || problems.get().unwrap_or_default().into_iter().map(|p| {
                 let text = named(&s(&p["text"]), &dc.get());
                 let id = s(&p["id"]);
-                let tick = (p["opt_in"] == true && !p["fix"].is_null()).then(|| {
+                let tick = (p["opt_in"] == true && has_fix(&p)).then(|| {
                     let (id2, label) = (id.clone(), format!("also fix {text}"));
                     view! { <input type="checkbox" aria-label=label prop:checked=move || picked.with(|v| v.contains(&id2)) on:change=move |e| { let on = event_target_checked(&e); picked.update(|v| { v.retain(|x| *x != id); if on { v.push(id.clone()) } }) } /> }
                 });
-                view! { <div class="row">{tick}<span class="warn">{text}</span></div> }
-            }).collect_view()}
+                view! { <li>{tick}{text}</li> }
+            }).collect_view()}</ul>
+            </Show>
             <button class="ghost" on:click=move |_| check()>"Check again"</button>
             <Toast msg />
         </div>
@@ -591,14 +595,14 @@ mod tests {
 
     #[test]
     fn mentions_become_names() {
-        let dc = json!({"roles": [{"id": "2", "name": "Member"}], "channels": [{"id": "5", "name": "general", "kind": "text"}, {"id": "6", "name": "Info", "kind": "category"}]});
+        let dc = json!({"roles": [{"id": "2", "name": "Member"}]});
         assert_eq!(
-            named("Channel <#5> allows Send Messages for <@&2>.", &dc),
-            "Channel #general allows Send Messages for @Member."
+            named("#general lets <@&2> write there during a lock.", &dc),
+            "#general lets @Member write there during a lock."
         );
         assert_eq!(
-            named("<#6> and <@&9> and <@7> and <t:1>", &dc),
-            "Info and an unknown role and member 7 and <t:1>"
+            named("<@&9> and <@7> and <t:1>", &dc),
+            "an unknown role and member 7 and <t:1>"
         );
         assert_eq!(named("a < b", &dc), "a < b");
     }
