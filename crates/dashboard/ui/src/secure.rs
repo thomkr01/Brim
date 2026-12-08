@@ -10,8 +10,7 @@ fn manual_steps() -> impl IntoView {
     view! {
         <ol>
             <li>"Get your Discord account back (Discord's password reset or support) and turn on Discord's own 2FA."</li>
-            <li>"If that account owns the bot's Discord application: in the Developer Portal press Bot > Reset Token and OAuth2 > Reset Secret, and put the new values in .env as DISCORD_TOKEN= and DISCORD_CLIENT_SECRET=."</li>
-            <li>"Log every OAuth login out: put a new MCP_OAUTH_SECRET in .env (openssl rand -hex 32), then restart with docker compose up -d."</li>
+            <li>"If that account owns the bot's Discord application, reset its token and secret, and log every OAuth login out. The steps are in DEPLOY.md in the Brim repository on GitHub, section 9 \"Stolen Discord account\", steps 3 and 4."</li>
             <li>"Check the Update page, each server's History page and the Raider List for changes you did not make."</li>
         </ol>
     }
