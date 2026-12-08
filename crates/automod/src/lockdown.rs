@@ -348,10 +348,16 @@ pub enum Fix {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Problem {
     pub id: String,
+    /// A short name for the line, as an Overview row shows it.
+    pub title: String,
     pub text: String,
     /// What Fix issues changes for this line; empty when it only reports. A security issue gets
     /// no choice on its line (owner rule 2026-12-08): what Brim can fix, Fix issues fixes.
     pub fixes: Vec<Fix>,
+    /// Its fix waits for its own press: Fix issues and Fix all leave it. Another role or one member
+    /// allowed in one channel, and a role's Administrator (owner decision 2026-12-08).
+    #[serde(default)]
+    pub own: bool,
 }
 
 /// What stops a lock from holding. A lock takes writing from the main roles only, so staff keep
@@ -387,15 +393,18 @@ pub fn tshoot(
         if r.position >= bot_position {
             out.push(Problem {
                 id: format!("main_above_bot_{}", r.id),
+                title: format!("Brim cannot lock <@&{}>", r.id),
                 text: format!(
-                    "Main role <@&{}> is above Brim, so a lock cannot change it.",
+                    "Main role <@&{}> is above Brim's role, so a lock cannot change it. Move Brim's role above it in Discord.",
                     r.id
                 ),
                 fixes: vec![],
+                own: false,
             });
         } else if r.perms & (VIEW_CHANNEL | SEND_MESSAGES) != VIEW_CHANNEL | SEND_MESSAGES {
             out.push(Problem {
                 id: format!("main_missing_{}", r.id),
+                title: format!("<@&{}> has nothing for a lock to take", r.id),
                 text: format!(
                     "Main role <@&{}> needs View Channel and Send Messages, so a lock has them to take.",
                     r.id
@@ -404,6 +413,7 @@ pub fn tshoot(
                     role: r.id,
                     perms: r.perms | VIEW_CHANNEL | SEND_MESSAGES,
                 }],
+                own: false,
             });
         }
     }
@@ -411,21 +421,35 @@ pub fn tshoot(
         .iter()
         .filter(|r| !main.contains(&r.id) && !r.managed && !staff(r.id))
     {
+        let fixable = r.position < bot_position;
+        // Brim changes only a role below its own: Discord's rule.
+        let above = match fixable {
+            true => "",
+            false => " It is above Brim's role, so Brim cannot change it. Move Brim's role above it in Discord.",
+        };
         if r.perms & (1 << 3) != 0 {
             out.push(Problem {
                 id: format!("admin_{}", r.id),
+                title: format!("<@&{}> gets around a lockdown", r.id),
                 text: format!(
-                    "<@&{}> has Administrator, so a lock does not stop it.",
+                    "<@&{}> has Administrator, so a lock does not stop it.{above}",
                     r.id
                 ),
-                fixes: vec![],
+                fixes: fixable
+                    .then_some(Fix::SetRolePerms {
+                        role: r.id,
+                        perms: r.perms & !(1 << 3),
+                    })
+                    .into_iter()
+                    .collect(),
+                own: true,
             });
         } else if r.perms & takes != 0 {
-            let fixable = r.position < bot_position;
             out.push(Problem {
                 id: format!("bypass_{}", r.id),
+                title: format!("<@&{}> gets around a lockdown", r.id),
                 text: format!(
-                    "<@&{}> can {} in every channel during a lock. [{}]",
+                    "<@&{}> can {} in every channel during a lock. [{}]{above}",
                     r.id,
                     verb(r.perms & takes),
                     perm_names(r.perms & takes),
@@ -437,6 +461,7 @@ pub fn tshoot(
                     })
                     .into_iter()
                     .collect(),
+                own: false,
             });
         }
     }
@@ -470,6 +495,7 @@ pub fn tshoot(
             if missing != 0 {
                 out.push(Problem {
                     id: format!("intended_{ch}_{m}"),
+                    title: format!("The golden channel must let <@&{m}> write"),
                     text: format!(
                         "{} must let <@&{m}> write, or the golden channel catches nobody. [{}]",
                         place(ch),
@@ -480,6 +506,7 @@ pub fn tshoot(
                         deny: o.deny & !bits,
                         ..o
                     })],
+                    own: false,
                 });
             }
         }
@@ -495,14 +522,15 @@ pub fn tshoot(
             }
     };
     // (channel, kind, who, write bits, fixes, role and member ids)
-    type Line = (u64, u8, Vec<String>, u64, Vec<Fix>, Vec<u64>);
+    // The last: Brim cannot fix it without taking writing from members for good.
+    type Line = (u64, u8, Vec<String>, u64, Vec<Fix>, Vec<u64>, bool);
     let mut lines: Vec<Line> = vec![];
     for o in overwrites
         .iter()
         .filter(|o| extra(o) != 0 && (o.member || !(managed(o.role) || staff(o.role))))
     {
-        // The members' roles (the main roles and @everyone) are fixed; other roles and members
-        // are only reported, since Brim cannot tell who should keep them.
+        // The members' roles (the main roles and @everyone) are fixed by Fix issues; other roles
+        // and members each by their own press, since one may be set on purpose.
         let kind = match o.role {
             _ if o.member => 1,
             r if main.contains(&r) || r == guild_id => 0,
@@ -513,7 +541,7 @@ pub fn tshoot(
             g if g == guild_id => "@everyone".into(),
             r => format!("<@&{r}>"),
         };
-        let fix = (kind == 0).then_some(Fix::SetOverwrite(Overwrite {
+        let fix = Some(Fix::SetOverwrite(Overwrite {
             allow: o.allow & !extra(o),
             ..*o
         }));
@@ -531,6 +559,7 @@ pub fn tshoot(
                 extra(o),
                 fix.into_iter().collect(),
                 vec![o.role],
+                false,
             )),
         }
     }
@@ -558,6 +587,7 @@ pub fn tshoot(
         }
         if e.deny & VIEW_CHANNEL == 0 {
             l.4.clear();
+            l.6 = true;
             continue;
         }
         // @everyone's own fix, when it is on the line too, is the one to change: one write each.
@@ -582,20 +612,26 @@ pub fn tshoot(
     out.extend(
         lines
             .into_iter()
-            .map(|(channel, kind, who, bits, fixes, mut ids)| Problem {
+            .map(|(channel, kind, who, bits, fixes, mut ids, kept)| Problem {
                 id: {
                     ids.sort_unstable();
                     let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
                     format!("overwrite_{channel}_{kind}_{}", ids.join("-"))
                 },
+                title: format!("A lockdown would not hold in {}", place(channel)),
                 text: format!(
-                    "{} lets {} {} there during a lock. [{}]",
+                    "{} lets {} {} there during a lock. [{}]{}",
                     place(channel),
                     and_list(&who),
                     verb(bits),
                     perm_names(bits),
+                    match kept {
+                        true => " Brim leaves it: @everyone may not write there, so members write only by this allow. Change it in Discord.",
+                        false => "",
+                    },
                 ),
                 fixes,
+                own: kind == 1,
             }),
     );
     out
@@ -1012,9 +1048,15 @@ mod tests {
             ]
         );
         // The members' roles are fixed with no choice (@everyone beside the main roles too);
-        // other roles and members are only reported.
-        let fixes: Vec<usize> = p[2..].iter().map(|p| p.fixes.len()).collect();
-        assert_eq!(fixes, [2, 0]);
+        // other roles and members each by their own press (`own`), the member as a member.
+        let fixes: Vec<(usize, bool)> = p[2..].iter().map(|p| (p.fixes.len(), p.own)).collect();
+        assert_eq!(fixes, [(2, false), (2, true)]);
+        assert!(p[3]
+            .fixes
+            .iter()
+            .any(|f| matches!(f, Fix::SetOverwrite(o) if o.member && o.role == 99 && o.allow == VIEW_CHANNEL)));
+        // Administrator on a role above Brim: no fix, and the line says why.
+        assert!(p[1].fixes.is_empty() && p[1].text.contains("above Brim's role"));
         let solo = tshoot(G, &[], &[], &roles(), &[o(G, false)], name, 5, 0, &[]);
         assert!(solo
             .iter()

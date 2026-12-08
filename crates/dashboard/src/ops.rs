@@ -385,6 +385,7 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
         &l,
         &st.discord.bot_id().await?,
         brim_core::push::live::no_backup_now(&st.db, guild).await?,
+        &crate::lockdown::temp_voice(&st, guild).await?,
     );
     let more = crate::overview::rows(&st, guild, &config, &l).await?;
     if let Some(r) = rows.as_array_mut() {

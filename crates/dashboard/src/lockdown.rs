@@ -373,13 +373,29 @@ async fn problems(st: &AppState, guild: i64) -> Result<Vec<Problem>, ApiError> {
         .await?;
     let bot = st.discord.bot_id().await?;
     let staff = brim_core::permits::all_staff_roles(&st.db, guild).await?;
+    let voice = temp_voice(st, guild).await?;
     Ok(problems_of(
-        guild, &c, &staff, &info, &channels, bot_pos, &bot,
+        guild, &c, &staff, &info, &channels, bot_pos, &bot, &voice,
     ))
 }
 
+/// The server's temporary voice channels: Brim lets their owner and invited members in on purpose.
+pub(crate) async fn temp_voice(st: &AppState, guild: i64) -> Result<Vec<u64>, ApiError> {
+    let ids: Vec<i64> =
+        sqlx::query_scalar("select channel_id from temp_voice_channels where guild_id = $1")
+            .bind(guild)
+            .fetch_all(&st.db)
+            .await?;
+    Ok(ids.into_iter().map(|i| i as u64).collect())
+}
+
+/// What Brim's temporary voice channel gives a member who is in it: View Channel and Connect.
+const TEMP_VOICE_IN: u64 = brim_automod::lockdown::VIEW_CHANNEL | (1 << 20);
+
 /// The check on roles and channels already read: `channels` is Discord's channel list, `me` the
-/// bot's user id. The Lockdown card and the Overview row both use it.
+/// bot's user id, `voice` the temporary voice channels. The Lockdown card and the Overview rows
+/// both use it.
+#[allow(clippy::too_many_arguments)]
 fn problems_of(
     guild: i64,
     c: &Value,
@@ -388,6 +404,7 @@ fn problems_of(
     channels: &Value,
     bot_pos: i32,
     me: &str,
+    voice: &[u64],
 ) -> Vec<Problem> {
     let main: Vec<u64> = c["lockdown"]["main_roles"]
         .as_array()
@@ -421,7 +438,12 @@ fn problems_of(
             let ticket = c["parent_id"]
                 .as_str()
                 .is_some_and(|p| tickets.contains(&p));
-            let layout = if ticket { TICKET_ACCESS } else { 0 };
+            // So may a member of a temporary voice channel.
+            let layout = match (ticket, voice.contains(&num(&c["id"]))) {
+                (true, _) => TICKET_ACCESS,
+                (_, true) => TEMP_VOICE_IN,
+                _ => 0,
+            };
             // Brim's own overwrite is the one that locks: it is not a way around a lock.
             c["permission_overwrites"]
                 .as_array()
@@ -460,24 +482,14 @@ fn problems_of(
     )
 }
 
-/// Ids of the lines Fix issues changes: the `shown` of [`FixPick`].
-fn automatic(problems: &[Problem]) -> Vec<String> {
-    let mut ids: Vec<String> = problems
-        .iter()
-        .filter(|p| !p.fixes.is_empty())
-        .map(|p| p.id.clone())
-        .collect();
-    ids.sort();
-    ids
-}
-
-/// Fix setting of the Overview row [`overview_check`].
+/// Fix setting of the Overview rows [`overview_check`].
 pub const FIX: &str = "lockdown_check";
 
-/// The Overview row when a lock would not stop every member from writing, from what Overview
-/// already read. Only while the lock takes writing (its channel part), and never while a lock,
-/// panic mode or a nuke revert is on (`locked`). Its Fix runs the same automatic fixes as Fix
-/// issues; lines Brim only reports stay on the Lockdown page.
+/// One Overview row for each line of the check, from what Overview already read, with the
+/// Lockdown page's own words. Only while the lock takes writing (its channel part), and never
+/// while a lock, panic mode or a nuke revert is on (`locked`). A row's Fix runs that line's fixes
+/// (`shown` is its id); `own` keeps a line that waits for its own press out of Fix all.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn overview_check(
     guild: i64,
     c: &Value,
@@ -485,10 +497,11 @@ pub(crate) fn overview_check(
     l: &brim_core::push::live::Live,
     me: &str,
     locked: bool,
-) -> Option<Value> {
+    voice: &[u64],
+) -> Vec<Value> {
     let prefs: LockdownPrefs = serde_json::from_value(c["lockdown"].clone()).unwrap_or_default();
     if locked || !prefs.kind().covers().0 {
-        return None;
+        return vec![];
     }
     let info: Vec<RoleInfo> = l
         .image
@@ -501,44 +514,43 @@ pub(crate) fn overview_check(
             managed: r.managed,
         })
         .collect();
-    let list = problems_of(guild, c, staff, &info, &l.channels, l.bot_pos as i32, me);
-    if list.is_empty() {
-        return None;
-    }
-    let auto = automatic(&list);
-    let n = list.len();
-    let mut row = json!(brim_antinuke::security::Check {
-        id: FIX.into(),
-        severity: brim_antinuke::security::Severity::Warn,
-        title: "A lockdown would not stop every member",
-        detail: format!(
-            "{} let members write during a lock. {}",
-            if n == 1 {
-                "1 thing would".to_string()
-            } else {
-                format!("{n} things would")
-            },
-            if auto.len() == n {
-                "Fix takes writing away from them."
-            } else if auto.is_empty() {
-                "The Lockdown page lists them; you decide there."
-            } else {
-                "Fix takes writing away where it can; the Lockdown page lists the rest."
-            },
-        ),
-        fix: (!auto.is_empty()).then_some(brim_antinuke::security::Fix {
-            label: "Fix",
-            role_id: None,
-            channel_id: None,
-            setting: Some(FIX),
-            move_under_bot: false,
-        }),
-        steps: vec![],
-    });
-    if !auto.is_empty() {
-        row["fix"]["shown"] = json!(auto.join(","));
-    }
-    Some(row)
+    let list = problems_of(
+        guild,
+        c,
+        staff,
+        &info,
+        &l.channels,
+        l.bot_pos as i32,
+        me,
+        voice,
+    );
+    list.into_iter()
+        .map(|p| {
+            let fix = p.fixes.first().map(|_| brim_antinuke::security::Fix {
+                label: "Fix",
+                role_id: None,
+                channel_id: None,
+                setting: Some(FIX),
+                move_under_bot: false,
+            });
+            let mut row = json!(brim_antinuke::security::Check {
+                id: format!("lockdown_{}", p.id),
+                severity: brim_antinuke::security::Severity::Warn,
+                title: "",
+                detail: p.text,
+                fix,
+                steps: vec![],
+            });
+            row["title"] = json!(p.title);
+            row["page"] = json!("lockdown_settings");
+            row["page_label"] = json!("Open Lockdown");
+            if row["fix"].is_object() {
+                row["fix"]["shown"] = json!(p.id);
+                row["fix"]["own"] = json!(p.own);
+            }
+            row
+        })
+        .collect()
 }
 
 async fn check(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
@@ -553,17 +565,19 @@ struct FixPick {
     shown: Vec<String>,
 }
 
-/// The fixes to run, or `None` when the lines with a fix found now are not the ones the page
-/// showed (`shown`).
+/// The fixes of the lines the page showed (`shown`), found again now, or `None` when one of them
+/// is gone or has no fix now: Apply Fix runs only what was reviewed. A line found since the page
+/// showed it is left for the next check.
 fn chosen(problems: &[Problem], b: &FixPick) -> Option<Vec<Fix>> {
-    let mut shown = b.shown.clone();
-    shown.sort();
-    (automatic(problems) == shown).then(|| {
-        problems
-            .iter()
-            .flat_map(|p| p.fixes.iter().copied())
-            .collect()
-    })
+    let mut out = vec![];
+    for id in &b.shown {
+        let p = problems.iter().find(|p| &p.id == id)?;
+        if p.fixes.is_empty() {
+            return None;
+        }
+        out.extend(p.fixes.iter().copied());
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// Fix issues: applies every fix the check found. Refused when they are not the ones the page
@@ -582,7 +596,7 @@ async fn fix(
 /// Runs what [`chosen`] picks, for Fix issues and the Overview row's Fix.
 async fn run_fixes(st: &AppState, s: &Sess, guild: i64, b: &FixPick) -> Res {
     let fixes = chosen(&problems(st, guild).await?, b).ok_or(ApiError::Busy(
-        "the check finds other fixes than the page showed: check again and review them",
+        "the check finds other issues than the page showed: check again and review them",
     ))?;
     for f in &fixes {
         let (path, body) = match *f {
@@ -592,7 +606,7 @@ async fn run_fixes(st: &AppState, s: &Sess, guild: i64, b: &FixPick) -> Res {
             ),
             Fix::SetOverwrite(o) => (
                 format!("/channels/{}/permissions/{}", o.channel, o.role),
-                json!({"type": 0, "allow": o.allow.to_string(), "deny": o.deny.to_string()}),
+                json!({"type": u8::from(o.member), "allow": o.allow.to_string(), "deny": o.deny.to_string()}),
             ),
         };
         let method = if matches!(f, Fix::SetOverwrite(_)) {
@@ -612,8 +626,8 @@ async fn run_fixes(st: &AppState, s: &Sess, guild: i64, b: &FixPick) -> Res {
     Ok(Json(json!({"ok": true, "fixed": fixes.len()})))
 }
 
-/// The Overview row's Fix: the automatic fixes the row was drawn with (`shown`, comma separated),
-/// never a line that needs a tick. The route already asked for a Trusted Admin and 2FA.
+/// An Overview row's Fix: the line the row was drawn with (`shown`). The route already asked for a
+/// Trusted Admin and 2FA.
 pub(crate) async fn overview_fix(st: &AppState, s: &Sess, guild: i64, shown: &str) -> Res {
     let pick = FixPick {
         shown: shown
@@ -1294,11 +1308,13 @@ mod tests {
     }
 
     #[test]
-    fn apply_fix_runs_only_the_automatic_fixes_the_page_showed() {
+    fn apply_fix_runs_only_the_lines_the_page_showed() {
         let p = |id: &str, n| Problem {
             id: id.into(),
+            title: String::new(),
             text: String::new(),
             fixes: vec![Fix::SetRolePerms { role: 1, perms: 0 }; n],
+            own: false,
         };
         // "a" is one channel's line for two main roles: both fixes run. "r" only reports.
         let list = [p("a", 2), p("b", 1), p("r", 0)];
@@ -1309,8 +1325,33 @@ mod tests {
             super::chosen(&list, &pick(&["b", "a"])).map(|f| f.len()),
             Some(3)
         );
-        // A new fix appeared since the page loaded.
-        assert!(super::chosen(&list, &pick(&["a"])).is_none());
+        // One Overview row runs its own line only.
+        assert_eq!(
+            super::chosen(&list, &pick(&["a"])).map(|f| f.len()),
+            Some(2)
+        );
+        // A line that is gone, or has no fix now, refuses the whole press.
+        assert!(super::chosen(&list, &pick(&["a", "gone"])).is_none());
+        assert!(super::chosen(&list, &pick(&["r"])).is_none());
+        assert!(super::chosen(&list, &pick(&[])).is_none());
+    }
+
+    /// A temporary voice channel lets its owner and invited members in on purpose: not a line,
+    /// while more than that is.
+    #[test]
+    fn temp_voice_member_is_checked_against_its_layout() {
+        let c = json!({"lockdown": {"voice": true}});
+        let ids = |allow: u64, voice: &[u64]| {
+            let ch = json!([{"id": "9", "name": "vc", "type": 2,
+                "permission_overwrites": [{"id": "7", "type": 1, "allow": allow.to_string(), "deny": "0"}]}]);
+            problems_of(1, &c, &[], &[], &ch, 10, "2", voice)
+                .into_iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>()
+        };
+        assert!(ids(TEMP_VOICE_IN, &[9]).is_empty());
+        assert_eq!(ids(TEMP_VOICE_IN, &[]), ["overwrite_9_1_7"]);
+        assert_eq!(ids(TEMP_VOICE_IN | (1 << 11), &[9]), ["overwrite_9_1_7"]);
     }
 
     #[test]
@@ -1328,7 +1369,7 @@ mod tests {
         let ids = |allow: u64| {
             let ch = json!([{"id": "9", "name": "caught", "type": 0, "permission_overwrites": [
                 {"id": "5", "type": 0, "allow": allow.to_string(), "deny": "0"}]}]);
-            problems_of(1, &c, &[], &roles, &ch, 10, "2")
+            problems_of(1, &c, &[], &roles, &ch, 10, "2", &[])
                 .into_iter()
                 .map(|p| p.id)
                 .collect::<Vec<_>>()
@@ -1347,7 +1388,7 @@ mod tests {
         let ids = |allow: u64| {
             let ch = json!([{"id": "9", "name": "ticket-1", "type": 0, "parent_id": "8",
                 "permission_overwrites": [{"id": "7", "type": 1, "allow": allow.to_string(), "deny": "0"}]}]);
-            problems_of(1, &c, &[], &[], &ch, 10, "2")
+            problems_of(1, &c, &[], &[], &ch, 10, "2", &[])
                 .into_iter()
                 .map(|p| p.id)
                 .collect::<Vec<_>>()
