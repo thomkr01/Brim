@@ -80,6 +80,42 @@ pub(crate) fn clean(v: &Value, own: &str) -> Result<Value, String> {
     Ok(json!({"name": name, "avatar": avatar}))
 }
 
+/// Refuses a "Send as" name that is a staff member's name (user name, display name or server
+/// nickname), so a webhook post cannot pass as staff. Staff = [`brim_core::permits::staff_users`].
+pub(crate) async fn not_staff_name(st: &AppState, guild: i64, name: &str) -> Result<(), ApiError> {
+    let want = name.trim().to_lowercase();
+    let owner: Option<i64> =
+        sqlx::query_scalar("select owner_id from guild_owners where guild_id = $1")
+            .bind(guild)
+            .fetch_optional(&st.db)
+            .await?;
+    let staff = brim_core::permits::staff_users(&st.db, guild, owner.unwrap_or(0)).await?;
+    for id in staff.into_iter().filter(|&u| u > 0).take(200) {
+        let Some(m) = st
+            .discord
+            .memo_get(format!("/guilds/{guild}/members/{id}"))
+            .await?
+        else {
+            continue;
+        };
+        let names = [
+            &m["nick"],
+            &m["user"]["global_name"],
+            &m["user"]["username"],
+        ];
+        if names
+            .iter()
+            .filter_map(|n| n.as_str())
+            .any(|n| n.trim().to_lowercase() == want)
+        {
+            return Err(ApiError::BadRequest(
+                "that name belongs to a staff member: pick another webhook name".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Parses an upload as a real image and encodes it again as a PNG of at most 512 x 512 (first
 /// frame only), which drops metadata and anything appended to the file. The limits stop a small
 /// file that claims a huge size before it allocates.

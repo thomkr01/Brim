@@ -1537,7 +1537,12 @@ async fn save(
         .unwrap_or_else(|| "none".into());
     let webhook = match &b.webhook {
         Some(w) => {
-            crate::msghooks::clean(w, crate::msghooks::base(&st)).map_err(ApiError::BadRequest)?
+            let v = crate::msghooks::clean(w, crate::msghooks::base(&st))
+                .map_err(ApiError::BadRequest)?;
+            if let Some(n) = v["name"].as_str() {
+                crate::msghooks::not_staff_name(&st, guild, n).await?;
+            }
+            v
         }
         None => stored_hook.clone().unwrap_or(Value::Null),
     };
