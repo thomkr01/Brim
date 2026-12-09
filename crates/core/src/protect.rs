@@ -89,6 +89,41 @@ pub async fn why(db: &PgPool, guild: i64) -> sqlx::Result<Option<Why>> {
     .find_map(|(on, w)| on.then_some(w)))
 }
 
+/// Job kind of a notice to the owner: a DM and an anti-nuke log line (owner decision 2026-12-09,
+/// "Do all these"). Payload `{by, alert, action}`.
+pub const OWNER_NOTICE_JOB: &str = "owner_notice";
+
+/// Queues an [`OWNER_NOTICE_JOB`] in `db` (a transaction: it goes with the change it tells of).
+pub async fn queue_owner_notice<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    guild: i64,
+    by: i64,
+    alert: &str,
+    action: &str,
+) -> anyhow::Result<()> {
+    let payload = serde_json::json!({"by": by.to_string(), "alert": alert, "action": action});
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    crate::jobs::enqueue(db, guild, OWNER_NOTICE_JOB, payload, now).await?;
+    Ok(())
+}
+
+/// Whether an anti-nuke case is open on `guild` now (anti-nuke acted in the last
+/// [`NUKE_CASE_SECS`]). Then only the Owner and Extra Owners may end panic mode early (owner
+/// decision 2026-12-09, question 4).
+pub async fn nuke_case_open(db: &PgPool, guild: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM nuke_incidents WHERE guild_id = $1
+           AND updated_at > now() - make_interval(secs => $2))",
+    )
+    .bind(guild)
+    .bind(NUKE_CASE_SECS as f64)
+    .fetch_one(db)
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

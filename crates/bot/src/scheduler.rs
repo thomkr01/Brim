@@ -370,6 +370,9 @@ async fn dispatch_d(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
         k @ (brim_core::forms::OPEN_JOB | brim_core::forms::CLOSE_JOB) => {
             brim_core::forms::time_job(&app.pool, gid.get() as i64, k, &job.payload).await?
         }
+        brim_core::protect::OWNER_NOTICE_JOB => {
+            Box::pin(crate::protected::owner_notice(app, gid, &job.payload)).await?
+        }
         // A kind of a newer Brim (a rollback to an older image, a newer dashboard): kept and
         // looked at again in an hour, never deleted (B12).
         other => {
@@ -433,10 +436,18 @@ async fn refused(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<Option<&'
         ),
         // The dashboard's Open ticket button: the Manage Forms permit, as the review post's button.
         brim_core::forms::TICKET_JOB => level.has("forms") && (!mods_locked || level.immune()),
-        "panic_start" | "panic_end" => matches!(
+        "panic_start" => matches!(
             level,
             Level::Owner | Level::ExtraOwner | Level::TrustedAdmin
         ),
+        // While an anti-nuke case is open, only the Owner and Extra Owners end it early.
+        "panic_end" => match level {
+            Level::Owner | Level::ExtraOwner => true,
+            Level::TrustedAdmin => {
+                !brim_core::protect::nuke_case_open(&app.pool, gid.get() as i64).await?
+            }
+            _ => false,
+        },
         "lock_update" => may_lock(&level, "lock_updates", &[], mods_locked),
         "lock" => {
             let p = &job.payload;

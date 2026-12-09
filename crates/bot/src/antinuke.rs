@@ -1575,6 +1575,20 @@ async fn guard_permit_removal(app: &App, e: &AuditLogEntry, actor: Id<UserMarker
         if let Err(err) = give {
             tracing::warn!(?err, "giving a permit role back failed");
             failed.push(r);
+            continue;
+        }
+        // A quarantine that began during the give: its saved roles miss this one, so take it (the
+        // second check of `permit_sync`).
+        if quarantined(app, gid, target.cast()).await? {
+            let take = app
+                .http
+                .remove_guild_member_role(gid, target.cast(), Id::new(r as u64))
+                .reason("Permit: the member was quarantined during the give")
+                .await;
+            if let Err(err) = take {
+                tracing::warn!(?err, "taking back a permit role failed");
+            }
+            return Ok(());
         }
     }
     let mut set = back.clone();

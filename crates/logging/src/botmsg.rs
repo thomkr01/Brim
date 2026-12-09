@@ -2795,6 +2795,7 @@ pub const SECURITY_LOGS: &[(&str, &str, u32, &[&str], &[(&str, &str, bool)])] = 
     ("log.anti_nuke.settings_unread", "Anti-nuke: settings could not be read", ALERT, &["{alert}", "Effect|Dangerous actions are saved for `/revert` but not counted, so nobody is quarantined until the settings can be read again."], &[]),
     ("log.anti_nuke.permit_role_taken_back", "Anti-nuke: role with a permit taken back", ALERT, &["Responsible|{by}", "Member|{member}", "{alert}", "Roles|{roles}", "Action|{action}", "Repeats|{repeats}"], &[]),
     ("log.anti_nuke.permit_role_given_back", "Anti-nuke: permit role given back", ALERT, &["Responsible|{by}", "Member|{member}", "{alert}", "Permit|{permit}", "Roles|{roles}", "Action|{action}", "Repeats|{repeats}"], &[]),
+    ("log.anti_nuke.owner_notice", "Anti-nuke: a protection turned off", ALERT, &["Responsible|{by}", "{alert}", "Action|{action}"], &[]),
     ("log.anti_nuke.permit_roles_slowed", "Anti-nuke: setting back permit roles slowed down", ALERT, &["Responsible|{by}", "Member|{member}", "{alert}", "Action|{action}"], &[]),
     ("log.anti_nuke.locked_target_changed", "Anti-nuke: locked target changed in a lockdown", ALERT, &["Responsible|{by}", "{alert}", "Target|{target}", "Change|{result}"], &[]),
     ("log.anti_nuke.managed_role_dangerous", "Anti-nuke: managed role with dangerous permissions", ALERT, &["{alert}", "Role|{role}", "Effect|Enforce permits cannot take a bot or integration role off. Remove the permissions from the role instead."], &[]),

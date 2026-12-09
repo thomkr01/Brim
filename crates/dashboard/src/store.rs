@@ -50,6 +50,21 @@ pub async fn commit(
     for (k, v) in config.as_object().into_iter().flatten() {
         brim_core::limits::check(k, v, &before[k]).map_err(ApiError::BadRequest)?;
     }
+    // Anti-nuke, panic mode or backups turned off: the owner hears of it at once (owner decision
+    // 2026-12-09). Every config write of the dashboard comes here.
+    let off = brim_core::bars::turned_off(&before, config);
+    if !off.is_empty() {
+        let action = format!("{} turned off on the dashboard", off.join(", "));
+        brim_core::protect::queue_owner_notice(
+            &mut **tx,
+            guild,
+            user,
+            "**A protection was turned off**",
+            &action,
+        )
+        .await
+        .map_err(ApiError::from)?;
+    }
     let mut config = config.clone();
     config["permits"] = read_permits(tx, guild).await?;
     // A changed EO/TA list or level role: the roles follow (`permit_sync`).

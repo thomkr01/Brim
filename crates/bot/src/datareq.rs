@@ -65,12 +65,24 @@ pub async fn command(app: &App, i: &Interaction, data: &CommandData) -> Result<S
         .execute(&app.pool)
         .await;
     // Two presses at once: the open-request index takes one.
-    if let Err(e) = r {
-        if !e
-            .as_database_error()
-            .is_some_and(|d| d.is_unique_violation())
-        {
+    match r {
+        Err(e) if !e.as_database_error().is_some_and(|d| d.is_unique_violation()) => {
             return Err(e.into());
+        }
+        Err(_) => {}
+        // A new request: the bot owner hears of it at once (owner decision 2026-12-09). It belongs
+        // to no server, so the DM is the notice; the line goes to the bot's own log.
+        Ok(_) => {
+            tracing::info!(user = user.id.get(), kind, "data request received");
+            if let Some(owner) = app.bot_owner {
+                let text = format!(
+                    "{} (<@{}>) asked with /mydata to {} what Brim stores about them. Approve or deny it on the dashboard.",
+                    user.name,
+                    user.id,
+                    if kind == "show" { "see" } else { "delete" }
+                );
+                crate::reply::dm_msg(app, None, owner, "dm.security", &[("text", &text)], &[]).await;
+            }
         }
     }
     Ok(match kind {

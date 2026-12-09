@@ -411,14 +411,27 @@ pub fn Update() -> impl IntoView {
             .as_bool()
             .unwrap_or_else(|| !cur.is_empty() && new.is_some() && new.as_deref() != Some(cur.as_str()));
         let newest = new.filter(|_| offer).unwrap_or_default();
-        let rows = builds.into_iter().filter(|b| b["sha"].as_str() != Some(cur.as_str()) && b["sha"].as_str() != Some(newest.as_str())).map(|b| {
+        // The list is newest first: a build after the one that runs is older than it.
+        let at_cur = builds.iter().position(|b| b["sha"].as_str() == Some(cur.as_str()));
+        let rows = builds.into_iter().enumerate().filter(|(_, b)| b["sha"].as_str() != Some(cur.as_str()) && b["sha"].as_str() != Some(newest.as_str())).map(|(i, b)| {
+            let older = at_cur.is_some_and(|c| i > c);
             let sha = b["sha"].as_str().unwrap_or("").to_string();
             let at = b["at"].as_str().unwrap_or("").replace('T', " ").chars().take(16).collect::<String>();
             let (pick, mine) = (sha.clone(), sha.clone());
             let lines = b["changes"].as_array().cloned().unwrap_or_default().iter().map(change).collect_view();
             let label = b["version"].as_str().map_or_else(|| short(&b["sha"]), String::from);
+            let named = label.clone();
             view! { <li><a href=format!("{GH}/commit/{sha}") target="_blank" rel="noopener"><code>{label}</code></a>" "<span class="muted">{at}" UTC"</span>" "
-                {can.then(|| view! { <button class="ghost" disabled=move || !busy.with(String::is_empty) on:click={ let p = pick.clone(); move |_| start(p.clone()) }>{busy_label(move || busy.get() == mine, "Install")}</button> })}
+                {can.then(|| view! { <button class="ghost" disabled=move || !busy.with(String::is_empty) on:click={ let (p, label) = (pick.clone(), named.clone()); move |_| {
+                    let p = p.clone();
+                    // Going back is allowed, but it takes out every fix made since: say so and ask once more.
+                    if older {
+                        let a = Ask::new(format!("Install {label}?")).text("This release is older than the one that runs now. Every fix made since, security fixes too, is gone until you update again.").yes("Install older release").danger();
+                        ask(a, move |_| start(p.clone()))
+                    } else {
+                        start(p)
+                    }
+                } }>{busy_label(move || busy.get() == mine, "Install")}</button> })}
                 <ul class="small builds">{lines}</ul></li> }
         }).collect_view();
         view! {

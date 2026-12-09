@@ -253,6 +253,19 @@ fn title(what: &str) -> String {
         .join(" ")
 }
 
+/// Job `owner_notice` {by, alert, action}: a protection was turned off on the dashboard. The owner
+/// gets a DM and the anti-nuke log a line (owner decision 2026-12-09).
+pub async fn owner_notice(app: &App, gid: Id<GuildMarker>, p: &serde_json::Value) -> Result<()> {
+    let s = |k: &str| p[k].as_str().unwrap_or_default().to_string();
+    let by = format!("<@{}>", s("by"));
+    let log = brim_logging::overlay::security_log(
+        "Anti Nuke",
+        "log.anti_nuke.owner_notice",
+        &[("by", &by), ("alert", &s("alert")), ("action", &s("action"))],
+    );
+    alert(app, gid, log, true).await
+}
+
 /// The anti-nuke log, and with `dm` its text to the owner.
 async fn alert(app: &App, gid: Id<GuildMarker>, log: Log, dm: bool) -> Result<()> {
     if dm {
