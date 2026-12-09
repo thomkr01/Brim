@@ -929,9 +929,13 @@ pub async fn put_permits(
     Path(guild): Path<i64>,
     Json(b): Json<Put>,
 ) -> Res {
-    let level = require(&st, &s, guild, Level::Admin, true).await?;
+    let level = require(&st, &s, guild, Level::Admin, false).await?;
     let mut tx = st.db.begin().await?;
     let old = store::read_permits(&mut tx, guild).await?;
+    // Removing Trusted Admins only takes power away, so it needs no 2FA step. Anything else does.
+    if !only_removes_ta(&old, &b.value) {
+        require(&st, &s, guild, Level::Admin, true).await?;
+    }
     // Only owners may change who administers the bot, and only the server owner who owns it.
     if level < Level::Owner && old["ta"] != b.value["ta"] {
         return Err(ApiError::Forbidden("only owners can change the TA list"));
@@ -964,6 +968,21 @@ pub async fn put_permits(
     tx.commit().await?;
     log_by(&st, &s, guild, &config, Some(version), "changed `permits`").await;
     Ok(Json(json!({"version": version})))
+}
+
+/// True when `new` only takes users off the Trusted Admin list and changes nothing else.
+fn only_removes_ta(old: &Value, new: &Value) -> bool {
+    let had = old["ta"].as_array().cloned().unwrap_or_default();
+    let mut rest = new.clone();
+    let Some(keep) = rest.get_mut("ta").and_then(|t| t.as_array_mut()).map(std::mem::take) else {
+        return false;
+    };
+    let mut was = old.clone();
+    if let Some(t) = was.get_mut("ta") {
+        *t = json!([]);
+    }
+    rest["ta"] = json!([]);
+    keep.len() < had.len() && keep.iter().all(|u| had.contains(u)) && rest == was
 }
 
 /// Permits whose whitelist flags make their members whitelisted from anti-nuke, as (name, roles, flags, stats, members).
@@ -3477,5 +3496,23 @@ pub(crate) mod g3_handler_tests {
         assert_eq!(jobs().await, 1, "nothing changed, nothing to sync");
         wipe().await;
         cleanup(&st, g).await;
+    }
+}
+
+#[cfg(test)]
+mod ta_removal_tests {
+    use super::only_removes_ta;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_pure_ta_removal_skips_the_2fa_step() {
+        let old = json!({"ta": ["1", "2"], "eo": ["3"], "custom": []});
+        assert!(only_removes_ta(&old, &json!({"ta": ["2"], "eo": ["3"], "custom": []})));
+        // Same list, an added TA, a swap, or any other change still needs 2FA.
+        assert!(!only_removes_ta(&old, &old));
+        assert!(!only_removes_ta(&old, &json!({"ta": ["1", "2", "4"], "eo": ["3"], "custom": []})));
+        assert!(!only_removes_ta(&old, &json!({"ta": ["4"], "eo": ["3"], "custom": []})));
+        assert!(!only_removes_ta(&old, &json!({"ta": ["2"], "eo": [], "custom": []})));
+        assert!(!only_removes_ta(&old, &json!({"eo": ["3"], "custom": []})));
     }
 }

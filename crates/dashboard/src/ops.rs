@@ -1833,17 +1833,21 @@ async fn actions(
         "select id, actor_id, action, target_id, inverse, reverted, created_at from action_log
          where guild_id = $1 and ($2::bigint is null or actor_id = $2)
            and ($3::int is null or created_at > now() - make_interval(hours => $3))
-         order by created_at desc, id desc limit 200",
+         order by created_at desc, id desc limit $4",
     )
     .bind(guild)
     .bind(q.actor)
     .bind(q.hours)
+    .bind(REVERT_MAX)
     .fetch_all(&st.db)
     .await?;
     Ok(Json(json!(rows.iter().map(|(id, actor, action, target, inverse, reverted, at)| json!({
         "id": id, "actor_id": actor.to_string(), "action": action, "target_id": target.map(|t| t.to_string()),
         "inverse": inverse, "reverted": reverted, "at": at})).collect::<Vec<_>>())))
 }
+
+/// The Revert Center lists at most this many entries, and one revert takes no more.
+const REVERT_MAX: i64 = 200;
 
 #[derive(Deserialize)]
 struct RevertBody {
@@ -2087,6 +2091,9 @@ async fn revert(
     Json(b): Json<RevertBody>,
 ) -> Res {
     let level = require(&st, &s, guild, Level::Admin, true).await?;
+    if b.ids.len() as i64 > REVERT_MAX {
+        return Err(ApiError::BadRequest(format!("Pick at most {REVERT_MAX} entries at once.")));
+    }
     crate::sections::not_protecting(&st, guild).await?;
     // Newest first so later changes are undone before the ones they depend on.
     let rows: Vec<(i64, i64, Value, Option<i32>)> = sqlx::query_as(

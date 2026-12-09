@@ -159,7 +159,7 @@ async fn token_create(State(st): State<AppState>, s: Sess, Json(b): Json<NewToke
 
 /// Revoking also closes the changes this token proposed that still wait for a code.
 async fn token_revoke(State(st): State<AppState>, s: Sess, Path(id): Path<i64>) -> Res {
-    owner(&st, &s, true).await?;
+    owner(&st, &s, false).await?;
     let mut tx = st.db.begin().await?;
     let done = sqlx::query(
         "update mcp_tokens set revoked_at = now() where id = $1 and revoked_at is null",
@@ -1326,15 +1326,10 @@ mod tests {
         let id = call("/api/mcp/propose", &tok, an).await.1["id"]
             .as_i64()
             .unwrap();
+        // It only takes power away, so it needs no 2FA step.
         let revoke = format!("/api/mcp-tokens/{tok_id}/revoke");
         assert_eq!(
-            send(revoke.clone(), None, Some(sess(owner, false)), json!({}))
-                .await
-                .0,
-            403
-        );
-        assert_eq!(
-            send(revoke, None, Some(sess(owner, true)), json!({}))
+            send(revoke, None, Some(sess(owner, false)), json!({}))
                 .await
                 .0,
             200

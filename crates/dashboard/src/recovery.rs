@@ -126,6 +126,10 @@ pub(crate) use brim_core::push::live::{busy, live_image, no_backup_now};
 
 async fn preview(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i64, i64)>) -> Res {
     require(&st, &s, guild, Level::Editor, false).await?;
+    // Each preview reads the roles and channels from Discord, on the bot's shared limit.
+    if !brim_core::ratelimit::take(&st.rate, &format!("preview:{guild}"), 5.0, 0.2) {
+        return Err(ApiError::TooMany("Too many previews. Wait a few seconds and try again.".into()));
+    }
     let image = owned_image(&st, guild, id).await?;
     let (_, config) = store::current(&st.db, guild).await?;
     let (roles, channels) = (
