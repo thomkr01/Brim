@@ -1315,10 +1315,9 @@ pub async fn run(
                 let mut clean = crate::modview::sanitized(&name);
                 // One name for both writers: with auto-dehoist on, the clean name is also
                 // dehoisted, so the member update that follows does not rename again.
-                if app.cfg(gid.get()).await?.misc.auto_dehoist {
+                let dehoist = app.cfg(gid.get()).await?.misc.auto_dehoist;
+                if dehoist {
                     clean = crate::modview::dehoisted(&clean).unwrap_or(clean);
-                    let key = (gid.get(), user);
-                    app.dehoisted.lock().unwrap().insert(key, clean.clone());
                 }
                 if clean == name {
                     return plain(format!("<@{user}> already has a clean name"));
@@ -1328,6 +1327,10 @@ pub async fn run(
                     .nick(Some(&clean))
                     .reason(&audit)
                     .await?;
+                if dehoist {
+                    let key = (gid.get(), user);
+                    app.dehoisted.lock().unwrap().insert(key, clean.clone());
+                }
                 let note = format!("`{name}` -> `{clean}`");
                 let text = format!("Renamed <@{user}> to `{clean}`");
                 ("sanitize", user, None, Some(note), text)

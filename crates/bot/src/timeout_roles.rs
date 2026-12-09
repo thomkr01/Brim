@@ -81,16 +81,24 @@ pub(crate) async fn hold(
     joined: Option<i64>,
     until: i64,
 ) -> Result<()> {
-    let mut all: Vec<u64> = roles.to_vec();
+    // One writer at a time for this member: member events run in their own tasks.
+    let mut tx = app.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('restore_main_roles:' || $1::text || ':' || $2::text, 0))")
+        .bind(g)
+        .bind(user as i64)
+        .execute(&mut *tx)
+        .await?;
     let earlier: Vec<Value> = sqlx::query_scalar(
         "SELECT payload FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2 AND payload->>'user' = $3",
     )
     .bind(g)
     .bind(KIND)
     .bind(user.to_string())
-    .fetch_all(&app.pool)
+    .fetch_all(&mut *tx)
     .await?;
-    for p in &earlier {
+    let mut all: Vec<u64> = roles.to_vec();
+    // Only this membership: `restore` skips the job of an earlier one anyway.
+    for p in earlier.iter().filter(|p| p["joined_at"].as_i64() == joined) {
         all.extend(
             p["roles"]
                 .as_array()
@@ -102,9 +110,9 @@ pub(crate) async fn hold(
     all.sort_unstable();
     all.dedup();
     let job = json!({"user": user, "roles": all, "joined_at": joined});
-    // The new job first, then the older ones go: a restart between them loses nothing.
-    let id = jobs::enqueue(&app.pool, g, KIND, job, until).await?;
-    jobs::cancel_user(&app.pool, g, &[KIND], user, Some(id)).await?;
+    let id = jobs::enqueue(&mut *tx, g, KIND, job, until).await?;
+    jobs::cancel_user(&mut *tx, g, &[KIND], user, Some(id)).await?;
+    tx.commit().await?;
     Ok(())
 }
 

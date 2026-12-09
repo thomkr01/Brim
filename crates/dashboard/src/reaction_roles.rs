@@ -608,6 +608,10 @@ pub(crate) async fn fix(st: &AppState, s: &Sess, guild: i64, config: &Value, set
             if !store::dropped(&st.db, guild).await?.contains(&n) {
                 return Err(bad("this is not a left-over reaction role"));
             }
+            // Brim knows only the members its menus gave the role to (since migration 4215).
+            if store::given_to(&st.db, guild, n, 1).await?.is_empty() {
+                return Err(bad("Brim has no record of who got this role from a menu, so it took it from nobody. Press Keep, or take the role off in Discord."));
+            }
             brim_core::jobs::enqueue(&st.db, guild, "rr_strip", json!({"role": n}), now()).await?;
             "queued taking a left-over reaction role from its members"
         }

@@ -822,7 +822,23 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
             .chars()
             .take(store::CODE_LEN.1)
             .collect();
-        let text = match enter(app, i, id.parse().unwrap_or(0), Some(&typed)).await {
+        let id: i64 = id.parse().unwrap_or(0);
+        // The form comes from the giveaway's own Enter button, or its series button.
+        let guild = i.guild_id.map_or(0, |g| g.get() as i64);
+        let plan: Option<i64> =
+            sqlx::query_scalar("SELECT plan_id FROM giveaways WHERE id = $1 AND guild_id = $2")
+                .bind(id)
+                .bind(guild)
+                .fetch_optional(&app.pool)
+                .await?
+                .flatten();
+        let from_button = crate::reply::on_message(i, &format!("{ENTER}{id}"))
+            || plan.is_some_and(|p| crate::reply::on_message(i, &format!("{PLAN}{p}")));
+        let text = match from_button {
+            false => Ok(Answer::Text("This button is no longer in use.".into())),
+            true => enter(app, i, id, Some(&typed)).await,
+        };
+        let text = match text {
             Ok(Answer::Text(t) | Answer::Refused(t) | Answer::Again(t, _)) => t,
             Ok(Answer::AskCode(_)) => "Something went wrong. Try again in a moment.".into(),
             Err(e) => {

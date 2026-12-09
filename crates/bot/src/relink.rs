@@ -133,19 +133,23 @@ async fn given_roles(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) -
                 .execute(&app.pool)
                 .await?;
         }
+        // Each move alone: one failed move must not keep the others from running.
         for q in [
             "UPDATE quarantines SET saved_roles = array_replace(saved_roles, $2, $3) WHERE guild_id = $1",
             "UPDATE rr_held_roles SET roles = array_replace(roles, $2, $3) WHERE guild_id = $1",
-            "UPDATE rr_picks SET role_id = $3 WHERE guild_id = $1 AND role_id = $2",
-            "UPDATE rr_made_roles SET role_id = $3 WHERE guild_id = $1 AND role_id = $2",
-            "UPDATE rr_dropped_roles SET role_id = $3 WHERE guild_id = $1 AND role_id = $2",
+            "WITH o AS (DELETE FROM rr_picks WHERE guild_id = $1 AND role_id = $2 RETURNING *)
+             INSERT INTO rr_picks SELECT post_id, guild_id, user_id, $3 FROM o ON CONFLICT DO NOTHING",
+            "WITH o AS (DELETE FROM rr_given WHERE guild_id = $1 AND role_id = $2 RETURNING *)
+             INSERT INTO rr_given SELECT guild_id, $3, user_id FROM o ON CONFLICT DO NOTHING",
+            "WITH o AS (DELETE FROM rr_made_roles WHERE guild_id = $1 AND role_id = $2 RETURNING *)
+             INSERT INTO rr_made_roles SELECT guild_id, $3 FROM o ON CONFLICT DO NOTHING",
+            "WITH o AS (DELETE FROM rr_dropped_roles WHERE guild_id = $1 AND role_id = $2 RETURNING *)
+             INSERT INTO rr_dropped_roles SELECT guild_id, $3 FROM o ON CONFLICT DO NOTHING",
         ] {
-            sqlx::query(q)
-                .bind(g)
-                .bind(o)
-                .bind(n)
-                .execute(&app.pool)
-                .await?;
+            let r = sqlx::query(q).bind(g).bind(o).bind(n).execute(&app.pool).await;
+            if let Err(e) = r {
+                tracing::warn!(?e, %gid, "moving a given role to its recreated role failed");
+            }
         }
     }
     Ok(())

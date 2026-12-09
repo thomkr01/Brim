@@ -87,17 +87,44 @@ pub(crate) async fn allowed(
 }
 
 /// Roles that a channel overwrite gives a dangerous permission (Manage Channel, Mention Everyone,
-/// ...). The channel list is read at most once a minute for each server.
+/// ...), judged on the overwrites as before a lock (a lock takes Mention Everyone off and gives it
+/// back at the unlock). Read at most once a minute for each server, and never kept while a lock
+/// is on. A failed read uses the last set read, so a busy Discord does not stop verification.
 async fn overwrite_danger(app: &App, gid: Id<GuildMarker>) -> Result<HashSet<u64>> {
     type Seen = (Instant, HashSet<u64>);
     static SEEN: LazyLock<Mutex<HashMap<u64, Seen>>> = LazyLock::new(Default::default);
+    let locked = !crate::lockdown::active_locks(app, gid.get())
+        .await?
+        .is_empty();
     if let Some((at, set)) = SEEN.lock().unwrap().get(&gid.get()) {
-        if at.elapsed() < Duration::from_secs(60) {
+        if !locked && at.elapsed() < Duration::from_secs(60) {
             return Ok(set.clone());
         }
     }
+    let read = async {
+        let mut channels = app.http.guild_channels(gid).await?.models().await?;
+        crate::lockdown::unlocked_channels(app, gid, &mut channels).await?;
+        anyhow::Ok(channels)
+    };
+    let channels = match read.await {
+        Ok(c) => c,
+        Err(e) => {
+            let last = SEEN.lock().unwrap().get(&gid.get()).map(|s| s.1.clone());
+            return match last {
+                Some(set) => {
+                    tracing::warn!(
+                        ?e,
+                        guild = gid.get(),
+                        "channel read failed, using the last one"
+                    );
+                    Ok(set)
+                }
+                None => Err(e),
+            };
+        }
+    };
     let mut set = HashSet::new();
-    for c in app.http.guild_channels(gid).await?.models().await? {
+    for c in channels {
         for o in c.permission_overwrites.iter().flatten() {
             if o.kind
                 == twilight_model::channel::permission_overwrite::PermissionOverwriteType::Role
@@ -108,10 +135,11 @@ async fn overwrite_danger(app: &App, gid: Id<GuildMarker>) -> Result<HashSet<u64
         }
     }
     let mut seen = SEEN.lock().unwrap();
-    // One entry per server that gave a role in the last minute; old ones go first.
+    // One entry per server that gave a role lately; old ones go first.
     if seen.len() > 10_000 {
         seen.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(60));
     }
+    // Kept also while locked, but only as the fallback of a failed read (see above).
     seen.insert(gid.get(), (Instant::now(), set.clone()));
     Ok(set)
 }
