@@ -266,8 +266,7 @@ pub async fn prefix(
     if crate::commands::ignored(app, m, gid, &rest).await? {
         return pass(rest);
     }
-    let owner = app.guild_info(gid).await?.owner;
-    let level = app.level(gid, owner, m.author.id).await?;
+    let level = app.cached_level(gid, m.author.id, None).await?;
     // A member without a permit gets no answer: nothing to learn and nothing to spam with.
     let quiet = level == Level::None;
     for (name, c) in own
@@ -340,8 +339,7 @@ pub async fn slash(app: &App, i: &Interaction, data: &CommandData) -> Result<Opt
     // `/cases modify` is `cases modify`, `/info server` is `info -server`.
     let sub = data.options.first().map(|o| o.name.as_str());
     let has = |w: &str| sub.is_some_and(|s| s == w.trim_start_matches('-'));
-    let owner = app.guild_info(gid).await?.owner;
-    let level = app.level(gid, owner, user).await?;
+    let level = app.cached_level(gid, user, None).await?;
     for name in [Some(name), also(name, has)].into_iter().flatten() {
         let Some(c) = cmdcfg::of(&cfg.commands, name) else {
             continue;

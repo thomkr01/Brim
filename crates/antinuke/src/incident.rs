@@ -101,6 +101,12 @@ impl PanicTracker {
 
     /// Call on every quarantine verdict. True means start panic mode (resets the guild).
     pub fn record(&mut self, guild: u64, executor: u64, now: Instant) -> bool {
+        // Servers with no hit left in the window go, so the map holds only servers under attack.
+        if self.hits.len() > 10_000 {
+            let window = self.window;
+            self.hits
+                .retain(|_, q| q.back().is_some_and(|(t, _)| now.duration_since(*t) < window));
+        }
         let q = self.hits.entry(guild).or_default();
         q.retain(|(t, _)| now.duration_since(*t) < self.window);
         q.push_back((now, executor));
