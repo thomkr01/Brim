@@ -65,7 +65,7 @@ pub async fn enqueue_once<'e>(
 /// Jobs that fail this many times are dropped by the scheduler.
 pub const MAX_ATTEMPTS: i32 = 5;
 /// Kinds that can run for minutes; a separate worker takes them so they never delay unbans or unlocks.
-pub const HEAVY: [&str; 18] = [
+pub const HEAVY: [&str; 19] = [
     // Review posts, roles and tickets of form responses: Discord's rate limits slow them, so they
     // have their own worker and never hold back unbans or unlocks.
     "form_response",
@@ -88,6 +88,8 @@ pub const HEAVY: [&str; 18] = [
     "verify_sweep",
     // The first verification grant, and roles added later: pages every member.
     "verify_grant_all",
+    // Joins while Brim was offline: pages every member once after a start.
+    "missed_joins",
     // Lockdown: disconnects everyone in temporary voice channels, a few at a time.
     "temp_voice_disconnect",
     // A Channel Setup push: one per server, it waits as long as Discord asks.

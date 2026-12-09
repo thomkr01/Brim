@@ -58,7 +58,7 @@ pub(crate) async fn forget_jobs(
 /// Staff role off and the permit sync take access away, so they never wait.
 const WAIT_FOR_PROTECTION: [&str; 3] = ["form_channel", "restore_main_roles", "giveaway_repost"];
 
-async fn dispatch(app: &App, job: &Job) -> Result<()> {
+async fn dispatch(app: &Arc<App>, job: &Job) -> Result<()> {
     // The dashboard's Raider List decisions name no server: the job fans out to each one.
     if job.guild_id == 0 && job.kind == crate::datareq::KIND {
         return crate::datareq::run_job(app, &job.payload).await;
@@ -84,6 +84,10 @@ async fn dispatch(app: &App, job: &Job) -> Result<()> {
     {
         jobs::retry(&app.pool, job.id, 60, false).await?;
         return Err(crate::channel_push::Held.into());
+    }
+    // Runs every join step, which needs the shared app.
+    if job.kind == crate::joingate::MISSED_JOINS {
+        return Box::pin(crate::joingate::missed_joins(app, gid, job)).await;
     }
     // The kinds are split over boxed functions: in a debug build one frame holds the locals of
     // every arm of its match, and a worker thread (2 MB in a test) polls it.

@@ -35,7 +35,14 @@ use crate::{
 
 use crate::automod::{now_ms, warn_actions};
 
-pub async fn on_join(app: &std::sync::Arc<App>, m: &MemberAdd, spammer: bool) -> Result<()> {
+/// A member joined. `at`: the join time of a join Brim missed while it was offline ([`missed_joins`]),
+/// so the raid count and the account age read the time the join happened; None for a live join.
+pub async fn on_join(
+    app: &std::sync::Arc<App>,
+    m: &MemberAdd,
+    spammer: bool,
+    at: Option<i64>,
+) -> Result<()> {
     // First, so every early return drops it.
     let invite = crate::invites::take_result(app, m.guild_id.get(), m.user.id.get());
     if spammer {
@@ -49,7 +56,7 @@ pub async fn on_join(app: &std::sync::Arc<App>, m: &MemberAdd, spammer: bool) ->
         });
     }
     let (gid, user) = (m.guild_id, &m.member.user);
-    let now = now_ms();
+    let now = at.unwrap_or_else(now_ms);
     // First, before the settings read, so a failed read or join gate step cannot let a
     // quarantined member back in. A failed check counts as quarantined, so sticky roles never
     // gives roles to a held member. `held`: still in the server but quarantined; `gone`: kicked or
@@ -275,6 +282,79 @@ pub async fn on_join(app: &std::sync::Arc<App>, m: &MemberAdd, spammer: bool) ->
         crate::dehoist::on_join(app, gid, &m.member).await;
     }
     restored
+}
+
+/// The heavy job that checks the joins Brim missed while it was offline (B9).
+pub(crate) const MISSED_JOINS: &str = "missed_joins";
+
+/// Queues [`MISSED_JOINS`] at the first GuildCreate of this process: members who joined between
+/// the last minute Brim was seen up and this start got no `MemberAdd`.
+pub(crate) async fn queue_missed_joins(app: &App, gid: Id<GuildMarker>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    static DONE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<u64>>> =
+        std::sync::LazyLock::new(Default::default);
+    let since = crate::metrics::LAST_UP.load(Relaxed);
+    let until = crate::metrics::STARTED.load(Relaxed) as i64;
+    if since <= 0 || until <= since || !DONE.lock().unwrap().insert(gid.get()) {
+        return;
+    }
+    let job = serde_json::json!({ "since": since, "until": until });
+    if let Err(e) = jobs::enqueue(&app.pool, gid.get() as i64, MISSED_JOINS, job, now_secs()).await {
+        tracing::warn!(?e, "queueing the check of joins while Brim was offline failed");
+    }
+}
+
+/// Runs every join step for the members who joined while Brim was offline, oldest first, with
+/// their own join time: the Join Gate, the join lock, the raid count and verification. It reads
+/// the member list each try (its own rate limit bucket) and goes on after the last join done
+/// (`done`, ms). During a raid it waits: the raid's punishments go first. Members with a
+/// quarantine row are left to [`requarantine_missed`].
+pub(crate) async fn missed_joins(
+    app: &std::sync::Arc<App>,
+    gid: Id<GuildMarker>,
+    job: &jobs::Job,
+) -> Result<()> {
+    use anyhow::Context;
+    let p = &job.payload;
+    let since = p["since"].as_i64().context("job payload has no since")? * 1000;
+    let until = p["until"].as_i64().context("job payload has no until")? * 1000;
+    let done = p["done"].as_i64().unwrap_or(0);
+    let cfg = app.cfg(gid.get()).await?;
+    let raid = cfg.joinraid.as_ref().is_some_and(|r| r.enabled);
+    if !(cfg.joingate.enabled || raid || cfg.verification.enabled) {
+        return Ok(());
+    }
+    if crate::protecting::now(app, gid).await? == Some(brim_core::protect::Why::Raid) {
+        return crate::scheduler::Walk::of(job).wait(app).await;
+    }
+    let held: Vec<i64> = sqlx::query_scalar("SELECT user_id FROM quarantines WHERE guild_id = $1")
+        .bind(gid.get() as i64)
+        .fetch_all(&app.pool)
+        .await?;
+    let ms = |m: &twilight_model::guild::Member| m.joined_at.map_or(0, |t| t.as_micros() / 1000);
+    let mut missed = vec![];
+    let mut after = None;
+    loop {
+        let page = crate::permit_sync::members_page(app, gid, after).await?;
+        missed.extend(page.iter().filter(|m| {
+            let at = ms(m);
+            at > since.max(done) && at <= until && !held.contains(&(m.user.id.get() as i64))
+        }).cloned());
+        match page.last() {
+            Some(m) if page.len() == crate::permit_sync::MEMBER_PAGE => after = Some(m.user.id),
+            _ => break,
+        }
+    }
+    missed.sort_by_key(|m| ms(m));
+    for m in missed {
+        let at = ms(&m);
+        let add = MemberAdd { guild_id: gid, member: m };
+        if let Err(e) = Box::pin(on_join(app, &add, false, Some(at))).await {
+            tracing::warn!(?e, "checking a join while Brim was offline failed");
+        }
+        jobs::save_place(&app.pool, job.id, serde_json::json!({ "done": at })).await?;
+    }
+    Ok(())
 }
 
 /// A quarantined member who rejoined while the bot was down got no `MemberAdd`. At

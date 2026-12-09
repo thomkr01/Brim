@@ -346,7 +346,7 @@ async fn join(t: &T, i: u64, u: u64) {
     }))
     .unwrap();
     // Boxed: the join future is large and a test thread has 2 MB.
-    Box::pin(crate::joingate::on_join(&t.app, &m, false))
+    Box::pin(crate::joingate::on_join(&t.app, &m, false, None))
         .await
         .unwrap();
 }

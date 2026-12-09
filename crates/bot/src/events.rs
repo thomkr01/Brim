@@ -1331,7 +1331,7 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             crate::permit_sync::forget_left(m.guild_id, m.user.id);
             // The Join Gate and raid detection first: in a raid every call and write before them
             // delays the lock and the punishments. The rest runs after, also when it fails.
-            let gate = crate::joingate::on_join(app, m, extra.spammer).await;
+            let gate = crate::joingate::on_join(app, m, extra.spammer, None).await;
             let gid = m.guild_id.get() as i64;
             if let Err(e) = brim_core::stats::member_moved(&app.pool, gid, true).await {
                 tracing::warn!(?e, "counting a member join failed");

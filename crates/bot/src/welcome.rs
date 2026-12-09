@@ -680,6 +680,7 @@ pub async fn on_guild_create(app: &App, ev: &GuildCreate) -> Result<()> {
             "quarantining members who rejoined while the bot was down failed"
         );
     }
+    crate::joingate::queue_missed_joins(app, g.id).await;
     if let Err(e) = crate::protected::lock_all(app, g.id, &g.channels).await {
         tracing::warn!(?e, "locking the log channels failed");
     }
