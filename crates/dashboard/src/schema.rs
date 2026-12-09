@@ -40,6 +40,17 @@ fn f(path: &str, kind: &str) -> Value {
     json!({"path": path, "label": path.replace(['.', '_'], " "), "kind": kind})
 }
 
+/// The switches of "Restore after a nuke" on the Backups page, with their names. The Overview
+/// row and its Fix read the same list.
+pub(crate) const RESTORE: &[(&str, &str)] = &[
+    ("restore", "Restore after a nuke"),
+    ("restore_roles", "Restore deleted roles"),
+    ("delete_roles", "Delete created roles"),
+    ("restore_channels", "Restore deleted channels"),
+    ("delete_channels", "Delete created channels"),
+    ("delete_webhooks", "Delete created webhooks"),
+];
+
 /// `f` placed in a named card instead of the one its path prefix would give.
 fn fg(group: &str, path: &str, kind: &str) -> Value {
     let mut v = f(path, kind);
@@ -1283,14 +1294,7 @@ pub fn schema() -> Vec<Value> {
         dv(f("max_images", "int"), 10),
         dv(f("interval_hours", "int"), 3),
     ];
-    for (path, title) in [
-        ("restore", "Restore after a nuke"),
-        ("restore_roles", "Restore deleted roles"),
-        ("delete_roles", "Delete created roles"),
-        ("restore_channels", "Restore deleted channels"),
-        ("delete_channels", "Delete created channels"),
-        ("delete_webhooks", "Delete created webhooks"),
-    ] {
+    for &(path, title) in RESTORE {
         backups.push(ti(dv(fg("Restore", path, "bool"), true), title));
     }
     let mut whitelist = vec![];

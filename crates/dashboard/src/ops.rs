@@ -1843,15 +1843,8 @@ async fn setup_fix(
                 return Err(ApiError::Forbidden("you cannot change the backups"));
             }
             let off = crate::overview_on::restore_off(&config);
-            for k in [
-                "restore",
-                "restore_roles",
-                "restore_channels",
-                "delete_roles",
-                "delete_channels",
-                "delete_webhooks",
-            ] {
-                config["backups"][k] = json!(true);
+            for (k, _) in crate::schema::RESTORE {
+                config["backups"][*k] = json!(true);
             }
             crate::api::validate("backups", &config["backups"], &c["backups"])?;
             let what = format!(
@@ -3092,6 +3085,7 @@ mod tests {
                 channel_id: None,
                 setting: k["setting"].as_str().map(String::from),
                 move_under_bot: false,
+                run: None,
             })
         };
         let _ = fix(State(st.clone()), s.clone(), Path(g), keep(&line["keep"]))

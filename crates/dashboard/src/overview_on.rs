@@ -11,15 +11,7 @@ pub(crate) const BACKUP_NOW: &str = "backup_now";
 /// Queues the permit sync, which moves the permit role holders to user ids first.
 pub(crate) const PERMITS_MOVE: &str = "permits_move";
 
-/// The switches of "Restore after a nuke", with their names.
-const RESTORE: &[(&str, &str)] = &[
-    ("restore", "Restore after a nuke"),
-    ("restore_roles", "Restore deleted roles"),
-    ("restore_channels", "Restore deleted channels"),
-    ("delete_roles", "Delete created roles"),
-    ("delete_channels", "Delete created channels"),
-    ("delete_webhooks", "Delete created webhooks"),
-];
+use crate::schema::RESTORE;
 
 fn check(
     id: &str,
