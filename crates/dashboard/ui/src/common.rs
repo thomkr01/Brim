@@ -2219,3 +2219,8 @@ mod pose_tests {
         );
     }
 }
+
+/// A number with its word, singular for 1: "1 change", "2 changes".
+pub fn count(n: u64, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}

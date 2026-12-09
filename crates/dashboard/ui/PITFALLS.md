@@ -770,3 +770,6 @@ The one-click setups (Auto Setup, log setup, golden channel, tickets, ticket pan
 
 **A labelled field ran off the right edge on a phone.**
 `.field` is an inline flex row of a label and an input; an input keeps its own minimum width, so on a narrow screen the row grew past the card and the box was cut off (Secure my account). *Avoid:* `.field` stays inside its parent (`max-width:100%`) and its input may shrink (`min-width:0`).
+
+**A count read "1 dashboard sessions".**
+The Secure my account result put each number before a fixed plural word. *Avoid:* a number with its word goes through `common::count` (singular for 1); the Channel Setup push bar uses it too.
