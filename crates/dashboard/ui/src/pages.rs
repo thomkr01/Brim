@@ -1199,7 +1199,7 @@ pub fn Revert(guild: String) -> impl IntoView {
         <Show when=move || can_include.get() && !held.get().is_empty()>
             <button class="ghost" disabled=move || busy.get() || busy_owners.get() on:click=include>{busy_label(move || busy_owners.get(), "Also revert the Owner / Extra Owner / TA actions")}</button>
         </Show>
-        <pre>{move || report.get()}</pre>
+        {move || report.get().lines().map(|l| view! { <p class="info">{l.to_string()}</p> }).collect_view()}
     }
 }
 
