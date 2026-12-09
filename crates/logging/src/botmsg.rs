@@ -5560,6 +5560,12 @@ fn confirm_and_button_replies(out: &mut Vec<Def>) {
             &[],
             "This info is not shown on this server.",
         ),
+        (
+            "command.quarantined",
+            "Command: member is quarantined",
+            &[],
+            "You are quarantined in this server, so only /help works here.",
+        ),
     ];
     for (k, name, vars, text) in confirm {
         out.push(say(

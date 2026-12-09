@@ -554,6 +554,12 @@ async fn run(
     let (Some(gid), Some(actor_id)) = (i.guild_id, i.author_id()) else {
         return Ok("Server only".into());
     };
+    // A quarantined member may use /help only (owner decision 2026-12-09); /mydata above stays,
+    // as a data request is the member's right.
+    if data.name != "help" && crate::commands::quarantined(app, gid, actor_id).await? {
+        let said = reply::say(app, gid, "reply.command.quarantined", &[]).await;
+        return Ok(unframed(said, out, frame));
+    }
     if let Some(words) = crate::general::slash_words(&data.name, &data.options) {
         let (text, embeds, row) =
             crate::general::slash(app, gid, actor_id, i.channel.as_ref().map(|c| c.id), words)
