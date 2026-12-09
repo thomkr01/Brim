@@ -301,10 +301,9 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
             </div>
             <div class="card">
                 <h2>"Post it"</h2>
-                <div class="row"><label>"Channel"</label>
+                <div class="row"><label>"Channel"<crate::common::Tip text="Posting again puts a new message and takes the old one down. Saving changes the post in place." /></label>
                     <ListPick items=Signal::derive(move || items(&dc.get(), "channels")) get=Signal::derive(move || channel.get())
                         set=Callback::new(move |c: String| channel.set(c)) none="pick a channel" label="channel" /></div>
-                <p class="muted small hint">"Posting again puts a new message and takes the old one down. Saving changes the post in place."</p>
                 <div class="row"><span class="sp"></span>
                     <button class="ghost" disabled=move || busy.get() || menus().is_empty() on:click=move |_| save(false)>"Save"</button>
                     <button disabled=move || busy.get() || menus().is_empty() || channel.get().is_empty() on:click=move |_| save(true)>"Save and post"</button></div>

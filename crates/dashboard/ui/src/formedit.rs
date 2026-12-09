@@ -323,12 +323,11 @@ fn Review(
                 <button class="chip" class:on=move || is("form") on:click=move |_| set_kind("form")>"Only collect"</button>
             </div>
             <p class="muted small hint">{move || if is("application") { "Staff read each response and accept or deny it." } else { "Brim only collects the answers. Staff read them on the Responses tab." }}</p>
-            <div class="row"><label>"Review channel"</label>
+            <div class="row"><label>"Review channel"<crate::common::Tip text="Staff always read responses here on the dashboard. Pick a channel to show them there too." /></label>
                 <ListPick items=Signal::derive(move || items(&dc.get(), "channels"))
                     get=Signal::derive(move || d.with(|v| s(&v["body"]["review_channel"])))
                     set=Callback::new(move |x: String| d.update(|v| v["body"]["review_channel"] = if x.is_empty() { Value::Null } else { json!(x) }))
                     none="no review channel" label="review channel" /></div>
-            <p class="muted small hint">"Staff always read responses here on the dashboard. Pick a channel to show them there too."</p>
         </div>
     }
 }
@@ -454,15 +453,13 @@ fn Advanced(
                 <input id="fm-age" type="number" min="0" prop:value=move || d.with(|v| v["req"]["min_age_days"].as_u64().unwrap_or(0).to_string()) on:change=days("min_age_days") /></div>
             <div class="row"><label for="fm-time">"Time in the server (hours)"</label>
                 <input id="fm-time" type="number" min="0" prop:value=move || d.with(|v| v["req"]["min_member_hours"].as_u64().unwrap_or(0).to_string()) on:change=days("min_member_hours") /></div>
-            <div class="row"><label for="fm-raid">"Block raid joiners"</label>
+            <div class="row"><label for="fm-raid">"Block raid joiners"<crate::common::Tip text="Quarantined or timed out members cannot answer any form." /></label>
                 <input id="fm-raid" type="checkbox" class="sw" role="switch" prop:checked=on("req", "block_raid_joiners") on:change=flag("req", "block_raid_joiners") /></div>
-            <p class="muted small hint">"Quarantined or timed out members cannot answer any form."</p>
         </div>
         <div class="card">
             <h2>"Answering"</h2>
-            <div class="row"><label for="fm-edit">"Members can change their answer"</label>
+            <div class="row"><label for="fm-edit">"Members can change their answer"<crate::common::Tip text="Until staff decide on it." /></label>
                 <input id="fm-edit" type="checkbox" class="sw" role="switch" prop:checked=on("body", "edit") on:change=flag("body", "edit") /></div>
-            <p class="muted small hint">"Until staff decide on it."</p>
             <div class="row"><label for="fm-several">"Members can answer more than once"</label>
                 <input id="fm-several" type="checkbox" class="sw" role="switch" prop:checked=on("body", "several") on:change=flag("body", "several") /></div>
             <div class="row"><label for="fm-cool">"Wait between answers"</label>
@@ -479,10 +476,9 @@ fn Advanced(
             <div class="row"><label for="fm-open">"Opens at"</label>
                 <input id="fm-open" type="datetime-local" prop:value=move || d.with(|v| local_of(&v["opens_at"]))
                     on:change=move |e| { let t = iso_of(&event_target_value(&e)); d.update(|v| v["opens_at"] = t) } /></div>
-            <div class="row"><label for="fm-close">"Closes at"</label>
+            <div class="row"><label for="fm-close">"Closes at"<crate::common::Tip text="Leave empty for no time. At most one year ahead." /></label>
                 <input id="fm-close" type="datetime-local" prop:value=move || d.with(|v| local_of(&v["closes_at"]))
                     on:change=move |e| { let t = iso_of(&event_target_value(&e)); d.update(|v| v["closes_at"] = t) } /></div>
-            <p class="muted small hint">"Leave empty for no time. At most one year ahead."</p>
             <div class="row"><label for="fm-anon">"Anonymous"</label>
                 <input id="fm-anon" type="checkbox" class="sw" role="switch" prop:checked=on("body", "anonymous")
                     disabled=move || !collects() || !ready() on:change=flag("body", "anonymous") /></div>
@@ -782,9 +778,8 @@ fn QRow(
                                 on:change=move |e| { let n = num(&e); set(&|q| q["max"] = n.clone()) } /></div>
                         <div class="row"><button class="ghost" aria-expanded=move || chk.get().to_string() on:click=move |_| chk.update(|c| *c = !*c)>"Answer check"</button></div>
                         <Grow when=chk>
-                            <div class="row"><label>"Pattern"</label>
+                            <div class="row"><label>"Pattern"<crate::common::Tip text="The whole answer must match this regular expression." /></label>
                                 <input maxlength=lim("pattern", 300) placeholder="for example [0-9]+" prop:value=move || s(&q()["pattern"]) on:input=text("pattern") /></div>
-                            <p class="muted small hint">"The whole answer must match this regular expression."</p>
                         </Grow>
                     })}
                     {move || (kind() == "checkboxes" || is_picker(&kind())).then(|| view! {
