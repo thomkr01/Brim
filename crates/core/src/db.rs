@@ -474,7 +474,7 @@ mod tests {
             "CREATE TABLE bot_role_test (id INT)",
             "INSERT INTO erasure_log (tbl, key) VALUES ('purge_guild', '{}')",
             "DELETE FROM _sqlx_migrations WHERE version = 0",
-            "ALTER ROLE brim_dashboard PASSWORD 'x'",
+            "ALTER ROLE brim_bot SUPERUSER",
             "COPY scheduled_jobs TO PROGRAM 'true'",
             "UPDATE mcp_tokens SET revoked_at = NULL",
             "DELETE FROM mcp_logout",
