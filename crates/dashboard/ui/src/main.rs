@@ -579,9 +579,7 @@ fn History(guild: String) -> impl IntoView {
         </For></div>
         <Toast msg />
         <Fade when=Signal::derive(move || diff.get().is_some())>{move || diff_shown.get().map(|(v, cur, body)| {
-            let r = NodeRef::new();
-            focus_on_open(r);
-            view! { <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Diff vs current" on:keydown=move |e| dialog_keys(&e, || diff.set(None))><div class="card">
+            view! { <crate::common::Modal label="Diff vs current" close=Callback::new(move |_| { diff.set(None) })><div class="card">
                 <b>{format!("Diff of v{v} vs current")}</b>
                 {match body {
                     None => view! { <p><Working /></p> }.into_any(),
@@ -595,7 +593,7 @@ fn History(guild: String) -> impl IntoView {
                     Some(Err(e)) => view! { <p class="err">{e}</p> }.into_any(),
                 }}
                 <div class="row"><button class="ghost" on:click=move |_| diff.set(None)>"Close"</button></div>
-            </div></div> }
+            </div></crate::common::Modal> }
         })}</Fade>
         <layout::LayoutVersions guild=layout_guild />
         <h3>"AI reads (MCP)"</h3>

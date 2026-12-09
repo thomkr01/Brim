@@ -1308,8 +1308,6 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
     let dlg =
         Memo::new(move |prev: Option<&Option<bool>>| dialog.get().or(prev.copied().flatten()));
     let dialog_view = move |stopped: bool| {
-        let r = NodeRef::new();
-        focus_on_open(r);
         let (t, issues, n) = data.with_untracked(|v| {
             // A push is running: this press sends what is beyond it.
             let beyond = v["push"]["running"] == true;
@@ -1351,7 +1349,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 <div class="row end"><button class="ghost" on:click=move |_| dialog.set(None)>"Cancel"</button><button class="go" on:click=move |_| push()>"Push"</button></div>
             }.into_any()
         };
-        view! { <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label={ if stopped { "Push stopped" } else { "Push to Discord" } } on:keydown=move |e| dialog_keys(&e, move || dialog.set(None))><div class="card">{body}</div></div> }
+        view! { <crate::common::Modal label={{ if stopped { "Push stopped" } else { "Push to Discord" } }} close=Callback::new(move |_| { dialog.set(None) })><div class="card">{body}</div></crate::common::Modal> }
     };
 
     let shown_move =
@@ -1386,9 +1384,9 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 }.into_any()
             }
         };
-        view! { <div class="modal" role="dialog" aria-modal="true" aria-label="Permissions after the move" on:keydown=move |e| dialog_keys(&e, move || moving.set(None))><div class="card">
+        view! { <crate::common::Modal label="Permissions after the move" close=Callback::new(move |_| { moving.set(None) })><div class="card">
             <h2>"Permissions after the move"</h2><p class="muted">{name}</p>{body}
-        </div></div> }
+        </div></crate::common::Modal> }
     };
 
     view! {

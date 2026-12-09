@@ -2758,8 +2758,6 @@ fn channel_picker(
         RwSignal::new(false),
     );
     let url = StoredValue::new(url);
-    let r = NodeRef::new();
-    focus_on_open(r);
     let close = move || picking.set(false);
     let pick = move |id: String| {
         cur.update(|c| c["channel"] = json!(id));
@@ -2853,7 +2851,7 @@ fn channel_picker(
         )
     };
     view! {
-        <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Choose a channel" on:keydown=move |e| dialog_keys(&e, close)>
+        <crate::common::Modal label="Choose a channel" close=Callback::new(move |_| close())>
             <div class="card chpick">
                 <h2>{icon("channel_text")}"Choose a channel"</h2>
                 <input aria-label="search channels" placeholder="Search a name or paste an ID" prop:value=q on:input=move |e| q.set(event_target_value(&e)) />
@@ -2889,7 +2887,7 @@ fn channel_picker(
                 </Show>
                 <div class="acts"><button class="ghost" on:click=move |_| close()>"Close"</button></div>
             </div>
-        </div>
+        </crate::common::Modal>
     }
 }
 

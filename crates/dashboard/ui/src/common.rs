@@ -1230,6 +1230,19 @@ pub fn focus_on_open(r: NodeRef<leptos::html::Div>) {
     });
 }
 
+/// The one dialog frame: the dimmed page, `role="dialog"`, focus moves in when it opens, Escape closes it and Tab stays
+/// inside. The card goes inside.
+#[component]
+pub fn Modal(
+    #[prop(into)] label: Signal<String>,
+    #[prop(into)] close: Callback<()>,
+    children: Children,
+) -> impl IntoView {
+    let r = NodeRef::<leptos::html::Div>::new();
+    focus_on_open(r);
+    view! { <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label=move || label.get() on:keydown=move |e| dialog_keys(&e, move || close.run(()))>{children()}</div> }
+}
+
 /// The server's per-page access (`full`, `read` or `hidden`) and the bot commands the user lacks,
 /// for the last server opened. Only a hint: the API and the bot check every call.
 #[derive(Clone, Copy)]

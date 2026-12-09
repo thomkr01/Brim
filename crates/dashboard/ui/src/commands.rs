@@ -1,6 +1,6 @@
 //! Public Commands page: every bot command and message variable, as the bot published them at startup.
 use crate::common::{
-    api, busy_label, dialog_keys, focus_on_open, limit, room, run_change, step_up, Access,
+    api, busy_label, limit, room, run_change, step_up, Access,
     AddButton, Count, Head, Msg, Tip, Toast,
 };
 use leptos::{prelude::*, task::spawn_local};
@@ -497,8 +497,6 @@ pub fn Commands() -> impl IntoView {
     };
     let dialog = move || {
         open.get().map(|(name, safety, has_slash)| {
-        let r = NodeRef::<leptos::html::Div>::new();
-        focus_on_open(r);
         let pfx = data.with_untracked(|d| s(&d["prefix"]));
         let get = move |key: &'static str| draft.with(|d| val(d, key));
         let tog = move |key: &'static str, label: &'static str, help: String, locked: bool| view! {
@@ -509,7 +507,7 @@ pub fn Commands() -> impl IntoView {
         };
         let most = |key: &str, fallback: usize| limit(key).unwrap_or(fallback).to_string();
         let count = Signal::derive(move || strs(&get("aliases")).len());
-        view! { <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label=format!("Settings for {name}") on:keydown=move |e| dialog_keys(&e, move || open.set(None))>
+        view! { <crate::common::Modal label={format!("Settings for {name}")} close=Callback::new(move |_| { open.set(None) })>
             <div class="card cmdset">
                 <h2>"Settings for "<code>{format!("{pfx}{name}")}</code></h2>
                 <p class="muted">{format!("On {} only. The command's permit still decides who may use it.", server())}</p>
@@ -551,7 +549,7 @@ pub fn Commands() -> impl IntoView {
                     <button disabled=move || busy.get() on:click=save_one>{busy_label(move || busy.get(), "Save")}</button>
                 </div>
             </div>
-        </div> }
+        </crate::common::Modal> }
     })
     };
     view! {

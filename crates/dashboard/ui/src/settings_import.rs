@@ -174,8 +174,6 @@ pub fn ImportPanel(
         })}
         <p class="muted">{if only.get_value().is_none() { "A file holds the settings of every module, and saved messages when the switch is on. It leaves out buttons and menus, message rules, forms, panels, giveaway templates, feeds and reaction roles. An import keeps this server's own channels, roles and people." } else { "A file holds this page's settings only. An import keeps this server's own channels, roles and people." }}</p>
         <Fade when=Signal::derive(move || preview.get().is_some())>{move || shown.get().map(|p| {
-            let r = NodeRef::new();
-            focus_on_open(r);
             let changes = p["diff"].as_array().cloned().unwrap_or_default();
             let cleared = csv(&p["cleared"]);
             let fixed = p["fixed"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect::<Vec<_>>()).unwrap_or_default();
@@ -194,7 +192,7 @@ pub fn ImportPanel(
                         <input type="checkbox" class="sw" aria-label=m.1.clone() prop:checked=move || chosen.with(|c| c.contains(&n1)) on:change=move |e| switch(n2.clone(), event_target_checked(&e)) /></div> }
                 }</For>
             });
-            view! { <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Import settings" on:keydown=move |e| dialog_keys(&e, abort)><div class="card">
+            view! { <crate::common::Modal label="Import settings" close=Callback::new(move |_| abort())><div class="card">
                 <b>"Import settings"</b>
                 {list}
                 {if none_chosen { view! { <p class="muted">"Nothing is chosen."</p> }.into_any() } else if empty { view! { <p class="muted">"This file changes nothing on this server."</p> }.into_any() } else { view! { <p>{if changes.len() == 1 { "1 change:".to_string() } else { format!("{} changes:", changes.len()) }}</p><pre>{lines}</pre> }.into_any() }}
@@ -203,7 +201,7 @@ pub fn ImportPanel(
                 {(!fixed.is_empty()).then(|| view! { <p class="info">"These values are not allowed, so they are set to their default:"</p>{fixed.into_iter().map(|l| view! { <p class="wrapline">{l}</p> }).collect_view()} })}
                 {(!cleared.is_empty()).then(|| view! { <p class="info">{format!("Ids from the other server are cleared where this server has no value to keep; set these after the import: {cleared}")}</p> })}
                 <div class="row"><button class="ghost" on:click=move |_| abort()>"Cancel"</button><button disabled=move || empty || wait.get() on:click=apply>"Import"</button></div>
-            </div></div> }
+            </div></crate::common::Modal> }
         })}</Fade>
         <Toast msg />
     }
