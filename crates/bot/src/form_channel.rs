@@ -52,16 +52,20 @@ fn grant(
 }
 
 /// Members read, only staff (the Manage Forms permit) and Brim write. When the form names roles
-/// that may answer, only those roles and staff see the channel.
+/// that may answer, only those roles and staff see the channel. `members` are the roles the
+/// standard set lets in (main and bot roles) while verification gives a main role: with them
+/// @everyone cannot see the channel, as in every channel of the server.
 fn overwrites(
     gid: Id<GuildMarker>,
     bot: u64,
     staff: &[u64],
     only: &[u64],
     restricted: bool,
+    members: &[u64],
 ) -> Vec<PermissionOverwrite> {
     use PermissionOverwriteType::{Member, Role};
-    let everyone = if !restricted {
+    let shut = restricted || !members.is_empty();
+    let everyone = if !shut {
         grant(gid.get(), Role, READ, NO_WRITE)
     } else {
         grant(
@@ -71,7 +75,7 @@ fn overwrites(
             Permissions::VIEW_CHANNEL | NO_WRITE,
         )
     };
-    let mut v = vec![everyone, grant(bot, Member, WRITE, Permissions::empty())];
+    let mut v = vec![grant(bot, Member, WRITE, Permissions::empty())];
     // One overwrite for each id (staff win), and none for @everyone again.
     let mut seen = std::collections::HashSet::from([gid.get(), bot]);
     v.extend(
@@ -82,10 +86,39 @@ fn overwrites(
     );
     v.extend(
         only.iter()
+            .chain(members)
             .filter(|r| seen.insert(**r))
             .map(|r| grant(*r, Role, READ, NO_WRITE)),
     );
+    // @everyone goes last: a refused role write must not leave the channel hidden from all.
+    v.push(everyone);
     v
+}
+
+/// The roles the standard set lets into a channel open to members: the main roles and the bot
+/// roles, or none while the standard set may not run (`brim_core::shapes::gate`).
+async fn open_set(app: &App, gid: Id<GuildMarker>) -> Vec<u64> {
+    let Ok(cfg) = app.cfg(gid.get()).await else {
+        return vec![];
+    };
+    let Ok(info) = app.guild_info(gid).await else {
+        return vec![];
+    };
+    // A deleted main role lets nobody in: only live ones count.
+    let main: Vec<u64> = (cfg.lockdown.main_roles.iter())
+        .filter(|r| info.roles.contains_key(*r))
+        .map(|r| r.get())
+        .collect();
+    let given: Vec<u64> = cfg.verification.roles.iter().map(|r| r.get()).collect();
+    if brim_core::shapes::gate(cfg.verification.enabled, &main, &given).is_some() {
+        return vec![];
+    }
+    let bots: Vec<u64> = info.managed.iter().map(|r| r.get()).collect();
+    brim_core::shapes::open(gid.get(), &main, &bots)
+        .iter()
+        .filter(|o| o.target != gid.get())
+        .map(|o| o.target)
+        .collect()
 }
 
 fn id_of(v: &Value, key: &str) -> Option<Id<ChannelMarker>> {
@@ -138,7 +171,15 @@ async fn make(app: &App, gid: Id<GuildMarker>, f: &store::Form) -> Result<Id<Cha
     };
     let only = crate::tickets::live_roles(app, gid, only).await;
     // A form that names roles stays closed to everyone else, also when those roles are gone.
-    let ows = overwrites(gid, app.me.get(), &staff, &only, !who.required.is_empty());
+    let restricted = !who.required.is_empty();
+    // A form open to all follows the standard set, so members who have not verified see no
+    // channel (the Overview check leaves a form channel out, so nothing else would catch it).
+    let open = if restricted {
+        vec![]
+    } else {
+        open_set(app, gid).await
+    };
+    let ows = overwrites(gid, app.me.get(), &staff, &only, restricted, &open);
     let name = store::channel_name(&f.name);
     // The topic marks the channel as this form's own. A retry after a lost answer (or a Fix that
     // forgot the row) finds it again instead of making a second one.
@@ -480,5 +521,21 @@ mod tests {
         let f = row(&t, form).await;
         assert_eq!((f.channel_issue, f.channel_panel), (None, Some(1)));
         t.cleanup().await;
+    }
+
+    /// S25: a form open to all follows the standard set while verification gives a main role:
+    /// @everyone cannot see it, the main and bot roles read it, and @everyone is written last.
+    #[test]
+    fn an_open_form_channel_is_hidden_from_everyone_and_everyone_goes_last() {
+        let (g, me) = (Id::new(1), 7);
+        let ows = overwrites(g, me, &[30], &[], false, &[40, 41]);
+        let ids: Vec<u64> = ows.iter().map(|o| o.id.get()).collect();
+        assert_eq!(ids, [7, 30, 40, 41, 1]);
+        let everyone = ows.last().unwrap();
+        assert!(everyone.deny.contains(Permissions::VIEW_CHANNEL));
+        assert!(ows[2].allow.contains(READ) && ows[3].allow.contains(READ));
+        // Without the standard set (verification off) the form stays readable by everyone.
+        let open = overwrites(g, me, &[30], &[], false, &[]);
+        assert!(open.last().unwrap().allow.contains(READ));
     }
 }

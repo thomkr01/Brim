@@ -32,6 +32,7 @@ pub mod ratelimit;
 pub mod reaction_roles;
 pub mod roles;
 pub mod sections;
+pub mod shapes;
 pub mod stats;
 pub mod temp_voice;
 pub mod warn;

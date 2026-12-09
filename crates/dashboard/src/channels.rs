@@ -10,7 +10,7 @@ use crate::{
     store, ApiError, AppState,
 };
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -383,6 +383,10 @@ async fn get_draft(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) 
 #[serde(deny_unknown_fields)]
 struct PutBody {
     draft: Draft,
+    /// The draft as the page last read it from the server. With it the save is a merge: what the
+    /// page changed goes in, what another tab saved meanwhile stays.
+    #[serde(default)]
+    base: Option<Draft>,
 }
 
 /// Saves an edit. Allowed while a push waits or runs: it joins the waiting push or queues the
@@ -395,10 +399,15 @@ async fn put_draft(
 ) -> Res {
     // Access first, so someone without it learns nothing about the draft's shape.
     let level = require(&st, &s, guild, Level::Owner, false).await?;
-    let mut draft = serde_json::from_value::<PutBody>(b)
-        .map_err(|e| ApiError::BadRequest(format!("invalid draft: {e}")))?
-        .draft;
+    let body = serde_json::from_value::<PutBody>(b)
+        .map_err(|e| ApiError::BadRequest(format!("invalid draft: {e}")))?;
+    let (mut draft, base) = (body.draft, body.base);
     let w = world_edit(&st, guild).await?;
+    let mut tx = st.db.begin().await?;
+    let mut before = load_locked(&mut tx, guild).await?;
+    if let Some(base) = base {
+        draft = merged(&before, &base, &draft)?;
+    }
     prune(&mut draft, &w.channels);
     crate::roles::prune(&mut draft, &w.ctx.roles);
     hold_fixed(&mut draft, &w);
@@ -408,8 +417,6 @@ async fn put_draft(
             crate::roles::validate(&mut draft, &w.channels, &w.config, &w.rc(), section_title)
         })
         .map_err(|e| ApiError::BadRequest(e.replace("new-0: ", "")))?;
-    let mut tx = st.db.begin().await?;
-    let mut before = load_locked(&mut tx, guild).await?;
     prune(&mut before, &w.channels);
     draft.next = before.next;
     let old_icon = before
@@ -432,11 +439,6 @@ async fn put_draft(
             "this draft is older than the last push; reload the page",
         ));
     }
-    // What an owner already put in the draft may stay while someone else edits the rest.
-    let hidden = |d: &Draft| unstaffed(&desired(&w.channels, d, &w.ctx), &w.channels, &w.ctx);
-    if level < Level::Owner && !hidden(&draft).is_subset(&hidden(&before)) {
-        return Err(ApiError::Forbidden(unstaff_refusal(&w.ctx)));
-    }
     let version = save(&mut tx, guild, &draft, s.user_id).await?;
     let queued = push_queue::edited(&mut tx, guild, s.user_id, &draft).await?;
     tx.commit().await?;
@@ -446,13 +448,44 @@ async fn put_draft(
     reply(&st, guild, &w, &draft, level, &version).await
 }
 
+/// `mine` merged onto the stored draft `current`, both made from `base` (`push::merge`).
+fn merged(current: &Draft, base: &Draft, mine: &Draft) -> Result<Draft, ApiError> {
+    let as_value = |d: &Draft| serde_json::to_value(d).ok();
+    let (c, b, m) = (as_value(current), as_value(base), as_value(mine));
+    brim_core::push::merge::merge(c.as_ref(), b.as_ref(), m.as_ref())
+        .and_then(|v| serde_json::from_value(v).ok())
+        .ok_or(ApiError::Busy(
+            "the draft changed in another tab; reload the page",
+        ))
+}
+
 /// Discard: drops the changes a running push does not send, and cancels a waiting push. The
 /// running push is never touched.
-async fn discard(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+///
+/// The page names the version it showed (`?version=`): a draft another tab saved since is not
+/// dropped, the page reads it again first.
+async fn discard(
+    State(st): State<AppState>,
+    s: Sess,
+    Path(guild): Path<i64>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Res {
     let level = require(&st, &s, guild, Level::Owner, false).await?;
     let w = world_edit(&st, guild).await?;
     let mut tx = st.db.begin().await?;
     let next = load_locked(&mut tx, guild).await?.next;
+    if let Some(shown) = q.get("version") {
+        let now: Option<String> =
+            sqlx::query_scalar("SELECT updated_at::text FROM channel_drafts WHERE guild_id = $1")
+                .bind(guild)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if now.unwrap_or_default() != *shown {
+            return Err(ApiError::Busy(
+                "the draft changed in another tab; reload the page",
+            ));
+        }
+    }
     let q = push_queue::locked(&mut tx, guild).await?;
     let mut kept = q.sending.unwrap_or_default();
     kept.next = kept.next.max(next);
@@ -483,7 +516,7 @@ async fn push(
     Path(guild): Path<i64>,
     Json(b): Json<Value>,
 ) -> Result<Response, ApiError> {
-    let level = require(&st, &s, guild, Level::Owner, true).await?;
+    require(&st, &s, guild, Level::Owner, true).await?;
     let (w, l) = world_live(&st, guild).await?;
     let (draft, version) = load(&st, guild).await?;
     // Push queues exactly the draft the user reviewed.
@@ -493,15 +526,7 @@ async fn push(
         return Err(stale());
     }
     use brim_core::push::run::{check, Ready, Refused};
-    let ready = check(
-        &st.db,
-        &w,
-        &l,
-        draft.clone(),
-        level >= Level::Owner,
-        section_title,
-    )
-    .await?;
+    let ready = check(&st.db, &w, &l, draft.clone(), section_title).await?;
     let Ready { steps, .. } = match ready {
         Ok(r) => r,
         Err(Refused::Issues(issues)) => {
@@ -909,6 +934,7 @@ mod db_tests {
         assert_eq!(r["issues"], json!([]), "{r}");
 
         let new = json!({"draft": {"items": {"new-1": {"kind": 0, "name": "News Room"}, "300": {"name": "lobby"}}}});
+        let new_again = new.clone();
         let (code, r) = send("PUT", "/channel-setup", owner, false, Some(new)).await;
         assert_eq!(code, 200, "{r}");
         assert_eq!(r["changes"], 2);
@@ -916,6 +942,51 @@ mod db_tests {
         assert_eq!(r["tree"][0]["issues"][0]["fix"], json!({"strip": "5"}));
         assert_eq!(r["draft"]["items"]["new-1"]["name"], "news-room");
         assert!(stored().await.is_some());
+        // Two tabs: a save made from an older draft merges with what the other tab saved first.
+        let base = r["draft"].clone();
+        let version = r["version"].clone();
+        let mut b = base.clone();
+        b["items"]["new-1"]["name"] = json!("news");
+        let (code, _) = send(
+            "PUT",
+            "/channel-setup",
+            owner,
+            false,
+            Some(json!({"draft": b})),
+        )
+        .await;
+        assert_eq!(code, 200);
+        let mut a = base.clone();
+        a["items"]["300"]["name"] = json!("hall");
+        let (code, r) = send(
+            "PUT",
+            "/channel-setup",
+            owner,
+            false,
+            Some(json!({"draft": a, "base": base})),
+        )
+        .await;
+        assert_eq!(code, 200, "{r}");
+        assert_eq!(r["draft"]["items"]["new-1"]["name"], "news", "{r}");
+        assert_eq!(r["draft"]["items"]["300"]["name"], "hall", "{r}");
+        // Discard of a draft the page did not see is refused; the draft stays.
+        let old = version
+            .as_str()
+            .unwrap()
+            .replace(' ', "%20")
+            .replace('+', "%2B");
+        let (code, _) = send(
+            "DELETE",
+            &format!("/channel-setup?version={old}"),
+            owner,
+            false,
+            None,
+        )
+        .await;
+        assert_eq!(code, 409);
+        assert!(stored().await.is_some());
+        let (code, _) = send("PUT", "/channel-setup", owner, false, Some(new_again)).await;
+        assert_eq!(code, 200);
         let bad = json!({"draft": {"items": {"300": {"perms": 8}}}});
         assert_eq!(
             send("PUT", "/channel-setup", owner, false, Some(bad))
@@ -1278,8 +1349,6 @@ mod db_tests {
             json!({"roles": {"9": {"name": "x"}}}),
             json!({"roles": {"8": {"color": 1}}}),
             json!({"roles": {g.to_string(): {"permissions": 0}}}),
-            json!({"roles": {"6": {"permissions": 8}}}),
-            json!({"roles": {"5": {"permissions": 0}}}),
             json!({"role_order": ["9", "6", "5"]}),
             json!({"server": {"verification": 9}}),
             json!({"server": {"afk_channel": "300"}}),
@@ -1293,6 +1362,16 @@ mod db_tests {
             .await;
             assert_eq!(code, 400, "{bad} {r}");
         }
+        // A number that differs from live in a dangerous bit is not refused: those bits stay live.
+        let (code, r) = send(
+            "PUT",
+            "/channel-setup",
+            false,
+            Some(json!({"draft": {"roles": {"6": {"permissions": 8}}}})),
+        )
+        .await;
+        assert_eq!(code, 200, "{r}");
+        assert_eq!(r["draft"]["roles"]["6"]["permissions"], 0, "{r}");
         let d = json!({"draft": {
             "roles": {"5": {"name": "Moderators", "permissions": 8 | (1 << 15)}, "6": {"delete": true}, "new-1": {"name": "Helpers"}},
             "role_order": ["new-1", "5", "6"],
@@ -1315,7 +1394,7 @@ mod db_tests {
         // The steps the bot sends for this draft, in order: roles first, the delete last.
         let (w, l) = super::world_live(&st, g).await.unwrap();
         let (draft, _) = super::load(&st, g).await.unwrap();
-        let ready = brim_core::push::run::check(&db, &w, &l, draft, true, super::section_title)
+        let ready = brim_core::push::run::check(&db, &w, &l, draft, super::section_title)
             .await
             .unwrap()
             .unwrap();

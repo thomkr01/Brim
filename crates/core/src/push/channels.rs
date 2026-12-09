@@ -166,10 +166,11 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    /// Roles a user picks: not @everyone, staff, the bot's, quarantine, a main or a managed role.
+    /// Roles a user picks: not @everyone, staff (the level roles too), the bot's, quarantine, a main or a managed role.
     pub fn pickable(&self, role: u64) -> bool {
         role != self.guild
             && !self.staff.contains(&role)
+            && !self.levels.contains(&role)
             && self.staff_role != Some(role)
             && !self.setup.bot_roles.contains(&role)
             && self.setup.quarantine_role != Some(role)
@@ -303,6 +304,20 @@ fn apply(c: &ChannelImg, ows: Vec<OverwriteImg>, a: &Access, ctx: &Ctx) -> Vec<O
                 }
             });
         }
+        // Hidden from @everyone, so the bot roles keep their view: Brim without Administrator
+        // and other bots lose no channel.
+        let bots = ctx
+            .setup
+            .bot_roles
+            .iter()
+            .copied()
+            .chain(ctx.roles.iter().filter(|r| r.managed).map(|r| r.id));
+        for r in bots.filter(|_| hidden) {
+            edit(&mut ows, r, true, |o| {
+                o.allow |= VIEW;
+                o.deny &= !VIEW;
+            });
+        }
         edit(&mut ows, ctx.guild, true, |o| {
             o.allow &= !VIEW;
             o.deny = if hidden {
@@ -335,12 +350,6 @@ fn apply(c: &ChannelImg, ows: Vec<OverwriteImg>, a: &Access, ctx: &Ctx) -> Vec<O
                     o.deny &= !(VIEW | SEND);
                 });
             }
-        }
-        // @everyone goes last, so Push writes the main role allows before the deny and a
-        // refused allow never leaves the channel hidden from members (PITFALLS, 11-18).
-        if let Some(i) = ows.iter().position(|o| o.is_role && o.target == ctx.guild) {
-            let e = ows.remove(i);
-            ows.push(e);
         }
         return ows;
     }
@@ -384,6 +393,12 @@ fn apply(c: &ChannelImg, ows: Vec<OverwriteImg>, a: &Access, ctx: &Ctx) -> Vec<O
             edit(&mut ows, r, true, let_in);
         } else if !picked.contains(&r) {
             edit(&mut ows, r, true, |o| o.allow &= !VIEW);
+        }
+    }
+    // The level roles are staff: a "Staff" channel keeps them, whatever the roles picked.
+    if a.staff && tier.is_none() {
+        for &r in &ctx.levels {
+            edit(&mut ows, r, true, let_in);
         }
     }
     if let Some(r) = ctx.staff_role {
@@ -648,50 +663,6 @@ pub fn validate(draft: &mut Draft, live: &[ChannelImg], ctx: &Ctx) -> Result<(),
     Ok(())
 }
 
-/// Channels the draft hides from staff that live shows them, by a channel's own access, a move
-/// or reset into such a category, or a new channel in one. Only owners may do that. Without staff
-/// roles every limited channel hides from staff, so newly limiting one needs an owner too.
-pub fn unstaffed(nodes: &[Node], live: &[ChannelImg], ctx: &Ctx) -> HashSet<String> {
-    // Admins only and Owner only hide it from part of staff too.
-    let hides =
-        |a: &Access| a.is_limited() && (!a.staff || ctx.staff.is_empty() || a.only.is_some());
-    // A staff role's own View deny (the Advanced grid) hides it from them too.
-    let denies = |ows: &[OverwriteImg]| -> Vec<u64> {
-        ows.iter()
-            .filter(|o| {
-                o.is_role
-                    && o.deny & VIEW != 0
-                    && (ctx.staff.contains(&o.target) || ctx.staff_role == Some(o.target))
-            })
-            .map(|o| o.target)
-            .collect()
-    };
-    nodes
-        .iter()
-        .filter(|n| !n.deleted)
-        .filter(|n| {
-            let live = live.iter().find(|c| c.id.to_string() == n.id);
-            let newly_hidden =
-                hides(&n.access) && live.is_none_or(|c| !hides(&access_of(&c.overwrites, ctx)));
-            let before = live.map(|c| denies(&c.overwrites)).unwrap_or_default();
-            newly_hidden
-                || denies(&n.img.overwrites)
-                    .iter()
-                    .any(|r| !before.contains(r))
-        })
-        .map(|n| n.id.clone())
-        .collect()
-}
-
-/// The refusal when `unstaffed` finds something and the user is no owner.
-pub fn unstaff_refusal(ctx: &Ctx) -> &'static str {
-    if ctx.staff.is_empty() {
-        "only owners can hide a channel from staff. Set roles for the Admins and Moderators permits first"
-    } else {
-        "only owners can hide a channel from staff"
-    }
-}
-
 /// The feature that owns channel `id` and keeps its permissions fixed (plan 3.2a): log channels,
 /// the appeal, verification and golden channels, and the channels in a ticket category.
 pub fn fixed_by(config: &Value, id: &str, parent: Option<&str>) -> Option<&'static str> {
@@ -896,6 +867,9 @@ pub fn desired(live: &[ChannelImg], draft: &Draft, ctx: &Ctx) -> Vec<Node> {
                 edit(&mut img.overwrites, o.target, o.is_role, |x| *x = o.clone());
             }
         }
+        // @everyone goes last in every shape: Push writes the role allows first, and a refused
+        // allow never leaves the channel hidden from members or from Brim and staff.
+        crate::shapes::everyone_last(&mut img.overwrites, ctx.guild);
         done.insert(key.clone(), img.overwrites.clone());
         let access = access_of(&img.overwrites, ctx);
         let (tag, tag_roles) = tag_of(&img, &access, ctx);
@@ -1290,10 +1264,10 @@ pub async fn world_of(
         .filter(alive)
         .collect();
     // Admins and Moderators share `staff`; the Moderators-only roles are the rest.
-    let mut admins: Vec<u64> = staff
-        .iter()
-        .copied()
-        .filter(|r: &u64| !l.setup.mod_roles.contains(r))
+    let mut admins: Vec<u64> = crate::permits::admin_roles(db, guild)
+        .await?
+        .into_iter()
+        .map(|r| r as u64)
         .chain(levels.iter().copied())
         .filter(alive)
         .collect();
@@ -1545,6 +1519,52 @@ pub(crate) mod tests {
         assert!(serde_json::from_value::<Draft>(json!({"items": {"11": {"perms": 8}}})).is_err());
     }
 
+    /// S23, S24: @everyone's deny goes last in every shape, a picked-roles limit keeps Brim's
+    /// level roles, and an open channel keeps the bot roles in.
+    #[test]
+    fn everyone_goes_last_level_roles_stay_and_bot_roles_are_let_in() {
+        let (mut c, level, bot_role) = (ctx(), 88, 89);
+        c.levels = vec![level];
+        c.setup.bot_roles = vec![bot_role];
+        c.roles.extend([role(level, 0), role(bot_role, 0)]);
+        let last = |n: &Node| {
+            let t: Vec<u64> = n.img.overwrites.iter().map(|o| o.target).collect();
+            assert_eq!(
+                t.iter().rposition(|x| *x == G),
+                t.len().checked_sub(1),
+                "{t:?}"
+            );
+        };
+        let sees = |n: &Node, r: u64| {
+            n.img
+                .overwrites
+                .iter()
+                .any(|o| o.target == r && o.allow & VIEW != 0)
+        };
+        // A limited channel that holds @everyone's deny already, then picked roles and staff.
+        let mut l = live();
+        l[4].overwrites = vec![ow(G, 0, VIEW), ow(level, VIEW, 0)];
+        let d = draft(json!({"13": {"access": {"roles": ["5"], "staff": true, "limited": true}}}));
+        let n = desired(&l, &d, &c);
+        last(node(&n, "13"));
+        assert!(sees(node(&n, "13"), level), "the level role stays in");
+        assert!(sees(node(&n, "13"), STAFF) && sees(node(&n, "13"), 5));
+        // Staff off takes the staff roles out but not the level roles' reason to be there:
+        // they were never picked roles, so a roles-only limit keeps them.
+        let d = draft(json!({"13": {"access": {"roles": ["5"], "staff": false, "limited": true}}}));
+        let n = desired(&l, &d, &c);
+        last(node(&n, "13"));
+        assert!(sees(node(&n, "13"), level));
+        // An open channel: main and bot roles in, @everyone last.
+        let d = draft(json!({"13": {"access": {"roles": [], "limited": false}}}));
+        let n = desired(&live(), &d, &c);
+        last(node(&n, "13"));
+        assert!(sees(node(&n, "13"), MAIN) && sees(node(&n, "13"), bot_role));
+        // A grid edit does not move @everyone off the end.
+        let d = draft(json!({"13": {"grid": {"5": [0, 0], G.to_string(): [0, 1 << 6]}}}));
+        last(node(&desired(&live(), &d, &c), "13"));
+    }
+
     #[test]
     fn a_moved_channel_follows_its_new_category_unless_it_keeps_its_own() {
         let c = ctx();
@@ -1650,10 +1670,6 @@ pub(crate) mod tests {
         assert!(!ows.iter().any(|o| o.target == 6 && o.allow & VIEW != 0));
         assert_eq!(node(&a, "13").access.only.as_deref(), Some("admins"));
         assert_eq!(node(&a, "13").tag, Some("Admins"));
-        assert!(
-            unstaffed(&a, &live(), &c).contains("13"),
-            "Admins only needs an owner"
-        );
         // Owner only needs an Owner role; a grid takes harmless bits of known roles only.
         let mut bad = draft(json!({"13": {"access": {"limited": true, "only": "owner"}}}));
         assert!(validate(&mut bad, &live(), &c).is_err());
@@ -1685,9 +1701,6 @@ pub(crate) mod tests {
         c.setup.verification_channel = Some(13);
         assert!(validate(&mut ok.clone(), &live(), &c).is_err());
         c.setup.verification_channel = None;
-        // A staff role's View deny in the grid counts as hiding the channel from staff.
-        let hide = draft(json!({"13": {"grid": {STAFF.to_string(): [0, VIEW]}}}));
-        assert!(unstaffed(&desired(&live(), &hide, &c), &live(), &c).contains("13"));
         // During a lock, Public leaves the members' Send deny alone.
         let mut l = live();
         let i = l.iter().position(|x| x.id == 13).unwrap();
@@ -1867,33 +1880,6 @@ pub(crate) mod tests {
         assert!(node(&n, "11").moved && !node(&n, "11").exception);
         assert_eq!(node(&n, "12").img.overwrites, live[2].overwrites);
         assert!(node(&n, "12").exception);
-    }
-
-    #[test]
-    fn staff_off_needs_an_owner_unless_it_is_off_already() {
-        let (mut live, ctx) = (live(), ctx());
-        let hidden = |d: Value, live: &[ChannelImg]| {
-            let mut v: Vec<String> = unstaffed(&desired(live, &draft(d), &ctx), live, &ctx)
-                .into_iter()
-                .collect();
-            v.sort();
-            v
-        };
-        let off = json!({"access": {"roles": [], "limited": true, "staff": false}});
-        // The category and its synced channel 11; exception 12 keeps staff.
-        assert_eq!(hidden(json!({"10": off.clone()}), &live), ["10", "11"]);
-        let new = json!({"kind": 0, "name": "x", "access": off["access"]});
-        assert_eq!(hidden(json!({"new-1": new}), &live), ["new-1"]);
-        let on = json!({"access": {"roles": ["6"], "staff": true}});
-        assert!(hidden(json!({"10": on}), &live).is_empty());
-        // Already hidden from staff in Discord: no owner needed, but moving 13 into it is.
-        live[0].overwrites = vec![ow(G, 0, VIEW)];
-        live[1].overwrites = live[0].overwrites.clone();
-        assert!(hidden(json!({"10": off}), &live).is_empty());
-        assert_eq!(
-            hidden(json!({"13": {"parent": "10", "reset": true}}), &live),
-            ["13"]
-        );
     }
 
     #[test]
@@ -2115,21 +2101,6 @@ pub(crate) mod tests {
         let mut got: Vec<_> = m.iter().map(|m| (m.id, m.position)).collect();
         got.sort();
         assert_eq!(got, [(11, 0), (12, 1)]);
-    }
-
-    #[test]
-    fn without_staff_roles_newly_limiting_needs_an_owner() {
-        let (mut live, mut ctx) = (live(), ctx());
-        ctx.staff.clear();
-        let hidden =
-            |d: Value, live: &[ChannelImg]| unstaffed(&desired(live, &draft(d), &ctx), live, &ctx);
-        let on = json!({"access": {"roles": ["6"], "staff": true}});
-        assert!(hidden(json!({"13": on.clone()}), &live).contains("13"));
-        assert!(hidden(json!({"13": {"name": "x"}}), &live).is_empty());
-        // Limited in Discord already: not new.
-        live[4].overwrites = vec![ow(G, 0, VIEW)];
-        assert!(hidden(json!({"13": on}), &live).is_empty());
-        assert!(unstaff_refusal(&ctx).contains("Set roles for the Admins and Moderators"));
     }
 
     #[test]

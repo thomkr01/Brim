@@ -2,8 +2,8 @@
 //! draft it sends (`channel_drafts.pushing`). The dashboard queues it; the bot runs it.
 use super::{
     channels::{
-        desired, draft_issues, hold_fixed, is_new, pin_follows, plan, prune, remap, unstaffed,
-        validate, Draft, Issue, Node, Step, Titles, World, ICON,
+        desired, draft_issues, hold_fixed, is_new, pin_follows, plan, prune, remap, validate,
+        Draft, Issue, Node, Step, Titles, World, ICON,
     },
     layout::{blocking, safety_with},
     live::{overwrite_body, Live},
@@ -328,13 +328,12 @@ impl Refused {
 }
 
 /// The checks of a push against the live server, and its steps: a draft that no longer fits is
-/// refused and nothing is sent. `owner`: the people who pressed are Owner or Extra Owner.
+/// refused and nothing is sent.
 pub async fn check(
     db: &PgPool,
     w: &World,
     l: &Live,
     mut draft: Draft,
-    owner: bool,
     titles: Titles,
 ) -> sqlx::Result<Result<Ready, Refused>> {
     let guild = w.ctx.guild as i64;
@@ -400,11 +399,6 @@ pub async fn check(
                 new.join("; ")
             ))));
         }
-    }
-    if !owner && !unstaffed(&tree, &w.channels, &w.ctx).is_empty() {
-        return Ok(Err(Refused::Text(
-            super::channels::unstaff_refusal(&w.ctx).into(),
-        )));
     }
     if !issues.is_empty() {
         return Ok(Err(Refused::Issues(issues)));

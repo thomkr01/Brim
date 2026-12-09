@@ -328,7 +328,7 @@ const LEVELS: [(&str, &str, &str); 6] = [
     (
         "staff",
         "Staff",
-        "Only staff (the Admins and Moderators permits) see it",
+        "Only staff (the Moderators permit and above) see it",
     ),
     (
         "admins",
@@ -341,7 +341,7 @@ const LEVELS: [(&str, &str, &str); 6] = [
 
 /// The Staff level's text while the Staff role is on.
 const STAFF_WITH_ROLE: &str =
-    "Only staff see it: the Admins and Moderators permits and the Staff role";
+    "Only staff see it: the Moderators permit and above, and the Staff role";
 
 /// The level a channel's access is at.
 fn level_key(a: &Value) -> &'static str {
@@ -525,6 +525,13 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
     let dialog = RwSignal::new(None::<bool>);
     let (msg, need) = (Msg::default(), step_up());
     let seq = StoredValue::new(0u32);
+    // The draft as the server last gave it: a save sends it along, so the server merges what this
+    // page changed with what another tab saved (`push::merge`).
+    let base = StoredValue::new(Value::Null);
+    let adopt = move |v: Value| {
+        base.set_value(v["draft"].clone());
+        data.set(v);
+    };
     let g = StoredValue::new(guild);
     let path = move || format!("/api/guilds/{}/channel-setup", g.get_value());
     let load = move || {
@@ -539,7 +546,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 return;
             }
             match r {
-                Ok(v) => data.set(v),
+                Ok(v) => adopt(v),
                 Err(e) => msg.err(e),
             }
             if let Ok(d) = d {
@@ -565,18 +572,48 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         let n = seq.get_value() + 1;
         seq.set_value(n);
         let sent = data.with_untracked(|v| v["draft"].clone());
-        let body = (method == "PUT").then(|| json!({"draft": sent.clone()}));
-        let p = path();
+        let body = (method == "PUT").then(|| {
+            let b = base.get_value();
+            if b.is_null() {
+                json!({"draft": sent.clone()})
+            } else {
+                json!({"draft": sent.clone(), "base": b})
+            }
+        });
+        let version = data.with_untracked(|v| v["version"].as_str().map(str::to_string));
+        let mut p = path();
+        // A discard names the version the page showed: another tab's draft is not dropped.
+        if let (Some(v), "DELETE") = (version, method) {
+            p = format!("{p}?version={}", js_sys::encode_uri_component(&v));
+        }
+        let sent_then = sent.clone();
         run_act(
             async move {
                 let r = api(method, &p, body).await;
                 pending.set(false);
-                // The refused edit is already in the local draft: show the server's draft again.
+                // The refused edit is already in the local draft: show the server's draft again,
+                // with the edits made while it was on its way (the local draft less what was sent).
                 if r.is_err() {
                     queued.set_value(false);
-                    if let Ok(v) = api("GET", &p, None).await {
+                    let get = p.split('?').next().unwrap_or_default().to_string();
+                    if let Ok(mut v) = api("GET", &get, None).await {
                         if seq.try_get_value() == Some(n) {
-                            data.set(v);
+                            let local = data.with_untracked(|d| d["draft"].clone());
+                            let later = crate::draft_merge::merge(
+                                Some(&v["draft"]),
+                                Some(&sent_then),
+                                Some(&local),
+                            );
+                            let keep = method == "PUT"
+                                && later.as_ref().is_some_and(|l| *l != v["draft"]);
+                            base.set_value(v["draft"].clone());
+                            if let (true, Some(l)) = (keep, later) {
+                                v["draft"] = l;
+                                data.set(v);
+                                send("PUT");
+                            } else {
+                                data.set(v);
+                            }
                         }
                     }
                 }
@@ -590,9 +627,13 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 }
                 let again = queued.get_value() && method == "PUT";
                 queued.set_value(false);
+                base.set_value(v["draft"].clone());
                 let local = data.with_untracked(|d| d["draft"].clone());
                 if again && local != sent {
-                    v["draft"] = local;
+                    // What the server merged in stays: only the edits made since go on top.
+                    let sent_draft = sent.clone();
+                    v["draft"] = crate::draft_merge::merge(Some(&v["draft"]), Some(&sent_draft), Some(&local))
+                        .unwrap_or(local);
                     data.set(v);
                     send("PUT");
                 } else {
@@ -1072,10 +1113,10 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             grid_roles,
         );
         let staff_tip = match (can, staff_role) {
-            (true, false) => "Staff are the roles of the Admins and Moderators permits. Turn this off to hide it from them too.",
-            (true, true) => "Staff are the roles of the Admins and Moderators permits and the Staff role. Turn this off to hide it from them too.",
-            (false, false) => "Staff are the roles of the Admins and Moderators permits. Only the owner or an extra owner can hide a channel from staff.",
-            (false, true) => "Staff are the roles of the Admins and Moderators permits and the Staff role. Only the owner or an extra owner can hide a channel from staff.",
+            (true, false) => "Staff are the roles of the Moderators permit and every permit above it. Turn this off to hide it from them too.",
+            (true, true) => "Staff are the roles of the Moderators permit and every permit above it and the Staff role. Turn this off to hide it from them too.",
+            (false, false) => "Staff are the roles of the Moderators permit and every permit above it. Only the owner or an extra owner can hide a channel from staff.",
+            (false, true) => "Staff are the roles of the Moderators permit and every permit above it and the Staff role. Only the owner or an extra owner can hide a channel from staff.",
         };
         view! { <div class="card cs-panel">
             {head}
@@ -1135,7 +1176,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             let Ok(v) = r else { return };
             let before = data.with_untracked(|d| d["push"].clone());
             let (was, now) = (crate::pushbar::active(&before), crate::pushbar::active(&v["push"]));
-            data.set(v.clone());
+            adopt(v.clone());
             // Layout Guard hides its list while a push runs.
             if was != now {
                 layout_tick.update(|n| *n += 1);
@@ -1221,7 +1262,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                     if let Ok(v) = api("GET", &p, None).await {
                         if seq.try_get_value() == Some(n) {
                             let stopped = v["issues"].as_array().is_some_and(|a| !a.is_empty());
-                            data.set(v);
+                            adopt(v);
                             if stopped {
                                 dialog.set(Some(true));
                             }

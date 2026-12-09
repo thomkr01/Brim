@@ -463,18 +463,12 @@ pub fn validate(
         if it.color.is_some_and(|c| c > 0xFF_FFFF) {
             return Err(format!("{label}: a colour is #000000 to #FFFFFF"));
         }
+        // The draft keeps the whole number, so a bit that changed in Discord since (a lock took
+        // Send, someone gave a dangerous permission) must not block every later edit. Only the
+        // bits the editor sets count; every other bit is the live one (`apply` does the same).
         if let Some(p) = it.permissions {
             let now = live.map_or(0, |r| r.permissions);
-            if (p ^ now) & SEND & !editable(ctx) != 0 {
-                return Err(format!(
-                    "{label}: a lock is on, so Send Messages stays as it is until it ends"
-                ));
-            }
-            if (p ^ now) & !EDITABLE != 0 {
-                return Err(format!(
-                    "{label}: dangerous Discord permissions are not set here. Brim does this with permits instead"
-                ));
-            }
+            it.permissions = Some((now & !editable(ctx)) | (p & editable(ctx)));
         }
         if it.delete {
             if live.is_none() {
@@ -810,13 +804,14 @@ mod tests {
                 "{id}"
             );
         }
-        // Taking Administrator away or giving it: refused. Attach Files: fine, Admin stays.
+        // A number that differs from live in a dangerous bit (a crafted one, or Discord changed
+        // since the draft was saved) never blocks: those bits are the live ones again.
         let mut d = draft(json!({"roles": {"61": {"permissions": 0}}}));
-        assert!(validate(&mut d, &ch, &cfg, &rc(&c), |_| None)
-            .unwrap_err()
-            .contains("permits"));
+        validate(&mut d, &ch, &cfg, &rc(&c), |_| None).unwrap();
+        assert_eq!(d.roles["61"].permissions, Some(ADMIN));
         let mut d = draft(json!({"roles": {"63": {"permissions": ADMIN}}}));
-        assert!(validate(&mut d, &ch, &cfg, &rc(&c), |_| None).is_err());
+        validate(&mut d, &ch, &cfg, &rc(&c), |_| None).unwrap();
+        assert_eq!(d.roles["63"].permissions, Some(0));
         let mut d = draft(json!({"roles": {"61": {"permissions": ADMIN | (1 << 15)}}}));
         validate(&mut d, &ch, &cfg, &rc(&c), |_| None).unwrap();
         let n = desired(&c.roles, &d, &rc(&c));
@@ -830,13 +825,12 @@ mod tests {
             n.iter().find(|n| n.id == "63").unwrap().permissions,
             1 << 15
         );
-        // During a lock Send is the lock's: refused, and `desired` keeps the live bit.
+        // During a lock Send is the lock's: the live bit stays, and the edit is not refused.
         let mut cl = ctx();
         cl.locked = true;
         let mut d = draft(json!({"roles": {"63": {"permissions": 1 << 11}}}));
-        assert!(validate(&mut d, &ch, &cfg, &rc(&cl), |_| None)
-            .unwrap_err()
-            .contains("lock"));
+        validate(&mut d, &ch, &cfg, &rc(&cl), |_| None).unwrap();
+        assert_eq!(d.roles["63"].permissions, Some(0));
         let n = desired(&cl.roles, &d, &rc(&cl));
         assert_eq!(n.iter().find(|n| n.id == "63").unwrap().permissions, 0);
         // A managed role below the bot moves but is not edited.

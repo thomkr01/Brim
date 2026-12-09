@@ -1010,7 +1010,38 @@ async fn fix(
     out
 }
 
+/// A Fix that writes channel overwrites. It holds the Channel Setup draft lock, shared, while it
+/// runs: a waiting push pauses meanwhile and then sends its own state, so the two never write
+/// over each other (O10).
+fn writes_overwrites(setting: Option<&str>) -> bool {
+    use crate::{channel_access as ca, overview};
+    [
+        overview::LOG_READERS,
+        overview::BOT_IN,
+        QUARANTINE_CHANNELS,
+        ca::STAFF_ACCESS,
+        STANDARD_ACCESS,
+        KEEP_STAFF,
+        PRIVATE,
+        brim_antinuke::security::CATCH_FILES,
+    ]
+    .iter()
+    .any(|k| setting == Some(*k))
+}
+
 async fn fix_in(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
+    if !writes_overwrites(b.setting.as_deref()) {
+        return fix_run(st, s, guild, b).await;
+    }
+    // Access first: someone without it must not pause a push.
+    require(&st, &s, guild, Level::Admin, true).await?;
+    let held = crate::channels::hold_shared(&st, guild).await?;
+    let r = fix_run(st, s, guild, b).await;
+    crate::channels::release_pushes(held).await;
+    r
+}
+
+async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
     let level = require(&st, &s, guild, Level::Admin, true).await?;
     // The level the row showed (`rowmodel::need`): one rule for the button and the route.
     if level < crate::rowmodel::need(b.setting.as_deref(), b.role_id.as_deref()) {

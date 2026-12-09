@@ -2296,8 +2296,8 @@ fn d3_entries(out: &mut Vec<Def>) {
         ),
         (
             "channel_permission_taken",
-            "Verification: channel permission given by another bot taken back",
-            "A channel permission given by another bot was taken back",
+            "Verification: channel permission given before verification taken back",
+            "A channel permission given before verification, by another bot or without a verify permit, was taken back",
         ),
     ] {
         d3(out, D3 {

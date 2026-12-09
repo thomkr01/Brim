@@ -1,6 +1,8 @@
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::Value;
 
+#[path = "../../../core/src/push/merge.rs"]
+mod draft_merge;
 mod appeals;
 mod botmsgs;
 mod channels;

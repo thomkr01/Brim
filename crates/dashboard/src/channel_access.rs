@@ -92,17 +92,11 @@ fn bot_roles(roles: &[RoleImg]) -> Vec<u64> {
 /// Why the standard set may not run, from the settings alone: it hides open channels from
 /// everyone without a main role, so new members must get one when they verify.
 pub(crate) fn config_gate(config: &Value) -> Option<&'static str> {
-    let main = main_roles(config);
-    let given = given_roles(config);
-    if config["verification"]["enabled"] != true || config["modules"]["server_joins"] == false {
-        Some("verification is off, so new members would get no role that lets them in")
-    } else if main.is_empty() {
-        Some("no main role is set")
-    } else if given.is_empty() || !given.iter().all(|r| main.contains(r)) {
-        Some("verification does not give a main role, so verified members would not get in")
-    } else {
-        None
-    }
+    brim_core::shapes::gate(
+        config["verification"]["enabled"] == true && config["modules"]["server_joins"] != false,
+        &main_roles(config),
+        &given_roles(config),
+    )
 }
 
 /// Why the standard set may not run now: [`config_gate`], an active lockdown (its unlock would
@@ -163,6 +157,23 @@ fn role(target: u64, allow: u64, deny: u64) -> Value {
 
 fn bot(st: &AppState, allow: u64) -> Value {
     json!({"id": st.discord.client_id, "type": 1, "allow": allow.to_string()})
+}
+
+/// The overwrites a channel Brim makes for open use (the Voice category and its create channel)
+/// gets: the standard set (`brim_core::shapes::open`), so an unverified member never sees it.
+/// Empty while the standard set may not run (`config_gate`) or the roles cannot be read.
+pub(crate) async fn new_open(st: &AppState, guild: i64, config: &Value) -> Vec<Value> {
+    if config_gate(config).is_some() {
+        return vec![];
+    }
+    let Ok(roles) = roles(st, guild).await else {
+        return vec![];
+    };
+    let main = alive(&main_roles(config), &roles);
+    brim_core::shapes::open(guild as u64, &main, &bot_roles(&roles))
+        .iter()
+        .map(|o| role(o.target, o.allow, o.deny))
+        .collect()
 }
 
 /// Lets every staff role into the Logs and Staff categories (owner decision 2026-11-16: "by default

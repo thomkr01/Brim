@@ -4,5 +4,6 @@ pub mod access;
 pub mod channels;
 pub mod layout;
 pub mod live;
+pub mod merge;
 pub mod roles;
 pub mod run;

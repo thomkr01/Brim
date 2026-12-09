@@ -79,7 +79,7 @@ pub async fn report(app: &App, c: &Channel, what: &str, made: &Remade, dm: bool)
     let Some(gid) = c.guild_id else { return Ok(()) };
     // The audit entry can come a moment after the gateway delete.
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-    let who = who(app, gid, &[A::ChannelDelete], c.id, false).await;
+    let who = who(app, gid, &[A::ChannelDelete], c.id, false, None).await;
     if who == Some(app.me) {
         return Ok(());
     }
@@ -102,13 +102,14 @@ pub async fn report(app: &App, c: &Channel, what: &str, made: &Remade, dm: bool)
 }
 
 /// Who did the newest `kinds` entry on `target`. 100 entries, so a nuke's other deletes do not
-/// push it out.
+/// push it out. `within`: only entries made in the last so many seconds.
 async fn who(
     app: &App,
     gid: Id<GuildMarker>,
     kinds: &[A],
     target: Id<ChannelMarker>,
     skip_me: bool,
+    within: Option<i64>,
 ) -> Option<Id<UserMarker>> {
     for kind in kinds {
         let Ok(r) = app.http.audit_log(gid).action_type(*kind).limit(100).await else {
@@ -120,6 +121,7 @@ async fn who(
                 .find(|e| {
                     e.target_id.map(|i| i.get()) == Some(target.get())
                         && !(skip_me && e.user_id == Some(app.me))
+                        && within.is_none_or(|s| fresh(e.id.get(), s))
                 })
                 .and_then(|e| e.user_id)
         });
@@ -128,6 +130,23 @@ async fn who(
         }
     }
     None
+}
+
+/// Whether a Channel Setup push is running for the server.
+async fn pushing(app: &App, gid: Id<GuildMarker>) -> bool {
+    sqlx::query_scalar("SELECT pushing IS NOT NULL FROM channel_drafts WHERE guild_id = $1")
+        .bind(gid.get() as i64)
+        .fetch_optional(&app.pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+}
+
+/// Whether an audit entry (a Discord snowflake) is at most `secs` seconds old.
+fn fresh(snowflake: u64, secs: i64) -> bool {
+    let made = ((snowflake >> 22) + 1_420_070_400_000) as i64 / 1000;
+    now_secs() - made <= secs
 }
 
 /// Puts the lock back on a log channel (`security::lock_overwrites`): only Brim may delete
@@ -187,8 +206,11 @@ pub async fn on_channel_update(app: &Arc<App>, c: &Channel) -> Result<()> {
             A::ChannelOverwriteDelete,
         ];
         // Skips the bot's own entries: its relock is newer than the change it undid.
-        let by = match who(&app, gid, &kinds, id, true).await {
+        let by = match who(&app, gid, &kinds, id, true, Some(60)).await {
             Some(u) => format!("<@{u}>"),
+            // A Channel Setup push writes the lock in steps: while one runs, an update with no
+            // person behind it is the push's own and gives no alert.
+            None if pushing(&app, gid).await => return,
             None => "someone Brim could not see in the audit log".into(),
         };
         let log = security_log(

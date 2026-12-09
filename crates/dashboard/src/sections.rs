@@ -399,9 +399,19 @@ pub(crate) async fn staff_ids(
         .flatten()
         .filter_map(|r| r.parse().ok())
         .collect();
+    // The one staff list: roles of a permit at or above Moderators that Auto Setup did not make.
+    ids.extend(
+        brim_core::permits::staff_roles(&st.db, guild)
+            .await?
+            .into_iter()
+            .map(|r| r as u64),
+    );
+    // The Staff role, while on, opens the Staff channels too (next to the permit roles).
     if let Some((r, _)) = brim_core::permits::staff_role(&st.db, guild).await? {
         ids.push(r as u64);
     }
+    ids.sort_unstable();
+    ids.dedup();
     Ok(ids)
 }
 
@@ -1291,12 +1301,14 @@ pub(crate) async fn voice_channels(
     config: &mut Value,
 ) -> Result<(), ApiError> {
     let v = config["voice"].clone();
+    // Both are made with the standard set, so no unverified member sees them for a moment.
+    let ows = channel_access::new_open(st, guild, config).await;
     let category = create(
         st,
         guild,
         own(&v["category"]),
         "channels",
-        json!({"name": "Voice", "type": 4}),
+        json!({"name": "Voice", "type": 4, "permission_overwrites": ows}),
     )
     .await?;
     let channel = create(
@@ -1304,7 +1316,7 @@ pub(crate) async fn voice_channels(
         guild,
         None,
         "channels",
-        json!({"name": VOICE_CREATOR, "type": 2, "parent_id": category}),
+        json!({"name": VOICE_CREATOR, "type": 2, "parent_id": category, "permission_overwrites": ows}),
     )
     .await?;
     config["voice"]["category"] = json!(category);

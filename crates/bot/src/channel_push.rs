@@ -456,7 +456,7 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
             return Ok(());
         }
         // The people who pressed were Owner or Extra Owner, checked again before the job ran.
-        let ready = match run::check(&app.pool, &w, &l, sent, true, titles).await? {
+        let ready = match run::check(&app.pool, &w, &l, sent, titles).await? {
             Ok(r) => r,
             Err(r) => {
                 stop(app, gid, &by, "stopped", &r.text()).await;

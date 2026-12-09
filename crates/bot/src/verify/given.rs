@@ -469,7 +469,8 @@ async fn on_roles(app: &App, e: &AuditLogEntry) -> Result<()> {
     }
 }
 
-/// A bot's member overwrite opening a gated channel to an unverified member is removed.
+/// A member overwrite opening a gated channel to an unverified member is removed, unless a
+/// person with a verify or quarantine permit (or Owner, EO, TA) made it.
 async fn on_overwrite(app: &App, e: &AuditLogEntry) -> Result<()> {
     let (Some(gid), Some(actor), Some(channel), Some(o)) =
         (e.guild_id, e.user_id, e.target_id, e.options.as_ref())
@@ -502,8 +503,11 @@ async fn on_overwrite(app: &App, e: &AuditLogEntry) -> Result<()> {
     {
         return Ok(());
     }
+    // As for roles: a bot, and a human without a verify or quarantine permit (or Owner, EO, TA),
+    // cannot open a gated channel to an unverified member. A failed lookup fails closed.
     match is_bot(app, actor).await {
         Ok(true) => {}
+        Ok(false) if !may_verify(app, gid, actor).await => {}
         Ok(false) => return Ok(()),
         Err(e) => return failed(app, gid, target, actor, &e).await,
     }
@@ -921,7 +925,7 @@ pub(crate) const BOT_TAKEN: (&str, &str) = (
 );
 pub(crate) const CHANNEL_TAKEN: (&str, &str) = (
     "log.verification.channel_permission_taken",
-    "A channel permission given by another bot was taken back",
+    "A channel permission given before verification, by another bot or without a verify permit, was taken back",
 );
 pub(crate) const OFFLINE_TAKEN: (&str, &str) = (
     "log.verification.offline_role_taken",
@@ -932,7 +936,7 @@ pub(crate) fn bot_taken_log(target: u64, actor: u64, (key, what): (&str, &str)) 
     Log::new("Verification", ORANGE)
         .entry(key)
         .user("Member", target)
-        .user("Bot", actor)
+        .user("Given by", actor)
         .text(&format!("{NO} **{what}**"))
         .line(
             "Why",

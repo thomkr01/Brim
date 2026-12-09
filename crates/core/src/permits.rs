@@ -99,18 +99,44 @@ pub async fn unwhitelisted_staff(pool: &sqlx::PgPool, guild_id: i64) -> sqlx::Re
     .await
 }
 
-/// Role ids of the default staff permits (Admins, Moderators): who Channel Setup lets into limited channels.
+/// Who gets the Staff role, besides the owner, Extra Owners and Trusted Admins: members of a
+/// permit at or above the Moderators permit (with no Moderators permit, the Admins permit; with
+/// neither, nobody). $1 guild. The same line as the ticket staff ping.
+macro_rules! staff_permits {
+    () => {
+        "SELECT p.id FROM permits p WHERE p.guild_id = $1 AND p.rank >= (SELECT coalesce(
+          (SELECT min(rank) FROM permits WHERE guild_id = $1 AND name = 'Moderators'),
+          (SELECT min(rank) FROM permits WHERE guild_id = $1 AND name = 'Admins')))"
+    };
+}
+
+/// Role ids of the staff permits: Admins, Moderators and every permit ranked at or above
+/// Moderators (owner decision 2026-12-09). Who Channel Setup, the logs, Auto Setup and every fix
+/// let into staff channels: the one staff list, with the level roles added by [`all_staff_roles`].
 pub async fn staff_roles(pool: &sqlx::PgPool, guild_id: i64) -> sqlx::Result<Vec<i64>> {
+    sqlx::query_scalar(concat!(
+        "SELECT DISTINCT role_id FROM permit_roles WHERE permit_id IN (",
+        staff_permits!(),
+        ") OR permit_id IN (SELECT id FROM permits WHERE guild_id = $1
+           AND name IN ('Admins', 'Moderators')) ORDER BY 1"
+    ))
+    .bind(guild_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// Role ids of the Admins permit: who "Admins only" channels let in (with the level roles).
+pub async fn admin_roles(pool: &sqlx::PgPool, guild_id: i64) -> sqlx::Result<Vec<i64>> {
     sqlx::query_scalar(
         "SELECT DISTINCT r.role_id FROM permits p JOIN permit_roles r ON r.permit_id = p.id
-         WHERE p.guild_id = $1 AND p.name IN ('Admins', 'Moderators') ORDER BY 1",
+         WHERE p.guild_id = $1 AND p.name = 'Admins' ORDER BY 1",
     )
     .bind(guild_id)
     .fetch_all(pool)
     .await
 }
 
-/// The staff roles: those of the Admins and Moderators permits and of the levels (Trusted Admin,
+/// The staff roles: those of the staff permits ([`staff_roles`]) and of the levels (Trusted Admin,
 /// Owner). The security score notes their Mention @everyone without counting it.
 pub async fn all_staff_roles(pool: &sqlx::PgPool, guild_id: i64) -> sqlx::Result<Vec<i64>> {
     let mut all = staff_roles(pool, guild_id).await?;
@@ -631,17 +657,6 @@ pub const ROLE_LEVELS: [&str; 2] = ["trusted_admin", "owner"];
 /// The optional common Staff role (`level_roles` level `staff`). It is on while its row exists.
 /// Only its own dashboard route writes the row; a rollback, an import and Auto Setup keep it.
 pub const STAFF: &str = "staff";
-
-/// Who gets the Staff role, besides the owner, Extra Owners and Trusted Admins: members of a
-/// permit at or above the Moderators permit (with no Moderators permit, the Admins permit; with
-/// neither, nobody). $1 guild. The same line as the ticket staff ping.
-macro_rules! staff_permits {
-    () => {
-        "SELECT p.id FROM permits p WHERE p.guild_id = $1 AND p.rank >= (SELECT coalesce(
-          (SELECT min(rank) FROM permits WHERE guild_id = $1 AND name = 'Moderators'),
-          (SELECT min(rank) FROM permits WHERE guild_id = $1 AND name = 'Admins')))"
-    };
-}
 
 /// The roles of the levels that `user` is on, with `owner` the server owner: the Trusted Admin
 /// role for a Trusted Admin, the Owner role for the owner and an Extra Owner, the Staff role for
