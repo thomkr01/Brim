@@ -352,13 +352,12 @@ async fn may(app: &App, gid: Id<GuildMarker>, row: &Row, user: Id<UserMarker>) -
     Ok(row.owner_id == user.get() as i64 || app.is_immune(gid, user).await?)
 }
 
-/// A temporary channel that is still open and not under a lockdown (for the buttons that let
-/// people in).
+const PROTECTING: &str = "Brim is protecting the server now. This works again when it ends.";
+
+/// Brim protects the server now (`crate::protecting`): the buttons that change who may come in or
+/// see a channel wait, so they neither open a locked channel nor write over a lock's overwrites.
 async fn lockdown_on(app: &App, gid: Id<GuildMarker>) -> bool {
-    crate::lockdown::active(app, gid)
-        .await
-        .map(|l| !l.is_empty())
-        .unwrap_or(true)
+    crate::protecting::now_or_doubt(app, gid).await.is_some()
 }
 
 async fn route(
@@ -383,6 +382,7 @@ async fn route(
     }
     let c = ch.get() as i64;
     Ok(match (action, &i.data) {
+        ("lock" | "hide", _) if lockdown_on(app, gid).await => tell(app, gid, PROTECTING).await,
         ("lock" | "hide", _) => {
             let (l, h) = if action == "lock" {
                 (Some(true), None)
@@ -400,12 +400,7 @@ async fn route(
         }
         ("unlock" | "show", _) => {
             if lockdown_on(app, gid).await {
-                return Ok(tell(
-                    app,
-                    gid,
-                    "The server is in lockdown. This works again when it ends.",
-                )
-                .await);
+                return Ok(tell(app, gid, PROTECTING).await);
             }
             let (l, h) = if action == "unlock" {
                 (Some(false), None)
@@ -459,12 +454,7 @@ async fn route(
         }
         ("invite", Some(InteractionData::MessageComponent(_))) => {
             if lockdown_on(app, gid).await {
-                return Ok(tell(
-                    app,
-                    gid,
-                    "The server is in lockdown. This works again when it ends.",
-                )
-                .await);
+                return Ok(tell(app, gid, PROTECTING).await);
             }
             picker("invite", "Who do you want to invite?", true)
         }
@@ -484,12 +474,7 @@ async fn route(
                 .filter_map(|v| v.parse::<u64>().ok().and_then(Id::new_checked))
                 .collect();
             if what == "invite" && lockdown_on(app, gid).await {
-                return Ok(tell(
-                    app,
-                    gid,
-                    "The server is in lockdown. This works again when it ends.",
-                )
-                .await);
+                return Ok(tell(app, gid, PROTECTING).await);
             }
             picked_members(app, gid, &row, user, what, &picked).await?
         }

@@ -980,6 +980,9 @@ async fn fix(
     Json(b): Json<FixBody>,
 ) -> Res {
     let level = require(&st, &s, guild, Level::Admin, true).await?;
+    // Protection first (P2): no Fix while Brim protects the server; most write to Discord, and the
+    // rest wait with them, so Fix all gives one clear answer.
+    crate::sections::not_protecting(&st, guild).await?;
     let (cur, c) = crate::store::current(&st.db, guild).await?;
     if let Some(r) = setup_fix(
         &st,
@@ -2075,6 +2078,7 @@ async fn revert(
     Json(b): Json<RevertBody>,
 ) -> Res {
     let level = require(&st, &s, guild, Level::Admin, true).await?;
+    crate::sections::not_protecting(&st, guild).await?;
     // Newest first so later changes are undone before the ones they depend on.
     let rows: Vec<(i64, i64, Value, Option<i32>)> = sqlx::query_as(
         "select id, actor_id, inverse, case_no from action_log where guild_id = $1 and id = any($2) and not reverted and inverse is not null

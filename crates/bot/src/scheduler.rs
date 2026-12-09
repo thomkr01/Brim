@@ -54,6 +54,10 @@ pub(crate) async fn forget_jobs(
     }
 }
 
+/// Jobs that change the server but are no protection: they wait while Brim protects it.
+/// Staff role off and the permit sync take access away, so they never wait.
+const WAIT_FOR_PROTECTION: [&str; 3] = ["form_channel", "restore_main_roles", "giveaway_repost"];
+
 async fn dispatch(app: &App, job: &Job) -> Result<()> {
     // The dashboard's Raider List decisions name no server: the job fans out to each one.
     if job.guild_id == 0 && job.kind == crate::datareq::KIND {
@@ -72,6 +76,14 @@ async fn dispatch(app: &App, job: &Job) -> Result<()> {
         }
         dropped_log(app, gid, job, why).await;
         return Ok(());
+    }
+    // Protection first (owner decision 2026-12-05): these edits wait while Brim protects the server,
+    // given back without a counted try, and run when it ends.
+    if WAIT_FOR_PROTECTION.contains(&job.kind.as_str())
+        && crate::protecting::now(app, gid).await?.is_some()
+    {
+        jobs::retry(&app.pool, job.id, 60, false).await?;
+        return Err(crate::channel_push::Held.into());
     }
     // The kinds are split over boxed functions: in a debug build one frame holds the locals of
     // every arm of its match, and a worker thread (2 MB in a test) polls it.

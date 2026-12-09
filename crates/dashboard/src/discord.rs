@@ -1,5 +1,4 @@
 use anyhow::{Context, Result};
-use brim_automod::lockdown::VIEW_CHANNEL;
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
@@ -473,13 +472,28 @@ impl Discord {
                 .filter(|(r, _)| r.to_string() == id)
                 .fold(live, |p, (_, s)| p | s)
         };
-        let everyone = guild.to_string();
-        let base = perms(&everyone);
-        Ok(!sees(base, &c, &[&everyone])
-            && !who
-                .main
-                .iter()
-                .any(|r| sees(base | perms(r), &c, &[&everyone, r])))
+        let bits = |o: &serde_json::Value, k: &str| {
+            o[k].as_str()
+                .and_then(|b| b.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        let ow = |id: u64| {
+            c["permission_overwrites"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|o| {
+                    o["id"].as_str() == Some(&id.to_string()) && o["type"].as_u64() != Some(1)
+                })
+                .map_or((0, 0), |o| (bits(o, "allow"), bits(o, "deny")))
+        };
+        let main: Vec<u64> = who.main.iter().filter_map(|r| r.parse().ok()).collect();
+        Ok(!brim_antinuke::reach::public(
+            |id| perms(&id.to_string()),
+            ow,
+            guild as u64,
+            &main,
+        ))
     }
 
     pub async fn member_roles(&self, guild: i64, user: &str) -> Result<Vec<String>> {
@@ -758,29 +772,6 @@ impl Readers {
     }
 }
 
-/// Whether a member with `base` permissions and the overwrites of `ids` (@everyone first, then a
-/// role) can view `ch`, as the bot's `events::sees`.
-fn sees(base: u64, ch: &serde_json::Value, ids: &[&str]) -> bool {
-    if base & ADMINISTRATOR != 0 {
-        return true;
-    }
-    let bits = |o: &serde_json::Value, k: &str| {
-        o[k].as_str()
-            .and_then(|b| b.parse::<u64>().ok())
-            .unwrap_or(0)
-    };
-    let ows = ch["permission_overwrites"].as_array();
-    ids.iter().fold(base, |p, id| {
-        let (allow, deny) = ows
-            .into_iter()
-            .flatten()
-            .find(|o| o["id"].as_str() == Some(id))
-            .map_or((0, 0), |o| (bits(o, "allow"), bits(o, "deny")));
-        (p & !deny) | allow
-    }) & VIEW_CHANNEL
-        != 0
-}
-
 pub(crate) fn urlencode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
@@ -939,21 +930,5 @@ mod tests {
             .await
             .unwrap();
         assert!(at.elapsed() >= Duration::from_millis(350));
-    }
-
-    #[test]
-    fn sees_follows_base_and_overwrites() {
-        let ow = |allow: u64, deny: u64| json!({"permission_overwrites": [{"id": "9", "allow": allow.to_string(), "deny": deny.to_string()}]});
-        assert!(sees(VIEW_CHANNEL, &json!({}), &["9"]));
-        assert!(!sees(VIEW_CHANNEL, &ow(0, VIEW_CHANNEL), &["9"]));
-        assert!(!sees(0, &json!({}), &["9"]));
-        assert!(sees(0, &ow(VIEW_CHANNEL, 0), &["9"]));
-        assert!(sees(ADMINISTRATOR, &ow(0, VIEW_CHANNEL), &["9"]));
-        // Hidden from @everyone but opened for a main role: that role's members read it.
-        let both = json!({"permission_overwrites": [
-            {"id": "9", "allow": "0", "deny": VIEW_CHANNEL.to_string()},
-            {"id": "5", "allow": VIEW_CHANNEL.to_string(), "deny": "0"}]});
-        assert!(!sees(VIEW_CHANNEL, &both, &["9"]));
-        assert!(sees(VIEW_CHANNEL, &both, &["9", "5"]));
     }
 }

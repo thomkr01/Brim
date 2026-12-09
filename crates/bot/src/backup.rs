@@ -166,7 +166,7 @@ pub async fn save(app: &App, gid: Id<GuildMarker>, by: Option<u64>) -> Result<St
     image.channels.retain(|c| !temp.contains(&(c.id as i64)));
     // After the snapshot (seconds of reads), so it also holds for the dashboard's job and the automatic
     // loop: a lock, panic or nuke may have started since the backup was asked for.
-    if under_attack(app, gid.get()) || locked_or_panic(app, gid).await? {
+    if !crate::protecting::backup_ok(app, gid).await? || locked_or_panic(app, gid).await? {
         anyhow::bail!("The server is locked, in panic mode or under a nuke, so a backup now would save that state. End it first.");
     }
     // The CDN deletes the icon once it changes, so the restore needs Brim's copy.
@@ -317,6 +317,40 @@ pub async fn delete(app: &App, gid: Id<GuildMarker>, key: Option<&str>) -> Resul
 
 /// `/backups load`: without `confirm` only describes what would change; with it, syncs the server
 /// to the backup with this code (or numeric dashboard id).
+/// `backups load confirm:true`: the same `backup_load` job as the dashboard's Load, so Push,
+/// Tickets, Voice and the dashboard see it (`brim_core::protect`) and two loads never run at once.
+pub async fn queue_load(app: &App, gid: Id<GuildMarker>, id: &str, by: u64) -> Result<String> {
+    let id = id.trim_start_matches('#').to_lowercase();
+    let guild = gid.get() as i64;
+    let row: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM backups WHERE guild_id = $1 AND (code = $2 OR id::text = $2)",
+    )
+    .bind(guild)
+    .bind(&id)
+    .fetch_optional(&app.pool)
+    .await?;
+    let Some(n) = row else {
+        return Ok(format!("No backup #{id}"));
+    };
+    if brim_core::push::live::busy(&app.pool, guild).await? || locked_or_panic(app, gid).await? {
+        return Ok(
+            "Cannot load a backup while the server is locked, in panic mode, or while a nuke revert or another load runs. Try again when it ends."
+                .into(),
+        );
+    }
+    brim_core::jobs::enqueue(
+        &app.pool,
+        guild,
+        "backup_load",
+        serde_json::json!({"id": n, "by": by}),
+        crate::app::now_secs(),
+    )
+    .await?;
+    Ok(format!(
+        "Loading backup #{id}. The server log says when it is done."
+    ))
+}
+
 pub async fn load(
     app: &App,
     gid: Id<GuildMarker>,
@@ -417,10 +451,66 @@ pub async fn load(
     Ok(text)
 }
 
+/// One server rewrite at a time per server: a restore (backup load, panic) and an anti-nuke
+/// recreate (nuke revert, `/revert`) that ran together would both make the same deleted channel.
+async fn rewrite_lock(gid: Id<GuildMarker>) -> tokio::sync::OwnedMutexGuard<()> {
+    rewrite_mutex(gid).lock_owned().await
+}
+
+type Locks = std::sync::Mutex<HashMap<u64, std::sync::Arc<tokio::sync::Mutex<()>>>>;
+static REWRITES: std::sync::LazyLock<Locks> = std::sync::LazyLock::new(Default::default);
+
+fn rewrite_mutex(gid: Id<GuildMarker>) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    REWRITES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(gid.get())
+        .or_default()
+        .clone()
+}
+
+/// Waits until no restore or recreate of this server runs.
+pub(crate) async fn after_rewrites(gid: Id<GuildMarker>) {
+    drop(rewrite_lock(gid).await);
+}
+
+/// A restore or recreate of this server runs now ([`rewrite_lock`]).
+pub(crate) fn rewriting(gid: Id<GuildMarker>) -> bool {
+    rewrite_mutex(gid).try_lock().is_err()
+}
+
+/// After a rewrite: the quarantine overwrite, which the channel events skip while it runs, goes
+/// on every channel that lacks it, in one pass.
+async fn quarantine_after(app: &App, gid: Id<GuildMarker>) {
+    let r = async {
+        for c in app.http.guild_channels(gid).await?.models().await? {
+            crate::setup::enforce_quarantine(app, &c).await?;
+        }
+        anyhow::Ok(())
+    };
+    if let Err(e) = r.await {
+        tracing::warn!(?e, "quarantine overwrites after a restore failed");
+    }
+}
+
 /// Anti-nuke: recreates the roles and channels with these backup ids (deleted by a nuker), each
 /// from the newest image that has it, plus children re-parented to a recreated category. Nothing
 /// else is touched.
 pub async fn recreate(
+    app: &App,
+    gid: Id<GuildMarker>,
+    ids: &HashSet<u64>,
+    filters: Option<&BackupsCfg>,
+) -> Result<Recreated> {
+    let one = rewrite_lock(gid).await;
+    let r = recreate_in(app, gid, ids, filters).await;
+    drop(one);
+    // Also after a failure part way: the channel events skipped the overwrite meanwhile.
+    quarantine_after(app, gid).await;
+    r
+}
+
+async fn recreate_in(
     app: &App,
     gid: Id<GuildMarker>,
     ids: &HashSet<u64>,
@@ -637,6 +727,21 @@ pub async fn restore(
     keep: &HashSet<u64>,
     filters: Option<&BackupsCfg>,
 ) -> Result<Summary> {
+    let one = rewrite_lock(gid).await;
+    let r = restore_in(app, gid, image, keep, filters).await;
+    drop(one);
+    // Also after a failure part way: the channel events skipped the overwrite meanwhile.
+    quarantine_after(app, gid).await;
+    r
+}
+
+async fn restore_in(
+    app: &App,
+    gid: Id<GuildMarker>,
+    image: &Image,
+    keep: &HashSet<u64>,
+    filters: Option<&BackupsCfg>,
+) -> Result<Summary> {
     let respect_lock = filters.is_some();
     let http = &app.restore_http;
     let live = snapshot(http, gid).await?;
@@ -653,6 +758,19 @@ pub async fn restore(
         apply_filters(&mut p, f);
     }
     let (mut sum, id_map) = execute(app, gid, (image, &live), p, respect_lock).await;
+    let names: HashMap<u64, String> = live
+        .channels
+        .iter()
+        .map(|c| (c.id, c.name.clone()))
+        .chain(live.roles.iter().map(|r| (r.id, r.name.clone())))
+        .collect();
+    // Only when the restore changed something: a load stopped before its first step put nothing
+    // back.
+    if sum.total() > 0 {
+        if let Err(e) = crate::channel_push::after_load(app, gid, &names).await {
+            tracing::warn!(?e, "cancelling the push changes a restore put back failed");
+        }
+    }
     crate::relink::relink(app, gid, &id_map, image).await;
     crate::protected::lock_guild(app, gid).await;
     crate::lockdown::relink_roles(app, gid, &id_map).await;
@@ -1063,7 +1181,10 @@ pub async fn auto_backup(app: std::sync::Arc<App>) {
                     let Ok(cfg) = app.cfg(gid.get()).await else {
                         continue;
                     };
-                    if !cfg.backups.auto || !cfg.backups.enabled || under_attack(&app, gid.get()) {
+                    if !cfg.backups.auto
+                        || !cfg.backups.enabled
+                        || !matches!(crate::protecting::backup_ok(&app, gid).await, Ok(true))
+                    {
                         continue;
                     }
                     // A lock is saved state too: its overwrites would become the restore source.
@@ -1138,13 +1259,6 @@ async fn halt(
         done.count(Err(e), "restore stopped");
     }
     *halted
-}
-
-/// A nuke run or panic mode is on: a backup now would save the damage as the newest image. A lock is
-/// checked with it ([`locked_or_panic`]) for every backup.
-fn under_attack(app: &App, gid: u64) -> bool {
-    app.panic_runs.lock().unwrap().contains_key(&gid)
-        || app.nuke_runs.lock().unwrap().keys().any(|k| k.0 == gid)
 }
 
 /// True when the newest backup is older than `hours` (or there is none).

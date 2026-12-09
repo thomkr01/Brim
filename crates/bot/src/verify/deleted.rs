@@ -42,6 +42,16 @@ enum Remade {
 /// (guild, user) -> when they deleted the verification channel, kept a day.
 static DELETERS: Seen<(u64, u64), i64> = Mutex::new(BTreeMap::new());
 
+/// The verification channel `id` was deleted and Brim made it again: a recreate from a
+/// backup leaves it out, so there are not two (P16).
+pub(crate) fn remade(id: u64) -> bool {
+    DELETED
+        .lock()
+        .unwrap()
+        .get(&id)
+        .is_some_and(|d| matches!(d.remade, Remade::Made(_)))
+}
+
 /// Counts a remake in `times` unless [`REMAKE_CAP`] were made in the window.
 pub(crate) fn remake_allowed(times: &mut Vec<i64>, now: i64) -> bool {
     times.retain(|t| now - t < REMAKE_WINDOW);
@@ -87,6 +97,15 @@ pub async fn on_channel_delete(app: &App, c: &Channel) -> Result<()> {
     let cfg = app.cfg(gid.get()).await?;
     if !cfg.verification.enabled || cfg.verification.channel != Some(c.id) {
         return Ok(());
+    }
+    // A restore or nuke revert that runs puts the channel back itself and points the setting at
+    // it: wait for it, then look again, so the channel is not made twice (P16).
+    if crate::backup::rewriting(gid) {
+        crate::backup::after_rewrites(gid).await;
+        let cfg = app.cfg(gid.get()).await?;
+        if cfg.verification.channel != Some(c.id) {
+            return Ok(());
+        }
     }
     let name = c.name.clone().unwrap_or_else(|| "verification".into());
     let now = now_secs();

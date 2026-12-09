@@ -2691,7 +2691,12 @@ pub(crate) async fn revert_actor(
             _ => {}
         }
     }
-    let targets: std::collections::HashSet<u64> = gone.iter().map(|g| g.1 as u64).collect();
+    // The verification channel Brim already made again is not made a second time.
+    let targets: std::collections::HashSet<u64> = gone
+        .iter()
+        .map(|g| g.1 as u64)
+        .filter(|id| !crate::verify::deleted::remade(*id))
+        .collect();
     let back = if targets.is_empty() {
         Default::default()
     } else {
@@ -3966,7 +3971,8 @@ pub(crate) fn report_log(
 }
 
 /// A quiet gap this long starts a new nuke case instead of extending the last one.
-pub(crate) const NUKE_GAP: Duration = Duration::from_secs(600);
+pub(crate) const NUKE_GAP: Duration =
+    Duration::from_secs(brim_core::protect::NUKE_CASE_SECS as u64);
 
 /// Adds the quarantined actor and their reverted ops to the guild's open nuke case and saves it.
 async fn record_nuke(
@@ -3995,7 +4001,7 @@ async fn record_nuke(
     };
     let saved = sqlx::query(
         "INSERT INTO nuke_incidents (guild_id, case_id, data) VALUES ($1,$2,$3)
-         ON CONFLICT (guild_id, case_id) DO UPDATE SET data = $3",
+         ON CONFLICT (guild_id, case_id) DO UPDATE SET data = $3, updated_at = now()",
     )
     .bind(gid.get() as i64)
     .bind(&case.id)

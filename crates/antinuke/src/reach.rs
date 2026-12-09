@@ -44,6 +44,34 @@ pub fn perms_in(
     p
 }
 
+/// Whether a member with no staff role can see a channel: @everyone alone, with one main role, or
+/// with all main roles, by Discord's rule as [`perms_in`]. `perms` gives a role's server
+/// permissions, `ow` a role's (allow, deny) overwrite in the channel. The one rule of "Log channel
+/// is public" for the bot, the dashboard and the Overview.
+pub fn public(
+    perms: impl Fn(u64) -> u64,
+    ow: impl Fn(u64) -> (u64, u64),
+    guild: u64,
+    main_roles: &[u64],
+) -> bool {
+    let sees = |held: &[u64]| {
+        let base = held.iter().fold(perms(guild), |p, r| p | perms(*r));
+        if base & ADMINISTRATOR != 0 {
+            return true;
+        }
+        let (ea, ed) = ow(guild);
+        let p = (base & !ed) | ea;
+        let (a, d) = held
+            .iter()
+            .map(|r| ow(*r))
+            .fold((0, 0), |(a, d), (x, y)| (a | x, d | y));
+        ((p & !d) | a) & VIEW != 0
+    };
+    sees(&[])
+        || main_roles.iter().any(|r| sees(std::slice::from_ref(r)))
+        || (main_roles.len() > 1 && sees(main_roles))
+}
+
 /// "#name", or "Category name".
 pub fn place(c: &ChannelImg) -> String {
     match c.kind {
@@ -149,6 +177,34 @@ pub fn bot_blocked(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_follows_discords_rule_for_one_and_all_main_roles() {
+        let g = 1;
+        let perms = |base: u64| move |id: u64| if id == g { base } else { 0 };
+        let no_ow = |_| (0, 0);
+        assert!(public(perms(VIEW), no_ow, g, &[]));
+        assert!(!public(perms(0), no_ow, g, &[]));
+        // Send Messages alone is no View Channel.
+        assert!(!public(perms(SEND), no_ow, g, &[]));
+        assert!(public(perms(ADMINISTRATOR), |_| (0, VIEW), g, &[]));
+        // Hidden from @everyone, opened for a main role: that role's members read it.
+        let ows = |id: u64| match id {
+            1 => (0, VIEW),
+            5 => (VIEW, 0),
+            _ => (0, 0),
+        };
+        assert!(!public(perms(VIEW), ows, g, &[]));
+        assert!(public(perms(VIEW), ows, g, &[5]));
+        // One main role denies, the other allows: a member with both sees it (allow wins).
+        let mixed = |id: u64| match id {
+            1 => (0, VIEW),
+            5 => (0, VIEW),
+            6 => (VIEW, 0),
+            _ => (0, 0),
+        };
+        assert!(public(perms(VIEW), mixed, g, &[5, 6]));
+    }
 
     const G: u64 = 1;
 

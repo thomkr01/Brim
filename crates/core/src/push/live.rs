@@ -195,25 +195,20 @@ pub fn live_image(guild: i64, roles: &Value, channels: &Value) -> Image {
     img
 }
 
-/// Locked, in panic mode, or a nuke revert running (its guard job): that state must not become
-/// the newest backup, which anti-nuke restores from. As the bot's `backup::save` refuses.
+/// Brim protects the server in a way that changes it (all but a raid): that state must not become
+/// the newest backup, which anti-nuke restores from. The one rule is `crate::protect::why`.
 pub async fn no_backup_now(db: &PgPool, guild: i64) -> sqlx::Result<bool> {
-    let nuke: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind IN ('nuke_revert', 'panic_start'))",
-    )
-    .bind(guild)
-    .fetch_one(db)
-    .await?;
-    Ok(nuke || busy(db, guild).await?)
+    Ok(!crate::protect::Why::backup_ok(
+        crate::protect::why(db, guild).await?,
+    ))
 }
 
-/// A lock or panic mode is on: loading or deleting a backup waits until it ends.
+/// A lock, panic mode, a nuke revert or another backup load is on: loading or deleting a backup
+/// waits until it ends. A raid or an open anti-nuke case does not stop the owner's repair.
 pub async fn busy(db: &PgPool, guild: i64) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM lock_snapshots WHERE guild_id = $1 AND state <> 'unlocking') \
-         OR EXISTS(SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'panic_end')",
-    )
-    .bind(guild)
-    .fetch_one(db)
-    .await
+    use crate::protect::Why;
+    Ok(matches!(
+        crate::protect::why(db, guild).await?,
+        Some(Why::Lock | Why::Panic | Why::NukeRevert | Why::BackupLoad)
+    ))
 }

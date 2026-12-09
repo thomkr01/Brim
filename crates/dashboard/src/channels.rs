@@ -609,6 +609,7 @@ pub(crate) async fn create_one(
     parent: Option<String>,
     staff_only: bool,
 ) -> Result<String, ApiError> {
+    crate::sections::not_protecting(&st, guild).await?;
     let lock = lock(&st, guild, true).await?;
     // A task, so the create finishes, is logged and releases the lock also when this request is dropped.
     tokio::spawn(async move {

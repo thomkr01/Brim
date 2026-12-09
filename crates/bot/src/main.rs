@@ -67,6 +67,7 @@ mod previews;
 mod profile_log;
 mod proof;
 mod protected;
+mod protecting;
 mod purge;
 mod qr;
 #[cfg(test)]

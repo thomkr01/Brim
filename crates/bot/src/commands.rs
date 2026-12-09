@@ -1264,8 +1264,11 @@ pub async fn backup_cmd(
             }
         }
         BackupCmd::Info { id } => backup::info(app, gid, &id).await?,
-        BackupCmd::Load { id, confirm } => {
-            backup::load(app, gid, &id, confirm, actor_id.get()).await?
+        BackupCmd::Load { id, confirm: true } => {
+            backup::queue_load(app, gid, &id, actor_id.get()).await?
+        }
+        BackupCmd::Load { id, confirm: false } => {
+            backup::load(app, gid, &id, false, actor_id.get()).await?
         }
         BackupCmd::Delete { id } => match backup::delete(app, gid, Some(&id)).await? {
             true => format!("Deleted backup `{id}`"),

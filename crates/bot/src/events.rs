@@ -15,7 +15,6 @@ use twilight_model::{
         },
         Channel,
     },
-    guild::Permissions,
     http::attachment::Attachment,
     id::{
         marker::{ChannelMarker, GuildMarker, MessageMarker, RoleMarker},
@@ -82,16 +81,6 @@ fn guild_of(ev: &Event) -> Option<u64> {
 /// Channel and role updates drop the cached answer sooner.
 const PUBLIC_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 
-/// Whether a member can view a channel: base permissions, then the channel's (allow, deny)
-/// overwrites in order (@everyone first, then the role's).
-fn sees(base: Permissions, overwrites: &[(Permissions, Permissions)]) -> bool {
-    base.contains(Permissions::ADMINISTRATOR)
-        || overwrites
-            .iter()
-            .fold(base, |p, (allow, deny)| (p - *deny) | *allow)
-            .contains(Permissions::VIEW_CHANNEL)
-}
-
 /// Logs carry deleted messages and staff actions, so they never go where @everyone, or a main
 /// role every member gets, can read them. Err when the channel is not in `gid`: a stored id from
 /// before the save-time checks must not post one server's logs into another.
@@ -128,24 +117,15 @@ pub(crate) async fn public_with(
         Some(gid) => {
             // By the permissions a lock saved: the channel is public again once it ends.
             let info = crate::lockdown::unlocked_info(app, gid).await?;
-            let perms = |r: u64| {
-                Permissions::from_bits_truncate(
-                    info.role_perms.get(&Id::new(r)).copied().unwrap_or(0),
-                )
-            };
+            let perms = |r: u64| info.role_perms.get(&Id::new(r)).copied().unwrap_or(0);
             let ows = c.permission_overwrites.unwrap_or_default();
             let ow = |r: u64| {
                 ows.iter()
-                    .find(|o| o.id.get() == r)
-                    .map_or((Permissions::empty(), Permissions::empty()), |o| {
-                        (o.allow, o.deny)
-                    })
+                    .find(|o| o.id.get() == r && o.kind == twilight_model::channel::permission_overwrite::PermissionOverwriteType::Role)
+                    .map_or((0, 0), |o| (o.allow.bits(), o.deny.bits()))
             };
-            let g = gid.get();
-            sees(perms(g), &[ow(g)])
-                || main
-                    .iter()
-                    .any(|r| sees(perms(g) | perms(r.get()), &[ow(g), ow(r.get())]))
+            let main: Vec<u64> = main.iter().map(|r| r.get()).collect();
+            brim_antinuke::reach::public(perms, ow, gid.get(), &main)
         }
         None => false,
     };
@@ -1256,6 +1236,9 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
         }
         Event::MemberAdd(m) => {
             crate::permit_sync::forget_left(m.guild_id, m.user.id);
+            // The Join Gate and raid detection first: in a raid every call and write before them
+            // delays the lock and the punishments. The rest runs after, also when it fails.
+            let gate = crate::joingate::on_join(app, m, extra.spammer).await;
             let gid = m.guild_id.get() as i64;
             if let Err(e) = brim_core::stats::member_moved(&app.pool, gid, true).await {
                 tracing::warn!(?e, "counting a member join failed");
@@ -1267,7 +1250,7 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
                 app, m.guild_id, m.user.id, m.user.bot, &m.roles,
             )
             .await;
-            crate::joingate::on_join(app, m, extra.spammer).await?
+            gate?
         }
         Event::MemberRemove(m) => {
             let gid = m.guild_id.get() as i64;
@@ -1550,18 +1533,6 @@ mod tests {
             // Editable, but only with its title and details as plain text (plan section 6).
             assert!(d.security && d.required == ["title", "text"], "{k}");
         }
-    }
-
-    #[test]
-    fn sees_follows_base_and_overwrites() {
-        let (view, none) = (Permissions::VIEW_CHANNEL, Permissions::empty());
-        assert!(sees(view, &[]));
-        assert!(!sees(view, &[(none, view)]));
-        assert!(!sees(none, &[]));
-        assert!(sees(none, &[(view, none)]));
-        assert!(sees(Permissions::ADMINISTRATOR, &[(none, view)]));
-        // Hidden from @everyone but opened for a main role.
-        assert!(sees(view, &[(none, view), (view, none)]));
     }
 
     /// A log channel id that names another server's channel is refused at send time, even when

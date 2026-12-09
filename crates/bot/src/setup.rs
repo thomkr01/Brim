@@ -25,6 +25,11 @@ pub async fn enforce_quarantine(app: &App, c: &Channel) -> Result<()> {
     let Some(gid) = c.guild_id else {
         return Ok(());
     };
+    // A restore or recreate runs: it puts every overwrite back once at its end (O16), so each of its
+    // channel events would only cost a call.
+    if crate::backup::rewriting(gid) {
+        return Ok(());
+    }
     let cfg = app.cfg(gid.get()).await?;
     let Some(role) = cfg
         .antinuke

@@ -289,7 +289,7 @@ pub(crate) async fn run(
             }
             // A join lock, any lock or an active raid: no new way in.
             if crate::lockdown::join_lock(app, gid).await?.is_some()
-                || crate::lockdown::raid_or_lock(app, gid).await?
+                || crate::protecting::now(app, gid).await?.is_some()
             {
                 return reply(("reply.invite.locked", vec![])).await;
             }

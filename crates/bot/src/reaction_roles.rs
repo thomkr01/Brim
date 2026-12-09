@@ -103,7 +103,7 @@ async fn gate(app: &App, gid: Id<GuildMarker>, w: &Who<'_>) -> Result<Option<Ref
     if f.quarantined || f.flagged || f.timed_out {
         return Ok(Some(Refuse::NotNow));
     }
-    if app.mod_commands_locked(gid.get()) || crate::lockdown::raid_or_lock(app, gid).await? {
+    if crate::protecting::now(app, gid).await?.is_some() {
         return Ok(Some(Refuse::Paused));
     }
     Ok(None)
@@ -904,7 +904,7 @@ pub async fn on_reaction_remove(app: &Arc<App>, r: &ReactionRemove) -> Result<()
         return Ok(());
     };
     // Paused during an attack: the catch-up takes the role when it is over.
-    if app.mod_commands_locked(gid.get()) || crate::lockdown::raid_or_lock(app, gid).await? {
+    if crate::protecting::now(app, gid).await?.is_some() {
         jobs::enqueue_once(&app.pool, gid.get() as i64, CATCHUP_JOB, now_secs() + 600).await?;
         return Ok(());
     }
@@ -1013,7 +1013,7 @@ pub async fn react_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()>
 /// The job `rr_catchup`: reads who reacted on each reaction menu of the server, and gives or takes
 /// the roles the events missed (a restart, an attack pause). Reads slowly, a page at a time.
 pub async fn catchup_job(app: &Arc<App>, gid: Id<GuildMarker>) -> Result<()> {
-    if app.mod_commands_locked(gid.get()) || crate::lockdown::raid_or_lock(app, gid).await? {
+    if crate::protecting::now(app, gid).await?.is_some() {
         jobs::enqueue_once(&app.pool, gid.get() as i64, CATCHUP_JOB, now_secs() + 600).await?;
         return Ok(());
     }

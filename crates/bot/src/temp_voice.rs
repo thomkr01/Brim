@@ -152,30 +152,10 @@ pub(crate) fn overwrites(
     out
 }
 
-/// What stops Brim from making channels now: a lockdown, a join or voice raid, panic mode.
+/// What stops Brim from making channels or moving members now: the one rule
+/// (`crate::protecting`); a failed read counts as protecting.
 pub(crate) async fn paused(app: &App, gid: Id<GuildMarker>) -> bool {
-    let now = now_ms();
-    app.raids
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&gid.get())
-        .is_some_and(|r| r.active(now))
-        || app
-            .voice_raids
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&gid.get())
-            .is_some_and(|r| r.active(now))
-        || app
-            .panic_runs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains_key(&gid.get())
-        || crate::lockdown::active(app, gid)
-            .await
-            .map(|l| !l.is_empty())
-            // A lock that cannot be read counts as on: nothing new is made on a doubt.
-            .unwrap_or(true)
+    crate::protecting::now_or_doubt(app, gid).await.is_some()
 }
 
 /// The members in a channel now, from the voice states the bot keeps.
@@ -316,6 +296,10 @@ async fn make(
     else {
         return Ok(());
     };
+    // Protection first: no move back into an own channel and no new channel.
+    if paused(app, gid).await {
+        return Ok(());
+    }
     // One channel for each member: the one they own takes them back in.
     if let Some(row) = store::owned(&app.pool, g, user.get() as i64).await? {
         let ch = Id::new(row.channel_id as u64);
@@ -339,9 +323,6 @@ async fn make(
         {
             return Ok(());
         }
-    }
-    if paused(app, gid).await {
-        return Ok(());
     }
     if store::open_count(&app.pool, g).await? >= cfg.voice.cap() {
         stopped(app, gid, "the open temporary channels are at the cap").await;
@@ -487,6 +468,19 @@ async fn joined(
         j.entry((gid.get(), user.get())).or_insert_with(now_ms);
     }
     let c = ch.get() as i64;
+    // A lockdown on the channels: a member who comes in (an overwrite still allows Connect) goes
+    // out again at once, as `disconnect_all` did for those inside when it started.
+    if store::get(&app.pool, c).await?.is_some()
+        && channels_locked(app, gid).await
+        && !app.is_immune(gid, user).await?
+    {
+        app.http
+            .update_guild_member(gid, user)
+            .channel_id(None)
+            .reason("Lockdown")
+            .await?;
+        return Ok(());
+    }
     store::clear_empty(&app.pool, c).await?;
     if store::get(&app.pool, c)
         .await?

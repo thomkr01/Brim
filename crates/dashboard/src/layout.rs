@@ -419,6 +419,7 @@ async fn get_layout(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>)
 /// Owner). Both need 2FA. A server with a serious security problem is not saved as correct.
 async fn save(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     let level = require(&st, &s, guild, Level::Admin, true).await?;
+    crate::sections::not_protecting(&st, guild).await?;
     // A clear answer before any Discord read; the INSERT below is the real guard.
     if level < Level::Owner && newest(&st.db, guild).await?.is_some() {
         return Err(AGAIN);
@@ -525,6 +526,7 @@ async fn rollback(
     Json(b): Json<RollbackBody>,
 ) -> Res {
     require(&st, &s, guild, Level::Owner, true).await?;
+    crate::sections::not_protecting(&st, guild).await?;
     const STALE: ApiError =
         ApiError::Busy("the server layout changed since you looked at it; reload, then roll back");
     let newest = newest(&st.db, guild).await?.map(|r| r.0);

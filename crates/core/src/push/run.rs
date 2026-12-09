@@ -238,6 +238,39 @@ pub fn cancel_gone(
     out
 }
 
+/// After a backup load or a panic restore rewrote the server: cancels each change to a channel or
+/// role that existed, and the role order and server settings, because the load put them back as
+/// the owner chose (owner decision 2026-12-05, "otherwise cancel"). New channels and roles still
+/// go. Returns what was cancelled, by name.
+pub fn cancel_loaded(draft: &mut Draft, names: &HashMap<u64, String>) -> Vec<String> {
+    let name = |k: &str, what: &str| {
+        let n = k.parse().ok().and_then(|id: u64| names.get(&id).cloned());
+        format!("{what}{}", n.as_deref().unwrap_or(k))
+    };
+    let mut out = vec![];
+    draft.items.retain(|k, _| {
+        let new = is_new(k);
+        if !new {
+            out.push(format!("{}: a backup was loaded", name(k, "#")));
+        }
+        new
+    });
+    draft.roles.retain(|k, _| {
+        let new = is_new(k);
+        if !new {
+            out.push(format!("{}: a backup was loaded", name(k, "@")));
+        }
+        new
+    });
+    if draft.role_order.take().is_some() {
+        out.push("the role order: a backup was loaded".into());
+    }
+    if draft.server.take().is_some() {
+        out.push("the server settings: a backup was loaded".into());
+    }
+    out
+}
+
 /// Removes from `live` each change that is still the same as in `sent`: what a finished push sent.
 /// A change made after the press stays, as a change not pushed yet.
 pub fn minus(live: &mut Draft, sent: &Draft) {

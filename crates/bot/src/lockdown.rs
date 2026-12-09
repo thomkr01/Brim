@@ -604,8 +604,12 @@ impl Deferred {
 
     /// True while a raid or lock is on and the 30 minutes are not up. A failed check runs.
     pub async fn waits(&self, app: &App, gid: Id<GuildMarker>) -> bool {
-        match raid_or_lock(app, gid).await {
-            Ok(on) => on && now_secs() - self.first < MAX_WAIT_SECS,
+        use brim_core::protect::Why;
+        match crate::protecting::now(app, gid).await {
+            // Panic, a nuke case or a load do not hold it: these checks are protection too.
+            Ok(on) => {
+                matches!(on, Some(Why::Raid | Why::Lock)) && now_secs() - self.first < MAX_WAIT_SECS
+            }
             Err(e) => {
                 tracing::warn!(?e, "raid or lock check failed, running anyway");
                 false
@@ -676,18 +680,6 @@ pub(crate) fn startup_failed_log(kind: &str, tries: i64) -> Log {
         ))
         .var("job", kind)
         .var("tries", &tries.to_string())
-}
-
-/// A join raid is running or a lock is on: member edits and new tickets wait.
-pub async fn raid_or_lock(app: &App, gid: Id<GuildMarker>) -> Result<bool> {
-    let now = crate::automod::now_ms();
-    let raid = app
-        .raids
-        .lock()
-        .unwrap()
-        .get(&gid.get())
-        .is_some_and(|r| r.active(now));
-    Ok(raid || !active(app, gid).await?.is_empty())
 }
 
 /// Join lock of the guild's stored snapshot, if it has one.

@@ -286,7 +286,7 @@ async fn gate(
     if t.paused {
         return Ok(Some("reply.ticket.paused_panel"));
     }
-    if crate::lockdown::raid_or_lock(app, gid).await? {
+    if crate::protecting::now(app, gid).await?.is_some() {
         return Ok(Some("reply.ticket.lockdown_panel"));
     }
     if dm::quarantined_with_reason(app, gid, user.id).await? {

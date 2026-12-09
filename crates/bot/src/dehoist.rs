@@ -49,7 +49,7 @@ pub(crate) async fn check(
         return Ok(());
     };
     // During a raid or lockdown the member bucket is kept for punishments.
-    if crate::lockdown::raid_or_lock(app, gid).await? {
+    if crate::protecting::now(app, gid).await?.is_some() {
         return Ok(());
     }
     // Quarantined members (also on the way in: rejoin, verification's quarantine on join) are left as is.

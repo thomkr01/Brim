@@ -231,6 +231,36 @@ async fn send_mail(app: &App, m: &Message, gid: Id<GuildMarker>, kind: Option<&s
     let Some(member) = http_err::member(&app.http, gid, m.author.id).await? else {
         return say_key(app, gid, dm, "reply.ticket.dm_not_member", &[]).await;
     };
+    let cfg = app.cfg(gid.get()).await?;
+    let t = &cfg.tickets;
+    if t.blocked.contains(&m.author.id) {
+        return say_key(app, gid, dm, "reply.ticket.dm_blacklisted", &[]).await;
+    }
+    let text = body(&m.content, app.me);
+    if filtered(app, &cfg, &text) && !bypasses(app, gid, m.author.id).await {
+        return say_key(app, gid, dm, "reply.ticket.dm_filtered", &[]).await;
+    }
+    let open = open_ticket(app, gid, m.author.id).await?;
+    // Before the category is read or made: no new ticket and no new category while Brim protects
+    // the server, and a few an hour per member (D27).
+    if open.is_none() {
+        if crate::protecting::now(app, gid).await?.is_some() {
+            return say_key(app, gid, dm, "reply.ticket.dm_lockdown", &[]).await;
+        }
+        // Owner decision: a quarantined member reaches staff only when nobody told them why.
+        if quarantined_with_reason(app, gid, m.author.id).await? {
+            return say_key(app, gid, dm, "reply.ticket.dm_quarantined", &[]).await;
+        }
+        if t.paused {
+            let reason = if t.pause_reason.is_empty() {
+                "No reason was provided."
+            } else {
+                &t.pause_reason
+            };
+            let e = stamp(s.tpl("ticket.paused", &[("reason", reason)]));
+            return say(app, dm, e.build()).await;
+        }
+    }
     let category = match ensure_category(app, gid).await {
         Ok(Some(c)) => c,
         Ok(None) => {
@@ -241,34 +271,8 @@ async fn send_mail(app: &App, m: &Message, gid: Id<GuildMarker>, kind: Option<&s
             return say_key(app, gid, dm, "reply.ticket.dm_category_failed", &[]).await;
         }
     };
-    let cfg = app.cfg(gid.get()).await?;
-    let t = &cfg.tickets;
-    if t.blocked.contains(&m.author.id) {
-        return say_key(app, gid, dm, "reply.ticket.dm_blacklisted", &[]).await;
-    }
-    let text = body(&m.content, app.me);
-    if filtered(app, &cfg, &text) && !bypasses(app, gid, m.author.id).await {
-        return say_key(app, gid, dm, "reply.ticket.dm_filtered", &[]).await;
-    }
-    let ch = match open_ticket(app, gid, m.author.id).await? {
+    let ch = match open {
         Some(ch) => ch,
-        // D27: no new tickets while a raid or lock is on, and a few an hour per member.
-        None if crate::lockdown::raid_or_lock(app, gid).await? => {
-            return say_key(app, gid, dm, "reply.ticket.dm_lockdown", &[]).await;
-        }
-        // Owner decision: a quarantined member reaches staff only when nobody told them why.
-        None if quarantined_with_reason(app, gid, m.author.id).await? => {
-            return say_key(app, gid, dm, "reply.ticket.dm_quarantined", &[]).await;
-        }
-        None if t.paused => {
-            let reason = if t.pause_reason.is_empty() {
-                "No reason was provided."
-            } else {
-                &t.pause_reason
-            };
-            let e = stamp(s.tpl("ticket.paused", &[("reason", reason)]));
-            return say(app, dm, e.build()).await;
-        }
         None => {
             if super::full(app, gid, category).await? {
                 super::categories_full(app, gid).await;

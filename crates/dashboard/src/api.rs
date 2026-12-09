@@ -2631,8 +2631,10 @@ pub(crate) mod g3_handler_tests {
             return;
         };
         put_version(&st, g, 1, json!({"tickets": {"enabled": false}})).await;
+        // A raid runs: the bot's pending report job holds its end time.
         sqlx::query(
-            "insert into raid_log (guild_id, raid_ms, user_id, name) values ($1, 1, 2, 'x')",
+            "insert into scheduled_jobs (guild_id, kind, payload, run_at)
+             values ($1, 'raid_end', jsonb_build_object('until_ms', 9e15::bigint), now() + interval '1 hour')",
         )
         .bind(g)
         .execute(&st.db)
@@ -2650,7 +2652,7 @@ pub(crate) mod g3_handler_tests {
             "{r:?}"
         );
         assert_eq!(store::current(&st.db, g).await.unwrap().0, 1);
-        sqlx::query("delete from raid_log where guild_id = $1")
+        sqlx::query("delete from scheduled_jobs where guild_id = $1")
             .bind(g)
             .execute(&st.db)
             .await

@@ -345,13 +345,7 @@ pub fn is_public(c: &ChannelImg, roles: &[RoleImg], guild: u64, main_roles: &[u6
             .find(|o| o.is_role && o.target == id)
             .map_or((0, 0), |o| (o.allow, o.deny))
     };
-    let sees = |base: u64, ows: &[(u64, u64)]| {
-        base & ADMINISTRATOR != 0 || ows.iter().fold(base, |p, (a, d)| (p & !d) | a) & VIEW != 0
-    };
-    sees(perms(guild), &[ow(guild)])
-        || main_roles
-            .iter()
-            .any(|&r| sees(perms(guild) | perms(r), &[ow(guild), ow(r)]))
+    crate::reach::public(perms, ow, guild, main_roles)
 }
 
 /// The overwrites that make `c` private: @everyone and the main roles are denied View Channel

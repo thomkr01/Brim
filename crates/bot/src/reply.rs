@@ -770,15 +770,8 @@ fn reach_staff(kind: &str, reason: Option<&str>, tickets: bool) -> Option<&'stat
 pub(crate) async fn queue_quarantine_dm(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) {
     let r = async {
         let cfg = app.cfg(gid.get()).await?;
-        let now = crate::automod::now_ms();
-        let voice_raid = app
-            .voice_raids
-            .lock()
-            .unwrap()
-            .get(&gid.get())
-            .is_some_and(|r| r.active(now));
-        // New tickets are refused during a raid or lock, so the DM would promise nothing.
-        if !cfg.tickets.enabled || voice_raid || crate::lockdown::raid_or_lock(app, gid).await? {
+        // New tickets are refused while Brim protects the server, so the DM would promise nothing.
+        if !cfg.tickets.enabled || crate::protecting::now(app, gid).await?.is_some() {
             return anyhow::Ok(());
         }
         // One DM per member and server a day: the marker job runs (and ends) after 24 h.

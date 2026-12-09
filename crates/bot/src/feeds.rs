@@ -140,6 +140,19 @@ async fn check(
     rows: Vec<Row>,
     known: Option<&Headers>,
 ) -> Option<Headers> {
+    // Protection first: a feed of a server Brim protects now waits, unchecked, and posts what is
+    // new when it ends (at most `MAX_POSTS`, as after any gap).
+    let mut rows = rows;
+    let mut kept = Vec::with_capacity(rows.len());
+    for r in rows.drain(..) {
+        if !held(app, r.guild_id).await {
+            kept.push(r);
+        }
+    }
+    let rows = kept;
+    if rows.is_empty() {
+        return None;
+    }
     // A feed that has to read every item (first check, test post) gets the full answer.
     let full = rows
         .iter()
@@ -643,15 +656,13 @@ async fn post_to(
     Ok(())
 }
 
-/// Panic mode runs, or an anti-nuke case is open: Brim makes no new webhook then.
-pub(crate) fn under_attack(app: &App, g: u64) -> bool {
-    app.panic_runs.lock().unwrap().contains_key(&g)
-        || app
-            .nukes
-            .lock()
-            .unwrap()
-            .get(&g)
-            .is_some_and(|(_, at)| at.elapsed() < crate::antinuke::NUKE_GAP)
+/// Brim protects the server now (`crate::protecting`): feeds hold their posts. A failed read
+/// counts as protecting.
+async fn held(app: &App, guild: i64) -> bool {
+    match Id::new_checked(guild as u64) {
+        Some(gid) => crate::protecting::now_or_doubt(app, gid).await.is_some(),
+        None => false,
+    }
 }
 
 /// Brim's webhook in the feed's channel: the stored one, or a new one. `stale`: the one
@@ -675,11 +686,6 @@ async fn hook(app: &App, r: &Row, stale: Option<i64>) -> Result<(Id<WebhookMarke
     .map_err(db)?;
     if let Some((id, token)) = row.filter(|h| Some(h.0) != stale) {
         return Ok((Id::new(id.max(1) as u64), token));
-    }
-    if under_attack(app, r.guild_id as u64) {
-        return Err(Fail::Post(
-            "Brim's webhook in that channel is gone, and Brim makes no new webhook during panic mode or an anti-nuke case".into(),
-        ));
     }
     let made = app
         .http
@@ -857,8 +863,9 @@ async fn events_round(app: &App, prune: bool, wait: &mut HashMap<i64, Instant>) 
                 f.ping_role, f.name, f.picture, f.source_name, f.source_picture, f.send_as_bot,
                 f.message, f.primed, f.asked, f.fails
          from feed_events e join feeds f on f.id = e.feed_id
-         where not e.done and f.state = 'on' order by e.id limit 30",
+         where not e.done and f.state = 'on' and f.id <> all($1) order by e.id limit 30",
     )
+    .bind(wait.keys().copied().collect::<Vec<i64>>())
     .fetch_all(&app.pool)
     .await?;
     // A feed whose post failed for now keeps its later events for the next round, so they stay
@@ -870,6 +877,13 @@ async fn events_round(app: &App, prune: bool, wait: &mut HashMap<i64, Instant>) 
     for q in todo {
         let r = &q.feed;
         if held.contains(&r.id) || wait.contains_key(&r.id) {
+            continue;
+        }
+        // Protection first: the feed's events wait, in order, and go out when it ends. Looked at
+        // again a minute later; meanwhile other feeds' events are read past them.
+        if self::held(app, r.guild_id).await {
+            wait.insert(r.id, Instant::now());
+            held.push(r.id);
             continue;
         }
         let res = if q.event == "ping" {

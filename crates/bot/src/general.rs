@@ -1134,8 +1134,15 @@ fn tshoot_embed(lines: &str, started: Instant) -> Embed {
 /// `tshoot lockdown`: main roles (or @everyone when there are none) get View Channel and Send Messages,
 /// every other role below the bot loses them. Brim's staff roles keep theirs: a lock stops members,
 /// and staff keep writing (owner decision 2026-12-08).
-async fn tshoot_lockdown(app: &App, gid: Id<GuildMarker>) -> Result<Embed> {
+async fn tshoot_lockdown(app: &App, gid: Id<GuildMarker>, by: Id<UserMarker>) -> Result<Embed> {
     let started = Instant::now();
+    // A lock or panic mode took writing from the main roles: this would give it back and undo it.
+    if let Some(why) = crate::protecting::now(app, gid).await? {
+        return Ok(tshoot_embed(
+            &format!("{NO} {}", brim_core::protect::refusal(why)),
+            started,
+        ));
+    }
     const BITS: u64 = (1 << 10) | (1 << 11);
     let cfg = app.cfg(gid.get()).await?;
     let info = app.guild_info(gid).await?;
@@ -1145,6 +1152,7 @@ async fn tshoot_lockdown(app: &App, gid: Id<GuildMarker>) -> Result<Embed> {
     };
     let staff = brim_core::permits::all_staff_roles(&app.pool, gid.get() as i64).await?;
     let mut tweaked = 0;
+    let mut changed: Vec<String> = Vec::new();
     for r in crate::hierarchy::ranked(gid, app.http.roles(gid).await?.models().await?) {
         let id = r.id.get();
         if r.managed
@@ -1165,9 +1173,24 @@ async fn tshoot_lockdown(app: &App, gid: Id<GuildMarker>) -> Result<Embed> {
                 .permissions(Permissions::from_bits_retain(want))
                 .await?;
             tweaked += 1;
+            let what = if want & BITS != 0 { "given" } else { "taken" };
+            changed.push(format!(
+                "<@&{id}>: View Channel and Send Messages {what} (permissions were `{p}`)"
+            ));
         }
     }
     app.invalidate_guild(gid);
+    // The old values in the log, so each change can be put back by hand.
+    if !changed.is_empty() {
+        let log = Log::new("Lockdown Check Fixed", BLUE)
+            .line("By", &format!("<@{by}>"))
+            .text(&changed.join("\n"));
+        if let Err(e) =
+            crate::events::send_log(app, gid.get(), brim_logging::LogKind::Server, log).await
+        {
+            tracing::warn!(?e, "logging tshoot lockdown failed");
+        }
+    }
     Ok(tshoot_embed(
         &match tweaked {
             0 => format!("{YES} No roles were found to not be complying with the lockdown system. You are clear!"),
@@ -1569,7 +1592,7 @@ pub(crate) async fn answer(
         "raider" => text(&crate::raiders::command(app, gid, invoker, level, &words[1..]).await?),
         "tshoot" if arg == Some("lockdown") => {
             if allowed(level, "owner") {
-                embed(tshoot_lockdown(app, gid).await?)
+                embed(tshoot_lockdown(app, gid, invoker).await?)
             } else {
                 say("reply.tshoot.owner_only").await
             }

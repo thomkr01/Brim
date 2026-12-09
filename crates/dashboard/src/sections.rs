@@ -349,6 +349,7 @@ async fn auto_setup(
     Json(b): Json<Setup>,
 ) -> Res {
     api::require(&st, &s, guild, Level::Admin, true).await?;
+    crate::sections::not_protecting(&st, guild).await?;
     let (cur, mut config) = store::current(&st.db, guild).await?;
     if cur != b.expected_version {
         return Err(ApiError::Conflict(cur)); // before any Discord side effect
@@ -1105,6 +1106,7 @@ async fn discord_settings(
     Json(_): Json<Setup>,
 ) -> Res {
     api::require(&st, &s, guild, Level::Admin, true).await?;
+    crate::sections::not_protecting(&st, guild).await?;
     let (_, config) = store::current(&st.db, guild).await?;
     let now = st
         .discord
@@ -1152,6 +1154,7 @@ async fn verify_channel(
     Json(b): Json<Setup>,
 ) -> Res {
     api::require(&st, &s, guild, Level::Admin, true).await?;
+    crate::sections::not_protecting(&st, guild).await?;
     let (cur, mut config) = store::current(&st.db, guild).await?;
     if cur != b.expected_version {
         return Err(ApiError::Conflict(cur));
@@ -1327,6 +1330,7 @@ async fn catch_channel(
     Json(b): Json<Setup>,
 ) -> Res {
     api::require(&st, &s, guild, Level::Admin, true).await?;
+    crate::sections::not_protecting(&st, guild).await?;
     let (cur, mut config) = store::current(&st.db, guild).await?;
     if cur != b.expected_version {
         return Err(ApiError::Conflict(cur));
@@ -1369,6 +1373,7 @@ async fn tickets_setup(
     Json(b): Json<Setup>,
 ) -> Res {
     api::require(&st, &s, guild, Level::Admin, true).await?;
+    crate::sections::not_protecting(&st, guild).await?;
     let (cur, mut config) = store::current(&st.db, guild).await?;
     if cur != b.expected_version {
         return Err(ApiError::Conflict(cur));
@@ -1534,37 +1539,13 @@ impl Held {
     }
 }
 
-/// Why Brim makes or removes no channels now: protection goes first (owner decision 2026-12-05).
-/// A lockdown, panic mode or an anti-nuke case (`embeds::emergency`), a join raid in the last 10
-/// minutes, or a protection job that waits (backup load, lock, panic, nuke revert).
-pub(crate) async fn protecting(
-    st: &AppState,
-    guild: i64,
-) -> Result<Option<&'static str>, ApiError> {
-    if let Some(why) = crate::embeds::emergency(st, guild).await? {
-        return Ok(Some(why));
+/// Refuses a write while Brim protects the server (protection first, owner decision 2026-12-05):
+/// every Fix, setup and Discord write of the dashboard asks this first (`brim_core::protect`).
+pub(crate) async fn not_protecting(st: &AppState, guild: i64) -> Result<(), ApiError> {
+    match brim_core::protect::why(&st.db, guild).await? {
+        Some(why) => Err(ApiError::BadRequest(brim_core::protect::refusal(why))),
+        None => Ok(()),
     }
-    let (raid, jobs): (bool, bool) = sqlx::query_as(
-        "select exists(select 1 from raid_log where guild_id = $1 and created_at > now() - interval '10 minutes'),
-                exists(select 1 from scheduled_jobs where guild_id = $1 and kind = any($2))",
-    )
-    .bind(guild)
-    .bind(&["backup_load", "lock", "panic_start", "nuke_revert"][..])
-    .fetch_one(&st.db)
-    .await?;
-    Ok(if raid {
-        Some("a raid is on")
-    } else if jobs {
-        Some("protection work is running")
-    } else {
-        None
-    })
-}
-
-fn protected(why: &str) -> ApiError {
-    ApiError::BadRequest(format!(
-        "Brim is protecting the server ({why}), so it makes or removes no channels now. Try again when it ends."
-    ))
 }
 
 /// The channels a part needs when it goes on, made by the one code of a section save and a
@@ -1623,9 +1604,7 @@ async fn hold(
     voice: bool,
     tickets: bool,
 ) -> Result<Held, ApiError> {
-    if let Some(why) = protecting(st, guild).await? {
-        return Err(protected(why));
-    }
+    not_protecting(st, guild).await?;
     let mut held = Held(Some(st.db.begin().await?));
     let locked = async {
         let tx = held.0.as_mut().expect("just made");
@@ -1989,6 +1968,7 @@ async fn log_setup(
     Json(b): Json<Setup>,
 ) -> Res {
     api::require(&st, &s, guild, Level::Admin, true).await?;
+    crate::sections::not_protecting(&st, guild).await?;
     let (cur, mut config) = store::current(&st.db, guild).await?;
     if cur != b.expected_version {
         return Err(ApiError::Conflict(cur)); // before any Discord side effect

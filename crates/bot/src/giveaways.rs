@@ -1560,29 +1560,10 @@ pub(crate) async fn claim_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Res
     }
 }
 
-/// A join raid, a server lockdown (a lock of one channel does not count), panic mode or an open
-/// anti-nuke case: giveaways pause. Memory reads, and the cached locks; a failed lock read counts
-/// as an attack.
+/// Brim protects the server now (`crate::protecting`): giveaways pause. A failed read counts as
+/// an attack.
 pub(crate) async fn attacked(app: &App, gid: Id<GuildMarker>) -> bool {
-    let now = crate::automod::now_ms();
-    let raid = app
-        .raids
-        .lock()
-        .unwrap()
-        .get(&gid.get())
-        .is_some_and(|r| r.active(now));
-    if raid || crate::feeds::under_attack(app, gid.get()) {
-        return true;
-    }
-    crate::lockdown::active_locks(app, gid.get())
-        .await
-        .map_or(true, |l| {
-            l.iter().any(|s| {
-                s.kind
-                    .as_ref()
-                    .is_some_and(|k| !matches!(k, brim_automod::lockdown::LockKind::Channel(_)))
-            })
-        })
+    crate::protecting::now_or_doubt(app, gid).await.is_some()
 }
 
 /// One round of the pause check (every 15 s): pauses the giveaways of a server that came under
@@ -1612,11 +1593,7 @@ async fn pause_round(app: &App) -> Result<()> {
             let attack = attacked(app, gid).await;
             if attack && !all {
                 store::pause(&app.pool, guild).await?;
-            } else if !attack
-                && any
-                && !recent_nuke(app, guild).await?
-                && !store::resume(&app.pool, guild).await?.is_empty()
-            {
+            } else if !attack && any && !store::resume(&app.pool, guild).await?.is_empty() {
                 jobs::enqueue_once(&app.pool, guild, store::REFRESH_JOB, now_secs()).await?;
             }
             anyhow::Ok(())
@@ -1632,19 +1609,6 @@ async fn pause_round(app: &App) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// An anti-nuke case started in the last 10 minutes. The open case is kept in memory only, so
-/// after a restart this keeps the pause until the case is old enough to be over.
-async fn recent_nuke(app: &App, guild: i64) -> Result<bool> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM nuke_incidents WHERE guild_id = $1
-           AND created_at > now() - make_interval(secs => $2))",
-    )
-    .bind(guild)
-    .bind(crate::antinuke::NUKE_GAP.as_secs_f64())
-    .fetch_one(&app.pool)
-    .await?)
 }
 
 /// Why entries are refused while the server is under attack.

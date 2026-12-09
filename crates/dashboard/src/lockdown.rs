@@ -612,6 +612,7 @@ async fn fix(
     b: Option<Json<FixPick>>,
 ) -> Res {
     require(&st, &s, guild, Level::Admin, true).await?;
+    crate::sections::not_protecting(&st, guild).await?;
     let b = b.map(|b| b.0).unwrap_or_default();
     run_fixes(&st, &s, guild, &b).await
 }
@@ -621,7 +622,14 @@ async fn run_fixes(st: &AppState, s: &Sess, guild: i64, b: &FixPick) -> Res {
     let fixes = chosen(&problems(st, guild).await?, b).ok_or(ApiError::Busy(
         "the check finds other issues than the page showed: check again and review them",
     ))?;
-    for f in &fixes {
+    if fixes.is_empty() {
+        return Ok(Json(json!({"ok": true, "fixed": 0})));
+    }
+    // A role strip takes permissions away: a backup first, so Backups can put them back.
+    let (_, config) = crate::store::current(&st.db, guild).await?;
+    let l = crate::ops::live(st, guild, &config).await?;
+    let backup = crate::ops::backup(st, guild, &l).await?;
+    for (done, f) in fixes.iter().enumerate() {
         let (path, body) = match *f {
             Fix::SetRolePerms { role, perms } => (
                 format!("/guilds/{guild}/roles/{role}"),
@@ -637,16 +645,31 @@ async fn run_fixes(st: &AppState, s: &Sess, guild: i64, b: &FixPick) -> Res {
         } else {
             Method::PATCH
         };
-        st.discord.call(method, &path, Some(body)).await?;
+        if let Err(e) = st.discord.call(method, &path, Some(body)).await {
+            // A stop part way is logged too: the changes made so far stay.
+            let text = format!(
+                "applied {done} of {} lockdown compatibility fix(es), then Discord refused one; {}",
+                fixes.len(),
+                crate::recovery::backup_named(backup)
+            );
+            audit(st, s, guild, text).await?;
+            return Err(e.into());
+        }
     }
     audit(
         st,
         s,
         guild,
-        format!("applied {} lockdown compatibility fix(es)", fixes.len()),
+        format!(
+            "applied {} lockdown compatibility fix(es); {}",
+            fixes.len(),
+            crate::recovery::backup_named(backup)
+        ),
     )
     .await?;
-    Ok(Json(json!({"ok": true, "fixed": fixes.len()})))
+    Ok(Json(
+        json!({"ok": true, "fixed": fixes.len(), "backup": backup}),
+    ))
 }
 
 /// An Overview row's Fix: the line the row was drawn with (`shown`). The route already asked for a

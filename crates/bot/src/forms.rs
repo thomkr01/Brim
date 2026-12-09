@@ -1042,7 +1042,7 @@ pub(crate) async fn roles_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Res
     if roles.is_empty() {
         return Ok(());
     }
-    if app.mod_commands_locked(gid.get()) || crate::lockdown::raid_or_lock(app, gid).await? {
+    if crate::protecting::now(app, gid).await?.is_some() {
         if tries < WAITS {
             let p = serde_json::json!({"id": id, "n": tries + 1});
             jobs::enqueue(

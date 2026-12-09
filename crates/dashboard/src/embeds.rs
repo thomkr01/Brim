@@ -1655,31 +1655,15 @@ pub(crate) async fn ready(
     })
 }
 
-/// Send: posts a new copy in the saved channel and adds it to the Sent log.
-/// Why automated and lower-level sends wait: a lockdown, panic mode, or an anti-nuke case.
+/// Why automated and lower-level sends wait: Brim protects the server now (the one rule,
+/// `brim_core::protect::why`).
 pub(crate) async fn emergency(st: &AppState, guild: i64) -> Result<Option<&'static str>, ApiError> {
-    let (lock, panic, nuke): (bool, bool, bool) = sqlx::query_as(
-        // shortcut: a case counts as open for 10 minutes after it starts (the bot's case window);
-        // incidents keep no last-activity time. Add one if long cases need it.
-        "select exists(select 1 from lock_snapshots where guild_id = $1 and state <> 'unlocking'),
-                exists(select 1 from scheduled_jobs where guild_id = $1 and kind = 'panic_end'),
-                exists(select 1 from nuke_incidents where guild_id = $1 and created_at > now() - interval '10 minutes')",
-    )
-    .bind(guild)
-    .fetch_one(&st.db)
-    .await?;
-    Ok(if panic {
-        Some("panic mode is on")
-    } else if lock {
-        Some("a lockdown is on")
-    } else if nuke {
-        Some("an anti-nuke case is open")
-    } else {
-        None
-    })
+    Ok(brim_core::protect::why(&st.db, guild)
+        .await?
+        .map(|w| w.text()))
 }
 
-/// During a lockdown, panic mode or an anti-nuke case only Owner, Extra Owners and Trusted Admins send.
+/// While Brim protects the server only Owner, Extra Owners and Trusted Admins send.
 async fn emergency_gate(st: &AppState, guild: i64, level: Level) -> Result<(), ApiError> {
     if level >= Level::Admin {
         return Ok(());

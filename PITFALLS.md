@@ -14,6 +14,7 @@ Read this index. Then read every area file that your change touches. When unsure
 - Never edit an old migration, not even a comment. Write a new one.
 - Do not rely on the order of two gateway events.
 - A message Brim posts never has a typed Unicode emoji. Use a constant from `crates/logging/src/emoji.rs`.
+- A write that is not protection asks the one rule "Brim is protecting now" first: `brim_core::protect::why` (dashboard `sections::not_protecting`, bot `protecting::now`). Never write a check of its own.
 
 ## Area files
 

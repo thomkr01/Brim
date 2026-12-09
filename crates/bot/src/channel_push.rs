@@ -60,16 +60,8 @@ const WAIT_HERE: f64 = 30.0;
 /// A Discord wait longer than this stops the push (owner decision 2026-12-05).
 const WAIT_MAX: f64 = 3600.0;
 
-/// Jobs that go before a push of the same server: protection and the dashboard actions that take
-/// priority (backup load, lock, panic, nuke revert, Staff role off).
-const BEFORE: [&str; 6] = [
-    "backup_load",
-    "lock",
-    "panic_start",
-    "nuke_revert",
-    "staff_role_off",
-    "temp_voice_disconnect",
-];
+/// Jobs that go before a push of the same server besides protection (`crate::protecting`).
+const BEFORE: [&str; 2] = ["staff_role_off", "temp_voice_disconnect"];
 
 /// Channels and roles deleted in Discord while a push of their server runs, from the gateway
 /// events: the push checks them before each step without asking Discord. Only servers with a
@@ -122,37 +114,13 @@ impl Drop for Watch {
 }
 
 /// Why the push must wait now, or None when the server is safe. Protection first (owner decision
-/// 2026-12-05): a raid, voice raid, anti-nuke case, panic mode, any lock, a nuke revert, a backup
-/// load, Staff role off, and the dashboard actions that hold the draft lock (Roll back, Auto Setup,
-/// "+ New channel").
+/// 2026-12-05): the one rule `crate::protecting::now`, then Staff role off, and the dashboard
+/// actions that hold the draft lock (Roll back, Auto Setup, "+ New channel").
 async fn paused(app: &App, gid: Id<GuildMarker>) -> Result<Option<&'static str>> {
-    let g = gid.get();
-    let now = crate::automod::now_ms();
-    let raid = app
-        .raids
-        .lock()
-        .unwrap()
-        .get(&g)
-        .is_some_and(|r| r.active(now))
-        || app
-            .voice_raids
-            .lock()
-            .unwrap()
-            .get(&g)
-            .is_some_and(|r| r.active(now));
-    if raid {
-        return Ok(Some("a raid"));
+    if let Some(why) = crate::protecting::now(app, gid).await? {
+        return Ok(Some(why.text()));
     }
-    if crate::feeds::under_attack(app, g) {
-        return Ok(Some("panic mode or anti-nuke"));
-    }
-    if !crate::lockdown::active_locks(app, g).await?.is_empty() {
-        return Ok(Some("a lockdown"));
-    }
-    let guild = g as i64;
-    if no_backup_now(&app.pool, guild).await? {
-        return Ok(Some("a lockdown, panic mode or a nuke revert"));
-    }
+    let guild = gid.get() as i64;
     let before: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind = ANY($2))",
     )
@@ -161,7 +129,7 @@ async fn paused(app: &App, gid: Id<GuildMarker>) -> Result<Option<&'static str>>
     .fetch_one(&app.pool)
     .await?;
     if before {
-        return Ok(Some("a protection or priority job"));
+        return Ok(Some("a job that goes first"));
     }
     // The dashboard's draft lock: a try in a transaction that ends at once, so it is never held.
     let mut tx = app.pool.begin().await?;
@@ -321,6 +289,63 @@ pub(crate) async fn stop(app: &App, gid: Id<GuildMarker>, by: &[u64], phase: &st
     history(app, guild, who, &text).await;
 }
 
+/// Takes `cancelled` out of the push: `sent` is its copy without them. A cancelled change leaves
+/// the live draft too, unless it was edited after the press. Names them on the page and in
+/// History. False when the push ended meanwhile.
+async fn cancel(
+    app: &App,
+    guild: i64,
+    s: &run::Sending,
+    sent: &brim_core::push::channels::Draft,
+    cancelled: &[String],
+    by: &[u64],
+) -> Result<bool> {
+    let kept = run::update(&app.pool, guild, |sent_now, live| {
+        live.items
+            .retain(|k, it| sent.items.contains_key(k) || sent_now.items.get(k) != Some(it));
+        live.roles
+            .retain(|k, r| sent.roles.contains_key(k) || sent_now.roles.get(k) != Some(r));
+        *sent_now = sent.clone();
+        true
+    })
+    .await?;
+    if !kept {
+        return Ok(false);
+    }
+    let mut list: Vec<Value> = s.state["cancelled"].as_array().cloned().unwrap_or_default();
+    list.extend(cancelled.iter().map(|c| json!(c)));
+    run::set_state(&app.pool, guild, json!({"cancelled": list})).await?;
+    let text = format!(
+        "{} channel setup push: cancelled what no longer applies: {}",
+        named(by),
+        cancelled.join("; ")
+    );
+    history(app, guild, s.by, &text).await;
+    Ok(true)
+}
+
+/// A backup load or a panic restore rewrote the server (`backup::restore`): a push that waits or
+/// runs keeps only its new channels and roles; every other change is cancelled and named (owner
+/// decision 2026-12-05: what no longer applies is cancelled). `names` are the server's names
+/// before the load.
+pub(crate) async fn after_load(
+    app: &App,
+    gid: Id<GuildMarker>,
+    names: &HashMap<u64, String>,
+) -> Result<()> {
+    let guild = gid.get() as i64;
+    let Some(s) = run::sending(&app.pool, guild).await? else {
+        return Ok(());
+    };
+    let mut sent = s.sent.clone();
+    let cancelled = run::cancel_loaded(&mut sent, names);
+    if !cancelled.is_empty() {
+        let by: Vec<u64> = vec![s.by as u64];
+        cancel(app, guild, &s, &sent, &cancelled, &by).await?;
+    }
+    Ok(())
+}
+
 /// The job: sends the changes left, from the last step done.
 pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()> {
     let guild = gid.get() as i64;
@@ -418,30 +443,8 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
             .map(|c| (c.id, c.name.clone()))
             .chain(w.ctx.roles.iter().map(|r| (r.id, r.name.clone())))
             .collect();
-        if !cancelled.is_empty() {
-            // A cancelled change leaves the live draft too, unless it was edited after the press.
-            let kept = run::update(&app.pool, guild, |sent_now, live| {
-                live.items.retain(|k, it| {
-                    sent.items.contains_key(k) || sent_now.items.get(k) != Some(it)
-                });
-                live.roles
-                    .retain(|k, r| sent.roles.contains_key(k) || sent_now.roles.get(k) != Some(r));
-                *sent_now = sent.clone();
-                true
-            })
-            .await?;
-            if !kept {
-                return Ok(());
-            }
-            let mut list: Vec<Value> = s.state["cancelled"].as_array().cloned().unwrap_or_default();
-            list.extend(cancelled.iter().map(|c| json!(c)));
-            run::set_state(&app.pool, guild, json!({"cancelled": list})).await?;
-            let text = format!(
-                "{} channel setup push: cancelled what no longer applies: {}",
-                named(&by),
-                cancelled.join("; ")
-            );
-            history(app, guild, s.by, &text).await;
+        if !cancelled.is_empty() && !cancel(app, guild, &s, &sent, &cancelled, &by).await? {
+            return Ok(());
         }
         // The people who pressed were Owner or Extra Owner, checked again before the job ran.
         let ready = match run::check(&app.pool, &w, &l, sent, true, titles).await? {

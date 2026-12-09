@@ -970,9 +970,7 @@ async fn record(app: &App, key: (u64, u64)) -> Result<()> {
 /// Discord refuses.
 async fn retry_invite(app: &App, gid: Id<GuildMarker>, v: &VerificationCfg) -> Option<String> {
     // A failed read counts as a lock: no invite.
-    let held = crate::lockdown::raid_or_lock(app, gid)
-        .await
-        .unwrap_or(true);
+    let held = crate::protecting::now_or_doubt(app, gid).await.is_some();
     let ch = v.channel.filter(|_| !held && v.enabled)?;
     // A stored id from before the save-time checks may name another server's channel.
     if !app.guild_info(gid).await.ok()?.channels.contains(&ch) {

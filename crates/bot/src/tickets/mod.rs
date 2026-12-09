@@ -339,6 +339,11 @@ pub async fn ensure_category(app: &App, gid: Id<GuildMarker>) -> Result<Option<I
             return Ok(Some(c));
         }
     }
+    // No new category while Brim protects the server: a nuke revert brings the old one back, and a
+    // second one would stay (protection first).
+    if crate::protecting::now(app, gid).await?.is_some() {
+        return Ok(None);
+    }
     let (category, log) = make_category(app, gid, "Tickets", t.log_channel.is_none()).await?;
     settings::save(app, gid, app.me.get(), &["tickets"], |doc| {
         if !doc["tickets"].is_object() {
