@@ -1364,7 +1364,10 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 })}
             </div>
             {move || match tab.get() {
-                "roles" => crate::roles::roles_tab(data, edit).into_any(),
+                "roles" => view! {
+                    {crate::roles::roles_tab(data, edit)}
+                    <crate::give_role::GiveRole data guild=g.get_value() />
+                }.into_any(),
                 "server" => crate::roles::server_tab(data, edit, g.get_value()).into_any(),
                 _ => ().into_any(),
             }}

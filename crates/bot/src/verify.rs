@@ -775,7 +775,7 @@ pub(crate) async fn grant_all(
     Ok(())
 }
 
-async fn quarantined(app: &App, gid: Id<GuildMarker>) -> Result<Vec<i64>> {
+pub(crate) async fn quarantined(app: &App, gid: Id<GuildMarker>) -> Result<Vec<i64>> {
     Ok(
         sqlx::query_scalar("SELECT user_id FROM quarantines WHERE guild_id = $1")
             .bind(gid.get() as i64)

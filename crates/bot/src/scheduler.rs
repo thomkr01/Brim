@@ -252,6 +252,7 @@ async fn dispatch_b(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
         "verify_deadline" => verify::deadline(app, gid, user(&job.payload)?).await?,
         "verify_sweep" => verify::sweep(app, gid, &Walk::of(job)).await?,
         verify::GRANT => verify::grant_all(app, gid, job).await?,
+        brim_core::give_all::KIND => crate::give_all::job(app, gid, job).await?,
         verify::REMIND => verify::remind(app, gid, job).await?,
         "verify_blocked" => {
             let list = job.payload["list"].as_str().unwrap_or("VPN");
@@ -841,6 +842,9 @@ async fn settle(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
                 }
                 if job.kind == crate::channel_push::KIND {
                     crate::channel_push::gave_up(app, &job, &e).await;
+                }
+                if job.kind == brim_core::give_all::KIND {
+                    crate::give_all::gave_up(app, &job, &e).await;
                 }
             } else {
                 match jobs::retry(&app.pool, job.id, secs, true).await {

@@ -30,6 +30,7 @@ mod feeds;
 mod form_channel;
 mod forms;
 mod general;
+mod give_all;
 mod give_role;
 mod giveaways;
 mod hierarchy;

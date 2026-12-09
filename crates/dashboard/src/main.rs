@@ -14,6 +14,7 @@ mod feedfollow;
 mod feedhooks;
 mod feeds;
 mod forms;
+mod give_all;
 mod give_role;
 mod giveaway_plans;
 mod giveaways;
@@ -306,6 +307,7 @@ pub fn router(st: AppState, dist: &str) -> Router {
         .merge(feeds::routes())
         .merge(forms::routes())
         .merge(reaction_roles::routes())
+        .merge(give_all::routes())
         .merge(giveaways::routes())
         .merge(giveaway_plans::routes())
         .merge(feedhooks::routes())

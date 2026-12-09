@@ -131,6 +131,8 @@ pub enum For {
     Giveaway,
     Form,
     Menu,
+    /// "Give a role to everyone": no tied role is its own.
+    Everyone,
 }
 
 impl For {
@@ -228,6 +230,8 @@ mod tests {
         assert_eq!(no(6, For::Giveaway), None);
         assert_eq!(no(5, For::Giveaway), Some(Why::Verification));
         assert_eq!(no(5, For::Form), Some(Why::Verification));
+        assert_eq!(no(5, For::Everyone), Some(Why::Verification));
+        assert_eq!(no(6, For::Everyone), Some(Why::Winner));
         assert_eq!(no(7, For::Verification), Some(Why::Quarantine));
         assert_eq!(no(7, For::Giveaway), Some(Why::Quarantine));
         // A channel overwrite with a dangerous permission is refused for every feature.

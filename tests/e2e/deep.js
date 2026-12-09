@@ -90,6 +90,11 @@ async function matrix(browser) {
     ['PUT', `${g}/channel-setup`, () => ({ draft: { items: {} } }), 'owner', false],
     ['DELETE', `${g}/channel-setup`, () => undefined, 'owner', false],
     ['POST', `${g}/channel-setup/push`, () => ({ version: '' }), 'owner', true],
+    // Give a role to everyone (Channel Setup > Roles > Advanced): the bar of every role Brim gives.
+    // Role 1 is no role of the server: an allowed start is refused by the role rule, never run.
+    ['GET', `${g}/give-role`, () => undefined, 'admin', false],
+    ['POST', `${g}/give-role`, () => ({ role: '1', who: 'all' }), 'admin', true],
+    ['POST', `${g}/give-role/stop`, () => ({}), 'admin', false],
     // Layout Guard history: trusted admins up read the versions, only owners roll the layout back
     ['GET', `${g}/layout/versions`, () => undefined, 'admin', false],
     ['POST', `${g}/layout/1/rollback`, () => ({ expected_version: 1 }), 'owner', true],

@@ -44,6 +44,7 @@ mod profile;
 mod raiders;
 mod records;
 mod recovery;
+mod give_role;
 mod roles;
 mod search;
 mod settings_import;
