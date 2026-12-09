@@ -42,7 +42,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
     let dc = RwSignal::new(json!({}));
     let msg = Msg::default();
     let busy = RwSignal::new(false);
-    let tab = RwSignal::new("posts");
+    let tab = crate::common::url_tab("tab", &["posts", "messages", "settings"], "posts");
     // The post being made or changed: {"id": null | n, "name", "menus": [...]}.
     // Null while no post is open.
     let draft = RwSignal::new(Value::Null);

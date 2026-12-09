@@ -331,7 +331,7 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
     let answers = RwSignal::new(Vec::<(String, Value)>::new());
     let (loaded, tab, msg) = (
         RwSignal::new(false),
-        RwSignal::new("graphs"),
+        crate::common::url_tab("tab", &["graphs", "recent"], "graphs"),
         Msg::default(),
     );
     let edit = RwSignal::new(None::<Edit>);

@@ -11,8 +11,8 @@ fn s(v: &Value) -> String {
 pub fn AppealList(guild: String) -> impl IntoView {
     let (rows, set_rows) = signal(Vec::<Value>::new());
     let (kind, q, msg) = (
-        RwSignal::new(String::new()),
-        RwSignal::new(String::new()),
+        crate::common::url_text("kind", ""),
+        crate::common::url_text("q", ""),
         Msg::default(),
     );
     let loaded = RwSignal::new(false);

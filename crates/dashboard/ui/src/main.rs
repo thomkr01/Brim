@@ -189,13 +189,14 @@ fn page_icon(p: &str) -> &'static str {
         "backups" => "tray",
         "channel_setup" => "channel_text",
         "lockdown" => "lock",
-        "appeal_list" => "page",
+        "appeal_list" => "appeal",
         "Auto Mod" => "ban",
-        "automod" | "antinuke" => "globe",
+        "automod" => "anti_spam",
+        "antinuke" => "anti_nuke",
         "filters" | "antinuke_filters" => "sliders",
         "discord_automod" => "discord",
         "whitelist" => "tag",
-        "automod_panic" | "antinuke_panic" => "shield",
+        "automod_panic" | "antinuke_panic" => "alarm",
         "Anti Nuke" => "hand",
         "Server Joins" => "member_join",
         "joingate" => "glasses",
@@ -223,7 +224,7 @@ fn page_icon(p: &str) -> &'static str {
         "rescue" => "rescue_key",
         "bot_profile" => "bot",
         "spam_text" => "chat_shield",
-        "invites" => "announcement",
+        "invites" => "invite",
         "malicious" => "shield",
         "nsfw" => "age_18",
         "words" => "word_censor",
@@ -468,7 +469,11 @@ pub(crate) fn hash() -> Vec<String> {
         .location()
         .hash()
         .unwrap_or_default();
+    // Page state (a filter, a tab) after "?" is not part of the route.
     h.trim_start_matches('#')
+        .split('?')
+        .next()
+        .unwrap_or_default()
         .split('/')
         .filter(|s| !s.is_empty())
         .map(String::from)

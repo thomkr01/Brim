@@ -679,7 +679,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
         }.into_any()
     };
     // Tabs, so a page of settings, messages and giveaways shows one part at a time.
-    let tab = RwSignal::new("giveaways");
+    let tab = crate::common::url_tab("tab", &["giveaways", "messages", "settings"], "giveaways");
     let (g1, g2) = (guild.clone(), guild);
     view! {
         <PageTabs tabs=vec![Tab::state("giveaways", "Giveaways"), Tab::state("messages", "Messages"), Tab::state("settings", "Settings")]
