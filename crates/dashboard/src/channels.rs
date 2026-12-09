@@ -1391,7 +1391,10 @@ mod db_tests {
         .await;
         assert_eq!(code, 200, "{r}");
         assert_eq!(r["draft"]["roles"]["6"]["permissions"], 0, "{r}");
-        assert!(r["notice"].as_str().is_some_and(|n| n.contains("left out")), "{r}");
+        assert!(
+            r["notice"].as_str().is_some_and(|n| n.contains("left out")),
+            "{r}"
+        );
         let d = json!({"draft": {
             "roles": {"5": {"name": "Moderators", "permissions": 8 | (1 << 15)}, "6": {"delete": true}, "new-1": {"name": "Helpers"}},
             "role_order": ["new-1", "5", "6"],
