@@ -66,7 +66,7 @@ The Appeal Blacklist page is hidden without the `appeals` permit perm (`access::
 
 - **A deleted catch channel stayed set, and every save logged a failed warning post.** Nothing noticed a catch channel deleted in Discord: no Overview row and no fix, and `catch::post_notice` (run after each save) logged "404 Unknown Channel" each time. *Avoid:* a stored channel Brim depends on gets an Overview row when it is gone (`catch_gone_check`), with a fix that makes it again in the shape Auto Setup makes (`sections::make_catch`, shared with the catch setup button); background posts into a gone channel return quietly and leave the telling to that row.
 
-- **A colour set by hand must survive Auto Setup.** Auto Setup and the Member role fix give the Member role green (`MEMBER_COLOUR`) when they make it, take one over, or find an earlier colourless one named Member (or the Custom name). *Avoid:* only a role without a colour (0) gets one; a main role with another name keeps its look. The staff roles are Brim's layout and always get their colours.
+- **A colour set by hand must survive Auto Setup.** Auto Setup changed the colour, hoist and permissions of any role it took over by name, also a role the owner made. *Avoid:* Auto Setup, the Member role Fix and voice cleanup change only roles and channels that Brim made (the ids in `auto_setup_runs.made`, the stored role ids and the ids the run wrote, `auto_setup::made`). A role taken over by name keeps its look. Loose channels move only when the owner says yes to the question.
 
 - **Settings the score only warns about passed the "serious problem" check.** Verification level and content filter are `Warn` rows, and `layout::blocking` keeps only `Bad` ones, so a push could set both to off and save that as the correct layout. *Avoid:* compare a change to a guarded setting with live on its own (`roles::weaker`); a `Bad`-only filter is not a safety check for everything.
 
@@ -101,3 +101,18 @@ The standard set gave the main roles an explicit Send Messages allow on every op
 
 **Overview showed 0 % and no rows for about 90 s after a module switch.**
 Every page read the server's channel list from Discord, shared only for 2 s. Discord's rate limit held that read; `Discord::send` waits up to 15 s, the score then failed, and the page drew an empty score as 0 %. Each page load and switch asked again and waited again. *Avoid:* pages read the server through `ops::reads_cached`: a load waits 1.5 s at most for a new read, and none at all while the rate limit holds it (`Discord::held`), then uses the last read and renews it in the background. A page shows the loading mark until its first answer, never an empty result.
+
+**Two Auto Setup runs could write the same server at once, and the permits came only at the end.**
+The run was one long request with no lock. A second tab, or a page reload, started a second run on the same draft. The staff levels and the default permits were written only at the save, so a step that failed before it left the staff roles with no permits. *Avoid:* one row per server in `auto_setup_runs` (migration 4235) is the lock: a start claims it with one `INSERT ... ON CONFLICT ... WHERE` and a run that has not moved for 15 minutes counts as cut. Each step saves its state. `sections::staff_setup` writes the levels and permits in the Roles step, in one transaction. The run waits while `protect::why` is set (protection first).
+
+**Brim's own setups showed in Layout Guard as changes made by hand on Discord.**
+Auto Setup, the tickets and log setup, a module turned on, the golden channel and an Overview Fix wrote to Discord but not to the saved layout, so Layout Guard flagged Brim's own work. *Avoid:* wrap every setup that writes to Discord in `discord::recording` and call `layout::record_own` after it. It takes in only what the setup wrote (`Touched`), never a change made by hand at the same time, and skips when a push runs or a new serious problem appears. A new setup path must do the same.
+
+**Two golden channels, a warning that was not pinned, and a stray channel.**
+The wizard, the page and the Overview Fix each made the golden channel their own way, with no lock, so two quick presses made two channels. The warning was pinned only by one path. Keep-top moved the warning during a push or a restore. *Avoid:* `sections::make_catch` is the one maker, under `catch_lock`, and it refuses when Moderation is off. The bot pins the warning in `post_notice` and pins it again when it is not pinned. Keep-top pauses during a push, a backup load, a nuke revert and panic.
+
+**A dead route made a second verification channel.**
+The dashboard had its own `verify-channel` route, with other overwrites than the bot's channel. *Avoid:* the bot's verification (`ensure_channel`) is the one maker of that channel. The route is removed.
+
+**Voice off deleted the owner's own voice channels.**
+Voice cleanup deleted every channel in the Voice category with the create channel name. *Avoid:* cleanup deletes only `voice.made_channel` (or, for older setups, a "Join to create" channel in Brim's own category) and the category only when it is empty.
