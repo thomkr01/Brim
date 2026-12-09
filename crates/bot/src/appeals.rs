@@ -458,43 +458,71 @@ pub(crate) fn not_accepted_log(id: i64, by: u64, why: &str) -> brim_logging::Log
 
 /// What the log button's answer does for a decision made elsewhere: Decision field, colour, no buttons.
 async fn close_log(app: &App, gid: Id<GuildMarker>, id: i64, line: &str, color: u32) {
-    let row: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
-        "SELECT log_channel, log_message FROM appeals WHERE id = $1 AND guild_id = $2",
+    if let Err(e) = edit_log(app, gid, id, "Decision", line, true, Some(color)).await {
+        tracing::warn!(?e, "closing the appeal log failed");
+    }
+}
+
+/// Job `appeal_log`: an edit of an appeal's log post the dashboard asked for.
+pub async fn log_job(app: &App, gid: Id<GuildMarker>, p: &serde_json::Value) -> Result<()> {
+    let id = p["id"].as_i64().unwrap_or(0);
+    let color = p["color"].as_u64().map(|c| c as u32);
+    let (name, value) = (
+        p["name"].as_str().unwrap_or("Note"),
+        p["value"].as_str().unwrap_or(""),
+    );
+    edit_log(app, gid, id, name, value, p["close"] == true, color).await
+}
+
+/// Adds the field `name` to the appeal's log post (`brim_core::appeal_log::add_field`); `close`
+/// also takes its buttons off. An addition to an appeal that is no longer open is left out. One
+/// edit of an appeal at a time: each reads the post and writes all of it back.
+async fn edit_log(
+    app: &App,
+    gid: Id<GuildMarker>,
+    id: i64,
+    name: &str,
+    value: &str,
+    close: bool,
+    color: Option<u32>,
+) -> Result<()> {
+    static ONE: std::sync::LazyLock<brim_core::keyed::Keyed<i64>> =
+        std::sync::LazyLock::new(Default::default);
+    let gate = ONE.of(id);
+    let _one = gate.lock().await;
+    let row: Option<(Option<i64>, Option<i64>, String)> = sqlx::query_as(
+        "SELECT log_channel, log_message, status FROM appeals WHERE id = $1 AND guild_id = $2",
     )
     .bind(id)
     .bind(gid.get() as i64)
     .fetch_optional(&app.pool)
-    .await
-    .ok()
-    .flatten();
-    let Some((Some(ch), Some(msg))) = row else {
-        return;
+    .await?;
+    let Some((Some(ch), Some(msg), status)) = row else {
+        return Ok(());
     };
-    let (ch, msg) = (Id::new(ch as u64), Id::new(msg as u64));
-    let closed = async {
-        let m = app.http.message(ch, msg).await?.model().await?;
-        let mut embeds = m.embeds;
-        if let Some(e) = embeds.first_mut() {
-            e.color = Some(color);
-            if e.fields.len() < 25 {
-                e.fields.push(EmbedField {
-                    inline: false,
-                    name: "Decision".into(),
-                    value: line.chars().take(1024).collect(),
-                });
-            }
-        }
-        embeds.truncate(1);
-        app.http
-            .update_message(ch, msg)
-            .embeds(Some(&embeds))
-            .components(Some(&[]))
-            .await?;
-        anyhow::Ok(())
-    };
-    if let Err(e) = closed.await {
-        tracing::warn!(?e, "closing the appeal log failed");
+    if !close && status != "open" {
+        return Ok(());
     }
+    let (ch, msg) = (Id::new(ch as u64), Id::new(msg as u64));
+    let m = match app.http.message(ch, msg).await {
+        Ok(r) => r.model().await?,
+        Err(e) if crate::http_err::gone(&e) => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut embeds = serde_json::to_value(&m.embeds)?;
+    if let (Some(c), Some(e)) = (color, embeds.get_mut(0).and_then(|e| e.as_object_mut())) {
+        e.insert("color".into(), c.into());
+    }
+    brim_core::appeal_log::add_field(&mut embeds, name, value, close);
+    let mut embeds: Vec<twilight_model::channel::message::Embed> = serde_json::from_value(embeds)?;
+    embeds.truncate(1);
+    let edit = app.http.update_message(ch, msg).embeds(Some(&embeds));
+    if close {
+        edit.components(Some(&[])).await?;
+    } else {
+        edit.await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

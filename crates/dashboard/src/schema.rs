@@ -152,7 +152,7 @@ fn kind_group(k: &str) -> &'static str {
     match k {
         "auto_mod" | "auto_mod_rule" | "anti_nuke" | "verification" | "join_gate" | "join_raid"
         | "panic" => "Protection",
-        "report" | "appeal" => "Moderation",
+        "report" => "Moderation",
         _ => "Server events",
     }
 }
@@ -507,7 +507,11 @@ pub fn schema() -> Vec<Value> {
             "Ignore messages with embeds",
         ),
     ];
-    let kinds = LOG_KINDS.iter().filter(|k| **k != "mod_command").map(|k| {
+    // Appeal logs go to the Appeals page's channel (one appeal channel): no route of their own.
+    let kinds = LOG_KINDS
+        .iter()
+        .filter(|k| !matches!(**k, "mod_command" | "appeal"))
+        .map(|k| {
         let help = match *k {
             "report" => "Message reports by your members will go to this channel where you and your moderators can interact and deal with them.",
             "auto_mod" => "All automod actions from Brim will be sent to this channel.",
@@ -516,7 +520,6 @@ pub fn schema() -> Vec<Value> {
             "join_gate" => "Join Gate logs will go to this channel.",
             "join_raid" => "Join raid triggers and results will be sent to this channel.",
             "panic" => "Panic mode triggers and results will be sent to this channel.",
-            "appeal" => "New ban and timeout appeals will be sent to this channel.",
             "voice" => "Voice joins, leaves and moves. Only logged once you pick a channel here.",
             "user" => "Members' own avatar, username and display name changes. To show the old value, Brim stores every member's last seen name and avatar while these logs are on (it reads the member list once a day), and deletes it when the member leaves, or 90 days after these logs are turned off.",
             _ => "Logs of this type will go to this channel instead of the Brim logs channel.",
