@@ -2287,8 +2287,39 @@ pub async fn enforce_permits(app: &App, m: &MemberUpdate) -> Result<()> {
         return Ok(());
     }
     let info = crate::lockdown::unlocked_info(app, gid).await?;
+    let Some((bad, failed)) = enforce_one(app, gid, &info, m.user.id, &m.roles).await? else {
+        return Ok(());
+    };
+    let names: Vec<String> = bad.iter().map(|r| format!("<@&{r}>")).collect();
+    let head = match failed.is_empty() {
+        true => format!("{YES} **Dangerous roles removed**"),
+        false => format!("{NO} **Dangerous roles not all removed**"),
+    };
+    let log = security_log(
+        "Anti Nuke",
+        "log.anti_nuke.dangerous_roles_removed",
+        &[
+            ("member", &mention(m.user.id.get())),
+            ("alert", &head),
+            ("roles", &names.join(", ")),
+            ("result", &outcome("removed", &failed, bad.len())),
+        ],
+    );
+    send_log(app, gid.get(), LogKind::AntiNuke, log).await
+}
+
+/// One member: takes the dangerous roles below Brim when the member holds no permit, Owner,
+/// Extra Owner or Trusted Admin. Returns the roles it took and the ones Discord refused, or None
+/// when there was nothing to take. The member update and the sweep after a switch-on share it.
+async fn enforce_one(
+    app: &App,
+    gid: Id<GuildMarker>,
+    info: &crate::hierarchy::GuildInfo,
+    user: Id<UserMarker>,
+    roles: &[Id<RoleMarker>],
+) -> Result<Option<(Vec<Id<RoleMarker>>, Vec<i64>)>> {
     let (managed, bad): (Vec<_>, Vec<_>) =
-        dangerous_below_bot(&m.roles, &info.role_perms, &info.roles, info.bot_top)
+        dangerous_below_bot(roles, &info.role_perms, &info.roles, info.bot_top)
             .into_iter()
             .partition(|r| info.managed.contains(r));
     // Discord refuses to take a managed (bot or integration) role off: staff are told once.
@@ -2307,45 +2338,106 @@ pub async fn enforce_permits(app: &App, m: &MemberUpdate) -> Result<()> {
         }
     }
     if bad.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     // Until the first permit sync listed the role holders by id, nobody holds a permit: taking
     // their roles now would lose the staff for good (the migration reads who holds them).
     if !permits::members_migrated(&app.pool, gid.get() as i64).await? {
-        return Ok(());
+        return Ok(None);
     }
     let level = permits::resolve(
         &app.pool,
         gid.get() as i64,
         info.owner.get() as i64,
-        m.user.id.get() as i64,
-        m.user.bot,
+        user.get() as i64,
+        false,
     )
     .await?;
     if level != permits::Level::None {
-        return Ok(());
+        return Ok(None);
     }
     // One refused role must not leave the others on.
     let mut failed = vec![];
     for &r in &bad {
-        if let Err(e) = app.http.remove_guild_member_role(gid, m.user.id, r).await {
+        if let Err(e) = app.http.remove_guild_member_role(gid, user, r).await {
             tracing::warn!(?e, "removing a dangerous role failed");
             failed.push(r.get() as i64);
         }
     }
-    let names: Vec<String> = bad.iter().map(|r| format!("<@&{r}>")).collect();
-    let head = match failed.is_empty() {
-        true => format!("{YES} **Dangerous roles removed**"),
-        false => format!("{NO} **Dangerous roles not all removed**"),
+    Ok(Some((bad, failed)))
+}
+
+/// The job kind of the sweep after "Remove dangerous roles" is turned on (B21).
+pub const ENFORCE_SWEEP: &str = "enforce_permits_sweep";
+
+/// Queues [`ENFORCE_SWEEP`] when the saved `version` turned "Remove dangerous roles" on: until
+/// then, members who already held such a role kept it until their roles changed.
+pub async fn enforce_on_saved(app: &App, gid: Id<GuildMarker>, version: Option<i32>) -> Result<()> {
+    let on: Vec<bool> = sqlx::query_scalar(
+        "SELECT COALESCE((config->'misc'->>'enforce_permits')::boolean, false)
+         FROM guild_config WHERE guild_id = $1 AND ($2::int IS NULL OR version <= $2)
+         ORDER BY version DESC LIMIT 2",
+    )
+    .bind(gid.get() as i64)
+    .bind(version)
+    .fetch_all(&app.pool)
+    .await?;
+    if matches!(on.as_slice(), [true] | [true, false]) {
+        brim_core::jobs::enqueue_once(
+            &app.pool,
+            gid.get() as i64,
+            ENFORCE_SWEEP,
+            crate::app::now_secs(),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Job [`ENFORCE_SWEEP`]: every member, a page at a time from the saved place, through
+/// [`enforce_one`]; one log line at the end. Stops when the switch is off again.
+pub async fn enforce_sweep(
+    app: &App,
+    gid: Id<GuildMarker>,
+    walk: &crate::scheduler::Walk,
+) -> Result<()> {
+    let info = crate::lockdown::unlocked_info(app, gid).await?;
+    let (mut members, mut failed) = (0usize, 0usize);
+    let mut after = walk.after();
+    loop {
+        if !app.cfg(gid.get()).await?.misc.enforce_permits {
+            return Ok(());
+        }
+        let page = crate::permit_sync::members_page(app, gid, after).await?;
+        for m in page.iter().filter(|m| !m.user.bot) {
+            if let Some((_, f)) = enforce_one(app, gid, &info, m.user.id, &m.roles).await? {
+                members += 1;
+                failed += f.len();
+            }
+        }
+        match page.last() {
+            Some(m) if page.len() == crate::permit_sync::MEMBER_PAGE => {
+                after = Some(m.user.id);
+                walk.done_to(app, m.user.id).await;
+            }
+            _ => break,
+        }
+    }
+    if members == 0 {
+        return Ok(());
+    }
+    let head = match failed {
+        0 => format!("{YES} **Dangerous roles removed**"),
+        _ => format!("{NO} **Dangerous roles not all removed**"),
     };
     let log = security_log(
         "Anti Nuke",
         "log.anti_nuke.dangerous_roles_removed",
         &[
-            ("member", &mention(m.user.id.get())),
+            ("member", &format!("{members} members without a permit")),
             ("alert", &head),
-            ("roles", &names.join(", ")),
-            ("result", &outcome("removed", &failed, bad.len())),
+            ("roles", "every role with dangerous permissions below Brim"),
+            ("result", &format!("{failed} roles Discord refused")),
         ],
     );
     send_log(app, gid.get(), LogKind::AntiNuke, log).await

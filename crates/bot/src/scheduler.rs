@@ -234,6 +234,9 @@ async fn dispatch_b(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
         "permit_sync" => crate::permit_sync::sync(app, gid).await?,
         crate::settings::RANGES_JOB => crate::settings::fix_ranges(app, gid).await?,
         crate::exempt_roles::KIND => crate::exempt_roles::run(app, gid, &job.payload).await?,
+        crate::antinuke::ENFORCE_SWEEP => {
+            crate::antinuke::enforce_sweep(app, gid, &Walk::of(job)).await?
+        }
         "staff_role_off" => {
             let role = need(&job.payload, "role")?;
             crate::permit_sync::staff_role_off(app, gid, role, &Walk::of(job)).await?
@@ -892,6 +895,19 @@ const SPAWNED: [&str; 7] = [
 /// A dropped job (a temp ban that never ends, a lock that stays) must be visible on Discord, not
 /// only in the container log.
 async fn give_up_log(app: &App, job: &Job, e: &anyhow::Error) {
+    // Kept 7 days for the Overview row "Brim gave up on some work", also with Logging off (B34).
+    let kept = sqlx::query(
+        "INSERT INTO jobs_given_up (guild_id, kind, payload, error) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(job.guild_id)
+    .bind(&job.kind)
+    .bind(&job.payload)
+    .bind(crate::http_err::why(e))
+    .execute(&app.pool)
+    .await;
+    if let Err(e) = kept {
+        tracing::warn!(?e, id = job.id, "could not keep the given-up job");
+    }
     let log = give_up(&job.kind, e, job.attempts);
     if let Err(e) = send_log(app, job.guild_id as u64, LogKind::Server, log).await {
         tracing::warn!(?e, id = job.id, "could not log the failed job");

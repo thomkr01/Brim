@@ -315,7 +315,9 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
     rows.extend(crate::forms::overview_check(&st, guild, &l.image.channels).await?);
     rows.extend(crate::msgdead::overview_check(&st, guild, &config).await?);
     rows.extend(crate::feeds::overview_check(&st, guild, &l.image.channels).await?);
-    rows.extend(crate::voice::overview_check(&config, &l.image.channels));
+    if crate::overview::on(&config, "voice") {
+        rows.extend(crate::voice::overview_check(&config, &l.image.channels));
+    }
     // Its rows name paused and kept permit holders, which Viewers do not see (security review).
     if level > Level::Viewer {
         rows.extend(handover_check(&st, guild).await?);
@@ -356,12 +358,15 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
             .and_then(|x| x.parse().ok()),
         config["catch"]["enabled"] == true && config["modules"]["moderation"] != false,
     ));
-    rows.extend(brim_antinuke::security::ticket_log_check(
-        &l.image.channels,
-        config["tickets"]["log_channel"]
-            .as_str()
-            .and_then(|x| x.parse().ok()),
-    ));
+    // Only while Tickets runs (B52).
+    if crate::overview::on(&config, "tickets") {
+        rows.extend(brim_antinuke::security::ticket_log_check(
+            &l.image.channels,
+            config["tickets"]["log_channel"]
+                .as_str()
+                .and_then(|x| x.parse().ok()),
+        ));
+    }
     rows.extend(brim_antinuke::security::bot_hoist_check(
         &l.image.roles,
         &l.setup.bot_roles,
@@ -1058,6 +1063,15 @@ async fn fix_in(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
     if b.setting.as_deref() == Some(crate::overview::BOT_IN) {
         return crate::overview::let_bot_in(&st, &s, guild, &c).await;
     }
+    if b.setting.as_deref() == Some(crate::feeds::AGAIN) {
+        return crate::feeds::try_again(&st, &s, guild, b.channel_id.as_deref()).await;
+    }
+    if b.setting.as_deref() == Some(crate::overview::JOBS_AGAIN) {
+        return crate::overview::jobs_again(&st, &s, guild, &c).await;
+    }
+    if b.setting.as_deref() == Some(crate::staff_role::LEVEL_FIX) {
+        return crate::staff_role::levels_again(&st, &s, guild, &c).await;
+    }
     if b.setting.as_deref() == Some(crate::staff_role::FIX) {
         return crate::staff_role::make_again(&st, &s, guild, level).await;
     }
@@ -1564,7 +1578,12 @@ async fn setup_fix(
             config["antinuke"]["quarantine_role"] = json!(role);
             let version =
                 save_fix(st, s, guild, cur, &config, "set up the quarantine role").await?;
-            let failed = crate::sections::quarantine_channels(st, guild, &role, &config).await;
+            // A channel list Discord did not give is no success: the page says so (B53).
+            let Some(failed) =
+                crate::sections::quarantine_channels(st, guild, &role, &config).await
+            else {
+                return Err(ApiError::BadRequest("Brim made the quarantine role, but could not read the server's channels from Discord to deny it there. Press Fix again in a minute.".into()));
+            };
             done(json!({"ok": true, "version": version, "failed": failed, "backup": backup}))
         }
         CATCH_CHANNEL => {
@@ -1610,6 +1629,25 @@ async fn setup_fix(
                 None => "set the verification roles to the main roles",
             };
             let version = save_fix(st, s, guild, cur, &config, what).await?;
+            done(json!({"ok": true, "version": version}))
+        }
+        crate::overview::GONE_AGAIN => {
+            // Makes channels only; the old ones are gone, so nothing to back up.
+            let l = live(st, guild, &config).await?;
+            if l.image.channels.is_empty() {
+                return Err(ApiError::BadRequest("Brim could not read the server's channels from Discord. Try again in a minute.".into()));
+            }
+            let alive = |v: &Value| {
+                v.as_str()
+                    .and_then(|x| x.parse::<u64>().ok())
+                    .is_some_and(|id| l.image.channels.iter().any(|c| c.id == id))
+            };
+            let made = crate::sections::remake_gone(st, guild, cur, &mut config, &alive).await?;
+            if made.is_empty() {
+                return done(json!({"ok": true}));
+            }
+            let what = format!("made {} again from the security score", made.join(", "));
+            let version = save_fix(st, s, guild, cur, &config, &what).await?;
             done(json!({"ok": true, "version": version}))
         }
         MOD_LOG | LOG_FALLBACK => {

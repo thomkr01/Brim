@@ -125,6 +125,13 @@ pub const BOT_NEEDS: &[(u64, &str)] = &[
     (1 << 28, "Manage Roles"),
     (1 << 29, "Manage Webhooks"),
     (1 << 40, "Timeout Members"),
+    // X2: the rejoin invite after a kick, `/invites create` and the rescue invite; emoji and
+    // sticker guard; event guard; reaction roles and giveaway reactions; @everyone pings Brim sends.
+    (1 << 0, "Create Invite"),
+    (1 << 30, "Manage Expressions"),
+    (1 << 33, "Manage Events"),
+    (1 << 6, "Add Reactions"),
+    (1 << 17, "Mention Everyone"),
 ];
 
 /// The names of [`BOT_NEEDS`] the bot's roles (with @everyone) do not have; empty with

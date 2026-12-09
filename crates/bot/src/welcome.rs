@@ -452,6 +452,14 @@ pub async fn purge_left(app: std::sync::Arc<App>) {
         if let Err(e) = purge_removed(&app).await {
             tracing::warn!(?e, "purging removed servers failed");
         }
+        // Given-up work shows on the Overview for 7 days.
+        if let Err(e) =
+            sqlx::query("DELETE FROM jobs_given_up WHERE at < now() - interval '7 days'")
+                .execute(&app.pool)
+                .await
+        {
+            tracing::warn!(?e, "pruning given-up jobs failed");
+        }
         // The insert trigger only prunes servers whose Join Gate still acts.
         let old = sqlx::query(
             "DELETE FROM joingate_actions WHERE created_at < now() - interval '30 days'",

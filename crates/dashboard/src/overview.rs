@@ -18,6 +18,11 @@ use serde_json::{json, Value};
 pub(crate) const LOG_READERS: &str = "log_readers";
 /// The [`Fix::setting`] that lets Brim into the channels it uses.
 pub(crate) const BOT_IN: &str = "bot_in";
+/// The [`Fix::setting`] that makes deleted log channels, the appeals channel and the Tickets parts
+/// again (`sections::remake_gone`).
+pub(crate) const GONE_AGAIN: &str = "gone_again";
+/// The sections whose deleted channels that Fix makes again.
+const REMADE: &[&str] = &["logging", "appeals", "tickets"];
 
 /// Sections whose broken setting leaves the server open: their rows are red.
 const PROTECTION: &[&str] = &[
@@ -120,6 +125,11 @@ fn runs(schema: &[Value], config: &Value, k: &str) -> bool {
     });
     (!has_switch || config[k]["enabled"] == true)
         && brim_core::sections::module_of(k).is_none_or(|m| config["modules"][m] != false)
+}
+
+/// Whether a section runs now (its switch on and its module not off): one rule for every row.
+pub(crate) fn on(config: &Value, k: &str) -> bool {
+    runs(&crate::schema::schema(), config, k)
 }
 
 /// A channel, category or role a running section points at: (section, field title, what it must
@@ -330,16 +340,24 @@ fn gone(picks: &[Pick], l: &Live) -> Vec<Value> {
             Severity::Warn
         };
         if !deleted.is_empty() {
+            let remade = REMADE.contains(&k) && deleted.iter().all(|d| !d.ends_with(" role"));
             out.push(row(
                 format!("setting_gone_{k}"),
                 sev,
                 "A setting points at something deleted",
                 format!(
-                    "{name}: {} {} deleted. That part does not work until you pick a new one.",
+                    "{name}: {} {} deleted. That part does not work until {}.",
                     and_list(&deleted),
-                    if deleted.len() == 1 { "was" } else { "were" }
+                    if deleted.len() == 1 { "was" } else { "were" },
+                    if remade {
+                        "the Fix makes it again, or you pick a new one"
+                    } else {
+                        "you pick a new one"
+                    }
                 ),
-                None,
+                remade
+                    .then(|| fix("Make it again", GONE_AGAIN, None))
+                    .flatten(),
                 vec![],
                 page_of(k).map(|p| (p, name.as_str())),
             ));
@@ -408,10 +426,10 @@ async fn level_gone(st: &AppState, guild: i64, l: &Live) -> Result<Option<Value>
             "level_role_gone".into(),
             Severity::Warn,
             "A level role was deleted",
-            format!("The {} role was deleted in Discord, so its members do not get it and lose the channels it opens. Run Auto Setup again in the Setup wizard to make it again.", and_list(&gone)),
-            None,
+            format!("The {} role was deleted in Discord, so its members do not get it and lose the channels it opens. The Fix makes it again as Auto Setup does, and Brim gives it to the members of that level.", and_list(&gone)),
+            fix("Make it again", crate::staff_role::LEVEL_FIX, None),
             vec![],
-            Some(("wizard", "Setup wizard")),
+            None,
         )
     }))
 }
@@ -756,13 +774,48 @@ async fn noted(st: &AppState, guild: i64, config: &Value) -> Result<Vec<Value>, 
             Severity::Warn,
             "Some work failed and waits for a new try",
             format!(
-                "Brim could not finish {} and tries again, up to {} times. Most often Brim lacks a permission, or a channel or message it uses was deleted. When it gives up, the Brim logs say why.",
+                "Brim could not finish {} and tries again by itself; it gives up after {} tries in all. Most often Brim lacks a permission, or a channel or message it uses was deleted.",
                 and_list(&failing.iter().map(|k| job_name(k)).collect::<Vec<_>>()),
                 brim_core::jobs::MAX_ATTEMPTS
             ),
             None,
             vec![],
             one_page(&failing),
+        ));
+    }
+    // Work Brim gave up on in the last 7 days (B34): the job row is gone, the bot kept a copy.
+    let gave_up: Vec<(String, String)> = sqlx::query_as(
+        "SELECT DISTINCT ON (kind) kind, error FROM jobs_given_up
+         WHERE guild_id = $1 AND at > now() - interval '7 days' ORDER BY kind, at DESC",
+    )
+    .bind(guild)
+    .fetch_all(db)
+    .await?;
+    if !gave_up.is_empty() {
+        let kinds: Vec<String> = gave_up.iter().map(|(k, _)| k.clone()).collect();
+        let again = gave_up.iter().any(|(k, _)| runs_again(k));
+        let why: Vec<String> = gave_up
+            .iter()
+            .map(|(k, e)| format!("{}: {e}", job_name(k)))
+            .collect();
+        out.push(row(
+            "jobs_given_up".into(),
+            Severity::Warn,
+            "Brim gave up on some work",
+            format!(
+                "Brim tried {} {} times and stopped. {}.{}",
+                and_list(&kinds.iter().map(|k| job_name(k)).collect::<Vec<_>>()),
+                brim_core::jobs::MAX_ATTEMPTS,
+                some(&why),
+                if gave_up.iter().all(|(k, _)| runs_again(k)) {
+                    " Fix the cause, then run it again."
+                } else {
+                    " Fix the cause, then run it again; work that protects the server in the moment is not run again late, so do that part by hand."
+                }
+            ),
+            again.then(|| fix("Run again", JOBS_AGAIN, None)).flatten(),
+            vec![],
+            one_page(&kinds),
         ));
     }
     // Written by the bot when Discord keeps refusing its calls here, or when a raid found Brim may
@@ -788,6 +841,50 @@ async fn noted(st: &AppState, guild: i64, config: &Value) -> Result<Vec<Value>, 
     Ok(out)
 }
 
+/// The [`Fix::setting`] that queues the given-up work again.
+pub(crate) const JOBS_AGAIN: &str = "jobs_again";
+
+/// Work that may run again days later: the member walks and catch-ups of the heavy lane. A
+/// restore and a Channel Setup push are not run late, and neither is protection of the moment.
+fn runs_again(kind: &str) -> bool {
+    brim_core::jobs::HEAVY.contains(&kind)
+        && kind != "backup_load"
+        && kind != brim_core::push::run::KIND
+}
+
+/// The Fix: queues each given-up job of the last 7 days that may run again, and clears the list.
+pub(crate) async fn jobs_again(
+    st: &AppState,
+    s: &Sess,
+    guild: i64,
+    config: &Value,
+) -> crate::api::Res {
+    let mut tx = st.db.begin().await?;
+    let rows: Vec<(String, Value)> =
+        sqlx::query_as("DELETE FROM jobs_given_up WHERE guild_id = $1 RETURNING kind, payload")
+            .bind(guild)
+            .fetch_all(&mut *tx)
+            .await?;
+    let now = chrono::Utc::now().timestamp();
+    let mut queued = vec![];
+    for (kind, payload) in rows.into_iter().filter(|(k, _)| runs_again(k)) {
+        brim_core::jobs::enqueue(&mut *tx, guild, &kind, payload, now).await?;
+        queued.push(job_name(&kind));
+    }
+    tx.commit().await?;
+    queued.dedup();
+    crate::api::log_by(
+        st,
+        s,
+        guild,
+        config,
+        None,
+        &format!("queued {} again from the security score", and_list(&queued)),
+    )
+    .await;
+    Ok(Json(json!({"ok": true})))
+}
+
 /// The page of a job kind, with its name for the button.
 fn job_page(kind: &str) -> Option<(&'static str, &'static str)> {
     Some(match kind {
@@ -800,9 +897,31 @@ fn job_page(kind: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
-/// A job kind in everyday words: "giveaway_end" is "a giveaway end".
+/// A job kind in everyday words.
 fn job_name(kind: &str) -> String {
-    format!("a {}", kind.replace('_', " "))
+    match kind {
+        "giveaway_end" => "the end of a giveaway",
+        "form_response" => "the review post of a form answer",
+        "form_roles" => "the roles of a form answer",
+        "form_ticket" => "the ticket of a form answer",
+        "form_channel" => "the channel of a form",
+        "backup_load" => "loading a backup",
+        "auto_backup" => "an automatic backup",
+        "raider_scan" => "the Raider List scan",
+        "permit_sync" => "giving the permit roles",
+        "staff_role_off" => "taking the Staff role off",
+        "exempt_roles_move" => "moving exempt roles to members",
+        "verify_sweep" | "verify_grant_all" | "verify_catch_up" => "giving the verification roles",
+        "missed_joins" => "checking joins made while Brim was offline",
+        "temp_voice_disconnect" => "disconnecting temporary voice channels",
+        "rr_strip" => "taking a reaction role from members",
+        "rr_catchup" => "catching up reaction roles",
+        "unban" => "a timed unban",
+        "unlock" => "a timed unlock",
+        k if k == brim_core::push::run::KIND => "a Channel Setup push",
+        k => return format!("a {}", k.replace('_', " ")),
+    }
+    .to_string()
 }
 
 /// The one page all these jobs belong to, if there is one.
@@ -1063,7 +1182,7 @@ mod tests {
             vpn_logged: Default::default(),
         };
         let clean = || async {
-            for t in ["scheduled_jobs", "forms", "backups"] {
+            for t in ["scheduled_jobs", "forms", "backups", "jobs_given_up"] {
                 sqlx::query(sqlx::AssertSqlSafe(format!(
                     "delete from {t} where guild_id = $1"
                 )))
@@ -1095,9 +1214,23 @@ mod tests {
         let rows = noted(&st, g, &config).await.unwrap();
         let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["jobs_failing", "backups_late"]);
-        assert!(rows[0]["detail"].as_str().unwrap().contains("giveaway end"));
+        assert!(rows[0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("the end of a giveaway"));
         assert_eq!(rows[0]["page"], "giveaways");
         assert!(!rows[0]["detail"].as_str().unwrap().contains("unban"));
+        // Given-up work stays 7 days (B34); a timed unlock is not run again late.
+        sqlx::query("insert into jobs_given_up (guild_id, kind, error) values ($1, 'giveaway_end', 'Missing Access'), ($1, 'unlock', 'x')")
+            .bind(g)
+            .execute(&db)
+            .await
+            .unwrap();
+        let rows = noted(&st, g, &config).await.unwrap();
+        let up = rows.iter().find(|r| r["id"] == "jobs_given_up").unwrap();
+        assert!(up["detail"].as_str().unwrap().contains("Missing Access"));
+        assert_eq!(up["fix"]["setting"], JOBS_AGAIN);
+        assert!(runs_again("giveaway_end") && !runs_again("unlock") && !runs_again("backup_load"));
         // A backup an hour old: on time.
         sqlx::query("insert into backups (guild_id, image, created_at) values ($1, '{}', now() - interval '1 hour')")
             .bind(g)

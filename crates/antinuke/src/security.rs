@@ -1388,6 +1388,8 @@ pub fn standard_access_check(channels: &[ChannelImg], s: &Standard, more: &[u64]
         .map(|(c, _)| c)
         .chain(more.iter().copied())
         .collect();
+    // `more` can name a channel the standard set names too: sort first, or it counts twice.
+    ids.sort_unstable();
     ids.dedup();
     let names: Vec<String> = ids
         .iter()

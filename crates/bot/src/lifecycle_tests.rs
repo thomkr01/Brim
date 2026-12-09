@@ -1853,6 +1853,7 @@ fn member_and_reaction_walks_run_on_the_heavy_lane() {
         crate::reaction_roles::CATCHUP_JOB,
         crate::joingate::MISSED_REJOINS,
         crate::verify::given::CATCH_UP,
+        crate::antinuke::ENFORCE_SWEEP,
     ];
     for k in walks {
         assert_eq!(jobs::Lane::of(k), jobs::Lane::Heavy, "{k}");
@@ -1863,6 +1864,7 @@ fn member_and_reaction_walks_run_on_the_heavy_lane() {
         "\"verify_sweep\"",
         "\"raider_scan\"",
         "STRIP_JOB",
+        "ENFORCE_SWEEP",
     ];
     for (at, _) in src.match_indices("Walk::of(job)") {
         let arm = src[..at].rsplit("=>").nth(1).unwrap_or_default();

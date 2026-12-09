@@ -899,6 +899,7 @@ pub fn Score(guild: String) -> impl IntoView {
             i if i.starts_with("feed_broken_") => to("feeds", "Open Webhooks"),
             "sections_unread" => Some(None),
             i if i.starts_with("automod_paused") => to("discord_automod", "Open Discord AutoMod"),
+            i if i.starts_with("voice_") => to("voice", "Open Voice"),
             _ => None,
         };
         // One step reads as a sentence of the row; more are a numbered list.

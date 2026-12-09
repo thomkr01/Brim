@@ -65,7 +65,7 @@ pub async fn enqueue_once<'e>(
 /// Jobs that fail this many times are dropped by the scheduler.
 pub const MAX_ATTEMPTS: i32 = 5;
 /// Kinds that can run for minutes; a separate worker takes them so they never delay unbans or unlocks.
-pub const HEAVY: [&str; 22] = [
+pub const HEAVY: [&str; 23] = [
     // Review posts, roles and tickets of form responses: Discord's rate limits slow them, so they
     // have their own worker and never hold back unbans or unlocks.
     "form_response",
@@ -104,6 +104,8 @@ pub const HEAVY: [&str; 22] = [
     crate::give_all::KIND,
     // The Revert Center: up to 200 Discord calls; each undone row is marked, so it goes on.
     "revert_rows",
+    // Pages every member once "Remove dangerous roles" is turned on.
+    "enforce_permits_sweep",
 ];
 /// Light kinds that protect the server. The claim takes them before every other light kind, so a
 /// lock, a timed unlock, the end of panic mode or a raid punishment never waits behind a server's

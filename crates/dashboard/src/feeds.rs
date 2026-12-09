@@ -811,6 +811,34 @@ async fn delete(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i6
 }
 
 /// Overview: one warning per broken feed, with the cause (a missing Manage Webhooks among them).
+/// The Overview Fix of a stopped feed: the check of the Webhooks page, which turns it on again
+/// when it works (W6).
+pub(crate) const AGAIN: &str = "feed_again";
+
+pub(crate) async fn try_again(st: &AppState, s: &Sess, guild: i64, feed: Option<&str>) -> Res {
+    let id: i64 = feed
+        .and_then(|f| f.parse().ok())
+        .ok_or_else(|| bad("Reload the page and try again."))?;
+    let what = label(st, guild, id).await?;
+    sqlx::query(
+        "update feeds set asked = case when kind in ('github', 'gitlab') and secret is not null then asked else 'check' end,
+                fails = 0, last_error = null, state = 'on'
+         where id = $1 and guild_id = $2 and state = 'broken'",
+    )
+    .bind(id)
+    .bind(guild)
+    .execute(&st.db)
+    .await?;
+    audit(
+        st,
+        s,
+        guild,
+        format!("asked for a check of the feed “{what}” from the security score"),
+    )
+    .await?;
+    Ok(Json(json!({"ok": true})))
+}
+
 pub(crate) async fn overview_check(
     st: &AppState,
     guild: i64,
@@ -837,9 +865,15 @@ pub(crate) async fn overview_check(
                 severity: Severity::Warn,
                 title: "Feed stopped",
                 detail: format!(
-                    "The feed “{name}” in {at} stopped: {why}. Fix that, then click Send latest on the Webhooks page."
+                    "The feed “{name}” in {at} stopped: {why}. Fix that, then try again."
                 ),
-                fix: None,
+                fix: Some(brim_antinuke::security::Fix {
+                    label: "Try again",
+                    role_id: None,
+                    channel_id: Some(id.to_string()),
+                    setting: Some(AGAIN),
+                    move_under_bot: false,
+                }),
                 steps: steps("feed_broken"),
             }
         })

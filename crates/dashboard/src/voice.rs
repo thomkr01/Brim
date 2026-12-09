@@ -34,20 +34,47 @@ pub(crate) fn overview_check(config: &Value, chans: &[ChannelImg]) -> Vec<Check>
             steps: vec![],
         });
     }
-    let full = cfg.creators.iter().any(|c| {
-        let at = c
-            .category
-            .map(|x| x.get())
-            .or_else(|| live(c.channel?.get())?.parent);
-        at.is_some_and(|a| chans.iter().filter(|x| x.parent == Some(a)).count() >= CATEGORY_CAP)
+    let full = |a: u64| chans.iter().filter(|x| x.parent == Some(a)).count() >= CATEGORY_CAP;
+    // A picked category that is full: the Fix takes it off. The create channel's own category
+    // full: only the owner can make room or pick another (B51).
+    let picked = cfg
+        .creators
+        .iter()
+        .any(|c| c.category.is_some_and(|a| full(a.get())));
+    let parent = cfg.creators.iter().any(|c| {
+        c.category.is_none()
+            && c.channel
+                .and_then(|x| live(x.get())?.parent)
+                .is_some_and(full)
     });
-    if full {
+    if picked || parent {
         rows.push(Check {
             id: "voice_category_full".into(),
             severity: Severity::Warn,
             title: "A voice category is full",
-            detail: "Discord allows 50 channels in a category. Brim makes no new temporary channel there. The Fix takes the category off the list; pick another one on the Voice page.".into(),
-            fix: Some(fix()),
+            detail: if picked {
+                "Discord allows 50 channels in a category. Brim makes no new temporary channel there. The Fix takes the category off the list; pick another one on the Voice page."
+            } else {
+                "Discord allows 50 channels in a category, and a create channel's category has no room. Brim makes no new temporary channel there. Move channels out of it, or pick another category for it on the Voice page."
+            }
+            .into(),
+            fix: picked.then(fix),
+            steps: vec![],
+        });
+    }
+    // On with no create channel left: members have nothing to join (B51).
+    if !gone
+        && !cfg
+            .creators
+            .iter()
+            .any(|c| c.channel.is_some_and(|x| live(x.get()).is_some()))
+    {
+        rows.push(Check {
+            id: "voice_no_create".into(),
+            severity: Severity::Warn,
+            title: "Temporary voice has no create channel",
+            detail: "Temporary voice channels are on, but no create channel is set, so members cannot get a channel. Pick one on the Voice page.".into(),
+            fix: None,
             steps: vec![],
         });
     }
@@ -99,6 +126,10 @@ pub(crate) async fn remove_bad_picks(
             c
         })
         .collect();
+    // Nothing to take off: no new version (B51).
+    if config["voice"]["creators"] == Value::Array(kept.clone()) {
+        return Ok(Json(serde_json::json!({"ok": true})));
+    }
     config["voice"]["creators"] = Value::Array(kept);
     let mut tx = st.db.begin().await?;
     let version = store::commit(&mut tx, guild, version, &config, s.user_id).await?;
@@ -143,6 +174,14 @@ mod tests {
         assert_eq!(overview_check(&on, &chans[..1])[0].id, "voice_create_gone");
         assert!(overview_check(&on, &[]).is_empty());
         chans.extend((10..10 + CATEGORY_CAP as u64).map(|i| ch(i, 2, Some(1))));
-        assert_eq!(overview_check(&on, &chans)[0].id, "voice_category_full");
+        let r = overview_check(&on, &chans);
+        assert_eq!(r[0].id, "voice_category_full");
+        // The create channel's own category is full: no Fix, the owner makes room.
+        assert!(r[0].fix.is_none());
+        let picked =
+            json!({"voice": {"enabled": true, "creators": [{"channel": "5", "category": "1"}]}});
+        assert!(overview_check(&picked, &chans)[0].fix.is_some());
+        let none = json!({"voice": {"enabled": true, "creators": []}});
+        assert_eq!(overview_check(&none, &chans)[0].id, "voice_no_create");
     }
 }

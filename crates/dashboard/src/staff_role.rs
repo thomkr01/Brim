@@ -498,6 +498,64 @@ pub(crate) async fn given_check(
 
 /// Fix setting of [`overview_check`].
 pub(crate) const FIX: &str = "staff_role";
+/// Fix setting of the "A level role was deleted" row (`overview::level_gone`).
+pub(crate) const LEVEL_FIX: &str = "level_role";
+
+/// The Fix of a deleted Owner or Trusted Admin role: makes it again as Auto Setup does and points
+/// the level to it; the bot then gives it to the members of that level (`permit_sync`). Auto
+/// Setup makes these roles at Trusted Admin level, so this Fix asks the same.
+pub(crate) async fn levels_again(st: &AppState, s: &Sess, guild: i64, config: &Value) -> Res {
+    let (roles, _) = crate::ops::roles_and_bot_pos(st, guild).await?;
+    let gone: Vec<(String, i64)> = permits::level_roles(&st.db, guild)
+        .await?
+        .into_iter()
+        .filter(|(level, r)| level != STAFF && !roles.iter().any(|x| x.id == r.to_string()))
+        .collect();
+    let mut made = vec![];
+    for (level, old) in gone {
+        let Some(body) = crate::sections::level_role_body(&level) else {
+            continue;
+        };
+        let new: i64 = crate::sections::create(st, guild, None, "roles", body)
+            .await?
+            .parse()
+            .map_err(|_| ApiError::BadRequest("Discord gave a bad role id.".into()))?;
+        let moved = sqlx::query("update level_roles set role_id = $3, made = true where guild_id = $1 and level = $2 and role_id = $4")
+            .bind(guild)
+            .bind(&level)
+            .bind(new)
+            .bind(old)
+            .execute(&st.db)
+            .await?
+            .rows_affected();
+        if moved == 0 {
+            // Changed on the Permits page meanwhile: the new role is not needed.
+            let at = format!("/guilds/{guild}/roles/{new}");
+            if let Err(e) = st.discord.call(Method::DELETE, &at, None).await {
+                tracing::warn!(?e, guild, "deleting an unused level role failed");
+            }
+            continue;
+        }
+        made.push(format!("<@&{new}>"));
+    }
+    if !made.is_empty() {
+        let now = chrono::Utc::now().timestamp();
+        brim_core::jobs::enqueue_once(&st.db, guild, "permit_sync", now).await?;
+        log_by(
+            st,
+            s,
+            guild,
+            config,
+            None,
+            &format!(
+                "made the level role {} again from the security score",
+                made.join(" and ")
+            ),
+        )
+        .await;
+    }
+    Ok(Json(json!({"ok": true})))
+}
 
 /// The Fix: makes a new Staff role (decision 7) and points the row and the alert lists to it.
 /// Owner and Extra Owners only, as every Staff role change.

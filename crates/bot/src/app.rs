@@ -804,6 +804,9 @@ async fn on_saved(app: Arc<App>, gid: Id<GuildMarker>, version: Option<i32>) {
     if let Err(e) = crate::raiders::on_saved(&app, gid, version).await {
         tracing::warn!(?e, %gid, "queueing the Raider List scan failed");
     }
+    if let Err(e) = crate::antinuke::enforce_on_saved(&app, gid, version).await {
+        tracing::warn!(?e, %gid, "queueing the dangerous roles sweep failed");
+    }
     // With the public channel off, the category is made when a ticket opens (owner decision 11-15).
     let public = app
         .cfg(gid.get())

@@ -37,7 +37,7 @@ enum Kind {
 /// set, staff access and Automod Immunity. Notes are choices too.
 fn kind(setting: &str, id: &str) -> Kind {
     use Kind::*;
-    if id.starts_with(brim_antinuke::security::NOTE) {
+    if id.starts_with(brim_antinuke::security::NOTE) || id == "jobs_given_up" {
         return Choice;
     }
     match setting {
@@ -47,6 +47,7 @@ fn kind(setting: &str, id: &str) -> Kind {
         // changes many sections; the rest are not security.
         EVERYONE_TO_MAIN | crate::security_setup::FIX | "enforce_permits" => Own,
         crate::exempt_roles::FIX | crate::voice::FIX | crate::forms::CHANNEL_FIX => Own,
+        crate::feeds::AGAIN | crate::overview::JOBS_AGAIN => Own,
         crate::staff_role::FIX | KEEP | UNKEEP | "keep_previous_staff" => Own,
         s if s.starts_with("rr_") && !s.starts_with("rr_takeoff") => Own,
         _ => Security,
@@ -159,6 +160,18 @@ fn words(r: &Value) -> (String, String, String) {
             "Hide a log channel from roles and members without a staff permit",
             "Only staff with a permit can read the log channel now.",
         ),
+        (crate::overview::GONE_AGAIN, _) => w(
+            "Make the deleted channels again",
+            "Brim made the deleted channels again.",
+        ),
+        (crate::feeds::AGAIN, _) => w(
+            "Check a stopped feed again",
+            "Brim checks the feed again now. The Webhooks page shows the result.",
+        ),
+        (crate::overview::JOBS_AGAIN, _) => w(
+            "Run the work Brim gave up on again",
+            "Brim runs that work again now.",
+        ),
         (crate::overview::BOT_IN, _) => w(
             "Let Brim into the channels it uses",
             "Brim can use those channels now.",
@@ -168,6 +181,10 @@ fn words(r: &Value) -> (String, String, String) {
             (does, format!("Fix: {title}"), f["done"].as_str().unwrap_or("The lock check line is right now.").to_string())
         }
         (crate::staff_role::FIX, _) => w("Make the Staff role again", "Brim made the Staff role again."),
+        (crate::staff_role::LEVEL_FIX, _) => w(
+            "Make the deleted level roles again",
+            "Brim made the level role again and gives it to the members of that level now.",
+        ),
         (crate::exempt_roles::FIX, _) => w(
             "Make the role exemptions member exemptions",
             "Brim moves the members to exemptions by user ID now. The result goes to the security log.",
@@ -406,6 +423,7 @@ fn may_keep(id: &str) -> bool {
                 | "staff_access"
                 | "whitelist"
                 | "notifications"
+                | "jobs_given_up"
         )
 }
 

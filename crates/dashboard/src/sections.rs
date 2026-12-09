@@ -626,6 +626,14 @@ const STAFF_ROLES: [(&str, &str, u32); 4] = [
 ];
 const MENTION_EVERYONE: u64 = 1 << 17;
 
+/// The body Auto Setup makes the role of a level (`owner`, `trusted_admin`) with.
+pub(crate) fn level_role_body(level: &str) -> Option<Value> {
+    let (_, name, colour) = STAFF_ROLES.iter().find(|(k, ..)| *k == level)?;
+    Some(
+        json!({"name": name, "color": colour, "hoist": true, "permissions": MENTION_EVERYONE.to_string()}),
+    )
+}
+
 /// The role id Auto Setup made or reused for each entry of [`STAFF_ROLES`], same order.
 struct StaffRoles(Vec<Option<String>>);
 
@@ -2082,6 +2090,55 @@ pub(crate) async fn log_channel(
         }
     }
     log_channels(st, guild, config, |n| n == name).await
+}
+
+/// The Fix of "A setting points at something deleted" for log channels, the appeals channel and
+/// Tickets: makes each deleted one again as Auto Setup does (W6). A Discord event log whose
+/// channel was deleted goes to "discord-logs". Holds the Tickets setup lock while it runs.
+/// Returns what it made.
+pub(crate) async fn remake_gone(
+    st: &AppState,
+    guild: i64,
+    cur: i32,
+    config: &mut Value,
+    alive: &(dyn Fn(&Value) -> bool + Sync),
+) -> Result<Vec<String>, ApiError> {
+    let gone = |v: &Value| !v.is_null() && v != "" && !alive(v);
+    let mut names: Vec<&str> = vec![];
+    for (p, name) in LOG_CHANNELS {
+        if gone(at(config, p)) {
+            if let Some(v) = config.pointer_mut(&format!("/{}", p.join("/"))) {
+                *v = Value::Null;
+            }
+            names.push(name);
+        }
+    }
+    if let Some(ev) = config["logging"]["events"].as_object_mut() {
+        for v in ev.values_mut().filter(|v| gone(v)) {
+            *v = Value::Null;
+            if !names.contains(&"discord-logs") {
+                names.push("discord-logs");
+            }
+        }
+    }
+    let t = &config["tickets"];
+    let tickets = t["enabled"] == true && (gone(&t["category"]) || gone(&t["log_channel"]));
+    let held = hold(st, guild, cur, false, tickets).await?;
+    let made = async {
+        let mut made: Vec<String> = log_channels(st, guild, config, |n| names.contains(&n))
+            .await?
+            .into_iter()
+            .map(|n| format!("#{n}"))
+            .collect();
+        if tickets {
+            ticket_channels(st, guild, config).await?;
+            made.push("the Tickets category and log".into());
+        }
+        Ok::<_, ApiError>(made)
+    }
+    .await;
+    held.done().await;
+    made
 }
 
 /// Staff-facing channels, kept in their own "Staff" category instead of "Logs".
