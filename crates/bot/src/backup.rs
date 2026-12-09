@@ -1052,27 +1052,21 @@ impl Summary {
 }
 
 /// Backs up every guild whose backups setting is on, once its own interval has passed since the
-/// last backup. A few servers at once: one slow server does not hold up the rest.
+/// last backup.
 pub async fn auto_backup(app: std::sync::Arc<App>) {
-    use futures_util::StreamExt;
     let mut tick = tokio::time::interval(TICK);
     loop {
         tick.tick().await;
         match all_guilds(&app).await {
             Ok(list) => {
-                futures_util::stream::iter(list)
-                    .map(|gid| auto_one(&app, gid))
-                    .buffer_unordered(BACKUPS_AT_ONCE)
-                    .collect::<()>()
-                    .await;
+                for gid in list {
+                    auto_one(&app, gid).await;
+                }
             }
             Err(e) => tracing::warn!(?e, "listing guilds for backup failed"),
         }
     }
 }
-
-/// Servers whose auto backup runs at the same time.
-const BACKUPS_AT_ONCE: usize = 4;
 
 async fn auto_one(app: &App, gid: Id<GuildMarker>) {
     let Ok(cfg) = app.cfg(gid.get()).await else {

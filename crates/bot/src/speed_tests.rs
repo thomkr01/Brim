@@ -62,3 +62,79 @@ fn one_prefix_ban() {
         t.cleanup().await;
     });
 }
+
+/// K10: held delete logs for 4 channels, 6 each, one channel slow (400 ms more per post).
+#[test]
+#[ignore]
+fn due_logs_with_one_slow_channel() {
+    rt().block_on(async {
+        let Some(t) = T::new(991).await else { return };
+        t.server_config(0, t.owner(), cfg()).await;
+        seed(&t);
+        t.set(|m| {
+            m.delay_ms = 30;
+            m.slow = vec![("/channels/2009/".into(), 400)];
+            for c in [2009u64, 2010, 2011, 2012] {
+                m.text_channels.insert(c, (t.g(0).get(), false));
+            }
+        });
+        let due: Vec<brim_logging::LogMessage> = (0..24u64)
+            .map(|i| brim_logging::LogMessage {
+                guild: t.g(0),
+                channel_id: twilight_model::id::Id::new(2009 + i % 4),
+                kind: brim_logging::LogKind::Server,
+                embed: brim_logging::Log::new("Message Deleted", brim_logging::embed::GREEN).build(),
+                link: None,
+                file: None,
+                actors: vec![],
+                vars: vec![],
+            })
+            .collect();
+        let start = Instant::now();
+        events::send_due(&t.app, due).await;
+        let posts = t.calls("POST /channels/");
+        eprintln!("DUE LOGS 24 posts in 4 channels, one slow: {:?}; posts sent {posts}", start.elapsed());
+        t.cleanup().await;
+    });
+}
+
+/// K6: at a server's start every log channel is locked again unless it already is. The server's
+/// own copy comes with the start; five log channels, all already right.
+#[test]
+#[ignore]
+fn log_channels_at_start() {
+    rt().block_on(async {
+        let Some(t) = T::new(990).await else { return };
+        let mut c = cfg();
+        c["logging"]["fallback"] = "2010".into();
+        c["logging"]["routes"] = serde_json::json!({"mod_command": "2009"});
+        t.server_config(0, t.owner(), c).await;
+        seed(&t);
+        let g = t.g(0).get();
+        let me = crate::test_support::ME;
+        let ids = [2010u64, 2009, 2008, 2002, 2011];
+        let mut chans = vec![];
+        for id in ids {
+            let bare = serde_json::json!({"id": id.to_string(), "type": 0, "guild_id": g.to_string(), "name": "log", "position": 0, "permission_overwrites": []});
+            let empty = crate::backup::channel_img(serde_json::from_value(bare).unwrap());
+            let ows: Vec<serde_json::Value> = brim_antinuke::security::lock_overwrites(&empty, g, me)
+                .iter()
+                .map(|o| serde_json::json!({"id": o.target.to_string(), "type": if o.is_role {0} else {1}, "allow": o.allow.to_string(), "deny": o.deny.to_string()}))
+                .collect();
+            let json = serde_json::json!({"id": id.to_string(), "type": 0, "guild_id": g.to_string(), "name": "log", "position": 0, "permission_overwrites": ows});
+            t.set(|m| {
+                m.delay_ms = 30;
+                m.text_channels.insert(id, (g, false));
+                m.overwrites.insert(id, ows.clone());
+                m.channel_guild.insert(id, g);
+            });
+            chans.push(serde_json::from_value::<twilight_model::channel::Channel>(json).unwrap());
+        }
+        let start = Instant::now();
+        crate::protected::lock_all(&t.app, t.g(0), &chans).await.unwrap();
+        let reads = t.calls("GET /channels/");
+        let puts = t.calls("PUT /channels/");
+        eprintln!("LOG CHANNELS AT START 5: {:?}; live channel reads {reads}; overwrite writes {puts}", start.elapsed());
+        t.cleanup().await;
+    });
+}

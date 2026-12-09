@@ -852,11 +852,12 @@ async fn events_round(app: &App, prune: bool, wait: &mut HashMap<i64, Instant>) 
             );
         let _ = send_log(app, guild as u64, LogKind::Webhook, log).await;
     }
-    // A feed that failed for now waits a minute and is left out here, so its rows never fill the
-    // 30 slots of the others. A failure for now (Discord down) counts once a minute, not every 5 s:
-    // 5 in a row (about 5 minutes) stop the feed, as 5 failed checks stop an RSS feed.
-    wait.retain(|_, at| at.elapsed() < Duration::from_secs(60));
-    let waiting: Vec<i64> = wait.keys().copied().collect();
+    // A feed that failed for now is left out in SQL, so its rows never fill the 30 slots of the others.
+    let waiting: Vec<i64> = wait
+        .iter()
+        .filter(|(_, at)| at.elapsed() < Duration::from_secs(60))
+        .map(|(id, _)| *id)
+        .collect();
     let todo: Vec<Queued> = sqlx::query_as(
         "select e.id as event_id, e.event, e.vars, f.id, f.guild_id, f.channel_id, f.kind, f.target,
                 f.ping_role, f.name, f.picture, f.source_name, f.source_picture, f.send_as_bot,
@@ -867,37 +868,17 @@ async fn events_round(app: &App, prune: bool, wait: &mut HashMap<i64, Instant>) 
     .bind(&waiting)
     .fetch_all(&app.pool)
     .await?;
-    // One feed's events go one after another (in order); different feeds go side by side, so one
-    // slow channel does not hold the rest.
-    let mut by_feed: Vec<(i64, Vec<Queued>)> = Vec::new();
+    // A feed whose post failed for now keeps its later events for the next round, so they stay
+    // in order.
+    let mut held: Vec<i64> = Vec::new();
+    // A failure for now (Discord down) counts once a minute, not every 5 s: 5 in a row (about
+    // 5 minutes) stop the feed, as 5 failed checks stop an RSS feed.
+    wait.retain(|_, at| at.elapsed() < Duration::from_secs(60));
     for q in todo {
-        match by_feed.iter_mut().find(|(id, _)| *id == q.feed.id) {
-            Some((_, events)) => events.push(q),
-            None => by_feed.push((q.feed.id, vec![q])),
-        }
-    }
-    let failed: Vec<(i64, Result<bool>)> = futures_util::stream::iter(by_feed)
-        .map(|(id, events)| async move { (id, feed_events(app, events).await) })
-        .buffer_unordered(8)
-        .collect()
-        .await;
-    for (id, r) in failed {
-        match r {
-            Ok(true) => {
-                wait.insert(id, Instant::now());
-            }
-            Ok(false) => {}
-            Err(e) => tracing::warn!(?e, feed = id, "feed event round failed"),
-        }
-    }
-    Ok(())
-}
-
-/// Posts one feed's queued events in order. After a failure the later events wait (in order; a
-/// stopped feed is not turned on again by a later blocked one). True when a post failed for now.
-async fn feed_events(app: &App, events: Vec<Queued>) -> Result<bool> {
-    for q in events {
         let r = &q.feed;
+        if held.contains(&r.id) || wait.contains_key(&r.id) {
+            continue;
+        }
         let res = if q.event == "ping" {
             let log = Log::new("Feed Connected", GREEN)
                 .line("Feed", &feed_label(r))
@@ -915,22 +896,25 @@ async fn feed_events(app: &App, events: Vec<Queued>) -> Result<bool> {
             post(app, r, &Piece::event(&q.event, &q.vars), None).await
         };
         // Posted, blocked, or refused for good: the event is done. Failed for now: tried again.
-        let for_now = matches!(res, Err(Fail::Check(_)));
-        if !for_now {
+        let finished = !matches!(res, Err(Fail::Check(_)));
+        if finished {
             sqlx::query("update feed_events set done = true where id = $1")
                 .bind(q.event_id)
                 .execute(&app.pool)
                 .await?;
+        } else {
+            wait.insert(r.id, Instant::now());
         }
-        let failed = res.is_err();
+        // After a failure the feed's later events wait (in order; a stopped feed is not
+        // turned on again by a later blocked one).
+        if res.is_err() {
+            held.push(r.id);
+        }
         if let Err(e) = done(app, r, res).await {
             tracing::warn!(?e, feed = r.id, "saving a feed event failed");
         }
-        if failed {
-            return Ok(for_now);
-        }
     }
-    Ok(false)
+    Ok(())
 }
 
 /// Feeds whose channel was deleted: broken, with the reason.

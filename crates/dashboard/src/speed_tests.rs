@@ -14,11 +14,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct Mock {
-    delay: Duration,
-    hits: Mutex<BTreeMap<&'static str, usize>>,
-    user_guilds: Vec<i64>,
-    bot_guilds: Vec<i64>,
+pub(crate) struct Mock {
+    pub(crate) delay: Duration,
+    pub(crate) slow: Vec<(&'static str, u64)>,
+    pub(crate) hits: Mutex<BTreeMap<&'static str, usize>>,
+    pub(crate) user_guilds: Vec<i64>,
+    pub(crate) bot_guilds: Vec<i64>,
+    pub(crate) channel_guild: i64,
 }
 
 async fn answer(
@@ -27,6 +29,11 @@ async fn answer(
     h: HeaderMap,
 ) -> (StatusCode, Json<Value>) {
     tokio::time::sleep(m.delay).await;
+    for (p, ms) in &m.slow {
+        if uri.path().contains(p) {
+            tokio::time::sleep(Duration::from_millis(*ms)).await;
+        }
+    }
     let parts: Vec<&str> = uri.path().split('/').filter(|p| !p.is_empty()).collect();
     let query = uri.query().unwrap_or("");
     let q = |k: &str| {
@@ -35,7 +42,7 @@ async fn answer(
             .find_map(|p| p.strip_prefix(&format!("{k}=")))
             .map(String::from)
     };
-    let mut hit = |k| *m.hits.lock().unwrap().entry(k).or_default() += 1;
+    let hit = |k| *m.hits.lock().unwrap().entry(k).or_default() += 1;
     match parts.as_slice() {
         ["users", "@me", "guilds"] => {
             let bearer = h
@@ -61,6 +68,19 @@ async fn answer(
                 (StatusCode::OK, Json(json!(page)))
             }
         }
+        ["channels", id] => {
+            hit("channel");
+            let g = m.channel_guild.to_string();
+            (StatusCode::OK, Json(json!({"id": id, "guild_id": g, "type": 0})))
+        }
+        ["channels", _, "messages"] => {
+            hit("post");
+            (StatusCode::OK, Json(json!({"id": "777", "channel_id": parts[1]})))
+        }
+        ["channels", _, "messages", _] => {
+            hit("log message");
+            (StatusCode::OK, Json(json!({"embeds": [{"description": "x", "fields": []}]})))
+        }
         ["guilds", id] => {
             hit("guild");
             (
@@ -83,7 +103,7 @@ async fn answer(
     }
 }
 
-async fn serve(mock: Arc<Mock>) -> String {
+pub(crate) async fn serve(mock: Arc<Mock>) -> String {
     let app = Router::new().fallback(answer).with_state(mock);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
@@ -91,7 +111,7 @@ async fn serve(mock: Arc<Mock>) -> String {
     format!("http://{addr}")
 }
 
-fn discord(api: String) -> crate::discord::Discord {
+pub(crate) fn discord(api: String) -> crate::discord::Discord {
     crate::discord::Discord {
         http: reqwest::Client::builder().no_proxy().build().unwrap(),
         client_id: String::new(),
@@ -104,7 +124,7 @@ fn discord(api: String) -> crate::discord::Discord {
     }
 }
 
-async fn statements(db: &sqlx::PgPool) -> i64 {
+pub(crate) async fn statements(db: &sqlx::PgPool) -> i64 {
     sqlx::query_scalar(
         "select coalesce(sum(calls),0)::bigint from pg_stat_statements where query not ilike '%pg_stat_statements%'",
     )
@@ -113,14 +133,14 @@ async fn statements(db: &sqlx::PgPool) -> i64 {
     .unwrap()
 }
 
-async fn reset(db: &sqlx::PgPool) {
+pub(crate) async fn reset(db: &sqlx::PgPool) {
     sqlx::query("select pg_stat_statements_reset()")
         .execute(db)
         .await
         .unwrap();
 }
 
-async fn state(api: String) -> Option<(crate::AppState, crate::auth::Sess)> {
+pub(crate) async fn state(api: String) -> Option<(crate::AppState, crate::auth::Sess)> {
     let url = brim_core::db::test_url().ok()?;
     let db = brim_core::db::connect(&url).await.unwrap();
     let st = crate::AppState {
@@ -154,9 +174,11 @@ async fn home_server_list() {
     bot_guilds.extend((0..960).map(|i| base + 100_000 + i));
     let mock = Arc::new(Mock {
         delay: Duration::from_millis(30),
+        slow: vec![],
         hits: Default::default(),
         user_guilds,
         bot_guilds,
+        channel_guild: 0,
     });
     let api = serve(mock.clone()).await;
     let Some((st, s)) = state(api).await else {
@@ -180,7 +202,7 @@ async fn home_server_list() {
         mock.hits.lock().unwrap().clear();
         reset(&st.db).await;
         let started = Instant::now();
-        crate::api::guilds(axum::extract::State(st.clone()), s.clone())
+        let _ = crate::api::guilds(axum::extract::State(st.clone()), s.clone())
             .await
             .unwrap();
         let took = started.elapsed();
