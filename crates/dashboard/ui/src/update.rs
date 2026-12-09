@@ -351,6 +351,7 @@ pub fn Update() -> impl IntoView {
         let (run_top, run_now) = if top && !finished { (run_part, None) } else { (None, run_part) };
         let blocked = updater_down(&d) || old_updater;
         let notices = view! {
+            {push}
             {side}
             {if updater_down(&d) {
                 view! { <p class="warn">"The updater is not running, so updates cannot start. Start it as DEPLOY.md in the Brim repository on GitHub says, section 5 \"Updating\", paragraph \"From the dashboard\"."</p> }.into_any()
@@ -381,7 +382,6 @@ pub fn Update() -> impl IntoView {
                         {can_start.then(|| view! { <div class="row"><button class="go" disabled=move || !busy.with(String::is_empty) on:click={ let s = latest_sha.clone(); move |_| start(s.clone()) }>{busy_label(move || !busy.with(String::is_empty), "Update now")}</button></div> })}
                     </div>
                     {changes}
-                    {push}
                     {notes_top}
                     {run_top}
                 </div>
