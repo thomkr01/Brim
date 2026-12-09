@@ -53,3 +53,9 @@ Auto Mod and Discord AutoMod warns read and wrote the warn count without a lock,
 
 **The instant filter cards said the action waits for heat.**
 The help text was written when every filter waited for the heat max. *Avoid:* the schema marks instant filters (`INSTANT_FILTERS`, `instant`), and the form text follows it.
+
+**The NSFW catch-up sweep skipped threads and forum posts.**
+`sweep_guild` listed only text and announcement channels. An image posted in a thread while Brim was offline was never scanned. *Avoid:* the sweep also reads the active threads (one call per server) and skips a thread whose parent is marked NSFW.
+
+**Each new thread or forum post counted as a quiet channel.**
+The "inactive channel" check counted messages per channel id. A new thread has no messages, so the first posts there got the quiet-channel heat, even in a busy forum. *Avoid:* a thread counts the activity of its parent channel (`parent` from `channel_scope`).

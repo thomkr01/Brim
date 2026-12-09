@@ -659,19 +659,33 @@ async fn sweep_guild(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     let since = crate::automod::now_ms() - SWEEP_MS;
     let info = app.guild_info(gid).await?;
     let channels = app.http.guild_channels(gid).await?.models().await?;
-    // shortcut: threads are not swept, only their parent channels; live scans still cover them.
-    for c in channels.iter().filter(|c| {
-        matches!(
-            c.kind,
-            ChannelType::GuildText | ChannelType::GuildAnnouncement
-        ) && !info.nsfw.contains(&c.id)
-    }) {
-        let Ok(r) = app
-            .http
-            .channel_messages(c.id)
-            .limit(SWEEP_PER_CHANNEL)
-            .await
-        else {
+    // Threads and forum posts are swept too (one call lists every active one); a thread in an
+    // NSFW channel is skipped like its parent. A failed list only skips the threads.
+    let threads = match app.http.active_threads(gid).await {
+        Ok(r) => r.model().await.map(|l| l.threads).unwrap_or_default(),
+        Err(e) => {
+            tracing::warn!(?e, "NSFW sweep: active threads not read");
+            vec![]
+        }
+    };
+    let targets = channels
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.kind,
+                ChannelType::GuildText | ChannelType::GuildAnnouncement
+            ) && !info.nsfw.contains(&c.id)
+        })
+        .map(|c| c.id)
+        .chain(
+            threads
+                .iter()
+                .filter(|t| t.parent_id.is_some_and(|p| !info.nsfw.contains(&p)))
+                .map(|t| t.id),
+        )
+        .collect::<Vec<_>>();
+    for id in targets {
+        let Ok(r) = app.http.channel_messages(id).limit(SWEEP_PER_CHANNEL).await else {
             continue; // no access to this channel
         };
         let msgs = r.models().await.unwrap_or_default();

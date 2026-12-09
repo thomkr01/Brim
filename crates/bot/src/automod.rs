@@ -342,7 +342,9 @@ async fn check_message(
                 .channels
                 .lock()
                 .unwrap()
-                .entry(m.channel_id.get())
+                // A thread or forum post counts its parent's activity: a new post in a busy
+                // forum is no quiet channel.
+                .entry(parent.get())
                 .or_default()
                 .on_message(now, f.inactive_messages, f.inactive_hours),
         invite_link: !invites.is_empty() && !own_invites(app, gid, &invites).await,
