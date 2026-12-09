@@ -69,7 +69,8 @@ pub fn routes() -> Router<AppState> {
 /// Every built-in message with its default, the server's copy and a pending undo.
 async fn list(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     api::require(&st, &s, guild, Level::Viewer, false).await?;
-    sqlx::query("delete from bot_messages_undo where reverted_at < now() - interval '24 hours'")
+    sqlx::query("delete from bot_messages_undo where guild_id = $1 and reverted_at < now() - interval '24 hours'")
+        .bind(guild)
         .execute(&st.db)
         .await?;
     let saved: Vec<(String, Value, i64, f64)> = sqlx::query_as(

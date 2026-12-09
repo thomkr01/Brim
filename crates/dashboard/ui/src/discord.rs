@@ -43,8 +43,16 @@ pub fn name(kind: &str, id: &str) -> Option<String> {
     SAMPLES.with(|s| s.with_untracked(|v| v["names"][kind][id].as_str().map(String::from)))
 }
 
+/// The day of the week in UTC, as Brim posts it (the other date parts show in the browser's own zone, like Discord does).
+#[cfg(target_arch = "wasm32")]
+pub fn weekday_utc() -> String {
+    const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    DAYS[js_sys::Date::new_0().get_utc_day() as usize % 7].to_string()
+}
+
 /// A `<t:unix:style>` timestamp as Discord shows it; 0 is now.
 #[cfg(target_arch = "wasm32")]
+
 pub fn time(secs: i64, style: &str) -> String {
     let d = if secs == 0 {
         js_sys::Date::new_0()
@@ -115,6 +123,11 @@ pub fn relative(d: i64) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn time(secs: i64, style: &str) -> String {
     format!("{secs}:{style}")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn weekday_utc() -> String {
+    "Monday".to_string()
 }
 
 /// "Today at 9:11 PM", the time beside a message's author.
