@@ -1035,6 +1035,8 @@ body.dropped [data-i]:not([style*="translate"]), body.dropped [data-i]:not([styl
   .card > .row:has(> .grow):has(> .row) > .row > :not(.tog):not(.danger) { order:2; }
   .card > .row:has(> .grow):has(> .row) > .row > .danger { order:2; margin-left:auto; }
 }
+/* The update box on a phone: the button stands on its own row under all the text of the box. */
+@media (max-width:600px) { .card.upd { display:flex; flex-direction:column; } .card.upd > .row, .card.upd > .row > .row { display:contents; } .card.upd > .row > .row > button { order:9; align-self:flex-start; margin-top:var(--space-8); } }
 @media (max-width:600px) { .tabs a, .tabs button { padding:var(--space-8) var(--space-4); } }
 .ed .h1 { font-size:1.5em; font-weight:700; } .ed .h2 { font-size:1.25em; font-weight:700; } .ed .h3 { font-size:1.1em; font-weight:700; } .ed .sub { font-size:.8em; color:#949ba4; }
 .ed .q { border-left:4px solid #4e5058; padding-left:var(--space-12); box-decoration-break:clone; -webkit-box-decoration-break:clone; } .ed .li::before { content:"•"; margin-right:.5em; }

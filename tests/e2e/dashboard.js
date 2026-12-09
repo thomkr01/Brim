@@ -630,7 +630,7 @@ fs.mkdirSync(out, { recursive: true });
   if (!(await page.locator('header a[href="#/update"]').count())) failed.push('update: no header link for the bot owner');
   // An update found: each merged pull request's line shows under Newest, as plain text (GitHub is not reachable here).
   const a = 'a'.repeat(40), b = 'b'.repeat(40);
-  await page.route('**/api/update', (r) => r.fulfill({ json: { current: a, latest: { sha: b, title: 'Merge pull request #244 from x/y' }, newer: true, updater: true, run: null, estimate: [2, 60, 10, 10, 20],
+  await page.route('**/api/update', (r) => r.fulfill({ json: { current: a, latest: { sha: b, title: 'Merge pull request #244 from x/y' }, newer: true, updater: true, updater_sha: 'a'.repeat(40), run: null, estimate: [2, 60, 10, 10, 20],
     changes: [{ pr: 244, what: 'Message Builder phase 8: drop the old embed column' }, { pr: 243, what: '<b>Setup wizard</b> redesign' }, { pr: 242, what: '' }], more: 2,
     builds: [{ sha: b, version: 'v1.1.0', at: '2026-11-21T18:00:00Z' }, { sha: a, version: 'v1.0.0', at: '2026-11-20T18:00:00Z' }, { sha: 'c'.repeat(40), version: 'v0.9.0', at: '2026-11-19T18:00:00Z' }] } }));
   await page.reload();
@@ -652,7 +652,7 @@ fs.mkdirSync(out, { recursive: true });
   await page.setViewportSize({ width: 1280, height: 900 });
   // A run: queued and running show in the update box (it says Updating), a finished one under Running; the first card never moves.
   const topOf = () => page.evaluate(() => { const c = document.querySelector('main .card'); return { text: c.innerText, top: Math.round(c.getBoundingClientRect().top), cards: document.querySelectorAll('main .card').length }; });
-  const base1 = { current: a, latest: { sha: b }, newer: true, updater: true, estimate: [2, 60, 10, 10, 20], changes: [], more: 0, builds: [{ sha: b, version: 'v1.1.0', at: '2026-11-21T18:00:00Z' }, { sha: a, version: 'v1.0.0', at: '2026-11-20T18:00:00Z' }] };
+  const base1 = { current: a, latest: { sha: b }, newer: true, updater: true, updater_sha: 'a'.repeat(40), estimate: [2, 60, 10, 10, 20], changes: [], more: 0, builds: [{ sha: b, version: 'v1.1.0', at: '2026-11-21T18:00:00Z' }, { sha: a, version: 'v1.0.0', at: '2026-11-20T18:00:00Z' }] };
   let beforeTop = null;
   for (const run of [{ status: 'queued', step: 0 }, { status: 'running', step: 1, step_elapsed: 3, step_times: [2] }, { status: 'done', step: 4, to_sha: b, step_times: [2, 5, 5, 5, 5] }]) {
     await page.route('**/api/update', (r) => r.fulfill({ json: { ...base1, current: run.status === 'done' ? b : a, newer: run.status !== 'done', run } }));

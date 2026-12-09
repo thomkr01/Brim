@@ -364,10 +364,13 @@ pub fn Update() -> impl IntoView {
         };
         let (notes_top, notes_now) = if top { (Some(notices), None) } else { (None, Some(notices)) };
         let can_start = offer && !updating && !blocked;
-        let newest_view = view! { <code>{name(&d, newest)}</code>" "{news} };
+        // The version the box is about: the newest on offer, else the build a run installs (an older release
+        // picked with Install), else none.
+        let target = if offer { Some(name(&d, newest)) } else { d["run"]["to_sha"].as_str().map(|t| name(&d, &Value::from(t))) };
+        let newest_view = target.map(|t| view! { <p><code>{t}</code>" "{news}</p> });
         view! {
             {top.then(|| view! {
-                <div class="card">
+                <div class="card upd">
                     <div class="row">
                         <div class="grow">
                             {if updating {
@@ -375,7 +378,7 @@ pub fn Update() -> impl IntoView {
                             } else {
                                 view! { <h3>"New update available"</h3> }.into_any()
                             }}
-                            <p>{newest_view}</p>
+                            {newest_view}
                         </div>
                         {can_start.then(|| view! { <div class="row"><button class="go" disabled=move || !busy.with(String::is_empty) on:click={ let s = latest_sha.clone(); move |_| start(s.clone()) }>{busy_label(move || !busy.with(String::is_empty), "Update now")}</button></div> })}
                     </div>
