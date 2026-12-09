@@ -66,7 +66,7 @@ const getJson = (page, path) => page.evaluate(async (p) => {
 // ---------- 1. API matrix: nobody may change what their level does not allow ----------
 async function matrix(browser) {
   const g = `/api/guilds/${G}`;
-  const SECT = { misc: ['owner', false], antinuke: ['owner', true], panic: ['owner', true], backups: ['owner', true], whitelist: ['admin', true], catch: ['admin', true], raider_list: ['owner', true], commands: ['owner', true], modules: ['admin', true] };
+  const SECT = { misc: ['owner', true], tickets: ['admin', false], antinuke: ['owner', true], panic: ['owner', true], backups: ['owner', true], whitelist: ['admin', true], catch: ['admin', true], raider_list: ['owner', true], commands: ['owner', true], modules: ['admin', true] };
   const sections = ['wizard', 'whitelist', 'antinuke', 'panic', 'backups', 'automod', 'filters', 'discord_automod', 'joingate', 'joinraid', 'verification', 'tickets', 'lockdown', 'catch', 'appeals', 'misc', 'logging', 'raider_list', 'commands', 'modules'];
   // [method, path, body(v) or null, min level, step-up, staff perms]
   const routes = () => [
@@ -118,7 +118,7 @@ async function matrix(browser) {
     ['POST', `${g}/cases/999999`, () => ({ reason: 'x', active: true }), 'viewer', false, ['cases']],
     ['POST', `${g}/cases/999999/proofs`, () => ({ text: 'e2e matrix' }), 'viewer', false, ['cases']],
     ['POST', `${g}/cases/999999/proofs/1/delete`, () => ({}), 'viewer', false, ['cases']],
-    ['POST', `${g}/cases/999999/delete`, () => ({}), 'admin', false],
+    ['POST', `${g}/cases/999999/delete`, () => ({}), 'admin', true],
     // Mod stats: owners only here, since no fixture user holds View Mod Stats (trusted admins are refused)
     ['GET', `${g}/mod_stats?days=30`, () => undefined, 'owner', false],
     ['GET', `${g}/mod_stats/42`, () => undefined, 'owner', false],
@@ -139,7 +139,7 @@ async function matrix(browser) {
     ['POST', `${g}/appeals/999999/decide`, () => ({ accept: false }), 'viewer', false, ['appeals']],
     ['POST', `${g}/appeals/blacklist`, () => ({ user_id: '44' }), 'viewer', false, ['appeals']],
     ['POST', `${g}/appeals/blacklist/44/remove`, () => ({}), 'viewer', false, ['appeals']],
-    ['POST', `${g}/appeals/blacklist/purge`, () => ({}), 'admin', false],
+    ['POST', `${g}/appeals/blacklist/purge`, () => ({}), 'admin', true],
     ['POST', `${g}/embeds`, () => ({ name: 'e2e matrix', embed: { title: 'x' }, channel: null }), 'editor', false],
     ['POST', `${g}/embeds/999999/post`, () => ({}), 'editor', false],
     ['POST', `${g}/embeds/999999/delete`, () => ({}), 'editor', false],
@@ -188,7 +188,8 @@ async function matrix(browser) {
     ['POST', `${g}/embeds/channels`, () => ({ name: '', staff_only: true }), 'admin', true],
     // MCP tokens: the bot owner (the mock's app owner is x) after 2FA only
     ['POST', '/api/mcp-tokens', () => ({ name: 'e2e matrix' }), 'discord', true],
-    ['POST', '/api/mcp-tokens/999999/revoke', () => ({}), 'discord', true],
+    // Revoking only takes power away: no 2FA step (owner decision 2026-12-09, question 2).
+    ['POST', '/api/mcp-tokens/999999/revoke', () => ({}), 'discord', false],
     // Secure my account: the bot owner only (the press itself would log every test user out)
     ['GET', '/api/secure-account', () => undefined, 'discord', false],
     // Raider List review: the bot owner only, every decision after 2FA (unknown ids give 404/409)
