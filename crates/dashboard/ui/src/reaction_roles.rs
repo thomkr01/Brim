@@ -46,6 +46,8 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
     // The post being made or changed: {"id": null | n, "name", "menus": [...]}.
     // Null while no post is open.
     let draft = RwSignal::new(Value::Null);
+    // The draft as it was opened: leaving with a different one asks first.
+    let orig = RwSignal::new(Value::Null);
     let parts = Parts::new(draft, g);
     let channel = RwSignal::new(String::new());
     let preview = RwSignal::new(Value::Null);
@@ -164,6 +166,16 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
             load()
         })
     };
+    let open_draft = move |v: Value| {
+        orig.set(v.clone());
+        draft.set(v);
+    };
+    crate::guard::guard(
+        move || draft.try_with(|d| !d.is_null() && orig.with(|o| d != o)).unwrap_or(false),
+        move || busy.try_get().unwrap_or(false),
+        || None,
+        move || save(false),
+    );
     let create_role = move |mi: usize, name: RwSignal<String>| {
         let text = name.get_untracked();
         let make = move || {
@@ -288,7 +300,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
         let m = menus();
         let max = limit("menus", 5);
         Some(view! {
-            <div class="row"><crate::common::Back label="Posts" on_back=move |_| draft.set(Value::Null) /></div>
+            <div class="row"><crate::common::Back label="Posts" on_back=move |_| crate::guard::leave(move || draft.set(Value::Null)) /></div>
             <div class="fsplit"><div class="fside">
             <div class="card">
                 <h2>{if id.is_some() { "Edit post" } else { "New post" }}</h2>
@@ -333,7 +345,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
         let none = all.is_empty();
         view! {
             <div class="row"><h2>"Posts"</h2><span class="sp"></span>
-                <AddButton label="New post" attr:disabled=!can_add on:click=move |_| { channel.set(String::new()); draft.set(json!({"id": null, "name": "", "menus": [{"style": "button", "items": []}]})) } /></div>
+                <AddButton label="New post" attr:disabled=!can_add on:click=move |_| { channel.set(String::new()); open_draft(json!({"id": null, "name": "", "menus": [{"style": "button", "items": []}]})) } /></div>
             {none.then(|| view! { <p class="muted">"No posts yet. A post is a message where members pick their roles."</p> })}
             <ul class="stack">{all.into_iter().map(|p| {
                 let id = p["id"].as_i64().unwrap_or(0);
@@ -352,7 +364,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
                         <div class="muted small">{move || format!("{n} role{} · {}", if n == 1 { "" } else { "s" }, line())}</div>
                     </div>
                     <div class="row">
-                        <button class="ghost" disabled=move || busy.get() on:click=move |_| { channel.set(posted.clone()); draft.set(d.clone()) }>"Edit"</button>
+                        <button class="ghost" disabled=move || busy.get() on:click=move |_| { channel.set(posted.clone()); open_draft(d.clone()) }>"Edit"</button>
                         <button class="danger" aria-label="delete this post" disabled=move || busy.get() on:click=move |_| ask(
                             Ask::new(format!("Delete “{nm}”?")).text("The message is taken down. Members keep the roles they picked.").yes("Delete").danger(),
                             move |_| act(format!("{}/{id}/delete", base()), "Deleted."))>"Delete"</button>

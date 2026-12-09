@@ -60,7 +60,7 @@ pub fn Permits(guild: String) -> impl IntoView {
     let access = expect_context::<Access>();
     let staff_guild = guild.clone();
     let saving = RwSignal::new(false);
-    let save = move |_| {
+    let save = move |_: ()| {
         if saving.get_untracked() {
             return;
         }
@@ -87,6 +87,16 @@ pub fn Permits(guild: String) -> impl IntoView {
             need,
         );
     };
+    // Leaving with unsaved permits asks to save or discard first.
+    {
+        let save = save.clone();
+        crate::guard::guard(
+            move || cfg.try_with(|c| orig.with(|o| c != o)).unwrap_or(false),
+            move || saving.try_get().unwrap_or(false),
+            || None,
+            move || save(()),
+        );
+    }
     let set_field = move |i: usize, field: &'static str, val: String| {
         cfg.update(|c| c["custom"][i][field] = json!(val))
     };
@@ -247,7 +257,7 @@ pub fn Permits(guild: String) -> impl IntoView {
                 <div class="row"><button class="ghost" on:click=move |_| deleting.set(None)>"Cancel"</button><button class="danger" on:click=move |_| { open.set(None); delete(n); deleting.set(None) }>"Delete"</button></div></div></div> } })}
     </Fade>
             <Fade when=Signal::derive(move || cfg.get() != orig.get())>
-                <div class="bar"><b>"Unsaved changes"</b><button class="ghost" on:click=move |_| cfg.set(orig.get_untracked())>"Cancel"</button><button disabled=move || saving.get() on:click=save.clone()>{busy_label(move || saving.get(), "Save")}</button></div>
+                <div class="bar"><b>"Unsaved changes"</b><button class="ghost" on:click=move |_| cfg.set(orig.get_untracked())>"Cancel"</button><button disabled=move || saving.get() on:click={ let save = save.clone(); move |_| save(()) }>{busy_label(move || saving.get(), "Save")}</button></div>
             </Fade>
             <Toast msg />
         }

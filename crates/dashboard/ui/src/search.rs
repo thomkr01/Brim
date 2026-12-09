@@ -164,12 +164,15 @@ pub fn SearchBox(
             s.index.set(idx);
         });
     };
+    let access = expect_context::<crate::common::Access>();
     let hits = move || {
         let q = s.q.get();
         let mut v: Vec<(u32, String, Value)> = s
             .index
             .get()
             .into_iter()
+            // A page the person cannot open is not offered.
+            .filter(|(r, _)| access.of(r) != "hidden")
             .filter_map(|(r, f)| Some((field_score(&f, &q), r, f)).filter(|h| h.0 > 0))
             .collect();
         v.sort_by_key(|b| std::cmp::Reverse(b.0));
