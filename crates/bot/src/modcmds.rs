@@ -640,11 +640,16 @@ pub async fn run_prefix(app: &App, msg: &MessageCreate, p: Parsed) -> Result<()>
     }
     // The permit first: a member without it makes Brim look nothing up (a name lookup can page
     // the whole ban list). The command's kind gives its permit; the member does not matter.
-    if let Ok(cmd) = from_prefix(&p, Some(SMALL)) {
-        if !level.has(cmd.perm()) {
+    // A command that does not parse names no permit: a member with none at all gets no lookup.
+    match from_prefix(&p, Some(SMALL)) {
+        Ok(cmd) if !level.has(cmd.perm()) => {
             let text = format!("Cannot use `{}`: no permit", cmd.perm());
             return commands::say(app, msg, &text).await;
         }
+        Err(_) if level == permits::Level::None => {
+            return commands::say(app, msg, "Cannot use this command: no permit").await;
+        }
+        _ => {}
     }
     // `unban 123 spam links`: the words after an id are the reason, not names.
     let mut p = p;

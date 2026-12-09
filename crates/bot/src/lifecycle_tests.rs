@@ -1287,8 +1287,24 @@ async fn verification_turned_on_lets_existing_members_in_once_then_sweeps() {
         }
         queued.len()
     };
+    // Discord refuses the role: nobody counts as let in, and a new run waits an hour.
+    t.set(|m| m.fail_role_add = true);
     crate::verify::on_saved(&t.app, t.g(0)).await.unwrap();
     assert_eq!(grant().await, 1);
+    let state = || async {
+        sqlx::query_scalar::<_, bool>("SELECT granted FROM verify_started WHERE guild_id = $1")
+            .bind(g as i64)
+            .fetch_one(&t.app.pool)
+            .await
+            .unwrap()
+    };
+    assert!(!state().await, "a refused grant counts as granted");
+    let again = t.take(crate::verify::GRANT).await;
+    assert!(again.len() == 1 && again[0].2 > 3500, "{again:?}");
+    t.set(|m| m.fail_role_add = false);
+    crate::verify::on_saved(&t.app, t.g(0)).await.unwrap();
+    assert_eq!(grant().await, 1);
+    assert!(state().await);
     let roles = |u: u64| t.mock.lock().unwrap().members[&(g, u)].clone();
     assert_eq!(roles(851), [503]);
     assert!(roles(853).is_empty(), "quarantined");

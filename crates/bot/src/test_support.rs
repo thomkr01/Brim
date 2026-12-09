@@ -33,6 +33,8 @@ pub(crate) struct Mock {
     /// The guild invite list waits until this is false again (a tracker fetch hangs, so a test can prove who waits).
     pub(crate) hang_invites: bool,
     pub(crate) fail_put: bool,
+    /// Every role add answers 403 (Missing Permissions).
+    pub(crate) fail_role_add: bool,
     pub(crate) fail_put_5xx: bool,
     pub(crate) fail_member: bool,
     /// Member counts by guild; 500 when not set.
@@ -422,6 +424,7 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
             }
             (200, member(g, u, &have).to_string())
         }
+        ("PUT", ["guilds", _, "members", _, "roles", _]) if m.fail_role_add => err(403, 50013),
         ("PUT", ["guilds", g, "members", u, "roles", r]) => {
             match m.members.get_mut(&(n(g), n(u))) {
                 Some(have) => {

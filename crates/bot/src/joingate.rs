@@ -136,7 +136,8 @@ pub async fn on_join(
     if let Some(raid) = raid {
         let roles: Vec<u64> = m.member.roles.iter().map(|r| r.get()).collect();
         let level = (listed, immune, &roles[..]);
-        match join_raid(app, &cfg, gid, raid, &j, suspicious, now, level).await {
+        let missed = at.is_some();
+        match join_raid(app, &cfg, gid, raid, &j, suspicious, (now, missed), level).await {
             Ok((hit, removed)) => {
                 raided = hit;
                 if removed {
@@ -288,13 +289,15 @@ pub async fn on_join(
 pub(crate) const MISSED_JOINS: &str = "missed_joins";
 
 /// Queues [`MISSED_JOINS`] at the first GuildCreate of this process: members who joined between
-/// the last minute Brim was seen up and this start got no `MemberAdd`.
+/// the last minute Brim was seen up and this GuildCreate got no `MemberAdd`.
 pub(crate) async fn queue_missed_joins(app: &App, gid: Id<GuildMarker>) {
     use std::sync::atomic::Ordering::Relaxed;
     static DONE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<u64>>> =
         std::sync::LazyLock::new(Default::default);
     let since = crate::metrics::LAST_UP.load(Relaxed);
-    let until = crate::metrics::STARTED.load(Relaxed) as i64;
+    // Now, not the process start: the joins up to this server's GuildCreate got no `MemberAdd`
+    // either.
+    let until = now_secs();
     if since <= 0 || until <= since || !DONE.lock().unwrap().insert(gid.get()) {
         return;
     }
@@ -325,16 +328,28 @@ pub(crate) async fn missed_joins(
     let done = p["done"].as_i64().unwrap_or(0);
     let cfg = app.cfg(gid.get()).await?;
     let raid = cfg.joinraid.as_ref().is_some_and(|r| r.enabled);
-    if !(cfg.joingate.enabled || raid || cfg.verification.enabled) {
+    let lock = lockdown::join_lock(app, gid).await?.is_some();
+    if !(cfg.joingate.enabled || raid || cfg.verification.enabled || lock) {
         return Ok(());
     }
     if crate::protecting::now(app, gid).await? == Some(brim_core::protect::Why::Raid) {
         return crate::scheduler::Walk::of(job).wait(app).await;
     }
-    let held: Vec<i64> = sqlx::query_scalar("SELECT user_id FROM quarantines WHERE guild_id = $1")
-        .bind(gid.get() as i64)
-        .fetch_all(&app.pool)
-        .await?;
+    // Left out: quarantined members (`requarantine_missed`), and joins the old process handled in
+    // its last minute (Brim is seen up once a minute): a Join Gate record or a raid hit since then.
+    let held: Vec<i64> = sqlx::query_scalar(
+        "SELECT user_id FROM quarantines WHERE guild_id = $1
+         UNION SELECT user_id FROM joingate_actions WHERE guild_id = $1 AND created_at >= to_timestamp($2 / 1000.0)
+         UNION SELECT user_id FROM raid_log WHERE guild_id = $1 AND created_at >= to_timestamp($2 / 1000.0)",
+    )
+    .bind(gid.get() as i64)
+    .bind(since as f64)
+    .fetch_all(&app.pool)
+    .await?;
+    // A member who holds a verification role verified already (or was let in by staff).
+    let verified = |m: &twilight_model::guild::Member| {
+        cfg.verification.enabled && cfg.verification.roles.iter().any(|r| m.roles.contains(r))
+    };
     let ms = |m: &twilight_model::guild::Member| m.joined_at.map_or(0, |t| t.as_micros() / 1000);
     let mut missed = vec![];
     let mut after = None;
@@ -344,7 +359,10 @@ pub(crate) async fn missed_joins(
             page.iter()
                 .filter(|m| {
                     let at = ms(m);
-                    at > since.max(done) && at <= until && !held.contains(&(m.user.id.get() as i64))
+                    at > since.max(done)
+                        && at <= until
+                        && !held.contains(&(m.user.id.get() as i64))
+                        && !verified(m)
                 })
                 .cloned(),
         );
@@ -365,6 +383,7 @@ pub(crate) async fn missed_joins(
         }
         jobs::save_place(&app.pool, job.id, serde_json::json!({ "done": at })).await?;
     }
+    app.missed_raids.lock().unwrap().remove(&gid.get());
     Ok(())
 }
 
@@ -698,11 +717,17 @@ async fn join_raid(
     raid: &RaidCfg,
     j: &Joiner<'_>,
     suspicious: bool,
-    now: i64,
+    (now, missed): (i64, bool),
     (listed, joiner_immune, roles): (bool, Option<bool>, &[u64]),
 ) -> Result<(bool, bool)> {
     let (out, started, names, invites, code, skip, known) = {
-        let mut raids = app.raids.lock().unwrap();
+        // Joins made while Brim was offline count apart, in their own time order.
+        let map = if missed {
+            &app.missed_raids
+        } else {
+            &app.raids
+        };
+        let mut raids = map.lock().unwrap();
         let d = raids.entry(gid.get()).or_default();
         let out = d.on_join(j, suspicious, raid, now);
         d.note(j.id, listed, None);
@@ -776,20 +801,6 @@ async fn join_raid(
             tracing::warn!(?e, "queueing the raid report failed");
         }
     }
-    // Once per raid: when Brim may not take the raid's action, no punishment is sent (each would
-    // be refused and count towards Discord's block of the bot) and staff are told why.
-    let lacks = match out.triggered {
-        true => {
-            crate::discord_health::raid_check(
-                app,
-                gid,
-                raid.action,
-                now / 1000 + raid.active_ms / 1000,
-            )
-            .await
-        }
-        false => None,
-    };
     let hit = out.flagged.contains(&j.id);
     let flagged_ids = out.flagged.clone();
     // In its own task, started before the punishments but not awaited: the log and the owner DM
@@ -799,7 +810,12 @@ async fn join_raid(
         raid_count(app, gid, "raid", "join_raid", 1);
         let (app, gid, raid, code) = (app.clone(), gid, raid.clone(), code.clone());
         let flagged: Vec<(u64, String)> = flagged_ids.iter().copied().zip(names).collect();
+        let until = now / 1000 + raid.active_ms / 1000;
         tokio::spawn(async move {
+            // Once per raid, apart from the first wave: when Brim lacks the raid's permission, the
+            // rest of the raid sends none of that punishment (each would be refused and count
+            // towards Discord's block of the bot), and staff are told why.
+            let lacks = crate::discord_health::raid_check(&app, gid, raid.action, until).await;
             let warned = warned_roles(&raid);
             let flagged: Vec<(u64, &str)> =
                 flagged.iter().map(|(id, n)| (*id, n.as_str())).collect();
@@ -1210,7 +1226,7 @@ async fn act(
         // The server keeps refusing Brim, or Brim may not take the raid's action: sending more
         // would count towards Discord's block of the bot in every server.
         Action::Timeout(_) | Action::Kick | Action::Ban
-            if crate::discord_health::refusing(gid.get()) =>
+            if crate::discord_health::refusing(gid.get(), action) =>
         {
             let e = anyhow::Error::new(crate::discord_health::Refusing);
             finish(
@@ -1249,7 +1265,7 @@ async fn act(
                     .map_err(Into::into),
             };
             if let Err(e) = done {
-                if crate::discord_health::note(Some(gid.get()), &e) {
+                if crate::discord_health::note(gid.get(), action, &e) {
                     crate::discord_health::tell(app, gid.get()).await;
                 }
                 // Logged like a success, so a refused kick still shows up in the Join Gate log.

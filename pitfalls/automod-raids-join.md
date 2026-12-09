@@ -163,3 +163,9 @@ Bot, dashboard gate, channel access, Overview and reaction roles each had their 
 
 **Brim sent punishments to a server that refused all of them.**
 Discord blocks the bot's address in every server for about an hour after 10,000 answers of 401, 403 or 429 in 10 minutes. A raid in a server where Brim lacks Ban Members sent one refused call per raider. *Avoid:* `discord_health` counts the refused calls; a raid checks the permission once (`raid_check`); a server that keeps refusing gets none for the window.
+
+**A refused verification grant still counted as granted.**
+The grant job marked the server granted after Discord refused some role adds. The sweep then started the time limit of members who should have been let in, and `on_fail` could kick them. *Avoid:* the server counts as granted only when every add went through; a refusal is kept in the job (`failed`) and a new run starts in an hour.
+
+**The missed joins check ran some joins twice and mixed old joins into the live raid count.**
+Brim is seen up once a minute, so the old process handled joins after the last mark; past join times in the live detector counted with live joins far apart. *Avoid:* skip members with a Join Gate record or raid hit since the mark and members who hold a verification role; missed joins count in their own detector (`App::missed_raids`); the window ends at the server's GuildCreate, not the process start.

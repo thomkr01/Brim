@@ -120,6 +120,11 @@ pub async fn on_voice(app: &App, v: &VoiceState, old: Option<Id<ChannelMarker>>)
         if let Err(e) = left {
             tracing::warn!(?e, user = id, "voice raid: disconnecting failed");
         }
+        // Owner decision 2026-12-09 (Q7): an account older than the Join Gate's minimum age is
+        // only disconnected. Checked before the retry, which does not look at the age.
+        if now - brim_automod::join::account_created_ms(id) >= cfg.joingate.min_age_ms() {
+            continue;
+        }
         if let Err(e) = immune {
             tracing::warn!(
                 ?e,
@@ -127,11 +132,6 @@ pub async fn on_voice(app: &App, v: &VoiceState, old: Option<Id<ChannelMarker>>)
                 "voice raid: immunity check failed, retrying later"
             );
             joingate::queue_retry(app, gid, id, raid.action(), "voice raid").await;
-            continue;
-        }
-        // Owner decision 2026-12-09 (Q7): an account older than the Join Gate's minimum age is
-        // only disconnected.
-        if now - brim_automod::join::account_created_ms(id) >= cfg.joingate.min_age_ms() {
             continue;
         }
         let d = joingate::Detail::default();

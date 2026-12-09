@@ -696,13 +696,16 @@ pub(crate) async fn grant_all(
     };
     let since = on_at.map(|t| t.timestamp_micros());
     let held = quarantined(app, gid).await?;
-    let raiders: Vec<i64> =
-        sqlx::query_scalar("SELECT DISTINCT user_id FROM raid_log WHERE guild_id = $1")
-            .bind(g)
-            .fetch_all(&app.pool)
-            .await?;
+    // Join raid hits only: a voice raid also logs members who were here long before.
+    let raiders: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT user_id FROM raid_log WHERE guild_id = $1 AND coalesce(code, '') NOT LIKE 'voice-%'",
+    )
+    .bind(g)
+    .fetch_all(&app.pool)
+    .await?;
     let mut after = walk.after();
-    let mut failed = 0;
+    // Kept in the job over its tries: a refused grant on an earlier page counts too.
+    let mut failed = job.payload["failed"].as_bool().unwrap_or(false);
     loop {
         // Read again for each page: turned off meanwhile ends it; a protection pauses it.
         let cfg = app.cfg(gid.get()).await?;
@@ -740,7 +743,11 @@ pub(crate) async fn grant_all(
                         return Err(e.context("giving a member the verified role"));
                     }
                     tracing::warn!(?e, %gid, user = %m.user.id, "giving a member the verified role was refused");
-                    failed += 1;
+                    if !failed {
+                        failed = true;
+                        let mark = serde_json::json!({ "failed": true });
+                        jobs::save_place(&app.pool, job.id, mark).await?;
+                    }
                 }
             }
         }
@@ -752,15 +759,19 @@ pub(crate) async fn grant_all(
             _ => break,
         }
     }
+    // Granted only when every member got the roles: else the sweep would start the time limit of
+    // members who should have been let in. A new run starts in an hour, from the first page.
+    if failed {
+        tracing::warn!(%gid, "some members did not get the verified role: Discord refused; trying again in an hour");
+        jobs::enqueue_once(&app.pool, g, GRANT, now_secs() + 3600).await?;
+        return Ok(());
+    }
     let cfg = app.cfg(gid.get()).await?;
     sqlx::query("UPDATE verify_started SET granted = true, roles = $2 WHERE guild_id = $1")
         .bind(g)
         .bind(ids(&cfg.verification.roles))
         .execute(&app.pool)
         .await?;
-    if failed > 0 {
-        tracing::warn!(%gid, failed, "some members did not get the verified role: Discord refused");
-    }
     Ok(())
 }
 

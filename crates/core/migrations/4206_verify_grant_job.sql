@@ -15,7 +15,12 @@ SET roles = ARRAY(
              WHEN jsonb_typeof(c.config->'lockdown'->'main_roles') = 'array'
              THEN c.config->'lockdown'->'main_roles'
              ELSE '[]'::jsonb END) AS r
-    WHERE r ~ '^[0-9]+$' ORDER BY 1)
+    -- CASE, because Postgres may run either side of an AND first; a number past BIGINT is skipped.
+    WHERE CASE WHEN r ~ '^[0-9]{1,19}$' THEN r::numeric <= 9223372036854775807 ELSE false END
+    ORDER BY 1)
 FROM (SELECT DISTINCT ON (guild_id) guild_id, config FROM guild_config
       ORDER BY guild_id, version DESC) c
 WHERE c.guild_id = s.guild_id AND s.granted;
+
+-- Servers not granted yet: the first try's start, else now. Who joined after it verifies.
+UPDATE verify_started SET on_at = coalesce(claimed_at, now()) WHERE NOT granted AND on_at IS NULL;

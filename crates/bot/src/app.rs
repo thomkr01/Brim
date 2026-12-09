@@ -278,6 +278,9 @@ pub struct App {
     /// Phishing and NSFW domain lists, refreshed in the background.
     pub sites: brim_automod::sites::Sites,
     pub raids: Mutex<HashMap<u64, RaidDetector>>,
+    /// The raid count of the joins made while Brim was offline (`joingate::missed_joins`), apart
+    /// from the live one: their past join times must not mix with live joins.
+    pub missed_raids: Mutex<HashMap<u64, RaidDetector>>,
     /// Pending image-captcha answers, their expiry (ms) and wrong answers so far per (guild, user);
     /// lost on restart, the member just clicks again.
     pub captchas: Mutex<HashMap<(u64, u64), Pending>>,
@@ -437,6 +440,7 @@ impl App {
             heat: Default::default(),
             sites: Default::default(),
             raids: Default::default(),
+            missed_raids: Default::default(),
             captchas: Default::default(),
             tracker: Default::default(),
             mentions: Default::default(),

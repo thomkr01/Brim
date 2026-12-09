@@ -1,8 +1,8 @@
 //! Discord's invalid-request limit: past 10,000 answers of 401, 403 or 429 in 10 minutes,
 //! Cloudflare blocks the bot's address for about an hour, in every server. One counter for the
 //! whole process. Past a soft limit Brim sends no Join Gate DMs; a server that keeps refusing
-//! Brim's punishments gets none until the window ends; a raid checks once that Brim may remove
-//! members. A server that keeps refusing shows an Overview row (table `discord_refusals`).
+//! one punishment (kick, ban or timeout) gets no more of that one until the window ends; a raid
+//! checks once that Brim may take its action. A server that keeps refusing shows an Overview row (table `discord_refusals`).
 use std::{
     collections::HashMap,
     sync::{Mutex, MutexGuard},
@@ -25,10 +25,10 @@ struct Window {
     /// Start of the window (unix secs).
     start: i64,
     invalid: u64,
-    /// Refusals (401, 403) per server.
-    servers: HashMap<u64, u64>,
-    /// Servers where a raid found Brim may not remove members: (until, secs).
-    no_punish: HashMap<u64, i64>,
+    /// Refusals (401, 403) per server and punishment (its permission bit).
+    servers: HashMap<(u64, u64), u64>,
+    /// Punishments a raid found Brim may not send in a server, per permission bit: until (secs).
+    no_punish: HashMap<(u64, u64), i64>,
 }
 
 static NOW: Mutex<Option<Window>> = Mutex::new(None);
@@ -49,15 +49,17 @@ fn window() -> MutexGuard<'static, Option<Window>> {
     w
 }
 
-/// Notes a failed Discord call. True when this answer made the server reach its limit (the
-/// caller writes the Overview row once).
-pub fn note(gid: Option<u64>, e: &anyhow::Error) -> bool {
+/// Notes a failed punishment in a server. True when this answer made the server reach its limit
+/// for that punishment (the caller writes the Overview row once).
+pub fn note(gid: u64, action: Action, e: &anyhow::Error) -> bool {
+    let at = needs(action).map(|(bit, _)| (gid, bit));
     e.downcast_ref::<twilight_http::Error>()
-        .is_some_and(|e| note_http(gid, e))
+        .is_some_and(|e| note_http(at, e))
 }
 
-/// [`note`] for a twilight error.
-pub fn note_http(gid: Option<u64>, e: &twilight_http::Error) -> bool {
+/// Notes a failed Discord call: `at` is the server and the permission bit of a punishment, None
+/// for a call that only counts (a DM).
+pub fn note_http(at: Option<(u64, u64)>, e: &twilight_http::Error) -> bool {
     let Some(status) = crate::http_err::status(e).filter(|s| matches!(s, 401 | 403 | 429)) else {
         return false;
     };
@@ -66,9 +68,9 @@ pub fn note_http(gid: Option<u64>, e: &twilight_http::Error) -> bool {
     let w = w.as_mut().expect("window is set");
     w.invalid += 1;
     // A 429 is Discord's pace, not a refusal by the server.
-    match gid.filter(|_| status != 429) {
-        Some(g) => {
-            let n = w.servers.entry(g).or_default();
+    match at.filter(|_| status != 429) {
+        Some(k) => {
+            let n = w.servers.entry(k).or_default();
             *n += 1;
             *n == SERVER_LIMIT
         }
@@ -81,13 +83,18 @@ pub fn busy() -> bool {
     window().as_ref().is_some_and(|w| w.invalid >= SOFT_LIMIT)
 }
 
-/// Brim sends no punishment to this server now: it kept refusing them, or a raid found Brim may
-/// not remove members.
-pub fn refusing(gid: u64) -> bool {
+/// Brim sends this punishment to this server not now: the server kept refusing it, or a raid
+/// found Brim lacks its permission. Other punishments still go out.
+pub fn refusing(gid: u64, action: Action) -> bool {
+    let Some((bit, _)) = needs(action) else {
+        return false;
+    };
     let now = now_secs();
     window().as_ref().is_some_and(|w| {
-        w.servers.get(&gid).is_some_and(|n| *n >= SERVER_LIMIT)
-            || w.no_punish.get(&gid).is_some_and(|u| *u > now)
+        w.servers
+            .get(&(gid, bit))
+            .is_some_and(|n| *n >= SERVER_LIMIT)
+            || w.no_punish.get(&(gid, bit)).is_some_and(|u| *u > now)
     })
 }
 
@@ -154,7 +161,7 @@ pub async fn raid_check(
         return None;
     }
     if let Some(w) = window().as_mut() {
-        w.no_punish.insert(gid.get(), until);
+        w.no_punish.insert((gid.get(), bit), until);
     }
     tell(app, gid.get()).await;
     Some(name)
@@ -172,11 +179,15 @@ mod tests {
     #[test]
     fn a_server_that_keeps_refusing_is_skipped() {
         let g = 9_100_000_000;
-        assert!(!refusing(g));
+        assert!(!refusing(g, Action::Ban));
         if let Some(w) = window().as_mut() {
-            w.servers.insert(g, SERVER_LIMIT);
+            w.servers.insert((g, 1 << 2), SERVER_LIMIT);
         }
-        assert!(refusing(g));
-        assert!(!refusing(g + 1));
+        assert!(refusing(g, Action::Ban));
+        assert!(
+            !refusing(g, Action::Kick),
+            "only the refused punishment stops"
+        );
+        assert!(!refusing(g + 1, Action::Ban));
     }
 }
