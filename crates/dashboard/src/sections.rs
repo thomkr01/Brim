@@ -28,7 +28,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route(
             "/api/guilds/{guild}/wizard/discord-settings",
-            post(discord_settings),
+            get(discord_weaker).post(discord_settings),
         )
         .route(
             "/api/guilds/{guild}/verification/captcha-preview",
@@ -448,7 +448,12 @@ pub(crate) fn put_changes(latest: &mut Value, before: &Value, after: &Value) {
 /// first time verification is on, the bot gives every member there the role first, and later the
 /// bot's `verify_sweep` gives the rest the time limit. `{"failed": n}` when it ran,
 /// `{"skipped": why}` when not.
-pub(crate) async fn open_channels(st: &AppState, guild: i64, config: &Value, staff: &[u64]) -> Value {
+pub(crate) async fn open_channels(
+    st: &AppState,
+    guild: i64,
+    config: &Value,
+    staff: &[u64],
+) -> Value {
     match channel_access::blocked(st, guild, config).await {
         Ok(None) => {}
         Ok(Some(why)) => return json!({"skipped": why}),
@@ -601,6 +606,7 @@ pub(crate) async fn order_roles(
     made: &StaffRoles,
     config: &Value,
     display: Option<&str>,
+    mine: &std::collections::HashSet<String>,
 ) -> Option<String> {
     let Ok((roles, top)) = crate::ops::roles_and_bot_pos(st, guild).await else {
         return Some("Brim could not read the roles from Discord".into());
@@ -621,10 +627,6 @@ pub(crate) async fn order_roles(
         below.into_iter().map(|r| r.id.as_str()).collect()
     };
     // Only roles Brim made move; the server's own keep their place (question 10).
-    let mine = match crate::auto_setup::made(&st.db, guild).await {
-        Ok(m) => m.roles,
-        Err(e) => return Some(format!("Brim could not read what it made: {e}")),
-    };
     let brim = |id: &&str| mine.contains(*id) || Some(*id) == display;
     let main = config["lockdown"]["main_roles"][0].as_str().filter(brim);
     let quarantine = config["antinuke"]["quarantine_role"].as_str();
@@ -958,9 +960,10 @@ pub(crate) async fn mark_setup_done(
     Ok(())
 }
 
-/// The wizard's last step: setup is done, also when Auto Setup was not used.
+/// The wizard's last step: setup is done, also when Auto Setup was not used. Anyone who may edit
+/// settings may finish it: it changes no setting.
 async fn wizard_done(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
-    api::require(&st, &s, guild, Level::Admin, false).await?;
+    api::require(&st, &s, guild, Level::Editor, false).await?;
     mark_setup_done(&st.db, guild, s.user_id).await?;
     let (_, config) = store::current(&st.db, guild).await?;
     let text = format!(
@@ -983,24 +986,9 @@ async fn discord_settings(
     api::require(&st, &s, guild, Level::Admin, true).await?;
     crate::sections::not_protecting(&st, guild).await?;
     let (_, config) = store::current(&st.db, guild).await?;
-    let now = st
-        .discord
-        .call(Method::GET, &format!("/guilds/{guild}"), None)
-        .await?;
-    let n = |k: &str| now[k].as_u64().unwrap_or(0);
-    let mut body = serde_json::Map::new();
-    for (setting, weaker) in [
-        ("verification_level", n("verification_level") < 2),
-        ("content_filter", n("explicit_content_filter") < 2),
-        ("notifications", n("default_message_notifications") == 0),
-    ] {
-        if let (true, Some((key, value))) = (weaker, brim_antinuke::security::setting_fix(setting))
-        {
-            body.insert(key.into(), json!(value));
-        }
-    }
+    let body = weaker_settings(&st, guild).await?;
     if body.is_empty() {
-        return Ok(Json(json!({"ok": true})));
+        return Ok(Json(json!({"ok": true, "set": []})));
     }
     let keys: Vec<String> = body.keys().cloned().collect();
     st.discord
@@ -1017,7 +1005,45 @@ async fn discord_settings(
         keys.join(", ")
     );
     api::log_change(&st, guild, s.user_id, &config, None, text).await;
-    Ok(Json(json!({"ok": true})))
+    let t = crate::discord::Touched {
+        settings: true,
+        ..Default::default()
+    };
+    crate::layout::record_own(&st, guild, s.user_id, "Discord server settings", &t).await;
+    Ok(Json(json!({"ok": true, "set": keys})))
+}
+
+/// The Discord settings the wizard would raise: the ones weaker than Brim's values now. Empty when
+/// Discord already has them (the step then says "Already set").
+async fn discord_weaker(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+    api::require(&st, &s, guild, Level::Viewer, false).await?;
+    let keys: Vec<String> = weaker_settings(&st, guild).await?.keys().cloned().collect();
+    Ok(Json(json!({"weaker": keys})))
+}
+
+/// The three server settings the Overview rows check (`setting_fix`), for each one Discord has
+/// weaker now: Discord's key and Brim's value. A stricter value the owner chose is not in it.
+async fn weaker_settings(
+    st: &AppState,
+    guild: i64,
+) -> Result<serde_json::Map<String, Value>, ApiError> {
+    let now = st
+        .discord
+        .call(Method::GET, &format!("/guilds/{guild}"), None)
+        .await?;
+    let n = |k: &str| now[k].as_u64().unwrap_or(0);
+    let mut body = serde_json::Map::new();
+    for (setting, weaker) in [
+        ("verification_level", n("verification_level") < 2),
+        ("content_filter", n("explicit_content_filter") < 2),
+        ("notifications", n("default_message_notifications") == 0),
+    ] {
+        if let (true, Some((key, value))) = (weaker, brim_antinuke::security::setting_fix(setting))
+        {
+            body.insert(key.into(), json!(value));
+        }
+    }
+    Ok(body)
 }
 
 /// The golden channel's topic. The warning post (the bot's `reply.catch.warning`, pinned) names
@@ -1049,9 +1075,10 @@ pub(crate) async fn make_catch(
         None => {
             // @everyone: View, Send, History, Attach Files (a picture-only spam bot is caught too);
             // no reactions or embeds. The bot also deletes and pins.
+            use channel_access::{BOT_CATCH, CATCH_ALLOW, CATCH_DENY};
             let overwrites = json!([
-                {"id": guild.to_string(), "type": 0, "allow": "101376", "deny": "16448"},
-                {"id": st.discord.client_id, "type": 1, "allow": "93184"}
+                {"id": guild.to_string(), "type": 0, "allow": CATCH_ALLOW.to_string(), "deny": CATCH_DENY.to_string()},
+                {"id": st.discord.client_id, "type": 1, "allow": BOT_CATCH.to_string()}
             ]);
             json!({"name": brim_antinuke::security::GOLDEN_CHANNEL, "type": 0, "position": 0, "topic": CATCH_TOPIC, "permission_overwrites": overwrites})
         }
@@ -1454,9 +1481,15 @@ pub(crate) async fn voice_cleanup(st: &AppState, guild: i64, stored: &Value, con
     let mut gone = remove.clone();
     let others = all.iter().any(|c| {
         c["parent_id"].as_str() == Some(category.as_str())
-            && c["id"].as_str().is_some_and(|id| !remove.iter().any(|r| r == id))
+            && c["id"]
+                .as_str()
+                .is_some_and(|id| !remove.iter().any(|r| r == id))
     });
-    if !others && all.iter().any(|c| c["id"].as_str() == Some(category.as_str())) {
+    if !others
+        && all
+            .iter()
+            .any(|c| c["id"].as_str() == Some(category.as_str()))
+    {
         gone.push(category.clone());
     }
     for id in &gone {
@@ -1472,7 +1505,11 @@ pub(crate) async fn voice_cleanup(st: &AppState, guild: i64, stored: &Value, con
         }
     }
     let category_gone = gone.contains(&category);
-    config["voice"]["category"] = if category_gone { Value::Null } else { json!(category) };
+    config["voice"]["category"] = if category_gone {
+        Value::Null
+    } else {
+        json!(category)
+    };
     config["voice"]["creators"] = json!(left);
     config["voice"]["made"] = json!(!category_gone);
     if let Some(o) = config["voice"].as_object_mut() {
@@ -1769,9 +1806,13 @@ async fn log_setup(
     if cur != b.expected_version {
         return Err(ApiError::Conflict(cur)); // before any Discord side effect
     }
-    let (created, touched) =
-        crate::discord::recording(log_channels(&st, guild, &mut config, essentials_and(b.logs)))
-            .await;
+    let (created, touched) = crate::discord::recording(log_channels(
+        &st,
+        guild,
+        &mut config,
+        essentials_and(b.logs),
+    ))
+    .await;
     let created = created?;
     if created.is_empty() {
         return Err(ApiError::BadRequest(
@@ -2368,7 +2409,7 @@ mod tests {
     #[tokio::test]
     async fn order_roles_puts_quarantine_display_staff_others_then_member() {
         let seen: crate::Shared<String, Value> = Default::default();
-        let s2 = seen.clone();
+        let (s2, s3) = (seen.clone(), seen.clone());
         // Today, top down: bot 9, other 40, member 50, staff 60 and 61, display 70, quarantine 80.
         let roles = json!([
             {"id": "1", "position": 0, "permissions": "0"},
@@ -2406,7 +2447,12 @@ mod tests {
         let made = StaffRoles(vec![Some("61".into()), None, None, Some("60".into())]);
         let config =
             json!({"lockdown": {"main_roles": ["50"]}, "antinuke": {"quarantine_role": "80"}});
-        assert_eq!(order_roles(&st, 1, &made, &config, Some("70")).await, None);
+        // Brim made all of these but 40, which keeps its place among the others.
+        let mine = ["50", "60", "61", "80"].map(String::from).into();
+        assert_eq!(
+            order_roles(&st, 1, &made, &config, Some("70"), &mine).await,
+            None
+        );
         let seen = seen.lock().unwrap();
         // 99 above the bot is left alone.
         assert_eq!(
@@ -2421,6 +2467,25 @@ mod tests {
             ])
         );
         assert_eq!(seen.len(), 1);
+        drop(seen);
+        // The server's own Member role (50) stays where it is: only Brim's roles move up.
+        let mine = ["60", "61", "80"].map(String::from).into();
+        assert_eq!(
+            order_roles(&st, 1, &made, &config, Some("70"), &mine).await,
+            None
+        );
+        let seen = s3.lock().unwrap();
+        assert_eq!(
+            seen["1"],
+            json!([
+                {"id": "50", "position": 1},
+                {"id": "40", "position": 2},
+                {"id": "60", "position": 3},
+                {"id": "61", "position": 4},
+                {"id": "70", "position": 5},
+                {"id": "80", "position": 6}
+            ])
+        );
     }
 
     #[tokio::test]

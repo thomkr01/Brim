@@ -12,16 +12,6 @@ fn s(v: &Value) -> String {
 }
 
 /// Auto Setup's steps as the setup page lists them; the names match the server's `steps` result.
-const SETUP_STEPS: [&str; 7] = [
-    "Roles",
-    "Quarantine",
-    "Logs",
-    "Staff channels",
-    "Information",
-    "Verification channel",
-    "Member-only channels",
-];
-
 /// Log channels the wizard's Custom choice can add to the essentials: (channel name, label).
 const OPTIONAL_LOGS: [(&str, &str); 10] = [
     ("reports", "Reports"),
@@ -38,13 +28,14 @@ const OPTIONAL_LOGS: [(&str, &str); 10] = [
 
 #[component]
 pub fn Wizard(guild: String) -> impl IntoView {
-    const STEPS: [&str; 8] = [
+    const STEPS: [&str; 9] = [
         "Auto Setup",
         "Misc",
         "Security",
         "Whitelist",
         "Tickets",
         "Voice",
+        "Community",
         "Rescue",
         "Wrap",
     ];
@@ -65,31 +56,68 @@ pub fn Wizard(guild: String) -> impl IntoView {
     let step = RwSignal::new((saved["step"].as_u64().unwrap_or(0) as usize).min(STEPS.len() - 1));
     // The last step tells the server once that setup is done, so Overview stops asking for it.
     let marked = StoredValue::new(false);
-    // The ring scores the saved setup; it is worked out again each time the step changes.
-    let pct = RwSignal::new(0usize);
-    let dc = RwSignal::new(Value::Null);
+    // Auto Setup's run, read from the server: its steps, the one it is on and each result. Read
+    // every second while it runs (also one another tab started).
+    let run = RwSignal::new(Value::Null);
+    let (msg, need) = (Msg::default(), step_up());
     let g = guild.clone();
-    Effect::new(move |_| {
-        step.track();
+    let load = move || {
         let g = g.clone();
         spawn_local(async move {
-            if dc.get_untracked().is_null() {
-                dc.set(
-                    api("GET", &format!("/api/guilds/{g}/discord"), None)
-                        .await
-                        .unwrap_or(json!({})),
-                );
-            }
-            if let Ok(c) = api("GET", &format!("/api/guilds/{g}/config"), None).await {
-                // The page may be gone by now; a disposed signal panics on read.
-                let Some(d) = dc.try_get_untracked() else {
+            if let Ok(v) = api("GET", &format!("/api/guilds/{g}/wizard/auto-setup"), None).await {
+                let Some(was) = run.try_get_untracked() else {
                     return;
                 };
-                pct.set(crate::wizard::score(&c["config"], &d, &g));
+                if was != v {
+                    // The run seen ending here says so once.
+                    let ended = matches!(was["state"].as_str(), Some("running" | "waiting"));
+                    match v["state"].as_str() {
+                        Some("done") if ended => msg.ok("Auto Setup finished"),
+                        Some("failed" | "stopped") if ended => {
+                            msg.err("Auto Setup stopped before the end")
+                        }
+                        _ => {}
+                    }
+                    run.set(v)
+                }
             }
-        });
+        })
+    };
+    load();
+    let busy = move || run.with(|v| matches!(v["state"].as_str(), Some("running" | "waiting")));
+    let tick = {
+        let load = load.clone();
+        set_interval_with_handle(
+            move || {
+                if run
+                    .with_untracked(|v| matches!(v["state"].as_str(), Some("running" | "waiting")))
+                {
+                    load()
+                }
+            },
+            std::time::Duration::from_secs(1),
+        )
+    };
+    on_cleanup(move || {
+        if let Ok(h) = tick {
+            h.clear()
+        }
     });
-    let (msg, need) = (Msg::default(), step_up());
+    // The ring shows how far Auto Setup got (owner decision 2026-12-09, question 47: the one
+    // security score is the Overview's).
+    let pct = Signal::derive(move || {
+        run.with(|v| {
+            let all = v["names"].as_array().map_or(1, |n| n.len().max(1));
+            let done = v["steps"]
+                .as_array()
+                .map_or(0, |s| s.iter().filter(|r| r["failed"] != true).count());
+            if v["state"] == "done" {
+                100
+            } else {
+                done * 100 / all
+            }
+        })
+    });
     let g = guild.clone();
     let custom = RwSignal::new(saved["custom"].as_bool().unwrap_or(false));
     let picks = RwSignal::new(
@@ -120,14 +148,11 @@ pub fn Wizard(guild: String) -> impl IntoView {
             };
         }
     });
-    // The run's own state: the toast closes itself after 3 s, so it cannot carry the result.
-    let phase = RwSignal::new(Phase::Idle);
-    // The server's step list after a run: (step, note when it needs you); empty before one.
-    let results = RwSignal::new(Vec::<(String, Option<String>)>::new());
-    let summary = RwSignal::new(String::new());
-    let running = move || phase.get() == Phase::Running;
-    let start = move |logs: Option<Vec<String>>| {
-        let g = g.clone();
+    // Itself again after the question about loose channels.
+    type Start = std::rc::Rc<dyn Fn(Option<Vec<String>>, Option<bool>)>;
+    let me_again = StoredValue::new_local(None::<Start>);
+    let start = move |logs: Option<Vec<String>>, loose: Option<bool>| {
+        let (g, load) = (g.clone(), load.clone());
         // Only Custom sends a name; plain Auto Setup keeps an existing main role as it is.
         let name = logs
             .as_ref()
@@ -139,63 +164,44 @@ pub fn Wizard(guild: String) -> impl IntoView {
             custom && owner_chat.get_untracked(),
         );
         let lounge = !custom || staff_chat.get_untracked();
-        phase.set(Phase::Running);
-        summary.set(String::new());
-        results.set(vec![]);
+        let again = logs.clone();
         run_act(
             async move {
-                let r = async {
-                    crate::common::post_fresh(
-                        &g,
-                        &format!("/api/guilds/{g}/wizard/auto-setup"),
-                        json!({"logs": logs, "member_name": name, "admin_chat": chats.0, "owner_chat": chats.1, "staff_chat": lounge}),
-                    )
-                    .await
-                }
-                .await;
-                // Set is safe after the page is gone; a 2FA prompt is not a failure.
-                match &r {
-                    Err(e) if e == "step_up_required" => phase.set(Phase::Idle),
-                    Err(e) => {
-                        phase.set(Phase::Failed);
-                        summary.set(format!("Auto Setup stopped: {e}. The steps before it were done. Fix that, then run Auto Setup again."));
-                    }
-                    Ok(_) => {}
-                }
-                r
+                crate::common::post_fresh(
+                    &g,
+                    &format!("/api/guilds/{g}/wizard/auto-setup"),
+                    json!({"logs": logs, "member_name": name, "admin_chat": chats.0, "owner_chat": chats.1, "staff_chat": lounge, "move_loose": loose}),
+                )
+                .await
             },
             msg,
             need,
             move |v| {
-                let rows: Vec<(String, Option<String>)> = v["steps"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|r| {
-                        (
-                            r["step"].as_str().unwrap_or_default().to_string(),
-                            r["note"].as_str().map(String::from),
-                        )
-                    })
-                    .collect();
-                let need = rows.iter().filter(|(_, n)| n.is_some()).count();
-                results.set(rows);
-                phase.set(Phase::Done);
-                msg.ok("Auto Setup finished");
-                summary.set(match need {
-                    0 => "Done".into(),
-                    1 => "Done, 1 step needs you".into(),
-                    n => format!("Done, {n} steps need you"),
-                });
+                // Channels outside a category: ask before moving them (question 10).
+                if let Some(n) = v["ask_loose"].as_u64() {
+                    let a = Ask::new("Move your loose channels?")
+                        .text(format!("{n} {} outside a category. Auto Setup can move {} into Text Channels and Voice Channels.", if n == 1 { "channel is" } else { "channels are" }, if n == 1 { "it" } else { "them" }))
+                        .yes("Move them")
+                        .alt("Leave them");
+                    let f = me_again.with_value(Clone::clone);
+                    ask(a, move |answer| {
+                        if let Some(f) = f {
+                            f(again, Some(answer != ALT))
+                        }
+                    });
+                    return;
+                }
+                load();
             },
         );
     };
+    me_again.set_value(Some(std::rc::Rc::new(start.clone())));
     // 2FA first: the prompt must come before anything says the setup started.
     // Owner decision 2026-11-16: a warning first that it creates channels, with Cancel or Create Channels.
     let auto = move |logs: Option<Vec<String>>| {
         let start = start.clone();
         let a = Ask::new("Create channels?")
-            .text("Auto Setup creates roles and channels in your server: the log channels, the Information category with #announcements and #rules, and the staff roles. Nothing you already set is removed.")
+            .text("Auto Setup creates roles and channels in your server: the log channels, the Information category with #announcements, #rules and the golden channel, and the staff roles. It changes only what Brim made.")
             .yes("Create Channels");
         ask(a, move |_| {
             spawn_local(async move {
@@ -206,16 +212,28 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     return;
                 }
                 if fresh {
-                    start(logs)
+                    start(logs, None)
                 } else {
                     // After the code, this setup starts: the one confirmed above.
                     need_step_up(need, move || {
                         if !msg.text_disposed() {
-                            start(logs)
+                            start(logs, None)
                         }
                     })
                 }
             })
+        })
+    };
+    let g = guild.clone();
+    let stop = move |_| {
+        let g = g.clone();
+        spawn_local(async move {
+            let _ = api(
+                "POST",
+                &format!("/api/guilds/{g}/wizard/auto-setup/stop"),
+                None,
+            )
+            .await;
         })
     };
     let guilds = expect_context::<ReadSignal<Vec<Value>>>();
@@ -227,12 +245,14 @@ pub fn Wizard(guild: String) -> impl IntoView {
             .and_then(|m| m["support_url"].as_str().map(String::from))
             .unwrap_or_else(|| "https://github.com/thomkr01/Brim".into())
     };
+    // A step change asks first when the step has unsaved changes (the one leave guard).
+    let to = move |i: usize| crate::guard::leave(move || step.set(i));
     // Same side arrows as the settings cards of steps 1-8.
     let arrows = move |body: AnyView| {
         view! { <div class="card wiz">
-            <button class="nav back" aria-label="previous" disabled=move || step.get() == 0 on:click=move |_| step.update(|i| *i = i.saturating_sub(1))>{crate::icons::icon("page_prev")}</button>
+            <button class="nav back" aria-label="previous" disabled=move || step.get() == 0 on:click=move |_| to(step.get_untracked().saturating_sub(1))>{crate::icons::icon("page_prev")}</button>
             <div class="wizbody">{body}</div>
-            <button class="nav" aria-label="next" on:click=move |_| step.update(|i| *i += 1)>{crate::icons::icon("page_next")}</button>
+            <button class="nav" aria-label="next" on:click=move |_| to(step.get_untracked() + 1)>{crate::icons::icon("page_next")}</button>
         </div> }.into_any()
     };
     // Which way the last step change went, so the new slide comes in from that side.
@@ -252,18 +272,18 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 <h2>{move || format!("{} setup", server())}</h2>
                 <p class="muted">"Go step by step, or pick any step. The whole setup takes about 3 minutes."</p>
                 <div class="acts">
-                    <button class="go" on:click=move |_| { step.update(|i| *i = (*i + 1).min(last)); scroll_to("wizstep") }>{move || if step.get() == 0 { "Start wizard" } else { "Next step" }}</button>
+                    <button class="go" on:click=move |_| { to((step.get_untracked() + 1).min(last)); scroll_to("wizstep") }>{move || if step.get() == 0 { "Start wizard" } else { "Next step" }}</button>
                     <a class="btn ghost" href=support target="_blank" rel="noopener">"Support"</a>
                 </div>
             </div>
-            <div class="brand"><Ring pct=pct.into() label="Setup" /></div>
+            <div class="brand"><Ring pct=pct label="Auto Setup" /></div>
         </div>
         <div class="wizprog" style=move || format!("--s:{}", step.get() * 100 / last)>
             <div class="line" role="progressbar" aria-valuemin="1" aria-valuemax=STEPS.len() aria-valuenow=move || step.get() + 1 aria-valuetext=move || format!("Step {} of {}: {}", step.get() + 1, STEPS.len(), STEPS[step.get()]) aria-label="wizard progress"><i></i></div>
             <span>{move || format!("Step {} of {}", step.get() + 1, STEPS.len())}</span>
         </div>
         <div class="steps">
-            {STEPS.iter().enumerate().map(|(i, t)| view! { <button class:on=move || step.get() == i class:done=move || i < step.get() aria-current=move || (step.get() == i).then_some("step") on:click=move |_| step.set(i)><i aria-hidden="true">{i + 1}</i>{*t}{move || (i < step.get()).then_some(view! { <span class="sr">" (done)"</span> })}</button> }).collect_view()}
+            {STEPS.iter().enumerate().map(|(i, t)| view! { <button class:on=move || step.get() == i class:done=move || i < step.get() aria-current=move || (step.get() == i).then_some("step") on:click=move |_| to(i)><i aria-hidden="true">{i + 1}</i>{*t}{move || (i < step.get()).then_some(view! { <span class="sr">" (done)"</span> })}</button> }).collect_view()}
         </div>
         {move || {
             let now = step.get();
@@ -272,7 +292,8 @@ pub fn Wizard(guild: String) -> impl IntoView {
             center_step();
             view! { <div class=dir id="wizstep">{match now {
             0 => {
-                let (all, run) = (auto.clone(), auto.clone());
+                let (all, go) = (auto.clone(), auto.clone());
+                let stop = stop.clone();
                 arrows(view! { <div>
                     <h2>"Initial Setup"</h2>
                     <p>"Brim sets up roles, channels and permissions. What you already set is kept."</p>
@@ -285,18 +306,41 @@ pub fn Wizard(guild: String) -> impl IntoView {
                             <li><b>"Verification: "</b>"only members who have not verified see the verification channel; only verified members see the other channels. Members without the verified role get a DM and the verification time limit, then are removed as your verification settings say."</li>
                         </ul>
                     </details>
-                    <ul class="checks">{move || {
-                        let done = results.get();
-                        SETUP_STEPS.iter().enumerate().map(|(i, t)| {
-                            let note = done.iter().find(|(s, _)| s == t).and_then(|(_, n)| n.clone());
-                            let (ok, warn) = (!done.is_empty() && note.is_none(), note.is_some());
-                            view! { <li style=format!("--i:{i}") class:run=running class:ok=ok class:warn=warn class:err=move || phase.get() == Phase::Failed>{*t}{note.map(|n| view! { <p class="muted note">{n}</p> })}</li> }
+                    <ul class="checks">{move || run.with(|v| {
+                        let state = v["state"].as_str().unwrap_or("none").to_string();
+                        let now = v["step"].as_u64().unwrap_or(0) as usize;
+                        let done = v["steps"].as_array().cloned().unwrap_or_default();
+                        v["names"].as_array().cloned().unwrap_or_default().into_iter().enumerate().map(|(i, t)| {
+                            let t = t.as_str().unwrap_or_default().to_string();
+                            let r = done.iter().find(|r| r["step"] == t.as_str()).cloned();
+                            let note = r.as_ref().and_then(|r| r["note"].as_str().map(String::from));
+                            let failed = r.as_ref().is_some_and(|r| r["failed"] == true);
+                            let ok = r.is_some() && note.is_none();
+                            let warn = note.is_some() && !failed;
+                            let run = matches!(state.as_str(), "running" | "waiting") && i == now && r.is_none();
+                            view! { <li style=format!("--i:{i}") class:run=run class:ok=ok class:warn=warn class:err=failed>{t}{note.map(|n| view! { <p class="muted note">{n}</p> })}</li> }
                         }).collect_view()
-                    }}</ul>
+                    })}</ul>
                     // Owner decision 11-18: the run takes about a minute, so it says it is working.
-                    <Show when=running><p role="status"><Working />" Auto Setup is running. This takes a little while on servers with many channels."</p></Show>
-                    <Show when=move || !summary.get().is_empty()><p class:ok=move || phase.get() == Phase::Done class:err=move || phase.get() == Phase::Failed role="status"><b>{move || summary.get()}</b></p></Show>
-                    <div class="acts"><button disabled=running on:click=move |_| all(None)>"Auto Setup"</button>
+                    <Show when=busy><p role="status"><Working />{move || run.with(|v| match (v["state"].as_str(), v["note"].as_str()) {
+                        (Some("waiting"), Some(n)) => format!(" Auto Setup waits: {n}. It goes on by itself."),
+                        _ if v["stopping"] == true => " Auto Setup stops after this step.".to_string(),
+                        _ => " Auto Setup is running. This takes a little while on servers with many channels.".to_string(),
+                    })}</p></Show>
+                    {move || run.with(|v| {
+                        let need = v["steps"].as_array().map_or(0, |s| s.iter().filter(|r| !r["note"].is_null()).count());
+                        let text = match v["state"].as_str() {
+                            Some("done") => match need { 0 => "Done".to_string(), 1 => "Done, 1 step needs you".into(), n => format!("Done, {n} steps need you") },
+                            Some("stopped") => "Stopped. What was made so far is saved.".into(),
+                            Some("failed") => format!("Auto Setup stopped: {}. The steps before it were done. Fix that, then run Auto Setup again.", v["note"].as_str().unwrap_or("an error")),
+                            Some("cut") => "Auto Setup was cut off by a restart. Run it again: it goes on from what it made.".into(),
+                            _ => return None,
+                        };
+                        let ok = v["state"] == "done";
+                        Some(view! { <p class:ok=ok class:err=!ok role="status"><b>{text}</b></p> })
+                    })}
+                    <div class="acts"><button disabled=busy on:click=move |_| all(None)>"Auto Setup"</button>
+                    <Show when=busy><button class="ghost" disabled=move || run.with(|v| v["stopping"] == true) on:click=stop.clone()>"Stop"</button></Show>
                     <button class="ghost" class:on=custom on:click=move |_| custom.update(|c| *c = !*c)>"Custom"</button><Pose pose=Brim::PointingLeft class="pose-point" /></div>
                     <Show when=move || custom.get()>
                         <div class="custom">
@@ -309,7 +353,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                             <fieldset><legend>"Extra log channels"</legend>
                                 <div class="cols">{OPTIONAL_LOGS.iter().map(|(name, label)| view! { <label><input type="checkbox" prop:checked=move || picks.get().iter().any(|p| p == name) on:change=move |e| picks.update(|l| if event_target_checked(&e) { l.push(name.to_string()) } else { l.retain(|p| p != name) }) />" "{*label}</label> }).collect_view()}</div>
                             </fieldset>
-                            <button disabled=running on:click={let run = run.clone(); move |_| run(Some(picks.get()))}>"Run with selected"</button>
+                            <button disabled=busy on:click={let go = go.clone(); move |_| go(Some(picks.get()))}>"Run with selected"</button>
                         </div>
                     </Show>
                     <crate::permits::StaffRole guild=g.clone() />
@@ -317,21 +361,54 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 </div> }.into_any())
             }
             2 => arrows(view! { <crate::security_step::Security guild=g.clone() /> }.into_any()),
-            6 => arrows(view! { <Rescue guild=g.clone() /> }.into_any()),
-            7 => { if !marked.get_value() { marked.set_value(true); let g = g.clone(); spawn_local(async move { let _ = api("POST", &format!("/api/guilds/{g}/wizard/done"), None).await; }) }
-                view! { <div class="card"><Pose pose=Brim::ThumbsUp class="pose-side" /><h2>"All done!"</h2><p>"Brim is set up. Every setting can be changed later on its own page, and the Overview shows your security score."</p><a class="btn go" href=format!("#/{}/overview", g)>"Go to Overview"</a></div> }.into_any() }
-            i => { let (name, cards) = CARDS[if i > 2 { i - 2 } else { i - 1 }]; view! { <Section guild=g.clone() name=name.to_string() cards next=Callback::new(move |_| step.update(|i| *i += 1)) /> }.into_any() }
+            6 => arrows(community(&g)),
+            7 => arrows(view! { <Rescue guild=g.clone() /> }.into_any()),
+            8 => { if !marked.get_value() { marked.set_value(true); let g = g.clone(); spawn_local(async move { if let Err(e) = api("POST", &format!("/api/guilds/{g}/wizard/done"), None).await { msg.err(format!("Setup could not be marked as done: {e}")) } }) }
+                view! { <div class="card"><Pose pose=Brim::ThumbsUp class="pose-side" /><h2>"All done!"</h2><p>"Brim is set up. Every setting can be changed later on its own page, and the Overview shows your security score."</p><a class="btn go" href=format!("#/{}/overview", g)>"Go to Overview"</a><Toast msg /></div> }.into_any() }
+            i => { let (name, cards) = CARDS[if i > 2 { i - 2 } else { i - 1 }]; view! { <Section guild=g.clone() name=name.to_string() cards next=Callback::new(move |_| to(step.get_untracked() + 1)) /> }.into_any() }
         }}</div> }
         }}
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Phase {
-    Idle,
-    Running,
-    Done,
-    Failed,
+/// The wizard's optional Community step (W13): one row per community page, each with a link to
+/// it. Nothing is turned on here.
+fn community(g: &str) -> AnyView {
+    const PAGES: [(&str, &str, &str); 4] = [
+        (
+            "giveaways",
+            "Giveaways",
+            "Run giveaways with an Enter button, entry rules and winner roles.",
+        ),
+        (
+            "forms",
+            "Forms",
+            "Ask members questions, for example for staff applications, and review the answers.",
+        ),
+        (
+            "feeds",
+            "Webhooks",
+            "Post news from other sites, such as YouTube or GitHub, in a channel.",
+        ),
+        (
+            "reaction_roles",
+            "Reaction roles",
+            "Let members pick their own roles with buttons, a menu or reactions.",
+        ),
+    ];
+    view! {
+        <div class="card">
+            <h2>"Community"</h2>
+            <p class="muted">"Optional. Set these up when you want them; each has its own page in the menu on the left."</p>
+            {PAGES.iter().map(|(key, name, what)| view! {
+                <div class="row note sec-row">
+                    <div class="sec-text"><b>{*name}</b><br/><span class="muted">{*what}</span></div>
+                    <a class="btn ghost" href=format!("#/{g}/{key}")>"Open"</a>
+                </div>
+            }).collect_view()}
+        </div>
+    }
+    .into_any()
 }
 
 /// Scrolls the step pills sideways so the current one is in view (one row on a phone).

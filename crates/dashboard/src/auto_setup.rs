@@ -72,7 +72,8 @@ pub(crate) async fn made(db: &sqlx::PgPool, guild: i64) -> sqlx::Result<Made> {
         channels: ids("channels"),
     };
     m.roles.extend(now.made_roles.iter().map(u64::to_string));
-    m.channels.extend(now.made_channels.iter().map(u64::to_string));
+    m.channels
+        .extend(now.made_channels.iter().map(u64::to_string));
     Ok(m)
 }
 
@@ -120,8 +121,7 @@ async fn start(
     if cur != b.expected_version {
         return Err(ApiError::Conflict(cur));
     }
-    if b
-        .member_name
+    if b.member_name
         .as_deref()
         .is_some_and(|n| n.trim().chars().count() > 100)
     {
@@ -269,7 +269,9 @@ impl Run<'_> {
             .await
             .inspect_err(|e| tracing::warn!(?e, guild, "showing Brim separately failed"))
             .ok();
-        let roles_stay = sections::order_roles(st, guild, &staff, &config, display.as_deref()).await;
+        let mine = made(&st.db, guild).await?.roles;
+        let roles_stay =
+            sections::order_roles(st, guild, &staff, &config, display.as_deref(), &mine).await;
         self.done(roles_stay.map(|why| {
             format!("The staff roles were not put above the other roles: {why}. Run Auto Setup again later.")
         }));
@@ -397,7 +399,10 @@ impl Run<'_> {
         let chats = [
             (
                 "admin-chat",
-                pick(custom && b.admin_chat, &["owner", "trusted_admin", "Admins"]),
+                pick(
+                    custom && b.admin_chat,
+                    &["owner", "trusted_admin", "Admins"],
+                ),
             ),
             ("owner-chat", pick(custom && b.owner_chat, &["owner"])),
         ];
@@ -455,9 +460,10 @@ impl Run<'_> {
         let failed = channel_access::verify_access(st, guild, config)
             .await
             .unwrap_or(1);
-        self.done((failed > 0).then(|| {
-            format!("Verified members still see the verification channel. {MANAGE}")
-        }));
+        self.done(
+            (failed > 0)
+                .then(|| format!("Verified members still see the verification channel. {MANAGE}")),
+        );
         Ok(false)
     }
 
@@ -507,7 +513,10 @@ impl Run<'_> {
         .execute(&self.st.db)
         .await;
         if let Err(e) = r {
-            tracing::warn!(guild = self.guild, "saving the end of Auto Setup failed: {e}");
+            tracing::warn!(
+                guild = self.guild,
+                "saving the end of Auto Setup failed: {e}"
+            );
         }
         crate::layout::record_own(self.st, self.guild, self.s.user_id, "Auto Setup", t).await;
     }
@@ -515,3 +524,80 @@ impl Run<'_> {
 
 const MANAGE: &str =
     "Discord refused or was limiting requests. Wait a minute, then run Auto Setup again.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A channel outside a category makes the run ask first; a run going on blocks a second one; a
+    /// run that stopped moving (a restart) shows as cut off.
+    #[tokio::test]
+    async fn one_run_at_a_time_and_loose_channels_are_asked_first() {
+        let Some((mut st, s, g)) = crate::api::g3_handler_tests::setup(9_950_000_000).await else {
+            return;
+        };
+        let app = axum::Router::new().fallback(|uri: axum::http::Uri| async move {
+            match uri.path().rsplit('/').next() {
+                Some("channels") => {
+                    r#"[{"id": "5", "type": 0, "name": "chat", "position": 0, "permission_overwrites": []}]"#
+                }
+                _ => "[]",
+            }
+        });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        st.discord.api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await });
+        let wipe = |st: AppState| async move {
+            for q in [
+                "delete from guild_config where guild_id = $1",
+                "delete from auto_setup_runs where guild_id = $1",
+            ] {
+                sqlx::query(q).bind(g).execute(&st.db).await.unwrap();
+            }
+        };
+        wipe(st.clone()).await;
+        sqlx::query("insert into guild_config (guild_id, version, config) values ($1, 1, '{}')")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        let body = |loose: Option<bool>| {
+            Json(
+                serde_json::from_value::<Setup>(
+                    json!({"expected_version": 1, "move_loose": loose}),
+                )
+                .unwrap(),
+            )
+        };
+        let r = start(State(st.clone()), s.clone(), Path(g), body(None))
+            .await
+            .unwrap();
+        assert_eq!(r.0, json!({"ask_loose": 1}));
+        sqlx::query(
+            "insert into auto_setup_runs (guild_id, state, started_by) values ($1, 'running', 7)",
+        )
+        .bind(g)
+        .execute(&st.db)
+        .await
+        .unwrap();
+        let r = start(State(st.clone()), s.clone(), Path(g), body(Some(false))).await;
+        assert!(matches!(r, Err(ApiError::Busy(_))));
+        stop(State(st.clone()), s.clone(), Path(g)).await.unwrap();
+        let r = state(State(st.clone()), s.clone(), Path(g)).await.unwrap();
+        assert_eq!(
+            (r.0["state"].clone(), r.0["stopping"].clone()),
+            (json!("running"), json!(true))
+        );
+        assert_eq!(r.0["names"][0], "Roles");
+        sqlx::query(
+            "update auto_setup_runs set updated_at = now() - interval '1 hour' where guild_id = $1",
+        )
+        .bind(g)
+        .execute(&st.db)
+        .await
+        .unwrap();
+        let r = state(State(st.clone()), s.clone(), Path(g)).await.unwrap();
+        assert_eq!(r.0["state"], "cut");
+        wipe(st).await;
+    }
+}

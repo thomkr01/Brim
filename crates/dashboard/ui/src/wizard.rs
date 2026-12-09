@@ -76,11 +76,15 @@ fn on(c: &Value, path: &str, default: bool) -> bool {
         .unwrap_or(default)
 }
 
+/// The values the Misc save also fills when the server has none yet (from `profile.json`): said
+/// on the step, so "Unsaved changes" on a new server is no surprise. A test keeps it true.
+pub const MISC_DEFAULTS: &str = "Saving also sets Brim's recommended values you have not set yet: a default timeout of 1 day, 1 day of messages deleted on a ban, and the warn steps (15 points: 1 hour timeout, 25 points: 1 day timeout). Change them later on the Misc page.";
+
 pub const MISC: &[Card] = &[
-    card("Prefix", "Choose a prefix that your staff members can memorize easily, the prefix . is usually recommended.", &[("misc.prefix", "Prefix")], |c, _| {
+    Card { notes: &[MISC_DEFAULTS], ..card("Prefix", "Choose a prefix that your staff members can memorize easily, the prefix . is usually recommended.", &[("misc.prefix", "Prefix")], |c, _| {
         let p = c["misc"]["prefix"].as_str().unwrap_or("t!");
         view! { {chat("you", text("Your mom gay"))}{typed(format!("{p}ban @member ?r toxic"))} }.into_any()
-    }),
+    }) },
     card("Slash commands", "Enable Brim's slash commands.", &[("misc.use_slash", "Enable slash commands")], |c, _| {
         let p = c["misc"]["prefix"].as_str().unwrap_or("t!");
         let note = format!("Prefix commands like {p}ban always work too, with slash commands on or off.");
@@ -445,97 +449,35 @@ pub const VOICE: &[Card] = &[Card {
     })
 }];
 
-/// Setup score in percent: 16 points over the steps, as the wizard ring shows it.
-/// `c` is the config, `dc` the server's roles with `bot_roles`, `guild` the id of @everyone.
-pub fn score(c: &Value, dc: &Value, guild: &str) -> usize {
-    let set = |v: &Value| {
-        v.as_str().is_some_and(|s| !s.is_empty()) || v.as_array().is_some_and(|a| !a.is_empty())
-    };
-    let on = |p: &str| on(c, p, false);
-    // Staff are whitelisted from the automod: no Admins/Moderators permit lacks the flag. An empty
-    // permit counts as set up, people are added only when needed (owner decision 11-16).
-    let staff_whitelisted = !c["permits"]["custom"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|p| {
-            matches!(p["name"].as_str(), Some("Admins" | "Moderators"))
-                && !p["whitelist"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|w| w == "automod" || w == "all")
-        });
-    let roles = dc["roles"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let mine: Vec<&str> = dc["bot_roles"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .chain([guild])
-        .collect();
-    let perms = roles
-        .iter()
-        .filter(|r| r["id"].as_str().is_some_and(|id| mine.contains(&id)))
-        .filter_map(|r| r["permissions"].as_str()?.parse::<u64>().ok())
-        .fold(0, |a, p| a | p);
-    let pos = |r: &Value| r["position"].as_i64().unwrap_or(0);
-    let top = roles
-        .iter()
-        .filter(|r| {
-            r["id"]
-                .as_str()
-                .is_some_and(|id| id != guild && mine.contains(&id))
-        })
-        .map(pos)
-        .max();
-    // The bot's highest role is among the server's top 8 roles.
-    let high = top.is_some_and(|t| roles.iter().filter(|r| pos(r) > t).count() < 8);
-    let points = [
-        2,
-        set(&c["logging"]["fallback"]) as usize,
-        set(&c["logging"]["routes"]["mod_command"]) as usize,
-        set(&c["lockdown"]["main_roles"]) as usize,
-        staff_whitelisted as usize,
-        4,
-        on("antinuke.enabled") as usize,
-        on("joingate.enabled") as usize,
-        on("joinraid.enabled") as usize,
-        on("verification.enabled") as usize,
-        // Administrator alone (bit 3), counting @everyone's permissions too.
-        (perms == 8) as usize,
-        high as usize,
-    ];
-    (points.iter().sum::<usize>() * 100 + 16 / 2) / 16
-}
-
 #[cfg(test)]
 mod tests {
+    /// The Misc step names the values its save fills.
     #[test]
-    fn score_counts_the_sixteen_points() {
-        use serde_json::json;
-        let empty = json!({});
-        // The six free points, and the staff point: no Admins/Moderators permit lacks the automod flag.
-        assert_eq!(super::score(&empty, &empty, "1"), 44);
-        let c = json!({
-            "logging": {"fallback": "5", "routes": {"mod_command": "6"}},
-            "lockdown": {"main_roles": ["7"]},
-            "permits": {"custom": [{"name": "Admins", "members": [], "whitelist": ["automod"]}]},
-            "antinuke": {"enabled": true}, "joingate": {"enabled": true}, "joinraid": {"enabled": true}, "verification": {"enabled": true},
-        });
-        let dc = json!({"bot_roles": ["2"], "roles": [
-            {"id": "1", "position": 0, "permissions": "0"},
-            {"id": "2", "position": 3, "permissions": "8"},
-        ]});
-        assert_eq!(super::score(&c, &dc, "1"), 100);
-        // @everyone with Discord permissions of its own, and a staff permit without the automod flag.
-        let dc = json!({"bot_roles": ["2"], "roles": [{"id": "1", "position": 0, "permissions": "1024"}, {"id": "2", "position": 3, "permissions": "8"}]});
-        let mut c2 = c.clone();
-        c2["permits"]["custom"][0]["whitelist"] = json!(["reports"]);
-        assert_eq!(super::score(&c2, &dc, "1"), 88);
+    fn the_misc_note_says_the_recommended_values() {
+        let p = super::profile();
+        assert_eq!(p["misc.default_timeout_secs"], 86400);
+        assert_eq!(p["misc.ban_purge_days"], 1);
+        assert_eq!(
+            p["misc.warn_actions"],
+            serde_json::json!([{"points": 15, "action": "timeout", "secs": 3600}, {"points": 25, "action": "timeout", "secs": 86400}])
+        );
+        let misc: Vec<&str> = p
+            .keys()
+            .filter(|k| k.starts_with("misc."))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            misc,
+            [
+                "misc.ban_purge_days",
+                "misc.default_timeout_secs",
+                "misc.enforce_permits",
+                "misc.warn_actions"
+            ]
+        );
+        assert!(
+            super::MISC_DEFAULTS.contains("1 day") && super::MISC_DEFAULTS.contains("15 points")
+        );
     }
 
     /// Every recommended value belongs to a protection with a switch in the security step, or to
@@ -551,7 +493,7 @@ mod tests {
             );
         }
         // The switch of a section is itself a recommended value.
-        for (sec, _, _) in crate::security_step::ROWS {
+        for (sec, _) in crate::security_step::ROWS {
             let key = if *sec == "panic" {
                 "executors"
             } else {

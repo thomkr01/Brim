@@ -1598,7 +1598,9 @@ async fn setup_fix(
             let held = crate::sections::catch_lock(st, guild).await?;
             let made = crate::sections::make_catch(st, guild, &mut config).await;
             let version = match made {
-                Ok(()) => save_fix(st, s, guild, cur, &config, "made the golden channel again").await,
+                Ok(()) => {
+                    save_fix(st, s, guild, cur, &config, "made the golden channel again").await
+                }
                 Err(e) => Err(e),
             };
             held.done().await;
@@ -3309,10 +3311,14 @@ mod tests {
         let c = run(st.clone()).await;
         assert_eq!(c["lockdown"]["main_roles"], json!(["40"]));
         assert_eq!(c["verification"]["roles"], json!(["40"]));
-        // A taken-over Member role without a colour gets the green; one with a colour keeps it.
-        assert_eq!(
-            seen.lock().unwrap()[&format!("/guilds/{g}/roles/40")]["color"],
-            0x2ECC71
+        // A taken-over Member role is the server's own: it keeps its look (question 10).
+        assert!(
+            !seen
+                .lock()
+                .unwrap()
+                .contains_key(&format!("/guilds/{g}/roles/40")),
+            "{:?}",
+            seen.lock().unwrap()
         );
         let coloured = json!([
             {"id": g.to_string(), "permissions": "0", "position": 0},

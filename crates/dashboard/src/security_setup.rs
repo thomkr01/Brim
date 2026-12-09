@@ -442,18 +442,18 @@ mod tests {
     /// Ban is stricter than the recommended Kick, so it is no difference (question 9).
     #[test]
     fn an_old_join_gate_filter_keeps_its_action() {
-        let mut c = json!({"joingate": {"suspicious": "Ban"}});
-        assert_eq!(current(&c, "joingate.suspicious.enabled"), json!(true));
+        let mut c = json!({"joingate": {"spammer": "Ban"}});
+        assert_eq!(current(&c, "joingate.spammer.enabled"), json!(true));
         let l = lines(&changes(&c));
-        assert!(!l.iter().any(|x| x.contains("Suspicious account")), "{l:?}");
+        assert!(!l.iter().any(|x| x.contains("Suspected spammer")), "{l:?}");
         apply(&mut c, Level::Owner, None, &[]).unwrap();
-        assert_eq!(c["joingate"]["suspicious"], json!("Ban"));
-        let mut t = json!({"joingate": {"suspicious": "Timeout"}});
+        assert_eq!(c["joingate"]["spammer"], json!("Ban"));
+        let mut t = json!({"joingate": {"spammer": "Timeout"}});
         assert!(lines(&changes(&t))
             .iter()
             .any(|x| x.contains("Timeout to Kick")));
         apply(&mut t, Level::Owner, None, &[]).unwrap();
-        assert_eq!(t["joingate"]["suspicious"]["action"], json!("Kick"));
+        assert_eq!(t["joingate"]["spammer"]["action"], json!("Kick"));
         // Only the section's own switch brings its module on.
         let mut m = json!({"modules": {"server_joins": false}, "joingate": {"enabled": true}});
         apply(&mut m, Level::Owner, None, &[]).unwrap();

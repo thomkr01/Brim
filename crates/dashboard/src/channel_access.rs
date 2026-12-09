@@ -23,7 +23,7 @@ pub(crate) use brim_core::push::access::{
 const MENTION_EVERYONE: u64 = 1 << 17;
 /// Add Reactions and Embed Links: what nobody gets in the golden channel. Attach Files stays
 /// allowed: a spam bot that posts only a picture must be able to write there to be caught.
-const CATCH_DENY: u64 = 16448;
+pub(crate) const CATCH_DENY: u64 = 16448;
 /// Attach Files.
 pub(crate) const ATTACH: u64 = 1 << 15;
 /// What the main roles may do in the golden channel: whoever writes there is caught.
@@ -33,7 +33,7 @@ const THREADS: u64 = (1 << 35) | (1 << 36) | (1 << 38);
 /// View Channel, Send Messages, Embed Links: what the bot needs to post.
 const BOT: u64 = 19456;
 /// The bot in the golden channel: [`BOT`] plus Manage Messages and Read Message History.
-const BOT_CATCH: u64 = 93184;
+pub(crate) const BOT_CATCH: u64 = 93184;
 
 /// The category for updates and announcements; members read it, staff write.
 pub(crate) const INFORMATION: &str = "Information";
@@ -1353,7 +1353,10 @@ mod tests {
         let api = format!("http://{}", l.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(l, app).await });
         let st = AppState {
-            db: sqlx::PgPool::connect_lazy(&brim_core::db::test_url().unwrap()).unwrap(),
+            // Migrated: `sort_loose` reads the channels Brim made for itself.
+            db: brim_core::db::connect(&brim_core::db::test_url().unwrap())
+                .await
+                .unwrap(),
             discord: crate::discord::Discord {
                 http: reqwest::Client::builder().no_proxy().build().unwrap(),
                 client_id: "9".into(),

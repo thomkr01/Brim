@@ -849,6 +849,28 @@ mod tests {
     use axum::response::IntoResponse;
     use serde_json::json;
 
+    /// Channel, role and server writes are noted; message posts and pins are not.
+    #[test]
+    fn a_recording_notes_setup_writes_only() {
+        let mut t = Touched::default();
+        t.note("/channels/5/permissions/9", None);
+        t.note("/channels/6", None);
+        t.note("/channels/7/messages", None);
+        t.note("/channels/7/messages/pins/3", None);
+        t.note("/guilds/1/channels", Some(&json!([{"id": "8"}, {"id": 4}])));
+        t.note("/guilds/1/roles", Some(&json!([{"id": "21"}])));
+        t.note("/guilds/1/roles/22", None);
+        t.note("/guilds/1/members/2/roles/23", None);
+        t.note("/guilds/1", None);
+        t.made("/guilds/1/channels", &json!({"id": "30"}));
+        t.made("/guilds/1/roles", &json!({"id": "31"}));
+        t.made("/channels/7/messages", &json!({"id": "32"}));
+        assert_eq!(t.channels.into_iter().collect::<Vec<_>>(), [4, 5, 6, 8, 30]);
+        assert_eq!(t.roles.into_iter().collect::<Vec<_>>(), [21, 22, 31]);
+        assert!(t.settings);
+        assert_eq!((t.made_channels, t.made_roles), (vec![30], vec![31]));
+    }
+
     #[test]
     fn a_person_may_add_the_bot_with_manage_server_administrator_or_ownership() {
         let g = |owner: bool, p: &str| Guild {

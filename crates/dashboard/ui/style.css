@@ -1006,7 +1006,7 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 
 .sec-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .sec-row .sec-text { flex: 1; }
-.sec-row .sw, .sec-row button { flex: none; }
+.sec-row .sw, .sec-row button, .sec-row .btn { flex: none; }
 
 /* Forms: the editor's two columns (questions left, preview right), a question row and the previews. */
 .fsplit { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:var(--space-16); align-items:start; } .fside, .fview { min-width:0; }

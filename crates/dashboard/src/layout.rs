@@ -513,7 +513,11 @@ async fn try_record_own(
     }
     let (_, config) = store::current(&st.db, guild).await?;
     let l = ops::live(st, guild, &config).await?;
-    let ids = saved.channels.iter().map(|c| c.id).chain(l.image.channels.iter().map(|c| c.id));
+    let ids = saved
+        .channels
+        .iter()
+        .map(|c| c.id)
+        .chain(l.image.channels.iter().map(|c| c.id));
     let temp = temp_channels(&st.db, guild, ids).await?;
     let live = without(image_of(&l), &temp.open);
     let image = take_in(&saved, &live, t);
@@ -524,10 +528,33 @@ async fn try_record_own(
         safety_with(&l, image.settings.as_ref()),
         safety_with(&l, saved.settings.as_ref()),
     );
-    let new = blocking(&st.db, guild, &config, &l, &after, l.bot_pos, &image.roles, &image.channels).await?;
-    let old = blocking(&st.db, guild, &config, &l, &before, l.bot_pos, &saved.roles, &saved.channels).await?;
+    let new = blocking(
+        &st.db,
+        guild,
+        &config,
+        &l,
+        &after,
+        l.bot_pos,
+        &image.roles,
+        &image.channels,
+    )
+    .await?;
+    let old = blocking(
+        &st.db,
+        guild,
+        &config,
+        &l,
+        &before,
+        l.bot_pos,
+        &saved.roles,
+        &saved.channels,
+    )
+    .await?;
     if new.iter().any(|c| !old.iter().any(|o| o.id == c.id)) {
-        tracing::info!(guild, "layout: {note} not taken in, it has a serious problem");
+        tracing::info!(
+            guild,
+            "layout: {note} not taken in, it has a serious problem"
+        );
         return Ok(());
     }
     record(&st.db, guild, &image, "brim setup", user, note, version).await?;
@@ -539,9 +566,19 @@ async fn try_record_own(
 fn take_in(saved: &Image, live: &Image, t: &crate::discord::Touched) -> Image {
     let mut out = saved.clone();
     out.channels.retain(|c| !t.channels.contains(&c.id));
-    out.channels.extend(live.channels.iter().filter(|c| t.channels.contains(&c.id)).cloned());
+    out.channels.extend(
+        live.channels
+            .iter()
+            .filter(|c| t.channels.contains(&c.id))
+            .cloned(),
+    );
     out.roles.retain(|r| !t.roles.contains(&r.id));
-    out.roles.extend(live.roles.iter().filter(|r| t.roles.contains(&r.id)).cloned());
+    out.roles.extend(
+        live.roles
+            .iter()
+            .filter(|r| t.roles.contains(&r.id))
+            .cloned(),
+    );
     if t.settings {
         out.settings = live.settings.clone();
     }
@@ -661,6 +698,34 @@ mod tests {
     use brim_antinuke::OverwriteImg;
     use brim_antinuke::Settings;
     use brim_core::push::channels::{Ctx, Draft};
+
+    /// Brim's own setup comes in; a change made in Discord on another channel stays a difference.
+    #[test]
+    fn a_setup_takes_in_only_what_it_wrote() {
+        let saved = server();
+        let mut live = saved.clone();
+        live.channels.push(ch(900, "golden-channel", 0, None, 9));
+        live.channels.push(ch(901, "made-by-hand", 0, None, 10));
+        live.roles.push(role(950, "Quarantine", 4));
+        let mut t = crate::discord::Touched::default();
+        t.channels.insert(900);
+        t.roles.insert(950);
+        let image = take_in(&saved, &live, &t);
+        let names: Vec<(String, String)> = changes(&image, &live);
+        assert!(
+            !names
+                .iter()
+                .any(|(n, _)| n == "golden-channel" || n == "Quarantine"),
+            "{names:?}"
+        );
+        assert!(names.iter().any(|(n, _)| n == "made-by-hand"), "{names:?}");
+        // A channel the setup removed leaves the layout too.
+        let mut t = crate::discord::Touched::default();
+        t.channels.insert(saved.channels[0].id);
+        let mut gone = saved.clone();
+        gone.channels.remove(0);
+        assert_eq!(take_in(&saved, &gone, &t).channels, gone.channels);
+    }
 
     fn role(id: u64, name: &str, position: i64) -> RoleImg {
         RoleImg {

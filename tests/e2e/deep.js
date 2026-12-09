@@ -111,7 +111,7 @@ async function matrix(browser) {
     ['POST', `${g}/panic/start`, () => ({}), 'admin', true],
     ['POST', `${g}/panic/end`, () => ({}), 'admin', true],
     ['POST', `${g}/score/fix`, () => ({ setting: 'none' }), 'admin', true],
-    ['POST', `${g}/wizard/done`, () => ({}), 'admin', false],
+    ['POST', `${g}/wizard/done`, () => ({}), 'editor', false],
     ['POST', `${g}/revert`, () => ({ ids: [] }), 'admin', true],
     ['POST', `${g}/rescue/regenerate`, () => ({}), 'discord', true],
     // Raider List: matches for trusted admins up; a report needs an owner after 2FA (the mock's 7
@@ -537,7 +537,10 @@ async function extras(browser) {
       await as.click();
       // It warns first that it creates channels (Cancel or Create Channels).
       await page.locator('.modal button', { hasText: 'Create Channels' }).click();
-      await page.waitForFunction(() => !document.querySelector('main .working') && !!document.querySelector('.toast'), null, { timeout: 20000 }).catch(() => {});
+      // Channels outside a category: it asks before it moves them (owner decision 2026-12-09, question 10).
+      await page.locator('.modal button', { hasText: 'Leave them' }).click({ timeout: 3000 }).catch(() => {});
+      // It runs in the background; the page reads its steps and shows the end once.
+      await page.waitForFunction(() => !document.querySelector('main .working') && !!document.querySelector('.toast'), null, { timeout: 30000 }).catch(() => {});
       const toast = await page.locator('.toast').innerText().catch(() => '');
       const bad = await page.locator('.toast.bad').count();
       await page.screenshot({ path: `${out}/auto_setup.png` });

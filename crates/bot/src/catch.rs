@@ -317,7 +317,11 @@ pub async fn post_notice(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     if !said.text.is_empty() {
         post = post.content(&said.text);
     }
-    let m = post.allowed_mentions(Some(&Default::default())).await?.model().await?;
+    let m = post
+        .allowed_mentions(Some(&Default::default()))
+        .await?
+        .model()
+        .await?;
     app.http.create_pin(ch, m.id).await?;
     Ok(())
 }

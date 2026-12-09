@@ -428,13 +428,23 @@ fn hide_people(level: Level, config: &mut Value) {
     }
 }
 
+/// The level each section's change needs (the one bar table), so a page can grey what the user
+/// cannot save and say why. Only a hint: every save is checked again.
+fn bars() -> Value {
+    let all = access::SECTIONS.iter().map(|sec| {
+        let (level, step_up) = access::write_bar(sec);
+        (sec.to_string(), json!({"level": level, "step_up": step_up}))
+    });
+    Value::Object(all.collect())
+}
+
 pub async fn get_config(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     let level = require(&st, &s, guild, Level::Viewer, false).await?;
     let (version, mut config) = store::current(&st.db, guild).await?;
     config["permits"] = store::read_permits(&mut *st.db.acquire().await?, guild).await?;
     hide_people(level, &mut config);
     Ok(Json(
-        json!({"version": version, "config": config, "level": level, "sensitive": access::SENSITIVE, "unread": unread_sections(&config)}),
+        json!({"version": version, "config": config, "level": level, "sensitive": access::SENSITIVE, "unread": unread_sections(&config), "bars": bars()}),
     ))
 }
 
@@ -910,7 +920,14 @@ pub async fn put_section(
     .await;
     held.done().await;
     let version = saved?;
-    crate::layout::record_own(&st, guild, s.user_id, &format!("{section} channels"), &touched).await;
+    crate::layout::record_own(
+        &st,
+        guild,
+        s.user_id,
+        &format!("{section} channels"),
+        &touched,
+    )
+    .await;
     log_by(
         &st,
         &s,
