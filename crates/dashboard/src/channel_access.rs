@@ -493,8 +493,9 @@ pub(crate) async fn loose_in(
 }
 
 /// The channels outside a category that `sort_loose` moves: not the verification, golden or ticket
-/// log channel (each has its own place), and never a channel Brim made for itself (a lock's
-/// channel, a form's channel, an open ticket or a temporary voice channel).
+/// log channel (each has its own place), never a channel Brim made for itself (a lock's
+/// channel, a form's channel, an open ticket or a temporary voice channel), and never a channel
+/// that Channel Setup places outside a category on purpose ([`kept_loose`]).
 async fn loose_of<'a>(
     st: &AppState,
     guild: i64,
@@ -508,11 +509,35 @@ async fn loose_of<'a>(
         id_of(&config["tickets"]["log_channel"]),
     ];
     let own = crate::layout::own_channels(&st.db, guild).await?;
+    let saved = brim_core::push::layout::base(&st.db, guild).await?;
+    let (draft, _) = crate::channels::load(st, guild).await?;
+    let kept = kept_loose(saved.as_ref().map(|(_, img)| img), &draft);
     Ok(chans
         .iter()
         .filter(|c| c.parent.is_none() && c.kind != CATEGORY)
-        .filter(|c| !stay.contains(&Some(c.id)) && !own.contains(&c.id))
+        .filter(|c| !stay.contains(&Some(c.id)) && !own.contains(&c.id) && !kept.contains(&c.id))
         .collect())
+}
+
+/// The channels that Channel Setup places outside a category on purpose: the waiting draft sets
+/// no category for them, or, when the draft does not move them, the saved layout has them
+/// outside a category. A draft that puts a channel into a category wins over the saved layout.
+fn kept_loose(
+    saved: Option<&brim_antinuke::Image>,
+    draft: &brim_core::push::channels::Draft,
+) -> std::collections::HashSet<u64> {
+    let moved = |id: u64| draft.items.get(&id.to_string()).and_then(|i| i.parent.as_ref());
+    let from_saved = saved
+        .into_iter()
+        .flat_map(|img| &img.channels)
+        .filter(|c| c.parent.is_none() && c.kind != CATEGORY && moved(c.id).is_none())
+        .map(|c| c.id);
+    let from_draft = draft
+        .items
+        .iter()
+        .filter(|(_, i)| matches!(i.parent, Some(None)))
+        .filter_map(|(k, _)| k.parse().ok());
+    from_saved.chain(from_draft).collect()
 }
 
 /// The changes that make an Information channel verified-only and read-only: the main roles
@@ -1022,6 +1047,32 @@ mod tests {
             nsfw: false,
             overwrites: ows,
         }
+    }
+
+    #[test]
+    fn channel_setup_keeps_channels_outside_a_category_on_purpose() {
+        use brim_core::push::channels::{Draft, Item};
+        let saved = brim_antinuke::Image {
+            channels: vec![
+                chan(1, 0, None, "rules", vec![]),
+                chan(2, 0, None, "moved-by-draft", vec![]),
+                chan(3, 0, Some(9), "chat", vec![]),
+                chan(9, CATEGORY, None, "Text Channels", vec![]),
+            ],
+            ..Default::default()
+        };
+        let item = |parent: Option<&str>| Item {
+            parent: Some(parent.map(String::from)),
+            ..serde_json::from_value(json!({})).unwrap()
+        };
+        let mut draft = Draft::default();
+        draft.items.insert("2".into(), item(Some("9")));
+        draft.items.insert("4".into(), item(None));
+        draft.items.insert("new-1".into(), item(None));
+        let kept = kept_loose(Some(&saved), &draft);
+        // 1: saved outside a category. 4: the draft takes it out. 2: the draft moves it into one.
+        assert_eq!(kept, [1, 4].into_iter().collect());
+        assert_eq!(kept_loose(None, &Draft::default()), Default::default());
     }
 
     #[test]

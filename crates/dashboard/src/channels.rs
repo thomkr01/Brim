@@ -93,7 +93,7 @@ async fn world_of(
 }
 
 /// The stored draft and its version (`updated_at`, empty without a row).
-async fn load(st: &AppState, guild: i64) -> Result<(Draft, String), ApiError> {
+pub(crate) async fn load(st: &AppState, guild: i64) -> Result<(Draft, String), ApiError> {
     let row: Option<(Value, String)> =
         sqlx::query_as("SELECT draft, updated_at::text FROM channel_drafts WHERE guild_id = $1")
             .bind(guild)
