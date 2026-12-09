@@ -457,7 +457,6 @@ const SENDS_WITH_BUTTONS: &[(&str, usize)] = &[
     ("dashboard/src/discord.rs", 1),
     ("dashboard/src/embeds.rs", 2),
     ("dashboard/src/msgdead.rs", 1),
-    ("dashboard/src/sections.rs", 1),
 ];
 
 #[test]
