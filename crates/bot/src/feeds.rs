@@ -306,13 +306,21 @@ async fn handle(app: &App, r: &Row, f: &feed::Feed) -> Result<(), Fail> {
             .map_err(db)?;
     let new: Vec<&Item> = f.items.iter().filter(|i| !known.contains(&i.id)).collect();
     let skipped = new.len().saturating_sub(MAX_POSTS);
-    // Oldest of the newest three first, so the channel reads in order. Each posted item is
-    // remembered at once: a failed post later in the list does not post the earlier ones again.
+    // Oldest of the newest three first, so the channel reads in order. Each item is remembered
+    // before its post, so a restart in between cannot post it twice; a failed post forgets it
+    // again, and the next check tries it.
     for item in new.iter().take(MAX_POSTS).rev() {
-        post(app, r, &Piece::item(r, item), Some(&item.id)).await?;
-        remember(app, r.id, std::slice::from_ref(&item.id))
-            .await
-            .map_err(db)?;
+        let one = std::slice::from_ref(&item.id);
+        remember(app, r.id, one).await.map_err(db)?;
+        if let Err(e) = post(app, r, &Piece::item(r, item), Some(&item.id)).await {
+            sqlx::query("delete from feed_seen where feed_id = $1 and item = $2")
+                .bind(r.id)
+                .bind(&item.id)
+                .execute(&app.pool)
+                .await
+                .map_err(db)?;
+            return Err(e);
+        }
     }
     if skipped > 0 {
         let rest: Vec<String> = new.iter().skip(MAX_POSTS).map(|i| i.id.clone()).collect();
@@ -932,6 +940,11 @@ async fn events_round(app: &App, prune: bool, wait: &mut HashMap<i64, Instant>) 
             held.push(r.id);
             continue;
         }
+        // Marked done before the post, so a restart in between cannot post it twice.
+        sqlx::query("update feed_events set done = true where id = $1")
+            .bind(q.event_id)
+            .execute(&app.pool)
+            .await?;
         let res = if q.event == "ping" {
             let log = Log::new("Feed Connected", GREEN)
                 .line("Feed", &feed_label(r))
@@ -949,13 +962,11 @@ async fn events_round(app: &App, prune: bool, wait: &mut HashMap<i64, Instant>) 
             post(app, r, &Piece::event(&q.event, &q.vars), None).await
         };
         // Posted, blocked, or refused for good: the event is done. Failed for now: tried again.
-        let finished = !matches!(res, Err(Fail::Check(_)));
-        if finished {
-            sqlx::query("update feed_events set done = true where id = $1")
+        if matches!(res, Err(Fail::Check(_))) {
+            sqlx::query("update feed_events set done = false where id = $1")
                 .bind(q.event_id)
                 .execute(&app.pool)
                 .await?;
-        } else {
             wait.insert(r.id, Instant::now());
         }
         // After a failure the feed's later events wait (in order; a stopped feed is not
