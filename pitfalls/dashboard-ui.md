@@ -76,3 +76,5 @@ In a Leptos `view!`, `disabled=ii == 0 aria-label=...` is mis-parsed and the pag
 
 **The Update page showed a shell command for the owner to paste into the server.**
 A hijacked dashboard (or one changed in transit) could swap the command for a harmful one, and the owner would run it with full rights on the server. *Avoid:* the dashboard shows no command to run, in a page, a toast, an API error or a log line. It says what is wrong and names the section of DEPLOY.md in the Brim repository on GitHub, in plain text with no link (a link can be swapped too). The commands live only in DEPLOY.md.
+
+- **An empty number field showed "Must be between ..." in red.** `range_error` read an empty field as 0. Empty means off or the default, so the note was wrong (seen on the permit Limits tab). *Avoid:* the range note shows only when the field holds a number.

@@ -110,3 +110,9 @@ The security-score fixes (`ops::backup`) and the Channel Setup push inserted a b
 **A backup load could fail on category names that were swapped after the backup.** The load freed a clashing name by renaming it to "name (id)". That name could already exist (staff can type "B (5)"), and the unique check runs row by row, so the whole load stopped. *Avoid:* free every name first with a value the dashboard can never make (a leading space: names are trimmed), then set the names from the backup. Fixed in `crates/bot/src/msgbackup.rs`; test `swapped_category_names_still_load`.
 
 - **A backup from before off gave the old Staff role its channel access back.** The role was no longer a level role, so nothing guarded it, and anyone with Manage Roles could hand that access out. *Avoid:* off, "Make it again" and a relink record the role and the time in `former_staff_roles`; every read of a backup image for a restore (`backup::latest`, `load`, `recreate`, the protected-channel copy) drops its overwrites from images taken before that time (`backup::Former`), while it is no level or permit role. Access given after off stays. A new read of backup images must go through `Former` too.
+
+**A revert of an old unban lifted a newer ban.**
+`revert_actor` and the Revert Center undid every Unban row of an actor, also one whose case was no longer the current case for the member. The member was let back in after a later, correct ban. *Avoid:* an unban is undone only through `cases::lift_current`, which checks that the case is still the current one.
+
+**A permit gave a role back while a quarantine started.**
+`guard_permit_removal` checked the quarantine once, before the give. A quarantine that started during the Discord call got the role back. *Avoid:* check the quarantine again after each give and take the role back when one started.

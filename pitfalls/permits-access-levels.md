@@ -110,3 +110,18 @@ The dashboard refused a menu role that a channel overwrite gives Manage Channel,
 
 ## Permit sync paged every member after each save and at each start
 `permit_sync::sync` listed all members (100 requests for 100,000) to find who holds a permit role without being listed. *Avoid:* `lean` looks up only the named ids (listed, level members, `permit_strip` ids that a delete trigger fills when a list loses someone), compares each permit role's holder count (`role_member_counts`) with the holders found, then reads the audit log since `permit_audit_seen`, then pages the members only up to the last missing holder, skipping those already looked up. `walk` stays for a server never paged, a server where paging is cheaper, and the one-time move to user ids. Never repeat work that is checked: a failure inside `lean` fails the job to retry, it does not start `walk`. The count is the safety net: a missed audit entry never hides a holder, it only costs paging.
+
+**An Editor could turn a protection off, and each writer had its own bar.**
+The bar of a settings save came from the section name only, so an Editor could switch off or weaken Auto Mod, Join Gate, Join Raid, Verification, Lockdown and Logging, and delete every Discord AutoMod rule. Import, rollback, the bot's settings panel and the Overview Fix each had their own copy of the rule, and the copies did not agree (main roles were Owner on one path and Trusted Admin on another). *Avoid:* every writer asks `brim_core::bars` (`change`, `config`), the one table. A protection change that is not only a switch going on needs Trusted Admin with 2FA. A new writer of config calls `bars::config` with the before and after values; it never keeps a list of its own.
+
+**A Trusted Admin in quarantine kept the Trusted Admin level.**
+`level_of` and `permits::resolve` read the TA table and nothing else. *Avoid:* a TA with an open quarantine row has no TA level, on the dashboard and in the bot. EO and the server owner are not changed by this.
+
+**A permit limit could be 0 or half set.**
+The permit save stored any `limits` value. A 0 limit quarantined the member at the first use, and a value with only `per_min` did not parse in the bot (`Limit` needs both). *Avoid:* `permits::clean_limits` checks both numbers in `PERMIT_MINUTE` and `PERMIT_HOUR`, the hour not below the minute; an empty pair is dropped.
+
+**A message save could drop the actions another person set.**
+The message route checked the level for pings and webhooks from the request body only. An Editor could save a stored message without its rules, sticky or answer links, and remove what a Trusted Admin set. *Avoid:* `embeds::may_change` reads the stored row once (FOR UPDATE) and asks for the bar of what the row holds, on save, delete, edit sent and delete sent.
+
+**An old settings button still worked after the permit was gone.**
+Buttons on a bot settings panel ran with the level of the person who pressed them, but did not check the command permit again, and had no age limit. *Avoid:* a panel button checks the permit again at each press and is refused after `settings::BUTTON_SECS`. Confirm buttons of other commands also refuse an expired panel.
