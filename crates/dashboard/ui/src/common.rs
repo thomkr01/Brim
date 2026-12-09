@@ -1519,6 +1519,12 @@ pub fn AddButton(label: &'static str, #[prop(optional)] class: &'static str) -> 
     view! { <button class=format!("add {class}")><span class="plus" aria-hidden="true">"+"</span>{label}</button> }
 }
 
+/// The one "back to the list" button of a screen inside a page (a crumb cannot name it: it has no address).
+#[component]
+pub fn Back(label: &'static str, #[prop(into)] on_back: Callback<()>) -> impl IntoView {
+    view! { <button class="ghost back" on:click=move |_| on_back.run(())>{crate::icons::icon("arrow_left")}{label}</button> }
+}
+
 /// The row that opens and closes a group (Default messages areas, saved message categories): a card row with
 /// an optional icon and line, the count and the arrow. Other attributes (`on:keydown`, `attr:...`) go to the button.
 #[component]

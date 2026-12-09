@@ -72,7 +72,7 @@ pub(crate) fn Roles(
     view! { <div class="row"><label>{label}</label><div class="pick">
         {move || get().into_iter().map(|id| {
             let name = items(&dc.get(), "roles").into_iter().find(|(i, _)| *i == id).map_or_else(|| id.clone(), |(_, l)| l);
-            view! { <span class="chip">{name}" "<button class="link" aria-label=format!("remove from {label}") on:click=move |_| { let mut l = get(); l.retain(|x| *x != id); set(l) }>"×"</button></span> }
+            view! { <span class="chip">{name}" "<button class="link" aria-label=format!("remove from {label}") on:click=move |_| { let mut l = get(); l.retain(|x| *x != id); set(l) }>{crate::icons::icon("close")}</button></span> }
         }).collect_view()}
         <ListPick items=Signal::derive(move || { let on = get(); items(&dc.get(), "roles").into_iter().filter(|(i, l)| !on.contains(i) && !(path == "extras" && l == "@everyone")).collect() })
             get=Signal::derive(String::new) none="" label=label disabled=Signal::derive(move || max > 0 && get().len() >= max)
@@ -703,7 +703,7 @@ fn Extra(dc: RwSignal<Value>, d: RwSignal<Value>, max: i64) -> impl IntoView {
         <div class="row"><label>"Extra entries"</label><div class="pick">
             {move || rows().into_iter().enumerate().map(|(i, e)| {
                 let name = items(&dc.get(), "roles").into_iter().find(|(id, _)| *id == s(&e["role"])).map_or_else(|| s(&e["role"]), |(_, l)| l);
-                view! { <span class="chip">{format!("{name}: {} entries", e["entries"])}" "<button class="link" aria-label="remove extra entries" on:click=move |_| d.update(|v| { if let Some(a) = v["req"]["extra"].as_array_mut() { a.remove(i); } })>"×"</button></span> }
+                view! { <span class="chip">{format!("{name}: {} entries", e["entries"])}" "<button class="link" aria-label="remove extra entries" on:click=move |_| d.update(|v| { if let Some(a) = v["req"]["extra"].as_array_mut() { a.remove(i); } })>{crate::icons::icon("close")}</button></span> }
             }).collect_view()}
         </div></div>
         <div class="row">

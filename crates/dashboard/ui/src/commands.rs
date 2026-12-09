@@ -521,7 +521,7 @@ pub fn Commands() -> impl IntoView {
                     <span class="muted fullrow">{format!("Extra words for the prefix form on this server, like {pfx}hammer. Lower-case letters, digits, - and _.")}</span>
                     {move || strs(&get("aliases")).into_iter().map(|a| {
                         let a2 = a.clone();
-                        view! { <span class="chip">{a.clone()}" "<button class="link" aria-label=format!("remove alias {a}") on:click=move |_| { let mut l = strs(&get("aliases")); l.retain(|x| *x != a2); set("aliases", json!(l)) }>"×"</button></span> }
+                        view! { <span class="chip">{a.clone()}" "<button class="link" aria-label=format!("remove alias {a}") on:click=move |_| { let mut l = strs(&get("aliases")); l.retain(|x| *x != a2); set("aliases", json!(l)) }>{crate::icons::icon("close")}</button></span> }
                     }).collect_view()}
                     <input aria-label="new alias" placeholder="New alias" maxlength="32" prop:value=move || alias.get() on:input=move |e| alias.set(event_target_value(&e)) on:keydown=move |e| if crate::common::is_enter(&e) { e.prevent_default(); add_alias() } />
                     <AddButton label="Add alias" attr:disabled=move || !room(count.get(), "command_aliases") on:click=move |_| add_alias() />

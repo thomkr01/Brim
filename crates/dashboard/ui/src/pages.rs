@@ -1398,7 +1398,7 @@ pub fn NukeCoverage(guild: String) -> impl IntoView {
             let (cls, state, sub) = match r["state"].as_str() {
                 Some("on") => ("chip green", "On", ""),
                 Some("opt_in") => ("chip orange", "Opt-in", "not set up"),
-                _ => ("chip bad", "Off", ""),
+                _ => ("chip", "Off", ""),
             };
             let limit = match (r["per_minute"].as_u64(), r["per_hour"].as_u64()) {
                 (Some(m), Some(h)) => format!("{m}/min, {h}/hour"),
@@ -1527,7 +1527,7 @@ pub fn LostControl() -> impl IntoView {
         );
     };
     view! {
-        <button class="link err" class:on=open aria-expanded=move || open.get().to_string() on:click=move |_| open.update(|o| *o = !*o)>"Lost control over Brim in a server?"</button>
+        <button class="link" class:on=open aria-expanded=move || open.get().to_string() on:click=move |_| open.update(|o| *o = !*o)>"Lost control over Brim in a server?"</button>
         <Show when=move || open.get()>
             <div class="card">
                 <h2>"Rescue process"</h2>

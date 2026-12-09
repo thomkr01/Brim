@@ -160,7 +160,7 @@ pub fn Panels(
                 .map_or(25, |p| p["buttons"].as_u64().unwrap_or(25))
         }) as usize;
         Some(view! {
-            <div class="row"><button class="ghost" on:click=move |_| editing.set(None)>"← Panels"</button></div>
+            <div class="row"><crate::common::Back label="Panels" on_back=move |_| editing.set(None) /></div>
             <div class="card">
                 <h2>{if id.is_some() { "Edit panel" } else { "New panel" }}</h2>
                 <p class="muted small hint">"One button for each form. Members press it to answer in a pop-up."</p>

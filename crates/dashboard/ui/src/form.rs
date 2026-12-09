@@ -480,7 +480,7 @@ pub fn UserPick(get: Signal<Value>, set: Callback<Value>) -> impl IntoView {
     view! { <div class="pick">
         {move || strs(&get.get()).into_iter().map(|id| {
             let label = names.with(|n| n.get(&id).cloned()).unwrap_or_else(|| id.clone());
-            view! { <span class="chip">{label}" "<button class="link" aria-label="remove" on:click=move |_| { let mut cur = strs(&get.get_untracked()); cur.retain(|x| *x != id); set.run(json!(cur)) }>"×"</button></span> }
+            view! { <span class="chip">{label}" "<button class="link" aria-label="remove" on:click=move |_| { let mut cur = strs(&get.get_untracked()); cur.retain(|x| *x != id); set.run(json!(cur)) }>{crate::icons::icon("close")}</button></span> }
         }).collect_view()}
         <input placeholder="Search a member or paste an ID" aria-label="search a member or paste an ID" prop:value=query on:input=move |e| query.set(event_target_value(&e)) on:change=move |e| search(event_target_value(&e)) />
         {move || found.get().into_iter().map(|(id, name)| view! { <button class="ghost" on:click=move |_| add(id.clone())>{name}</button> }).collect_view()}
@@ -792,7 +792,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
                 </div>
                 {move || (0..count()).map(|i| view! { <div class="row">
                     <input prop:value=move || get()[i]["label"].as_str().unwrap_or("").to_string() on:change=move |e| upd(i, "label", json!(event_target_value(&e))) />
-                    <Show when=move || get()[i]["required"].as_bool().unwrap_or(true)><b class="err">"*"</b></Show>
+                    <Show when=move || get()[i]["required"].as_bool().unwrap_or(true)><b>"*"</b></Show>
                     {move || { let (label, color) = field_type(&get()[i]); view! { <span class=format!("chip {color}")>{label}</span> } }}
                     <Show when=move || get()[i]["label"] == "Appeal Message"><span class="chip">"default"</span></Show>
                     <label><input type="checkbox" prop:checked=move || get()[i]["long"].as_bool().unwrap_or(false) on:change=move |e| upd(i, "long", json!(event_target_checked(&e))) /> "long"</label>
@@ -1004,7 +1004,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
             view! { <div class="pick">
                 {move || strs(&get()).into_iter().map(|id| {
                     let label = items(&dc.get(), &key.get_value()).into_iter().find(|(i, _)| *i == id).map_or_else(|| id.clone(), |(_, l)| l);
-                    view! { <span class="chip">{label}" "<button class="link" aria-label="remove" on:click=move |_| { let mut cur = strs(&get()); cur.retain(|x| *x != id); set(json!(cur)) }>"×"</button></span> }
+                    view! { <span class="chip">{label}" "<button class="link" aria-label="remove" on:click=move |_| { let mut cur = strs(&get()); cur.retain(|x| *x != id); set(json!(cur)) }>{crate::icons::icon("close")}</button></span> }
                 }).collect_view()}
                 <ListPick items=Signal::derive(move || { let on = strs(&get()); items(&dc.get(), &key.get_value()).into_iter().filter(|(i, _)| !on.contains(i)).collect() })
                     get=Signal::derive(String::new) none="" label=label
@@ -1569,7 +1569,7 @@ pub fn Section(
                         let mut fs = fs.into_iter();
                         let first = fs.next().map(field);
                         view! { {first}<div class="atit" class:off=off><i>"While you are at it:"</i>{fs.map(field).collect_view()}</div>
-                            <Show when=move || off.get()><span class="chip bad dot">"Not used while this is off"</span></Show> }.into_any()
+                            <Show when=move || off.get()><span class="chip dot">"Not used while this is off"</span></Show> }.into_any()
                     } else { fs.into_iter().map(field).collect_view().into_any() };
                     let dirty = move || val.get() != orig.get();
                     view! { <div class="enter">

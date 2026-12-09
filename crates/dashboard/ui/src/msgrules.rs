@@ -269,7 +269,7 @@ pub(crate) fn line_view(
                     _ => time_box().into_any(),
                 }}
                 <button class="ghost" aria-label="remove this time" disabled=move || locked.get() || rule.with(|r| r["spec"]["lines"].as_array().map_or(0, Vec::len) <= 1)
-                    on:click=move |_| rule.update(|r| { if let Some(a) = r["spec"]["lines"].as_array_mut() { if i < a.len() { a.remove(i); } } })>"✕"</button>
+                    on:click=move |_| rule.update(|r| { if let Some(a) = r["spec"]["lines"].as_array_mut() { if i < a.len() { a.remove(i); } } })>{crate::icons::icon("close")}</button>
             </div>
             {move || (kind() == "monthly").then(|| month_calendar(rule, i, locked))}
             <p class="muted small nexts">{move || {
