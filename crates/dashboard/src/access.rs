@@ -31,7 +31,11 @@ pub fn write_bar(section: &str) -> (Level, bool) {
 
 /// Level and step-up changing `section` from `before` to `after` needs: turning a protection off
 /// or making it weaker is Trusted Admin with 2FA (`brim_core::bars::change`).
-pub fn change_bar(section: &str, before: &serde_json::Value, after: &serde_json::Value) -> (Level, bool) {
+pub fn change_bar(
+    section: &str,
+    before: &serde_json::Value,
+    after: &serde_json::Value,
+) -> (Level, bool) {
     level_of_bar(brim_core::bars::change(section, before, after))
 }
 

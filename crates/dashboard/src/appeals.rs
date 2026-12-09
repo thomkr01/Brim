@@ -862,7 +862,13 @@ async fn blacklist_purge(State(st): State<AppState>, s: Sess, Path(guild): Path<
         .await?
         .rows_affected();
     drop(c);
-    crate::lockdown::audit(&st, &s, guild, format!("removed all {n} members from the appeal blacklist")).await?;
+    crate::lockdown::audit(
+        &st,
+        &s,
+        guild,
+        format!("removed all {n} members from the appeal blacklist"),
+    )
+    .await?;
     Ok(Json(json!({"removed": n})))
 }
 

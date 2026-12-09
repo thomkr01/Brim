@@ -261,7 +261,11 @@ pub async fn owner_notice(app: &App, gid: Id<GuildMarker>, p: &serde_json::Value
     let log = brim_logging::overlay::security_log(
         "Anti Nuke",
         "log.anti_nuke.owner_notice",
-        &[("by", &by), ("alert", &s("alert")), ("action", &s("action"))],
+        &[
+            ("by", &by),
+            ("alert", &s("alert")),
+            ("action", &s("action")),
+        ],
     );
     alert(app, gid, log, true).await
 }

@@ -144,8 +144,7 @@ pub fn only_turns_on(before: &Value, after: &Value) -> bool {
     }
     match (before, after) {
         (Value::Null | Value::Bool(false), Value::Bool(true)) => true,
-        (Value::Object(_) | Value::Null, Value::Object(_))
-        | (Value::Object(_), Value::Null) => {
+        (Value::Object(_) | Value::Null, Value::Object(_)) | (Value::Object(_), Value::Null) => {
             let null = Value::Null;
             let keys = before
                 .as_object()
@@ -208,7 +207,11 @@ mod tests {
         assert_eq!(change("automod", &off, &on), Bar::EDITOR);
         // A new object that only holds a switch that is on.
         assert_eq!(
-            change("automod", &json!({}), &json!({"filters": {"x": {"enabled": true}}})),
+            change(
+                "automod",
+                &json!({}),
+                &json!({"filters": {"x": {"enabled": true}}})
+            ),
             Bar::EDITOR
         );
     }
@@ -233,7 +236,15 @@ mod tests {
 
     #[test]
     fn the_bar_table() {
-        for s in ["misc", "antinuke", "panic", "backups", "raider_list", "retention", "commands"] {
+        for s in [
+            "misc",
+            "antinuke",
+            "panic",
+            "backups",
+            "raider_list",
+            "retention",
+            "commands",
+        ] {
             assert_eq!(section(s), Bar::OWNER_2FA, "{s}");
         }
         for s in crate::sections::SENSITIVE {

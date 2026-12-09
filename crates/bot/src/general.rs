@@ -1604,7 +1604,9 @@ pub(crate) async fn answer(
         "raider" => text(&crate::raiders::command(app, gid, invoker, level, &words[1..]).await?),
         "tshoot" if arg == Some("lockdown") => {
             // It changes every role's View and Send: a fresh 2FA step-up too, as the dashboard Fix.
-            if allowed(level, "owner") && !crate::settings::fresh_2fa(app, invoker.get(), gid.get()).await? {
+            if allowed(level, "owner")
+                && !crate::settings::fresh_2fa(app, invoker.get(), gid.get()).await?
+            {
                 text(&crate::settings::needs_2fa_line(app, gid).await)
             } else if allowed(level, "owner") {
                 embed(tshoot_lockdown(app, gid, invoker).await?)

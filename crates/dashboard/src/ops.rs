@@ -2092,7 +2092,9 @@ async fn revert(
 ) -> Res {
     let level = require(&st, &s, guild, Level::Admin, true).await?;
     if b.ids.len() as i64 > REVERT_MAX {
-        return Err(ApiError::BadRequest(format!("Pick at most {REVERT_MAX} entries at once.")));
+        return Err(ApiError::BadRequest(format!(
+            "Pick at most {REVERT_MAX} entries at once."
+        )));
     }
     crate::sections::not_protecting(&st, guild).await?;
     // Newest first so later changes are undone before the ones they depend on.

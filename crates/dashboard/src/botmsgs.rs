@@ -346,7 +346,11 @@ async fn bot_wide_notice(st: &AppState, s: &Sess, key: &str) {
         "{} (<@{}>) changed the bot message “{name}” on the dashboard. It goes to members of every server. If this was not you, open Secure my account on the dashboard now.",
         s.username, s.user_id
     );
-    if let Err(e) = st.discord.dm(&st.db, None, s.user_id, "dm.security", &[("text", &text)]).await {
+    if let Err(e) = st
+        .discord
+        .dm(&st.db, None, s.user_id, "dm.security", &[("text", &text)])
+        .await
+    {
         tracing::warn!(?e, key, "bot-wide text notice not sent");
     }
 }

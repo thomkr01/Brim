@@ -1403,7 +1403,15 @@ async fn save(
         }
         None => stored_hook.clone().unwrap_or(Value::Null),
     };
-    may_change(&mut tx, guild, level, b.id, pings != "none", !webhook.is_null()).await?;
+    may_change(
+        &mut tx,
+        guild,
+        level,
+        b.id,
+        pings != "none",
+        !webhook.is_null(),
+    )
+    .await?;
     let q = match b.id {
         Some(id) => sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "update embeds set name = $3, message = $4, channel_id = $5, updated_by = $6, updated_at = now(),
@@ -2231,7 +2239,15 @@ async fn delete_sent(
         ));
     }
     // A copy of a message an Editor may not change is not theirs to delete either.
-    may_change(&mut *st.db.acquire().await?, guild, level, Some(id), false, false).await?;
+    may_change(
+        &mut *st.db.acquire().await?,
+        guild,
+        level,
+        Some(id),
+        false,
+        false,
+    )
+    .await?;
     let done = match posted {
         None => "It was already deleted in Discord, so only its row in the Sent log went.",
         Some(m) => {
@@ -2337,7 +2353,15 @@ async fn edit_sent(
             "a webhook copy can only be edited by the Owner, Extra Owners and Trusted Admins",
         ));
     }
-    may_change(&mut *st.db.acquire().await?, guild, level, Some(id), false, false).await?;
+    may_change(
+        &mut *st.db.acquire().await?,
+        guild,
+        level,
+        Some(id),
+        false,
+        false,
+    )
+    .await?;
     let Ready {
         name,
         msg,
@@ -2427,7 +2451,15 @@ async fn delete(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i6
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(ApiError::NotFound)?;
-    may_change(&mut tx, guild, level, Some(id), pings != "none", hook.is_some()).await?;
+    may_change(
+        &mut tx,
+        guild,
+        level,
+        Some(id),
+        pings != "none",
+        hook.is_some(),
+    )
+    .await?;
     // Every copy in the Sent log goes too (the log rows go with the message).
     let copies: Vec<(i64, i64, Option<i64>)> = sqlx::query_as(
         "select channel_id, posted_id, webhook_id from message_sends

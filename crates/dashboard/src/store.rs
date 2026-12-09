@@ -350,7 +350,7 @@ mod tests {
             commit(&mut tx, g, 0, &json!({}), 7).await,
             Err(ApiError::Conflict(1))
         ));
-        let p = json!({"eo": ["5"], "ta": [], "custom": [{"name": "Mod", "rank": 1, "perms": ["ban", "dashboard_view"], "limits": {"ban": {"per_min": 5}}, "whitelist": [], "roles": ["10", "11"], "members": []}]});
+        let p = json!({"eo": ["5"], "ta": [], "custom": [{"name": "Mod", "rank": 1, "perms": ["ban", "dashboard_view"], "limits": {"ban": {"per_min": 5, "per_hour": 20}}, "whitelist": [], "roles": ["10", "11"], "members": []}]});
         write_permits(&mut tx, g, &p, 7).await.unwrap();
         assert_eq!(read_permits(&mut tx, g).await.unwrap(), p);
         write_permits(&mut tx, g, &json!({"eo": [], "ta": ["6"], "custom": []}), 7)
@@ -365,6 +365,9 @@ mod tests {
         )
         .await
         .is_err());
+        // The bot reads a limit only with both numbers, so half of one is refused.
+        let half = json!({"custom": [{"name": "Y", "rank": 1, "perms": ["ban"], "limits": {"ban": {"per_min": 5}}}]});
+        assert!(write_permits(&mut tx, g, &half, 7).await.is_err());
         tx.rollback().await.unwrap();
     }
 

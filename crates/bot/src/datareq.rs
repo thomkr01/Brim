@@ -66,7 +66,11 @@ pub async fn command(app: &App, i: &Interaction, data: &CommandData) -> Result<S
         .await;
     // Two presses at once: the open-request index takes one.
     match r {
-        Err(e) if !e.as_database_error().is_some_and(|d| d.is_unique_violation()) => {
+        Err(e)
+            if !e
+                .as_database_error()
+                .is_some_and(|d| d.is_unique_violation()) =>
+        {
             return Err(e.into());
         }
         Err(_) => {}
@@ -81,7 +85,8 @@ pub async fn command(app: &App, i: &Interaction, data: &CommandData) -> Result<S
                     user.id,
                     if kind == "show" { "see" } else { "delete" }
                 );
-                crate::reply::dm_msg(app, None, owner, "dm.security", &[("text", &text)], &[]).await;
+                crate::reply::dm_msg(app, None, owner, "dm.security", &[("text", &text)], &[])
+                    .await;
             }
         }
     }

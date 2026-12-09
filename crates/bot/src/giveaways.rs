@@ -3139,7 +3139,9 @@ async fn answer(app: &App, i: &Interaction, rest: &str) -> Result<()> {
         return private("reply.confirm.not_yours").await.map_err(Into::into);
     }
     if crate::settings::button_expired(i) {
-        return private("reply.settings.panel_expired").await.map_err(Into::into);
+        return private("reply.settings.panel_expired")
+            .await
+            .map_err(Into::into);
     }
     let close = |text: String| InteractionResponse {
         kind: InteractionResponseType::UpdateMessage,

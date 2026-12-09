@@ -974,7 +974,11 @@ pub async fn put_permits(
 fn only_removes_ta(old: &Value, new: &Value) -> bool {
     let had = old["ta"].as_array().cloned().unwrap_or_default();
     let mut rest = new.clone();
-    let Some(keep) = rest.get_mut("ta").and_then(|t| t.as_array_mut()).map(std::mem::take) else {
+    let Some(keep) = rest
+        .get_mut("ta")
+        .and_then(|t| t.as_array_mut())
+        .map(std::mem::take)
+    else {
         return false;
     };
     let mut was = old.clone();
@@ -3507,12 +3511,24 @@ mod ta_removal_tests {
     #[test]
     fn only_a_pure_ta_removal_skips_the_2fa_step() {
         let old = json!({"ta": ["1", "2"], "eo": ["3"], "custom": []});
-        assert!(only_removes_ta(&old, &json!({"ta": ["2"], "eo": ["3"], "custom": []})));
+        assert!(only_removes_ta(
+            &old,
+            &json!({"ta": ["2"], "eo": ["3"], "custom": []})
+        ));
         // Same list, an added TA, a swap, or any other change still needs 2FA.
         assert!(!only_removes_ta(&old, &old));
-        assert!(!only_removes_ta(&old, &json!({"ta": ["1", "2", "4"], "eo": ["3"], "custom": []})));
-        assert!(!only_removes_ta(&old, &json!({"ta": ["4"], "eo": ["3"], "custom": []})));
-        assert!(!only_removes_ta(&old, &json!({"ta": ["2"], "eo": [], "custom": []})));
+        assert!(!only_removes_ta(
+            &old,
+            &json!({"ta": ["1", "2", "4"], "eo": ["3"], "custom": []})
+        ));
+        assert!(!only_removes_ta(
+            &old,
+            &json!({"ta": ["4"], "eo": ["3"], "custom": []})
+        ));
+        assert!(!only_removes_ta(
+            &old,
+            &json!({"ta": ["2"], "eo": [], "custom": []})
+        ));
         assert!(!only_removes_ta(&old, &json!({"eo": ["3"], "custom": []})));
     }
 }
