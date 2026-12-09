@@ -821,6 +821,8 @@ pub fn Score(guild: String) -> impl IntoView {
                 let does = said(&body, "does");
                 let lose = body["lose"].as_str().map(|t| (t.to_string(), said(&body, "lose_unknown")));
                 let danger = danger(&l);
+                // A Keep names what it keeps, so its confirm is never a guess.
+                let head = match body["what"].as_str() { Some(w) => format!("{l} {w}?"), None => format!("{l}?") };
                 let (gl, me2) = (g.clone(), id.clone());
                 let go = move || {
                     // Resumed after a 2FA code with this row's own fix, also if the row was drawn again meanwhile.
@@ -840,7 +842,7 @@ pub fn Score(guild: String) -> impl IntoView {
                     crate::form::ask_enforce(g, "Turn on", move |b| { busy.try_set(b.then(|| me.clone())); }, go)
                 } else {
                     let confirm = move |text: String| {
-                        let a = Ask::new(format!("{l}?")).text(text).yes(l.clone());
+                        let a = Ask::new(head.clone()).text(text).yes(l.clone());
                         ask(if danger { a.danger() } else { a }, move |_| go())
                     };
                     match lose {
@@ -880,6 +882,9 @@ pub fn Score(guild: String) -> impl IntoView {
             .then(|| {
                 let mut k = r.clone();
                 k["fix"] = r["keep"].clone();
+                if k["fix"]["what"].is_null() {
+                    k["fix"]["what"] = json!(format!("\u{201c}{title}\u{201d}"));
+                }
                 k
             })
             .and_then(|k| button(&k));
@@ -935,7 +940,7 @@ pub fn Score(guild: String) -> impl IntoView {
             "warn" => "warning",
             _ => "error",
         };
-        view! { <div class="row note chk" class:bad={class == "err"}><div><b class=class>{crate::icons::icon(icon)}" "{title}</b>" "<span class="muted">{detail}</span>{manual}{lines}</div>{(chip.is_some() || fix.is_some() || keep.is_some()).then(|| view! { <span class="acts">{chip}{fix}{keep}</span> })}</div> }
+        view! { <div class="row note chk" class:bad={class == "err"}><div><b class=class>{crate::icons::icon(icon)}" "{title}</b>" "<span class="muted">{detail}</span>{manual}</div>{(chip.is_some() || fix.is_some() || keep.is_some()).then(|| view! { <span class="acts">{chip}{fix}{keep}</span> })}{lines}</div> }
     };
     let (id, g2, g3) = (guild.clone(), guild.clone(), guild.clone());
     let shown = crate::common::eased(problems, |r: &Value| s(&r["id"]));

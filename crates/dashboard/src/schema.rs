@@ -1953,10 +1953,10 @@ pub fn schema() -> Vec<Value> {
     ];
     [
         ("logging", "Logging", log),
-        ("antinuke", "Anti-nuke", nuke),
-        ("automod", "Automod", auto),
-        ("joingate", "Join gate", gate),
-        ("joinraid", "Join raid", raid),
+        ("antinuke", "Anti Nuke", nuke),
+        ("automod", "Auto Mod", auto),
+        ("joingate", "Join Gate", gate),
+        ("joinraid", "Join Raid", raid),
         (
             "lockdown",
             "Lockdown",

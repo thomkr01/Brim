@@ -218,24 +218,29 @@ fn show(key: &str, v: &Value) -> String {
 pub(crate) fn lines(list: &[Change]) -> Vec<String> {
     list.iter()
         .map(|c| {
-            let f = fields().get(c.key);
-            let title = match f {
-                Some(f) if !f.group.is_empty() => format!("{}, {}", f.group, f.title),
-                Some(f) => f.title.clone(),
-                None => c.key.to_string(),
-            };
-            let sec = crate::schema::schema()
-                .iter()
-                .find(|s| s["name"] == section_of(c.key))
-                .and_then(|s| s["title"].as_str().map(String::from))
-                .unwrap_or_else(|| section_of(c.key).to_string());
             format!(
-                "{sec}: {title}: {} to {}",
+                "{}: {} to {}",
+                name(c.key),
                 show(c.key, &c.now),
                 show(c.key, c.wanted)
             )
         })
         .collect()
+}
+
+/// Where a setting is, with the page name the sidebar uses: "Anti Nuke: Emoji deletions, Monitor this action".
+fn name(key: &str) -> String {
+    let title = match fields().get(key) {
+        Some(f) if !f.group.is_empty() => format!("{}, {}", f.group, f.title),
+        Some(f) => f.title.clone(),
+        None => key.to_string(),
+    };
+    let sec = crate::schema::schema()
+        .iter()
+        .find(|s| s["name"] == section_of(key))
+        .and_then(|s| s["title"].as_str().map(String::from))
+        .unwrap_or_else(|| section_of(key).to_string());
+    format!("{sec}: {title}")
 }
 
 /// What the page showed, so a press after someone else saved is refused instead of applying lines nobody saw.
@@ -292,7 +297,8 @@ pub(crate) fn rows(config: &Value, kept: &[(String, String)]) -> Vec<Value> {
             .into_iter()
             .zip(&list)
             .map(|(text, c)| json!({"text": text, "keep": {"label": "Keep", "setting": crate::rowmodel::KEEP,
-                "role_id": format!("{}{}", crate::rowmodel::PROFILE_LINE, c.key), "shown": kept_as(&c.now)}}))
+                "role_id": format!("{}{}", crate::rowmodel::PROFILE_LINE, c.key), "shown": kept_as(&c.now),
+                "what": format!("\u{201c}{}\u{201d} {}", name(c.key), show(c.key, &c.now))}}))
             .collect::<Vec<_>>());
         row["fix"]["shown"] = json!(digest(&list));
         row["fix"]["need"] = json!(match need(&list) {
