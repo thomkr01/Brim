@@ -715,6 +715,10 @@ pub async fn on_member_update(app: &App, m: &MemberUpdate) -> Result<bool> {
             return Ok(false);
         };
         // A timeout fires another update and a role change keeps the name: act once per bad name pair.
+        // Past the cap the server holding the most names forgets them: a repeat costs one more check.
+        if seen.len() > 100_000 {
+            crate::caps::drop_biggest(&mut seen, |k| k.0);
+        }
         timed_out || seen.insert(key, names.clone()) == Some(names)
     };
     // Owner, Extra Owners and Trusted Admins are immune to every bot action, here too.

@@ -263,19 +263,22 @@ async fn framed_with(
     let secure = |k: &str| brim_logging::botmsg::find(k).is_some_and(|d| d.security);
     let group =
         (!own.into_iter().chain(typed.as_deref()).any(secure) || secure(key)).then_some(key);
-    for k in own.into_iter().chain(typed.as_deref()).chain(group) {
+    // One read for all candidate keys (most logs have up to three), tried in order.
+    let keys: Vec<&str> = own.into_iter().chain(typed.as_deref()).chain(group).collect();
+    let stored = crate::reply::stored_msgs(app, gid, &keys).await;
+    for k in keys {
         // A copy without {text} is never sent (`render` falls back), so the next entry is tried.
-        if let Some(stored) = crate::reply::stored_msg(app, gid, k)
-            .await
+        if let Some(stored) = stored
+            .get(k)
             .filter(|s| brim_logging::botmsg::missing_text(k, s).is_none())
         {
             // An entry that names the log's facts (`{case}`, `{reason}` ...) is the whole log;
             // a frame only wraps the log's own text.
             let detailed = brim_logging::botmsg::find(k).is_some_and(|d| d.details());
             return if detailed {
-                over(k, &stored, embed, &meta.vars, true)
+                over(k, stored, embed, &meta.vars, true)
             } else {
-                frame_over(k, &stored, embed)
+                frame_over(k, stored, embed)
             };
         }
     }
