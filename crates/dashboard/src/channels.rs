@@ -403,6 +403,11 @@ async fn put_draft(
         .map_err(|e| ApiError::BadRequest(format!("invalid draft: {e}")))?;
     let (mut draft, base) = (body.draft, body.base);
     let w = world_edit(&st, guild).await?;
+    let asked: Vec<(String, Option<u64>)> = draft
+        .roles
+        .iter()
+        .map(|(k, r)| (k.clone(), r.permissions))
+        .collect();
     let mut tx = st.db.begin().await?;
     let mut before = load_locked(&mut tx, guild).await?;
     if let Some(base) = base {
@@ -439,13 +444,27 @@ async fn put_draft(
             "this draft is older than the last push; reload the page",
         ));
     }
+    // Strong permissions are never set here: say so when the page asked for one.
+    let left_out = asked.iter().any(|(k, p)| {
+        let was = p.unwrap_or(0);
+        let now = draft
+            .roles
+            .get(k)
+            .and_then(|r| r.permissions)
+            .unwrap_or(was);
+        (was ^ now) & !brim_core::push::roles::EDITABLE != 0
+    });
     let version = save(&mut tx, guild, &draft, s.user_id).await?;
     let queued = push_queue::edited(&mut tx, guild, s.user_id, &draft).await?;
     tx.commit().await?;
     if let Some(line) = queued {
         log_by(&st, &s, guild, &w.config, None, line).await;
     }
-    reply(&st, guild, &w, &draft, level, &version).await
+    let mut r = reply(&st, guild, &w, &draft, level, &version).await?;
+    if left_out {
+        r.0["notice"] = json!("Brim left out some permissions. Strong ones (like Administrator) are set with permits, not here. They stay as they are in Discord.");
+    }
+    Ok(r)
 }
 
 /// `mine` merged onto the stored draft `current`, both made from `base` (`push::merge`).
@@ -1372,6 +1391,7 @@ mod db_tests {
         .await;
         assert_eq!(code, 200, "{r}");
         assert_eq!(r["draft"]["roles"]["6"]["permissions"], 0, "{r}");
+        assert!(r["notice"].as_str().is_some_and(|n| n.contains("left out")), "{r}");
         let d = json!({"draft": {
             "roles": {"5": {"name": "Moderators", "permissions": 8 | (1 << 15)}, "6": {"delete": true}, "new-1": {"name": "Helpers"}},
             "role_order": ["new-1", "5", "6"],

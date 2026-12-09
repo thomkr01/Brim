@@ -628,6 +628,9 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 let again = queued.get_value() && method == "PUT";
                 queued.set_value(false);
                 base.set_value(v["draft"].clone());
+                if let Some(t) = v["notice"].as_str() {
+                    msg.ok(t.to_string());
+                }
                 let local = data.with_untracked(|d| d["draft"].clone());
                 if again && local != sent {
                     // What the server merged in stays: only the edits made since go on top.
