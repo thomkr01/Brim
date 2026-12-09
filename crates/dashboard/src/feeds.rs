@@ -336,6 +336,9 @@ async fn add(
     let channel: i64 = b.channel.parse().map_err(|_| bad("pick a channel"))?;
     let role = id_of(&b.ping_role)?;
     let (name, picture) = check_look(&st, &b.name, &b.picture)?;
+    if let Some(n) = &name {
+        crate::msghooks::not_staff_name(&st, guild, n).await?;
+    }
     check_room(&st, guild, channel, None).await?;
     check_channel(&st, guild, channel).await?;
     check_role(&st, guild, role).await?;
@@ -487,6 +490,9 @@ async fn save(
     let channel: i64 = b.channel.parse().map_err(|_| bad("pick a channel"))?;
     let role = id_of(&b.ping_role)?;
     let (name, picture) = check_look(&st, &b.name, &b.picture)?;
+    if let Some(n) = &name {
+        crate::msghooks::not_staff_name(&st, guild, n).await?;
+    }
     let (old, kind, had): (i64, String, Vec<String>) = sqlx::query_as(
         "select channel_id, kind, events from feeds where id = $1 and guild_id = $2",
     )
