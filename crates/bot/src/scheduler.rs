@@ -323,6 +323,7 @@ async fn dispatch_c(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
 async fn dispatch_d(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> {
     match job.kind.as_str() {
         "ticket_close_check" => crate::tickets::close_check(app, gid, &job.payload).await?,
+        "auto_backup" => crate::backup::auto_job(app, gid).await?,
         // Boxed: each arm of this large match adds its future to the frame of every job (a test
         // thread has 2 MB).
         brim_core::forms::RESPONSE_JOB => {

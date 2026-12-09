@@ -158,3 +158,39 @@ fn tripped_webhook_messages() {
         t.cleanup().await;
     });
 }
+
+/// K15: 8 servers have auto backups due, one is slow (600 ms more per call). Time until all 8
+/// backups are saved (the job line runs them a few at once).
+#[test]
+#[ignore]
+fn auto_backups_with_one_slow_server() {
+    rt().block_on(async {
+        let Some(t) = T::new(988).await else { return };
+        for i in 0..8u64 {
+            t.server_config(i, t.owner(), serde_json::json!({"backups": {"auto": true, "enabled": true, "interval_hours": 3}})).await;
+        }
+        t.set(|m| {
+            m.delay_ms = 30;
+            m.slow = vec![(format!("/guilds/{}", t.g(0).get()), 600)];
+        });
+        let start = Instant::now();
+        tokio::spawn(crate::backup::auto_backup(t.app.clone()));
+        tokio::spawn(crate::scheduler::run_restore(t.app.clone()));
+        let count = || async { t.count("SELECT count(*) FROM backups WHERE guild_id BETWEEN $1 AND $1 + 9").await };
+        let mut seen: Vec<(i64, u128)> = vec![];
+        while start.elapsed() < Duration::from_secs(60) {
+            let n = count().await;
+            if n as usize > seen.len() {
+                seen.push((n, start.elapsed().as_millis()));
+            }
+            if n >= 8 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        eprintln!("AUTO BACKUPS 8 servers, one slow: all saved after {:?}; saved over time {seen:?}", start.elapsed());
+        t.exec("DELETE FROM backups WHERE guild_id BETWEEN $1 AND $1 + 9").await;
+        t.exec("DELETE FROM scheduled_jobs WHERE guild_id BETWEEN $1 AND $1 + 9").await;
+        t.cleanup().await;
+    });
+}

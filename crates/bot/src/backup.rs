@@ -1298,14 +1298,16 @@ impl Summary {
     }
 }
 
-/// Backs up every guild whose backups setting is on, once its own interval has passed since the
-/// last backup.
+/// Every 10 minutes: queues one `auto_backup` job for each server whose backups setting is on.
+/// The jobs run on the heavy lane: a few servers at once, one server in order, retried after a
+/// failure, and a restart takes up the rest instead of starting the list over.
 pub async fn auto_backup(app: std::sync::Arc<App>) {
     let mut tick = tokio::time::interval(TICK);
     loop {
         tick.tick().await;
         match all_guilds(&app).await {
             Ok(list) => {
+                let now = crate::app::now_secs();
                 for gid in list {
                     let Ok(cfg) = app.cfg(gid.get()).await else {
                         continue;
@@ -1316,26 +1318,40 @@ pub async fn auto_backup(app: std::sync::Arc<App>) {
                     {
                         continue;
                     }
-                    // A lock is saved state too: its overwrites would become the restore source.
-                    if !matches!(locked_or_panic(&app, gid).await, Ok(false)) {
-                        continue;
-                    }
-                    match due(&app, gid, cfg.backups.interval_hours).await {
-                        Ok(true) => {}
-                        Ok(false) => continue,
-                        Err(e) => {
-                            tracing::warn!(?e, guild = gid.get(), "backup due check failed");
-                            continue;
-                        }
-                    }
-                    if let Err(e) = save(&app, gid, None).await {
-                        tracing::warn!(?e, guild = gid.get(), "auto backup failed");
+                    if let Err(e) =
+                        brim_core::jobs::enqueue_once(&app.pool, gid.get() as i64, JOB, now).await
+                    {
+                        tracing::warn!(?e, guild = gid.get(), "queueing an auto backup failed");
                     }
                 }
             }
             Err(e) => tracing::warn!(?e, "listing guilds for backup failed"),
         }
     }
+}
+
+/// The job kind of one server's automatic backup.
+const JOB: &str = "auto_backup";
+
+/// One server's automatic backup, when it is on, due, and nothing makes a backup unsafe. A server
+/// under attack or locked is left for the next round.
+pub async fn auto_job(app: &App, gid: Id<GuildMarker>) -> Result<()> {
+    let cfg = app.cfg(gid.get()).await?;
+    if !cfg.backups.auto
+        || !cfg.backups.enabled
+        || !matches!(crate::protecting::backup_ok(app, gid).await, Ok(true))
+    {
+        return Ok(());
+    }
+    // A lock is saved state too: its overwrites would become the restore source.
+    if !matches!(locked_or_panic(app, gid).await, Ok(false)) {
+        return Ok(());
+    }
+    if !due(app, gid, cfg.backups.interval_hours).await? {
+        return Ok(());
+    }
+    save(app, gid, None).await?;
+    Ok(())
 }
 
 /// Every server Brim is in, from its own table (the gateway keeps it): no paged read from Discord

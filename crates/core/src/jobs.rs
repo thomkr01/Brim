@@ -65,7 +65,7 @@ pub async fn enqueue_once<'e>(
 /// Jobs that fail this many times are dropped by the scheduler.
 pub const MAX_ATTEMPTS: i32 = 5;
 /// Kinds that can run for minutes; a separate worker takes them so they never delay unbans or unlocks.
-pub const HEAVY: [&str; 17] = [
+pub const HEAVY: [&str; 18] = [
     // Review posts, roles and tickets of form responses: Discord's rate limits slow them, so they
     // have their own worker and never hold back unbans or unlocks.
     "form_response",
@@ -94,6 +94,8 @@ pub const HEAVY: [&str; 17] = [
     // restart. On the light lane they held a server's lock, unlock and panic end for minutes (P11).
     "rr_strip",
     "rr_catchup",
+    // An automatic backup: reads every channel and role of the server.
+    "auto_backup",
 ];
 /// Light kinds that protect the server. The claim takes them before every other light kind, so a
 /// lock, a timed unlock, the end of panic mode or a raid punishment never waits behind a server's
