@@ -992,6 +992,12 @@ pub fn commands_page(level: &Level, prefix: &str, page: usize) -> (Embed, usize)
     {
         e = e.text(&format!("{CHEVRON} `{prefix}{}` {}", name.0, name.4));
     }
+    // `/revert` is a slash command only, always on as a recovery tool (owner decision 2026-12-09).
+    if names == moderation_commands() && level.immune() {
+        e = e.text(&format!(
+            "{CHEVRON} `/revert` Undo a member's recent logged actions (needs 2FA on the dashboard)"
+        ));
+    }
     let e = e
         .text("**Need more?**")
         .text(&format!(

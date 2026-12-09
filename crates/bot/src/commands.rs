@@ -1291,8 +1291,16 @@ pub async fn revert_cmd(
     since_s: i64,
     owners: bool,
 ) -> Result<reply::Said> {
-    if !actor.has("revert") {
-        return Ok(String::from("Cannot revert: you lack the revert permit").into());
+    // A recovery tool that undoes other staff's actions: the dashboard Revert Center's bar,
+    // Trusted Admin and up with a fresh 2FA step-up (owner decision 2026-12-09, question 38).
+    if !actor.immune() {
+        return Ok(String::from(
+            "Cannot revert: only Trusted Admins, Extra Owners and the Owner can",
+        )
+        .into());
+    }
+    if !crate::settings::fresh_2fa(app, actor_id.get(), gid.get()).await? {
+        return Ok(crate::settings::needs_2fa(app, gid).await);
     }
     // Owner, Extra Owner and TA actions are undone only when an Owner or Extra Owner asks for it.
     // So are Brim's own (automatic bans; its quarantines are never lifted here).
@@ -1308,9 +1316,6 @@ pub async fn revert_cmd(
         if !owners {
             return Ok(reply::say(app, gid, "reply.revert.include_owners", &who).await);
         }
-    }
-    if let Some(msg) = gated(app, gid, actor_id, actor, "revert").await? {
-        return Ok(msg.into());
     }
     let r = antinuke::revert_actor(app, gid, target, now_secs() - since_s, None).await?;
     let reinvite = antinuke::capped(r.reinvite.iter().map(|u| format!("<@{u}>")));

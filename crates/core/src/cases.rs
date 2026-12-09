@@ -153,6 +153,34 @@ pub async fn record(c: &mut sqlx::PgConnection, a: ModAction<'_>) -> Result<()> 
     Ok(())
 }
 
+/// Whether lifting the ban that action log row `row` made on `user` (its case `case_no`) still lifts
+/// that ban: no later ban, softban or unban of the member, and its case is still current. One rule
+/// for the dashboard Revert, `/revert` and the automatic revert of a breach.
+pub async fn lift_current(
+    pool: &PgPool,
+    guild_id: GuildId,
+    row: i64,
+    user: i64,
+    case_no: Option<i32>,
+) -> Result<bool> {
+    let later: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM action_log WHERE guild_id = $1 AND target_id = $2 AND id > $3
+         AND lower(action) IN ('ban', 'softban', 'unban'))",
+    )
+    .bind(guild_id)
+    .bind(user)
+    .bind(row)
+    .fetch_one(pool)
+    .await?;
+    if later {
+        return Ok(false);
+    }
+    Ok(match case_no {
+        Some(n) => not_current(pool, guild_id, n).await?.is_none(),
+        None => true,
+    })
+}
+
 /// Why undoing this case would lift a punishment the case did not make: its ban or timeout has
 /// run out, a later case banned, timed out, quarantined or released the member, or the member's
 /// quarantine was made after it. `None` when the case's punishment is still the current one.

@@ -2116,22 +2116,7 @@ async fn revert(
         // An old row must not lift a ban made after it: left for staff, as a rename is. A later
         // row covers anti-nuke's rows, which have no case; the case knows when its ban ran out.
         if let Inverse::Unban { user } = &inv {
-            let later: bool = sqlx::query_scalar(
-                "select exists(select 1 from action_log where guild_id = $1 and target_id = $2 and id > $3
-                 and lower(action) in ('ban', 'softban', 'unban'))",
-            )
-            .bind(guild)
-            .bind(*user as i64)
-            .bind(id)
-            .fetch_one(&st.db)
-            .await?;
-            let ended = match case_no {
-                Some(n) => brim_core::cases::not_current(&st.db, guild, n)
-                    .await?
-                    .is_some(),
-                None => false,
-            };
-            if later || ended {
+            if !brim_core::cases::lift_current(&st.db, guild, id, *user as i64, case_no).await? {
                 skipped.push(id);
                 continue;
             }

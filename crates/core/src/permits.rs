@@ -280,7 +280,6 @@ pub const CATALOG: &[PermSection] = &[
                 "Review Appeals",
                 "Anyone with this can accept or deny appeals",
             ),
-            perm("revert", "Revert Center", "Undo anti-nuke actions"),
             perm("tickets", "Manage Tickets", "See and close every ticket"),
             perm(
                 "tags",
@@ -396,7 +395,9 @@ pub fn guarded<S: AsRef<str>>(perms: &[S], whitelist: &[S]) -> bool {
 }
 
 /// Keys older setups may already hold; saving them stays allowed.
-const LEGACY: &[&str] = &["lockdown", "antinuke"];
+/// Keys no longer in the catalog that old permits still hold. `revert`: `/revert` and the Revert
+/// Center are Trusted Admin with 2FA (owner decision 2026-12-09), so the permit gives nothing.
+const LEGACY: &[&str] = &["lockdown", "antinuke", "revert"];
 
 /// Whether `key` may be stored as a perm (`flag` false) or a whitelist flag (`flag` true).
 pub fn known(key: &str, flag: bool) -> bool {

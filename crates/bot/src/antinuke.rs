@@ -2615,8 +2615,8 @@ pub(crate) async fn revert_actor(
 ) -> Result<RevertSummary> {
     let since = since_secs;
     // Only rows read here can be marked reverted at the end: the actor's newer actions are not undone yet.
-    let rows: Vec<(i64, serde_json::Value, i64)> = sqlx::query_as(
-        "SELECT id, inverse, EXTRACT(EPOCH FROM created_at)::BIGINT FROM action_log
+    let rows: Vec<(i64, serde_json::Value, i64, Option<i32>)> = sqlx::query_as(
+        "SELECT id, inverse, EXTRACT(EPOCH FROM created_at)::BIGINT, case_no FROM action_log
          WHERE guild_id=$1 AND actor_id=$2 AND NOT reverted AND inverse IS NOT NULL AND created_at >= to_timestamp($3)
          ORDER BY id DESC",
     )
@@ -2626,10 +2626,22 @@ pub(crate) async fn revert_actor(
     .fetch_all(&app.pool)
     .await?;
     let unmarked = unmarked_rows(gid);
-    let rows: Vec<_> = rows
-        .into_iter()
-        .filter(|r| !unmarked.contains(&r.0))
-        .collect();
+    let mut kept = vec![];
+    for (id, inv, at, case_no) in rows {
+        if unmarked.contains(&id) {
+            continue;
+        }
+        // An old row must not lift a ban another moderator made after it (the dashboard's rule):
+        // left out, so it is not marked reverted either.
+        if let Ok(Inverse::Unban { user }) = serde_json::from_value::<Inverse>(inv.clone()) {
+            let g = gid.get() as i64;
+            if !brim_core::cases::lift_current(&app.pool, g, id, user as i64, case_no).await? {
+                continue;
+            }
+        }
+        kept.push((id, inv, at));
+    }
+    let rows = kept;
     // A row whose inverse does not parse can never be undone, so it counts as handled.
     let read: Vec<(i64, Option<Inverse>)> = rows
         .iter()
