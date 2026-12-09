@@ -409,6 +409,9 @@ pub(crate) fn finish(rows: &mut [Value], kept: &[(String, String)]) {
             if c["keep"].is_object() {
                 let id = c["keep"]["role_id"].as_str().map(String::from);
                 c["keep"]["need"] = json!(rank(need(Some(KEEP), id.as_deref())));
+                c["keep"]["does"] = json!("Brim leaves this setting as it is and counts it as fine. It shows again when the setting changes.");
+                c["keep"]["done"] = json!("Brim leaves this setting as it is.");
+                c["keep"]["line"] = json!("");
             }
         }
     }

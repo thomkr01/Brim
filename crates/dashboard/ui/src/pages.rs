@@ -526,6 +526,13 @@ fn refused(v: &Value) -> Option<String> {
 /// A Fix's own words come from the server (`rowmodel.rs`): its confirm (`does`), its line in Fix
 /// all (`line`), what is true after it (`done`), the level it needs (`need`) and whether Fix all
 /// runs it (`all`).
+/// The row with this id as the server sent it last: a row keyed by its id shows its new text,
+/// lines and buttons after a reload, without easing out and in.
+fn now(rows: impl Get<Value = Vec<Value>> + Copy + Send + Sync + 'static, r: Value) -> Memo<Value> {
+    let id = r["id"].clone();
+    Memo::new(move |_| rows.get().into_iter().find(|x| x["id"] == id).unwrap_or_else(|| r.clone()))
+}
+
 fn said(f: &Value, k: &str) -> String {
     s(&f[k])
 }
@@ -949,10 +956,10 @@ pub fn Score(guild: String) -> impl IntoView {
             (n > 0).then(|| view! { <div class="fixall"><button class="go" disabled=move || access.rank() < 3 || busy.get().is_some() on:click=fix_all>{move || if busy.get().as_deref() == Some("*") { view! { <Working /> }.into_any() } else { format!("Fix all ({n})").into_any() }}</button><span class="muted">"Runs every fix below that needs no choice from you, one by one."</span></div> }).into_any()
         }}
         // A fixed check eases out and a new one eases in, so the cards below do not jump.
-        <For each=move || shown.get() key=|(r, ..)| s(&r["id"]) children={ let row = row.clone(); move |(r, open, appear)| { let row = row.clone(); view! { <Grow when=open appear>{row(r.clone())}</Grow> } } } />
+        <For each=move || shown.get() key=|(r, ..)| s(&r["id"]) children={ let row = row.clone(); move |(r, open, appear)| { let row = row.clone(); let cur = now(rows, r); view! { <Grow when=open appear>{ let row = row.clone(); move || row(cur.get()) }</Grow> } } } />
         <Grow when=Signal::derive(move || passed.with(|p| !p.is_empty()))>
             <details class="passed"><summary>{move || match passed.with(Vec::len) { 1 => "1 check passed".to_string(), n => format!("{n} checks passed") }}</summary>
-            <For each=move || passed.get() key=|r| s(&r["id"]) children=row.clone() /></details>
+            <For each=move || passed.get() key=|r| s(&r["id"]) children={ let row = row.clone(); move |r| { let row = row.clone(); let cur = now(rows, r); move || (row.clone())(cur.get()) } } /></details>
         </Grow></div>
         <h2 class="center">"Quick Systems Overview"</h2>
         <div class="tiles">
