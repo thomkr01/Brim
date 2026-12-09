@@ -667,7 +667,7 @@ fs.mkdirSync(out, { recursive: true });
     if (run.status !== 'done' && !c.text.includes('Updating')) failed.push(`update: no Updating title in the ${run.status} state`);
     if (run.status === 'running' && !(await page.locator('main .card .wizprog').count())) failed.push('update: no progress bar while running');
     if (run.status !== 'done' && c.text.includes('up to date')) failed.push('update: shows up to date before the update is done');
-    if (run.status === 'done' && !(await page.locator('.card:has(h3:text-is("Running")) :text("Updated to v1.1.0")').count())) failed.push('update: the finished update is not under Running');
+    if (run.status === 'done' && c.text.includes('Updated to')) failed.push('update: an Updated to line is shown');
     await page.unroute('**/api/update');
   }
   // Channel Setup tabs switch: the Channels grid is gone under Roles and Server, and back again.
