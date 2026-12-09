@@ -631,8 +631,7 @@ pub async fn run_prefix(app: &App, msg: &MessageCreate, p: Parsed) -> Result<()>
         return Ok(());
     };
     let owner = app.guild_info(gid).await?.owner;
-    // The command gate just read this level: the kept one (5 s, dropped on a role change) serves.
-    let level = app.cached_level(gid, msg.author.id, None).await?;
+    let level = app.level(gid, owner, msg.author.id).await?;
     if level == permits::Level::None && app.cfg(gid.get()).await?.misc.ignore_no_permit {
         return Ok(());
     }
