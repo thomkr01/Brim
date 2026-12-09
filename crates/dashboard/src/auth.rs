@@ -61,7 +61,7 @@ pub async fn rate_limit(State(st): State<AppState>, req: Request, next: Next) ->
         .map(|c| c.value().to_string());
     let ok = brim_core::ratelimit::take(
         &st.rate,
-        &format!("ip:{}", client(&req)),
+        &format!("ip:{}", brim_core::ratelimit::ip_key(&client(&req))),
         4.0 * BURST,
         4.0 * RATE,
     ) && sid
@@ -99,11 +99,26 @@ async fn from_edge(ip: IpAddr) -> bool {
             // A failed lookup is not kept: the next request with the header asks again.
             if !ips.is_empty() {
                 *EDGE.lock().unwrap() = Some((Instant::now(), ips.clone()));
+            } else {
+                edge_lookup_failed();
             }
             ips
         }
     };
     ips.contains(&ip)
+}
+
+/// Says once a minute that the tunnel container was not found: until it is, every visitor counts as
+/// the tunnel's own address (one shared rate limit bucket) and web verification gets no address.
+fn edge_lookup_failed() {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap();
+    if last.is_none_or(|t| t.elapsed() >= StdDuration::from_secs(60)) {
+        *last = Some(Instant::now());
+        tracing::warn!(
+            "the {EDGE_HOST} container was not found: visitor addresses are not read, all visitors share one rate limit and web verification cannot check addresses"
+        );
+    }
 }
 
 /// Drops `CF-Connecting-IP` unless the connection comes from the tunnel container. From the host or
@@ -142,6 +157,7 @@ pub(crate) fn cookie(name: &'static str, val: String, secure: bool) -> Cookie<'s
 /// A dashboard session. The MCP write path (`mcp.rs`) puts one in the request's extensions instead of a cookie.
 #[derive(Clone)]
 pub struct Sess {
+    /// The row id: the hash of the cookie ([`sid_hash`]), never the cookie itself.
     pub id: String,
     pub user_id: i64,
     pub username: String,
@@ -173,17 +189,23 @@ impl FromRequestParts<AppState> for Sess {
             .ok_or(ApiError::Unauthorized)?
             .value()
             .to_string();
+        let id = sid_hash(&sid);
         // A login lasts 7 days, and ends after 24 hours without use (owner decision, security review).
         #[allow(clippy::type_complexity)]
-        let row: (i64, String, String, String, Option<DateTime<Utc>>, Option<i64>, bool) = sqlx::query_as(
-            "select user_id, username, access_token, csrf, step_up_until, step_up_guild, last_seen_at < now() - interval '5 minutes'
+        let row: (i64, String, String, String, Option<DateTime<Utc>>, Option<i64>, bool, bool) = sqlx::query_as(
+            "select user_id, username, access_token, csrf, step_up_until, step_up_guild, last_seen_at < now() - interval '5 minutes', verify_only
              from dash_session where id = $1 and expires_at > now() and last_seen_at > now() - make_interval(hours => $2)",
-        ).bind(&sid).bind(IDLE_HOURS).fetch_optional(&st.db).await?.ok_or(ApiError::Unauthorized)?;
-        let (user_id, username, access_token, csrf, step_up, step_up_guild, stale) = row;
+        ).bind(&id).bind(IDLE_HOURS).fetch_optional(&st.db).await?.ok_or(ApiError::Unauthorized)?;
+        let (user_id, username, access_token, csrf, step_up, step_up_guild, stale, verify_only) =
+            row;
+        // A login for web verification opens the verification page and nothing else.
+        if verify_only && !parts.uri.path().starts_with("/verify/") {
+            return Err(ApiError::Unauthorized);
+        }
         // At most one write per 5 minutes per session, not one per request.
         if stale {
             sqlx::query("update dash_session set last_seen_at = now() where id = $1")
-                .bind(&sid)
+                .bind(&id)
                 .execute(&st.db)
                 .await?;
         }
@@ -200,7 +222,7 @@ impl FromRequestParts<AppState> for Sess {
             return Err(ApiError::Forbidden("bad csrf token"));
         }
         Ok(Sess {
-            id: sid,
+            id,
             user_id,
             username,
             access_token,
@@ -309,17 +331,25 @@ pub async fn callback(
     // A new session id at each login; the browser's old session ends, so a planted id never gets a login.
     if let Some(old) = jar.get("sid") {
         sqlx::query("delete from dash_session where id = $1")
-            .bind(old.value())
+            .bind(sid_hash(old.value()))
             .execute(&st.db)
             .await?;
     }
-    let (sid, csrf) = (token(), token());
-    sqlx::query("insert into dash_session (id, user_id, username, access_token, csrf, expires_at) values ($1,$2,$3,$4,$5,$6)")
-        .bind(&sid).bind(me.id.parse::<i64>().map_err(anyhow::Error::from)?).bind(me.username).bind(seal_token(&st, &sid, &tok)).bind(csrf)
-        .bind(Utc::now() + Duration::days(7)).execute(&st.db).await?;
     let next = jar
         .get("login_next")
         .map_or("/".into(), |c| c.value().to_string());
+    // A login for web verification gets a short session for that page only: every member of a big
+    // server verifies, and none of them needs a dashboard login (or their Discord token kept) for days.
+    let verify_only = next.starts_with("/verify/");
+    let life = if verify_only {
+        Duration::hours(1)
+    } else {
+        Duration::days(7)
+    };
+    let (sid, csrf) = (token(), token());
+    sqlx::query("insert into dash_session (id, user_id, username, access_token, csrf, expires_at, verify_only) values ($1,$2,$3,$4,$5,$6,$7)")
+        .bind(sid_hash(&sid)).bind(me.id.parse::<i64>().map_err(anyhow::Error::from)?).bind(me.username).bind(seal_token(&st, &sid, &tok)).bind(csrf)
+        .bind(Utc::now() + life).bind(verify_only).execute(&st.db).await?;
     Ok((
         jar.remove(cookie("oauth_state", String::new(), st.secure))
             .remove(cookie("login_next", String::new(), st.secure))
@@ -393,6 +423,15 @@ pub async fn totp_enroll(
     {
         return Err(ApiError::Forbidden(ALREADY_SET_UP));
     }
+    // Each setup sends a DM: a few per 10 minutes, so a session cannot make the bot send DMs in a loop.
+    let mut tx = st.db.begin().await?;
+    if tries(&mut tx, ("totp-dm", s.user_id), TOTP_WINDOW_MINUTES, false).await? >= SETUP_DMS {
+        return Err(ApiError::TooMany(format!(
+            "You started the authenticator setup {SETUP_DMS} times in a short time. Use the code Brim already sent you in Discord DMs, or try again in {TOTP_WINDOW_MINUTES} minutes."
+        )));
+    }
+    tries(&mut tx, ("totp-dm", s.user_id), TOTP_WINDOW_MINUTES, true).await?;
+    tx.commit().await?;
     let secret = crate::otp::new_secret();
     let dm_code = format!("{:06}", rand::random_range(0..1_000_000));
     // The code goes to the logged-in Discord account, which a stolen session cookie can't read.
@@ -419,7 +458,7 @@ pub async fn totp_enroll(
         })?;
     // The check above ran before the slow DM: a confirm in between must not get its secret replaced.
     let wrote = sqlx::query("insert into dash_totp (user_id, secret, dm_code) values ($1,$2,$3) on conflict (user_id) do update set secret = $2, dm_code = $3 where not dash_totp.confirmed")
-        .bind(s.user_id).bind(&secret).bind(&dm_code).execute(&st.db).await?.rows_affected();
+        .bind(s.user_id).bind(seal(&st, &totp_purpose(s.user_id), &secret)).bind(&dm_code).execute(&st.db).await?.rows_affected();
     if wrote == 0 {
         return Err(ApiError::Forbidden(ALREADY_SET_UP));
     }
@@ -445,6 +484,9 @@ pub const WRONG_CODE: &str = "Wrong code. Enter the newest 6-digit code from the
 const NOT_SET_UP: &str = "You have not set up an authenticator yet. Press Set up authenticator, scan the QR code, then enter a code.";
 const ALREADY_SET_UP: &str = "Your authenticator is already set up. Enter a code from the Brim entry in your authenticator app.";
 const NOT_SET_UP_MCP: &str = "You have not set up an authenticator yet. Set it up in the dashboard (Confirm 2FA in the account menu) first.";
+const SEAL_LOST: &str = "Brim cannot read your authenticator setup any more, because the bot's Discord client secret changed. The bot owner must remove it on the server (DEPLOY.md section 9, step 4). Then set it up again.";
+/// Authenticator setups (each sends a DM) per user in `TOTP_WINDOW_MINUTES`.
+const SETUP_DMS: i64 = 3;
 
 /// Confirms enrollment on first use, and grants step-up for STEP_UP_MINUTES.
 pub async fn totp_verify(
@@ -453,13 +495,15 @@ pub async fn totp_verify(
     jar: CookieJar,
     Json(c): Json<Code>,
 ) -> Result<(CookieJar, Json<serde_json::Value>), ApiError> {
-    let (secret, confirmed, dm_code) = sqlx::query_as::<_, (String, bool, Option<String>)>(
+    let (stored, confirmed, dm_code) = sqlx::query_as::<_, (String, bool, Option<String>)>(
         "select secret, confirmed, dm_code from dash_totp where user_id = $1",
     )
     .bind(s.user_id)
     .fetch_optional(&st.db)
     .await?
     .ok_or(ApiError::Forbidden(NOT_SET_UP))?;
+    let secret =
+        open(&st, &totp_purpose(s.user_id), &stored).ok_or(ApiError::Forbidden(SEAL_LOST))?;
     let guild = c
         .guild
         .as_deref()
@@ -473,11 +517,13 @@ pub async fn totp_verify(
     let step = step.filter(|_| confirmed || dm_code.as_deref() == Some(c.dm_code.as_str()));
     attempt(&st, s.user_id, step, false).await?;
     // Only the secret just checked: a new enrollment that landed meanwhile must not be confirmed by this code.
+    // A secret stored before sealing is sealed here.
     let kept = sqlx::query(
-        "update dash_totp set confirmed = true, dm_code = null where user_id = $1 and secret = $2",
+        "update dash_totp set confirmed = true, dm_code = null, secret = $3 where user_id = $1 and secret = $2",
     )
     .bind(s.user_id)
-    .bind(&secret)
+    .bind(&stored)
+    .bind(resealed(&st, &totp_purpose(s.user_id), &stored, &secret))
     .execute(&st.db)
     .await?
     .rows_affected();
@@ -491,11 +537,11 @@ pub async fn totp_verify(
     let new = token();
     let mut tx = st.db.begin().await?;
     sqlx::query(
-        "insert into dash_session (id, user_id, username, access_token, csrf, expires_at, step_up_until, step_up_guild)
-         select $2, user_id, username, $3, csrf, expires_at, $4, $5 from dash_session where id = $1",
+        "insert into dash_session (id, user_id, username, access_token, csrf, expires_at, step_up_until, step_up_guild, verify_only)
+         select $2, user_id, username, $3, csrf, expires_at, $4, $5, verify_only from dash_session where id = $1",
     )
     .bind(&s.id)
-    .bind(&new)
+    .bind(sid_hash(&new))
     .bind(seal_token(&st, &new, &s.access_token))
     .bind(Utc::now() + Duration::minutes(STEP_UP_MINUTES))
     .bind(guild)
@@ -536,10 +582,15 @@ fn open_token(st: &AppState, sid: &str, stored: &str) -> String {
 }
 
 fn xor_stream(st: &AppState, sid: &str, data: &[u8]) -> Vec<u8> {
+    key_stream(st, &format!("dash-session-token:{sid}"), data)
+}
+
+/// `data` XOR a key stream from the app's client secret and `context`, which must never repeat.
+fn key_stream(st: &AppState, context: &str, data: &[u8]) -> Vec<u8> {
     let block = |n: usize| {
         let mut m = Hmac::<Sha256>::new_from_slice(st.discord.client_secret.as_bytes())
             .expect("HMAC takes any key length");
-        m.update(format!("dash-session-token:{sid}:{n}").as_bytes());
+        m.update(format!("{context}:{n}").as_bytes());
         m.finalize().into_bytes()
     };
     data.chunks(32)
@@ -549,6 +600,79 @@ fn xor_stream(st: &AppState, sid: &str, data: &[u8]) -> Vec<u8> {
             c.iter().zip(k).map(|(a, b)| a ^ b).collect::<Vec<_>>()
         })
         .collect()
+}
+
+/// The row id of a session: a hash of the cookie, so a copy of the session table logs nobody in.
+pub(crate) fn sid_hash(sid: &str) -> String {
+    use sha2::Digest;
+    Sha256::digest(sid.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// What a dashboard 2FA secret is sealed for: one user's row.
+fn totp_purpose(user: i64) -> String {
+    format!("totp:{user}")
+}
+
+/// A dashboard 2FA secret as stored: XOR a key stream from the app's
+/// client secret, a random nonce and `purpose` (what the row is), with a tag, so a copy of the
+/// database alone does not give the secret. `s1:<nonce>:<data>:<tag>`, in hex.
+fn seal(st: &AppState, purpose: &str, plain: &str) -> String {
+    let mut nonce = [0u8; 16];
+    rand::fill(&mut nonce);
+    let nonce = hex(&nonce);
+    let data = hex(&key_stream(
+        st,
+        &format!("seal:{purpose}:{nonce}"),
+        plain.as_bytes(),
+    ));
+    let tag = seal_tag(st, purpose, &nonce, &data);
+    format!("s1:{nonce}:{data}:{tag}")
+}
+
+/// The secret from [`seal`]; a value stored before sealing as it is. None when the tag does not
+/// match: the client secret changed (or the row was copied from another user).
+fn open(st: &AppState, purpose: &str, stored: &str) -> Option<String> {
+    let Some(rest) = stored.strip_prefix("s1:") else {
+        return Some(stored.to_string());
+    };
+    let mut parts = rest.split(':');
+    let (nonce, data, tag) = (parts.next()?, parts.next()?, parts.next()?);
+    let good = seal_tag(st, purpose, nonce, data);
+    // In constant time: the time taken says nothing about how much of a forged tag was right.
+    if parts.next().is_some() || !subtle_eq(good.as_bytes(), tag.as_bytes()) {
+        return None;
+    }
+    let bytes: Vec<u8> = (0..data.len() / 2)
+        .map(|i| u8::from_str_radix(data.get(2 * i..2 * i + 2)?, 16).ok())
+        .collect::<Option<_>>()?;
+    String::from_utf8(key_stream(st, &format!("seal:{purpose}:{nonce}"), &bytes)).ok()
+}
+
+/// `stored` sealed, when it was still plain; else `stored` as it is.
+fn resealed(st: &AppState, purpose: &str, stored: &str, plain: &str) -> String {
+    if stored.starts_with("s1:") {
+        stored.to_string()
+    } else {
+        seal(st, purpose, plain)
+    }
+}
+
+fn seal_tag(st: &AppState, purpose: &str, nonce: &str, data: &str) -> String {
+    let mut m = Hmac::<Sha256>::new_from_slice(st.discord.client_secret.as_bytes())
+        .expect("HMAC takes any key length");
+    m.update(format!("seal-tag:{purpose}:{nonce}:{data}").as_bytes());
+    hex(&m.finalize().into_bytes()[..16])
+}
+
+fn subtle_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Counts a try of `kind` by `user` in the database, so a dashboard restart keeps it, and says how
@@ -634,14 +758,26 @@ async fn attempt(st: &AppState, user: i64, step: Option<u64>, mcp: bool) -> Resu
 /// A code sent through MCP, from a confirmed enrollment: the replay guard of `totp_verify`, but its own
 /// lockout (see [`attempt`]).
 pub async fn check_totp(st: &AppState, user: i64, code: &str) -> Result<(), ApiError> {
-    let secret = sqlx::query_scalar::<_, String>(
+    let stored = sqlx::query_scalar::<_, String>(
         "select secret from dash_totp where user_id = $1 and confirmed",
     )
     .bind(user)
     .fetch_optional(&st.db)
     .await?
     .ok_or(ApiError::Forbidden(NOT_SET_UP_MCP))?;
-    attempt(st, user, crate::otp::step(&secret, code)?, true).await
+    let secret = open(st, &totp_purpose(user), &stored).ok_or(ApiError::Forbidden(SEAL_LOST))?;
+    attempt(st, user, crate::otp::step(&secret, code)?, true).await?;
+    // A secret stored before sealing is sealed at its first use.
+    let sealed = resealed(st, &totp_purpose(user), &stored, &secret);
+    if sealed != stored {
+        sqlx::query("update dash_totp set secret = $3 where user_id = $1 and secret = $2")
+            .bind(user)
+            .bind(&stored)
+            .bind(sealed)
+            .execute(&st.db)
+            .await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -673,7 +809,7 @@ mod tests {
             async move {
                 let sql = format!("insert into dash_session (id, user_id, username, access_token, csrf, expires_at, step_up_until) values ($1, $2, 't', 'tok', 'c', now() + interval '{expires}', now() + interval '{step}')");
                 sqlx::query(sqlx::AssertSqlSafe(sql))
-                    .bind(sid)
+                    .bind(sid_hash(&sid))
                     .bind(user)
                     .execute(&db)
                     .await
@@ -698,13 +834,43 @@ mod tests {
         let fresh = format!("fresh-{user}");
         add(fresh.clone(), "1 day", "5 minutes").await;
         sqlx::query("update dash_session set step_up_guild = 5 where id = $1")
-            .bind(&fresh)
+            .bind(sid_hash(&fresh))
             .execute(&st.db)
             .await
             .unwrap();
         let f = sess(&fresh).await.unwrap();
         assert!(f.stepped_up_for(5) && !f.stepped_up_for(6));
         assert!(matches!(sess(&old).await, Err(ApiError::Unauthorized)));
+        // The table holds the hash of the cookie: a copied row id logs nobody in.
+        assert!(matches!(
+            sess(&sid_hash(&live)).await,
+            Err(ApiError::Unauthorized)
+        ));
+        // A login made for web verification opens the verification page only.
+        let verify = format!("verify-{user}");
+        add(verify.clone(), "1 day", "-1 minute").await;
+        sqlx::query("update dash_session set verify_only = true where id = $1")
+            .bind(sid_hash(&verify))
+            .execute(&st.db)
+            .await
+            .unwrap();
+        let at = |path: &str| {
+            let (mut parts, _) = axum::http::Request::builder()
+                .uri(path)
+                .header("cookie", format!("sid={verify}"))
+                .body(())
+                .unwrap()
+                .into_parts();
+            let st = st.clone();
+            async move { Sess::from_request_parts(&mut parts, &st).await }
+        };
+        assert!(at("/verify/5").await.is_ok());
+        for path in ["/api/me", "/api/guilds/5/config", "/"] {
+            assert!(
+                matches!(at(path).await, Err(ApiError::Unauthorized)),
+                "{path}"
+            );
+        }
         logout(State(st.clone()), s, CookieJar::new())
             .await
             .unwrap();
@@ -856,6 +1022,67 @@ mod tests {
             .unwrap();
     }
 
+    /// Each authenticator setup sends a DM: after `SETUP_DMS` in the window the next is refused before Discord.
+    #[tokio::test]
+    async fn authenticator_setup_dms_are_capped() {
+        let Ok(url) = brim_core::db::test_url() else {
+            return;
+        };
+        let db = brim_core::db::connect(&url).await.unwrap();
+        let user = 9_482_000_000 + std::process::id() as i64;
+        for _ in 0..SETUP_DMS {
+            sqlx::query("insert into dash_fails (kind, user_id) values ('totp-dm', $1)")
+                .bind(user)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        let st = AppState {
+            db: db.clone(),
+            discord: crate::discord::Discord {
+                http: reqwest::Client::builder().no_proxy().build().unwrap(),
+                client_id: String::new(),
+                client_secret: String::new(),
+                bot_token: String::new(),
+                redirect_uri: String::new(),
+                // Nothing answers here: the refusal must come before any DM.
+                api: "http://127.0.0.1:1".into(),
+                memo: Default::default(),
+                limits: Default::default(),
+            },
+            secure: false,
+            rate: Default::default(),
+            ips: Default::default(),
+            vpn_logged: Default::default(),
+        };
+        let s = Sess {
+            id: String::new(),
+            user_id: user,
+            username: "t".into(),
+            access_token: String::new(),
+            stepped_up: false,
+            step_up_guild: None,
+            csrf: String::new(),
+        };
+        assert!(matches!(
+            totp_enroll(State(st), s).await,
+            Err(ApiError::TooMany(_))
+        ));
+        let dm: Option<String> =
+            sqlx::query_scalar("select dm_code from dash_totp where user_id = $1")
+                .bind(user)
+                .fetch_optional(&db)
+                .await
+                .unwrap()
+                .flatten();
+        assert_eq!(dm, None, "no setup was started");
+        sqlx::query("delete from dash_fails where user_id = $1")
+            .bind(user)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+
     /// security review: a session ends after 24 hours without use; a step-up moves the session to a
     /// new id, and the old id keeps 30 s without the step-up; the OAuth token is stored sealed.
     #[tokio::test]
@@ -876,7 +1103,7 @@ mod tests {
         let (idle, live) = (format!("idle-{user}"), format!("live-{user}"));
         for (sid, seen) in [(&idle, "25 hours"), (&live, "10 minutes")] {
             sqlx::query(sqlx::AssertSqlSafe(format!("insert into dash_session (id, user_id, username, access_token, csrf, expires_at, last_seen_at) values ($1, $2, 't', $3, 'c', now() + interval '1 day', now() - interval '{seen}')")))
-                .bind(sid).bind(user).bind(seal_token(&st, sid, "discord-tok")).execute(&st.db).await.unwrap();
+                .bind(sid_hash(sid)).bind(user).bind(seal_token(&st, sid, "discord-tok")).execute(&st.db).await.unwrap();
         }
         assert!(matches!(
             sess(idle.clone()).await,
@@ -886,7 +1113,7 @@ mod tests {
         assert_eq!(s.access_token, "discord-tok");
         let stored: String =
             sqlx::query_scalar("select access_token from dash_session where id = $1")
-                .bind(&live)
+                .bind(sid_hash(&live))
                 .fetch_one(&st.db)
                 .await
                 .unwrap();
@@ -894,7 +1121,7 @@ mod tests {
         let fresh: bool = sqlx::query_scalar(
             "select last_seen_at > now() - interval '1 minute' from dash_session where id = $1",
         )
-        .bind(&live)
+        .bind(sid_hash(&live))
         .fetch_one(&st.db)
         .await
         .unwrap();
@@ -929,11 +1156,22 @@ mod tests {
         let short: bool = sqlx::query_scalar(
             "select expires_at < now() + interval '31 seconds' from dash_session where id = $1",
         )
-        .bind(&live)
+        .bind(sid_hash(&live))
         .fetch_one(&st.db)
         .await
         .unwrap();
         assert!(short);
+        // The 2FA secret stored plain before sealing is sealed at this use, and still works.
+        let stored: String = sqlx::query_scalar("select secret from dash_totp where user_id = $1")
+            .bind(user)
+            .fetch_one(&st.db)
+            .await
+            .unwrap();
+        assert!(stored.starts_with("s1:") && !stored.contains(&secret));
+        assert_eq!(
+            open(&st, &totp_purpose(user), &stored),
+            Some(secret.clone())
+        );
         for t in ["dash_session", "dash_totp"] {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "delete from {t} where user_id = $1"
@@ -1049,6 +1287,57 @@ mod tests {
             .execute(&st.db)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn sealed_secrets_open_only_with_the_same_key_and_purpose() {
+        let st = |secret: &str| AppState {
+            db: sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://x@127.0.0.1:1/x")
+                .unwrap(),
+            discord: crate::discord::Discord {
+                http: reqwest::Client::new(),
+                client_id: String::new(),
+                client_secret: secret.into(),
+                bot_token: String::new(),
+                redirect_uri: String::new(),
+                api: String::new(),
+                memo: Default::default(),
+                limits: Default::default(),
+            },
+            secure: false,
+            rate: Default::default(),
+            ips: Default::default(),
+            vpn_logged: Default::default(),
+        };
+        let a = st("app-secret");
+        let sealed = seal(&a, "totp:1", "JBSWY3DPEHPK3PXP");
+        assert!(sealed.starts_with("s1:") && !sealed.contains("JBSWY3DPEHPK3PXP"));
+        assert_ne!(
+            sealed,
+            seal(&a, "totp:1", "JBSWY3DPEHPK3PXP"),
+            "a new nonce each time"
+        );
+        assert_eq!(
+            open(&a, "totp:1", &sealed).as_deref(),
+            Some("JBSWY3DPEHPK3PXP")
+        );
+        assert_eq!(open(&a, "totp:2", &sealed), None, "another user's row");
+        assert_eq!(
+            open(&st("new-secret"), "totp:1", &sealed),
+            None,
+            "the client secret changed"
+        );
+        let mut bad = sealed.clone();
+        let last = bad.pop().unwrap();
+        bad.push(if last == '0' { '1' } else { '0' });
+        assert_eq!(open(&a, "totp:1", &bad), None, "a changed tag");
+        assert_eq!(
+            open(&a, "totp:1", "PLAIN").as_deref(),
+            Some("PLAIN"),
+            "rows from before sealing"
+        );
+        assert_ne!(sid_hash("abc"), "abc");
     }
 
     #[test]

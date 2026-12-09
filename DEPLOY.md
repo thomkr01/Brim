@@ -273,7 +273,7 @@ Some MCP clients cannot send a fixed token. They use OAuth, and the MCP server s
    `MCP_OAUTH_REDIRECTS` is a comma-separated list of the exact https callback URLs the login may return to. Host and path must match exactly; no port, no query. Empty means no https callback is accepted. A client on your own computer (http on `localhost`, `127.0.0.1` or `[::1]`) is always accepted.
 4. In the client, add a custom connector with the URL `https://mcp.example.com/mcp`. Let it sign in with OAuth and register automatically, and add no headers. Then log in with Discord. Anyone else who tries is refused.
 
-Access tokens last an hour and the client renews them until 30 days after you logged in; then you log in with Discord again. Changing `MCP_OAUTH_SECRET` (then `docker compose up -d mcp`) logs every OAuth client out at once. The login returns only to the callbacks in `MCP_OAUTH_REDIRECTS` or to localhost.
+Access tokens last an hour and the client renews them until 30 days after you logged in; then you log in with Discord again. Secure my account logs every OAuth client out at once. Changing `MCP_OAUTH_SECRET` (then `docker compose up -d mcp`) does it too, and also removes every client's registration. The login returns only to the callbacks in `MCP_OAUTH_REDIRECTS` or to localhost.
 
 ### 6.4 Changes through the AI connector
 
@@ -392,7 +392,7 @@ To undo an update together with its migrations, pin the previous version (see Ro
 
 There is no second person who can take over, so these steps are yours alone. The bot DMs you a security alert each time a Raider List entry is confirmed, an update is started, or an MCP token is made or revoked. If you get one you did not cause, or you lose your Discord account, act at once.
 
-**First choice: the dashboard.** Press **Secure my account** on the alert (or open the account menu > **Secure my account**). It needs your dashboard 2FA and the Rescue Key of a server where you hold the Owner level, made after you became its owner, with the code of that key's own authenticator entry. One press logs out every dashboard session, cancels a queued update, revokes every MCP token and closes the changes waiting for a code. It does not remove your 2FA, and it does not use up the Rescue Key: make a new key for that server afterwards, because you typed it in while your login may be watched. Then do steps 3, 4 and 6 below.
+**First choice: the dashboard.** Press **Secure my account** on the alert (or open the account menu > **Secure my account**). It needs your dashboard 2FA and the Rescue Key of a server where you hold the Owner level, made after you became its owner, with the code of that key's own authenticator entry. One press logs out every dashboard session, cancels a queued update, revokes every MCP token, logs every AI (OAuth) login out and closes the changes waiting for a code. It does not remove your 2FA, and it does not use up the Rescue Key: make a new key for that server afterwards, because you typed it in while your login may be watched. Then do steps 4 and 6 below. Until you have the Discord account back, whoever holds it can start a new AI (OAuth) login: if you use the OAuth login, stop the MCP server (`cd ~/brim && docker compose stop mcp`) until step 4 is done.
 
 **When the dashboard cannot be used** (no 2FA, no Rescue Key, lost phone), use the steps below. Everything here runs on the server over SSH, which does not need Discord.
 
@@ -402,13 +402,13 @@ There is no second person who can take over, so these steps are yours alone. The
    cd ~/brim && docker compose stop dashboard mcp updater
    ```
 
-2. **(server)** Log out every dashboard session, cancel a queued update, revoke every MCP token (this also closes the changes waiting for a code) and remove your dashboard 2FA, which someone with your session may have set up again. Replace `<your id>` with your Discord user id:
+2. **(server)** Log out every dashboard session, cancel a queued update, revoke every MCP token (this also closes the changes waiting for a code), log every AI (OAuth) login out and remove your dashboard 2FA, which someone with your session may have set up again. Replace `<your id>` with your Discord user id:
 
    ```bash
-   docker compose exec postgres psql -U brim -d brim -c "delete from dash_session; update update_runs set status = 'failed' where status = 'queued'; update mcp_tokens set revoked_at = now() where revoked_at is null; update mcp_writes set status = 'revoked', body = null where status = 'pending'; delete from dash_totp where user_id = <your id>; delete from dash_fails where user_id = <your id>;"
+   docker compose exec postgres psql -U brim -d brim -c "delete from dash_session; update update_runs set status = 'failed' where status = 'queued'; update mcp_tokens set revoked_at = now() where revoked_at is null; update mcp_writes set status = 'revoked', body = null where status = 'pending'; insert into mcp_logout (one, at) values (true, now()) on conflict (one) do update set at = now(); delete from dash_totp where user_id = <your id>; delete from dash_fails where user_id = <your id>;"
    ```
 
-3. **(server)** Log every OAuth login out: run `nano .env`, replace the value after `MCP_OAUTH_SECRET=` with the output of `openssl rand -hex 32`, save and close.
-4. Get your Discord account back with Discord's password reset or support, and turn on Discord's own 2FA. If the account owns the bot's Discord application, open the Developer Portal: **Bot > Reset Token** and **OAuth2 > Reset Secret**. Put the new values in `.env` as `DISCORD_TOKEN=` and `DISCORD_CLIENT_SECRET=`.
+3. **(server)** Optional: step 2 and the dashboard button already log every OAuth login out. To also remove every AI client's registration, run `nano .env`, replace the value after `MCP_OAUTH_SECRET=` with the output of `openssl rand -hex 32`, save and close.
+4. Get your Discord account back with Discord's password reset or support, and turn on Discord's own 2FA. If the account owns the bot's Discord application, open the Developer Portal: **Bot > Reset Token** and **OAuth2 > Reset Secret**. Put the new values in `.env` as `DISCORD_TOKEN=` and `DISCORD_CLIENT_SECRET=`. Brim seals each dashboard 2FA setup with the client secret, so after a new secret nobody's 2FA can be read. Remove all of them with `docker compose exec postgres psql -U brim -d brim -c "delete from dash_totp; delete from dash_fails;"`; everyone sets 2FA up again after step 5.
 5. **(server)** Only once step 4 is done (else whoever has the account can log in first and set up 2FA as you), start everything again: `docker compose up -d`. Log in to the dashboard and set up 2FA again. Make new MCP tokens for the places that need them (step 6.1).
 6. Check what happened while the account was gone: the **Update** page (an update you did not start: **Install** the build you trust), each server's **History** page (config changes and AI reads; **Roll back** where needed), and the Raider List (remove entries you did not confirm).

@@ -276,6 +276,8 @@ pub async fn set_mcp_password(pool: &PgPool, pw: &str) -> Result<()> {
         "GRANT INSERT (guild_id, tool, via) ON mcp_reads TO brim_mcp",
         "GRANT USAGE ON SEQUENCE mcp_reads_id_seq TO brim_mcp",
         "GRANT EXECUTE ON FUNCTION mcp_token_name(BYTEA) TO brim_mcp",
+        // The time before which OAuth logins are refused (migration 4180).
+        "GRANT SELECT ON mcp_logout TO brim_mcp",
     ] {
         sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&mut *tx).await?;
     }

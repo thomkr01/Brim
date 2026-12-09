@@ -75,7 +75,7 @@ async fn receive(
     // limit there would let anyone without the secret use up a feed's turns and make GitHub's real
     // deliveries fail. GitHub and GitLab call from a few shared addresses for every server, so it
     // is wide; the per-feed limit comes after the signature (`take`).
-    let ip = crate::auth::client_of(&h, peer.map(|p| p.0 .0.ip()));
+    let ip = brim_core::ratelimit::ip_key(&crate::auth::client_of(&h, peer.map(|p| p.0 .0.ip())));
     if !brim_core::ratelimit::take(&st.rate, &format!("hook-ip:{ip}"), 300.0, 30.0) {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }

@@ -87,18 +87,37 @@ struct Body {
     token: String,
 }
 
-async fn turnstile_ok(st: &AppState, secret: &str, token: &str) -> Result<bool, ApiError> {
+/// Whether Cloudflare passed the captcha on this dashboard's own site. A token solved on another site
+/// that uses the same site key (a copied key) is refused.
+fn turnstile_pass(v: &Value, host: Option<&str>) -> bool {
+    v["success"] == true && host.is_none_or(|h| v["hostname"].as_str() == Some(h))
+}
+
+async fn turnstile_ok(
+    st: &AppState,
+    secret: &str,
+    token: &str,
+    ip: Option<&str>,
+) -> Result<bool, ApiError> {
+    let mut form = vec![("secret", secret), ("response", token)];
+    // The visitor's address lets Cloudflare check that the one who solved it is the one who sends it.
+    if let Some(ip) = ip {
+        form.push(("remoteip", ip));
+    }
     let r = st
         .discord
         .http
         .post("https://challenges.cloudflare.com/turnstile/v0/siteverify")
-        .form(&[("secret", secret), ("response", token)])
+        .form(&form)
         .send()
         .await;
+    let host = reqwest::Url::parse(crate::msghooks::base(st))
+        .ok()
+        .and_then(|u| u.host_str().map(String::from));
     // A failed check service is not a wrong answer, and "internal error" would say neither.
     match r {
         Ok(r) => match r.json::<Value>().await {
-            Ok(v) => return Ok(v["success"] == true),
+            Ok(v) => return Ok(turnstile_pass(&v, host.as_deref())),
             Err(e) => tracing::warn!(?e, "turnstile answer was not JSON"),
         },
         Err(e) => tracing::warn!(?e, "turnstile check could not be reached"),
@@ -118,8 +137,12 @@ async fn submit(
     let (_, cfg) = store::current(&st.db, guild).await?;
     let keys = keys();
     let captcha = gate(&cfg, keys.is_some()).map_err(|m| ApiError::BadRequest(m.into()))?;
+    // Cloudflare's tunnel sets this; without it (local runs) the alt check is skipped.
+    let ip = headers
+        .get("cf-connecting-ip")
+        .and_then(|v| v.to_str().ok());
     if let (true, Some((_, secret))) = (captcha, &keys) {
-        if !turnstile_ok(&st, secret, &b.token).await? {
+        if !turnstile_ok(&st, secret, &b.token, ip).await? {
             return Err(ApiError::BadRequest("Captcha failed, try again.".into()));
         }
     }
@@ -130,10 +153,6 @@ async fn submit(
     if !in_guild {
         return Err(ApiError::BadRequest("Join the server first.".into()));
     }
-    // Cloudflare's tunnel sets this; without it (local runs) the alt check is skipped.
-    let ip = headers
-        .get("cf-connecting-ip")
-        .and_then(|v| v.to_str().ok());
     if let Some(list) = vpn_hit(&st.ips, &cfg, ip).map_err(|m| ApiError::BadRequest(m.into()))? {
         if first_in_10_min(&st, guild, s.user_id) {
             brim_core::jobs::enqueue(
@@ -162,6 +181,11 @@ async fn submit(
         0,
     )
     .await?;
+    // A login made for this page ends with the pass: a second press needs a new login and captcha.
+    sqlx::query("delete from dash_session where id = $1 and verify_only")
+        .bind(&s.id)
+        .execute(&st.db)
+        .await?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -297,6 +321,28 @@ mod tests {
             vpn_hit(&IpLists::default(), &on(Value::Null), Some("1.1.1.1")),
             Ok(None),
             "not loaded: let through"
+        );
+    }
+
+    #[test]
+    fn turnstile_needs_success_on_this_site() {
+        let ok = json!({"success": true, "hostname": "dash.example.com"});
+        assert!(turnstile_pass(&ok, Some("dash.example.com")));
+        assert!(
+            !turnstile_pass(&ok, Some("other.example.com")),
+            "solved on another site"
+        );
+        assert!(!turnstile_pass(
+            &json!({"success": true}),
+            Some("dash.example.com")
+        ));
+        assert!(!turnstile_pass(
+            &json!({"success": false, "hostname": "dash.example.com"}),
+            Some("dash.example.com")
+        ));
+        assert!(
+            turnstile_pass(&ok, None),
+            "no site address set (local runs)"
         );
     }
 

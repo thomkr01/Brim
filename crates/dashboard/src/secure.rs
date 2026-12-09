@@ -1,6 +1,6 @@
 //! Secure my account (owner decision 2026-11-20): the bot owner's emergency button. One press logs out
-//! every dashboard session, cancels a queued update, revokes every MCP token and closes the changes
-//! that wait for a code. It needs the owner's dashboard 2FA step-up AND the Rescue Key of a server
+//! every dashboard session, cancels a queued update, revokes every MCP token, ends every MCP OAuth
+//! login (`mcp_logout`) and closes the changes that wait for a code. It needs the owner's dashboard 2FA step-up AND the Rescue Key of a server
 //! the owner holds Brim's Owner level in, with that key's own authenticator code. The key is
 //! never used up; the code cannot be used again (`rescue_key.last_step`). It never removes 2FA: a
 //! thief holding the Discord account could then set it up first (PITFALLS, data delete 11-19).
@@ -187,6 +187,12 @@ async fn press(
         .execute(&mut *tx)
         .await?
         .rows_affected();
+    // OAuth logins are signed, not stored: the MCP server refuses every login from before this time.
+    sqlx::query(
+        "insert into mcp_logout (one, at) values (true, now()) on conflict (one) do update set at = now()",
+    )
+    .execute(&mut *tx)
+    .await?;
     let writes = sqlx::query(
         "update mcp_writes set status = 'revoked', body = null where status = 'pending'",
     )
@@ -195,7 +201,7 @@ async fn press(
     .rows_affected();
     let by = s.user_id;
     let mut what = format!(
-        "{} Secure my account was pressed on the dashboard by <@{by}> ({by}), with the Rescue Key of server {guild}. It logged out {sessions} dashboard sessions, cancelled {updates} queued updates, revoked {tokens} MCP tokens and closed {writes} changes waiting for a code.",
+        "{} Secure my account was pressed on the dashboard by <@{by}> ({by}), with the Rescue Key of server {guild}. It logged out {sessions} dashboard sessions, cancelled {updates} queued updates, revoked {tokens} MCP tokens, logged out every AI (OAuth) login and closed {writes} changes waiting for a code.",
         brim_logging::emoji::SHIELD
     );
     if running {
@@ -327,6 +333,7 @@ mod tests {
             "delete from mcp_writes",
             "delete from mcp_tokens",
             "delete from update_runs",
+            "delete from mcp_logout",
         ] {
             q(sql).execute(&db).await.unwrap();
         }
@@ -407,17 +414,19 @@ mod tests {
             ),
             (Some(2), Some(1), Some(1), Some(1))
         );
-        let left: (i64, i64, i64, i64, i64) = sqlx::query_as(
+        let left: (i64, i64, i64, i64, i64, bool) = sqlx::query_as(
             "select (select count(*) from dash_session),
                     (select count(*) from update_runs where status = 'queued'),
                     (select count(*) from mcp_tokens where revoked_at is null),
                     (select count(*) from mcp_writes where status = 'pending'),
-                    (select count(*) from scheduled_jobs where kind = 'raider_notify' and payload->>'fixed' = 'secure')",
+                    (select count(*) from scheduled_jobs where kind = 'raider_notify' and payload->>'fixed' = 'secure'),
+                    exists(select 1 from mcp_logout where at > now() - interval '1 minute')",
         )
         .fetch_one(&db)
         .await
         .unwrap();
-        assert_eq!(left, (0, 0, 0, 0, 1));
+        // The AI (OAuth) logins end too: the MCP server refuses logins from before this time.
+        assert_eq!(left, (0, 0, 0, 0, 1, true));
         // The key stays; the same code cannot press again, and counts as a miss.
         let (c, _) = go(&st, sess(owner, true), "k", &code).await;
         assert_eq!(c, 403);

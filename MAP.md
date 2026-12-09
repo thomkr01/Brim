@@ -8,7 +8,7 @@ Where things are. Open the path, do not search. Paths are from the repo root.
 - `antinuke`: nuke detection, backup, incidents, security score. `src/security.rs` (score and issue rows), `backup.rs`, `incident.rs`.
 - `automod`: filters, heat, join gate, lockdown, strikes, captcha. `src/heat.rs`, `join.rs`, `lockdown.rs`, `strike.rs`, `captcha.rs`, `filters.rs`.
 - `logging`: message text and rendering. `src/botmsg.rs` (default bot messages), `render.rs`, `embed.rs`, `emoji.rs`, `overlay.rs`.
-- `dashboard`: the web server (axum). `src/main.rs` (`router`), `api.rs` (`level_of`, `require`), `access.rs`, `auth.rs`, `ops.rs`, `sections.rs`, `schema.rs` (form fields per section), `store.rs`, `update.rs`.
+- `dashboard`: the web server (axum). `src/main.rs` (`router`), `api.rs` (`level_of`, `require`), `access.rs`, `auth.rs` (sessions by `sid_hash`, `seal`/`open` for stored secrets, web verification logins `verify_only`, migration `4181_verify_session.sql`), `ops.rs`, `sections.rs`, `schema.rs` (form fields per section), `store.rs`, `update.rs`.
 - `dashboard/ui`: the web app (Leptos, wasm, built with `trunk`; not in the root workspace). `src/main.rs` (routes by page key), `style.css`, `index.html`, `design/`.
 - `mcp`: the MCP server. `src/lib.rs`, `tools.rs` (tool list and reads), `writes.rs` (proposed changes), `oauth.rs`.
 
@@ -76,7 +76,7 @@ Where things are. Open the path, do not search. Paths are from the repo root.
 - `scripts/updater.sh` (runs in the `updater` container; pulls the approved release, recreates services, rolls back on failure), `scripts/attest.sh` (the one check of a build record and its Sigstore signature, sourced by the updater and by `scripts/verify-release.sh`; `scripts/verifier.pin` pins the `gh` it runs; real-signature test `tests/verify/run.sh`), `scripts/verify-release.sh` (the server command: newest release, checked, then `docker compose up -d`), `crates/dashboard/src/update.rs` and `crates/dashboard/ui/src/update.rs` (Update page), `docker-compose.yml`. Backups: `scripts/backup.sh`, `restore*.sh`.
 
 ## MCP
-- `crates/mcp/`: reads in `tools.rs`, proposed changes in `writes.rs`, login in `oauth.rs`. Tokens page: `crates/dashboard/ui/src/mcp.rs`, `crates/dashboard/src/mcp.rs`. Setup: `DEPLOY.md` section 6.
+- `crates/mcp/`: reads in `tools.rs`, proposed changes in `writes.rs`, login in `oauth.rs` (OAuth logins from before `mcp_logout.at`, set by Secure my account, are refused; migration `4180_mcp_logout.sql`). Tokens page: `crates/dashboard/ui/src/mcp.rs`, `crates/dashboard/src/mcp.rs`. Setup: `DEPLOY.md` section 6.
 
 ## Notes on past bugs and rules
 - `PITFALLS.md` (index) with the area files in `pitfalls/` (bot, core, dashboard server), and `crates/dashboard/ui/PITFALLS.md` (web app): read the index, then every area file your change touches, before a change. `DEPLOY.md`: server setup and updates. `README.md`: features and how to run. `PRIVACY.md`, `TERMS.md`: public texts.

@@ -1,4 +1,5 @@
-//! The OAuth login flow end to end, with Discord mocked. Needs no database.
+//! The OAuth login flow end to end, with Discord mocked. The flow test needs a scratch Postgres
+//! (DATABASE_URL): a login is checked against the time Secure my account was last pressed.
 use axum::{
     body::Body,
     http::Request,
@@ -113,12 +114,15 @@ fn query(loc: &str, key: &str) -> String {
 
 #[tokio::test]
 async fn owner_gets_a_token_others_do_not() {
-    let api = mock_discord().await;
-    let db = sqlx::postgres::PgPoolOptions::new()
-        // A pool that never connects: without a short wait each query waits the default 30 s.
-        .acquire_timeout(std::time::Duration::from_millis(200))
-        .connect_lazy("postgres://x@127.0.0.1:1/x")
+    let Ok(url) = brim_core::db::test_url() else {
+        return;
+    };
+    let db = brim_core::db::connect(&url).await.unwrap();
+    sqlx::query("delete from mcp_logout")
+        .execute(&db)
+        .await
         .unwrap();
+    let api = mock_discord().await;
     let t = T(brim_mcp::State {
         db,
         log_dir: "/nonexistent".into(),
@@ -293,8 +297,33 @@ async fn owner_gets_a_token_others_do_not() {
         )
         .await;
     assert_eq!(code, 400);
+    // A code from before codes carried the login time is refused.
+    let no_auth = o.sign(
+        "code",
+        120,
+        json!({"cid": &cid, "ruri": CB, "chal": &chal, "sub": OWNER}),
+    );
+    let (code, _) = t
+        .form(
+            "/token",
+            format!(
+                "grant_type=authorization_code&code={}&client_id={}&redirect_uri={}&code_verifier={verifier}",
+                enc(&no_auth),
+                enc(&cid),
+                enc(CB)
+            ),
+        )
+        .await;
+    assert_eq!(code, 400);
     let (code, tok) = t.form("/token", exchange(&verifier)).await;
     assert_eq!(code, 200, "{tok}");
+    // A code works once.
+    assert_eq!(t.form("/token", exchange(&verifier)).await.0, 400);
+    // An access token without a login time (made before logins could be ended) is refused.
+    assert_eq!(
+        t.mcp(&o.sign("access", 3600, json!({"sub": OWNER}))).await,
+        401
+    );
     let access = tok["access_token"].as_str().unwrap();
     assert_eq!(t.mcp(access).await, 200);
     // A tampered token, and a code or refresh token used as an access token, are refused.
@@ -377,11 +406,47 @@ async fn owner_gets_a_token_others_do_not() {
         ))
         .await;
     assert!(w.to_string().contains("this login only reads"), "{w}");
-    // There is no fixed token any more; a dashboard token the database cannot check is refused.
+    // There is no fixed token any more; a dashboard token the database does not know is refused.
     assert_eq!(
         t.mcp("tbmcp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").await,
         401
     );
+    // Secure my account ends every login made before it: the access token and the refresh token.
+    let refresh = again["refresh_token"].as_str().unwrap().to_string();
+    let fresh_access = again["access_token"].as_str().unwrap().to_string();
+    assert_eq!(t.mcp(&fresh_access).await, 200);
+    sqlx::query("insert into mcp_logout (one, at) values (true, now()) on conflict (one) do update set at = now()")
+        .execute(&t.0.db)
+        .await
+        .unwrap();
+    assert_eq!(t.mcp(&fresh_access).await, 401);
+    let (code, _) = t
+        .form(
+            "/token",
+            format!("grant_type=refresh_token&refresh_token={}", enc(&refresh)),
+        )
+        .await;
+    assert_eq!(code, 400);
+    // A login after the press works.
+    let later = o.sign(
+        "access",
+        3600,
+        json!({"sub": OWNER, "auth": claims(&refresh)["auth"].as_u64().unwrap() + 3600}),
+    );
+    assert_eq!(t.mcp(&later).await, 200);
+    sqlx::query("delete from mcp_logout")
+        .execute(&t.0.db)
+        .await
+        .unwrap();
+    // `/mcp` is limited per address: a flood of calls with made-up tokens gets 429.
+    let mut limited = false;
+    for _ in 0..130 {
+        if t.mcp("tbmcp_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").await == 429 {
+            limited = true;
+            break;
+        }
+    }
+    assert!(limited);
 }
 
 #[test]

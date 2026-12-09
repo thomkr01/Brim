@@ -1,6 +1,8 @@
 //! OAuth 2.1 for AI clients (MCP authorization spec): login goes through Discord and only `owner_id`
 //! gets a token. Stateless: client ids, codes and tokens are HMAC-signed JSON, so the read-only
-//! database role never has to write. Rotating `MCP_OAUTH_SECRET` revokes everything at once.
+//! database role never has to write. Every token carries its Discord login time (`auth`); a login
+//! from before `mcp_logout.at` (set by Secure my account) is refused. Rotating `MCP_OAUTH_SECRET`
+//! also revokes everything at once.
 use axum::{
     extract::{Query, State as S},
     http::StatusCode,
@@ -73,10 +75,12 @@ impl OAuth {
         (v["typ"] == typ && v["exp"].as_u64()? > now()).then_some(v)
     }
 
-    /// A valid access token for the owner.
-    pub fn access_ok(&self, tok: &str) -> bool {
+    /// The login time of a valid access token for the owner. A token without one (made before
+    /// logins could be ended) gets None: its client refreshes or logs in again.
+    pub fn access_ok(&self, tok: &str) -> Option<u64> {
         self.open(tok, "access")
-            .is_some_and(|v| v["sub"] == self.owner_id.as_str())
+            .filter(|v| v["sub"] == self.owner_id.as_str())?["auth"]
+            .as_u64()
     }
 
     pub fn challenge_header(&self) -> String {
@@ -85,6 +89,37 @@ impl OAuth {
             self.base
         )
     }
+}
+
+/// Whether a Discord login made at `auth` (seconds) still counts: it came after the last Secure my
+/// account press (`mcp_logout`). None when the time could not be read: a call is then refused, and
+/// a token request is asked to try again (it must not end the login).
+pub async fn login_live(db: &sqlx::PgPool, auth: u64) -> Option<bool> {
+    let at: Result<Option<i64>, _> =
+        sqlx::query_scalar("select floor(extract(epoch from at))::bigint from mcp_logout")
+            .fetch_optional(db)
+            .await;
+    match at {
+        // Strict: a login in the same second as the press is refused too.
+        Ok(at) => Some(at.is_none_or(|at| auth as i64 > at)),
+        Err(e) => {
+            tracing::warn!(?e, "mcp oauth: the logout time could not be read");
+            None
+        }
+    }
+}
+
+/// Codes already exchanged, with their end time: a code works once (OAuth 2.1). Kept in this process;
+/// a code lives 2 minutes, so a restart in between can let one through again, and only with its PKCE verifier.
+static USED: std::sync::LazyLock<std::sync::Mutex<HashMap<String, u64>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Marks `code` used; false when it was used before.
+fn first_use(code: &str, exp: u64) -> bool {
+    let mut m = USED.lock().unwrap();
+    let now = now();
+    m.retain(|_, e| *e > now);
+    m.insert(code.to_string(), exp).is_none()
 }
 
 type St = S<crate::State>;
@@ -341,11 +376,10 @@ pub async fn callback(S(st): St, Query(q): Query<CallbackQ>) -> Response {
             .into_response();
     }
     tracing::info!(user, "mcp oauth: owner logged in");
-    // shortcut: stateless codes can be replayed for 2 minutes, but only together with the PKCE verifier.
     let ours = o.sign(
         "code",
         120,
-        json!({"cid": login["cid"], "ruri": login["ruri"], "chal": login["chal"], "sub": user}),
+        json!({"cid": login["cid"], "ruri": login["ruri"], "chal": login["chal"], "sub": user, "auth": now()}),
     );
     let ruri = login["ruri"].as_str().unwrap_or_default();
     let sep = if ruri.contains('?') { '&' } else { '?' };
@@ -357,10 +391,19 @@ pub async fn callback(S(st): St, Query(q): Query<CallbackQ>) -> Response {
 }
 
 /// `auth` is when the owner logged in with Discord. A refresh keeps it, so a login (or a stolen refresh
-/// token) lasts at most `REFRESH_S` in all instead of renewing itself forever.
-fn tokens(o: &OAuth, sub: &str, cid: &str, auth: u64) -> Response {
+/// token) lasts at most `REFRESH_S` in all instead of renewing itself forever, and ends at once when
+/// Secure my account was pressed after it.
+async fn tokens(st: &crate::State, o: &OAuth, sub: &str, cid: &str, auth: u64) -> Response {
     let left = (auth + REFRESH_S).saturating_sub(now());
-    if left == 0 {
+    let live = login_live(&st.db, auth).await;
+    if live.is_none() {
+        return bad(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "temporarily_unavailable",
+            "try again in a minute",
+        );
+    }
+    if left == 0 || live == Some(false) {
         return bad(
             StatusCode::BAD_REQUEST,
             "invalid_grant",
@@ -369,7 +412,7 @@ fn tokens(o: &OAuth, sub: &str, cid: &str, auth: u64) -> Response {
     }
     let access = ACCESS_S.min(left);
     Json(json!({
-        "access_token": o.sign("access", access, json!({"sub": sub})),
+        "access_token": o.sign("access", access, json!({"sub": sub, "auth": auth})),
         "token_type": "Bearer",
         "expires_in": access,
         "refresh_token": o.sign("refresh", left, json!({"sub": sub, "cid": cid, "auth": auth})),
@@ -403,12 +446,22 @@ pub async fn token(S(st): St, Form(f): Form<HashMap<String, String>>) -> Respons
             {
                 return invalid();
             }
+            // A code from before codes carried the login time: log in again.
+            let (Some(auth), Some(exp)) = (c["auth"].as_u64(), c["exp"].as_u64()) else {
+                return invalid();
+            };
+            if !first_use(get("code"), exp) {
+                tracing::warn!("mcp oauth: a login code was used twice");
+                return invalid();
+            }
             tokens(
+                &st,
                 o,
                 c["sub"].as_str().unwrap_or_default(),
                 get("client_id"),
-                now(),
+                auth,
             )
+            .await
         }
         "refresh_token" => {
             let Some(r) = o.open(get("refresh_token"), "refresh") else {
@@ -424,7 +477,7 @@ pub async fn token(S(st): St, Form(f): Form<HashMap<String, String>>) -> Respons
             {
                 return invalid();
             }
-            tokens(o, &o.owner_id, cid, auth)
+            tokens(&st, o, &o.owner_id, cid, auth).await
         }
         _ => bad(
             StatusCode::BAD_REQUEST,

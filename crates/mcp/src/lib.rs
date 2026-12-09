@@ -42,7 +42,9 @@ pub fn router(st: State) -> Router {
     Router::new()
         .route(
             "/mcp",
-            post(mcp).get(|| async { StatusCode::METHOD_NOT_ALLOWED }),
+            post(mcp)
+                .get(|| async { StatusCode::METHOD_NOT_ALLOWED })
+                .route_layer(axum::middleware::from_fn(limit_calls)),
         )
         .route("/health", get(|| async { "ok" }))
         .route(
@@ -73,22 +75,43 @@ pub fn router(st: State) -> Router {
 }
 
 /// Login routes need no token, so they are limited per client address (security review
-/// t-edge-unknown-rules): 60 at once, 1 more per second (a login is about 4 requests). The address is the one Cloudflare's tunnel
-/// sets; a sender inside the compose network could fake it, but it already reaches more than this.
+/// t-edge-unknown-rules): 60 at once, 1 more per second (a login is about 4 requests).
 async fn limit_login(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
-    static BUCKETS: std::sync::LazyLock<
-        std::sync::Mutex<std::collections::HashMap<String, brim_core::ratelimit::Bucket>>,
-    > = std::sync::LazyLock::new(Default::default);
-    let ip = req
-        .headers()
-        .get("cf-connecting-ip")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
-    if !brim_core::ratelimit::take(&BUCKETS, &ip, 60.0, 1.0) {
+    static BUCKETS: Buckets = std::sync::LazyLock::new(Default::default);
+    limit(&BUCKETS, 60.0, 1.0, "login requests", req, next).await
+}
+
+/// `/mcp` per client address: each call checks its token, and a dashboard token costs a database
+/// query on a pool of 3. 120 at once, 4 more per second: far more than an AI client's tool calls.
+async fn limit_calls(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    static BUCKETS: Buckets = std::sync::LazyLock::new(Default::default);
+    limit(&BUCKETS, 120.0, 4.0, "requests", req, next).await
+}
+
+type Buckets = std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, brim_core::ratelimit::Bucket>>,
+>;
+
+/// The address is the one Cloudflare's tunnel sets (an IPv6 address by its /64); a sender inside the
+/// compose network could fake it, but it already reaches more than this.
+async fn limit(
+    buckets: &Buckets,
+    burst: f64,
+    rate: f64,
+    what: &str,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let ip = brim_core::ratelimit::ip_key(
+        req.headers()
+            .get("cf-connecting-ip")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default(),
+    );
+    if !brim_core::ratelimit::take(buckets, &ip, burst, rate) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
-            "Too many login requests. Wait a minute and try again.",
+            format!("Too many {what}. Wait a minute and try again."),
         )
             .into_response();
     }
@@ -124,13 +147,11 @@ async fn authorized(st: &State, h: &HeaderMap) -> Option<Login> {
             token: Some(t.to_string()),
         });
     }
-    st.oauth
-        .as_ref()
-        .is_some_and(|o| o.access_ok(t))
-        .then(|| Login {
-            via: "OAuth".into(),
-            token: None,
-        })
+    let auth = st.oauth.as_ref()?.access_ok(t)?;
+    (oauth::login_live(&st.db, auth).await == Some(true)).then(|| Login {
+        via: "OAuth".into(),
+        token: None,
+    })
 }
 
 /// One read-log row per server read. A read the log cannot record is not answered.

@@ -110,6 +110,17 @@ async fn read_only_role_and_tools() {
             "{sql} was allowed"
         );
     }
+    // It reads the time before which OAuth logins are refused, and cannot move it.
+    assert_eq!(
+        brim_mcp::oauth::login_live(&db, u64::MAX >> 2).await,
+        Some(true)
+    );
+    assert!(
+        sqlx::query("INSERT INTO mcp_logout (one, at) VALUES (true, now())")
+            .execute(&db)
+            .await
+            .is_err()
+    );
     let del = sqlx::query("SELECT purge_guild($1)")
         .bind(g)
         .execute(&db)
