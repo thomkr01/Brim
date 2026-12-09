@@ -159,8 +159,8 @@ pub fn Permits(guild: String) -> impl IntoView {
                     }
                     let label = move |k: &str| catalog.with_untracked(|c| c.as_array().into_iter().flatten().flat_map(|s| s["items"].as_array().cloned().unwrap_or_default()).find(|it| it["key"] == k).and_then(|it| it["label"].as_str().map(String::from))).unwrap_or_else(|| k.to_string());
                     perms.into_iter().map(|k| view! {
-                        <Field f=json!({"path": format!("custom.{n}.limits.{k}.per_min"), "kind": "int", "title": format!("{} a minute", label(&k)), "min": 1, "max": 50}) val=cfg dc />
-                        <Field f=json!({"path": format!("custom.{n}.limits.{k}.per_hour"), "kind": "int", "title": format!("{} an hour", label(&k)), "min": 1, "max": 500}) val=cfg dc />
+                        <Field f=json!({"path": format!("custom.{n}.limits.{k}.per_min"), "kind": "int", "title": format!("{} minute limit", label(&k)), "min": 1, "max": 50}) val=cfg dc />
+                        <Field f=json!({"path": format!("custom.{n}.limits.{k}.per_hour"), "kind": "int", "title": format!("{} hour limit", label(&k)), "min": 1, "max": 500}) val=cfg dc />
                     }).collect_view().into_any()
                 }}
             </Show>

@@ -709,7 +709,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
                 if x == 0.0 && default.get_value().is_null() { return set(Value::Null) }
                 set(if k != 1.0 { json!((x / k * 1e6).round() / 1e6) } else if float { json!((x * 1e6).round() / 1e6) } else { json!(x as i64) })
             };
-            let unit = match path.rsplit('.').next().unwrap_or("") { n if n.ends_with("_secs") => "seconds", n if n.ends_with("_ms") => "ms", n if n.ends_with("_days") => "days", n if n.ends_with("points") => "Points", n if n.ends_with("_pct") || n == "heat" || kind == "pct" => "%", "per_minute" => "/min", "per_hour" => "/hour", "width" | "height" | "font_size" => "Pixels", "length" => "Characters", _ => "" };
+            let unit = match path.rsplit('.').next().unwrap_or("") { n if n.ends_with("_secs") => "seconds", n if n.ends_with("_ms") => "ms", n if n.ends_with("_days") => "days", n if n.ends_with("points") => "Points", n if n.ends_with("_pct") || n == "heat" || kind == "pct" => "%", "per_minute" | "per_min" => "/min", "per_hour" => "/hour", "width" | "height" | "font_size" => "Pixels", "length" => "Characters", _ => "" };
             let bad = RwSignal::new(false);
             view! { <div class="step"><button class="ghost" aria-label="less" disabled=move || num() <= lo && !at_floor() on:click=move |_| if at_floor() { set(Value::Null) } else { step(-1.0) }>"-"</button>
                 <input prop:value=shown on:change=move |e| {
@@ -722,7 +722,8 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
                 } />
                 <button class="ghost" aria-label="more" disabled=move || hi() <= num() on:click=move |_| step(1.0)>"+"</button>{(!unit.is_empty()).then(|| view! { <span>{unit}</span> })}</div>
                 {not_a_number(bad)}
-                {move || range_error((lo, hi()), num(), None).map(|e| view! { <span class="err">{e}</span> })} }.into_any()
+                // Empty is no value (off, or the default): only a number can be out of range.
+                {move || (!get().is_null()).then(|| range_error((lo, hi()), num(), None)).flatten().map(|e| view! { <span class="err">{e}</span> })} }.into_any()
         }
         "list" | "lines" => {
             // A comma box would split an entry that holds a comma (an imported phrase): such a list
