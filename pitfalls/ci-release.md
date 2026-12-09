@@ -116,3 +116,6 @@ The updater only needs `psql`: its image was 594 MB (amd64) instead of 183 MB. P
 
 **The new updater's first heartbeat failed on the old schema.**
 The updater waits only for Postgres to be healthy, not for the bot, which runs the migrations, so its first heartbeat wrote `updater_seen.sha` before migration 4014 added it (`ERROR: column "sha" ... does not exist`). *Avoid:* a container that does not run the migrations itself waits at start until the tables and columns it writes exist (`updater.sh` polls `select ... limit 0`); `tests/e2e/updater.sh` starts the updater before the schema and fails on any ERROR line.
+
+**The stolen-account SQL in DEPLOY.md used `now` without brackets.**
+In "Stolen Discord account", step 2 set `revoked_at = now`. Postgres reads `now` as a column name, so the statement failed. The whole `-c` string is one transaction, so all six statements rolled back and no session, token or 2FA entry was removed. The steps are for an emergency and nobody had run them. Root cause: doc SQL was never run. *Avoid:* run each SQL block of DEPLOY.md against a database with the migrations applied (fill in `<your id>`) before you commit it. The function call is `now()`.
