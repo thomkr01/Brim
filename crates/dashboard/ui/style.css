@@ -100,7 +100,7 @@ textarea { width:100%; min-height:320px; font-family:ui-monospace, monospace; fo
 /* A label and its field side by side outside a .row (Secure my account): the gap keeps the text off the field. */
 .field { display:inline-flex; align-items:center; gap:var(--space-8); margin:0 var(--space-12) var(--space-8) 0; max-width:100%; } .field > input { min-width:0; flex:1 1 auto; }
 /* On a phone the label sits on its own line above a full-width field, as in a .row. */
-@media (max-width:600px) { .field { display:flex; flex-wrap:wrap; margin-right:0; } .field > input { flex:0 0 100%; } }
+@media (max-width:600px) { .field { display:flex; flex-wrap:wrap; margin-right:0; } .field > input, .field > .lp { flex:0 0 100%; } }
 /* Field titles come from setting names ("max images"): sentence case, not Title Case. */
 .row label::first-letter { text-transform:uppercase; }
 /* A label around a control (a role or channel name) and a switch's text keep their own case. */
@@ -1007,6 +1007,7 @@ button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--
 .sec-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .sec-row .sec-text { flex: 1; }
 .sec-row .sw, .sec-row button, .sec-row .btn { flex: none; }
+@media (max-width:600px) { .sec-row:has(> .btn) { flex-wrap:wrap; } .sec-row:has(> .btn) > .sec-text { flex-basis:100%; } }
 
 /* Forms: the editor's two columns (questions left, preview right), a question row and the previews. */
 .fsplit { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:var(--space-16); align-items:start; } .fside, .fview { min-width:0; }

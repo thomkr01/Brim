@@ -336,8 +336,9 @@ pub fn Wizard(guild: String) -> impl IntoView {
                             Some("cut") => "Auto Setup was cut off by a restart. Run it again: it goes on from what it made.".into(),
                             _ => return None,
                         };
-                        let ok = v["state"] == "done";
-                        Some(view! { <p class:ok=ok class:err=!ok role="status"><b>{text}</b></p> })
+                        let done = v["state"] == "done";
+                        let (ok, warn) = (done && need == 0, done && need > 0);
+                        Some(view! { <p class:ok=ok class:warn=warn class:err=!done role="status"><b>{text}</b></p> })
                     })}
                     <div class="acts"><button disabled=busy on:click=move |_| all(None)>"Auto Setup"</button>
                     <Show when=busy><button class="ghost" disabled=move || run.with(|v| v["stopping"] == true) on:click=stop.clone()>"Stop"</button></Show>
