@@ -49,6 +49,8 @@ pub struct Run {
     pub given: i64,
     pub had: i64,
     pub quarantined: i64,
+    /// Members a join raid caught: skipped, as the verification grant skips them.
+    pub raiders: i64,
     pub refused: i64,
     pub why: Option<String>,
 }
@@ -60,6 +62,7 @@ pub struct Counts {
     pub given: i64,
     pub had: i64,
     pub quarantined: i64,
+    pub raiders: i64,
     pub refused: i64,
 }
 
@@ -80,7 +83,7 @@ pub async fn start(
          VALUES ($1, $2, $3, $4, $5, 'running', $6)
          ON CONFLICT (guild_id) DO UPDATE SET role_id = $2, who = $3, with_role = $4,
            no = role_give_runs.no + 1, started_by = $5, state = 'running', total = $6, after = NULL,
-           seen = 0, given = 0, had = 0, quarantined = 0, refused = 0, why = NULL,
+           seen = 0, given = 0, had = 0, quarantined = 0, raiders = 0, refused = 0, why = NULL,
            started_at = now(), ended_at = NULL
          WHERE role_give_runs.state <> 'running'
          RETURNING no",
@@ -108,7 +111,7 @@ pub async fn start(
 /// The last run of the server, if any.
 pub async fn get(pool: &PgPool, guild: i64) -> sqlx::Result<Option<Run>> {
     sqlx::query_as(
-        "SELECT no, role_id::text, who, with_role::text, state, total, seen, given, had, quarantined, refused, why
+        "SELECT no, role_id::text, who, with_role::text, state, total, seen, given, had, quarantined, raiders, refused, why
          FROM role_give_runs WHERE guild_id = $1",
     )
     .bind(guild)
@@ -170,7 +173,8 @@ pub async fn stop(pool: &PgPool, guild: i64) -> sqlx::Result<bool> {
 pub async fn page(pool: &PgPool, guild: i64, at: i64, last: i64, c: Counts) -> sqlx::Result<bool> {
     Ok(sqlx::query_scalar::<_, bool>(
         "UPDATE role_give_runs SET after = $8, seen = seen + $2, given = given + $3,
-           had = had + $4, quarantined = quarantined + $5, refused = refused + $6
+           had = had + $4, quarantined = quarantined + $5, refused = refused + $6,
+           raiders = raiders + $9
          WHERE guild_id = $1 AND no = $7 AND state IN ('running', 'stopped')
          RETURNING state = 'running'",
     )
@@ -182,6 +186,7 @@ pub async fn page(pool: &PgPool, guild: i64, at: i64, last: i64, c: Counts) -> s
     .bind(c.refused)
     .bind(at)
     .bind(last)
+    .bind(c.raiders)
     .fetch_optional(pool)
     .await?
     .unwrap_or(false))

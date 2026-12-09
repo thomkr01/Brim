@@ -18,6 +18,7 @@ CREATE TABLE role_give_runs (
     given       BIGINT NOT NULL DEFAULT 0,
     had         BIGINT NOT NULL DEFAULT 0,
     quarantined BIGINT NOT NULL DEFAULT 0,
+    raiders     BIGINT NOT NULL DEFAULT 0,
     refused     BIGINT NOT NULL DEFAULT 0,
     why         TEXT,
     started_at  TIMESTAMPTZ NOT NULL DEFAULT now(),

@@ -18,7 +18,7 @@ const REASON: &str = "Give a role to everyone (dashboard)";
 /// [`CHECK_EVERY`] members it saves its counts and place (a stop or a newer run ends it), waits
 /// while Brim protects the server and checks that the rule still lets Brim give the role (else
 /// the run fails with why). Bots and humans per the run's `who`; members who hold the role and
-/// quarantined members are skipped and counted. A role or a right Discord no longer gives ends the
+/// quarantined members and members a join raid caught are skipped and counted. A role or a right Discord no longer gives ends the
 /// run as failed: the same call would fail for every member.
 pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()> {
     let g = gid.get() as i64;
@@ -36,6 +36,13 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
         if let Some(stop) = check(app, gid, role).await? {
             return stop.end(app, g, at, &walk).await;
         }
+        // Join raid hits only, as the verification grant (`verify::grant_all`) reads them.
+        let raiders: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT user_id FROM raid_log WHERE guild_id = $1 AND coalesce(code, '') NOT LIKE 'voice-%'",
+        )
+        .bind(g)
+        .fetch_all(&app.pool)
+        .await?;
         let after = r.after.and_then(|a| Id::new_checked(a as u64));
         let page = crate::permit_sync::members_page(app, gid, after).await?;
         let with_role = r.with_role.map(|w| w as u64);
@@ -73,6 +80,10 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
                 continue;
             }
             let u = m.user.id.get() as i64;
+            if raiders.contains(&u) {
+                c.raiders += 1;
+                continue;
+            }
             // Read for each member: a quarantine that began during the page holds too.
             if crate::permit_sync::now_held(app, g, u).await? {
                 c.quarantined += 1;
@@ -206,10 +217,14 @@ mod tests {
             m.members.insert((g, 853), vec![]);
             m.members.insert((g, 854), vec![]);
             m.members.insert((g, 855), vec![504]);
+            m.members.insert((g, 856), vec![]);
             m.bots.extend([ME, 854]);
         });
         t.app.invalidate_guild(t.g(0));
         t.exec("INSERT INTO quarantines (guild_id, user_id, saved_roles) VALUES ($1, 853, '{}')")
+            .await;
+        // 856: a join raid caught it.
+        t.exec("INSERT INTO raid_log (guild_id, raid_ms, user_id, name) VALUES ($1, 1, 856, 'x')")
             .await;
         let job = |at: i64| Job {
             id: 0,
@@ -238,12 +253,13 @@ mod tests {
         let r = run::get(&t.app.pool, gi).await.unwrap().unwrap();
         assert_eq!(r.state, "done");
         assert_eq!(
-            (r.seen, r.given, r.had, r.quarantined, r.refused),
-            (6, 2, 1, 1, 0)
+            (r.seen, r.given, r.had, r.quarantined, r.raiders, r.refused),
+            (7, 2, 1, 1, 1, 0)
         );
         assert_eq!(roles(851), [503]);
         assert_eq!(roles(855), [504, 503]);
         assert!(roles(853).is_empty(), "quarantined");
+        assert!(roles(856).is_empty(), "caught in a raid");
         assert!(roles(854).is_empty(), "a bot");
 
         // Members with a role only. The job of the run before does nothing to this one.
@@ -278,6 +294,7 @@ mod tests {
         let why = brim_core::give_role::Why::Managed.text();
         assert_eq!(r.why, Some(format!("Brim cannot give this role: {why}")));
         assert!(roles(851).is_empty());
+        t.exec("DELETE FROM raid_log WHERE guild_id = $1").await;
         t.cleanup().await;
     }
 }

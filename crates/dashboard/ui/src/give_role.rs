@@ -27,6 +27,7 @@ pub(crate) fn result(r: &Value, role: &str) -> (bool, String) {
     for (k, what) in [
         ("had", "had it already"),
         ("quarantined", "quarantined"),
+        ("raiders", "caught in a raid"),
         ("refused", "refused by Discord"),
     ] {
         if n(&r[k]) > 0 {
@@ -77,7 +78,10 @@ pub fn GiveRole(data: RwSignal<Value>, guild: String) -> impl IntoView {
                     if v["run"]["state"] == "running" {
                         open.set(true)
                     }
-                    state.set(v)
+                    // Unchanged: nothing is drawn again (the form keeps what is typed in it).
+                    if state.with_untracked(|o| *o != v) {
+                        state.set(v)
+                    }
                 }
             }
         })
@@ -195,7 +199,7 @@ pub fn GiveRole(data: RwSignal<Value>, guild: String) -> impl IntoView {
         };
         let title = format!("Give {} to up to {} {to}?", name(&r), most);
         let a = Ask::new(title)
-            .text("Members who have it already and quarantined members are skipped. You can stop it, but there is no undo.")
+            .text("Members who have it already, quarantined members and members caught in a raid are skipped. You can stop it, but there is no undo.")
             .yes("Give role");
         ask(a, move |_| {
             let body = json!({"role": r, "who": w, "with_role": (w == "role").then_some(wr)});
@@ -263,7 +267,7 @@ pub fn GiveRole(data: RwSignal<Value>, guild: String) -> impl IntoView {
                 <div class="lbl">"Members with"</div>
                 <crate::form::ListPick items=roles get=with_role set=Callback::new(move |v| with_role.set(v)) none="Pick a role" label="role members must have" />
             })}
-            <div class="row end"><button class="go" on:click=start>"Give role"</button></div>
+            <div class="row end"><button on:click=start>"Give role"</button></div>
         }
         .into_any()
     };
@@ -287,12 +291,12 @@ mod tests {
 
     #[test]
     fn the_result_says_how_many_and_why_any_were_left_out() {
-        let r = json!({"state": "done", "given": 12, "had": 3, "quarantined": 1, "refused": 0});
+        let r = json!({"state": "done", "given": 12, "had": 3, "quarantined": 1, "raiders": 2});
         assert_eq!(
             result(&r, "@Fans"),
             (
                 false,
-                "Done. 12 members got @Fans. Left out: 3 had it already, 1 quarantined.".into()
+                "Done. 12 members got @Fans. Left out: 3 had it already, 1 quarantined, 2 caught in a raid.".into()
             )
         );
         let why = "Brim cannot give this role: it has a dangerous permission";
