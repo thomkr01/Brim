@@ -58,7 +58,13 @@ async fn start(
     require(&st, &s, guild, min, step_up).await?;
     let role = id(&b.role)?;
     let with_role = match (b.who, b.with_role.as_deref()) {
-        (Who::Role, Some(w)) => Some(id(w)?),
+        (Who::Role, Some(w)) => {
+            let w = id(w)?;
+            if w == guild || w == role {
+                return Err(bad("pick another role that members must have"));
+            }
+            Some(w)
+        }
         (Who::Role, None) => return Err(bad("pick the role members must have")),
         _ => None,
     };
@@ -70,7 +76,8 @@ async fn start(
         .fetch_optional(&st.db)
         .await?
         .unwrap_or(0);
-    if !run::start(&st.db, guild, role, b.who, with_role, s.user_id, members).await? {
+    let started = run::start(&st.db, guild, role, b.who, with_role, s.user_id, members).await?;
+    if started.is_none() {
         return Err(bad(
             "Brim is giving a role to members already. Wait until it is done, or stop it.",
         ));

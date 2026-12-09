@@ -65,10 +65,15 @@ pub fn GiveRole(data: RwSignal<Value>, guild: String) -> impl IntoView {
     let running = move || state.with(|v| v["run"]["state"] == "running");
     // Open while a run runs, so its bar and Stop are in sight.
     let open = RwSignal::new(false);
+    // Each read has a number: an answer older than the last one shown is dropped.
+    let (asked, shown) = (StoredValue::new(0_u64), StoredValue::new(0_u64));
     let load = move || {
+        asked.update_value(|n| *n += 1);
+        let mine = asked.get_value();
         leptos::task::spawn_local(async move {
             if let Ok(v) = api("GET", &path(), None).await {
-                if !state.is_disposed() {
+                if !state.is_disposed() && mine > shown.get_value() {
+                    shown.set_value(mine);
                     if v["run"]["state"] == "running" {
                         open.set(true)
                     }
@@ -78,10 +83,10 @@ pub fn GiveRole(data: RwSignal<Value>, guild: String) -> impl IntoView {
         })
     };
     load();
-    // Read again every 2 seconds while a run runs.
+    // Read again every 2 seconds while a run runs or the part is open (a run another page started).
     let tick = set_interval_with_handle(
         move || {
-            if state.with_untracked(|v| v["run"]["state"] == "running") {
+            if open.get_untracked() || state.with_untracked(|v| v["run"]["state"] == "running") {
                 load()
             }
         },
@@ -108,7 +113,7 @@ pub fn GiveRole(data: RwSignal<Value>, guild: String) -> impl IntoView {
     });
     let name = move |id: &str| {
         roles
-            .get_untracked()
+            .get()
             .into_iter()
             .find(|(r, _)| r == id)
             .map_or_else(|| "the role".to_string(), |(_, n)| format!("@{n}"))
@@ -117,6 +122,7 @@ pub fn GiveRole(data: RwSignal<Value>, guild: String) -> impl IntoView {
     // The bar: a page is one step; it moves each frame and never back.
     let (bar, speed) = (RwSignal::new(-1.0_f64), StoredValue::new(0.0_f64));
     let seen = StoredValue::new((0_u64, 0.0_f64, 0_u64, 0.0_f64));
+    let run_no = StoredValue::new(-1_i64);
     let mut last = 0.0;
     every_frame(move || {
         if bar.is_disposed() {
@@ -124,10 +130,14 @@ pub fn GiveRole(data: RwSignal<Value>, guild: String) -> impl IntoView {
         }
         let t = js_sys::Date::now();
         let r = state.with_untracked(|v| v["run"].clone());
-        if r["state"] != "running" {
-            bar.set(-1.0);
+        let no = r["no"].as_i64().unwrap_or(-1);
+        if r["state"] != "running" || no != run_no.get_value() {
+            if bar.get_untracked() >= 0.0 {
+                bar.set(-1.0);
+            }
             speed.set_value(0.0);
             seen.set_value((0, 0.0, 0, 0.0));
+            run_no.set_value(if r["state"] == "running" { no } else { -1 });
             last = t;
             return true;
         }
@@ -198,6 +208,8 @@ pub fn GiveRole(data: RwSignal<Value>, guild: String) -> impl IntoView {
                 need,
                 move |_| load(),
             );
+            // A refused start (a run of another page): its run shows.
+            load();
         });
     };
     let stop = move |_| {

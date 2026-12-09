@@ -37,6 +37,8 @@ impl Who {
 /// A run as the dashboard shows it. `state`: running, done, stopped or failed.
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct Run {
+    /// The run's number: a new run starts the page's progress bar again.
+    pub no: i64,
     /// Ids as text: JavaScript numbers lose the last digits of a Discord id.
     pub role_id: String,
     pub who: Who,
@@ -61,8 +63,8 @@ pub struct Counts {
     pub refused: i64,
 }
 
-/// Starts a run and queues its job; false while one runs already. `total`: the members now, for
-/// the progress bar.
+/// Starts a run and queues its job, which names the run by its number; none while one runs
+/// already. `total`: the members now, for the progress bar.
 pub async fn start(
     pool: &PgPool,
     guild: i64,
@@ -71,15 +73,17 @@ pub async fn start(
     with_role: Option<i64>,
     by: i64,
     total: i64,
-) -> sqlx::Result<bool> {
+) -> sqlx::Result<Option<i64>> {
     let mut tx = pool.begin().await?;
-    let started = sqlx::query(
+    let no: Option<i64> = sqlx::query_scalar(
         "INSERT INTO role_give_runs (guild_id, role_id, who, with_role, started_by, state, total)
          VALUES ($1, $2, $3, $4, $5, 'running', $6)
          ON CONFLICT (guild_id) DO UPDATE SET role_id = $2, who = $3, with_role = $4,
-           no = role_give_runs.no + 1, started_by = $5, state = 'running', total = $6, after = NULL, seen = 0, given = 0,
-           had = 0, quarantined = 0, refused = 0, why = NULL, started_at = now(), ended_at = NULL
-         WHERE role_give_runs.state <> 'running'",
+           no = role_give_runs.no + 1, started_by = $5, state = 'running', total = $6, after = NULL,
+           seen = 0, given = 0, had = 0, quarantined = 0, refused = 0, why = NULL,
+           started_at = now(), ended_at = NULL
+         WHERE role_give_runs.state <> 'running'
+         RETURNING no",
     )
     .bind(guild)
     .bind(role)
@@ -87,26 +91,24 @@ pub async fn start(
     .bind(with_role.filter(|_| who == Who::Role))
     .bind(by)
     .bind(total)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected()
-        == 1;
-    if started {
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(no) = no {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
-        jobs::enqueue_once(&mut *tx, guild, KIND, now)
+        jobs::enqueue(&mut *tx, guild, KIND, serde_json::json!({ "at": no }), now)
             .await
             .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
     }
     tx.commit().await?;
-    Ok(started)
+    Ok(no)
 }
 
 /// The last run of the server, if any.
 pub async fn get(pool: &PgPool, guild: i64) -> sqlx::Result<Option<Run>> {
     sqlx::query_as(
-        "SELECT role_id::text, who, with_role::text, state, total, seen, given, had, quarantined, refused, why
+        "SELECT no, role_id::text, who, with_role::text, state, total, seen, given, had, quarantined, refused, why
          FROM role_give_runs WHERE guild_id = $1",
     )
     .bind(guild)
@@ -125,12 +127,14 @@ pub struct Running {
     pub after: Option<i64>,
 }
 
-/// The running run, none when no run is running.
-pub async fn running(pool: &PgPool, guild: i64) -> sqlx::Result<Option<Running>> {
+/// The run `at` while it runs; none when it ended or a newer run replaced it.
+pub async fn running(pool: &PgPool, guild: i64, at: i64) -> sqlx::Result<Option<Running>> {
     sqlx::query_as(
-        "SELECT no AS at, role_id, who, with_role, after FROM role_give_runs WHERE guild_id = $1 AND state = 'running'",
+        "SELECT no AS at, role_id, who, with_role, after FROM role_give_runs
+         WHERE guild_id = $1 AND no = $2 AND state = 'running'",
     )
     .bind(guild)
+    .bind(at)
     .fetch_optional(pool)
     .await
 }
@@ -158,18 +162,6 @@ pub async fn stop(pool: &PgPool, guild: i64) -> sqlx::Result<bool> {
     .await?;
     tx.commit().await?;
     Ok(stopped)
-}
-
-/// Whether the run `at` still runs (Stop ends it).
-pub async fn still(pool: &PgPool, guild: i64, at: i64) -> sqlx::Result<bool> {
-    Ok(sqlx::query_scalar::<_, bool>(
-        "SELECT state = 'running' FROM role_give_runs WHERE guild_id = $1 AND no = $2",
-    )
-    .bind(guild)
-    .bind(at)
-    .fetch_optional(pool)
-    .await?
-    .unwrap_or(false))
 }
 
 /// Adds the counts of the members up to `last` and saves the place after it, in one write. A

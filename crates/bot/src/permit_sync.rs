@@ -512,7 +512,7 @@ async fn roles(
     Ok(changed || !taken.is_empty())
 }
 
-async fn now_held(app: &App, g: i64, u: i64) -> Result<bool> {
+pub(crate) async fn now_held(app: &App, g: i64, u: i64) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM quarantines WHERE guild_id = $1 AND user_id = $2)",
     )
