@@ -493,6 +493,17 @@ async fn kick_filtered(
     Ok(None)
 }
 
+/// The member is quarantined in this server now.
+pub async fn quarantined(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> Result<bool> {
+    let held: Option<(i64,)> =
+        sqlx::query_as("SELECT 1::bigint FROM quarantines WHERE guild_id=$1 AND user_id=$2")
+            .bind(gid.get() as i64)
+            .bind(user.get() as i64)
+            .fetch_optional(&app.pool)
+            .await?;
+    Ok(held.is_some())
+}
+
 /// The bot stays silent for quarantined members and in a voice channel's chat (purge excepted).
 pub async fn ignored(
     app: &App,
@@ -500,13 +511,7 @@ pub async fn ignored(
     gid: Id<GuildMarker>,
     rest: &str,
 ) -> Result<bool> {
-    let held: Option<(i64,)> =
-        sqlx::query_as("SELECT 1::bigint FROM quarantines WHERE guild_id=$1 AND user_id=$2")
-            .bind(gid.get() as i64)
-            .bind(msg.author.id.get() as i64)
-            .fetch_optional(&app.pool)
-            .await?;
-    if held.is_some() {
+    if quarantined(app, gid, msg.author.id).await? {
         return Ok(true);
     }
     if crate::prefix::parse(rest).is_some_and(|p| p.command == "purge") {
