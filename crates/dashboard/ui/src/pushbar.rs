@@ -106,7 +106,7 @@ pub(crate) fn share(total: f64, done: f64, avg: f64, since: f64) -> f64 {
 }
 
 fn plural(n: u64) -> String {
-    format!("{n} change{}", if n == 1 { "" } else { "s" })
+    crate::common::count(n, "change")
 }
 
 fn capital(t: &str) -> String {

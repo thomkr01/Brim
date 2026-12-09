@@ -71,7 +71,7 @@ pub fn SecureAccount(me: Signal<Option<Value>>) -> impl IntoView {
             view! {
                 <div class="card">
                     <h2>"Your account is secured"</h2>
-                    <p>{format!("Logged out {} dashboard sessions, cancelled {} queued updates, revoked {} MCP tokens, ended every AI login and closed {} changes waiting for a code.", n(&v, "sessions"), n(&v, "updates"), n(&v, "tokens"), n(&v, "writes"))}</p>
+                    <p>{format!("Logged out {}, cancelled {}, revoked {}, ended every AI login and closed {} waiting for a code.", count(n(&v, "sessions"), "dashboard session"), count(n(&v, "updates"), "queued update"), count(n(&v, "tokens"), "MCP token"), count(n(&v, "writes"), "change"))}</p>
                     {(v["update_running"] == true).then(|| view! { <p class="err">"An update was already running and could not be stopped. When it is done, check the Update page and Install the build you trust."</p> })}
                     <p>{format!("Make a new Rescue Key for server {} when you are safe: the key you typed here may have been seen.", v["guild"].as_str().unwrap_or_default())}</p>
                     <p>"Whoever has your Discord account can still log in again. Do these steps now:"</p>
