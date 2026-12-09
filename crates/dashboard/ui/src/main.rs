@@ -845,9 +845,13 @@ fn App() -> impl IntoView {
     window_event_listener(leptos::ev::click, |e| close_menus(e.target()));
     window_event_listener(leptos::ev::hashchange, |_| close_menus(None));
     let (filter, set_filter) = signal(String::new());
-    let (guilds_note, set_guilds_note) = signal(String::from("Loading servers..."));
+    let (guilds_note, set_guilds_note) = signal(String::new());
+    // True until the first answer of the list; its own flag, not a text.
+    let guilds_loading = RwSignal::new(true);
     let load_guilds = move || async move {
-        match api("GET", "/api/guilds", None).await {
+        let answer = api("GET", "/api/guilds", None).await;
+        guilds_loading.try_set(false);
+        match answer {
             Ok(g) => {
                 let (more, list): (Vec<Value>, Vec<Value>) = g
                     .as_array()
@@ -1000,7 +1004,7 @@ fn App() -> impl IntoView {
                     {move || { page_tick.track(); match frame_key.get().as_slice() {
                         [] => view! {
                             <Head guild=String::new() page="Brim".into() big="Servers".into() />
-                            <div class="row"><input placeholder="Search by name or ID" aria-label="filter servers" prop:value=filter on:input=move |e| set_filter.set(event_target_value(&e)) /><LostControl /><button class="ghost" on:click=move |_| { set_guilds_note.set("Loading servers...".into()); spawn_local(load_guilds()) }>"Refresh servers"</button></div>
+                            <div class="row"><input placeholder="Search by name or ID" aria-label="filter servers" prop:value=filter on:input=move |e| set_filter.set(event_target_value(&e)) /><LostControl /><button class="ghost" on:click=move |_| { guilds_loading.set(true); spawn_local(load_guilds()) }>"Refresh servers"</button></div>
                             {move || if guilds_note.get() == NO_SERVERS { view! { <div class="card empty">
                                 <Pose pose=Brim::Waving class="pose-top" />
                                 <h2>"No servers you can manage."</h2>
@@ -1010,8 +1014,8 @@ fn App() -> impl IntoView {
                                         <li>"An "<b>"Extra Owner"</b>" (added by the server owner in Permits)."</li>
                                         <li>"A "<b>"Trusted Admin"</b>" (added by the server owner in Permits)."</li>
                                         <li>"A member whose permit can view the dashboard."</li></ul></li>
-                                    <li>"Is the server freshly made, or Brim just added? "<button class="go" on:click=move |_| { set_guilds_note.set("Loading servers...".into()); spawn_local(load_guilds()) }>"Refresh"</button></li>
-                                </ol></div> }.into_any() } else if guilds_note.get() == "Loading servers..." { view! { <p><Working /></p> }.into_any() } else { view! { <p class="muted">{guilds_note.get()}</p> }.into_any() }}
+                                    <li>"Is the server freshly made, or Brim just added? "<button class="go" on:click=move |_| { guilds_loading.set(true); spawn_local(load_guilds()) }>"Refresh"</button></li>
+                                </ol></div> }.into_any() } else if guilds_loading.get() { view! { <p><Working /></p> }.into_any() } else { view! { <p class="muted">{guilds_note.get()}</p> }.into_any() }}
                             {move || {
                                 let f = filter.get().to_lowercase();
                                 let hit = move |g: &Value| g["name"].as_str().unwrap_or("").to_lowercase().contains(&f) || g["id"].as_str().unwrap_or("").contains(&f);

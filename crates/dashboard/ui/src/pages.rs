@@ -1213,7 +1213,7 @@ pub fn Revert(guild: String) -> impl IntoView {
                 let id = r["id"].as_i64().unwrap_or(0);
                 view! { <div class="card row">
                     <input type="checkbox" aria-label=format!("select action {id}") disabled=r["reverted"].as_bool().unwrap_or(false) on:change=move |e| picked.update(|p| { p.retain(|x| *x != id); if event_target_checked(&e) { p.push(id) } }) />
-                    <b>{match s(&r["action"]).as_str() { "bot_role_cleared" => "Restore bot role permissions".into(), a => plain_action(a) }}</b>
+                    <b>{match s(&r["action"]).as_str() { "bot_role_cleared" => "Restore bot role permissions".into(), a => crate::common::sentence(a) }}</b>
                     <span class="muted">{format!("{} at {}{}", names.with(|n| n.get(&s(&r["target_id"])).cloned()).map_or_else(|| format!("Target ID {}", s(&r["target_id"])), |n| format!("Target {n}")), crate::datareq::when(&r["at"]), if r["reverted"].as_bool().unwrap_or(false) { " (reverted)" } else { "" })}</span>
                 </div> }
             }
@@ -1844,11 +1844,4 @@ fn fold(
         </details>
     }
     .into_any()
-}
-
-/// A logged action's code as plain words: `role_create` shows as "Role create".
-fn plain_action(a: &str) -> String {
-    let w = a.replace('_', " ");
-    let mut c = w.chars();
-    c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }

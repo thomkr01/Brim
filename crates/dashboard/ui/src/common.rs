@@ -2286,3 +2286,10 @@ mod pose_tests {
 pub fn count(n: u64, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
+
+/// A stored word as a label: the first letter big, `_` as a space ("role_create" shows as "Role create").
+pub fn sentence(w: &str) -> String {
+    let w = w.replace('_', " ");
+    let mut c = w.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+}

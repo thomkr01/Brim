@@ -319,8 +319,12 @@ impl Refused {
         match self {
             Refused::Text(t) => t.clone(),
             Refused::Issues(i) => {
-                let mut t: Vec<&str> = i.iter().map(|i| i.title.as_str()).collect();
-                t.dedup();
+                let mut t: Vec<&str> = Vec::new();
+                for x in i {
+                    if !t.contains(&x.title.as_str()) {
+                        t.push(x.title.as_str());
+                    }
+                }
                 format!("the draft is not safe yet: {}", t.join("; "))
             }
         }

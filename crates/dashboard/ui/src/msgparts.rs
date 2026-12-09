@@ -67,11 +67,11 @@ pub const VARS: [(&str, &str, &str, &str); 28] = [
 
 /// (group, what its variables show).
 const GROUPS: [(&str, &str); 6] = [
-    ("Member", "The member who picked the menu option. Only in a menu answer."),
+    ("Member", "The member who pressed the button or picked the menu option. Only in a button or menu answer."),
     ("Server", "This server."),
     ("Channel", "The channel the message is posted in."),
     ("Role", "The role you pick."),
-    ("Message", "The message with the menu. Only in a menu answer."),
+    ("Message", "The message with the button or menu. Only in a button or menu answer."),
     ("Date and time", "When Brim sends it. Each member sees date and time in their own time zone; the day of the week is in UTC."),
 ];
 
@@ -363,11 +363,7 @@ fn example(name: &str, arg: Option<&str>) -> String {
     match (name, arg) {
         ("msg_date", _) => crate::discord::time(0, "D"),
         ("msg_time", _) => crate::discord::time(0, "t"),
-        ("msg_weekday", _) => crate::discord::time(0, "F")
-            .split(',')
-            .next()
-            .unwrap_or("")
-            .to_string(),
+        ("msg_weekday", _) => crate::discord::weekday_utc(),
         ("role", Some(id)) => format!("@{}", role_name(id)),
         _ => var(name).map_or(String::new(), |v| v.3.to_string()),
     }
