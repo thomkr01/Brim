@@ -98,7 +98,7 @@ textarea { width:100%; min-height:320px; font-family:ui-monospace, monospace; fo
 .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0; } .sp { flex:1; }
 .row label { flex:0 0 100%; font-weight:700; }
 /* A label and its field side by side outside a .row (Secure my account): the gap keeps the text off the field. */
-.field { display:inline-flex; align-items:center; gap:var(--space-8); margin:0 var(--space-12) var(--space-8) 0; }
+.field { display:inline-flex; align-items:center; gap:var(--space-8); margin:0 var(--space-12) var(--space-8) 0; max-width:100%; } .field > input { min-width:0; flex:1 1 auto; }
 /* Field titles come from setting names ("max images"): sentence case, not Title Case. */
 .row label::first-letter { text-transform:uppercase; }
 /* A label around a control (a role or channel name) and a switch's text keep their own case. */

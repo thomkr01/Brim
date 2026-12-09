@@ -767,3 +767,6 @@ The run card (steps, bar, result) was a card of its own. It stood under the Runn
 
 ## A setup button right after a switch could fail with "config changed, reload"
 The one-click setups (Auto Setup, log setup, golden channel, tickets, ticket panel publish) read the config version and posted it. A switch clicked just before saves on its own; when that save landed between the read and the post, the server answered 409 and the person saw "config changed, reload". *Avoid:* a one-click action that changes nothing the person typed goes through `post_fresh` in `common.rs`: it reads the version just before the post and, on that 409, reads again and tries once more. A save of typed edits never does this: its 409 must still stop it, so another tab's save is not overwritten.
+
+**A labelled field ran off the right edge on a phone.**
+`.field` is an inline flex row of a label and an input; an input keeps its own minimum width, so on a narrow screen the row grew past the card and the box was cut off (Secure my account). *Avoid:* `.field` stays inside its parent (`max-width:100%`) and its input may shrink (`min-width:0`).
