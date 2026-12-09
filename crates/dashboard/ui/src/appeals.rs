@@ -205,7 +205,7 @@ pub fn Blacklist(
             <Toast msg />
         </div>
         <Show when=move || loaded.get() && rows.get().is_empty()><p class="card empty muted">"No blacklisted users."</p></Show>
-        <For each=move || rows.get() key=|r| s(&r["user_id"]) let:r>
+        <div class="stack caselist"><For each=move || rows.get() key=|r| s(&r["user_id"]) let:r>
             {
                 let id = s(&r["user_id"]);
                 view! { <div class="card row bl">
@@ -213,7 +213,7 @@ pub fn Blacklist(
                     <button class="ghost" on:click=move |_| post(format!("/{id}/remove"), None)>"Remove"</button>
                 </div> }
             }
-        </For>
+        </For></div>
         {crate::records::pager(page, move || rows.get().len(), load)}
     }
 }

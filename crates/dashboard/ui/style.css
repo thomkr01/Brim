@@ -883,7 +883,7 @@ nav a .chip { float:right; } nav a .sw { float:right; margin:0; }
 /* The 2FA prompt can open from inside another dialog (per-command settings): it goes above it, below the toast. */
 .modal.top { z-index:55; }
 /* Cases (design plan P10): clean rows, and the case page with its proofs and history. Long text and links wrap on a phone. */
-.caselist { gap:var(--space-8); } .caselist .card.link { padding:var(--space-12) var(--space-16); gap:var(--space-12); } .caselist .no { min-width:3.5em; } .caselist .what { display:flex; flex-direction:column; gap:var(--space-4); min-width:0; } .caselist .what .muted { overflow-wrap:anywhere; }
+.caselist { gap:var(--space-8); } .caselist .card.link, .caselist .card.bl { padding:var(--space-12) var(--space-16); gap:var(--space-12); } .caselist .card.bl { margin:0; } .caselist .no { min-width:3.5em; } .caselist .what { display:flex; flex-direction:column; gap:var(--space-4); min-width:0; } .caselist .what .muted { overflow-wrap:anywhere; }
 .casepage .card h2, .casepage .card h3 { margin:0; } 
 /* `dl` only: the Details card and the stat rows are also .facts, and this grid pushed them off a phone screen. */
 dl.facts { display:grid; grid-template-columns:max-content 1fr; gap:var(--space-4) var(--space-16); margin:var(--space-12) 0; } dl.facts dt { color:var(--muted); } dl.facts dd { margin:0; min-width:0; overflow-wrap:anywhere; white-space:pre-wrap; }
