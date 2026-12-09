@@ -128,6 +128,9 @@ icons!(
     "owner",
     "more",
     "close",
+    "alarm",
+    "anti_spam",
+    "anti_nuke",
     "arrow_left"
 );
 

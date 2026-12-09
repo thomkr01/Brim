@@ -183,9 +183,9 @@ pub fn CaseList(guild: String) -> impl IntoView {
     let (rows, set_rows) = signal(Vec::<Value>::new());
     let loaded = RwSignal::new(false);
     let (q, kind, state, msg) = (
-        RwSignal::new(String::new()),
-        RwSignal::new(String::new()),
-        RwSignal::new(String::new()),
+        crate::common::url_text("q", ""),
+        crate::common::url_text("kind", ""),
+        crate::common::url_text("state", ""),
         Msg::default(),
     );
     let g = StoredValue::new(guild);
@@ -706,7 +706,7 @@ pub fn NoteList(guild: String) -> impl IntoView {
     let (rows, set_rows) = signal(Vec::<Value>::new());
     let loaded = RwSignal::new(false);
     let (q, text, msg) = (
-        RwSignal::new(String::new()),
+        crate::common::url_text("q", ""),
         RwSignal::new(String::new()),
         Msg::default(),
     );

@@ -92,7 +92,7 @@ fn evidence(e: &Value) -> impl IntoView {
 /// The bot owner's review: Queue, Listed and Appeals. Every decision needs 2FA.
 #[component]
 pub fn RaiderReview() -> impl IntoView {
-    let tab = RwSignal::new("queue");
+    let tab = crate::common::url_tab("tab", &["queue", "listed", "appeals"], "queue");
     let (msg, need) = (Msg::default(), step_up());
     let tabs = [
         ("queue", "Queue"),
@@ -190,7 +190,7 @@ fn Listed(msg: Msg, need: RwSignal<bool>) -> impl IntoView {
     let (loaded, page, q) = (
         RwSignal::new(false),
         RwSignal::new(0i64),
-        RwSignal::new(String::new()),
+        crate::common::url_text("q", ""),
     );
     let list = move || format!("/api/raiders/listed?q={}&page=", enc(&q.get_untracked()));
     let load = move || {

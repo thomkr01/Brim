@@ -1438,6 +1438,60 @@ const FUN_WORDS: [&str; 32] = [
     "Willy-nillying",
 ];
 
+/// Page state kept in the address after "?" (`#/<server>/cases?q=ann&kind=ban`), so a reload or a shared link
+/// opens the same filter or tab. Read when the page opens; written without a page change or history entry.
+fn url_pairs() -> Vec<(String, String)> {
+    let h = web_sys::window().and_then(|w| w.location().hash().ok()).unwrap_or_default();
+    let Some((_, q)) = h.split_once('?') else { return Vec::new() };
+    let dec = |t: &str| js_sys::decode_uri_component(t).ok().and_then(|s| s.as_string()).unwrap_or_default();
+    q.split('&')
+        .filter_map(|p| p.split_once('='))
+        .map(|(k, v)| (dec(k), dec(v)))
+        .collect()
+}
+
+fn url_put(key: &str, val: &str) {
+    let Some(w) = web_sys::window() else { return };
+    let h = w.location().hash().unwrap_or_default();
+    let (base, _) = h.split_once('?').unwrap_or((h.as_str(), ""));
+    let mut pairs = url_pairs();
+    pairs.retain(|(k, _)| k != key);
+    if !val.is_empty() {
+        pairs.push((key.to_string(), val.to_string()));
+    }
+    let enc = |t: &str| String::from(js_sys::encode_uri_component(t));
+    let q = pairs.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect::<Vec<_>>().join("&");
+    let url = if q.is_empty() { base.to_string() } else { format!("{base}?{q}") };
+    let _ = w.history().and_then(|hs| hs.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&url)));
+}
+
+/// A text signal (a search box, a filter) that starts from the address and writes back to it. The default is not written.
+pub fn url_text(key: &'static str, default: &str) -> RwSignal<String> {
+    let start = url_pairs().into_iter().find(|(k, _)| k == key).map_or_else(|| default.to_string(), |(_, v)| v);
+    let sig = RwSignal::new(start);
+    let default = default.to_string();
+    Effect::new(move |_| {
+        let v = sig.get();
+        url_put(key, if v == default { "" } else { &v });
+    });
+    sig
+}
+
+/// The open tab of a page, kept in the address; only keys in `allowed` count.
+pub fn url_tab(key: &'static str, allowed: &[&'static str], default: &'static str) -> RwSignal<&'static str> {
+    let start = url_pairs()
+        .into_iter()
+        .find(|(k, _)| k == key)
+        .and_then(|(_, v)| allowed.iter().copied().find(|a| *a == v))
+        .unwrap_or(default);
+    let sig = RwSignal::new(start);
+    Effect::new(move |_| {
+        let v = sig.get();
+        url_put(key, if v == default { "" } else { v });
+    });
+    sig
+}
+
 /// A button's text that turns into the working sign while its action runs (the one loading sign).
 pub fn busy_label(
     busy: impl Fn() -> bool + Send + Sync + 'static,

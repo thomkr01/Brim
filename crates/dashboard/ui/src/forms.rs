@@ -41,7 +41,7 @@ pub fn Forms(guild: String) -> impl IntoView {
     let msg = Msg::default();
     let busy = RwSignal::new(false);
     let screen = RwSignal::new(Screen::List);
-    let tab = RwSignal::new("forms");
+    let tab = crate::common::url_tab("tab", &["forms", "panels", "templates"], "forms");
     let editing = RwSignal::new(None::<Opened>);
     let load = move || {
         spawn_local(async move {
