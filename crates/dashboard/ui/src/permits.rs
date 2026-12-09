@@ -42,13 +42,16 @@ pub fn Permits(guild: String) -> impl IntoView {
                 "The role names could not be loaded, so the role lists are empty: {e}"
             )),
         }
-        if let Ok(v) = api("GET", &format!("/api/guilds/{g}/config"), None).await {
-            version.set(v["version"].as_i64().unwrap_or(0));
-            // Old stored ranks may tie; the list order becomes the hierarchy from the first save.
-            let mut p = v["config"]["permits"].clone();
-            rank_by_order(&mut p);
-            cfg.set(p.clone());
-            orig.set(p);
+        match api("GET", &format!("/api/guilds/{g}/config"), None).await {
+            Ok(v) => {
+                version.set(v["version"].as_i64().unwrap_or(0));
+                // Old stored ranks may tie; the list order becomes the hierarchy from the first save.
+                let mut p = v["config"]["permits"].clone();
+                rank_by_order(&mut p);
+                cfg.set(p.clone());
+                orig.set(p);
+            }
+            Err(e) => msg.err(format!("The permits could not be loaded, so this page shows none. Reload the page: {e}")),
         }
         if let Ok(v) = api("GET", "/api/permit-catalog", None).await {
             catalog.set(v);

@@ -60,14 +60,17 @@ pub fn Forms(guild: String) -> impl IntoView {
     };
     load();
     spawn_local(async move {
-        if let Ok(v) = api(
+        match api(
             "GET",
             &format!("/api/guilds/{}/discord", g.get_value()),
             None,
         )
         .await
         {
-            dc.try_set(v);
+            Ok(v) => {
+                dc.try_set(v);
+            }
+            Err(e) => { failed.try_set(Some(format!("The channel and role names could not be loaded. Reload the page: {e}"))); }
         }
     });
     // One action at a time; the list reads again after it.
