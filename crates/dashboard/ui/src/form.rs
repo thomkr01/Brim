@@ -410,6 +410,7 @@ pub fn UserPick(get: Signal<Value>, set: Callback<Value>) -> impl IntoView {
     let g = StoredValue::new(crate::hash().into_iter().next().unwrap_or_default());
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
     let found = RwSignal::new(Vec::<(String, String)>::new());
+    let query = RwSignal::new(String::new());
     let learn = move |v: &Value| {
         let l: Vec<(String, String)> = v
             .as_array()
@@ -445,6 +446,8 @@ pub fn UserPick(get: Signal<Value>, set: Callback<Value>) -> impl IntoView {
         }
         set.run(json!(cur));
         found.set(vec![]);
+        // The search text is done with once a member is picked.
+        query.set(String::new());
     };
     let seq = StoredValue::new(0u32);
     let search = move |q: String| {
@@ -479,7 +482,7 @@ pub fn UserPick(get: Signal<Value>, set: Callback<Value>) -> impl IntoView {
             let label = names.with(|n| n.get(&id).cloned()).unwrap_or_else(|| id.clone());
             view! { <span class="chip">{label}" "<button class="link" aria-label="remove" on:click=move |_| { let mut cur = strs(&get.get_untracked()); cur.retain(|x| *x != id); set.run(json!(cur)) }>"×"</button></span> }
         }).collect_view()}
-        <input placeholder="Search a member or paste an ID" aria-label="search a member or paste an ID" on:change=move |e| search(event_target_value(&e)) />
+        <input placeholder="Search a member or paste an ID" aria-label="search a member or paste an ID" prop:value=query on:input=move |e| query.set(event_target_value(&e)) on:change=move |e| search(event_target_value(&e)) />
         {move || found.get().into_iter().map(|(id, name)| view! { <button class="ghost" on:click=move |_| add(id.clone())>{name}</button> }).collect_view()}
     </div> }
 }

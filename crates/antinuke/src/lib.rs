@@ -177,7 +177,11 @@ impl Action {
             | Action::StickerCreate
             | Action::ScheduledEventCreate
             | Action::GuildUpdate
-            | Action::RoleRemove => Undo::Yes,
+            | Action::RoleRemove
+            | Action::Unban
+            | Action::Timeout
+            | Action::RoleUpdate
+            | Action::ChannelUpdate => Undo::Yes,
             Action::ChannelDelete | Action::RoleDelete => Undo::Backup,
             _ => Undo::No,
         }
@@ -537,6 +541,19 @@ pub enum Inverse {
             deserialize_with = "present"
         )]
         from: Option<Option<String>>,
+    },
+    /// Ends a timeout the actor gave, while it still ends at `until` (the actor's end, in seconds):
+    /// a staff change in between is kept.
+    EndTimeout {
+        user: u64,
+        until: i64,
+    },
+    /// Puts back a role's or channel's `name`, while it still has the name the entry set (`from`).
+    Rename {
+        id: u64,
+        role: bool,
+        name: String,
+        from: String,
     },
 }
 

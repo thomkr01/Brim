@@ -1097,6 +1097,17 @@ pub fn Revert(guild: String) -> impl IntoView {
     let picked = RwSignal::new(Vec::<i64>::new());
     let report = RwSignal::new(String::new());
     let (msg, need) = (Msg::default(), step_up());
+    // Role and channel names for the targets; a deleted one keeps its ID.
+    let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
+    let g = guild.clone();
+    spawn_local(async move {
+        if let Ok(dc) = api("GET", &format!("/api/guilds/{g}/discord"), None).await {
+            let all = ["roles", "channels", "categories", "voices"]
+                .iter()
+                .flat_map(|k| crate::form::items(&dc, k));
+            names.set(all.collect());
+        }
+    });
     let g = guild.clone();
     let load = move |_| {
         let g = g.clone();
@@ -1138,7 +1149,7 @@ pub fn Revert(guild: String) -> impl IntoView {
                 let kept = v["protected"].as_array().cloned().unwrap_or_default();
                 let n = v["queued"].as_u64().unwrap_or(0);
                 let started = if n > 0 {
-                    format!("Brim is reverting {n} action(s) now. The result shows in History and in the server log, also when you leave this page.")
+                    format!("Brim is reverting {n} {} now. The result shows in History and in the server log, also when you leave this page.", if n == 1 { "action" } else { "actions" })
                 } else {
                     "Nothing to revert.".to_string()
                 };
@@ -1191,7 +1202,7 @@ pub fn Revert(guild: String) -> impl IntoView {
                 view! { <div class="card row">
                     <input type="checkbox" aria-label=format!("select action {id}") disabled=r["reverted"].as_bool().unwrap_or(false) on:change=move |e| picked.update(|p| { p.retain(|x| *x != id); if event_target_checked(&e) { p.push(id) } }) />
                     <b>{match s(&r["action"]).as_str() { "bot_role_cleared" => "Restore bot role permissions".into(), a => a.to_string() }}</b>
-                    <span class="muted">{format!("target {} at {}{}", s(&r["target_id"]), s(&r["at"]), if r["reverted"].as_bool().unwrap_or(false) { " (reverted)" } else { "" })}</span>
+                    <span class="muted">{format!("target {} at {}{}", names.with(|n| n.get(&s(&r["target_id"])).cloned()).unwrap_or_else(|| s(&r["target_id"])), crate::datareq::when(&r["at"]), if r["reverted"].as_bool().unwrap_or(false) { " (reverted)" } else { "" })}</span>
                 </div> }
             }
         </For>

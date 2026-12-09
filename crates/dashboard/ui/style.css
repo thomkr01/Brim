@@ -102,7 +102,7 @@ textarea { width:100%; min-height:320px; font-family:ui-monospace, monospace; fo
 /* On a phone the label sits on its own line above a full-width field, as in a .row. */
 @media (max-width:600px) { .field { display:flex; flex-wrap:wrap; margin-right:0; } .field > input { flex:0 0 100%; } }
 /* On a phone a member pick in a row of fields takes its own line, so its chip and search are not cut. */
-@media (max-width:600px) { .row > .pick { flex:0 0 100%; } }
+@media (max-width:600px) { .row > .pick, .row > .pick > input { flex:0 0 100%; } }
 /* Field titles come from setting names ("max images"): sentence case, not Title Case. */
 .row label::first-letter { text-transform:uppercase; }
 /* A label around a control (a role or channel name) and a switch's text keep their own case. */

@@ -87,6 +87,10 @@ fn watched(e: &AuditLogEntry) -> Option<Action> {
         A::EmojiCreate => Action::EmojiCreate,
         A::StickerCreate => Action::StickerCreate,
         A::GuildScheduledEventCreate => Action::ScheduledEventCreate,
+        // Counted on the nearest existing card, so no new limit is needed. Neither comes back:
+        // an invite gets a new code, and Discord keeps no copy of an event.
+        A::InviteDelete => Action::ChannelUpdate,
+        A::GuildScheduledEventDelete => Action::ScheduledEventCreate,
         A::GuildUpdate
             if changed(|c| {
                 matches!(
@@ -129,6 +133,49 @@ fn inverse(action: Action, e: &AuditLogEntry) -> Vec<Inverse> {
     let Some(id) = e.target_id.map(|t| t.get()) else {
         return vec![];
     };
+    if matches!(
+        e.action_type,
+        A::InviteDelete | A::GuildScheduledEventDelete
+    ) {
+        return vec![];
+    }
+    match action {
+        // A rename only; other channel changes are not undone.
+        Action::RoleUpdate | Action::ChannelUpdate => {
+            return e
+                .changes
+                .iter()
+                .filter_map(|c| match c {
+                    AuditLogChange::Name {
+                        old: Some(name),
+                        new: Some(from),
+                    } => Some(Inverse::Rename {
+                        id,
+                        role: action == Action::RoleUpdate,
+                        name: name.clone(),
+                        from: from.clone(),
+                    }),
+                    _ => None,
+                })
+                .collect();
+        }
+        Action::Timeout => {
+            return e
+                .changes
+                .iter()
+                .filter_map(|c| match c {
+                    AuditLogChange::CommunicationDisabledUntil { new: Some(t), .. } => {
+                        Some(Inverse::EndTimeout {
+                            user: id,
+                            until: t.as_secs(),
+                        })
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
+        _ => {}
+    }
     if action == Action::RoleRemove {
         let roles: Vec<u64> = e
             .changes
@@ -147,6 +194,10 @@ fn inverse(action: Action, e: &AuditLogEntry) -> Vec<Inverse> {
         Action::RoleCreate => Inverse::DeleteRole { id },
         Action::WebhookCreate => Inverse::DeleteWebhook { id },
         Action::Ban => Inverse::Unban { user: id },
+        Action::Unban => Inverse::Ban {
+            user: id,
+            until: None,
+        },
         Action::Kick => Inverse::Reinvite { user: id },
         Action::IntegrationCreate => Inverse::DeleteIntegration { id },
         Action::EmojiCreate => Inverse::DeleteEmoji { id },
@@ -4057,6 +4108,9 @@ fn undo_text(op: &Inverse) -> String {
         Inverse::DeleteScheduledEvent { id } => format!("Delete the new event `{id}`"),
         Inverse::GuildName { .. } => "Put the server name back".into(),
         Inverse::GuildIcon { .. } => "Put the server icon back".into(),
+        Inverse::EndTimeout { user: u, .. } => format!("End the timeout of {}", user(*u)),
+        Inverse::Rename { id, role: true, .. } => format!("Put the name of {} back", role(*id)),
+        Inverse::Rename { id, .. } => format!("Put the name of {} back", channel(*id)),
     }
 }
 
@@ -4357,6 +4411,50 @@ pub(crate) async fn run_inverse(app: &App, gid: Id<GuildMarker>, op: &Inverse) -
         Inverse::Timeout { user, until } => {
             crate::commands::timeout_until(app, gid, Id::new(*user), *until, "Restored timeout")
                 .await?;
+        }
+        Inverse::EndTimeout { user, until } => {
+            let m = app.http.guild_member(gid, Id::new(*user)).await;
+            let m = match m.map_err(anyhow::Error::from) {
+                Ok(m) => m.model().await?,
+                Err(e) if crate::http_err::gone_any(&e) => return Ok(()),
+                Err(e) => return Err(e),
+            };
+            if m.communication_disabled_until.map(|t| t.as_secs()) != Some(*until) {
+                return Ok(());
+            }
+            app.http
+                .update_guild_member(gid, Id::new(*user))
+                .communication_disabled_until(None)
+                .reason(REVERT_REASON)
+                .await?;
+        }
+        Inverse::Rename {
+            id,
+            role,
+            name,
+            from,
+        } => {
+            if *role {
+                let live = app.http.roles(gid).await?.models().await?;
+                if live.iter().find(|r| r.id.get() == *id).map(|r| &r.name) != Some(from) {
+                    return Ok(());
+                }
+                app.http
+                    .update_role(gid, Id::new(*id))
+                    .name(Some(name))
+                    .reason(REVERT_REASON)
+                    .await?;
+            } else {
+                let live = app.http.channel(Id::new(*id)).await?.model().await?;
+                if live.name.as_ref() != Some(from) {
+                    return Ok(());
+                }
+                app.http
+                    .update_channel(Id::new(*id))
+                    .name(name)
+                    .reason(REVERT_REASON)
+                    .await?;
+            }
         }
         Inverse::RolePerms { id, perms } => {
             app.http
@@ -5343,11 +5441,79 @@ mod tests {
         assert_eq!(got, vec![id(1)]);
     }
 
+    /// An unban is banned again, a timeout ended, a rename put back; a deleted invite or event
+    /// is counted on its card but has nothing to undo.
+    #[test]
+    fn unbans_timeouts_and_renames_have_an_undo() {
+        let entry = |kind: u16, changes: serde_json::Value| -> AuditLogEntry {
+            serde_json::from_value(json!({"action_type": kind, "changes": changes,
+                "id": "1", "user_id": "2", "target_id": "3"}))
+            .unwrap()
+        };
+        let unban = entry(23, json!([]));
+        assert_eq!(watched(&unban), Some(Action::Unban));
+        assert_eq!(
+            inverse(Action::Unban, &unban),
+            vec![Inverse::Ban {
+                user: 3,
+                until: None
+            }]
+        );
+        let t = entry(
+            24,
+            json!([{"key": "communication_disabled_until", "new_value": "2030-01-01T00:00:00+00:00"}]),
+        );
+        assert_eq!(watched(&t), Some(Action::Timeout));
+        assert_eq!(
+            inverse(Action::Timeout, &t),
+            vec![Inverse::EndTimeout {
+                user: 3,
+                until: 1_893_456_000
+            }]
+        );
+        let renamed = entry(
+            31,
+            json!([{"key": "name", "old_value": "mods", "new_value": "nuked"}]),
+        );
+        let back = Inverse::Rename {
+            id: 3,
+            role: true,
+            name: "mods".into(),
+            from: "nuked".into(),
+        };
+        assert_eq!(inverse(Action::RoleUpdate, &renamed), vec![back]);
+        let channel = entry(
+            11,
+            json!([{"key": "name", "old_value": "general", "new_value": "x"}]),
+        );
+        assert!(matches!(
+            &inverse(Action::ChannelUpdate, &channel)[..],
+            [Inverse::Rename { role: false, .. }]
+        ));
+        let topic = entry(
+            11,
+            json!([{"key": "topic", "old_value": "a", "new_value": "b"}]),
+        );
+        assert!(
+            inverse(Action::ChannelUpdate, &topic).is_empty(),
+            "only a rename is undone"
+        );
+        for (kind, action) in [
+            (42, Action::ChannelUpdate),
+            (102, Action::ScheduledEventCreate),
+        ] {
+            let gone = entry(kind, json!([]));
+            assert_eq!(watched(&gone), Some(action));
+            assert!(inverse(action, &gone).is_empty());
+        }
+    }
+
     /// The dashboard's Rule coverage table reads `Action::undo`; it must say what `inverse` does.
     #[test]
     fn undo_matches_inverse() {
         let e: AuditLogEntry = serde_json::from_value(json!({
-            "action_type": 1, "changes": [{"key": "name", "old_value": "a", "new_value": "b"}],
+            "action_type": 1, "changes": [{"key": "name", "old_value": "a", "new_value": "b"},
+                {"key": "communication_disabled_until", "new_value": "2030-01-01T00:00:00+00:00"}],
             "id": "1", "user_id": "2", "target_id": "3"
         }))
         .unwrap();

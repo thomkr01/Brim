@@ -2374,7 +2374,8 @@ mod tests {
         assert_eq!(row("Kick")["per_minute"], 2);
         assert_eq!(row("Kick")["per_hour"], 15);
         assert_eq!(row("Kick")["undo"], "no");
-        assert_eq!(row("Timeout")["undo"], "no");
+        assert_eq!(row("Timeout")["undo"], "yes");
+        assert_eq!(row("Prune")["undo"], "no");
         assert_eq!(row("ChannelDelete")["undo"], "backup");
         assert_eq!(row("Ban")["undo"], "yes");
         assert_eq!(row("Ban")["permits"], json!(["Mods", "Bots"]));
