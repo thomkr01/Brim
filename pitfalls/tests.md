@@ -126,3 +126,6 @@ Some tests call `db::connect` again with the password that `tests/e2e/run.sh` as
 
 ## The log setup step of the browser test read the config while a switch still saved it
 The module switch saves in the background, and the test then read the config version and called the log setup with it. On a slow runner the switch's save came after the read, so the setup got 409 "config changed" and the test failed. *Avoid:* a test step that sends `expected_version` right after a save it did not wait for reads the version again and tries again on 409 (a few times, with a short wait).
+
+**The browser test found no server after the unit tests ran on the same database.**
+The bot's start test marks every server it does not hold as left (`guild_left`). The e2e seeds were then hidden from the server list. *Avoid:* `tests/e2e/run.sh` clears `guild_left` for the two mock servers when it seeds them.
