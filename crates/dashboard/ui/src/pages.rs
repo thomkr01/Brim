@@ -524,6 +524,7 @@ fn SystemToggle(
 ) -> impl IntoView {
     // Greyed like the section's own page: a viewer could flip it, and only the server refused.
     let access = expect_context::<Access>();
+    let side = use_context::<crate::modules::Cfg>();
     let on = RwSignal::new(false);
     let (msg, need) = (Msg::default(), step_up());
     // Locked while the config loads and while a save runs, so the knob never shows a state the server does not have.
@@ -534,7 +535,8 @@ fn SystemToggle(
             let unread = v["unread"]
                 .as_array()
                 .is_some_and(|u| u.iter().any(|x| x == section));
-            on.set(!unread && v["config"][section]["enabled"].as_bool().unwrap_or(false));
+            // A part of an off module shows off, like the menu shows it.
+            on.set(!unread && crate::modules::part_on(&v, section).unwrap_or_else(|| v["config"][section]["enabled"].as_bool().unwrap_or(false)));
             busy.set(false);
         }
     });
@@ -578,6 +580,9 @@ fn SystemToggle(
                         a["config"][section] = stored.clone();
                     }
                 });
+                if let Some(side) = side {
+                    side.saved(r["version"].as_i64().unwrap_or(0), section, &stored);
+                }
                 saved.run(())
             },
         );
@@ -873,6 +878,13 @@ pub fn Score(guild: String) -> impl IntoView {
         side.track();
         if first.is_some() {
             refresh.run(());
+        }
+    });
+    // The system switches read the one config signal, so a switch saved in the menu or on a page shows here at once.
+    Effect::new(move |_| {
+        let c = side.get();
+        if c["config"].is_object() && all.with_untracked(|a| a.as_ref().is_none_or(|a| a["version"] != c["version"])) {
+            all.set(Some(c));
         }
     });
     let g = guild.clone();
