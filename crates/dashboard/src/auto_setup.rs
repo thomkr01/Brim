@@ -166,7 +166,7 @@ async fn start(
             notes: vec![],
             held: None,
         };
-        // Protection first also inside a step: every Discord write waits while the flag is set.
+        // Protection first also inside a step: a Discord write fails while the flag is set.
         let halt = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let beat = tokio::spawn(heartbeat(st.clone(), guild, run, halt.clone()));
         let (out, touched) =
@@ -178,7 +178,7 @@ async fn start(
 }
 
 /// While a run goes on: keeps its row fresh (a long step is not taken for a cut-off run) and sets
-/// `halt` while Brim protects the server, so the step's next Discord write waits.
+/// `halt` while Brim protects the server, so the step's next Discord write fails and the run ends.
 async fn heartbeat(
     st: AppState,
     guild: i64,
@@ -265,6 +265,10 @@ impl Run<'_> {
             .await?;
             if why.is_none() {
                 return Ok(Next::Go);
+            }
+            // From step 2 on the run holds the draft lock: it does not wait with it.
+            if i > 0 {
+                return Err(ApiError::BadRequest(crate::discord::HALTED.into()));
             }
             if since.elapsed() > WAIT_MAX {
                 return Err(ApiError::BadRequest(
@@ -523,6 +527,8 @@ impl Run<'_> {
     /// History line, and marks setup done.
     async fn save(&self, start: &Value, config: Value) -> Result<Value, ApiError> {
         let (st, guild) = (self.st, self.guild);
+        // A permit taken away during the run saves nothing.
+        api::require(st, self.s, guild, Level::Admin, false).await?;
         let mut tx = st.db.begin().await?;
         let (now, mut latest) = store::locked(&mut tx, guild).await?;
         sections::put_changes(&mut latest, start, &config);
@@ -543,7 +549,12 @@ impl Run<'_> {
                 Some("Stopped. What was made so far stays and is saved.".to_string()),
             ),
             Err(e) => {
-                let why = e.said();
+                let why = match &e {
+                    ApiError::Internal(x) if x.to_string() == crate::discord::HALTED => {
+                        crate::discord::HALTED.to_string()
+                    }
+                    _ => e.said(),
+                };
                 let steps = self.results(Some(&why));
                 ("failed", steps, Some(why))
             }

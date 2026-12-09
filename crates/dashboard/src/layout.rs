@@ -492,6 +492,8 @@ pub(crate) async fn record_own(
 ) {
     if t.channels.is_empty()
         && t.roles.is_empty()
+        && t.channel_fields.is_empty()
+        && t.role_fields.is_empty()
         && t.overwrites.is_empty()
         && t.moved_channels.is_empty()
         && t.moved_roles.is_empty()
@@ -588,6 +590,9 @@ fn take_in(saved: &Image, live: &Image, t: &crate::discord::Touched) -> Image {
         let Some(l) = live.channels.iter().find(|l| l.id == c.id) else {
             continue;
         };
+        if let Some(f) = t.channel_fields.get(&c.id) {
+            take_channel_fields(c, l, f);
+        }
         if let Some(&parent) = t.moved_channels.get(&c.id) {
             c.position = l.position;
             if parent {
@@ -604,6 +609,9 @@ fn take_in(saved: &Image, live: &Image, t: &crate::discord::Touched) -> Image {
         if let Some(l) = live.roles.iter().find(|l| l.id == r.id) {
             if t.moved_roles.contains(&r.id) {
                 r.position = l.position;
+            }
+            if let Some(f) = t.role_fields.get(&r.id) {
+                take_role_fields(r, l, f);
             }
         }
     }
@@ -632,6 +640,67 @@ fn take_in(saved: &Image, live: &Image, t: &crate::discord::Touched) -> Image {
         }
     }
     out
+}
+
+type Fields = serde_json::Map<String, Value>;
+
+/// The fields of a channel edit that Discord still has as sent. A field changed by hand since,
+/// and every field the edit did not send, stays as saved.
+fn take_channel_fields(c: &mut ChannelImg, l: &ChannelImg, f: &Fields) {
+    let id = |v: &Value| v.as_str().and_then(|s| s.parse::<u64>().ok());
+    for (k, v) in f {
+        match k.as_str() {
+            "name" if v.as_str() == Some(&l.name) => c.name.clone_from(&l.name),
+            "topic" if v.as_str() == l.topic.as_deref() => c.topic.clone_from(&l.topic),
+            "nsfw" if v.as_bool() == Some(l.nsfw) => c.nsfw = l.nsfw,
+            "parent_id" if id(v) == l.parent => c.parent = l.parent,
+            "position" if v.as_i64() == Some(l.position) => c.position = l.position,
+            "permission_overwrites" => {
+                let sent: std::collections::BTreeSet<_> = v
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|o| {
+                        let n = |k: &str| {
+                            o[k].as_str()
+                                .and_then(|s| s.parse::<u64>().ok())
+                                .or_else(|| o[k].as_u64())
+                                .unwrap_or(0)
+                        };
+                        (n("id"), n("allow"), n("deny"))
+                    })
+                    .collect();
+                let live: std::collections::BTreeSet<_> = l
+                    .overwrites
+                    .iter()
+                    .map(|o| (o.target, o.allow, o.deny))
+                    .collect();
+                if sent == live {
+                    c.overwrites.clone_from(&l.overwrites);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// [`take_channel_fields`] for a role edit.
+fn take_role_fields(r: &mut RoleImg, l: &RoleImg, f: &Fields) {
+    let num = |v: &Value| {
+        v.as_str()
+            .and_then(|s| s.parse::<u64>().ok())
+            .or_else(|| v.as_u64())
+    };
+    for (k, v) in f {
+        match k.as_str() {
+            "name" if v.as_str() == Some(&l.name) => r.name.clone_from(&l.name),
+            "color" if num(v) == Some(l.color as u64) => r.color = l.color,
+            "permissions" if num(v) == Some(l.permissions) => r.permissions = l.permissions,
+            "hoist" if v.as_bool() == Some(l.hoist) => r.hoist = l.hoist,
+            "mentionable" if v.as_bool() == Some(l.mentionable) => r.mentionable = l.mentionable,
+            _ => {}
+        }
+    }
 }
 
 type VersionRow = (
@@ -789,6 +858,16 @@ mod tests {
         assert_eq!(image.channels[0].name, saved.channels[0].name);
         assert_eq!(image.roles[0].position, live.roles[0].position);
         assert_eq!(image.roles[0].permissions, saved.roles[0].permissions);
+        // An edit takes in what it sent and Discord still has; a field changed by hand since
+        // (the colour here) stays a difference.
+        live.roles[0].color = 9;
+        let mut t = crate::discord::Touched::default();
+        let f = json!({"permissions": "8", "color": 5});
+        t.role_fields
+            .insert(live.roles[0].id, f.as_object().unwrap().clone());
+        let image = take_in(&saved, &live, &t);
+        assert_eq!(image.roles[0].permissions, 8);
+        assert_eq!(image.roles[0].color, saved.roles[0].color);
     }
 
     fn role(id: u64, name: &str, position: i64) -> RoleImg {

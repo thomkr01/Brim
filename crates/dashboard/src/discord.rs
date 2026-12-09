@@ -23,17 +23,18 @@ tokio::task_local! {
     static HALT: Arc<std::sync::atomic::AtomicBool>;
 }
 
-/// How long a write inside [`halting`] waits for the flag to clear before it fails.
-const HALT_MAX: Duration = Duration::from_secs(30 * 60);
-
 /// The channels and roles a setup wrote in Discord, noted by every write of [`Discord::send`]
 /// inside [`recording`]. Layout Guard takes them into the saved layout, and Auto Setup knows what
 /// it made.
 #[derive(Default, Debug, Clone)]
 pub struct Touched {
-    /// Channels and roles the setup made or edited as a whole.
+    /// Channels and roles the setup made or deleted: taken in whole.
     pub channels: std::collections::BTreeSet<u64>,
     pub roles: std::collections::BTreeSet<u64>,
+    /// The fields an edit of a channel or role sent, merged per id: only these are taken in, and
+    /// only where Discord still has the value sent.
+    pub channel_fields: std::collections::BTreeMap<u64, serde_json::Map<String, serde_json::Value>>,
+    pub role_fields: std::collections::BTreeMap<u64, serde_json::Map<String, serde_json::Value>>,
     /// One overwrite (channel, target) the setup set or removed.
     pub overwrites: std::collections::BTreeSet<(u64, u64)>,
     /// Channels and roles only moved by a list write: their position (and a channel's category
@@ -61,8 +62,19 @@ impl Touched {
                 })
                 .collect::<Vec<_>>()
         };
+        let fields = |to: &mut std::collections::BTreeMap<_, serde_json::Map<_, _>>,
+                      whole: &mut std::collections::BTreeSet<u64>,
+                      i: Option<u64>| {
+            let Some(i) = i else { return };
+            match body.and_then(|b| b.as_object()) {
+                Some(o) => to.entry(i).or_default().extend(o.clone()),
+                None => {
+                    whole.insert(i);
+                }
+            }
+        };
         match parts.as_slice() {
-            ["", "channels", c] => self.channels.extend(id(c)),
+            ["", "channels", c] => fields(&mut self.channel_fields, &mut self.channels, id(c)),
             ["", "channels", c, "permissions", t] => {
                 if let (Some(c), Some(t)) = (id(c), id(t)) {
                     self.overwrites.insert((c, t));
@@ -76,7 +88,7 @@ impl Touched {
             ["", "guilds", _, "roles"] => {
                 self.moved_roles.extend(listed().into_iter().map(|e| e.0))
             }
-            ["", "guilds", _, "roles", r] => self.roles.extend(id(r)),
+            ["", "guilds", _, "roles", r] => fields(&mut self.role_fields, &mut self.roles, id(r)),
             ["", "guilds", _] => self.settings.extend(
                 body.and_then(|b| b.as_object())
                     .into_iter()
@@ -113,7 +125,11 @@ pub async fn recording<F: std::future::Future>(f: F) -> (F::Output, Touched) {
     (out, got)
 }
 
-/// Runs `f`; while `halt` is set, each Discord write in it waits (Brim protects the server).
+/// Why a write inside [`halting`] failed.
+pub const HALTED: &str = "Brim began protecting the server, so Auto Setup stopped. What it made stays. Run it again when that is over";
+
+/// Runs `f`; while `halt` is set, each Discord write in it fails (Brim protects the server). It does
+/// not wait: the setup may hold locks the protection or other servers need.
 pub async fn halting<F: std::future::Future>(
     halt: Arc<std::sync::atomic::AtomicBool>,
     f: F,
@@ -670,15 +686,8 @@ impl Discord {
         if method == reqwest::Method::GET {
             return self.send_now(method, path, body).await;
         }
-        if let Ok(halt) = HALT.try_with(Arc::clone) {
-            let since = Instant::now();
-            while halt.load(SeqCst) {
-                anyhow::ensure!(
-                    since.elapsed() < HALT_MAX,
-                    "Brim was protecting the server for 30 minutes"
-                );
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
+        if HALT.try_with(|h| h.load(SeqCst)).unwrap_or(false) {
+            anyhow::bail!("{HALTED}");
         }
         // Only a write Discord took is noted.
         let noted = TOUCHED.try_with(|_| body.clone()).ok();
@@ -926,9 +935,20 @@ mod tests {
             "/guilds/1/channels",
             Some(&json!([{"id": "9", "parent_id": null}])),
         );
+        t.note("/channels/10", Some(&json!({"name": "a"})));
+        t.note("/channels/10", Some(&json!({"topic": "b"})));
+        t.note("/guilds/1/roles/24", Some(&json!({"color": 3})));
         t.made("/guilds/1/channels", &json!({"id": "30"}));
         t.made("/guilds/1/roles", &json!({"id": "31"}));
         t.made("/channels/7/messages", &json!({"id": "32"}));
+        assert_eq!(
+            serde_json::Value::Object(t.channel_fields[&10].clone()),
+            json!({"name": "a", "topic": "b"})
+        );
+        assert_eq!(
+            serde_json::Value::Object(t.role_fields[&24].clone()),
+            json!({"color": 3})
+        );
         // A whole channel only when written as a whole or made; an overwrite or a move alone.
         assert_eq!(t.channels.into_iter().collect::<Vec<_>>(), [6, 30]);
         assert_eq!(t.overwrites.into_iter().collect::<Vec<_>>(), [(5, 9)]);

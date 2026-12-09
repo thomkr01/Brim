@@ -111,7 +111,7 @@ async function matrix(browser) {
     ['POST', `${g}/panic/start`, () => ({}), 'admin', true],
     ['POST', `${g}/panic/end`, () => ({}), 'admin', true],
     ['POST', `${g}/score/fix`, () => ({ setting: 'none' }), 'admin', true],
-    ['POST', `${g}/wizard/done`, () => ({}), 'editor', false],
+    ['POST', `${g}/wizard/done`, () => ({}), 'admin', false],
     ['POST', `${g}/revert`, () => ({ ids: [] }), 'admin', true],
     ['POST', `${g}/rescue/regenerate`, () => ({}), 'discord', true],
     // Raider List: matches for trusted admins up; a report needs an owner after 2FA (the mock's 7

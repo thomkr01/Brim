@@ -963,7 +963,7 @@ pub(crate) async fn mark_setup_done(
 /// The wizard's last step: setup is done, also when Auto Setup was not used. Anyone who may edit
 /// settings may finish it: it changes no setting.
 async fn wizard_done(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
-    api::require(&st, &s, guild, Level::Editor, false).await?;
+    api::require(&st, &s, guild, Level::Admin, false).await?;
     mark_setup_done(&st.db, guild, s.user_id).await?;
     let (_, config) = store::current(&st.db, guild).await?;
     let text = format!(
