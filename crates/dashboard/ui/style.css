@@ -253,6 +253,9 @@ table.data td { padding:var(--space-12); border-top:1px solid var(--line); } tab
 /* 5 cards a row, a short last row stays centred, all cards the same size (owner decision 2026-11-22). 10 columns of half a card; every row is as tall as the tallest. */
 .tiles { display:grid; grid-template-columns:repeat(10,minmax(0,1fr)); grid-auto-rows:1fr; gap:12px; } .tiles .card { margin:0; grid-column:span 2; } .tiles .card:nth-child(6) { grid-column:2 / span 2; }
 @media (max-width:1200px) { .tiles { grid-template-columns:repeat(4,minmax(0,1fr)); } .tiles .card:nth-child(6) { grid-column:span 2; } .tiles .card:nth-child(9) { grid-column:2 / span 2; } } @media (max-width:600px) { .tiles { grid-template-columns:minmax(0,1fr); grid-auto-rows:auto; } .tiles .card:nth-child(n) { grid-column:auto; } }
+/* Package 16: the one Back part (arrow icon, then the list name) and the close / move icons inside buttons. */
+button.back { display:inline-flex; align-items:center; gap:var(--space-8); } button.back .i { width:1.15em; height:1.15em; flex:none; }
+button.x .i, button.link .i, h3 > button.ghost .i { width:1.15em; height:1.15em; }
 /* Info icon (assets/icons/info.svg) with the design spec's tooltip card. */
 .tip { display:inline-grid; place-items:center; width:20px; height:20px; margin-left:8px; vertical-align:middle; position:relative; cursor:help; flex:none; border-radius:50%; }
 .tip .i, .tip svg { width:20px; height:20px; display:block; }

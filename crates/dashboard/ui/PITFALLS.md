@@ -782,3 +782,16 @@ A tap sends mouseenter and focus at once, so `place_bubble` ran twice. The first
 
 **The search hint was cut on a phone.**
 The header search box is about 100 px wide at 320 px, and its hint "Search settings ( / )" showed as "Search s". A phone has no `/` key either. (A desktop browser window of 320 px looked "wider than the screen" only because of its 15 px scrollbar; a real phone width fits.) *Avoid:* a text that must be read in the header gets a short form on screens of 600 px and below (`search.rs`, `hint`); test a header change at 320, 360 and 390 px with a phone emulation, not a narrow desktop window.
+
+**Page state was lost on reload, and a switch saved in the menu left the page on an old version.**
+Tabs and filters were plain signals, and each page kept its own copy of the config, so a module switch gave the open form a stale version (a later save was a 409 with the edits stuck).
+*Avoid:* a tab or filter that should survive a reload uses `common::url_tab` or `url_text`; a save calls `modules::Cfg::saved`, and a page that holds a copy of the config reads `Cfg` instead of keeping its own.
+
+**A hand-made dialog, close mark or back button drifted from the others.**
+About 18 dialogs repeated the frame (role, focus, Escape) and used the characters ✕ × ▲ ▼ ←.
+*Avoid:* a dialog is `common::Modal`; a close, move or back button shows a Brim icon (`close`, `arrow_up`, `arrow_down`, `arrow_left`) or `common::Back`.
+
+**A request that is sent twice, and a list that fails to load shows as empty.**
+Buttons with no busy flag (Lockdown Lock and Unlock, Add note, the Appeals blacklist) sent twice on a double click; a failed load of names or permits left empty pickers with no message.
+*Avoid:* a button that posts uses `common::guard(busy, fut)` with `disabled=busy`; a load that can fail shows its error (`msg.err`) and never an empty list.
+
