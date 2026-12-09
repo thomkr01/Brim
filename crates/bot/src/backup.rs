@@ -474,6 +474,44 @@ pub(crate) async fn after_rewrites(gid: Id<GuildMarker>) {
     drop(rewrite_lock(gid).await);
 }
 
+/// Servers with a nuke revert that waits for [`rewrite_lock`] (a count per server).
+static REVERT_WAITS: std::sync::LazyLock<std::sync::Mutex<HashMap<u64, usize>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// A nuke revert waits for the rewrite lock while this lives: a panic restore that holds the lock
+/// stops at its next step and lets the revert go first ([`halt`]).
+struct RevertWaits(u64);
+
+impl RevertWaits {
+    fn new(gid: Id<GuildMarker>) -> Self {
+        *REVERT_WAITS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(gid.get())
+            .or_default() += 1;
+        RevertWaits(gid.get())
+    }
+}
+
+impl Drop for RevertWaits {
+    fn drop(&mut self) {
+        let mut m = REVERT_WAITS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = m.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                m.remove(&self.0);
+            }
+        }
+    }
+}
+
+fn revert_waits(gid: Id<GuildMarker>) -> bool {
+    REVERT_WAITS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(&gid.get())
+}
+
 /// A restore or recreate of this server runs now ([`rewrite_lock`]).
 pub(crate) fn rewriting(gid: Id<GuildMarker>) -> bool {
     rewrite_mutex(gid).try_lock().is_err()
@@ -502,7 +540,10 @@ pub async fn recreate(
     ids: &HashSet<u64>,
     filters: Option<&BackupsCfg>,
 ) -> Result<Recreated> {
-    let one = rewrite_lock(gid).await;
+    let one = {
+        let _waits = RevertWaits::new(gid);
+        rewrite_lock(gid).await
+    };
     let r = recreate_in(app, gid, ids, filters).await;
     drop(one);
     // Also after a failure part way: the channel events skipped the overwrite meanwhile.
@@ -582,6 +623,7 @@ async fn recreate_in(
     }
     crate::relink::relink(app, gid, &id_map, &image).await;
     crate::lockdown::relink_roles(app, gid, &id_map).await;
+    crate::lockdown::relink_channels(app, gid, &id_map).await;
     crate::protected::lock_guild(app, gid).await;
     // Only what the rewrite made: `id_map` also maps the channels and roles it found live.
     let before: HashSet<u64> = live.channels.iter().map(|c| c.id).collect();
@@ -737,12 +779,56 @@ pub async fn restore(
     keep: &HashSet<u64>,
     filters: Option<&BackupsCfg>,
 ) -> Result<Summary> {
-    let one = rewrite_lock(gid).await;
-    let r = restore_in(app, gid, image, keep, filters).await;
-    drop(one);
-    // Also after a failure part way: the channel events skipped the overwrite meanwhile.
-    quarantine_after(app, gid).await;
-    r
+    let mut all = Summary::default();
+    let mut keep = keep.clone();
+    loop {
+        let one = rewrite_lock(gid).await;
+        let r = restore_in(app, gid, image, &keep, filters).await;
+        // What is live before the revert: what it makes is kept by the next run, which would
+        // otherwise delete what the revert took from an older backup. Unread: keep all.
+        let before = match r.as_ref().map(|s| s.yielded) {
+            Ok(true) => Some(live_ids(app, gid).await.ok()),
+            _ => None,
+        };
+        drop(one);
+        // Also after a failure part way: the channel events skipped the overwrite meanwhile.
+        quarantine_after(app, gid).await;
+        let sum = match r {
+            Ok(s) => s,
+            // A later run that fails keeps what the earlier runs did in the report.
+            Err(e) if all.total() > 0 => {
+                all.count(Err(e), "restore after a nuke revert");
+                return Ok(all);
+            }
+            Err(e) => return Err(e),
+        };
+        all.add(sum);
+        let Some(before) = before else {
+            return Ok(all);
+        };
+        // A nuke revert goes first; then the restore goes on with what is left. It matches the
+        // remade channels and roles by name, so it does not make them twice.
+        after_rewrites(gid).await;
+        match (before, live_ids(app, gid).await) {
+            (Some(b), Ok(now)) => keep.extend(now.difference(&b)),
+            (_, Ok(now)) => keep.extend(now),
+            (_, Err(e)) => {
+                all.count(Err(e), "restore after a nuke revert");
+                return Ok(all);
+            }
+        }
+    }
+}
+
+/// The ids of the server's live channels and roles.
+async fn live_ids(app: &App, gid: Id<GuildMarker>) -> Result<HashSet<u64>> {
+    let live = snapshot(&app.restore_http, gid).await?;
+    Ok(live
+        .channels
+        .iter()
+        .map(|c| c.id)
+        .chain(live.roles.iter().map(|r| r.id))
+        .collect())
 }
 
 async fn restore_in(
@@ -784,6 +870,7 @@ async fn restore_in(
     crate::relink::relink(app, gid, &id_map, image).await;
     crate::protected::lock_guild(app, gid).await;
     crate::lockdown::relink_roles(app, gid, &id_map).await;
+    crate::lockdown::relink_channels(app, gid, &id_map).await;
     // Only what the rewrite made: `id_map` also maps the channels and roles it found live.
     let before: HashSet<u64> = live.channels.iter().map(|c| c.id).collect();
     let made: Vec<u64> = id_map
@@ -1151,6 +1238,8 @@ pub struct Summary {
     /// Steps Discord refused or that failed, and the first one's reason.
     pub failed: usize,
     pub first_error: Option<String>,
+    /// A panic restore stopped for a nuke revert; [`restore`] runs it again after the revert.
+    pub yielded: bool,
 }
 
 impl Summary {
@@ -1177,6 +1266,26 @@ impl Summary {
             "{n} step{} failed, first: {why}",
             if n == 1 { "" } else { "s" }
         ))
+    }
+
+    /// Adds the counts of a later run of the same restore.
+    fn add(&mut self, o: Summary) {
+        for (a, b) in [
+            (&mut self.roles, o.roles),
+            (&mut self.channels, o.channels),
+            (&mut self.categories, o.categories),
+        ] {
+            a.created += b.created;
+            a.deleted += b.deleted;
+            a.updated += b.updated;
+        }
+        self.webhooks_deleted += o.webhooks_deleted;
+        self.settings |= o.settings;
+        self.icon_lost |= o.icon_lost;
+        self.failed += o.failed;
+        if self.first_error.is_none() {
+            self.first_error = o.first_error;
+        }
     }
 
     pub fn total(&self) -> usize {
@@ -1271,6 +1380,12 @@ async fn halt(
             .keys()
             .any(|k| k.0 == gid.get())
     };
+    // A panic restore holds the server lock and goes on, but a nuke revert goes first: it stops
+    // here and runs again after the revert.
+    if !*halted && respect_lock && revert_waits(gid) {
+        *halted = true;
+        done.yielded = true;
+    }
     if !*halted && !respect_lock && (reverting() || locked_or_panic(app, gid).await.unwrap_or(true))
     {
         *halted = true;
@@ -1296,6 +1411,40 @@ async fn due(app: &App, gid: Id<GuildMarker>, hours: u64) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_revert_that_waits_is_seen_until_it_has_the_lock() {
+        let gid = Id::new(6_490_000_000 + u64::from(std::process::id()));
+        assert!(!revert_waits(gid));
+        let a = RevertWaits::new(gid);
+        let b = RevertWaits::new(gid);
+        drop(a);
+        assert!(revert_waits(gid));
+        drop(b);
+        assert!(!revert_waits(gid));
+    }
+
+    #[test]
+    fn a_restore_run_twice_adds_its_counts() {
+        let mut all = Summary::default();
+        all.roles.created = 1;
+        let mut more = Summary {
+            failed: 2,
+            first_error: Some("role: x".into()),
+            settings: true,
+            yielded: true,
+            ..Default::default()
+        };
+        more.roles.created = 2;
+        more.channels.deleted = 1;
+        all.add(more);
+        assert_eq!(
+            (all.roles.created, all.channels.deleted, all.failed),
+            (3, 1, 2)
+        );
+        assert!(all.settings && !all.yielded);
+        assert_eq!(all.first_error.as_deref(), Some("role: x"));
+    }
 
     /// A role that was the Staff role gets no channel access back from a restore while it is no
     /// level role (it is no longer guarded); while it is the Staff role again, it does.

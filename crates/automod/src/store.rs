@@ -83,6 +83,21 @@ pub async fn update_lock(db: &PgPool, guild: u64, snap: &Snapshot) -> Result<()>
     Ok(())
 }
 
+/// Moves an active lock to a new kind (a channel lock whose channel was made again): the lock
+/// keeps its state and its age.
+pub async fn move_lock(db: &PgPool, guild: u64, old: &Snapshot, new: &Snapshot) -> Result<()> {
+    sqlx::query(
+        "UPDATE lock_snapshots SET kind=$3, snapshot=$4 WHERE guild_id=$1 AND kind=$2 AND state<>'unlocking'",
+    )
+    .bind(guild as i64)
+    .bind(lock_key(old))
+    .bind(lock_key(new))
+    .bind(sqlx::types::Json(new))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// Every active lock of the guild, oldest first.
 pub async fn locks(db: &PgPool, guild: u64) -> Result<Vec<Snapshot>> {
     let rows: Vec<(sqlx::types::Json<Snapshot>,)> =

@@ -870,6 +870,132 @@ async fn relink_roles_now(
     Ok(())
 }
 
+/// A locked channel a restore made again (old id -> new id) comes with the backup's overwrites, so
+/// it would be open. Moves each channel lock and its timed unlock to the new id, and locks the new
+/// channel as the lock locked the old one; the unlock puts the backup's overwrites back. Only
+/// logged. A blind lock hides remade channels through [`lock_new_channels`].
+pub async fn relink_channels(
+    app: &App,
+    gid: Id<GuildMarker>,
+    map: &std::collections::HashMap<u64, u64>,
+) {
+    if let Err(e) = relink_channels_now(app, gid, map).await {
+        tracing::warn!(?e, "locking recreated locked channels failed");
+    }
+}
+
+async fn relink_channels_now(
+    app: &App,
+    gid: Id<GuildMarker>,
+    map: &std::collections::HashMap<u64, u64>,
+) -> Result<()> {
+    let _one = exclusive(app, gid).await;
+    let locks = store::locks(&app.pool, gid.get()).await?;
+    // A channel that already has its own lock (a live channel of the same name the restore took
+    // for the deleted one) stays under that lock.
+    let held = |n: &u64| locks.iter().any(|s| s.kind == Some(LockKind::Channel(*n)));
+    let moving: Vec<(Snapshot, u64)> = locks
+        .iter()
+        .filter_map(|s| match s.kind {
+            Some(LockKind::Channel(c)) => map
+                .get(&c)
+                .filter(|n| **n != c && !held(n))
+                .map(|n| (s.clone(), *n)),
+            _ => None,
+        })
+        .collect();
+    if moving.is_empty() {
+        return Ok(());
+    }
+    let channels = app.http.guild_channels(gid).await?.models().await?;
+    for (old, new) in moving {
+        let ows: Vec<(u64, u64, u64)> = channels
+            .iter()
+            .filter(|c| c.id.get() == new)
+            .flat_map(|c| c.permission_overwrites.iter().flatten())
+            .filter(|o| {
+                o.kind
+                    == twilight_model::channel::permission_overwrite::PermissionOverwriteType::Role
+            })
+            .map(|o| (o.id.get(), o.allow.bits(), o.deny.bits()))
+            .collect();
+        let snap = moved_channel_lock(&old, new, map, &ows);
+        let ops = snap
+            .channel_denies
+            .iter()
+            .map(|&(channel, role)| Op::DenyChannelSend { channel, role })
+            .collect();
+        // One lock that fails does not stop the others.
+        let r = async {
+            move_lock_rows(app, gid, &old, &snap).await?;
+            apply(
+                app,
+                gid,
+                Plan {
+                    ops,
+                    snapshot: snap.clone(),
+                },
+            )
+            .await
+        };
+        if let Err(e) = r.await {
+            tracing::warn!(
+                ?e,
+                channel = new,
+                "moving a channel lock to its remade channel failed"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The channel lock `old` moved to the remade channel `new`: its denies (a remade main role too)
+/// and, as the prior state the unlock puts back, the new channel's own role overwrites `ows`
+/// (role, allow, deny).
+fn moved_channel_lock(
+    old: &Snapshot,
+    new: u64,
+    map: &std::collections::HashMap<u64, u64>,
+    ows: &[(u64, u64, u64)],
+) -> Snapshot {
+    let mut snap = old.clone();
+    snap.kind = Some(LockKind::Channel(new));
+    snap.channel_denies = old
+        .channel_denies
+        .iter()
+        .map(|&(_, r)| (new, *map.get(&r).unwrap_or(&r)))
+        .collect();
+    snap.prior = snap
+        .channel_denies
+        .iter()
+        .filter_map(|&(c, r)| ows.iter().find(|o| o.0 == r).map(|o| (c, r, o.1, o.2)))
+        .collect();
+    snap
+}
+
+/// Saves the moved lock and moves its timed unlock, before any Discord call: an unlock after a
+/// failure still knows the channel.
+async fn move_lock_rows(
+    app: &App,
+    gid: Id<GuildMarker>,
+    old: &Snapshot,
+    snap: &Snapshot,
+) -> Result<()> {
+    let r = store::move_lock(&app.pool, gid.get(), old, snap).await;
+    forget_locks(gid.get());
+    r?;
+    sqlx::query(
+        "UPDATE scheduled_jobs SET payload = jsonb_set(payload, '{lock}', $3)
+         WHERE guild_id = $1 AND kind = 'unlock' AND payload->'lock' = $2",
+    )
+    .bind(gid.get() as i64)
+    .bind(sqlx::types::Json(&old.kind))
+    .bind(sqlx::types::Json(&snap.kind))
+    .execute(&app.pool)
+    .await?;
+    Ok(())
+}
+
 /// Lifts the active locks that overlap `which`, or all of them; returns how many were lifted.
 /// A lock lifted during panic that covered a part panic does not hold is taken again by panic.
 pub async fn unlock(app: &App, gid: Id<GuildMarker>, which: Option<&LockKind>) -> Result<usize> {
@@ -1535,6 +1661,58 @@ mod tests {
             .execute(&app.pool)
             .await
             .unwrap();
+    }
+
+    /// Runs only when DATABASE_URL points at a scratch Postgres. A channel lock whose channel a
+    /// restore made again moves to the new id with its timer, and puts back the new channel's
+    /// overwrites on unlock.
+    #[tokio::test]
+    async fn a_channel_lock_moves_to_the_remade_channel() {
+        let Ok(url) = brim_core::db::test_url() else {
+            return;
+        };
+        let pool = brim_core::db::connect(&url).await.unwrap();
+        let app = App::new(
+            twilight_http::Client::new(String::new()),
+            twilight_http::Client::new(String::new()),
+            pool,
+            brim_automod::discord_api::Api::new(""),
+            Id::new(1),
+        );
+        let gid = Id::new(6_480_000_000 + std::process::id() as u64);
+        let g = gid.get() as i64;
+        let old = Snapshot {
+            kind: Some(LockKind::Channel(5)),
+            channel_denies: vec![(5, 10), (5, 11)],
+            prior: vec![(5, 10, 1, 2)],
+            ..Default::default()
+        };
+        store::save_lock(&app.pool, gid.get(), &old).await.unwrap();
+        let job = serde_json::json!({ "lock": LockKind::Channel(5) });
+        brim_core::jobs::enqueue(&app.pool, g, "unlock", job, now_secs() + 600)
+            .await
+            .unwrap();
+        let map = std::collections::HashMap::from([(5, 50), (11, 110)]);
+        let snap = moved_channel_lock(&old, 50, &map, &[(110, 4, 8), (99, 1, 1)]);
+        assert_eq!(snap.kind, Some(LockKind::Channel(50)));
+        assert_eq!(snap.channel_denies, [(50, 10), (50, 110)]);
+        // Role 10 has no overwrite on the new channel: the unlock deletes the one the lock made.
+        assert_eq!(snap.prior, [(50, 110, 4, 8)]);
+        move_lock_rows(&app, gid, &old, &snap).await.unwrap();
+        assert_eq!(store::locks(&app.pool, gid.get()).await.unwrap(), [snap]);
+        let lock: serde_json::Value =
+            sqlx::query_scalar("SELECT payload->'lock' FROM scheduled_jobs WHERE guild_id = $1")
+                .bind(g)
+                .fetch_one(&app.pool)
+                .await
+                .unwrap();
+        assert_eq!(lock, serde_json::json!(LockKind::Channel(50)));
+        for q in [
+            "DELETE FROM scheduled_jobs WHERE guild_id = $1",
+            "DELETE FROM lock_snapshots WHERE guild_id = $1",
+        ] {
+            sqlx::query(q).bind(g).execute(&app.pool).await.unwrap();
+        }
     }
 
     #[test]

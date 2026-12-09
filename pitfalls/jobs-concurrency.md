@@ -219,4 +219,7 @@ Each feature wrote its own check: the push, temporary voice, feeds, giveaways, t
 The push only paused while the `backup_load` job existed. After the load it planned its draft again and put the changes back over the restored server. *Avoid:* `backup::restore` calls `channel_push::after_load`, which cancels and names every change of a waiting or running push that touches a channel or role that existed; new channels and roles still go. The Discord `backups load` now queues the same job, so the push and the dashboard see it.
 
 **A nuke revert and a restore could make the same channel twice (2026-12-09).**
-`backup::recreate` and `backup::restore` ran side by side. *Avoid:* both hold one lock per server (`rewrite_lock`). A panic restore does not stop for a revert, so a revert can wait for it; keep restores short.
+`backup::recreate` and `backup::restore` ran side by side. *Avoid:* both hold one lock per server (`rewrite_lock`). A nuke revert that waits for the lock marks itself (`RevertWaits`); a panic restore stops at its next step (`halt`), lets the revert go first, and then runs again with what is left (it matches the remade objects by name).
+
+**A channel lock did not follow a channel that a restore made again (2026-12-09).**
+A restore makes a deleted channel again with a new id and the backup's overwrites. The channel lock still pointed at the old id, so the new channel was open and the unlock touched a channel that was gone. *Avoid:* after a restore or recreate, `lockdown::relink_channels` moves each channel lock and its timed unlock to the new id (`store::move_lock`) and locks the new channel; the prior state is the new channel's own overwrites.
