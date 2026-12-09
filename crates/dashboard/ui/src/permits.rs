@@ -116,9 +116,7 @@ pub fn Permits(guild: String) -> impl IntoView {
     let dialog = move |i: i32| {
         let n = i.max(0) as usize;
         let ids = (i < 0).then_some(if i == -1 { "eo" } else { "ta" });
-        let r = NodeRef::new();
-        focus_on_open(r);
-        view! { <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Edit permit" on:keydown=move |e| dialog_keys(&e, || { cfg.set(snap.get_untracked()); open.set(None) })><div class="card">
+        view! { <crate::common::Modal label="Edit permit" close=Callback::new(move |_| { { cfg.set(snap.get_untracked()); open.set(None) } })><div class="card">
             <PageTabs tabs={let mut t = vec![Tab::state("0", "General")]; if i >= 0 { t.push(Tab::state("1", "Permissions")); t.push(Tab::state("2", "Limits")); } t}
                 active=Signal::derive(move || tab.get().to_string())
                 on_pick=Callback::new(move |k: &'static str| { if k == "1" { section.set(None); } tab.set(k.parse().unwrap_or(0)) }) />
@@ -184,7 +182,7 @@ pub fn Permits(guild: String) -> impl IntoView {
                 <span class="sp"></span>
                 <button on:click=move |_| open.set(None)>"Apply"</button>
             </div>
-        </div></div> }
+        </div></crate::common::Modal> }
     };
     let said = RwSignal::new(String::new());
     let name = move |i: usize| {

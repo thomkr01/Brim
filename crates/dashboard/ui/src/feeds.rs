@@ -630,10 +630,8 @@ pub fn Feeds(guild: String) -> impl IntoView {
                 v["webhook"] = json!(hook);
                 save_dialog(v, link)
             };
-            let r = NodeRef::<leptos::html::Div>::new();
-            focus_on_open(r);
             view! {
-                <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label=if new { "Add new feed" } else { "Change feed" } on:keydown=move |e| dialog_keys(&e, close)><div class="card feeds-dialog">
+                <crate::common::Modal label={if new { "Add new feed" } else { "Change feed" }} close=Callback::new(move |_| close())><div class="card feeds-dialog">
                     <h2>{if new { "Add new feed".to_string() } else { format!("Change “{}”", d.with_untracked(name_of)) }}</h2>
                     {new.then(|| view! {
                         <div class="row"><label for="feed-target">"Link"</label>
@@ -677,7 +675,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
                         <button class="ghost" on:click=move |_| close()>"Cancel"</button>
                         <button disabled=move || why().is_some() || busy.get() title=move || why().unwrap_or("") on:click=save>{busy_label(move || busy.get() && doing.get() == "dialog", if new { "Add feed" } else { "Save" })}</button>
                     </div>
-                </div></div>
+                </div></crate::common::Modal>
             }
         })
     };
@@ -752,8 +750,6 @@ pub fn Feeds(guild: String) -> impl IntoView {
             let gitlab = f["kind"] == "gitlab";
             let url = s(&f["hook_url"]);
             let secret = f["secret"].as_str().map(String::from);
-            let r = NodeRef::<leptos::html::Div>::new();
-            focus_on_open(r);
             let copied_url = RwSignal::new(None::<bool>);
             let copied_secret = RwSignal::new(None::<bool>);
             let shown = RwSignal::new(false);
@@ -774,7 +770,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
                   "Leave \"Active\" ticked. Then click Add webhook."]
             };
             view! {
-                <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Feed setup" on:keydown=move |e| dialog_keys(&e, close)><div class="card feeds-dialog">
+                <crate::common::Modal label="Feed setup" close=Callback::new(move |_| close())><div class="card feeds-dialog">
                     <h2>{if gitlab { "Connect GitLab" } else { "Connect GitHub" }}</h2>
                     {f["settings"].as_str().map(|u| view! { <p><a class="btn" href=u.to_string() target="_blank" rel="noopener noreferrer">{if gitlab { "Open GitLab's webhook settings" } else { "Open GitHub's webhook settings" }}</a></p> })}
                     <ol>{steps.iter().map(|t| view! { <li>{*t}</li> }).collect_view()}</ol>
@@ -791,7 +787,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
                     }}
                     <p class="muted small">{format!("When the first event arrives the feed shows as connected. If {} reports 404, the secret or the address is wrong, or the feed is paused.", if gitlab { "GitLab" } else { "GitHub" })}</p>
                     <div class="row"><span class="sp"></span><button on:click=move |_| close()>"Done"</button></div>
-                </div></div>
+                </div></crate::common::Modal>
             }
         })
     };

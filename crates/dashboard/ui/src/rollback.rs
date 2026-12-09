@@ -66,8 +66,6 @@ pub fn RollbackBox(
     };
     view! {
         <Fade when=Signal::derive(move || open.get().is_some())>{move || shown.get().map(|v| {
-            let r = NodeRef::new();
-            focus_on_open(r);
             let body = move || match parts.get() {
                 None => view! { <p><Working /></p> }.into_any(),
                 Some(Err(e)) => view! { <p class="err">{e}</p> }.into_any(),
@@ -82,11 +80,11 @@ pub fn RollbackBox(
                     }).collect_view()}
                 }.into_any(),
             };
-            view! { <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Roll back" on:keydown=move |e| dialog_keys(&e, move || open.set(None))><div class="card rb">
+            view! { <crate::common::Modal label="Roll back" close=Callback::new(move |_| { open.set(None) })><div class="card rb">
                 <b>{format!("Roll back to v{v}")}</b>
                 {body}
                 <div class="row"><button class="ghost" on:click=move |_| open.set(None)>"Cancel"</button><button disabled=move || chosen.with(Vec::is_empty) || busy.get() on:click=move |_| go(v)>{busy_label(move || busy.get(), "Roll back")}</button></div>
-            </div></div> }
+            </div></crate::common::Modal> }
         })}</Fade>
         <Toast msg />
     }

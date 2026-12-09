@@ -1371,7 +1371,7 @@ pub fn RescuePrompt(guild: Signal<Option<String>>, page: Signal<Option<String>>)
     view! {
         <Fade when=open>
             {move || { let r = NodeRef::new(); focus_on_open(r); let g = guild.get_untracked().unwrap_or_default(); view! {
-            <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Make a new rescue key" on:keydown=move |e| dialog_keys(&e, close)>
+            <crate::common::Modal label="Make a new rescue key" close=Callback::new(move |_| close())>
                 <div class="card ask">
                     {crate::icons::icon("rescue_key")}
                     <h2>"Make a new rescue key"</h2>
@@ -1381,7 +1381,7 @@ pub fn RescuePrompt(guild: Signal<Option<String>>, page: Signal<Option<String>>)
                         <a class="btn" href=format!("#/{g}/rescue")>"Make a new rescue key"</a>
                     </div>
                 </div>
-            </div> } }}
+            </crate::common::Modal> } }}
         </Fade>
     }
 }
@@ -1483,8 +1483,6 @@ pub fn PurgeData(guild: String) -> impl IntoView {
             },
         );
     };
-    let r = NodeRef::new();
-    focus_on_open(r);
     view! {
         <div class="card">
             <h3>"Delete server data"</h3>
@@ -1492,11 +1490,11 @@ pub fn PurgeData(guild: String) -> impl IntoView {
             <button class="danger" disabled=move || busy.get() on:click=move |_| open.set(true)>{busy_label(move || busy.get(), "Delete all data")}</button>
         </div>
         <Fade when=open>
-            <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Delete server data" on:keydown=move |e| dialog_keys(&e, || open.set(false))><div class="card">
+            <crate::common::Modal label="Delete server data" close=Callback::new(move |_| { open.set(false) })><div class="card">
                 <p>"Type the server name "<b>{name}</b>" to delete all of its stored data."</p>
                 <input aria-label="server name" autocomplete="off" prop:value=typed on:input=move |e| typed.set(event_target_value(&e)) />
                 <div class="row"><button class="ghost" on:click=move |_| open.set(false)>"Cancel"</button><button class="danger" disabled=move || !matches() || busy.get() on:click=purge>{busy_label(move || busy.get(), "Delete")}</button></div>
-            </div></div>
+            </div></crate::common::Modal>
         </Fade>
         <Toast msg />
     }

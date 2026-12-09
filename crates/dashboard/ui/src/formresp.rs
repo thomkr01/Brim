@@ -162,8 +162,6 @@ pub fn Responses(
         read.get().map(|(x, questions)| {
         let (rid, st) = (x["id"].as_i64().unwrap_or(0), s(&x["status"]));
         let close = move || read.set(None);
-        let r = NodeRef::<leptos::html::Div>::new();
-        focus_on_open(r);
         let application = kind.get_untracked() == "application";
         let rows: Vec<(String, String)> = questions.as_array().into_iter().flatten()
             .filter(|q| q["kind"] != "text")
@@ -176,7 +174,7 @@ pub fn Responses(
             _ => None,
         };
         view! {
-            <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Response" on:keydown=move |e| dialog_keys(&e, close)><div class="card">
+            <crate::common::Modal label="Response" close=Callback::new(move |_| close())><div class="card">
                 <h2>{format!("Response #{}", x["number"])}</h2>
                 <p class="muted small">{s(&x["user"]).is_empty().then_some("Anonymous").map(String::from).unwrap_or_default()}{(!s(&x["user"]).is_empty()).then(|| who(names, s(&x["user"])))}
                     {format!(" · {} · {}", status_label(&st), crate::discord::relative(x["at"].as_i64().unwrap_or(0) - now()))}</p>
@@ -193,7 +191,7 @@ pub fn Responses(
                     <span class="sp"></span>
                     <button class="ghost" on:click=move |_| close()>"Close"</button>
                 </div>
-            </div></div>
+            </div></crate::common::Modal>
         }
     })
     };

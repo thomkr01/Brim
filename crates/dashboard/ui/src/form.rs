@@ -578,8 +578,6 @@ fn RoutePick(
             || show(&x["title"]).to_lowercase().contains(&q)
             || show(&x["key"]).to_lowercase().contains(&q)
     };
-    let r = NodeRef::<leptos::html::Div>::new();
-    focus_on_open(r);
     view! { <div class="grow logcats">
         <input type="search" aria-label="search log types" placeholder="Search log types" prop:value=move || query.get() on:input=move |e| { picked.set(vec![]); query.set(event_target_value(&e)) } />
         <div class="row">
@@ -613,11 +611,11 @@ fn RoutePick(
             </details> }.into_any()
         }).collect_view()}
         <Show when=move || target.get().is_some()>
-            <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Pick a channel" on:keydown=move |e| dialog_keys(&e, close)><div class="card">
+            <crate::common::Modal label="Pick a channel" close=Callback::new(move |_| close())><div class="card">
                 <b>{move || { let t = target.get().unwrap_or_default(); if t.len() <= 3 { t.iter().map(|k| title(k)).collect::<Vec<_>>().join(", ") } else { format!("{} types", t.len()) } }}</b>
                 <div class="row"><label>"Pick a channel"</label><ListPick items=Signal::derive(move || items(&dc.get(), "channels")) get=channel set=Callback::new(move |v| channel.set(v)) none="choose a channel" label="channel" /></div>
                 <div class="row"><button class="ghost" on:click=move |_| close()>"Cancel"</button><button disabled=move || channel.get().is_empty() on:click=apply>"Apply"</button></div>
-            </div></div>
+            </div></crate::common::Modal>
         </Show>
     </div> }
 }

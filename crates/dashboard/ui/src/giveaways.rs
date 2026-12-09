@@ -371,10 +371,8 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                     _ => v["req"][key] = json!(n.max(0)),
                 })
             };
-            let r = NodeRef::<leptos::html::Div>::new();
-            focus_on_open(r);
             view! {
-                <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label=title on:keydown=move |e| dialog_keys(&e, close)><div class="card">
+                <crate::common::Modal label={title} close=Callback::new(move |_| close())><div class="card">
                     <h2>{title}</h2>
                     {(new && !templates.is_empty()).then(|| view! {
                         <div class="row"><label>"Template"</label><div class="chipset" role="group" aria-label="templates">
@@ -442,7 +440,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                         {(new && !saved).then(|| view! { <button class="ghost" disabled=move || busy.get() on:click=move |_| save_template()>"Save as template"</button> })}
                         <button disabled=move || why().is_some() || busy.get() title=move || why().unwrap_or("") on:click=move |_| save_form()>{busy_label(move || busy.get(), if new && !saved { "Start" } else { "Save" })}</button>
                     </div>
-                </div></div>
+                </div></crate::common::Modal>
             }
         })
     };
@@ -473,10 +471,8 @@ pub fn Giveaways(guild: String) -> impl IntoView {
             let total = v["total"].as_i64().unwrap_or(0);
             let per = v["per_page"].as_i64().unwrap_or(50).max(1);
             let last = (total - 1).max(0) / per;
-            let r = NodeRef::<leptos::html::Div>::new();
-            focus_on_open(r);
             view! {
-                <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Entrants" on:keydown=move |e| dialog_keys(&e, close)><div class="card">
+                <crate::common::Modal label="Entrants" close=Callback::new(move |_| close())><div class="card">
                     <h2>{format!("Entrants of giveaway #{id}")}</h2>
                     <p class="muted small">{format!("{total} entrants. Page {} of {}.", page + 1, last + 1)}</p>
                     <table class="data"><thead><tr><th>"Member"</th><th>"Entries"</th></tr></thead><tbody>
@@ -490,7 +486,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                         <span class="sp"></span>
                         <button on:click=move |_| close()>"Close"</button>
                     </div>
-                </div></div>
+                </div></crate::common::Modal>
             }
         })
     };
