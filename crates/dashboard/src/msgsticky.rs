@@ -431,6 +431,10 @@ async fn repost(st: &AppState, guild: i64, channel: i64, bots_only: bool) -> Res
     if rows.is_empty() {
         return Ok(());
     }
+    // Module off means off: a save or a message does not post a sticky then.
+    if msgrules::messages_off(st, guild).await? {
+        return Ok(());
+    }
     let ids: Vec<i64> = rows.iter().map(|r| r.0).collect();
     // Paused reposts are not made later (plan 4): the next message after the pause queues one.
     if let Some(why) = embeds::emergency(st, guild).await? {

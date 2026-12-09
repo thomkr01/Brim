@@ -669,6 +669,21 @@ pub(crate) fn missing_in(m: &Value, answer: bool) -> Option<String> {
             ));
         }
     }
+    // A press or a pick has no matched trigger word, so `{msg_trigger}` would show as typed.
+    let pressed = rows(m).iter().flat_map(buttons).flat_map(|c| {
+        let steps = c["actions"].as_array().into_iter().flatten();
+        let opts = c["options"].as_array().into_iter().flatten();
+        std::iter::once(&c["answer"]).chain(steps.chain(opts).map(|o| &o["answer"]))
+    });
+    if pressed
+        .map(Value::to_string)
+        .any(|t| msgvars::used(&t).contains(&"msg_trigger"))
+    {
+        return Some(
+            "{msg_trigger} only works in a trigger answer: a button or menu answer has no trigger word."
+                .into(),
+        );
+    }
     // A member variable needs a member: only a menu answer has one (the member who picked).
     let mut texts = vec![m["content"].as_str().unwrap_or("")];
     for e in embeds(m) {
@@ -1137,6 +1152,15 @@ async fn channels(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -
     // Without Brim's own roles the check would grey channels it can post in: skip it then.
     let mine = st.discord.member_roles(guild, &me).await.ok();
     let g = guild.to_string();
+    // Brim's own channels are marked at once, not only refused at Send (the one rule).
+    let (_, config) = crate::store::current(&st.db, guild).await?;
+    let made: Vec<i64> = sqlx::query_scalar(
+        "select channel_id from forms where guild_id = $1 and channel_made and channel_id is not null",
+    )
+    .bind(guild)
+    .fetch_all(&st.db)
+    .await?;
+    let id = |v: &Value| v.as_str().and_then(|v| v.parse::<i64>().ok());
     let mut out: Vec<Value> = chans
         .iter()
         .filter(|c| matches!(c["type"].as_u64(), Some(0 | 4 | 5)))
@@ -1146,10 +1170,26 @@ async fn channels(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -
                 Some(5) => "announcement",
                 _ => "text",
             };
-            let why = (kind != "category")
-                .then_some(mine.as_ref())
+            let up: Vec<i64> = id(&c["parent_id"]).into_iter().collect();
+            let at = brim_core::post_here::Channel {
+                id: id(&c["id"]).unwrap_or(0),
+                kind: None,
+                up: &up,
+            };
+            let own = (kind != "category")
+                .then(|| brim_core::post_here::own(&config, &at, true))
                 .flatten()
-                .and_then(|mine| cannot_post(c, &g, &roles, mine, &me));
+                .or_else(|| {
+                    made.contains(&at.id)
+                        .then(|| "that is the channel Brim made for a form".into())
+                });
+            let why = own.or_else(|| {
+                (kind != "category")
+                    .then_some(mine.as_ref())
+                    .flatten()
+                    .and_then(|mine| cannot_post(c, &g, &roles, mine, &me))
+                    .map(str::to_string)
+            });
             json!({"id": c["id"], "name": c["name"], "kind": kind, "parent": c["parent_id"],
                    "position": c["position"], "why": why})
         })
@@ -1698,7 +1738,9 @@ async fn copy_answers(st: &AppState, guild: i64, msg: &mut Value) -> Result<(), 
             ));
         };
         let copy = json!({"content": src["content"], "embeds": src["embeds"]});
-        if missing_in(&copy, true).is_some() {
+        if missing_in(&copy, true).is_some()
+            || msgvars::used(&copy.to_string()).contains(&"msg_trigger")
+        {
             return Err(ApiError::BadRequest(
                 "a private answer takes its text from a saved message that is empty or not ready"
                     .into(),
@@ -1801,26 +1843,34 @@ async fn emergency_gate(st: &AppState, guild: i64, level: Level) -> Result<(), A
     }
 }
 
-/// Log, appeal, ticket and verification channels: Brim's own, never a place for a built message.
-/// `up` is the channel's parent and, for a thread, the parent's parent (`parents`), so a thread
-/// inside one of these channels, or inside a ticket channel, counts as well.
-pub(crate) fn bot_channel(config: &Value, channel: i64, up: &[i64]) -> bool {
-    let id = |v: &Value| v.as_str().and_then(|v| v.parse::<i64>().ok());
-    let logs = serde_json::from_value::<brim_logging::LogConfig>(config["logging"].clone())
-        .unwrap_or_default();
-    let ours: Vec<i64> = logs
-        .channels()
-        .iter()
-        .map(|c| c.get() as i64)
-        .chain(id(&config["appeals"]["channel"]))
-        .chain(id(&config["tickets"]["log_channel"]))
-        .chain(id(&config["verification"]["channel"]))
-        .collect();
-    let tickets = crate::tickets::categories(config);
-    ours.contains(&channel)
-        || up
-            .iter()
-            .any(|p| ours.contains(p) || tickets.contains(&p.to_string().as_str()))
+/// The one "may Brim post here" rule (`brim_core::post_here`) for a channel as Discord returned
+/// it: in this server, not one of Brim's own channels (also through its parent or, for a thread,
+/// the parent's parent), and, with `typed`, a channel type the sender can post in (`threads`: a
+/// thread too). The edit of a copy already posted passes `typed` false.
+pub(crate) async fn may_post(
+    st: &AppState,
+    guild: i64,
+    ch: &Value,
+    threads: bool,
+    typed: bool,
+) -> Result<(), ApiError> {
+    if ch["guild_id"].as_str().and_then(|g| g.parse().ok()) != Some(guild) {
+        return Err(ApiError::BadRequest(
+            "that channel is not in this server".into(),
+        ));
+    }
+    let id = ch["id"].as_str().and_then(|c| c.parse().ok()).unwrap_or(0);
+    let up = parents(st, ch).await?;
+    let (_, config) = crate::store::current(&st.db, guild).await?;
+    let at = brim_core::post_here::Channel {
+        id,
+        kind: ch["type"].as_u64().filter(|_| typed),
+        up: &up,
+    };
+    match brim_core::post_here::refusal(&st.db, guild, &config, &at, threads).await? {
+        Some(why) => Err(ApiError::BadRequest(why)),
+        None => Ok(()),
+    }
 }
 
 /// The parent of a channel (Discord's channel object) and, for a thread, the parent's parent.
@@ -1849,12 +1899,7 @@ async fn publish(
     let level = api::require(&st, &s, guild, Level::Editor, false).await?;
     emergency_gate(&st, guild, level).await?;
     let r = ready(&st, guild, id, None, false).await?;
-    let (_, config) = crate::store::current(&st.db, guild).await?;
-    if bot_channel(&config, r.channel, &parents(&st, &r.ch).await?) {
-        return Err(ApiError::BadRequest(
-            "that is a log, ticket, verification or appeal channel: Brim does not post built messages there".into(),
-        ));
-    }
+    may_post(&st, guild, &r.ch, true, true).await?;
     if r.webhook.is_some() && level < Level::Admin {
         return Err(ApiError::Forbidden(
             "this message sends as a webhook: only the Owner, Extra Owners and Trusted Admins can send it",
@@ -2275,7 +2320,8 @@ async fn sends(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i64
     .await?;
     // Presses of the buttons that count, for the newest copies only (a count reads every press).
     let counts: Vec<(i64, Option<String>, i64)> = sqlx::query_as(
-        "select p.send_id, max(s.body #>> array['components', (p.slot / 5)::text, 'components', (p.slot % 5)::text, 'label']), count(*)
+        // `slot` is 5 + row * 5 + button for a button (the bot's `Spot::slot`); 0 to 4 are menus.
+        "select p.send_id, max(s.body #>> array['components', ((p.slot - 5) / 5)::text, 'components', ((p.slot - 5) % 5)::text, 'label']), count(*)
          from button_presses p join message_sends s on s.id = p.send_id
          where s.id in (select id from message_sends where embed_id = $1 and guild_id = $2 and source <> 'sticky'
                         order by sent_at desc, id desc limit 25)
@@ -2476,12 +2522,7 @@ async fn edit_sent(
     if has_action(&msg) && level < Level::Admin {
         return Err(ApiError::Forbidden(ACTION_ADMIN));
     }
-    let (_, config) = crate::store::current(&st.db, guild).await?;
-    if bot_channel(&config, channel, &parents(&st, &ch).await?) {
-        return Err(ApiError::BadRequest(
-            "that copy is in a log, ticket, verification or appeal channel now: Brim does not edit messages there".into(),
-        ));
-    }
+    may_post(&st, guild, &ch, true, false).await?;
     let mut body = discord_body(
         &msg,
         &format!("{id}:{send}"),
@@ -2949,30 +2990,6 @@ mod tests {
             super::mentions(&v, "all"),
             json!({"parse": [], "users": [], "roles": []})
         );
-    }
-
-    #[test]
-    fn knows_the_bots_own_channels() {
-        let config = json!({
-            "logging": {"fallback": "11", "routes": {}, "events": {}, "custom": [], "ignored_channels": []},
-            "appeals": {"channel": "12"}, "tickets": {"log_channel": "13", "category": "20"},
-            "verification": {"channel": "14"},
-        });
-        for c in [11, 12, 13, 14] {
-            assert!(super::bot_channel(&config, c, &[]), "{c}");
-        }
-        assert!(super::bot_channel(&config, 99, &[20]), "a ticket channel");
-        assert!(
-            super::bot_channel(&config, 99, &[11]),
-            "a thread in a log channel"
-        );
-        assert!(
-            super::bot_channel(&config, 99, &[98, 20]),
-            "a thread in a ticket channel"
-        );
-        assert!(!super::bot_channel(&config, 99, &[21]));
-        assert!(!super::bot_channel(&config, 99, &[98, 21]));
-        assert!(!super::bot_channel(&json!({}), 11, &[]));
     }
 
     #[test]

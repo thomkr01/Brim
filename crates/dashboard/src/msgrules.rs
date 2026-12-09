@@ -269,23 +269,24 @@ pub(crate) async fn saver_may_run(
     Ok(false)
 }
 
-/// Checks a rule's channel: in this server, not one of Brim's own channels.
+/// The Messages module is off: no schedule, sticky, trigger answer or tag posts.
+pub(crate) async fn messages_off(st: &AppState, guild: i64) -> Result<bool, ApiError> {
+    let off: Option<bool> = sqlx::query_scalar(
+        "select coalesce(config->'modules'->>'messages', 'true') = 'false' from guild_config
+         where guild_id = $1 order by version desc limit 1",
+    )
+    .bind(guild)
+    .fetch_optional(&st.db)
+    .await?;
+    Ok(off == Some(true))
+}
+
+/// Checks a rule's channel with the one "may Brim post here" rule.
 pub(crate) async fn check_channel(st: &AppState, guild: i64, channel: i64) -> Result<(), ApiError> {
     let ch = embeds::discord(st, Method::GET, &format!("/channels/{channel}"), None)
         .await?
         .unwrap_or_default();
-    if ch["guild_id"].as_str().and_then(|g| g.parse().ok()) != Some(guild) {
-        return Err(ApiError::BadRequest(
-            "that channel is not in this server".into(),
-        ));
-    }
-    let (_, config) = crate::store::current(&st.db, guild).await?;
-    if embeds::bot_channel(&config, channel, &embeds::parents(st, &ch).await?) {
-        return Err(ApiError::BadRequest(
-            "that is a log, ticket, verification or appeal channel: Brim does not post built messages there".into(),
-        ));
-    }
-    Ok(())
+    embeds::may_post(st, guild, &ch, true, true).await
 }
 
 /// Adds or changes a schedule rule (Owner, Extra Owners, Trusted Admins).
@@ -579,14 +580,7 @@ pub(crate) async fn tick(st: &AppState) -> Result<bool, ApiError> {
         return Ok(true);
     }
     // The claim is stored, so the run is skipped, not kept for later.
-    let off: Option<bool> = sqlx::query_scalar(
-        "select coalesce(config->'modules'->>'messages', 'true') = 'false' from guild_config
-         where guild_id = $1 order by version desc limit 1",
-    )
-    .bind(guild)
-    .fetch_optional(&st.db)
-    .await?;
-    if off == Some(true) {
+    if messages_off(st, guild).await? {
         return issue(st, guild, rule, "Skipped a run: the Messages module is off")
             .await
             .map(|_| true);

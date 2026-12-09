@@ -906,19 +906,26 @@ async fn gate(
         Option<DateTime<Utc>>,
         Option<DateTime<Utc>>,
         i32,
+        bool,
     );
+    // Forms are part of the Messages module: with it off, every form is closed.
     let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT kind, open, body, opens_at, closes_at, next_number FROM forms
-         WHERE id = $1 AND guild_id = $2 {}",
-        if lock { "FOR UPDATE" } else { "" }
+        "SELECT kind, open, body, opens_at, closes_at, next_number,
+                coalesce((SELECT c.config->'modules'->>'messages' FROM guild_config c
+                          WHERE c.guild_id = forms.guild_id ORDER BY c.version DESC LIMIT 1), 'true') <> 'false'
+         FROM forms WHERE id = $1 AND guild_id = $2 {}",
+        if lock { "FOR UPDATE OF forms" } else { "" }
     )))
     .bind(form)
     .bind(guild)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((kind, open, Json(body), opens_at, closes_at, next)) = row else {
+    let Some((kind, open, Json(body), opens_at, closes_at, next, module_on)) = row else {
         return Ok(Err(NotSent::Gone));
     };
+    if !module_on {
+        return Ok(Err(NotSent::Closed));
+    }
     let now = Utc::now();
     let way = match via {
         Via::Popup => body.ways.popup,

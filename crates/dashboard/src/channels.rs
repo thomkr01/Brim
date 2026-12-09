@@ -709,7 +709,12 @@ async fn create_locked(
         if let Some(p) = parent.as_deref().and_then(|p| p.parse::<u64>().ok()) {
             let ours = crate::tickets::categories(&w.config).contains(&p.to_string().as_str())
                 || w.channels.iter().any(|c| {
-                    c.parent == Some(p) && crate::embeds::bot_channel(&w.config, c.id as i64, &[])
+                    let at = brim_core::post_here::Channel {
+                        id: c.id as i64,
+                        kind: None,
+                        up: &[],
+                    };
+                    c.parent == Some(p) && brim_core::post_here::own(&w.config, &at, true).is_some()
                 });
             if ours {
                 return Err(ApiError::BadRequest(

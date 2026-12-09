@@ -60,13 +60,10 @@ pub(crate) async fn publish(
     // Digits only: the id becomes part of the Discord path.
     let channel: u64 = b.channel.parse().map_err(|_| bad("bad channel"))?;
     // The bot is in many servers: never post into another server's channel.
-    let ch = embeds::discord(&st, Method::GET, &format!("/channels/{channel}"), None).await?;
-    let ok = ch.is_some_and(|c| {
-        c["guild_id"].as_str() == Some(guild.to_string().as_str()) && c["type"] == 0
-    });
-    if !ok {
-        return Err(bad("that is not a text channel of this server"));
-    }
+    let ch = embeds::discord(&st, Method::GET, &format!("/channels/{channel}"), None)
+        .await?
+        .ok_or_else(|| bad("that channel no longer exists"))?;
+    embeds::may_post(&st, guild, &ch, false, true).await?;
     let look: Option<Value> = sqlx::query_scalar(
         "select message from bot_messages where guild_id = $1 and key = 'ticket.panel'",
     )

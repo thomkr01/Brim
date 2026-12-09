@@ -25,6 +25,7 @@ pub mod msgvars;
 pub mod notes;
 pub mod permits;
 pub mod persondata;
+pub mod post_here;
 pub mod protect;
 pub mod push;
 pub mod raiders;

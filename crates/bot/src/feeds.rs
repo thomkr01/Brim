@@ -8,7 +8,7 @@
 //! Automod skips only the posts Brim itself sent (`sent_by_us`, by message id), so every item passes the
 //! scam/malicious and NSFW site lists here first (choice C1).
 use crate::{app::App, events::send_log};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use brim_automod::{
     feed::{self, Got, Item},
     filters,
@@ -538,6 +538,13 @@ async fn server_rules(
 /// Posts one item or event, after the link check. A blocked one is logged and counts as
 /// handled. `item`: the feed item's id, remembered when Discord refuses the message.
 async fn post(app: &App, r: &Row, p: &Piece, item: Option<&str>) -> Result<(), Fail> {
+    // The channel may have become one of Brim's own since the feed was saved.
+    let place = post_here(app, r.guild_id, r.channel_id)
+        .await
+        .map_err(|e| Fail::Check(format!("database: {e}")))?;
+    if let Some(why) = place {
+        return Err(Fail::Post(why));
+    }
     let (found, landed) = hosts(app, r, p).await;
     let why = if app.sites.phishing(&found) {
         Some("a link to a scam or malicious site")
@@ -655,6 +662,35 @@ async fn post_to(
             .await;
     }
     Ok(())
+}
+
+/// The one "may Brim post here" rule (`brim_core::post_here`) right before a post, for a channel
+/// checked when staff picked it: the type is not read again.
+pub(crate) async fn post_here(app: &App, guild: i64, channel: i64) -> Result<Option<String>> {
+    let config: Option<Value> = sqlx::query_scalar(
+        "select config from guild_config where guild_id = $1 order by version desc limit 1",
+    )
+    .bind(guild)
+    .fetch_optional(&app.pool)
+    .await?;
+    let config = config.unwrap_or_default();
+    let gid = Id::new_checked(guild as u64).context("no server id")?;
+    let ch = Id::new_checked(channel as u64).context("no channel id")?;
+    // The parent (a thread's channel) and the category; unknown ones check the channel alone.
+    let up: Vec<i64> = match app.channel_scope(gid, ch).await {
+        Ok((parent, category)) => [Some(parent).filter(|p| *p != ch), category]
+            .into_iter()
+            .flatten()
+            .map(|c| c.get() as i64)
+            .collect(),
+        Err(_) => vec![],
+    };
+    let at = brim_core::post_here::Channel {
+        id: channel,
+        kind: None,
+        up: &up,
+    };
+    Ok(brim_core::post_here::refusal(&app.pool, guild, &config, &at, true).await?)
 }
 
 /// Brim protects the server now (`crate::protecting`): feeds hold their posts. A failed read
@@ -859,6 +895,15 @@ async fn events_round(app: &App, prune: bool, wait: &mut HashMap<i64, Instant>) 
             );
         let _ = send_log(app, guild as u64, LogKind::Webhook, log).await;
     }
+    // The Messages module is off: its GitHub and GitLab events are not posted, now or later.
+    sqlx::query(
+        "update feed_events e set done = true from feeds f
+         where f.id = e.feed_id and not e.done
+           and (select c.config->'modules'->>'messages' from guild_config c
+                where c.guild_id = f.guild_id order by c.version desc limit 1) = 'false'",
+    )
+    .execute(&app.pool)
+    .await?;
     let todo: Vec<Queued> = sqlx::query_as(
         "select e.id as event_id, e.event, e.vars, f.id, f.guild_id, f.channel_id, f.kind, f.target,
                 f.ping_role, f.name, f.picture, f.source_name, f.source_picture, f.send_as_bot,
