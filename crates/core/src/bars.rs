@@ -93,6 +93,18 @@ pub fn section(section: &str) -> Bar {
     }
 }
 
+/// The lowest bar of any change to `section`: the gate before the change is known. `change`
+/// then gives the bar of the change itself.
+pub fn lowest(section_name: &str) -> Bar {
+    match section_name {
+        // The quarantine role alone (see `change`).
+        "antinuke" => Bar::ADMIN_2FA,
+        // The block list and the snippets (see `change`).
+        "tickets" => Bar::EDITOR,
+        s => section(s),
+    }
+}
+
 /// The bar of changing `section` from `before` to `after`.
 pub fn change(section_name: &str, before: &Value, after: &Value) -> Bar {
     if before == after {
@@ -102,6 +114,11 @@ pub fn change(section_name: &str, before: &Value, after: &Value) -> Bar {
     // Auto Setup may do it, a Trusted Admin may"), so every writer of the two asks the same.
     if section_name == "antinuke" && only_changed(before, after, "quarantine_role") {
         return Bar::ADMIN_2FA;
+    }
+    // The block list and the snippets are staff tools: the bot's ticket commands change them with
+    // the tickets permit, so the dashboard asks the same.
+    if section_name == "tickets" && only_keys_changed(before, after, &["blocked", "snippets"]) {
+        return Bar::EDITOR;
     }
     let base = section(section_name);
     if PROTECTIONS.contains(&section_name) && !only_turns_on(before, after) {
@@ -135,15 +152,21 @@ pub fn config(before: &Value, after: &Value) -> Option<Bar> {
         .reduce(Bar::max)
 }
 
-/// Whether the only change from `before` to `after` is switches that go on: each changed value
-/// goes from off (false or not set) to `true`. Anything else (a switch off, a number, a list, an
-/// action, a channel) can make a protection weaker or turn it against members.
+/// Whether the only change from `before` to `after` is protections that go on: each changed value
+/// is an `enabled` switch that goes from off (false or not set) to `true`. Anything else can make a
+/// protection weaker or turn it against members: a switch off, a number, a list, an action, a
+/// channel, and also other switches, since some of them weaken a protection when they go on
+/// (`joinraid.suspicious_only`, `joingate.require_all`, `logging.ignore_embeds`).
 pub fn only_turns_on(before: &Value, after: &Value) -> bool {
+    turns_on(before, after, "")
+}
+
+fn turns_on(before: &Value, after: &Value, key: &str) -> bool {
     if before == after {
         return true;
     }
     match (before, after) {
-        (Value::Null | Value::Bool(false), Value::Bool(true)) => true,
+        (Value::Null | Value::Bool(false), Value::Bool(true)) => key == "enabled",
         (Value::Object(_) | Value::Null, Value::Object(_)) | (Value::Object(_), Value::Null) => {
             let null = Value::Null;
             let keys = before
@@ -152,9 +175,10 @@ pub fn only_turns_on(before: &Value, after: &Value) -> bool {
                 .chain(after.as_object())
                 .flat_map(|o| o.keys());
             keys.into_iter().all(|k| {
-                only_turns_on(
+                turns_on(
                     before.get(k).unwrap_or(&null),
                     after.get(k).unwrap_or(&null),
+                    k,
                 )
             })
         }
@@ -164,14 +188,21 @@ pub fn only_turns_on(before: &Value, after: &Value) -> bool {
 
 /// Whether `key` is the only key whose value differs.
 fn only_changed(before: &Value, after: &Value, key: &str) -> bool {
+    only_keys_changed(before, after, &[key])
+}
+
+/// Whether the values that differ are all under `keys`.
+fn only_keys_changed(before: &Value, after: &Value, keys: &[&str]) -> bool {
     let strip = |v: &Value| {
         let mut v = v.clone();
         if let Some(o) = v.as_object_mut() {
-            o.remove(key);
+            for k in keys {
+                o.remove(*k);
+            }
         }
         v
     };
-    before.is_object() && after.is_object() && strip(before) == strip(after)
+    (before.is_object() || before.is_null()) && after.is_object() && strip(before) == strip(after)
 }
 
 /// What turns a protection off, in words for the owner's DM and the security log: anti-nuke,
@@ -189,7 +220,10 @@ pub fn turned_off(before: &Value, after: &Value) -> Vec<&'static str> {
     }
     if on(&was(before, &["backups", "enabled"])) && !on(&was(after, &["backups", "enabled"])) {
         out.push("Backups");
-    } else if on(&was(before, &["backups", "auto"])) && !on(&was(after, &["backups", "auto"])) {
+    } else if was(before, &["backups", "auto"]) != Value::Bool(false)
+        && was(after, &["backups", "auto"]) == Value::Bool(false)
+    {
+        // Not set is on: the default of `BackupsCfg::auto` is true.
         out.push("Automatic backups");
     }
     out
@@ -235,6 +269,35 @@ mod tests {
     }
 
     #[test]
+    fn a_switch_that_weakens_when_on_is_not_turning_on() {
+        for (s, k) in [
+            ("joinraid", "suspicious_only"),
+            ("joingate", "require_all"),
+            ("joingate", "exclude_trusted_bots"),
+            ("logging", "ignore_embeds"),
+        ] {
+            let after = json!({ k: true });
+            assert_eq!(change(s, &json!({}), &after), Bar::ADMIN_2FA, "{s}.{k}");
+        }
+    }
+
+    #[test]
+    fn ticket_staff_lists_keep_the_staff_bar() {
+        let a = json!({"enabled": true, "blocked": ["1"]});
+        let b = json!({"enabled": true, "blocked": [], "snippets": {"x": "y"}});
+        assert_eq!(change("tickets", &a, &b), Bar::EDITOR);
+        let c = json!({"enabled": false, "blocked": []});
+        assert_eq!(change("tickets", &a, &c).need, Need::TrustedAdmin);
+    }
+
+    #[test]
+    fn turning_off_automatic_backups_is_seen_when_it_was_not_set() {
+        let before = json!({"backups": {"enabled": true}});
+        let after = json!({"backups": {"enabled": true, "auto": false}});
+        assert_eq!(turned_off(&before, &after), vec!["Automatic backups"]);
+    }
+
+    #[test]
     fn the_bar_table() {
         for s in [
             "misc",
@@ -254,6 +317,10 @@ mod tests {
         assert_eq!(section("tickets").need, Need::TrustedAdmin);
         assert_eq!(section("giveaways").need, Need::TrustedAdmin);
         assert_eq!(section("appeals"), Bar::EDITOR);
+        // The gate before the change is known is never above the bar of a change.
+        for s in ["antinuke", "tickets", "misc", "automod", "appeals"] {
+            assert_eq!(lowest(s).max(section(s)), section(s), "{s}");
+        }
     }
 
     #[test]

@@ -30,7 +30,9 @@ pub fn routes() -> Router<AppState> {
 }
 
 async fn list(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
-    require(&st, &s, guild, Level::Viewer, false).await?;
+    let level = require(&st, &s, guild, Level::Viewer, false).await?;
+    // Viewers do not see who on the staff made a backup.
+    let hide = level <= Level::Viewer;
     let rows: Vec<(i64, i64, i32, i32, String, Option<i64>)> = sqlx::query_as(
         "SELECT id, EXTRACT(EPOCH FROM created_at)::BIGINT, jsonb_array_length(image->'roles')::INT, \
          jsonb_array_length(image->'channels')::INT, code, created_by FROM backups \
@@ -41,7 +43,7 @@ async fn list(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
     .await?;
     Ok(Json(Value::Array(
         rows.into_iter()
-            .map(|(id, at, roles, channels, code, by)| json!({"id": id, "at": at, "roles": roles, "channels": channels, "code": code, "by": by}))
+            .map(|(id, at, roles, channels, code, by)| json!({"id": id, "at": at, "roles": roles, "channels": channels, "code": code, "by": by.filter(|_| !hide)}))
             .collect(),
     )))
 }

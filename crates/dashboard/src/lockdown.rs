@@ -831,7 +831,15 @@ async fn create_rule(
     Path(guild): Path<i64>,
     Json(spec): Json<RuleSpec>,
 ) -> Res {
-    require(&st, &s, guild, Level::Editor, false).await?;
+    // A new rule that only blocks or alerts adds protection. One that punishes members (a Discord
+    // timeout or a bot action such as ban or a lock) has the bar of any other AutoMod change.
+    let punishes = !spec.bot_actions.is_empty() || spec.timeout_s > 0;
+    let (min, step_up) = if punishes {
+        crate::access::level_of_bar(brim_core::bars::Bar::ADMIN_2FA)
+    } else {
+        (Level::Editor, false)
+    };
+    require(&st, &s, guild, min, step_up).await?;
     let b = body(&spec)?;
     let made = st
         .discord

@@ -125,3 +125,6 @@ The message route checked the level for pings and webhooks from the request body
 
 **An old settings button still worked after the permit was gone.**
 Buttons on a bot settings panel ran with the level of the person who pressed them, but did not check the command permit again, and had no age limit. *Avoid:* a panel button checks the permit again at each press and is refused after `settings::BUTTON_SECS`. Confirm buttons of other commands also refuse an expired panel.
+
+**Some switches weaken a protection when they go on.**
+The first "only turns on" rule let any switch go from off to on at Editor level. But `joinraid.suspicious_only`, `joingate.require_all`, `joingate.exclude_trusted_bots` and `logging.ignore_embeds` make a protection weaker when on. *Avoid:* only an `enabled` switch going on counts as turning a protection on (`bars::only_turns_on`). Every other change of a protection has the Trusted Admin with 2FA bar. A route that writes a protection outside the section save (for example a new Discord AutoMod rule with a punishment) asks the same bar.

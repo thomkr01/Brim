@@ -402,6 +402,18 @@ fn hide_holders(level: Level, permits: &mut Value) {
 /// The member lists of a config that Viewers do not see either (S47): the permit holders, the
 /// quarantine whitelist, the golden channel's members, the blocked ticket members and the Auto Mod
 /// whitelists. Editor and up see everything.
+/// The settings that list members by id. A test keeps it equal to the schema's "users" fields.
+const MEMBER_LISTS: [&str; 8] = [
+    "/antinuke/quarantine_whitelist",
+    "/catch/users",
+    "/logging/ignored_users",
+    "/tickets/blocked",
+    "/whitelist/users",
+    "/whitelist/invites/users",
+    "/whitelist/mentions/users",
+    "/whitelist/everyone/users",
+];
+
 fn hide_people(level: Level, config: &mut Value) {
     if level > Level::Viewer {
         return;
@@ -409,15 +421,7 @@ fn hide_people(level: Level, config: &mut Value) {
     if config["permits"].is_object() {
         hide_holders(level, &mut config["permits"]);
     }
-    for path in [
-        "/antinuke/quarantine_whitelist",
-        "/catch/users",
-        "/tickets/blocked",
-        "/whitelist/users",
-        "/whitelist/invites/users",
-        "/whitelist/mentions/users",
-        "/whitelist/everyone/users",
-    ] {
+    for path in MEMBER_LISTS {
         if let Some(v) = config.pointer_mut(path).filter(|v| v.is_array()) {
             *v = json!([]);
         }
@@ -846,7 +850,8 @@ pub async fn put_section(
         return Err(ApiError::NotFound);
     }
     // Access first, so someone without it learns nothing about the section's shape.
-    let (min, step_up) = access::write_bar(&section);
+    // The lowest bar of the section: the change itself is checked below (`access::change_bar`).
+    let (min, step_up) = access::level_of_bar(brim_core::bars::lowest(&section));
     require(&st, &s, guild, min, step_up).await?;
     if !b.value.is_object() {
         return Err(ApiError::BadRequest("section must be an object".into()));
@@ -1049,13 +1054,15 @@ async fn keep_exemptions(
 }
 
 pub async fn history(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
-    require(&st, &s, guild, Level::Viewer, false).await?;
+    let level = require(&st, &s, guild, Level::Viewer, false).await?;
+    // Viewers do not see who on the staff changed what (the ids of Owners, Extra Owners and TAs).
+    let hide = level <= Level::Viewer;
     let rows: Vec<(i32, i64, chrono::DateTime<chrono::Utc>)> =
         sqlx::query_as("select version, coalesce(changed_by, 0), created_at from guild_config where guild_id = $1 order by version desc limit 200")
             .bind(guild).fetch_all(&st.db).await?;
     Ok(Json(json!(rows
         .iter()
-        .map(|(v, by, at)| json!({"version": v, "changed_by": by.to_string(), "at": at}))
+        .map(|(v, by, at)| json!({"version": v, "changed_by": if hide { "0".into() } else { by.to_string() }, "at": at}))
         .collect::<Vec<_>>())))
 }
 
@@ -3530,5 +3537,41 @@ mod ta_removal_tests {
             &json!({"ta": ["2"], "eo": [], "custom": []})
         ));
         assert!(!only_removes_ta(&old, &json!({"eo": ["3"], "custom": []})));
+    }
+}
+
+#[cfg(test)]
+mod member_list_tests {
+    #[test]
+    fn every_member_list_of_the_schema_is_hidden_from_viewers() {
+        fn walk(v: &serde_json::Value, section: &str, out: &mut Vec<String>) {
+            match v {
+                serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, section, out)),
+                serde_json::Value::Object(o) => {
+                    if o.get("kind").and_then(|k| k.as_str()) == Some("users") {
+                        if let Some(p) = o.get("path").and_then(|p| p.as_str()) {
+                            // A field can store in another section than its page's.
+                            let section =
+                                o.get("section").and_then(|s| s.as_str()).unwrap_or(section);
+                            out.push(format!("/{section}/{}", p.replace('.', "/")));
+                        }
+                    }
+                    o.values().for_each(|x| walk(x, section, out));
+                }
+                _ => {}
+            }
+        }
+        let mut found = vec![];
+        for s in crate::schema::schema() {
+            let name = s["name"].as_str().unwrap_or_default().to_string();
+            walk(&s["fields"], &name, &mut found);
+        }
+        assert!(!found.is_empty());
+        for p in &found {
+            assert!(
+                super::MEMBER_LISTS.contains(&p.as_str()),
+                "{p} is not hidden from viewers"
+            );
+        }
     }
 }

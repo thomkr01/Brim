@@ -281,8 +281,21 @@ pub async fn write_permits(
         {
             return Err(ApiError::BadRequest(format!("unknown permission `{k}`")));
         }
-        // A limit of 0 would quarantine staff at their first command (S8).
-        let limits = permits::clean_limits(&x["limits"]).map_err(ApiError::BadRequest)?;
+        // A limit of 0 would quarantine staff at their first command (S8). A bad limit stored
+        // before this check, and sent back as it was, is dropped: the bot never read it, and it
+        // must not block every later save of the permits (a TA removal too).
+        let stored = cur["custom"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|n| n["name"].as_str() == Some(name));
+        let mut sent = x["limits"].clone();
+        if let (Some(o), Some(old)) = (sent.as_object_mut(), stored) {
+            o.retain(|k, v| {
+                old["limits"].get(k) != Some(v) || permits::clean_limits(&json!({ k: v })).is_ok()
+            });
+        }
+        let limits = permits::clean_limits(&sent).map_err(ApiError::BadRequest)?;
         let id: i64 = sqlx::query_scalar(
             "insert into permits (guild_id, name, rank, perms, limits, whitelist) values ($1,$2,$3,$4,$5,$6)
              on conflict (guild_id, name) do update set rank = $3, perms = $4, limits = $5, whitelist = $6 returning id")
@@ -368,6 +381,19 @@ mod tests {
         // The bot reads a limit only with both numbers, so half of one is refused.
         let half = json!({"custom": [{"name": "Y", "rank": 1, "perms": ["ban"], "limits": {"ban": {"per_min": 5}}}]});
         assert!(write_permits(&mut tx, g, &half, 7).await.is_err());
+        // A bad limit stored before the check and sent back unchanged is dropped, not refused.
+        sqlx::query("insert into permits (guild_id, name, rank, perms, limits) values ($1, 'Old', 1, '{ban}', '{\"ban\": {\"per_min\": 0}}')")
+            .bind(g).execute(&mut *tx).await.unwrap();
+        let old = read_permits(&mut tx, g).await.unwrap();
+        write_permits(&mut tx, g, &old, 7).await.unwrap();
+        let after = read_permits(&mut tx, g).await.unwrap();
+        let kept = after["custom"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "Old")
+            .unwrap();
+        assert_eq!(kept["limits"], json!({}));
         tx.rollback().await.unwrap();
     }
 

@@ -451,10 +451,10 @@ pub fn apply(doc: &mut Value, path: &str, e: Edit) {
     }
 }
 
-/// Trusted Admins may not change Miscellaneous or Anti-Nuke; everyone else needs Dashboard Edit.
+/// Whether `level` may change anything in `section` (the change itself is checked at save).
 pub fn may_edit(level: &Level, section: &str) -> bool {
     // The one bar table of the dashboard and this panel (`brim_core::bars`).
-    brim_core::bars::section(section).need.met_by(level)
+    brim_core::bars::lowest(section).need.met_by(level)
 }
 
 const GREY: u32 = 0x2B2D31;
@@ -1105,7 +1105,7 @@ pub async fn try_run(app: &App, msg: &MessageCreate, rest: &str) -> Result<bool>
     let security = key == CHANGED[1];
     // A section whose every change needs 2FA is changed on the dashboard (Misc too: "Remove dangerous
     // roles" shows there who loses which roles first).
-    if brim_core::bars::section(section).step_up {
+    if brim_core::bars::lowest(section).step_up {
         let dashboard = dashboard_link(gid.get());
         let vars = [("dashboard", dashboard.as_str())];
         let said = crate::reply::say(app, gid, "reply.settings.needs_2fa_dashboard", &vars).await;
