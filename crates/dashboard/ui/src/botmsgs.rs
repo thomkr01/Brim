@@ -632,7 +632,7 @@ pub fn BotMessages(
                     view! {
                         <div class="hubarea">
                         {head(area.clone(), area.clone(), n, Some(line), Some(ico))}
-                        <Show when=move || is_open(&a2)>
+                        <crate::common::Grow when=move || is_open(&a2)>
                         <div class="hubsubs">
                         {let area = area.clone(); subs.get_value().into_iter().map(move |(sub, items)| {
                             let id = format!("{area}/{sub}");
@@ -644,12 +644,12 @@ pub fn BotMessages(
                             } else {
                                 view! {
                                     {head(id, sub, items.with_value(Vec::len), None, None)}
-                                    <Show when=move || is_open(&id1)>{list()}</Show>
+                                    <crate::common::Grow when=move || is_open(&id1)>{list()}</crate::common::Grow>
                                 }.into_any()
                             }
                         }).collect_view()}
                         </div>
-                        </Show>
+                        </crate::common::Grow>
                         </div>
                     }
                 }).collect_view().into_any()

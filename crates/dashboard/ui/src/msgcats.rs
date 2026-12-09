@@ -405,19 +405,19 @@ pub fn Grouped(
                                 go(h, to, How::Cat);
                             } />
                         // Rename and Delete sit on the open row, left of the count, like the actions on a message row.
-                        <Show when=open>
+                        <crate::common::Grow when=open>
                         {k.map(|_| { let (a, b, c, d) = (id2.clone(), name2.clone(), id3.clone(), name3.clone()); view! { <div class="mcattools">
                             <button class="ghost" title="Rename category" aria-label="Rename category" on:click=move |_| rename(a.clone(), b.clone())>{crate::icons::icon("edit")}</button>
                             <button class="ghost" title="Delete category" aria-label="Delete category" on:click=move |_| delete(c.clone(), d.clone())>{crate::icons::icon("trash")}</button>
                         </div> } })}
-                        </Show>
+                        </crate::common::Grow>
                     </div>
-                    <Show when=open>
+                    <crate::common::Grow when=open>
                         <div class="hubsubs">
                             <div class="mlist msorted">{items.clone().into_iter().map(|(i, m)| line(i, m)).collect_view()}</div>
                             {items.is_empty().then(|| view! { <p class="muted">"No messages here yet. Drag one here, or move one with the arrow keys."</p> })}
                         </div>
-                    </Show>
+                    </crate::common::Grow>
                 </div>
             })
         }).collect_view();

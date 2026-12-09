@@ -296,9 +296,9 @@ fn channel_row(c: &Value, child: bool) -> AnyView {
         <div class="tr" class:cat=cat class:child=child class:has=has title=if has { "Show permissions" } else { "" } on:click=move |_| open.update(|o| *o = !*o)>
             {channel_icon(c["kind"].as_u64().unwrap_or(0))}" "{c["name"].as_str().unwrap_or("").to_string()}
         </div>
-        <Show when=move || has && open.get()>
+        <crate::common::Grow when=move || has && open.get()>
             <div class="perms" class:child=child>{ows.iter().map(|l| view! { <div>{l.clone()}</div> }).collect_view()}</div>
-        </Show>
+        </crate::common::Grow>
     }
     .into_any()
 }
