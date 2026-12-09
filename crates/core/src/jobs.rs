@@ -65,12 +65,14 @@ pub async fn enqueue_once<'e>(
 /// Jobs that fail this many times are dropped by the scheduler.
 pub const MAX_ATTEMPTS: i32 = 5;
 /// Kinds that can run for minutes; a separate worker takes them so they never delay unbans or unlocks.
-pub const HEAVY: [&str; 23] = [
+pub const HEAVY: [&str; 24] = [
     // Review posts, roles and tickets of form responses: Discord's rate limits slow them, so they
     // have their own worker and never hold back unbans or unlocks.
     "form_response",
     "form_roles",
     "form_ticket",
+    // Takes the buttons off the review posts of a deleted form, up to 200 edits.
+    "form_posts_gone",
     // Makes or removes a channel and a post; the heavy worker runs one server's jobs one at a time.
     "form_channel",
     "backup_load",
