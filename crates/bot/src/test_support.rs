@@ -504,6 +504,12 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
         ("PATCH", ["channels", t]) => (200, json!({"id": t, "type": 12}).to_string()),
         // An interaction's first answer, a follow-up and an edit of the answer: taken as sent.
         ("POST", ["interactions", _, _, "callback"]) => (204, String::new()),
+        ("GET", ["webhooks", id]) => (
+            200,
+            json!({"id": id, "type": 1, "channel_id": "1000", "guild_id": "1", "name": "h", "avatar": null,
+                   "user": {"id": "424242", "username": "maker", "discriminator": "0", "avatar": null, "bot": false}})
+            .to_string(),
+        ),
         ("POST", ["webhooks", _, _]) | ("PATCH", ["webhooks", _, _, "messages", "@original"]) => {
             (200, "{}".into())
         }

@@ -138,3 +138,23 @@ fn log_channels_at_start() {
         t.cleanup().await;
     });
 }
+
+/// K5: a webhook that trips many messages; each check asks who made it.
+#[test]
+#[ignore]
+fn tripped_webhook_messages() {
+    rt().block_on(async {
+        let Some(t) = T::new(989).await else { return };
+        t.server_config(0, t.owner(), cfg()).await;
+        seed(&t);
+        t.set(|m| m.delay_ms = 30);
+        let hook = twilight_model::id::Id::new(9_001);
+        const N: usize = 100;
+        let start = Instant::now();
+        for _ in 0..N {
+            crate::webhooks::webhook_exempt(&t.app, t.g(0), hook, false).await;
+        }
+        eprintln!("WEBHOOK CHECKS {N}: {:?}; webhook reads {}", start.elapsed(), t.calls("GET /webhooks/"));
+        t.cleanup().await;
+    });
+}
