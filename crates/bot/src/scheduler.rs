@@ -55,8 +55,15 @@ pub(crate) async fn forget_jobs(
 }
 
 /// Jobs that change the server but are no protection: they wait while Brim protects it.
-/// Staff role off and the permit sync take access away, so they never wait.
-const WAIT_FOR_PROTECTION: [&str; 3] = ["form_channel", "restore_main_roles", "giveaway_repost"];
+/// Staff role off and the permit sync take access away, so they never wait. The giveaway DM job
+/// gives the winner role; the reaction role strip takes a role.
+const WAIT_FOR_PROTECTION: [&str; 5] = [
+    "form_channel",
+    "restore_main_roles",
+    "giveaway_repost",
+    brim_core::giveaways::DM_JOB,
+    crate::reaction_roles::STRIP_JOB,
+];
 
 async fn dispatch(app: &Arc<App>, job: &Job) -> Result<()> {
     // The dashboard's Raider List decisions name no server: the job fans out to each one.
@@ -359,7 +366,7 @@ async fn dispatch_d(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
             crate::reaction_roles::react_job(app, gid, &job.payload).await?
         }
         crate::reaction_roles::STRIP_JOB => {
-            crate::reaction_roles::strip_job(app, gid, &job.payload, &Walk::of(job)).await?
+            crate::reaction_roles::strip_job(app, gid, &job.payload).await?
         }
         crate::reaction_roles::CATCHUP_JOB => {
             // The queue's worker is a task of its own and needs the shared `App`.

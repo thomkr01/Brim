@@ -1259,8 +1259,9 @@ pub(crate) fn web_link(gid: Id<GuildMarker>) -> InteractionResponse {
     r
 }
 
-/// The verification roles Brim may hand out. Verifying is open to anyone, so it never hands
-/// out a permit role or one with kick/ban/admin-like rights, whoever put that role in the config.
+/// The verification roles Brim may hand out (`give_role`). Verifying is open to anyone, so it
+/// never hands out a permit role or one with kick/ban/admin-like rights, whoever put that role in
+/// the config.
 async fn safe_roles(
     app: &App,
     gid: Id<GuildMarker>,
@@ -1269,7 +1270,10 @@ async fn safe_roles(
     Vec<Id<RoleMarker>>,
     std::sync::Arc<crate::hierarchy::GuildInfo>,
 )> {
-    safe_roles_of(app, gid, &v.roles).await
+    let (ok, _, info) =
+        crate::give_role::allowed(app, gid, &v.roles, brim_core::give_role::For::Verification)
+            .await?;
+    Ok((ok, info))
 }
 
 /// True when verification has a role Brim may give ([`grant`] refuses otherwise).
@@ -1279,41 +1283,6 @@ pub(crate) async fn has_safe_role(
     v: &VerificationCfg,
 ) -> Result<bool> {
     Ok(!safe_roles(app, gid, v).await?.0.is_empty())
-}
-
-/// The roles of `list` that Brim may hand out to anyone: roles of this server with no permit and
-/// no dangerous Discord permissions. Also the giveaway winner role.
-pub(crate) async fn safe_roles_of(
-    app: &App,
-    gid: Id<GuildMarker>,
-    list: &[Id<RoleMarker>],
-) -> Result<(
-    Vec<Id<RoleMarker>>,
-    std::sync::Arc<crate::hierarchy::GuildInfo>,
-)> {
-    let info = crate::lockdown::unlocked_info(app, gid).await?;
-    let permit_roles = brim_core::permits::permit_roles(&app.pool, gid.get() as i64).await?;
-    let roles = list
-        .iter()
-        .copied()
-        .filter(|r| {
-            let safe = !permit_roles.contains(&(r.get() as i64))
-                // A role not in this server's list (another server's, or deleted) is not given.
-                && info
-                    .role_perms
-                    .get(r)
-                    .is_some_and(|p| p & brim_antinuke::DANGEROUS_PERMS == 0);
-            if !safe {
-                tracing::warn!(
-                    guild = gid.get(),
-                    role = r.get(),
-                    "role holds a permit or dangerous permissions, or is not a role of this server, not granted"
-                );
-            }
-            safe
-        })
-        .collect();
-    Ok((roles, info))
 }
 
 /// Hands out the verification roles; a member quarantined on join leaves quarantine.

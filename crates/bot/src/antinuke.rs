@@ -4135,7 +4135,13 @@ pub(crate) async fn run_inverse(app: &App, gid: Id<GuildMarker>, op: &Inverse) -
             .fetch_optional(&app.pool)
             .await?;
             if let Some((saved,)) = saved {
-                let roles: Vec<Id<RoleMarker>> = saved.iter().map(|r| Id::new(*r as u64)).collect();
+                // A saved role deleted since would make Discord refuse the whole list.
+                let info = app.guild_info(gid).await?;
+                let roles: Vec<Id<RoleMarker>> = saved
+                    .iter()
+                    .filter_map(|r| Id::new_checked(*r as u64))
+                    .filter(|r| info.roles.contains_key(r))
+                    .collect();
                 app.http
                     .update_guild_member(gid, Id::new(*user))
                     .roles(&roles)

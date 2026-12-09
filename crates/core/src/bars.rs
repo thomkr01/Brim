@@ -69,6 +69,11 @@ pub const PROTECTIONS: &[&str] = &[
     "logging",
 ];
 
+/// A setting that makes Brim give a role to members (a form's roles, a giveaway's winner role, a
+/// reaction role menu, a role given to everyone): Trusted Admin with 2FA (owner decision
+/// 2026-12-09, question 1).
+pub const GIVES_ROLE: Bar = Bar::ADMIN_2FA;
+
 /// The bar of any change to `section`.
 pub fn section(section: &str) -> Bar {
     match section {

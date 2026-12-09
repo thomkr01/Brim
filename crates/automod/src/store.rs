@@ -42,6 +42,17 @@ pub async fn save_strikes(db: &PgPool, guild: u64, user: u64, s: &StrikeState) -
     Ok(())
 }
 
+/// Forgets a member's strikes: staff lifted their timeout (owner decision 2026-12-09, question
+/// 37), so the next offence starts at the first step again.
+pub async fn clear_strikes(db: &PgPool, guild: u64, user: u64) -> Result<()> {
+    sqlx::query("DELETE FROM automod_strikes WHERE guild_id = $1 AND user_id = $2")
+        .bind(guild as i64)
+        .bind(user as i64)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 pub async fn save_lock(db: &PgPool, guild: u64, snap: &Snapshot) -> Result<()> {
     sqlx::query(
         "INSERT INTO lock_snapshots (guild_id, kind, snapshot, state) VALUES ($1,$2,$3,'locking')

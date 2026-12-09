@@ -10,7 +10,7 @@ use brim_antinuke::{
     security::{Check, Fix, Severity},
     ChannelImg, CATEGORY,
 };
-use brim_core::temp_voice::CATEGORY_CAP;
+use brim_core::{give_role::For, temp_voice::CATEGORY_CAP};
 use reqwest::Method;
 use serde_json::{json, Value};
 
@@ -416,9 +416,8 @@ async fn level_gone(st: &AppState, guild: i64, l: &Live) -> Result<Option<Value>
     }))
 }
 
-/// Roles Brim hands out that it may not give now: gone, managed, not below Brim, holding a permit
-/// or dangerous permissions. Brim skips them (the same rule as `verify::safe_roles_of` and
-/// `giveaways::check_roles`).
+/// Roles Brim hands out that it may not give now, by the one rule of every give
+/// (`give_role::Know`, the bot's `give_role::allowed`). Brim skips them.
 async fn given(
     st: &AppState,
     guild: i64,
@@ -433,13 +432,14 @@ async fn given(
             .chain(num(v))
             .collect()
     };
-    let mut uses: Vec<(&'static str, &'static str, Vec<u64>)> = vec![];
+    let mut uses: Vec<(&'static str, &'static str, Vec<u64>, For)> = vec![];
     let schema = crate::schema::schema();
     if runs(&schema, config, "verification") {
         uses.push((
             "Verification",
             "verification",
             ids(&Value::from(brim_automod::join::verify_roles_of(config))),
+            For::Verification,
         ));
     }
     // Giveaways and forms are parts of Messages: while it is off, they do not run.
@@ -455,7 +455,7 @@ async fn given(
     .filter_map(|r| r.as_deref()?.parse().ok())
     .collect();
     if messages {
-        uses.push(("Giveaways (winner role)", "giveaways", won));
+        uses.push(("Giveaways (winner role)", "giveaways", won, For::Giveaway));
     }
     let forms: Vec<Value> = sqlx::query_scalar(
         "SELECT body->'roles_on_submit' FROM forms WHERE guild_id = $1 AND open AND jsonb_typeof(body->'roles_on_submit') = 'array'",
@@ -468,31 +468,25 @@ async fn given(
             "Forms (roles on submit)",
             "forms",
             forms.iter().flat_map(ids).collect(),
+            For::Form,
         ));
     }
-    let permits = brim_core::permits::permit_roles(&st.db, guild).await?;
+    if uses.iter().all(|u| u.2.is_empty()) || l.image.roles.is_empty() {
+        return Ok(vec![]);
+    }
+    let know = crate::give_role::Know::new(st, guild, config, l).await?;
     let out = uses
         .into_iter()
-        .filter_map(|(what, page, roles)| {
+        .filter_map(|(what, page, roles, user)| {
             let mut lines: Vec<String> = roles
                 .iter()
                 .filter_map(|&id| {
-                    let Some(r) = l.image.roles.iter().find(|r| r.id == id) else {
+                    if !l.image.roles.iter().any(|r| r.id == id) && page == "verification" {
                         // The schema's own picks are the "gone" row.
-                        return (page != "verification").then(|| "a deleted role".to_string());
-                    };
-                    let why =
-                        brim_core::roles::unfit(guild as u64, id, r.managed, r.position, l.bot_pos)
-                            .or_else(|| {
-                                permits
-                                    .contains(&(id as i64))
-                                    .then_some("it holds a permit")
-                            })
-                            .or_else(|| {
-                                brim_antinuke::has_dangerous(r.permissions)
-                                    .then_some("it has dangerous Discord permissions")
-                            })?;
-                    Some(format!("{} ({why})", r.name))
+                        return None;
+                    }
+                    let why = know.reason(id, user)?;
+                    Some(format!("{} ({why})", know.name(id)))
                 })
                 .collect();
             lines.dedup();

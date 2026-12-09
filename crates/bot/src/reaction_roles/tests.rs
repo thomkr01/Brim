@@ -61,11 +61,12 @@ fn on() -> Value {
     json!({"reaction_roles": {"enabled": true}})
 }
 
-fn message() -> Value {
+fn message(id: &str) -> Value {
     json!({"id": POST_MSG.to_string(), "channel_id": "5", "author": {"id": "1", "username": "u", "discriminator": "0", "avatar": null},
         "content": "", "timestamp": "2026-01-01T00:00:00.000000+00:00", "edited_timestamp": null, "tts": false,
         "mention_everyone": false, "mentions": [], "mention_roles": [], "attachments": [],
-        "embeds": [], "components": [], "pinned": false, "type": 0})
+        "embeds": [], "pinned": false, "type": 0,
+        "components": [{"type": 1, "components": [{"type": 2, "style": 1, "label": "x", "custom_id": id}]}]})
 }
 
 fn who(roles: &[u64]) -> Value {
@@ -77,7 +78,7 @@ fn who(roles: &[u64]) -> Value {
 fn press_on(t: &T, id: &str, values: &[&str], roles: &[u64]) -> Interaction {
     serde_json::from_value(json!({"id": "1", "application_id": "1", "type": 3, "token": "x", "version": 1,
         "attachment_size_limit": 0, "authorizing_integration_owners": {}, "entitlements": [],
-        "guild_id": t.g(0).get().to_string(), "member": who(roles), "message": message(),
+        "guild_id": t.g(0).get().to_string(), "member": who(roles), "message": message(id),
         "data": {"custom_id": id, "component_type": if id.starts_with("rr:o") { 2 } else { 3 }, "values": values}}))
     .unwrap()
 }
@@ -169,6 +170,25 @@ async fn nothing_changes_while_the_module_is_off_or_the_post_is_forged() {
         .unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(t.calls("/roles/11"), 0);
+    t.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_press_from_another_message_changes_nothing() {
+    let Some(t) = T::new(903).await else { return };
+    setup(&t, on(), Style::Button, &[11], &[]).await;
+    // The list's id on a message that does not hold it.
+    let id = format!("rr:l:{POST_MSG}:0");
+    let mut i = press_on(&t, &id, &["11"], &[]);
+    i.message = serde_json::from_value(message("rr:o:0")).ok();
+    handle(&t.app, &i).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(t.calls(&put(&t, USER, 11)), 0);
+    // From the list itself, the same pick goes through.
+    handle(&t.app, &press_on(&t, &id, &["11"], &[]))
+        .await
+        .unwrap();
+    assert!(seen(&t, &put(&t, USER, 11)).await);
     t.cleanup().await;
 }
 
@@ -384,14 +404,39 @@ async fn the_strip_job_only_takes_a_role_that_left_the_menus() {
         m.members.insert((t.g(0).get(), USER), vec![50]);
     });
     // Role 50 never was on a menu: nothing may be stripped.
-    strip_job(
-        &t.app,
-        t.g(0),
-        &json!({"role": 50}),
-        &crate::scheduler::Walk::whole(),
-    )
-    .await
-    .unwrap();
+    strip_job(&t.app, t.g(0), &json!({"role": 50}))
+        .await
+        .unwrap();
     assert_eq!(t.calls(&del(&t, USER, 50)), 0);
+    t.cleanup().await;
+}
+
+/// The strip takes a left-over role only from the members a menu gave it to: a member who got it
+/// another way keeps it.
+#[tokio::test]
+async fn the_strip_job_takes_the_role_only_from_its_pickers() {
+    let Some(t) = T::new(904).await else { return };
+    setup(&t, on(), Style::Button, &[11], &[]).await;
+    let (g, other) = (t.g(0).get(), USER + 1);
+    t.set(|m| {
+        m.members.insert((g, USER), vec![60]);
+        m.members.insert((g, other), vec![60]);
+    });
+    t.exec("INSERT INTO rr_dropped_roles (guild_id, role_id) VALUES ($1, 60)")
+        .await;
+    store::note_given(&t.app.pool, g as i64, USER as i64, 60, true)
+        .await
+        .unwrap();
+    strip_job(&t.app, t.g(0), &json!({"role": 60}))
+        .await
+        .unwrap();
+    assert_eq!(t.calls(&del(&t, USER, 60)), 1, "the picker loses it");
+    assert_eq!(t.calls(&del(&t, other, 60)), 0, "the other member keeps it");
+    let left = t
+        .count("SELECT count(*) FROM rr_given WHERE guild_id = $1")
+        .await;
+    assert_eq!(left, 0);
+    t.exec("DELETE FROM rr_dropped_roles WHERE guild_id = $1")
+        .await;
     t.cleanup().await;
 }

@@ -2,6 +2,7 @@
 //! the post in Discord, "Create role", and the Overview rows with their Fixes. Needs a Trusted
 //! Admin or above (no permit of its own). The rules and rows are in `brim_core::reaction_roles`;
 //! the bot answers the members. Every change is audited.
+use crate::give_role::Know;
 use crate::{
     api::{self, Res},
     auth::Sess,
@@ -17,10 +18,10 @@ use axum::{
     Json, Router,
 };
 use brim_antinuke::security::{Check, Fix, Severity};
-use brim_core::reaction_roles::{self as store, Menu, Post, Style, Tied, Why};
+use brim_core::give_role::For;
+use brim_core::reaction_roles::{self as store, Menu, Post, Style};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 
 pub fn routes() -> Router<AppState> {
     let r = "/api/guilds/{guild}/reaction-roles";
@@ -48,100 +49,6 @@ async fn writer(st: &AppState, s: &Sess, guild: i64) -> Result<(), ApiError> {
 
 fn now() -> i64 {
     sqlx::types::chrono::Utc::now().timestamp()
-}
-
-// ---------------------------------------------------------------------------------------------
-// What Discord says about the roles
-
-use brim_core::reaction_roles::CHANNEL_DANGER;
-
-/// The live roles of the server, with the rules that say which may be offered.
-struct Know<'a> {
-    guild: i64,
-    l: &'a Live,
-    ranks: HashMap<u64, i64>,
-    bot_top: i64,
-    tied: Tied,
-}
-
-impl<'a> Know<'a> {
-    async fn new(st: &AppState, guild: i64, config: &Value, l: &'a Live) -> Result<Self, ApiError> {
-        let ranks = brim_core::roles::ranks(
-            l.image.roles.iter().map(|r| (r.id, r.position)),
-            guild as u64,
-        );
-        let bot_top = l
-            .setup
-            .bot_roles
-            .iter()
-            .filter_map(|r| ranks.get(r).copied())
-            .max()
-            .unwrap_or(0);
-        Ok(Self {
-            guild,
-            l,
-            ranks,
-            bot_top,
-            tied: Tied::read(&st.db, guild, config).await?,
-        })
-    }
-
-    fn name(&self, role: u64) -> String {
-        self.l
-            .image
-            .roles
-            .iter()
-            .find(|r| r.id == role)
-            .map_or_else(|| "a deleted role".into(), |r| r.name.clone())
-    }
-
-    /// The first channel where an overwrite gives this role a dangerous permission.
-    fn channel_of(&self, role: u64) -> Option<&str> {
-        self.l
-            .image
-            .channels
-            .iter()
-            .find(|c| {
-                c.overwrites
-                    .iter()
-                    .any(|o| o.is_role && o.target == role && o.allow & CHANNEL_DANGER != 0)
-            })
-            .map(|c| c.name.as_str())
-    }
-
-    /// Why a menu may not offer this role, with the channel when that is the reason.
-    fn why(&self, role: u64) -> Option<(Why, Option<String>)> {
-        let chan = self.channel_of(role).map(str::to_string);
-        let facts = self
-            .l
-            .image
-            .roles
-            .iter()
-            .find(|r| r.id == role)
-            .map(|r| store::Facts {
-                managed: r.managed,
-                rank: self.ranks.get(&role).copied().unwrap_or(0),
-                perms: r.permissions,
-                channel: chan.is_some(),
-            });
-        let why = store::refusal(
-            self.guild as u64,
-            role,
-            facts.as_ref(),
-            self.bot_top,
-            &self.tied,
-            brim_antinuke::DANGEROUS_PERMS,
-        )?;
-        Some((why, (why == Why::Channel).then_some(chan).flatten()))
-    }
-
-    fn reason(&self, role: u64) -> Option<String> {
-        let (why, chan) = self.why(role)?;
-        Some(match chan {
-            Some(c) => format!("{}: #{c}", why.text()),
-            None => why.text().to_string(),
-        })
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -314,7 +221,7 @@ async fn save(
     let know = Know::new(&st, guild, &config, &l).await?;
     for m in &mut b.menus {
         for i in &mut m.items {
-            if let Some(why) = know.reason(i.role.get()) {
+            if let Some(why) = know.reason(i.role.get(), For::Menu) {
                 return Err(bad(format!("{}: {why}.", know.name(i.role.get()))));
             }
             if i.label.trim().is_empty() {
@@ -535,7 +442,7 @@ pub(crate) async fn overview_rows(
     seen.sort_unstable();
     if !l.image.roles.is_empty() {
         for r in seen {
-            let Some(reason) = know.reason(r as u64) else {
+            let Some(reason) = know.reason(r as u64, For::Menu) else {
                 continue;
             };
             out.push(row(
@@ -706,6 +613,7 @@ pub(crate) async fn fix(st: &AppState, s: &Sess, guild: i64, config: &Value, set
         }
         "rr_keep" => {
             store::forget_dropped(&st.db, guild, n).await?;
+            store::forget_given(&st.db, guild, n).await?;
             "kept the members' left-over reaction role"
         }
         "rr_delmade" => {

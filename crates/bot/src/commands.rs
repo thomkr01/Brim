@@ -300,6 +300,18 @@ pub async fn apply_dm(
     let audit = audit_reason(reason, actor_id);
     // A temp ban's unban job, finished again when the ban fails: it must not lift a later ban.
     let mut unban_job = None;
+    // Staff may shorten a longer running timeout (an Auto Mod cap): a staff choice, logged (owner
+    // decision 2026-12-09, question 37). The end of the longer one, when this timeout cuts it.
+    let cut = match kind == ModKind::Timeout && actor_id != app.me {
+        true => crate::http_err::member(&app.http, gid, target)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|m| m.communication_disabled_until)
+            .map(|t| t.as_secs())
+            .filter(|&end| end > now_secs() + timeout_s),
+        false => None,
+    };
     let act = async {
         anyhow::Ok(match kind {
             ModKind::Ban if soft => {
@@ -411,6 +423,12 @@ pub async fn apply_dm(
         reason,
     );
     let kept = send_case_log(app, gid, (case_no, name), log, &[], proof).await;
+    if let Some(end) = cut {
+        let log = shortened_log(case_no, (actor_id.get(), t), end, now_secs() + timeout_s);
+        if let Err(e) = crate::events::send_log(app, gid.get(), LogKind::ModCommand, log).await {
+            tracing::warn!(?e, "the shortened timeout log failed");
+        }
+    }
     let mut text = reply::case_text(
         cfg.misc.compact_replies || flags.compact,
         (case_no.into(), name, t),
@@ -1044,6 +1062,16 @@ pub(crate) async fn apply_warn_actions(
         format!("<@{uid}> reached {} warn points: {:?}", t.points, t.action),
         kind == "timeout",
     )))
+}
+
+/// The log of a staff timeout that cut a longer running timeout short.
+fn shortened_log(case: i32, (staff, member): (u64, u64), was: i64, now: i64) -> Log {
+    Log::new("Timeout Shortened", ORANGE)
+        .line("Case", &format!("`{case}`"))
+        .line("Member", &embed::user(member))
+        .line("Moderator", &embed::user(staff))
+        .line("Was until", &format!("<t:{was}:f>"))
+        .line("Now until", &format!("<t:{now}:f>"))
 }
 
 /// Discord rejects timeouts longer than 28 days.

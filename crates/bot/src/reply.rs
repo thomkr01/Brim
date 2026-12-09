@@ -1609,3 +1609,22 @@ mod tests {
         assert!(alert_due(&mut last, 1, 1600, 600));
     }
 }
+
+/// Whether a press names a button or menu that is on the message it came from. Discord sends only
+/// those, but a crafted press could name another id (defence in depth).
+pub(crate) fn on_message(
+    i: &twilight_model::application::interaction::Interaction,
+    id: &str,
+) -> bool {
+    fn has(cs: &[Component], id: &str) -> bool {
+        cs.iter().any(|c| match c {
+            Component::ActionRow(r) => has(&r.components, id),
+            Component::Container(c) => has(&c.components, id),
+            Component::Section(s) => has(std::slice::from_ref(&s.accessory), id),
+            Component::Button(b) => b.custom_id.as_deref() == Some(id),
+            Component::SelectMenu(m) => m.custom_id == id,
+            _ => false,
+        })
+    }
+    i.message.as_ref().is_some_and(|m| has(&m.components, id))
+}

@@ -6,6 +6,7 @@ pub mod config;
 pub mod db;
 pub mod duration;
 pub mod forms;
+pub mod give_role;
 pub mod giveaway_plans;
 pub mod giveaways;
 pub mod invites;

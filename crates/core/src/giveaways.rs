@@ -199,6 +199,15 @@ pub struct Req {
 }
 
 impl Req {
+    /// Every role the rules name.
+    pub fn roles(&self) -> impl Iterator<Item = &Id<RoleMarker>> {
+        self.required
+            .iter()
+            .chain(&self.blocked)
+            .chain(&self.bypass)
+            .chain(self.extra.iter().map(|e| &e.role))
+    }
+
     /// The first rule this value breaks, as a sentence for the person who set it.
     pub fn problem(&self) -> Option<String> {
         let lists = [

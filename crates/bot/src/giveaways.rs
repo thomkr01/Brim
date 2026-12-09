@@ -840,6 +840,18 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
     let Some(InteractionData::MessageComponent(c)) = &i.data else {
         return Ok(false);
     };
+    // The Enter, Leave and series buttons act only from the message that holds them.
+    let joins = [ENTER, LEAVE, PLAN]
+        .iter()
+        .any(|p| c.custom_id.starts_with(p));
+    if joins && !crate::reply::on_message(i, &c.custom_id) {
+        let answer = crate::verify::ephemeral(
+            InteractionResponseType::ChannelMessageWithSource,
+            Some("This button is no longer in use."),
+        );
+        client.create_response(i.id, &i.token, &answer).await?;
+        return Ok(true);
+    }
     if let Some(id) = c.custom_id.strip_prefix(ENTER) {
         let id: i64 = id.parse().unwrap_or(0);
         let answer = match enter(app, i, id, None).await {
@@ -1949,7 +1961,13 @@ pub async fn dm_job(app: &App, gid: Id<GuildMarker>, payload: &serde_json::Value
     Ok(())
 }
 
-const ROLE_UNSAFE: &str = "Brim did not give the winner role: it has dangerous Discord permissions or a permit, or it is gone. Pick another role.";
+/// The issue of a winner role Brim may not give (`give_role`).
+fn role_unsafe(why: brim_core::give_role::Why) -> String {
+    format!(
+        "Brim did not give the winner role: {}. Pick another role.",
+        why.text()
+    )
+}
 const ROLE_NO_ACCESS: &str = "Brim cannot give or take the winner role. Give Brim Manage Roles and put Brim's role above the winner role.";
 
 /// Gives a winner the winner role and queues its removal at the end of the role time. A role
@@ -1961,10 +1979,12 @@ async fn give_role(
     role: Id<RoleMarker>,
 ) -> Result<()> {
     let gid = Id::new(g.guild_id as u64);
-    let (safe, _) = crate::verify::safe_roles_of(app, gid, &[role]).await?;
-    if safe.is_empty() {
-        store::set_issue(&app.pool, g.guild_id, g.id, Some(ROLE_UNSAFE)).await?;
-        problem_log(app, g, ROLE_UNSAFE).await;
+    let (_, no, _) =
+        crate::give_role::allowed(app, gid, &[role], brim_core::give_role::For::Giveaway).await?;
+    if let Some((_, why)) = no.first() {
+        let text = role_unsafe(*why);
+        store::set_issue(&app.pool, g.guild_id, g.id, Some(&text)).await?;
+        problem_log(app, g, &text).await;
         return Ok(());
     }
     // A member who had the role before keeps it: no give and no removal later. A role an earlier
@@ -1974,6 +1994,10 @@ async fn give_role(
         Some(m) => m.roles.contains(&role),
         None => return Ok(()),
     };
+    // A winner quarantined since the draw gets no role: the release must not give it either.
+    if crate::antinuke::quarantined(app, gid, user).await? {
+        return Ok(());
+    }
     if has && !store::role_off_waits(&app.pool, g.guild_id, g.id, u, r, false).await? {
         return Ok(());
     }
@@ -3375,7 +3399,8 @@ mod tests {
                     "author": {"id": "1", "username": "bot", "discriminator": "0", "avatar": null},
                     "timestamp": "2026-01-01T00:00:00.000000+00:00", "edited_timestamp": null, "tts": false,
                     "mention_everyone": false, "mentions": [], "mention_roles": [], "attachments": [],
-                    "embeds": [], "components": [], "pinned": false, "type": 0},
+                    "embeds": [], "pinned": false, "type": 0,
+                    "components": [{"type": 1, "components": [{"type": 2, "style": 1, "label": "Join", "custom_id": custom}]}]},
                 "entitlements": [], "authorizing_integration_owners": {}, "attachment_size_limit": 8388608
             }))
             .unwrap()
@@ -4090,7 +4115,10 @@ mod tests {
             .unwrap()
             .unwrap()
             .issue;
-        assert_eq!(issue.as_deref(), Some(ROLE_UNSAFE));
+        assert_eq!(
+            issue,
+            Some(role_unsafe(brim_core::give_role::Why::Dangerous))
+        );
         wipe(&t, g).await;
     }
 }

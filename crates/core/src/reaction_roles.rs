@@ -6,7 +6,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{types::Json, PgPool};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use twilight_model::id::{marker::RoleMarker, Id};
 
 /// Posts per server (abuse limit).
@@ -106,7 +106,7 @@ impl Menu {
 }
 
 /// The checks of a post before it is saved: shapes only. Which roles may be offered is
-/// [`refusal`], and needs what Discord says about the roles.
+/// [`crate::give_role::refusal`], and needs what Discord says about the roles.
 pub fn check(menus: &[Menu]) -> Result<(), String> {
     if menus.is_empty() {
         return Err("Add a menu.".into());
@@ -251,138 +251,6 @@ pub fn plan(menu: &Menu, have: &HashSet<Id<RoleMarker>>, how: How<'_>) -> Result
         }
     }
     Ok(Change { add, remove })
-}
-
-/// Why a role cannot be on a menu. Shared by the save, the Overview and every pick.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Why {
-    Gone,
-    Everyone,
-    Managed,
-    Above,
-    Dangerous,
-    Channel,
-    Permit,
-    Verification,
-    Quarantine,
-    Winner,
-}
-
-impl Why {
-    pub fn text(self) -> &'static str {
-        match self {
-            Why::Gone => "the role is not in this server any more",
-            Why::Everyone => "it is @everyone",
-            Why::Managed => "Discord manages it (a bot, booster or integration role)",
-            Why::Above => "it is not below Brim's highest role",
-            Why::Dangerous => "it has a dangerous permission",
-            Why::Channel => "it has a dangerous permission in a channel",
-            Why::Permit => "it is a permit or staff role",
-            Why::Verification => "it is a verification role",
-            Why::Quarantine => "it is a quarantine, warned or timeout role",
-            Why::Winner => "it is a giveaway winner role",
-        }
-    }
-}
-
-/// What Discord says about one role.
-pub struct Facts {
-    pub managed: bool,
-    pub rank: i64,
-    pub perms: u64,
-    /// A dangerous permission that a channel overwrite gives this role, when the dashboard knows
-    /// the channels (the bot's press does not).
-    pub channel: bool,
-}
-
-/// A permission a channel overwrite must not give a role that a menu offers: Manage Channel,
-/// Manage Messages, Mention Everyone, Manage Webhooks, Manage Threads.
-pub const CHANNEL_DANGER: u64 = (1 << 4) | (1 << 13) | (1 << 17) | (1 << 29) | (1 << 34);
-
-/// Roles that Brim's own settings tie to something: never offered.
-#[derive(Default)]
-pub struct Tied(pub HashMap<i64, Why>);
-
-impl Tied {
-    /// The roles the dashboard's saved settings tie to something.
-    pub async fn read(pool: &PgPool, guild: i64, config: &Value) -> Result<Self> {
-        let ids = |v: &Value| -> Vec<i64> {
-            v.as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|x| x.as_str()?.parse().ok())
-                .collect()
-        };
-        let mut listed: Vec<(i64, Why)> = vec![];
-        let mut verification = ids(&config["verification"]["roles"]);
-        // Verified members get the main roles when verification names none of its own.
-        if config["verification"]["enabled"] == true {
-            verification = ids(&Value::from(brim_automod::join::verify_roles_of(config)));
-        }
-        listed.extend(verification.into_iter().map(|r| (r, Why::Verification)));
-        if let Some(r) = config["antinuke"]["quarantine_role"]
-            .as_str()
-            .and_then(|r| r.parse().ok())
-        {
-            listed.push((r, Why::Quarantine));
-        }
-        let warned = ids(&config["panic"]["warned_roles"])
-            .into_iter()
-            .chain(ids(&config["joinraid"]["warned_roles"]));
-        listed.extend(warned.map(|r| (r, Why::Quarantine)));
-        Self::with(pool, guild, listed).await
-    }
-
-    /// The roles in `listed`, and the permit, level and giveaway winner roles of the server.
-    /// The bot passes what its parsed settings tie.
-    pub async fn with(pool: &PgPool, guild: i64, listed: Vec<(i64, Why)>) -> Result<Self> {
-        let mut m: HashMap<i64, Why> = listed.into_iter().collect();
-        for r in crate::permits::permit_roles(pool, guild).await? {
-            m.insert(r, Why::Permit);
-        }
-        let winners: Vec<i64> = sqlx::query_scalar(
-            "SELECT DISTINCT (extras->>'winner_role')::bigint FROM giveaways
-             WHERE guild_id = $1 AND extras->>'winner_role' IS NOT NULL",
-        )
-        .bind(guild)
-        .fetch_all(pool)
-        .await?;
-        for r in winners {
-            m.insert(r, Why::Winner);
-        }
-        Ok(Self(m))
-    }
-}
-
-/// Why `role` of `guild` cannot be offered, or none. `facts` is none for a role Discord does not
-/// list. `bot_top` is Brim's highest role, as a [`crate::roles::ranks`] position.
-pub fn refusal(
-    guild: u64,
-    role: u64,
-    facts: Option<&Facts>,
-    bot_top: i64,
-    tied: &Tied,
-    dangerous: u64,
-) -> Option<Why> {
-    let Some(f) = facts else {
-        return Some(Why::Gone);
-    };
-    if role == guild {
-        return Some(Why::Everyone);
-    }
-    if f.managed {
-        return Some(Why::Managed);
-    }
-    if f.rank >= bot_top {
-        return Some(Why::Above);
-    }
-    if let Some(w) = tied.0.get(&(role as i64)) {
-        return Some(*w);
-    }
-    if f.perms & dangerous != 0 {
-        return Some(Why::Dangerous);
-    }
-    f.channel.then_some(Why::Channel)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -777,10 +645,49 @@ pub async fn forget_dropped(pool: &PgPool, guild: i64, role: i64) -> Result<()> 
     Ok(())
 }
 
-/// A member left: the reaction picks and held roles that name them go.
+/// Notes that a menu gave (`on`) or took (`!on`) `role` of `user`.
+pub async fn note_given(pool: &PgPool, guild: i64, user: i64, role: i64, on: bool) -> Result<()> {
+    let q = if on {
+        "INSERT INTO rr_given (guild_id, role_id, user_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING"
+    } else {
+        "DELETE FROM rr_given WHERE guild_id = $1 AND role_id = $2 AND user_id = $3"
+    };
+    sqlx::query(q)
+        .bind(guild)
+        .bind(role)
+        .bind(user)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Up to `n` members a menu gave `role` to, lowest id first.
+pub async fn given_to(pool: &PgPool, guild: i64, role: i64, n: i64) -> Result<Vec<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT user_id FROM rr_given WHERE guild_id = $1 AND role_id = $2 ORDER BY user_id LIMIT $3",
+    )
+    .bind(guild)
+    .bind(role)
+    .bind(n)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Forgets who got `role` from a menu: the owner kept it, or Brim took it from all of them.
+pub async fn forget_given(pool: &PgPool, guild: i64, role: i64) -> Result<()> {
+    sqlx::query("DELETE FROM rr_given WHERE guild_id = $1 AND role_id = $2")
+        .bind(guild)
+        .bind(role)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// A member left: the reaction picks, given and held roles that name them go.
 pub async fn forget_member(pool: &PgPool, guild: i64, user: i64) -> Result<()> {
     for q in [
         "DELETE FROM rr_picks WHERE guild_id = $1 AND user_id = $2",
+        "DELETE FROM rr_given WHERE guild_id = $1 AND user_id = $2",
         "DELETE FROM rr_held_roles WHERE guild_id = $1 AND user_id = $2",
     ] {
         sqlx::query(q).bind(guild).bind(user).execute(pool).await?;

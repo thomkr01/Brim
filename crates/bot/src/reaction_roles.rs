@@ -5,8 +5,9 @@
 //! menus.
 use anyhow::Result;
 use brim_core::{
+    give_role::For,
     jobs,
-    reaction_roles::{self as store, How, Menu, Post, Style, Tied, Why},
+    reaction_roles::{self as store, How, Menu, Post, Style},
 };
 use serde_json::{json, Value};
 use std::{
@@ -145,95 +146,6 @@ fn dm_room(gid: u64) -> bool {
     }
     e.1 += 1;
     e.1 <= DMS_PER_MINUTE
-}
-
-// ---------------------------------------------------------------------------------------------
-// The roles Brim may give
-
-/// The roles of `list` Brim may give now (the ones it may not, with why). Checked at every pick:
-/// the role is in this server, below Brim's role, not managed, no dangerous permission, and tied to
-/// no permit, level, verification, quarantine or giveaway winner role.
-/// Roles that a channel overwrite gives a dangerous permission (Manage Channel, Mention Everyone, ...).
-/// The channel list is read at most once a minute for each server.
-async fn overwrite_danger(app: &App, gid: Id<GuildMarker>) -> Result<HashSet<u64>> {
-    type Seen = (Instant, HashSet<u64>);
-    static SEEN: LazyLock<Mutex<HashMap<u64, Seen>>> = LazyLock::new(Default::default);
-    if let Some((at, set)) = SEEN.lock().unwrap().get(&gid.get()) {
-        if at.elapsed() < Duration::from_secs(60) {
-            return Ok(set.clone());
-        }
-    }
-    let mut set = HashSet::new();
-    for c in app.http.guild_channels(gid).await?.models().await? {
-        for o in c.permission_overwrites.iter().flatten() {
-            if o.kind
-                == twilight_model::channel::permission_overwrite::PermissionOverwriteType::Role
-                && o.allow.bits() & brim_core::reaction_roles::CHANNEL_DANGER != 0
-            {
-                set.insert(o.id.get());
-            }
-        }
-    }
-    SEEN.lock()
-        .unwrap()
-        .insert(gid.get(), (Instant::now(), set.clone()));
-    Ok(set)
-}
-
-async fn allowed(
-    app: &App,
-    gid: Id<GuildMarker>,
-    list: &[Id<RoleMarker>],
-) -> Result<(Vec<Id<RoleMarker>>, Vec<(Id<RoleMarker>, Why)>)> {
-    let cfg = app.cfg(gid.get()).await?;
-    let info = app.guild_info(gid).await?;
-    let mut listed: Vec<(i64, Why)> = cfg
-        .verification
-        .roles
-        .iter()
-        .map(|r| (r.get() as i64, Why::Verification))
-        .collect();
-    listed.extend(
-        cfg.antinuke
-            .quarantine_role
-            .map(|r| (r.get() as i64, Why::Quarantine)),
-    );
-    listed.extend(
-        cfg.panic
-            .warned_roles
-            .iter()
-            .map(|r| (r.get() as i64, Why::Quarantine)),
-    );
-    if let Some(raid) = &cfg.joinraid {
-        listed.extend(
-            crate::joingate::warned_roles(raid)
-                .iter()
-                .map(|r| (r.get() as i64, Why::Quarantine)),
-        );
-    }
-    let tied = Tied::with(&app.pool, gid.get() as i64, listed).await?;
-    let danger = overwrite_danger(app, gid).await?;
-    let (mut ok, mut no) = (vec![], vec![]);
-    for r in list {
-        let facts = info.role_perms.get(r).map(|p| store::Facts {
-            managed: info.managed.contains(r),
-            rank: info.roles.get(r).copied().unwrap_or(0),
-            perms: *p,
-            channel: danger.contains(&r.get()),
-        });
-        match store::refusal(
-            gid.get(),
-            r.get(),
-            facts.as_ref(),
-            info.bot_top,
-            &tied,
-            brim_antinuke::DANGEROUS_PERMS,
-        ) {
-            None => ok.push(*r),
-            Some(why) => no.push((*r, why)),
-        }
-    }
-    Ok((ok, no))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -481,7 +393,7 @@ async fn run(app: &Arc<App>, j: &Job) -> Result<Done> {
             return Ok(Done::Limit(n));
         }
     };
-    let (ok, no) = allowed(app, gid, &change.add).await?;
+    let (ok, no, _) = crate::give_role::allowed(app, gid, &change.add, For::Menu).await?;
     let mut done = Done::Changed {
         added: vec![],
         removed: vec![],
@@ -490,13 +402,16 @@ async fn run(app: &Arc<App>, j: &Job) -> Result<Done> {
     let Done::Changed { added, removed, .. } = &mut done else {
         unreachable!()
     };
+    let u = j.user.get() as i64;
     for r in &ok {
         if change_role(app, gid, j.user, *r, true).await? {
+            store::note_given(&app.pool, g, u, r.get() as i64, true).await?;
             added.push(*r);
         }
     }
     for r in &change.remove {
         if change_role(app, gid, j.user, *r, false).await? {
+            store::note_given(&app.pool, g, u, r.get() as i64, false).await?;
             removed.push(*r);
         }
     }
@@ -672,6 +587,10 @@ async fn press(
     let (Some(message), Some(at)) = (message, menu_at) else {
         return Ok(said(app, gid, "rr.out_of_date").await);
     };
+    // The list names its post's message: act only when the press came from that list.
+    if !crate::reply::on_message(i, &format!("rr:{rest}")) {
+        return Ok(said(app, gid, "rr.out_of_date").await);
+    }
     let cfg = app.cfg(gid.get()).await?;
     if !cfg.reaction_roles.enabled {
         return Ok(said(app, gid, "rr.out_of_date").await);
@@ -1191,44 +1110,33 @@ pub async fn on_leave(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> 
 // ---------------------------------------------------------------------------------------------
 // Taking a role from its holders
 
-/// The job `rr_strip`: takes the role from every member who holds it, one call at a time through
-/// the server's queue pace. The Overview Fix queues it after the owner chose "Remove role". A
-/// failed run goes on after the last finished page (`walk`).
-pub async fn strip_job(
-    app: &App,
-    gid: Id<GuildMarker>,
-    p: &Value,
-    walk: &crate::scheduler::Walk,
-) -> Result<()> {
+/// The job `rr_strip`: takes a left-over role from the members a menu gave it to (never from
+/// members who got it another way), one call at a time through the shared rate limiter. Each
+/// member's row goes once the role is taken, so a retry goes on where it stopped.
+pub async fn strip_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()> {
     let Some(role) = p["role"].as_u64().and_then(Id::<RoleMarker>::new_checked) else {
         return Ok(());
     };
     // Only a role that left the menus is stripped, and not one a menu offers again.
-    let g = gid.get() as i64;
-    if store::offered(&app.pool, g)
-        .await?
-        .contains(&(role.get() as i64))
-        || !store::dropped(&app.pool, g)
-            .await?
-            .contains(&(role.get() as i64))
+    let (g, r) = (gid.get() as i64, role.get() as i64);
+    if store::offered(&app.pool, g).await?.contains(&r)
+        || !store::dropped(&app.pool, g).await?.contains(&r)
     {
         return Ok(());
     }
-    let mut after = walk.after();
     loop {
-        let list = crate::permit_sync::members_page(app, gid, after).await?;
-        for m in list.iter().filter(|m| m.roles.contains(&role)) {
-            change_role(app, gid, m.user.id, role, false).await?;
+        let users = store::given_to(&app.pool, g, r, 100).await?;
+        if users.is_empty() {
+            break;
         }
-        after = list.last().map(|m| m.user.id);
-        match after {
-            Some(last) if list.len() == crate::permit_sync::MEMBER_PAGE => {
-                walk.done_to(app, last).await
+        for u in users {
+            if let Some(user) = Id::new_checked(u as u64) {
+                change_role(app, gid, user, role, false).await?;
             }
-            _ => break,
+            store::note_given(&app.pool, g, u, r, false).await?;
         }
     }
-    store::forget_dropped(&app.pool, gid.get() as i64, role.get() as i64).await?;
+    store::forget_dropped(&app.pool, g, r).await?;
     Ok(())
 }
 
@@ -1328,7 +1236,7 @@ pub async fn give_back(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) ->
     if list.is_empty() {
         return Ok(());
     }
-    let (ok, _) = allowed(app, gid, &list).await?;
+    let (ok, ..) = crate::give_role::allowed(app, gid, &list, For::Menu).await?;
     // A failed call must not lose the roles after it: they go back into the row for the next try.
     let (mut left, mut failed) = (vec![], None);
     for r in ok {

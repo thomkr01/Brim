@@ -35,8 +35,7 @@ pub async fn on_member_update(app: &App, m: &MemberUpdate) -> Result<()> {
         let roles: Vec<u64> = held.iter().map(|r| r.get()).collect();
         // joined_at: a rejoin (Discord keeps the timeout) must not get them back unverified.
         let joined = m.joined_at.map(|t| t.as_micros());
-        let job = json!({"user": m.user.id.get(), "roles": roles, "joined_at": joined});
-        jobs::enqueue(&app.pool, g, KIND, job, until).await?;
+        hold(app, g, m.user.id.get(), &roles, joined, until).await?;
         for r in &held {
             app.http
                 .remove_guild_member_role(m.guild_id, m.user.id, **r)
@@ -69,6 +68,44 @@ pub async fn on_member_update(app: &App, m: &MemberUpdate) -> Result<()> {
         }
     }
     failed.map_or(Ok(()), Err)
+}
+
+/// Keeps one restore job for the member with every main role Brim took during this timeout. A
+/// feature that gave a main role back during the timeout (verification, sticky or reaction
+/// roles) makes Brim take it again, and the role joins the one job instead of a second one.
+pub(crate) async fn hold(
+    app: &App,
+    g: i64,
+    user: u64,
+    roles: &[u64],
+    joined: Option<i64>,
+    until: i64,
+) -> Result<()> {
+    let mut all: Vec<u64> = roles.to_vec();
+    let earlier: Vec<Value> = sqlx::query_scalar(
+        "SELECT payload FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2 AND payload->>'user' = $3",
+    )
+    .bind(g)
+    .bind(KIND)
+    .bind(user.to_string())
+    .fetch_all(&app.pool)
+    .await?;
+    for p in &earlier {
+        all.extend(
+            p["roles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64),
+        );
+    }
+    all.sort_unstable();
+    all.dedup();
+    let job = json!({"user": user, "roles": all, "joined_at": joined});
+    // The new job first, then the older ones go: a restart between them loses nothing.
+    let id = jobs::enqueue(&app.pool, g, KIND, job, until).await?;
+    jobs::cancel_user(&app.pool, g, &[KIND], user, Some(id)).await?;
+    Ok(())
 }
 
 /// Gives the removed roles back, or waits again if the timeout was extended. A quarantined member's

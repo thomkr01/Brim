@@ -395,15 +395,8 @@ async fn restore(
             .collect();
         if !held.is_empty() {
             // joined_at: `timeout_roles::restore` skips it once this membership is over.
-            let job = json!({"user": t.user.get(), "roles": held, "joined_at": t.joined});
-            jobs::enqueue(
-                &app.pool,
-                gid.get() as i64,
-                crate::timeout_roles::KIND,
-                job,
-                until,
-            )
-            .await?;
+            let g = gid.get() as i64;
+            crate::timeout_roles::hold(app, g, t.user.get(), &held, Some(t.joined), until).await?;
             give.retain(|r| !main.contains(r));
         }
     }

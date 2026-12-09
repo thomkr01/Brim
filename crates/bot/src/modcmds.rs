@@ -1204,6 +1204,7 @@ pub async fn run(
                     None,
                 )
                 .await;
+                brim_automod::store::clear_strikes(&app.pool, gid.get(), user).await?;
                 let text = format!("Removed timeout of <@{user}>");
                 ("untimeout", user, None, None, text)
             }

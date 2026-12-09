@@ -159,34 +159,6 @@ fn the_checks_follow_discord_limits() {
 }
 
 #[test]
-fn a_role_the_settings_tie_is_refused() {
-    let f = Facts {
-        managed: false,
-        rank: 1,
-        perms: 0,
-        channel: false,
-    };
-    let mut tied = Tied::default();
-    tied.0.insert(5, Why::Verification);
-    let d = 1u64 << 3;
-    let no = |role: u64, f: Option<&Facts>| refusal(100, role, f, 10, &tied, d);
-    assert_eq!(no(4, Some(&f)), None);
-    assert_eq!(no(5, Some(&f)), Some(Why::Verification));
-    assert_eq!(no(4, None), Some(Why::Gone));
-    assert_eq!(no(100, Some(&f)), Some(Why::Everyone));
-    assert_eq!(
-        no(4, Some(&Facts { managed: true, ..f })),
-        Some(Why::Managed)
-    );
-    assert_eq!(no(4, Some(&Facts { rank: 10, ..f })), Some(Why::Above));
-    assert_eq!(no(4, Some(&Facts { perms: d, ..f })), Some(Why::Dangerous));
-    assert_eq!(
-        no(4, Some(&Facts { channel: true, ..f })),
-        Some(Why::Channel)
-    );
-}
-
-#[test]
 fn the_roles_variable_lists_mention_emoji_and_description() {
     let mut m = menu(Style::Button, &[1, 2]);
     m.items[0].description = "Game news".into();

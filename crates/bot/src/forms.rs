@@ -1073,7 +1073,8 @@ pub(crate) async fn roles_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Res
         return Ok(());
     }
     // Safe at save and again at each give.
-    let (safe, _) = crate::verify::safe_roles_of(app, gid, roles).await?;
+    let (safe, ..) =
+        crate::give_role::allowed(app, gid, roles, brim_core::give_role::For::Form).await?;
     let mut given = vec![];
     for role in safe.into_iter().filter(|r| !m.roles.contains(r)) {
         match app.http.add_guild_member_role(gid, user, role).await {
@@ -1704,9 +1705,12 @@ mod tests {
         })
         .await;
         t.set(|m| {
-            m.roles
-                .insert(g, vec![(900, false, 0, 1), (901, false, 8, 2)]);
-            m.members.insert((g, crate::test_support::ME), vec![]);
+            // Brim's own role sits above both.
+            m.roles.insert(
+                g,
+                vec![(900, false, 0, 1), (901, false, 8, 2), (950, false, 0, 5)],
+            );
+            m.members.insert((g, crate::test_support::ME), vec![950]);
             m.members.insert((g, t.base + 100), vec![]);
             m.members.insert((g, t.base + 101), vec![]);
         });

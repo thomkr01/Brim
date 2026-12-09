@@ -14,6 +14,7 @@ mod feedfollow;
 mod feedhooks;
 mod feeds;
 mod forms;
+mod give_role;
 mod giveaway_plans;
 mod giveaways;
 mod layout;

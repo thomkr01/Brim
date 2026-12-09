@@ -205,6 +205,50 @@ async fn main_roles_come_back_only_to_the_same_verified_membership() {
     t.cleanup().await;
 }
 
+/// A main role given back during the timeout is taken again and joins the one restore job: no
+/// second job, so the role comes back once.
+#[tokio::test]
+async fn a_main_role_given_back_during_a_timeout_keeps_one_restore_job() {
+    let Some(t) = T::new(905).await else { return };
+    let gid = t.g(0);
+    t.server_config(
+        0,
+        t.owner(),
+        json!({"lockdown": {"main_roles": ["11", "12"]}, "misc": {"remove_main_roles_on_timeout": true}}),
+    )
+    .await;
+    let user = t.base + 5;
+    let update = |roles: &[&str]| -> twilight_model::gateway::payload::incoming::MemberUpdate {
+        serde_json::from_value(json!({
+            "guild_id": gid.to_string(), "roles": roles, "pending": false, "deaf": false, "mute": false,
+            "joined_at": "2026-01-01T00:00:00.000000+00:00",
+            "communication_disabled_until": "2099-01-01T00:00:00.000000+00:00",
+            "user": {"id": user.to_string(), "username": "x", "discriminator": "0", "avatar": null},
+        }))
+        .unwrap()
+    };
+    t.set(|m| {
+        m.members.insert((gid.get(), user), vec![11, 12]);
+    });
+    crate::timeout_roles::on_member_update(&t.app, &update(&["11", "12"]))
+        .await
+        .unwrap();
+    // Another feature gives role 12 back; Brim takes it again.
+    crate::timeout_roles::on_member_update(&t.app, &update(&["12"]))
+        .await
+        .unwrap();
+    let jobs: Vec<Value> = sqlx::query_scalar(
+        "SELECT payload FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'restore_main_roles'",
+    )
+    .bind(gid.get() as i64)
+    .fetch_all(&t.app.pool)
+    .await
+    .unwrap();
+    assert_eq!(jobs.len(), 1, "one restore job");
+    assert_eq!(jobs[0]["roles"], json!([11, 12]));
+    t.cleanup().await;
+}
+
 /// A member quarantined when the timeout ends gets the main roles into the quarantine's saved list,
 /// not on their account, so the release gives them back.
 #[tokio::test]

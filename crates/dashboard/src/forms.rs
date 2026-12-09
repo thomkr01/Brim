@@ -162,16 +162,20 @@ async fn check_roles(
     let gives = !new.body.roles_on_submit.is_empty() || !was.is_empty();
     let loosened = old.is_some_and(|o| gives && rules(o) != rules(new));
     if new.body.roles_on_submit.as_slice() != was || loosened {
-        api::require(st, s, guild, Level::Admin, true).await?;
+        let (min, step_up) = crate::access::level_of_bar(brim_core::bars::GIVES_ROLE);
+        api::require(st, s, guild, min, step_up).await?;
         let give: Vec<i64> = new
             .body
             .roles_on_submit
             .iter()
             .map(|r| r.get() as i64)
             .collect();
-        if !give.is_empty() {
-            crate::giveaways::check_roles(st, guild, &give, "role to give").await?;
-        }
+        crate::give_role::check(st, guild, &give, "role", brim_core::give_role::For::Form).await?;
+    }
+    // Who may answer: roles of this server only, or nobody could match them.
+    if old.is_none_or(|o| o.body.who.roles().ne(new.body.who.roles())) {
+        let who: Vec<i64> = new.body.who.roles().map(|r| r.get() as i64).collect();
+        crate::give_role::own_roles(st, guild, &who).await?;
     }
     Ok(())
 }

@@ -77,8 +77,8 @@ async fn a_daily_member_read_goes_on_after_a_restart_or_a_failure() {
     assert_eq!(failed, PAGES as usize + 2);
 }
 
-/// "Remove role" on a server of 40 pages: the member read fails at page 30. The page requests and
-/// the time until the job ended.
+/// "Remove role" on a server of 40 pages where a menu gave the role to 60 members: the job reads
+/// no member page, and a stop halfway goes on with the members left.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_role_removal_goes_on_where_it_failed() {
     const PAGES: u64 = 40;
@@ -87,62 +87,35 @@ async fn the_role_removal_goes_on_where_it_failed() {
     t.server_config(0, t.owner(), json!({"reaction_roles": {"enabled": true}}))
         .await;
     members(&t, PAGES);
-    t.set(|m| {
-        m.delay_ms = 0;
-        for p in 0..PAGES {
-            m.members.insert((g, t.base + 100 + p * 1000), vec![60]);
-        }
-        m.member_pages = 0;
-        m.fail_member_page = 30;
-    });
+    t.set(|m| m.delay_ms = 0);
     t.exec("INSERT INTO rr_dropped_roles (guild_id, role_id) VALUES ($1, 60)")
         .await;
-    let id = brim_core::jobs::enqueue(
-        &t.app.pool,
-        g as i64,
-        "rr_strip",
-        json!({"role": 60}),
-        crate::app::now_secs(),
+    // 60 pickers; half of them already done by a run that stopped.
+    t.exec(
+        "INSERT INTO rr_given (guild_id, role_id, user_id)
+         SELECT $1, 60, $1 + 100 + n * 7 FROM generate_series(0, 29) n",
     )
-    .await
-    .unwrap();
-    // The job is run here, not by the workers: workers would also take other tests' jobs.
-    let run = || async {
-        let payload: serde_json::Value =
-            sqlx::query_scalar("SELECT payload FROM scheduled_jobs WHERE id = $1")
-                .bind(id)
-                .fetch_one(&t.app.pool)
-                .await
-                .unwrap();
-        let job = brim_core::jobs::Job {
-            id,
-            guild_id: g as i64,
-            kind: "rr_strip".into(),
-            payload,
-            attempts: 0,
-        };
-        crate::reaction_roles::strip_job(
-            &t.app,
-            t.g(0),
-            &job.payload,
-            &crate::scheduler::Walk::of(&job),
-        )
-        .await
-    };
+    .await;
+    t.set(|m| {
+        for n in 0..60u64 {
+            m.members.insert((g, t.base + 100 + n * 7), vec![60]);
+        }
+    });
     let start = Instant::now();
-    assert!(run().await.is_err(), "the read fails at page 30");
-    run().await.unwrap();
+    crate::reaction_roles::strip_job(&t.app, t.g(0), &json!({"role": 60}))
+        .await
+        .unwrap();
     let took = start.elapsed();
+    let calls = t.calls("/roles/60");
     let all = pages(&t);
-    let holders = (t.mock.lock().unwrap().members.iter())
-        .filter(|(k, r)| k.0 == g && r.contains(&60))
-        .count();
     t.exec("DELETE FROM rr_dropped_roles WHERE guild_id = $1")
         .await;
     t.cleanup().await;
     eprintln!(
-        "role removal ({PAGES} pages, failure at page 30): {all} page requests, both runs took {took:?}, holders left {holders}"
+        "role removal (30 pickers left of 60): {all} page requests, {calls} role calls, {took:?}"
     );
+    assert_eq!(all, 0);
+    assert_eq!(calls, 30);
 }
 
 /// After downtime on a server of 100,000 members, 3 members have a quarantine row: one rejoined,

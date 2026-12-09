@@ -22,6 +22,9 @@ pub async fn relink(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>, im
     }
     crate::msgrules::relink(app, gid, &map).await;
     crate::giveaways::relink(app, gid, &map).await;
+    if let Err(e) = given_roles(app, gid, &map).await {
+        tracing::warn!(?e, %gid, "moving given roles to recreated roles failed");
+    }
     match run(app, gid, &map, &channels(&map, image)).await {
         Ok(0) => {}
         Ok(n) => tracing::info!(%gid, n, "config ids moved to recreated objects"),
@@ -107,6 +110,45 @@ async fn run(
     crate::settings::append(app, tx, gid, version, &mut doc, app.me.get()).await?;
     app.forget_cfg(gid.get());
     Ok(n)
+}
+
+/// The roles Brim gives or gives back name the new ids: reaction role menus, the roles of forms,
+/// quarantine's saved roles and the roles held for verification. A saved id is a quoted string
+/// in the JSON rows, so a text swap cannot hit another number.
+async fn given_roles(app: &App, gid: Id<GuildMarker>, map: &HashMap<u64, u64>) -> Result<()> {
+    let g = gid.get() as i64;
+    for (old, new) in map {
+        let (o, n) = (*old as i64, *new as i64);
+        let (os, ns) = (format!("\"{old}\""), format!("\"{new}\""));
+        for q in [
+            "UPDATE reaction_posts SET menus = replace(menus::text, $2, $3)::jsonb
+             WHERE guild_id = $1 AND strpos(menus::text, $2) > 0",
+            "UPDATE forms SET body = replace(body::text, $2, $3)::jsonb
+             WHERE guild_id = $1 AND strpos(body::text, $2) > 0",
+        ] {
+            sqlx::query(q)
+                .bind(g)
+                .bind(&os)
+                .bind(&ns)
+                .execute(&app.pool)
+                .await?;
+        }
+        for q in [
+            "UPDATE quarantines SET saved_roles = array_replace(saved_roles, $2, $3) WHERE guild_id = $1",
+            "UPDATE rr_held_roles SET roles = array_replace(roles, $2, $3) WHERE guild_id = $1",
+            "UPDATE rr_picks SET role_id = $3 WHERE guild_id = $1 AND role_id = $2",
+            "UPDATE rr_made_roles SET role_id = $3 WHERE guild_id = $1 AND role_id = $2",
+            "UPDATE rr_dropped_roles SET role_id = $3 WHERE guild_id = $1 AND role_id = $2",
+        ] {
+            sqlx::query(q)
+                .bind(g)
+                .bind(o)
+                .bind(n)
+                .execute(&app.pool)
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 /// The old ids in `map` that were channels in the image.

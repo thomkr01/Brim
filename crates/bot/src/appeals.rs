@@ -138,6 +138,9 @@ async fn decide(
                 .await
                 .map(drop)
         };
+        if kind != "ban" && lifted.is_ok() {
+            brim_automod::store::clear_strikes(&app.pool, gid.get(), user as u64).await?;
+        }
         // A 404 means it was already lifted by hand; an outage is retried (job) or reported.
         if let Err(e) = lifted.map_err(anyhow::Error::new) {
             if crate::http_err::refused(&e) && !crate::http_err::gone_any(&e) {

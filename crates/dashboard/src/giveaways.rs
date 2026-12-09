@@ -14,6 +14,7 @@ use axum::{
     Json, Router,
 };
 use brim_core::{
+    give_role::For,
     giveaway_plans as plans,
     giveaways::{self as store, EndNow, Extras, Giveaway, Req},
     jobs,
@@ -176,8 +177,8 @@ struct Start {
     code: String,
 }
 
-/// A winner role is a role Brim gives to members: Trusted Admin with 2FA, as the roles of a form
-/// (owner decision 2026-12-09). `set` is a winner role the change sets or changes.
+/// A winner role is a role Brim gives to members: the bar of every role Brim gives
+/// (`brim_core::bars::GIVES_ROLE`). `set` is a winner role the change sets or changes.
 pub(crate) async fn winner_role_bar(
     st: &AppState,
     s: &Sess,
@@ -185,60 +186,33 @@ pub(crate) async fn winner_role_bar(
     set: bool,
 ) -> Result<(), ApiError> {
     if set {
-        api::require(st, s, guild, crate::access::Level::Admin, true).await?;
+        let (min, step_up) = crate::access::level_of_bar(brim_core::bars::GIVES_ROLE);
+        api::require(st, s, guild, min, step_up).await?;
     }
     Ok(())
 }
 
-/// The winner role must be one Brim can give to anyone: see [`check_roles`]. The bot checks again
-/// when it gives it.
-pub(crate) async fn check_role(st: &AppState, guild: i64, x: &Extras) -> Result<(), ApiError> {
-    // Ping roles: this server's own, never @everyone (its id is the server id).
-    if !x.ping_roles.is_empty() {
-        let (roles, _) = crate::ops::roles_and_bot_pos(st, guild).await?;
-        for p in &x.ping_roles {
-            if p.get() as i64 == guild || !roles.iter().any(|r| r.id == p.to_string()) {
-                return Err(bad("a ping role is not a role of this server"));
-            }
-        }
-    }
-    let role: Vec<i64> = x.winner_role.iter().map(|r| r.get() as i64).collect();
-    check_roles(st, guild, &role, "winner role").await
-}
-
-/// Roles Brim gives to anyone (the winner role, the roles of a form): below Brim, not managed, not
-/// @everyone, with no dangerous Discord permissions and no permit.
-pub(crate) async fn check_roles(
+/// The roles of a giveaway: ping and entry roles are this server's (ping never @everyone), and
+/// the winner role is one Brim may give (`give_role`). The bot checks again when it gives it.
+pub(crate) async fn check_role(
     st: &AppState,
     guild: i64,
-    list: &[i64],
-    what: &str,
+    x: &Extras,
+    req: &Req,
 ) -> Result<(), ApiError> {
-    if list.is_empty() {
-        return Ok(());
+    // Ping roles: this server's own, never @everyone (its id is the server id).
+    if x.ping_roles.iter().any(|p| p.get() as i64 == guild) {
+        return Err(bad("a ping role is not a role of this server"));
     }
-    let (roles, bot_pos) = crate::ops::roles_and_bot_pos(st, guild).await?;
-    let permits = brim_core::permits::permit_roles(&st.db, guild).await?;
-    for role in list {
-        let r = roles
-            .iter()
-            .find(|r| r.id == role.to_string())
-            .ok_or_else(|| bad(format!("the {what} is not a role of this server")))?;
-        if let Some(why) = r.unfit(guild, bot_pos) {
-            return Err(bad(format!("Brim cannot give the {what}: {why}")));
-        }
-        if brim_antinuke::has_dangerous(r.perms()) {
-            return Err(bad(format!(
-                "the {what} has dangerous Discord permissions: pick a role without them"
-            )));
-        }
-        if permits.contains(role) {
-            return Err(bad(format!(
-                "the {what} holds a permit: pick a role without one"
-            )));
-        }
-    }
-    Ok(())
+    let listed: Vec<i64> = x
+        .ping_roles
+        .iter()
+        .chain(req.roles())
+        .map(|r| r.get() as i64)
+        .collect();
+    crate::give_role::own_roles(st, guild, &listed).await?;
+    let role: Vec<i64> = x.winner_role.iter().map(|r| r.get() as i64).collect();
+    crate::give_role::check(st, guild, &role, "winner role", For::Giveaway).await
 }
 
 async fn start(
@@ -254,7 +228,7 @@ async fn start(
     let channel: i64 = b.channel.parse().map_err(|_| bad("pick a channel"))?;
     crate::feeds::check_channel(&st, guild, channel).await?;
     winner_role_bar(&st, &s, guild, b.extras.winner_role.is_some()).await?;
-    check_role(&st, guild, &b.extras).await?;
+    check_role(&st, guild, &b.extras, &b.req).await?;
     let code = Some(b.code).filter(|c| !c.trim().is_empty());
     let new = store::New {
         guild_id: guild,
@@ -319,8 +293,9 @@ async fn edit(
     winner_role_bar(&st, &s, guild, role_set).await?;
     if old.extras.winner_role != b.extras.winner_role
         || old.extras.ping_roles != b.extras.ping_roles
+        || old.req.roles().ne(b.req.roles())
     {
-        check_role(&st, guild, &b.extras).await?;
+        check_role(&st, guild, &b.extras, &b.req).await?;
     }
     if !store::edit(&st.db, guild, id, &b.prize, b.winners, &b.req, &b.extras)
         .await?
