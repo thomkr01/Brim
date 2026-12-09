@@ -1079,3 +1079,64 @@ mod tests {
         assert!(check(&single, "c").is_err());
     }
 }
+
+/// Speed: appeal log edits of several servers, one of them slow (run on request).
+#[cfg(test)]
+mod speed {
+    use super::*;
+    use crate::speed_tests::{discord, serve, state, Mock};
+    use std::{sync::Arc, time::{Duration, Instant}};
+
+    #[tokio::test]
+    #[ignore]
+    async fn log_edits_with_one_slow_server() {
+        let base = 9_710_000_000_000i64 + std::process::id() as i64 * 1000;
+        let mock = Arc::new(Mock {
+            delay: Duration::from_millis(30),
+            slow: vec![("/channels/1/", 400)],
+            hits: Default::default(),
+            user_guilds: vec![],
+            bot_guilds: vec![],
+            channel_guild: 0,
+        });
+        let api = serve(mock.clone()).await;
+        let Some((mut st, _)) = state(api.clone()).await else { return };
+        st.discord = discord(api);
+        sqlx::query("delete from appeals where guild_id between $1 and $1 + 99").bind(base).execute(&st.db).await.unwrap();
+        // Appeal i is in server base+i; server 0 is the slow one (its log channel is 1).
+        let mut ids = vec![];
+        for i in 0..8i64 {
+            let id: i64 = sqlx::query_scalar(
+                "insert into appeals (guild_id, user_id, username, kind, answers, log_channel, log_message)
+                 values ($1, $2, 'u', 'ban', '{}', $3, $4) returning id",
+            )
+            .bind(base + i)
+            .bind(5000 + i)
+            .bind(if i == 0 { 1i64 } else { 100 + i })
+            .bind(5 + i)
+            .fetch_one(&st.db)
+            .await
+            .unwrap();
+            ids.push(id);
+        }
+        let start = Instant::now();
+        let mut set = tokio::task::JoinSet::new();
+        for (i, id) in ids.iter().enumerate() {
+            let (st, id, g) = (st.clone(), *id, base + i as i64);
+            set.spawn(async move {
+                let s = Instant::now();
+                patch_log(&st, g, id, "Note", "x", true).await;
+                (g, s.elapsed())
+            });
+        }
+        let mut fast = Duration::ZERO;
+        while let Some(r) = set.join_next().await {
+            let (g, took) = r.unwrap();
+            if g != base {
+                fast = fast.max(took);
+            }
+        }
+        eprintln!("APPEAL LOGS 8 servers at once, server 0 slow: all done {:?}; slowest of the other 7 {:?}", start.elapsed(), fast);
+        sqlx::query("delete from appeals where guild_id between $1 and $1 + 99").bind(base).execute(&st.db).await.unwrap();
+    }
+}

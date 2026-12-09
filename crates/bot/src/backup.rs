@@ -1299,9 +1299,8 @@ impl Summary {
 }
 
 /// Backs up every guild whose backups setting is on, once its own interval has passed since the
-/// last backup. A few servers at once: one slow server does not hold up the rest.
+/// last backup.
 pub async fn auto_backup(app: std::sync::Arc<App>) {
-    use futures_util::StreamExt;
     let mut tick = tokio::time::interval(TICK);
     loop {
         tick.tick().await;
