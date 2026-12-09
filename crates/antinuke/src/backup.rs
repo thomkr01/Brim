@@ -16,6 +16,92 @@ pub struct RoleImg {
     pub mentionable: bool,
     /// Bot/integration roles can't be created or deleted by us, so plans ignore them.
     pub managed: bool,
+    /// [`ROLE_MORE`] parts.
+    #[serde(default, skip_serializing_if = "More::is_empty")]
+    pub more: More,
+}
+
+/// Parts of a role or channel saved as Discord names and sends them. A part that is missing (a
+/// backup from before it was saved, or one the object does not have) is left alone on a load.
+pub type More = std::collections::BTreeMap<String, serde_json::Value>;
+
+/// A role's emoji and its gradient colours. A plain colour is `color`.
+pub const ROLE_MORE: &[&str] = &["unicode_emoji", "colors"];
+
+/// Voice, slowmode, forum and thread settings of a channel.
+pub const CHANNEL_MORE: &[&str] = &[
+    "bitrate",
+    "user_limit",
+    "rate_limit_per_user",
+    "default_auto_archive_duration",
+    "default_thread_rate_limit_per_user",
+    "default_sort_order",
+    "default_forum_layout",
+    "available_tags",
+    "default_reaction_emoji",
+];
+
+/// The `keys` of a role or channel as Discord sends it. Colours count only as a gradient.
+pub fn more_of(obj: &serde_json::Value, keys: &[&str]) -> More {
+    keys.iter()
+        .filter_map(|k| {
+            let v = obj.get(*k).filter(|v| !v.is_null())?;
+            if *k == "colors" && v.get("secondary_color").is_none_or(|c| c.is_null()) {
+                return None;
+            }
+            Some((k.to_string(), v.clone()))
+        })
+        .collect()
+}
+
+/// Tags without their ids: a remade channel's tags get new ids.
+fn tags_only(v: &serde_json::Value) -> serde_json::Value {
+    match v.as_array() {
+        Some(tags) => tags
+            .iter()
+            .map(|t| {
+                let mut t = t.clone();
+                if let Some(o) = t.as_object_mut() {
+                    o.remove("id");
+                }
+                t
+            })
+            .collect(),
+        None => v.clone(),
+    }
+}
+
+/// A saved part differs from the live one.
+pub fn more_differs(saved: &More, live: &More) -> bool {
+    saved.iter().any(|(k, v)| match (k.as_str(), live.get(k)) {
+        ("available_tags", Some(l)) => tags_only(v) != tags_only(l),
+        (_, l) => l != Some(v),
+    })
+}
+
+/// The body that sets the saved parts. A tag keeps its id only when the live channel still has
+/// it, so its posts keep the tag; other tags are made new.
+pub fn more_body(saved: &More, live: Option<&More>) -> serde_json::Value {
+    let live_ids: Vec<&serde_json::Value> = live
+        .and_then(|l| l.get("available_tags"))
+        .and_then(|t| t.as_array())
+        .map(|t| t.iter().filter_map(|t| t.get("id")).collect())
+        .unwrap_or_default();
+    let mut body = serde_json::Map::new();
+    for (k, v) in saved {
+        let v = match (k.as_str(), v.as_array()) {
+            ("available_tags", Some(tags)) => tags
+                .iter()
+                .map(|t| match t.get("id") {
+                    Some(id) if live_ids.contains(&id) => t.clone(),
+                    _ => tags_only(&serde_json::Value::Array(vec![t.clone()]))[0].clone(),
+                })
+                .collect(),
+            _ => v.clone(),
+        };
+        body.insert(k.clone(), v);
+    }
+    serde_json::Value::Object(body)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +123,9 @@ pub struct ChannelImg {
     pub topic: Option<String>,
     pub nsfw: bool,
     pub overwrites: Vec<OverwriteImg>,
+    /// [`CHANNEL_MORE`] parts.
+    #[serde(default, skip_serializing_if = "More::is_empty")]
+    pub more: More,
 }
 
 pub const CATEGORY: u8 = 4;
@@ -191,7 +280,7 @@ pub fn plan(image: &Image, live: &Image, keep: &HashSet<u64>, respect_lock: bool
                 if respect_lock {
                     to.permissions = l.permissions;
                 }
-                if !role_same(l, &to) {
+                if !role_same(l, &to) || more_differs(&to.more, &l.more) {
                     p.roles.push(Change::Update { live: l.id, to });
                 }
             }
@@ -231,6 +320,7 @@ pub fn plan(image: &Image, live: &Image, keep: &HashSet<u64>, respect_lock: bool
                 if (&c.name, &c.topic, c.nsfw) != (&l.name, &l.topic, l.nsfw)
                     || !parent_ok
                     || !ows_ok
+                    || more_differs(&c.more, &l.more)
                 {
                     // `to` keeps image ids for parent and overwrites; the bot maps them when it runs.
                     let mut to = c.clone();
@@ -270,8 +360,86 @@ pub fn plan(image: &Image, live: &Image, keep: &HashSet<u64>, respect_lock: bool
 mod tests {
     use super::*;
 
+    #[test]
+    fn saved_channel_parts_are_loaded_and_missing_ones_left_alone() {
+        use serde_json::json;
+        let discord = json!({"id": "9", "bitrate": 96000, "user_limit": 5, "topic": "x",
+            "rate_limit_per_user": null,
+            "available_tags": [{"id": "1", "name": "bug", "moderated": false}, {"id": "2", "name": "idea"}]});
+        let saved = more_of(&discord, CHANNEL_MORE);
+        assert_eq!(
+            saved.keys().collect::<Vec<_>>(),
+            ["available_tags", "bitrate", "user_limit"]
+        );
+        // A live channel that lost a tag and its bitrate differs; one that equals it does not.
+        let mut live = saved.clone();
+        assert!(!more_differs(&saved, &live));
+        live.insert("bitrate".into(), json!(64000));
+        assert!(more_differs(&saved, &live));
+        // An older backup saved nothing: nothing differs, nothing is sent.
+        assert!(!more_differs(&More::new(), &live));
+        // Tag 1 still exists live and keeps its id; tag 2 is gone and is made new.
+        let live = more_of(
+            &json!({"available_tags": [{"id": "1", "name": "bug"}]}),
+            CHANNEL_MORE,
+        );
+        let body = more_body(&saved, Some(&live));
+        assert_eq!(
+            body["available_tags"],
+            json!([{"id": "1", "name": "bug", "moderated": false}, {"name": "idea"}])
+        );
+        assert_eq!(body["bitrate"], 96000);
+        // A remade channel: every tag is new.
+        assert!(more_body(&saved, None)["available_tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t.get("id").is_none()));
+        // Same tags under new ids are the same tags.
+        let renumbered = more_of(
+            &json!({"bitrate": 96000, "user_limit": 5,
+            "available_tags": [{"id": "7", "name": "bug", "moderated": false}, {"id": "8", "name": "idea"}]}),
+            CHANNEL_MORE,
+        );
+        assert!(!more_differs(&saved, &renumbered));
+    }
+
+    #[test]
+    fn a_role_gradient_is_saved_but_a_plain_colour_is_not() {
+        use serde_json::json;
+        let plain =
+            json!({"colors": {"primary_color": 5, "secondary_color": null}, "unicode_emoji": "🔥"});
+        assert_eq!(
+            more_of(&plain, ROLE_MORE).keys().collect::<Vec<_>>(),
+            ["unicode_emoji"]
+        );
+        let gradient = json!({"colors": {"primary_color": 5, "secondary_color": 6}});
+        assert!(more_of(&gradient, ROLE_MORE).contains_key("colors"));
+    }
+
+    #[test]
+    fn a_changed_saved_part_plans_an_update() {
+        let mut img = chan(20, "voice", 2, None);
+        img.more.insert("bitrate".into(), serde_json::json!(96000));
+        let mut now = img.clone();
+        now.more.insert("bitrate".into(), serde_json::json!(8000));
+        let image = Image {
+            guild: 1,
+            channels: vec![img],
+            ..Default::default()
+        };
+        let live = Image {
+            guild: 1,
+            channels: vec![now],
+            ..Default::default()
+        };
+        let p = plan(&image, &live, &HashSet::new(), false);
+        assert!(matches!(p.channels[..], [Change::Update { live: 20, .. }]));
+    }
+
     fn role(id: u64, name: &str) -> RoleImg {
         RoleImg {
+            more: Default::default(),
             id,
             name: name.into(),
             color: 0,
@@ -284,6 +452,7 @@ mod tests {
     }
     fn chan(id: u64, name: &str, kind: u8, parent: Option<u64>) -> ChannelImg {
         ChannelImg {
+            more: Default::default(),
             id,
             name: name.into(),
             kind,

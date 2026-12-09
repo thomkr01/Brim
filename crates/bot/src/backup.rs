@@ -37,7 +37,11 @@ const TICK: Duration = Duration::from_secs(600);
 // Role::color is deprecated upstream in favour of `colors`, but create/update_role still take it.
 #[allow(deprecated)]
 pub fn role_img(r: Role) -> RoleImg {
+    let more = serde_json::to_value(&r)
+        .map(|v| brim_antinuke::more_of(&v, brim_antinuke::ROLE_MORE))
+        .unwrap_or_default();
     RoleImg {
+        more,
         id: r.id.get(),
         name: r.name,
         color: r.color,
@@ -49,8 +53,32 @@ pub fn role_img(r: Role) -> RoleImg {
     }
 }
 
+/// Sets the saved parts of a role or channel that the builder calls do not take (voice, slowmode,
+/// forum and thread settings, role emoji and gradient). Nothing is sent when none was saved.
+async fn set_more(
+    http: &Client,
+    path: String,
+    saved: &brim_antinuke::More,
+    live: Option<&brim_antinuke::More>,
+) -> Result<()> {
+    if saved.is_empty() {
+        return Ok(());
+    }
+    let body = brim_antinuke::more_body(saved, live);
+    let req =
+        twilight_http::request::RequestBuilder::raw(twilight_http::request::Method::Patch, path)
+            .json(&body)
+            .build()?;
+    http.request::<()>(req).await?;
+    Ok(())
+}
+
 pub fn channel_img(c: Channel) -> ChannelImg {
+    let more = serde_json::to_value(&c)
+        .map(|v| brim_antinuke::more_of(&v, brim_antinuke::CHANNEL_MORE))
+        .unwrap_or_default();
     ChannelImg {
+        more,
         id: c.id.get(),
         name: c.name.unwrap_or_default(),
         kind: u8::from(c.kind),
@@ -1017,6 +1045,13 @@ async fn execute(
                         .model()
                         .await?;
                     id_map.insert(r.id, new.id.get());
+                    set_more(
+                        http,
+                        format!("guilds/{gid}/roles/{}", new.id),
+                        &r.more,
+                        None,
+                    )
+                    .await?;
                 }
                 Change::Update { live, to } => {
                     http.update_role(gid, Id::new(*live))
@@ -1026,6 +1061,7 @@ async fn execute(
                         .hoist(to.hoist)
                         .mentionable(to.mentionable)
                         .await?;
+                    set_more(http, format!("guilds/{gid}/roles/{live}"), &to.more, None).await?;
                 }
                 Change::Delete(id) => {
                     http.delete_role(gid, Id::new(*id)).await?;
@@ -1064,6 +1100,7 @@ async fn execute(
                     }
                     let new = req.await?.model().await?;
                     id_map.insert(c.id, new.id.get());
+                    set_more(http, format!("channels/{}", new.id), &c.more, None).await?;
                     made.push(Position::from((
                         new.id,
                         u64::try_from(c.position).unwrap_or(0),
@@ -1094,6 +1131,8 @@ async fn execute(
                         req = req.topic(t);
                     }
                     req.await?;
+                    let now = live.channels.iter().find(|c| c.id == *lid).map(|c| &c.more);
+                    set_more(http, format!("channels/{lid}"), &to.more, now).await?;
                 }
                 Change::Delete(id) => {
                     http.delete_channel(Id::new(*id)).await?;
@@ -1480,6 +1519,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_channel_keeps_its_forum_and_voice_parts_through_the_model() {
+        let c: Channel = serde_json::from_value(serde_json::json!({
+            "id": "9", "type": 15, "guild_id": "1", "name": "help", "position": 0,
+            "rate_limit_per_user": 30, "default_sort_order": 1,
+            "available_tags": [{"id": "4", "name": "bug", "moderated": false, "emoji_id": null, "emoji_name": null}]
+        }))
+        .unwrap();
+        let more = channel_img(c).more;
+        assert_eq!(more["rate_limit_per_user"], 30);
+        assert_eq!(more["default_sort_order"], 1);
+        assert_eq!(more["available_tags"][0]["id"], "4");
+    }
+
+    #[test]
     fn a_revert_that_waits_is_seen_until_it_has_the_lock() {
         let gid = Id::new(6_490_000_000 + u64::from(std::process::id()));
         assert!(!revert_waits(gid));
@@ -1530,6 +1583,7 @@ mod tests {
         };
         let image = Image {
             channels: vec![ChannelImg {
+                more: Default::default(),
                 id: 5,
                 name: "staff-chat".into(),
                 kind: 0,
@@ -1652,6 +1706,7 @@ mod tests {
     #[test]
     fn filters_drop_creates_and_deletes_only() {
         let role = RoleImg {
+            more: Default::default(),
             id: 1,
             name: "a".into(),
             color: 0,
@@ -1685,6 +1740,7 @@ mod tests {
     #[test]
     fn a_revert_moves_only_the_roles_it_made() {
         let role = |id, position| RoleImg {
+            more: Default::default(),
             id,
             name: String::new(),
             color: 0,
@@ -1720,6 +1776,7 @@ mod tests {
     fn a_deleted_object_comes_from_the_newest_image_that_has_it() {
         // Administrator (1 << 3) and Send Messages (1 << 11).
         let role = |id, name: &str| RoleImg {
+            more: Default::default(),
             id,
             name: name.into(),
             color: 0,
@@ -1765,6 +1822,7 @@ mod tests {
             deny: 0,
         };
         let chan = ChannelImg {
+            more: Default::default(),
             id: 5,
             name: "c".into(),
             kind: 0,
@@ -1823,6 +1881,7 @@ mod tests {
     #[test]
     fn info_counts_categories_apart() {
         let ch = |id, kind| ChannelImg {
+            more: Default::default(),
             id,
             name: "c".into(),
             kind,

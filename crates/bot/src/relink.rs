@@ -264,6 +264,7 @@ mod tests {
     /// An image whose channels are `ids`.
     fn img(ids: &[u64]) -> Image {
         let ch = |id| brim_antinuke::ChannelImg {
+            more: Default::default(),
             id,
             name: "c".into(),
             kind: 0,

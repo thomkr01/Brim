@@ -828,6 +828,7 @@ pub fn desired(live: &[ChannelImg], draft: &Draft, ctx: &Ctx) -> Vec<Node> {
             (Some(c), _) => c.overwrites.clone(),
         };
         let img = ChannelImg {
+            more: Default::default(),
             id: id_of[&key],
             name: name.clone(),
             kind,
@@ -1411,6 +1412,7 @@ pub(crate) mod tests {
 
     fn role(id: u64, permissions: u64) -> RoleImg {
         RoleImg {
+            more: Default::default(),
             id,
             name: format!("r{id}"),
             color: 0,
@@ -1433,6 +1435,7 @@ pub(crate) mod tests {
 
     fn ch(id: u64, kind: u8, parent: Option<u64>, overwrites: Vec<OverwriteImg>) -> ChannelImg {
         ChannelImg {
+            more: Default::default(),
             id,
             name: format!("c{id}"),
             kind,

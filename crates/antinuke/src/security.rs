@@ -1424,6 +1424,7 @@ mod tests {
 
     fn role(id: u64, position: i64, managed: bool, permissions: u64) -> RoleImg {
         RoleImg {
+            more: Default::default(),
             id,
             name: format!("r{id}"),
             color: 0,
@@ -1906,6 +1907,7 @@ mod tests {
     #[test]
     fn a_ticket_log_outside_logs_gets_a_fix() {
         let chan = |id, kind, parent, name: &str| ChannelImg {
+            more: Default::default(),
             id,
             name: name.into(),
             kind,
@@ -2200,6 +2202,7 @@ mod tests {
 
     fn chan(id: u64, kind: u8, parent: Option<u64>, overwrites: Vec<OverwriteImg>) -> ChannelImg {
         ChannelImg {
+            more: Default::default(),
             id,
             name: format!("c{id}"),
             kind,

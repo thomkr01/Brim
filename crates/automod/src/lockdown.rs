@@ -1411,6 +1411,7 @@ mod tests {
             ChannelImg, OverwriteImg, RoleImg, CATEGORY,
         };
         let chan = |id, kind| ChannelImg {
+            more: Default::default(),
             id,
             name: format!("c{id}"),
             kind,
@@ -1451,6 +1452,7 @@ mod tests {
         let img = |perms| {
             vec![
                 RoleImg {
+                    more: Default::default(),
                     id: G,
                     name: "@everyone".into(),
                     color: 0,
@@ -1461,6 +1463,7 @@ mod tests {
                     managed: false,
                 },
                 RoleImg {
+                    more: Default::default(),
                     id: 10,
                     name: "Member".into(),
                     color: 0,

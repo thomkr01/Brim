@@ -134,3 +134,9 @@ A restore or a nuke revert could run at the same time and fight it, and nothing 
 
 **Containment kept the nuker's older webhooks.**
 Only webhooks made during the nuke were deleted, so a webhook made the day before still posted spam. *Avoid:* `drop_webhooks_of` deletes every webhook of the nuker, of any age, when backups may delete webhooks.
+
+**A restore lost voice, slowmode, forum and role details.**
+The image saved only name, topic, NSFW and overwrites of a channel, and only the plain colour of a role. *Avoid:* `ChannelImg.more` and `RoleImg.more` keep the parts as Discord sends them. A part that an older backup did not save is left alone, so an old backup never changes it. A forum tag keeps its id only while the live channel still has it, so posts keep their tags.
+
+**A nuker's unbans, timeouts and renames stayed after a revert.**
+The undo rows covered creates and bans only. *Avoid:* each counted action that can come back saves its undo (`Ban` again, `EndTimeout`, `Rename`). An undo that a later change would overwrite checks the live value first (the timeout end, the name the nuker set), as the server name does.

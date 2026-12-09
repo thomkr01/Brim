@@ -210,6 +210,7 @@ mod tests {
 
     fn role(id: u64, permissions: u64, managed: bool) -> RoleImg {
         RoleImg {
+            more: Default::default(),
             id,
             name: format!("r{id}"),
             color: 0,
@@ -232,6 +233,7 @@ mod tests {
 
     fn chan(id: u64, kind: u8, parent: Option<u64>, overwrites: Vec<OverwriteImg>) -> ChannelImg {
         ChannelImg {
+            more: Default::default(),
             id,
             name: format!("c{id}"),
             kind,

@@ -93,3 +93,6 @@ The grant guard read role creates and bot adds only, so a nuker could make a cha
 
 **Nobody learned that Brim's role was moved down.**
 A role ranked above Brim cannot be protected, taken or given, and nothing told staff. *Avoid:* `antinuke::role_moved` compares the roles above Brim before and 5 seconds after a role move, and logs and DMs the owner about each new one.
+
+**Message deletes and thread updates are not counted on purpose.**
+Moderators delete messages and archive threads all day, and Discord's audit log groups message deletes, so a count would be wrong and would quarantine staff. *Avoid:* do not add them to `watched` without a plan that keeps normal staff work out.

@@ -979,6 +979,7 @@ mod tests {
         ows: Vec<OverwriteImg>,
     ) -> ChannelImg {
         ChannelImg {
+            more: Default::default(),
             id,
             name: name.into(),
             kind,

@@ -156,6 +156,7 @@ pub fn live_image(guild: i64, roles: &Value, channels: &Value) -> Image {
         roles: items(roles)
             .iter()
             .map(|r| RoleImg {
+                more: brim_antinuke::more_of(r, brim_antinuke::ROLE_MORE),
                 id: num(&r["id"]),
                 name: r["name"].as_str().unwrap_or("").into(),
                 color: r["color"].as_u64().unwrap_or(0) as u32,
@@ -169,6 +170,7 @@ pub fn live_image(guild: i64, roles: &Value, channels: &Value) -> Image {
         channels: items(channels)
             .iter()
             .map(|c| ChannelImg {
+                more: brim_antinuke::more_of(c, brim_antinuke::CHANNEL_MORE),
                 id: num(&c["id"]),
                 name: c["name"].as_str().unwrap_or("").into(),
                 kind: c["type"].as_u64().unwrap_or(0) as u8,

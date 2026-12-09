@@ -594,6 +594,7 @@ mod tests {
 
     fn role(id: u64, name: &str, position: i64) -> RoleImg {
         RoleImg {
+            more: Default::default(),
             id,
             name: name.into(),
             color: 0,
@@ -607,6 +608,7 @@ mod tests {
 
     fn ch(id: u64, name: &str, kind: u8, parent: Option<u64>, position: i64) -> ChannelImg {
         ChannelImg {
+            more: Default::default(),
             id,
             name: name.into(),
             kind,

@@ -122,6 +122,7 @@ mod tests {
 
     fn ch(id: u64, kind: u8, parent: Option<u64>) -> ChannelImg {
         ChannelImg {
+            more: Default::default(),
             id,
             name: "x".into(),
             kind,

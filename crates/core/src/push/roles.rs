@@ -288,6 +288,7 @@ pub fn desired(live: &[RoleImg], draft: &Draft, rc: &RoleCtx) -> Vec<RoleNode> {
                 None => {
                     fresh += 1;
                     let img = RoleImg {
+                        more: Default::default(),
                         id: u64::MAX / 2 - fresh,
                         name: String::new(),
                         color: 0,
@@ -711,6 +712,7 @@ mod tests {
 
     fn role(id: u64, position: i64, permissions: u64) -> RoleImg {
         RoleImg {
+            more: Default::default(),
             id,
             name: format!("r{id}"),
             color: 0,
@@ -879,6 +881,7 @@ mod tests {
     fn server_settings_are_checked_and_only_changes_are_sent() {
         let ch = vec![
             ChannelImg {
+                more: Default::default(),
                 id: 5,
                 name: "general".into(),
                 kind: 0,
@@ -889,6 +892,7 @@ mod tests {
                 overwrites: vec![],
             },
             ChannelImg {
+                more: Default::default(),
                 id: 6,
                 name: "afk".into(),
                 kind: 2,

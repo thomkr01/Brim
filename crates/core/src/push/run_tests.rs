@@ -4,6 +4,7 @@ use brim_antinuke::OverwriteImg;
 
 fn ch(id: u64, parent: Option<u64>) -> ChannelImg {
     ChannelImg {
+        more: Default::default(),
         id,
         name: format!("c{id}"),
         kind: if parent.is_none() && id >= 100 { 4 } else { 0 },
@@ -17,6 +18,7 @@ fn ch(id: u64, parent: Option<u64>) -> ChannelImg {
 
 fn role(id: u64) -> RoleImg {
     RoleImg {
+        more: Default::default(),
         id,
         name: format!("r{id}"),
         color: 0,

@@ -958,6 +958,7 @@ mod db_tests {
         let saved = brim_antinuke::Image {
             guild: g as u64,
             channels: vec![ChannelImg {
+                more: Default::default(),
                 id: 300,
                 name: "chat".into(),
                 kind: 0,

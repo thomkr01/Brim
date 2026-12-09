@@ -36,7 +36,10 @@ pub async fn copy(app: &App, gid: Id<GuildMarker>) -> Result<Value> {
               from sticky_msgs where guild_id = $1),
            'bot_messages', (select coalesce(jsonb_agg(jsonb_build_object('key', key, 'message', message,
                 'updated_by', updated_by, 'updated_at', updated_at)), '[]')
-              from bot_messages where guild_id = $1))",
+              from bot_messages where guild_id = $1),
+           'reaction_posts', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'name', name,
+                'message', message, 'menus', menus, 'channel_id', channel_id, 'message_id', message_id)), '[]')
+              from reaction_posts where guild_id = $1))",
     )
     .bind(gid.get() as i64)
     .fetch_one(&app.pool)
@@ -276,6 +279,18 @@ pub async fn load(app: &App, gid: Id<GuildMarker>, copy: &Value, by: u64) -> Res
             .await?;
         }
     }
+    // Reaction role posts that are gone come back as gone, so the Overview offers "Post it again".
+    // A post the server has now stays: its message in Discord still works.
+    sqlx::query(
+        "insert into reaction_posts (id, guild_id, name, message, menus, channel_id, message_id, gone)
+         select b.id, $1, b.name, b.message, b.menus, b.channel_id, b.message_id, b.message_id is not null
+         from jsonb_populate_recordset(null::reaction_posts, $2) b
+         on conflict (id) do nothing",
+    )
+    .bind(g)
+    .bind(part("reaction_posts"))
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -307,6 +322,45 @@ pub async fn pause_gone(app: &App, gid: Id<GuildMarker>, gone: &HashSet<u64>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A load brings back the reaction role posts deleted since the backup: a posted one as gone
+    /// (so the Overview offers to post it again), a draft as a draft. A post made later stays.
+    #[tokio::test]
+    async fn a_load_brings_back_reaction_role_posts() {
+        let Some(t) = crate::test_support::T::new(906).await else {
+            return;
+        };
+        let (gid, g, p) = (t.g(0), t.g(0).get() as i64, &t.app.pool);
+        let add = |name: &'static str, msg: Option<i64>| {
+            sqlx::query_scalar::<_, i64>(
+                "insert into reaction_posts (guild_id, name, menus, channel_id, message_id) values ($1, $2, '[]', 5, $3) returning id",
+            )
+            .bind(g)
+            .bind(name)
+            .bind(msg)
+            .fetch_one(p)
+        };
+        let (posted, draft) = (
+            add("Colours", Some(55)).await.unwrap(),
+            add("Draft", None).await.unwrap(),
+        );
+        let saved = copy(&t.app, gid).await.unwrap();
+        sqlx::query("delete from reaction_posts where guild_id = $1")
+            .bind(g)
+            .execute(p)
+            .await
+            .unwrap();
+        let later = add("Later", Some(66)).await.unwrap();
+        load(&t.app, gid, &saved, 1).await.unwrap();
+        let rows: Vec<(i64, bool)> =
+            sqlx::query_as("select id, gone from reaction_posts where guild_id = $1 order by id")
+                .bind(g)
+                .fetch_all(p)
+                .await
+                .unwrap();
+        assert_eq!(rows, vec![(posted, true), (draft, false), (later, false)]);
+        t.cleanup().await;
+    }
 
     /// Runs only with a scratch Postgres: a load brings back the backup's set, drops what came
     /// after it, keeps the posted copy of a row that stayed, and a gone channel pauses its rows.
