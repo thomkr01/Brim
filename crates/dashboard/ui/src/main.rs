@@ -17,9 +17,9 @@ mod formmsg;
 mod formpanels;
 mod formresp;
 mod forms;
-mod give_role;
 mod giveaway_plans;
 mod giveaways;
+mod reaction_roles;
 mod guard;
 mod help;
 mod histdiff;
@@ -38,18 +38,18 @@ mod msgsticky;
 mod msgtags;
 mod msgtrig;
 mod pages;
+mod pushbar;
 mod permits;
 mod profile;
-mod pushbar;
 mod raiders;
-mod reaction_roles;
 mod records;
 mod recovery;
+mod give_role;
 mod roles;
 mod search;
+mod settings_import;
 mod secure;
 mod security_step;
-mod settings_import;
 mod sortplan;
 mod stat_cards;
 mod stats_page;
@@ -340,16 +340,10 @@ pub(crate) fn section_name(section: &str) -> Option<String> {
             if modules::GENERAL_GROUPS.contains(group) {
                 return Some(items[i].1.to_string());
             }
-            return Some(if i == 0 {
-                group.to_string()
-            } else {
-                format!("{group} · {}", items[i].1)
-            });
+            return Some(if i == 0 { group.to_string() } else { format!("{group} · {}", items[i].1) });
         }
     }
-    TOP.iter()
-        .find(|(k, _)| *k == section)
-        .map(|(_, t)| t.to_string())
+    TOP.iter().find(|(k, _)| *k == section).map(|(_, t)| t.to_string())
 }
 
 fn nav_key(p: &str) -> &str {

@@ -163,11 +163,7 @@ pub fn Blacklist(
         spawn_local(async move {
             match api(
                 "GET",
-                &format!(
-                    "/api/guilds/{}/{base}/blacklist?page={}",
-                    g.get_value(),
-                    page.get_untracked()
-                ),
+                &format!("/api/guilds/{}/{base}/blacklist?page={}", g.get_value(), page.get_untracked()),
                 None,
             )
             .await

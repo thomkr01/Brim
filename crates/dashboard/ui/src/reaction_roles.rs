@@ -18,15 +18,9 @@ const STYLES: [(&str, &str); 3] = [
 fn note(menus: &[Value]) -> String {
     let mut out: Vec<&str> = vec![];
     for (style, text) in [
-        (
-            "button",
-            "Brim adds the button. It opens a list only the member sees.",
-        ),
+        ("button", "Brim adds the button. It opens a list only the member sees."),
         ("menu", "Brim adds the drop-down under the post."),
-        (
-            "reaction",
-            "Brim adds the reactions. A member presses one to get or lose its role.",
-        ),
+        ("reaction", "Brim adds the reactions. A member presses one to get or lose its role."),
     ] {
         if menus.iter().any(|m| style_of(m) == style) {
             out.push(text)
@@ -74,19 +68,15 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
     load();
     let load_roles = move || {
         spawn_local(async move {
-            if let Ok(v) = api(
-                "GET",
-                &format!("/api/guilds/{}/discord", g.get_value()),
-                None,
-            )
-            .await
-            {
+            if let Ok(v) = api("GET", &format!("/api/guilds/{}/discord", g.get_value()), None).await {
                 dc.try_set(v);
             }
         })
     };
     load_roles();
-    let menus = move || draft.with(|d| d["menus"].as_array().cloned().unwrap_or_default());
+    let menus = move || {
+        draft.with(|d| d["menus"].as_array().cloned().unwrap_or_default())
+    };
     let set_menus = move |m: Vec<Value>| {
         draft.update(|d| {
             if !d.is_null() {
@@ -100,11 +90,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
     // The message as Discord gets it, drawn by the server.
     Effect::new(move |_| {
         let m = menus();
-        if draft.with(Value::is_null)
-            || m.is_empty()
-            || m.iter()
-                .any(|x| x["items"].as_array().is_none_or(Vec::is_empty))
-        {
+        if draft.with(Value::is_null) || m.is_empty() || m.iter().any(|x| x["items"].as_array().is_none_or(Vec::is_empty)) {
             preview.set(Value::Null);
             return;
         }
@@ -164,12 +150,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
                         let pid = id.or(v["id"].as_i64()).unwrap_or(0);
                         // A failed post leaves the saved post: the next press changes it, not a copy.
                         draft.try_update(|d| d["id"] = json!(pid));
-                        api(
-                            "POST",
-                            &format!("{}/{pid}/post", base()),
-                            Some(json!({"channel": ch})),
-                        )
-                        .await
+                        api("POST", &format!("{}/{pid}/post", base()), Some(json!({"channel": ch}))).await
                     }
                     (r, _) => r,
                 };
@@ -189,12 +170,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
             let text = text.clone();
             async move {
                 busy.set(true);
-                let r = api(
-                    "POST",
-                    &format!("{}/create-role", base()),
-                    Some(json!({"name": text})),
-                )
-                .await;
+                let r = api("POST", &format!("{}/create-role", base()), Some(json!({"name": text}))).await;
                 busy.try_set(false);
                 r
             }
@@ -204,9 +180,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
             load_roles();
             let mut l = menus();
             if let Some(a) = l.get_mut(mi).and_then(|m| m["items"].as_array_mut()) {
-                a.push(
-                    json!({"role": v["id"], "label": v["name"], "description": "", "emoji": ""}),
-                );
+                a.push(json!({"role": v["id"], "label": v["name"], "description": "", "emoji": ""}));
             }
             set_menus(l);
             msg.done("Role made. It has no permissions.");
@@ -227,26 +201,17 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
         };
         let made = RwSignal::new(String::new());
         let n = m["items"].as_array().map_or(0, Vec::len);
-        let room = if reaction {
-            limit("reactions", 20)
-        } else {
-            limit("list", 25)
-        };
+        let room = if reaction { limit("reactions", 20) } else { limit("list", 25) };
         let pick = s(&m["pick"]);
         let reorder = move |(from, to): (usize, usize)| {
             let mut l = menus();
-            if let Some(a) = l[mi]["items"]
-                .as_array_mut()
-                .filter(|a| from != to && from < a.len() && to < a.len())
-            {
+            if let Some(a) = l[mi]["items"].as_array_mut().filter(|a| from != to && from < a.len() && to < a.len()) {
                 let x = a.remove(from);
                 a.insert(to, x);
                 set_menus(l)
             }
         };
-        let sorter = Sorter::new(Callback::new(move |l: crate::sortplan::Landing| {
-            reorder(l.pair())
-        }));
+        let sorter = Sorter::new(Callback::new(move |l: crate::sortplan::Landing| reorder(l.pair())));
         let rows = m["items"].as_array().cloned().unwrap_or_default().into_iter().enumerate().map(|(ii, x)| {
             let role = s(&x["role"]);
             let nm = Signal::derive(move || name_of(&dc.get(), "roles", &role).trim_start_matches('@').to_string());
@@ -264,17 +229,9 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
                 </div>
             </div> }
         }).collect_view();
-        let on: Vec<String> = m["items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|x| s(&x["role"]))
-            .collect();
+        let on: Vec<String> = m["items"].as_array().into_iter().flatten().map(|x| s(&x["role"])).collect();
         let left = move || {
-            items(&dc.get(), "roles")
-                .into_iter()
-                .filter(|(id, _)| !on.contains(id))
-                .collect::<Vec<_>>()
+            items(&dc.get(), "roles").into_iter().filter(|(id, _)| !on.contains(id)).collect::<Vec<_>>()
         };
         view! { <div class="card">
             <div class="row"><h3>{format!("Menu {}", mi + 1)}</h3><span class="sp"></span>

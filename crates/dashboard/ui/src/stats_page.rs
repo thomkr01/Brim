@@ -306,12 +306,7 @@ impl Edit {
 }
 
 /// The colour sets of a chart (`data-palette`, see style.css): "" is the normal one.
-const PALETTES: [(&str, &str); 4] = [
-    ("", "Normal"),
-    ("rg", "Red-green"),
-    ("by", "Blue-yellow"),
-    ("grey", "Greys"),
-];
+const PALETTES: [(&str, &str); 4] = [("", "Normal"), ("rg", "Red-green"), ("by", "Blue-yellow"), ("grey", "Greys")];
 const PALETTE_KEY: &str = "stats-palette";
 
 /// The saved choice, or Normal when nothing is saved or the browser blocks storage.

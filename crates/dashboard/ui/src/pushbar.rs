@@ -49,9 +49,7 @@ pub(crate) fn mode(p: &Value) -> Mode {
 /// Whether the running push sends this row: `part` is "items" (channels and categories) or "roles".
 /// Only the data of the page's own poll: no request of its own.
 pub(crate) fn sending(p: &Value, part: &str, key: &str) -> bool {
-    p["sending"][part]
-        .as_array()
-        .is_some_and(|l| l.iter().any(|k| k == key))
+    p["sending"][part].as_array().is_some_and(|l| l.iter().any(|k| k == key))
 }
 
 /// A push goes on now or waits: the page polls.
@@ -63,11 +61,7 @@ fn ids(v: &Value) -> Vec<String> {
     v.as_array()
         .into_iter()
         .flatten()
-        .filter_map(|x| {
-            x.as_str()
-                .map(String::from)
-                .or_else(|| x.as_i64().map(|n| n.to_string()))
-        })
+        .filter_map(|x| x.as_str().map(String::from).or_else(|| x.as_i64().map(|n| n.to_string())))
         .collect()
 }
 
@@ -117,8 +111,7 @@ fn plural(n: u64) -> String {
 
 fn capital(t: &str) -> String {
     let mut c = t.chars();
-    c.next()
-        .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+    c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }
 
 /// The bold start and the rest of the bar's text; the two read as sentences.
@@ -158,34 +151,17 @@ pub(crate) fn words(p: &Value, changes: u64, now_s: i64) -> (String, String) {
             )
         }
         Mode::Stopped => {
-            let end = if why.to_lowercase().contains("push again") {
-                ""
-            } else {
-                " Push again to finish."
-            };
+            let end = if why.to_lowercase().contains("push again") { "" } else { " Push again to finish." };
             match why.strip_prefix("Stopped ") {
                 // "Stopped by Sam": the bold "Push stopped" and the rest are one sentence.
-                Some(by) => (
-                    "Push stopped".into(),
-                    format!("{by}. {} left.{end}", plural(changes)),
-                ),
-                None if why.is_empty() => (
-                    "Push stopped.".into(),
-                    format!("{} left.{end}", plural(changes)),
-                ),
-                None => (
-                    "Push stopped.".into(),
-                    format!("{why}. {} left.{end}", plural(changes)),
-                ),
+                Some(by) => ("Push stopped".into(), format!("{by}. {} left.{end}", plural(changes))),
+                None if why.is_empty() => ("Push stopped.".into(), format!("{} left.{end}", plural(changes))),
+                None => ("Push stopped.".into(), format!("{why}. {} left.{end}", plural(changes))),
             }
         }
         Mode::TwoFa => (
             "Confirm with 2FA to send.".into(),
-            format!(
-                "Your {} {}.",
-                plural(changes),
-                if changes == 1 { "stays" } else { "stay" }
-            ),
+            format!("Your {} {}.", plural(changes), if changes == 1 { "stays" } else { "stay" }),
         ),
     }
 }
@@ -258,19 +234,10 @@ pub fn PushBar(
             last = t;
             return true;
         }
-        let (done, total) = (
-            p["done"].as_u64().unwrap_or(0),
-            p["total"].as_u64().unwrap_or(0),
-        );
+        let (done, total) = (p["done"].as_u64().unwrap_or(0), p["total"].as_u64().unwrap_or(0));
         let mut k = track.get_value();
         if k.mode.is_none() {
-            k = Track {
-                done,
-                at: t,
-                base_done: done,
-                base_at: t,
-                mode: Some(md),
-            };
+            k = Track { done, at: t, base_done: done, base_at: t, mode: Some(md) };
         } else if done != k.done {
             k.done = done;
             k.at = t;
@@ -290,8 +257,7 @@ pub fn PushBar(
         }
         bar.set(x);
         speed.set_value(v);
-        let secs =
-            ((total.saturating_sub(done)) as f64 * k.avg() - (t - k.at) / 1000.0).ceil() as i64;
+        let secs = ((total.saturating_sub(done)) as f64 * k.avg() - (t - k.at) / 1000.0).ceil() as i64;
         let secs = secs.max(1);
         if left.get_untracked() == 0 || secs < left.get_untracked() {
             left.set(secs)
@@ -300,10 +266,7 @@ pub fn PushBar(
         true
     });
     let now_s = RwSignal::new(js_sys::Date::now() as i64 / 1000);
-    let tick = set_interval_with_handle(
-        move || now_s.set(js_sys::Date::now() as i64 / 1000),
-        std::time::Duration::from_secs(1),
-    );
+    let tick = set_interval_with_handle(move || now_s.set(js_sys::Date::now() as i64 / 1000), std::time::Duration::from_secs(1));
     on_cleanup(move || {
         if let Ok(h) = tick {
             h.clear()
@@ -359,100 +322,36 @@ mod tests {
 
     #[test]
     fn the_mode_follows_the_server() {
-        assert_eq!(
-            mode(&json!({"running": true, "phase": "pushing"})),
-            Mode::Pushing
-        );
+        assert_eq!(mode(&json!({"running": true, "phase": "pushing"})), Mode::Pushing);
         let p = json!({"sending": {"items": ["5", "new-1"], "roles": ["7"], "server": false}});
         assert!(sending(&p, "items", "new-1") && sending(&p, "roles", "7"));
         assert!(!sending(&p, "items", "7") && !sending(&json!({}), "items", "5"));
-        assert_eq!(
-            mode(&json!({"running": true, "phase": "wait"})),
-            Mode::Discord
-        );
-        assert_eq!(
-            mode(&json!({"running": true, "phase": "paused"})),
-            Mode::Paused
-        );
-        assert_eq!(
-            mode(&json!({"running": false, "waiting": {"by": ["1"]}})),
-            Mode::Waiting
-        );
-        assert_eq!(
-            mode(&json!({"running": false, "phase": "stopped"})),
-            Mode::Stopped
-        );
-        assert_eq!(
-            mode(&json!({"running": false, "phase": "2fa"})),
-            Mode::TwoFa
-        );
-        assert_eq!(
-            mode(&json!({"running": false, "phase": "done"})),
-            Mode::Idle
-        );
+        assert_eq!(mode(&json!({"running": true, "phase": "wait"})), Mode::Discord);
+        assert_eq!(mode(&json!({"running": true, "phase": "paused"})), Mode::Paused);
+        assert_eq!(mode(&json!({"running": false, "waiting": {"by": ["1"]}})), Mode::Waiting);
+        assert_eq!(mode(&json!({"running": false, "phase": "stopped"})), Mode::Stopped);
+        assert_eq!(mode(&json!({"running": false, "phase": "2fa"})), Mode::TwoFa);
+        assert_eq!(mode(&json!({"running": false, "phase": "done"})), Mode::Idle);
         assert_eq!(mode(&json!({})), Mode::Idle);
     }
 
     #[test]
     fn the_words_are_the_owners() {
         let run = json!({"running": true, "phase": "pushing", "done": 12, "total": 40, "queued": 3, "waiting": {"by": ["1"]}});
-        assert_eq!(
-            words(&run, 43, 0),
-            ("Pushing: 12 of 40 changes.".into(), "3 queued.".into())
-        );
-        let press =
-            json!({"running": true, "phase": "pushing", "done": 1, "total": 2, "queued": 3});
+        assert_eq!(words(&run, 43, 0), ("Pushing: 12 of 40 changes.".into(), "3 queued.".into()));
+        let press = json!({"running": true, "phase": "pushing", "done": 1, "total": 2, "queued": 3});
         assert_eq!(words(&press, 5, 0).1, "3 not pushed yet.");
         let wait = json!({"running": true, "phase": "wait", "done": 1, "total": 2, "until": 190, "queued": 0});
-        assert_eq!(
-            words(&wait, 2, 100),
-            (
-                "Discord asks Brim to wait.".into(),
-                "About 1 min 30 s left. It goes on by itself.".into()
-            )
-        );
-        assert_eq!(
-            words(&json!({"running": true, "phase": "paused"}), 2, 0),
-            (
-                "Paused to protect the server.".into(),
-                "It goes on when it is safe.".into()
-            )
-        );
+        assert_eq!(words(&wait, 2, 100), ("Discord asks Brim to wait.".into(), "About 1 min 30 s left. It goes on by itself.".into()));
+        assert_eq!(words(&json!({"running": true, "phase": "paused"}), 2, 0), ("Paused to protect the server.".into(), "It goes on when it is safe.".into()));
         let w = json!({"running": false, "waiting": {"by": ["1"]}, "queued": 1});
-        assert_eq!(
-            words(&w, 1, 0),
-            (
-                "Waiting to push.".into(),
-                "1 change. It starts in a moment.".into()
-            )
-        );
+        assert_eq!(words(&w, 1, 0), ("Waiting to push.".into(), "1 change. It starts in a moment.".into()));
         let s = json!({"running": false, "phase": "stopped", "why": "stopped by Sam"});
-        assert_eq!(
-            words(&s, 4, 0),
-            (
-                "Push stopped".into(),
-                "by Sam. 4 changes left. Push again to finish.".into()
-            )
-        );
+        assert_eq!(words(&s, 4, 0), ("Push stopped".into(), "by Sam. 4 changes left. Push again to finish.".into()));
         let long = json!({"running": false, "phase": "stopped", "why": "Discord asked Brim to wait 3 hours; push again later"});
-        assert_eq!(
-            words(&long, 2, 0),
-            (
-                "Push stopped.".into(),
-                "Discord asked Brim to wait 3 hours; push again later. 2 changes left.".into()
-            )
-        );
-        assert_eq!(
-            words(&json!({"running": false, "phase": "2fa"}), 2, 0),
-            (
-                "Confirm with 2FA to send.".into(),
-                "Your 2 changes stay.".into()
-            )
-        );
-        assert_eq!(
-            words(&json!({"running": false, "phase": "2fa"}), 1, 0).1,
-            "Your 1 change stays."
-        );
+        assert_eq!(words(&long, 2, 0), ("Push stopped.".into(), "Discord asked Brim to wait 3 hours; push again later. 2 changes left.".into()));
+        assert_eq!(words(&json!({"running": false, "phase": "2fa"}), 2, 0), ("Confirm with 2FA to send.".into(), "Your 2 changes stay.".into()));
+        assert_eq!(words(&json!({"running": false, "phase": "2fa"}), 1, 0).1, "Your 1 change stays.");
     }
 
     #[test]
@@ -461,17 +360,9 @@ mod tests {
         assert!(!can_push(&json!({"running": true, "queued": 0}), "1", 8));
         assert!(can_push(&json!({"running": true, "queued": 2}), "1", 10));
         // A waiting push that already holds this person's changes.
-        assert!(!can_push(
-            &json!({"running": false, "waiting": {"by": ["1"]}, "queued": 3}),
-            "1",
-            3
-        ));
+        assert!(!can_push(&json!({"running": false, "waiting": {"by": ["1"]}, "queued": 3}), "1", 3));
         // Another person's press adds this person.
-        assert!(can_push(
-            &json!({"running": false, "waiting": {"by": ["2"]}, "queued": 3}),
-            "1",
-            3
-        ));
+        assert!(can_push(&json!({"running": false, "waiting": {"by": ["2"]}, "queued": 3}), "1", 3));
         assert!(!can_push(&json!({"running": false}), "1", 0));
     }
 
@@ -479,10 +370,7 @@ mod tests {
     fn the_dialog_names_the_others_once() {
         let p = json!({"waiting": {"by": ["2", "1"]}, "editors": ["3", "2", "1"]});
         assert_eq!(others(&p, "1"), vec!["2", "3"]);
-        assert_eq!(
-            also_line(&["Sam".into(), "Kim".into()]).as_deref(),
-            Some("Also sends changes by Sam, Kim.")
-        );
+        assert_eq!(also_line(&["Sam".into(), "Kim".into()]).as_deref(), Some("Also sends changes by Sam, Kim."));
         assert_eq!(also_line(&[]), None);
     }
 

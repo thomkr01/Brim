@@ -117,12 +117,7 @@ fn row_start(e: &web_sys::PointerEvent) -> Option<web_sys::HtmlElement> {
     let typing = e
         .target()
         .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
-        .is_some_and(|t| {
-            t.closest("input, select, textarea")
-                .ok()
-                .flatten()
-                .is_some()
-        });
+        .is_some_and(|t| t.closest("input, select, textarea").ok().flatten().is_some());
     if typing {
         return None;
     }
@@ -1139,10 +1134,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             }
             let Ok(v) = r else { return };
             let before = data.with_untracked(|d| d["push"].clone());
-            let (was, now) = (
-                crate::pushbar::active(&before),
-                crate::pushbar::active(&v["push"]),
-            );
+            let (was, now) = (crate::pushbar::active(&before), crate::pushbar::active(&v["push"]));
             data.set(v.clone());
             // Layout Guard hides its list while a push runs.
             if was != now {
@@ -1152,10 +1144,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 load();
                 if v["push"]["phase"] == "done" {
                     let n = before["total"].as_u64().unwrap_or(0);
-                    msg.ok(format!(
-                        "Pushed {n} change{}.",
-                        if n == 1 { "" } else { "s" }
-                    ));
+                    msg.ok(format!("Pushed {n} change{}.", if n == 1 { "" } else { "s" }));
                 }
             }
         });
@@ -1182,36 +1171,18 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
     });
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
     let me = expect_context::<ReadSignal<Option<Value>>>();
-    let my_id = move || {
-        me.with_untracked(|m| {
-            m.as_ref()
-                .and_then(|m| m["user_id"].as_str().map(String::from))
-                .unwrap_or_default()
-        })
-    };
+    let my_id = move || me.with_untracked(|m| m.as_ref().and_then(|m| m["user_id"].as_str().map(String::from)).unwrap_or_default());
     // The people whose changes a push holds, with their names for the dialog.
     let others = move || data.with_untracked(|v| crate::pushbar::others(&v["push"], &my_id()));
     let learn_names = move || {
-        let want: Vec<String> = names.with_untracked(|n| {
-            others()
-                .into_iter()
-                .filter(|u| !n.contains_key(u))
-                .collect()
-        });
+        let want: Vec<String> = names.with_untracked(|n| others().into_iter().filter(|u| !n.contains_key(u)).collect());
         if want.is_empty() {
             return;
         }
-        let url = format!(
-            "/api/guilds/{}/members?ids={}",
-            g.get_value(),
-            want.join(",")
-        );
+        let url = format!("/api/guilds/{}/members?ids={}", g.get_value(), want.join(","));
         leptos::task::spawn_local(async move {
             if let Ok(v) = api("GET", &url, None).await {
-                let l: Vec<(String, String)> = arr(&v)
-                    .iter()
-                    .map(|m| (s(&m["id"]), s(&m["name"])))
-                    .collect();
+                let l: Vec<(String, String)> = arr(&v).iter().map(|m| (s(&m["id"]), s(&m["name"]))).collect();
                 names.try_update(|n| n.extend(l));
             }
         });
@@ -1301,21 +1272,14 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             (
                 if beyond { vec![] } else { arr(&v["tree"]) },
                 arr(&v["issues"]),
-                if beyond {
-                    v["push"]["queued"].as_u64().unwrap_or(0)
-                } else {
-                    v["changes"].as_u64().unwrap_or(0)
-                },
+                if beyond { v["push"]["queued"].as_u64().unwrap_or(0) } else { v["changes"].as_u64().unwrap_or(0) },
             )
         });
         let sum = summary(&t, n);
         let busy = data.with_untracked(|v| crate::pushbar::active(&v["push"]));
         learn_names();
         let also = move || {
-            let list: Vec<String> = others()
-                .into_iter()
-                .map(|u| names.with(|n| n.get(&u).cloned().unwrap_or_else(|| "someone".into())))
-                .collect();
+            let list: Vec<String> = others().into_iter().map(|u| names.with(|n| n.get(&u).cloned().unwrap_or_else(|| "someone".into()))).collect();
             crate::pushbar::also_line(&list)
         };
         let body = if stopped {

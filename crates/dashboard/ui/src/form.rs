@@ -1069,15 +1069,8 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
             let a = get();
             let a = a.as_str().unwrap_or("");
             // The stored value is lower case ("timeout"); the sentence starts with its name.
-            let name = if a.is_empty() {
-                "Strike system".to_string()
-            } else {
-                a[..1].to_uppercase() + &a[1..]
-            };
-            format!(
-                "Trigger Action represents what Brim does {when}. {name} is {}.",
-                action_desc(a)
-            )
+            let name = if a.is_empty() { "Strike system".to_string() } else { a[..1].to_uppercase() + &a[1..] };
+            format!("Trigger Action represents what Brim does {when}. {name} is {}.", action_desc(a))
         }));
     }
     if path == "joinraid.active_ms" {
@@ -1716,8 +1709,7 @@ pub fn Section(
         );
     }
     // The boxes of the create channels are rebuilt only when one is added or removed, not on every keystroke.
-    let creator_count =
-        Memo::new(move |_| val.with(|v| v["voice"]["creators"].as_array().map_or(0, Vec::len)));
+    let creator_count = Memo::new(move |_| val.with(|v| v["voice"]["creators"].as_array().map_or(0, Vec::len)));
     // Read per card, not in the grouping closure: rebuilding the cards on every switch flip cut the knob's animation.
     // A missing key reads as the switch's own default, like the switch shows it (every system starts off).
     // A section without a master switch (Logging, Lockdown, ...) is never off.
@@ -1796,14 +1788,7 @@ pub fn Section(
 /// One create channel of Temporary voice channels, as a box of its own.
 #[component]
 fn CreatorBox(i: usize, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoView {
-    let text = move |k: &'static str| {
-        val.with(|v| {
-            v["voice"]["creators"][i][k]
-                .as_str()
-                .unwrap_or("")
-                .to_string()
-        })
-    };
+    let text = move |k: &'static str| val.with(|v| v["voice"]["creators"][i][k].as_str().unwrap_or("").to_string());
     let put = move |k: &'static str, x: Value| val.update(|v| v["voice"]["creators"][i][k] = x);
     view! { <div class="card fq">
         <div class="row fqh">

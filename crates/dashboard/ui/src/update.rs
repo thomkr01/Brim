@@ -214,9 +214,7 @@ pub fn Update() -> impl IntoView {
     });
     let active = move || {
         matches!(
-            still
-                .with(|d| d["run"]["status"].as_str().map(String::from))
-                .as_deref(),
+            still.with(|d| d["run"]["status"].as_str().map(String::from)).as_deref(),
             Some("queued" | "running")
         )
     };
@@ -350,11 +348,7 @@ pub fn Update() -> impl IntoView {
         // Running box. A finished run belongs to Running, the rest of a run to the update it belongs to.
         let top = offer || updating;
         let finished = d["run"]["status"] == "done";
-        let (run_top, run_now) = if top && !finished {
-            (run_part, None)
-        } else {
-            (None, run_part)
-        };
+        let (run_top, run_now) = if top && !finished { (run_part, None) } else { (None, run_part) };
         let blocked = updater_down(&d) || old_updater;
         let notices = view! {
             {push}
@@ -367,21 +361,11 @@ pub fn Update() -> impl IntoView {
                 ().into_any()
             }}
         };
-        let (notes_top, notes_now) = if top {
-            (Some(notices), None)
-        } else {
-            (None, Some(notices))
-        };
+        let (notes_top, notes_now) = if top { (Some(notices), None) } else { (None, Some(notices)) };
         let can_start = offer && !updating && !blocked;
         // The version the box is about: the newest on offer, else the build a run installs (an older release
         // picked with Install), else none.
-        let target = if offer {
-            Some(name(&d, newest))
-        } else {
-            d["run"]["to_sha"]
-                .as_str()
-                .map(|t| name(&d, &Value::from(t)))
-        };
+        let target = if offer { Some(name(&d, newest)) } else { d["run"]["to_sha"].as_str().map(|t| name(&d, &Value::from(t))) };
         let newest_view = target.map(|t| view! { <p><code>{t}</code>" "{news}</p> });
         view! {
             {top.then(|| view! {
@@ -423,14 +407,12 @@ pub fn Update() -> impl IntoView {
             d["updater"].as_bool().unwrap_or(false) && !d["updater_sha"].is_null() && !active();
         // Newest is offered by the Update button above, so it is not older yet.
         let new = d["latest"]["sha"].as_str().map(String::from);
-        let offer = d["newer"].as_bool().unwrap_or_else(|| {
-            !cur.is_empty() && new.is_some() && new.as_deref() != Some(cur.as_str())
-        });
+        let offer = d["newer"]
+            .as_bool()
+            .unwrap_or_else(|| !cur.is_empty() && new.is_some() && new.as_deref() != Some(cur.as_str()));
         let newest = new.filter(|_| offer).unwrap_or_default();
         // The list is newest first: a build after the one that runs is older than it.
-        let at_cur = builds
-            .iter()
-            .position(|b| b["sha"].as_str() == Some(cur.as_str()));
+        let at_cur = builds.iter().position(|b| b["sha"].as_str() == Some(cur.as_str()));
         let rows = builds.into_iter().enumerate().filter(|(_, b)| b["sha"].as_str() != Some(cur.as_str()) && b["sha"].as_str() != Some(newest.as_str())).map(|(i, b)| {
             let older = at_cur.is_some_and(|c| i > c);
             let sha = b["sha"].as_str().unwrap_or("").to_string();
