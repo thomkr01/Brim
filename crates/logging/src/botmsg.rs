@@ -5106,6 +5106,8 @@ fn forms(out: &mut Vec<Def>) {
         ("form.summary", "Form responses summary", &["form_title", "response_count"], "{e:docs} **{response_count}** new responses to **{form_title}** are waiting. Read them on the dashboard."),
         ("form.status_accepted", "Review post: accepted line", &["staff", "reason"], "{e:approve} Accepted by {staff}. {reason}"),
         ("form.status_denied", "Review post: denied line", &["staff", "reason"], "{e:deny} Denied by {staff}. {reason}"),
+        ("form.status_withdrawn", "Review post: withdrawn line", &[], "{e:x} Withdrawn by the member."),
+        ("form.withdrawn", "Form application withdrawn", &["form_title"], "{e:success} Your application to **{form_title}** is withdrawn. You can apply again."),
         ("form.ticket_opened", "Staff: ticket opened", &["channel"], "{e:success} The ticket is open: {channel}"),
     ];
     for (key, name, vars, text) in rows {

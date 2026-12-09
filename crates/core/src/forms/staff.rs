@@ -216,6 +216,48 @@ pub async fn decide(
     Ok(Ok(()))
 }
 
+/// The member withdraws their open application of `form`. The review post loses its Accept and
+/// Deny buttons by the same job as a decision. False when nothing waits.
+pub async fn withdraw(pool: &PgPool, guild: i64, form: i64, user: i64) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    let id: Option<i64> = sqlx::query_scalar(
+        "UPDATE form_responses SET status = 'withdrawn', decided_at = now()
+         WHERE form_id = $1 AND guild_id = $2 AND user_id = $3 AND status = 'open'
+           AND form_id IN (SELECT id FROM forms WHERE kind = 'application')
+         RETURNING id",
+    )
+    .bind(form)
+    .bind(guild)
+    .bind(user)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(id) = id else {
+        return Ok(false);
+    };
+    crate::jobs::enqueue(
+        &mut *tx,
+        guild,
+        DECIDED_JOB,
+        serde_json::json!({"id": id}),
+        Utc::now().timestamp(),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Whether the member has an application of `form` that waits for a decision.
+pub async fn waits(pool: &PgPool, form: i64, user: i64) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM form_responses r JOIN forms f ON f.id = r.form_id
+         WHERE r.form_id = $1 AND r.user_id = $2 AND r.status = 'open' AND f.kind = 'application')",
+    )
+    .bind(form)
+    .bind(user)
+    .fetch_one(pool)
+    .await?)
+}
+
 /// What a template keeps: the form without its name and times.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Template {
