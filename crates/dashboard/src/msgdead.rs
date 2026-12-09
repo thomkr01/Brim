@@ -138,7 +138,28 @@ fn grey(body: &Value, gone: &str) -> Option<Value> {
     changed.then_some(b)
 }
 
+/// Up to `PAIRS` (server, action) pairs of live copies, in order, after `after`.
+async fn pairs_after(db: &PgPool, after: &(i64, String)) -> sqlx::Result<Vec<(i64, String)>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "select guild_id, action from (
+           select distinct s.guild_id, a #>> '{{}}' as action from message_sends s,
+             jsonb_path_query(s.body, '$.components[*].components[*] ? (@.action like_regex \"{KINDS}\" && !(@.disabled == true)).action') a
+           where s.sent_at > now() - make_interval(days => {DAYS}) and s.posted_id is not null
+             and s.dm_user is null and s.hook_gone_at is null
+         ) t where (guild_id, action) > ($1, $2)
+         order by guild_id, action limit {PAIRS}"
+    )))
+    .bind(after.0)
+    .bind(&after.1)
+    .fetch_all(db)
+    .await
+}
+
 static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+/// Pairs one pass reads.
+const PAIRS: i64 = if cfg!(test) { 2 } else { 1000 };
+/// The last pair a pass looked at: the next pass starts after it, and starts over after the end.
+static AFTER: Mutex<(i64, String)> = Mutex::new((i64::MIN, String::new()));
 
 /// One pass over the actions of recent copies: every dead target gets its newest copies greyed
 /// out, one target and at most `BATCH` copies for each call. A pass starts at most every 5 minutes;
@@ -151,29 +172,31 @@ pub(crate) async fn sweep_one(st: &AppState) -> Result<bool, ApiError> {
         }
         *last = Some(Instant::now());
     }
-    let pairs: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "select distinct s.guild_id, a #>> '{{}}' from message_sends s,
-           jsonb_path_query(s.body, '$.components[*].components[*] ? (@.action like_regex \"{KINDS}\" && !(@.disabled == true)).action') a
-         where s.sent_at > now() - make_interval(days => {DAYS}) and s.posted_id is not null
-           and s.dm_user is null and s.hook_gone_at is null
-         limit 1000"
-    )))
-    .fetch_all(&st.db)
-    .await?;
+    // Pairs come in order and a pass goes on after the last pair of the one before, so a server
+    // with more than `PAIRS` live pairs gets all of them checked over several passes.
+    let after = AFTER.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let pairs = pairs_after(&st.db, &after).await?;
+    let end = if pairs.len() < PAIRS as usize {
+        (i64::MIN, String::new())
+    } else {
+        pairs.last().cloned().unwrap_or(after.clone())
+    };
+    let mut before = after;
     for (guild, action) in pairs {
         let config = if action.starts_with("ticket:") {
             crate::store::current(&st.db, guild).await?.1
         } else {
             json!({})
         };
-        if !dead(&st.db, guild, &action, &config).await? {
-            continue;
-        }
-        if grey_copies(st, guild, &action).await? {
+        if dead(&st.db, guild, &action, &config).await? && grey_copies(st, guild, &action).await? {
+            // The next call looks at this pair again: more copies may remain.
+            *AFTER.lock().unwrap_or_else(|e| e.into_inner()) = before;
             *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
             return Ok(true);
         }
+        before = (guild, action);
     }
+    *AFTER.lock().unwrap_or_else(|e| e.into_inner()) = end;
     Ok(false)
 }
 
@@ -264,6 +287,56 @@ mod tests {
         assert!(c[1]["disabled"].is_null());
         assert!(grey(&g, "form:5").is_none(), "nothing left to grey");
         assert!(grey(&json!({"content": "x"}), "form:5").is_none());
+    }
+
+    /// More live pairs than one pass reads: the next pass goes on after the last one, so none starves.
+    #[tokio::test]
+    async fn a_pass_goes_on_after_the_last_pair() {
+        let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_411_000).await else {
+            return;
+        };
+        let body = json!({"components": [{"type": 1, "components": [
+            {"type": 2, "style": 1, "label": "A", "action": "form:9100001"},
+            {"type": 2, "style": 1, "label": "B", "action": "form:9100002"},
+            {"type": 2, "style": 1, "label": "C", "action": "form:9100003"}]}]});
+        let e: i64 = sqlx::query_scalar(
+            "insert into embeds (guild_id, name, message, updated_by) values ($1, 'Pass', $2, 7) returning id",
+        )
+        .bind(g)
+        .bind(&body)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "insert into message_sends (embed_id, guild_id, channel_id, posted_id, body, sent_by, detail)
+             values ($1, $2, 1, 1, $3, 7, '')",
+        )
+        .bind(e)
+        .bind(g)
+        .bind(&body)
+        .execute(&st.db)
+        .await
+        .unwrap();
+        let mut after = (g - 1, String::new());
+        let mut seen = vec![];
+        loop {
+            let page = pairs_after(&st.db, &after).await.unwrap();
+            seen.extend(page.iter().map(|p| p.1.clone()));
+            match page.last() {
+                Some(l) if page.len() == PAIRS as usize => after = l.clone(),
+                _ => break,
+            }
+            if seen.len() > 10 {
+                break;
+            }
+        }
+        sqlx::query("delete from embeds where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        let mine: Vec<_> = seen.iter().filter(|a| a.starts_with("form:91")).collect();
+        assert_eq!(mine, ["form:9100001", "form:9100002", "form:9100003"]);
     }
 
     #[test]

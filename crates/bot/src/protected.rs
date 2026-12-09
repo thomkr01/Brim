@@ -135,7 +135,8 @@ async fn who(
 /// included). Returns whether anything changed.
 pub async fn lock(app: &App, gid: Id<GuildMarker>, c: &Channel) -> Result<bool> {
     // One at a time, from the live channel: each PUT fires a ChannelUpdate with an older payload.
-    let _one = LOCKING.lock().await;
+    let gate = LOCKING.of(gid.get());
+    let _one = gate.lock().await;
     let live = app.http.channel(c.id).await?.model().await?;
     let img = crate::backup::channel_img(live);
     let fix = brim_antinuke::security::lock_overwrites(&img, gid.get(), app.me.get());
@@ -158,7 +159,8 @@ pub async fn lock(app: &App, gid: Id<GuildMarker>, c: &Channel) -> Result<bool> 
     Ok(!fix.is_empty())
 }
 
-static LOCKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static LOCKING: std::sync::LazyLock<brim_core::keyed::Keyed<u64>> =
+    std::sync::LazyLock::new(Default::default);
 /// Per channel: when the owner was last sent a DM about its lock (one per 10 minutes, the
 /// anti-nuke log gets every one), so flipping it in a loop does not flood the owner.
 static LOCK_DMS: Mutex<BTreeMap<u64, i64>> = Mutex::new(BTreeMap::new());
@@ -217,6 +219,12 @@ pub async fn lock_guild(app: &App, gid: Id<GuildMarker>) {
 pub async fn lock_all(app: &App, gid: Id<GuildMarker>, channels: &[Channel]) -> Result<()> {
     let logs = app.cfg(gid.get()).await?.log_channels();
     for c in channels.iter().filter(|c| logs.contains(&c.id)) {
+        // The server's own copy, just sent, tells which channels are already right: only the others
+        // cost a live read.
+        let copy = crate::backup::channel_img(c.clone());
+        if brim_antinuke::security::lock_overwrites(&copy, gid.get(), app.me.get()).is_empty() {
+            continue;
+        }
         match lock(app, gid, c).await {
             Ok(true) => {
                 let name = c.name.as_deref().unwrap_or("unknown");

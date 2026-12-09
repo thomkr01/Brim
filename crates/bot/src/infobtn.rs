@@ -182,14 +182,27 @@ async fn mine(
     Ok(reply::answer(app, gid, "reply.info.mine", &vars).await)
 }
 
-/// The banner picture of the server's numbers, kept in memory for 10 minutes so many presses
-/// draw it once. One lock around the draw: the first press draws, the others wait and use it.
-async fn banner(app: &App, guild: u64, days: Option<i32>) -> Result<Arc<Vec<u8>>> {
-    let key = (guild, period_text(days));
+/// One draw at a time for each server, so a slow draw never holds another server's press.
+static DRAWING: LazyLock<brim_core::keyed::Keyed<u64>> = LazyLock::new(Default::default);
+
+async fn drawn(key: &(u64, String)) -> Option<Arc<Vec<u8>>> {
     let mut all = BANNERS.lock().await;
     all.retain(|_, (at, _)| at.elapsed() < FRESH);
-    if let Some((_, png)) = all.get(&key) {
-        return Ok(png.clone());
+    all.get(key).map(|(_, png)| png.clone())
+}
+
+/// The banner picture of the server's numbers, kept in memory for 10 minutes so many presses
+/// draw it once. One lock per server around the draw: the first press draws, the others of that
+/// server wait and use it.
+async fn banner(app: &App, guild: u64, days: Option<i32>) -> Result<Arc<Vec<u8>>> {
+    let key = (guild, period_text(days));
+    if let Some(png) = drawn(&key).await {
+        return Ok(png);
+    }
+    let gate = DRAWING.of(guild);
+    let _one = gate.lock().await;
+    if let Some(png) = drawn(&key).await {
+        return Ok(png);
     }
     let [raids, spam, links, verified] = stats::protection(&app.pool, guild as i64, days).await?;
     let items = vec![
@@ -203,6 +216,7 @@ async fn banner(app: &App, guild: u64, days: Option<i32>) -> Result<Arc<Vec<u8>>
         .await?
         .ok_or_else(|| anyhow::anyhow!("the banner picture could not be drawn"))?;
     let png = Arc::new(png);
+    let mut all = BANNERS.lock().await;
     // At most one picture per server that uses the button, and never a long list.
     if all.len() >= 256 {
         all.clear();
