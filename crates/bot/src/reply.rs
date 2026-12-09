@@ -724,6 +724,23 @@ pub async fn stored_msg(app: &App, gid: Id<GuildMarker>, key: &str) -> Option<Va
     stored_row(app, gid.get() as i64, key).await
 }
 
+/// The server's own copies of several built-in messages in one read, by key.
+pub async fn stored_msgs(app: &App, gid: Id<GuildMarker>, keys: &[&str]) -> HashMap<String, Value> {
+    if keys.is_empty() {
+        return HashMap::new();
+    }
+    sqlx::query_as::<_, (String, Value)>(
+        "SELECT key, message FROM bot_messages WHERE guild_id = $1 AND key = ANY($2)",
+    )
+    .bind(gid.get() as i64)
+    .bind(keys)
+    .fetch_all(&app.pool)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .collect()
+}
+
 /// The copy saved under `guild` (0 for a bot-wide entry) for `key`.
 pub async fn stored_row(app: &App, guild: i64, key: &str) -> Option<Value> {
     sqlx::query_scalar("SELECT message FROM bot_messages WHERE guild_id = $1 AND key = $2")

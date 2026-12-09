@@ -62,9 +62,10 @@ pub(crate) async fn check(
         if last.get(&key) == Some(&new) {
             return Ok(());
         }
-        // shortcut: past the cap every entry is dropped; a repeat costs one extra rename.
+        // Past the cap the server holding the most entries forgets them; a repeat costs one extra
+        // rename, and no other server loses its marks.
         if last.len() > 10_000 {
-            last.clear();
+            crate::caps::drop_biggest(&mut last, |k| k.0);
         }
         last.insert(key, new.clone());
     }

@@ -16,6 +16,27 @@ use crate::{
     events::send_log,
 };
 
+/// Who made a webhook (user id and bot flag; none for an integration), read at most once a minute.
+static HOOK_OWNERS: std::sync::Mutex<Option<HashMap<u64, (std::time::Instant, Maker)>>> =
+    std::sync::Mutex::new(None);
+
+type Maker = Option<(Id<twilight_model::id::marker::UserMarker>, bool)>;
+
+fn hook_owner_kept(hook: Id<WebhookMarker>) -> Option<Maker> {
+    let all = HOOK_OWNERS.lock().unwrap_or_else(|e| e.into_inner());
+    let (at, o) = all.as_ref()?.get(&hook.get())?;
+    (at.elapsed() < std::time::Duration::from_secs(60)).then_some(*o)
+}
+
+fn hook_owner_keep(hook: Id<WebhookMarker>, owner: Maker) {
+    let mut all = HOOK_OWNERS.lock().unwrap_or_else(|e| e.into_inner());
+    let all = all.get_or_insert_with(HashMap::new);
+    if all.len() >= 5_000 {
+        all.retain(|_, (at, _)| at.elapsed() < std::time::Duration::from_secs(60));
+    }
+    all.insert(hook.get(), (std::time::Instant::now(), owner));
+}
+
 /// A webhook is exempt if its owner is whitelisted (bot-made hooks only, user hooks have
 /// an exposed token) or it is listed itself; when the webhook cannot be fetched only the list counts.
 pub(crate) async fn webhook_exempt(
@@ -27,13 +48,24 @@ pub(crate) async fn webhook_exempt(
     if listed {
         return true;
     }
-    let fetched = async { anyhow::Ok(app.http.webhook(hook).await?.model().await?) }.await;
-    let cached = match fetched.map(|h| h.user) {
-        Ok(Some(owner)) => app
-            .whitelisted(gid, owner.id, "antinuke")
+    // A webhook's maker never changes, so one read serves the next tripped messages for a minute.
+    let owner: Maker = match hook_owner_kept(hook) {
+        Some(m) => m,
+        None => match async { anyhow::Ok(app.http.webhook(hook).await?.model().await?) }.await {
+            Ok(h) => {
+                let m = h.user.map(|u| (u.id, u.bot));
+                hook_owner_keep(hook, m);
+                m
+            }
+            Err(_) => None,
+        },
+    };
+    let cached = match owner {
+        Some((owner, bot)) => app
+            .whitelisted(gid, owner, "antinuke")
             .await
             .ok()
-            .map(|wl| (wl, !owner.bot)),
+            .map(|wl| (wl, !bot)),
         _ => None,
     };
     webhook_whitelisted(cached, listed)
