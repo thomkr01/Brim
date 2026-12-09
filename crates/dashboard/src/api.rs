@@ -160,6 +160,18 @@ async fn access_of(st: &AppState, s: &Sess, guild: i64) -> Result<(Level, Vec<St
     {
         (extra_owner, trusted_admin) = (false, false);
     }
+    // A quarantined Trusted Admin has no permit power (owner decision 2026-11-15); an Extra Owner
+    // stays (the bot's `permits::resolve` too).
+    if trusted_admin && !extra_owner && !discord_owner {
+        let held: bool = sqlx::query_scalar(
+            "select exists(select 1 from quarantines where guild_id = $1 and user_id = $2)",
+        )
+        .bind(guild)
+        .bind(s.user_id)
+        .fetch_one(&st.db)
+        .await?;
+        trusted_admin = !held;
+    }
     let perms = if discord_owner || extra_owner || trusted_admin {
         vec![]
     } else {
@@ -387,11 +399,36 @@ fn hide_holders(level: Level, permits: &mut Value) {
     }
 }
 
+/// The member lists of a config that Viewers do not see either (S47): the permit holders, the
+/// quarantine whitelist, the golden channel's members, the blocked ticket members and the Auto Mod
+/// whitelists. Editor and up see everything.
+fn hide_people(level: Level, config: &mut Value) {
+    if level > Level::Viewer {
+        return;
+    }
+    if config["permits"].is_object() {
+        hide_holders(level, &mut config["permits"]);
+    }
+    for path in [
+        "/antinuke/quarantine_whitelist",
+        "/catch/users",
+        "/tickets/blocked",
+        "/whitelist/users",
+        "/whitelist/invites/users",
+        "/whitelist/mentions/users",
+        "/whitelist/everyone/users",
+    ] {
+        if let Some(v) = config.pointer_mut(path).filter(|v| v.is_array()) {
+            *v = json!([]);
+        }
+    }
+}
+
 pub async fn get_config(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     let level = require(&st, &s, guild, Level::Viewer, false).await?;
     let (version, mut config) = store::current(&st.db, guild).await?;
     config["permits"] = store::read_permits(&mut *st.db.acquire().await?, guild).await?;
-    hide_holders(level, &mut config["permits"]);
+    hide_people(level, &mut config);
     Ok(Json(
         json!({"version": version, "config": config, "level": level, "sensitive": access::SENSITIVE, "unread": unread_sections(&config)}),
     ))
@@ -1034,9 +1071,7 @@ pub async fn diff_versions(
     }
     let mut old = version(&st, guild, from).await?;
     for c in [&mut old, &mut new] {
-        if c["permits"].is_object() {
-            hide_holders(level, &mut c["permits"]);
-        }
+        hide_people(level, c);
     }
     Ok(Json(json!(diff::diff(&old, &new))))
 }

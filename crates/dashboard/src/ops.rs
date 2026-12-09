@@ -429,7 +429,11 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
         brim_core::push::live::no_backup_now(&st.db, guild).await?,
         &crate::lockdown::temp_voice(&st, guild).await?,
     );
-    let more = crate::overview::rows(&st, guild, &config, &l).await?;
+    let mut more = crate::overview::rows(&st, guild, &config, &l).await?;
+    // Viewers do not see who: a member named by id is "a member" for them (owner decision 2026-11-17).
+    if level < Level::Editor {
+        crate::overview::hide_members(&mut more);
+    }
     if let Some(r) = rows.as_array_mut() {
         r.extend(rr);
         r.extend(lock);

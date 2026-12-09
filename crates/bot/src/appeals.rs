@@ -73,6 +73,19 @@ async fn decide(
         let no = crate::reply::say_line(app, gid, "reply.appeal.no_permit", &[]).await;
         return Ok(Err(no));
     }
+    // Accepting lifts a ban or a timeout: the `unban` or `untimeout` command settings count, as
+    // when staff type the command (a command narrowed to Trusted Admins, or turned off).
+    if act == "accept" {
+        let cmd = if kind == "ban" { "unban" } else { "untimeout" };
+        let cfg = app.cfg(gid.get()).await?;
+        if let Some(c) = brim_core::cmdcfg::of(&cfg.commands, cmd) {
+            if (!c.prefix && !c.slash) || !c.only.allows(&actor) {
+                return Ok(Err(format!(
+                    "Accepting this appeal runs `{cmd}`, and this server's command settings do not let you use it"
+                )));
+            }
+        }
+    }
     let action = if act == "accept" {
         kind.as_str()
     } else {

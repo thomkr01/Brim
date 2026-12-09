@@ -16,7 +16,8 @@ pub struct Def {
     pub group: &'static str,
     /// Viewable, never editable, and [`render`] ignores any stored copy.
     pub locked: bool,
-    /// Security texts (plan section 6): only Owner and Extra Owners change them, each change is
+    /// Security texts (plan section 6): Trusted Admins and up change them with a fresh 2FA step-up
+    /// (owner decision 2026-11-21), each change is
     /// audited with the old and new version, a required placeholder only counts where it shows as
     /// plain text, and [`render`] sends the default when the edited version loses a fact.
     pub security: bool,

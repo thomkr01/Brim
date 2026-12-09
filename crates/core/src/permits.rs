@@ -81,6 +81,8 @@ fn implied_by(perm: &str) -> &'static [&'static str] {
         "purge" | "slowmode" => &["timeout", "kick", "ban"],
         "cases" => &["warn", "timeout", "kick", "ban"],
         "notes_view" => &["notes_manage"],
+        // Editing the dashboard includes seeing it.
+        "dashboard_view" => &["dashboard_edit"],
         _ => &[],
     }
 }
@@ -1089,7 +1091,9 @@ pub async fn resolve(
     let (owner, eo, ta, rank, perms, whitelist, limits): Row = sqlx::query_as(
         "SELECT COALESCE((SELECT user_id FROM rescue_owners WHERE server_id = $1), $3),
                 EXISTS (SELECT 1 FROM extra_owners WHERE guild_id = $1 AND user_id = $2),
-                EXISTS (SELECT 1 FROM trusted_admins WHERE guild_id = $1 AND user_id = $2),
+                EXISTS (SELECT 1 FROM trusted_admins WHERE guild_id = $1 AND user_id = $2)
+                  -- A quarantined Trusted Admin has no permit power (owner decision 2026-11-15).
+                  AND NOT EXISTS (SELECT 1 FROM quarantines q WHERE q.guild_id = $1 AND q.user_id = $2),
                 p.rank, p.perms, p.whitelist, p.limits
          FROM (SELECT 1) one LEFT JOIN LATERAL (
            SELECT p.rank, p.perms, p.whitelist, p.limits FROM permits p

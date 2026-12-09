@@ -113,15 +113,16 @@ const CMDS: &[Cmd] = &[
         "Server info",
         "",
     ),
+    // Security facts: the dashboard's Overview bar, Dashboard Access (view or edit).
     (
         "security",
         &["sec", "scan"],
-        "*",
+        "dashboard_view",
         "security",
         "Server security check",
         "",
     ),
-    ("config", &[], "*", "config", "Config overview", ""),
+    ("config", &[], "dashboard_view", "config", "Config overview", ""),
     (
         "statics",
         &["s"],
@@ -1597,7 +1598,10 @@ pub(crate) async fn answer(
         "giveaway" => crate::giveaways::command(app, gid, invoker, level, here, &words[1..]).await,
         "raider" => text(&crate::raiders::command(app, gid, invoker, level, &words[1..]).await?),
         "tshoot" if arg == Some("lockdown") => {
-            if allowed(level, "owner") {
+            // It changes every role's View and Send: a fresh 2FA step-up too, as the dashboard Fix.
+            if allowed(level, "owner") && !crate::settings::fresh_2fa(app, invoker.get(), gid.get()).await? {
+                text(&crate::settings::needs_2fa_line(app, gid).await)
+            } else if allowed(level, "owner") {
                 embed(tshoot_lockdown(app, gid, invoker).await?)
             } else {
                 say("reply.tshoot.owner_only").await

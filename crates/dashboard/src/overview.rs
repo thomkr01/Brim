@@ -213,7 +213,7 @@ async fn log_readers(st: &AppState, guild: i64, l: &Live) -> Result<Vec<Value>, 
                             .iter()
                             .find(|r| r.id == o.target)
                             .map_or_else(|| "a deleted role".into(), |r| r.name.clone()),
-                        false => format!("member {}", o.target),
+                        false => format!("{MEMBER}{}", o.target),
                     })
                     .collect();
             (!who.is_empty()).then(|| {
@@ -848,6 +848,34 @@ async fn backups_late(st: &AppState, guild: i64, config: &Value) -> Result<Vec<V
         }
     }
     Ok(out)
+}
+
+/// How a row names a member: by Discord user ID.
+const MEMBER: &str = "member ";
+
+/// A row's member ids become "a member" (Viewers do not see who; owner decision 2026-11-17).
+pub(crate) fn hide_members(rows: &mut [Value]) {
+    fn hide(v: &mut Value) {
+        match v {
+            Value::String(t) => {
+                let mut out = String::new();
+                let mut rest = t.as_str();
+                while let Some(i) = rest.find(MEMBER) {
+                    let after = &rest[i + MEMBER.len()..];
+                    let n = after.bytes().take_while(u8::is_ascii_digit).count();
+                    out.push_str(&rest[..i]);
+                    out.push_str(if n > 0 { "a member" } else { MEMBER });
+                    rest = &after[n..];
+                }
+                out.push_str(rest);
+                *t = out;
+            }
+            Value::Array(a) => a.iter_mut().for_each(hide),
+            Value::Object(o) => o.values_mut().for_each(hide),
+            _ => {}
+        }
+    }
+    rows.iter_mut().for_each(hide);
 }
 
 #[cfg(test)]

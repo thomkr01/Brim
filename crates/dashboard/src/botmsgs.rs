@@ -319,16 +319,36 @@ async fn may_edit(st: &AppState, s: &Sess, guild: i64, key: &str) -> Result<(), 
         return Err(ApiError::Forbidden("nobody can change this message"));
     }
     if botmsg::BOT_WIDE.contains(&key) {
-        if crate::update::is_bot_owner(st, s).await {
-            return Ok(());
+        if !crate::update::is_bot_owner(st, s).await {
+            return Err(ApiError::Forbidden(
+                "only the bot owner can change this message",
+            ));
         }
-        return Err(ApiError::Forbidden(
-            "only the bot owner can change this message",
-        ));
+        // It reaches members of every server: a fresh 2FA step-up, as a security text.
+        if !s.stepped_up_for(guild) {
+            return Err(ApiError::StepUp);
+        }
+        return Ok(());
     }
     // A security text also needs a fresh 2FA step-up for this server, on every route that changes it.
     api::require(st, s, guild, Level::Admin, is_security(key)).await?;
     Ok(())
+}
+
+/// After a change of a bot-wide text: a DM to the bot owner, so a change from a stolen session
+/// shows at once. A failed DM is only logged: the change is made.
+async fn bot_wide_notice(st: &AppState, s: &Sess, key: &str) {
+    if !botmsg::BOT_WIDE.contains(&key) {
+        return;
+    }
+    let name = botmsg::find(key).map_or(key.to_string(), |d| d.name.clone());
+    let text = format!(
+        "{} (<@{}>) changed the bot message “{name}” on the dashboard. It goes to members of every server. If this was not you, open Secure my account on the dashboard now.",
+        s.username, s.user_id
+    );
+    if let Err(e) = st.discord.dm(&st.db, None, s.user_id, "dm.security", &[("text", &text)]).await {
+        tracing::warn!(?e, key, "bot-wide text notice not sent");
+    }
 }
 
 fn is_security(key: &str) -> bool {
@@ -445,6 +465,7 @@ async fn save(
         change_line(d, "changed", old.as_ref(), Some(&m)),
     )
     .await?;
+    bot_wide_notice(&st, &s, &key).await;
     if key == PANEL {
         ticket_panel_changed(&st, guild).await;
     }
@@ -504,6 +525,7 @@ async fn revert(
         format!("reverted the bot message “{}” to the default", d.name)
     };
     audit(&st, &s, guild, line).await?;
+    bot_wide_notice(&st, &s, &key).await;
     if key == PANEL {
         ticket_panel_changed(&st, guild).await;
     }
@@ -565,6 +587,7 @@ async fn undo(State(st): State<AppState>, s: Sess, Path((guild, key)): Path<(i64
         format!("undid the revert of the bot message “{}”", d.name)
     };
     audit(&st, &s, guild, line).await?;
+    bot_wide_notice(&st, &s, &key).await;
     if key == PANEL {
         ticket_panel_changed(&st, guild).await;
     }
