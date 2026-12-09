@@ -1108,6 +1108,15 @@ async fn report_status(
         },
     )
     .await?;
+    // The bot edits the report log in Discord, as a press there does (one writer of the post).
+    brim_core::jobs::enqueue(
+        &mut *tx,
+        guild,
+        "report_post",
+        json!({"id": id, "by": s.user_id}),
+        chrono::Utc::now().timestamp(),
+    )
+    .await?;
     tx.commit().await?;
     ok()
 }

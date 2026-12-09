@@ -5649,12 +5649,6 @@ fn report_case_replies(out: &mut Vec<Def>) {
                     "You can no longer report messages in this server",
                 ),
                 (
-                    "report.protected",
-                    "member cannot be reported",
-                    &[],
-                    "This member cannot be reported",
-                ),
-                (
                     "report.too_many",
                     "too many reports this hour",
                     &[],

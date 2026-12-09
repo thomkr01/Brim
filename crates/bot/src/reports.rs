@@ -142,8 +142,9 @@ async fn report(
     if banned {
         return no("reply.report.blacklisted").await;
     }
+    // The normal "sent" answer, so a report never tells a member who is whitelisted.
     if app.whitelisted(gid, msg.author.id, "reports").await? {
-        return no("reply.report.protected").await;
+        return Ok(None);
     }
     // Count and insert under one lock, or parallel reports all see room and pass the hourly cap.
     let mut tx = app.pool.begin().await?;
@@ -199,14 +200,34 @@ async fn report(
         .components(&rows(id, jump, true))
         .allowed_mentions(Some(&AllowedMentions::default()))
         .await;
-    if let Err(e) = sent {
-        sqlx::query("DELETE FROM reports WHERE id=$1")
-            .bind(id)
-            .execute(&app.pool)
-            .await?;
-        return Err(e.into());
-    }
+    posted(app, id, sent).await?;
     Ok(None)
+}
+
+/// Keeps where the report log was posted, so a change on the dashboard can edit it; a refused post
+/// removes the report again.
+async fn posted(
+    app: &App,
+    id: i64,
+    sent: Result<twilight_http::Response<Message>, twilight_http::Error>,
+) -> Result<()> {
+    let m = match sent {
+        Ok(r) => r.model().await?,
+        Err(e) => {
+            sqlx::query("DELETE FROM reports WHERE id=$1")
+                .bind(id)
+                .execute(&app.pool)
+                .await?;
+            return Err(e.into());
+        }
+    };
+    sqlx::query("UPDATE reports SET log_channel_id=$2, log_message_id=$3 WHERE id=$1")
+        .bind(id)
+        .bind(m.channel_id.get() as i64)
+        .bind(m.id.get() as i64)
+        .execute(&app.pool)
+        .await?;
+    Ok(())
 }
 
 /// Files a report for a message Discord's AutoMod already blocked, with the same action buttons
@@ -256,14 +277,86 @@ pub async fn file_native(
         .components(&rows(id, jump, false))
         .allowed_mentions(Some(&AllowedMentions::default()))
         .await;
-    if let Err(e) = sent {
-        sqlx::query("DELETE FROM reports WHERE id=$1")
-            .bind(id)
-            .execute(&app.pool)
-            .await?;
-        return Err(e.into());
-    }
+    posted(app, id, sent).await?;
     Ok(true)
+}
+
+/// The job a dismiss or reopen on the dashboard queues: the report log in Discord gets the same
+/// "Action Log" line, colour and buttons as a press there.
+pub const POST_JOB: &str = "report_post";
+
+pub async fn post_job(app: &App, gid: Id<GuildMarker>, payload: &serde_json::Value) -> Result<()> {
+    let id = payload["id"].as_i64().unwrap_or(0);
+    let by = payload["by"].as_i64().unwrap_or(0);
+    let row: Option<(String, Option<i64>, Option<i64>, i64, i64, i64)> = sqlx::query_as(
+        "SELECT status, log_channel_id, log_message_id, channel_id, message_id, reporter_id
+         FROM reports WHERE id=$1 AND guild_id=$2",
+    )
+    .bind(id)
+    .bind(gid.get() as i64)
+    .fetch_optional(&app.pool)
+    .await?;
+    // A report from before the post was kept, or one that is gone: nothing to edit.
+    let Some((status, Some(lc), Some(lm), channel, message, reporter)) = row else {
+        return Ok(());
+    };
+    let (lc, lm) = (Id::<ChannelMarker>::new(lc as u64), Id::new(lm as u64));
+    let msg = match app.http.message(lc, lm).await {
+        Ok(r) => r.model().await?,
+        Err(e) if crate::http_err::gone(&e) => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let Some(mut embed) = msg.embeds.first().cloned() else {
+        return Ok(());
+    };
+    let open = status == "open";
+    let what = if open { "reopened" } else { "dismissed" };
+    let line = format!(
+        "- **Report was {what} by** <@{by}> on the dashboard <t:{}:R>",
+        crate::app::now_secs()
+    );
+    add_line(&mut embed, line, Some(if open { ORANGE } else { HANDLED }));
+    // Discord's AutoMod reports (filed by Brim) have no message to open or delete.
+    let native = reporter == app.me.get() as i64;
+    let components = if !open {
+        vec![]
+    } else if native {
+        rows(
+            id,
+            format!("https://discord.com/channels/{gid}/{channel}"),
+            false,
+        )
+    } else {
+        rows(
+            id,
+            format!("https://discord.com/channels/{gid}/{channel}/{message}"),
+            true,
+        )
+    };
+    let embeds = [embed];
+    app.http
+        .update_message(lc, lm)
+        .embeds(Some(&embeds))
+        .components(Some(&components))
+        .await?;
+    Ok(())
+}
+
+/// Adds `line` to the report's "Action Log" field (a field holds 1024 characters; a very long
+/// history just stops growing) and sets the colour.
+fn add_line(embed: &mut twilight_model::channel::message::Embed, line: String, color: Option<u32>) {
+    match embed.fields.iter_mut().find(|f| f.name == ACTION_LOG) {
+        Some(f) if f.value.len() + line.len() < 1024 => f.value = format!("{}\n{line}", f.value),
+        Some(_) => {}
+        None => embed.fields.push(EmbedField {
+            inline: false,
+            name: ACTION_LOG.into(),
+            value: line,
+        }),
+    }
+    if color.is_some() {
+        embed.color = color;
+    }
 }
 
 /// A stored excerpt as the report log shows it: in a spoiler, or "(no text)".
@@ -882,28 +975,30 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
         }
         // It keeps the report's history in an "Action Log" field and turns the log green.
         if let Some(mut embed) = i.message.as_ref().and_then(|m| m.embeds.first().cloned()) {
-            match embed.fields.iter_mut().find(|f| f.name == ACTION_LOG) {
-                // A field holds 1024 characters; a very long history just stops growing.
-                Some(f) if f.value.len() + line.len() < 1024 => {
-                    f.value = format!("{}\n{line}", f.value)
-                }
-                Some(_) => {}
-                None => embed.fields.push(EmbedField {
-                    inline: false,
-                    name: ACTION_LOG.into(),
-                    value: line,
-                }),
-            }
-            if closes {
-                embed.color = Some(HANDLED);
-            }
+            add_line(&mut embed, line, closes.then_some(HANDLED));
             let embeds = [embed];
             let u = client.update_response(&i.token).embeds(Some(&embeds));
-            if matches!(action, "dismiss" | "delete") {
-                u.components(Some(&[])).await?;
-            } else {
-                u.await?;
-            }
+            match action {
+                "dismiss" => u.components(Some(&[])).await?,
+                // The message is gone: only its Delete button goes; Ban, Kick, Timeout and Warn
+                // stay (owner decision 2026-12-09).
+                "delete" => {
+                    let jump = i
+                        .message
+                        .as_ref()
+                        .and_then(|m| m.components.first())
+                        .and_then(|r| match r {
+                            Component::ActionRow(r) => r.components.iter().find_map(|c| match c {
+                                Component::Button(b) => b.url.clone(),
+                                _ => None,
+                            }),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    u.components(Some(&rows(id, jump, false))).await?
+                }
+                _ => u.await?,
+            };
         }
     }
     tell(app, &i.token, &text).await?;
