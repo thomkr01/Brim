@@ -51,9 +51,21 @@ pub async fn list(pool: &PgPool, guild: i64) -> Result<Vec<Row>> {
 }
 
 /// Deletes a form with its responses and drafts. False: no such form in this server.
-pub async fn delete(pool: &PgPool, guild: i64, id: i64) -> Result<bool> {
+/// Deletes a form. `None` when there is none; else the panels whose button for it was taken off,
+/// so the caller edits their posts (an empty panel goes as a whole).
+pub async fn delete(pool: &PgPool, guild: i64, id: i64) -> Result<Option<Vec<i64>>> {
     // Brim's channel and panel post go with the form: the job gets what to remove.
     let mut tx = pool.begin().await?;
+    // The review posts lose their buttons, which would only answer "out of date" (newest 200).
+    let posts: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT review_channel, review_msg FROM form_responses r JOIN forms f ON f.id = r.form_id
+         WHERE r.form_id = $1 AND f.guild_id = $2 AND r.review_channel IS NOT NULL AND r.review_msg > 0
+         ORDER BY r.id DESC LIMIT 200",
+    )
+    .bind(id)
+    .bind(guild)
+    .fetch_all(&mut *tx)
+    .await?;
     let gone: Option<(Option<i64>, bool, Option<i64>)> = sqlx::query_as(
         "DELETE FROM forms WHERE id = $1 AND guild_id = $2
          RETURNING channel_id, channel_made, channel_panel",
@@ -63,14 +75,29 @@ pub async fn delete(pool: &PgPool, guild: i64, id: i64) -> Result<bool> {
     .fetch_optional(&mut *tx)
     .await?;
     let Some((channel, made, message)) = gone else {
-        return Ok(false);
+        return Ok(None);
     };
     if let Some(channel) = channel {
         let p = serde_json::json!({"gone": {"channel": channel, "message": message, "made": made}});
         crate::jobs::enqueue(&mut *tx, guild, CHANNEL_JOB, p, Utc::now().timestamp()).await?;
     }
+    if !posts.is_empty() {
+        let p = serde_json::json!({ "posts": posts });
+        crate::jobs::enqueue(&mut *tx, guild, POSTS_GONE_JOB, p, Utc::now().timestamp()).await?;
+    }
+    // Its buttons leave every panel, so a panel never offers a form that is gone.
+    let panels: Vec<i64> = sqlx::query_scalar(
+        "UPDATE form_panels SET forms = array_remove(forms, $1),
+                message = coalesce((SELECT jsonb_agg(b) FROM jsonb_array_elements(message) b
+                                    WHERE (b->>'form')::bigint <> $1), '[]'::jsonb)
+         WHERE guild_id = $2 AND $1 = ANY (forms) RETURNING id",
+    )
+    .bind(id)
+    .bind(guild)
+    .fetch_all(&mut *tx)
+    .await?;
     tx.commit().await?;
-    Ok(true)
+    Ok(Some(panels))
 }
 
 /// One response as staff read it. `user_id` is NULL on an anonymous form.

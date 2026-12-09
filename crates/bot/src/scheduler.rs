@@ -218,6 +218,7 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
             send_log(app, gid.get(), LogKind::Server, log).await?;
         }
         "appeal_accept" => crate::appeals::accept_job(app, gid, &job.payload).await?,
+        crate::reports::POST_JOB => crate::reports::post_job(app, gid, &job.payload).await?,
         crate::channel_push::KIND => Box::pin(crate::channel_push::job(app, gid, job)).await?,
         "owner_check" => crate::owner::owner_check_job(app, gid).await?,
         "rescue_expired" => crate::owner::rescue_expired_job(app, gid).await?,
@@ -351,6 +352,7 @@ async fn dispatch_d(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
         brim_core::forms::RESPONSE_JOB => {
             Box::pin(crate::forms::response_job(app, gid, &job.payload)).await?
         }
+        brim_core::forms::POSTS_GONE_JOB => crate::forms::posts_gone_job(app, &job.payload).await?,
         brim_core::forms::DECIDED_JOB => {
             Box::pin(crate::forms::decided_job(app, gid, &job.payload)).await?
         }

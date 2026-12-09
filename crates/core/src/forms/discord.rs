@@ -23,6 +23,8 @@ pub const DECIDED_JOB: &str = "form_decided";
 pub const ROLES_JOB: &str = "form_roles";
 /// Queued by the dashboard's Open ticket button. Payload `{"id": response, "by": user}`.
 pub const TICKET_JOB: &str = "form_ticket";
+/// Takes the buttons off the review posts of a deleted form (payload `posts`: `[channel, message]`).
+pub const POSTS_GONE_JOB: &str = "form_posts_gone";
 
 impl Body {
     /// The questions cut into pop-ups of [`PAGE_PARTS`], in their order. A question is never split.

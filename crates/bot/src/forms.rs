@@ -12,7 +12,7 @@ use brim_core::{
     sections::{AppealField, TicketPanel},
 };
 use brim_logging::{
-    embed::{clip, GREEN, RED},
+    embed::{clip, GREEN, ORANGE, RED},
     Log, LogKind,
 };
 use serde_json::{Map, Value};
@@ -47,7 +47,8 @@ const PAGE: &str = "fm:p:";
 const NEXT: &str = "fm:n:";
 const REASON: &str = "fm:r:";
 const OOPS: &str = "Something went wrong. Try again in a moment.";
-/// A role or ticket job waits this long while panic mode or a lockdown runs, and tries this often.
+/// A role job waits this long at a time while Brim protects the server; after `WAITS` waits
+/// (an hour) staff are told once.
 const WAIT_SECS: i64 = 600;
 const WAITS: u64 = 6;
 
@@ -96,6 +97,18 @@ async fn tell(app: &App, gid: Id<GuildMarker>, text: &str) -> InteractionRespons
     reply_now(
         &t,
         e,
+        vec![],
+        InteractionResponseType::ChannelMessageWithSource,
+    )
+}
+
+/// The private "This button is no longer in use" answer of every old button (the entry
+/// `reply.menu.button_unused`, the same as for saved messages).
+async fn unused(app: &App, gid: Id<GuildMarker>) -> InteractionResponse {
+    let said = crate::reply::say(app, gid, "reply.menu.button_unused", &[]).await;
+    reply_now(
+        &said.text,
+        said.embeds,
         vec![],
         InteractionResponseType::ChannelMessageWithSource,
     )
@@ -452,7 +465,7 @@ async fn route(
         (["t", id], Some(InteractionData::MessageComponent(_))) => {
             open_ticket_button(app, i, who, num(id)).await?
         }
-        _ => Some(tell(app, who.gid, "This button is out of date.").await),
+        _ => Some(unused(app, who.gid).await),
     })
 }
 
@@ -474,7 +487,7 @@ async fn start(
             None => false,
         };
         if !on {
-            return Ok(tell(app, gid, "This panel is out of date.").await);
+            return Ok(unused(app, gid).await);
         }
     }
     let user = who.user.id.get() as i64;
@@ -988,6 +1001,24 @@ async fn edit_post(app: &App, gid: Id<GuildMarker>, r: &Review) -> Result<()> {
     }
 }
 
+/// The `form_posts_gone` job: the review posts of a deleted form lose their buttons. A post that
+/// is gone or that Brim may no longer edit is passed; a run again edits the same posts again.
+pub(crate) async fn posts_gone_job(app: &App, p: &Value) -> Result<()> {
+    let posts: Vec<(i64, i64)> = serde_json::from_value(p["posts"].clone()).unwrap_or_default();
+    for (ch, m) in posts {
+        let (Some(ch), Some(m)) = (Id::new_checked(ch as u64), Id::new_checked(m as u64)) else {
+            continue;
+        };
+        if let Err(e) = app.http.update_message(ch, m).components(Some(&[])).await {
+            let e = anyhow::Error::from(e);
+            if !http_err::gone_any(&e) && !http_err::forbidden_any(&e) {
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The `form_decided` job: the review post shows the decision, and the member gets the DM.
 pub(crate) async fn decided_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()> {
     let Some(id) = p["id"].as_i64() else {
@@ -1042,17 +1073,29 @@ pub(crate) async fn roles_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Res
     if roles.is_empty() {
         return Ok(());
     }
+    // Protection first: the roles wait until Brim no longer protects the server, however long,
+    // and are never dropped. After an hour, staff are told once that they wait.
     if crate::protecting::now(app, gid).await?.is_some() {
-        if tries < WAITS {
-            let p = serde_json::json!({"id": id, "n": tries + 1});
-            jobs::enqueue(
-                &app.pool,
-                gid.get() as i64,
-                ROLES_JOB,
-                p,
-                now_secs() + WAIT_SECS,
-            )
-            .await?;
+        let p = serde_json::json!({"id": id, "n": tries + 1});
+        jobs::enqueue(
+            &app.pool,
+            gid.get() as i64,
+            ROLES_JOB,
+            p,
+            now_secs() + WAIT_SECS,
+        )
+        .await?;
+        if tries + 1 == WAITS {
+            let log = Log::new("Form Roles Waiting", ORANGE)
+                .line("Member", &format!("<@{user}>"))
+                .line("Form", &format!("{} #{}", escape(&r.name), r.number))
+                .line(
+                    "Why",
+                    "Brim protects the server now. It gives the roles when that ends.",
+                );
+            if let Err(e) = send_log(app, gid.get(), LogKind::Role, log).await {
+                tracing::warn!(?e, "logging waiting form roles failed");
+            }
         }
         return Ok(());
     }
@@ -1412,9 +1455,12 @@ mod tests {
         };
         let id = format!("fm:o:{form}");
         let forged = open_button(&t.app, on(Some(501)), id.clone()).await;
-        assert!(text(&forged).contains("out of date"), "another message");
+        assert!(
+            text(&forged).contains("no longer in use"),
+            "another message"
+        );
         let none = open_button(&t.app, on(None), id.clone()).await;
-        assert!(text(&none).contains("out of date"));
+        assert!(text(&none).contains("no longer in use"));
         let first = open_button(&t.app, on(Some(500)), id).await;
         assert_eq!(
             first.kind,

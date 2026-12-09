@@ -181,16 +181,9 @@ async fn make(app: &App, gid: Id<GuildMarker>, f: &store::Form) -> Result<Id<Cha
     };
     let ows = overwrites(gid, app.me.get(), &staff, &only, restricted, &open);
     let name = store::channel_name(&f.name);
-    // The topic marks the channel as this form's own. A retry after a lost answer (or a Fix that
-    // forgot the row) finds it again instead of making a second one.
+    // Brim adopts only the channel id it stored, never a channel found by its topic: anyone with
+    // Manage Channels can write a topic, and Brim later deletes a made channel as its own.
     let marker = format!("Brim form #{}", f.id);
-    let all = app.http.guild_channels(gid).await?.models().await?;
-    if let Some(c) = all
-        .iter()
-        .find(|c| c.kind == ChannelType::GuildText && c.topic.as_deref() == Some(marker.as_str()))
-    {
-        return Ok(c.id);
-    }
     let made = app
         .http
         .create_guild_channel(gid, &name)
@@ -442,7 +435,7 @@ mod tests {
             (Some(610), true, Some(1))
         );
         // Deleting the form removes the channel too.
-        assert!(store::delete(&t.app.pool, g, form).await.unwrap());
+        assert!(store::delete(&t.app.pool, g, form).await.unwrap().is_some());
         for (_, p, _) in t.take(store::CHANNEL_JOB).await {
             if p.get("gone").is_some() {
                 job(&t.app, t.g(0), 1, &p).await.unwrap();
