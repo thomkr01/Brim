@@ -537,7 +537,12 @@ fn kept_loose(
     saved: Option<&brim_antinuke::Image>,
     draft: &brim_core::push::channels::Draft,
 ) -> std::collections::HashSet<u64> {
-    let moved = |id: u64| draft.items.get(&id.to_string()).and_then(|i| i.parent.as_ref());
+    let moved = |id: u64| {
+        draft
+            .items
+            .get(&id.to_string())
+            .and_then(|i| i.parent.as_ref())
+    };
     let from_saved = saved
         .into_iter()
         .flat_map(|img| &img.channels)
