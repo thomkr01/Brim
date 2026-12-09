@@ -20,17 +20,28 @@ pub(crate) const ONBOARDING_WHY: &str =
 
 tokio::task_local! {
     static TOUCHED: Arc<Mutex<Touched>>;
+    static HALT: Arc<std::sync::atomic::AtomicBool>;
 }
+
+/// How long a write inside [`halting`] waits for the flag to clear before it fails.
+const HALT_MAX: Duration = Duration::from_secs(30 * 60);
 
 /// The channels and roles a setup wrote in Discord, noted by every write of [`Discord::send`]
 /// inside [`recording`]. Layout Guard takes them into the saved layout, and Auto Setup knows what
 /// it made.
 #[derive(Default, Debug, Clone)]
 pub struct Touched {
+    /// Channels and roles the setup made or edited as a whole.
     pub channels: std::collections::BTreeSet<u64>,
     pub roles: std::collections::BTreeSet<u64>,
-    /// The server's own settings (`PATCH /guilds/{id}`).
-    pub settings: bool,
+    /// One overwrite (channel, target) the setup set or removed.
+    pub overwrites: std::collections::BTreeSet<(u64, u64)>,
+    /// Channels and roles only moved by a list write: their position (and a channel's category
+    /// when the write named one), nothing else.
+    pub moved_channels: std::collections::BTreeMap<u64, bool>,
+    pub moved_roles: std::collections::BTreeSet<u64>,
+    /// The server's own settings the setup wrote (`PATCH /guilds/{id}`), by Discord's field name.
+    pub settings: std::collections::BTreeSet<String>,
     pub made_channels: Vec<u64>,
     pub made_roles: Vec<u64>,
 }
@@ -39,22 +50,38 @@ impl Touched {
     fn note(&mut self, path: &str, body: Option<&serde_json::Value>) {
         let parts: Vec<&str> = path.split('?').next().unwrap_or(path).split('/').collect();
         let id = |s: &str| s.parse::<u64>().ok();
-        // The ids of a list write (positions of channels or roles).
+        // The entries of a list write (positions of channels or roles).
         let listed = || {
             body.and_then(|b| b.as_array())
                 .into_iter()
                 .flatten()
-                .filter_map(|e| e["id"].as_str().and_then(id).or_else(|| e["id"].as_u64()))
+                .filter_map(|e| {
+                    let i = e["id"].as_str().and_then(id).or_else(|| e["id"].as_u64())?;
+                    Some((i, e.get("parent_id").is_some()))
+                })
                 .collect::<Vec<_>>()
         };
         match parts.as_slice() {
-            ["", "channels", c, rest @ ..] if rest.first() != Some(&"messages") => {
-                self.channels.extend(id(c))
+            ["", "channels", c] => self.channels.extend(id(c)),
+            ["", "channels", c, "permissions", t] => {
+                if let (Some(c), Some(t)) = (id(c), id(t)) {
+                    self.overwrites.insert((c, t));
+                }
             }
-            ["", "guilds", _, "channels"] => self.channels.extend(listed()),
-            ["", "guilds", _, "roles"] => self.roles.extend(listed()),
+            ["", "guilds", _, "channels"] => {
+                for (i, parent) in listed() {
+                    *self.moved_channels.entry(i).or_default() |= parent;
+                }
+            }
+            ["", "guilds", _, "roles"] => {
+                self.moved_roles.extend(listed().into_iter().map(|e| e.0))
+            }
             ["", "guilds", _, "roles", r] => self.roles.extend(id(r)),
-            ["", "guilds", _] => self.settings = true,
+            ["", "guilds", _] => self.settings.extend(
+                body.and_then(|b| b.as_object())
+                    .into_iter()
+                    .flat_map(|o| o.keys().cloned()),
+            ),
             _ => {}
         }
     }
@@ -84,6 +111,14 @@ pub async fn recording<F: std::future::Future>(f: F) -> (F::Output, Touched) {
     let out = TOUCHED.scope(t.clone(), f).await;
     let got = t.lock().unwrap().clone();
     (out, got)
+}
+
+/// Runs `f`; while `halt` is set, each Discord write in it waits (Brim protects the server).
+pub async fn halting<F: std::future::Future>(
+    halt: Arc<std::sync::atomic::AtomicBool>,
+    f: F,
+) -> F::Output {
+    HALT.scope(halt, f).await
 }
 
 /// What the running [`recording`] noted so far; empty outside one.
@@ -632,9 +667,34 @@ impl Discord {
         path: &str,
         body: Option<serde_json::Value>,
     ) -> Result<reqwest::Response> {
-        if method != reqwest::Method::GET {
+        if method == reqwest::Method::GET {
+            return self.send_now(method, path, body).await;
+        }
+        if let Ok(halt) = HALT.try_with(Arc::clone) {
+            let since = Instant::now();
+            while halt.load(SeqCst) {
+                anyhow::ensure!(
+                    since.elapsed() < HALT_MAX,
+                    "Brim was protecting the server for 30 minutes"
+                );
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+        // Only a write Discord took is noted.
+        let noted = TOUCHED.try_with(|_| body.clone()).ok();
+        let r = self.send_now(method, path, body).await?;
+        if let Some(body) = noted.filter(|_| r.status().is_success()) {
             let _ = TOUCHED.try_with(|t| t.lock().unwrap().note(path, body.as_ref()));
         }
+        Ok(r)
+    }
+
+    async fn send_now(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<reqwest::Response> {
         // A 429, or a bucket Discord said is used up, waits the time Discord asks for and tries
         // again, up to 3 times and 15 s in all. A longer wait returns the 429 at once: the page
         // then says to try again, instead of retrying too early and failing after 30 s anyway
@@ -861,13 +921,27 @@ mod tests {
         t.note("/guilds/1/roles", Some(&json!([{"id": "21"}])));
         t.note("/guilds/1/roles/22", None);
         t.note("/guilds/1/members/2/roles/23", None);
-        t.note("/guilds/1", None);
+        t.note("/guilds/1", Some(&json!({"verification_level": 2})));
+        t.note(
+            "/guilds/1/channels",
+            Some(&json!([{"id": "9", "parent_id": null}])),
+        );
         t.made("/guilds/1/channels", &json!({"id": "30"}));
         t.made("/guilds/1/roles", &json!({"id": "31"}));
         t.made("/channels/7/messages", &json!({"id": "32"}));
-        assert_eq!(t.channels.into_iter().collect::<Vec<_>>(), [4, 5, 6, 8, 30]);
-        assert_eq!(t.roles.into_iter().collect::<Vec<_>>(), [21, 22, 31]);
-        assert!(t.settings);
+        // A whole channel only when written as a whole or made; an overwrite or a move alone.
+        assert_eq!(t.channels.into_iter().collect::<Vec<_>>(), [6, 30]);
+        assert_eq!(t.overwrites.into_iter().collect::<Vec<_>>(), [(5, 9)]);
+        assert_eq!(
+            t.moved_channels.into_iter().collect::<Vec<_>>(),
+            [(4, false), (8, false), (9, true)]
+        );
+        assert_eq!(t.moved_roles.into_iter().collect::<Vec<_>>(), [21]);
+        assert_eq!(t.roles.into_iter().collect::<Vec<_>>(), [22, 31]);
+        assert_eq!(
+            t.settings.into_iter().collect::<Vec<_>>(),
+            ["verification_level"]
+        );
         assert_eq!((t.made_channels, t.made_roles), (vec![30], vec![31]));
     }
 

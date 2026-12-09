@@ -1006,7 +1006,7 @@ async fn discord_settings(
     );
     api::log_change(&st, guild, s.user_id, &config, None, text).await;
     let t = crate::discord::Touched {
-        settings: true,
+        settings: keys.iter().cloned().collect(),
         ..Default::default()
     };
     crate::layout::record_own(&st, guild, s.user_id, "Discord server settings", &t).await;
@@ -1512,14 +1512,15 @@ pub(crate) async fn voice_cleanup(st: &AppState, guild: i64, stored: &Value, con
     };
     config["voice"]["creators"] = json!(left);
     config["voice"]["made"] = json!(!category_gone);
-    if let Some(o) = config["voice"].as_object_mut() {
-        o.remove("made_channel");
-    }
+    config["voice"]["made_channel"] = Value::Null;
 }
 
 /// The create channel Brim made in its Voice category (`made_channel`; a config from before that
 /// field: a create channel still named "Join to create" there).
 fn brim_made_voice(v: &Value, category: &str, all: &[Value]) -> Vec<String> {
+    // The key set (also to null after a cleanup) means a config that knows what Brim made; only
+    // an older config without it falls back to the name.
+    let legacy = v.get("made_channel").is_none();
     let made = own(&v["made_channel"]);
     v["creators"]
         .as_array()
@@ -1533,7 +1534,7 @@ fn brim_made_voice(v: &Value, category: &str, all: &[Value]) -> Vec<String> {
                     && c["parent_id"].as_str() == Some(category)
                     && match &made {
                         Some(m) => m == id,
-                        None => c["name"] == VOICE_CREATOR,
+                        None => legacy && c["name"] == VOICE_CREATOR,
                     }
             })
         })
@@ -2453,10 +2454,10 @@ mod tests {
             order_roles(&st, 1, &made, &config, Some("70"), &mine).await,
             None
         );
-        let seen = seen.lock().unwrap();
+        let first = seen.lock().unwrap().clone();
         // 99 above the bot is left alone.
         assert_eq!(
-            seen["0"],
+            first["0"],
             json!([
                 {"id": "50", "position": 1},
                 {"id": "40", "position": 2},
@@ -2466,8 +2467,7 @@ mod tests {
                 {"id": "80", "position": 6}
             ])
         );
-        assert_eq!(seen.len(), 1);
-        drop(seen);
+        assert_eq!(first.len(), 1);
         // The server's own Member role (50) stays where it is: only Brim's roles move up.
         let mine = ["60", "61", "80"].map(String::from).into();
         assert_eq!(

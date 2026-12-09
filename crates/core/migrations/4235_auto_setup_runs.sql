@@ -4,6 +4,8 @@
 -- so a later run changes only what Brim made.
 CREATE TABLE auto_setup_runs (
     guild_id BIGINT PRIMARY KEY,
+    -- The run that holds the row: a run whose id is gone lost the row and writes nothing more.
+    run BIGINT NOT NULL DEFAULT 0,
     -- running, waiting (Brim protects the server), done, stopped, failed
     state TEXT NOT NULL,
     step INT NOT NULL DEFAULT 0,

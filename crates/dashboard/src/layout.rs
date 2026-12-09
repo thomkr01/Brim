@@ -490,7 +490,13 @@ pub(crate) async fn record_own(
     note: &str,
     t: &crate::discord::Touched,
 ) {
-    if t.channels.is_empty() && t.roles.is_empty() && !t.settings {
+    if t.channels.is_empty()
+        && t.roles.is_empty()
+        && t.overwrites.is_empty()
+        && t.moved_channels.is_empty()
+        && t.moved_roles.is_empty()
+        && t.settings.is_empty()
+    {
         return;
     }
     if let Err(e) = try_record_own(st, guild, user, note, t).await {
@@ -508,7 +514,10 @@ async fn try_record_own(
     let Some((version, sqlx::types::Json(saved), ..)) = newest(&st.db, guild).await? else {
         return Ok(());
     };
-    if brim_core::push::run::pushing(&st.db, guild).await? {
+    // A push or a protection (raid, panic, backup load) changes the server at the same time.
+    if brim_core::push::run::pushing(&st.db, guild).await?
+        || brim_core::protect::why(&st.db, guild).await?.is_some()
+    {
         return Ok(());
     }
     let (_, config) = store::current(&st.db, guild).await?;
@@ -523,6 +532,11 @@ async fn try_record_own(
     let image = take_in(&saved, &live, t);
     if image == saved {
         return Ok(());
+    }
+    if let (Some(was), Some(now)) = (&saved.settings, &image.settings) {
+        if brim_core::push::roles::weaker(was, now).is_some() {
+            return Ok(());
+        }
     }
     let (after, before) = (
         safety_with(&l, image.settings.as_ref()),
@@ -550,7 +564,11 @@ async fn try_record_own(
         &saved.channels,
     )
     .await?;
-    if new.iter().any(|c| !old.iter().any(|o| o.id == c.id)) {
+    // Each problem by its check and what it names: a second dangerous role is a new problem too.
+    if new
+        .iter()
+        .any(|c| !old.iter().any(|o| o.id == c.id && o.detail == c.detail))
+    {
         tracing::info!(
             guild,
             "layout: {note} not taken in, it has a serious problem"
@@ -561,10 +579,34 @@ async fn try_record_own(
     Ok(())
 }
 
-/// `saved` with the live state of every channel and role in `t` (gone ones removed), and the live
-/// server settings when `t` changed them.
+/// `saved` with exactly what `t` wrote taken from live: whole channels and roles it made or wrote
+/// (gone ones removed), single overwrites, the place of what it only moved, and the server
+/// settings it set. A change made by hand on the same channel or role in anything else stays out.
 fn take_in(saved: &Image, live: &Image, t: &crate::discord::Touched) -> Image {
     let mut out = saved.clone();
+    for c in out.channels.iter_mut() {
+        let Some(l) = live.channels.iter().find(|l| l.id == c.id) else {
+            continue;
+        };
+        if let Some(&parent) = t.moved_channels.get(&c.id) {
+            c.position = l.position;
+            if parent {
+                c.parent = l.parent;
+            }
+        }
+        for &(_, target) in t.overwrites.iter().filter(|(ch, _)| *ch == c.id) {
+            c.overwrites.retain(|o| o.target != target);
+            c.overwrites
+                .extend(l.overwrites.iter().filter(|o| o.target == target).cloned());
+        }
+    }
+    for r in out.roles.iter_mut() {
+        if let Some(l) = live.roles.iter().find(|l| l.id == r.id) {
+            if t.moved_roles.contains(&r.id) {
+                r.position = l.position;
+            }
+        }
+    }
     out.channels.retain(|c| !t.channels.contains(&c.id));
     out.channels.extend(
         live.channels
@@ -579,8 +621,15 @@ fn take_in(saved: &Image, live: &Image, t: &crate::discord::Touched) -> Image {
             .filter(|r| t.roles.contains(&r.id))
             .cloned(),
     );
-    if t.settings {
-        out.settings = live.settings.clone();
+    if let (Some(s), Some(l)) = (out.settings.as_mut(), live.settings.as_ref()) {
+        for k in &t.settings {
+            match k.as_str() {
+                "verification_level" => s.verification = l.verification,
+                "explicit_content_filter" => s.content_filter = l.content_filter,
+                "default_message_notifications" => s.notifications = l.notifications,
+                _ => {}
+            }
+        }
     }
     out
 }
@@ -725,6 +774,21 @@ mod tests {
         let mut gone = saved.clone();
         gone.channels.remove(0);
         assert_eq!(take_in(&saved, &gone, &t).channels, gone.channels);
+        // A move takes only the place, and one overwrite only that overwrite: a rename made by
+        // hand on the same channel and a role's new permissions stay a difference.
+        let mut live = saved.clone();
+        live.channels[0].position += 5;
+        live.channels[0].name = "renamed-by-hand".into();
+        live.roles[0].position += 1;
+        live.roles[0].permissions = 8;
+        let mut t = crate::discord::Touched::default();
+        t.moved_channels.insert(live.channels[0].id, false);
+        t.moved_roles.insert(live.roles[0].id);
+        let image = take_in(&saved, &live, &t);
+        assert_eq!(image.channels[0].position, live.channels[0].position);
+        assert_eq!(image.channels[0].name, saved.channels[0].name);
+        assert_eq!(image.roles[0].position, live.roles[0].position);
+        assert_eq!(image.roles[0].permissions, saved.roles[0].permissions);
     }
 
     fn role(id: u64, name: &str, position: i64) -> RoleImg {

@@ -136,10 +136,11 @@ async fn start(
         }
     }
     // The one lock: a second press or tab starts no second run.
+    let run: i64 = rand::random();
     let claimed: Option<i64> = sqlx::query_scalar(
-        "INSERT INTO auto_setup_runs (guild_id, state, step, steps, note, stop, started_by, updated_at)
-         VALUES ($1, 'running', 0, '[]', NULL, false, $2, now())
-         ON CONFLICT (guild_id) DO UPDATE SET state = 'running', step = 0, steps = '[]', note = NULL,
+        "INSERT INTO auto_setup_runs (guild_id, run, state, step, steps, note, stop, started_by, updated_at)
+         VALUES ($1, $4, 'running', 0, '[]', NULL, false, $2, now())
+         ON CONFLICT (guild_id) DO UPDATE SET run = $4, state = 'running', step = 0, steps = '[]', note = NULL,
              stop = false, started_by = $2, updated_at = now()
          WHERE auto_setup_runs.state NOT IN ('running', 'waiting')
             OR auto_setup_runs.updated_at < now() - $3::interval
@@ -148,6 +149,7 @@ async fn start(
     .bind(guild)
     .bind(s.user_id)
     .bind(STALE)
+    .bind(run)
     .fetch_optional(&st.db)
     .await?;
     if claimed.is_none() {
@@ -159,14 +161,52 @@ async fn start(
             st: &st,
             s: &s,
             guild,
+            run,
             step: 0,
             notes: vec![],
             held: None,
         };
-        let (out, touched) = crate::discord::recording(r.go(b)).await;
+        // Protection first also inside a step: every Discord write waits while the flag is set.
+        let halt = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let beat = tokio::spawn(heartbeat(st.clone(), guild, run, halt.clone()));
+        let (out, touched) =
+            crate::discord::recording(crate::discord::halting(halt, r.go(b))).await;
+        beat.abort();
         r.end(out, &touched).await;
     });
     Ok(Json(json!({"started": true})))
+}
+
+/// While a run goes on: keeps its row fresh (a long step is not taken for a cut-off run) and sets
+/// `halt` while Brim protects the server, so the step's next Discord write waits.
+async fn heartbeat(
+    st: AppState,
+    guild: i64,
+    run: i64,
+    halt: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    let mut tick = 0u32;
+    loop {
+        let why = brim_core::protect::why(&st.db, guild).await.ok().flatten();
+        let was = halt.swap(why.is_some(), std::sync::atomic::Ordering::SeqCst);
+        if tick.is_multiple_of(20) || was != why.is_some() {
+            let note = why.map(brim_core::protect::refusal);
+            let _ = sqlx::query(
+                "UPDATE auto_setup_runs SET updated_at = now(),
+                     state = CASE WHEN $3 THEN 'waiting' ELSE 'running' END,
+                     note = CASE WHEN $3 THEN $4 ELSE NULL END
+                 WHERE guild_id = $1 AND run = $2 AND state IN ('running', 'waiting')",
+            )
+            .bind(guild)
+            .bind(run)
+            .bind(note.is_some())
+            .bind(note)
+            .execute(&st.db)
+            .await;
+        }
+        tick = tick.wrapping_add(1);
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
 }
 
 enum Next {
@@ -178,6 +218,8 @@ struct Run<'a> {
     st: &'a AppState,
     s: &'a Sess,
     guild: i64,
+    /// This run's id in its row.
+    run: i64,
     /// The step now running.
     step: usize,
     /// (step, what needs the owner) of the steps done.
@@ -193,12 +235,15 @@ impl Run<'_> {
         self.step = i;
         let since = std::time::Instant::now();
         loop {
-            let stop: bool =
-                sqlx::query_scalar("SELECT stop FROM auto_setup_runs WHERE guild_id = $1")
-                    .bind(self.guild)
-                    .fetch_one(&self.st.db)
-                    .await?;
-            if stop {
+            let stop: Option<bool> = sqlx::query_scalar(
+                "SELECT stop FROM auto_setup_runs WHERE guild_id = $1 AND run = $2",
+            )
+            .bind(self.guild)
+            .bind(self.run)
+            .fetch_optional(&self.st.db)
+            .await?;
+            // No row of its own: a newer run took it, so this one ends here.
+            if stop != Some(false) {
                 return Ok(Next::Stop);
             }
             let why = brim_core::protect::why(&self.st.db, self.guild).await?;
@@ -208,13 +253,14 @@ impl Run<'_> {
             };
             sqlx::query(
                 "UPDATE auto_setup_runs SET state = $2, step = $3, steps = $4, note = $5, updated_at = now()
-                 WHERE guild_id = $1",
+                 WHERE guild_id = $1 AND run = $6",
             )
             .bind(self.guild)
             .bind(state)
             .bind(i as i32)
             .bind(self.results(None))
             .bind(&note)
+            .bind(self.run)
             .execute(&self.st.db)
             .await?;
             if why.is_none() {
@@ -278,7 +324,13 @@ impl Run<'_> {
         // Every step after this one saves what it set, also when Stop is pressed.
         let mut moves = vec![];
         let held = crate::channels::hold_shared(st, guild).await?;
-        let staff_ids = sections::staff_ids(st, guild, &staff).await?;
+        let staff_ids = match sections::staff_ids(st, guild, &staff).await {
+            Ok(ids) => ids,
+            Err(e) => {
+                crate::channels::release_pushes(held).await;
+                return Err(e);
+            }
+        };
         let stopped = self
             .channels(&b, &mut config, &staff, &staff_ids, &mut moves)
             .await;
@@ -502,7 +554,7 @@ impl Run<'_> {
                  made = jsonb_build_object(
                    'roles', (SELECT coalesce(jsonb_agg(DISTINCT x), '[]') FROM jsonb_array_elements(coalesce(made->'roles', '[]') || $5) x),
                    'channels', (SELECT coalesce(jsonb_agg(DISTINCT x), '[]') FROM jsonb_array_elements(coalesce(made->'channels', '[]') || $6) x))
-             WHERE guild_id = $1",
+             WHERE guild_id = $1 AND run = $7",
         )
         .bind(self.guild)
         .bind(state)
@@ -510,6 +562,7 @@ impl Run<'_> {
         .bind(note)
         .bind(json!(ids(&t.made_roles)))
         .bind(json!(ids(&t.made_channels)))
+        .bind(self.run)
         .execute(&self.st.db)
         .await;
         if let Err(e) = r {
@@ -582,7 +635,7 @@ mod tests {
         .unwrap();
         let r = start(State(st.clone()), s.clone(), Path(g), body(Some(false))).await;
         assert!(matches!(r, Err(ApiError::Busy(_))));
-        stop(State(st.clone()), s.clone(), Path(g)).await.unwrap();
+        let _ = stop(State(st.clone()), s.clone(), Path(g)).await.unwrap();
         let r = state(State(st.clone()), s.clone(), Path(g)).await.unwrap();
         assert_eq!(
             (r.0["state"].clone(), r.0["stopping"].clone()),
