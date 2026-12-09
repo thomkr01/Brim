@@ -1144,10 +1144,17 @@ fs.mkdirSync(out, { recursive: true });
   const lines = page.locator('.chk ul.lines li');
   const before = await lines.count();
   if (before > 0) {
+    // More than 5 lines fold, closed by default; the list stays open after a Keep.
+    const fold = page.locator('.chk details.lines').first();
+    if (await fold.count()) {
+      if (await lines.first().isVisible()) failed.push('overview: a long setup list is open by default');
+      await fold.locator('summary').click();
+    }
     await lines.first().locator('button:text-is("Keep")').click({ timeout: 3000 }).catch(() => failed.push('overview: a setup line has no Keep button'));
     await page.locator('.card.ask button:text-is("Keep")').click({ timeout: 3000 }).catch(() => {});
     await page.waitForFunction((n) => document.querySelectorAll('.chk ul.lines li').length < n, before, { timeout: 8000 }).catch(() => failed.push('overview: Keep did not take the setup line away'));
     if (psql(`select count(*) from overview_kept where guild_id = ${gid}`) === '0') failed.push('overview: the kept line is not in the database');
+    if ((await fold.count()) && !(await lines.first().isVisible())) failed.push('overview: the setup list shut after a Keep');
     psql(`delete from overview_kept where guild_id = ${gid}`);
   }
   // Leaving a page while its requests run (or fail, as while the dashboard restarts) must not read disposed signals.

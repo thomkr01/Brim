@@ -191,8 +191,10 @@ fn draw_now(e: &web_sys::Element) {
     }
     let (a, f) = match window().get_selection().ok().flatten() {
         Some(sel) => (
-            sel.anchor_node().and_then(|n| pos_at(e, &n, sel.anchor_offset())),
-            sel.focus_node().and_then(|n| pos_at(e, &n, sel.focus_offset())),
+            sel.anchor_node()
+                .and_then(|n| pos_at(e, &n, sel.anchor_offset())),
+            sel.focus_node()
+                .and_then(|n| pos_at(e, &n, sel.focus_offset())),
         ),
         None => (None, None),
     };
@@ -250,8 +252,10 @@ fn wrap_sel(o: &str, c: &str) {
         return;
     }
     let (Some(a), Some(f)) = (
-        sel.anchor_node().and_then(|n| pos_at(&root, &n, sel.anchor_offset())),
-        sel.focus_node().and_then(|n| pos_at(&root, &n, sel.focus_offset())),
+        sel.anchor_node()
+            .and_then(|n| pos_at(&root, &n, sel.anchor_offset())),
+        sel.focus_node()
+            .and_then(|n| pos_at(&root, &n, sel.focus_offset())),
     ) else {
         return;
     };
@@ -271,12 +275,38 @@ fn wrap_sel(o: &str, c: &str) {
     let (before, inner, after) = (text(0..s), text(s..e), text(e..chars.len()));
     let n = e - s;
     // `*` inside `**bold**` is not an italic mark: only a run of one or three stars is one.
-    let stars = |t: &str, back: bool| if back { t.chars().rev().take_while(|&c| c == '*').count() } else { t.chars().take_while(|&c| c == '*').count() };
-    let single = o != "*" || matches!((stars(&before, true), stars(&after, false)), (1, 1) | (3, 3));
+    let stars = |t: &str, back: bool| {
+        if back {
+            t.chars().rev().take_while(|&c| c == '*').count()
+        } else {
+            t.chars().take_while(|&c| c == '*').count()
+        }
+    };
+    let single = o != "*"
+        || matches!(
+            (stars(&before, true), stars(&after, false)),
+            (1, 1) | (3, 3)
+        );
     let (new, from, len) = if single && before.ends_with(o) && after.starts_with(c) {
-        (format!("{}{inner}{}", &before[..before.len() - o.len()], &after[c.len()..]), s - ol, n)
-    } else if (o != "*" || matches!(stars(&inner, false), 1 | 3)) && inner.starts_with(o) && inner.ends_with(c) && n > ol + cl {
-        (format!("{before}{}{after}", &inner[o.len()..inner.len() - c.len()]), s, n - ol - cl)
+        (
+            format!(
+                "{}{inner}{}",
+                &before[..before.len() - o.len()],
+                &after[c.len()..]
+            ),
+            s - ol,
+            n,
+        )
+    } else if (o != "*" || matches!(stars(&inner, false), 1 | 3))
+        && inner.starts_with(o)
+        && inner.ends_with(c)
+        && n > ol + cl
+    {
+        (
+            format!("{before}{}{after}", &inner[o.len()..inner.len() - c.len()]),
+            s,
+            n - ol - cl,
+        )
     } else {
         (format!("{before}{o}{inner}{c}{after}"), s + ol, n)
     };
@@ -362,7 +392,10 @@ fn bare_links(s: &str) -> String {
     while let Some(i) = rest.find("[](http") {
         out += &rest[..i];
         let t = &rest[i + 3..];
-        match t.find(')').filter(|&n| https(&t[..n]) && !t[..n].contains(char::is_whitespace)) {
+        match t
+            .find(')')
+            .filter(|&n| https(&t[..n]) && !t[..n].contains(char::is_whitespace))
+        {
             Some(n) => {
                 out += &t[..n];
                 rest = &t[n + 1..];
@@ -390,9 +423,19 @@ fn caret_by_picture(e: &ev::MouseEvent) {
     else {
         return;
     };
-    let after = f64::from(e.client_x()) > pic.get_bounding_client_rect().x() + pic.get_bounding_client_rect().width() / 2.0;
-    if let (Ok(r), Some(sel)) = (document().create_range(), window().get_selection().ok().flatten()) {
-        if if after { r.set_start_after(&pic) } else { r.set_start_before(&pic) }.is_ok() {
+    let after = f64::from(e.client_x())
+        > pic.get_bounding_client_rect().x() + pic.get_bounding_client_rect().width() / 2.0;
+    if let (Ok(r), Some(sel)) = (
+        document().create_range(),
+        window().get_selection().ok().flatten(),
+    ) {
+        if if after {
+            r.set_start_after(&pic)
+        } else {
+            r.set_start_before(&pic)
+        }
+        .is_ok()
+        {
             r.collapse_with_to_start(true);
             let _ = sel.remove_all_ranges();
             let _ = sel.add_range(&r);
@@ -514,8 +557,14 @@ fn pos_at(root: &web_sys::Element, at: &web_sys::Node, off: u32) -> Option<usize
     let mut n = at.clone();
     let mut acc = if n.node_type() == web_sys::Node::TEXT_NODE {
         // The offset counts UTF-16 units; the box's text counts characters.
-        let t: Vec<u16> = n.text_content().unwrap_or_default().encode_utf16().collect();
-        String::from_utf16_lossy(&t[..(off as usize).min(t.len())]).chars().count()
+        let t: Vec<u16> = n
+            .text_content()
+            .unwrap_or_default()
+            .encode_utf16()
+            .collect();
+        String::from_utf16_lossy(&t[..(off as usize).min(t.len())])
+            .chars()
+            .count()
     } else {
         let (mut sum, mut c) = (0, n.first_child());
         for _ in 0..off {
@@ -556,9 +605,10 @@ fn place(root: &web_sys::Element, mut rem: usize) -> (web_sys::Node, u32) {
                     return Some((k, cut.encode_utf16().count() as u32));
                 }
                 *rem -= n;
-            } else if k.dyn_ref::<web_sys::Element>().is_some_and(|e| {
-                e.has_attribute("data-tok") || e.tag_name() == "BR"
-            }) {
+            } else if k
+                .dyn_ref::<web_sys::Element>()
+                .is_some_and(|e| e.has_attribute("data-tok") || e.tag_name() == "BR")
+            {
                 let n = units(&k);
                 if *rem < n {
                     return Some((node.clone(), i));
@@ -587,7 +637,10 @@ fn set_caret(root: &web_sys::Element, rem: usize) {
 /// Selects from `a` to `b` characters into the box's text.
 fn set_range(root: &web_sys::Element, a: usize, b: usize) {
     let ((n, o), (m, q)) = (place(root, a), place(root, b));
-    if let (Ok(r), Some(sel)) = (document().create_range(), window().get_selection().ok().flatten()) {
+    if let (Ok(r), Some(sel)) = (
+        document().create_range(),
+        window().get_selection().ok().flatten(),
+    ) {
         let _ = r.set_start(&n, o);
         let _ = r.set_end(&m, q);
         let _ = sel.remove_all_ranges();
@@ -611,9 +664,15 @@ fn off_mark(n: web_sys::Node, o: u32) -> (web_sys::Node, u32) {
         .parent_element()
         .filter(|m| n.node_type() == web_sys::Node::TEXT_NODE && m.class_list().contains("mk"));
     let Some(mk) = mark else { return (n, o) };
-    let len = n.text_content().map_or(0, |t| t.encode_utf16().count() as u32);
-    let (mk, Some(wrap)) = (mk.clone(), mk.parent_node()) else { return (n, o) };
-    let Some(up) = wrap.parent_node() else { return (n, o) };
+    let len = n
+        .text_content()
+        .map_or(0, |t| t.encode_utf16().count() as u32);
+    let (mk, Some(wrap)) = (mk.clone(), mk.parent_node()) else {
+        return (n, o);
+    };
+    let Some(up) = wrap.parent_node() else {
+        return (n, o);
+    };
     if o == len {
         if mk.next_sibling().is_none() {
             return (up, index(&wrap) + 1);
@@ -629,7 +688,9 @@ fn off_mark(n: web_sys::Node, o: u32) -> (web_sys::Node, u32) {
         }
         return match mk.previous_sibling() {
             Some(t) if t.node_type() == web_sys::Node::TEXT_NODE => {
-                let l = t.text_content().map_or(0, |x| x.encode_utf16().count() as u32);
+                let l = t
+                    .text_content()
+                    .map_or(0, |x| x.encode_utf16().count() as u32);
                 (t, l)
             }
             _ => (wrap, index(&mk)),
@@ -730,7 +791,11 @@ fn Ed(
             .clipboard_data()
             .and_then(|d| d.get_data("text/plain").ok())
             .unwrap_or_default();
-        if let (true, true, Some(root)) = (md, https(t.trim()) && !t.trim().contains(char::is_whitespace), el.get_untracked()) {
+        if let (true, true, Some(root)) = (
+            md,
+            https(t.trim()) && !t.trim().contains(char::is_whitespace),
+            el.get_untracked(),
+        ) {
             let shown = window()
                 .get_selection()
                 .ok()
@@ -738,7 +803,9 @@ fn Ed(
                 .and_then(|s| s.get_range_at(0).ok())
                 .map(|r| selected_text(&r))
                 .unwrap_or_default();
-            let at = caret_pos(&root).unwrap_or(0).min(serialize(&root).chars().count());
+            let at = caret_pos(&root)
+                .unwrap_or(0)
+                .min(serialize(&root).chars().count());
             exec("insertText", &format!("[{shown}]({})", t.trim()));
             if shown.is_empty() {
                 request_animation_frame(move || set_caret(&root, at + 1));
@@ -810,15 +877,47 @@ fn open_link(url: String) {
 #[component]
 fn ChainSteps(cur: RwSignal<Value>, at: String, parts: Parts) -> impl IntoView {
     let at = StoredValue::new(at);
-    let steps = move || cur.with(|c| c.pointer(&at.get_value()).and_then(Value::as_array).cloned().unwrap_or_default());
-    let edit = move |f: &dyn Fn(&mut Vec<Value>)| cur.update(|c| if let Some(a) = c.pointer_mut(&at.get_value()).and_then(Value::as_array_mut) { f(a) });
+    let steps = move || {
+        cur.with(|c| {
+            c.pointer(&at.get_value())
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        })
+    };
+    let edit = move |f: &dyn Fn(&mut Vec<Value>)| {
+        cur.update(|c| {
+            if let Some(a) = c.pointer_mut(&at.get_value()).and_then(Value::as_array_mut) {
+                f(a)
+            }
+        })
+    };
     let count = Memo::new(move |_| steps().len());
     let reorder = move |(from, to): (usize, usize)| {
-        edit(&|a| if from != to && from < a.len() && to < a.len() { let o = a.remove(from); a.insert(to, o); })
+        edit(&|a| {
+            if from != to && from < a.len() && to < a.len() {
+                let o = a.remove(from);
+                a.insert(to, o);
+            }
+        })
     };
-    let sorter = Sorter::new(Callback::new(move |l: crate::sortplan::Landing| reorder(l.pair())));
-    let action = move |i: usize| steps().get(i).map(|x| get_str(x, "/action")).unwrap_or_default();
-    let choices = move || parts.ready.get().into_iter().filter(|(k, _)| k == "answer" || k.starts_with("info:") || k.starts_with("giveaway")).collect::<Vec<_>>();
+    let sorter = Sorter::new(Callback::new(move |l: crate::sortplan::Landing| {
+        reorder(l.pair())
+    }));
+    let action = move |i: usize| {
+        steps()
+            .get(i)
+            .map(|x| get_str(x, "/action"))
+            .unwrap_or_default()
+    };
+    let choices = move || {
+        parts
+            .ready
+            .get()
+            .into_iter()
+            .filter(|(k, _)| k == "answer" || k.starts_with("info:") || k.starts_with("giveaway"))
+            .collect::<Vec<_>>()
+    };
     view! {
         <div class="opts">
             {move || (0..count.get()).map(|i| view! {
@@ -976,7 +1075,12 @@ fn preview_menu(e: ev::MouseEvent, answer: RwSignal<Option<(usize, usize)>>) {
     // An answer button: its answer is the place after the 5 menu options a row can hold (100+).
     if let Some((r, b)) = near("[data-ans]")
         .and_then(|a| a.get_attribute("data-ans"))
-        .and_then(|v| Some((v.split_once(':')?.0.parse().ok()?, v.split_once(':')?.1.parse::<usize>().ok()?)))
+        .and_then(|v| {
+            Some((
+                v.split_once(':')?.0.parse().ok()?,
+                v.split_once(':')?.1.parse::<usize>().ok()?,
+            ))
+        })
     {
         answer.set(Some((r, ANSWER_BUTTON + b)));
     } else if let Some(o) = near("[data-opt]") {
@@ -1002,7 +1106,9 @@ fn preview_menu(e: ev::MouseEvent, answer: RwSignal<Option<(usize, usize)>>) {
 /// Whether the answer button at (row, button) says something: typed text or an embed, or a saved message.
 fn has_answer(c: &Value, r: usize, b: usize) -> bool {
     let b = &c["body"]["components"][r]["components"][b];
-    let text = b["answer"]["content"].as_str().is_some_and(|t| !t.trim().is_empty());
+    let text = b["answer"]["content"]
+        .as_str()
+        .is_some_and(|t| !t.trim().is_empty());
     text || b["answer"]["embeds"][0].is_object() || b["answer_from"].is_number()
 }
 
@@ -1014,7 +1120,9 @@ fn shown_answer(c: &Value, r: usize, b: usize) -> Option<Value> {
         return None;
     }
     if b["answer_from"].is_number() {
-        return Some(json!({"content": "The answer is a copy of a saved message, made when this message is sent."}));
+        return Some(
+            json!({"content": "The answer is a copy of a saved message, made when this message is sent."}),
+        );
     }
     Some(b["answer"].clone())
 }
@@ -1309,7 +1417,10 @@ fn pop_body(
             let embedded = move || cur.with(|c| c.pointer(&at("answer/embeds/0")).is_some());
             let set = move |f: &dyn Fn(&mut serde_json::Map<String, Value>)| {
                 cur.update(|c| {
-                    if let Some(o) = c.pointer_mut(&at("")[..at("").len() - 1]).and_then(Value::as_object_mut) {
+                    if let Some(o) = c
+                        .pointer_mut(&at("")[..at("").len() - 1])
+                        .and_then(Value::as_object_mut)
+                    {
                         f(o)
                     }
                 })
@@ -2155,7 +2266,15 @@ pub fn Embeds(
         list.extend(ready_buttons(&c["config"]));
         // Show info: the kinds the server has not turned off in Advanced.
         let on = c["config"]["misc"]["info_kinds"].as_array().cloned();
-        for (k, n) in [("about", "About Brim"), ("server", "Server info"), ("me", "My info"), ("numbers", "Protection numbers"), ("banner", "Protection banner"), ("commands", "Commands I can use"), ("ping", "Bot ping and uptime")] {
+        for (k, n) in [
+            ("about", "About Brim"),
+            ("server", "Server info"),
+            ("me", "My info"),
+            ("numbers", "Protection numbers"),
+            ("banner", "Protection banner"),
+            ("commands", "Commands I can use"),
+            ("ping", "Bot ping and uptime"),
+        ] {
             if on.as_ref().is_none_or(|l| l.iter().any(|x| x == n)) {
                 list.push((format!("info:{k}"), format!("Show info: {n}")));
             }
@@ -2193,9 +2312,12 @@ pub fn Embeds(
         }
         parts.ready.set(list);
         parts.known.set(true);
-        parts
-            .saved
-            .set(names("messages").into_iter().map(|(i, n)| (i.to_string(), n)).collect());
+        parts.saved.set(
+            names("messages")
+                .into_iter()
+                .map(|(i, n)| (i.to_string(), n))
+                .collect(),
+        );
     });
     let load_chans = move || {
         spawn_local(async move {
@@ -2890,7 +3012,10 @@ mod tests {
         let a = "<span id=\"temoji12-a\">x</span> say &quot;hi&quot; <use href=\"#temoji12-a\"/>";
         let b = "<span id=\"temoji13-a\">x</span> say \"hi\" <use href=\"#temoji13-a\"/>";
         assert!(same_html(a, b));
-        assert!(!same_html(a, "<span id=\"temoji13-b\">x</span> say \"hi\" <use href=\"#temoji13-a\"/>"));
+        assert!(!same_html(
+            a,
+            "<span id=\"temoji13-b\">x</span> say \"hi\" <use href=\"#temoji13-a\"/>"
+        ));
     }
 
     #[test]

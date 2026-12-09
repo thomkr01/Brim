@@ -448,7 +448,10 @@ main > p:has(> .working:only-child) { display:grid; place-items:center; min-heig
 .note.chk ol.manual { margin:8px 0 0; padding-left:var(--space-20); font-size:var(--fs-caption); }
 .note.chk ol.manual li { margin:4px 0; }
 /* The setup lines run the full row width, so each Keep is in line with the row's buttons; the text wraps beside it, also on a phone. */
-.note.chk:has(> ul.lines) { flex-wrap:wrap; align-items:flex-start; }
+.note.chk:has(> ul.lines), .note.chk:has(> details.lines) { flex-wrap:wrap; align-items:flex-start; }
+/* A long list folds (more than 5 lines): the existing "more" fold, closed by default. */
+.note.chk > details.lines { flex-basis:100%; margin:0; } .note.chk details.lines summary { font-size:var(--fs-caption); }
+.note.chk details.lines > ul.lines, .note.chk details.lines > ol.manual { margin-top:var(--space-8); }
 .note.chk ul.lines { flex-basis:100%; list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:var(--space-4); font-size:var(--fs-caption); color:var(--muted); }
 .note.chk ul.lines li { display:flex; align-items:center; justify-content:space-between; gap:var(--space-8); }
 .note.chk ul.lines li > button { flex:none; background:none; color:var(--fg); border-color:var(--line); padding:var(--space-4) var(--space-8); }

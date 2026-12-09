@@ -169,7 +169,8 @@ pub fn brim_emoji_at(s: &str) -> Option<(&str, usize)> {
     let r = s.strip_prefix("{e:")?;
     let end = r.find('}')?;
     let name = &r[..end];
-    (!name.is_empty() && name.len() <= 32 && crate::icons::tag_html(name).is_some()).then_some((name, end + 4))
+    (!name.is_empty() && name.len() <= 32 && crate::icons::tag_html(name).is_some())
+        .then_some((name, end + 4))
 }
 
 /// A `<t:unix:style>` or `<t:+seconds:style>` at the start of `s`: (seconds, counted from sending,
@@ -296,7 +297,9 @@ fn split(s: &str) -> Vec<(&str, bool)> {
     while let Some(c) = s[i..].chars().next() {
         let t = &s[i..];
         let len = match c {
-            '{' => var_at(t).map(|x| x.2).or_else(|| brim_emoji_at(t).map(|x| x.1)),
+            '{' => var_at(t)
+                .map(|x| x.2)
+                .or_else(|| brim_emoji_at(t).map(|x| x.1)),
             '<' => time_at(t).map(|x| x.3).or_else(|| emoji_at(t).map(|x| x.3)),
             _ => None,
         };
@@ -503,13 +506,20 @@ fn insert(html: &str, brace: bool) {
 /// A browser may leave the caret before a chip that was just put in at the end of the text: the
 /// next thing typed would land before it. The caret goes after the chip.
 fn after_chip() {
-    let Some(sel) = window().get_selection().ok().flatten() else { return };
+    let Some(sel) = window().get_selection().ok().flatten() else {
+        return;
+    };
     let Some(at) = sel.anchor_node() else { return };
-    let len = at.text_content().map_or(0, |t| t.encode_utf16().count() as u32);
+    let len = at
+        .text_content()
+        .map_or(0, |t| t.encode_utf16().count() as u32);
     if at.node_type() != web_sys::Node::TEXT_NODE || sel.anchor_offset() != len {
         return;
     }
-    if let Some(chip) = at.next_sibling().filter(|n| n.dyn_ref::<web_sys::Element>().is_some_and(|e| e.has_attribute("data-tok"))) {
+    if let Some(chip) = at.next_sibling().filter(|n| {
+        n.dyn_ref::<web_sys::Element>()
+            .is_some_and(|e| e.has_attribute("data-tok"))
+    }) {
         if let Ok(r) = document().create_range() {
             let _ = r.set_start_after(&chip);
             r.collapse_with_to_start(true);
@@ -904,7 +914,11 @@ fn emoji_body(p: Parts, d: Dest) -> AnyView {
                 AT.with(|a| a.borrow_mut().take());
                 p.cur.update(|c| {
                     if let Some(o) = c.pointer_mut(&ptr).and_then(Value::as_object_mut) {
-                        let e = if matches!(d, Dest::Rr(..)) { json!(emoji_text(&e)) } else { e };
+                        let e = if matches!(d, Dest::Rr(..)) {
+                            json!(emoji_text(&e))
+                        } else {
+                            e
+                        };
                         o.insert("emoji".into(), e);
                     }
                 })
@@ -983,8 +997,10 @@ fn emoji_body(p: Parts, d: Dest) -> AnyView {
         }.into_any()
     };
     let has = d.ptr().is_some_and(|ptr| {
-        p.cur
-            .with_untracked(|c| c.pointer(&ptr).is_some_and(|o| !o["emoji"].is_null() && o["emoji"] != ""))
+        p.cur.with_untracked(|c| {
+            c.pointer(&ptr)
+                .is_some_and(|o| !o["emoji"].is_null() && o["emoji"] != "")
+        })
     });
     view! {
         {head(p, "emoji", "Emoji".into())}
@@ -1000,7 +1016,10 @@ fn emoji_body(p: Parts, d: Dest) -> AnyView {
 fn emoji_text(e: &Value) -> String {
     let name = e["name"].as_str().unwrap_or("");
     match e["id"].as_str() {
-        Some(id) => format!("<{}:{name}:{id}>", if e["animated"] == true { "a" } else { "" }),
+        Some(id) => format!(
+            "<{}:{name}:{id}>",
+            if e["animated"] == true { "a" } else { "" }
+        ),
         None => name.to_string(),
     }
 }
@@ -1083,14 +1102,20 @@ mod tests {
     fn a_variable_chip_shows_its_name_and_explains_on_hover() {
         let h = chip("{guild.name}");
         assert!(h.contains(">guild.<wbr>name</span>"), "{h}");
-        assert!(h.contains("title=\"Server Name. Example: My Server\""), "{h}");
+        assert!(
+            h.contains("title=\"Server Name. Example: My Server\""),
+            "{h}"
+        );
         assert!(h.contains("data-tok=\"{guild.name}\""), "{h}");
     }
 
     #[test]
     fn a_brim_emoji_tag_is_a_picture_chip_and_an_unknown_one_stays_text() {
         let h = chips("{e:star} x {e:nope_xyz}");
-        assert!(h.contains("data-tok=\"{e:star}\"") && h.contains("<svg"), "{h}");
+        assert!(
+            h.contains("data-tok=\"{e:star}\"") && h.contains("<svg"),
+            "{h}"
+        );
         assert!(h.ends_with("x {e:nope_xyz}"), "{h}");
         assert_eq!(brim_emoji_at("{e:star}rest").map(|x| x.1), Some(8));
     }

@@ -30,9 +30,15 @@ fn strs(v: &Value) -> Vec<String> {
 /// `flag` a `?flag` or `-flag`, `sub` any other word (a subcommand), `punct` brackets and bars.
 fn kind(w: &str) -> &'static str {
     let b = w.trim_start_matches('?').trim_start_matches('-');
-    if w.starts_with('?') || w.starts_with('-') { "flag" }
-    else if w.starts_with('@') || (b.chars().any(|c| c.is_ascii_uppercase()) && !b.chars().any(|c| c.is_ascii_lowercase())) { "arg" }
-    else { "sub" }
+    if w.starts_with('?') || w.starts_with('-') {
+        "flag"
+    } else if w.starts_with('@')
+        || (b.chars().any(|c| c.is_ascii_uppercase()) && !b.chars().any(|c| c.is_ascii_lowercase()))
+    {
+        "arg"
+    } else {
+        "sub"
+    }
 }
 
 /// A usage line cut into (kind, text) parts. The first word is the command; `[` and `]` are punctuation.
@@ -45,11 +51,23 @@ fn usage_parts(u: &str) -> Vec<(&'static str, String)> {
     let mut skip = false;
     // The column after the command and after each open `[`.
     let (mut col, mut cmd_end, mut opens) = (0usize, 0usize, Vec::<usize>::new());
-    let mut flush = |word: &mut String, out: &mut Vec<(&'static str, String)>, col: &mut usize, cmd_end: &mut usize| {
+    let mut flush = |word: &mut String,
+                     out: &mut Vec<(&'static str, String)>,
+                     col: &mut usize,
+                     cmd_end: &mut usize| {
         if !word.is_empty() {
             *col += word.chars().count();
-            if first { *cmd_end = *col + 1; }
-            out.push((if std::mem::take(&mut first) { "cmd" } else { kind(word) }, std::mem::take(word)));
+            if first {
+                *cmd_end = *col + 1;
+            }
+            out.push((
+                if std::mem::take(&mut first) {
+                    "cmd"
+                } else {
+                    kind(word)
+                },
+                std::mem::take(word),
+            ));
         }
     };
     for ch in u.chars() {
@@ -58,21 +76,40 @@ fn usage_parts(u: &str) -> Vec<(&'static str, String)> {
                 flush(&mut word, &mut out, &mut col, &mut cmd_end);
                 match ch {
                     '|' if opens.len() <= 1 => {
-                        if matches!(out.last(), Some(l) if l.1 == " ") { out.pop(); }
+                        if matches!(out.last(), Some(l) if l.1 == " ") {
+                            out.pop();
+                        }
                         col = opens.first().copied().unwrap_or(cmd_end);
                         out.push(("punct", format!("\n{}", " ".repeat(col))));
                         skip = true;
                     }
-                    '|' => { col += 1; out.push(("punct", "|".into())); }
-                    '[' => { col += 1; opens.push(col); out.push(("punct", "[".into())); }
-                    _ => { col += 1; opens.pop(); out.push(("punct", "]".into())); }
+                    '|' => {
+                        col += 1;
+                        out.push(("punct", "|".into()));
+                    }
+                    '[' => {
+                        col += 1;
+                        opens.push(col);
+                        out.push(("punct", "[".into()));
+                    }
+                    _ => {
+                        col += 1;
+                        opens.pop();
+                        out.push(("punct", "]".into()));
+                    }
                 }
             }
             c if c.is_whitespace() => {
                 flush(&mut word, &mut out, &mut col, &mut cmd_end);
-                if !std::mem::take(&mut skip) { col += 1; out.push(("punct", " ".into())); }
+                if !std::mem::take(&mut skip) {
+                    col += 1;
+                    out.push(("punct", " ".into()));
+                }
             }
-            c => { skip = false; word.push(c) }
+            c => {
+                skip = false;
+                word.push(c)
+            }
         }
     }
     flush(&mut word, &mut out, &mut col, &mut cmd_end);
@@ -589,17 +626,35 @@ pub fn Commands() -> impl IntoView {
 mod tests {
     #[test]
     fn usage_words_get_their_kind() {
-        let k: Vec<_> = super::usage_parts("t!giveaway [end ID | ?r REASON]").into_iter().filter(|p| p.0 != "punct").map(|p| p.0).collect();
+        let k: Vec<_> = super::usage_parts("t!giveaway [end ID | ?r REASON]")
+            .into_iter()
+            .filter(|p| p.0 != "punct")
+            .map(|p| p.0)
+            .collect();
         assert_eq!(k, ["cmd", "sub", "arg", "flag", "arg"]);
         assert_eq!(super::short("A member: @mention").0, "A member");
         assert_eq!(super::short("Free text").1, "");
     }
     #[test]
     fn each_choice_of_a_usage_is_on_its_own_line() {
-        let text = |u: &str| super::usage_parts(u).into_iter().map(|p| p.1).collect::<String>();
-        assert_eq!(text("t!raider check MEMBER | report MEMBER CATEGORY REASON"), "t!raider check MEMBER\n         report MEMBER CATEGORY REASON");
-        assert_eq!(text("t!invites [show [MEMBER] | top [PAGE]]"), "t!invites [show [MEMBER]\n           top [PAGE]]");
-        assert_eq!(text("t!ban MEMBERS [?r REASON]"), "t!ban MEMBERS [?r REASON]");
+        let text = |u: &str| {
+            super::usage_parts(u)
+                .into_iter()
+                .map(|p| p.1)
+                .collect::<String>()
+        };
+        assert_eq!(
+            text("t!raider check MEMBER | report MEMBER CATEGORY REASON"),
+            "t!raider check MEMBER\n         report MEMBER CATEGORY REASON"
+        );
+        assert_eq!(
+            text("t!invites [show [MEMBER] | top [PAGE]]"),
+            "t!invites [show [MEMBER]\n           top [PAGE]]"
+        );
+        assert_eq!(
+            text("t!ban MEMBERS [?r REASON]"),
+            "t!ban MEMBERS [?r REASON]"
+        );
         assert_eq!(text("t!x [a [b | c] | d]"), "t!x [a [b | c]\n     d]");
     }
 

@@ -172,7 +172,11 @@ pub fn fill_tags(html: &str) -> String {
                 let confetti = name == Some("confetti");
                 let after_word = word;
                 if letter != word {
-                    out.push_str(if letter { "<span class=\"emoword\">" } else { "</span>" });
+                    out.push_str(if letter {
+                        "<span class=\"emoword\">"
+                    } else {
+                        "</span>"
+                    });
                     word = letter;
                 }
                 if confetti && rest[end..].starts_with(" {e:congrats_1}") {
@@ -215,16 +219,32 @@ mod tests {
     fn every_emoji_the_bot_uses_has_a_preview_icon() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
         let mut lost = std::collections::BTreeSet::new();
-        for f in ["crates/logging/src/botmsg.rs", "crates/core/src/temp_voice.rs", "crates/core/src/forms/discord.rs", "crates/core/src/giveaways.rs"] {
+        for f in [
+            "crates/logging/src/botmsg.rs",
+            "crates/core/src/temp_voice.rs",
+            "crates/core/src/forms/discord.rs",
+            "crates/core/src/giveaways.rs",
+        ] {
             let text = std::fs::read_to_string(format!("{dir}/{f}")).unwrap();
             for part in text.split("{e:").skip(1) {
-                let Some(name) = part.split('}').next().filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')) else { continue };
-                if std::path::Path::new(&format!("{dir}/assets/icons/{name}.svg")).exists() && super::svg(name).is_empty() {
+                let Some(name) = part.split('}').next().filter(|n| {
+                    !n.is_empty()
+                        && n.bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                }) else {
+                    continue;
+                };
+                if std::path::Path::new(&format!("{dir}/assets/icons/{name}.svg")).exists()
+                    && super::svg(name).is_empty()
+                {
                     lost.insert(name.to_string());
                 }
             }
         }
-        assert!(lost.is_empty(), "add to the icon list in icons.rs: {lost:?}");
+        assert!(
+            lost.is_empty(),
+            "add to the icon list in icons.rs: {lost:?}"
+        );
     }
 
     /// The CONGRATS letters sit in one group, so a narrow preview cannot break the word.
@@ -233,7 +253,13 @@ mod tests {
         let tags: String = (1..=8).map(|i| format!("{{e:congrats_{i}}}")).collect();
         let h = super::fill_tags(&format!("{{e:confetti}} {tags}{{e:confetti}}"));
         assert_eq!(h.matches("<span class=\"emoword\">").count(), 1, "{h}");
-        assert!(h.contains("<span class=\"conf lead\">") && h.contains("<span class=\"conf\">"), "{h}");
-        assert!(h.starts_with("<span class=\"conf lead\">") && !h.contains("</span> <span"), "{h}");
+        assert!(
+            h.contains("<span class=\"conf lead\">") && h.contains("<span class=\"conf\">"),
+            "{h}"
+        );
+        assert!(
+            h.starts_with("<span class=\"conf lead\">") && !h.contains("</span> <span"),
+            "{h}"
+        );
     }
 }

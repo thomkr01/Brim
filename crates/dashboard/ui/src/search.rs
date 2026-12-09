@@ -112,7 +112,10 @@ pub fn SearchBox(
         let typing = e
             .target()
             .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(t).ok())
-            .is_some_and(|el| el.is_content_editable() || matches!(el.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT"));
+            .is_some_and(|el| {
+                el.is_content_editable()
+                    || matches!(el.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT")
+            });
         if (e.key() == "/" && !typing) || (e.key() == "k" && (e.ctrl_key() || e.meta_key())) {
             e.prevent_default();
             if let Some(i) = input.get() {

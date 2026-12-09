@@ -27,15 +27,28 @@ pub fn ImportPanel(
     let chosen = RwSignal::new(Vec::<String>::new());
     // (the diff and the cleared ids) of the chosen modules; the memo keeps the last one for the fade-out.
     let preview = RwSignal::new(None::<Value>);
-    let shown = Memo::new(move |prev: Option<&Option<Value>>| preview.get().or(prev.cloned().flatten()));
+    let shown =
+        Memo::new(move |prev: Option<&Option<Value>>| preview.get().or(prev.cloned().flatten()));
     // Counts the previews asked for, so a slow answer to an earlier switch cannot fill a later one.
     let seq = StoredValue::new(0u32);
     // True from a switch until its preview arrives: Import waits, so it never applies more than the diff shows.
     let wait = RwSignal::new(false);
     let ask = move |apply: bool| {
-        let (g, cfg, secs, v) = (guild.get_value(), file.get_untracked(), chosen.get_untracked(), version.get_untracked());
+        let (g, cfg, secs, v) = (
+            guild.get_value(),
+            file.get_untracked(),
+            chosen.get_untracked(),
+            version.get_untracked(),
+        );
         async move {
-            api("POST", &format!("/api/guilds/{g}/import"), Some(json!({"expected_version": v, "config": cfg, "apply": apply, "sections": secs}))).await
+            api(
+                "POST",
+                &format!("/api/guilds/{g}/import"),
+                Some(
+                    json!({"expected_version": v, "config": cfg, "apply": apply, "sections": secs}),
+                ),
+            )
+            .await
         }
     };
     // Nothing chosen is nothing to ask the server.
@@ -47,12 +60,17 @@ pub fn ImportPanel(
             return preview.set(Some(json!({"diff": [], "cleared": []})));
         }
         wait.set(true);
-        run_resumable(move || ask(false), msg, need, move |p| {
-            if !seq.is_disposed() && seq.get_value() == mine {
-                preview.set(Some(p));
-                wait.set(false);
-            }
-        });
+        run_resumable(
+            move || ask(false),
+            msg,
+            need,
+            move |p| {
+                if !seq.is_disposed() && seq.get_value() == mine {
+                    preview.set(Some(p));
+                    wait.set(false);
+                }
+            },
+        );
     };
     let export = move |_| {
         let (g, only) = (guild.get_value(), only.get_value());
@@ -63,7 +81,18 @@ pub fn ImportPanel(
                         Some(s) => (format!("brim-{s}-{g}.json"), json!({ s: v["config"][s] })),
                         None => (format!("brim-settings-{g}.json"), v["config"].clone()),
                     };
-                    download(&name, &format!("data:application/json;charset=utf-8,{}", js_sys::encode_uri_component(&serde_json::to_string_pretty(&json!({"version": v["version"], "config": config})).unwrap_or_default())));
+                    download(
+                        &name,
+                        &format!(
+                            "data:application/json;charset=utf-8,{}",
+                            js_sys::encode_uri_component(
+                                &serde_json::to_string_pretty(
+                                    &json!({"version": v["version"], "config": config})
+                                )
+                                .unwrap_or_default()
+                            )
+                        ),
+                    );
                 }
                 Err(e) => msg.err(e),
             }
@@ -71,10 +100,16 @@ pub fn ImportPanel(
     };
     let read = move |e: leptos::ev::Event| {
         let input = event_target::<web_sys::HtmlInputElement>(&e);
-        let Some(f) = input.files().and_then(|l| l.get(0)) else { return };
+        let Some(f) = input.files().and_then(|l| l.get(0)) else {
+            return;
+        };
         input.set_value("");
         spawn_local(async move {
-            let text = wasm_bindgen_futures::JsFuture::from(f.text()).await.ok().and_then(|t| t.as_string()).unwrap_or_default();
+            let text = wasm_bindgen_futures::JsFuture::from(f.text())
+                .await
+                .ok()
+                .and_then(|t| t.as_string())
+                .unwrap_or_default();
             if version.is_disposed() {
                 return;
             }
@@ -84,18 +119,37 @@ pub fn ImportPanel(
             let Some(cfg) = f["config"].as_object().cloned() else {
                 return msg.err("This is not a Brim settings file");
             };
-            let mut names: Vec<String> = cfg.keys().filter(|k| !REMOVED.contains(&k.as_str())).cloned().collect();
+            let mut names: Vec<String> = cfg
+                .keys()
+                .filter(|k| !REMOVED.contains(&k.as_str()))
+                .cloned()
+                .collect();
             if let Some(o) = only.get_value() {
                 if !names.contains(&o) {
                     return msg.err("This file has no settings for this page");
                 }
                 names = vec![o];
             }
-            let schema = api("GET", &format!("/api/guilds/{}/schema", guild.get_value()), None).await.unwrap_or_default();
+            let schema = api(
+                "GET",
+                &format!("/api/guilds/{}/schema", guild.get_value()),
+                None,
+            )
+            .await
+            .unwrap_or_default();
             if version.is_disposed() {
                 return;
             }
-            let mut m: Vec<(String, String)> = names.iter().map(|n| (n.clone(), crate::section_name(n).unwrap_or_else(|| crate::histdiff::section_title(&schema, n)))).collect();
+            let mut m: Vec<(String, String)> = names
+                .iter()
+                .map(|n| {
+                    (
+                        n.clone(),
+                        crate::section_name(n)
+                            .unwrap_or_else(|| crate::histdiff::section_title(&schema, n)),
+                    )
+                })
+                .collect();
             m.sort_by(|a, b| a.1.cmp(&b.1));
             chosen.set(names);
             mods.set(m);
@@ -113,7 +167,11 @@ pub fn ImportPanel(
         refresh();
     };
     let all = move |on: bool| {
-        chosen.set(if on { mods.get_untracked().into_iter().map(|m| m.0).collect() } else { vec![] });
+        chosen.set(if on {
+            mods.get_untracked().into_iter().map(|m| m.0).collect()
+        } else {
+            vec![]
+        });
         refresh();
     };
     // A preview still on its way must not open the box again.
@@ -124,16 +182,27 @@ pub fn ImportPanel(
     let apply = move |_| {
         preview.set(None);
         // The Import button is gone with the preview, so a 2FA code resumes this import itself.
-        run_change_resumable(move || ask(true), msg, need, move |v| {
-            done.run(());
-            let cleared = csv(&v["cleared"]);
-            let fixed = v["fixed"].as_array().map_or(0, Vec::len);
-            let mut text = if cleared.is_empty() { "Imported!".to_string() } else { format!("Imported! Set these again, their ids were cleared: {cleared}") };
-            if fixed > 0 {
-                text.push_str(&format!(" {fixed} values were not allowed and are set to their default."));
-            }
-            msg.done(text);
-        });
+        run_change_resumable(
+            move || ask(true),
+            msg,
+            need,
+            move |v| {
+                done.run(());
+                let cleared = csv(&v["cleared"]);
+                let fixed = v["fixed"].as_array().map_or(0, Vec::len);
+                let mut text = if cleared.is_empty() {
+                    "Imported!".to_string()
+                } else {
+                    format!("Imported! Set these again, their ids were cleared: {cleared}")
+                };
+                if fixed > 0 {
+                    text.push_str(&format!(
+                        " {fixed} values were not allowed and are set to their default."
+                    ));
+                }
+                msg.done(text);
+            },
+        );
     };
     let picker = NodeRef::<leptos::html::Input>::new();
     let locked = move || access.rank() < 2;

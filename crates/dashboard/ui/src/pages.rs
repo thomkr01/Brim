@@ -530,7 +530,12 @@ fn refused(v: &Value) -> Option<String> {
 /// lines and buttons after a reload, without easing out and in.
 fn now(rows: impl Get<Value = Vec<Value>> + Copy + Send + Sync + 'static, r: Value) -> Memo<Value> {
     let id = r["id"].clone();
-    Memo::new(move |_| rows.get().into_iter().find(|x| x["id"] == id).unwrap_or_else(|| r.clone()))
+    Memo::new(move |_| {
+        rows.get()
+            .into_iter()
+            .find(|x| x["id"] == id)
+            .unwrap_or_else(|| r.clone())
+    })
 }
 
 fn said(f: &Value, k: &str) -> String {
@@ -695,8 +700,8 @@ pub fn Score(guild: String) -> impl IntoView {
                         };
                         let mut body = r["fix"].clone();
                         body["run"] = json!(run);
-                        let res = api("POST", &format!("/api/guilds/{g}/score/fix"), Some(body))
-                            .await;
+                        let res =
+                            api("POST", &format!("/api/guilds/{g}/score/fix"), Some(body)).await;
                         let mut l = left.borrow_mut();
                         match res {
                             Ok(v) => match refused(&v) {
@@ -793,6 +798,9 @@ pub fn Score(guild: String) -> impl IntoView {
         }
     });
     let g = guild.clone();
+    // The rows whose long list is open: kept while the row is drawn again after a Keep, so the
+    // list does not shut under the pointer.
+    let opened = RwSignal::new(std::collections::HashSet::<String>::new());
     let row = move |r: Value| {
         let (g, load) = (g.clone(), load.clone());
         let class = match r["severity"].as_str() {
@@ -875,7 +883,13 @@ pub fn Score(guild: String) -> impl IntoView {
                     view! { <li><span>{s(&c["text"])}</span>{keep}</li> }
                 })
                 .collect_view();
-            view! { <ul class="lines">{items}</ul> }
+            fold(
+                opened,
+                format!("{id}/lines"),
+                c.len(),
+                "setting",
+                view! { <ul class="lines">{items}</ul> }.into_any(),
+            )
         });
         let keep = r["keep"]
             .is_object()
@@ -920,9 +934,10 @@ pub fn Score(guild: String) -> impl IntoView {
             1 => (steps.first().cloned(), None),
             _ => (
                 None,
-                Some(
-                    view! { <ol class="manual muted">{steps.into_iter().map(|t| view! { <li>{t}</li> }).collect_view()}</ol> },
-                ),
+                Some({
+                    let n = steps.len();
+                    fold(opened, format!("{id}/steps"), n, "step", view! { <ol class="manual muted">{steps.into_iter().map(|t| view! { <li>{t}</li> }).collect_view()}</ol> }.into_any())
+                }),
             ),
         };
         let detail = match one {
@@ -1487,7 +1502,12 @@ pub fn Logging(
         run_act(
             guard(busy, async move {
                 let all: Vec<&str> = OPTIONAL_LOGS.iter().map(|(n, _)| *n).collect();
-                crate::common::post_fresh(&g, &format!("/api/guilds/{g}/logging/setup"), json!({"logs": all})).await
+                crate::common::post_fresh(
+                    &g,
+                    &format!("/api/guilds/{g}/logging/setup"),
+                    json!({"logs": all}),
+                )
+                .await
             }),
             msg,
             need,
@@ -1569,7 +1589,8 @@ pub fn Catch(guild: String) -> impl IntoView {
         let g = g.clone();
         run_act(
             guard(busy, async move {
-                crate::common::post_fresh(&g, &format!("/api/guilds/{g}/catch/setup"), json!({})).await
+                crate::common::post_fresh(&g, &format!("/api/guilds/{g}/catch/setup"), json!({}))
+                    .await
             }),
             msg,
             need,
@@ -1631,7 +1652,8 @@ pub fn Tickets(guild: String, #[prop(into)] tab: Signal<String>) -> impl IntoVie
         let g = g.clone();
         run_act(
             guard(busy, async move {
-                crate::common::post_fresh(&g, &format!("/api/guilds/{g}/tickets/setup"), json!({})).await
+                crate::common::post_fresh(&g, &format!("/api/guilds/{g}/tickets/setup"), json!({}))
+                    .await
             }),
             msg,
             need,
@@ -1703,4 +1725,33 @@ pub fn Tickets(guild: String, #[prop(into)] tab: Signal<String>) -> impl IntoVie
         <crate::tickets::Stats guild=g2 open=Signal::derive(move || tab.get() == "stats") />
         </div>
     }
+}
+
+/// Above this many lines, an Overview row folds its list.
+const FOLD: usize = 5;
+
+/// A row's list of `n` lines of one kind: shown as it is up to [`FOLD`] lines, else in the folded
+/// part, closed by default. `opened` keeps it open while the row is drawn again.
+fn fold(
+    opened: RwSignal<std::collections::HashSet<String>>,
+    key: String,
+    n: usize,
+    kind: &'static str,
+    list: AnyView,
+) -> AnyView {
+    if n <= FOLD {
+        return list;
+    }
+    let k = key.clone();
+    let open = Memo::new(move |_| opened.with(|o| o.contains(&k)));
+    view! {
+        <details class="more lines" prop:open=open on:toggle=move |e| {
+            let now = event_target::<web_sys::HtmlElement>(&e).has_attribute("open");
+            opened.update(|o| { if now { o.insert(key.clone()); } else { o.remove(&key); } });
+        }>
+            <summary>{move || format!("{} {n} {kind}s", if open.get() { "Hide" } else { "Show" })}</summary>
+            {list}
+        </details>
+    }
+    .into_any()
 }

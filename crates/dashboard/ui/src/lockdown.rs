@@ -259,7 +259,9 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
                     Ok(d) => dc.set(d),
                     // Left null, so Check again tries the names again.
                     Err(e) => {
-                        msg.err(format!("The role names could not be loaded, so the list says unknown: {e}"));
+                        msg.err(format!(
+                            "The role names could not be loaded, so the list says unknown: {e}"
+                        ));
                     }
                 }
             }
@@ -275,7 +277,11 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
                     // The lookup names at most 25 members a call.
                     let mut found = vec![];
                     for ids in members_in(&v).chunks(25) {
-                        let url = format!("/api/guilds/{}/members?ids={}", g.get_value(), ids.join(","));
+                        let url = format!(
+                            "/api/guilds/{}/members?ids={}",
+                            g.get_value(),
+                            ids.join(",")
+                        );
                         if let Ok(m) = api("GET", &url, None).await {
                             found.extend(m.as_array().cloned().unwrap_or_default());
                         }
@@ -302,7 +308,12 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
         // What Fix issues leaves, and where it is fixed: its own Fix on Overview, or in Discord.
         let (own, manual) = problems.with_untracked(|p| {
             let rest: Vec<&Value> = p.iter().flatten().filter(|p| !has_fix(p)).collect();
-            let own = rest.iter().filter(|p| p["own"] == true && p["fixes"].as_array().is_some_and(|f| !f.is_empty())).count();
+            let own = rest
+                .iter()
+                .filter(|p| {
+                    p["own"] == true && p["fixes"].as_array().is_some_and(|f| !f.is_empty())
+                })
+                .count();
             (own, rest.len() - own)
         });
         let body = json!({"shown": shown});

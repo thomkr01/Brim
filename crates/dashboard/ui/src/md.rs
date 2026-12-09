@@ -50,7 +50,10 @@ fn pairs(s: &str, mk: &str, tag: &str, mut marks: Option<&mut Marks>) -> String 
                 let b = from + r;
                 let ends = after[b + mk.len()..].chars().next();
                 if b > 0
-                    && after[..b].chars().next_back().is_some_and(|c| !c.is_whitespace())
+                    && after[..b]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| !c.is_whitespace())
                     && !(under && ends.is_some_and(word))
                     && !same(ends)
                     && !same(after[..b].chars().next_back())
@@ -77,10 +80,23 @@ fn pairs(s: &str, mk: &str, tag: &str, mut marks: Option<&mut Marks>) -> String 
 }
 
 fn emph(s: &str, mut marks: Option<&mut Marks>) -> String {
-    let spoiler = if marks.is_some() { "span class=\"spl\"" } else { "span class=\"spoiler\"" };
-    [("**", "b"), ("__", "u"), ("~~", "s"), ("||", spoiler), ("*", "i"), ("_", "i")]
-        .iter()
-        .fold(s.to_string(), |s, (mk, tag)| pairs(&s, mk, tag, marks.as_deref_mut()))
+    let spoiler = if marks.is_some() {
+        "span class=\"spl\""
+    } else {
+        "span class=\"spoiler\""
+    };
+    [
+        ("**", "b"),
+        ("__", "u"),
+        ("~~", "s"),
+        ("||", spoiler),
+        ("*", "i"),
+        ("_", "i"),
+    ]
+    .iter()
+    .fold(s.to_string(), |s, (mk, tag)| {
+        pairs(&s, mk, tag, marks.as_deref_mut())
+    })
 }
 
 /// The pairs, code spans and links of one stretch of a line, with their marks kept. `kept` holds the
@@ -91,7 +107,10 @@ fn inline_part(s: &str, marks: &mut Marks, kept: &mut Vec<String>) -> String {
         let t = &rest[i..];
         let hit = if let Some(c) = t.strip_prefix('`') {
             c.find('`').filter(|&n| n > 0).map(|n| {
-                let (o, e) = (mark(&mut Some(&mut *marks), "`"), mark(&mut Some(&mut *marks), "`"));
+                let (o, e) = (
+                    mark(&mut Some(&mut *marks), "`"),
+                    mark(&mut Some(&mut *marks), "`"),
+                );
                 (n + 2, format!("<code>{o}{}{e}</code>", &c[..n]))
             })
         } else {
@@ -131,13 +150,18 @@ fn inline_part(s: &str, marks: &mut Marks, kept: &mut Vec<String>) -> String {
 /// already be escaped; U+0001 stands for a chip put in by the caller. The text of the result is the
 /// text that went in, so the editor can read it back. Like the preview, a pair never spans two lines.
 pub fn styled(s: &str) -> String {
-    let s: String = s.chars().filter(|c| !matches!(c, '\u{2}' | '\u{3}' | '\u{4}')).collect();
+    let s: String = s
+        .chars()
+        .filter(|c| !matches!(c, '\u{2}' | '\u{3}' | '\u{4}'))
+        .collect();
     let (mut marks, mut kept) = (Marks::new(), Vec::<String>::new());
     let mut out = String::new();
     let (mut rest, mut line_start) = (s.as_str(), true);
     loop {
         // A pair of triple backticks is a code block; a lone one is text.
-        let block = rest.find("```").and_then(|a| rest[a + 3..].find("```").map(|n| (a, n)));
+        let block = rest
+            .find("```")
+            .and_then(|a| rest[a + 3..].find("```").map(|n| (a, n)));
         let (text, after) = match block {
             Some((a, _)) => (&rest[..a], true),
             None => (rest, false),
@@ -147,21 +171,37 @@ pub fn styled(s: &str) -> String {
                 out.push('\n');
             }
             // The stretch after a code block continues the line of its closing marks.
-            let start = [("# ", "h1"), ("## ", "h2"), ("### ", "h3"), ("-# ", "sub"), ("&gt; ", "q"), ("- ", "li"), ("* ", "li")]
-                .iter()
-                .find(|(p, _)| (n > 0 || line_start) && line.starts_with(p));
+            let start = [
+                ("# ", "h1"),
+                ("## ", "h2"),
+                ("### ", "h3"),
+                ("-# ", "sub"),
+                ("&gt; ", "q"),
+                ("- ", "li"),
+                ("* ", "li"),
+            ]
+            .iter()
+            .find(|(p, _)| (n > 0 || line_start) && line.starts_with(p));
             match start {
                 Some((p, cls)) => {
                     let m = mark(&mut Some(&mut marks), p);
-                    out += &format!("<span class=\"{cls}\">{m}{}</span>", inline_part(&line[p.len()..], &mut marks, &mut kept));
+                    out += &format!(
+                        "<span class=\"{cls}\">{m}{}</span>",
+                        inline_part(&line[p.len()..], &mut marks, &mut kept)
+                    );
                 }
                 None => out += &inline_part(line, &mut marks, &mut kept),
             }
         }
-        let Some((a, n)) = block.filter(|_| after) else { break };
+        let Some((a, n)) = block.filter(|_| after) else {
+            break;
+        };
         // The line breaks next to the marks go into the marks: they are not drawn as empty lines.
         let inner = &rest[a + 3..a + 3 + n];
-        let (lead, trail) = (inner.starts_with('\n'), inner.len() > 1 && inner.ends_with('\n'));
+        let (lead, trail) = (
+            inner.starts_with('\n'),
+            inner.len() > 1 && inner.ends_with('\n'),
+        );
         let code = &inner[lead as usize..inner.len() - trail as usize];
         let o = mark(&mut Some(&mut marks), if lead { "```\n" } else { "```" });
         let c = mark(&mut Some(&mut marks), if trail { "\n```" } else { "```" });
@@ -175,7 +215,10 @@ pub fn styled(s: &str) -> String {
     }
     // Marks last: a kept part holds placeholders too. Highest number first, so `1` never eats `12`.
     for (k, m) in marks.iter().enumerate().rev() {
-        out = out.replace(&format!("\u{2}{k}\u{3}"), &format!("<span class=\"mk\">{m}</span>"));
+        out = out.replace(
+            &format!("\u{2}{k}\u{3}"),
+            &format!("<span class=\"mk\">{m}</span>"),
+        );
     }
     out
 }
@@ -428,7 +471,10 @@ mod tests {
 
     #[test]
     fn underscores_inside_a_word_are_not_emphasis() {
-        assert_eq!(inline("snake_case_name and _it_"), "snake_case_name and <i>it</i>");
+        assert_eq!(
+            inline("snake_case_name and _it_"),
+            "snake_case_name and <i>it</i>"
+        );
         assert_eq!(inline("__init__ a__b__c"), "<u>init</u> a__b__c");
         assert_eq!(inline("a*b*c"), "a<i>b</i>c");
     }
@@ -456,13 +502,19 @@ mod tests {
             assert_eq!(text_of(&styled(t)), t, "{t}");
         }
         let h = styled("a **bold** b");
-        assert_eq!(h, "a <b><span class=\"mk\">**</span>bold<span class=\"mk\">**</span></b> b");
+        assert_eq!(
+            h,
+            "a <b><span class=\"mk\">**</span>bold<span class=\"mk\">**</span></b> b"
+        );
         // Inside a code span nothing is drawn further.
         assert!(!styled("`**x**`").contains("<b>"));
         // Line starts and code blocks are drawn; a code block is not drawn further.
         assert!(styled("## t").starts_with("<span class=\"h2\">"));
         assert!(styled("x\n&gt; q").contains("<span class=\"q\">"));
-        assert!(styled("```\n**x**\n```").contains("<span class=\"cb\">") && !styled("```\n**x**\n```").contains("<b>"));
+        assert!(
+            styled("```\n**x**\n```").contains("<span class=\"cb\">")
+                && !styled("```\n**x**\n```").contains("<b>")
+        );
         assert!(!styled("a ## b").contains("class=\"h2\""));
         // A typed placeholder character cannot forge a mark.
         assert!(!styled("\u{2}0\u{3}").contains("mk"));
