@@ -259,6 +259,11 @@ pub async fn ensure(app: &App, gid: Id<GuildMarker>) -> Result<Option<Id<Channel
         .await?;
         return Ok(None);
     }
+    // Protection first: a nuke revert may bring the deleted channel back, and a new one now would
+    // make two. The next config save or start makes it when Brim no longer protects the server.
+    if crate::protecting::now(app, gid).await?.is_some() {
+        return Ok(None);
+    }
     if let Some(old) = t.public_channel_id {
         forget_posts(app, gid, old).await?;
     }

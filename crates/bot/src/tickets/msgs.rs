@@ -110,6 +110,9 @@ pub(crate) fn closed(s: &Server, reason: &str, staff: Option<&User>) -> Embed {
     e.build()
 }
 
+/// Discord's limit of all text in the embeds of one message.
+const EMBED_MAX: usize = 6000;
+
 /// The first message in a panel ticket: who opened it, the panel, the form answers, and how
 /// staff handle it. The member reads it too, so it says nothing staff-only.
 pub(crate) fn panel_intro(
@@ -125,21 +128,47 @@ pub(crate) fn panel_intro(
         u.id,
         clip(&p.name, 80)
     );
-    let mut e = stamp(emb(&format!("{TICKET_NEW} New Ticket"), &how, BLUE));
-    for (f, a) in p.fields.iter().zip(answers) {
-        let a = if a.is_empty() {
-            "*No answer*"
-        } else {
-            a.as_str()
-        };
-        e = e.field(EmbedFieldBuilder::new(clip(&f.label, 256), clip(a, 1024)));
-    }
+    let title = format!("{TICKET_NEW} New Ticket");
+    let mut e = stamp(emb(&title, &how, BLUE));
+    let fields: Vec<(String, &str)> = p
+        .fields
+        .iter()
+        .zip(answers)
+        .map(|(f, a)| {
+            let a = if a.is_empty() { "*No answer*" } else { a };
+            (clip(&f.label, 256), a)
+        })
+        .collect();
     let role_list: String = roles.iter().map(|r| format!("<@&{r}> ")).collect();
     let role_list = match role_list.trim_end() {
         "" => "*None*".to_string(),
         l if l.len() <= 1024 => l.to_string(),
         _ => format!("*{} roles*", roles.len()),
     };
+    // Discord refuses a message whose embeds pass 6000 characters, and then the ticket has no
+    // Claim or Close buttons: the role list gets short first, then the answers share the rest.
+    let len = |s: &str| s.chars().count();
+    let fixed = len(&title)
+        + len(&how)
+        + 2 * len(&u.name)
+        + 40
+        + fields.iter().map(|(l, _)| len(l)).sum::<usize>()
+        + "RolesStatusQuarantined".len();
+    let answers_len: usize = fields.iter().map(|(_, a)| len(a).min(1024)).sum();
+    let role_list = if fixed + answers_len + len(&role_list) > EMBED_MAX {
+        format!("*{} roles*", roles.len())
+    } else {
+        role_list
+    };
+    let room = EMBED_MAX.saturating_sub(fixed + len(&role_list));
+    let each = if answers_len > room && !fields.is_empty() {
+        (room / fields.len()).clamp(1, 1024)
+    } else {
+        1024
+    };
+    for (label, a) in fields {
+        e = e.field(EmbedFieldBuilder::new(label, clip(a, each)));
+    }
     e = e.field(EmbedFieldBuilder::new("Roles", role_list).inline());
     if quarantined {
         e = e.field(EmbedFieldBuilder::new("Status", "Quarantined").inline());
@@ -150,6 +179,41 @@ pub(crate) fn panel_intro(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Five long answers and many roles still fit in one message Discord takes (X6).
+    #[test]
+    fn a_panel_intro_stays_under_discords_limit() {
+        let p: brim_core::sections::TicketPanel = serde_json::from_value(serde_json::json!({
+            "id": "a", "name": "Help",
+            "fields": (0..5).map(|i| serde_json::json!({"label": format!("Question {i}")})).collect::<Vec<_>>(),
+        }))
+        .unwrap();
+        let u: User = serde_json::from_value(serde_json::json!({
+            "id": "5", "username": "member", "discriminator": "0", "avatar": null
+        }))
+        .unwrap();
+        let roles: Vec<Id<RoleMarker>> = (1..=40)
+            .map(|r| Id::new(100_000_000_000_000_000 + r))
+            .collect();
+        let answers = vec!["x".repeat(4000); 5];
+        let e = panel_intro("t!", &p, &u, &roles, true, &answers);
+        let total = e
+            .title
+            .iter()
+            .chain(e.description.iter())
+            .map(|s| s.chars().count())
+            .sum::<usize>()
+            + e.fields
+                .iter()
+                .map(|f| f.name.chars().count() + f.value.chars().count())
+                .sum::<usize>()
+            + e.footer.map_or(0, |f| f.text.chars().count());
+        assert!(total <= EMBED_MAX, "{total}");
+        assert!(e
+            .fields
+            .iter()
+            .any(|f| f.value.starts_with('*') && f.value.ends_with("roles*")));
+    }
 
     /// A saved copy is used, the server footer is added, and an empty member text sends no
     /// empty description.

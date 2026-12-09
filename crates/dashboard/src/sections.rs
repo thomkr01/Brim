@@ -1215,16 +1215,21 @@ pub(crate) async fn ticket_channels(
         .iter()
         .map(i64::to_string)
         .collect();
-    // The bot reads the history for the log and posts files there.
-    let mut hidden = vec![
-        json!({"id": guild.to_string(), "type": 0, "deny": "1024"}),
-        json!({"id": st.discord.client_id, "type": 1, "allow": "117760"}),
-    ];
-    hidden.extend(
-        staff
-            .iter()
-            .map(|r| json!({"id": r, "type": 0, "allow": "117760"})),
-    );
+    // One rule with the bot's maker (`brim_core::push::access::ticket_category`).
+    let ids: Vec<u64> = staff.iter().filter_map(|r| r.parse().ok()).collect();
+    let bot: u64 = st.discord.client_id.parse().unwrap_or(0);
+    let hidden: Vec<Value> = brim_core::push::access::ticket_category(guild as u64, bot, &ids)
+        .into_iter()
+        .map(|o| {
+            let id = if !o.is_role && o.target == bot {
+                st.discord.client_id.clone()
+            } else {
+                o.target.to_string()
+            };
+            json!({"id": id, "type": if o.is_role { 0 } else { 1 },
+                       "allow": o.allow.to_string(), "deny": o.deny.to_string()})
+        })
+        .collect();
     let t = config["tickets"].clone();
     let category = create(
         st,
