@@ -129,14 +129,15 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
     };
     load();
     spawn_local(async move {
-        if let Ok(v) = api(
+        match api(
             "GET",
             &format!("/api/guilds/{}/lockdown/channels", g.get_value()),
             None,
         )
         .await
         {
-            chans.set(v.as_array().cloned().unwrap_or_default());
+            Ok(v) => chans.set(v.as_array().cloned().unwrap_or_default()),
+            Err(e) => msg.err(format!("The channel list could not be loaded. Reload the page: {e}")),
         }
     });
     let (hide, note, update) = (

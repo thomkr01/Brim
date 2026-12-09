@@ -41,6 +41,8 @@
   <script>
     // A blank page hides failures: show load errors on the page itself.
     function showError(msg) {
+      // Once the app runs, a late script error (an extension, a resize notice) is not a failed start.
+      if (document.body.hasAttribute('data-up')) return;
       var d = document.createElement('pre');
       d.style.cssText = 'padding:16px;color:#c92a2a;white-space:pre-wrap';
       d.textContent = 'Dashboard failed to start: ' + msg;

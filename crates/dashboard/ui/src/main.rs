@@ -1311,4 +1311,8 @@ fn main() {
         Some(el) => leptos::mount::mount_to(el, App).forget(),
         None => leptos::mount::mount_to_body(App),
     }
+    // The start-up error catcher in index.html is off from here on.
+    if let Some(b) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body()) {
+        let _ = b.set_attribute("data-up", "1");
+    }
 }
