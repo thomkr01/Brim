@@ -485,3 +485,41 @@ mod appeal;
 mod report;
 #[cfg(test)]
 mod tests;
+
+/// Speed: the raider review reads servers and users from Discord (run on request).
+#[cfg(test)]
+mod speed {
+    use super::*;
+    use crate::speed_tests::{discord, serve, state, Mock};
+    use std::{sync::Arc, time::{Duration, Instant}};
+
+    #[tokio::test]
+    #[ignore]
+    async fn review_of_50_users_in_20_servers() {
+        let base = 9_720_000_000_000i64 + std::process::id() as i64 * 1000;
+        let mock = Arc::new(Mock {
+            delay: Duration::from_millis(30),
+            slow: vec![],
+            hits: Default::default(),
+            user_guilds: vec![],
+            bot_guilds: vec![],
+            channel_guild: 0,
+        });
+        let api = serve(mock.clone()).await;
+        let Some((mut st, _)) = state(api.clone()).await else { return };
+        st.discord = discord(api);
+        let users: Vec<i64> = (0..50).map(|i| base + i).collect();
+        sqlx::query("delete from raider_evidence where user_id between $1 and $1 + 99").bind(base).execute(&st.db).await.unwrap();
+        for (i, u) in users.iter().enumerate() {
+            for k in 0..3i64 {
+                let g = base + 500 + (i as i64 + k * 7) % 20;
+                sqlx::query("insert into raider_evidence (user_id, source_guild, source_owner, kind, ref, detail) values ($1, $2, $3, 'auto_raid', $4, '{}')")
+                    .bind(u).bind(g).bind(g + 9000).bind(format!("r{k}")).execute(&st.db).await.unwrap();
+            }
+        }
+        let start = Instant::now();
+        let out = describe(&st, &users).await.unwrap();
+        eprintln!("RAIDER REVIEW 50 users, 20 servers: {:?}; users described {}; Discord {:?}", start.elapsed(), out.len(), mock.hits.lock().unwrap());
+        sqlx::query("delete from raider_evidence where user_id between $1 and $1 + 99").bind(base).execute(&st.db).await.unwrap();
+    }
+}

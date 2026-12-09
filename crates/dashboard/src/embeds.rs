@@ -1594,18 +1594,6 @@ pub(crate) async fn ready(
     channel: Option<i64>,
     answer: bool,
 ) -> Result<Ready, ApiError> {
-    ready_with(st, guild, id, channel, answer, None).await
-}
-
-/// [`ready`] with the channel object the caller has already read.
-pub(crate) async fn ready_with(
-    st: &AppState,
-    guild: i64,
-    id: i64,
-    channel: Option<i64>,
-    answer: bool,
-    known: Option<Value>,
-) -> Result<Ready, ApiError> {
     let (name, msg, saved, pings, webhook, trusted): (String, Value, Option<i64>, String, Option<Value>, bool) =
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "select name, {MSG}, channel_id, {PINGS}, webhook, saved_level >= 3 and saved_at = updated_at
@@ -1625,12 +1613,9 @@ pub(crate) async fn ready_with(
         .or(saved)
         .ok_or_else(|| ApiError::BadRequest("Choose a channel first.".into()))?;
     // The bot is in many servers: never let an editor of this one post into another's channel.
-    let ch = match known {
-        Some(ch) => ch,
-        None => discord(st, Method::GET, &format!("/channels/{channel}"), None)
-            .await?
-            .unwrap_or_default(),
-    };
+    let ch = discord(st, Method::GET, &format!("/channels/{channel}"), None)
+        .await?
+        .unwrap_or_default();
     if ch["guild_id"].as_str().and_then(|g| g.parse().ok()) != Some(guild) {
         return Err(ApiError::BadRequest(
             "that channel is not in this server".into(),

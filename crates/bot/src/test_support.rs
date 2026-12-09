@@ -96,6 +96,8 @@ pub(crate) struct Mock {
     pub(crate) next_channel: u64,
     /// Load tests: how long each answer takes (Discord's round trip); also sends large rate limits.
     pub(crate) delay_ms: u64,
+    /// Extra wait (ms) for a request whose path holds the text: one slow channel or server.
+    pub(crate) slow: Vec<(String, u64)>,
     /// Member list pages asked for so far, and the one (counting from 1; 0 for none) that fails with 500.
     pub(crate) member_pages: usize,
     pub(crate) fail_member_page: usize,
@@ -556,6 +558,17 @@ async fn answer(mut s: TcpStream, mock: Arc<StdMutex<Mock>>) {
     };
     if delay > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    }
+    let extra: u64 = mock
+        .lock()
+        .unwrap()
+        .slow
+        .iter()
+        .filter(|(p, _)| target.contains(p.as_str()))
+        .map(|(_, ms)| *ms)
+        .sum();
+    if extra > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(extra)).await;
     }
     mock.lock().unwrap().inflight -= 1;
     let post = (method == "POST")
