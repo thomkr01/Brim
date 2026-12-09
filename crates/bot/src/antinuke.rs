@@ -4279,7 +4279,7 @@ async fn hold(app: &App, e: &AuditLogEntry, actor: Id<UserMarker>, punish: bool)
     let Some(on_join) = quarantine_kind(app, gid, target).await? else {
         return Ok(());
     };
-    let cfg = app.cfg(gid.get()).await?;
+    let cfg = app.cfg_or_last(gid.get()).await.unwrap_or_else(|(c, _)| c);
     let (whitelisted, unsure) = hold_whitelisted(app, &cfg, gid, actor, target, on_join).await;
     if !hold_violation(actor.get(), target.get(), true, whitelisted) {
         return Ok(());
@@ -4420,7 +4420,7 @@ pub(crate) async fn hold_overwrite(
     let Some(on_join) = quarantine_kind(app, gid, user).await? else {
         return Ok(());
     };
-    let cfg = app.cfg(gid.get()).await?;
+    let cfg = app.cfg_or_last(gid.get()).await.unwrap_or_else(|(c, _)| c);
     let (whitelisted, unsure) = hold_whitelisted(app, &cfg, gid, actor, user, on_join).await;
     if !hold_violation(actor.get(), user.get(), true, whitelisted) {
         return Ok(());

@@ -439,7 +439,7 @@ async fn given(
         uses.push((
             "Verification",
             "verification",
-            ids(&config["verification"]["roles"]),
+            ids(&Value::from(brim_automod::join::verify_roles_of(config))),
         ));
     }
     // Giveaways and forms are parts of Messages: while it is off, they do not run.

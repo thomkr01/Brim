@@ -93,7 +93,7 @@ fn bot_roles(roles: &[RoleImg]) -> Vec<u64> {
 /// everyone without a main role, so new members must get one when they verify.
 pub(crate) fn config_gate(config: &Value) -> Option<&'static str> {
     let main = main_roles(config);
-    let given = ids(&config["verification"]["roles"]);
+    let given = given_roles(config);
     if config["verification"]["enabled"] != true || config["modules"]["server_joins"] == false {
         Some("verification is off, so new members would get no role that lets them in")
     } else if main.is_empty() {
@@ -516,12 +516,9 @@ fn info_overwrites(c: &ChannelImg, guild: u64, main: &[u64], bots: &[u64]) -> Ve
     out
 }
 
-/// The roles verification gives; the bot falls back to the main roles when none are set.
+/// The roles verification gives (`verify_roles_of`: the main roles when it names none).
 fn given_roles(config: &Value) -> Vec<u64> {
-    match ids(&config["verification"]["roles"]) {
-        v if v.is_empty() => main_roles(config),
-        v => v,
-    }
+    ids(&Value::from(brim_automod::join::verify_roles_of(config)))
 }
 
 /// The changes that hide the verification channel from verified members (owner decision 2026-11-17):

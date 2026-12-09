@@ -240,6 +240,8 @@ async fn dispatch_b(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
         }
         "verify_deadline" => verify::deadline(app, gid, user(&job.payload)?).await?,
         "verify_sweep" => verify::sweep(app, gid, &Walk::of(job)).await?,
+        verify::GRANT => verify::grant_all(app, gid, job).await?,
+        verify::REMIND => verify::remind(app, gid, job).await?,
         "verify_blocked" => {
             let list = job.payload["list"].as_str().unwrap_or("VPN");
             verify::web_blocked(app, gid, user(&job.payload)?, list).await?
@@ -263,11 +265,13 @@ async fn dispatch_b(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
             .await?;
             let code = job.payload["code"].as_str().unwrap_or_default();
             let url = crate::invites::raid_url(code).filter(|_| caught > 0);
-            let log = crate::joingate::raid_report_log(caught, url.is_some().then_some(code));
+            let lock = job.payload["lock"].as_str();
+            let log = crate::joingate::raid_report_log(caught, url.is_some().then_some(code), lock);
             raid_report(app, gid, log, url).await?;
             crate::joingate::raid_count(app, gid, "raid_stopped", "join_raid", 1);
         }
         "voice_raid_end" => crate::voice_raid::end(app, gid, &job.payload).await?,
+        crate::joingate::RAID_LOCK => crate::joingate::raid_lock(app, gid, &job.payload).await?,
         _ => return Ok(false),
     }
     Ok(true)
@@ -993,6 +997,16 @@ impl Walk {
     /// The member to start after, or None for the first page.
     pub(crate) fn after(&self) -> Option<Id<UserMarker>> {
         self.after
+    }
+
+    /// While Brim protects the server: the walk tries again in a minute from its saved place,
+    /// without a counted try. Outside a job it stops.
+    pub(crate) async fn wait(&self, app: &App) -> Result<()> {
+        if self.id == 0 {
+            return Ok(());
+        }
+        jobs::retry(&app.pool, self.id, 60, false).await?;
+        Err(crate::channel_push::Held.into())
     }
 
     /// Saves that every member up to `last` is done. A failed write only costs a longer redo.

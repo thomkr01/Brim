@@ -316,8 +316,8 @@ impl Tied {
         let mut listed: Vec<(i64, Why)> = vec![];
         let mut verification = ids(&config["verification"]["roles"]);
         // Verified members get the main roles when verification names none of its own.
-        if verification.is_empty() && config["verification"]["enabled"] == true {
-            verification = ids(&config["lockdown"]["main_roles"]);
+        if config["verification"]["enabled"] == true {
+            verification = ids(&Value::from(brim_automod::join::verify_roles_of(config)));
         }
         listed.extend(verification.into_iter().map(|r| (r, Why::Verification)));
         if let Some(r) = config["antinuke"]["quarantine_role"]

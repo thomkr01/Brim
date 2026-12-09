@@ -70,11 +70,12 @@ pub fn forbidden_any(e: &anyhow::Error) -> bool {
 }
 
 /// Discord answered with a 4xx: it refused the request, and the same request would be refused
-/// again. A 5xx or no answer at all is an outage, not a refusal.
+/// again. A 5xx or no answer at all is an outage, not a refusal, and so is a 429 ("too many
+/// requests"): the same request goes through later.
 pub fn refused(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Error>()
         .and_then(status_code)
-        .is_some_and(|(s, _)| (400..500).contains(&s))
+        .is_some_and(|(s, _)| (400..500).contains(&s) && s != 429)
 }
 
 /// Discord or the database did not answer (a 5xx, a time out, no connection): a later try can get

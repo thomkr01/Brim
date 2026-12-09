@@ -126,7 +126,13 @@ impl VoiceRaidDetector {
             return VoiceOutcome::default();
         }
         let span = cfg.span();
-        while self.joins.front().is_some_and(|j| now - j.1 > span) {
+        // A raid that ended counts no join from before its end: the same joins would start it again.
+        let ended = self.active_until;
+        while self
+            .joins
+            .front()
+            .is_some_and(|j| now - j.1 > span || (now >= ended && j.1 < ended))
+        {
             self.joins.pop_front();
         }
         self.joins.retain(|j| j.0 != user);
@@ -226,6 +232,26 @@ mod tests {
         );
         assert!(!d.idle(70_000));
         assert!(d.idle(70_000 + VOICE_SPAN_MS.1 + 1));
+    }
+
+    #[test]
+    fn an_ended_raid_does_not_start_again_from_its_own_joins() {
+        // The longest window is longer than the shortest active time.
+        let cfg = VoiceRaidCfg {
+            span_ms: VOICE_SPAN_MS.1,
+            active_ms: VOICE_ACTIVE_MS.0,
+            ..cfg()
+        };
+        let mut d = VoiceRaidDetector::default();
+        for (u, t) in [(1, 0), (2, 1), (3, 2)] {
+            d.on_join(u, "x", false, &cfg, t);
+        }
+        let end = d.active_until();
+        assert!(!d.active(end));
+        // One member joins after the end: the raid's own joins do not count again.
+        assert_eq!(d.on_join(4, "y", false, &cfg, end + 1), VoiceOutcome::default());
+        assert_eq!(d.on_join(5, "y", false, &cfg, end + 2), VoiceOutcome::default());
+        assert!(d.on_join(6, "y", false, &cfg, end + 3).triggered);
     }
 
     #[test]

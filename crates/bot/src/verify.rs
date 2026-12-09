@@ -576,10 +576,16 @@ fn count(app: &App, gid: Id<GuildMarker>, kind: &'static str, how: &str, n: i64)
 const QUARANTINED: &str =
     "You are in quarantine for another reason, so verifying cannot release you; staff must release you.";
 
+/// [`grant`] has no verification role it may give. The member reads [`NO_ROLE`], staff read
+/// [`NO_ROLE_WHY`] in the verification log.
+const NO_ROLE: &str =
+    "Verification cannot give you a role right now, so nothing was changed. Staff have been told.";
+const NO_ROLE_WHY: &str = "No verification role Brim may give: each one holds a permit or dangerous permissions, or was deleted. Nothing was changed.";
+
 /// What the member reads when [`self_grant`] fails.
 fn grant_failed(e: &anyhow::Error) -> String {
-    if e.to_string() == QUARANTINED {
-        return QUARANTINED.into();
+    if [QUARANTINED, NO_ROLE].contains(&e.to_string().as_str()) {
+        return e.to_string();
     }
     tracing::warn!(?e, "verification grant failed");
     match e.downcast_ref::<twilight_http::Error>() {
@@ -601,72 +607,152 @@ fn audit_reason(v: &VerifyCfg) -> Option<&'static str> {
 
 /// The first time verification is on in a server (owner decision 2026-11-17), every member already
 /// there gets the roles it gives, so nobody loses the channels it locks: only later joiners must
-/// verify. Bots and quarantined members are skipped. One run per server at a time
-/// (`verify_started.claimed_at`, taken again after [`CLAIM_STALE`] if a run died); the server
-/// counts as granted only when every member got the roles, so a failed step never lets
-/// [`sweep`] remove members who should have had them.
+/// verify. Roles added to verification later go to the members who verified already, with no new
+/// time limit (owner decision 2026-12-09, Q41). Both run as the heavy job [`GRANT`], which saves
+/// its place and waits while Brim protects the server.
 pub async fn on_saved(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     let cfg = app.cfg(gid.get()).await?;
     let v = &cfg.verification;
     if !v.enabled || v.roles.is_empty() {
         return Ok(());
     }
-    let claimed: Option<i64> = sqlx::query_scalar(
-        "INSERT INTO verify_started (guild_id, claimed_at) VALUES ($1, now())
-         ON CONFLICT (guild_id) DO UPDATE SET claimed_at = now()
-         WHERE NOT verify_started.granted
-           AND (verify_started.claimed_at IS NULL OR verify_started.claimed_at < now() - $2::interval)
-         RETURNING guild_id",
-    )
-    .bind(gid.get() as i64)
-    .bind(CLAIM_STALE)
-    .fetch_optional(&app.pool)
-    .await?;
-    if claimed.is_none() {
-        return Ok(());
+    let g = gid.get() as i64;
+    let now = ids(&v.roles);
+    let row: Option<(bool, Option<Vec<i64>>)> =
+        sqlx::query_as("SELECT granted, roles FROM verify_started WHERE guild_id = $1")
+            .bind(g)
+            .fetch_optional(&app.pool)
+            .await?;
+    let due = match row {
+        None => {
+            // The time verification was turned on: who joined after it verifies.
+            sqlx::query("INSERT INTO verify_started (guild_id, on_at) VALUES ($1, now()) ON CONFLICT DO NOTHING")
+                .bind(g)
+                .execute(&app.pool)
+                .await?;
+            true
+        }
+        Some((false, _)) => true,
+        Some((true, old)) => {
+            let old = old.unwrap_or_default();
+            let added = now.iter().any(|r| !old.contains(r));
+            if !added && old != now {
+                // Only roles taken out: nothing to give, the list is kept true.
+                sqlx::query("UPDATE verify_started SET roles = $2 WHERE guild_id = $1")
+                    .bind(g)
+                    .bind(&now)
+                    .execute(&app.pool)
+                    .await?;
+            }
+            added
+        }
+    };
+    if due {
+        jobs::enqueue_once(&app.pool, g, GRANT, now_secs()).await?;
     }
-    let done = grant_existing(app, gid, v).await;
-    // Released either way: a failed run is tried again at the next save or sweep.
-    sqlx::query("UPDATE verify_started SET claimed_at = NULL, granted = $2 WHERE guild_id = $1")
-        .bind(gid.get() as i64)
-        .bind(matches!(done, Ok(true)))
-        .execute(&app.pool)
-        .await?;
-    match done {
-        Ok(true) => Ok(()),
-        Ok(false) => anyhow::bail!("some existing members did not get the verified roles"),
-        Err(e) => Err(e),
-    }
+    Ok(())
 }
 
-/// A claim older than this is from a run that died, and is taken again.
-const CLAIM_STALE: &str = "2 hours";
+/// The heavy job that gives the verification roles to the members already there (see [`on_saved`]).
+pub(crate) const GRANT: &str = "verify_grant_all";
 
-/// Gives the safe verification roles to every human, unquarantined member without them. True
-/// when every grant went through.
-async fn grant_existing(app: &App, gid: Id<GuildMarker>, v: &VerificationCfg) -> Result<bool> {
-    let (roles, _) = safe_roles(app, gid, v).await?;
-    if roles.is_empty() {
-        return Ok(false);
-    }
-    let members = crate::permit_sync::all_members(app, gid).await?;
+fn ids(roles: &[Id<RoleMarker>]) -> Vec<i64> {
+    let mut v: Vec<i64> = roles.iter().map(|r| r.get() as i64).collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// [`GRANT`]: pages the members from the saved place. The first grant gives the safe verification
+/// roles to each human, unquarantined member without one who joined before verification was on and
+/// no join raid caught. A later run gives the roles added since to the members who hold one of the
+/// roles given before. No time limit starts. A protection that starts meanwhile pauses it at the
+/// next page; it goes on from there.
+pub(crate) async fn grant_all(
+    app: &App,
+    gid: Id<GuildMarker>,
+    job: &brim_core::jobs::Job,
+) -> Result<()> {
+    let g = gid.get() as i64;
+    let walk = crate::scheduler::Walk::of(job);
+    let row: Option<(bool, Option<Vec<i64>>, Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>)> =
+        sqlx::query_as("SELECT granted, roles, on_at FROM verify_started WHERE guild_id = $1")
+            .bind(g)
+            .fetch_optional(&app.pool)
+            .await?;
+    let Some((granted, before, on_at)) = row else {
+        return Ok(());
+    };
+    // Before the first grant: who held none counts. After: who held a role given before.
+    let before: Vec<i64> = if granted { before.unwrap_or_default() } else { vec![] };
+    let since = on_at.map(|t| t.timestamp_micros());
     let held = quarantined(app, gid).await?;
-    let mut all = true;
-    for m in members.iter().filter(|m| {
-        !m.user.bot
-            && !held.contains(&(m.user.id.get() as i64))
-            && !m.roles.iter().any(|r| v.roles.contains(r))
-    }) {
-        given::note_verified(gid, m.user.id);
-        for &role in &roles {
-            let add = app.http.add_guild_member_role(gid, m.user.id, role);
-            if let Err(e) = add.reason(STARTED_REASON).await {
-                tracing::warn!(?e, %gid, user = %m.user.id, "giving an existing member the verified role failed");
-                all = false;
+    let raiders: Vec<i64> =
+        sqlx::query_scalar("SELECT DISTINCT user_id FROM raid_log WHERE guild_id = $1")
+            .bind(g)
+            .fetch_all(&app.pool)
+            .await?;
+    let mut after = walk.after();
+    let mut failed = 0;
+    loop {
+        // Read again for each page: turned off meanwhile ends it; a protection pauses it.
+        let cfg = app.cfg(gid.get()).await?;
+        let v = &cfg.verification;
+        if !v.enabled || v.roles.is_empty() {
+            return Ok(());
+        }
+        if crate::protecting::now(app, gid).await?.is_some() {
+            return walk.wait(app).await;
+        }
+        let (roles, _) = safe_roles(app, gid, v).await?;
+        if roles.is_empty() {
+            anyhow::bail!("{NO_ROLE_WHY}");
+        }
+        let page = crate::permit_sync::members_page(app, gid, after).await?;
+        for m in &page {
+            let id = m.user.id.get() as i64;
+            let has = |r: &Id<RoleMarker>| m.roles.contains(r);
+            let wants = if granted {
+                m.roles.iter().any(|r| before.contains(&(r.get() as i64)))
+            } else {
+                !v.roles.iter().any(has)
+                    && m.joined_at
+                        .is_some_and(|j| since.is_none_or(|s| j.as_micros() < s))
+            };
+            if m.user.bot || held.contains(&id) || raiders.contains(&id) || !wants {
+                continue;
+            }
+            given::note_verified(gid, m.user.id);
+            for role in roles.iter().filter(|r| !has(r)) {
+                let add = app.http.add_guild_member_role(gid, m.user.id, *role);
+                if let Err(e) = add.reason(STARTED_REASON).await {
+                    let e = anyhow::Error::from(e);
+                    if !crate::http_err::refused(&e) {
+                        return Err(e.context("giving a member the verified role"));
+                    }
+                    tracing::warn!(?e, %gid, user = %m.user.id, "giving a member the verified role was refused");
+                    failed += 1;
+                }
             }
         }
+        match page.last() {
+            Some(m) if page.len() == crate::permit_sync::MEMBER_PAGE => {
+                after = Some(m.user.id);
+                walk.done_to(app, m.user.id).await;
+            }
+            _ => break,
+        }
     }
-    Ok(all)
+    let cfg = app.cfg(gid.get()).await?;
+    sqlx::query("UPDATE verify_started SET granted = true, roles = $2 WHERE guild_id = $1")
+        .bind(g)
+        .bind(ids(&cfg.verification.roles))
+        .execute(&app.pool)
+        .await?;
+    if failed > 0 {
+        tracing::warn!(%gid, failed, "some members did not get the verified role: Discord refused");
+    }
+    Ok(())
 }
 
 async fn quarantined(app: &App, gid: Id<GuildMarker>) -> Result<Vec<i64>> {
@@ -697,20 +783,20 @@ pub async fn sweep(app: &App, gid: Id<GuildMarker>, walk: &crate::scheduler::Wal
         return Ok(());
     }
     on_saved(app, gid).await?;
-    let state: Option<(bool, bool)> = sqlx::query_as(
-        "SELECT granted, claimed_at IS NOT NULL FROM verify_started WHERE guild_id = $1",
-    )
-    .bind(gid.get() as i64)
-    .fetch_optional(&app.pool)
-    .await?;
+    // The grant first: who verified before must hold every role verification gives now.
+    let state: Option<(bool, Option<Vec<i64>>)> =
+        sqlx::query_as("SELECT granted, roles FROM verify_started WHERE guild_id = $1")
+            .bind(gid.get() as i64)
+            .fetch_optional(&app.pool)
+            .await?;
     match state {
-        Some((true, _)) => {}
-        Some((false, true)) => {
-            // Another run is still giving the roles: look again later.
+        Some((true, Some(r))) if ids(&v.roles).iter().all(|x| r.contains(x)) => {}
+        Some(_) => {
+            // The grant is still giving the roles: look again later.
             jobs::enqueue_once(&app.pool, gid.get() as i64, SWEEP, now_secs() + 600).await?;
             return Ok(());
         }
-        _ => return Ok(()),
+        None => return Ok(()),
     }
     let held = quarantined(app, gid).await?;
     let running: Vec<i64> = sqlx::query_scalar(
@@ -721,8 +807,8 @@ pub async fn sweep(app: &App, gid: Id<GuildMarker>, walk: &crate::scheduler::Wal
     .fetch_all(&app.pool)
     .await?;
     let owner = app.guild_info(gid).await?.owner;
-    let server = guild_name(app, gid).await;
     let now = now_secs();
+    let mut sent = 0;
     let mut after = walk.after();
     loop {
         // Looked at again for each page: turned off meanwhile ends the sweep.
@@ -734,6 +820,11 @@ pub async fn sweep(app: &App, gid: Id<GuildMarker>, walk: &crate::scheduler::Wal
             || !must_verify(&v.verify, false, false)
         {
             return Ok(());
+        }
+        // No time limits and reminders while Brim protects the server (owner decision
+        // 2026-12-09, Q42): the sweep goes on from this page when it ends.
+        if crate::protecting::now(app, gid).await?.is_some() {
+            return walk.wait(app).await;
         }
         let page = crate::permit_sync::members_page(app, gid, after).await?;
         for m in &page {
@@ -751,20 +842,16 @@ pub async fn sweep(app: &App, gid: Id<GuildMarker>, walk: &crate::scheduler::Wal
             if level != Level::None {
                 continue;
             }
+            // One reminder per member, paced (Q42): the time limit starts at the reminder.
+            let remind = now + sent / REMINDS_PER_SEC;
+            sent += 1;
             let timeout = m.communication_disabled_until.map(|t| t.as_secs());
             let (at, paused) =
-                paused_deadline(now, now + v.verify.time_limit_ms / 1000, timeout, None);
-            jobs::enqueue(
-                &app.pool,
-                gid.get() as i64,
-                DEADLINE,
-                deadline_job(m.user.id, paused),
-                at,
-            )
-            .await?;
-            let (server, time) = (server.to_string(), period(v.verify.time_limit_ms));
-            let vars = [("guild.name", server.as_str()), ("time", time.as_str())];
-            crate::reply::dm_msg(app, Some(gid), m.user.id, "dm.verify_reminder", &vars, &[]).await;
+                paused_deadline(remind, remind + v.verify.time_limit_ms / 1000, timeout, None);
+            let g = gid.get() as i64;
+            jobs::enqueue(&app.pool, g, DEADLINE, deadline_job(m.user.id, paused), at).await?;
+            let job = serde_json::json!({ "user": m.user.id.get() });
+            jobs::enqueue(&app.pool, g, REMIND, job, remind).await?;
         }
         match page.last() {
             Some(m) if page.len() == crate::permit_sync::MEMBER_PAGE => {
@@ -777,6 +864,48 @@ pub async fn sweep(app: &App, gid: Id<GuildMarker>, walk: &crate::scheduler::Wal
 }
 
 const SWEEP: &str = "verify_sweep";
+
+/// The sweep's reminder DM to one member ([`remind`]).
+pub(crate) const REMIND: &str = "verify_remind";
+/// Reminder DMs a sweep sends per second at most: a mass DM in one burst can get the bot flagged.
+const REMINDS_PER_SEC: i64 = 2;
+
+/// Sends the sweep's reminder DM to a member who still has to verify. During a raid none is sent:
+/// the reminder and the member's time limit wait 5 minutes and try again.
+pub(crate) async fn remind(app: &App, gid: Id<GuildMarker>, job: &brim_core::jobs::Job) -> Result<()> {
+    use brim_core::protect::Why;
+    let user = Id::new(crate::scheduler::need(&job.payload, "user")?);
+    if crate::protecting::now(app, gid).await? == Some(Why::Raid) {
+        sqlx::query(
+            "UPDATE scheduled_jobs SET run_at = run_at + interval '5 minutes'
+             WHERE guild_id = $1 AND kind = $2 AND payload->>'user' = $3",
+        )
+        .bind(gid.get() as i64)
+        .bind(DEADLINE)
+        .bind(user.get().to_string())
+        .execute(&app.pool)
+        .await?;
+        jobs::retry(&app.pool, job.id, 300, false).await?;
+        return Err(crate::channel_push::Held.into());
+    }
+    let cfg = app.cfg(gid.get()).await?;
+    let v = &cfg.verification;
+    if !v.enabled {
+        return Ok(());
+    }
+    // Gone, or verified since the sweep: no reminder.
+    let Some(m) = crate::http_err::member(&app.http, gid, user).await? else {
+        return Ok(());
+    };
+    if m.roles.iter().any(|r| v.roles.contains(r)) {
+        return Ok(());
+    }
+    let server = guild_name(app, gid).await;
+    let time = period(v.verify.time_limit_ms);
+    let vars = [("guild.name", server.as_str()), ("time", time.as_str())];
+    crate::reply::dm_msg(app, Some(gid), user, "dm.verify_reminder", &vars, &[]).await;
+    Ok(())
+}
 
 /// Applies the fail action to a member who never verified.
 pub async fn deadline(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> Result<()> {
@@ -1115,6 +1244,15 @@ async fn safe_roles(
     safe_roles_of(app, gid, &v.roles).await
 }
 
+/// True when verification has a role Brim may give ([`grant`] refuses otherwise).
+pub(crate) async fn has_safe_role(
+    app: &App,
+    gid: Id<GuildMarker>,
+    v: &VerificationCfg,
+) -> Result<bool> {
+    Ok(!safe_roles(app, gid, v).await?.0.is_empty())
+}
+
 /// The roles of `list` that Brim may hand out to anyone: roles of this server with no permit and
 /// no dangerous Discord permissions. Also the giveaway winner role.
 pub(crate) async fn safe_roles_of(
@@ -1158,6 +1296,19 @@ pub(crate) async fn grant(
     v: &VerificationCfg,
 ) -> Result<()> {
     let (roles, info) = safe_roles(app, gid, v).await?;
+    // Nothing safe to give: refused before any change, or "replace roles" and a join quarantine
+    // would take every role and give none back.
+    if roles.is_empty() {
+        let log = Log::new("Verification Refused", ALERT)
+            .user("Member", user.get())
+            .line("Reason", NO_ROLE_WHY)
+            .var("member", &brim_logging::embed::user(user.get()))
+            .var("reason", NO_ROLE_WHY);
+        if let Err(e) = send_log(app, gid.get(), LogKind::Verification, log).await {
+            tracing::warn!(?e, "verification refused log failed");
+        }
+        anyhow::bail!(NO_ROLE);
+    }
     // Before the roles land: the other-bot check must not take back what Brim gives.
     given::note_verified(gid, user);
     // A join quarantine ends whatever "quarantine on join" says now: it may have been switched

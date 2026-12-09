@@ -321,7 +321,7 @@ mod legacy {
     ("joinraid.enabled", "Enable Join Raid"),
     ("joinraid.count", "Joins that count as a raid"),
     ("joinraid.span_ms", "Within"),
-    ("joinraid.lock", "Lock when a raid starts"),
+    ("joinraid.lock_on", "Lock the server during a raid"),
 ], |_, _| view! { {show("raid")}{show("raid_report")} }.into_any()))
 }];
 

@@ -1259,7 +1259,7 @@ fn updates_text(updates: &[(i64, String)]) -> String {
         .join("\n")
 }
 
-fn lock_name(k: &LockKind) -> String {
+pub(crate) fn lock_name(k: &LockKind) -> String {
     match k {
         LockKind::Server => "channels".into(),
         LockKind::Blind => "channels (blind)".into(),

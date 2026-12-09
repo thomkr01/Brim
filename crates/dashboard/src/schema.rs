@@ -527,13 +527,6 @@ pub fn schema() -> Vec<Value> {
             ti(fg("Strikes lockdown", "auto_lockdown.strikes", "int"), "Lock at this strike number"),
             "Empty: off.",
         ),
-        sx(
-            "joinraid",
-            hp(
-                ti(choice("JoinRaid lockdown", "lock", &["", "Server", "Blind", "Role", "All"]), "Lock when a join raid starts"),
-                "Needs Use the auto lockdown module above to be on.",
-            ),
-        ),
         hp(
             ti(fg("Auto slowmode", "auto_slowmode.enabled", "bool"), "Use the auto slowmode"),
             "Gives a flooding channel a slowmode and puts the old one back when it is calm. Needs Anti Spam on and Manage Channels in the channel. Threads, spam-whitelisted and locked channels are skipped.",
@@ -932,15 +925,28 @@ pub fn schema() -> Vec<Value> {
             ),
             "Ban",
         ),
-        // D63: joingate only locks while Auto Mod's Auto lockdown switch is on.
         hp(
-            choice("Response", "lock", &["", "Server", "Blind", "Role", "All"]),
-            "Only works while Auto lockdown is on under Auto Mod (Use the auto lockdown module). With it off, a join raid does not lock.",
+            ti(fg("Response", "lock_on", "bool"), "Lock the server during a raid"),
+            "The lock ends when the trigger duration ends, and the raid report says so.",
+        ),
+        only_when_on(
+            ti(
+                dv(
+                    choice(
+                        "Response",
+                        "lock",
+                        &["Server", "Blind", "Role", "All", "JoinKick", "JoinBan"],
+                    ),
+                    "Server",
+                ),
+                "Lock",
+            ),
+            "joinraid.lock_on",
         ),
         fg("Response", "warned_roles", "roles"),
         hp(
             ti(fg("Voice Raid", "voice.enabled", "bool"), "Use the voice raid trigger"),
-            "Once it triggers, everyone who joins voice is disconnected and gets the action below until the trigger duration ends. Staff with any permit, bots and members on the Auto Mod spam whitelist are never flagged.",
+            "Once it triggers, everyone who joins voice is disconnected until the trigger duration ends. Accounts younger than the Join Gate's minimum age also get the action below. Staff with any permit, bots and members on the Auto Mod spam whitelist are never flagged.",
         ),
         ti(dv(fg("Voice Raid", "voice.count", "int"), 8), "Minimum trigger (members)"),
         ti(dv(fg("Voice Raid", "voice.span_ms", "int"), 10_000), "Join history"),

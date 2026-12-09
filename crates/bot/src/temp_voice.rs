@@ -355,11 +355,12 @@ async fn make(
         Ok(r) => r.model().await?,
         Err(e) => {
             // A full category or server, or a missing right: a refusal is not retried.
-            if http_err::status(&e).is_some_and(|s| (400..500).contains(&s)) {
+            let e = anyhow::Error::from(e);
+            if http_err::refused(&e) {
                 stopped(app, gid, "Discord refused the new channel").await;
                 return Ok(());
             }
-            return Err(e.into());
+            return Err(e);
         }
     };
     own(made.id.get(), true);

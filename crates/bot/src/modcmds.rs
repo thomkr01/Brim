@@ -1273,8 +1273,11 @@ pub async fn run(
                 if held.is_some() {
                     antinuke::run_inverse(app, gid, &Inverse::Unquarantine { user }).await?;
                 }
-                if cfg.verification.roles.is_empty() && held.is_none() {
-                    return plain("Set the verification roles on the dashboard first");
+                if !crate::verify::has_safe_role(app, gid, &cfg.verification).await? {
+                    if held.is_some() {
+                        return plain(format!("Released <@{user}> from quarantine. No verification role Brim may give, so no role was added"));
+                    }
+                    return plain("Set the verification roles on the dashboard first: none of them is a role Brim may give");
                 }
                 crate::verify::grant(app, gid, Id::new(user), &cfg.verification).await?;
                 ("verify", user, None, None, format!("Verified <@{user}>"))

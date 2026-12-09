@@ -1,6 +1,7 @@
 //! Voice join raid (Join Raid's Voice Raid card): many members joining voice at once. Everyone
-//! who joins voice during the raid is disconnected and gets the card's action, except staff (any
-//! permit), bots, the bot itself and members on the Auto Mod spam whitelist.
+//! who joins voice during the raid is disconnected, except staff (any permit), bots, the bot itself
+//! and members on the Auto Mod spam whitelist. Accounts younger than the Join Gate's minimum age
+//! also get the card's action.
 use anyhow::Result;
 use brim_automod::join::RaidCfg;
 use brim_core::{jobs, permits};
@@ -9,7 +10,7 @@ use serde_json::{json, Value};
 use twilight_http::request::AuditLogReason;
 use twilight_model::{
     id::{
-        marker::{ChannelMarker, GuildMarker},
+        marker::{ChannelMarker, GuildMarker, UserMarker},
         Id,
     },
     voice::VoiceState,
@@ -99,12 +100,13 @@ pub async fn on_voice(app: &App, v: &VoiceState, old: Option<Id<ChannelMarker>>)
     // One member who already left or a refused step must not let the rest go.
     for (id, _) in out.flagged {
         let uid = Id::new(id);
-        // An earlier flagged member may have been made staff since. A failed lookup still
-        // disconnects (harmless to staff); the punishment waits for the retry job, which checks
-        // again.
+        // An earlier flagged member may have been made staff since: the same staff rule as at
+        // their join. A failed lookup still disconnects (harmless to staff); the punishment waits
+        // for the retry job, which checks again.
         let immune = match uid == v.user_id {
             true => Ok(false),
-            false => app.is_immune(gid, uid).await,
+            // Bots were left out at their join already.
+            false => staff(app, &cfg, gid, uid, false).await,
         };
         if matches!(immune, Ok(true)) {
             continue;
@@ -127,10 +129,39 @@ pub async fn on_voice(app: &App, v: &VoiceState, old: Option<Id<ChannelMarker>>)
             joingate::queue_retry(app, gid, id, raid.action(), "voice raid").await;
             continue;
         }
+        // Owner decision 2026-12-09 (Q7): an account older than the Join Gate's minimum age is
+        // only disconnected.
+        if now - brim_automod::join::account_created_ms(id) >= cfg.joingate.min_age_ms() {
+            continue;
+        }
         let d = joingate::Detail::default();
         joingate::punish_or_retry(app, &cfg, gid, id, raid.action(), "voice raid", d).await;
     }
     Ok(())
+}
+
+/// The voice raid's one staff rule: bots, the bot itself, the spam whitelist and anyone with a
+/// permit are never flagged.
+async fn staff(
+    app: &App,
+    cfg: &GuildCfg,
+    gid: Id<GuildMarker>,
+    user: Id<UserMarker>,
+    bot: bool,
+) -> Result<bool> {
+    if bot || user == app.me || cfg.whitelist.spam.users.contains(&user) {
+        return Ok(true);
+    }
+    let owner = app.guild_info(gid).await?.owner;
+    let level = permits::resolve(
+        &app.pool,
+        gid.get() as i64,
+        owner.get() as i64,
+        user.get() as i64,
+        bot,
+    )
+    .await?;
+    Ok(!matches!(level, permits::Level::None))
 }
 
 /// Exempt (staff, bot, the bot itself, spam whitelist) and the member's name.
@@ -148,20 +179,7 @@ async fn who(
             None => return Ok((true, String::new())),
         },
     };
-    let w = &cfg.whitelist.spam;
-    if bot || user == app.me || w.users.contains(&user) {
-        return Ok((true, name));
-    }
-    let owner = app.guild_info(gid).await?.owner;
-    let level = permits::resolve(
-        &app.pool,
-        gid.get() as i64,
-        owner.get() as i64,
-        user.get() as i64,
-        bot,
-    )
-    .await?;
-    Ok((!matches!(level, permits::Level::None), name))
+    Ok((staff(app, cfg, gid, user, bot).await?, name))
 }
 
 /// Report job first, then the log and the owner alert; a failure of one never stops the rest.
@@ -182,7 +200,7 @@ async fn triggered(
         tracing::warn!(?e, "queueing the voice raid report failed");
     }
     let next = format!(
-        "Members joining voice for the next `{}` will be disconnected and **{}**.",
+        "Members joining voice for the next `{}` will be disconnected; new accounts will be **{}**.",
         duration(raid.active() / 1000),
         joingate::punished(raid.action())
     );

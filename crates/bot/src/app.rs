@@ -187,9 +187,8 @@ impl GuildCfg {
         let lockdown: LockdownCfg = section(cfg, "lockdown", &mut f);
         let mut verification: VerificationCfg = section(cfg, "verification", &mut f);
         // Verified members get the Statics main roles unless verification names its own.
-        if verification.roles.is_empty() {
-            verification.roles = lockdown.main_roles.clone();
-        }
+        verification.roles =
+            brim_automod::join::verify_roles(&verification.roles, &lockdown.main_roles).to_vec();
         let mut c = Self {
             logging: section(cfg, "logging", &mut f),
             antinuke: section(cfg, "antinuke", &mut f),

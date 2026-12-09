@@ -353,47 +353,55 @@ pub fn gate(j: &Joiner, cfg: &GateCfg, now: i64) -> Vec<(Filter, Action)> {
     let account = !(cfg.exclude_trusted_bots && j.is_bot && j.added_by_owner);
     let mut enabled = 0;
     let mut hits = vec![];
-    let mut check = |on: GateFilter, f: Filter, hit: bool| {
-        if let Some(a) = on.get(f.default_action()) {
+    // "Require all" counts only the filters that can apply to this joiner: a person never
+    // matches a bot filter, and a vouched bot skips the account filters.
+    let mut check = |on: GateFilter, f: Filter, applies: bool, hit: bool| {
+        if let Some(a) = on.get(f.default_action()).filter(|_| applies) {
             enabled += 1;
             if hit {
                 hits.push((f, a));
             }
         }
     };
-    check(cfg.no_avatar, Filter::NoAvatar, account && !j.has_avatar);
+    check(cfg.no_avatar, Filter::NoAvatar, account, !j.has_avatar);
     let min = cfg.min_age_ms();
     check(
         cfg.account_age,
         Filter::AccountAge,
-        account && age < min.max(5_000),
+        account,
+        age < min.max(5_000),
     );
     check(
         cfg.unauthorized_bot,
         Filter::UnauthorizedBot,
-        j.is_bot && !j.added_by_authorized,
+        j.is_bot,
+        !j.added_by_authorized,
     );
     check(
         cfg.unverified_bot,
         Filter::UnverifiedBot,
-        j.is_bot && !j.bot_verified,
+        j.is_bot,
+        !j.bot_verified,
     );
     check(
         cfg.invite_in_name,
         Filter::InviteInName,
-        account && has_invite(j.name),
+        account,
+        has_invite(j.name),
     );
     check(
         cfg.suspicious,
         Filter::Suspicious,
-        account && is_suspicious(j, cfg, min, now),
+        account,
+        is_suspicious(j, cfg, min, now),
     );
     check(
         cfg.username_filter,
         Filter::UsernameFilter,
-        account && cfg.name_matches(j.name),
+        account,
+        cfg.name_matches(j.name),
     );
-    check(cfg.spammer, Filter::SuspectedSpammer, account && j.spammer);
+    check(cfg.spammer, Filter::SuspectedSpammer, account, j.spammer);
     // Age timeouts only last for the remaining period.
     for h in &mut hits {
         if let (Filter::AccountAge, Action::Timeout(_)) = *h {
@@ -461,14 +469,51 @@ pub struct RaidCfg {
     /// What happens to flagged raiders.
     #[serde(default = "default_raid_action", deserialize_with = "no_rename")]
     pub action: Action,
-    /// Also lock the server (join lock) when a raid is detected.
+    /// Lock the server when a raid starts, until the raid's active time ends (`lock`).
     #[serde(default)]
-    pub lock: Option<crate::lockdown::LockKind>,
+    pub lock_on: bool,
+    /// What the raid lock locks; None reads as [`RaidLock::Server`].
+    #[serde(default)]
+    pub lock: Option<RaidLock>,
     #[serde(default)]
     pub warned_roles: Vec<String>,
     /// The Voice Raid card: many members joining voice at once.
     #[serde(default)]
     pub voice: crate::voice::VoiceRaidCfg,
+}
+
+/// What a join raid locks. `JoinKick` and `JoinBan` lock only joins: new joiners are kicked or
+/// banned and chat stays open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RaidLock {
+    Server,
+    Blind,
+    Role,
+    All,
+    JoinKick,
+    JoinBan,
+}
+
+impl RaidLock {
+    pub fn kind(self) -> crate::lockdown::LockKind {
+        use crate::lockdown::{JoinLock, LockKind};
+        match self {
+            RaidLock::Server => LockKind::Server,
+            RaidLock::Blind => LockKind::Blind,
+            RaidLock::Role => LockKind::Role,
+            RaidLock::All => LockKind::All,
+            RaidLock::JoinKick => LockKind::Join(JoinLock::Kick),
+            RaidLock::JoinBan => LockKind::Join(JoinLock::Ban),
+        }
+    }
+}
+
+impl RaidCfg {
+    /// The lock a raid takes, or None when its switch is off.
+    pub fn lock_kind(&self) -> Option<crate::lockdown::LockKind> {
+        self.lock_on
+            .then(|| self.lock.unwrap_or(RaidLock::Server).kind())
+    }
 }
 
 /// Bucket size for the ID flag. Adaptive starts at a day and narrows to an hour when one day
@@ -506,6 +551,7 @@ impl Default for RaidCfg {
             id_granularity: IdGranularity::Adaptive,
             id_margin_ms: 60 * 60_000,
             action: Action::Ban,
+            lock_on: false,
             lock: None,
             warned_roles: vec![],
             voice: Default::default(),
@@ -569,7 +615,10 @@ impl RaidDetector {
         cfg: &RaidCfg,
         now: i64,
     ) -> RaidOutcome {
-        self.joins.retain(|r| now - r.at <= cfg.span_ms);
+        // A raid that ended counts no join from before its end: the same joins would start it again.
+        let ended = self.active_until;
+        self.joins
+            .retain(|r| now - r.at <= cfg.span_ms && (now < ended || r.at >= ended));
         // Bounds the analysis below (it runs on every join while a raid is active).
         if self.joins.len() >= MAX_JOINS {
             self.joins.drain(..self.joins.len() + 1 - MAX_JOINS);
@@ -817,9 +866,30 @@ pub fn web_mode_error(cfg: &serde_json::Value) -> Option<&'static str> {
     if v["on_fail"].as_str() != Some("Nothing") {
         return Some("Web verification requires the Action to be set to Nothing.");
     }
-    let has = |x: &serde_json::Value| x.as_array().is_some_and(|a| !a.is_empty());
-    (!has(&v["roles"]) && !has(&cfg["lockdown"]["main_roles"]))
+    verify_roles_of(cfg)
+        .is_empty()
         .then_some("Web verification requires at least one verified or main role.")
+}
+
+/// The roles verification gives: its own list, else the lockdown main roles. The one rule for the
+/// bot, the settings save and the web verification page.
+pub fn verify_roles<'a, T>(own: &'a [T], main: &'a [T]) -> &'a [T] {
+    if own.is_empty() {
+        main
+    } else {
+        own
+    }
+}
+
+/// [`verify_roles`] of a whole stored guild config.
+pub fn verify_roles_of(cfg: &serde_json::Value) -> &[serde_json::Value] {
+    fn list(v: &serde_json::Value) -> &[serde_json::Value] {
+        v.as_array().map_or(&[], Vec::as_slice)
+    }
+    verify_roles(
+        list(&cfg["verification"]["roles"]),
+        list(&cfg["lockdown"]["main_roles"]),
+    )
 }
 
 /// The image captcha's look.
@@ -1129,6 +1199,38 @@ mod tests {
     }
 
     #[test]
+    fn require_all_counts_only_filters_that_apply_to_the_joiner() {
+        // The recommended setup turns both bot filters on: a person never matches them, so
+        // "require all" must not count them for a person.
+        let cfg = GateCfg {
+            enabled: true,
+            no_avatar: GateFilter::on(Action::Kick),
+            unauthorized_bot: GateFilter::on(Action::Kick),
+            unverified_bot: GateFilter::on(Action::Kick),
+            require_all: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            gate(&joiner(id_aged(10 * DAY_MS, 0), "a", false), &cfg, NOW),
+            [(Filter::NoAvatar, Action::Kick)]
+        );
+        assert!(gate(&joiner(id_aged(10 * DAY_MS, 0), "a", true), &cfg, NOW).is_empty());
+        // A bot must still match every filter that applies to it.
+        let bot = Joiner {
+            is_bot: true,
+            added_by_authorized: false,
+            bot_verified: true,
+            ..joiner(id_aged(10 * DAY_MS, 0), "a", false)
+        };
+        assert!(gate(&bot, &cfg, NOW).is_empty());
+        let bot = Joiner {
+            bot_verified: false,
+            ..bot
+        };
+        assert_eq!(gate(&bot, &cfg, NOW).len(), 3);
+    }
+
+    #[test]
     fn spammer_flag_card() {
         let mut cfg = GateCfg {
             enabled: true,
@@ -1304,6 +1406,31 @@ mod tests {
     }
 
     #[test]
+    fn an_ended_raid_does_not_start_again_from_its_own_joins() {
+        let cfg = RaidCfg {
+            flag_no_avatar: true,
+            id_flag_min: None,
+            span_ms: 3 * 60 * 60_000,
+            active_ms: 60_000,
+            ..raid_cfg()
+        };
+        let mut d = RaidDetector::default();
+        for (i, t) in [(1, 0), (2, 1), (3, 2)] {
+            d.on_join(&joiner(i, "a", false), false, &cfg, NOW + t);
+        }
+        assert!(d.active(NOW + 2));
+        // After the end, one real member joins: the old joins are still in the span, but they
+        // belong to the raid that ended.
+        let out = d.on_join(&joiner(9, "z", true), false, &cfg, NOW + 120_000);
+        assert_eq!(out, RaidOutcome::default());
+        // New joins after the end can start a new raid.
+        d.on_join(&joiner(10, "y", false), false, &cfg, NOW + 120_001);
+        let out = d.on_join(&joiner(11, "x", false), false, &cfg, NOW + 120_002);
+        assert!(out.triggered);
+        assert_eq!(out.flagged, vec![10, 11]);
+    }
+
+    #[test]
     fn notes_mark_listed_joiners_and_late_invites() {
         let cfg = RaidCfg {
             flag_no_avatar: true,
@@ -1440,6 +1567,19 @@ mod tests {
         // A margin of years takes every account in, and stays linear.
         assert_eq!(d.farm_ids(2, IdGranularity::Hour, 3650 * DAY_MS).len(), 6);
         assert!(d.farm_ids(7, IdGranularity::Hour, 3650 * DAY_MS).is_empty());
+    }
+
+    #[test]
+    fn the_raid_lock_has_its_own_switch() {
+        let r: RaidCfg = serde_json::from_str(r#"{"lock":"Blind"}"#).unwrap();
+        assert_eq!(r.lock_kind(), None);
+        let r: RaidCfg = serde_json::from_str(r#"{"lock_on":true}"#).unwrap();
+        assert_eq!(r.lock_kind(), Some(crate::lockdown::LockKind::Server));
+        let r: RaidCfg = serde_json::from_str(r#"{"lock_on":true,"lock":"JoinKick"}"#).unwrap();
+        assert_eq!(
+            r.lock_kind(),
+            Some(crate::lockdown::LockKind::Join(crate::lockdown::JoinLock::Kick))
+        );
     }
 
     #[test]

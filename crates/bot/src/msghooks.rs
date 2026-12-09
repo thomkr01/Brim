@@ -203,7 +203,8 @@ pub async fn sweep(app: &App) -> Result<()> {
         };
         let sql = match status {
             Some(404) => "delete from message_webhooks where channel_id = $1 and webhook_id = $2",
-            Some(400..500) => "update message_webhooks set last_used = now() where channel_id = $1 and webhook_id = $2",
+            // A 429 is no answer: try again at the next sweep.
+            Some(400..429 | 430..500) => "update message_webhooks set last_used = now() where channel_id = $1 and webhook_id = $2",
             // An outage: try again at the next sweep.
             _ => continue,
         };

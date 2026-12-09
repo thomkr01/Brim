@@ -26,7 +26,7 @@ fn gate(cfg: &Value, have_keys: bool) -> Result<bool, &'static str> {
     if v["enabled"] != true || v["mode"] != "Web" || cfg["modules"]["server_joins"] == false {
         return Err("Web verification is not turned on for this server.");
     }
-    if v["roles"].as_array().is_none_or(|r| r.is_empty()) {
+    if brim_automod::join::verify_roles_of(cfg).is_empty() {
         return Err("This server has no verification roles set.");
     }
     if !have_keys {
@@ -281,6 +281,10 @@ mod tests {
         assert!(gate(&cfg("Captcha", json!(["1"])), true).is_err());
         assert!(gate(&cfg("Web", json!([])), true).is_err());
         assert!(gate(&json!({}), true).is_err());
+        // Roles from the main roles, as the bot and the save read them.
+        let mut main = cfg("Web", json!([]));
+        main["lockdown"] = json!({"main_roles": ["2"]});
+        assert_eq!(gate(&main, true), Ok(true));
     }
 
     #[test]

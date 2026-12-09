@@ -563,7 +563,12 @@ async fn recreate_in(
     .bind(gid.get() as i64)
     .fetch_all(&app.pool)
     .await?;
-    let main = app.cfg(gid.get()).await?.lockdown.main_roles.clone();
+    // A failed read uses the last settings loaded: a recreate during a nuke must not stop on it.
+    let main = (app.cfg_or_last(gid.get()).await)
+        .unwrap_or_else(|(c, _)| c)
+        .lockdown
+        .main_roles
+        .clone();
     let staff: Vec<u64> = brim_core::permits::all_staff_roles(&app.pool, gid.get() as i64)
         .await?
         .into_iter()

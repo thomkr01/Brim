@@ -268,7 +268,7 @@ fn messages() -> Value {
         "panic_report_failed": log(panic::report(Some(&case), &Backup::Failed("Missing Permissions".into()))),
         "raid": log(joingate::raid_trigger_log(&raid, &raiders, code, crate::invites::raid_url(code))),
         "raid_report": {
-            "embeds": [joingate::raid_report_log(raiders.len() as i64, Some(code)).time().build()],
+            "embeds": [joingate::raid_report_log(raiders.len() as i64, Some(code), None).time().build()],
             "components": [{"type": 1, "components": [{"type": 2, "style": 5, "label": joingate::RAID_REPORT, "url": crate::invites::raid_url(code)}]}],
         },
         "verify_panel": {"embeds": [panel], "components": [buttons]},

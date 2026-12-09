@@ -1472,6 +1472,7 @@ const FACT_VARS: &[(&str, &str, &str)] = &[
     ("raid_code", "The raid's code", "a1b2c3"),
     ("raid", "The kind of raid", "join raid"),
     ("code_line", "The raid's code line (empty without one)", "▸ `a1b2c3`"),
+    ("lock_line", "The raid lock that ends now (empty without one)", "▸ The raid lock (`channels`) ends now."),
     ("score", "The NSFW score", "`91%`"),
     ("scan", "The scan's number", "`12`"),
 ];
@@ -2842,7 +2843,7 @@ pub const SECURITY_LOGS: &[(&str, &str, u32, &[&str], &[(&str, &str, bool)])] = 
     ("log.panic.ended", "Panic: panic mode ended", DONE, &["{alert}", "Ended by|{by}"], &[]),
     ("log.panic.server_locked", "Panic: server locked by automod", ALERT, &["{alert}", "Member|{member}", "Reason|{reason}"], &[]),
     ("log.join_raid.raid_started", "Join raid: raid started", ALERT, &["[yes] Brim has identified a weird {pattern} pattern.", "[arrow] {next}", "[arrow] A full report will be posted once the duration ends.", "{caught_link}"], &[("Initial Flags:", "{flags}", false), ("Code:", "`{raid_code}`", false)]),
-    ("log.join_raid.raid_report", "Join raid: raid report", DONE, &["[yes] `{count}` users have been caught by the {raid}.", "{code_line}"], &[]),
+    ("log.join_raid.raid_report", "Join raid: raid report", DONE, &["[yes] `{count}` users have been caught by the {raid}.", "{code_line}", "{lock_line}"], &[]),
     ("log.auto_mod.nsfw_image_found", "Automod: NSFW image found", ALERT, &["Member|{member}", "Channel|{channel}", "Score|{score}", "Scan|{scan}"], &[]),
     ("log.auto_mod.webhooks_deleted", "Automod: webhooks deleted", RED, &["Count|{count}", "Reason|Webhook spam"], &[]),
 ];

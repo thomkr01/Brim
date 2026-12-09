@@ -656,7 +656,7 @@ fn every_join_raid_log_reads_as_before() {
             Some(c) => old.text(&format!("{ARROW} `{c}`")),
             None => old,
         };
-        check(old, joingate::raid_report_log(4, code));
+        check(old, joingate::raid_report_log(4, code, None));
     }
 }
 

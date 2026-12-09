@@ -86,6 +86,8 @@ pub const HEAVY: [&str; 18] = [
     // Pages every member to move the holders of old exempt roles to user ids.
     "exempt_roles_move",
     "verify_sweep",
+    // The first verification grant, and roles added later: pages every member.
+    "verify_grant_all",
     // Lockdown: disconnects everyone in temporary voice channels, a few at a time.
     "temp_voice_disconnect",
     // A Channel Setup push: one per server, it waits as long as Discord asks.
@@ -100,7 +102,7 @@ pub const HEAVY: [&str; 18] = [
 /// Light kinds that protect the server. The claim takes them before every other light kind, so a
 /// lock, a timed unlock, the end of panic mode or a raid punishment never waits behind a server's
 /// other light jobs (owner rule 2026-12-05: protection goes first).
-pub const PROTECT: [&str; 4] = ["lock", "unlock", "panic_end", "raid_punish"];
+pub const PROTECT: [&str; 5] = ["lock", "unlock", "panic_end", "raid_punish", "raid_lock"];
 /// Heavy kinds that come in floods (one row per form answer). The claim takes them after every other
 /// kind, so a backup load, a giveaway end or a lockdown disconnect never waits behind them. They
 /// still run when nothing else is due.
@@ -777,19 +779,20 @@ mod tests {
         for k in PROTECT {
             enqueue(pool, gid, k, Value::Null, oldest(5)).await.unwrap();
         }
-        let mut got: Vec<String> = claim_in(pool, 6, Lane::Light, Some(gid), &[])
+        let n = PROTECT.len();
+        let mut got: Vec<String> = claim_in(pool, n as i64 + 2, Lane::Light, Some(gid), &[])
             .await
             .unwrap()
             .into_iter()
             .map(|j| j.kind)
             .collect();
         // Rows of one time come in any order.
-        got[..4].sort();
-        got[4..].sort();
+        got[..n].sort();
+        got[n..].sort();
         let mut first = PROTECT.map(String::from);
         first.sort();
-        assert_eq!(got[..4], first);
-        assert_eq!(got[4..], ["case_log", "unban"].map(String::from));
+        assert_eq!(got[..n], first);
+        assert_eq!(got[n..], ["case_log", "unban"].map(String::from));
         clean(pool, gid).await;
     }
 

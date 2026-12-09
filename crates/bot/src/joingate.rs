@@ -49,9 +49,8 @@ pub async fn on_join(app: &std::sync::Arc<App>, m: &MemberAdd, spammer: bool) ->
         });
     }
     let (gid, user) = (m.guild_id, &m.member.user);
-    let cfg = app.cfg(gid.get()).await?;
     let now = now_ms();
-    // Before the other checks and the join lock, so a failed join gate step cannot let a
+    // First, before the settings read, so a failed read or join gate step cannot let a
     // quarantined member back in. A failed check counts as quarantined, so sticky roles never
     // gives roles to a held member. `held`: still in the server but quarantined; `gone`: kicked or
     // banned.
@@ -61,6 +60,11 @@ pub async fn on_join(app: &std::sync::Arc<App>, m: &MemberAdd, spammer: bool) ->
             tracing::warn!(?e, "quarantining a rejoined member failed");
             Rejoin::Held
         });
+    // A failed read uses the last settings loaded, so a slow database in a raid skips no check.
+    let cfg = app.cfg_or_last(gid.get()).await.unwrap_or_else(|(c, e)| {
+        tracing::warn!(?e, "join: settings unread, using the defaults");
+        c
+    });
     let held = rejoin == Rejoin::Held;
     // Owner, EO and TA bypass every join step that punishes. None: unread, so nothing punishes
     // now and a kick, ban or timeout waits for the retry job, which reads it again.
@@ -430,11 +434,17 @@ pub(crate) fn raid_trigger_log(
     code: &str,
     url: Option<String>,
 ) -> Log {
-    let next = format!(
+    let mut next = format!(
         "Flagged accounts joining for the next `{}` will be **{}**.",
         duration(raid.active_ms / 1000),
         punished(raid.action)
     );
+    if let Some(kind) = raid.lock_kind() {
+        next.push_str(&format!(
+            " The server is locked (`{}`) until then.",
+            lockdown::lock_name(&kind)
+        ));
+    }
     trigger_log(
         (
             &format!("{} Join Raid Trigger!", brim_logging::emoji::RAID_ALERT),
@@ -506,7 +516,11 @@ pub(crate) fn trigger_log(
 }
 
 /// The report when a join raid ends; `code` names the raid when the full report has a link.
-pub(crate) fn raid_report_log(caught: i64, code: Option<&str>) -> Log {
+/// `lock`: the lock the raid took, which its timer lifts now.
+pub(crate) fn raid_report_log(caught: i64, code: Option<&str>, lock: Option<&str>) -> Log {
+    let line = lock.map_or(String::new(), |l| {
+        format!("{ARROW} The raid lock (`{l}`) ends now.")
+    });
     report_log(
         (
             &format!("{} Join Raid Report!", brim_logging::emoji::RAID_ALERT),
@@ -515,6 +529,40 @@ pub(crate) fn raid_report_log(caught: i64, code: Option<&str>) -> Log {
         caught,
         code,
     )
+    .fact_text("lock_line", &line)
+}
+
+/// The job that takes a join raid's lock: `lock`, `until_ms`, `code`.
+pub(crate) const RAID_LOCK: &str = "raid_lock";
+
+/// Takes the join raid's lock until the raid's active time ends. The lock's own timer lifts it,
+/// and the raid report says so. A raid already over takes no lock.
+pub(crate) async fn raid_lock(app: &App, gid: Id<GuildMarker>, p: &serde_json::Value) -> Result<()> {
+    use anyhow::Context;
+    let kind: brim_automod::lockdown::LockKind =
+        serde_json::from_value(p["lock"].clone()).context("job payload has no lock")?;
+    let until = p["until_ms"].as_i64().context("job payload has no until_ms")?;
+    let left = (until - now_ms()) / 1000;
+    if left <= 0 {
+        return Ok(());
+    }
+    if !lockdown::lock_for(app, gid, kind.clone(), Some(left)).await? {
+        // Staff or panic hold that part already: their lock stays as it is.
+        return Ok(());
+    }
+    lockdown::count(app, gid, "lockdown", "join_raid", 1);
+    // The report names the lock, as the timer lifts it at the same time.
+    let code = p["code"].as_str().unwrap_or_default();
+    sqlx::query(
+        "UPDATE scheduled_jobs SET payload = payload || jsonb_build_object('lock', $3::text)
+         WHERE guild_id = $1 AND kind = 'raid_end' AND payload->>'code' = $2",
+    )
+    .bind(gid.get() as i64)
+    .bind(code)
+    .bind(lockdown::lock_name(&kind))
+    .execute(&app.pool)
+    .await?;
+    Ok(())
 }
 
 /// A raid report (join or voice): `(title, raid)`.
@@ -597,14 +645,23 @@ async fn join_raid(
         }
     }
     if out.triggered {
+        let until = now + raid.active_ms;
+        // The lock is a job of the protection line, so a restart cannot lose it; it lifts itself
+        // when the raid's active time ends.
+        if let Some(kind) = raid.lock_kind() {
+            let job = serde_json::json!({ "lock": kind, "until_ms": until, "code": code });
+            if let Err(e) = jobs::enqueue(&app.pool, gid.get() as i64, RAID_LOCK, job, now / 1000).await {
+                tracing::warn!(?e, "queueing the join raid lock failed");
+            }
+        }
         // The report job must not hold back the lock and the punishments below. Its own job, not a
         // replace: the last raid's report may be due and not yet claimed.
         if let Err(e) = jobs::enqueue(
             &app.pool,
             gid.get() as i64,
             "raid_end",
-            serde_json::json!({ "until_ms": now + raid.active_ms, "started_ms": started, "code": code }),
-            (now / 1000) + raid.active_ms / 1000,
+            serde_json::json!({ "until_ms": until, "started_ms": started, "code": code }),
+            until / 1000,
         )
         .await
         {
@@ -613,14 +670,13 @@ async fn join_raid(
     }
     let hit = out.flagged.contains(&j.id);
     let flagged_ids = out.flagged.clone();
-    // In its own task, started before the punishments but not awaited: the log, the owner DM
-    // (up to 3 s) and the lock (one Discord call per role or channel) must not hold back the
-    // first wave's punishments or the rest of this join, and the lock must not wait for them.
+    // In its own task, started before the punishments but not awaited: the log and the owner DM
+    // (up to 3 s) must not hold back the first wave's punishments or the rest of this join. The
+    // lock is its own job (above).
     if out.triggered {
         raid_count(app, gid, "raid", "join_raid", 1);
         let (app, gid, raid, code) = (app.clone(), gid, raid.clone(), code.clone());
         let flagged: Vec<(u64, String)> = flagged_ids.iter().copied().zip(names).collect();
-        let auto_lock = cfg.automod.auto_lockdown.enabled;
         tokio::spawn(async move {
             let warned = warned_roles(&raid);
             let flagged: Vec<(u64, &str)> =
@@ -631,12 +687,6 @@ async fn join_raid(
                 tracing::warn!(?e, "join raid log failed");
             }
             crate::reply::alert_owner(&app, gid, "A join raid started", LogKind::JoinRaid).await;
-            if let Some(kind) = raid.lock.clone().filter(|_| auto_lock) {
-                match lockdown::lock(&app, gid, kind).await {
-                    Ok(l) => lockdown::count(&app, gid, "lockdown", "join_raid", l.into()),
-                    Err(e) => tracing::warn!(?e, "join raid lockdown failed"),
-                }
-            }
         });
     }
     // One raider who already left (404) or a failed log must not let the rest go. All at once:
