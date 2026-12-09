@@ -265,9 +265,10 @@ impl App {
     /// channel) sets the baseline; an update to another category is a move.
     pub fn note_category(&self, channel: u64, parent: Option<u64>, snapshot: bool) {
         let mut m = self.category_moves.lock().unwrap();
-        // shortcut: past the cap everything is dropped; a later update then counts as a move.
-        if m.len() > 200_000 {
-            m.clear();
+        // Past the cap only the entries with a move in the window stay: a delete can need those.
+        // The baseline of an unmoved channel is cheap to lose; a later update then counts as a move.
+        if m.len() > CATEGORY_CAP {
+            prune_moves(&mut m, Instant::now());
         }
         let moved = moved(m.get(&channel), parent, snapshot, Instant::now());
         m.insert(channel, (parent, moved));
@@ -296,6 +297,14 @@ impl App {
         }
         m.insert(c.id.get(), c.parent_id.map(|p| p.get()));
     }
+}
+
+/// Entries kept in `category_moves` before the unmoved ones are dropped.
+const CATEGORY_CAP: usize = 200_000;
+
+/// Drops every entry with no move in the window.
+fn prune_moves(m: &mut HashMap<u64, (Option<u64>, CategoryMove)>, now: Instant) {
+    m.retain(|_, (_, mv)| mv.is_some_and(|(t, _)| now.duration_since(t) < MOVE_WINDOW));
 }
 
 /// How long a move into a category counts against it.
@@ -353,6 +362,18 @@ mod tests {
             moved(Some(&(Some(4), first)), Some(5), false, old),
             Some((old, Some(4)))
         );
+    }
+
+    #[test]
+    fn past_the_cap_only_recent_moves_stay() {
+        let t = Instant::now();
+        let mut m = HashMap::new();
+        m.insert(1, (Some(5), Some((t, Some(4)))));
+        m.insert(2, (Some(5), None));
+        prune_moves(&mut m, t + Duration::from_secs(10));
+        assert_eq!(m.keys().copied().collect::<Vec<_>>(), [1]);
+        prune_moves(&mut m, t + MOVE_WINDOW);
+        assert!(m.is_empty(), "a move older than the window goes too");
     }
 
     #[test]

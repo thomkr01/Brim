@@ -779,11 +779,27 @@ pub async fn flush_logs(app: Arc<App>) {
     loop {
         tick.tick().await;
         let due = app.logger.lock().unwrap().flush(Instant::now());
+        // One channel's logs go in order; channels go side by side, so one slow channel does not
+        // hold the logs of every other server.
+        let mut by_channel: std::collections::HashMap<_, Vec<_>> = Default::default();
         for m in due {
-            if let Err(e) = send_entry(&app, &m).await {
-                tracing::warn!(?e, channel = %m.channel_id, "log send failed");
-            }
+            by_channel.entry(m.channel_id).or_default().push(m);
         }
+        use futures_util::StreamExt;
+        futures_util::stream::iter(by_channel.into_values())
+            .map(|channel| {
+                let app = &app;
+                async move {
+                    for m in channel {
+                        if let Err(e) = send_entry(app, &m).await {
+                            tracing::warn!(?e, channel = %m.channel_id, "log send failed");
+                        }
+                    }
+                }
+            })
+            .buffer_unordered(8)
+            .collect::<()>()
+            .await;
     }
 }
 

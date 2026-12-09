@@ -636,8 +636,11 @@ async fn close_log(st: &AppState, guild: i64, id: i64, decision: &str) {
 async fn patch_log(st: &AppState, guild: i64, id: i64, name: &str, value: &str, close: bool) {
     // One edit at a time: each one reads the message and writes all its embeds back, so two at
     // once would drop a field (or an addition would remove the Decision field).
-    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _one = ONE.lock().await;
+    // The lock is per appeal: a slow Discord answer holds only the edits of the same log.
+    static ONE: std::sync::LazyLock<brim_core::keyed::Keyed<(i64, i64)>> =
+        std::sync::LazyLock::new(Default::default);
+    let gate = ONE.of((guild, id));
+    let _one = gate.lock().await;
     if !close {
         let open: bool = sqlx::query_scalar(
             "select status = 'open' from appeals where id = $1 and guild_id = $2",

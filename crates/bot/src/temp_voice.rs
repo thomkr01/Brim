@@ -44,8 +44,7 @@ const ME: Permissions = IN
 /// member joins again. Keeps a flood of joins from queueing without end.
 const MAX_WAITING: usize = 200;
 
-type Locks = Mutex<HashMap<u64, Arc<tokio::sync::Mutex<()>>>>;
-static LOCKS: LazyLock<Locks> = LazyLock::new(Default::default);
+static LOCKS: LazyLock<brim_core::keyed::Keyed<u64>> = LazyLock::new(Default::default);
 static WAITING: LazyLock<Mutex<HashMap<u64, usize>>> = LazyLock::new(Default::default);
 /// When a member last got a channel (ms), by (server, member).
 static MADE: LazyLock<Mutex<HashMap<(u64, u64), i64>>> = LazyLock::new(Default::default);
@@ -53,15 +52,6 @@ static MADE: LazyLock<Mutex<HashMap<(u64, u64), i64>>> = LazyLock::new(Default::
 static JOINED: LazyLock<Mutex<HashMap<(u64, u64), i64>>> = LazyLock::new(Default::default);
 /// Channels Brim made or removed itself: their create and delete logs are left out.
 static OWN: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Default::default);
-
-fn lock_of(g: u64) -> Arc<tokio::sync::Mutex<()>> {
-    LOCKS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(g)
-        .or_default()
-        .clone()
-}
 
 /// A channel Brim made as a temporary channel (and has not seen deleted yet).
 pub(crate) fn is_own(channel: u64) -> bool {
@@ -275,7 +265,7 @@ async fn make(
     creator: Id<ChannelMarker>,
     who: Option<(String, String)>,
 ) -> Result<()> {
-    let lock = lock_of(gid.get());
+    let lock = LOCKS.of(gid.get());
     let _turn = lock.lock().await;
     let g = gid.get() as i64;
     // Still waiting in the create channel (a member who left, or moved, needs nothing).
