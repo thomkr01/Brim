@@ -735,15 +735,15 @@ pub fn NoteList(guild: String) -> impl IntoView {
         load()
     };
     load();
+    let busy = RwSignal::new(false);
     let post = move |path: String, body: Value| {
+        if busy.get_untracked() {
+            return;
+        }
+        let url = format!("/api/guilds/{}/notes{path}", g.get_value());
+        let call = crate::common::guard(busy, async move { api("POST", &url, Some(body)).await });
         spawn_local(async move {
-            match api(
-                "POST",
-                &format!("/api/guilds/{}/notes{path}", g.get_value()),
-                Some(body),
-            )
-            .await
-            {
+            match call.await {
                 Ok(_) => {
                     // A new note's text is cleared only once it is stored, so a refusal keeps it.
                     if path.is_empty() {
@@ -760,7 +760,7 @@ pub fn NoteList(guild: String) -> impl IntoView {
             <input placeholder="User ID" aria-label="user ID" prop:value=q on:input=move |e| q.set(event_target_value(&e)) on:change=move |_| first() />
             <button class="ghost" on:click=move |_| first()>"Search"</button>
             <input placeholder="New note" aria-label="new note" maxlength="500" prop:value=text on:input=move |e| text.set(event_target_value(&e)) />
-            <AddButton label="Add note" on:click=move |_| { post(String::new(), json!({"user_id": q.get_untracked(), "text": text.get_untracked()})) } />
+            <AddButton label="Add note" attr:disabled=move || busy.get() on:click=move |_| { post(String::new(), json!({"user_id": q.get_untracked(), "text": text.get_untracked()})) } />
             <button class="ghost" on:click=move |_| { ask(Ask::new("Remove every note of this user?").yes("Sweep user").danger(), move |_| post("/sweep".into(), json!({"user_id": q.get_untracked()}))) }>"Sweep user"</button>
             <button class="ghost" on:click=move |_| { ask(Ask::new("Remove every note in this server?").text("This cannot be undone.").yes("Sweep server").danger(), move |_| post("/sweep".into(), json!({"all": true}))) }>"Sweep server"</button>
             {export_csv(list, "notes", &["id", "user_id", "author_id", "ai_client", "text", "at"], msg)}

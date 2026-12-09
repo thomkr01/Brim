@@ -791,7 +791,7 @@ fs.mkdirSync(out, { recursive: true });
   if (!(await page.locator('.dmsg', { hasText: 'Need a hand from the staff' }).count())) failed.push('tickets: Add panel left the message without text');
   if (!(await page.locator('a', { hasText: 'Edit message' }).count())) failed.push('tickets: no Edit message link to Default messages');
   for (const t of ['Publish panels', 'Last 30 days']) if (!(await page.locator('h2', { hasText: t }).count())) failed.push(`tickets: no ${t} card`);
-  await page.click('.bar >> text=Cancel', { timeout: 5000 }).catch(() => failed.push('tickets: no Changes detected bar after Add panel'));
+  await page.click('.bar >> text=Cancel', { timeout: 5000 }).catch(() => failed.push('tickets: no Unsaved changes bar after Add panel'));
   // Publish panels: the channel box opens the list of channels on click and filters as you type (the shared picker).
   await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1tickets/publish')}`);
   const pub = page.locator('.card', { has: page.locator('h2', { hasText: 'Publish panels' }) }).locator('.lp input');
@@ -933,7 +933,7 @@ fs.mkdirSync(out, { recursive: true });
   await drop.click();
   const other = await page.locator('.lpl li').evaluateAll((os, w) => os.map((o) => o.textContent).find((v) => v !== w), was);
   if (other !== undefined) await page.locator('.lpl li', { hasText: other }).first().dispatchEvent('mousedown');
-  await page.click('.bar >> text=Cancel', { timeout: 5000 }).catch(() => failed.push('cancel: no Changes detected bar'));
+  await page.click('.bar >> text=Cancel', { timeout: 5000 }).catch(() => failed.push('cancel: no Unsaved changes bar'));
   if ((await drop.inputValue()) !== was) failed.push(`cancel: dropdown kept ${other}, saved is ${was}`);
   // Giveaways: a template is saved from the Start form (its name box opens above the form), used
   // to start a giveaway, and the giveaway is duplicated; a plan with a schedule is saved.

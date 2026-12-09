@@ -166,7 +166,7 @@ pub fn Permits(guild: String) -> impl IntoView {
                 }}
             </Show>
             <div class="row">
-                <button class="ghost" on:click=abort>"Abort"</button>
+                <button class="ghost" on:click=abort>"Cancel"</button>
                 {(i >= 0).then(|| view! { <button class="danger" title="Delete Permit" on:click=move |_| deleting.set(Some(n))>"Delete"</button> })}
                 <span class="sp"></span>
                 <button on:click=move |_| open.set(None)>"Apply"</button>
@@ -241,10 +241,10 @@ pub fn Permits(guild: String) -> impl IntoView {
             <StaffRole guild=staff_guild />
             <Fade when=Signal::derive(move || open.get().is_some())>{move || dlg.get().map(|i| dialog(i))}</Fade>
             <Fade when=Signal::derive(move || deleting.get().is_some())>{move || del.get().map(|n| { let r = NodeRef::new(); focus_on_open(r); view! { <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Delete permit" on:keydown=move |e| dialog_keys(&e, || deleting.set(None))><div class="card"><p>{format!("Delete the permit \"{}\"?", cfg.get_untracked()["custom"][n]["name"].as_str().unwrap_or(""))}</p>
-                <div class="row"><button class="ghost" on:click=move |_| deleting.set(None)>"Abort"</button><button class="danger" on:click=move |_| { open.set(None); delete(n); deleting.set(None) }>"Delete"</button></div></div></div> } })}
+                <div class="row"><button class="ghost" on:click=move |_| deleting.set(None)>"Cancel"</button><button class="danger" on:click=move |_| { open.set(None); delete(n); deleting.set(None) }>"Delete"</button></div></div></div> } })}
     </Fade>
             <Fade when=Signal::derive(move || cfg.get() != orig.get())>
-                <div class="bar"><b>"Changes detected!"</b><button class="ghost" on:click=move |_| cfg.set(orig.get_untracked())>"Cancel"</button><button disabled=move || saving.get() on:click=save.clone()>{busy_label(move || saving.get(), "Save")}</button></div>
+                <div class="bar"><b>"Unsaved changes"</b><button class="ghost" on:click=move |_| cfg.set(orig.get_untracked())>"Cancel"</button><button disabled=move || saving.get() on:click=save.clone()>{busy_label(move || saving.get(), "Save")}</button></div>
             </Fade>
             <Toast msg />
         }

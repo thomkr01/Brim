@@ -486,7 +486,7 @@ fn Advanced(
             <div class="row"><label for="fm-anon">"Anonymous"</label>
                 <input id="fm-anon" type="checkbox" class="sw" role="switch" prop:checked=on("body", "anonymous")
                     disabled=move || !collects() || !ready() on:change=flag("body", "anonymous") /></div>
-            <p class="muted small hint">{move || if !collects() { "Only for a form that only collects answers." } else if !ready() { "Needs FORMS_KEY in the server's .env (DEPLOY.md, Forms key)." } else { "Brim keeps no member ID with the answers. Staff see Anonymous." }}</p>
+            <p class="muted small hint">{move || if !collects() { "Only for a form that only collects answers." } else if !ready() { "Needs the forms key on the server. See DEPLOY.md, Forms key." } else { "Brim keeps no member ID with the answers. Staff see Anonymous." }}</p>
         </div>
         <div class="card">
             <h2>"Roles and pings"</h2>

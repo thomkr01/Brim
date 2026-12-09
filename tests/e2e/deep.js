@@ -387,8 +387,8 @@ async function owner(browser) {
       const t = sw.first();
       const was = await t.isChecked();
       await t.click({ force: true });
-      const bar = page.locator('.bar', { hasText: 'Changes detected' });
-      if (!(await bar.isVisible().catch(() => false))) { fail('owner', `${p}: toggle gave no "Changes detected" bar`); }
+      const bar = page.locator('.bar', { hasText: 'Unsaved changes' });
+      if (!(await bar.isVisible().catch(() => false))) { fail('owner', `${p}: toggle gave no "Unsaved changes" bar`); }
       else {
         await bar.locator('button', { hasText: 'Save' }).click();
         await page.waitForTimeout(1200);
@@ -402,14 +402,14 @@ async function owner(browser) {
           if (now === was) fail('owner', `${p}: toggle change was not kept after reload`);
           // put it back
           await main.locator('input.sw:enabled').first().click({ force: true });
-          const b2 = page.locator('.bar', { hasText: 'Changes detected' });
+          const b2 = page.locator('.bar', { hasText: 'Unsaved changes' });
           if (await b2.isVisible().catch(() => false)) { await b2.locator('button', { hasText: 'Save' }).click(); await page.waitForTimeout(1000); }
         }
       }
       // Cancel puts every toggle back.
       const all = await sw.evaluateAll((es) => es.map((e) => e.checked));
       for (let i = 0; i < Math.min(nsw, 6); i++) await sw.nth(i).click({ force: true }).catch(() => {});
-      const bar2 = page.locator('.bar', { hasText: 'Changes detected' });
+      const bar2 = page.locator('.bar', { hasText: 'Unsaved changes' });
       if (await bar2.isVisible().catch(() => false)) {
         await bar2.locator('button', { hasText: 'Cancel' }).click();
         await page.waitForTimeout(700); // the bar slides out
@@ -420,7 +420,7 @@ async function owner(browser) {
     }
     await page.waitForTimeout(700);
     // Leftover bar with no change = dirty check broken.
-    if (await page.locator('.bar', { hasText: 'Changes detected' }).isVisible().catch(() => false)) fail('owner', `${p}: "Changes detected" with nothing changed`);
+    if (await page.locator('.bar', { hasText: 'Unsaved changes' }).isVisible().catch(() => false)) fail('owner', `${p}: "Unsaved changes" with nothing changed`);
     if (page.errs.length) fail('owner', `${p}: ${[...new Set(page.errs)].slice(0, 3).join(' | ')}`);
   }
   stepUp(uid, false);

@@ -202,7 +202,7 @@ pub fn ImportPanel(
                 {(!skipped.is_empty()).then(|| view! { <p class="info">{format!("These saved messages are left out: {skipped}")}</p> })}
                 {(!fixed.is_empty()).then(|| view! { <p class="info">"These values are not allowed, so they are set to their default:"</p>{fixed.into_iter().map(|l| view! { <p class="wrapline">{l}</p> }).collect_view()} })}
                 {(!cleared.is_empty()).then(|| view! { <p class="info">{format!("Ids from the other server are cleared where this server has no value to keep; set these after the import: {cleared}")}</p> })}
-                <div class="row"><button class="ghost" on:click=move |_| abort()>"Abort"</button><button disabled=move || empty || wait.get() on:click=apply>"Import"</button></div>
+                <div class="row"><button class="ghost" on:click=move |_| abort()>"Cancel"</button><button disabled=move || empty || wait.get() on:click=apply>"Import"</button></div>
             </div></div> }
         })}</Fade>
         <Toast msg />
