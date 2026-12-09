@@ -176,9 +176,19 @@ pub fn SearchBox(
         v.truncate(8);
         v
     };
+    // A phone has no `/` key and a box of 100 px at 320 px wide: the short word fits, the long one was cut.
+    let hint = if web_sys::window()
+        .and_then(|w| w.inner_width().ok())
+        .and_then(|v| v.as_f64())
+        .is_some_and(|v| v <= 600.0)
+    {
+        "Search"
+    } else {
+        "Search settings ( / )"
+    };
     view! {
         <div class="search" on:mousedown=|e| if e.target() != e.current_target() { e.prevent_default() }>
-            <input type="search" node_ref=input placeholder="Search settings ( / )" aria-label="search settings" prop:value=move || s.q.get()
+            <input type="search" node_ref=input placeholder=hint aria-label="search settings" prop:value=move || s.q.get()
                 on:focus=move |_| { load(); open.set(true) } on:blur=move |_| open.set(false)
                 on:input=move |e| { s.q.set(event_target_value(&e)); open.set(true) }
                 on:keydown=move |e| if e.key() == "Escape" { s.q.set(String::new()); if let Some(i) = input.get() { let _ = i.blur(); } } />

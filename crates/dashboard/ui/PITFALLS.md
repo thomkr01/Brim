@@ -779,3 +779,6 @@ A tap sends mouseenter and focus at once, so `place_bubble` ran twice. The first
 *Avoid:* `place_bubble` turns the slide off before it clears the old place and reads the card. Check a tap with a touch phone profile, not only a hover.
 
 - **A list keyed by id kept the first view of each item.** The Overview's `<For key=id>` built a row once, so after a Keep or a Fix the row showed its old text, lines and buttons while the server already sent new ones (found while taking pictures of the Keep flow). *Avoid:* when an item with the same key can change, its children read the current item from the source signal (`pages::now`, a `Memo` per item), or the key holds what changes. Check the other keyed lists that show server text the same way.
+
+**The search hint was cut on a phone.**
+The header search box is about 100 px wide at 320 px, and its hint "Search settings ( / )" showed as "Search s". A phone has no `/` key either. (A desktop browser window of 320 px looked "wider than the screen" only because of its 15 px scrollbar; a real phone width fits.) *Avoid:* a text that must be read in the header gets a short form on screens of 600 px and below (`search.rs`, `hint`); test a header change at 320, 360 and 390 px with a phone emulation, not a narrow desktop window.
