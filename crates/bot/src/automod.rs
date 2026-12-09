@@ -1555,7 +1555,7 @@ pub(crate) async fn warn_actions(
 ) -> Result<bool> {
     let added = cfg.misc.warn_base_points;
     let Some((text, timed_out)) =
-        commands::apply_warn_actions(app, &cfg.misc, gid, uid, added).await?
+        commands::apply_warn_actions(app, &cfg.misc, gid, uid, added, None).await?
     else {
         return Ok(false);
     };

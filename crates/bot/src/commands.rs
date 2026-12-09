@@ -92,7 +92,7 @@ pub(crate) async fn gated(
         return Ok(Some("Mod commands are locked during panic mode".into()));
     }
     let cfg = app.cfg(gid.get()).await?;
-    let fallback = nuke_fallback(&cfg.antinuke, action);
+    let fallback = nuke_fallback(&cfg.antinuke, action).or(default_limit(action));
     let own = permits::command_limit(actor, action, None);
     let Some(limit) = own.or(permits::command_limit(actor, action, fallback)) else {
         return Ok(None);
@@ -152,6 +152,18 @@ fn nuke_fallback(an: &AntinukeCfg, action: &str) -> Option<permits::Limit> {
         per_min: l.per_minute.saturating_sub(1),
         per_hour: l.per_hour.saturating_sub(1),
     })
+}
+
+/// The limit of a destructive command that anti-nuke does not count, for a permit without its
+/// own: a stolen moderator account must not quarantine or purge without end.
+fn default_limit(action: &str) -> Option<permits::Limit> {
+    let (per_min, per_hour) = match action {
+        "quarantine" => (3, 10),
+        "purge" => (5, 30),
+        "slowmode" | "warn" => (10, 60),
+        _ => return None,
+    };
+    Some(permits::Limit { per_min, per_hour })
 }
 
 /// Readable reason for a refused permit check.
@@ -403,7 +415,9 @@ pub async fn apply_dm(
     if kind == ModKind::Warn {
         // The warn is saved: a failed auto action is told, not returned as a failed warn (the
         // moderator would warn again and the points would double).
-        match apply_warn_actions(app, &cfg.misc, gid, target, points).await {
+        // Brim's own warns (Auto Mod) act as Brim; staff warns as the staff member.
+        let by = Some((actor_id, actor)).filter(|_| actor_id.get() != app.me.get());
+        match apply_warn_actions(app, &cfg.misc, gid, target, points, by).await {
             Ok(Some((extra, _))) => text += format!("\n{extra}").as_str(),
             Ok(None) => {}
             Err(e) => {
@@ -929,12 +943,15 @@ fn case_color(kind: &str) -> u32 {
     }
 }
 
+/// The punishment a warn's new points reach. `by`: the staff member who warned, whose permit and
+/// rate limit the punishment must pass as if they typed it; None for Brim's own warns.
 pub(crate) async fn apply_warn_actions(
     app: &App,
     misc: &MiscCfg,
     g: Id<GuildMarker>,
     u: Id<UserMarker>,
     added: i32,
+    by: Option<(Id<UserMarker>, &permits::Level)>,
 ) -> Result<Option<(String, bool)>> {
     if !misc.auto_warn_actions {
         return Ok(None);
@@ -956,6 +973,15 @@ pub(crate) async fn apply_warn_actions(
         warn::Action::Timeout { secs: 0 } => ("timeout", Some(misc.timeout_secs() as i64)),
         warn::Action::Timeout { secs } => ("timeout", Some(secs)),
     };
+    if let Some((actor_id, actor)) = by {
+        if !actor.has(kind) {
+            let text = format!("<@{uid}> reached {} warn points: `{kind}` needs the `{kind}` permit, so nothing more was done", t.points);
+            return Ok(Some((text, false)));
+        }
+        if let Some(no) = gated(app, g, actor_id, actor, kind).await? {
+            return Ok(Some((no, false)));
+        }
+    }
     let notice = reply::Notice {
         kind,
         reason: Some(&why),

@@ -1057,9 +1057,12 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             if let (false, None) = (m.author.bot, m.guild_id) {
                 return tickets::on_dm(app, m).await;
             }
+            // Auto Mod runs next to the command, not after it: a command's lookups and replies
+            // must not hold back Auto Mod's judgement of the same message.
+            let mut cmd_run = None;
             if let (false, Some(gid)) = (m.author.bot, m.guild_id) {
                 // A failed reply or lookup here must not skip automod below.
-                let cmd = async {
+                let cmd = async move {
                     let cfg = app.cfg(gid.get()).await?;
                     let rest = m.content.strip_prefix(&cfg.misc.prefix);
                     let rest = rest.filter(|r| !r.is_empty());
@@ -1093,11 +1096,18 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
                     crate::cmdcfg::done(app, m, settings).await;
                     r
                 };
-                if let Err(e) = cmd.await {
-                    tracing::warn!(?e, "ticket relay or command failed; automod still runs");
-                }
+                cmd_run = Some(cmd);
             }
-            automod::on_message(app, m).await?;
+            let cmd = async {
+                if let Some(cmd) = cmd_run {
+                    if let Err(e) = cmd.await {
+                        tracing::warn!(?e, "ticket relay or command failed; automod still runs");
+                    }
+                }
+            };
+            // Boxed: both run at once, so their states would add up in this frame.
+            let ((), automod) = tokio::join!(Box::pin(cmd), Box::pin(automod::on_message(app, m)));
+            automod?;
             // After automod: a message it removed, or a member it punished, gets no answer.
             if let Some(gid) = m.guild_id {
                 if let Err(e) = crate::msgrules::on_message(app, m, gid).await {

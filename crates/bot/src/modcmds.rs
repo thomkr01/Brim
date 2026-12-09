@@ -625,6 +625,9 @@ fn text_after_number(content: &str) -> Option<String> {
     (!rest.is_empty()).then_some(rest)
 }
 
+/// The most members one prefix command names (ids and names together).
+const MAX_TARGETS: usize = 25;
+
 /// Prefix entry for the commands above; the caller only routes known names here.
 pub async fn run_prefix(app: &App, msg: &MessageCreate, p: Parsed) -> Result<()> {
     let Some(gid) = msg.guild_id else {
@@ -634,6 +637,14 @@ pub async fn run_prefix(app: &App, msg: &MessageCreate, p: Parsed) -> Result<()>
     let level = app.level(gid, owner, msg.author.id).await?;
     if level == permits::Level::None && app.cfg(gid.get()).await?.misc.ignore_no_permit {
         return Ok(());
+    }
+    // The permit first: a member without it makes Brim look nothing up (a name lookup can page
+    // the whole ban list). The command's kind gives its permit; the member does not matter.
+    if let Ok(cmd) = from_prefix(&p, Some(SMALL)) {
+        if !level.has(cmd.perm()) {
+            let text = format!("Cannot use `{}`: no permit", cmd.perm());
+            return commands::say(app, msg, &text).await;
+        }
     }
     // `unban 123 spam links`: the words after an id are the reason, not names.
     let mut p = p;
@@ -675,6 +686,11 @@ pub async fn run_prefix(app: &App, msg: &MessageCreate, p: Parsed) -> Result<()>
         }
         _ => vec![],
     };
+    // One command acts on a few members at most: more names or ids would be many Discord calls.
+    if users.len() + lookups.len() > MAX_TARGETS {
+        let text = format!("At most {MAX_TARGETS} members in one command");
+        return commands::say(app, msg, &text).await;
+    }
     let mut bans = None;
     for n in lookups {
         let found = if p.command == "unban" {
