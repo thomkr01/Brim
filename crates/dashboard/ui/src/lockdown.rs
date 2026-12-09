@@ -210,24 +210,24 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
                 </Show>
             </div> }
         }).collect_view()}
-        <Show when=move || hide.get()>
+        <crate::common::Grow when=move || hide.get()>
             <div class="card row">
                 <label>"Hide the channels from members while they are locked?"</label>
                 <button class="danger" on:click=move |_| { hide.set(false); lock("blind", None) }>"Hide all channels"</button>
                 <button on:click=move |_| { hide.set(false); lock("server", None) }>"Keep them visible"</button>
                 <button class="ghost" on:click=move |_| hide.set(false)>"Cancel"</button>
             </div>
-        </Show>
-        <Show when=move || !locks().is_empty()>
+        </crate::common::Grow>
+        <crate::common::Grow when=move || !locks().is_empty()>
             <div class="card row">
                 <button class="ghost" on:click=move |_| note.update(|x| *x = !*x)>"Send an update"</button>
-                <Show when=move || note.get()>
+                <crate::common::Grow when=move || note.get()>
                     <input placeholder="What members should know" aria-label="update for members" prop:value=update on:input=move |e| update.set(event_target_value(&e)) />
                     <button disabled=move || busy.get() on:click=move |_| { act("update", json!({"text": update.get_untracked()})) }>"Send"</button>
-                </Show>
+                </crate::common::Grow>
             </div>
-        </Show>
-        <Show when=move || single.get()>
+        </crate::common::Grow>
+        <crate::common::Grow when=move || single.get()>
             <div class="card row">
                 <label>"Lock a single channel"</label>
                 <crate::form::ListPick items=Signal::derive(move || chans.get().into_iter().filter(|c| c["locked"] != true).map(|c| {
@@ -236,7 +236,7 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
                 }).collect()) get=channel set=Callback::new(move |v| channel.set(v)) none="Choose a channel" label="channel to lock" />
                 <button class="danger" disabled=move || channel.get().is_empty() on:click=move |_| lock("channel", Some(channel.get_untracked()))>"Lock"</button>
             </div>
-        </Show>
+        </crate::common::Grow>
         <Toast msg />
         </div>
     }
@@ -348,13 +348,13 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
                 <Show when=move || problems.get().is_some_and(|p| p.iter().any(has_fix))><button on:click=move |_| fix() disabled=move || busy.get()>{busy_label(move || busy.get(), "Fix issues")}</button></Show></div>
             <p class="muted">"Checks that a lockdown stops every member. Staff roles keep writing during a lock, so they are not listed. Fix issues takes the permissions away from @everyone and the main roles, and from other roles that have them in every channel. Another role or a member allowed in one channel has its own Fix on Overview."</p>
             <Show when=move || problems.get().is_some_and(|p| p.is_empty())><p class="ok">"No issues found."</p></Show>
-            <Show when=move || problems.get().is_some_and(|p| !p.is_empty())>
+            <crate::common::Grow when=move || problems.get().is_some_and(|p| !p.is_empty())>
             <ul class="checks warn vlist">{move || problems.get().unwrap_or_default().into_iter().map(|p| {
                 // Who and where first, as the Overview row says it, then why.
                 let (title, text) = dc.with(|d| (named(&s(&p["title"]), d), named(&s(&p["text"]), d)));
                 view! { <li><b>{title}</b>" "{text}</li> }
             }).collect_view()}</ul>
-            </Show>
+            </crate::common::Grow>
             <button class="ghost" on:click=move |_| check()>"Check again"</button>
             <Toast msg />
         </div>
@@ -454,36 +454,36 @@ fn RuleEditor(
                 <select on:change=move |e| val.update(|v| v["trigger"] = json!(event_target_value(&e)))>
                     {[("keyword", "Keywords"), ("spam", "Spam"), ("mention", "Mention spam"), ("preset", "Keyword preset")].into_iter().map(|(k, t)| view! { <option value=k prop:selected=move || trigger() == k>{t}</option> }).collect_view()}
                 </select></div>
-            <Show when=move || trigger() == "keyword"><h3>"1 Words"</h3>{fld("keywords", "list", "Add Word")}
+            <crate::common::Grow when=move || trigger() == "keyword"><h3>"1 Words"</h3>{fld("keywords", "list", "Add Word")}
                 <details><summary>"Need help?"</summary>
                     <p><code>"world"</code>" matches the whole word, "<code>"*world*"</code>" anywhere inside a word, "<code>"*world"</code>" at the end of a word and "<code>"world*"</code>" at the start."</p>
-                </details></Show>
-            <Show when=move || trigger() == "mention">{fld("mention_limit", "int", "mentions per message")}
+                </details></crate::common::Grow>
+            <crate::common::Grow when=move || trigger() == "mention">{fld("mention_limit", "int", "mentions per message")}
                 <div class="row"><label>"Mention scope"</label>
                     <select on:change=move |e| val.update(|v| v["scope"] = json!(event_target_value(&e)))>
                         {[("", "Limit per message only"), ("discord", "Discord Mention Scope (detects mention raids)"), ("user", "Brim Mention Scope: per user"), ("server", "Brim Mention Scope: whole server")].into_iter().map(|(k, t)| view! { <option value=k prop:selected=move || s(&val.get()["scope"]) == k>{t}</option> }).collect_view()}
                     </select></div>
-                <Show when=move || matches!(s(&val.get()["scope"]).as_str(), "user" | "server")>
+                <crate::common::Grow when=move || matches!(s(&val.get()["scope"]).as_str(), "user" | "server")>
                     {fld("scope_triggers", "int", "Triggers")}{fld("scope_duration_s", "int", "Trigger Duration (seconds)")}
-                </Show></Show>
-            <Show when=move || trigger() == "preset"><div class="row"><label>"Presets"</label>
+                </crate::common::Grow></crate::common::Grow>
+            <crate::common::Grow when=move || trigger() == "preset"><div class="row"><label>"Presets"</label>
                 {[(1, "Profanity"), (2, "Sexual content"), (3, "Slurs")].into_iter().map(|(n, t)| view! { <label><input type="checkbox" prop:checked=move || val.get()["presets"].as_array().is_some_and(|a| a.contains(&json!(n)))
-                    on:change=move |e| val.update(|v| { let mut p: Vec<i64> = v["presets"].as_array().map(|a| a.iter().filter_map(Value::as_i64).filter(|x| *x != n).collect()).unwrap_or_default(); if event_target_checked(&e) { p.push(n); } v["presets"] = json!(p); }) /> {t}</label> }).collect_view()}</div></Show>
+                    on:change=move |e| val.update(|v| { let mut p: Vec<i64> = v["presets"].as_array().map(|a| a.iter().filter_map(Value::as_i64).filter(|x| *x != n).collect()).unwrap_or_default(); if event_target_checked(&e) { p.push(n); } v["presets"] = json!(p); }) /> {t}</label> }).collect_view()}</div></crate::common::Grow>
             <h3>"2 Discord Response"</h3>
             {fld("block_message", "bool", "Block Message")}
             {fld("custom_message", "text", "Add Custom Message")}
             {fld("alert_channel", "channel", "Send Alert")}
-            <Show when=move || matches!(trigger().as_str(), "keyword" | "mention")>{fld("timeout_s", "int", "Timeout User (seconds, 0 = none)")}</Show>
-            <Show when=move || val.get()["block_message"] == true><div class="row"><label>"Brim Response"</label><span class="muted">"You need at least 1 Brim action if you want Brim to consider this rule."</span>
+            <crate::common::Grow when=move || matches!(trigger().as_str(), "keyword" | "mention")>{fld("timeout_s", "int", "Timeout User (seconds, 0 = none)")}</crate::common::Grow>
+            <crate::common::Grow when=move || val.get()["block_message"] == true><div class="row"><label>"Brim Response"</label><span class="muted">"You need at least 1 Brim action if you want Brim to consider this rule."</span>
                 {BOT_ACTIONS.into_iter().map(|(a, tip)| view! { <label><input type="checkbox" prop:checked=move || val.get()["bot_actions"].as_array().is_some_and(|l| l.contains(&json!(a)))
                     on:change=move |e| val.update(|v| { let mut l: Vec<String> = v["bot_actions"].as_array().map(|l| l.iter().filter_map(|x| x.as_str().map(String::from)).filter(|x| x != a).collect()).unwrap_or_default(); if event_target_checked(&e) { l.push(a.into()); } v["bot_actions"] = json!(l); }) /> {a}" - "<span class="muted">{tip}</span></label> }).collect_view()}
-                <Show when=move || val.get()["bot_actions"].as_array().is_some_and(|l| l.contains(&json!("lock")))>
+                <crate::common::Grow when=move || val.get()["bot_actions"].as_array().is_some_and(|l| l.contains(&json!("lock")))>
                     <label>"Lock mode"</label>
                     <select on:change=move |e| val.update(|v| v["lock"] = json!(event_target_value(&e)))>
                         {[("", "Server lockdown settings"), ("channel", "Channel"), ("server", "All Public Channels"), ("kick", "Kick New Members"), ("ban", "Ban New Members"), ("invites", "Pause Invites + DMs")].into_iter().map(|(k, t)| view! { <option value=k prop:selected=move || s(&val.get()["lock"]) == k>{t}</option> }).collect_view()}
-                    </select></Show></div></Show>
+                    </select></crate::common::Grow></div></crate::common::Grow>
             <h3>"3 Allowed Keywords"</h3>
-            <Show when=move || matches!(trigger().as_str(), "keyword" | "preset")>{fld("allow", "list", "Add Keyword")}</Show>
+            <crate::common::Grow when=move || matches!(trigger().as_str(), "keyword" | "preset")>{fld("allow", "list", "Add Keyword")}</crate::common::Grow>
             {fld("exempt_roles", "roles", "Whitelisted Roles")}
             // Discord takes categories in the same exempt list as channels.
             {fld("exempt_channels", "categories", "Whitelisted Categories")}

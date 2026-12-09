@@ -98,7 +98,7 @@ pub fn Home(guild: String) -> impl IntoView {
                 }}
                 <a class="btn" href=format!("#/{g2}/overview")>"Review and fix"</a>
             </div>
-            <Show when=move || score.get().is_some()><Ring pct /></Show>
+            <crate::common::Grow appear=true when=move || score.get().is_some()><Ring pct /></crate::common::Grow>
         </div>
     }.into_any();
     // The task cards sit on a real grid (every row aligned); a task card the viewer cannot open is left out.
