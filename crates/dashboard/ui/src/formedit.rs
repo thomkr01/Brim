@@ -216,7 +216,7 @@ pub fn FormEditor(
         move || d.try_with(|v| orig.with(|o| v != o)).unwrap_or(false),
         move || busy.try_get().unwrap_or(false),
         move || why().map(String::from),
-        move || save(),
+        save,
     );
     // Leaving asks through the one leave guard: save, discard or stay.
     let back = move || crate::guard::leave(move || on_close.run(()));
