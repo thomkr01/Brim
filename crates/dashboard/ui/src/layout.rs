@@ -203,6 +203,7 @@ pub fn LayoutVersions(guild: String) -> impl IntoView {
         "import" => "saved from the server".to_string(),
         "dashboard push" => "Channel Setup push".to_string(),
         "rollback" => "roll back".to_string(),
+        "brim setup" => "Brim's own setup".to_string(),
         o => o.to_string(),
     };
     let row = move |r: Value| {

@@ -18,6 +18,81 @@ const ADMINISTRATOR: u64 = 1 << 3;
 pub(crate) const ONBOARDING_WHY: &str =
     "Discord Onboarding gives it to anyone who picks that answer";
 
+tokio::task_local! {
+    static TOUCHED: Arc<Mutex<Touched>>;
+}
+
+/// The channels and roles a setup wrote in Discord, noted by every write of [`Discord::send`]
+/// inside [`recording`]. Layout Guard takes them into the saved layout, and Auto Setup knows what
+/// it made.
+#[derive(Default, Debug, Clone)]
+pub struct Touched {
+    pub channels: std::collections::BTreeSet<u64>,
+    pub roles: std::collections::BTreeSet<u64>,
+    /// The server's own settings (`PATCH /guilds/{id}`).
+    pub settings: bool,
+    pub made_channels: Vec<u64>,
+    pub made_roles: Vec<u64>,
+}
+
+impl Touched {
+    fn note(&mut self, path: &str, body: Option<&serde_json::Value>) {
+        let parts: Vec<&str> = path.split('?').next().unwrap_or(path).split('/').collect();
+        let id = |s: &str| s.parse::<u64>().ok();
+        // The ids of a list write (positions of channels or roles).
+        let listed = || {
+            body.and_then(|b| b.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e["id"].as_str().and_then(id).or_else(|| e["id"].as_u64()))
+                .collect::<Vec<_>>()
+        };
+        match parts.as_slice() {
+            ["", "channels", c, rest @ ..] if rest.first() != Some(&"messages") => {
+                self.channels.extend(id(c))
+            }
+            ["", "guilds", _, "channels"] => self.channels.extend(listed()),
+            ["", "guilds", _, "roles"] => self.roles.extend(listed()),
+            ["", "guilds", _, "roles", r] => self.roles.extend(id(r)),
+            ["", "guilds", _] => self.settings = true,
+            _ => {}
+        }
+    }
+
+    fn made(&mut self, path: &str, out: &serde_json::Value) {
+        let Some(new) = out["id"].as_str().and_then(|s| s.parse::<u64>().ok()) else {
+            return;
+        };
+        let parts: Vec<&str> = path.split('/').collect();
+        match parts.as_slice() {
+            ["", "guilds", _, "channels"] => {
+                self.made_channels.push(new);
+                self.channels.insert(new);
+            }
+            ["", "guilds", _, "roles"] => {
+                self.made_roles.push(new);
+                self.roles.insert(new);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Runs `f` and notes every Discord write it makes, also in tasks it awaits (not in ones it spawns).
+pub async fn recording<F: std::future::Future>(f: F) -> (F::Output, Touched) {
+    let t = Arc::new(Mutex::new(Touched::default()));
+    let out = TOUCHED.scope(t.clone(), f).await;
+    let got = t.lock().unwrap().clone();
+    (out, got)
+}
+
+/// What the running [`recording`] noted so far; empty outside one.
+pub fn touched_now() -> Touched {
+    TOUCHED
+        .try_with(|t| t.lock().unwrap().clone())
+        .unwrap_or_default()
+}
+
 #[derive(Clone)]
 pub struct Discord {
     pub http: reqwest::Client,
@@ -490,13 +565,18 @@ impl Discord {
                 .await?
                 .unwrap_or_default());
         }
+        let made = method == reqwest::Method::POST;
         let text = self
             .send(method, path, body)
             .await?
             .error_for_status()?
             .text()
             .await?;
-        Ok(serde_json::from_str(&text).unwrap_or_default())
+        let out: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        if made {
+            let _ = TOUCHED.try_with(|t| t.lock().unwrap().made(path, &out));
+        }
+        Ok(out)
     }
 
     /// DMs `user` the built-in message `key` (a server's saved copy, else the default), with mentions disabled.
@@ -552,6 +632,9 @@ impl Discord {
         path: &str,
         body: Option<serde_json::Value>,
     ) -> Result<reqwest::Response> {
+        if method != reqwest::Method::GET {
+            let _ = TOUCHED.try_with(|t| t.lock().unwrap().note(path, body.as_ref()));
+        }
         // A 429, or a bucket Discord said is used up, waits the time Discord asks for and tries
         // again, up to 3 times and 15 s in all. A longer wait returns the 429 at once: the page
         // then says to try again, instead of retrying too early and failing after 30 s anyway

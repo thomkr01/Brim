@@ -892,9 +892,15 @@ pub async fn put_section(
         return Err(ApiError::BadRequest(e.into()));
     }
     // Turning Tickets or Temporary voice on is the whole setup: their channels are made here.
-    let held =
-        crate::sections::module_channels(&st, guild, b.expected_version, &stored, &mut config)
-            .await?;
+    let (held, touched) = crate::discord::recording(crate::sections::module_channels(
+        &st,
+        guild,
+        b.expected_version,
+        &stored,
+        &mut config,
+    ))
+    .await;
+    let held = held?;
     let saved = async {
         let mut tx = st.db.begin().await?;
         let version = store::commit(&mut tx, guild, b.expected_version, &config, s.user_id).await?;
@@ -904,6 +910,7 @@ pub async fn put_section(
     .await;
     held.done().await;
     let version = saved?;
+    crate::layout::record_own(&st, guild, s.user_id, &format!("{section} channels"), &touched).await;
     log_by(
         &st,
         &s,
@@ -1489,7 +1496,7 @@ pub(crate) fn prepare_value(
 /// import and a rollback keep the stored ones.
 fn keep_server_keys(section: &str, v: &mut Value, stored: &Value) {
     let keys: &[&str] = match section {
-        "voice" => &["category", "made"],
+        "voice" => &["category", "made", "made_channel"],
         "tickets" => &["public_channel_id"],
         _ => &[],
     };
@@ -1827,8 +1834,15 @@ pub async fn import(
     }
     // Turning Tickets or Temporary voice on makes their channels, as a save of the section does.
     // Before the config lock below: no save waits while Discord answers.
-    let held =
-        crate::sections::module_channels(&st, guild, b.expected_version, &now, &mut new).await?;
+    let (held, touched) = crate::discord::recording(crate::sections::module_channels(
+        &st,
+        guild,
+        b.expected_version,
+        &now,
+        &mut new,
+    ))
+    .await;
+    let held = held?;
     let saved = async {
         let mut tx = st.db.begin().await?;
         if permits {
@@ -1842,6 +1856,7 @@ pub async fn import(
     .await;
     held.done().await;
     let version = saved?;
+    crate::layout::record_own(&st, guild, s.user_id, "settings import", &touched).await;
     log_by(
         &st,
         &s,

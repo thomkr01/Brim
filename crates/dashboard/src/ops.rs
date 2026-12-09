@@ -995,7 +995,13 @@ async fn fix(
     Json(b): Json<FixBody>,
 ) -> Res {
     let run = b.run.as_ref().map(|r| format!("{}:{r}", s.user_id));
-    FIX_RUN.scope(run, fix_in(st, s, guild, b)).await
+    let (st2, user) = (st.clone(), s.user_id);
+    // What the Fix wrote goes into the saved layout: Brim's own change, not "made in Discord".
+    let (out, t) = crate::discord::recording(FIX_RUN.scope(run, fix_in(st, s, guild, b))).await;
+    if out.is_ok() {
+        crate::layout::record_own(&st2, guild, user, "Overview Fix", &t).await;
+    }
+    out
 }
 
 async fn fix_in(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
@@ -1589,13 +1595,14 @@ async fn setup_fix(
         }
         CATCH_CHANNEL => {
             // Makes a new channel only: nothing to back up.
-            let made = crate::sections::make_catch(st, guild, &mut config).await?;
-            let version =
-                save_fix(st, s, guild, cur, &config, "made the golden channel again").await?;
-            if let Some(ch) = made {
-                crate::sections::pin_catch_notice(st, &ch).await?;
-            }
-            done(json!({"ok": true, "version": version}))
+            let held = crate::sections::catch_lock(st, guild).await?;
+            let made = crate::sections::make_catch(st, guild, &mut config).await;
+            let version = match made {
+                Ok(()) => save_fix(st, s, guild, cur, &config, "made the golden channel again").await,
+                Err(e) => Err(e),
+            };
+            held.done().await;
+            done(json!({"ok": true, "version": version?}))
         }
         AUTOMOD_WHITELIST => {
             // The flag Auto Setup gives the staff permits; the row lists the ones without it.

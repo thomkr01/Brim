@@ -2,6 +2,7 @@ mod access;
 mod api;
 mod appeals;
 mod auth;
+mod auto_setup;
 mod botmsgs;
 mod channel_access;
 mod channels;
@@ -144,6 +145,24 @@ impl IntoResponse for ApiError {
             }
         };
         (code, Json(body)).into_response()
+    }
+}
+
+impl ApiError {
+    /// The error as words for a page that reads it later (a background run's state).
+    pub(crate) fn said(self) -> String {
+        match self {
+            ApiError::Forbidden(m) | ApiError::Busy(m) => m.into(),
+            ApiError::TooMany(m) | ApiError::BadRequest(m) => m,
+            ApiError::Conflict(_) => "the settings changed meanwhile; run it again".into(),
+            ApiError::Internal(e) => {
+                let id = error_id();
+                tracing::error!(error_id = %id, "{e:#}");
+                internal_text(&e, &id)
+            }
+            ApiError::Unauthorized | ApiError::StepUp => "your login or 2FA ran out".into(),
+            ApiError::NotFound => "something it needs no longer exists".into(),
+        }
     }
 }
 
@@ -293,6 +312,7 @@ pub fn router(st: AppState, dist: &str) -> Router {
         )
         .route(&format!("{g}/purge"), post(api::purge))
         .merge(sections::routes())
+        .merge(auto_setup::routes())
         .merge(ops::routes())
         .merge(lockdown::routes())
         .merge(recovery::routes())

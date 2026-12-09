@@ -326,9 +326,7 @@ mod legacy {
 }];
 
     const VERIFICATION: &[Card] = &[Card {
-    notes: &["Turn it on and save: Brim makes the #verify-here channel with its panel."],
-    action: Some(("Set up channel", "wizard/verify-channel")),
-    done: Some("verification.channel"),
+    notes: &["Turn it on and save: Brim makes the #verification channel with its panel."],
     ..card(
         "Verification status",
         "Do you want to filter in only genuine members? Use the verification and fend off bots!",

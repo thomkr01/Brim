@@ -444,18 +444,12 @@ pub(crate) async fn sort_loose(
     moves: &mut Vec<Value>,
 ) -> Result<Vec<&'static str>, ApiError> {
     let chans = channels(st, guild).await?;
-    let stay = [
-        id_of(&config["verification"]["channel"]),
-        id_of(&config["catch"]["channel"]),
-        // Moved into Logs by `ticket_log_to_logs`.
-        id_of(&config["tickets"]["log_channel"]),
-    ];
+    let all = loose_of(st, guild, config, &chans).await?;
     let mut made = vec![];
     for (voice, name) in [(false, TEXT_CATEGORY), (true, VOICE_CATEGORY)] {
-        let loose: Vec<u64> = chans
+        let loose: Vec<u64> = all
             .iter()
-            .filter(|c| c.parent.is_none() && c.kind != CATEGORY)
-            .filter(|c| matches!(c.kind, VOICE | STAGE) == voice && !stay.contains(&Some(c.id)))
+            .filter(|c| matches!(c.kind, VOICE | STAGE) == voice)
             .map(|c| c.id)
             .collect();
         if loose.is_empty() {
@@ -480,6 +474,35 @@ pub(crate) async fn sort_loose(
         );
     }
     Ok(made)
+}
+
+/// How many channels sit outside a category that Auto Setup would move (`sort_loose`).
+pub(crate) async fn loose(st: &AppState, guild: i64, config: &Value) -> Result<usize, ApiError> {
+    let chans = channels(st, guild).await?;
+    Ok(loose_of(st, guild, config, &chans).await?.len())
+}
+
+/// The channels outside a category that `sort_loose` moves: not the verification, golden or ticket
+/// log channel (each has its own place), and never a channel Brim made for itself (a lock's
+/// channel, a form's channel, an open ticket or a temporary voice channel).
+async fn loose_of<'a>(
+    st: &AppState,
+    guild: i64,
+    config: &Value,
+    chans: &'a [ChannelImg],
+) -> Result<Vec<&'a ChannelImg>, ApiError> {
+    let stay = [
+        id_of(&config["verification"]["channel"]),
+        id_of(&config["catch"]["channel"]),
+        // Moved into Logs by `ticket_log_to_logs`.
+        id_of(&config["tickets"]["log_channel"]),
+    ];
+    let own = crate::layout::own_channels(&st.db, guild).await?;
+    Ok(chans
+        .iter()
+        .filter(|c| c.parent.is_none() && c.kind != CATEGORY)
+        .filter(|c| !stay.contains(&Some(c.id)) && !own.contains(&c.id))
+        .collect())
 }
 
 /// The changes that make an Information channel verified-only and read-only: the main roles

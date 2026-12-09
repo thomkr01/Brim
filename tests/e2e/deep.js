@@ -83,7 +83,6 @@ async function matrix(browser) {
     ['POST', `${g}/wizard/auto-setup`, (v) => ({ expected_version: v }), 'admin', true],
     ['POST', `${g}/verification/captcha-preview`, () => ({}), 'viewer', false],
     ['POST', `${g}/logging/setup`, (v) => ({ expected_version: v }), 'admin', true],
-    ['POST', `${g}/wizard/verify-channel`, (v) => ({ expected_version: v }), 'admin', true],
     ['POST', `${g}/catch/setup`, (v) => ({ expected_version: v }), 'admin', true],
     ['POST', `${g}/tickets/setup`, (v) => ({ expected_version: v }), 'admin', true],
     ['GET', `${g}/channel-setup`, () => undefined, 'admin', false],

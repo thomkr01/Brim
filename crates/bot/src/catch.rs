@@ -306,14 +306,19 @@ pub async fn post_notice(app: &App, gid: Id<GuildMarker>) -> Result<()> {
         let same_text = !said.text.is_empty() && m.content == said.text;
         m.author.id == app.me && (m.embeds.iter().any(titled) || same_text)
     };
-    if recent.iter().any(mine) {
+    // Pinned, so it stays on top; a pin that failed before is tried again at the next save.
+    if let Some(m) = recent.iter().find(|m| mine(m)) {
+        if !m.pinned {
+            app.http.create_pin(ch, m.id).await?;
+        }
         return Ok(());
     }
     let mut post = app.http.create_message(ch).embeds(&said.embeds);
     if !said.text.is_empty() {
         post = post.content(&said.text);
     }
-    post.allowed_mentions(Some(&Default::default())).await?;
+    let m = post.allowed_mentions(Some(&Default::default())).await?.model().await?;
+    app.http.create_pin(ch, m.id).await?;
     Ok(())
 }
 
@@ -325,6 +330,18 @@ pub async fn keep_top(app: &App, ch: &Channel) -> Result<()> {
     };
     let cfg = app.cfg(gid.get()).await?;
     if !cfg.catch.keep_top || cfg.catch.channel != Some(ch.id) {
+        return Ok(());
+    }
+    // Channel Setup and restores place it themselves: keep-top waits until they end (owner
+    // decision 2026-12-09, question 16).
+    use brim_core::protect::Why;
+    let g = gid.get() as i64;
+    if brim_core::push::run::pushing(&app.pool, g).await?
+        || matches!(
+            brim_core::protect::why(&app.pool, g).await?,
+            Some(Why::BackupLoad | Why::NukeRevert | Why::Panic)
+        )
+    {
         return Ok(());
     }
     // The cache may predate the save that set the category (a late notify): read it fresh before

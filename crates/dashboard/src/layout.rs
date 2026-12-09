@@ -478,6 +478,76 @@ async fn save(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
     })))
 }
 
+/// After one of Brim's own setups (Auto Setup, a part turned on or off, the golden channel, log
+/// setup, the verification channel, an Overview Fix): the saved layout takes in exactly the
+/// channels, roles and server settings that setup wrote, so they do not show as "made in Discord".
+/// Other differences stay. Nothing is saved without a layout, while a push runs, or when the result
+/// has a serious problem the layout did not have. Best effort: a failure leaves the differences.
+pub(crate) async fn record_own(
+    st: &AppState,
+    guild: i64,
+    user: i64,
+    note: &str,
+    t: &crate::discord::Touched,
+) {
+    if t.channels.is_empty() && t.roles.is_empty() && !t.settings {
+        return;
+    }
+    if let Err(e) = try_record_own(st, guild, user, note, t).await {
+        tracing::warn!(guild, "layout: taking in {note} failed: {e:?}");
+    }
+}
+
+async fn try_record_own(
+    st: &AppState,
+    guild: i64,
+    user: i64,
+    note: &str,
+    t: &crate::discord::Touched,
+) -> Result<(), ApiError> {
+    let Some((version, sqlx::types::Json(saved), ..)) = newest(&st.db, guild).await? else {
+        return Ok(());
+    };
+    if brim_core::push::run::pushing(&st.db, guild).await? {
+        return Ok(());
+    }
+    let (_, config) = store::current(&st.db, guild).await?;
+    let l = ops::live(st, guild, &config).await?;
+    let ids = saved.channels.iter().map(|c| c.id).chain(l.image.channels.iter().map(|c| c.id));
+    let temp = temp_channels(&st.db, guild, ids).await?;
+    let live = without(image_of(&l), &temp.open);
+    let image = take_in(&saved, &live, t);
+    if image == saved {
+        return Ok(());
+    }
+    let (after, before) = (
+        safety_with(&l, image.settings.as_ref()),
+        safety_with(&l, saved.settings.as_ref()),
+    );
+    let new = blocking(&st.db, guild, &config, &l, &after, l.bot_pos, &image.roles, &image.channels).await?;
+    let old = blocking(&st.db, guild, &config, &l, &before, l.bot_pos, &saved.roles, &saved.channels).await?;
+    if new.iter().any(|c| !old.iter().any(|o| o.id == c.id)) {
+        tracing::info!(guild, "layout: {note} not taken in, it has a serious problem");
+        return Ok(());
+    }
+    record(&st.db, guild, &image, "brim setup", user, note, version).await?;
+    Ok(())
+}
+
+/// `saved` with the live state of every channel and role in `t` (gone ones removed), and the live
+/// server settings when `t` changed them.
+fn take_in(saved: &Image, live: &Image, t: &crate::discord::Touched) -> Image {
+    let mut out = saved.clone();
+    out.channels.retain(|c| !t.channels.contains(&c.id));
+    out.channels.extend(live.channels.iter().filter(|c| t.channels.contains(&c.id)).cloned());
+    out.roles.retain(|r| !t.roles.contains(&r.id));
+    out.roles.extend(live.roles.iter().filter(|r| t.roles.contains(&r.id)).cloned());
+    if t.settings {
+        out.settings = live.settings.clone();
+    }
+    out
+}
+
 type VersionRow = (
     i32,
     String,
