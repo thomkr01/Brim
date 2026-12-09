@@ -73,7 +73,7 @@ pub const PROTECTIONS: &[&str] = &[
 pub fn section(section: &str) -> Bar {
     match section {
         // Misc holds "Remove dangerous roles", the quarantine permission rules and the command
-        // switches (owner decision 2026-12-09, question 1).
+        // switches (owner decision 2026-12-09).
         // Backups steer anti-nuke's revert and panic's restore, so they get its bar.
         // Retention limits delete records, so the same bar (security review).
         // The per-command settings can turn a moderation command off for every permit, so a
@@ -84,7 +84,7 @@ pub fn section(section: &str) -> Bar {
         // A module switch turns off verification, join checks or event logs at once.
         "modules" => Bar::ADMIN_2FA,
         s if crate::sections::SENSITIVE.contains(&s) => Bar::ADMIN_2FA,
-        // Settings of a whole feature (owner decision 2026-12-09, question 1).
+        // Settings of a whole feature (owner decision 2026-12-09).
         "tickets" | "giveaways" => Bar {
             need: Need::TrustedAdmin,
             step_up: false,

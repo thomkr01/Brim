@@ -177,7 +177,7 @@ struct Start {
 }
 
 /// A winner role is a role Brim gives to members: Trusted Admin with 2FA, as the roles of a form
-/// (owner decision 2026-12-09, question 1). `set` is a winner role the change sets or changes.
+/// (owner decision 2026-12-09). `set` is a winner role the change sets or changes.
 pub(crate) async fn winner_role_bar(
     st: &AppState,
     s: &Sess,

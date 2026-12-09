@@ -220,7 +220,7 @@ async fn panic_start(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>
 /// Moves the pending `panic_end` job to now, so the bot ends panic mode with the unlock settings it stored.
 async fn panic_end(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     // While an anti-nuke case is open only the Owner and Extra Owners end it early; a Trusted Admin
-    // otherwise (owner decision 2026-12-09, question 4). The bot checks it again when it runs.
+    // otherwise (owner decision 2026-12-09). The bot checks it again when it runs.
     let level = require(&st, &s, guild, Level::Admin, true).await?;
     if level < Level::Owner && brim_core::protect::nuke_case_open(&st.db, guild).await? {
         return Err(ApiError::Forbidden(

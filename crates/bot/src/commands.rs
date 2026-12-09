@@ -1292,7 +1292,7 @@ pub async fn revert_cmd(
     owners: bool,
 ) -> Result<reply::Said> {
     // A recovery tool that undoes other staff's actions: the dashboard Revert Center's bar,
-    // Trusted Admin and up with a fresh 2FA step-up (owner decision 2026-12-09, question 38).
+    // Trusted Admin and up with a fresh 2FA step-up (owner decision 2026-12-09).
     if !actor.immune() {
         return Ok(String::from(
             "Cannot revert: only Trusted Admins, Extra Owners and the Owner can",

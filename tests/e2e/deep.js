@@ -188,7 +188,7 @@ async function matrix(browser) {
     ['POST', `${g}/embeds/channels`, () => ({ name: '', staff_only: true }), 'admin', true],
     // MCP tokens: the bot owner (the mock's app owner is x) after 2FA only
     ['POST', '/api/mcp-tokens', () => ({ name: 'e2e matrix' }), 'discord', true],
-    // Revoking only takes power away: no 2FA step (owner decision 2026-12-09, question 2).
+    // Revoking only takes power away: no 2FA step (owner decision 2026-12-09).
     ['POST', '/api/mcp-tokens/999999/revoke', () => ({}), 'discord', false],
     // Secure my account: the bot owner only (the press itself would log every test user out)
     ['GET', '/api/secure-account', () => undefined, 'discord', false],
