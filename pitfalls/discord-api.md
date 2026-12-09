@@ -143,3 +143,6 @@ Join Raid read its Warned Roles (strings in the config) with `r.parse.ok.map(Id:
 
 **A READY of one shard would have marked every other shard's server as left.**
 `welcome::on_ready` marked each configured server missing from READY as left (purged 30 days later) and took the whole audit catch-up floor. With more than one shard, each READY names only its own shard's servers. *Avoid:* everything a READY decides is limited to that shard's servers (`welcome::on_shard`: `(guild >> 22) % total == number`), in Rust and in SQL. Test `a_ready_of_one_shard_leaves_the_other_shards_servers_alone`.
+
+**A 429 counted as a refusal.**
+`http_err::refused` took every 4xx as "Discord says no", also 429, so a rate-limited call was dropped and not tried again. *Avoid:* `refused` leaves out 429; a 429 is Discord's pace and is tried again.

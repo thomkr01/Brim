@@ -142,3 +142,24 @@ An autorole or reaction-role bot handing out the verification role verified memb
 
 **The verify button judged "suspicious" on other names than Join Gate.**
 Join Gate checks the cured username and display name; the verification Start button checked only the raw username. A member caught by the username filter at join (lookalike letters or the display name) passed without a captcha in "suspicious only" mode. *Avoid:* build the name for `is_suspicious` with `joingate::names`. Discord's spammer flag has the same gap: only the join frame carries it, so the Start button asks Discord (`Api::public_flags`) when the flag would turn a Grant into a challenge, and a failed lookup means a captcha.
+
+**An ended raid started again from its own joins.**
+`RaidDetector` and `VoiceRaidDetector` kept the joins of the span after a raid ended. The next join after the end counted the raid's own joins, so a second raid started at once. *Avoid:* after the end, count only joins made after the end (`r.at >= ended`).
+
+**"Require all" counted filters that could not apply to the joiner.**
+`gate()` counted the bot filters for a human and the account filters for a bot, so "require all" never matched. *Avoid:* each filter says if it applies to the joiner; "require all" counts only those.
+
+**A failed config read let a join skip its checks.**
+`on_join` returned at a failed config read before the rejoin quarantine ran. *Avoid:* the rejoin quarantine runs first, then `cfg_or_last` (the last good config).
+
+**The raid lock was a detached task with no end.**
+The raid trigger called `lockdown::lock` in a spawned task, behind Auto Mod's "Auto lockdown" switch. A restart lost it, and nothing ended it with the raid. *Avoid:* the raid lock is the protection job `raid_lock`, with its own switch `joinraid.lock_on`, and `lock_for` ends it with the raid.
+
+**An empty safe role list stripped every role at verification.**
+`grant` replaced the member's roles with the safe verification roles. With no safe role (all above Brim, or deleted), the list was empty and the member lost every role. *Avoid:* `grant` refuses when no safe role is left, and logs why.
+
+**The rule for which roles verification gives was copied in five places.**
+Bot, dashboard gate, channel access, Overview and reaction roles each had their own "verification roles, else main roles". *Avoid:* `brim_automod::join::verify_roles` and `verify_roles_of` are the one rule.
+
+**Brim sent punishments to a server that refused all of them.**
+Discord blocks the bot's address in every server for about an hour after 10,000 answers of 401, 403 or 429 in 10 minutes. A raid in a server where Brim lacks Ban Members sent one refused call per raider. *Avoid:* `discord_health` counts the refused calls; a raid checks the permission once (`raid_check`); a server that keeps refusing gets none for the window.
