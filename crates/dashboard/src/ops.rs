@@ -3001,8 +3001,8 @@ mod tests {
         let d = r["detail"].as_str().unwrap();
         assert!(d.contains("@Helpers (Spam, Invite links)"), "{d}");
         assert!(d.contains("a deleted role (99) (Golden channel)"), "{d}");
-        // Member 4 holds Helpers; 3 is a bot.
-        assert!(d.contains("1 member holds them now"), "{d}");
+        // Who holds them is read by the move, not on the load.
+        assert!(d.contains("until you move them"), "{d}");
         assert_eq!(r["fix"]["setting"], crate::exempt_roles::FIX);
         for _ in 0..2 {
             let f = fix(

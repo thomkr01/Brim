@@ -790,14 +790,14 @@ pub(crate) async fn paused_rule_checks(
     st: &AppState,
     guild: i64,
 ) -> Result<Vec<brim_antinuke::security::Check>, ApiError> {
-    let Ok(raw) = st
-        .discord
-        .call(
-            Method::GET,
-            &format!("/guilds/{guild}/auto-moderation/rules"),
-            None,
-        )
-        .await
+    // The Overview never waits long on Discord (W9): the 30 s memo, and at most 2 s for a new
+    // read. A slower read goes on and fills the memo for the next load.
+    let d = st.discord.clone();
+    let read = tokio::spawn(async move {
+        d.memo_get(format!("/guilds/{guild}/auto-moderation/rules"))
+            .await
+    });
+    let Ok(Ok(Ok(Some(raw)))) = tokio::time::timeout(std::time::Duration::from_secs(2), read).await
     else {
         return Ok(vec![]);
     };

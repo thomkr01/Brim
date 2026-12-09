@@ -32,9 +32,6 @@ const LISTS: [(&str, &str); 5] = [
     ("/catch/roles", "Golden channel"),
 ];
 
-/// Names shown in the row at most; the count covers everyone read.
-const NAMES: usize = 10;
-
 /// Each stored role with the places it exempted from, in stored order.
 pub(crate) fn stored(config: &Value) -> Vec<(u64, Vec<&'static str>)> {
     let mut out: Vec<(u64, Vec<&'static str>)> = vec![];
@@ -106,53 +103,11 @@ pub(crate) async fn overview_check(
         );
         return Ok(Some(row(detail, None)));
     }
-    let ids: Vec<String> = saved.iter().map(|(id, _)| id.to_string()).collect();
-    let (mut count, mut names) = (0u64, vec![]);
-    let more = crate::ops::member_pages(st, guild, |m| {
-        let holds = m["roles"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|r| r.as_str().is_some_and(|r| ids.iter().any(|i| i == r)));
-        if m["user"]["bot"] == true || !holds {
-            return;
-        }
-        count += 1;
-        if names.len() < NAMES {
-            let name = [
-                &m["nick"],
-                &m["user"]["global_name"],
-                &m["user"]["username"],
-            ]
-            .into_iter()
-            .find_map(|v| v.as_str())
-            .unwrap_or("Unknown member");
-            names.push(name.to_string());
-        }
-    })
-    .await;
-    match more {
-        Ok(more) if count > 0 => {
-            let at = if more { "At least " } else { "" };
-            let rest = count.saturating_sub(names.len() as u64);
-            let tail = if rest > 0 {
-                format!(" and {rest} more")
-            } else {
-                String::new()
-            };
-            let who = if count == 1 {
-                "member holds"
-            } else {
-                "members hold"
-            };
-            detail.push_str(&format!(
-                " {at}{count} {who} them now: {}{tail}. Unless they are exempt by user ID already, Auto Mod checks them like everyone else until you move them.",
-                names.join(", ")
-            ));
-        }
-        Ok(_) => detail.push_str(" Nobody holds them now."),
-        Err(_) => detail.push_str(" Brim could not read who holds them now."),
-    }
+    // Who holds them is not read on the load (W9: up to 20 member pages); the move reads them
+    // and its result goes to the security log.
+    detail.push_str(
+        " Unless their members are exempt by user ID already, Auto Mod checks them like everyone else until you move them.",
+    );
     detail.push_str(
         " Move them: Brim adds each member by user ID to the permit Automod Immunity. A member who has another permit, and the golden channel's members, go on the Members list instead. Then the saved roles are cleared.",
     );

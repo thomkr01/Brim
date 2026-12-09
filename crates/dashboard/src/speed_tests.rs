@@ -95,6 +95,20 @@ async fn answer(State(m): State<Arc<Mock>>, uri: Uri, h: HeaderMap) -> (StatusCo
                 ),
             )
         }
+        ["guilds", _, "members"] => {
+            hit("member page");
+            // 5,000 members, ids 1 to 5000, in pages of 1000.
+            let after: u64 = q("after").and_then(|a| a.parse().ok()).unwrap_or(0);
+            let page: Vec<Value> = (after + 1..=5000)
+                .take(1000)
+                .map(|i| json!({"user": {"id": i.to_string(), "username": "u"}, "roles": []}))
+                .collect();
+            (StatusCode::OK, Json(json!(page)))
+        }
+        ["guilds", _, "auto-moderation", "rules"] => {
+            hit("automod rules");
+            (StatusCode::OK, Json(json!([])))
+        }
         ["guilds", _, "members", _] => {
             hit("member");
             (
@@ -235,4 +249,75 @@ async fn home_server_list() {
         .execute(&st.db)
         .await
         .unwrap();
+}
+
+/// W9: what one Overview load asked Discord before and after package 9, with Discord 30 ms away
+/// and its AutoMod rule list slow (a held rate limit). Before: two member walks (members without
+/// a main role, holders of exemption roles), 10 user look-ups for deleted webhooks, the AutoMod
+/// rule list on every load with no time cap. After: none of the walks or look-ups, and the rule
+/// list from the 30 s memo with a 2 s cap.
+#[tokio::test]
+#[ignore]
+async fn overview_load_discord_waits() {
+    let mock = Arc::new(Mock {
+        delay: Duration::from_millis(30),
+        slow: vec![("auto-moderation", 5_000)],
+        hits: Default::default(),
+        user_guilds: vec![],
+        bot_guilds: vec![],
+        channel_guild: 0,
+    });
+    let api = serve(mock.clone()).await;
+    let Some((st, _)) = state(api).await else {
+        return;
+    };
+    let g = 9_710_000_000_000i64 + std::process::id() as i64;
+    let took = |t: Instant| t.elapsed().as_millis();
+    for load in 0..3 {
+        if load > 0 {
+            // A later load, after the slow read of the first one ended.
+            tokio::time::sleep(Duration::from_secs(4)).await;
+        }
+        // After first, on its own server, so neither side warms the other.
+        mock.hits.lock().unwrap().clear();
+        let t = Instant::now();
+        crate::lockdown::paused_rule_checks(&st, g).await.unwrap();
+        let after = took(t);
+        let after_hits = mock.hits.lock().unwrap().clone();
+        // Before: the walks, the look-ups and the uncached rule read, one after the other.
+        mock.hits.lock().unwrap().clear();
+        let b = g + 1;
+        let t = Instant::now();
+        for _ in 0..2 {
+            crate::ops::member_pages(&st, b, |_| {}).await.unwrap();
+        }
+        let walks = took(t);
+        let t = Instant::now();
+        for u in 0..10 {
+            let _ = st
+                .discord
+                .call(
+                    reqwest::Method::GET,
+                    &format!("/users/{}", 100 + u + load * 10),
+                    None,
+                )
+                .await;
+        }
+        let looks = took(t);
+        let t = Instant::now();
+        let _ = st
+            .discord
+            .call(
+                reqwest::Method::GET,
+                &format!("/guilds/{b}/auto-moderation/rules"),
+                None,
+            )
+            .await;
+        let rules = took(t);
+        eprintln!(
+            "OVERVIEW load {load}: before walks {walks} ms, look-ups {looks} ms, rules {rules} ms, total {} ms, Discord {:?}; after {after} ms, Discord {after_hits:?}",
+            walks + looks + rules,
+            mock.hits.lock().unwrap()
+        );
+    }
 }

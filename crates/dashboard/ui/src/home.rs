@@ -20,16 +20,38 @@ pub fn Home(guild: String) -> impl IntoView {
     let score = RwSignal::new(None::<Value>);
     // A failed request shows its error: without it the card kept its loading line forever.
     let failed = RwSignal::new(None::<String>);
-    let g = guild.clone();
-    spawn_local(async move {
-        let r = api("GET", &format!("/api/guilds/{g}/score"), None).await;
-        // Leaving the page while the request runs disposes the signal.
-        if !score.is_disposed() {
+    // An answer from Brim's last read is asked again, a few times, until Discord answers (W9),
+    // as the Overview does.
+    let asked = RwSignal::new(0u8);
+    let load = move |g: String| {
+        spawn_local(async move {
+            let r = api("GET", &format!("/api/guilds/{g}/score"), None).await;
+            // Leaving the page while the request runs disposes the signal.
+            if score.is_disposed() {
+                return;
+            }
             match r {
-                Ok(v) => score.set(Some(v)),
+                Ok(v) => {
+                    if v["fresh"] == false && asked.get_untracked() < 6 {
+                        set_timeout(
+                            move || {
+                                if !asked.is_disposed() {
+                                    asked.update(|n| *n += 1);
+                                }
+                            },
+                            std::time::Duration::from_secs(5),
+                        );
+                    }
+                    score.set(Some(v));
+                }
                 Err(e) => failed.set(Some(e)),
             }
-        }
+        });
+    };
+    let g = guild.clone();
+    Effect::new(move |_| {
+        asked.track();
+        load(g.clone());
     });
     // The server's score ignores notes (ids "note_..."), as the Overview does.
     let rows = move || -> Vec<Value> {

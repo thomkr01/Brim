@@ -426,15 +426,8 @@ pub(crate) async fn overview_check(
     let mut out = Vec::new();
     for (id, name, channel, n, by) in rows {
         let at = chans.iter().find(|c| c.id as i64 == channel);
-        // A failed lookup only loses the name.
-        let user = match by {
-            Some(u) => st.discord.user(u).await.ok().flatten(),
-            None => None,
-        };
-        let who = user
-            .as_ref()
-            .and_then(|u| u["global_name"].as_str().or(u["username"].as_str()))
-            .map_or("Someone".to_string(), |n| format!("@{n}"));
+        // The page puts the name in after the rows show: no Discord look-up on the load (W9).
+        let who = by.map_or("Someone".to_string(), |u| format!("<@{u}>"));
         let copies = if n == 1 {
             "copy".to_string()
         } else {
