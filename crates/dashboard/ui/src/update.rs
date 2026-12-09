@@ -288,11 +288,9 @@ pub fn Update() -> impl IntoView {
                 // What came in with the installed build, from the build list (one line per change).
                 let to = r["to_sha"].as_str().unwrap_or("");
                 let found = d["builds"].as_array().into_iter().flatten().find(|b| b["sha"].as_str() == Some(to)).and_then(|b| b["changes"].as_array()).cloned().unwrap_or_default();
-                let n = found.len();
                 let lines = found.iter().map(change).collect_view();
                 let reload = loaded_sha.get_value().is_some_and(|s| s != d["current"]);
                 view! {
-                    <p class="ok">{format!("Updated to {}{}", name(d, &r["to_sha"]), if n == 0 { "." } else { ":" })}</p>
                     <ul class="small">{lines}</ul>
                     {reload.then(|| view! { <button on:click=|_| { web_sys::window().unwrap().location().reload().ok(); }>"Reload the dashboard"</button> })}
                 }.into_any()
