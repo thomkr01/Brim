@@ -903,15 +903,26 @@ pub(crate) async fn send_dm(
     rows: &[Component],
 ) -> bool {
     let send = async {
-        let ch = best_effort(app.http.create_private_channel(user).await, "open DM")?;
+        let ch = app.http.create_private_channel(user).await;
+        let ch = best_effort(
+            ch.inspect_err(|e| {
+                crate::discord_health::note_http(None, e);
+            }),
+            "open DM",
+        )?;
         let ch = ch.model().await.ok()?;
+        let sent = app
+            .http
+            .create_message(ch.id)
+            .content(text)
+            .embeds(embeds)
+            .components(rows)
+            .await;
+        // A closed DM answers 403: it counts towards Discord's limit of refused calls.
         best_effort(
-            app.http
-                .create_message(ch.id)
-                .content(text)
-                .embeds(embeds)
-                .components(rows)
-                .await,
+            sent.inspect_err(|e| {
+                crate::discord_health::note_http(None, e);
+            }),
             "send DM",
         )
     };

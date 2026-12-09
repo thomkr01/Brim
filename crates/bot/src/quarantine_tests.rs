@@ -184,7 +184,9 @@ async fn a_raider_list_quarantine_of_a_roleless_joiner_cannot_be_verified_out() 
         "user": {"id": u.to_string(), "username": "raider", "discriminator": "0", "avatar": null},
     }))
     .unwrap();
-    crate::joingate::on_join(&t.app, &m, false, None).await.unwrap();
+    crate::joingate::on_join(&t.app, &m, false, None)
+        .await
+        .unwrap();
     assert_eq!(roles(&t, 0, u), Some(vec![Q]), "the list quarantined them");
     let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[]).await;
     assert!(r.is_err(), "verifying must be refused");
@@ -374,7 +376,9 @@ async fn a_raider_list_quarantine_of_a_bot_clears_its_role() {
         "user": {"id": u.to_string(), "username": "raidbot", "discriminator": "0", "avatar": null, "bot": true},
     }))
     .unwrap();
-    crate::joingate::on_join(&t.app, &m, false, None).await.unwrap();
+    crate::joingate::on_join(&t.app, &m, false, None)
+        .await
+        .unwrap();
     let perms = t.mock.lock().unwrap().roles[&t.g(0).get()]
         .iter()
         .find(|r| r.0 == own)
@@ -742,7 +746,9 @@ async fn a_join_quarantine_rejoin_keeps_sticky_roles_for_verification() {
         "user": {"id": u.to_string(), "username": "back", "discriminator": "0", "avatar": null},
     }))
     .unwrap();
-    crate::joingate::on_join(&t.app, &m, false, None).await.unwrap();
+    crate::joingate::on_join(&t.app, &m, false, None)
+        .await
+        .unwrap();
     assert_eq!(
         roles(&t, 0, u),
         Some(vec![Q]),
@@ -799,7 +805,9 @@ async fn a_logged_raider_loses_saved_sticky_roles() {
             "user": {"id": id.to_string(), "username": name, "discriminator": "0", "avatar": null},
         }))
         .unwrap();
-        crate::joingate::on_join(&t.app, &m, false, None).await.unwrap();
+        crate::joingate::on_join(&t.app, &m, false, None)
+            .await
+            .unwrap();
     }
     let flagged: i64 =
         sqlx::query_scalar("SELECT count(*) FROM raid_log WHERE guild_id = $1 AND user_id = $2")

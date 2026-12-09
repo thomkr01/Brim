@@ -1578,7 +1578,9 @@ mod tests {
         let r: RaidCfg = serde_json::from_str(r#"{"lock_on":true,"lock":"JoinKick"}"#).unwrap();
         assert_eq!(
             r.lock_kind(),
-            Some(crate::lockdown::LockKind::Join(crate::lockdown::JoinLock::Kick))
+            Some(crate::lockdown::LockKind::Join(
+                crate::lockdown::JoinLock::Kick
+            ))
         );
     }
 

@@ -299,8 +299,12 @@ pub(crate) async fn queue_missed_joins(app: &App, gid: Id<GuildMarker>) {
         return;
     }
     let job = serde_json::json!({ "since": since, "until": until });
-    if let Err(e) = jobs::enqueue(&app.pool, gid.get() as i64, MISSED_JOINS, job, now_secs()).await {
-        tracing::warn!(?e, "queueing the check of joins while Brim was offline failed");
+    if let Err(e) = jobs::enqueue(&app.pool, gid.get() as i64, MISSED_JOINS, job, now_secs()).await
+    {
+        tracing::warn!(
+            ?e,
+            "queueing the check of joins while Brim was offline failed"
+        );
     }
 }
 
@@ -336,10 +340,14 @@ pub(crate) async fn missed_joins(
     let mut after = None;
     loop {
         let page = crate::permit_sync::members_page(app, gid, after).await?;
-        missed.extend(page.iter().filter(|m| {
-            let at = ms(m);
-            at > since.max(done) && at <= until && !held.contains(&(m.user.id.get() as i64))
-        }).cloned());
+        missed.extend(
+            page.iter()
+                .filter(|m| {
+                    let at = ms(m);
+                    at > since.max(done) && at <= until && !held.contains(&(m.user.id.get() as i64))
+                })
+                .cloned(),
+        );
         match page.last() {
             Some(m) if page.len() == crate::permit_sync::MEMBER_PAGE => after = Some(m.user.id),
             _ => break,
@@ -348,7 +356,10 @@ pub(crate) async fn missed_joins(
     missed.sort_by_key(|m| ms(m));
     for m in missed {
         let at = ms(&m);
-        let add = MemberAdd { guild_id: gid, member: m };
+        let add = MemberAdd {
+            guild_id: gid,
+            member: m,
+        };
         if let Err(e) = Box::pin(on_join(app, &add, false, Some(at))).await {
             tracing::warn!(?e, "checking a join while Brim was offline failed");
         }
@@ -612,16 +623,31 @@ pub(crate) fn raid_report_log(caught: i64, code: Option<&str>, lock: Option<&str
     .fact_text("lock_line", &line)
 }
 
+/// Brim may not take the raid's action: no raider is removed until staff give the permission.
+pub(crate) fn lacks_log(perm: &str) -> Log {
+    Log::new("Raid Action Not Possible", ALERT)
+        .text(&format!(
+            "{NO} Brim lacks the **{perm}** permission, so it cannot act on raiders. Give Brim's role {perm}; until the raid ends no raider is removed."
+        ))
+        .var("permission", perm)
+}
+
 /// The job that takes a join raid's lock: `lock`, `until_ms`, `code`.
 pub(crate) const RAID_LOCK: &str = "raid_lock";
 
 /// Takes the join raid's lock until the raid's active time ends. The lock's own timer lifts it,
 /// and the raid report says so. A raid already over takes no lock.
-pub(crate) async fn raid_lock(app: &App, gid: Id<GuildMarker>, p: &serde_json::Value) -> Result<()> {
+pub(crate) async fn raid_lock(
+    app: &App,
+    gid: Id<GuildMarker>,
+    p: &serde_json::Value,
+) -> Result<()> {
     use anyhow::Context;
     let kind: brim_automod::lockdown::LockKind =
         serde_json::from_value(p["lock"].clone()).context("job payload has no lock")?;
-    let until = p["until_ms"].as_i64().context("job payload has no until_ms")?;
+    let until = p["until_ms"]
+        .as_i64()
+        .context("job payload has no until_ms")?;
     let left = (until - now_ms()) / 1000;
     if left <= 0 {
         return Ok(());
@@ -730,7 +756,9 @@ async fn join_raid(
         // when the raid's active time ends.
         if let Some(kind) = raid.lock_kind() {
             let job = serde_json::json!({ "lock": kind, "until_ms": until, "code": code });
-            if let Err(e) = jobs::enqueue(&app.pool, gid.get() as i64, RAID_LOCK, job, now / 1000).await {
+            if let Err(e) =
+                jobs::enqueue(&app.pool, gid.get() as i64, RAID_LOCK, job, now / 1000).await
+            {
                 tracing::warn!(?e, "queueing the join raid lock failed");
             }
         }
@@ -748,6 +776,20 @@ async fn join_raid(
             tracing::warn!(?e, "queueing the raid report failed");
         }
     }
+    // Once per raid: when Brim may not take the raid's action, no punishment is sent (each would
+    // be refused and count towards Discord's block of the bot) and staff are told why.
+    let lacks = match out.triggered {
+        true => {
+            crate::discord_health::raid_check(
+                app,
+                gid,
+                raid.action,
+                now / 1000 + raid.active_ms / 1000,
+            )
+            .await
+        }
+        false => None,
+    };
     let hit = out.flagged.contains(&j.id);
     let flagged_ids = out.flagged.clone();
     // In its own task, started before the punishments but not awaited: the log and the owner DM
@@ -767,6 +809,12 @@ async fn join_raid(
                 tracing::warn!(?e, "join raid log failed");
             }
             crate::reply::alert_owner(&app, gid, "A join raid started", LogKind::JoinRaid).await;
+            if let Some(perm) = lacks {
+                if let Err(e) = send_log(&app, gid.get(), LogKind::JoinRaid, lacks_log(perm)).await
+                {
+                    tracing::warn!(?e, "join raid permission log failed");
+                }
+            }
         });
     }
     // One raider who already left (404) or a failed log must not let the rest go. All at once:
@@ -1062,7 +1110,8 @@ async fn tell(
         action,
         Action::Log | Action::Rename | Action::Timeout(..=-1)
     );
-    if punishing && cfg.joingate.dm_punished {
+    // Near Discord's limit of refused calls a DM can wait: a closed DM counts as one.
+    if punishing && cfg.joingate.dm_punished && !crate::discord_health::busy() {
         let mut text = if cfg.misc.show_reason_on_auto {
             format!("Automod action: {action:?} ({why})")
         } else {
@@ -1158,6 +1207,23 @@ async fn act(
             warn_actions(app, cfg, gid, uid).await?;
         }
         Action::Timeout(..=-1) => return Ok(()),
+        // The server keeps refusing Brim, or Brim may not take the raid's action: sending more
+        // would count towards Discord's block of the bot in every server.
+        Action::Timeout(_) | Action::Kick | Action::Ban
+            if crate::discord_health::refusing(gid.get()) =>
+        {
+            let e = anyhow::Error::new(crate::discord_health::Refusing);
+            finish(
+                app,
+                cfg,
+                gid,
+                user,
+                (action, why, detail),
+                Some(&e.to_string()),
+            )
+            .await;
+            return Err(e);
+        }
         Action::Timeout(_) | Action::Kick | Action::Ban => {
             let done = match action {
                 Action::Timeout(ms) => {
@@ -1183,6 +1249,9 @@ async fn act(
                     .map_err(Into::into),
             };
             if let Err(e) = done {
+                if crate::discord_health::note(Some(gid.get()), &e) {
+                    crate::discord_health::tell(app, gid.get()).await;
+                }
                 // Logged like a success, so a refused kick still shows up in the Join Gate log.
                 let reason = crate::http_err::why(&e);
                 finish(app, cfg, gid, user, (action, why, detail), Some(&reason)).await;

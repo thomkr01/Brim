@@ -29,6 +29,8 @@ fn render(gauges: &[(&str, u64)]) -> String {
         ("gateway_errors_total", &GATEWAY_ERRORS),
         ("jobs_done_total", &JOBS_DONE),
         ("jobs_failed_total", &JOBS_FAILED),
+        // 401, 403 and 429 answers: Discord blocks the bot past 10,000 in 10 minutes.
+        ("discord_invalid_total", &crate::discord_health::INVALID),
     ];
     let mut out = String::new();
     for (name, v) in counters {
@@ -58,6 +60,7 @@ async fn snapshot(app: &App) -> String {
         ("panic_active", app.panic_runs.lock().unwrap().len() as u64),
         ("raids_active", raids as u64),
         ("events_in_flight", IN_FLIGHT.load(Relaxed)),
+        ("discord_invalid_10m", crate::discord_health::in_window()),
     ])
 }
 
@@ -105,6 +108,7 @@ pub async fn heartbeat() {
             gateway_errors = GATEWAY_ERRORS.load(Relaxed),
             jobs_done = JOBS_DONE.load(Relaxed),
             jobs_failed = JOBS_FAILED.load(Relaxed),
+            discord_invalid_10m = crate::discord_health::in_window(),
             "alive"
         );
     }

@@ -771,6 +771,25 @@ async fn noted(st: &AppState, guild: i64, config: &Value) -> Result<Vec<Value>, 
             one_page(&failing),
         ));
     }
+    // Written by the bot when Discord keeps refusing its calls here, or when a raid found Brim may
+    // not remove members (bot discord_health.rs). Shown for one hour.
+    let refused: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM discord_refusals WHERE guild_id = $1 AND at > now() - interval '1 hour')",
+    )
+    .bind(guild)
+    .fetch_one(db)
+    .await?;
+    if refused {
+        out.push(row(
+            "discord_refusals".into(),
+            Severity::Bad,
+            "Discord refuses Brim's actions",
+            "Discord refused many of Brim's actions in this server, or a raid found that Brim may not remove members. Brim sends none here for some minutes, so its bot account stays safe. Check that Brim's role has Kick Members, Ban Members and Timeout Members, and that it is above the roles of the members it acts on.".into(),
+            None,
+            vec![],
+            None,
+        ));
+    }
     out.extend(backups_late(st, guild, config).await?);
     Ok(out)
 }

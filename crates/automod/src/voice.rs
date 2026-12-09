@@ -249,8 +249,14 @@ mod tests {
         let end = d.active_until();
         assert!(!d.active(end));
         // One member joins after the end: the raid's own joins do not count again.
-        assert_eq!(d.on_join(4, "y", false, &cfg, end + 1), VoiceOutcome::default());
-        assert_eq!(d.on_join(5, "y", false, &cfg, end + 2), VoiceOutcome::default());
+        assert_eq!(
+            d.on_join(4, "y", false, &cfg, end + 1),
+            VoiceOutcome::default()
+        );
+        assert_eq!(
+            d.on_join(5, "y", false, &cfg, end + 2),
+            VoiceOutcome::default()
+        );
         assert!(d.on_join(6, "y", false, &cfg, end + 3).triggered);
     }
 

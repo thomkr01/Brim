@@ -967,7 +967,9 @@ mod tests {
         let at = "2026-01-01T00:00:00.000000+00:00";
         let m = member_add(&t, 811, at);
         observe(&t.app, &Event::MemberAdd(Box::new(m.clone())));
-        crate::joingate::on_join(&t.app, &m, false, None).await.unwrap();
+        crate::joingate::on_join(&t.app, &m, false, None)
+            .await
+            .unwrap();
         let r = row(&t, 811, |_, _| true).await;
         assert_eq!((r.0.as_str(), r.1), ("single", Some(500)));
 

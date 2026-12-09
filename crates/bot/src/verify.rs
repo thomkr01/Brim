@@ -675,16 +675,23 @@ pub(crate) async fn grant_all(
 ) -> Result<()> {
     let g = gid.get() as i64;
     let walk = crate::scheduler::Walk::of(job);
-    let row: Option<(bool, Option<Vec<i64>>, Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>)> =
-        sqlx::query_as("SELECT granted, roles, on_at FROM verify_started WHERE guild_id = $1")
-            .bind(g)
-            .fetch_optional(&app.pool)
-            .await?;
+    let row: Option<(
+        bool,
+        Option<Vec<i64>>,
+        Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
+    )> = sqlx::query_as("SELECT granted, roles, on_at FROM verify_started WHERE guild_id = $1")
+        .bind(g)
+        .fetch_optional(&app.pool)
+        .await?;
     let Some((granted, before, on_at)) = row else {
         return Ok(());
     };
     // Before the first grant: who held none counts. After: who held a role given before.
-    let before: Vec<i64> = if granted { before.unwrap_or_default() } else { vec![] };
+    let before: Vec<i64> = if granted {
+        before.unwrap_or_default()
+    } else {
+        vec![]
+    };
     let since = on_at.map(|t| t.timestamp_micros());
     let held = quarantined(app, gid).await?;
     let raiders: Vec<i64> =
@@ -846,8 +853,12 @@ pub async fn sweep(app: &App, gid: Id<GuildMarker>, walk: &crate::scheduler::Wal
             let remind = now + sent / REMINDS_PER_SEC;
             sent += 1;
             let timeout = m.communication_disabled_until.map(|t| t.as_secs());
-            let (at, paused) =
-                paused_deadline(remind, remind + v.verify.time_limit_ms / 1000, timeout, None);
+            let (at, paused) = paused_deadline(
+                remind,
+                remind + v.verify.time_limit_ms / 1000,
+                timeout,
+                None,
+            );
             let g = gid.get() as i64;
             jobs::enqueue(&app.pool, g, DEADLINE, deadline_job(m.user.id, paused), at).await?;
             let job = serde_json::json!({ "user": m.user.id.get() });
@@ -872,7 +883,11 @@ const REMINDS_PER_SEC: i64 = 2;
 
 /// Sends the sweep's reminder DM to a member who still has to verify. During a raid none is sent:
 /// the reminder and the member's time limit wait 5 minutes and try again.
-pub(crate) async fn remind(app: &App, gid: Id<GuildMarker>, job: &brim_core::jobs::Job) -> Result<()> {
+pub(crate) async fn remind(
+    app: &App,
+    gid: Id<GuildMarker>,
+    job: &brim_core::jobs::Job,
+) -> Result<()> {
     use brim_core::protect::Why;
     let user = Id::new(crate::scheduler::need(&job.payload, "user")?);
     if crate::protecting::now(app, gid).await? == Some(Why::Raid) {
