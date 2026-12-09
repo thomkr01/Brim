@@ -402,6 +402,11 @@ async fn put_draft(
     let body = serde_json::from_value::<PutBody>(b)
         .map_err(|e| ApiError::BadRequest(format!("invalid draft: {e}")))?;
     let (mut draft, base) = (body.draft, body.base);
+    // What the page already held: only a change of its own can be "left out".
+    let held: HashMap<String, Option<u64>> = base
+        .iter()
+        .flat_map(|b| b.roles.iter().map(|(k, r)| (k.clone(), r.permissions)))
+        .collect();
     let w = world_edit(&st, guild).await?;
     let asked: Vec<(String, Option<u64>)> = draft
         .roles
@@ -446,6 +451,9 @@ async fn put_draft(
     }
     // Strong permissions are never set here: say so when the page asked for one.
     let left_out = asked.iter().any(|(k, p)| {
+        if held.get(k) == Some(p) {
+            return false;
+        }
         let was = p.unwrap_or(0);
         let now = draft
             .roles

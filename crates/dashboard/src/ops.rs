@@ -1030,7 +1030,9 @@ fn writes_overwrites(setting: Option<&str>) -> bool {
 }
 
 async fn fix_in(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
-    if !writes_overwrites(b.setting.as_deref()) {
+    // The overwrite strip (a role and a channel, no setting) writes overwrites too.
+    let strip = b.role_id.is_some() && b.setting.is_none();
+    if !strip && !writes_overwrites(b.setting.as_deref()) {
         return fix_run(st, s, guild, b).await;
     }
     // Access first: someone without it must not pause a push.

@@ -134,7 +134,7 @@ async fn who(
 
 /// Whether a Channel Setup push is running for the server.
 async fn pushing(app: &App, gid: Id<GuildMarker>) -> bool {
-    sqlx::query_scalar("SELECT pushing IS NOT NULL FROM channel_drafts WHERE guild_id = $1")
+    sqlx::query_scalar("SELECT coalesce(push_state->>'phase' = 'pushing', false) FROM channel_drafts WHERE guild_id = $1")
         .bind(gid.get() as i64)
         .fetch_optional(&app.pool)
         .await
@@ -208,9 +208,16 @@ pub async fn on_channel_update(app: &Arc<App>, c: &Channel) -> Result<()> {
         // Skips the bot's own entries: its relock is newer than the change it undid.
         let by = match who(&app, gid, &kinds, id, true, Some(60)).await {
             Some(u) => format!("<@{u}>"),
-            // A Channel Setup push writes the lock in steps: while one runs, an update with no
+            // A Channel Setup push writes the lock in steps: while one sends its steps, an update with no
             // person behind it is the push's own and gives no alert.
-            None if pushing(&app, gid).await => return,
+            None if pushing(&app, gid).await => {
+                // The audit entry may come late: look once more before staying silent.
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                match who(&app, gid, &kinds, id, true, Some(60)).await {
+                    Some(u) => format!("<@{u}>"),
+                    None => return,
+                }
+            }
             None => "someone Brim could not see in the audit log".into(),
         };
         let log = security_log(
