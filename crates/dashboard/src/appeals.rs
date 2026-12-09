@@ -799,11 +799,16 @@ async fn add_blacklist(
     Ok(())
 }
 
-async fn blacklist(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+async fn blacklist(
+    State(st): State<AppState>,
+    s: Sess,
+    Path(guild): Path<i64>,
+    Query(p): Query<crate::records::Page>,
+) -> Res {
     // The page is hidden without the appeals permit perm, so the list needs it too.
     reviewer(&st, &s, guild).await?;
-    let rows: Vec<(String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as("select user_id::text, added_at from appeal_blacklist where guild_id = $1 order by added_at desc")
-        .bind(guild).fetch_all(&st.db).await?;
+    let rows: Vec<(String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as("select user_id::text, added_at from appeal_blacklist where guild_id = $1 order by added_at desc, user_id limit 50 offset $2")
+        .bind(guild).bind(crate::records::offset(p.page)).fetch_all(&st.db).await?;
     Ok(Json(json!(rows
         .into_iter()
         .map(|(u, at)| json!({"user_id": u, "at": at}))
@@ -994,7 +999,13 @@ mod tests {
                 .execute(&st.db)
                 .await
                 .unwrap();
-            let r = blacklist(State(st.clone()), s.clone(), Path(g)).await;
+            let r = blacklist(
+                State(st.clone()),
+                s.clone(),
+                Path(g),
+                Query(crate::records::Page { page: 0 }),
+            )
+            .await;
             assert_eq!(r.is_ok(), ok, "{perms:?}");
         }
         brim_core::db::purge_guild(&st.db, g).await.unwrap();

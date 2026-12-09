@@ -154,6 +154,7 @@ pub fn Blacklist(
     let (rows, set_rows) = signal(Vec::<Value>::new());
     let (user, msg) = (RwSignal::new(String::new()), Msg::default());
     let loaded = RwSignal::new(false);
+    let page = RwSignal::new(0i64);
     let g = StoredValue::new(guild);
     let load = move || {
         if g.is_disposed() {
@@ -162,7 +163,7 @@ pub fn Blacklist(
         spawn_local(async move {
             match api(
                 "GET",
-                &format!("/api/guilds/{}/{base}/blacklist", g.get_value()),
+                &format!("/api/guilds/{}/{base}/blacklist?page={}", g.get_value(), page.get_untracked()),
                 None,
             )
             .await
@@ -186,6 +187,10 @@ pub fn Blacklist(
             {
                 Ok(_) => {
                     msg.clear();
+                    // The last row of a later page is gone: show the page before it.
+                    if rows.get_untracked().len() == 1 && page.get_untracked() > 0 {
+                        page.update(|p| *p -= 1);
+                    }
                     load()
                 }
                 Err(e) => msg.err(e),
@@ -207,6 +212,7 @@ pub fn Blacklist(
                     <button class="ghost" on:click=move |_| post(format!("/{id}/remove"), None)>"Remove"</button></div> }
             }
         </For>
+        {crate::records::pager(page, move || rows.get().len(), load)}
     }
 }
 

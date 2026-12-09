@@ -570,12 +570,31 @@ pub async fn purge_left(app: std::sync::Arc<App>) {
                 tracing::warn!(?e, q, "pruning old rows failed");
             }
         }
+        if let Err(e) = prune_catch_hits(&app.pool).await {
+            tracing::warn!(?e, "folding old golden channel hits into the total failed");
+        }
         crate::raiders::sweep(&app).await;
         // Last: a very large server's member list takes many requests.
         if let Err(e) = crate::profile_log::sweep(&app, None).await {
             tracing::warn!(?e, "reading member lists for the name logs failed");
         }
     }
+}
+
+/// Golden channel hits older than 90 days are deleted; their number is added to the server's
+/// total first (one statement), so the caught counter stays true. The stats keep their own
+/// daily counts.
+pub(crate) async fn prune_catch_hits(pool: &sqlx::PgPool) -> sqlx::Result<()> {
+    sqlx::query(
+        "WITH gone AS (
+             DELETE FROM catch_hits WHERE at < now() - interval '90 days' RETURNING guild_id
+         ), per AS (SELECT guild_id, count(*) AS n FROM gone GROUP BY guild_id)
+         INSERT INTO catch_total (guild_id, n) SELECT guild_id, n FROM per
+         ON CONFLICT (guild_id) DO UPDATE SET n = catch_total.n + EXCLUDED.n",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// Runs a `DELETE ... LIMIT n` until it deletes nothing, so a large backlog is many short

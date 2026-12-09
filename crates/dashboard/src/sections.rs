@@ -1358,10 +1358,13 @@ async fn catch_channel(
 /// How many members the golden channel caught in this server (counted since 2026-11-25).
 async fn catch_count(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     api::require(&st, &s, guild, Level::Viewer, false).await?;
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM catch_hits WHERE guild_id = $1")
-        .bind(guild)
-        .fetch_one(&st.db)
-        .await?;
+    let n: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM catch_hits WHERE guild_id = $1)
+              + coalesce((SELECT n FROM catch_total WHERE guild_id = $1), 0)",
+    )
+    .bind(guild)
+    .fetch_one(&st.db)
+    .await?;
     Ok(Json(json!({"count": n})))
 }
 

@@ -1873,3 +1873,43 @@ fn member_and_reaction_walks_run_on_the_heavy_lane() {
         );
     }
 }
+
+/// Golden channel hits older than 90 days move into the server's total: the caught count stays
+/// the same and the hit rows get fewer.
+#[test]
+fn old_catch_hits_move_into_the_total() {
+    crate::scale_tests::rt().block_on(async {
+        let Some(t) = T::new(871).await else { return };
+        let g = t.g(0).get() as i64;
+        for q in [
+            "INSERT INTO catch_hits (guild_id, action, at) SELECT $1, 'kick', now() - interval '100 days' FROM generate_series(1, 7)",
+            "INSERT INTO catch_hits (guild_id, action) SELECT $1, 'kick' FROM generate_series(1, 3)",
+        ] {
+            sqlx::query(q).bind(g).execute(&t.app.pool).await.unwrap();
+        }
+        let shown = || async {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT (SELECT count(*) FROM catch_hits WHERE guild_id = $1) + coalesce((SELECT n FROM catch_total WHERE guild_id = $1), 0)",
+            )
+            .bind(g)
+            .fetch_one(&t.app.pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(shown().await, 10);
+        crate::welcome::prune_catch_hits(&t.app.pool).await.unwrap();
+        assert_eq!(shown().await, 10);
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM catch_hits WHERE guild_id = $1")
+            .bind(g)
+            .fetch_one(&t.app.pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 3);
+        // A second run adds nothing.
+        crate::welcome::prune_catch_hits(&t.app.pool).await.unwrap();
+        assert_eq!(shown().await, 10);
+        sqlx::query("DELETE FROM catch_hits WHERE guild_id = $1").bind(g).execute(&t.app.pool).await.unwrap();
+        sqlx::query("DELETE FROM catch_total WHERE guild_id = $1").bind(g).execute(&t.app.pool).await.unwrap();
+        t.cleanup().await;
+    });
+}

@@ -110,9 +110,9 @@ async fn raid_log(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -
 }
 
 #[derive(Deserialize)]
-struct Page {
+pub(crate) struct Page {
     #[serde(default)]
-    page: i64,
+    pub page: i64,
 }
 
 /// Join Gate punishments, newest first: what matched, the bot and who added it, and Discord's refusal.
@@ -1112,12 +1112,19 @@ async fn report_status(
     ok()
 }
 
-async fn blacklist(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+async fn blacklist(
+    State(st): State<AppState>,
+    s: Sess,
+    Path(guild): Path<i64>,
+    Query(p): Query<Page>,
+) -> Res {
     api::staff(&st, &s, guild, &["reports"]).await?;
     let rows: Vec<(String, At)> = sqlx::query_as(
-        "select user_id::text, added_at from report_blacklist where guild_id = $1 order by added_at desc",
+        "select user_id::text, added_at from report_blacklist where guild_id = $1
+         order by added_at desc, user_id limit 50 offset $2",
     )
     .bind(guild)
+    .bind(offset(p.page))
     .fetch_all(&st.db)
     .await?;
     Ok(Json(json!(rows
