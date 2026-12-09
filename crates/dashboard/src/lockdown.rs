@@ -11,8 +11,8 @@ use axum::{
 };
 use brim_automod::{
     discord_api::{
-        approve_rule, rule_body, rule_fingerprint, BotAction, DiscordAutomodCfg, MentionScope,
-        RuleSpec,
+        approve_rule, is_keyword_rule, rule_body, rule_fingerprint, BotAction, DiscordAutomodCfg,
+        MentionScope, RuleSpec,
     },
     lockdown::{
         kind_from, missing, tshoot, Fix, LockKind, LockdownPrefs, Overwrite, Problem, RoleInfo,
@@ -710,6 +710,8 @@ async fn rules(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
         .into_iter()
         .flatten()
         .zip(ok)
+        // Brim's own keyword rule belongs to the Word blacklist ([`ours`]).
+        .filter(|(r, _)| !r["name"].as_str().is_some_and(is_keyword_rule))
         .map(|(r, ok)| {
             let mut v = json!(RuleSpec::from_discord(r));
             v["id"] = r["id"].clone();
@@ -840,6 +842,9 @@ async fn create_rule(
         (Level::Editor, false)
     };
     require(&st, &s, guild, min, step_up).await?;
+    if is_keyword_rule(&spec.name) {
+        return Err(ApiError::BadRequest(OURS.into()));
+    }
     let b = body(&spec)?;
     let made = st
         .discord
@@ -924,6 +929,22 @@ async fn set_bot_actions(
 }
 
 /// Rule ids are snowflakes; anything else would let a caller reach other Discord endpoints.
+/// Brim's own keyword rule has one owner: the bot's sync of the Word blacklist rewrites it from the
+/// saved lists. So this page neither shows nor changes it, and no other rule may take its name.
+const OURS: &str = "This is Brim's own word rule. Change it on the Word blacklist page.";
+
+/// The rule as Discord has it now; refused when it is Brim's own keyword rule.
+async fn not_ours(st: &AppState, guild: i64, rule: &str) -> Result<Value, ApiError> {
+    let now = st
+        .discord
+        .call(Method::GET, &rule_path(guild, rule)?, None)
+        .await?;
+    if now["name"].as_str().is_some_and(is_keyword_rule) {
+        return Err(ApiError::BadRequest(OURS.into()));
+    }
+    Ok(now)
+}
+
 fn rule_path(guild: i64, rule: &str) -> Result<String, ApiError> {
     if rule.is_empty() || !rule.bytes().all(|b| b.is_ascii_digit()) {
         return Err(ApiError::BadRequest("bad rule id".into()));
@@ -958,6 +979,10 @@ async fn update_rule(
     // A rule edit can make it weaker or turn it against members (`brim_core::bars`).
     let (min, step_up) = crate::access::level_of_bar(brim_core::bars::Bar::ADMIN_2FA);
     require(&st, &s, guild, min, step_up).await?;
+    if is_keyword_rule(&spec.name) {
+        return Err(ApiError::BadRequest(OURS.into()));
+    }
+    not_ours(&st, guild, &rule).await?;
     let b = body(&spec)?;
     let now = st
         .discord
@@ -1041,14 +1066,9 @@ async fn set_enabled(
         let (min, step_up) = crate::access::level_of_bar(brim_core::bars::Bar::ADMIN_2FA);
         require(&st, &s, guild, min, step_up).await?;
     }
-    let now = st
-        .discord
-        .call(
-            Method::PATCH,
-            &rule_path(guild, &rule)?,
-            Some(json!({"enabled": b.enabled})),
-        )
-        .await?;
+    // Read first: a rule changed outside the dashboard is refused before the switch flips it, so
+    // the page never shows a failure for a change that did land.
+    let was = not_ours(&st, guild, &rule).await?;
     // The switch approves the rule only if nothing else changed since its approval: otherwise it
     // would approve a change made in Discord that nobody here reviewed.
     let stored: Option<String> = sqlx::query_scalar(
@@ -1059,11 +1079,37 @@ async fn set_enabled(
     .fetch_optional(&st.db)
     .await?;
     let only_switched = [true, false].iter().any(|&on| {
-        let mut was = now.clone();
-        was["enabled"] = json!(on);
-        stored.as_deref() == Some(rule_fingerprint(&was).as_str())
+        let mut v = was.clone();
+        v["enabled"] = json!(on);
+        stored.as_deref() == Some(rule_fingerprint(&v).as_str())
     });
+    // A rule with no approval row yet keeps its state: the switch flips it, approves nothing.
+    if stored.is_some() && !only_switched {
+        return Err(ApiError::Busy(
+            "This rule was changed outside the dashboard. Open it, review it and save it: until then Brim takes no action on its hits.",
+        ));
+    }
+    let now = st
+        .discord
+        .call(
+            Method::PATCH,
+            &rule_path(guild, &rule)?,
+            Some(json!({"enabled": b.enabled})),
+        )
+        .await?;
     if only_switched {
+        // Discord's answer must be the rule that was read, with only the switch changed: an edit
+        // made in Discord between the read and the switch is not approved.
+        let rest = |v: &Value| {
+            let mut v = v.clone();
+            v["enabled"] = json!(true);
+            rule_fingerprint(&v)
+        };
+        if rest(&now) != rest(&was) {
+            return Err(ApiError::Busy(
+                "The switch is set, but the rule was changed outside the dashboard at the same time. Open it, review it and save it: until then Brim takes no action on its hits.",
+            ));
+        }
         approve_rule(&st.db, guild, &now, s.user_id).await?;
         trust_rule(&st, guild, &rule).await?;
     }
@@ -1081,11 +1127,6 @@ async fn set_enabled(
         ),
     )
     .await?;
-    if !only_switched {
-        return Err(ApiError::Busy(
-            "The switch is set, but the rule was changed outside the dashboard. Open it, review it and save it: until then Brim takes no action on its hits.",
-        ));
-    }
     Ok(Json(json!({"ok": true})))
 }
 
@@ -1097,6 +1138,7 @@ async fn delete_rule(
     // Brim makes the delete, so anti-nuke never counts it: Trusted Admin with 2FA.
     let (min, step_up) = crate::access::level_of_bar(brim_core::bars::Bar::ADMIN_2FA);
     require(&st, &s, guild, min, step_up).await?;
+    not_ours(&st, guild, &rule).await?;
     st.discord
         .call(Method::DELETE, &rule_path(guild, &rule)?, None)
         .await?;
@@ -1192,7 +1234,7 @@ mod tests {
                    "actions": [{"type": 1}], "enabled": true, "exempt_roles": [], "exempt_channels": []})
         };
         let (made, edited) = (rule(json!(["a"])), rule(json!(["b"])));
-        let (m, e) = (made.clone(), edited.clone());
+        let (m, e, r) = (made.clone(), edited.clone(), edited.clone());
         let mock = Router::new()
             .route(
                 "/guilds/{g}",
@@ -1204,7 +1246,7 @@ mod tests {
             )
             .route(
                 "/guilds/{g}/auto-moderation/rules/{r}",
-                axum::routing::patch(move || async move { Json(e) }),
+                get(move || async move { Json(r) }).patch(move || async move { Json(e) }),
             );
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api = format!("http://{}", l.local_addr().unwrap());

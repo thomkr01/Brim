@@ -1204,6 +1204,9 @@ async fn act(
             }
         }
         Action::Warn => {
+            // One warn at a time per member, as in Auto Mod and `?warn`.
+            let lock = crate::automod::WARNS.of((gid.get(), uid.get()));
+            let _turn = lock.lock().await;
             cases::create(
                 &app.pool,
                 NewCase {
@@ -1247,7 +1250,7 @@ async fn act(
                         0 => cfg.misc.timeout_secs() as i64,
                         ms => ms / 1000,
                     };
-                    timeout(&app.http, gid, uid, secs, "Automod").await
+                    timeout(app, gid, uid, secs, "Automod").await
                 }
                 Action::Kick => app
                     .http

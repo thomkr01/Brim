@@ -3,12 +3,9 @@ use anyhow::Result;
 use brim_antinuke::{webhook_whitelisted, webhooks_to_delete, Webhook};
 use brim_logging::{Log, LogKind};
 use std::collections::{hash_map::Entry, HashMap};
-use twilight_model::{
-    id::{
-        marker::{GuildMarker, WebhookMarker},
-        Id,
-    },
-    user::UserFlags,
+use twilight_model::id::{
+    marker::{GuildMarker, WebhookMarker},
+    Id,
 };
 
 use crate::{
@@ -61,8 +58,9 @@ pub(crate) async fn webhook_exempt(
         },
     };
     let cached = match owner {
+        // Exempt from spam heat by the Automod Immunity permit, never by a Discord flag.
         Some((owner, bot)) => app
-            .whitelisted(gid, owner, "antinuke")
+            .whitelisted(gid, owner, "automod")
             .await
             .ok()
             .map(|wl| (wl, !bot)),
@@ -71,7 +69,8 @@ pub(crate) async fn webhook_exempt(
     webhook_whitelisted(cached, listed)
 }
 
-/// Deletes webhooks made in the last 10 minutes unless their owner is immune.
+/// Deletes webhooks made in the last 10 minutes unless their owner holds Automod Immunity (by
+/// permit, never by a Discord flag such as verified bot).
 pub(crate) async fn delete_new_webhooks(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     let mut hooks = vec![];
     let mut immune: HashMap<u64, bool> = HashMap::new();
@@ -80,13 +79,12 @@ pub(crate) async fn delete_new_webhooks(app: &App, gid: Id<GuildMarker>) -> Resu
         let owner = h.user.as_ref().map(|u| u.id);
         if let Some(owner) = owner {
             if let Entry::Vacant(e) = immune.entry(owner.get()) {
-                // Verified bots stand in for popular bots.
-                let verified = h
-                    .user
-                    .as_ref()
-                    .and_then(|u| u.public_flags)
-                    .is_some_and(|f| f.contains(UserFlags::VERIFIED_BOT));
-                e.insert(verified || app.is_immune(gid, owner).await?);
+                // An unread level counts as not exempt: the cleanup goes on (contain first).
+                e.insert(
+                    app.whitelisted(gid, owner, "automod")
+                        .await
+                        .unwrap_or(false),
+                );
             }
         }
         // Snowflake timestamp: ms since the Discord epoch in the top bits.

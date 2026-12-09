@@ -24,6 +24,7 @@ Read this index. Then read every area file that your change touches. When unsure
 | [pitfalls/anti-nuke-panic.md](pitfalls/anti-nuke-panic.md) | panic mode and lockdown, the mod command lock, steps that must not skip each other |
 | [pitfalls/anti-nuke-restore.md](pitfalls/anti-nuke-restore.md) | reverting a nuke, backups, restoring roles, channels and overwrites, unique names on load |
 | [pitfalls/automod-raids-filters.md](pitfalls/automod-raids-filters.md) | word, link and media filters, strikes, Discord AutoMod rules, heat and crowd checks, bot-role checks |
+| [pitfalls/automod-links.md](pitfalls/automod-links.md) | link hosts, short links, invites, instant filters, who is exempt from which Auto Mod check, webhooks and other bots |
 | [pitfalls/automod-raids-join.md](pitfalls/automod-raids-join.md) | Join Gate, verification, captcha, quarantine, raid detection, the Raider List |
 | [pitfalls/moderation.md](pitfalls/moderation.md) | cases, warns, mod commands, appeals, notes, reports, undo, user info |
 | [pitfalls/tickets.md](pitfalls/tickets.md) | the ticket system: commands, panels, type buttons, transcripts, DMs |

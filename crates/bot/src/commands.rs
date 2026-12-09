@@ -14,7 +14,7 @@ use brim_logging::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use twilight_http::{request::AuditLogReason, Client};
+use twilight_http::request::AuditLogReason;
 use twilight_model::channel::message::Component;
 use twilight_model::http::attachment::Attachment;
 use twilight_model::{
@@ -378,6 +378,14 @@ pub async fn apply_dm(
             });
         }
     };
+    // One warn at a time per member (with Auto Mod and Join Gate warns), so the warn actions read
+    // a count no other warn is changing.
+    let warn_lock =
+        (kind == ModKind::Warn).then(|| crate::automod::WARNS.of((gid.get(), target.get())));
+    let _warn_turn = match &warn_lock {
+        Some(l) => Some(l.lock().await),
+        None => None,
+    };
     let case_no = cases::create(
         &app.pool,
         cases::NewCase {
@@ -449,7 +457,7 @@ async fn kick_filtered(
             Some(m) if m.avatar.is_some() || m.user.avatar.is_some() => {
                 return Ok(Some(
                     "they have an avatar (`?na` kicks only members without one)",
-                ))
+                ));
             }
             Some(_) => {}
         }
@@ -842,7 +850,9 @@ pub(crate) async fn send_case_log(
                 Ok(_) => None,
                 Err(e) => {
                     tracing::warn!(?e, "saving the proof link failed");
-                    Some(format!("The proof is on the mod log, but saving its link to the case failed, {SHORT}."))
+                    Some(format!(
+                        "The proof is on the mod log, but saving its link to the case failed, {SHORT}."
+                    ))
                 }
             }
         }
@@ -992,7 +1002,7 @@ pub(crate) async fn apply_warn_actions(
     let dm = reply::wants_dm(false, misc).then(|| reply::tell(app, g, u, notice));
     let act = async {
         match secs {
-            Some(s) => timeout(&app.http, g, u, s, &why).await?,
+            Some(s) => timeout(app, g, u, s, &why).await?,
             None if kind == "ban" => drop(app.http.create_ban(g, u).reason(&why).await?),
             None => drop(app.http.remove_guild_member(g, u).reason(&why).await?),
         }
@@ -1044,16 +1054,20 @@ fn timeout_chunk(remaining: i64) -> (i64, bool) {
     (remaining.min(MAX_TIMEOUT_S), remaining > MAX_TIMEOUT_S)
 }
 
-/// Single capped timeout for callers that cannot renew (warn thresholds, automod). Keeps a longer
-/// running timeout; a failed read times out anyway.
+/// A timeout of `secs` that keeps a longer running one (a failed read times out anyway). Past 28
+/// days it renews like [`timeout_until`], so a long filter, warn or Join Gate timeout is not cut.
 pub async fn timeout(
-    http: &Client,
+    app: &App,
     g: Id<GuildMarker>,
     u: Id<UserMarker>,
     secs: i64,
     reason: &str,
 ) -> Result<()> {
-    let until = now_secs() + timeout_chunk(secs).0;
+    if secs > MAX_TIMEOUT_S {
+        return timeout_until(app, g, u, now_secs() + secs, reason).await;
+    }
+    let http = &app.http;
+    let until = now_secs() + secs;
     let running = crate::http_err::member(http, g, u).await.ok().flatten();
     if running
         .and_then(|m| m.communication_disabled_until)

@@ -44,14 +44,38 @@ pub(crate) fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-pub async fn on_message(app: &App, m: &MessageCreate) -> Result<()> {
+/// Which pass over a message this is: what runs and whether it may punish.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pass {
+    /// A new message; `spammer`: Discord flags its author as a likely spammer.
+    New { spammer: bool },
+    /// An edit, or a user-installed app's reply: only the instant filters.
+    Edit,
+    /// The image scan found an NSFW image: only that part.
+    NsfwImage,
+    /// The same from the catch-up sweep of older posts: delete and log only (owner decision Q32).
+    SweptImage,
+    /// Another installed bot's post: only the scam and bad-site checks, delete and log only, no
+    /// heat (owner decision Q29).
+    OtherBot,
+}
+
+pub async fn on_message(app: &App, m: &MessageCreate, spammer: bool) -> Result<()> {
     if app_message(m) {
         new_text(m);
     }
     match as_app_user(m) {
-        Some(m) => check(app, &m, true, false).await,
-        None => check(app, m, false, false).await,
+        Some(m) => check(app, &m, Pass::Edit).await,
+        None => check(app, m, Pass::New { spammer }).await,
     }
+}
+
+/// Another bot's post (not Brim's, not a webhook or app reply): a taken-over bot can post a scam.
+pub async fn on_bot_message(app: &App, m: &Message) -> Result<()> {
+    if m.author.id == app.me {
+        return Ok(());
+    }
+    check(app, m, Pass::OtherBot).await
 }
 
 /// A reply from an app the member installed on their own account says what the member wants it to,
@@ -116,16 +140,25 @@ pub(crate) fn new_text(m: &Message) -> bool {
 
 /// An edit can sneak in a link or word after the message passed, so only those filters run again.
 pub async fn on_edit(app: &App, m: &Message) -> Result<()> {
-    check(app, as_app_user(m).as_ref().unwrap_or(m), true, false).await
+    check(app, as_app_user(m).as_ref().unwrap_or(m), Pass::Edit).await
 }
 
 /// The image scan found an NSFW image in `m`: it runs through the filters like an edit that adds only
 /// that, so whitelists, the filter's action or the strike system, the delete and the log all apply.
-pub async fn on_nsfw_image(app: &App, m: &Message) -> Result<()> {
-    check(app, m, true, true).await
+/// `swept`: found by the catch-up sweep, so the post may be up to a day old: deleted and logged,
+/// nobody punished (owner decision Q32).
+pub async fn on_nsfw_image(app: &App, m: &Message, swept: bool) -> Result<()> {
+    let pass = if swept {
+        Pass::SweptImage
+    } else {
+        Pass::NsfwImage
+    };
+    check(app, m, pass).await
 }
 
-/// Heat parts that punish on their own; the only ones an edit can add.
+/// Heat parts that punish on their own, whatever the heat weights say; the only ones an edit can
+/// add. The automod permit and the spam whitelist do not exempt from them (owner decision Q30:
+/// immunity covers heat only).
 const INSTANT: [&str; 6] = [
     "invites",
     "malicious",
@@ -135,13 +168,9 @@ const INSTANT: [&str; 6] = [
     "blacklisted_words",
 ];
 
-/// Instant filters the automod permit does not exempt from: scam, malicious and NSFW links and images.
-const UNEXEMPT: [&str; 3] = ["malicious", "nsfw", "nsfw_image"];
-
-/// `nsfw_image`: called by the image scan with a hit; only that part counts then.
-async fn check(app: &App, m: &Message, edit: bool, nsfw_image: bool) -> Result<()> {
+async fn check(app: &App, m: &Message, pass: Pass) -> Result<()> {
     let (mut slow, mut lock) = (None, None);
-    let r = check_message(app, m, edit, nsfw_image, (&mut slow, &mut lock)).await;
+    let r = check_message(app, m, pass, (&mut slow, &mut lock)).await;
     // After the punishment: a slowmode start or a lockdown (many Discord calls) must not hold it back.
     if let (Some(gid), Some(kind)) = (m.guild_id, lock) {
         mention_lock(app, gid, m.author.id, kind).await;
@@ -172,8 +201,7 @@ async fn mention_lock(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>, kin
 async fn check_message(
     app: &App,
     m: &Message,
-    edit: bool,
-    nsfw_image: bool,
+    pass: Pass,
     (slow, lock_kind): (
         &mut Option<brim_automod::heat::AutoSlowmodeCfg>,
         &mut Option<LockKind>,
@@ -182,6 +210,8 @@ async fn check_message(
     let Some(gid) = m.guild_id else { return Ok(()) };
     let cfg = app.cfg(gid.get()).await?;
     let am = &cfg.automod;
+    let nsfw_image = matches!(pass, Pass::NsfwImage | Pass::SweptImage);
+    let other_bot = pass == Pass::OtherBot;
     // Heat panic's raiders are held even with automod off, also when a server app posts for them.
     // Not for a button click's message: a held raider clicking a shared panel must not delete it.
     let poster = m
@@ -189,13 +219,13 @@ async fn check_message(
         .as_ref()
         .filter(|_| !clicked(m))
         .map_or(m.author.id, |i| i.user.id);
-    if crate::panic::is_raider(app, gid, poster) {
+    if !other_bot && crate::panic::is_raider(app, gid, poster) {
         crate::http_err::best_effort(
             app.http.delete_message(m.channel_id, m.id).await,
             "automod delete",
         );
         return timeout(
-            &app.http,
+            app,
             gid,
             poster,
             am.strike.strike_timeout_ms / 1000,
@@ -203,21 +233,25 @@ async fn check_message(
         )
         .await;
     }
-    if !am.enabled || (m.webhook_id.is_some() && !am.monitor_webhooks) {
+    if !am.enabled {
         return Ok(());
     }
+    // With Monitor Webhooks off a webhook gets no heat, but the instant filters still run and
+    // delete (owner decision Q28).
+    let quiet_hook = m.webhook_id.is_some() && !am.monitor_webhooks;
+    let edit = !matches!(pass, Pass::New { .. }) || quiet_hook;
     // A feed post Brim itself sent (by message id, never by webhook: its token can be copied)
     // is skipped like the bot's own posts; it passed the link check before posting. Its edits are
     // checked like any webhook edit.
     if m.webhook_id.is_some()
-        && !edit
+        && matches!(pass, Pass::New { .. })
         && crate::feeds::sent_by_us(m.channel_id.get(), m.id.get()).await
     {
         return Ok(());
     }
     // A user-installed app's reply runs as an edit (instant filters only), but its files are new.
     let new_files = !nsfw_image && files_can_be_new(m);
-    if !nsfw_image && am.filters.nsfw_images.enabled {
+    if !nsfw_image && !other_bot && am.filters.nsfw_images.enabled {
         app.nsfw.enqueue(m, !new_files, false);
     }
     // Server-installed apps' replies are not spam (user-installed ones were rewritten above); the
@@ -241,17 +275,23 @@ async fn check_message(
     let linked = [content, &app_text(m)].join("\n");
     let f = &am.filters;
     let hosts = filters::hosts(&linked);
+    // Every filter that reads where a short link points. One that cannot be read holds the
+    // message (deleted and logged below), so a spammer gains nothing by making lookups fail.
+    let unrolled = if f.nsfw_crawl_shorteners
+        || f.invites.enabled
+        || f.bad_sites.enabled
+        || f.nsfw_links.enabled
+        || f.scam_links.enabled
+        || f.links.enabled
+    {
+        app.sites.unroll(&linked).await
+    } else {
+        Default::default()
+    };
+    // The text with where its short links point, for the checks that read the whole link.
+    let landed = [linked.as_str(), &unrolled.urls.join("\n")].join("\n");
     let mut checked = hosts.clone();
-    // Every filter that reads where a shortener points.
-    if f.nsfw_crawl_shorteners || f.invites.enabled || f.bad_sites.enabled || f.nsfw_links.enabled {
-        // At most 12 s for the whole message, however many links and hops.
-        let unroll = async {
-            for u in filters::shortener_urls(&linked).into_iter().take(3) {
-                checked.extend(app.sites.unshorten(u).await);
-            }
-        };
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(12), unroll).await;
-    }
+    checked.extend(filters::hosts(&unrolled.urls.join("\n")));
     let bad_site = f.bad_sites.enabled && app.sites.phishing(&checked);
     let (upper_chars, lower_chars) = filters::case_counts(content);
     let images = attachments(m)
@@ -261,17 +301,35 @@ async fn check_message(
                 .is_some_and(|t| t.starts_with("image/"))
         })
         .count();
-    // Edits cannot add attachments, so images are only read once.
-    let qr_scam = new_files && images > 0 && (f.scam_links.enabled || f.bad_sites.enabled) && {
-        let qr = crate::qr::texts(app, (m.id.get(), m.channel_id.get()), attachments(m)).await;
-        filters::is_discord_login(&qr)
-            || f.bad_sites.enabled && app.sites.phishing(&filters::hosts(&qr))
-            || f.scam_links.enabled && filters::is_nitro_steam_scam(&qr)
+    // Edits cannot add attachments, so images are only read once. (login or bad site, scam words)
+    let (qr_hard, qr_words) =
+        if new_files && !other_bot && images > 0 && (f.scam_links.enabled || f.bad_sites.enabled) {
+            let qr = crate::qr::texts(app, (m.id.get(), m.channel_id.get()), attachments(m)).await;
+            (
+                filters::is_discord_login(&qr)
+                    || f.bad_sites.enabled && app.sites.phishing(&filters::hosts(&qr)),
+                f.scam_links.enabled && filters::is_nitro_steam_scam(&qr),
+            )
+        } else {
+            (false, false)
+        };
+    let invites = if f.invites.enabled {
+        filters::invites(&landed)
+    } else {
+        vec![]
     };
+    // NSFW links are allowed where Discord allows NSFW: in age-restricted channels, as NSFW
+    // images are (owner decisions Q28 and Q31).
+    let nsfw_link = f.nsfw_links.enabled
+        && app.sites.nsfw(&checked)
+        && !app
+            .guild_info(gid)
+            .await
+            .is_ok_and(|g| g.nsfw.contains(&parent));
     let mut facts = MsgFacts {
         content,
         emojis: count_emojis(content),
-        user_mentions: m.mentions.len(),
+        user_mentions: pinged_users(m),
         everyone_mentions: usize::from(m.mention_everyone),
         role_mentions: m.mention_roles.len(),
         images,
@@ -287,14 +345,15 @@ async fn check_message(
                 .entry(m.channel_id.get())
                 .or_default()
                 .on_message(now, f.inactive_messages, f.inactive_hours),
-        invite_link: f.invites.enabled && is_invite(&linked, &checked),
+        invite_link: !invites.is_empty() && !own_invites(app, gid, &invites).await,
         malicious_link: bad_site
-            || qr_scam
-            || f.scam_links.enabled && filters::is_nitro_steam_scam(&linked),
-        nsfw_link: f.nsfw_links.enabled && app.sites.nsfw(&checked),
+            || qr_hard
+            || qr_words
+            || f.scam_links.enabled && filters::is_nitro_steam_scam(&landed),
+        nsfw_link,
         nsfw_image: nsfw_image && f.nsfw_images.enabled,
         blacklisted_link: f.links.enabled
-            && filters::any_on_domains(&hosts, &f.blacklisted_domains),
+            && filters::any_on_domains(&checked, &f.blacklisted_domains),
         blacklisted_words: if f.words.filter.enabled {
             // A message that reached the bot was not blocked by Discord's rule (webhooks, apps,
             // forwards, polls, exempt members, a tampered rule): every word counts here.
@@ -307,9 +366,10 @@ async fn check_message(
         upper_chars,
         lower_chars,
         from_webhook: m.webhook_id.is_some(),
-        // Hidden factor: no avatar, younger than the join gate's minimum age, or an appeal
-        // accepted in the last 7 days.
+        // Hidden factor: no avatar, Discord's spammer flag, younger than the join gate's minimum
+        // age, or an appeal accepted in the last 7 days.
         suspicious_account: m.author.avatar.is_none()
+            || pass == (Pass::New { spammer: true })
             || now - account_created_ms(m.author.id.get()) < cfg.joingate.min_age_ms()
             || crate::appeals::recently_accepted(gid, m.author.id),
         whitelist: Whitelist {
@@ -431,14 +491,19 @@ async fn check_message(
         }
         if nsfw_image {
             b.parts.retain(|(n, _)| *n == "nsfw_image");
+        } else if other_bot {
+            b.parts.retain(|(n, _)| *n == "malicious");
         } else if edit {
             b.parts.retain(|(n, _)| INSTANT.contains(n));
         } else {
             hist.remember(content);
             hist.track(m.channel_id.get(), m.id.get());
         }
-        // An edit adding nothing must not trip on heat left over from earlier messages.
-        let triggered = state.apply(&b, now, &heat_cfg) && !(edit && b.parts.is_empty());
+        let instant = b.parts.iter().any(|(n, _)| INSTANT.contains(n));
+        // Another bot gets no heat. An edit adding nothing must not trip on heat left over from
+        // earlier messages. An instant part acts whatever the heat weights say.
+        let tripped = !other_bot && state.apply(&b, now, &heat_cfg);
+        let triggered = tripped && !(edit && b.parts.is_empty()) || instant;
         (triggered, b, crowd)
     };
     // Threads and spam-whitelisted channels or members never count towards an auto slowmode.
@@ -448,40 +513,44 @@ async fn check_message(
     if let Some(posts) = &crowd {
         punish_crowd(app, &cfg, gid, m, posts, now).await;
     }
-    let unexempt = breakdown.parts.iter().any(|(n, _)| UNEXEMPT.contains(n));
-    if !triggered && !mention_lock && !unexempt {
+    if !triggered && !mention_lock && unrolled.unread == 0 {
         return Ok(());
     }
-    if triggered || unexempt {
-        match &level {
-            // Owner, Extra Owners and Trusted Admins are exempt from every bot action.
-            Some(level) if level.immune() => return Ok(()),
-            // The automod permit skips spam heat, not a scam or NSFW post: a hacked trusted
-            // account sends those. Such a post is acted on whatever the heat weights, and the
-            // exempt spam takes no punishment claim (the claim comes below).
-            Some(level) if level.whitelisted("automod") => {
-                breakdown.parts.retain(|(n, _)| UNEXEMPT.contains(n));
-                triggered = unexempt;
-            }
-            _ => {}
+    match &level {
+        // Owner, Extra Owners and Trusted Admins are exempt from every bot action.
+        Some(level) if level.immune() => return Ok(()),
+        // The automod permit skips spam heat only (owner decision Q30): a hacked trusted account
+        // sends scams, invites and words too. The exempt spam takes no punishment claim (the
+        // claim comes below).
+        Some(level) if triggered && level.whitelisted("automod") => {
+            breakdown.parts.retain(|(n, _)| INSTANT.contains(n));
+            triggered = !breakdown.parts.is_empty();
         }
+        _ => {}
     }
     // Run by `check` after the punishment, so the lock does not hold it back.
     if mention_lock {
         *lock_kind = Some(cfg.lockdown_prefs.kind());
     }
-    if let Some(e) = unread.filter(|_| triggered || unexempt) {
+    if let Some(e) = unread.filter(|_| triggered) {
         crate::http_err::best_effort(
             app.http.delete_message(m.channel_id, m.id).await,
             "automod delete",
         );
         return Err(e.context("the author's level or whitelist is unread: deleted, not punished"));
     }
-    // A tripped message with a scam link or QR code is deleted below, whichever path punishes.
-    if triggered && facts.malicious_link && m.webhook_id.is_none() && !click {
+    // Nobody wrote it whom a strike could reach, or the post may be old: delete and log only.
+    let delete_only = click || quiet_hook || matches!(pass, Pass::SweptImage | Pass::OtherBot);
+    // A bad site or a login QR code is Raider List evidence; the Nitro/Steam word check is not
+    // (owner decision Q27). The message is deleted below, whichever path punishes.
+    if triggered && (bad_site || qr_hard) && m.webhook_id.is_none() && !delete_only {
         crate::raiders::scam_hit(app, gid, m.author.id, m.id).await;
     }
     if !triggered {
+        // A short link Brim could not read is held: deleted and logged, nobody punished.
+        if unrolled.unread > 0 {
+            return delete_and_log(app, gid, m, "Short link Brim could not check").await;
+        }
         return Ok(());
     }
     // Counted for the Statistics: a message Brim's own link filters stopped.
@@ -499,48 +568,17 @@ async fn check_message(
             None,
         );
     }
-    if click {
-        // Nobody wrote it whom a strike could reach: delete and log only.
-        crate::http_err::best_effort(
-            app.http.delete_message(m.channel_id, m.id).await,
-            "automod delete",
-        );
-        let factor = tripped_filter(&breakdown, f, bad_site).map_or("Automod", |t| t.1);
-        let what = (m.channel_id.get(), m.content.as_str());
-        let log = filter_log(
-            &m.author.name,
-            FilterAction::Delete,
-            factor,
-            what,
-            m.author.id.get(),
-        );
-        if let Err(e) = send_log(app, gid.get(), LogKind::AutoMod, log).await {
-            tracing::warn!(?e, "automod log failed");
-        }
-        return Ok(());
-    }
     let tripped = tripped_filter(&breakdown, f, bad_site);
     let factor = tripped.map_or("Automod", |t| t.1);
+    if delete_only {
+        return delete_and_log(app, gid, m, factor).await;
+    }
     if let Some(hook) = m.webhook_id {
         if crate::webhooks::webhook_exempt(app, gid, hook, listed(&wl.spam)).await {
             // The exemption (PluralKit, Tupperbox) is for spam heat: a relayed scam, NSFW post,
             // invite or blacklisted word is still deleted, and logged.
             if breakdown.parts.iter().any(|(n, _)| INSTANT.contains(n)) {
-                crate::http_err::best_effort(
-                    app.http.delete_message(m.channel_id, m.id).await,
-                    "automod delete",
-                );
-                let what = (m.channel_id.get(), m.content.as_str());
-                let log = filter_log(
-                    &m.author.name,
-                    FilterAction::Delete,
-                    factor,
-                    what,
-                    m.author.id.get(),
-                );
-                if let Err(e) = send_log(app, gid.get(), LogKind::AutoMod, log).await {
-                    tracing::warn!(?e, "automod log failed");
-                }
+                return delete_and_log(app, gid, m, factor).await;
             }
             return Ok(());
         }
@@ -624,6 +662,83 @@ async fn check_message(
     r
 }
 
+/// Deletes the message and logs why; nobody is punished.
+async fn delete_and_log(app: &App, gid: Id<GuildMarker>, m: &Message, factor: &str) -> Result<()> {
+    crate::http_err::best_effort(
+        app.http.delete_message(m.channel_id, m.id).await,
+        "automod delete",
+    );
+    let what = (m.channel_id.get(), m.content.as_str());
+    let log = filter_log(
+        &m.author.name,
+        FilterAction::Delete,
+        factor,
+        what,
+        m.author.id.get(),
+    );
+    if let Err(e) = send_log(app, gid.get(), LogKind::AutoMod, log).await {
+        tracing::warn!(?e, "automod log failed");
+    }
+    Ok(())
+}
+
+/// Members the message pings. A reply pings its author, but that is no mass mention: the replied
+/// author counts only when the text also names them.
+fn pinged_users(m: &Message) -> usize {
+    let replied = m.referenced_message.as_ref().map(|r| r.author.id);
+    m.mentions
+        .iter()
+        .filter(|u| {
+            Some(u.id) != replied
+                || m.content.contains(&format!("<@{}>", u.id))
+                || m.content.contains(&format!("<@!{}>", u.id))
+        })
+        .count()
+}
+
+/// True when every invite in the message leads to this server: its own invites and vanity link
+/// may be posted (owner decision Q34). An invite Discord cannot name counts as another server's.
+async fn own_invites(app: &App, gid: Id<GuildMarker>, codes: &[Option<String>]) -> bool {
+    // shortcut: a message with many invites is spam whatever they lead to.
+    if codes.len() > 5 {
+        return false;
+    }
+    for code in codes {
+        let Some(code) = code else { return false };
+        if invite_guild(app, code).await != Some(gid.get()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The server an invite code leads to, kept 10 minutes (a failed read 1 minute), so a spam wave of
+/// one invite asks Discord once.
+async fn invite_guild(app: &App, code: &str) -> Option<u64> {
+    use std::time::{Duration, Instant};
+    type Kept = std::sync::Mutex<std::collections::HashMap<String, (Instant, Option<u64>)>>;
+    static KEPT: std::sync::LazyLock<Kept> = std::sync::LazyLock::new(Default::default);
+    if let Some((at, g)) = KEPT.lock().unwrap().get(code).copied() {
+        let keep = Duration::from_secs(if g.is_some() { 600 } else { 60 });
+        if at.elapsed() < keep {
+            return g;
+        }
+    }
+    let read = async { anyhow::Ok(app.http.invite(code).await?.model().await?) };
+    let g = tokio::time::timeout(Duration::from_secs(3), read)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|i| i.guild)
+        .map(|g| g.id.get());
+    let mut kept = KEPT.lock().unwrap();
+    if kept.len() >= 10_000 {
+        kept.clear();
+    }
+    kept.insert(code.to_string(), (Instant::now(), g));
+    g
+}
+
 /// Strength of a filter's own action, as [`STRIKE_RANK`] ranks a strike.
 fn action_rank(a: FilterAction) -> u8 {
     match a {
@@ -634,6 +749,11 @@ fn action_rank(a: FilterAction) -> u8 {
         FilterAction::Ban => 4,
     }
 }
+
+/// One warn at a time per (server, member): a warn and its warn actions read the points, so two at
+/// once could skip or double a step (Discord AutoMod hits, filter warns).
+pub(crate) static WARNS: std::sync::LazyLock<brim_core::keyed::Keyed<(u64, u64)>> =
+    std::sync::LazyLock::new(Default::default);
 
 /// The strongest punishment acted on per (message, author): the NSFW scan, a preview update or an
 /// edit of the same message acts again only with a stronger one, also past the grace window.
@@ -829,7 +949,7 @@ async fn strike_member(
         let note = crate::appeals::note(&cfg.appeals, &cfg.misc.ban_appeal_message, gid)
             .filter(|_| act.timeout_ms > 300_000)
             .map_or(String::new(), |n| format!("\n{n}"));
-        if let Err(e) = timeout(&app.http, gid, user, act.timeout_ms / 1000, "Automod").await {
+        if let Err(e) = timeout(app, gid, user, act.timeout_ms / 1000, "Automod").await {
             action_failed(app, gid, user.get(), "Timeout", &e).await;
             failed = Some(e);
         } else {
@@ -956,23 +1076,6 @@ fn filter_text(m: &Message) -> String {
         .join("\n")
 }
 
-const INVITE_PATHS: [&str; 7] = [
-    "discord.gg/",
-    "discord.com/invite/",
-    "discordapp.com/invite/",
-    "discord.me/",
-    "dsc.gg/",
-    "discord.io/",
-    "invite.gg/",
-];
-
-/// An invite in the text (hidden characters ignored), or a shortener that lands on discord.gg.
-pub(crate) fn is_invite(text: &str, landed: &[String]) -> bool {
-    let lower = filters::strip_invisible(text).to_lowercase();
-    INVITE_PATHS.iter().any(|p| lower.contains(p))
-        || landed.iter().any(|h| h == "discord.gg" || h == "dsc.gg")
-}
-
 /// Strict words as written, wildcard words wrapped in `*`, plus the toggled premade lists.
 /// Discord's native keyword rules use the same syntax.
 pub fn blacklist_words(f: &FiltersCfg) -> Vec<String> {
@@ -989,9 +1092,9 @@ pub fn blacklist_words(f: &FiltersCfg) -> Vec<String> {
         .collect()
 }
 
-/// Whether `user` is Moderators and up: on the Moderators or Admins permit, Trusted Admin, Extra
-/// Owner or the owner. Their mass pings add no extra heat; other permits are no staff here. A
-/// failed lookup counts as no staff.
+/// Whether `user` is staff: Trusted Admin, Extra Owner, the owner, or on a permit at or above the
+/// Moderators permit (by rank, the one staff line, not by a permit's name). Their mass pings add
+/// no extra heat. A failed lookup counts as no staff.
 async fn staff_ping(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> bool {
     let Ok(info) = app.guild_info(gid).await else {
         return false;
@@ -999,15 +1102,11 @@ async fn staff_ping(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> bo
     use brim_core::permits::Level;
     match app.level(gid, info.owner, user).await {
         Ok(Level::TrustedAdmin | Level::ExtraOwner | Level::Owner) => true,
-        Ok(Level::Custom { .. }) => sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM permit_members m JOIN permits p ON p.id = m.permit_id
-             WHERE m.guild_id = $1 AND m.user_id = $2 AND p.name IN ('Admins', 'Moderators'))",
-        )
-        .bind(gid.get() as i64)
-        .bind(user.get() as i64)
-        .fetch_one(&app.pool)
-        .await
-        .unwrap_or(false),
+        Ok(Level::Custom { .. }) => {
+            brim_core::permits::on_staff_permit(&app.pool, gid.get() as i64, user.get() as i64)
+                .await
+                .unwrap_or(false)
+        }
         _ => false,
     }
 }
@@ -1053,13 +1152,13 @@ fn top_part(b: &Breakdown) -> Option<&'static str> {
         .map(|p| p.0)
 }
 
-/// The filter behind the biggest heat contribution, with "Factor" text for it.
-fn tripped_filter<'a>(
-    b: &Breakdown,
+/// The filter behind a heat part, with "Factor" text for it.
+fn filter_of<'a>(
+    part: &str,
     f: &'a FiltersCfg,
     bad_site: bool,
 ) -> Option<(&'a FilterCfg, &'static str)> {
-    Some(match top_part(b)? {
+    Some(match part {
         "message" => (&f.regular, "Message spam"),
         "similarity" => (&f.similar, "Spamming the same message"),
         "emojis" => (&f.emojis, "Emoji spam"),
@@ -1080,6 +1179,27 @@ fn tripped_filter<'a>(
         "images" | "files" | "embeds" | "links" | "stickers" => (&f.attachments, "Attachment spam"),
         _ => return None,
     })
+}
+
+/// The filter that decides the punishment: with an instant part, the instant filter with the
+/// strongest action (the first on a tie), so a scam link with 12 emojis gets the scam filter's
+/// action; otherwise the part with the biggest heat contribution.
+fn tripped_filter<'a>(
+    b: &Breakdown,
+    f: &'a FiltersCfg,
+    bad_site: bool,
+) -> Option<(&'a FilterCfg, &'static str)> {
+    let rank = |fc: &FilterCfg| fc.action.map_or(STRIKE_RANK, action_rank);
+    let strongest = b
+        .parts
+        .iter()
+        .filter(|(n, _)| INSTANT.contains(n))
+        .filter_map(|(n, _)| filter_of(n, f, bad_site))
+        .fold(None, |best: Option<(&FilterCfg, &str)>, x| match best {
+            Some(b) if rank(b.0) >= rank(x.0) => Some(b),
+            _ => Some(x),
+        });
+    strongest.or_else(|| filter_of(top_part(b)?, f, bad_site))
 }
 
 /// The case an automod punishment leaves on the cases page, filed by the bot. `feature` is
@@ -1118,19 +1238,31 @@ pub(crate) fn name_refused<'a>(
     am: &'a AutomodCfg,
     text: &str,
 ) -> Option<(&'a FilterCfg, &'static str)> {
+    name_hits(am, text).into_iter().next()
+}
+
+/// Every filter that refuses `text` as a name, strongest reason first. A caller that knows who
+/// wrote it ([`crate::activity`]) skips only the filters that member is exempt from.
+pub(crate) fn name_hits<'a>(am: &'a AutomodCfg, text: &str) -> Vec<(&'a FilterCfg, &'static str)> {
     let f = &am.filters;
+    let mut hits = vec![];
     let forms = filters::word_forms(text);
     if f.words.filter.enabled
         && filters::word_hits(&forms, &blacklist_words(f)) + f.words.regex.hits(&forms) > 0
     {
-        return Some((&f.words.filter, "Use of blacklisted words"));
+        hits.push((&f.words.filter, "Use of blacklisted words"));
     }
-    let hosts = filters::hosts(text);
-    if f.links.enabled && filters::any_on_domains(&hosts, &f.blacklisted_domains) {
-        return Some((&f.links, "Posting a blacklisted link"));
+    if f.links.enabled && filters::any_on_domains(&filters::hosts(text), &f.blacklisted_domains) {
+        hits.push((&f.links, "Posting a blacklisted link"));
     }
-    (f.invites.enabled && is_invite(text, &hosts)).then_some((&f.invites, "Posting an invite link"))
+    if f.invites.enabled && filters::is_invite(text) {
+        hits.push((&f.invites, "Posting an invite link"));
+    }
+    hits
 }
+
+/// The message id of a name punished as if it were a message: there is nothing to delete.
+const NO_MESSAGE: u64 = 1;
 
 /// Punishes a member for a name [`name_refused`] refused, the way a message of that text would be:
 /// the filter's own action, or a strike when it has none.
@@ -1146,7 +1278,7 @@ pub(crate) async fn punish_name(
     let author = app.http.user(user).await?.model().await?;
     // The text as a message nobody can delete: the action's log and the case's proof hold it.
     let m: Message = serde_json::from_value(serde_json::json!({
-        "id": "1", "channel_id": ch.to_string(), "guild_id": gid.to_string(),
+        "id": NO_MESSAGE.to_string(), "channel_id": ch.to_string(), "guild_id": gid.to_string(),
         "author": {"id": user.to_string(), "username": author.name, "discriminator": "0", "avatar": null},
         "content": text, "timestamp": "2026-01-01T00:00:00.000000+00:00", "edited_timestamp": null,
         "tts": false, "mention_everyone": false, "mentions": [], "mention_roles": [],
@@ -1167,10 +1299,12 @@ async fn filter_action(
     (factor, duration_secs): (&str, Option<i64>),
 ) -> Result<()> {
     let uid = m.author.id;
-    crate::http_err::best_effort(
-        app.http.delete_message(m.channel_id, m.id).await,
-        "automod delete",
-    );
+    if m.id.get() != NO_MESSAGE {
+        crate::http_err::best_effort(
+            app.http.delete_message(m.channel_id, m.id).await,
+            "automod delete",
+        );
+    }
     if action != FilterAction::Delete && cfg.automod.strike.reset_heat_on_timeout {
         if let Some((s, _)) = app.heat.lock().unwrap().get_mut(&(gid.get(), uid.get())) {
             s.value = 0.0;
@@ -1180,6 +1314,8 @@ async fn filter_action(
     match action {
         FilterAction::Delete => {}
         FilterAction::Warn => {
+            let lock = WARNS.of((gid.get(), uid.get()));
+            let _turn = lock.lock().await;
             let case_no = cases::create(
                 &app.pool,
                 NewCase {
@@ -1217,7 +1353,7 @@ async fn filter_action(
                 _ => ("ban", None),
             };
             let done = match action {
-                FilterAction::Timeout => timeout(&app.http, gid, uid, secs, "Automod").await,
+                FilterAction::Timeout => timeout(app, gid, uid, secs, "Automod").await,
                 FilterAction::Kick => app
                     .http
                     .remove_guild_member(gid, uid)

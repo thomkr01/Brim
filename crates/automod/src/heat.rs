@@ -292,6 +292,12 @@ impl Breakdown {
             self.parts.push((name, v));
         }
     }
+    /// An instant part: recorded on a hit even at weight 0, as it acts on its own.
+    fn instant(&mut self, name: &'static str, on: bool, v: f64) {
+        if on {
+            self.parts.push((name, v.max(0.0)));
+        }
+    }
     pub fn total(&self) -> f64 {
         self.parts.iter().map(|p| p.1).sum()
     }
@@ -322,18 +328,15 @@ pub fn similarity(a: &str, b: &str) -> f64 {
 pub fn heat(m: &MsgFacts, hist: &UserHistory, cfg: &HeatCfg) -> Breakdown {
     let w = m.whitelist;
     let mut b = Breakdown::default();
-    let hit = |on: bool, v: f64| if on { v } else { 0.0 };
-    b.add("invites", hit(m.invite_link && !w.advertising, cfg.invite));
-    b.add("malicious", hit(m.malicious_link, cfg.malicious));
-    b.add("nsfw", hit(m.nsfw_link, cfg.nsfw));
-    b.add("nsfw_image", hit(m.nsfw_image, cfg.nsfw));
-    b.add(
-        "links_blacklist",
-        hit(m.blacklisted_link, cfg.blacklisted_link),
-    );
     // The instant parts come first: a tie goes to them (`automod::top_part`).
-    b.add(
+    b.instant("invites", m.invite_link && !w.advertising, cfg.invite);
+    b.instant("malicious", m.malicious_link, cfg.malicious);
+    b.instant("nsfw", m.nsfw_link, cfg.nsfw);
+    b.instant("nsfw_image", m.nsfw_image, cfg.nsfw);
+    b.instant("links_blacklist", m.blacklisted_link, cfg.blacklisted_link);
+    b.instant(
         "blacklisted_words",
+        m.blacklisted_words > 0,
         cfg.per_blacklisted_word * m.blacklisted_words as f64,
     );
     if !w.spam {

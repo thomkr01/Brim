@@ -401,7 +401,7 @@ pub(crate) fn filtered(app: &App, cfg: &crate::app::GuildCfg, text: &str) -> boo
     words
         || f.scam_links.enabled && filters::is_nitro_steam_scam(text)
         || f.bad_sites.enabled && app.sites.phishing(&hosts)
-        || f.invites.enabled && crate::automod::is_invite(text, &hosts)
+        || f.invites.enabled && filters::is_invite(text)
 }
 
 /// Opens the ticket channel, logs it and greets the member. `None` when the member was told why not.

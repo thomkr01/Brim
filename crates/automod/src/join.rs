@@ -324,17 +324,6 @@ pub fn term_matches(term: &str, name: &str) -> bool {
     true
 }
 
-fn has_invite(name: &str) -> bool {
-    let n = name.to_lowercase();
-    [
-        "discord.gg/",
-        "discord.com/invite/",
-        "discordapp.com/invite/",
-    ]
-    .iter()
-    .any(|p| n.contains(p))
-}
-
 /// Suspicious = default avatar, young account, username-filter match or Discord's spammer flag.
 pub fn is_suspicious(j: &Joiner, cfg: &GateCfg, min_age_ms: i64, now: i64) -> bool {
     !j.has_avatar
@@ -387,7 +376,7 @@ pub fn gate(j: &Joiner, cfg: &GateCfg, now: i64) -> Vec<(Filter, Action)> {
         cfg.invite_in_name,
         Filter::InviteInName,
         account,
-        has_invite(j.name),
+        crate::filters::is_invite(j.name),
     );
     check(
         cfg.suspicious,

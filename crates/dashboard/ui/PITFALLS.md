@@ -773,3 +773,7 @@ The one-click setups (Auto Setup, log setup, golden channel, tickets, ticket pan
 
 **A count read "1 dashboard sessions".**
 The Secure my account result put each number before a fixed plural word. *Avoid:* a number with its word goes through `common::count` (singular for 1); the Channel Setup push bar uses it too.
+
+**A tapped info card slid off the left side of a phone.**
+A tap sends mouseenter and focus at once, so `place_bubble` ran twice. The first call started the card's slide; the second read the card in the middle of it and moved it by that wrong place.
+*Avoid:* `place_bubble` turns the slide off before it clears the old place and reads the card. Check a tap with a touch phone profile, not only a hover.

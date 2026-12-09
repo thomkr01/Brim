@@ -310,7 +310,7 @@ async fn an_automatic_timeout_keeps_a_longer_one() {
         m.members.insert((g, 740), vec![]);
         m.timeouts.insert((g, 740), week.clone());
     });
-    commands::timeout(&t.app.http, t.g(0), Id::new(740), 300, "Automod")
+    commands::timeout(&t.app, t.g(0), Id::new(740), 300, "Automod")
         .await
         .unwrap();
     assert_eq!(t.mock.lock().unwrap().timeouts[&(g, 740)], week);
@@ -318,12 +318,28 @@ async fn an_automatic_timeout_keeps_a_longer_one() {
     t.set(|m| {
         m.timeouts.insert((g, 740), iso(now_secs() + 60));
     });
-    commands::timeout(&t.app.http, t.g(0), Id::new(740), 300, "Automod")
+    commands::timeout(&t.app, t.g(0), Id::new(740), 300, "Automod")
         .await
         .unwrap();
     let until = t.mock.lock().unwrap().timeouts[&(g, 740)].clone();
     let until = Timestamp::parse(&until).unwrap().as_secs();
     assert!(until >= now_secs() + 290, "{until}");
+    t.cleanup().await;
+}
+
+/// A filter or warn timeout past 28 days is renewed, not cut at Discord's limit.
+#[tokio::test]
+async fn a_long_automatic_timeout_is_renewed() {
+    let Some(t) = T::new(117).await else { return };
+    t.server_config(0, t.owner(), json!({})).await;
+    t.set(|m| {
+        m.members.insert((t.g(0).get(), 742), vec![]);
+    });
+    commands::timeout(&t.app, t.g(0), Id::new(742), 40 * 86_400, "Automod")
+        .await
+        .unwrap();
+    let left = pending(&t, 0, "timeout_renew").await;
+    assert_eq!(left.len(), 1, "a renewal is queued: {left:?}");
     t.cleanup().await;
 }
 

@@ -155,7 +155,9 @@ async fn warn_public(app: &App, channel: Id<ChannelMarker>) {
         Err(_) => None,
     };
     if let Some(gid) = gid {
-        let text = format!("Brim did not post a log in <#{channel}>: every member can read that channel. Make it private, or press **Make private** under the security score on the dashboard.");
+        let text = format!(
+            "Brim did not post a log in <#{channel}>: every member can read that channel. Make it private, or press **Make private** under the security score on the dashboard."
+        );
         crate::reply::dm_owner(app, gid, "dm.owner_alert", &text).await;
     }
 }
@@ -834,7 +836,7 @@ pub(crate) async fn send_due(app: &App, due: Vec<brim_logging::LogMessage>) {
 /// What the raw gateway frame carries that twilight's model drops.
 #[derive(Default)]
 pub struct Extra {
-    /// Discord's "likely spammer" user flag on a member join.
+    /// Discord's "likely spammer" user flag of the member who joined or wrote the message.
     pub spammer: bool,
 }
 
@@ -1106,7 +1108,10 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
                 }
             };
             // Boxed: both run at once, so their states would add up in this frame.
-            let ((), automod) = tokio::join!(Box::pin(cmd), Box::pin(automod::on_message(app, m)));
+            let ((), automod) = tokio::join!(
+                Box::pin(cmd),
+                Box::pin(automod::on_message(app, m, extra.spammer))
+            );
             automod?;
             // After automod: a message it removed, or a member it punished, gets no answer.
             if let Some(gid) = m.guild_id {
@@ -1115,8 +1120,13 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
                 }
             }
         }
-        // Another bot's post only moves stickies down ("Also after other bots").
+        // Another bot's post: the scam and bad-site checks, then it only moves stickies down
+        // ("Also after other bots").
         Event::MessageCreate(m) if m.guild_id.is_some() => {
+            // A failed check does not stop the sticky move after it.
+            if let Err(e) = automod::on_bot_message(app, m).await {
+                tracing::warn!(?e, "auto mod: another bot's post was not checked");
+            }
             if let Err(e) = crate::msgrules::on_message(app, m, m.guild_id.unwrap()).await {
                 tracing::warn!(?e, "message rules: a sticky wait failed");
             }
@@ -1129,6 +1139,15 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
                 automod::on_edit(app, &m.0).await?;
             } else if !m.embeds.is_empty() {
                 scan_preview(app, &m.0).await?;
+            }
+        }
+        // Another bot edits its post: new text gets the scam and bad-site checks again, so a
+        // harmless post cannot turn into a scam link later.
+        Event::MessageUpdate(m)
+            if m.author.bot && m.author.id != app.me && m.guild_id.is_some() =>
+        {
+            if automod::new_text(&m.0) {
+                automod::on_bot_message(app, &m.0).await?;
             }
         }
         // Discord also sends updates for link previews; only real edits are checked again.
@@ -1175,7 +1194,10 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             if let Err(e) = crate::protected::on_channel_update(app, c).await {
                 tracing::warn!(?e, channel = %c.id, "locking a log channel failed");
             }
-            crate::catch::keep_top(app, c).await?;
+            // A failed move must not skip the temporary channel check below.
+            if let Err(e) = crate::catch::keep_top(app, c).await {
+                tracing::warn!(?e, channel = %c.id, "keeping the golden channel on top failed");
+            }
             if let Err(e) = crate::temp_voice_panel::on_channel_update(app, c).await {
                 tracing::warn!(?e, channel = %c.id, "checking a temporary channel's members failed");
             }

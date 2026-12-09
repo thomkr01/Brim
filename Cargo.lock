@@ -303,6 +303,7 @@ dependencies = [
  "decancer",
  "feed-rs",
  "fst",
+ "futures-util",
  "image",
  "libc",
  "rand",

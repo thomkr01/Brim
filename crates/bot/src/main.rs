@@ -403,30 +403,49 @@ fn to_event(msg: Message) -> Option<Result<(Event, events::Extra), ReceiveMessag
     }
 }
 
-/// Discord's undocumented "likely spammer" user flag (`1 << 20`) on a GUILD_MEMBER_ADD frame.
+/// Discord's undocumented "likely spammer" user flag (`1 << 20`) of the member on a
+/// GUILD_MEMBER_ADD frame, or of the author on a MESSAGE_CREATE frame (Auto Mod's suspicion part).
 /// twilight's `UserFlags` drops unknown bits, so it is read from the raw JSON.
 fn spam_flag(json: &str) -> bool {
     #[derive(serde::Deserialize)]
     struct Frame {
-        t: Option<String>,
         d: Data,
     }
     #[derive(serde::Deserialize)]
     struct Data {
+        #[serde(alias = "author")]
         user: User,
     }
     #[derive(serde::Deserialize)]
     struct User {
         public_flags: Option<u64>,
     }
-    // Cheap check first: every frame passes here, only joins get parsed. twilight's own scan, so
-    // whitespace or key order Discord might send does not hide a join.
-    GatewayEventDeserializer::from_json(json)
-        .is_some_and(|d| d.event_type() == Some("GUILD_MEMBER_ADD"))
-        && serde_json::from_str::<Frame>(json).is_ok_and(|f| {
-            f.t.as_deref() == Some("GUILD_MEMBER_ADD")
-                && f.d.user.public_flags.unwrap_or(0) & brim_automod::join::SPAMMER_FLAG != 0
-        })
+    // Cheap checks first: every frame passes here. Only joins, and messages where some user has
+    // the flag, get parsed. twilight's own scan, so whitespace or key order Discord might send
+    // does not hide a join.
+    let kind =
+        GatewayEventDeserializer::from_json(json).and_then(|d| d.event_type().map(String::from));
+    match kind.as_deref() {
+        Some("GUILD_MEMBER_ADD") => {}
+        Some("MESSAGE_CREATE") if flag_in_text(json) => {}
+        _ => return false,
+    }
+    serde_json::from_str::<Frame>(json)
+        .is_ok_and(|f| f.d.user.public_flags.unwrap_or(0) & brim_automod::join::SPAMMER_FLAG != 0)
+}
+
+/// Some `"public_flags":N` in the frame has the spammer bit, read without parsing the frame.
+fn flag_in_text(json: &str) -> bool {
+    const KEY: &str = "\"public_flags\":";
+    json.match_indices(KEY).any(|(i, _)| {
+        let n: String = json[i + KEY.len()..]
+            .trim_start()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        n.parse::<u64>()
+            .is_ok_and(|n| n & brim_automod::join::SPAMMER_FLAG != 0)
+    })
 }
 
 /// Resolves on Ctrl-C or, on Unix, SIGTERM (what `docker stop` sends).
@@ -469,6 +488,20 @@ mod tests {
         let spaced = join(r#","public_flags":1048576"#).replace(r#""t":"#, r#""t": "#);
         assert!(spaced.contains(r#""t": "GUILD_MEMBER_ADD""#));
         assert!(spam_flag(&spaced));
+    }
+
+    #[test]
+    fn spam_flag_reads_a_message_author() {
+        let msg = |author: u64, mention: u64| {
+            format!(
+                r#"{{"op":0,"s":1,"t":"MESSAGE_CREATE","d":{{"id":"1","author":{{"id":"2","public_flags":{author}}},"mentions":[{{"id":"3","public_flags":{mention}}}]}}}}"#
+            )
+        };
+        assert!(spam_flag(&msg(1048576, 0)));
+        assert!(!spam_flag(&msg(0, 0)));
+        // A flagged member who is only mentioned is not the author.
+        assert!(!spam_flag(&msg(0, 1048576)));
+        assert!(!spam_flag(&msg(64, 64)));
     }
 
     #[test]

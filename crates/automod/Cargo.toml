@@ -22,6 +22,7 @@ rand = "0.10"
 image = { version = "0.25", default-features = false, features = ["png"] }
 ab_glyph = "0.2"
 fst = "0.4"
+futures-util = "0.3"
 libc = "0.2"
 feed-rs = "3"
 twilight-http-ratelimiting.workspace = true

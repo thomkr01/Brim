@@ -206,7 +206,7 @@ pub const CATALOG: &[PermSection] = &[
             flag(
                 "automod",
                 "Automod Immunity",
-                "Safe from the automod, but not other things",
+                "Skips Auto Mod's spam heat. Scam, NSFW, invite, word and link filters still apply",
             ),
             perm(
                 "dashboard_view",
@@ -716,6 +716,20 @@ pub async fn was_staff_role<'e>(
     .execute(c)
     .await
     .map(drop)
+}
+
+/// Whether `user` is on a staff permit (at or above the Moderators permit, [`staff_permits!`]): the
+/// one staff line of the Staff role, the ticket staff ping and Auto Mod's @everyone weight.
+pub async fn on_staff_permit(pool: &sqlx::PgPool, guild_id: i64, user: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 FROM permit_members WHERE guild_id = $1 AND user_id = $2 AND permit_id IN (",
+        staff_permits!(),
+        "))"
+    ))
+    .bind(guild_id)
+    .bind(user)
+    .fetch_one(pool)
+    .await
 }
 
 /// The users [`STAFF_USERS`] names, with `owner` the Discord owner (mapped by [`bot_owner`]).

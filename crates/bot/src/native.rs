@@ -481,6 +481,16 @@ pub(crate) fn report_log(uid: u64, rule: u64, content: &str) -> Log {
         .var("content", &block)
 }
 
+/// What Discord AutoMod blocked (or flagged): the verified proof of the case it leads to.
+fn copy(e: &AutoModerationActionExecution) -> cases::MessageCopy<'_> {
+    cases::MessageCopy {
+        channel_id: e.channel_id.map_or(0, |c| c.get() as i64),
+        message_id: e.message_id.map(|m| m.get() as i64),
+        text: &e.content,
+        files: vec![],
+    }
+}
+
 async fn native_action(
     app: &App,
     cfg: &GuildCfg,
@@ -498,6 +508,10 @@ async fn native_action(
             send_log(app, gid.get(), LogKind::AutoMod, log).await?;
         }
         BotAction::Warn => {
+            // One warn at a time per member, so two hits at once cannot skip or double a warn
+            // action step.
+            let lock = crate::automod::WARNS.of((gid.get(), uid.get()));
+            let _turn = lock.lock().await;
             let case_no = cases::create(
                 &app.pool,
                 NewCase {
@@ -514,25 +528,44 @@ async fn native_action(
                 },
             )
             .await?;
-            // What Discord AutoMod blocked (or flagged) is the warn's verified proof.
-            let copy = cases::MessageCopy {
-                channel_id: e.channel_id.map_or(0, |c| c.get() as i64),
-                message_id: e.message_id.map(|m| m.get() as i64),
-                text: &e.content,
-                files: vec![],
-            };
-            crate::proof::verified(app, gid, case_no, &copy).await;
+            crate::proof::verified(app, gid, case_no, &copy(e)).await;
             warn_actions(app, cfg, gid, uid).await?;
         }
         BotAction::Timeout => {
-            timeout(
-                &app.http,
+            // A timeout from a native hit is a punishment like any other: case, DM and log.
+            let secs = cfg.misc.timeout_secs() as i64;
+            timeout(app, gid, uid, secs, "Automod").await?;
+            let why = if cfg.misc.show_reason_on_auto {
+                format!(": {WHY}")
+            } else {
+                String::new()
+            };
+            let vars = [("why", why.as_str()), ("note", "")];
+            crate::reply::dm_msg(app, Some(gid), uid, "dm.automod_timeout", &vars, &[]).await;
+            let case_no = crate::automod::auto_case(
+                app,
                 gid,
                 uid,
-                cfg.misc.timeout_secs() as i64,
-                "Automod",
+                "timeout",
+                WHY,
+                Some(secs),
+                "discord_automod",
             )
-            .await?
+            .await?;
+            crate::proof::verified(app, gid, case_no, &copy(e)).await;
+            let name = match app.http.user(uid).await {
+                Ok(r) => r.model().await.map_or(uid.to_string(), |u| u.name),
+                Err(_) => uid.to_string(),
+            };
+            let ch = e.channel_id.map_or(0, |c| c.get());
+            let log = crate::automod::filter_log(
+                &name,
+                brim_core::sections::FilterAction::Timeout,
+                "Discord AutoMod rule",
+                (ch, &e.content),
+                uid.get(),
+            );
+            send_log(app, gid.get(), LogKind::AutoMod, log).await?;
         }
         BotAction::Kick => {
             punish(

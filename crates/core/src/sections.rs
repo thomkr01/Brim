@@ -446,7 +446,8 @@ impl Patterns {
     }
 }
 
-/// Automod whitelists, one per tab. The top-level lists are the Spam tab, which skips automod entirely.
+/// Automod whitelists, one per tab. The top-level lists are the Spam tab: it skips spam heat only;
+/// the instant filters (scam, NSFW, invites, words, links) still run.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct WhitelistCfg {

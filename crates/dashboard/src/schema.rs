@@ -230,6 +230,17 @@ const FILTERS: &[(&str, &str, &str)] = &[
     ("mentions", "spam_mentions", "General"),
     ("attachments", "spam_attach", "General"),
 ];
+/// Filters that act on every hit at once, whatever the heat (the instant parts of automod `heat.rs`).
+/// Their heat still counts toward the Auto Timeouts.
+const INSTANT_FILTERS: &[&str] = &[
+    "invites",
+    "bad_sites",
+    "scam_links",
+    "nsfw_links",
+    "nsfw_images",
+    "words.filter",
+    "links",
+];
 /// Heat weights shown on the card of the filter they feed, with the helper's noun.
 const HEAT_FOR: &[(&str, &str, &str)] = &[
     ("regular", "base", "messages"),
@@ -324,33 +335,141 @@ const NAME_ACTIONS: &[&str] = &["Log", "Rename", "Warn", "Timeout", "Kick", "Ban
 /// Plain-language hover text for settings that are hard to read from their name: (section, path or
 /// last path part, text). Shown by the info icon next to the field title.
 const TIPS: &[(&str, &str, &str)] = &[
-    ("joingate", "require_all", "Normally one matching filter is enough to stop a new member. With this on, a member is only stopped when ALL the filters you turned on match."),
-    ("joingate", "exclude_trusted_bots", "Bots you or an Extra Owner add skip the checks. Bots added by anyone else are still checked."),
-    ("joingate", "unauthorized_bot.enabled", "Someone without permission adds a bot to the server. Brim removes the bot right away."),
-    ("joingate", "min_age_override_ms", "New accounts are often made for raids. Accounts younger than this are stopped at the door."),
-    ("automod", "heat.max", "Every message adds \"heat\" to a member. When the heat reaches this number, the member gets a strike."),
-    ("automod", "heat.decay_per_sec", "How fast heat cools down again. Higher means members can chat faster before they get a strike."),
-    ("automod", "strike.multiplier_pct", "Each new strike in a short time makes the next timeout longer by this much. 200 % means it doubles."),
-    ("automod", "strike.cap", "After this many strikes the member gets the longer CAP timeout instead of the normal one."),
-    ("automod", "strike.reoffend_window_ms", "Strikes inside this time count together. After it, the count starts over."),
-    ("automod", "strike.strike_expiry_ms", "How long a strike is remembered before it is forgotten."),
-    ("automod", "heat.webhook_multiplier", "Messages from webhooks get this much more heat, because spam bots often use webhooks."),
-    ("panic", "executors", "If this many accounts are quarantined in a short time, Brim treats it as an attack and starts Panic Mode. 0 turns this off."),
-    ("panic", "heat_executors", "Same, but counted from members Auto Mod punished."),
-    ("antinuke", "per_minute", "How many times one account may do this action (for example ban or delete a channel) before Brim stops it."),
-    ("antinuke", "per_hour", "How many times one account may do this action (for example ban or delete a channel) before Brim stops it."),
-    ("antinuke", "heat", "How much of the limit one action uses. 100 % means one action counts as reaching the limit."),
-    ("joinraid", "voice.count", "How many different members must join a voice channel within the join history time before Brim treats it as a voice raid. One member joining again and again counts once."),
-    ("joinraid", "voice.span_ms", "The time window Brim counts voice joins in. Moving between voice channels is not a join."),
-    ("joinraid", "count", "How many members must join within the join history time before Brim treats it as a raid."),
-    ("joinraid", "span_ms", "The time window Brim counts joins in. If the minimum trigger is reached within it, it is a raid."),
-    ("joinraid", "id_flag_min", "Raid accounts are often made at the same moment. Brim looks for many joins whose accounts were created close together."),
-    ("lockdown", "main_roles", "The roles normal members have. Lockdown takes the chat permissions away from these roles."),
-    ("whitelist", "partner_channels", "Channels where invite links from other servers are allowed."),
-    ("raider_list", "enabled", "The Raider List is a list of raider accounts Brim caught across many servers. The bot owner checks every entry before it is used. Your server sees only the category and a short note, never other servers' evidence."),
-    ("raider_list", "action", "What Brim does when a listed account joins. Alert posts it in the mod log with Ban, Kick and Quarantine buttons."),
-    ("raider_list", "lift_on_removal", "When the bot owner takes someone off the list, for example after an appeal, Brim lifts the ban it made here."),
-    ("raider_list", "no_collect", "Normally Brim also learns about raiders from what it catches here. Turn this on to keep this server out of that."),
+    (
+        "joingate",
+        "require_all",
+        "Normally one matching filter is enough to stop a new member. With this on, a member is only stopped when ALL the filters you turned on match.",
+    ),
+    (
+        "joingate",
+        "exclude_trusted_bots",
+        "Bots you or an Extra Owner add skip the checks. Bots added by anyone else are still checked.",
+    ),
+    (
+        "joingate",
+        "unauthorized_bot.enabled",
+        "Someone without permission adds a bot to the server. Brim removes the bot right away.",
+    ),
+    (
+        "joingate",
+        "min_age_override_ms",
+        "New accounts are often made for raids. Accounts younger than this are stopped at the door.",
+    ),
+    (
+        "automod",
+        "heat.max",
+        "Every message adds \"heat\" to a member. When the heat reaches this number, the member gets a strike.",
+    ),
+    (
+        "automod",
+        "heat.decay_per_sec",
+        "How fast heat cools down again. Higher means members can chat faster before they get a strike.",
+    ),
+    (
+        "automod",
+        "strike.multiplier_pct",
+        "Each new strike in a short time makes the next timeout longer by this much. 200 % means it doubles.",
+    ),
+    (
+        "automod",
+        "strike.cap",
+        "After this many strikes the member gets the longer CAP timeout instead of the normal one.",
+    ),
+    (
+        "automod",
+        "strike.reoffend_window_ms",
+        "Strikes inside this time count together. After it, the count starts over.",
+    ),
+    (
+        "automod",
+        "strike.strike_expiry_ms",
+        "How long a strike is remembered before it is forgotten.",
+    ),
+    (
+        "automod",
+        "heat.webhook_multiplier",
+        "Messages from webhooks get this much more heat, because spam bots often use webhooks.",
+    ),
+    (
+        "panic",
+        "executors",
+        "If this many accounts are quarantined in a short time, Brim treats it as an attack and starts Panic Mode. 0 turns this off.",
+    ),
+    (
+        "panic",
+        "heat_executors",
+        "Same, but counted from members Auto Mod punished.",
+    ),
+    (
+        "antinuke",
+        "per_minute",
+        "How many times one account may do this action (for example ban or delete a channel) before Brim stops it.",
+    ),
+    (
+        "antinuke",
+        "per_hour",
+        "How many times one account may do this action (for example ban or delete a channel) before Brim stops it.",
+    ),
+    (
+        "antinuke",
+        "heat",
+        "How much of the limit one action uses. 100 % means one action counts as reaching the limit.",
+    ),
+    (
+        "joinraid",
+        "voice.count",
+        "How many different members must join a voice channel within the join history time before Brim treats it as a voice raid. One member joining again and again counts once.",
+    ),
+    (
+        "joinraid",
+        "voice.span_ms",
+        "The time window Brim counts voice joins in. Moving between voice channels is not a join.",
+    ),
+    (
+        "joinraid",
+        "count",
+        "How many members must join within the join history time before Brim treats it as a raid.",
+    ),
+    (
+        "joinraid",
+        "span_ms",
+        "The time window Brim counts joins in. If the minimum trigger is reached within it, it is a raid.",
+    ),
+    (
+        "joinraid",
+        "id_flag_min",
+        "Raid accounts are often made at the same moment. Brim looks for many joins whose accounts were created close together.",
+    ),
+    (
+        "lockdown",
+        "main_roles",
+        "The roles normal members have. Lockdown takes the chat permissions away from these roles.",
+    ),
+    (
+        "whitelist",
+        "partner_channels",
+        "Invite links from other servers, spam and @everyone pings are allowed here. Scam, NSFW, word and link filters still apply.",
+    ),
+    (
+        "raider_list",
+        "enabled",
+        "The Raider List is a list of raider accounts Brim caught across many servers. The bot owner checks every entry before it is used. Your server sees only the category and a short note, never other servers' evidence.",
+    ),
+    (
+        "raider_list",
+        "action",
+        "What Brim does when a listed account joins. Alert posts it in the mod log with Ban, Kick and Quarantine buttons.",
+    ),
+    (
+        "raider_list",
+        "lift_on_removal",
+        "When the bot owner takes someone off the list, for example after an appeal, Brim lifts the ban it made here.",
+    ),
+    (
+        "raider_list",
+        "no_collect",
+        "Normally Brim also learns about raiders from what it catches here. Turn this on to keep this server out of that.",
+    ),
 ];
 
 pub fn schema() -> Vec<Value> {
@@ -441,21 +560,45 @@ pub fn schema() -> Vec<Value> {
     log.push(pg(custom, "discord_customize"));
     let mut nuke = vec![
         ti(fg("Status", "enabled", "bool"), "Use the antinuke module"),
-        ti(fg("Status", "prune", "bool"), "Detect and react to member prunes"),
-        ti(dv(fg("Status", "quarantine_hold", "bool"), true), "Punish anyone who touches a quarantined member"),
-        ti(fg("Status", "vanity_guard", "bool"), "Have Brim guard your server's vanity url"),
-        ti(dv(fg("Auto quarantine", "auto_quarantine", "bool"), true), "Use the auto quarantine module"),
+        ti(
+            fg("Status", "prune", "bool"),
+            "Detect and react to member prunes",
+        ),
+        ti(
+            dv(fg("Status", "quarantine_hold", "bool"), true),
+            "Punish anyone who touches a quarantined member",
+        ),
+        ti(
+            fg("Status", "vanity_guard", "bool"),
+            "Have Brim guard your server's vanity url",
+        ),
+        ti(
+            dv(fg("Auto quarantine", "auto_quarantine", "bool"), true),
+            "Use the auto quarantine module",
+        ),
         hp(
-            ti(fg("Auto quarantine", "quarantine_role", "role"), "Quarantine role"),
+            ti(
+                fg("Auto quarantine", "quarantine_role", "role"),
+                "Quarantine role",
+            ),
             "Leave it empty and Auto Setup makes @Quarantine for you, deleting old Quarantine roles. Pick a role and Auto Setup removes all of its permissions and denies it in every channel.",
         ),
-        ti(fg("Auto quarantine", "monitor_public_roles", "bool"), "Monitor public roles"),
+        ti(
+            fg("Auto quarantine", "monitor_public_roles", "bool"),
+            "Monitor public roles",
+        ),
         hp(
-            ti(fg("Auto quarantine", "quarantine_whitelist", "users"), "Quarantine whitelist"),
+            ti(
+                fg("Auto quarantine", "quarantine_whitelist", "users"),
+                "Quarantine whitelist",
+            ),
             "Members that may change the roles of quarantined members.",
         ),
         hp(
-            ti(fg("Ticket categories", "ticket_categories", "categories"), "Ticket categories"),
+            ti(
+                fg("Ticket categories", "ticket_categories", "categories"),
+                "Ticket categories",
+            ),
             "Channels a bot (a ticket bot) creates or deletes in these categories never count. Members always count, and so does a channel moved in from elsewhere in the last hour.",
         ),
     ];
@@ -474,7 +617,10 @@ pub fn schema() -> Vec<Value> {
         let opt_in = action.is_some_and(NukeAction::opt_in);
         let mut first = dv(at("enabled", "bool", "Monitor this action"), !opt_in);
         if *a == "Ban" {
-            first = hp(first, "We absolutely recommend not giving your staff members native Discord Ban/Kick permissions, force them to use the bot's kick and ban commands that are supervised by the antinuke.");
+            first = hp(
+                first,
+                "We absolutely recommend not giving your staff members native Discord Ban/Kick permissions, force them to use the bot's kick and ban commands that are supervised by the antinuke.",
+            );
         }
         if *a == "WebhookCreate" {
             first = hp(
@@ -497,51 +643,151 @@ pub fn schema() -> Vec<Value> {
     }
     let mut auto = vec![
         ti(fg("Status", "enabled", "bool"), "Use the automod module"),
-        ti(dv(fg("Status", "anti_spam", "bool"), true), "Use the anti spam"),
-        ti(dv(fg("Status", "monitor_webhooks", "bool"), true), "Monitor unwhitelisted webhooks"),
+        ti(
+            dv(fg("Status", "anti_spam", "bool"), true),
+            "Use the anti spam",
+        ),
+        ti(
+            dv(fg("Status", "monitor_webhooks", "bool"), true),
+            "Monitor unwhitelisted webhooks",
+        ),
         // Display only: the heat system is the one mode, the stored value is ignored.
-        ti(dv(choice("Status", "mode", &["Heat System"]), "Heat System"), "AutoMod mode"),
-        ti(dv(fg("Auto timeouts", "strike.enabled", "bool"), true), "Use the auto timeouts"),
-        ti(dv(fg("Auto timeouts", "strike.strike_timeout_ms", "int"), 60_000), "Regular strike duration"),
-        ti(dv(fg("Auto timeouts", "strike.cap_timeout_ms", "int"), 660_000), "CAP strike duration"),
-        ti(dv(fg("Auto timeouts", "strike.cap", "int"), 3), "Strikes before the CAP strike"),
-        ti(dv(fg("Auto timeouts", "strike.reoffend_window_ms", "int"), 3_600_000), "Reoffend window"),
-        ti(dv(fg("Auto timeouts", "strike.strike_expiry_ms", "int"), 3_600_000), "Strike expiry"),
-        ti(dv(fg("Auto timeouts", "strike.multiply", "bool"), false), "Multiply timeouts"),
-        ti(dv(fg("Auto timeouts", "strike.multiplier_pct", "int"), 200), "Multiplier percentage"),
-        ti(dv(fg("Heat settings", "heat.max", "float"), 100.0), "Max heat"),
-        ti(dv(fg("Heat settings", "heat.decay_per_sec", "pct"), HeatCfg::default().decay_per_sec), "Heat degradation (every second)"),
+        ti(
+            dv(choice("Status", "mode", &["Heat System"]), "Heat System"),
+            "AutoMod mode",
+        ),
+        ti(
+            dv(fg("Auto timeouts", "strike.enabled", "bool"), true),
+            "Use the auto timeouts",
+        ),
+        ti(
+            dv(
+                fg("Auto timeouts", "strike.strike_timeout_ms", "int"),
+                60_000,
+            ),
+            "Regular strike duration",
+        ),
+        ti(
+            dv(fg("Auto timeouts", "strike.cap_timeout_ms", "int"), 660_000),
+            "CAP strike duration",
+        ),
+        ti(
+            dv(fg("Auto timeouts", "strike.cap", "int"), 3),
+            "Strikes before the CAP strike",
+        ),
+        ti(
+            dv(
+                fg("Auto timeouts", "strike.reoffend_window_ms", "int"),
+                3_600_000,
+            ),
+            "Reoffend window",
+        ),
+        ti(
+            dv(
+                fg("Auto timeouts", "strike.strike_expiry_ms", "int"),
+                3_600_000,
+            ),
+            "Strike expiry",
+        ),
+        ti(
+            dv(fg("Auto timeouts", "strike.multiply", "bool"), false),
+            "Multiply timeouts",
+        ),
+        ti(
+            dv(fg("Auto timeouts", "strike.multiplier_pct", "int"), 200),
+            "Multiplier percentage",
+        ),
+        ti(
+            dv(fg("Heat settings", "heat.max", "float"), 100.0),
+            "Max heat",
+        ),
+        ti(
+            dv(
+                fg("Heat settings", "heat.decay_per_sec", "pct"),
+                HeatCfg::default().decay_per_sec,
+            ),
+            "Heat degradation (every second)",
+        ),
         dv(fg("Heat settings", "heat.webhook_multiplier", "float"), 1.5),
         hp(
-            ti(dv(fg("Heat settings", "strike.reset_heat_on_timeout", "bool"), false), "Set current heat to 0 after punishment"),
+            ti(
+                dv(
+                    fg("Heat settings", "strike.reset_heat_on_timeout", "bool"),
+                    false,
+                ),
+                "Set current heat to 0 after punishment",
+            ),
             "The filter that generated the most heat is picked as the reason, and its action is used.",
         ),
-        ti(fg("Auto lockdown", "auto_lockdown.enabled", "bool"), "Use the auto lockdown module"),
-        ti(dv(fg("Mentions lockdown", "auto_lockdown.mentions", "bool"), true), "Use the mentions auto lockdown trigger"),
+        ti(
+            fg("Auto lockdown", "auto_lockdown.enabled", "bool"),
+            "Use the auto lockdown module",
+        ),
+        ti(
+            dv(
+                fg("Mentions lockdown", "auto_lockdown.mentions", "bool"),
+                true,
+            ),
+            "Use the mentions auto lockdown trigger",
+        ),
         hp(
-            ti(dv(fg("Mentions lockdown", "auto_lockdown.mention_count", "int"), 50), "Trigger count (mentions)"),
+            ti(
+                dv(
+                    fg("Mentions lockdown", "auto_lockdown.mention_count", "int"),
+                    50,
+                ),
+                "Trigger count (mentions)",
+            ),
             "While Anti Spam and its mentions filter are on, each member counts for about a third of this at most (17 of 50), so from 3 up it takes at least three members: the filter punishes one member's mass mention. Members the filter skips (whitelisted, or the filter off) count in full.",
         ),
-        ti(dv(fg("Mentions lockdown", "auto_lockdown.mention_window_ms", "int"), 3_000), "Trigger count history"),
+        ti(
+            dv(
+                fg(
+                    "Mentions lockdown",
+                    "auto_lockdown.mention_window_ms",
+                    "int",
+                ),
+                3_000,
+            ),
+            "Trigger count history",
+        ),
         hp(
-            ti(fg("Strikes lockdown", "auto_lockdown.strikes", "int"), "Lock at this strike number"),
+            ti(
+                fg("Strikes lockdown", "auto_lockdown.strikes", "int"),
+                "Lock at this strike number",
+            ),
             "Empty: off.",
         ),
         hp(
-            ti(fg("Auto slowmode", "auto_slowmode.enabled", "bool"), "Use the auto slowmode"),
+            ti(
+                fg("Auto slowmode", "auto_slowmode.enabled", "bool"),
+                "Use the auto slowmode",
+            ),
             "Gives a flooding channel a slowmode and puts the old one back when it is calm. Needs Anti Spam on and Manage Channels in the channel. Threads, spam-whitelisted and locked channels are skipped.",
         ),
         hp(
-            ti(dv(fg("Auto slowmode", "auto_slowmode.channel_pct", "int"), 300), "Trigger (% of max heat)"),
+            ti(
+                dv(fg("Auto slowmode", "auto_slowmode.channel_pct", "int"), 300),
+                "Trigger (% of max heat)",
+            ),
             "All messages in the channel add their heat to one pool. Each member adds at most max heat, so 300 needs at least three members, and the lowest value, 200, needs two. Bots, webhooks and members with server-wide Manage Messages, Manage Channels or Administrator add nothing, as Discord lets them skip slowmode.",
         ),
         hp(
-            ti(dv(fg("Auto slowmode", "auto_slowmode.slowmode_secs", "int"), 5), "Slowmode (seconds)"),
+            ti(
+                dv(fg("Auto slowmode", "auto_slowmode.slowmode_secs", "int"), 5),
+                "Slowmode (seconds)",
+            ),
             "1 to 120 seconds: it is only meant to calm a flood for a moment. A slowmode staff set that is as high or higher is left alone.",
         ),
-        ti(dv(fg("Auto slowmode", "auto_slowmode.min_on_secs", "int"), 60), "Minimum time on"),
+        ti(
+            dv(fg("Auto slowmode", "auto_slowmode.min_on_secs", "int"), 60),
+            "Minimum time on",
+        ),
         hp(
-            ti(dv(fg("Auto slowmode", "auto_slowmode.calm_secs", "int"), 120), "Calm time"),
+            ti(
+                dv(fg("Auto slowmode", "auto_slowmode.calm_secs", "int"), 120),
+                "Calm time",
+            ),
             "Off once the pool stayed under half the trigger this long. Changing the slowmode by hand ends it, unless you set exactly the auto value in Discord.",
         ),
     ];
@@ -554,6 +800,8 @@ pub fn schema() -> Vec<Value> {
             page,
         );
         action["none_label"] = json!("Strike system");
+        let instant = INSTANT_FILTERS.contains(k);
+        action["instant"] = json!(instant);
         let use_it = if *k == "mentions" {
             "Consider mentions found in messages"
         } else if *k == "attachments" {
@@ -570,22 +818,33 @@ pub fn schema() -> Vec<Value> {
                 page,
             ),
             action,
-            hp(
-                pg(
-                    ti(
-                        fg(title, &format!("filters.{k}.duration_secs"), "int"),
-                        "Action duration",
+            // Only a Timeout has a length (owner decision Q33: no duration for Ban, Kick, Warn,
+            // Delete; the strike system has its own).
+            unless(
+                hp(
+                    pg(
+                        ti(
+                            fg(title, &format!("filters.{k}.duration_secs"), "int"),
+                            "Action duration",
+                        ),
+                        page,
                     ),
-                    page,
+                    "Empty uses the default timeout from Miscellaneous.",
                 ),
-                "Empty uses the default timeout from Miscellaneous.",
+                "only",
+                &format!("automod.filters.{k}.action"),
+                &["timeout"],
             ),
         ]);
         auto.extend(
             HEAT_FOR
                 .iter()
                 .filter(|(f, ..)| f == k)
-                .map(|(_, h, noun)| ti(heat_field(title, h, page, noun), "Heat added")),
+                .map(|(_, h, noun)| {
+                    let mut v = ti(heat_field(title, h, page, noun), "Heat added");
+                    v["helper"]["instant"] = json!(instant);
+                    v
+                }),
         );
     }
     for (k, page, title, w, noun) in SUBS {
@@ -948,11 +1207,26 @@ pub fn schema() -> Vec<Value> {
             ti(fg("Voice Raid", "voice.enabled", "bool"), "Use the voice raid trigger"),
             "Once it triggers, everyone who joins voice is disconnected until the trigger duration ends. Accounts younger than the Join Gate's minimum age also get the action below. Staff with any permit, bots and members on the Auto Mod spam whitelist are never flagged.",
         ),
-        ti(dv(fg("Voice Raid", "voice.count", "int"), 8), "Minimum trigger (members)"),
-        ti(dv(fg("Voice Raid", "voice.span_ms", "int"), 10_000), "Join history"),
-        ti(dv(fg("Voice Raid", "voice.active_ms", "int"), 300_000), "Trigger duration"),
+        ti(
+            dv(fg("Voice Raid", "voice.count", "int"), 8),
+            "Minimum trigger (members)",
+        ),
+        ti(
+            dv(fg("Voice Raid", "voice.span_ms", "int"), 10_000),
+            "Join history",
+        ),
+        ti(
+            dv(fg("Voice Raid", "voice.active_ms", "int"), 300_000),
+            "Trigger duration",
+        ),
         hp(
-            ti(dv(choice("Voice Raid", "voice.action", GATE_ACTIONS), "Timeout"), "Action"),
+            ti(
+                dv(
+                    choice("Voice Raid", "voice.action", GATE_ACTIONS),
+                    "Timeout",
+                ),
+                "Action",
+            ),
             "A timeout here lasts 10 minutes.",
         ),
     ];
@@ -1045,9 +1319,15 @@ pub fn schema() -> Vec<Value> {
     }
     let misc = vec![
         ti(dv(fg("Commands", "prefix", "text"), "t!"), "Prefix"),
-        ti(dv(fg("Commands", "use_slash", "bool"), true), "Use slash commands"),
+        ti(
+            dv(fg("Commands", "use_slash", "bool"), true),
+            "Use slash commands",
+        ),
         hp(
-            ti(fg("Commands", "ignore_no_permit", "bool"), "Ignore commands from members without permits"),
+            ti(
+                fg("Commands", "ignore_no_permit", "bool"),
+                "Ignore commands from members without permits",
+            ),
             "Commands from members without any permit get no answer.",
         ),
         hp(
@@ -1055,34 +1335,61 @@ pub fn schema() -> Vec<Value> {
             "Brim's message replies use small, compact embeds.",
         ),
         hp(
-            ti(fg("Replies", "delete_replies_secs", "int"), "Delete auto messages after"),
+            ti(
+                fg("Replies", "delete_replies_secs", "int"),
+                "Delete auto messages after",
+            ),
             "Brim's automatic messages are deleted after this time.",
         ),
         hp(
-            ti(dv(fg("Replies", "ban_appeal_message", "text"), ""), "Ban appeal message"),
+            ti(
+                dv(fg("Replies", "ban_appeal_message", "text"), ""),
+                "Ban appeal message",
+            ),
             "Shown to banned members with the appeal link.",
         ),
         hp(
-            ti(fg("Members", "sticky_roles", "bool"), "Give roles back on rejoin"),
+            ti(
+                fg("Members", "sticky_roles", "bool"),
+                "Give roles back on rejoin",
+            ),
             "Members get their roles back when they rejoin. Roles with dangerous permissions, permit roles, bot roles and roles above Brim are never given back. A member who has to verify gets them after verifying.",
         ),
-        only_when_on(ti(fg("Members", "sticky_never", "roles"), "Roles never given back"), "misc.sticky_roles"),
+        only_when_on(
+            ti(
+                fg("Members", "sticky_never", "roles"),
+                "Roles never given back",
+            ),
+            "misc.sticky_roles",
+        ),
         hp(
-            ti(fg("Members", "auto_dehoist", "bool"), "Remove symbols from the start of names"),
+            ti(
+                fg("Members", "auto_dehoist", "bool"),
+                "Remove symbols from the start of names",
+            ),
             "Done on join and on every name change. Only the owner and extra owners are skipped.",
         ),
         hp(
-            ti(fg("Members", "enforce_permits", "bool"), "Remove dangerous roles from members without permits"),
+            ti(
+                fg("Members", "enforce_permits", "bool"),
+                "Remove dangerous roles from members without permits",
+            ),
             "Roles with dangerous permissions are taken from members who have no permit.",
         ),
         hp(
-            ti(dv(fg("Members", "enforce_quarantine_perms", "bool"), true), "Always enforce Quarantine role permissions"),
+            ti(
+                dv(fg("Members", "enforce_quarantine_perms", "bool"), true),
+                "Always enforce Quarantine role permissions",
+            ),
             "Brim keeps the right Quarantine role permissions in every channel.",
         ),
         sx(
             "logging",
             hp(
-                ti(fg("Key roles and channels", "fallback", "channel"), "Logs channel"),
+                ti(
+                    fg("Key roles and channels", "fallback", "channel"),
+                    "Logs channel",
+                ),
                 "All logs that have no channel of their own go here.",
             ),
         ),
@@ -1099,34 +1406,55 @@ pub fn schema() -> Vec<Value> {
         sx(
             "antinuke",
             hp(
-                ti(fg("Key roles and channels", "quarantine_role", "role"), "Quarantine role"),
+                ti(
+                    fg("Key roles and channels", "quarantine_role", "role"),
+                    "Quarantine role",
+                ),
                 "Quarantined members are moved to this role.",
             ),
         ),
         sx(
             "lockdown",
             hp(
-                ti(fg("Key roles and channels", "main_roles", "roles"), "Main roles"),
+                ti(
+                    fg("Key roles and channels", "main_roles", "roles"),
+                    "Main roles",
+                ),
                 "The roles your members have; lockdown and verification use them.",
             ),
         ),
         sx(
             "whitelist",
             hp(
-                ti(fg("Key roles and channels", "partner_channels", "channels"), "Partnering channels"),
+                ti(
+                    fg("Key roles and channels", "partner_channels", "channels"),
+                    "Partnering channels",
+                ),
                 "Spam, @everyone pings and invites are allowed here.",
             ),
         ),
         hp(
-            ti(dv(fg("Moderation commands", "confirm", "bool"), true), "Ask for a Yes/No confirmation when the target is given as an ID or a name"),
+            ti(
+                dv(fg("Moderation commands", "confirm", "bool"), true),
+                "Ask for a Yes/No confirmation when the target is given as an ID or a name",
+            ),
             "A @mention is never asked about. Only the moderator who ran the command can press Yes or No, and the question closes after 10 seconds. Purge, hackbans and note sweeps ask too.",
         ),
         hp(
-            ti(dv(fg("Moderation commands", "always_dm", "bool"), true), "DM members when they are punished or when a punishment is removed"),
+            ti(
+                dv(fg("Moderation commands", "always_dm", "bool"), true),
+                "DM members when they are punished or when a punishment is removed",
+            ),
             "Punishment DMs are sent before the action, removal DMs (unquarantine, untimeout, unban) once it worked. If the member has closed DMs, the action still happens and the result shows DM-Members as not sent. Unban DMs usually fail because the member no longer shares a server with Brim. Off: only ?dm sends one.",
         ),
-        ti(fg("Moderation commands", "delete_invocation", "bool"), "Always delete the moderation execution messages for regular prefix commands"),
-        ti(fg("Moderation commands", "hide_staff_in_dms", "bool"), "Hide the staff member responsible when DMing the punished member"),
+        ti(
+            fg("Moderation commands", "delete_invocation", "bool"),
+            "Always delete the moderation execution messages for regular prefix commands",
+        ),
+        ti(
+            fg("Moderation commands", "hide_staff_in_dms", "bool"),
+            "Hide the staff member responsible when DMing the punished member",
+        ),
         hp(
             ti(
                 dv(fg("Moderation commands", "default_timeout_secs", "int"), 0),
@@ -1134,94 +1462,197 @@ pub fn schema() -> Vec<Value> {
             ),
             "0 means 28 days",
         ),
-        ti(dv(fg("Moderation commands", "ban_purge_days", "int"), 7), "Days purged on bans"),
-        ti(dv(fg("Moderation commands", "remove_main_roles_on_timeout", "bool"), true), "Remove the main roles from the target on timeout"),
-        ti(dv(fg("Auto moderation", "show_reason_on_auto", "bool"), true), "Display the reason behind the auto punishment in the message Brim sends"),
-        ti(fg("Auto moderation", "purge_last_100", "bool"), "Always purge the messages sent by the punished member found in the recent 100 messages"),
-        ti(dv(fg("Auto warn actions", "auto_warn_actions", "bool"), true), "Issue an action once a member reaches certain points"),
-        ti(dv(fg("Auto warn actions", "warn_base_points", "int"), 5), "Base points"),
-        ti(fg("Auto warn actions", "warn_actions", "warn_actions"), "Custom actions"),
+        ti(
+            dv(fg("Moderation commands", "ban_purge_days", "int"), 7),
+            "Days purged on bans",
+        ),
+        ti(
+            dv(
+                fg(
+                    "Moderation commands",
+                    "remove_main_roles_on_timeout",
+                    "bool",
+                ),
+                true,
+            ),
+            "Remove the main roles from the target on timeout",
+        ),
+        ti(
+            dv(fg("Auto moderation", "show_reason_on_auto", "bool"), true),
+            "Display the reason behind the auto punishment in the message Brim sends",
+        ),
+        ti(
+            fg("Auto moderation", "purge_last_100", "bool"),
+            "Always purge the punished member's messages from the last 5 minutes",
+        ),
+        ti(
+            dv(fg("Auto warn actions", "auto_warn_actions", "bool"), true),
+            "Issue an action once a member reaches certain points",
+        ),
+        ti(
+            dv(fg("Auto warn actions", "warn_base_points", "int"), 5),
+            "Base points",
+        ),
+        ti(
+            fg("Auto warn actions", "warn_actions", "warn_actions"),
+            "Custom actions",
+        ),
         hp(
-            ti(dv(fg("Invites", "invite_tracking", "bool"), true), "Track which invite each member joined with"),
+            ti(
+                dv(fg("Invites", "invite_tracking", "bool"), true),
+                "Track which invite each member joined with",
+            ),
             "Needed for /invites. Brim needs the Manage Server permission to read invites.",
         ),
         hp(
-            ti(dv(fg("Invites", "invites_public_top", "bool"), true), "Anyone can see the invite leaderboard"),
+            ti(
+                dv(fg("Invites", "invites_public_top", "bool"), true),
+                "Anyone can see the invite leaderboard",
+            ),
             "Off: only members with a permit can use /invites top.",
         ),
         hp(
-            ti(dv(fg("Invites", "invite_max_age_secs", "int"), 86_400), "Longest invite link lifetime in seconds"),
+            ti(
+                dv(fg("Invites", "invite_max_age_secs", "int"), 86_400),
+                "Longest invite link lifetime in seconds",
+            ),
             "Default and maximum for links made with /invites create. 0 means members may also pick never; at most 604800 (7 days).",
         ),
         hp(
-            ti(dv(fg("Invites", "invite_max_uses", "int"), 0), "Most uses per invite link"),
+            ti(
+                dv(fg("Invites", "invite_max_uses", "int"), 0),
+                "Most uses per invite link",
+            ),
             "Default and maximum for links made with /invites create. 0 means members may also pick no limit; at most 100.",
         ),
         hp(
-            ti(dv(fg("Advanced", "answers_per_minute", "int"), 600), "Private answers a minute"),
+            ti(
+                dv(fg("Advanced", "answers_per_minute", "int"), 600),
+                "Private answers a minute",
+            ),
             "How many private answers the buttons and menus of your saved messages give in a minute in this server. A member still gets one answer from a button every 3 seconds. 30 to 600.",
         ),
         hp(
-            ti(dv(multi("Advanced", "info_kinds", &["About Brim", "Server info", "My info", "Protection numbers", "Protection banner", "Commands I can use", "Bot ping and uptime"]), ["About Brim", "Server info", "My info", "Protection numbers", "Protection banner", "Commands I can use", "Bot ping and uptime"]), "Info a button can show"),
+            ti(
+                dv(
+                    multi(
+                        "Advanced",
+                        "info_kinds",
+                        &[
+                            "About Brim",
+                            "Server info",
+                            "My info",
+                            "Protection numbers",
+                            "Protection banner",
+                            "Commands I can use",
+                            "Bot ping and uptime",
+                        ],
+                    ),
+                    [
+                        "About Brim",
+                        "Server info",
+                        "My info",
+                        "Protection numbers",
+                        "Protection banner",
+                        "Commands I can use",
+                        "Bot ping and uptime",
+                    ],
+                ),
+                "Info a button can show",
+            ),
             "The kinds of info a button of a saved message can show to the member who presses it. An unticked kind answers that it is not shown here.",
         ),
         hp(
-            ti(dv(choice("Advanced", "info_period", &["7 days", "30 days", "all time"]), "30 days"), "Protection numbers cover"),
+            ti(
+                dv(
+                    choice(
+                        "Advanced",
+                        "info_period",
+                        &["7 days", "30 days", "all time"],
+                    ),
+                    "30 days",
+                ),
+                "Protection numbers cover",
+            ),
             "How far back the numbers of the protection info reach.",
         ),
         sx(
             "retention",
             hp(
-                ti(dv(fg("Data kept", "cases_days", "int"), 0), "Cases kept for (days)"),
+                ti(
+                    dv(fg("Data kept", "cases_days", "int"), 0),
+                    "Cases kept for (days)",
+                ),
                 RETENTION_HELP,
             ),
         ),
         sx(
             "retention",
             hp(
-                ti(dv(fg("Data kept", "proofs_days", "int"), 365), "Verified proof kept for (days)"),
+                ti(
+                    dv(fg("Data kept", "proofs_days", "int"), 365),
+                    "Verified proof kept for (days)",
+                ),
                 "The copies of members' messages that Brim stores on a case as verified proof. 0 keeps them as long as the case; otherwise at least 30 days. Proof that staff add stays with its case. Changing this needs the owner or an Extra Owner and 2FA.",
             ),
         ),
         sx(
             "retention",
             hp(
-                ti(dv(fg("Data kept", "notes_days", "int"), 0), "Staff notes kept for (days)"),
+                ti(
+                    dv(fg("Data kept", "notes_days", "int"), 0),
+                    "Staff notes kept for (days)",
+                ),
                 RETENTION_HELP,
             ),
         ),
         sx(
             "retention",
             hp(
-                ti(dv(fg("Data kept", "reports_days", "int"), 365), "Handled reports kept for (days)"),
+                ti(
+                    dv(fg("Data kept", "reports_days", "int"), 365),
+                    "Handled reports kept for (days)",
+                ),
                 RETENTION_HELP,
             ),
         ),
         sx(
             "retention",
             hp(
-                ti(dv(fg("Data kept", "appeals_days", "int"), 365), "Decided appeals kept for (days)"),
+                ti(
+                    dv(fg("Data kept", "appeals_days", "int"), 365),
+                    "Decided appeals kept for (days)",
+                ),
                 RETENTION_HELP,
             ),
         ),
         sx(
             "retention",
             hp(
-                ti(dv(fg("Data kept", "tickets_days", "int"), 365), "Closed tickets kept for (days)"),
+                ti(
+                    dv(fg("Data kept", "tickets_days", "int"), 365),
+                    "Closed tickets kept for (days)",
+                ),
                 RETENTION_HELP,
             ),
         ),
         sx(
             "retention",
             hp(
-                ti(dv(fg("Data kept", "config_history_days", "int"), 0), "Config history kept for (days)"),
+                ti(
+                    dv(fg("Data kept", "config_history_days", "int"), 0),
+                    "Config history kept for (days)",
+                ),
                 RETENTION_HELP,
             ),
         ),
         sx(
             "retention",
             hp(
-                ti(dv(fg("Data kept", "forms_days", "int"), 365), "Form answers kept for (days)"),
+                ti(
+                    dv(fg("Data kept", "forms_days", "int"), 365),
+                    "Form answers kept for (days)",
+                ),
                 "Counted from when staff accept or deny it, or from when it was sent on a form that only collects answers. Answers that wait for a decision always stay. 0 keeps them until staff delete them; otherwise at least 30 days. Changing this needs the owner or an Extra Owner and 2FA.",
             ),
         ),
@@ -1380,15 +1811,20 @@ pub fn schema() -> Vec<Value> {
             "Decoy color",
         ),
     ];
-    let tickets =
-        vec![
-        ti(fg("General", "enabled", "bool"), "Members can DM Brim to open a ticket"),
+    let tickets = vec![
+        ti(
+            fg("General", "enabled", "bool"),
+            "Members can DM Brim to open a ticket",
+        ),
         hp(
             ti(fg("General", "category", "category"), "Ticket category"),
             "Owners, Extra Owners, Trusted Admins and permits with Manage Tickets see and answer every ticket.",
         ),
         hp(
-            ti(fg("General", "log_channel", "channel"), "Ticket log channel"),
+            ti(
+                fg("General", "log_channel", "channel"),
+                "Ticket log channel",
+            ),
             "Without a log channel, a closed ticket is deleted with no copy of the conversation.",
         ),
         ti(
@@ -1396,25 +1832,55 @@ pub fn schema() -> Vec<Value> {
             "Full conversation in the ticket log",
         ),
         hp(
-            co(wn(ti(dv(fg("General", "public_channel", "bool"), true), "Public ticket channel"), "Turning this off deletes the channel."), "Brim deletes the #open-a-ticket channel and its panel message when you save."),
+            co(
+                wn(
+                    ti(
+                        dv(fg("General", "public_channel", "bool"), true),
+                        "Public ticket channel",
+                    ),
+                    "Turning this off deletes the channel.",
+                ),
+                "Brim deletes the #open-a-ticket channel and its panel message when you save.",
+            ),
             "Brim keeps #open-a-ticket in the ticket category with the panel message. Verified members only see it and press the button; nobody can write or react there.",
         ),
-        ti(fg("General", "ping_roles", "roles"), "Roles pinged on a new ticket"),
-        ti(fg("General", "ping_here", "bool"), "Ping @here on a new ticket"),
+        ti(
+            fg("General", "ping_roles", "roles"),
+            "Roles pinged on a new ticket",
+        ),
+        ti(
+            fg("General", "ping_here", "bool"),
+            "Ping @here on a new ticket",
+        ),
         hp(
-            ti(dv(fg("General", "ping_staff", "bool"), true), "Ping staff in a new panel ticket"),
+            ti(
+                dv(fg("General", "ping_staff", "bool"), true),
+                "Ping staff in a new panel ticket",
+            ),
             "Pings the Staff role when it is on. Else the roles of the Moderators permit and every higher permit with Manage Tickets.",
         ),
         hp(
-            ti(dv(fg("Advanced", "ping_staff_tickets_only", "bool"), false), "Ping only staff with Manage Tickets"),
+            ti(
+                dv(fg("Advanced", "ping_staff_tickets_only", "bool"), false),
+                "Ping only staff with Manage Tickets",
+            ),
             "With the Staff role on: ping the roles of the permits with Manage Tickets, not the Staff role.",
         ),
         hp(
-            ti(dv(fg("Messages", "greeting", "text"), brim_core::sections::DEFAULT_GREETING), "Greeting message"),
+            ti(
+                dv(
+                    fg("Messages", "greeting", "text"),
+                    brim_core::sections::DEFAULT_GREETING,
+                ),
+                "Greeting message",
+            ),
             "Sent to the member when a ticket opens, also in a panel ticket whose panel has no greeting of its own. Empty sends none. Tags: {member.username} {member.id} {member} {tk_type}",
         ),
         ti(dv(fg("Messages", "closing", "text"), ""), "Closing message"),
-        ti(fg("Replies", "anonymous", "bool"), "Anonymous replies by default"),
+        ti(
+            fg("Replies", "anonymous", "bool"),
+            "Anonymous replies by default",
+        ),
         ti(
             fg("Replies", "command_only", "bool"),
             "Only the reply command reaches the member",
@@ -1425,13 +1891,19 @@ pub fn schema() -> Vec<Value> {
             "Reason shown to members",
         ),
         {
-            let mut v = ti(fg("Blacklist", "blocked", "users"), "Members who cannot open tickets");
+            let mut v = ti(
+                fg("Blacklist", "blocked", "users"),
+                "Members who cannot open tickets",
+            );
             v["cap"] = json!(brim_core::sections::MAX_BLOCKED);
             v
         },
         {
             let mut v = hp(
-                ti(dv(fg("Auto-close", "auto_close_hours", "int"), 0), "Close a ticket after this many hours without a message"),
+                ti(
+                    dv(fg("Auto-close", "auto_close_hours", "int"), 0),
+                    "Close a ticket after this many hours without a message",
+                ),
                 "One setting for the whole server, for DM and panel tickets. 0 = off. A new message from the member or staff stops the close.",
             );
             // The range `api::validate` enforces (at most 30 days).
@@ -1440,13 +1912,19 @@ pub fn schema() -> Vec<Value> {
         },
         hp(
             ti(
-                dv(fg("General", "types", "list"), json!(["Report", "Appeal", "Question", "Other"])),
+                dv(
+                    fg("General", "types", "list"),
+                    json!(["Report", "Appeal", "Question", "Other"]),
+                ),
                 "Ticket types",
             ),
             "The member picks one when the ticket opens; if they skip it, staff pick at claim. Staff can change it any time, and every change goes to the ticket log. At most 25.",
         ),
         hp(
-            ti(fg("General", "button_per_type", "bool"), "One button per ticket type"),
+            ti(
+                fg("General", "button_per_type", "bool"),
+                "One button per ticket type",
+            ),
             "On: a panel with no ticket type of its own shows one button for each type above (two types or more), and the member picks the type by pressing it. Off: one button per panel. A type name is the button label, so at most 80 characters. Save, and Brim edits the posted message.",
         ),
         {
@@ -1454,8 +1932,9 @@ pub fn schema() -> Vec<Value> {
             // The button card's defaults, so the UI keeps no copy of them.
             // With every default ticket type; the page leaves off one the server removed.
             v["panel_default"] = brim_core::sections::default_panels();
-            hp(v,
-            "Each panel is a button that opens a private ticket channel for the member and staff. The first one is the button in #open-a-ticket. To post the panels in another channel too, save, then use Publish.",
+            hp(
+                v,
+                "Each panel is a button that opens a private ticket channel for the member and staff. The first one is the button in #open-a-ticket. To post the panels in another channel too, save, then use Publish.",
             )
         },
         hp(
@@ -1724,7 +2203,7 @@ fn bool_help(sec: &str, path: &str, card: &str) -> Option<String> {
         ("automod", "auto_lockdown.mentions") => "Locks the server when members send that many mentions in a short time.",
         ("automod", "filters.mentions.enabled") => "Mentions in a message count towards the mention filters.",
         ("automod", "filters.attachments.enabled") => "Attachments in a message count towards the attachment filters.",
-        ("automod", "filters.nsfw_crawl_shorteners") => "Follows short links, like bit.ly, before checking. Already done when NSFW links, Invite links or Bad websites is on.",
+        ("automod", "filters.nsfw_crawl_shorteners") => "Follows short links, like bit.ly, before checking. Already done when NSFW links, Invite links, Bad websites, Scam links or the Link blacklist is on.",
         ("automod", "filters.words.use_discord_automod") => "Keeps the words in a Discord AutoMod rule, so Discord blocks the message before anyone sees it.",
         ("joingate", "enabled") => "Off: new members are not checked when they join.",
         ("joingate", "dm_punished") => "DMs the member before a warn, timeout, kick or ban. The reason shows only if \"Display the reason\" (Miscellaneous) is on.",
@@ -1772,7 +2251,7 @@ fn bool_help(sec: &str, path: &str, card: &str) -> Option<String> {
         ("misc", "hide_staff_in_dms") => "The DM to the punished member does not name the staff member.",
         ("misc", "remove_main_roles_on_timeout") => "Takes the main roles away while the member is timed out.",
         ("misc", "show_reason_on_auto") => "Off: the message says only that the member was punished.",
-        ("misc", "purge_last_100") => "Deletes the member's messages among the last 100 when Auto Mod punishes them.",
+        ("misc", "purge_last_100") => "When Auto Mod punishes a member, it deletes their messages from the last 5 minutes in that channel (among its newest 100). Older chat stays.",
         ("misc", "auto_warn_actions") => "Warns give points. At the points you set below, Brim times out, kicks or bans.",
         _ => return None,
     }.into())

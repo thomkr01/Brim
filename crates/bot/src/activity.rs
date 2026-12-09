@@ -42,9 +42,41 @@ fn word_hit(f: &FiltersCfg, text: &str) -> bool {
         && filters::word_hits(&forms, &blacklist_words(f)) + f.words.regex.hits(&forms) > 0
 }
 
-/// Word-whitelisted, or holding the automod permit that exempts their messages too.
+/// Word-whitelisted. The automod permit is no word exemption: it skips spam heat only (owner
+/// decision Q30).
 async fn words_exempt(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> Result<bool> {
-    Ok(app.whitelisted(gid, user, "words").await? || app.whitelisted(gid, user, "automod").await?)
+    app.whitelisted(gid, user, "words").await
+}
+
+/// Why a thread name is refused (words, link blacklist or an invite, as a temporary channel's
+/// name), after the owner's exemption from that filter; None when it may stay.
+async fn thread_refused(
+    app: &App,
+    cfg: &GuildCfg,
+    gid: Id<GuildMarker>,
+    (owner, parent): (Id<UserMarker>, Id<ChannelMarker>),
+    name: &str,
+) -> Result<Option<&'static str>> {
+    // Each filter that hits is asked on its own: an exemption from one (words) does not let a
+    // foreign invite or blacklisted link in the same name pass.
+    for (_, reason) in crate::automod::name_hits(&cfg.automod, name) {
+        let exempt = match reason {
+            "Use of blacklisted words" => words_exempt(app, gid, owner).await?,
+            "Posting a blacklisted link" => app.whitelisted(gid, owner, "links").await?,
+            _ => {
+                let wl = &cfg.whitelist;
+                let (p, category) = app
+                    .channel_scope(gid, parent)
+                    .await
+                    .unwrap_or((parent, None));
+                wl.partner_channels.contains(&p) || wl.invites.covers(owner, p, category, None)
+            }
+        };
+        if !exempt {
+            return Ok(Some(reason));
+        }
+    }
+    Ok(None)
 }
 
 /// Spam-whitelisted like a message would be: spam whitelist (of the parent channel in a thread),
@@ -104,7 +136,7 @@ async fn heat_up(
         return strike_cap_lock(app, cfg, gid, user, act.strike).await;
     }
     // As for messages: a failed timeout, case or log never skips the strike-cap lockdown.
-    let timed = timeout(&app.http, gid, user, secs, "Automod").await;
+    let timed = timeout(app, gid, user, secs, "Automod").await;
     match &timed {
         Err(e) => action_failed(app, gid, user.get(), "Timeout", e).await,
         Ok(()) => {
@@ -205,16 +237,8 @@ pub async fn on_thread(app: &App, t: &Channel) -> Result<()> {
         return Ok(());
     }
     let w = enabled_weights(am);
-    if thread_name_hit(app, &cfg, gid, (t, parent, owner), true).await? {
-        return heat_up(
-            app,
-            &cfg,
-            gid,
-            owner,
-            w.per_blacklisted_word,
-            "Blacklisted words",
-        )
-        .await;
+    if let Some(reason) = thread_name_hit(app, &cfg, gid, (t, parent, owner), true).await? {
+        return heat_up(app, &cfg, gid, owner, w.per_blacklisted_word, reason).await;
     }
     if !am.anti_spam || spam_exempt(app, &cfg, gid, owner, t.id).await? {
         return Ok(());
@@ -242,18 +266,19 @@ pub async fn on_thread_update(app: &App, t: &Channel) -> Result<()> {
     Ok(())
 }
 
-/// Logs a thread whose name has a blacklisted word, and deletes it when `delete`; true on a hit.
+/// Logs a thread whose name a filter refuses (a blacklisted word or link, an invite), and deletes
+/// it when `delete`; the reason on a hit.
 async fn thread_name_hit(
     app: &App,
     cfg: &GuildCfg,
     gid: Id<GuildMarker>,
     (t, parent, owner): (&Channel, Id<ChannelMarker>, Id<UserMarker>),
     delete: bool,
-) -> Result<bool> {
+) -> Result<Option<&'static str>> {
     let name = t.name.as_deref().unwrap_or_default();
-    if !word_hit(&cfg.automod.filters, name) || words_exempt(app, gid, owner).await? {
-        return Ok(false);
-    }
+    let Some(reason) = thread_refused(app, cfg, gid, (owner, parent), name).await? else {
+        return Ok(None);
+    };
     // shortcut: in memory, so a restart logs a still flagged name once more on its next update.
     static FLAGGED: std::sync::LazyLock<crate::automod::Seen> =
         std::sync::LazyLock::new(Default::default);
@@ -265,7 +290,7 @@ async fn thread_name_hit(
     });
     // A lock, tags or pins send the same name again: logged once.
     if !delete && !FLAGGED.first(named) {
-        return Ok(true);
+        return Ok(Some(reason));
     }
     let delete = delete || renamed_by_owner(app, gid, t.id, name, owner).await;
     let title = if delete {
@@ -275,12 +300,12 @@ async fn thread_name_hit(
         "Thread name flagged"
     };
     let log = Log::new(title, RED)
-        .line("Reason", "*Blacklisted words in the thread name*")
+        .line("Reason", &format!("*{reason} in the thread name*"))
         .user("Member", owner.get())
         .line("Channel", &channel(parent.get()))
         .line("Name", &format!("`{}`", name.replace('`', "'")));
     send_log(app, gid.get(), LogKind::AutoMod, log).await?;
-    Ok(true)
+    Ok(Some(reason))
 }
 
 /// The audit log shows `owner` renamed `thread` to `name` within the last minute. Tried again
@@ -396,21 +421,27 @@ mod tests {
         t.cleanup().await;
     }
 
-    /// A bad emoji name from an automod-permit holder is left alone, as their messages are; another
-    /// member's reaction is removed.
+    /// A bad emoji name from a word-whitelisted member is left alone; the automod permit covers spam
+    /// heat only (owner decision Q30), so its holder's reaction is removed.
     #[tokio::test]
-    async fn an_automod_permit_covers_reaction_names() {
+    async fn a_words_permit_covers_reaction_names() {
         let Some(t) = T::new(99).await else { return };
         let gid = t.g(0);
         let cfg = json!({"automod": {"enabled": true,
             "filters": {"words": {"filter": {"enabled": true}, "strict": ["scam"]}}}});
         t.server_config(0, t.owner(), cfg).await;
-        t.exec("INSERT INTO permits (id, guild_id, name, perms, whitelist) VALUES ($1, $1, 'Trusted', '{}', '{automod}')")
+        t.exec("INSERT INTO permits (id, guild_id, name, perms, whitelist) VALUES ($1, $1, 'Trusted', '{}', '{words}')")
+            .await;
+        t.exec("INSERT INTO permits (id, guild_id, name, perms, whitelist, rank) VALUES ($1 + 1, $1, 'Immune', '{}', '{automod}', 1)")
             .await;
         t.exec("INSERT INTO permit_roles (permit_id, guild_id, role_id) VALUES ($1, $1, 556)")
             .await;
         t.exec("INSERT INTO permit_members (permit_id, guild_id, user_id) VALUES ($1, $1, $1 + 5)")
             .await;
+        t.exec(
+            "INSERT INTO permit_members (permit_id, guild_id, user_id) VALUES ($1 + 1, $1, $1 + 6)",
+        )
+        .await;
         let (holder, other) = (t.base + 5, t.base + 6);
         t.set(|m| {
             m.members.insert((gid.get(), holder), vec![556]);
@@ -435,7 +466,7 @@ mod tests {
         let _ = on_reaction(&t.app, &react(other, vec![])).await;
         assert!(
             t.calls("/reactions/") >= 1,
-            "another member's reaction is removed"
+            "the automod permit holder's reaction is removed"
         );
         t.exec("DELETE FROM automod_strikes WHERE guild_id BETWEEN $1 AND $1 + 9")
             .await;

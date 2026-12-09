@@ -261,6 +261,7 @@ async fn raiders_are_held_with_automod_off() {
             channel_type: None,
             message: own,
         },
+        false,
     )
     .await;
     assert_eq!(
@@ -283,6 +284,7 @@ async fn raiders_are_held_with_automod_off() {
             channel_type: None,
             message: via_app,
         },
+        false,
     )
     .await;
     assert_eq!(
@@ -343,7 +345,7 @@ async fn a_button_reply_is_deleted_but_punishes_nobody() {
         }
     };
     let clicker = t.base + 5;
-    let _ = on_message(&t.app, &reply("100", 3, clicker)).await;
+    let _ = on_message(&t.app, &reply("100", 3, clicker), false).await;
     assert_eq!(t.calls("DELETE /channels/7/messages/100"), 1, "deleted");
     assert_eq!(t.calls("PATCH"), 0, "nobody timed out");
     let strikes: i64 =
@@ -353,7 +355,7 @@ async fn a_button_reply_is_deleted_but_punishes_nobody() {
             .await
             .unwrap();
     assert_eq!(strikes, 0, "no strike");
-    let _ = on_message(&t.app, &reply("101", 2, t.base + 6)).await;
+    let _ = on_message(&t.app, &reply("101", 2, t.base + 6), false).await;
     assert!(t.calls("PATCH") >= 1, "a command reply strikes the member");
     t.exec("DELETE FROM automod_strikes WHERE guild_id BETWEEN $1 AND $1 + 9")
         .await;
@@ -755,11 +757,11 @@ async fn a_scam_ban_skips_the_permit_and_the_grace_window() {
         ))
     };
     let scam = "free nitro https://discord-nitro.ru/claim";
-    on_message(&t.app, &post("100", staff, "darn it"))
+    on_message(&t.app, &post("100", staff, "darn it"), false)
         .await
         .unwrap();
     assert_eq!(t.calls("DELETE"), 0, "the permit skips the word filter");
-    let _ = on_message(&t.app, &post("101", staff, scam)).await;
+    let _ = on_message(&t.app, &post("101", staff, scam), false).await;
     assert_eq!(
         t.calls(&format!("PUT /guilds/{gid}/bans/{staff}")),
         1,
@@ -774,7 +776,7 @@ async fn a_scam_ban_skips_the_permit_and_the_grace_window() {
         .or_default()
         .0
         .punished_ms = now_ms();
-    let _ = on_message(&t.app, &post("102", member, scam)).await;
+    let _ = on_message(&t.app, &post("102", member, scam), false).await;
     let ban = format!("PUT /guilds/{gid}/bans/{member}");
     assert_eq!(t.calls(&ban), 1, "banned inside the grace window");
     // The same message again (the NSFW scan, an edit): deleted, not punished twice.
@@ -801,8 +803,10 @@ async fn an_exempt_webhook_still_loses_an_invite() {
             "author": {"id": "9", "username": "hook", "discriminator": "0000", "avatar": null, "bot": true}}),
         ))
     };
-    on_message(&t.app, &hook("100", "hello")).await.unwrap();
-    on_message(&t.app, &hook("101", "join discord.gg/abc"))
+    on_message(&t.app, &hook("100", "hello"), false)
+        .await
+        .unwrap();
+    on_message(&t.app, &hook("101", "join discord.gg/abc"), false)
         .await
         .unwrap();
     assert_eq!(t.calls("DELETE /channels/7/messages/100"), 0);
@@ -828,9 +832,9 @@ async fn whitelisted_pings_do_not_lock_the_server() {
             "author": {"id": user.to_string(), "username": "x", "discriminator": "0", "avatar": "0123456789abcdef0123456789abcdef"}}),
         ))
     };
-    let _ = on_message(&t.app, &pings("100", trusted)).await;
+    let _ = on_message(&t.app, &pings("100", trusted), false).await;
     assert_eq!(t.calls("/roles"), 0, "not locked");
-    let _ = on_message(&t.app, &pings("101", member)).await;
+    let _ = on_message(&t.app, &pings("101", member), false).await;
     assert!(t.calls("/roles") >= 1, "a member's pings lock");
     t.exec("DELETE FROM lock_snapshots WHERE guild_id BETWEEN $1 AND $1 + 9")
         .await;
@@ -927,7 +931,7 @@ async fn synced_words_still_count_locally() {
     t.set(|m| {
         m.members.insert((t.g(0).get(), t.base + 6), vec![]);
     });
-    let _ = on_message(&t.app, &post(&t, "100", t.base + 6, "darn it")).await;
+    let _ = on_message(&t.app, &post(&t, "100", t.base + 6, "darn it"), false).await;
     assert_eq!(t.calls("DELETE /channels/7/messages/100"), 1);
     done(t).await;
 }
@@ -1048,11 +1052,11 @@ async fn a_trusted_admin_stays_exempt() {
     };
     t.exec("INSERT INTO trusted_admins (guild_id, user_id) VALUES ($1, $1 + 7)")
         .await;
-    let _ = on_message(&t.app, &post(&t, "100", t.base + 7, SCAM)).await;
+    let _ = on_message(&t.app, &post(&t, "100", t.base + 7, SCAM), false).await;
     assert_eq!(t.calls("/bans/"), 0, "no ban");
     assert_eq!(t.calls("DELETE"), 0, "kept");
     // Control: the same link from a member without a permit is acted on.
-    let _ = on_message(&t.app, &post(&t, "101", t.base + 8, SCAM)).await;
+    let _ = on_message(&t.app, &post(&t, "101", t.base + 8, SCAM), false).await;
     assert!(t.calls("/bans/") >= 1, "a member is banned");
     done(t).await;
 }
@@ -1064,7 +1068,7 @@ async fn an_unread_level_deletes_the_scam_and_punishes_nobody() {
         return;
     };
     t.set(|m| m.fail_member = true);
-    let r = on_message(&t.app, &post(&t, "100", t.base + 8, SCAM)).await;
+    let r = on_message(&t.app, &post(&t, "100", t.base + 8, SCAM), false).await;
     assert!(r.is_err(), "the unread level is reported");
     assert_eq!(t.calls("DELETE /channels/7/messages/100"), 1, "deleted");
     assert_eq!(t.calls("/bans/"), 0, "not banned");
@@ -1088,11 +1092,11 @@ async fn a_permit_holder_s_scam_is_always_acted_on() {
         .entry((gid.get(), staff))
         .or_default()
         .0 = hot();
-    on_message(&t.app, &post(&t, "100", staff, "hello"))
+    on_message(&t.app, &post(&t, "100", staff, "hello"), false)
         .await
         .unwrap();
     assert_eq!(t.calls("DELETE"), 0, "exempt spam is kept");
-    let _ = on_message(&t.app, &post(&t, "101", staff, SCAM)).await;
+    let _ = on_message(&t.app, &post(&t, "101", staff, SCAM), false).await;
     let timeout = format!("PATCH /guilds/{gid}/members/{staff}");
     assert_eq!(
         t.calls(&timeout),
@@ -1117,7 +1121,7 @@ async fn a_strike_then_a_ban_on_the_same_message_escalates() {
         .entry((gid.get(), member))
         .or_default()
         .0 = hot();
-    let _ = on_message(&t.app, &post(&t, "100", member, "hello")).await;
+    let _ = on_message(&t.app, &post(&t, "100", member, "hello"), false).await;
     assert_eq!(
         t.calls(&format!("PATCH /guilds/{gid}/members/{member}")),
         1,
@@ -1140,7 +1144,7 @@ async fn a_burst_of_warn_hits_warns_once() {
     };
     let member = t.base + 6;
     for id in ["100", "101", "102"] {
-        let _ = on_message(&t.app, &post(&t, id, member, SCAM)).await;
+        let _ = on_message(&t.app, &post(&t, id, member, SCAM), false).await;
     }
     let warns: i64 =
         sqlx::query_scalar("SELECT count(*) FROM cases WHERE guild_id = $1 AND kind = 'warn'")
@@ -1161,7 +1165,7 @@ async fn concurrent_passes_punish_once() {
     };
     let member = t.base + 8;
     let m = post(&t, "100", member, SCAM);
-    let (a, b) = tokio::join!(on_message(&t.app, &m), on_edit(&t.app, &m.message));
+    let (a, b) = tokio::join!(on_message(&t.app, &m, false), on_edit(&t.app, &m.message));
     let _ = (a, b);
     assert_eq!(t.calls(&format!("PUT /guilds/{}/bans/{member}", t.g(0))), 1);
     done(t).await;
@@ -1210,13 +1214,232 @@ async fn an_immune_post_does_not_count_towards_a_crowd() {
             .await
             .unwrap()
     };
-    let _ = on_message(&t.app, &post("100", t.owner())).await;
-    let _ = on_message(&t.app, &post("101", t.base + 5)).await;
-    let _ = on_message(&t.app, &post("102", t.base + 6)).await;
+    let _ = on_message(&t.app, &post("100", t.owner()), false).await;
+    let _ = on_message(&t.app, &post("101", t.base + 5), false).await;
+    let _ = on_message(&t.app, &post("102", t.base + 6), false).await;
     assert_eq!(strikes().await, 0, "the owner's post made a crowd");
-    let _ = on_message(&t.app, &post("103", t.base + 7)).await;
+    let _ = on_message(&t.app, &post("103", t.base + 7), false).await;
     assert!(strikes().await > 0, "three members are a crowd");
     t.exec("DELETE FROM automod_strikes WHERE guild_id BETWEEN $1 AND $1 + 9")
         .await;
+    t.cleanup().await;
+}
+
+/// An instant filter acts whatever its heat weight: an invite with the weight at 0 still trips.
+#[tokio::test]
+async fn an_instant_filter_acts_at_weight_zero() {
+    let Some(t) = T::new(110).await else { return };
+    let gid = t.g(0);
+    let cfg = json!({"automod": {"enabled": true, "heat": {"invite": 0.0},
+        "filters": {"invites": {"enabled": true, "action": "delete"}}}});
+    t.server_config(0, t.owner(), cfg).await;
+    t.set(|m| {
+        m.members.insert((gid.get(), t.base + 6), vec![]);
+    });
+    let _ = on_message(
+        &t.app,
+        &post(&t, "100", t.base + 6, "join discord.gg/abc"),
+        false,
+    )
+    .await;
+    assert_eq!(t.calls("DELETE /channels/7/messages/100"), 1, "deleted");
+    done(t).await;
+}
+
+/// The automod permit skips spam heat only (owner decision Q30): its holder's invite still goes.
+#[tokio::test]
+async fn the_automod_permit_does_not_cover_invites() {
+    let extra = json!({"filters": {"scam_links": {"enabled": true},
+        "invites": {"enabled": true, "action": "delete"}}});
+    let Some(t) = scam_guild(111, None, extra).await else {
+        return;
+    };
+    let staff = t.base + 5;
+    let _ = on_message(
+        &t.app,
+        &post(&t, "100", staff, "join discord.gg/abc"),
+        false,
+    )
+    .await;
+    assert_eq!(t.calls("DELETE /channels/7/messages/100"), 1, "deleted");
+    done(t).await;
+}
+
+/// Another bot's scam link is deleted and logged, nobody punished; its other posts get no heat
+/// and no other filter (owner decision Q29).
+#[tokio::test]
+async fn another_bot_loses_a_scam_and_nothing_else() {
+    let extra = json!({"filters": {"scam_links": {"enabled": true, "action": "ban"},
+        "invites": {"enabled": true}}});
+    let Some(t) = scam_guild(112, Some("ban"), extra).await else {
+        return;
+    };
+    let bot = |id: &str, content: &str| {
+        msg(
+            json!({"guild_id": t.g(0).to_string(), "id": id, "content": content,
+            "author": {"id": "61", "username": "bot", "discriminator": "0", "avatar": null, "bot": true}}),
+        )
+    };
+    on_bot_message(&t.app, &bot("100", SCAM)).await.unwrap();
+    on_bot_message(&t.app, &bot("101", "join discord.gg/abc"))
+        .await
+        .unwrap();
+    assert_eq!(
+        t.calls("DELETE /channels/7/messages/100"),
+        1,
+        "the scam goes"
+    );
+    assert_eq!(
+        t.calls("DELETE /channels/7/messages/101"),
+        0,
+        "an invite stays"
+    );
+    assert_eq!(t.calls("/bans/"), 0, "nobody banned");
+    done(t).await;
+}
+
+/// With Monitor Webhooks off a webhook's scam link is still deleted (owner decision Q28).
+#[tokio::test]
+async fn an_unmonitored_webhook_still_loses_a_scam() {
+    let extra = json!({"monitor_webhooks": false});
+    let Some(t) = scam_guild(113, Some("ban"), extra).await else {
+        return;
+    };
+    let hook = create(msg(
+        json!({"guild_id": t.g(0).to_string(), "id": "100", "content": SCAM,
+        "webhook_id": "9",
+        "author": {"id": "9", "username": "hook", "discriminator": "0000", "avatar": null, "bot": true}}),
+    ));
+    on_message(&t.app, &hook, false).await.unwrap();
+    assert_eq!(t.calls("DELETE /channels/7/messages/100"), 1, "deleted");
+    assert_eq!(t.calls("/bans/"), 0, "no ban");
+    done(t).await;
+}
+
+/// An NSFW image the catch-up sweep found is deleted and logged, nobody punished (owner decision
+/// Q32); a live hit is punished.
+#[tokio::test]
+async fn a_swept_nsfw_image_is_only_deleted() {
+    let Some(t) = T::new(114).await else { return };
+    let gid = t.g(0);
+    let cfg = json!({"automod": {"enabled": true,
+        "filters": {"nsfw_images": {"enabled": true, "action": "ban"}}}});
+    t.server_config(0, t.owner(), cfg).await;
+    t.set(|m| {
+        m.members.insert((gid.get(), t.base + 6), vec![]);
+    });
+    let m = |id: &str| post(&t, id, t.base + 6, "").message;
+    on_nsfw_image(&t.app, &m("100"), true).await.unwrap();
+    assert_eq!(t.calls("DELETE /channels/7/messages/100"), 1, "deleted");
+    assert_eq!(t.calls("/bans/"), 0, "the sweep bans nobody");
+    let _ = on_nsfw_image(&t.app, &m("101"), false).await;
+    assert!(t.calls("/bans/") >= 1, "a live hit is banned");
+    done(t).await;
+}
+
+/// A reply pings its author, but only a mention in the text counts as one.
+#[test]
+fn a_reply_ping_is_no_mention() {
+    let user = |id: &str| json!({"id": id, "username": "x", "discriminator": "0", "avatar": null, "public_flags": 0});
+    let replied = json!({"id": "90", "channel_id": "7", "type": 0, "content": "", "author": user("51"),
+        "timestamp": "2026-01-01T00:00:00.000000+00:00", "edited_timestamp": null, "tts": false,
+        "mention_everyone": false, "mentions": [], "mention_roles": [], "attachments": [],
+        "embeds": [], "pinned": false});
+    let reply = |content: &str| {
+        msg(
+            json!({"content": content, "mentions": [user("51"), user("52")],
+            "referenced_message": replied}),
+        )
+    };
+    assert_eq!(
+        pinged_users(&reply("hi <@52>")),
+        1,
+        "the replied author does not count"
+    );
+    assert_eq!(
+        pinged_users(&reply("hi <@52> <@51>")),
+        2,
+        "named in the text, it counts"
+    );
+    assert_eq!(pinged_users(&msg(json!({"mentions": [user("51")]}))), 1);
+}
+
+/// With a scam link and spam in one message, the scam filter's own action decides.
+#[test]
+fn the_strongest_instant_filter_decides() {
+    let mut f = FiltersCfg::default();
+    f.scam_links.action = Some(FilterAction::Ban);
+    f.invites.action = Some(FilterAction::Delete);
+    let pick = |parts| {
+        tripped_filter(&Breakdown { parts }, &f, false)
+            .unwrap()
+            .0
+            .action
+    };
+    assert_eq!(
+        pick(vec![("malicious", 1.0), ("emojis", 108.0)]),
+        Some(FilterAction::Ban)
+    );
+    assert_eq!(
+        pick(vec![("invites", 100.0), ("malicious", 0.0)]),
+        Some(FilterAction::Ban)
+    );
+}
+
+/// A Discord AutoMod Timeout makes a case, as any punishment does.
+#[tokio::test]
+async fn a_native_timeout_makes_a_case() {
+    let Some(t) = T::new(115).await else { return };
+    let g = t.g(0).get();
+    t.server_config(
+        0,
+        t.owner(),
+        json!({"discord_automod": {"actions": {"77": ["timeout"]}}}),
+    )
+    .await;
+    t.set(|m| {
+        m.rules.insert(g, vec![native_rule(g, &["x"])]);
+        m.members.insert((g, t.base + 6), vec![]);
+    });
+    crate::native::on_guild_create(&t.app, t.g(0))
+        .await
+        .unwrap();
+    crate::native::on_native_hit(&t.app, &native_hit(g, 77, t.base + 6))
+        .await
+        .unwrap();
+    assert_eq!(
+        t.count("SELECT count(*) FROM cases WHERE guild_id = $1 AND kind = 'timeout'")
+            .await,
+        1
+    );
+    t.cleanup().await;
+}
+
+/// The golden channel reads the writer's level from the message, without a member read.
+#[tokio::test]
+async fn the_golden_channel_reads_no_member() {
+    let Some(t) = T::new(116).await else { return };
+    let gid = t.g(0);
+    t.server_config(
+        0,
+        t.owner(),
+        json!({"catch": {"enabled": true, "channel": "7", "action": "Log"}}),
+    )
+    .await;
+    let user = t.base + 6;
+    t.set(|m| {
+        m.members.insert((gid.get(), user), vec![]);
+    });
+    let m = create(msg(json!({"guild_id": gid.to_string(),
+        "author": {"id": user.to_string(), "username": "x", "discriminator": "0", "avatar": null},
+        "member": {"deaf": false, "mute": false, "flags": 0, "pending": false, "roles": [],
+            "joined_at": "2026-01-01T00:00:00.000000+00:00"}})));
+    // Test mode punishes nobody, so every read here is the level's.
+    assert!(!crate::catch::on_message(&t.app, &m).await.unwrap());
+    assert_eq!(
+        t.calls(&format!("GET /guilds/{gid}/members/{user}")),
+        0,
+        "no member read for the level"
+    );
     t.cleanup().await;
 }

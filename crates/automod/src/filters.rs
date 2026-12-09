@@ -103,29 +103,54 @@ pub fn word_forms(s: &str) -> String {
     .join("\n")
 }
 
-/// Hosts of every http(s) URL in the text, lowercased, without port or `www.`.
+/// The one host normaliser of every link check: lowercased, without `www.` and trailing dots
+/// (a browser opens `evil.com.` as `evil.com`).
+pub fn norm_host(host: &str) -> String {
+    host.to_lowercase()
+        .trim_start_matches("www.")
+        .trim_end_matches('.')
+        .to_string()
+}
+
+/// The host of one URL as a browser opens it: percent codes, full-width letters and `\` are read
+/// the way the URL standard reads them, and punctuation that ends a sentence (`evil.com,`) is not
+/// part of the link. None without a dot (no web host).
+pub fn host_of(url: &str) -> Option<String> {
+    let url = url.trim_end_matches(|c: char| ".,;:!?".contains(c));
+    // Most links are plain: letters, digits, dots and dashes up to the path. Read those directly;
+    // only an odd host goes through the full URL parser.
+    if let Some((_, rest)) = url.split_once("://") {
+        let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if !auth.is_empty()
+            && auth
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        {
+            let host = norm_host(auth);
+            return host.contains('.').then_some(host);
+        }
+    }
+    let host = match reqwest::Url::parse(url) {
+        Ok(u) => u.host_str()?.to_string(),
+        // Not a valid URL for a browser either; read it by hand so a broken link still counts.
+        Err(_) => url
+            .split_once("://")?
+            .1
+            .split(['/', '\\', '?', '#'])
+            .next()?
+            .rsplit('@')
+            .next()?
+            .split(':')
+            .next()?
+            .to_string(),
+    };
+    let host = norm_host(&host);
+    host.contains('.').then_some(host)
+}
+
+/// Hosts of every http(s) URL in the text, through [`host_of`].
 pub fn hosts(s: &str) -> Vec<String> {
-    urls(s)
-        .into_iter()
-        .filter_map(|u| {
-            let rest = u.split_once("://")?.1;
-            let host = rest
-                .split(['/', '?', '#'])
-                .next()?
-                .rsplit('@')
-                .next()?
-                .split(':')
-                .next()?;
-            // A browser opens `evil.com.` as `evil.com`.
-            let host = host.to_lowercase();
-            Some(
-                host.trim_start_matches("www.")
-                    .trim_end_matches('.')
-                    .to_string(),
-            )
-        })
-        .filter(|h| h.contains('.'))
-        .collect()
+    urls(s).into_iter().filter_map(host_of).collect()
 }
 
 /// True when `host` is `domain` or a subdomain of it.
@@ -149,6 +174,15 @@ pub const SHORTENERS: &[&str] = &[
     "rb.gy",
     "shorturl.at",
     "ow.ly",
+    "t.ly",
+    "s.id",
+    "rebrand.ly",
+    "tiny.cc",
+    "buff.ly",
+    "lnkd.in",
+    "v.gd",
+    "cutt.us",
+    "bit.do",
 ];
 
 pub fn has_shortener(hosts: &[String]) -> bool {
@@ -161,6 +195,8 @@ pub fn has_shortener(hosts: &[String]) -> bool {
 pub fn shortener_urls(s: &str) -> Vec<&str> {
     urls(s)
         .into_iter()
+        // A link at the end of a sentence (`bit.ly/abc.`) is asked for without the full stop.
+        .map(|u| u.trim_end_matches(|c: char| ".,;:!?".contains(c)))
         .filter(|u| has_shortener(&hosts(u)))
         .collect()
 }
@@ -178,24 +214,94 @@ const OFFICIAL: &[&str] = &[
     "steamcommunity.com",
 ];
 
-/// Nitro/Steam scam links: a lure word in the text with a link that is not an official host,
-/// or a lookalike host such as `discorcl-gift.com`.
+/// The label a site is registered under: `discorcl-gift` in `a.discorcl-gift.com`, `evil` in
+/// `evil.co.uk` (a country ending such as `co.uk` or `com.br` is read as one).
+fn site_label(host: &str) -> &str {
+    let labels: Vec<&str> = host.split('.').collect();
+    let n = labels.len();
+    let country = n >= 3
+        && labels[n - 1].len() == 2
+        && ["co", "com", "net", "org", "gov", "edu", "ac"].contains(&labels[n - 2]);
+    match n {
+        0 | 1 => host,
+        _ if country => labels[n - 3],
+        _ => labels[n - 2],
+    }
+}
+
+/// Nitro/Steam scam links: a link that is not an official host, with a lure ("nitro" or "steam")
+/// and a bait word ("free", "gift", ...) in the text, or a site named after the brand such as
+/// `steamcommunlty.com`. A subdomain like `discord.js.org` is no brand site.
 pub fn is_nitro_steam_scam(s: &str) -> bool {
     let hosts = hosts(s);
-    if hosts.is_empty() {
+    let unofficial = |h: &&String| !OFFICIAL.iter().any(|d| on_domain(h, d));
+    if !hosts.iter().any(|h| unofficial(&h)) {
         return false;
     }
-    let lower = s.to_lowercase();
-    let lure = ["nitro", "steam"].iter().any(|w| lower.contains(w));
-    let brand_host = hosts.iter().any(|h| {
-        ["discord", "steam", "nitro"].iter().any(|b| h.contains(b))
-            && !OFFICIAL.iter().any(|d| on_domain(h, d))
+    let brand_site = hosts.iter().filter(unofficial).any(|h| {
+        let label = site_label(h);
+        ["discord", "steam", "nitro"]
+            .iter()
+            .any(|b| label.contains(b))
     });
-    brand_host
-        || (lure
-            && hosts
-                .iter()
-                .any(|h| !OFFICIAL.iter().any(|d| on_domain(h, d))))
+    let lower = s.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let said = |list: &[&str]| words.iter().any(|w| list.contains(w));
+    brand_site
+        || said(&["nitro", "steam"])
+            && said(&["free", "gift", "gifts", "giveaway", "claim", "airdrop"])
+}
+
+const INVITE_PATHS: [&str; 7] = [
+    "discord.gg/",
+    "discord.com/invite/",
+    "discordapp.com/invite/",
+    "discord.me/",
+    "dsc.gg/",
+    "discord.io/",
+    "invite.gg/",
+];
+
+/// Full-width letters (`ｄｉｓｃｏｒｄ．ｇｇ`) as plain ones and hidden characters dropped, so an
+/// invite reads as Discord opens it. Letter case stays: an invite code is case-sensitive.
+fn fold(s: &str) -> String {
+    s.chars()
+        .filter(|c| !invisible(*c))
+        .map(|c| match c as u32 {
+            0xFF01..=0xFF5E => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+            0x3002 | 0xFF61 => '.',
+            _ => c,
+        })
+        .collect()
+}
+
+/// The one invite matcher: every invite link in the text, with its Discord invite code, or None
+/// for a link whose code Discord cannot name (a third-party invite site, a bare path).
+pub fn invites(text: &str) -> Vec<Option<String>> {
+    let folded = fold(text);
+    let lower = folded.to_ascii_lowercase();
+    let mut out = vec![];
+    for p in INVITE_PATHS {
+        let mut at = 0;
+        while let Some(i) = lower[at..].find(p).map(|i| at + i + p.len()) {
+            let code: String = folded[i..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .collect();
+            // Only Discord's own hosts carry a code Discord can look up.
+            let own = p.starts_with("discord.gg") || p.contains("/invite/");
+            out.push((own && !code.is_empty()).then_some(code));
+            at = i;
+        }
+    }
+    out
+}
+
+pub fn is_invite(text: &str) -> bool {
+    !invites(text).is_empty()
 }
 
 /// A Discord login QR code (`discord.com/ra/...`): whoever scans it hands their account over.
@@ -207,23 +313,42 @@ pub fn is_discord_login(s: &str) -> bool {
 }
 
 /// Number of blacklist hits. A `*` term is a wildcard matched per space-separated chunk; a plain term
-/// matches whole words only, so "ass" does not hit "class".
+/// matches whole words only, so "ass" does not hit "class". A term with a space is a phrase: it
+/// matches those words in a row ("free nitro"), as Discord's own keyword rule does.
 pub fn word_hits(s: &str, words: &[String]) -> usize {
     let lower = s.to_lowercase();
-    let tokens: Vec<&str> = lower
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|t| !t.is_empty())
+    let split = |t: &str| -> Vec<String> {
+        t.split(|c: char| !c.is_alphanumeric())
+            .filter(|t| !t.is_empty())
+            .map(String::from)
+            .collect()
+    };
+    let tokens = split(&lower);
+    // Each line on its own (one per form), its words between single spaces.
+    let lines: Vec<String> = lower
+        .lines()
+        .map(|l| format!(" {} ", split(l).join(" ")))
         .collect();
     words
         .iter()
         .filter(|w| {
             let w = w.to_lowercase();
-            if w.contains('*') {
-                lower
+            let phrase = w.trim_matches('*').contains(char::is_whitespace);
+            match (w.contains('*'), phrase) {
+                (true, false) => lower
                     .split_whitespace()
-                    .any(|t| crate::join::term_matches(&w, t))
-            } else {
-                tokens.contains(&w.as_str())
+                    .any(|t| crate::join::term_matches(&w, t)),
+                (true, true) => {
+                    let w = w.split_whitespace().collect::<Vec<_>>().join(" ");
+                    lines
+                        .iter()
+                        .any(|l| crate::join::term_matches(&w, l.trim()))
+                }
+                (false, false) => tokens.contains(&w),
+                (false, true) => {
+                    let p = format!(" {} ", split(&w).join(" "));
+                    lines.iter().any(|l| l.contains(&p))
+                }
             }
         })
         .count()
@@ -356,6 +481,50 @@ mod tests {
             "https://media.discordapp.net/attachments/1/2/cat.png"
         ));
         assert!(!is_nitro_steam_scam("free nitro https://discord.gift/abc"));
+        // Narrowed: a lure word alone, or a brand word in a subdomain, is no scam.
+        assert!(!is_nitro_steam_scam(
+            "I play on steam: https://youtube.com/x"
+        ));
+        assert!(!is_nitro_steam_scam("docs at https://discord.js.org/guide"));
+        assert!(is_nitro_steam_scam(
+            "claim your nitro https://gift.example/x"
+        ));
+        assert!(is_nitro_steam_scam("https://a.discord-nitro.co.uk/x"));
+    }
+
+    #[test]
+    fn hosts_read_as_a_browser_reads_them() {
+        assert_eq!(hosts("https://evil.com, click"), v(&["evil.com"]));
+        assert_eq!(hosts("https://evil.com!"), v(&["evil.com"]));
+        assert_eq!(hosts("https://ev%69l.com/x"), v(&["evil.com"]));
+        assert_eq!(hosts("https://\u{ff45}vil.com/x"), v(&["evil.com"]));
+        // A browser takes `\` as the path start: the host is the part before it.
+        assert_eq!(hosts("https://evil.com\\@good.com/x"), v(&["evil.com"]));
+        assert_eq!(hosts("https://WWW.Evil.COM./x"), v(&["evil.com"]));
+        assert_eq!(
+            shortener_urls("see https://bit.ly/abc."),
+            ["https://bit.ly/abc"]
+        );
+    }
+
+    #[test]
+    fn one_invite_matcher() {
+        let codes = |t: &str| invites(t);
+        assert_eq!(codes("join discord.gg/AbC-1"), [Some("AbC-1".to_string())]);
+        assert_eq!(
+            codes("https://discord.com/invite/xyz"),
+            [Some("xyz".to_string())]
+        );
+        assert_eq!(codes("d\u{200b}iscord.gg/abc"), [Some("abc".to_string())]);
+        assert_eq!(
+            codes(
+                "\u{ff44}\u{ff49}\u{ff53}\u{ff43}\u{ff4f}\u{ff52}\u{ff44}\u{ff0e}\u{ff47}\u{ff47}/abc"
+            ),
+            [Some("abc".to_string())]
+        );
+        assert_eq!(codes("https://dsc.gg/abc"), [None]);
+        assert_eq!(codes("discord.me/x and discord.gg/"), [None, None]);
+        assert!(!is_invite("discord.com/channels/1/2"));
     }
 
     #[test]
@@ -364,6 +533,16 @@ mod tests {
         assert_eq!(word_hits("what a class act", &w), 0);
         assert_eq!(word_hits("you ASS", &w), 1);
         assert_eq!(word_hits("so badddword here, x", &w), 2);
+    }
+
+    #[test]
+    fn phrases_match_words_in_a_row() {
+        let w = v(&["free nitro", "*steam gift*"]);
+        assert_eq!(word_hits("get FREE   nitro now", &w), 1);
+        assert_eq!(word_hits(&word_forms("f r e e nitro"), &w), 1);
+        assert_eq!(word_hits("a steam giftcard", &w), 1);
+        assert_eq!(word_hits("nitro is free", &w), 0);
+        assert_eq!(word_hits("freenitro", &w[..1]), 0);
     }
 
     #[test]

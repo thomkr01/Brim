@@ -409,18 +409,14 @@ impl Piece {
     }
 }
 
-/// The site hosts a post would show: its links, and any link in its text, plus where up to 3
-/// short links point.
-async fn hosts(app: &App, r: &Row, p: &Piece) -> Vec<String> {
+/// The site hosts a post would show: its links, and any link in its text, plus where its short
+/// links point (the full URLs of those too, for the invite check).
+async fn hosts(app: &App, r: &Row, p: &Piece) -> (Vec<String>, String) {
     let text = p.text(r);
+    let landed = app.sites.unroll(&text).await.urls.join("\n");
     let mut out = filters::hosts(&text);
-    let unroll = async {
-        for u in filters::shortener_urls(&text).into_iter().take(3) {
-            out.extend(app.sites.unshorten(u).await);
-        }
-    };
-    let _ = tokio::time::timeout(Duration::from_secs(12), unroll).await;
-    out
+    out.extend(filters::hosts(&landed));
+    (out, landed)
 }
 
 /// A webhook name Discord takes: the owner's, else the source's, else "Feed" (Discord refuses
@@ -497,7 +493,12 @@ async fn body(app: &App, r: &Row, p: &Piece) -> Value {
 /// The server's own automod rules that a post through the webhook would trip: invite links,
 /// blacklisted links and blacklisted words, with the channel whitelists of those filters. Checked
 /// before posting, since automod skips the posts Brim sent.
-async fn server_rules(app: &App, r: &Row, p: &Piece, found: &[String]) -> Option<&'static str> {
+async fn server_rules(
+    app: &App,
+    r: &Row,
+    p: &Piece,
+    (found, landed): (&[String], &str),
+) -> Option<&'static str> {
     let cfg = app.cfg(r.guild_id as u64).await.ok()?;
     let am = &cfg.automod;
     if !am.enabled {
@@ -515,11 +516,11 @@ async fn server_rules(app: &App, r: &Row, p: &Piece, found: &[String]) -> Option
     if f.invites.enabled
         && !wl.partner_channels.contains(&parent)
         && !listed(&wl.invites)
-        && crate::automod::is_invite(&text, found)
+        && filters::is_invite(&[text.as_str(), landed].join("\n"))
     {
         return Some("a Discord invite (the server's invite filter)");
     }
-    if f.links.enabled && filters::any_on_domains(&filters::hosts(&text), &f.blacklisted_domains) {
+    if f.links.enabled && filters::any_on_domains(found, &f.blacklisted_domains) {
         return Some("a blacklisted site (the server's link filter)");
     }
     if f.words.filter.enabled {
@@ -537,7 +538,7 @@ async fn server_rules(app: &App, r: &Row, p: &Piece, found: &[String]) -> Option
 /// Posts one item or event, after the link check. A blocked one is logged and counts as
 /// handled. `item`: the feed item's id, remembered when Discord refuses the message.
 async fn post(app: &App, r: &Row, p: &Piece, item: Option<&str>) -> Result<(), Fail> {
-    let found = hosts(app, r, p).await;
+    let (found, landed) = hosts(app, r, p).await;
     let why = if app.sites.phishing(&found) {
         Some("a link to a scam or malicious site")
     } else if app.sites.nsfw(&found) {
@@ -545,7 +546,7 @@ async fn post(app: &App, r: &Row, p: &Piece, item: Option<&str>) -> Result<(), F
     } else if filters::is_nitro_steam_scam(&p.text(r)) {
         Some("a scam link")
     } else {
-        server_rules(app, r, p, &found).await
+        server_rules(app, r, p, (&found, &landed)).await
     };
     if let Some(why) = why {
         let log = Log::new("Feed Post Blocked", ORANGE)

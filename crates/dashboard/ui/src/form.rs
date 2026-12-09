@@ -1034,7 +1034,9 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
             let secs = num(&strike, &h["strike_ms"]) / 1000.0;
             let u = best_unit(secs);
             let n = if w > 0.0 { (max * (1.0 - decay) / w).max(1.0) } else { f64::INFINITY };
-            format!("A member approximately needs to send {n:.2} {} before getting timed out for {} {}(s), the Auto Timeouts regular strike duration.", h["noun"].as_str().unwrap_or("messages"), secs / UNITS[u].1, UNITS[u].0)
+            let noun = h["noun"].as_str().unwrap_or("messages");
+            let lead = if h["instant"] == true { "Brim acts on each one at once. The heat also counts toward Auto Timeouts: a" } else { "A" };
+            format!("{lead} member approximately needs to send {n:.2} {noun} before getting timed out for {} {}(s), the Auto Timeouts regular strike duration.", secs / UNITS[u].1, UNITS[u].0)
         }));
     }
     if let Some((w, hour)) = path
@@ -1055,10 +1057,17 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
         }));
     }
     if path.starts_with("automod.filters.") && tail == "action" {
+        let when = if f["instant"] == true {
+            "each time this filter finds something. It does not wait for heat"
+        } else {
+            "once this filter triggers and the total heat accumulated for the member surpasses the total allowed heat"
+        };
         live.push(Signal::derive(move || {
             let a = get();
             let a = a.as_str().unwrap_or("");
-            format!("Trigger Action represents what Brim does once this filter triggers and the total heat accumulated for the member surpasses the total allowed heat. {} is {}.", if a.is_empty() { "Strike system" } else { a }, action_desc(a))
+            // The stored value is lower case ("timeout"); the sentence starts with its name.
+            let name = if a.is_empty() { "Strike system".to_string() } else { a[..1].to_uppercase() + &a[1..] };
+            format!("Trigger Action represents what Brim does {when}. {name} is {}.", action_desc(a))
         }));
     }
     if path == "joinraid.active_ms" {

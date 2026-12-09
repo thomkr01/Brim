@@ -1328,6 +1328,10 @@ pub fn place_bubble(e: &web_sys::Event) {
     else {
         return;
     };
+    // The slide of the card is off while it is read (it would show the place the slide starts from).
+    // It goes off before the old place is cleared: a tap sends mouseenter and focus at once, and the
+    // second call read the card in the middle of the slide that the first call started.
+    let _ = b.style().set_property("transition", "opacity var(--dur) var(--ease)");
     for c in ["below", "right", "left"] {
         let _ = t.class_list().remove_1(c);
     }
@@ -1349,8 +1353,6 @@ pub fn place_bubble(e: &web_sys::Event) {
     // Beside the icon (the card is wider there, so its text takes fewer lines): put the class on, read
     // where the card really stands and count the probe points over text. A side is kept when no text
     // is under the middle of the card (the first and last probe rows may touch a neighbour line); else the card goes above.
-    // The slide of the card is off while it is read (it would show the place the slide starts from).
-    let _ = b.style().set_property("transition", "opacity var(--dur) var(--ease)");
     let mut placed = false;
     for side in ["right", "left"] {
         let _ = t.class_list().add_1(side);

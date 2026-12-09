@@ -49,6 +49,8 @@ pub struct Job {
     msg: Box<Message>,
     urls: Vec<String>,
     at_ms: i64,
+    /// Queued by the catch-up sweep: a hit is deleted and logged, not punished.
+    swept: bool,
 }
 
 #[derive(Default)]
@@ -121,7 +123,8 @@ fn small(url: &str) -> String {
 }
 
 impl Scanner {
-    /// Queues the message's images (the caller checked the filter is on). Never waits.
+    /// Queues the message's images (the caller checked the filter is on). Never waits. `backlog`:
+    /// from the catch-up sweep.
     pub fn enqueue(&self, m: &Message, edit: bool, backlog: bool) {
         // Files are marked once their scan row is saved (in `scan`).
         let fresh = crate::automod::attachments(m)
@@ -148,6 +151,7 @@ impl Scanner {
             msg: Box::new(msg),
             urls,
             at_ms: crate::automod::now_ms(),
+            swept: backlog,
         };
         self.push(job, backlog);
         self.wake.notify_one();
@@ -308,10 +312,6 @@ async fn scan(app: &App, job: Job) -> Result<()> {
     if !cfg.automod.enabled || !f.nsfw_images.enabled {
         return Ok(());
     }
-    // Automod does not watch webhooks with Monitor Webhooks off: no scan, row or hit log either.
-    if m.webhook_id.is_some() && !cfg.automod.monitor_webhooks {
-        return Ok(());
-    }
     let (parent, _) = app.channel_scope(gid, m.channel_id).await?;
     if app.guild_info(gid).await?.nsfw.contains(&parent) {
         return Ok(());
@@ -398,7 +398,7 @@ async fn scan(app: &App, job: Job) -> Result<()> {
             });
         }
     }
-    act(app, gid, &msg, (id, &scores)).await
+    act(app, gid, &msg, (id, &scores), job.swept).await
 }
 
 /// Automod's action for a hit, then the hit log.
@@ -407,8 +407,9 @@ async fn act(
     gid: Id<GuildMarker>,
     msg: &Message,
     (id, scores): (i64, &[f32; 5]),
+    swept: bool,
 ) -> Result<()> {
-    let acted = crate::automod::on_nsfw_image(app, msg).await;
+    let acted = crate::automod::on_nsfw_image(app, msg, swept).await;
     // Unless the punishment landed, a failure frees the message: all its rows and files, so the next
     // pass (sweep, preview update, edit) scans it whole again. A failed case, log or lockdown after
     // a landed punishment (or a saved strike) must not punish twice.
@@ -746,7 +747,7 @@ mod tests {
                 record(&t.app.pool, ids, &[2; 32], &[0.0, 0.0, 1.0, 0.0, 0.0], 0.8)
                     .await
                     .unwrap();
-                act(&t.app, gid, &msg, (id.unwrap(), &porn)).await
+                act(&t.app, gid, &msg, (id.unwrap(), &porn), false).await
             }
         };
         // The filter's own timeout fails at the mock: nothing landed, both rows go.
@@ -827,27 +828,27 @@ mod tests {
         assert_eq!(s.take(0).unwrap().urls.len(), 1);
     }
 
-    /// With Monitor Webhooks off a webhook's image is not scanned, saved or logged.
+    /// With Monitor Webhooks off a webhook's image is still scanned: the instant filters always run
+    /// (owner decision Q28).
     #[tokio::test]
-    async fn unmonitored_webhooks_are_not_scanned() {
+    async fn unmonitored_webhooks_are_scanned() {
         let Some(t) = crate::test_support::T::new(94).await else {
             return;
         };
         let gid = t.g(0);
-        let job = |hook: bool| Job {
+        let job = Job {
             msg: Box::new(crate::automod::more_tests::msg(json!({
-                "guild_id": gid.to_string(), "webhook_id": if hook { json!("9") } else { json!(null) },
+                "guild_id": gid.to_string(), "webhook_id": "9",
             }))),
             urls: vec!["https://media.discordapp.net/a.png".into()],
             at_ms: 0,
+            swept: false,
         };
         let on = json!({"enabled": true, "monitor_webhooks": false, "filters": {"nsfw_images": {"enabled": true}}});
         t.server_config(0, t.owner(), json!({ "automod": on }))
             .await;
-        scan(&t.app, job(true)).await.unwrap();
-        assert!(t.mock.lock().unwrap().log.is_empty(), "nothing fetched");
-        // A member's post in the same server is looked at (the mock refuses the channel lookup).
-        let _ = scan(&t.app, job(false)).await;
+        // The mock refuses the channel lookup: it was looked at.
+        let _ = scan(&t.app, job).await;
         assert!(!t.mock.lock().unwrap().log.is_empty());
         t.cleanup().await;
     }
@@ -1040,6 +1041,7 @@ mod tests {
             msg: Box::new(m),
             urls: vec![String::new(); images],
             at_ms,
+            swept: false,
         }
     }
 

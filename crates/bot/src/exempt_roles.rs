@@ -244,11 +244,15 @@ pub async fn run(app: &App, gid: Id<GuildMarker>, payload: &Value) -> Result<()>
         let a = at.as_array_mut().expect("set above");
         a.extend(users.iter().map(|u| json!(u.to_string())));
     }
-    for t in tabs.keys() {
-        tab_mut(&mut doc, t)["roles"] = json!([]);
-    }
-    if !catch.is_empty() {
-        doc["catch"]["roles"] = json!([]);
+    // A member left out (a full Members list) keeps the role stored, so the Overview row stays and
+    // says who is not moved, instead of the exemption going quietly.
+    if p.not_moved.is_empty() {
+        for t in tabs.keys() {
+            tab_mut(&mut doc, t)["roles"] = json!([]);
+        }
+        if !catch.is_empty() {
+            doc["catch"]["roles"] = json!([]);
+        }
     }
     crate::settings::append(app, tx, gid, version, &mut doc, by).await?;
     app.forget_guild_levels(gid.get());

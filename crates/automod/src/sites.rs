@@ -5,9 +5,10 @@ use reqwest::{
 };
 use std::{
     borrow::Cow,
+    collections::HashMap,
     net::{IpAddr, SocketAddr},
-    sync::RwLock,
-    time::Duration,
+    sync::{Mutex, RwLock},
+    time::{Duration, Instant},
 };
 
 const PHISHING_URL: &str =
@@ -274,7 +275,27 @@ pub struct Sites {
     /// never a client that follows redirects.
     short: Option<reqwest::Client>,
     shrink: ShrinkGuard,
+    /// Short link -> (when read, final URL or None when the lookup failed), see [`Sites::unshorten`].
+    unrolled: Mutex<HashMap<String, (Instant, Option<String>)>>,
 }
+
+/// Short links unrolled for one text.
+#[derive(Debug, Default)]
+pub struct Unrolled {
+    /// Where each short link points, as a full URL (its invite code too).
+    pub urls: Vec<String>,
+    /// Short links that could not be read (failed, too slow, or past [`MAX_SHORT`]).
+    pub unread: usize,
+}
+
+/// Most short links one text gets unrolled; the rest count as unread.
+const MAX_SHORT: usize = 10;
+/// The longest one text waits for its short links, all read at once.
+const UNROLL_BUDGET: Duration = Duration::from_secs(12);
+/// How long an answer is kept, so a spam wave of one link is read once a minute. Short: the owner
+/// of a short link can point it at another site after it was read.
+const UNROLL_KEEP: Duration = Duration::from_secs(60);
+const UNROLL_CAP: usize = 10_000;
 
 /// Client for list downloads and fetches: public addresses only, at most 5 redirects.
 pub(crate) fn client() -> reqwest::Client {
@@ -310,12 +331,7 @@ fn short_client(b: reqwest::ClientBuilder) -> Option<reqwest::Client> {
 const MAX_HOPS: usize = 3;
 
 fn host_of(u: &reqwest::Url) -> Option<String> {
-    let host = u.host_str()?.to_lowercase();
-    Some(
-        host.trim_start_matches("www.")
-            .trim_end_matches('.')
-            .to_string(),
-    )
+    Some(crate::filters::norm_host(u.host_str()?))
 }
 
 impl Default for Sites {
@@ -326,6 +342,7 @@ impl Default for Sites {
             http: client(),
             short: short_client(reqwest::Client::builder()),
             shrink: Default::default(),
+            unrolled: Default::default(),
         }
     }
 }
@@ -395,11 +412,11 @@ impl Sites {
         )
     }
 
-    /// Host a shortener link points at: a HEAD to the shortener itself and its `Location` read.
+    /// The URL a shortener link points at: a HEAD to the shortener itself and its `Location` read.
     /// Only while that points at another known shortener is it asked too (up to [`MAX_HOPS`]); the
     /// final host is never contacted, so its server never sees the bot (its address, or a different
     /// answer to the bot than to members).
-    pub async fn unshorten(&self, url: &str) -> Option<String> {
+    async fn unshorten(&self, url: &str) -> Option<String> {
         let mut u = reqwest::Url::parse(url).ok()?;
         for _ in 0..MAX_HOPS {
             if !crate::filters::has_shortener(&[host_of(&u)?]) {
@@ -407,7 +424,53 @@ impl Sites {
             }
             u = self.location(&u).await?;
         }
-        host_of(&u)
+        // Still on a shortener after the last hop: the end of the chain was never read.
+        if crate::filters::has_shortener(&[host_of(&u)?]) {
+            return None;
+        }
+        Some(u.to_string())
+    }
+
+    /// [`Self::unshorten`] with a kept answer: the same link in the next message costs no request.
+    async fn unshorten_kept(&self, url: &str) -> Option<String> {
+        let kept = self
+            .unrolled
+            .lock()
+            .unwrap()
+            .get(url)
+            .and_then(|(at, to)| (at.elapsed() < UNROLL_KEEP).then(|| to.clone()));
+        if let Some(to) = kept {
+            return to;
+        }
+        let to = tokio::time::timeout(UNROLL_BUDGET, self.unshorten(url))
+            .await
+            .ok()
+            .flatten();
+        let mut m = self.unrolled.lock().unwrap();
+        if m.len() >= UNROLL_CAP {
+            m.retain(|_, (at, _)| at.elapsed() < UNROLL_KEEP);
+            // shortcut: still full after dropping old answers; reads are only asked again.
+            if m.len() >= UNROLL_CAP {
+                m.clear();
+            }
+        }
+        m.insert(url.to_string(), (Instant::now(), to.clone()));
+        to
+    }
+
+    /// Every short link in `text` unrolled, all at once and within [`UNROLL_BUDGET`].
+    pub async fn unroll(&self, text: &str) -> Unrolled {
+        let mut short = crate::filters::shortener_urls(text);
+        short.sort_unstable();
+        short.dedup();
+        let over = short.len().saturating_sub(MAX_SHORT);
+        short.truncate(MAX_SHORT);
+        let read =
+            futures_util::future::join_all(short.iter().map(|u| self.unshorten_kept(u))).await;
+        Unrolled {
+            unread: over + read.iter().filter(|r| r.is_none()).count(),
+            urls: read.into_iter().flatten().collect(),
+        }
     }
 
     async fn location(&self, u: &reqwest::Url) -> Option<reqwest::Url> {
@@ -462,8 +525,8 @@ mod tests {
         );
         // Not a shortener: no request, its own host.
         assert_eq!(
-            s.unshorten(&format!("{base}/x")).await.as_deref(),
-            Some("127.0.0.1")
+            s.unshorten(&format!("{base}/x")).await,
+            Some(format!("{base}/x"))
         );
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
         // No client: nothing is unrolled.
@@ -567,6 +630,7 @@ mod tests {
             http: reqwest::Client::builder().no_proxy().build().unwrap(),
             short: None,
             shrink: Default::default(),
+            unrolled: Default::default(),
         };
         let hit = |h: &str| s.phishing(&[h.to_string()]);
         s.refresh().await;
@@ -669,5 +733,75 @@ mod tests {
         ] {
             assert!(l.hits(&h(bad)), "{bad}");
         }
+    }
+
+    /// Short links are read all at once and kept: the same links in the next message cost no
+    /// request. A link that cannot be read counts as unread. Prints the times (speed numbers).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn short_links_are_read_at_once_and_kept() {
+        use std::io::{Read, Write};
+        const RTT: Duration = Duration::from_millis(150);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let h = hits.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let mut c = c.unwrap();
+                let h = h.clone();
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let n = c.read(&mut buf).unwrap_or(0);
+                    h.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    std::thread::sleep(RTT);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let ans = if req.contains("/dead") {
+                        "HTTP/1.1 404 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    } else {
+                        "HTTP/1.1 301 X\r\nLocation: https://example.com/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                    };
+                    let _ = c.write_all(ans.as_bytes());
+                });
+            }
+        });
+        let b = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("bit.ly", addr)
+            .resolve("t.ly", addr)
+            .resolve("v.gd", addr);
+        let s = Sites {
+            short: short_client(b),
+            ..Sites::default()
+        };
+        let p = addr.port();
+        let text = format!("a http://bit.ly:{p}/1 b http://t.ly:{p}/2 c http://v.gd:{p}/3");
+        let start = Instant::now();
+        let first = s.unroll(&text).await;
+        let first_ms = start.elapsed().as_millis();
+        assert_eq!(first.urls.len(), 3, "{first:?}");
+        assert_eq!(first.unread, 0);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 3);
+        let start = Instant::now();
+        let again = s.unroll(&text).await;
+        let again_us = start.elapsed().as_micros();
+        assert_eq!(again.urls.len(), 3);
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "kept: no request"
+        );
+        // All three at once: about one round trip, not three after each other.
+        assert!(first_ms < 3 * RTT.as_millis(), "{first_ms} ms");
+        eprintln!(
+            "unroll of 3 short links, {} ms each: first {first_ms} ms, again {again_us} us",
+            RTT.as_millis()
+        );
+        let dead = s.unroll(&format!("http://bit.ly:{p}/dead")).await;
+        assert_eq!(
+            (dead.urls.len(), dead.unread),
+            (0, 1),
+            "a link that does not lead on is unread"
+        );
     }
 }

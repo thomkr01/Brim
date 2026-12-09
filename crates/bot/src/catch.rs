@@ -95,9 +95,37 @@ pub async fn on_message(app: &App, m: &MessageCreate) -> Result<bool> {
     if c.users.contains(&uid) {
         return Ok(false);
     }
-    // Only Owner, Extra Owners and Trusted Admins: a hacked mod with a permit is caught too.
-    if app.is_immune(gid, uid).await? {
-        return Ok(false);
+    // Only Owner, Extra Owners and Trusted Admins: a hacked mod with a permit is caught too. Read
+    // from the message's own roles, so a spam wave costs no member read per message.
+    let roles: Option<Vec<i64>> = m
+        .member
+        .as_ref()
+        .filter(|_| uid == m.author.id)
+        .map(|mem| mem.roles.iter().map(|r| r.get() as i64).collect());
+    let roles = roles.as_deref().map(|r| (r, m.author.bot));
+    match app.cached_level(gid, uid, roles).await {
+        Ok(level) if level.immune() => return Ok(false),
+        Ok(_) => {}
+        Err(_) if c.action == CatchAction::Log => return Ok(false),
+        // Unread (for example Discord busy in a raid): the message goes, nobody is punished.
+        Err(e) => {
+            crate::http_err::best_effort(
+                app.http.delete_message(m.channel_id, m.id).await,
+                "delete caught message",
+            );
+            let why = format!("Deleted only: the member's level could not be read ({e})");
+            if let Err(e) = send_log(
+                app,
+                gid.get(),
+                LogKind::AutoMod,
+                failed_log(uid.get(), &why),
+            )
+            .await
+            {
+                tracing::warn!(?e, "golden channel failure log failed");
+            }
+            return Ok(true);
+        }
     }
     let owner = app.guild_info(gid).await?.owner;
     let (kind, soft) = match c.action {
@@ -372,7 +400,10 @@ mod tests {
         let m = brim_logging::botmsg::render("reply.catch.warning", None, &vars);
         assert_eq!(m["embeds"][0]["title"], NOTICE);
         assert_eq!(m["embeds"][0]["color"], RED);
-        assert_eq!(m["embeds"][0]["description"], "This channel is to catch bots which automatically spam each channel with scams before they are able to post to the rest of the server.\n\n**Sending a message in this channel will get you automatically banned.**");
+        assert_eq!(
+            m["embeds"][0]["description"],
+            "This channel is to catch bots which automatically spam each channel with scams before they are able to post to the rest of the server.\n\n**Sending a message in this channel will get you automatically banned.**"
+        );
         assert_eq!(punishment(CatchAction::Log), "be logged for the staff team");
     }
 }
