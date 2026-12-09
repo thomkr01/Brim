@@ -675,14 +675,16 @@ pub(crate) async fn grant_all(
 ) -> Result<()> {
     let g = gid.get() as i64;
     let walk = crate::scheduler::Walk::of(job);
-    let row: Option<(
+    type Started = (
         bool,
         Option<Vec<i64>>,
         Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
-    )> = sqlx::query_as("SELECT granted, roles, on_at FROM verify_started WHERE guild_id = $1")
-        .bind(g)
-        .fetch_optional(&app.pool)
-        .await?;
+    );
+    let row: Option<Started> =
+        sqlx::query_as("SELECT granted, roles, on_at FROM verify_started WHERE guild_id = $1")
+            .bind(g)
+            .fetch_optional(&app.pool)
+            .await?;
     let Some((granted, before, on_at)) = row else {
         return Ok(());
     };

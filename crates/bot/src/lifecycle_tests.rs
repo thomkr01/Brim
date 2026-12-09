@@ -618,14 +618,18 @@ async fn a_failed_staff_lookup_in_a_raid_retries_instead_of_punishing() {
     t.cleanup().await;
 }
 
-/// D60b in voice: a voice raid checks earlier flagged members for staff again, and a failed
-/// lookup retries later instead of punishing.
+/// D60b and D12 in voice: a voice raid checks earlier flagged members for staff again by the same
+/// rule as at their join (a permit by user id, no member read), and an account older than the Join
+/// Gate's minimum age is only disconnected (owner decision Q7).
 #[tokio::test]
 async fn a_voice_raid_rechecks_earlier_members_for_staff() {
     let Some(t) = T::new(172).await else { return };
     let cfg = json!({"joinraid": {"voice": {
-        "enabled": true, "count": 3, "span_ms": 60_000, "active_ms": 60_000, "action": "Ban"}}});
+        "enabled": true, "count": 4, "span_ms": 60_000, "active_ms": 60_000, "action": "Ban"}}});
     t.server_config(0, t.owner(), cfg).await;
+    // New accounts: an account older than the Join Gate's minimum age is only disconnected.
+    let fresh = ((crate::app::now_secs() as u64 * 1000 - 1_420_070_400_000) << 22) + 1;
+    let (n481, n482, n483) = (fresh + 481, fresh + 482, fresh + 483);
     let voice = |u: u64, member: bool| -> twilight_model::voice::VoiceState {
         let m = json!({"user": {"id": u.to_string(), "username": "v", "discriminator": "0", "avatar": null},
             "roles": [], "joined_at": "2026-01-01T00:00:00.000000+00:00", "deaf": false, "mute": false, "flags": 0});
@@ -636,7 +640,7 @@ async fn a_voice_raid_rechecks_earlier_members_for_staff() {
             "member": if member { m } else { Value::Null }}))
         .unwrap()
     };
-    for u in [481, 482] {
+    for u in [n481, n482, 484] {
         t.set(|m| {
             m.members.insert((t.g(0).get(), u), vec![]);
         });
@@ -644,37 +648,37 @@ async fn a_voice_raid_rechecks_earlier_members_for_staff() {
             .await
             .unwrap();
     }
-    // 481 is made staff; then Discord fails every member read, so neither can be checked now.
-    t.exec("INSERT INTO trusted_admins (guild_id, user_id) VALUES ($1, 481)")
-        .await;
-    t.set(|m| m.fail_member = true);
-    Box::pin(crate::voice_raid::on_voice(&t.app, &voice(483, true), None))
+    // The first is made staff; then Discord fails every member read, so neither can be checked now.
+    sqlx::query("INSERT INTO trusted_admins (guild_id, user_id) VALUES ($1, $2)")
+        .bind(t.g(0).get() as i64)
+        .bind(n481 as i64)
+        .execute(&t.app.pool)
         .await
         .unwrap();
-    assert_eq!((t.banned(0, 481), t.banned(0, 482)), (None, None));
-    assert!(t.banned(0, 483).is_some(), "the member who joined now");
-    // Neither could be checked, but both are out of voice already; only the punishment waits.
+    t.set(|m| m.fail_member = true);
+    Box::pin(crate::voice_raid::on_voice(
+        &t.app,
+        &voice(n483, true),
+        None,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(t.banned(0, n481), None, "staff was banned");
+    assert!(t.banned(0, n482).is_some(), "no member read is needed");
+    assert!(t.banned(0, n483).is_some(), "the member who joined now");
+    assert_eq!(
+        t.banned(0, 484),
+        None,
+        "an old account is only disconnected"
+    );
     let out = |u: u64| {
         t.calls(&format!(
             "PATCH /guilds/{}/members/{u} {{\"channel_id\":null}}",
             t.g(0)
         ))
     };
-    assert_eq!(
-        (out(481), out(482)),
-        (1, 1),
-        "a failed check still disconnects"
-    );
-    let retries = pending(&t, 0, "raid_punish").await;
-    assert_eq!(retries.len(), 2, "{retries:?}");
-    t.set(|m| m.fail_member = false);
-    for (payload, _) in retries {
-        Box::pin(super::dispatch(&t.app, &raid_job(&t, payload)))
-            .await
-            .unwrap();
-    }
-    assert_eq!(t.banned(0, 481), None, "staff was banned");
-    assert!(t.banned(0, 482).is_some());
+    assert_eq!((out(n481), out(n482), out(484)), (0, 1, 1));
+    assert!(pending(&t, 0, "raid_punish").await.is_empty());
     t.cleanup().await;
 }
 
@@ -1266,27 +1270,51 @@ async fn verification_turned_on_lets_existing_members_in_once_then_sweeps() {
         .execute(&t.app.pool)
         .await
         .unwrap();
+    // The save queues one grant job; the job gives the roles.
+    let grant = || async {
+        let queued = t.take(crate::verify::GRANT).await;
+        for _ in &queued {
+            let job = jobs::Job {
+                id: 0,
+                guild_id: g as i64,
+                kind: crate::verify::GRANT.into(),
+                payload: json!({}),
+                attempts: 0,
+            };
+            crate::verify::grant_all(&t.app, t.g(0), &job)
+                .await
+                .unwrap();
+        }
+        queued.len()
+    };
     crate::verify::on_saved(&t.app, t.g(0)).await.unwrap();
+    assert_eq!(grant().await, 1);
     let roles = |u: u64| t.mock.lock().unwrap().members[&(g, u)].clone();
     assert_eq!(roles(851), [503]);
     assert!(roles(853).is_empty(), "quarantined");
     assert!(roles(854).is_empty(), "a bot");
-    // Once: a later save gives nobody the role.
+    // Once: a later save with the same roles queues nothing.
     t.set(|m| {
         m.members.insert((g, 851), vec![]);
         m.members.insert((g, 855), vec![]);
     });
     crate::verify::on_saved(&t.app, t.g(0)).await.unwrap();
+    assert_eq!(grant().await, 0);
     assert!(roles(851).is_empty());
     // While a grant is still running, the sweep only looks again later.
-    t.exec("UPDATE verify_started SET granted = false, claimed_at = now() WHERE guild_id = $1")
+    t.exec("UPDATE verify_started SET granted = false WHERE guild_id = $1")
         .await;
     crate::verify::sweep(&t.app, t.g(0), &crate::scheduler::Walk::whole())
         .await
         .unwrap();
     assert!(t.take("verify_deadline").await.is_empty());
     assert_eq!(t.take("verify_sweep").await.len(), 1);
-    t.exec("UPDATE verify_started SET granted = true, claimed_at = NULL WHERE guild_id = $1")
+    assert_eq!(
+        t.take(crate::verify::GRANT).await.len(),
+        1,
+        "the grant is queued again"
+    );
+    t.exec("UPDATE verify_started SET granted = true WHERE guild_id = $1")
         .await;
     // Started already: the sweep gives 851 the time limit and a DM, once.
     crate::verify::sweep(&t.app, t.g(0), &crate::scheduler::Walk::whole())

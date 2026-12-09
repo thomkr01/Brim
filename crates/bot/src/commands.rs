@@ -416,7 +416,7 @@ pub async fn apply_dm(
         // The warn is saved: a failed auto action is told, not returned as a failed warn (the
         // moderator would warn again and the points would double).
         // Brim's own warns (Auto Mod) act as Brim; staff warns as the staff member.
-        let by = Some((actor_id, actor)).filter(|_| actor_id.get() != app.me.get());
+        let by = (actor_id != app.me).then_some((actor_id, actor));
         match apply_warn_actions(app, &cfg.misc, gid, target, points, by).await {
             Ok(Some((extra, _))) => text += format!("\n{extra}").as_str(),
             Ok(None) => {}
