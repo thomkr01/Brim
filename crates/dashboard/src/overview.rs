@@ -93,7 +93,7 @@ fn fix(label: &'static str, setting: &'static str, channel: Option<u64>) -> Opti
 }
 
 /// "a, b and c".
-fn and_list(items: &[String]) -> String {
+pub(crate) fn and_list(items: &[String]) -> String {
     match items {
         [] => String::new(),
         [one] => one.clone(),
@@ -149,7 +149,8 @@ fn picks(config: &Value) -> Vec<Pick> {
             if HARMLESS.iter().any(|h| path.ends_with(h)) {
                 continue;
             }
-            if !out.iter().any(|x| x.0 == k && x.1 == title && x.3 == id) {
+            // One line per thing a section points at, also when two fields hold it (D5).
+            if !out.iter().any(|x| x.0 == k && x.3 == id) {
                 out.push((
                     k,
                     title,
@@ -667,9 +668,12 @@ async fn noted(st: &AppState, guild: i64, config: &Value) -> Result<Vec<Value>, 
     let mut out = vec![];
     // Messages, giveaways and forms are parts of Messages: while it is off, they do not run.
     let messages = config["modules"]["messages"] != false;
-    let (stopped, triggers): (i64, i64) = sqlx::query_as(
+    // Each card on the Messages page says why; the row counts the same rows (W10): a schedule
+    // stopped or still failing, any trigger with a problem (paused or not).
+    let (stopped, failing, triggers): (i64, i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE kind = 'schedule' AND NOT enabled),
-                count(*) FILTER (WHERE kind = 'trigger' AND enabled)
+                count(*) FILTER (WHERE kind = 'schedule' AND enabled),
+                count(*) FILTER (WHERE kind = 'trigger')
          FROM message_rules WHERE guild_id = $1 AND issue IS NOT NULL",
     )
     .bind(guild)
@@ -681,15 +685,27 @@ async fn noted(st: &AppState, guild: i64, config: &Value) -> Result<Vec<Value>, 
     .bind(guild)
     .fetch_one(db)
     .await?;
+    let n = |n: i64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let mut msg = vec![];
     if stopped > 0 {
-        msg.push(format!("{stopped} schedule(s) stopped"));
+        msg.push(n(stopped, "schedule stopped", "schedules stopped"));
+    }
+    if failing > 0 {
+        msg.push(n(failing, "schedule fails", "schedules fail"));
     }
     if triggers > 0 {
-        msg.push(format!("{triggers} trigger(s) lost a channel"));
+        msg.push(n(
+            triggers,
+            "trigger has a problem",
+            "triggers have a problem",
+        ));
     }
     if sticky > 0 {
-        msg.push(format!("{sticky} sticky message(s) have a problem"));
+        msg.push(n(
+            sticky,
+            "sticky message has a problem",
+            "sticky messages have a problem",
+        ));
     }
     if messages && !msg.is_empty() {
         out.push(row(
@@ -715,12 +731,18 @@ async fn noted(st: &AppState, guild: i64, config: &Value) -> Result<Vec<Value>, 
     if messages && running + plans > 0 {
         let mut g = vec![];
         if running > 0 {
-            g.push(format!(
-                "{running} running giveaway(s) lost their message or channel"
-            ));
+            g.push(if running == 1 {
+                "1 running giveaway lost its message or channel".to_string()
+            } else {
+                format!("{running} running giveaways lost their message or channel")
+            });
         }
         if plans > 0 {
-            g.push(format!("{plans} giveaway plan(s) stopped"));
+            g.push(if plans == 1 {
+                "1 giveaway plan stopped".to_string()
+            } else {
+                format!("{plans} giveaway plans stopped")
+            });
         }
         out.push(row(
             "giveaways_noted".into(),

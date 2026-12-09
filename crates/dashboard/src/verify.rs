@@ -16,7 +16,7 @@ pub fn routes() -> Router<AppState> {
     Router::new().route("/verify/{guild}", get(page).post(submit))
 }
 
-fn keys() -> Option<(String, String)> {
+pub(crate) fn keys() -> Option<(String, String)> {
     let k = |n| std::env::var(n).ok().filter(|v| !v.is_empty());
     Some((k("TURNSTILE_SITE_KEY")?, k("TURNSTILE_SECRET_KEY")?))
 }

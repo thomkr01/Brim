@@ -519,8 +519,9 @@ pub(crate) fn overview_check(
     locked: bool,
     voice: &[u64],
 ) -> Vec<Value> {
-    let prefs: LockdownPrefs = serde_json::from_value(c["lockdown"].clone()).unwrap_or_default();
-    if locked || !prefs.kind().covers().0 {
+    // The page's own rule (W10): the check runs whatever the lock covers; only a lock that is on
+    // now hides it, because its denies are the lock itself.
+    if locked {
         return vec![];
     }
     let info: Vec<RoleInfo> = l

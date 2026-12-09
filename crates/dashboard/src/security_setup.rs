@@ -142,8 +142,9 @@ fn stricter(key: &str, now: &Value, wanted: &Value) -> bool {
 pub(crate) fn changes_kept(config: &Value, kept: &[(String, String)]) -> Vec<Change> {
     wanted()
         .iter()
-        // Backups and Remove dangerous roles have their own rows: the second one lists who loses roles first.
-        .filter(|(k, _)| !matches!(k.as_str(), "backups.enabled" | "misc.enforce_permits"))
+        // These switches have their own rows, so the score counts them once (D5). Remove dangerous
+        // roles lists who loses roles first.
+        .filter(|(k, _)| !OWN_ROWS.contains(&k.as_str()))
         .filter_map(|(k, w)| {
             let now = current(config, k);
             let line = format!("{}{k}", crate::rowmodel::PROFILE_LINE);
@@ -157,6 +158,18 @@ pub(crate) fn changes_kept(config: &Value, kept: &[(String, String)]) -> Vec<Cha
         .collect()
 }
 
+/// Profile keys with their own Overview row (`module_*`, `suspicion_off`, `backups_off`,
+/// `enforce_permits`): the profile row leaves them out.
+const OWN_ROWS: &[&str] = &[
+    "backups.enabled",
+    "misc.enforce_permits",
+    "antinuke.enabled",
+    "joingate.enabled",
+    "joinraid.enabled",
+    "verification.enabled",
+    "automod.filters.suspicion.enabled",
+];
+
 /// The level the Fix of the profile row needs: the highest write bar of the sections it changes.
 pub(crate) fn need(list: &[Change]) -> Level {
     list.iter()
@@ -168,15 +181,20 @@ fn section_of(key: &str) -> &str {
     key.split('.').next().unwrap_or_default()
 }
 
+/// "1 day", "3 days".
+fn count(n: i64, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
 /// A number of seconds as short text.
 fn span(secs: f64) -> String {
     let s = secs.round() as i64;
     match s {
         0 => "0 seconds".into(),
-        s if s % 86_400 == 0 => format!("{} day(s)", s / 86_400),
-        s if s % 3_600 == 0 => format!("{} hour(s)", s / 3_600),
-        s if s % 60 == 0 => format!("{} minute(s)", s / 60),
-        s => format!("{s} second(s)"),
+        s if s % 86_400 == 0 => count(s / 86_400, "day"),
+        s if s % 3_600 == 0 => count(s / 3_600, "hour"),
+        s if s % 60 == 0 => count(s / 60, "minute"),
+        s => count(s, "second"),
     }
 }
 
@@ -191,7 +209,7 @@ fn show(key: &str, v: &Value) -> String {
         },
         Value::String(s) if s.is_empty() => "strike system".into(),
         Value::String(s) => s.clone(),
-        Value::Array(a) => format!("{} step(s)", a.len()),
+        Value::Array(a) => count(a.len() as i64, "step"),
         Value::Object(_) => "set".into(),
     }
 }
@@ -388,7 +406,7 @@ mod tests {
         c["joinraid"].as_object_mut().unwrap().remove("count");
         let l = lines(&changes(&c));
         assert_eq!(l.len(), 1, "{l:?}");
-        assert!(l[0].contains("2 minute(s) to 5 minute(s)"), "{}", l[0]);
+        assert!(l[0].contains("2 minutes to 5 minutes"), "{}", l[0]);
         // A value saved in the older unit counts as saved: 7 days is not the 5 days wanted.
         let mut old = json!({"joingate": {"min_age_days": 7}});
         assert_eq!(

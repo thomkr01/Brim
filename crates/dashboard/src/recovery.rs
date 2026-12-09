@@ -62,6 +62,12 @@ async fn announce(st: &AppState, s: &Sess, guild: i64, what: &str) -> Result<(),
 /// The newest backup is anti-nuke's restore source, so taking one has the delete bar minus 2FA (owner decision 11-16).
 async fn create(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     require(&st, &s, guild, Level::Owner, false).await?;
+    take(&st, &s, guild).await?;
+    Ok(Json(json!({"queued": true})))
+}
+
+/// Queues a backup now: the Backups page and the Overview Fix "Take one". The caller checks the level.
+pub(crate) async fn take(st: &AppState, s: &Sess, guild: i64) -> Result<(), ApiError> {
     if busy(&st.db, guild).await? {
         return Err(ApiError::BadRequest(
             "The server is locked or in panic mode, so a backup now would save that state. End it first."
@@ -80,9 +86,9 @@ async fn create(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> 
             "Backups are turned off. Turn on Backups status under Settings first.".into(),
         ));
     }
-    queue(&st, guild, "backup_create", json!({"by": s.user_id})).await?;
-    announce(&st, &s, guild, "took a backup").await?;
-    Ok(Json(json!({"queued": true})))
+    queue(st, guild, "backup_create", json!({"by": s.user_id})).await?;
+    announce(st, s, guild, "took a backup").await?;
+    Ok(())
 }
 
 async fn owned_image(st: &AppState, guild: i64, id: i64) -> Result<Image, ApiError> {

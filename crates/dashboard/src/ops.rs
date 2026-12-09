@@ -306,7 +306,7 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
         &l.setup,
     );
     rows.extend(crate::channels::overview_check(&st, guild, &config, &l).await?);
-    rows.extend(crate::staff_role::overview_check(&st, guild, &l.image.roles).await?);
+    rows.extend(crate::staff_role::overview_check(&st, guild, &l.image.roles, l.bot_pos).await?);
     rows.extend(crate::staff_role::given_check(&st, guild, &config).await?);
     rows.extend(
         crate::exempt_roles::overview_check(&st, guild, &config, &l.image.roles, level).await?,
@@ -435,7 +435,8 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
         brim_core::push::live::no_backup_now(&st.db, guild).await?,
         &crate::lockdown::temp_voice(&st, guild).await?,
     );
-    let more = crate::overview::rows(&st, guild, &config, &l).await?;
+    let mut more = crate::overview::rows(&st, guild, &config, &l).await?;
+    more.extend(crate::overview_on::rows(&st, guild, &config, &l).await?);
     let kept = crate::rowmodel::kept(&st, guild).await?;
     if let Some(r) = rows.as_array_mut() {
         r.extend(rr);
@@ -1837,6 +1838,52 @@ async fn setup_fix(
             let version = save_fix(st, s, guild, cur, &config, "turned on backups").await?;
             done(json!({"ok": true, "version": version}))
         }
+        crate::overview_on::RESTORE_ON => {
+            if level < crate::access::write_bar("backups").0 {
+                return Err(ApiError::Forbidden("you cannot change the backups"));
+            }
+            let off = crate::overview_on::restore_off(&config);
+            for k in [
+                "restore",
+                "restore_roles",
+                "restore_channels",
+                "delete_roles",
+                "delete_channels",
+                "delete_webhooks",
+            ] {
+                config["backups"][k] = json!(true);
+            }
+            crate::api::validate("backups", &config["backups"], &c["backups"])?;
+            let what = format!(
+                "turned on {}",
+                crate::overview::and_list(&off.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+            );
+            let version = save_fix(st, s, guild, cur, &config, &what).await?;
+            done(json!({"ok": true, "version": version}))
+        }
+        crate::overview_on::BACKUP_NOW => {
+            if level < Level::Owner {
+                return Err(ApiError::Forbidden("only owners can take a backup"));
+            }
+            crate::recovery::take(st, s, guild).await?;
+            done(json!({"ok": true}))
+        }
+        crate::overview_on::PERMITS_MOVE => {
+            let mut tx = st.db.begin().await?;
+            let now = chrono::Utc::now().timestamp();
+            brim_core::jobs::enqueue_once(&mut *tx, guild, "permit_sync", now).await?;
+            tx.commit().await?;
+            crate::api::log_by(
+                st,
+                s,
+                guild,
+                &config,
+                None,
+                "asked Brim to move the permits from roles to members from the security score",
+            )
+            .await;
+            done(json!({"ok": true}))
+        }
         crate::security_setup::FIX => {
             let kept = crate::rowmodel::kept(st, guild).await?;
             let keys = crate::security_setup::apply(&mut config, level, shown, &kept)?;
@@ -3034,7 +3081,7 @@ mod tests {
                 l["text"]
                     .as_str()
                     .unwrap()
-                    .contains("2 minute(s) to 5 minute(s)")
+                    .contains("2 minutes to 5 minutes")
             })
             .unwrap_or_else(|| panic!("{lines:?}"));
         // Kept: the line goes and counts as fine; Show again brings it back.
@@ -3090,7 +3137,8 @@ mod tests {
         let (_, c) = crate::store::current(&st.db, g).await.unwrap();
         assert_eq!(c["verification"]["time_limit_ms"], 300_000);
         assert_eq!(c["backups"]["enabled"], true);
-        assert_eq!(c["antinuke"]["enabled"], true);
+        // Anti-nuke has its own row, so the recommended setup leaves it to that row (D5).
+        assert_eq!(c["antinuke"]["enabled"], Value::Null);
         assert_eq!(c["automod"]["filters"]["bad_sites"]["action"], "timeout");
         assert_eq!(c["misc"]["warn_actions"].as_array().unwrap().len(), 2);
         let v = score(State(st.clone()), s.clone(), Path(g))
@@ -3098,6 +3146,10 @@ mod tests {
             .unwrap()
             .0;
         assert!(rows(&v, "security_profile").is_none() && rows(&v, "backups_off").is_none());
+        assert_eq!(
+            rows(&v, "module_anti-nuke").unwrap()["fix"]["setting"],
+            "enable_antinuke"
+        );
         // Pressed again with nothing left to change: no new version.
         let f = fix(
             State(st.clone()),

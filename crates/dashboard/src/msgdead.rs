@@ -58,11 +58,29 @@ pub(crate) async fn dead(
         .await
 }
 
+/// Whether the Overview counts the button as dead. An ended giveaway is not (owner decision
+/// 2026-12-09, question 44): its button gets greyed and a press gets a private answer, but
+/// nothing is wrong with the message. A deleted giveaway still counts.
+async fn counts(db: &PgPool, guild: i64, action: &str, config: &Value) -> sqlx::Result<bool> {
+    match action.strip_prefix("giveaway:").map(str::parse::<i64>) {
+        Some(Ok(id)) => {
+            sqlx::query_scalar(
+                "select not exists(select 1 from giveaways where id = $1 and guild_id = $2)",
+            )
+            .bind(id)
+            .bind(guild)
+            .fetch_one(db)
+            .await
+        }
+        _ => dead(db, guild, action, config).await,
+    }
+}
+
 /// What the dead target is, for a sentence.
 fn what(action: &str) -> &'static str {
     match action.split_once(':').map_or("", |k| k.0) {
         "form" => "a form",
-        "giveaway" => "a giveaway that is not running",
+        "giveaway" => "a deleted giveaway",
         "giveaway_plan" => "a repeating giveaway",
         _ => "a ticket type",
     }
@@ -89,7 +107,7 @@ pub(crate) async fn overview_check(
         let gone = match known.get(&action) {
             Some(g) => *g,
             None => {
-                let g = dead(&st.db, guild, &action, config).await?;
+                let g = counts(&st.db, guild, &action, config).await?;
                 known.insert(action.clone(), g);
                 g
             }

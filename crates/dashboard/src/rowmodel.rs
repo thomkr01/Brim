@@ -41,6 +41,7 @@ fn kind(setting: &str, id: &str) -> Kind {
         return Choice;
     }
     match setting {
+        crate::overview_on::RESTORE_ON => Choice,
         STAFF_HOIST | BOT_HOIST | TICKET_LOG_PLACE | GOLDEN_NAME | CATCH_FILES
         | STANDARD_ACCESS | STAFF_ACCESS | AUTOMOD_WHITELIST | "notifications" => Choice,
         // Who loses access, roles or immunity is counted or listed first; the recommended setup
@@ -60,7 +61,9 @@ pub(crate) fn need(setting: Option<&str>, role_id: Option<&str>) -> Level {
     let section = |s: &str| crate::access::write_bar(s).0.max(Level::Admin);
     match setting.unwrap_or_default() {
         "enforce_permits" => section("misc"),
-        crate::security_setup::BACKUPS_FIX => section("backups"),
+        crate::security_setup::BACKUPS_FIX | crate::overview_on::RESTORE_ON => section("backups"),
+        // The Backups page's own bar for a backup now.
+        crate::overview_on::BACKUP_NOW => Level::Owner,
         // `security_setup::apply` checks the bar of each section it changes; the row sends that.
         crate::staff_role::FIX => Level::Owner,
         s if s.starts_with("enable_") => brim_antinuke::security::MODULES
@@ -131,6 +134,26 @@ fn words(r: &Value) -> (String, String, String) {
         (TICKET_LOG_PLACE, _) => w(
             "Move the ticket log into the Logs category",
             "The ticket log is with the other logs now.",
+        ),
+        (CATCH_CHANNEL, "catch_unset") => w(
+            "Make a golden channel where Auto Setup puts it",
+            "Brim made the golden channel.",
+        ),
+        (crate::overview::GONE_AGAIN, "appeals_no_channel") => w(
+            "Make a private #appeals channel",
+            "Brim made the #appeals channel.",
+        ),
+        (crate::overview_on::RESTORE_ON, _) => w(
+            "Turn on every part of Restore after a nuke",
+            "Brim undoes all of an attack now.",
+        ),
+        (crate::overview_on::BACKUP_NOW, _) => w(
+            "Take a backup now",
+            "Brim takes a backup now. The Backups page shows it when it is done.",
+        ),
+        (crate::overview_on::PERMITS_MOVE, _) => w(
+            "Move the permits from roles to members",
+            "Brim moves the permits now. The result goes to the security log.",
         ),
         (CATCH_CHANNEL, _) => w(
             "Make a new golden channel where Auto Setup puts it",
@@ -416,6 +439,7 @@ fn may_keep(id: &str) -> bool {
         || matches!(
             id,
             "staff_hoist"
+                | "restore_off"
                 | "bot_hoist"
                 | "ticket_log_place"
                 | "catch_files"

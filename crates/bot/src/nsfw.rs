@@ -317,6 +317,14 @@ async fn scan(app: &App, job: Job) -> Result<()> {
         return Ok(());
     }
     let Some(model) = app.nsfw.model() else {
+        // Once per run: the Overview of each server with the filter on says so (W3).
+        static NOTED: std::sync::Once = std::sync::Once::new();
+        let mut first = false;
+        NOTED.call_once(|| first = true);
+        if first {
+            brim_core::bot_noted::set(&app.pool, brim_core::bot_noted::NSFW_MODEL, Some(""))
+                .await?;
+        }
         return Ok(());
     };
     let (lo, hi) = NSFW_THRESHOLD;

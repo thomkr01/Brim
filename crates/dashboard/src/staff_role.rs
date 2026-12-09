@@ -426,12 +426,22 @@ pub(crate) async fn overview_check(
     st: &AppState,
     guild: i64,
     roles: &[brim_antinuke::RoleImg],
+    bot_pos: i64,
 ) -> Result<Option<brim_antinuke::security::Check>, ApiError> {
     let Some((role, _)) = permits::staff_role(&st.db, guild).await? else {
         return Ok(None);
     };
-    if roles.iter().any(|r| r.id == role as u64) {
-        return Ok(None);
+    if let Some(r) = roles.iter().find(|r| r.id == role as u64) {
+        // Brim cannot give or take a role above it or one Discord manages (W4).
+        let why = brim_core::roles::unfit(guild as u64, r.id, r.managed, r.position, bot_pos);
+        return Ok(why.map(|why| brim_antinuke::security::Check {
+            id: "staff_role_unfit".into(),
+            severity: brim_antinuke::security::Severity::Warn,
+            title: "Brim cannot give the Staff role",
+            detail: format!("The Staff role {}: {why}. New staff do not get it, and staff who leave keep it. Move it below Brim's role in Server Settings > Roles, or pick another one on the Permits page.", r.name),
+            fix: None,
+            steps: vec![],
+        }));
     }
     Ok(Some(brim_antinuke::security::Check {
         id: "staff_role_gone".into(),

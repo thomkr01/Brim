@@ -255,8 +255,8 @@ const HEAT_FOR: &[(&str, &str, &str)] = &[
     ("inactive_channel", "inactive_channel", "messages"),
     ("invites", "invite", "invites"),
     ("scam_links", "malicious", "scam links"),
-    ("nsfw_links", "nsfw", "NSFW links"),
-    ("nsfw_images", "nsfw", "NSFW images"),
+    // One weight for both NSFW filters: one field, on the links card (D5).
+    ("nsfw_links", "nsfw", "NSFW links and images"),
     ("words.filter", "per_blacklisted_word", "blacklisted words"),
     ("links", "blacklisted_link", "blacklisted links"),
 ];

@@ -2113,6 +2113,14 @@ pub(crate) async fn remake_gone(
             names.push(name);
         }
     }
+    // Appeals on with no channel set: the same Fix makes one (W5).
+    let a = &config["appeals"];
+    if a["enabled"] == true
+        && (a["channel"].is_null() || a["channel"] == "")
+        && !names.contains(&"appeals")
+    {
+        names.push("appeals");
+    }
     if let Some(ev) = config["logging"]["events"].as_object_mut() {
         for v in ev.values_mut().filter(|v| gone(v)) {
             *v = Value::Null;

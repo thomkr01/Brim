@@ -1188,7 +1188,20 @@ pub const CATCH_CHANNEL: &str = "catch_channel";
 /// The golden channel is on but was deleted in Discord (test server, 2026-11-18): nobody is
 /// caught there, and each save tried to post its warning into the missing channel.
 pub fn catch_gone_check(channels: &[ChannelImg], catch: Option<u64>, on: bool) -> Option<Check> {
-    let id = catch.filter(|_| on)?;
+    if !on {
+        return None;
+    }
+    // On with no channel set: nobody is caught either (W5).
+    let Some(id) = catch else {
+        return Some(Check {
+            id: "catch_unset".into(),
+            severity: Severity::Warn,
+            title: "The golden channel is not set",
+            detail: "The golden channel is on, but no channel is set, so nobody is caught. The fix makes #golden-channel where Auto Setup puts it.".into(),
+            fix: act("Make one", CATCH_CHANNEL),
+            steps: vec![],
+        });
+    };
     (!channels.iter().any(|c| c.id == id)).then(|| Check {
         id: "catch_gone".into(),
         severity: Severity::Warn,
@@ -1827,7 +1840,11 @@ mod tests {
     fn a_deleted_catch_channel_gets_a_row_only_while_catch_is_on() {
         let chans = [chan(70, 0, None, vec![])];
         assert!(catch_gone_check(&chans, Some(70), true).is_none());
-        assert!(catch_gone_check(&chans, None, true).is_none());
+        assert_eq!(
+            catch_gone_check(&chans, None, true).unwrap().id,
+            "catch_unset"
+        );
+        assert!(catch_gone_check(&chans, None, false).is_none());
         assert!(catch_gone_check(&chans, Some(71), false).is_none());
         let row = catch_gone_check(&chans, Some(71), true).unwrap();
         assert_eq!(row.fix.unwrap().setting, Some(CATCH_CHANNEL));

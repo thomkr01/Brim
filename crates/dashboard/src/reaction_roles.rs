@@ -440,7 +440,9 @@ pub(crate) async fn overview_rows(
     // A role a menu offers that must not be: one row each, with the Fix that takes it off.
     let mut seen: Vec<i64> = offered.iter().copied().collect();
     seen.sort_unstable();
-    if !l.image.roles.is_empty() {
+    // The menus run only while Reaction roles is on (W10): their rows follow the same switch.
+    let running = crate::overview::on(config, "reaction_roles");
+    if running && !l.image.roles.is_empty() {
         for r in seen {
             let Some(reason) = know.reason(r as u64, For::Menu) else {
                 continue;
@@ -463,7 +465,7 @@ pub(crate) async fn overview_rows(
         let channel_gone = !l.image.channels.is_empty()
             && p.channel_id
                 .is_some_and(|c| !l.image.channels.iter().any(|x| x.id as i64 == c));
-        if p.gone || channel_gone {
+        if running && (p.gone || channel_gone) {
             out.push(row(
                 format!("rr_gone_{}", p.id),
                 Severity::Warn,

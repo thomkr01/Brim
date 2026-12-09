@@ -388,6 +388,21 @@ impl Sites {
         all
     }
 
+    /// The lists that are on but hold no entries, so their filter does nothing: `bad_sites`
+    /// (the phishing list), `nsfw_links`.
+    pub fn empty(&self) -> Vec<&'static str> {
+        [
+            ("PHISHING_LIST_URL", "bad_sites", &self.phishing),
+            ("NSFW_LIST_URL", "nsfw_links", &self.nsfw),
+        ]
+        .into_iter()
+        .filter(|(var, _, slot)| {
+            std::env::var(var).map_or(true, |u| !u.is_empty()) && slot.read().unwrap().0.is_empty()
+        })
+        .map(|(_, name, _)| name)
+        .collect()
+    }
+
     /// Downloads an attachment for the QR check; `None` past `max` bytes or on any error.
     pub async fn fetch(&self, url: &str, max: usize) -> Option<Vec<u8>> {
         let r = self

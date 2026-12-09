@@ -223,6 +223,12 @@ async fn main() -> Result<()> {
     });
     metrics::load_seen(&app.pool).await;
     appeals::load_accepted(&app.pool).await;
+    // A new run loads the image model again on first use: an old note is no longer true.
+    if let Err(e) =
+        brim_core::bot_noted::set(&app.pool, brim_core::bot_noted::NSFW_MODEL, None).await
+    {
+        tracing::warn!(?e, "clearing the image model note failed");
+    }
     channel_push::end_lost(&app).await;
     tokio::spawn(metrics::keep_seen(app.pool.clone()));
     metrics::STARTED.store(app::now_secs() as u64, std::sync::atomic::Ordering::Relaxed);
@@ -235,6 +241,15 @@ async fn main() -> Result<()> {
             let mut failures = 0;
             loop {
                 let loaded = app.sites.refresh().await;
+                // The Overview of each server with the filter on says so (W3).
+                let empty = app.sites.empty().join(",");
+                let noted = (!empty.is_empty()).then_some(empty.as_str());
+                if let Err(e) =
+                    brim_core::bot_noted::set(&app.pool, brim_core::bot_noted::SITE_LISTS, noted)
+                        .await
+                {
+                    tracing::warn!(?e, "noting the site lists failed");
+                }
                 let wait = brim_automod::sites::next_refresh(loaded, &mut failures);
                 tokio::time::sleep(wait).await;
             }

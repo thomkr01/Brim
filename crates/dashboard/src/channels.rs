@@ -279,18 +279,25 @@ pub(crate) async fn overview_check(
     l: &ops::Live,
 ) -> Result<Option<security::Check>, ApiError> {
     let (draft, _) = load(st, guild).await?;
-    if draft.items.is_empty() {
+    if draft.items.is_empty()
+        && draft.roles.is_empty()
+        && draft.role_order.is_none()
+        && draft.server.is_none()
+    {
         return Ok(None);
     }
-    // The score's own read: Discord is not asked twice.
+    // The score's own read: Discord is not asked twice. Push's own checks, with the role and
+    // server edits too (W10).
     let w = world_of(st, guild, config.clone(), l).await?;
-    let tree = desired(&w.channels, &draft, &w.ctx);
-    let n = draft_issues(&w.channels, &tree, &w.ctx, &w.config).len();
-    Ok((n > 0).then(|| security::Check {
+    let why = match brim_core::push::run::check(&st.db, &w, l, draft, true, section_title).await? {
+        Ok(_) => return Ok(None),
+        Err(r) => r.text(),
+    };
+    Ok(Some(security::Check {
         id: "channel_setup_draft".into(),
         severity: security::Severity::Warn,
         title: "Channel Setup draft is not safe",
-        detail: format!("{n} problem(s) in the unpushed Channel Setup draft, so Push refuses it."),
+        detail: format!("Push refuses the unpushed Channel Setup draft: {why}."),
         fix: None,
         steps: security::steps("channel_setup_draft"),
     }))
