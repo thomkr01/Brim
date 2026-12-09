@@ -274,13 +274,23 @@ pub(crate) async fn check_channel(st: &AppState, guild: i64, channel: i64) -> Re
     let ch = embeds::discord(st, Method::GET, &format!("/channels/{channel}"), None)
         .await?
         .unwrap_or_default();
+    check_channel_in(st, guild, channel, &ch).await
+}
+
+/// [`check_channel`] on the channel object already read.
+pub(crate) async fn check_channel_in(
+    st: &AppState,
+    guild: i64,
+    channel: i64,
+    ch: &Value,
+) -> Result<(), ApiError> {
     if ch["guild_id"].as_str().and_then(|g| g.parse().ok()) != Some(guild) {
         return Err(ApiError::BadRequest(
             "that channel is not in this server".into(),
         ));
     }
     let (_, config) = crate::store::current(&st.db, guild).await?;
-    if embeds::bot_channel(&config, channel, &embeds::parents(st, &ch).await?) {
+    if embeds::bot_channel(&config, channel, &embeds::parents(st, ch).await?) {
         return Err(ApiError::BadRequest(
             "that is a log, ticket, verification or appeal channel: Brim does not post built messages there".into(),
         ));
@@ -434,15 +444,26 @@ pub(crate) async fn runner(st: AppState) {
     };
     loop {
         let mut more = false;
-        for r in [
-            crate::msgtrig::answer_one(&st).await,
-            tick(&st).await,
-            crate::msgtrig::delete_due(&st).await,
-            crate::msgsticky::repost_one(&st).await,
-            crate::msgtags::run_one(&st).await,
-            crate::giveaway_plans::run_one(&st).await,
-            crate::msgdead::sweep_one(&st).await,
-        ] {
+        // Four lanes side by side: a slow pass of one never holds a `/tag` or a trigger answer, and
+        // at most four database connections are in use.
+        let (answers, schedules, tags, dead) = tokio::join!(
+            async {
+                [
+                    crate::msgtrig::answer_one(&st).await,
+                    crate::msgtrig::delete_due(&st).await,
+                    crate::msgsticky::repost_one(&st).await,
+                ]
+            },
+            async {
+                [
+                    tick(&st).await,
+                    crate::giveaway_plans::run_one(&st).await,
+                ]
+            },
+            crate::msgtags::run_one(&st),
+            crate::msgdead::sweep_one(&st),
+        );
+        for r in answers.into_iter().chain(schedules).chain([tags, dead]) {
             match r {
                 // More may be due: go on at once.
                 Ok(m) => more |= m,
@@ -649,9 +670,15 @@ async fn issue(st: &AppState, guild: i64, rule: i64, text: &str) -> Result<(), A
 
 /// One run: skipped (with the reason on the rule) when paused or not allowed; else one copy.
 async fn run(st: &AppState, d: &Due) -> Result<(), ApiError> {
+    let mut known = None;
     if let Some(ch) = d.channel {
         // The channel may have become a log, ticket, verification or appeal channel since the save.
-        check_channel(st, d.guild, ch).await?;
+        // Read once: the send below takes the same object.
+        let object = embeds::discord(st, Method::GET, &format!("/channels/{ch}"), None)
+            .await?
+            .unwrap_or_default();
+        check_channel_in(st, d.guild, ch, &object).await?;
+        known = Some(object);
     }
     if let Some(why) = embeds::emergency(st, d.guild).await? {
         // A "once" run waits out the pause for up to an hour; other runs go at their next time.
@@ -683,7 +710,7 @@ async fn run(st: &AppState, d: &Due) -> Result<(), ApiError> {
         )
         .await;
     }
-    let r = embeds::ready(st, d.guild, d.embed, d.channel, false).await?;
+    let r = embeds::ready_with(st, d.guild, d.embed, d.channel, false, known).await?;
     let by = Sender {
         user: 0,
         who: format!("Sent by the schedule “{}”", d.why),
