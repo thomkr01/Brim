@@ -862,15 +862,11 @@ pub async fn put_section(
     if cur != b.expected_version {
         return Err(ApiError::Conflict(cur));
     }
-    // A value the form could not have made (a raw JSON edit) goes to its default and is reported.
-    keep_server_keys(&section, &mut b.value, &config[&section]);
-    let fixed = crate::schema::fix_values(&section, &mut b.value, &config[&section]);
-    validate(&section, &b.value, &config[&section])?;
+    let fixed = prepare_value(&section, &mut b.value, &config[&section])?;
     // Turning a protection off or making it weaker asks more than turning it on.
     let (min, step_up) = access::change_bar(&section, &config[&section], &b.value);
     require(&st, &s, guild, min, step_up).await?;
     section_ok(&st, guild, &section, &b.value, &config[&section]).await?;
-    limits::check(&section, &b.value, &config[&section]).map_err(ApiError::BadRequest)?;
     // Turning a part on (the wizard's recommended setup, a part switch, its page) turns its module
     // on too, so one switch shows what runs. That needs the module switch's bar as well.
     let module = brim_core::sections::module_to_turn_on(
@@ -1109,9 +1105,30 @@ pub async fn diff_versions(
 #[derive(Deserialize)]
 pub struct Rollback {
     expected_version: i32,
+    /// The sections to roll back (`permits` too, when picked); the others stay as they are.
+    /// Without it: every section but the permits.
+    #[serde(default)]
+    sections: Option<Vec<String>>,
 }
 
-/// Rolling back re-applies an old snapshot as a new version, so history stays append-only.
+/// A version names "0" where a data delete took out a person's id: no id, so the entry goes
+/// (a list item, a map key, a field of an id).
+fn drop_erased(v: &mut Value) {
+    match v {
+        Value::Object(o) => {
+            o.retain(|k, x| k != "0" && !(x == "0" && (k == "id" || k.ends_with("_id"))));
+            o.values_mut().for_each(drop_erased);
+        }
+        Value::Array(a) => {
+            a.retain(|x| x != "0");
+            a.iter_mut().for_each(drop_erased);
+        }
+        _ => {}
+    }
+}
+
+/// Rolling back re-applies the chosen sections of an old snapshot as a new version, so history
+/// stays append-only. The permits come back only when picked, and never with a person put back.
 pub async fn rollback(
     State(st): State<AppState>,
     s: Sess,
@@ -1120,17 +1137,27 @@ pub async fn rollback(
 ) -> Res {
     // Config may hold sensitive sections and permits, so a rollback needs the same bar as editing them.
     let level = require(&st, &s, guild, Level::Admin, true).await?;
-    let mut old = version(&st, guild, v).await?;
-    // Ban Sync is removed: an old version does not bring its section back.
-    if let Some(m) = old.as_object_mut() {
-        m.remove("ban_sync");
-    }
+    let snapshot = version(&st, guild, v).await?;
     let (_, now) = store::current(&st.db, guild).await?;
-    if old["tickets"].is_object() {
-        // Only the bot sets it (see put_section): an old id would make a second channel.
-        old["tickets"]["public_channel_id"] = now["tickets"]["public_channel_id"].clone();
+    // What the rollback writes: this server's settings with the chosen sections of the snapshot.
+    // A removed section never comes back; a section the snapshot lacks goes back to its defaults.
+    let picked = |k: &str| match &b.sections {
+        Some(c) => c.iter().any(|x| x == k),
+        None => k != "permits",
+    };
+    let mut old = now.clone();
+    for k in access::SECTIONS.iter().copied().chain(["permits"]) {
+        if !picked(k) || REMOVED_SECTIONS.contains(&k) {
+            continue;
+        }
+        match snapshot.get(k) {
+            Some(x) => old[k] = x.clone(),
+            None => {
+                old.as_object_mut().map(|o| o.remove(k));
+            }
+        }
+        drop_erased(&mut old[k]);
     }
-    // A version from before the last ownership change would bring back what the change paused.
     let before_handover: bool = sqlx::query_scalar(
         "select exists(select 1 from owner_handovers h join guild_config c on c.guild_id = h.guild_id
            where h.guild_id = $1 and c.version = $2 and c.created_at < h.at)",
@@ -1154,26 +1181,40 @@ pub async fn rollback(
             "this rollback changes a section only owners can edit",
         ));
     }
-    // The same checks as a save: an old version may hold a value the bot would now read as off.
-    // A number out of range is pulled into it and reported, so a cleanup is not blocked.
-    let mut clamped = vec![];
-    for k in access::SECTIONS {
-        if let Some(v) = old.get_mut(*k).filter(|v| Some(&**v) != now.get(*k)) {
-            clamped.extend(limits::clamp(k, v, &now[*k]));
-            validate(k, v, &now[*k])?;
-            limits::check(k, v, &now[*k]).map_err(ApiError::BadRequest)?;
-            // A version saved before the chat check could name another server's channel or role.
-            check_ids(&st, guild, k, v, &now[*k]).await?;
-            check_held_roles(&st, guild, k, v, &now[*k]).await?;
-        }
+    // The same step and checks as a save: an old version may hold a value the bot would now read
+    // as off. A number out of range is pulled into it and reported, so a cleanup is not blocked.
+    // A part that names a channel or role this server no longer has is refused by its name: the
+    // dialog can leave that part out.
+    let (mut clamped, mut fixed) = (vec![], vec![]);
+    let changed: Vec<&str> = access::SECTIONS
+        .iter()
+        .copied()
+        .filter(|k| old[k] != now[k])
+        .collect();
+    for k in changed {
+        clamped.extend(limits::clamp(k, &mut old[k], &now[k]));
+        fixed.extend(prepare_value(k, &mut old[k], &now[k])?);
+        section_ok(&st, guild, k, &old[k], &now[k])
+            .await
+            .map_err(|e| match e {
+                ApiError::BadRequest(m) => ApiError::BadRequest(format!(
+                    "{k}: {m}. Leave this part out of the rollback, or set it by hand"
+                )),
+                e => e,
+            })?;
     }
     web_mode_ok(&old, &now)?;
+    // Turning Tickets or Temporary voice on or off makes or removes their channels, as a save of
+    // the section does; before the transaction below, so no save waits while Discord answers.
+    let channels =
+        crate::sections::module_channels(&st, guild, b.expected_version, &now, &mut old).await?;
+    let saved = async {
     let mut tx = st.db.begin().await?;
     let cur = store::read_permits(&mut tx, guild).await?;
-    if let Some(p) = old.get_mut("permits") {
+    if let Some(p) = old.get_mut("permits").filter(|_| picked("permits")) {
         store::keep_current_members(p, &cur);
     }
-    if let Some(p) = old.get_mut("permits").filter(|_| before_handover) {
+    if let Some(p) = old.get_mut("permits").filter(|_| before_handover && picked("permits")) {
         held.extend(hold_back_permits(p, &cur));
     }
     users_only(
@@ -1182,7 +1223,7 @@ pub async fn rollback(
         &json!({"permits": &cur, "antinuke": &now["antinuke"]}),
     )
     .await?;
-    if let Some(p) = old.get("permits") {
+    if let Some(p) = old.get("permits").filter(|_| picked("permits")) {
         if level < Level::Owner && p["ta"] != cur["ta"] {
             return Err(ApiError::Forbidden("only owners can roll back the TA list"));
         }
@@ -1233,6 +1274,11 @@ pub async fn rollback(
     }
     let version = store::commit(&mut tx, guild, b.expected_version, &old, s.user_id).await?;
     tx.commit().await?;
+    Ok::<_, ApiError>(version)
+    }
+    .await;
+    channels.done().await;
+    let version = saved?;
     log_change(
         &st,
         guild,
@@ -1255,7 +1301,7 @@ pub async fn rollback(
     )
     .await;
     Ok(Json(
-        json!({"version": version, "clamped": clamped, "held": held}),
+        json!({"version": version, "clamped": clamped, "fixed": fixed, "held": held}),
     ))
 }
 
@@ -1395,8 +1441,28 @@ fn plain_id(s: &str) -> bool {
     s.parse::<u64>().is_ok_and(|n| n.to_string() == s)
 }
 
-/// Keys only Brim sets (the channels it made and deletes when the part goes off): a save and an
-/// import keep the stored ones.
+/// Sections that no longer exist (the old Channel Setup, Ban Sync). An old export or version may
+/// still carry them; an import and a rollback leave them out.
+const REMOVED_SECTIONS: [&str; 2] = ["channel_profiles", "ban_sync"];
+
+/// The one step a section takes before the checks that ask Discord (`section_ok`), in a save, an
+/// import and a rollback: the keys only Brim sets stay as stored, a value the form could not have
+/// made (a raw JSON edit) goes to its default, then the shape and range checks. Returns the lines
+/// of the values it set to their default.
+pub(crate) fn prepare_value(
+    section: &str,
+    v: &mut Value,
+    now: &Value,
+) -> Result<Vec<String>, ApiError> {
+    keep_server_keys(section, v, now);
+    let fixed = crate::schema::fix_values(section, v, now);
+    validate(section, v, now)?;
+    limits::check(section, v, now).map_err(ApiError::BadRequest)?;
+    Ok(fixed)
+}
+
+/// Keys only Brim sets (the channels it made and deletes when the part goes off): a save, an
+/// import and a rollback keep the stored ones.
 fn keep_server_keys(section: &str, v: &mut Value, stored: &Value) {
     let keys: &[&str] = match section {
         "voice" => &["category", "made"],
@@ -1429,26 +1495,84 @@ async fn section_ok(
     users_only(st, &json!({ section: new }), &json!({ section: old })).await
 }
 
-/// Drops every id (as a value, list item or map key) and records where, as `section.field`.
-fn strip_ids(v: &mut Value, path: &str, cleared: &mut Vec<String>) {
+/// True when an id is anywhere in `v`: as a value, a list item or a map key.
+fn holds_id(v: &Value) -> bool {
     match v {
-        Value::Object(o) => o.retain(|k, x| {
-            let p = format!("{path}.{k}");
-            if is_id(&Value::String(k.clone())) || is_id(x) {
-                cleared.push(p);
-                return false;
+        Value::Object(o) => o
+            .iter()
+            .any(|(k, x)| is_id(&Value::String(k.clone())) || holds_id(x)),
+        Value::Array(a) => a.iter().any(holds_id),
+        _ => is_id(v),
+    }
+}
+
+/// Nothing set: a missing value, null, an empty text or an empty list.
+fn unset(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null) => true,
+        Some(Value::String(s)) => s.is_empty(),
+        Some(Value::Array(a)) => a.is_empty(),
+        _ => false,
+    }
+}
+
+/// Takes the ids of the server a file came from out of `v` (they do not exist here). This server's
+/// own stay (`now`, what is stored here): an id of the file is replaced by this server's value
+/// at the same place, a list that holds ids by this server's list, and an id this server has where
+/// the file sets nothing stays. So an import never clears this server's own channels and roles.
+/// An id with nothing of this server's to take its place is dropped and recorded in `cleared`,
+/// as `section.field`.
+fn own_ids(v: &mut Value, now: &Value, path: &str, cleared: &mut Vec<String>) {
+    match v {
+        Value::Object(o) => {
+            let mine = now.as_object();
+            let own_keys = mine.is_some_and(|m| m.keys().any(|k| is_id(&Value::String(k.clone()))));
+            o.retain(|k, x| {
+                let p = format!("{path}.{k}");
+                let here = mine.and_then(|m| m.get(k)).filter(|y| !y.is_null());
+                if is_id(&Value::String(k.clone())) {
+                    if !own_keys {
+                        cleared.push(p);
+                    }
+                    return false;
+                }
+                if is_id(x) {
+                    return match here {
+                        Some(y) => {
+                            *x = y.clone();
+                            true
+                        }
+                        None => {
+                            cleared.push(p);
+                            false
+                        }
+                    };
+                }
+                own_ids(x, here.unwrap_or(&Value::Null), &p, cleared);
+                true
+            });
+            for (k, y) in mine.into_iter().flatten() {
+                let id_key = is_id(&Value::String(k.clone()));
+                if (id_key || holds_id(y)) && (id_key || unset(o.get(k))) {
+                    o.insert(k.clone(), y.clone());
+                }
             }
-            strip_ids(x, &p, cleared);
-            true
-        }),
+        }
         Value::Array(a) => {
+            if !a.iter().any(holds_id) {
+                return;
+            }
+            if now.is_array() {
+                *v = now.clone();
+                return;
+            }
             let n = a.len();
             a.retain(|x| !is_id(x));
             if a.len() < n {
                 cleared.push(path.into());
             }
             for (i, x) in a.iter_mut().enumerate() {
-                strip_ids(x, &format!("{path}.{i}"), cleared);
+                own_ids(x, &Value::Null, &format!("{path}.{i}"), cleared);
             }
         }
         _ => {}
@@ -1456,8 +1580,10 @@ fn strip_ids(v: &mut Value, path: &str, cleared: &mut Vec<String>) {
 }
 
 /// `now` with the sections of an exported config copied over, minus the ids of the server it came
-/// from (they do not exist here). EO/TA stay as they are; custom permits come over without roles.
-/// `chosen` lists the sections to take (None: all of them); the others stay as they are.
+/// from (they do not exist here; this server's own stay, see [`own_ids`]). EO/TA stay as they are;
+/// custom permits come over with this server's roles and members. A part the file turns on turns
+/// its module on, as a save does. `chosen` lists the sections to take (None: all of them); the
+/// others stay as they are.
 fn import_config(
     file: &Value,
     now: &Value,
@@ -1468,8 +1594,8 @@ fn import_config(
         .ok_or_else(|| ApiError::BadRequest("this is not a Brim settings export".into()))?;
     let (mut new, mut cleared, mut fixed) = (now.clone(), vec![], vec![]);
     for (k, v) in file {
-        // Removed sections (the old Channel Setup, Ban Sync); exports made before still carry them.
-        if k == "channel_profiles" || k == "ban_sync" {
+        // Removed sections; exports made before still carry them.
+        if REMOVED_SECTIONS.contains(&k.as_str()) {
             continue;
         }
         if k != "permits" && !access::SECTIONS.contains(&k.as_str()) {
@@ -1482,12 +1608,6 @@ fn import_config(
             continue;
         }
         let mut v = v.clone();
-        strip_ids(&mut v, k, &mut cleared);
-        keep_server_keys(k, &mut v, &now[k]);
-        // An import never switches a cross-server feature on.
-        if k == "raider_list" {
-            v["enabled"] = json!(false);
-        }
         if k == "permits" {
             v["eo"] = now["permits"]["eo"].clone();
             v["ta"] = now["permits"]["ta"].clone();
@@ -1500,8 +1620,31 @@ fn import_config(
                     }
                 }
             }
-            cleared.retain(|p| !p.starts_with("permits.eo") && !p.starts_with("permits.ta"));
+            // A permit keeps this server's roles and members (never put back from a file); a
+            // permit of this server that the file does not name stays as it is.
+            let mine = now["permits"]["custom"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let mut list = v["custom"].as_array().cloned().unwrap_or_default();
+            for (i, c) in list.iter_mut().enumerate() {
+                let own = mine.iter().find(|m| m["name"] == c["name"]);
+                own_ids(
+                    c,
+                    own.unwrap_or(&Value::Null),
+                    &format!("permits.custom.{i}"),
+                    &mut cleared,
+                );
+            }
+            let named: Vec<Value> = list.iter().map(|c| c["name"].clone()).collect();
+            list.extend(mine.into_iter().filter(|m| !named.contains(&m["name"])));
+            v["custom"] = json!(list);
         } else {
+            own_ids(&mut v, &now[k], k, &mut cleared);
+            // An import never switches a cross-server feature on.
+            if k == "raider_list" {
+                v["enabled"] = json!(now[k]["enabled"] == true);
+            }
             // A custom log type cannot exist without its channel.
             let custom = v.get_mut("custom").and_then(Value::as_array_mut);
             if let Some(custom) = custom.filter(|_| k == "logging") {
@@ -1512,8 +1655,9 @@ fn import_config(
                     cleared.push("logging.custom (log types without a channel removed)".into());
                 }
             }
-            // A create channel cannot exist without its channel: the import drops the ids, so the
-            // cards would stay empty and the save check would refuse the whole file.
+            // A create channel cannot exist without its channel: a file's ids that this server
+            // has nothing to replace are dropped, so the cards would stay empty and the save
+            // check would refuse the whole file.
             let creators = v.get_mut("creators").and_then(Value::as_array_mut);
             if let Some(list) = creators.filter(|_| k == "voice") {
                 let n = list.len();
@@ -1524,27 +1668,16 @@ fn import_config(
                         .push("voice.creators (create channels without a channel removed)".into());
                 }
             }
-            // This server's own Tickets and Voice channels stay where the file's ids were dropped,
-            // so a part the import turns on reuses them and Brim makes none twice.
-            let own: &[&str] = match k.as_str() {
-                "tickets" => &["category", "log_channel"],
-                "voice" => &["creators"],
-                _ => &[],
-            };
-            for key in own {
-                let none = v.get(*key).is_none_or(|x| {
-                    x.is_null() || x == "" || x.as_array().is_some_and(Vec::is_empty)
-                });
-                if let Some(x) = now[k].get(*key).filter(|_| none) {
-                    v[*key] = x.clone();
-                }
-            }
-            // A value the form could not have made goes to its default, and the preview says so.
-            fixed.extend(crate::schema::fix_values(k, &mut v, &now[k]));
-            validate(k, &v, &now[k])?;
-            limits::check(k, &v, &now[k]).map_err(ApiError::BadRequest)?;
+            fixed.extend(prepare_value(k, &mut v, &now[k])?);
         }
         new[k] = v;
+    }
+    // A part the file turns on turns its module on, as a section save does.
+    for k in access::SECTIONS {
+        let on = brim_core::sections::module_to_turn_on(k, &now[*k], &new[*k], &new["modules"]);
+        if let Some(m) = on {
+            new["modules"][m] = json!(true);
+        }
     }
     Ok((new, cleared, fixed))
 }
@@ -2187,6 +2320,92 @@ mod logging_validate_tests {
         assert!(plain_id(id) && !plain_id(&format!("+{id}")) && !plain_id(&format!("0{id}")));
     }
 
+    /// An import never clears this server's own channels, roles and permit members (owner decision
+    /// 2026-12-09): where the file's id was another server's, this server's value stays, also where
+    /// the file sets nothing.
+    #[test]
+    fn import_keeps_this_servers_own_ids() {
+        let (a, b, c) = (
+            "123456789012345678",
+            "223456789012345678",
+            "323456789012345678",
+        );
+        let (mine_a, mine_b) = ("423456789012345678", "523456789012345678");
+        let now = json!({
+            "logging": {"fallback": mine_a, "events": {"member_kick": mine_a},
+                "ignored_channels": [mine_a, mine_b], "custom": [{"events": ["x"], "channel": mine_b}]},
+            "whitelist": {"roles": [mine_b]},
+            "modules": {"logging": true},
+            "permits": {"eo": ["5"], "ta": [], "custom": [
+                {"name": "Mod", "roles": [mine_a], "members": [mine_b]},
+                {"name": "Only here", "roles": [mine_b], "members": []}]},
+        });
+        let file = json!({
+            "logging": {"fallback": a, "events": {"member_kick": b, "member_ban": c},
+                "ignored_channels": [a], "custom": [{"events": ["y"], "channel": c}]},
+            "whitelist": {"roles": []},
+            "permits": {"eo": [], "ta": [], "custom": [{"name": "Mod", "roles": [a], "members": [c]}]},
+        });
+        let (new, cleared, _) = import_config(&file, &now, None).unwrap();
+        assert_eq!(new["logging"]["fallback"], json!(mine_a));
+        assert_eq!(new["logging"]["events"], json!({"member_kick": mine_a}));
+        assert_eq!(new["logging"]["ignored_channels"], json!([mine_a, mine_b]));
+        assert_eq!(new["logging"]["custom"], now["logging"]["custom"]);
+        assert_eq!(
+            new["whitelist"]["roles"],
+            json!([mine_b]),
+            "an empty list sets nothing"
+        );
+        let mod_permit = &new["permits"]["custom"][0];
+        assert_eq!(
+            (&mod_permit["roles"], &mod_permit["members"]),
+            (&json!([mine_a]), &json!([mine_b]))
+        );
+        assert_eq!(
+            new["permits"]["custom"][1], now["permits"]["custom"][1],
+            "a permit the file lacks stays"
+        );
+        // The only id with nothing of this server's to take its place is named.
+        assert_eq!(cleared, vec!["logging.events.member_ban".to_string()]);
+        // A file that leaves a whole part out keeps this server's ids of that part too.
+        let (new, _, _) =
+            import_config(&json!({"logging": {"enabled": true}}), &now, None).unwrap();
+        assert_eq!(new["logging"]["fallback"], json!(mine_a));
+        assert_eq!(new["logging"]["custom"], now["logging"]["custom"]);
+        // Members are never put back: the file's list is cut to who holds the permit here.
+        let (mut new, _, _) = import_config(&file, &now, None).unwrap();
+        crate::store::keep_current_members(&mut new["permits"], &now["permits"]);
+        assert_eq!(new["permits"]["custom"][0]["members"], json!([mine_b]));
+    }
+
+    /// A part the file turns on turns its module on, as a section save does; a Raider List that is
+    /// on here stays on.
+    #[test]
+    fn import_turns_the_module_of_a_part_on_and_keeps_the_raider_list() {
+        let now = json!({"modules": {"messages": false}, "giveaways": {"enabled": false},
+            "raider_list": {"enabled": true}});
+        let file = json!({"giveaways": {"enabled": true}, "raider_list": {"enabled": false}});
+        let (new, _, _) = import_config(&file, &now, None).unwrap();
+        assert_eq!(new["modules"]["messages"], json!(true));
+        assert_eq!(new["raider_list"]["enabled"], json!(true));
+    }
+
+    /// A data delete leaves "0" where a person's id was: a rollback drops those entries.
+    #[test]
+    fn a_rollback_drops_the_zero_a_data_delete_left() {
+        let mut v = json!({"whitelist": {"users": ["0", "42"], "map": {"0": 1, "7": 2}},
+            "tickets": {"blocked": [{"user_id": "0", "why": "x"}], "greeting": "0"}});
+        drop_erased(&mut v);
+        assert_eq!(v["whitelist"]["users"], json!(["42"]));
+        assert_eq!(v["whitelist"]["map"], json!({"7": 2}));
+        assert_eq!(v["tickets"]["blocked"], json!([{"why": "x"}]));
+        assert_eq!(
+            v["tickets"]["greeting"],
+            json!("0"),
+            "a text that is no id stays"
+        );
+    }
+
     #[test]
     fn antinuke_exemptions_ignore_other_flags_and_order() {
         let a = json!({"custom": [{"name": "Mods", "roles": ["2", "1"], "whitelist": ["automod", "wl_ban"]}]});
@@ -2549,7 +2768,7 @@ pub(crate) mod g3_handler_tests {
             State(st.clone()),
             s.clone(),
             Path((g, 1)),
-            body(json!({"expected_version": 2})),
+            body(json!({"expected_version": 2, "sections": ["permits", "antinuke"]})),
         )
         .await;
         assert!(matches!(back, Err(ApiError::Conflict(3))), "{back:?}");
@@ -2836,6 +3055,53 @@ pub(crate) mod g3_handler_tests {
         cleanup(&st, g).await;
     }
 
+    /// A rollback takes only the sections picked; without a pick it takes every section but the
+    /// permits, and a removed section never comes back (owner decision 2026-12-09).
+    #[tokio::test]
+    async fn rollback_takes_only_the_sections_picked() {
+        let Some((st, s, g)) = setup(9_886_100_000).await else {
+            return;
+        };
+        put_version(
+            &st,
+            g,
+            1,
+            json!({"automod": {"enabled": true}, "panic": {"window_secs": 600}, "ban_sync": {"enabled": true}}),
+        )
+        .await;
+        put_version(
+            &st,
+            g,
+            2,
+            json!({"automod": {"enabled": false}, "panic": {"window_secs": 300}}),
+        )
+        .await;
+        let go = |v: i32, at: i32, sections: Option<Value>| {
+            let mut b = json!({"expected_version": at});
+            if let Some(x) = sections {
+                b["sections"] = x;
+            }
+            rollback(State(st.clone()), s.clone(), Path((g, v)), body(b))
+        };
+        go(1, 2, Some(json!(["automod"]))).await.unwrap();
+        let (v, c) = store::current(&st.db, g).await.unwrap();
+        assert_eq!(v, 3);
+        assert_eq!(c["automod"]["enabled"], json!(true));
+        assert_eq!(
+            c["panic"]["window_secs"],
+            json!(300),
+            "a section not picked stays"
+        );
+        go(1, 3, None).await.unwrap();
+        let (_, c) = store::current(&st.db, g).await.unwrap();
+        assert_eq!(c["panic"]["window_secs"], json!(600));
+        assert!(
+            c.get("ban_sync").is_none(),
+            "a removed section stays removed"
+        );
+        cleanup(&st, g).await;
+    }
+
     /// A rollback runs the save's id check: an old version naming another server's channel is refused.
     #[tokio::test]
     async fn rollback_refuses_ids_of_other_servers() {
@@ -3119,7 +3385,7 @@ pub(crate) mod g3_handler_tests {
             State(st.clone()),
             s.clone(),
             Path((g, 1)),
-            body(json!({"expected_version": 2})),
+            body(json!({"expected_version": 2, "sections": ["permits", "antinuke"]})),
         )
         .await
         .unwrap();
@@ -3302,7 +3568,7 @@ pub(crate) mod g3_handler_tests {
             State(st.clone()),
             s.clone(),
             Path((g, 3)),
-            body(json!({"expected_version": 4})),
+            body(json!({"expected_version": 4, "sections": ["permits", "antinuke"]})),
         )
         .await;
         assert!(r.is_ok(), "{r:?}");
@@ -3491,7 +3757,7 @@ pub(crate) mod g3_handler_tests {
             State(st.clone()),
             s.clone(),
             Path((g, listed)),
-            body(json!({"expected_version": v})),
+            body(json!({"expected_version": v, "sections": ["permits", "antinuke"]})),
         )
         .await;
         assert!(r.is_ok(), "{r:?}");
