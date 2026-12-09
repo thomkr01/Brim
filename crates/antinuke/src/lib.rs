@@ -476,11 +476,10 @@ pub enum Inverse {
     DeleteWebhook {
         id: u64,
     },
-    RestoreRoles {
-        user: u64,
-        roles: Vec<u64>,
-    },
     /// Gives a member back the roles an entry took; the member's other roles stay as they are.
+    /// Old rows stored `restore_roles` (the whole role list): they are read as this, so a revert
+    /// never takes roles given since and goes through the same safety filters.
+    #[serde(alias = "restore_roles")]
     AddRoles {
         user: u64,
         roles: Vec<u64>,
@@ -915,13 +914,15 @@ mod tests {
 
     #[test]
     fn inverse_json_roundtrip() {
-        let i = Inverse::RestoreRoles {
-            user: 1,
-            roles: vec![2, 3],
-        };
-        let s = serde_json::to_string(&i).unwrap();
-        assert_eq!(s, r#"{"op":"restore_roles","user":1,"roles":[2,3]}"#);
-        assert_eq!(serde_json::from_str::<Inverse>(&s).unwrap(), i);
+        // An old row replaced the whole role list; it is read as AddRoles now (S27).
+        let old = r#"{"op":"restore_roles","user":1,"roles":[2,3]}"#;
+        assert_eq!(
+            serde_json::from_str::<Inverse>(old).unwrap(),
+            Inverse::AddRoles {
+                user: 1,
+                roles: vec![2, 3]
+            }
+        );
         let i = Inverse::RolePerms { id: 4, perms: 8 };
         let s = serde_json::to_string(&i).unwrap();
         assert_eq!(s, r#"{"op":"role_perms","id":4,"perms":8}"#);

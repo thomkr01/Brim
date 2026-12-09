@@ -17,7 +17,7 @@ use brim_antinuke::{
         LOG_FALLBACK, MEMBER_ROLE, MODULES, MOD_LOG, PRIVATE, QUARANTINE_CHANNELS, QUARANTINE_ROLE,
         STANDARD_ACCESS,
     },
-    Inverse, RoleImg,
+    RoleImg,
 };
 use reqwest::Method;
 use serde::Deserialize;
@@ -974,6 +974,8 @@ struct FixBody {
     move_under_bot: bool,
     /// The recommended setup: what the page showed (`security_setup::digest`).
     shown: Option<String>,
+    /// Fix all's run: every fix of one run shares the backup the first one took.
+    run: Option<String>,
 }
 
 /// Role and overwrite strips take a backup first, so Backups can put the old permissions back.
@@ -983,6 +985,11 @@ async fn fix(
     Path(guild): Path<i64>,
     Json(b): Json<FixBody>,
 ) -> Res {
+    let run = b.run.as_ref().map(|r| format!("{}:{r}", s.user_id));
+    FIX_RUN.scope(run, fix_in(st, s, guild, b)).await
+}
+
+async fn fix_in(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
     let level = require(&st, &s, guild, Level::Admin, true).await?;
     // Protection first (P2): no Fix while Brim protects the server; most write to Discord, and the
     // rest wait with them, so Fix all gives one clear answer.
@@ -1428,7 +1435,30 @@ pub(crate) async fn backup(st: &AppState, guild: i64, l: &Live) -> Result<Option
     if crate::recovery::no_backup_now(&st.db, guild).await? {
         return Ok(None);
     }
-    Ok(Some(
+    // One Fix all run takes one backup (P17): each strip or move took its own, and the newest 10
+    // that Brim keeps then pushed out the backups from before an attack. The first one holds the
+    // state before the whole run.
+    let run = FIX_RUN.try_with(Clone::clone).ok().flatten();
+    if let Some(key) = &run {
+        let held = RUN_BACKUPS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(guild, key.clone()))
+            .copied();
+        if let Some(id) = held {
+            let there: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM backups WHERE guild_id = $1 AND id = $2)",
+            )
+            .bind(guild)
+            .bind(id)
+            .fetch_one(&st.db)
+            .await?;
+            if there {
+                return Ok(Some(id));
+            }
+        }
+    }
+    let id: i64 =
         sqlx::query_scalar("INSERT INTO backups (guild_id, image) VALUES ($1, $2) RETURNING id")
             .bind(guild)
             .bind(sqlx::types::Json(crate::recovery::live_image(
@@ -1437,9 +1467,27 @@ pub(crate) async fn backup(st: &AppState, guild: i64, l: &Live) -> Result<Option
                 &l.channels,
             )))
             .fetch_one(&st.db)
-            .await?,
-    ))
+            .await?;
+    if let Some(key) = run {
+        let mut runs = RUN_BACKUPS.lock().unwrap_or_else(|e| e.into_inner());
+        if runs.len() >= 1_000 {
+            runs.clear();
+        }
+        runs.insert((guild, key), id);
+    }
+    Ok(Some(id))
 }
+
+tokio::task_local! {
+    /// The Fix all run a fix belongs to ("user:run"), set by [`fix`] for its whole request.
+    static FIX_RUN: Option<String>;
+}
+
+/// The backup each Fix all run took, by (server, run). A run lasts minutes; the newest 1,000 runs
+/// are plenty, so the map is cleared past that.
+static RUN_BACKUPS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<(i64, String), i64>>,
+> = std::sync::LazyLock::new(Default::default);
 
 /// Saves a fix's config as a version (refused when it changed since `cur`) and logs it.
 async fn save_fix(
@@ -1857,233 +1905,10 @@ struct RevertBody {
     owners: bool,
 }
 
-/// Ok(false): a server name or icon revert skipped, since the server no longer has the value the
-/// entry set (renamed again since).
-async fn run_inverse(st: &AppState, guild: i64, inv: &Inverse) -> anyhow::Result<bool> {
-    let live = match inv {
-        Inverse::GuildName { from: Some(_), .. } | Inverse::GuildIcon { from: Some(_), .. } => {
-            st.discord
-                .call(Method::GET, &format!("/guilds/{guild}"), None)
-                .await?
-        }
-        _ => Value::Null,
-    };
-    let still = match inv {
-        Inverse::GuildName { from, .. } => {
-            brim_antinuke::still_set(from, &live["name"].as_str().unwrap_or_default().into())
-        }
-        Inverse::GuildIcon { from, .. } => {
-            brim_antinuke::still_set(from, &live["icon"].as_str().map(String::from))
-        }
-        _ => true,
-    };
-    if !still {
-        return Ok(false);
-    }
-    let (m, path, body) = match inv {
-        // The old icon is downloaded first, so it cannot be a plain request.
-        Inverse::GuildIcon { hash, .. } => {
-            let icon = match hash {
-                Some(h) => Some(
-                    brim_automod::discord_api::stored_icon(
-                        &st.db,
-                        &st.discord.http,
-                        guild as u64,
-                        h,
-                    )
-                    .await?,
-                ),
-                None => None,
-            };
-            (
-                Method::PATCH,
-                format!("/guilds/{guild}"),
-                Some(json!({ "icon": icon })),
-            )
-        }
-        // Discord refuses a bot's delete of an app's integration; kicking its bot removes it.
-        Inverse::DeleteIntegration { id } => {
-            let list = st
-                .discord
-                .call(Method::GET, &format!("/guilds/{guild}/integrations"), None)
-                .await?;
-            let id_of = |v: &Value| v.as_str().and_then(|s| s.parse::<u64>().ok());
-            let list =
-                list.as_array().into_iter().flatten().filter_map(|i| {
-                    Some((id_of(&i["id"])?, id_of(&i["application"]["bot"]["id"])))
-                });
-            match brim_antinuke::app_removal(*id, list) {
-                brim_antinuke::AppRemoval::Gone => return Ok(true),
-                // Never Brim itself (its bot id is the app's client id).
-                brim_antinuke::AppRemoval::KickBot(bot)
-                    if bot.to_string() == st.discord.client_id =>
-                {
-                    return Ok(true)
-                }
-                brim_antinuke::AppRemoval::KickBot(bot) => {
-                    (Method::DELETE, format!("/guilds/{guild}/members/{bot}"), None)
-                }
-                brim_antinuke::AppRemoval::Manual => anyhow::bail!(
-                    "this app has no bot user, so only a person can remove it in Server Settings > Integrations"
-                ),
-            }
-        }
-        // One call per role: the member keeps the roles they got since.
-        // Never to a member quarantined now, and never a role with dangerous permissions or a
-        // permit (as the bot's revert): those are left to staff.
-        Inverse::AddRoles { user, roles } => {
-            let wide: Vec<i64> = roles.iter().map(|r| *r as i64).collect();
-            let skip: Vec<i64> = sqlx::query_scalar(
-                "select r from unnest($2::bigint[]) r where exists (select 1 from quarantines where guild_id = $1 and user_id = $3)
-                   or exists (select 1 from permit_roles p where p.guild_id = $1 and p.role_id = r)
-                   or exists (select 1 from level_roles l where l.guild_id = $1 and l.role_id = r)",
-            )
-            .bind(guild)
-            .bind(&wide)
-            .bind(*user as i64)
-            .fetch_all(&st.db)
-            .await?;
-            let live = roles_of(st, guild)
-                .await
-                .map_err(|e| anyhow::anyhow!("reading the server roles failed: {e:?}"))?;
-            // A role lock strips the bits it holds: judge by what the role had before (as the bot).
-            let locks: Vec<(sqlx::types::Json<brim_automod::lockdown::Snapshot>,)> =
-                sqlx::query_as("select snapshot from lock_snapshots where guild_id = $1")
-                    .bind(guild)
-                    .fetch_all(&st.db)
-                    .await?;
-            let risky = |r: u64| {
-                live.iter().any(|x| {
-                    x.id == r.to_string()
-                        && brim_antinuke::has_dangerous(x.permissions.parse().unwrap_or(u64::MAX))
-                }) || locks.iter().any(|(l,)| {
-                    l.0.role_perms
-                        .iter()
-                        .any(|(id, p)| *id == r && brim_antinuke::has_dangerous(*p))
-                })
-            };
-            let mut last = None;
-            for r in roles
-                .iter()
-                .filter(|r| !skip.contains(&(**r as i64)) && !risky(**r))
-            {
-                let path = format!("/guilds/{guild}/members/{user}/roles/{r}");
-                // One deleted role must not keep the others from coming back.
-                if let Err(e) = st.discord.call(Method::PUT, &path, None).await {
-                    last = Some(e);
-                }
-            }
-            if let Some(e) = last {
-                return Err(e);
-            }
-            return Ok(true);
-        }
-        _ => inverse_request(guild, inv),
-    };
-    // An appeal's punishment comes back as it was: a temp ban with its unban, a timeout
-    // over 28 days with its renewal. One that would have ended by now is not redone.
-    let now = chrono::Utc::now().timestamp();
-    let follow = match *inv {
-        Inverse::Ban { until: Some(t), .. } | Inverse::Timeout { until: t, .. } if t <= now => {
-            return Ok(true)
-        }
-        Inverse::Ban {
-            user,
-            until: Some(t),
-        } => Some(("unban", json!({"user": user}), t)),
-        Inverse::Timeout { user, until } if until > now + MAX_TIMEOUT_S => Some((
-            "timeout_renew",
-            json!({"user": user, "until_secs": until}),
-            now + MAX_TIMEOUT_S - 86_400,
-        )),
-        _ => None,
-    };
-    let job = match &follow {
-        Some((kind, p, at)) => {
-            Some(brim_core::jobs::enqueue(&st.db, guild, kind, p.clone(), *at).await?)
-        }
-        None => None,
-    };
-    if let Err(e) = st.discord.call(m, &path, body).await {
-        if let Some(id) = job {
-            sqlx::query("delete from scheduled_jobs where id = $1")
-                .bind(id)
-                .execute(&st.db)
-                .await?;
-        }
-        return Err(e);
-    }
-    if let (Some((kind, p, _)), Some(id)) = (follow, job) {
-        let user = p["user"].as_u64().unwrap_or_default();
-        brim_core::jobs::cancel_user(&st.db, guild, &[kind], user, Some(id)).await?;
-    }
-    Ok(true)
-}
-
-/// Discord's longest timeout; a longer one is renewed by the bot's `timeout_renew` job.
-const MAX_TIMEOUT_S: i64 = 28 * 86_400;
-
-/// The Discord call that undoes `inv`.
-fn inverse_request(guild: i64, inv: &Inverse) -> (Method, String, Option<Value>) {
-    match inv {
-        Inverse::Unban { user } => (Method::DELETE, format!("/guilds/{guild}/bans/{user}"), None),
-        Inverse::Ban { user, .. } => (Method::PUT, format!("/guilds/{guild}/bans/{user}"), None),
-        Inverse::Timeout { user, until } => {
-            let until = (*until).min(chrono::Utc::now().timestamp() + MAX_TIMEOUT_S);
-            (
-                Method::PATCH,
-                format!("/guilds/{guild}/members/{user}"),
-                Some(
-                    json!({"communication_disabled_until": chrono::DateTime::from_timestamp(until, 0).map(|t| t.to_rfc3339())}),
-                ),
-            )
-        }
-        Inverse::DeleteChannel { id } => (Method::DELETE, format!("/channels/{id}"), None),
-        Inverse::DeleteRole { id } => (Method::DELETE, format!("/guilds/{guild}/roles/{id}"), None),
-        Inverse::DeleteWebhook { id } => (Method::DELETE, format!("/webhooks/{id}"), None),
-        Inverse::RestoreRoles { user, roles } => (
-            Method::PATCH,
-            format!("/guilds/{guild}/members/{user}"),
-            Some(json!({"roles": roles.iter().map(u64::to_string).collect::<Vec<_>>()})),
-        ),
-        Inverse::RolePerms { id, perms } => (
-            Method::PATCH,
-            format!("/guilds/{guild}/roles/{id}"),
-            Some(json!({"permissions": perms.to_string()})),
-        ),
-        // Not reached from run_inverse, which removes the app's bot instead (Discord refuses this).
-        Inverse::DeleteIntegration { id } => (
-            Method::DELETE,
-            format!("/guilds/{guild}/integrations/{id}"),
-            None,
-        ),
-        Inverse::DeleteEmoji { id } => {
-            (Method::DELETE, format!("/guilds/{guild}/emojis/{id}"), None)
-        }
-        Inverse::DeleteSticker { id } => (
-            Method::DELETE,
-            format!("/guilds/{guild}/stickers/{id}"),
-            None,
-        ),
-        Inverse::DeleteScheduledEvent { id } => (
-            Method::DELETE,
-            format!("/guilds/{guild}/scheduled-events/{id}"),
-            None,
-        ),
-        Inverse::GuildName { name, .. } => (
-            Method::PATCH,
-            format!("/guilds/{guild}"),
-            Some(json!({ "name": name })),
-        ),
-        Inverse::Unquarantine { .. }
-        | Inverse::Reinvite { .. }
-        | Inverse::GuildIcon { .. }
-        | Inverse::AddRoles { .. } => {
-            unreachable!("handled by the caller")
-        }
-    }
-}
-
+/// Queues the picked rows for the bot's `revert_rows` job (B48): a revert of up to 200 rows ran in
+/// the web request, so a proxy cut or a closed tab left part undone with no History line. The bot
+/// runs it under the server's rewrite lock, marks each row as it goes and writes the result to
+/// History and the server log.
 async fn revert(
     State(st): State<AppState>,
     s: Sess,
@@ -2097,11 +1922,13 @@ async fn revert(
         )));
     }
     crate::sections::not_protecting(&st, guild).await?;
-    // Newest first so later changes are undone before the ones they depend on.
-    let rows: Vec<(i64, i64, Value, Option<i32>)> = sqlx::query_as(
-        "select id, actor_id, inverse, case_no from action_log where guild_id = $1 and id = any($2) and not reverted and inverse is not null
-         order by created_at desc, id desc")
-        .bind(guild).bind(&b.ids).fetch_all(&st.db).await?;
+    let rows: Vec<(i64, i64)> = sqlx::query_as(
+        "select id, actor_id from action_log where guild_id = $1 and id = any($2) and not reverted and inverse is not null",
+    )
+    .bind(guild)
+    .bind(&b.ids)
+    .fetch_all(&st.db)
+    .await?;
     let mut immune: Vec<i64> = sqlx::query_scalar(
         "select user_id from extra_owners where guild_id = $1 union select user_id from trusted_admins where guild_id = $1",
     )
@@ -2111,61 +1938,21 @@ async fn revert(
     immune.extend(crate::api::bot_owner(&st, guild, false).await?);
     // Brim's own rows (automatic bans, cleared bot roles) count as an owner's.
     immune.extend(st.discord.bot_id().await?.parse::<i64>().ok());
-    let (mut done, mut failed, mut skipped, mut reinvite, mut protected) =
-        (0, vec![], vec![], vec![], vec![]);
-    for (id, actor, raw, case_no) in rows {
-        // An owner's or TA's actions are undone only when an owner confirms it.
-        if immune.contains(&actor) && !(b.owners && level >= Level::Owner) {
-            protected.push(id);
-            continue;
-        }
-        let inv: Inverse = match serde_json::from_value(raw) {
-            Ok(i) => i,
-            Err(e) => {
-                failed.push(json!({"id": id, "error": e.to_string()}));
-                continue;
-            }
-        };
-        // An old row must not lift a ban made after it: left for staff, as a rename is. A later
-        // row covers anti-nuke's rows, which have no case; the case knows when its ban ran out.
-        if let Inverse::Unban { user } = &inv {
-            if !brim_core::cases::lift_current(&st.db, guild, id, *user as i64, case_no).await? {
-                skipped.push(id);
-                continue;
-            }
-        }
-        match &inv {
-            // Only the bot writes RolePerms (a nuking bot's cleared role): putting it back frees it.
-            Inverse::Unquarantine { .. } | Inverse::RolePerms { .. } => {
-                skipped.push(id);
-                continue;
-            }
-            Inverse::Reinvite { user } => reinvite.push(user.to_string()),
-            _ => match run_inverse(&st, guild, &inv).await {
-                Ok(true) => {}
-                // Renamed again since: left for staff, not marked reverted.
-                Ok(false) => {
-                    skipped.push(id);
-                    continue;
-                }
-                Err(e) => {
-                    failed.push(json!({"id": id, "error": e.to_string()}));
-                    continue;
-                }
-            },
-        }
-        // The revert unbans as the bot, so the bot cannot tell staff lifted a Raider List ban.
-        if let Inverse::Unban { user } = inv {
-            brim_core::raiders::allow(&st.db, guild, user as i64, s.user_id).await?;
-            brim_core::jobs::cancel_user(&st.db, guild, &["unban"], user, None).await?;
-        }
-        sqlx::query("update action_log set reverted = true where id = $1")
-            .bind(id)
-            .execute(&st.db)
-            .await?;
-        done += 1;
-    }
-    {
+    // An owner's or TA's actions are undone only when an owner confirms it; the bot checks again.
+    let include = b.owners && level >= Level::Owner;
+    let (todo, protected): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .partition(|(_, actor)| include || !immune.contains(actor));
+    let ids: Vec<i64> = todo.iter().map(|r| r.0).collect();
+    if !ids.is_empty() {
+        brim_core::jobs::enqueue(
+            &st.db,
+            guild,
+            "revert_rows",
+            json!({"ids": ids, "by": s.user_id, "owners": include}),
+            chrono::Utc::now().timestamp(),
+        )
+        .await?;
         let (_, c) = crate::store::current(&st.db, guild).await?;
         log_by(
             &st,
@@ -2173,13 +1960,13 @@ async fn revert(
             guild,
             &c,
             None,
-            &format!("reverted {done} action(s)"),
+            &format!("asked Brim to revert {} action(s)", ids.len()),
         )
         .await;
     }
+    let protected: Vec<i64> = protected.iter().map(|r| r.0).collect();
     Ok(Json(
-        json!({"done": done, "failed": failed, "skipped": skipped, "reinvite": reinvite,
-            "protected": protected, "can_include": level >= Level::Owner}),
+        json!({"queued": ids.len(), "protected": protected, "can_include": level >= Level::Owner}),
     ))
 }
 
@@ -2659,150 +2446,6 @@ mod tests {
     use super::*;
     use std::time::Instant;
 
-    #[test]
-    fn bot_role_permissions_are_restored_on_the_role() {
-        let (m, path, body) = inverse_request(5, &Inverse::RolePerms { id: 7, perms: 8 });
-        assert_eq!((m, path.as_str()), (Method::PATCH, "/guilds/5/roles/7"));
-        assert_eq!(body, Some(json!({"permissions": "8"})));
-    }
-
-    /// A ban row is left alone when a later row banned or unbanned the same member.
-    /// Runs only when DATABASE_URL points at a scratch Postgres.
-    #[tokio::test]
-    async fn an_old_ban_row_does_not_lift_a_later_ban() {
-        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(9_894_200_000).await else {
-            return;
-        };
-        brim_core::db::purge_guild(&st.db, g).await.unwrap();
-        st.discord.memo.lock().unwrap().insert(
-            "/users/@me".into(),
-            (std::time::Instant::now(), Some(json!({"id": "1"}))),
-        );
-        // Anti-nuke's row (no case) for member 5, a moderator's later ban of 5, and a ban of 6.
-        let ids: Vec<i64> = sqlx::query_scalar(
-            "insert into action_log (guild_id, actor_id, action, target_id, inverse) values
-             ($1, 40, 'Ban', 5, '{\"op\": \"unban\", \"user\": 5}'), ($1, 41, 'ban', 5, '{\"op\": \"unban\", \"user\": 5}'),
-             ($1, 41, 'ban', 6, '{\"op\": \"unban\", \"user\": 6}') returning id",
-        )
-        .bind(g)
-        .fetch_all(&st.db)
-        .await
-        .unwrap();
-        let body = RevertBody {
-            ids: vec![ids[0], ids[2]],
-            owners: false,
-        };
-        let Json(v) = revert(State(st.clone()), s, Path(g), Json(body))
-            .await
-            .unwrap();
-        assert_eq!(v["skipped"], json!([ids[0]]), "{v}");
-        // The ban of 6 is the newest: it is tried (and fails here, with no Discord to call).
-        assert_eq!(v["failed"][0]["id"], json!(ids[2]), "{v}");
-        brim_core::db::purge_guild(&st.db, g).await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn icon_revert_clears_a_new_icon_and_refuses_a_bad_hash() {
-        let seen: crate::Shared<String, Value> = Default::default();
-        let s2 = seen.clone();
-        let app = axum::Router::new().route(
-            "/guilds/5",
-            axum::routing::patch(move |Json(b): Json<Value>| async move {
-                s2.lock().unwrap().insert("body".into(), b);
-                "{}"
-            })
-            .get(|| async { r#"{"name":"Now","icon":null}"# }),
-        );
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let api = format!("http://{}", l.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(l, app).await });
-        let st = AppState {
-            db: sqlx::postgres::PgPoolOptions::new()
-                .acquire_timeout(std::time::Duration::from_millis(200))
-                .connect_lazy("postgres://x@127.0.0.1:1/x")
-                .unwrap(),
-            discord: crate::discord::Discord {
-                http: reqwest::Client::builder().no_proxy().build().unwrap(),
-                client_id: String::new(),
-                client_secret: String::new(),
-                bot_token: String::new(),
-                redirect_uri: String::new(),
-                api,
-                memo: Default::default(),
-                limits: Default::default(),
-            },
-            secure: false,
-            rate: Default::default(),
-            ips: Default::default(),
-            vpn_logged: Default::default(),
-        };
-        let clear = Inverse::GuildIcon {
-            hash: None,
-            from: None,
-        };
-        assert!(run_inverse(&st, 5, &clear).await.unwrap());
-        assert_eq!(seen.lock().unwrap()["body"], json!({"icon": null}));
-        let bad = Inverse::GuildIcon {
-            hash: Some("../../users/@me".into()),
-            from: None,
-        };
-        assert!(run_inverse(&st, 5, &bad).await.is_err());
-        // Compare-and-set: renamed again since the entry, so the old name is not put back.
-        let name = |from: &str| Inverse::GuildName {
-            name: "Home".into(),
-            from: Some(from.into()),
-        };
-        assert!(!run_inverse(&st, 5, &name("Nuked")).await.unwrap());
-        assert!(run_inverse(&st, 5, &name("Now")).await.unwrap());
-        assert_eq!(seen.lock().unwrap()["body"], json!({"name": "Home"}));
-        let icon = Inverse::GuildIcon {
-            hash: None,
-            from: Some(Some("0123456789abcdef0123456789abcdef".into())),
-        };
-        assert!(!run_inverse(&st, 5, &icon).await.unwrap());
-    }
-
-    #[test]
-    fn new_inverses_call_the_matching_routes() {
-        for (inv, m, path, body) in [
-            (
-                Inverse::DeleteIntegration { id: 7 },
-                Method::DELETE,
-                "/guilds/5/integrations/7",
-                None,
-            ),
-            (
-                Inverse::DeleteEmoji { id: 7 },
-                Method::DELETE,
-                "/guilds/5/emojis/7",
-                None,
-            ),
-            (
-                Inverse::DeleteSticker { id: 7 },
-                Method::DELETE,
-                "/guilds/5/stickers/7",
-                None,
-            ),
-            (
-                Inverse::DeleteScheduledEvent { id: 7 },
-                Method::DELETE,
-                "/guilds/5/scheduled-events/7",
-                None,
-            ),
-            (
-                Inverse::GuildName {
-                    name: "Home".into(),
-                    from: None,
-                },
-                Method::PATCH,
-                "/guilds/5",
-                Some(json!({"name": "Home"})),
-            ),
-        ] {
-            assert_eq!(inverse_request(5, &inv), (m, path.to_string(), body));
-        }
-    }
-
     /// D47: the new owner sees each paused person and role on Overview and keeps them one by one.
     #[tokio::test]
     async fn the_new_owner_keeps_the_previous_staff_one_by_one() {
@@ -3115,6 +2758,7 @@ mod tests {
             channel_id: None,
             setting: Some(setting.into()),
             move_under_bot: false,
+            run: None,
         })
     }
 
@@ -3644,26 +3288,6 @@ mod tests {
             .await
             .unwrap();
         wipe(&st, g).await;
-    }
-
-    #[test]
-    fn a_long_timeout_is_restored_in_a_28_day_chunk() {
-        let far = chrono::Utc::now().timestamp() + 90 * 86_400;
-        let (_, _, body) = inverse_request(
-            5,
-            &Inverse::Timeout {
-                user: 7,
-                until: far,
-            },
-        );
-        let set = body.unwrap()["communication_disabled_until"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let set = chrono::DateTime::parse_from_rfc3339(&set)
-            .unwrap()
-            .timestamp();
-        assert!((set - (far - 62 * 86_400)).abs() < 30);
     }
 
     #[tokio::test]

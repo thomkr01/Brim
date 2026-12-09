@@ -11,7 +11,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use brim_antinuke::{describe, plan, Image};
+use brim_antinuke::Image;
 use brim_core::{jobs, sections::BackupsCfg};
 use brim_logging::perm_names;
 use reqwest::Method;
@@ -126,6 +126,8 @@ async fn detail(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i6
 
 pub(crate) use brim_core::push::live::{busy, live_image, no_backup_now};
 
+/// What a load would change: the same core reading as the bot's `backups load` preview, with the
+/// message part named (a load replaces the Message Builder's work since the backup).
 async fn preview(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i64, i64)>) -> Res {
     require(&st, &s, guild, Level::Editor, false).await?;
     // Each preview reads the roles and channels from Discord, on the bot's shared limit.
@@ -134,7 +136,18 @@ async fn preview(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i
             "Too many previews. Wait a few seconds and try again.".into(),
         ));
     }
-    let image = owned_image(&st, guild, id).await?;
+    let row: Option<(
+        sqlx::types::Json<Image>,
+        chrono::DateTime<chrono::Utc>,
+        Option<Value>,
+    )> = sqlx::query_as(
+        "SELECT image, created_at, messages FROM backups WHERE guild_id = $1 AND id = $2",
+    )
+    .bind(guild)
+    .bind(id)
+    .fetch_optional(&st.db)
+    .await?;
+    let (image, at, messages) = row.ok_or(ApiError::NotFound)?;
     let (_, config) = store::current(&st.db, guild).await?;
     let (roles, channels) = (
         st.discord
@@ -145,9 +158,17 @@ async fn preview(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i
             .await?,
     );
     let live = live_image(guild, &roles, &channels);
-    let keep = brim_core::sections::restore_keep(&st.db, guild, &config).await?;
-    let lines = describe(&plan(&image, &live, &keep, false), &live);
-    Ok(Json(json!({"lines": lines})))
+    let p = brim_core::backups::preview(
+        &st.db,
+        guild,
+        (image.0, at, messages.as_ref()),
+        &live,
+        &config,
+    )
+    .await?;
+    Ok(Json(
+        json!({"lines": p.lines, "messages": p.messages_line()}),
+    ))
 }
 
 async fn load(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i64, i64)>) -> Res {
@@ -227,18 +248,9 @@ async fn panic_end(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) 
             "an anti-nuke case is open: only the Owner and Extra Owners can end panic mode early now",
         ));
     }
-    // Who ended it goes into the panic log: a Trusted Admin may end it, not change it. The
-    // timed end is kept (a second click keeps the first one's `ends_at`) for the bot, which puts it back if the asker
-    // lost the level by then.
-    let moved = sqlx::query(
-        "UPDATE scheduled_jobs SET run_at = now(), payload = payload || jsonb_build_object('ended_by', $2::text, 'ends_at', coalesce(payload->'ends_at', to_jsonb(extract(epoch from run_at)::bigint)))
-         WHERE guild_id = $1 AND kind = 'panic_end'",
-    )
-    .bind(guild)
-    .bind(s.user_id.to_string())
-    .execute(&st.db)
-    .await?;
-    if moved.rows_affected() == 0 {
+    // Who ended it goes into the panic log: a Trusted Admin may end it, not change it. The bot
+    // puts the timed end back if the asker lost the level by then.
+    if !jobs::end_panic_now(&st.db, guild, s.user_id as u64).await? {
         return Err(ApiError::BadRequest("panic mode is not running".into()));
     }
     announce(&st, &s, guild, "ended panic mode").await?;

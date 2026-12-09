@@ -3445,6 +3445,62 @@ async fn a_dangerous_channel_overwrite_needs_immunity() {
     t.cleanup().await;
 }
 
+/// S22: a channel made with a dangerous allow (Discord logs it in the create entry, not as an
+/// overwrite entry) is a grant: the dangerous bits go, the rest stays, and the maker is
+/// quarantined unless an Owner, Extra Owner or Trusted Admin made it.
+#[tokio::test]
+async fn a_new_channel_with_a_dangerous_allow_is_a_grant() {
+    let Some(t) = T::new(904).await else { return };
+    let (plain, ta) = (t.base * 10 + 1, 905);
+    const MANAGE_MESSAGES: u64 = 1 << 13;
+    const VIEW: u64 = 1 << 10;
+    let an = json!({"enabled": true, "quarantine_role": Q.to_string()});
+    for i in 0..2 {
+        server(&t, i, json!({ "antinuke": an })).await;
+    }
+    t.exec("INSERT INTO trusted_admins (guild_id, user_id) VALUES ($1 + 1, 905)")
+        .await;
+    for (i, actor) in [(0, plain), (1, ta)] {
+        let (g, c) = (t.g(i).get(), 900 + i);
+        let allow = (MANAGE_MESSAGES | VIEW).to_string();
+        t.set(|m| {
+            m.members.insert((g, actor), vec![AUTOROLE]);
+            m.overwrites.insert(
+                c,
+                vec![json!({"id": ROLE.to_string(), "type": 0, "allow": allow, "deny": "2048"})],
+            );
+        });
+        let e: AuditLogEntry = serde_json::from_value(json!({
+            "id": "9", "action_type": 10, "guild_id": g.to_string(), "target_id": c.to_string(),
+            "user_id": actor.to_string(), "reason": null,
+            "changes": [{"key": "permission_overwrites", "new_value": [
+                {"id": ROLE.to_string(), "type": 0, "allow": allow, "deny": "2048"}
+            ]}],
+        }))
+        .unwrap();
+        crate::antinuke::on_audit(&t.app, &e).await.unwrap();
+    }
+    assert_eq!(
+        t.calls(&format!(
+            r#"PUT /channels/900/permissions/{ROLE} {{"allow":"1024","deny":"2048""#
+        )),
+        1,
+        "only the dangerous bit goes, the deny stays"
+    );
+    assert_eq!(
+        roles(&t, 0, plain),
+        Some(vec![Q]),
+        "the maker is quarantined"
+    );
+    assert_eq!(
+        t.calls("/channels/901/permissions"),
+        0,
+        "a Trusted Admin may"
+    );
+    assert_eq!(roles(&t, 1, ta), Some(vec![AUTOROLE]));
+    t.cleanup().await;
+}
+
 /// Review 11-15: with anti-nuke off, a role that is dangerous and carries a permit, given again
 /// and again (a reaction-role bot), is taken back each time but logged once; a failed undo says so.
 #[tokio::test]

@@ -839,7 +839,10 @@ pub fn Score(guild: String) -> impl IntoView {
             // code is verified: it never starts again from a list read before it ran.
             let left =
                 std::rc::Rc::new(std::cell::RefCell::new((list, 0u64, Vec::<String>::new())));
+            // One backup for the whole run: every fix names the run, also after the 2FA prompt.
+            let run = js_sys::Date::now().to_string();
             let make = move || {
+                let run = run.clone();
                 let (g, left) = (g.clone(), left.clone());
                 async move {
                     busy.set(Some("*".into()));
@@ -847,12 +850,10 @@ pub fn Score(guild: String) -> impl IntoView {
                         let Some(r) = left.borrow().0.first().cloned() else {
                             break;
                         };
-                        let res = api(
-                            "POST",
-                            &format!("/api/guilds/{g}/score/fix"),
-                            Some(r["fix"].clone()),
-                        )
-                        .await;
+                        let mut body = r["fix"].clone();
+                        body["run"] = json!(run);
+                        let res = api("POST", &format!("/api/guilds/{g}/score/fix"), Some(body))
+                            .await;
                         let mut l = left.borrow_mut();
                         match res {
                             Ok(v) => match refused(&v) {
@@ -1134,30 +1135,21 @@ pub fn Revert(guild: String) -> impl IntoView {
             msg,
             need,
             move |v| {
-                let fails: Vec<String> = v["failed"]
-                    .as_array()
-                    .map(|a| {
-                        a.iter()
-                            .map(|f| format!("{}: {}", s(&f["id"]), s(&f["error"])))
-                            .collect()
-                    })
-                    .unwrap_or_default();
                 let kept = v["protected"].as_array().cloned().unwrap_or_default();
-                report.set(format!(
-                    "Done: {}\nFailed: {}\nSkipped: {}\nRe-invite these users manually: {}{}",
-                    v["done"],
-                    fails.join("; "),
-                    v["skipped"],
-                    v["reinvite"],
-                    if kept.is_empty() {
-                        String::new()
-                    } else {
-                        format!(
-                            "\nNot reverted, done by an Owner, Extra Owner or Trusted Admin: {}",
-                            kept.len()
-                        )
-                    }
-                ));
+                let n = v["queued"].as_u64().unwrap_or(0);
+                let started = if n > 0 {
+                    format!("Brim is reverting {n} action(s) now. The result shows in History and in the server log, also when you leave this page.")
+                } else {
+                    "Nothing to revert.".to_string()
+                };
+                report.set(if kept.is_empty() {
+                    started
+                } else {
+                    format!(
+                        "{started}\nNot reverted, done by an Owner, Extra Owner or Trusted Admin: {}",
+                        kept.len()
+                    )
+                });
                 can_include.set(v["can_include"].as_bool().unwrap_or(false));
                 held.set(kept);
                 msg.clear();

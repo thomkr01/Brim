@@ -83,6 +83,7 @@ mod reports;
 #[cfg(test)]
 mod resume_tests;
 mod retention;
+mod revert_rows;
 #[cfg(test)]
 mod scale_tests;
 mod scheduler;

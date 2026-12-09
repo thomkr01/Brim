@@ -44,17 +44,22 @@ pub struct NewCase<'a> {
 pub async fn create(pool: &PgPool, c: NewCase<'_>) -> Result<i32> {
     let target = (c.user_id != 0).then_some(c.user_id);
     let mut tx = pool.begin().await?;
-    // Serialize case numbering per guild. Its own key: the bare guild id is the config lock.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('cases:' || $1, 0))")
-        .bind(c.guild_id)
-        .execute(&mut *tx)
-        .await?;
+    // The server's counter only goes up, so a deleted newest case never gives its number again.
+    // Its row lock also serializes the numbering per server. MAX(case_no) covers cases an older
+    // binary made without the counter.
     let (case_no,): (i32,) = sqlx::query_as(
+        "INSERT INTO case_counters AS c (guild_id, last)
+         VALUES ($1, (SELECT COALESCE(MAX(case_no), 0) + 1 FROM cases WHERE guild_id = $1))
+         ON CONFLICT (guild_id) DO UPDATE SET last = GREATEST(c.last + 1, EXCLUDED.last)
+         RETURNING last",
+    )
+    .bind(c.guild_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(
         "INSERT INTO cases (guild_id, case_no, kind, user_id, mod_id, reason, points, duration_s, expires_at)
-         VALUES ($1, (SELECT COALESCE(MAX(case_no), 0) + 1 FROM cases WHERE guild_id = $1),
-                 $2, $3, $4, $5, $6, $7,
-                 CASE WHEN $2 IN ('warn') THEN now() + interval '1 month' END)
-         RETURNING case_no",
+         VALUES ($1, $8, $2, $3, $4, $5, $6, $7,
+                 CASE WHEN $2 IN ('warn') THEN now() + interval '1 month' END)",
     )
     .bind(c.guild_id)
     .bind(c.kind)
@@ -63,7 +68,8 @@ pub async fn create(pool: &PgPool, c: NewCase<'_>) -> Result<i32> {
     .bind(c.reason)
     .bind(c.points)
     .bind(c.duration_s)
-    .fetch_one(&mut *tx)
+    .bind(case_no)
+    .execute(&mut *tx)
     .await?;
     if let Some(p) = c.proof {
         sqlx::query(
@@ -528,6 +534,52 @@ mod tests {
         let again = Some("the member was quarantined again after it");
         assert_eq!(why(held).await.unwrap().as_deref(), again);
         assert_eq!(why(9999).await.unwrap(), None, "no such case");
+        crate::db::purge_guild(&pool, g).await.unwrap();
+    }
+
+    /// B13: a deleted newest case never gives its number again, and cases an older binary made
+    /// without the counter are counted too.
+    #[tokio::test]
+    async fn a_case_number_is_never_given_twice() {
+        let Ok(url) = crate::db::test_url() else {
+            return;
+        };
+        let pool = crate::db::connect(&url).await.unwrap();
+        let g = 5_379_500_000 + std::process::id() as i64;
+        crate::db::purge_guild(&pool, g).await.unwrap();
+        let case = || {
+            create(
+                &pool,
+                NewCase {
+                    guild_id: g,
+                    kind: "warn",
+                    user_id: 772_001,
+                    mod_id: 9,
+                    reason: None,
+                    points: 0,
+                    duration_s: None,
+                    proof: None,
+                    inverse: None,
+                    feature: "staff",
+                },
+            )
+        };
+        let run = |sql: &'static str| sqlx::query(sql).bind(g).execute(&pool);
+        assert_eq!(case().await.unwrap(), 1);
+        assert_eq!(case().await.unwrap(), 2);
+        run("DELETE FROM cases WHERE guild_id = $1 AND case_no = 2")
+            .await
+            .unwrap();
+        assert_eq!(
+            case().await.unwrap(),
+            3,
+            "the deleted number is not given again"
+        );
+        // An older binary added case 7 by MAX(case_no) and did not move the counter.
+        run("INSERT INTO cases (guild_id, case_no, kind, user_id, mod_id) VALUES ($1, 7, 'warn', 772001, 9)")
+            .await
+            .unwrap();
+        assert_eq!(case().await.unwrap(), 8);
         crate::db::purge_guild(&pool, g).await.unwrap();
     }
 

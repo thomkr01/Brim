@@ -48,7 +48,8 @@ fn queued<F: std::future::Future<Output = Result<Value, String>> + 'static>(
 pub fn Backups(guild: String, open: String) -> impl IntoView {
     let access = expect_context::<Access>();
     let rows = RwSignal::new(Vec::<Value>::new());
-    let preview = RwSignal::new(None::<(i64, Vec<String>)>);
+    // (backup id, changes to roles, channels and settings, the message part of the load)
+    let preview = RwSignal::new(None::<(i64, Vec<String>, Option<String>)>);
     let detail = RwSignal::new(None::<(i64, Value)>);
     let (msg, need) = (Msg::default(), step_up());
     let busy = RwSignal::new(false);
@@ -106,7 +107,8 @@ pub fn Backups(guild: String, open: String) -> impl IntoView {
                             .collect()
                     })
                     .unwrap_or_default();
-                preview.set(Some((id, lines)));
+                let messages = v["messages"].as_str().map(String::from);
+                preview.set(Some((id, lines, messages)));
             },
         )
     });
@@ -222,14 +224,18 @@ pub fn Backups(guild: String, open: String) -> impl IntoView {
         </div>
         </div>
         {move || detail.get().map(|(id, v)| view! { <BackupView id v load=show remove /> })}
-        {move || preview.get().map(|(id, lines)| view! {
+        {move || preview.get().map(|(id, lines, messages)| view! {
             <div class="card">
                 <h2>{format!("Load backup #{id}")}</h2>
-                {if lines.is_empty() { view! { <p class="info">"The server already matches this backup."</p> }.into_any() } else {
-                    view! { <p class="muted">{format!("This would change {} things:", lines.len())}</p><pre>{lines.join("\n")}</pre> }.into_any() }}
+                {match (lines.is_empty(), messages.is_none()) {
+                    (true, true) => view! { <p class="info">"The server already matches this backup."</p> }.into_any(),
+                    (true, false) => view! { <p class="muted">"No roles, channels or server settings change."</p> }.into_any(),
+                    _ => view! { <p class="muted">{format!("This would change {} things:", lines.len())}</p><pre>{lines.join("\n")}</pre> }.into_any(),
+                }}
+                {messages.clone().map(|m| view! { <p class="info">{m}</p> })}
                 <div class="row">
                     <button class="ghost" on:click=move |_| preview.set(None)>"Cancel"</button>
-                    <Show when={let n = lines.len(); move || n > 0}><button disabled=move || busy.get() on:click=move |_| apply.run(id)>"Apply"</button></Show>
+                    <Show when={let n = lines.len() + usize::from(messages.is_some()); move || n > 0}><button disabled=move || busy.get() on:click=move |_| apply.run(id)>"Apply"</button></Show>
                 </div>
             </div>
         })}

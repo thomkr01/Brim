@@ -1,4 +1,5 @@
 //! Shared config, database access and models. Feature crates depend on this.
+pub mod backups;
 pub mod bars;
 pub mod cases;
 pub mod cmdcfg;

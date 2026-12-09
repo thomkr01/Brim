@@ -65,7 +65,7 @@ pub async fn enqueue_once<'e>(
 /// Jobs that fail this many times are dropped by the scheduler.
 pub const MAX_ATTEMPTS: i32 = 5;
 /// Kinds that can run for minutes; a separate worker takes them so they never delay unbans or unlocks.
-pub const HEAVY: [&str; 21] = [
+pub const HEAVY: [&str; 22] = [
     // Review posts, roles and tickets of form responses: Discord's rate limits slow them, so they
     // have their own worker and never hold back unbans or unlocks.
     "form_response",
@@ -102,6 +102,8 @@ pub const HEAVY: [&str; 21] = [
     "auto_backup",
     // "Give a role to everyone": pages every member.
     crate::give_all::KIND,
+    // The Revert Center: up to 200 Discord calls; each undone row is marked, so it goes on.
+    "revert_rows",
 ];
 /// Light kinds that protect the server. The claim takes them before every other light kind, so a
 /// lock, a timed unlock, the end of panic mode or a raid punishment never waits behind a server's
@@ -423,6 +425,22 @@ pub async fn of_user(
     .bind(user.to_string())
     .fetch_optional(pool)
     .await?)
+}
+
+/// Ends panic mode early: moves the pending `panic_end` job to now and names who ended it. The bot
+/// ends it with the unlock settings it stored, and puts the timed end back if `by` may not end it
+/// then. A second call keeps the first one's `ends_at`. False: panic mode is not running. Used by
+/// the dashboard and the `/panic end` command.
+pub async fn end_panic_now(pool: &PgPool, guild: i64, by: u64) -> Result<bool> {
+    let moved = sqlx::query(
+        "UPDATE scheduled_jobs SET run_at = now(), payload = payload || jsonb_build_object('ended_by', $2::text, 'ends_at', coalesce(payload->'ends_at', to_jsonb(extract(epoch from run_at)::bigint)))
+         WHERE guild_id = $1 AND kind = 'panic_end'",
+    )
+    .bind(guild)
+    .bind(by.to_string())
+    .execute(pool)
+    .await?;
+    Ok(moved.rows_affected() > 0)
 }
 
 /// Deletes the pending jobs of these `kinds` for `user` (payload `user`) other than `keep`: a later

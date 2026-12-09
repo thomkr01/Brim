@@ -1263,6 +1263,38 @@ async fn backup_prefix(
     say_said(app, msg, &said).await
 }
 
+/// `/panic start|end` (F7): queues what the dashboard's panic buttons queue, for the Owner, Extra
+/// Owners and Trusted Admins (by user id, not by role), with the dashboard's rule for ending it
+/// early. The job checks the asker's level again when it runs; the panic log says what happened.
+pub async fn panic_cmd(
+    app: &App,
+    gid: Id<GuildMarker>,
+    (actor_id, actor): (Id<UserMarker>, &permits::Level),
+    end: bool,
+) -> Result<String> {
+    if !actor.immune() {
+        return Ok(
+            "Cannot: only the Owner, Extra Owners and Trusted Admins can start or end panic mode"
+                .into(),
+        );
+    }
+    let g = gid.get() as i64;
+    if end {
+        // As the dashboard (question 4): during an anti-nuke case only the Owner and Extra Owners.
+        let owner = matches!(actor, permits::Level::Owner | permits::Level::ExtraOwner);
+        if !owner && brim_core::protect::nuke_case_open(&app.pool, g).await? {
+            return Ok("Cannot: an anti-nuke case is open, so only the Owner and Extra Owners can end panic mode early now".into());
+        }
+        if !brim_core::jobs::end_panic_now(&app.pool, g, actor_id.get()).await? {
+            return Ok("Panic mode is not running.".into());
+        }
+        return Ok("Ending panic mode. The panic log says when it is done.".into());
+    }
+    let by = serde_json::json!({"by": actor_id.get()});
+    brim_core::jobs::enqueue(&app.pool, g, "panic_start", by, now_secs()).await?;
+    Ok("Starting panic mode now. The panic log says what Brim does.".into())
+}
+
 /// `/backups create|list|load|delete|purge` and `t!backups ID|take|load|delete|clear`. `load`
 /// previews unless `confirm` is set.
 pub async fn backup_cmd(

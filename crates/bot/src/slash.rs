@@ -60,6 +60,11 @@ pub enum Cmd {
         owners: bool,
     },
     Backup(BackupCmd),
+    /// `/panic start` and `/panic end` (F7): the dashboard's panic buttons for an owner who has
+    /// only Discord.
+    Panic {
+        end: bool,
+    },
     Ext(ModCmd, Option<String>),
 }
 
@@ -238,6 +243,13 @@ pub fn parse(
             })
         }
         "backups" => return backup(o),
+        "panic" => {
+            return match o.first().map(|s| s.name.as_str()) {
+                Some("start") => Ok(Cmd::Panic { end: false }),
+                Some("end") => Ok(Cmd::Panic { end: true }),
+                _ => Err("missing start or end".into()),
+            }
+        }
         "Quarantine" | "Sanitize & Dehoist" => {
             let user = target_id.ok_or("missing user")?.get();
             let cmd = match name {
@@ -395,6 +407,11 @@ pub fn definitions() -> Vec<Command> {
                     "include_owners",
                     "Also undo an Owner, Extra Owner or Trusted Admin (owners only)",
                 )),
+        ),
+        guild_only(
+            chat("panic", "Panic mode")
+                .option(SubCommandBuilder::new("start", "Start panic mode now"))
+                .option(SubCommandBuilder::new("end", "End panic mode early")),
         ),
         guild_only(
             chat("backups", "Server backups")
@@ -688,6 +705,7 @@ async fn run(
             let said = commands::backup_cmd(app, gid, (actor_id, &actor), b).await?;
             Ok(unframed(said, out, frame))
         }
+        Cmd::Panic { end } => commands::panic_cmd(app, gid, (actor_id, &actor), end).await,
         Cmd::Ext(mut c, reason) => {
             // A /purge counts from before the command, not what was posted before Yes.
             if data.kind == CommandType::ChatInput {
@@ -921,6 +939,20 @@ mod tests {
             )),
             Ok(true)
         );
+    }
+
+    #[test]
+    fn parses_panic_subcommands() {
+        let sub = |name: &str| [opt(name, CommandOptionValue::SubCommand(vec![]))];
+        assert_eq!(
+            parse("panic", &sub("start"), None),
+            Ok(Cmd::Panic { end: false })
+        );
+        assert_eq!(
+            parse("panic", &sub("end"), None),
+            Ok(Cmd::Panic { end: true })
+        );
+        assert!(parse("panic", &[], None).is_err());
     }
 
     #[test]

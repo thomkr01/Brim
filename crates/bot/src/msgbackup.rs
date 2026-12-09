@@ -43,11 +43,6 @@ pub async fn copy(app: &App, gid: Id<GuildMarker>) -> Result<Value> {
     .await?)
 }
 
-/// How many saved messages a stored copy holds, for the backup info.
-pub fn count(copy: &Value) -> usize {
-    copy["embeds"].as_array().map_or(0, Vec::len)
-}
-
 /// The bot message rows of a backup that may come back, with today's variable names: one without a
 /// required placeholder (saved before the save check) is left out, the same check as a manual save
 /// and a kit import.
@@ -338,7 +333,7 @@ mod tests {
         sqlx::query("insert into bot_messages (guild_id, key, message, updated_by) values ($1, 'dm.punish.ban', '{\"content\": \"old\"}', 1)")
             .bind(g).execute(p).await.unwrap();
         let saved = copy(&t.app, gid).await.unwrap();
-        assert_eq!(count(&saved), 1);
+        assert_eq!(brim_core::backups::messages(&saved), 1);
 
         // After the backup: the category is deleted (its message goes to Uncategorized) and another
         // takes its name.

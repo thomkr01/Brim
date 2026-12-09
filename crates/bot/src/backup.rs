@@ -3,8 +3,8 @@
 //! flood of normal traffic can't slow it down during a nuke.
 use anyhow::Result;
 use brim_antinuke::{
-    describe, map_overwrites, plan, Action, Change, ChannelImg, Image, OverwriteImg, Plan, RoleImg,
-    Settings, WebhookImg, CATEGORY, DANGEROUS_PERMS,
+    map_overwrites, plan, Action, Change, ChannelImg, Image, OverwriteImg, Plan, RoleImg, Settings,
+    WebhookImg, CATEGORY, DANGEROUS_PERMS,
 };
 use sqlx::types::chrono::{DateTime, Utc};
 use sqlx::types::Json;
@@ -21,11 +21,14 @@ use twilight_model::{
         VerificationLevel,
     },
     http::channel_position::Position,
-    id::{marker::GuildMarker, Id},
+    id::{
+        marker::{GuildMarker, UserMarker},
+        Id,
+    },
 };
 
 use crate::app::App;
-use brim_core::sections::BackupsCfg;
+use brim_core::{backups::Former, sections::BackupsCfg};
 use brim_logging::embed::{NO, YES};
 
 /// How often the auto-backup loop looks at each guild; the guild's own interval decides.
@@ -117,7 +120,16 @@ pub async fn snapshot(http: &Client, gid: Id<GuildMarker>) -> Result<Image> {
 /// Adds a role or channel made by a whitelisted member to the latest backup, so deleting it before
 /// the next backup can't make it unrecoverable. Attackers' creations are never added, or a
 /// restore would keep them. Does nothing without a backup.
-pub async fn track_created(app: &App, gid: Id<GuildMarker>, action: Action, id: u64) -> Result<()> {
+/// A creator who is not immune (Owner, Extra Owner, Trusted Admin) gets no dangerous permission
+/// into the backup: the grant guard undoes them on Discord (S22), and a restore must not give
+/// them back.
+pub async fn track_created(
+    app: &App,
+    gid: Id<GuildMarker>,
+    action: Action,
+    id: u64,
+    actor: Id<UserMarker>,
+) -> Result<()> {
     let mut tx = app.pool.begin().await?;
     let row: Option<(i64, Json<Image>)> = sqlx::query_as(
         "SELECT id, image FROM backups WHERE guild_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE",
@@ -128,10 +140,19 @@ pub async fn track_created(app: &App, gid: Id<GuildMarker>, action: Action, id: 
     let Some((row_id, Json(mut image))) = row else {
         return Ok(());
     };
+    // Unread counts as not immune: nothing dangerous goes in on a doubt.
+    let mask = match app.is_immune(gid, actor).await {
+        Ok(true) => 0,
+        _ => DANGEROUS_PERMS,
+    };
     if action == Action::RoleCreate {
         let roles = crate::hierarchy::ranked(gid, app.http.roles(gid).await?.models().await?);
         match roles.into_iter().find(|r| r.id.get() == id) {
-            Some(r) if !image.roles.iter().any(|x| x.id == id) => image.roles.push(role_img(r)),
+            Some(r) if !image.roles.iter().any(|x| x.id == id) => {
+                let mut r = role_img(r);
+                r.permissions &= !mask;
+                image.roles.push(r)
+            }
             _ => return Ok(()),
         }
     } else {
@@ -139,7 +160,11 @@ pub async fn track_created(app: &App, gid: Id<GuildMarker>, action: Action, id: 
         if image.channels.iter().any(|x| x.id == id) {
             return Ok(());
         }
-        image.channels.push(channel_img(c));
+        let mut c = channel_img(c);
+        for o in &mut c.overwrites {
+            o.allow &= !mask;
+        }
+        image.channels.push(c);
     }
     sqlx::query("UPDATE backups SET image = $1 WHERE id = $2")
         .bind(Json(&image))
@@ -212,20 +237,26 @@ pub async fn latest(app: &App, gid: Id<GuildMarker>) -> Result<Option<Image>> {
     let Some((Json(i), at)) = row else {
         return Ok(None);
     };
-    Ok(Some(Former::of(app, gid).await?.image(i, at)))
+    Ok(Some(
+        Former::of(&app.pool, gid.get() as i64).await?.image(i, at),
+    ))
+}
+
+/// The server's newest saved config, as stored (the restore keep list reads its ids).
+async fn config_now(app: &App, gid: Id<GuildMarker>) -> Result<serde_json::Value> {
+    let cfg: Option<(serde_json::Value,)> = sqlx::query_as(
+        "SELECT config FROM guild_config WHERE guild_id = $1 ORDER BY version DESC LIMIT 1",
+    )
+    .bind(gid.get() as i64)
+    .fetch_optional(&app.pool)
+    .await?;
+    Ok(cfg.map(|c| c.0).unwrap_or_default())
 }
 
 /// Live ids a restore must never delete (`sections::restore_keep`, N2).
 async fn keep_set(app: &App, gid: Id<GuildMarker>) -> Result<HashSet<u64>> {
-    let g = gid.get() as i64;
-    let cfg: Option<(serde_json::Value,)> = sqlx::query_as(
-        "SELECT config FROM guild_config WHERE guild_id = $1 ORDER BY version DESC LIMIT 1",
-    )
-    .bind(g)
-    .fetch_optional(&app.pool)
-    .await?;
-    let cfg = cfg.map(|c| c.0).unwrap_or_default();
-    Ok(brim_core::sections::restore_keep(&app.pool, g, &cfg).await?)
+    let cfg = config_now(app, gid).await?;
+    Ok(brim_core::sections::restore_keep(&app.pool, gid.get() as i64, &cfg).await?)
 }
 
 /// Panic-mode restore: sync to the latest image and keep the server lock. `None` means there is
@@ -292,7 +323,7 @@ fn info_text(
     let cats = img.channels.iter().filter(|c| c.kind == CATEGORY).count();
     let mark = |b: bool| if b { YES } else { NO };
     let saved = messages.map_or(String::new(), |m| {
-        format!(" · Custom messages: {}", crate::msgbackup::count(m))
+        format!(" · Custom messages: {}", brim_core::backups::messages(m))
     });
     format!(
         "**Backup `{code}`**\nTaken by {by} <t:{at}:R>\nRoles: {} · Channels: {} · Categories: {cats} · Webhooks: {} · Server settings: {}",
@@ -369,86 +400,104 @@ pub async fn load(
     let Some((Json(image), messages, at)) = row else {
         return Ok(format!("No backup #{id}"));
     };
-    let image = Former::of(app, gid).await?.image(image, at);
+    if !confirm {
+        let live = snapshot(&app.http, gid).await?;
+        let config = config_now(app, gid).await?;
+        let g = gid.get() as i64;
+        let p = brim_core::backups::preview(
+            &app.pool,
+            g,
+            (image, at, messages.as_ref()),
+            &live,
+            &config,
+        )
+        .await?;
+        return Ok(preview_text(&id, &p));
+    }
+    let image = Former::of(&app.pool, gid.get() as i64)
+        .await?
+        .image(image, at);
     let keep = keep_set(app, gid).await?;
-    if confirm {
-        // A restore during a lock or panic would undo the locked permissions.
-        if locked_or_panic(app, gid).await? {
-            return Ok(
-                "Cannot load a backup while the server is locked or in panic mode. End it first."
-                    .into(),
-            );
-        }
-        // Before the restore, so its channel moves (`relink`) reach the loaded rows too.
-        if let Some(m) = &messages {
-            crate::msgbackup::load(app, gid, m, by).await?;
-        }
-        let sum = restore(app, gid, &image, &keep, None).await;
-        let sum = match (sum, &messages) {
-            (Err(e), Some(_)) => {
-                return Err(e.context("the custom messages were already loaded from the backup"))
-            }
-            (sum, _) => sum?,
-        };
-        if messages.is_some() {
-            let pause = async {
-                let live: HashSet<u64> = app
-                    .http
-                    .guild_channels(gid)
-                    .await?
-                    .models()
-                    .await?
-                    .iter()
-                    .map(|c| c.id.get())
-                    .collect();
-                // Only channels the backup knew and the server lacks now: a thread is in neither
-                // list, so it is never taken for a deleted channel.
-                let gone: HashSet<u64> = image
-                    .channels
-                    .iter()
-                    .map(|c| c.id)
-                    .filter(|c| !live.contains(c))
-                    .collect();
-                crate::msgbackup::pause_gone(app, gid, &gone).await
-            };
-            if let Err(e) = pause.await {
-                tracing::warn!(?e, "pausing messages whose channel is gone failed");
-            }
-        }
-        let icon = if sum.icon_lost {
-            "; the server icon could not be put back, Brim has no copy of it"
-        } else {
-            ""
-        };
-        return Ok(format!(
-            "Restored backup #{id} ({} changes{icon}){}",
-            sum.total(),
-            sum.failures().map(|f| format!("\n{f}")).unwrap_or_default()
-        ));
+    // A restore during a lock or panic would undo the locked permissions.
+    if locked_or_panic(app, gid).await? {
+        return Ok(
+            "Cannot load a backup while the server is locked or in panic mode. End it first."
+                .into(),
+        );
     }
-    let live = snapshot(&app.http, gid).await?;
-    let p = plan(&image, &live, &keep, false);
-    let lines = describe(&p, &live);
-    if lines.is_empty() {
-        return Ok(format!("Backup #{id} already matches the server"));
+    // Before the restore, so its channel moves (`relink`) reach the loaded rows too.
+    if let Some(m) = &messages {
+        crate::msgbackup::load(app, gid, m, by).await?;
     }
+    let sum = restore(app, gid, &image, &keep, None).await;
+    let sum = match (sum, &messages) {
+        (Err(e), Some(_)) => {
+            return Err(e.context("the custom messages were already loaded from the backup"))
+        }
+        (sum, _) => sum?,
+    };
+    if messages.is_some() {
+        let pause = async {
+            let live: HashSet<u64> = app
+                .http
+                .guild_channels(gid)
+                .await?
+                .models()
+                .await?
+                .iter()
+                .map(|c| c.id.get())
+                .collect();
+            // Only channels the backup knew and the server lacks now: a thread is in neither
+            // list, so it is never taken for a deleted channel.
+            let gone: HashSet<u64> = image
+                .channels
+                .iter()
+                .map(|c| c.id)
+                .filter(|c| !live.contains(c))
+                .collect();
+            crate::msgbackup::pause_gone(app, gid, &gone).await
+        };
+        if let Err(e) = pause.await {
+            tracing::warn!(?e, "pausing messages whose channel is gone failed");
+        }
+    }
+    let icon = if sum.icon_lost {
+        "; the server icon could not be put back, Brim has no copy of it"
+    } else {
+        ""
+    };
+    Ok(format!(
+        "Restored backup #{id} ({} changes{icon}){}",
+        sum.total(),
+        sum.failures().map(|f| format!("\n{f}")).unwrap_or_default()
+    ))
+}
+
+/// The reply of `backups load` without confirm: what the load would change.
+fn preview_text(id: &str, p: &brim_core::backups::Preview) -> String {
+    if p.nothing() {
+        return format!("Backup #{id} already matches the server");
+    }
+    let lines = &p.lines;
     let shown = lines.len().min(15);
-    let mut text = format!(
-        "Loading backup #{id} would change {} things:\n{}",
-        lines.len(),
-        lines[..shown].join("\n")
-    );
+    let mut text = if lines.is_empty() {
+        format!("Loading backup #{id} changes no roles, channels or server settings.")
+    } else {
+        format!(
+            "Loading backup #{id} would change {} things:\n{}",
+            lines.len(),
+            lines[..shown].join("\n")
+        )
+    };
     if lines.len() > shown {
         text += format!("\n...and {} more", lines.len() - shown).as_str();
     }
-    if let Some(m) = &messages {
-        text.push_str(&format!(
-            "\nThe custom messages, schedules, triggers, stickies, tags and edited bot messages are replaced by the backup's ({} custom messages).",
-            crate::msgbackup::count(m)
-        ));
+    if let Some(m) = p.messages_line() {
+        text.push('\n');
+        text.push_str(&m);
     }
     text += "\nRun again with confirm:true to apply.";
-    Ok(text)
+    text
 }
 
 /// One server rewrite at a time per server: a restore (backup load, panic) and an anti-nuke
@@ -517,6 +566,20 @@ pub(crate) fn rewriting(gid: Id<GuildMarker>) -> bool {
     rewrite_mutex(gid).try_lock().is_err()
 }
 
+/// Runs `work` as a server rewrite: under [`rewrite_lock`], one at a time with restores, nuke
+/// recreates and other rewrites, then the quarantine overwrite goes on every channel again.
+pub(crate) async fn as_rewrite<T>(
+    app: &App,
+    gid: Id<GuildMarker>,
+    work: impl std::future::Future<Output = T>,
+) -> T {
+    let one = rewrite_lock(gid).await;
+    let r = work.await;
+    drop(one);
+    quarantine_after(app, gid).await;
+    r
+}
+
 /// After a rewrite: the quarantine overwrite, which the channel events skip while it runs, goes
 /// on every channel that lacks it, in one pass.
 async fn quarantine_after(app: &App, gid: Id<GuildMarker>) {
@@ -575,7 +638,7 @@ async fn recreate_in(
         .map(|r| r as u64)
         .filter(|r| !main.iter().any(|m| m.get() == *r))
         .collect();
-    let former = Former::of(app, gid).await?;
+    let former = Former::of(&app.pool, gid.get() as i64).await?;
     let images = images.into_iter().map(|(Json(i), at)| former.image(i, at));
     let Some((image, stripped)) = newest_with(images, ids, &staff) else {
         return Ok(Recreated::default());
@@ -606,7 +669,7 @@ async fn recreate_in(
     if let Some(f) = filters {
         apply_filters(&mut p, f);
     }
-    let (sum, mut id_map) = execute(app, gid, (&image, &live), p, true).await;
+    let (sum, mut id_map) = execute(app, gid, (&image, &live), p, (true, true)).await;
     for (old, new) in &copies {
         // Back into its category when that was made again (the copy went to the top level).
         let parent = image
@@ -745,34 +808,6 @@ fn apply_filters(p: &mut Plan, f: &BackupsCfg) {
         .retain(|c| keep(c, f.restore_channels, f.delete_channels));
 }
 
-/// Roles that were the Staff role (`permits::former_staff_roles`): an image taken before one
-/// stopped being it holds the Staff role's channel access, and the role is no longer guarded, so
-/// anyone with Manage Roles could hand that access out. Every read of a backup image for a
-/// restore drops those overwrites ([`Former::strip`]); later grants stay.
-pub struct Former(Vec<(u64, DateTime<Utc>)>);
-
-impl Former {
-    pub async fn of(app: &App, gid: Id<GuildMarker>) -> Result<Self> {
-        let rows = brim_core::permits::former_staff_roles(&app.pool, gid.get() as i64).await?;
-        Ok(Self(
-            rows.into_iter().map(|(r, at)| (r as u64, at)).collect(),
-        ))
-    }
-
-    /// Drops from `overwrites` (of an image taken at `taken`) the former Staff roles' ones.
-    pub fn strip(&self, overwrites: &mut Vec<OverwriteImg>, taken: DateTime<Utc>) {
-        overwrites
-            .retain(|o| !(o.is_role && self.0.iter().any(|(r, at)| *r == o.target && taken < *at)));
-    }
-
-    fn image(&self, mut image: Image, taken: DateTime<Utc>) -> Image {
-        for c in &mut image.channels {
-            self.strip(&mut c.overwrites, taken);
-        }
-        image
-    }
-}
-
 /// Syncs the server to `image` and returns how many changes were made. `filters` is set for panic
 /// mode: it applies the restore filters and keeps live role permissions and channel overwrites
 /// (panic mode locks the server first). One failed change is logged and skipped, so a single
@@ -858,7 +893,7 @@ async fn restore_in(
     if let Some(f) = filters {
         apply_filters(&mut p, f);
     }
-    let (mut sum, id_map) = execute(app, gid, (image, &live), p, respect_lock).await;
+    let (mut sum, id_map) = execute(app, gid, (image, &live), p, (respect_lock, false)).await;
     let names: HashMap<u64, String> = live
         .channels
         .iter()
@@ -920,12 +955,14 @@ async fn restore_in(
 }
 
 /// Applies a plan. A failed step is logged and skipped, so one missing permission can't abort it.
+/// `made_only` (a nuke revert's recreate) moves only the roles it made: staff may have moved the
+/// others since the backup, and a revert must not undo that.
 async fn execute(
     app: &App,
     gid: Id<GuildMarker>,
     (image, live): (&Image, &Image),
     mut p: Plan,
-    respect_lock: bool,
+    (respect_lock, made_only): (bool, bool),
 ) -> (Summary, HashMap<u64, u64>) {
     let http = &app.restore_http;
     let mut done = Summary::default();
@@ -1129,22 +1166,33 @@ async fn execute(
         done.settings = done.count(r.map(drop).map_err(Into::into), "server settings");
     }
 
-    // Recreated roles land at the bottom; put every restored role back in its image order.
+    let positions = role_positions(image, live, &id_map, made_only);
+    if !positions.is_empty() && !halted {
+        let r = http.update_role_positions(gid, &positions).await;
+        done.count(r.map(drop).map_err(Into::into), "role positions");
+    }
+    (done, id_map)
+}
+
+/// Recreated roles land at the bottom: the positions that put them back in the image's order.
+/// A full load moves every role it mapped; `made_only` moves only the roles not live before.
+fn role_positions(
+    image: &Image,
+    live: &Image,
+    id_map: &HashMap<u64, u64>,
+    made_only: bool,
+) -> Vec<RolePosition> {
     let order: HashMap<u64, i64> = image.roles.iter().map(|r| (r.id, r.position)).collect();
-    let positions: Vec<RolePosition> = id_map
+    id_map
         .iter()
+        .filter(|(_, id)| !made_only || !live.roles.iter().any(|r| r.id == **id))
         .filter_map(|(img, live)| {
             Some(RolePosition {
                 id: Id::new(*live),
                 position: u64::try_from(*order.get(img)?).ok()?,
             })
         })
-        .collect();
-    if !positions.is_empty() && !halted {
-        let r = http.update_role_positions(gid, &positions).await;
-        done.count(r.map(drop).map_err(Into::into), "role positions");
-    }
-    (done, id_map)
+        .collect()
 }
 
 /// What a restore does with a member overwrite of the image, per user: None drops it (quarantined,
@@ -1498,7 +1546,7 @@ mod tests {
         brim_core::permits::was_staff_role(&t.app.pool, gi, 1000)
             .await
             .unwrap();
-        let former = Former::of(&t.app, g).await.unwrap();
+        let former = Former::of(&t.app.pool, gi).await.unwrap();
         let got = former.image(image.clone(), before);
         let targets: Vec<(u64, bool)> = got.channels[0]
             .overwrites
@@ -1521,7 +1569,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            Former::of(&t.app, g)
+            Former::of(&t.app.pool, gi)
                 .await
                 .unwrap()
                 .image(image.clone(), before),
@@ -1631,6 +1679,41 @@ mod tests {
         assert_eq!(p.roles.len(), 2);
         assert!(matches!(p.roles[0], Change::Update { .. }));
         assert!(p.channels.is_empty());
+    }
+
+    /// B11: a nuke revert moves only the roles it made; a full load puts every role in order.
+    #[test]
+    fn a_revert_moves_only_the_roles_it_made() {
+        let role = |id, position| RoleImg {
+            id,
+            name: String::new(),
+            color: 0,
+            permissions: 0,
+            position,
+            hoist: false,
+            mentionable: false,
+            managed: false,
+        };
+        let image = Image {
+            roles: vec![role(1, 5), role(2, 4)],
+            ..Default::default()
+        };
+        // Role 1 is live (staff moved it since); role 2 was deleted and made again as 20.
+        let live = Image {
+            roles: vec![role(1, 1)],
+            ..Default::default()
+        };
+        let map = HashMap::from([(1, 1), (2, 20)]);
+        let moved = |made_only| {
+            let mut v: Vec<(u64, u64)> = role_positions(&image, &live, &map, made_only)
+                .iter()
+                .map(|p| (p.id.get(), p.position))
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(moved(true), [(20, 4)]);
+        assert_eq!(moved(false), [(1, 5), (20, 4)]);
     }
 
     #[test]

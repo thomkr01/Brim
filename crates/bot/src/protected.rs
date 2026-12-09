@@ -352,7 +352,7 @@ async fn copy_overwrites(
     match saved {
         Some((mut b, at)) => {
             // A former Staff role is no longer guarded: no access back from an older image.
-            crate::backup::Former::of(app, gid)
+            brim_core::backups::Former::of(&app.pool, gid.get() as i64)
                 .await?
                 .strip(&mut b.overwrites, at);
             *differ = differing(&b.overwrites, &img.overwrites);

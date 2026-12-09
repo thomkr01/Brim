@@ -232,7 +232,9 @@ async fn on_audit_as(app: &App, e: &AuditLogEntry, replayed: bool) -> Result<()>
         A::MemberUpdate | A::MemberKick | A::MemberBanAdd if cfg.antinuke.quarantine_hold => {
             keep(hold(app, e, actor, punish).await)
         }
-        A::RoleCreate | A::BotAdd => keep(guard_perms(app, &cfg, e, actor, punish).await),
+        A::RoleCreate | A::BotAdd | A::ChannelCreate => {
+            keep(guard_perms(app, &cfg, e, actor, punish).await)
+        }
         _ => {}
     }
     // A replay past 5 minutes: the bot may have been added again since by someone who may.
@@ -357,7 +359,7 @@ async fn count_audit(
     if let (true, Some(t), Action::ChannelCreate | Action::RoleCreate) =
         (exempt, e.target_id, action)
     {
-        backup::track_created(app, gid, action, t.get()).await?;
+        backup::track_created(app, gid, action, t.get(), actor).await?;
     }
     count_at(
         app,
@@ -677,6 +679,7 @@ async fn guard_perms(
             | A::RoleUpdate
             | A::MemberRoleUpdate
             | A::BotAdd
+            | A::ChannelCreate
             | A::ChannelOverwriteCreate
             | A::ChannelOverwriteUpdate
     );
@@ -921,6 +924,71 @@ async fn guard_perms(
                 .map(drop)
                 .map_err(Into::into);
             "added a bot with dangerous permissions"
+        }
+        A::ChannelCreate => {
+            // A channel can be made with its overwrites (S22): Discord logs them in the create
+            // entry, not as overwrite entries, so the grant guard reads them here.
+            use twilight_model::channel::permission_overwrite::PermissionOverwriteType as K;
+            let given: Vec<(Id<twilight_model::id::marker::GenericMarker>, K)> = e
+                .changes
+                .iter()
+                .find_map(|c| match c {
+                    AuditLogChange::PermissionOverwrites {
+                        new: Some(list), ..
+                    } => Some(list),
+                    _ => None,
+                })
+                .into_iter()
+                .flatten()
+                .filter(|o| has_dangerous(o.allow.bits()))
+                .map(|o| (o.id, o.kind))
+                .collect();
+            if given.is_empty() {
+                return Ok(());
+            }
+            let channel = target.cast();
+            let live = async {
+                let c = app.http.channel(channel).await?.model().await?;
+                anyhow::Ok(c.permission_overwrites.unwrap_or_default())
+            }
+            .await;
+            // Only the dangerous bits each overwrite still holds go; its other bits stay.
+            let left: Vec<_> = match &live {
+                Ok(l) => l
+                    .iter()
+                    .filter(|o| given.contains(&(o.id, o.kind)) && has_dangerous(o.allow.bits()))
+                    .cloned()
+                    .collect(),
+                Err(_) => vec![],
+            };
+            // Taken off already (an overwrite entry of the same channel) or deleted: nothing to do.
+            if live.is_ok() && left.is_empty() {
+                return Ok(());
+            }
+            unsure = match spared().await {
+                None => return Ok(()),
+                Some(u) => u,
+            };
+            undo = async {
+                live?;
+                for o in left {
+                    let o = PermissionOverwrite {
+                        id: o.id,
+                        kind: match o.kind {
+                            K::Member => PermissionOverwriteType::Member,
+                            _ => PermissionOverwriteType::Role,
+                        },
+                        allow: Some(
+                            o.allow - Permissions::from_bits_retain(brim_antinuke::DANGEROUS_PERMS),
+                        ),
+                        deny: Some(o.deny),
+                    };
+                    app.http.update_channel_permission(channel, &o).await?;
+                }
+                anyhow::Ok(())
+            }
+            .await;
+            "made a channel that gives a role or member dangerous permissions"
         }
         A::ChannelOverwriteCreate | A::ChannelOverwriteUpdate => {
             // Any role or member (owner 2026-11-15); "1" is a member overwrite, "0" a role one.
@@ -3391,6 +3459,36 @@ async fn nuke_run(
     }
 }
 
+/// Deletes every webhook `actor` made, of any age, and counts each in `sum` (done or failed).
+/// Brim's own webhooks (the Message Builder's, the feeds') are made by Brim, so they stay.
+async fn drop_webhooks_of(
+    app: &App,
+    gid: Id<GuildMarker>,
+    actor: Id<UserMarker>,
+    sum: &mut RevertSummary,
+) {
+    let all = async { anyhow::Ok(app.http.guild_webhooks(gid).await?.models().await?) };
+    let all = match all.await {
+        Ok(all) => all,
+        Err(e) => {
+            tracing::warn!(?e, "reading the nuker's webhooks failed");
+            return;
+        }
+    };
+    for w in all
+        .iter()
+        .filter(|w| w.user.as_ref().is_some_and(|u| u.id == actor))
+    {
+        let op = Inverse::DeleteWebhook { id: w.id.get() };
+        sum.ops += 1;
+        let r = app.http.delete_webhook(w.id).reason(REVERT_REASON).await;
+        match r.map_err(anyhow::Error::from) {
+            Err(e) if !crate::http_err::gone_any(&e) => sum.failed.push(op),
+            _ => sum.done.push(op),
+        }
+    }
+}
+
 /// The error a nuke run ends with when the actor's level could not be read: it keeps the guard
 /// job, whose retry asks the level again.
 #[derive(Debug)]
@@ -3575,7 +3673,13 @@ pub(crate) async fn revert_and_report(
                 }
             }
             NukeStep::Revert => {
-                let r = revert_actor(app, gid, actor, since, Some(&cfg.backups)).await;
+                let mut r = revert_actor(app, gid, actor, since, Some(&cfg.backups)).await;
+                // A webhook keeps posting after its maker is stopped: at containment every one of
+                // the nuker's goes, of any age (the revert above takes only the run's window).
+                let hooks = cfg.backups.restore && cfg.backups.delete_webhooks;
+                if let (true, true, Ok(s)) = (contain, hooks, &mut r) {
+                    drop_webhooks_of(app, gid, actor, s).await;
+                }
                 // The overwrite part of the containment, after the channels are back.
                 if done.applied == Applied::Quarantined {
                     let m = async {
@@ -3861,12 +3965,11 @@ fn undo_text(op: &Inverse) -> String {
         Inverse::DeleteChannel { id } => format!("Delete the new channel {}", channel(*id)),
         Inverse::DeleteRole { id } => format!("Delete the new role {}", role(*id)),
         Inverse::DeleteWebhook { id } => format!("Delete the new webhook `{id}`"),
-        Inverse::RestoreRoles { user: u, roles } => {
-            format!("Give {} back `{}` roles", user(*u), roles.len())
-        }
+        // Short: ten of these go in the owner's DM (under 2000 characters). "Safe": no staff or
+        // dangerous role, and nothing to a quarantined member.
         Inverse::AddRoles { user: u, roles } => {
             format!(
-                "Give {} back `{}` removed roles (not staff or dangerous ones, nor to a quarantined member)",
+                "Give {} back `{}` safe removed roles",
                 user(*u),
                 roles.len()
             )
@@ -4095,13 +4198,6 @@ pub(crate) async fn run_inverse(app: &App, gid: Id<GuildMarker>, op: &Inverse) -
         }
         Inverse::DeleteWebhook { id } => {
             app.http.delete_webhook(Id::new(*id)).await?;
-        }
-        Inverse::RestoreRoles { user, roles } => {
-            let roles: Vec<Id<RoleMarker>> = roles.iter().map(|r| Id::new(*r)).collect();
-            app.http
-                .update_guild_member(gid, Id::new(*user))
-                .roles(&roles)
-                .await?;
         }
         Inverse::AddRoles { user, roles } => {
             let g = gid.get() as i64;
@@ -4929,7 +5025,7 @@ mod tests {
         let big = u64::MAX;
         sum.ops = 200;
         sum.failed = (0..100)
-            .map(|_| Inverse::RestoreRoles {
+            .map(|_| Inverse::AddRoles {
                 user: big,
                 roles: vec![1; 300],
             })

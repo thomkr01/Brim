@@ -221,6 +221,9 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
         crate::channel_push::KIND => Box::pin(crate::channel_push::job(app, gid, job)).await?,
         "owner_check" => crate::owner::owner_check_job(app, gid).await?,
         "rescue_expired" => crate::owner::rescue_expired_job(app, gid).await?,
+        crate::revert_rows::KIND => {
+            Box::pin(crate::revert_rows::run(app, gid, job.id, &job.payload)).await?
+        }
         _ => return Ok(false),
     }
     Ok(true)
@@ -407,7 +410,7 @@ async fn dispatch_d(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
 /// Jobs a person queues on the dashboard. Each runs only while that person may still do it: a job
 /// whose asker lost the right while it waited is dropped and logged (security review, owner decision
 /// 2026-11-17). The checks are the dashboard's at the time it queued the job.
-const RECHECKED: [&str; 10] = [
+const RECHECKED: [&str; 11] = [
     "lock",
     "unlock",
     "lock_update",
@@ -418,6 +421,7 @@ const RECHECKED: [&str; 10] = [
     crate::exempt_roles::KIND,
     brim_core::forms::TICKET_JOB,
     crate::channel_push::KIND,
+    crate::revert_rows::KIND,
 ];
 
 /// Why a [`RECHECKED`] job must not run, or None. An error (Discord did not answer) fails the job,
@@ -452,7 +456,8 @@ async fn refused(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<Option<&'
         ),
         // The dashboard's Open ticket button: the Manage Forms permit, as the review post's button.
         brim_core::forms::TICKET_JOB => level.has("forms") && (!mods_locked || level.immune()),
-        "panic_start" => matches!(
+        // The Revert Center's bar (Admin); undoing an owner's rows is checked in the job.
+        "panic_start" | crate::revert_rows::KIND => matches!(
             level,
             Level::Owner | Level::ExtraOwner | Level::TrustedAdmin
         ),
