@@ -1299,8 +1299,9 @@ impl Summary {
 }
 
 /// Backs up every guild whose backups setting is on, once its own interval has passed since the
-/// last backup.
+/// last backup. A few servers at once: one slow server does not hold up the rest.
 pub async fn auto_backup(app: std::sync::Arc<App>) {
+    use futures_util::StreamExt;
     let mut tick = tokio::time::interval(TICK);
     loop {
         tick.tick().await;
@@ -1338,21 +1339,19 @@ pub async fn auto_backup(app: std::sync::Arc<App>) {
     }
 }
 
-/// Every server Brim is in, paged: Discord returns at most 200 per request.
+/// Every server Brim is in, from its own table (the gateway keeps it): no paged read from Discord
+/// every 10 minutes.
 async fn all_guilds(app: &App) -> Result<Vec<Id<GuildMarker>>> {
-    let mut out = Vec::new();
-    loop {
-        let mut req = app.http.current_user_guilds();
-        if let Some(last) = out.last() {
-            req = req.after(*last);
-        }
-        let page = req.await?.models().await?;
-        let n = page.len();
-        out.extend(page.into_iter().map(|g| g.id));
-        if n < 200 {
-            return Ok(out);
-        }
-    }
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT o.guild_id FROM guild_owners o
+         WHERE NOT EXISTS (SELECT 1 FROM guild_left l WHERE l.guild_id = o.guild_id)",
+    )
+    .fetch_all(&app.pool)
+    .await?;
+    Ok(ids
+        .into_iter()
+        .filter_map(|g| Id::new_checked(g as u64))
+        .collect())
 }
 
 /// The server is in panic mode or has a lock on: a restore or a backup delete waits until it ends.
