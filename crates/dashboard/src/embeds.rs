@@ -1364,7 +1364,7 @@ pub(crate) async fn import_list(
     apply: bool,
 ) -> Result<Value, ApiError> {
     api::require(st, s, guild, Level::Editor, false).await?;
-    let have: Vec<(String, Value)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let mut have: Vec<(String, Value)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select name, {MSG} from embeds where guild_id = $1"
     )))
     .bind(guild)
@@ -1401,7 +1401,7 @@ pub(crate) async fn import_list(
                 Json(Save {
                     id: None,
                     name: name.clone(),
-                    body: Some(body),
+                    body: Some(body.clone()),
                     embed: None,
                     channel: None,
                     pings: None,
@@ -1416,7 +1416,11 @@ pub(crate) async fn import_list(
             }),
         };
         match made {
-            Ok(()) => new += 1,
+            Ok(()) => {
+                new += 1;
+                // The same message twice in one file is added once.
+                have.push((name, body));
+            }
             Err(e) => skipped.push(format!("{name}: {e}")),
         }
     }

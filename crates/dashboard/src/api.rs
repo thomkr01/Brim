@@ -1151,12 +1151,14 @@ pub async fn rollback(
             continue;
         }
         match snapshot.get(k) {
-            Some(x) => old[k] = x.clone(),
+            Some(x) => {
+                old[k] = x.clone();
+                drop_erased(&mut old[k]);
+            }
             None => {
                 old.as_object_mut().map(|o| o.remove(k));
             }
         }
-        drop_erased(&mut old[k]);
     }
     let before_handover: bool = sqlx::query_scalar(
         "select exists(select 1 from owner_handovers h join guild_config c on c.guild_id = h.guild_id
@@ -1176,6 +1178,14 @@ pub async fn rollback(
         old["antinuke"]["quarantine_whitelist"] = qw(&now);
         held.push("the quarantine whitelist stays as it is".to_string());
     }
+    // A part that goes back on turns its module on, as a save does.
+    for k in access::SECTIONS {
+        if let Some(m) =
+            brim_core::sections::module_to_turn_on(k, &now[*k], &old[*k], &old["modules"])
+        {
+            old["modules"][m] = json!(true);
+        }
+    }
     if level < access::config_bar(&now, &old).0 {
         return Err(ApiError::Forbidden(
             "this rollback changes a section only owners can edit",
@@ -1189,7 +1199,7 @@ pub async fn rollback(
     let changed: Vec<&str> = access::SECTIONS
         .iter()
         .copied()
-        .filter(|k| old[k] != now[k])
+        .filter(|k| old.get(*k).is_some_and(|v| *v != now[k]))
         .collect();
     for k in changed {
         clamped.extend(limits::clamp(k, &mut old[k], &now[k]));
@@ -1204,17 +1214,17 @@ pub async fn rollback(
             })?;
     }
     web_mode_ok(&old, &now)?;
-    // Turning Tickets or Temporary voice on or off makes or removes their channels, as a save of
-    // the section does; before the transaction below, so no save waits while Discord answers.
-    let channels =
-        crate::sections::module_channels(&st, guild, b.expected_version, &now, &mut old).await?;
-    let saved = async {
-    let mut tx = st.db.begin().await?;
-    let cur = store::read_permits(&mut tx, guild).await?;
+    let cur = {
+        let mut c = st.db.acquire().await?;
+        store::read_permits(&mut c, guild).await?
+    };
     if let Some(p) = old.get_mut("permits").filter(|_| picked("permits")) {
         store::keep_current_members(p, &cur);
     }
-    if let Some(p) = old.get_mut("permits").filter(|_| before_handover && picked("permits")) {
+    if let Some(p) = old
+        .get_mut("permits")
+        .filter(|_| before_handover && picked("permits"))
+    {
         held.extend(hold_back_permits(p, &cur));
     }
     users_only(
@@ -1268,13 +1278,26 @@ pub async fn rollback(
             }
         }
         permit_roles_ok(&st, guild, p, &cur).await?;
-        store::write_permits(&mut tx, guild, p, s.user_id).await?;
-        store::write_levels(&mut tx, guild, &p["levels"]).await?;
-        keep_exemptions(&mut tx, guild, level, &cur).await?;
     }
-    let version = store::commit(&mut tx, guild, b.expected_version, &old, s.user_id).await?;
-    tx.commit().await?;
-    Ok::<_, ApiError>(version)
+    // Turning Tickets or Temporary voice on or off makes or removes their channels, as a save of
+    // the section does. After every refusal above and before the transaction below, so a refused
+    // rollback makes no channel and no save waits while Discord answers.
+    let channels =
+        crate::sections::module_channels(&st, guild, b.expected_version, &now, &mut old).await?;
+    let saved = async {
+        let mut tx = st.db.begin().await?;
+        let cur = store::read_permits(&mut tx, guild).await?;
+        if let Some(p) = old.get_mut("permits").filter(|_| picked("permits")) {
+            store::keep_current_members(p, &cur);
+        }
+        if let Some(p) = old.get("permits").filter(|_| picked("permits")) {
+            store::write_permits(&mut tx, guild, p, s.user_id).await?;
+            store::write_levels(&mut tx, guild, &p["levels"]).await?;
+            keep_exemptions(&mut tx, guild, level, &cur).await?;
+        }
+        let version = store::commit(&mut tx, guild, b.expected_version, &old, s.user_id).await?;
+        tx.commit().await?;
+        Ok::<_, ApiError>(version)
     }
     .await;
     channels.done().await;
@@ -1628,7 +1651,10 @@ fn import_config(
                 .unwrap_or_default();
             let mut list = v["custom"].as_array().cloned().unwrap_or_default();
             for (i, c) in list.iter_mut().enumerate() {
-                let own = mine.iter().find(|m| m["name"] == c["name"]);
+                let same = |m: &Value| {
+                    m["name"].as_str().map(str::trim) == c["name"].as_str().map(str::trim)
+                };
+                let own = mine.iter().find(|m| same(m));
                 own_ids(
                     c,
                     own.unwrap_or(&Value::Null),
@@ -1636,8 +1662,15 @@ fn import_config(
                     &mut cleared,
                 );
             }
-            let named: Vec<Value> = list.iter().map(|c| c["name"].clone()).collect();
-            list.extend(mine.into_iter().filter(|m| !named.contains(&m["name"])));
+            let named: Vec<Option<&str>> = list
+                .iter()
+                .map(|c| c["name"].as_str().map(str::trim))
+                .collect();
+            let rest: Vec<Value> = mine
+                .into_iter()
+                .filter(|m| !named.contains(&m["name"].as_str().map(str::trim)))
+                .collect();
+            list.extend(rest);
             v["custom"] = json!(list);
         } else {
             own_ids(&mut v, &now[k], k, &mut cleared);
@@ -1766,10 +1799,7 @@ pub async fn import(
     }
     // Only the messages: no new version of the settings.
     if new == now {
-        let made = match messages {
-            Some(m) => Some(crate::embeds::import_list(&st, &s, guild, m, true).await?),
-            None => None,
-        };
+        let made = apply_messages(&st, &s, guild, messages).await;
         return Ok(Json(
             json!({"version": b.expected_version, "cleared": cleared, "fixed": fixed, "messages": made}),
         ));
@@ -1808,13 +1838,29 @@ pub async fn import(
         },
     )
     .await;
-    let made = match messages {
-        Some(m) => Some(crate::embeds::import_list(&st, &s, guild, m, true).await?),
-        None => None,
-    };
+    let made = apply_messages(&st, &s, guild, messages).await;
     Ok(Json(
         json!({"version": version, "cleared": cleared, "fixed": fixed, "messages": made}),
     ))
+}
+
+/// Adds the file's saved messages after the settings are saved: a failure here is told in the
+/// answer, never as a refusal of a change that is already made.
+async fn apply_messages(
+    st: &AppState,
+    s: &Sess,
+    guild: i64,
+    list: Option<&Value>,
+) -> Option<Value> {
+    let list = list?;
+    Some(
+        match crate::embeds::import_list(st, s, guild, list, true).await {
+            Ok(v) => v,
+            Err(_) => {
+                json!({"new": 0, "same": 0, "skipped": ["the saved messages could not be added"]})
+            }
+        },
+    )
 }
 
 /// A Commands page save: settings only for commands the bot has, and an alias only when it is
@@ -3126,6 +3172,38 @@ pub(crate) mod g3_handler_tests {
             c.get("ban_sync").is_none(),
             "a removed section stays removed"
         );
+        cleanup(&st, g).await;
+    }
+
+    /// A part that goes back on turns its module on, and a part the old version lacks is not saved
+    /// as null.
+    #[tokio::test]
+    async fn rollback_turns_the_module_on_and_leaves_no_null() {
+        let Some((st, s, g)) = setup(9_888_100_000).await else {
+            return;
+        };
+        put_version(
+            &st,
+            g,
+            1,
+            json!({"giveaways": {"enabled": true}, "modules": {"messages": false}}),
+        )
+        .await;
+        put_version(
+            &st,
+            g,
+            2,
+            json!({"modules": {"messages": false}, "panic": {"window_secs": 300}}),
+        )
+        .await;
+        let b = json!({"expected_version": 2, "sections": ["giveaways", "panic"]});
+        let _ = rollback(State(st.clone()), s.clone(), Path((g, 1)), body(b))
+            .await
+            .unwrap();
+        let (_, c) = store::current(&st.db, g).await.unwrap();
+        assert_eq!(c["giveaways"]["enabled"], json!(true));
+        assert_eq!(c["modules"]["messages"], json!(true));
+        assert!(c.get("panic").is_none(), "{c}");
         cleanup(&st, g).await;
     }
 
