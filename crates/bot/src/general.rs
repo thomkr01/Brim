@@ -784,6 +784,11 @@ pub(crate) fn ticket_commands() -> &'static [&'static str] {
     COMMANDS[3].1
 }
 
+/// Whether `level` may use a command whose catalog permit is `perm` (`CMDS`).
+pub(crate) fn may_use(level: &Level, perm: &str) -> bool {
+    allowed(level, perm)
+}
+
 fn allowed(level: &Level, perm: &str) -> bool {
     match perm {
         "" => true,

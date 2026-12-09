@@ -5279,6 +5279,12 @@ fn error_replies(out: &mut Vec<Def>) {
             "Only the person who opened this panel can use it.",
         ),
         (
+            "reply.settings.panel_expired",
+            "panel or question button pressed too late",
+            &[],
+            "This panel is too old. Run the command again.",
+        ),
+        (
             "reply.settings.may_not_change",
             "may not change this setting",
             &[],

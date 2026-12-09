@@ -665,6 +665,22 @@ pub(crate) fn changed_key(m: &Module, row: &Row) -> &'static str {
 
 const PAGE: &str = "pg:";
 
+/// How long a page or question button works after its message was posted.
+pub(crate) const BUTTON_SECS: i64 = 15 * 60;
+
+/// Whether the message of a button press is older than [`BUTTON_SECS`] (its id holds its time).
+pub(crate) fn button_expired(i: &Interaction) -> bool {
+    let Some(m) = &i.message else {
+        return false;
+    };
+    let posted_ms = (m.id.get() >> 22) as i64 + 1_420_070_400_000;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    now_ms - posted_ms > BUTTON_SECS * 1000
+}
+
 fn button(icon: Emoji, id: String, style: ButtonStyle, disabled: bool) -> Component {
     Component::Button(icon.on(Button {
         id: None,
@@ -689,15 +705,19 @@ pub(crate) fn pagers(invoker: u64) -> Vec<(String, Component)> {
 
 /// The Bot messages entry (`cmd.<command>`) of the command whose pages `kind` turns.
 fn page_command(kind: &str) -> Option<String> {
-    let (word, mod_first) = match kind {
-        "cmds" => ("commands", false),
-        "ginfo" => ("serverinfo", false),
-        "tkblock" => ("viewblacklist", false),
-        "tksnip" => ("viewsnippet", false),
-        k if k.starts_with("cases.") => ("cases", true),
-        k => (module(k).map_or(k, |m| m.names[0]), false),
-    };
-    crate::reply::command_key(word, mod_first)
+    crate::reply::command_key(page_word(kind), kind.starts_with("cases."))
+}
+
+/// The command that opened a page of `kind`.
+fn page_word(kind: &str) -> &str {
+    match kind {
+        "cmds" => "commands",
+        "ginfo" => "serverinfo",
+        "tkblock" => "viewblacklist",
+        "tksnip" => "viewsnippet",
+        k if k.starts_with("cases.") => "cases",
+        k => module(k).map_or(k, |m| m.names[0]),
+    }
 }
 
 /// `≪ ‹ › ≫ ✖` row, drawn with the custom page emojis. The custom id carries the invoker, the panel and the target page, so no
@@ -1235,6 +1255,36 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
     let (Some(kind), Some(gid)) = (it.next(), i.guild_id) else {
         return Ok(true);
     };
+    // A page turn shows what the command shows: the permit is read again at the press, and an old
+    // panel stops working (closing it always works).
+    if kind != "x" {
+        let no = if button_expired(i) {
+            Some("reply.settings.panel_expired")
+        } else {
+            let owner = app.guild_info(gid).await?.owner;
+            let level = app.level(gid, owner, Id::new(invoker.unwrap_or(1))).await?;
+            let need = match module(kind) {
+                Some(_) => Some("dashboard_view"),
+                None => crate::general::lookup(page_word(kind)).map(|c| c.2),
+            };
+            need.filter(|p| !crate::general::may_use(&level, p))
+                .map(|_| "reply.error.no_permit_command")
+        };
+        if let Some(key) = no {
+            let said = crate::reply::say(app, gid, key, &[]).await;
+            let r = InteractionResponse {
+                kind: InteractionResponseType::ChannelMessageWithSource,
+                data: Some(InteractionResponseData {
+                    content: Some(said.text),
+                    embeds: Some(said.embeds),
+                    flags: Some(MessageFlags::EPHEMERAL),
+                    ..Default::default()
+                }),
+            };
+            client.create_response(i.id, &i.token, &r).await?;
+            return Ok(true);
+        }
+    }
     if kind == "x" {
         if let Some(m) = &i.message {
             crate::http_err::best_effort(
