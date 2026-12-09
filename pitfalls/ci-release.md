@@ -119,3 +119,6 @@ The updater waits only for Postgres to be healthy, not for the bot, which runs t
 
 **The stolen-account SQL in DEPLOY.md used `now` without brackets.**
 In "Stolen Discord account", step 2 set `revoked_at = now`. Postgres reads `now` as a column name, so the statement failed. The whole `-c` string is one transaction, so all six statements rolled back and no session, token or 2FA entry was removed. The steps are for an emergency and nobody had run them. Root cause: doc SQL was never run. *Avoid:* run each SQL block of DEPLOY.md against a database with the migrations applied (fill in `<your id>`) before you commit it. The function call is `now()`.
+
+## A rebase or cherry-pick signed the commits again
+Commits made with `commit.gpgsign=false` on the command line were unsigned. A later rebase or cherry-pick wrote new commits and signed them, because that flag was not set for those commands. A branch with signed commits reached GitHub. *Avoid:* set `git config commit.gpgsign false` in the repo before any rebase, cherry-pick or merge. Before a push, check `git cat-file commit <hash>` of each new commit for a `gpgsig` line. Main must never get a signed commit.
