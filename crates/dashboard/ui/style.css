@@ -1110,5 +1110,5 @@ body.dropped [data-i]:not([style*="translate"]), body.dropped [data-i]:not([styl
 .cmds li { display:flex; align-items:center; gap:var(--space-4); } .cmds li code { flex:none; }
 .cmds li .why { min-width:0; } .cmds li .why .tip { display:inline-flex; vertical-align:middle; margin-left:var(--space-4); }
 .cmds li .why .nb { white-space:nowrap; }
-/* Blacklist row: the ID and date, Remove at the right; on a phone (owner rule "Phone: Buttons underneath text/toggle.") Remove sits on its own row under them. */
-@media (max-width:600px) { .card.bl > .grow { flex:1 1 100%; } }
+/* Blacklist row: the ID and date, Remove at the right and centred, also on a phone (owner decision 2026-12-09); a long ID wraps and never pushes the button out. */
+.card.bl > .grow { min-width:0; overflow-wrap:anywhere; }
