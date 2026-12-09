@@ -537,15 +537,15 @@ fn History(guild: String) -> impl IntoView {
     view! {
         <settings_import::ImportPanel guild=layout_guild.clone() version done=Callback::new({ let load = load.clone(); move |_| load() }) />
         <rollback::RollbackBox guild=layout_guild.clone() version open=roll done=Callback::new({ let load = load.clone(); move |_| load() }) />
-        <For each=move || rows.get() key=|r| r["version"].as_i64() let:r>
+        <div class="stack caselist"><For each=move || rows.get() key=|r| r["version"].as_i64() let:r>
             {
                 let v = r["version"].as_i64().unwrap_or(0);
                 let by = r["changed_by"].as_str().unwrap_or("?").to_string();
                 let g1 = g1.clone();
                 view! {
-                    <div class="card"><div class="row">
+                    <div class="card bl"><div class="row">
                         <div class="grow"><b>{format!("v{v}")}</b>
-                        <div class="muted small">"by "{records::who(names, by.clone())}{move || names.with(|n| n.contains_key(&by)).then(|| format!(" ({by})"))}" at "<span class="nowrap">{datareq::when(&r["at"])}</span></div></div>
+                        <div class="muted small">"by "{records::who(names, by.clone())}{move || names.with(|n| n.contains_key(&by)).then(|| format!(" ({by})"))}<span class="nowrap">" at "{datareq::when(&r["at"])}</span></div></div>
                         <div class="row">
                         <button class="ghost" on:click=move |_| { let g = g1.clone(); let cur = version.get_untracked(); diff.set(Some((v, cur, None))); diff_seq.update_value(|n| *n += 1); let id = diff_seq.get_value(); spawn_local(async move {
                             let r = match api("GET", &format!("/api/guilds/{g}/history/{v}/{cur}"), None).await {
@@ -568,7 +568,7 @@ fn History(guild: String) -> impl IntoView {
                     </div></div>
                 }
             }
-        </For>
+        </For></div>
         <Toast msg />
         <Fade when=Signal::derive(move || diff.get().is_some())>{move || diff_shown.get().map(|(v, cur, body)| {
             let r = NodeRef::new();
