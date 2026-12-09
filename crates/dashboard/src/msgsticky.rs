@@ -570,6 +570,25 @@ async fn repost_sticky(
         }
         Some(_) => {}
     }
+    // A copy whose post was never saved to the sticky (a restart between post and save) is
+    // still in the Sent log: take it down now. Only older ones, so a save that posts at this
+    // moment keeps its new copy.
+    let lost: Vec<(i64, i64)> = sqlx::query_as(
+        "select id, posted_id from message_sends where guild_id = $1 and channel_id = $2
+         and embed_id = $3 and source = 'sticky' and posted_id is not null and posted_id <> $4
+         and sent_at < now() - interval '1 minute'
+         and posted_id not in (select posted_id from sticky_msgs where channel_id = $2 and posted_id is not null)
+         limit 10",
+    )
+    .bind(guild)
+    .bind(channel)
+    .bind(embed)
+    .bind(posted)
+    .fetch_all(&st.db)
+    .await?;
+    for (send, copy) in lost {
+        remove_copy(st, guild, channel, copy, Some(send)).await;
+    }
     Ok(())
 }
 
