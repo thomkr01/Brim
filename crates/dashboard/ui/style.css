@@ -121,6 +121,7 @@ input[type=checkbox].sw:disabled { opacity:.6; cursor:progress; }
 .step { display:flex; flex:1; min-width:200px; align-items:center; flex-wrap:wrap; gap:var(--space-8); } .step input { flex:1 1 64px; text-align:center; min-width:64px !important; }
 .step button { flex:none; width:32px; height:32px; padding:0; border-radius:50%; display:grid; place-items:center; background:var(--b3); border-color:var(--line); color:var(--fg); }
 .step span, .step select { padding:var(--space-8) var(--space-12); background:var(--b3); border:1px solid var(--line); border-radius:var(--radius-field); color:var(--muted); }
+.limits { display:contents; } .limits .step > span { min-width:72px; text-align:center; }
 .chip { display:inline-block; font-size:var(--fs-ui); line-height:var(--space-16); font-weight:600; padding:var(--space-4) var(--space-12); border-radius:var(--radius-button); background:var(--chip); color:var(--fg); } /* Apple way (owner 2026-12-02): a grey capsule, white text in normal letters, the UI text size (the page has five text sizes only). */
 progress { width:100%; height:10px; accent-color:var(--primary); }
 .wline { flex:0 0 100%; order:3; font-size:var(--fs-caption); }
