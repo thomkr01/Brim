@@ -777,3 +777,5 @@ The Secure my account result put each number before a fixed plural word. *Avoid:
 **A tapped info card slid off the left side of a phone.**
 A tap sends mouseenter and focus at once, so `place_bubble` ran twice. The first call started the card's slide; the second read the card in the middle of it and moved it by that wrong place.
 *Avoid:* `place_bubble` turns the slide off before it clears the old place and reads the card. Check a tap with a touch phone profile, not only a hover.
+
+- **A list keyed by id kept the first view of each item.** The Overview's `<For key=id>` built a row once, so after a Keep or a Fix the row showed its old text, lines and buttons while the server already sent new ones (found while taking pictures of the Keep flow). *Avoid:* when an item with the same key can change, its children read the current item from the source signal (`pages::now`, a `Memo` per item), or the key holds what changes. Check the other keyed lists that show server text the same way.
