@@ -158,6 +158,18 @@ async fn form(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
     if !c.enabled {
         return Err(ApiError::NotFound);
     }
+    // Each look makes two Discord reads with Brim's token: a few a minute per account, so no
+    // account can make Brim ask Discord about many servers.
+    if !brim_core::ratelimit::take(
+        &st.rate,
+        &format!("appeal:{}", s.user_id),
+        10.0,
+        10.0 / 60.0,
+    ) {
+        return Err(ApiError::TooMany(
+            "too many looks at appeal pages: try again in a minute".into(),
+        ));
+    }
     let p = punishment(&st, guild, s.user_id).await?;
     let kind = p.as_ref().map(|p| p.0);
     // The reason the member was told in the punishment DM: staff's newest Brim case for it. Nothing
@@ -202,9 +214,11 @@ async fn form(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
     .bind(s.user_id)
     .fetch_one(&st.db)
     .await?;
+    // The form only for someone punished here: anyone else learns nothing about the server.
     let fields: Vec<Value> = c
         .fields
         .iter()
+        .filter(|_| kind.is_some())
         .take(MAX_APPEAL_FIELDS)
         .map(|f| json!({"label": f.label, "long": f.long, "required": f.required, "options": f.options, "multi": f.multi, "min": f.min, "max": f.max}))
         .collect();
@@ -244,6 +258,16 @@ async fn submit(
             "you can no longer appeal in this server",
         ));
     }
+    if !brim_core::ratelimit::take(
+        &st.rate,
+        &format!("appeal:{}", s.user_id),
+        10.0,
+        10.0 / 60.0,
+    ) {
+        return Err(ApiError::TooMany(
+            "too many looks at appeal pages: try again in a minute".into(),
+        ));
+    }
     let (kind, _) = punishment(&st, guild, s.user_id)
         .await?
         .ok_or(ApiError::Forbidden("you are not banned or timed out here"))?;
@@ -275,12 +299,8 @@ async fn submit(
         .cloned()
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
-    let channel = lc
-        .routes
-        .get(&brim_logging::LogKind::Appeal)
-        .copied()
-        .or(c.channel)
-        .or(lc.fallback);
+    // One appeal channel: the Appeals page's, else the Brim logs channel.
+    let channel = c.channel.or(lc.fallback);
     if let Some(ch) = channel {
         let mut log = sent_log(kind, &s.username, s.user_id, id);
         for (f, a) in fields.iter().zip(&given) {
@@ -632,87 +652,12 @@ async fn close_log(st: &AppState, guild: i64, id: i64, decision: &str) {
     patch_log(st, guild, id, "Decision", decision, true).await
 }
 
-/// Adds a field to the appeal's Discord log; `close` also takes its buttons off.
+/// Adds a field to the appeal's Discord log; `close` also takes its buttons off. The bot makes
+/// the edit (job `appeal_log`), so every edit of a log has one writer, one at a time.
 async fn patch_log(st: &AppState, guild: i64, id: i64, name: &str, value: &str, close: bool) {
-    // One edit at a time: each one reads the message and writes all its embeds back, so two at
-    // once would drop a field (or an addition would remove the Decision field).
-    // The lock is per appeal: a slow Discord answer holds only the edits of the same log.
-    static ONE: std::sync::LazyLock<brim_core::keyed::Keyed<(i64, i64)>> =
-        std::sync::LazyLock::new(Default::default);
-    let gate = ONE.of((guild, id));
-    let _one = gate.lock().await;
-    if !close {
-        let open: bool = sqlx::query_scalar(
-            "select status = 'open' from appeals where id = $1 and guild_id = $2",
-        )
-        .bind(id)
-        .bind(guild)
-        .fetch_optional(&st.db)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(false);
-        if !open {
-            return;
-        }
-    }
-    let row: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
-        "select log_channel, log_message from appeals where id = $1 and guild_id = $2",
-    )
-    .bind(id)
-    .bind(guild)
-    .fetch_optional(&st.db)
-    .await
-    .ok()
-    .flatten();
-    let Some((Some(ch), Some(msg))) = row else {
-        return;
-    };
-    let path = format!("/channels/{ch}/messages/{msg}");
-    let Ok(mut m) = st.discord.call(Method::GET, &path, None).await else {
-        return;
-    };
-    let mut embeds = m["embeds"].take();
-    add_field(&mut embeds, name, value, close);
-    let mut body = json!({});
-    if embeds.is_array() {
-        body["embeds"] = embeds;
-    }
-    if close {
-        body["components"] = json!([]);
-    }
-    if let Err(e) = st.discord.call(Method::PATCH, &path, Some(body)).await {
-        tracing::warn!(?e, "closing the appeal log failed");
-    }
-}
-
-/// Adds a field to the log's first embed. A log without an embed is left as it is (`embeds[0]`
-/// would panic and kill `decide` before the verdict DM). An addition (`last` false) is cut short and
-/// left out once the log is long, so the Decision field always fits.
-fn add_field(embeds: &mut Value, name: &str, value: &str, last: bool) {
-    let Some(e) = embeds.get_mut(0).and_then(Value::as_object_mut) else {
-        return;
-    };
-    // Discord refuses the whole PATCH (buttons stay) for a value over 1024, a 26th field or an
-    // embed over 6000 characters in all.
-    let size = |v: &Value| v.as_str().map_or(0, |s| s.chars().count());
-    let used = size(&e.get("description").cloned().unwrap_or_default())
-        + e.get("fields").and_then(Value::as_array).map_or(0, |f| {
-            f.iter().map(|f| size(&f["name"]) + size(&f["value"])).sum()
-        });
-    let (cap, room, max) = if last {
-        (1024, 25, usize::MAX)
-    } else {
-        (300, 24, 4000)
-    };
-    let mut value: String = value.chars().take(cap).collect();
-    if value.is_empty() {
-        value = "-".into();
-    }
-    if let Some(fields) = e.entry("fields").or_insert(json!([])).as_array_mut() {
-        if fields.len() < room && used + value.chars().count() <= max {
-            fields.push(json!({"name": name, "value": value, "inline": false}));
-        }
+    if let Err(e) = brim_core::appeal_log::queue(&st.db, guild, id, name, value, close, None).await
+    {
+        tracing::warn!(?e, "queueing the appeal log edit failed");
     }
 }
 
@@ -1045,48 +990,6 @@ mod tests {
     }
 
     #[test]
-    fn decision_on_logs_of_any_shape() {
-        let d = json!({"name": "Decision", "value": "Denied", "inline": false});
-        for (mut embeds, want) in [
-            (json!([]), json!([])),
-            (Value::Null, Value::Null),
-            (json!("x"), json!("x")),
-            (json!([5]), json!([5])),
-            (json!([{}]), json!([{"fields": [d]}])),
-            (json!([{"fields": 1}]), json!([{"fields": 1}])),
-            (json!([{"fields": [d]}]), json!([{"fields": [d, d]}])),
-        ] {
-            add_field(&mut embeds, "Decision", "Denied", true);
-            assert_eq!(embeds, want);
-        }
-        let mut long = json!([{}]);
-        add_field(&mut long, "Decision", &"x".repeat(1100), true);
-        assert_eq!(
-            long[0]["fields"][0]["value"]
-                .as_str()
-                .unwrap()
-                .chars()
-                .count(),
-            1024
-        );
-        let mut full = json!([{"fields": vec![d.clone(); 25]}]);
-        add_field(&mut full, "Decision", "Denied", true);
-        assert_eq!(full[0]["fields"].as_array().unwrap().len(), 25);
-        // An addition keeps the last field and room for the Decision field.
-        let mut near = json!([{"fields": vec![d.clone(); 24]}]);
-        add_field(&mut near, "Added by the member", "more", false);
-        assert_eq!(near[0]["fields"].as_array().unwrap().len(), 24);
-        let mut long = json!([{"description": "x".repeat(3900)}]);
-        add_field(&mut long, "Added by the member", &"y".repeat(500), false);
-        assert!(long[0]
-            .get("fields")
-            .is_none_or(|f| f.as_array().unwrap().is_empty()));
-        let mut short = json!([{}]);
-        add_field(&mut short, "Added by the member", &"y".repeat(500), false);
-        assert_eq!(short[0]["fields"][0]["value"].as_str().unwrap().len(), 300);
-    }
-
-    #[test]
     fn choices() {
         let single = field(&["a", "b"], false, true);
         assert_eq!(
@@ -1099,79 +1002,5 @@ mod tests {
             "a, b"
         );
         assert!(check(&single, "c").is_err());
-    }
-}
-
-/// Speed: appeal log edits of several servers, one of them slow (run on request).
-#[cfg(test)]
-mod speed {
-    use super::*;
-    use crate::speed_tests::{discord, serve, state, Mock};
-    use std::{
-        sync::Arc,
-        time::{Duration, Instant},
-    };
-
-    #[tokio::test]
-    #[ignore]
-    async fn log_edits_with_one_slow_server() {
-        let base = 9_710_000_000_000i64 + std::process::id() as i64 * 1000;
-        let mock = Arc::new(Mock {
-            delay: Duration::from_millis(30),
-            slow: vec![("/channels/1/", 400)],
-            hits: Default::default(),
-            user_guilds: vec![],
-            bot_guilds: vec![],
-            channel_guild: 0,
-        });
-        let api = serve(mock.clone()).await;
-        let Some((mut st, _)) = state(api.clone()).await else {
-            return;
-        };
-        st.discord = discord(api);
-        sqlx::query("delete from appeals where guild_id between $1 and $1 + 99")
-            .bind(base)
-            .execute(&st.db)
-            .await
-            .unwrap();
-        // Appeal i is in server base+i; server 0 is the slow one (its log channel is 1).
-        let mut ids = vec![];
-        for i in 0..8i64 {
-            let id: i64 = sqlx::query_scalar(
-                "insert into appeals (guild_id, user_id, username, kind, answers, log_channel, log_message)
-                 values ($1, $2, 'u', 'ban', '{}', $3, $4) returning id",
-            )
-            .bind(base + i)
-            .bind(5000 + i)
-            .bind(if i == 0 { 1i64 } else { 100 + i })
-            .bind(5 + i)
-            .fetch_one(&st.db)
-            .await
-            .unwrap();
-            ids.push(id);
-        }
-        let start = Instant::now();
-        let mut set = tokio::task::JoinSet::new();
-        for (i, id) in ids.iter().enumerate() {
-            let (st, id, g) = (st.clone(), *id, base + i as i64);
-            set.spawn(async move {
-                let s = Instant::now();
-                patch_log(&st, g, id, "Note", "x", true).await;
-                (g, s.elapsed())
-            });
-        }
-        let mut fast = Duration::ZERO;
-        while let Some(r) = set.join_next().await {
-            let (g, took) = r.unwrap();
-            if g != base {
-                fast = fast.max(took);
-            }
-        }
-        eprintln!("APPEAL LOGS 8 servers at once, server 0 slow: all done {:?}; slowest of the other 7 {:?}", start.elapsed(), fast);
-        sqlx::query("delete from appeals where guild_id between $1 and $1 + 99")
-            .bind(base)
-            .execute(&st.db)
-            .await
-            .unwrap();
     }
 }

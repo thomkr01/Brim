@@ -229,6 +229,15 @@ impl GuildCfg {
             c.raider_list.enabled = false;
         }
         c.logging.off = !c.modules.logging;
+        // One appeal channel, the Appeals page's: appeal logs go there (else the Brim logs channel).
+        match c.appeals.channel {
+            Some(ch) => {
+                c.logging.routes.insert(brim_logging::LogKind::Appeal, ch);
+            }
+            None => {
+                c.logging.routes.remove(&brim_logging::LogKind::Appeal);
+            }
+        }
         if !c.modules.messages {
             c.giveaways.enabled = false;
             c.reaction_roles.enabled = false;
