@@ -613,6 +613,20 @@ fs.mkdirSync(out, { recursive: true });
   if (await staffSw.isChecked().catch(() => true)) failed.push('permits: Cancel still turned the Staff role on');
   await page.goto(`${base}/#/${gid}/wizard`);
   await page.waitForSelector('#wizstep .card.staffrole input[role="switch"]', { timeout: 8000 }).catch(() => failed.push('wizard: no Staff role switch in the first step'));
+  // History: Roll back opens a box with a switch for each part that differs; the Permits switch starts off.
+  // Cancel closes it and changes nothing.
+  await page.goto(`${base}/#/${gid}/history`);
+  await page.waitForSelector('button:text-is("Roll back")', { timeout: 8000 }).catch(() => failed.push('history: no Roll back button'));
+  const history = await page.locator('button:text-is("Roll back")').count();
+  if (history) {
+    await page.locator('button:text-is("Roll back")').last().click();
+    await page.waitForSelector('[role="dialog"][aria-label="Roll back"]', { timeout: 5000 }).catch(() => failed.push('history: Roll back opened no box'));
+    await page.waitForTimeout(600);
+    const permitsOn = await page.locator('[role="dialog"] .row.tog:has(label:text-is("Permits")) input.sw').evaluateAll((e) => e.map((x) => x.checked)).catch(() => []);
+    if (permitsOn.includes(true)) failed.push('history: the Permits switch starts on');
+    await page.locator('[role="dialog"] button:text-is("Cancel")').click().catch(() => failed.push('history: no Cancel in the Roll back box'));
+    await page.waitForSelector('[role="dialog"][aria-label="Roll back"]', { state: 'detached', timeout: 3000 }).catch(() => failed.push('history: Cancel did not close the box'));
+  }
   // Backups (layout PR 6): no browser frame around the settings; a backup's own page is a route with a crumb
   // ("Backups › Backup #code"), no "Go back" button. An unknown code shows the list and says so.
   await page.goto(`${base}/#/${gid}/backups`);
