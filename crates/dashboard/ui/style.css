@@ -1120,3 +1120,4 @@ body.dropped [data-i]:not([style*="translate"]), body.dropped [data-i]:not([styl
 .cmds li .why .nb { white-space:nowrap; }
 /* Blacklist row: the ID and date, Remove at the right and centred, also on a phone (owner decision 2026-12-09); a long ID wraps and never pushes the button out. */
 .card.bl > .grow { min-width:0; overflow-wrap:anywhere; }
+.nowrap { white-space:nowrap; }
