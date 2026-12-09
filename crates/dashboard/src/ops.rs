@@ -1446,6 +1446,11 @@ async fn save_fix(
     config: &Value,
     what: &str,
 ) -> Result<i32, ApiError> {
+    // The one bar of every config write (`brim_core::bars`): a Fix never asks less than a save.
+    // The version check of `commit` makes sure `before` is the config the Fix changed.
+    let (_, before) = crate::store::current(&st.db, guild).await?;
+    let (min, step_up) = crate::access::config_bar(&before, config);
+    require(st, s, guild, min, step_up).await?;
     let mut tx = st.db.begin().await?;
     let version = crate::store::commit(&mut tx, guild, cur, config, s.user_id).await?;
     tx.commit().await?;

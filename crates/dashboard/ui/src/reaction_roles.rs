@@ -111,17 +111,20 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
             }
         })
     });
+    // Every change asks the 2FA step-up (Trusted Admin with 2FA): after the code it goes on.
+    let need = step_up();
     let act = move |url: String, done: &'static str| {
-        busy.set(true);
-        spawn_local(async move {
-            let r = api("POST", &url, Some(json!({}))).await;
-            if busy.try_set(false).is_some() {
-                return;
+        let make = move || {
+            let url = url.clone();
+            async move {
+                busy.set(true);
+                let r = api("POST", &url, Some(json!({}))).await;
+                busy.try_set(false);
+                r
             }
-            match r {
-                Ok(_) => msg.done(done),
-                Err(e) => msg.err(e),
-            }
+        };
+        run_resumable(make, msg, need, move |_| {
+            msg.done(done);
             load()
         })
     };
@@ -136,53 +139,51 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
             None => base(),
         };
         let ch = channel.get_untracked();
-        busy.set(true);
-        spawn_local(async move {
-            let body = json!({"name": d["name"], "menus": d["menus"]});
-            let r = api("POST", &url, Some(body)).await;
-            let r = match (r, post) {
-                (Ok(v), true) => {
-                    let pid = id.or(v["id"].as_i64()).unwrap_or(0);
-                    // A failed post leaves the saved post: the next press changes it, not a copy.
-                    draft.try_update(|d| d["id"] = json!(pid));
-                    api("POST", &format!("{}/{pid}/post", base()), Some(json!({"channel": ch}))).await
-                }
-                (r, _) => r,
-            };
-            if busy.try_set(false).is_some() {
-                return;
+        let make = move || {
+            let (d, url, ch) = (d.clone(), url.clone(), ch.clone());
+            async move {
+                busy.set(true);
+                let body = json!({"name": d["name"], "menus": d["menus"]});
+                let r = api("POST", &url, Some(body)).await;
+                let r = match (r, post) {
+                    (Ok(v), true) => {
+                        let pid = id.or(v["id"].as_i64()).unwrap_or(0);
+                        // A failed post leaves the saved post: the next press changes it, not a copy.
+                        draft.try_update(|d| d["id"] = json!(pid));
+                        api("POST", &format!("{}/{pid}/post", base()), Some(json!({"channel": ch}))).await
+                    }
+                    (r, _) => r,
+                };
+                busy.try_set(false);
+                r
             }
-            match r {
-                Ok(_) => {
-                    msg.done(if post { "Posted." } else { "Saved." });
-                    draft.set(Value::Null);
-                    load()
-                }
-                Err(e) => msg.err(e),
-            }
+        };
+        run_resumable(make, msg, need, move |_| {
+            msg.done(if post { "Posted." } else { "Saved." });
+            draft.set(Value::Null);
+            load()
         })
     };
     let create_role = move |mi: usize, name: RwSignal<String>| {
         let text = name.get_untracked();
-        busy.set(true);
-        spawn_local(async move {
-            let r = api("POST", &format!("{}/create-role", base()), Some(json!({"name": text}))).await;
-            if busy.try_set(false).is_some() {
-                return;
+        let make = move || {
+            let text = text.clone();
+            async move {
+                busy.set(true);
+                let r = api("POST", &format!("{}/create-role", base()), Some(json!({"name": text}))).await;
+                busy.try_set(false);
+                r
             }
-            match r {
-                Ok(v) => {
-                    name.try_set(String::new());
-                    load_roles();
-                    let mut l = menus();
-                    if let Some(a) = l.get_mut(mi).and_then(|m| m["items"].as_array_mut()) {
-                        a.push(json!({"role": v["id"], "label": v["name"], "description": "", "emoji": ""}));
-                    }
-                    set_menus(l);
-                    msg.done("Role made. It has no permissions.");
-                }
-                Err(e) => msg.err(e),
+        };
+        run_resumable(make, msg, need, move |v| {
+            name.try_set(String::new());
+            load_roles();
+            let mut l = menus();
+            if let Some(a) = l.get_mut(mi).and_then(|m| m["items"].as_array_mut()) {
+                a.push(json!({"role": v["id"], "label": v["name"], "description": "", "emoji": ""}));
             }
+            set_menus(l);
+            msg.done("Role made. It has no permissions.");
         })
     };
     let menu_card = move |mi: usize, m: Value| {

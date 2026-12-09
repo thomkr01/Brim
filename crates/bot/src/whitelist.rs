@@ -246,6 +246,10 @@ pub async fn run(app: &App, msg: &MessageCreate, args: &str) -> Result<()> {
     if !may_edit(&level, "whitelist") {
         return say(say_line(app, gid, "reply.whitelist.no_permit", &[]).await).await;
     }
+    // The dashboard's bar: a whitelist change needs a fresh 2FA step-up (`brim_core::bars`).
+    if !crate::settings::fresh_2fa(app, msg.author.id.get(), gid.get()).await? {
+        return say(crate::settings::needs_2fa_line(app, gid).await).await;
+    }
     let arg = args.trim();
     if arg.is_empty() {
         let line = [(
@@ -372,6 +376,12 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
                 false => None,
             };
             let no_permit = say_line(app, gid, "reply.whitelist.no_permit", &[]).await;
+            let no = match no {
+                None if !crate::settings::fresh_2fa(app, actor.get(), gid.get()).await? => {
+                    Some(crate::settings::needs_2fa_line(app, gid).await)
+                }
+                no => no,
+            };
             let saved = match no {
                 Some(no) => Err(no),
                 None => {

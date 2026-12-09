@@ -38,9 +38,11 @@ async fn staff(st: &AppState, s: &Sess, guild: i64) -> Result<(), ApiError> {
     api::staff(st, s, guild, &[]).await.map(drop)
 }
 
-/// A change: [`staff`], and not while panic mode locks mod commands.
+/// A change gives roles to members: Trusted Admin with the 2FA step-up, as the section switch
+/// (`brim_core::bars`), and not while panic mode locks mod commands.
 async fn writer(st: &AppState, s: &Sess, guild: i64) -> Result<(), ApiError> {
-    staff(st, s, guild).await?;
+    let (min, step_up) = crate::access::write_bar("reaction_roles");
+    api::require(st, s, guild, min, step_up).await?;
     crate::appeals::mod_lock_guard(st, s, guild, &mut *st.db.acquire().await?).await
 }
 

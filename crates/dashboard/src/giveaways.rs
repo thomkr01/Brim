@@ -176,6 +176,20 @@ struct Start {
     code: String,
 }
 
+/// A winner role is a role Brim gives to members: Trusted Admin with 2FA, as the roles of a form
+/// (owner decision 2026-12-09, question 1). `set` is a winner role the change sets or changes.
+pub(crate) async fn winner_role_bar(
+    st: &AppState,
+    s: &Sess,
+    guild: i64,
+    set: bool,
+) -> Result<(), ApiError> {
+    if set {
+        api::require(st, s, guild, crate::access::Level::Admin, true).await?;
+    }
+    Ok(())
+}
+
 /// The winner role must be one Brim can give to anyone: see [`check_roles`]. The bot checks again
 /// when it gives it.
 pub(crate) async fn check_role(st: &AppState, guild: i64, x: &Extras) -> Result<(), ApiError> {
@@ -239,6 +253,7 @@ async fn start(
     };
     let channel: i64 = b.channel.parse().map_err(|_| bad("pick a channel"))?;
     crate::feeds::check_channel(&st, guild, channel).await?;
+    winner_role_bar(&st, &s, guild, b.extras.winner_role.is_some()).await?;
     check_role(&st, guild, &b.extras).await?;
     let code = Some(b.code).filter(|c| !c.trim().is_empty());
     let new = store::New {
@@ -300,6 +315,8 @@ async fn edit(
     if old.req.extra != b.req.extra && entered.first().is_some_and(|c| c.1 > 0) {
         return Err(bad("the extra entries cannot change once members entered"));
     }
+    let role_set = b.extras.winner_role.is_some() && old.extras.winner_role != b.extras.winner_role;
+    winner_role_bar(&st, &s, guild, role_set).await?;
     if old.extras.winner_role != b.extras.winner_role
         || old.extras.ping_roles != b.extras.ping_roles
     {

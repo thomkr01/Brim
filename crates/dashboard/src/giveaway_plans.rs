@@ -101,6 +101,7 @@ async fn save(
     if let Some(c) = channel {
         crate::feeds::check_channel(&st, guild, c).await?;
     }
+    crate::giveaways::winner_role_bar(&st, &s, guild, b.extras.winner_role.is_some()).await?;
     check_role(&st, guild, &b.extras).await?;
     let save = plans::Save {
         name: b.name,

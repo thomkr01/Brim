@@ -947,7 +947,9 @@ async fn update_rule(
     Path((guild, rule)): Path<(i64, String)>,
     Json(spec): Json<RuleSpec>,
 ) -> Res {
-    require(&st, &s, guild, Level::Editor, false).await?;
+    // A rule edit can make it weaker or turn it against members (`brim_core::bars`).
+    let (min, step_up) = crate::access::level_of_bar(brim_core::bars::Bar::ADMIN_2FA);
+    require(&st, &s, guild, min, step_up).await?;
     let b = body(&spec)?;
     let now = st
         .discord
@@ -1024,7 +1026,13 @@ async fn set_enabled(
     Path((guild, rule)): Path<(i64, String)>,
     Json(b): Json<EnabledBody>,
 ) -> Res {
-    require(&st, &s, guild, Level::Editor, false).await?;
+    // Turning a rule on stays at Editor; turning it off is a protection off (`brim_core::bars`).
+    if b.enabled {
+        require(&st, &s, guild, Level::Editor, false).await?;
+    } else {
+        let (min, step_up) = crate::access::level_of_bar(brim_core::bars::Bar::ADMIN_2FA);
+        require(&st, &s, guild, min, step_up).await?;
+    }
     let now = st
         .discord
         .call(
@@ -1078,7 +1086,9 @@ async fn delete_rule(
     s: Sess,
     Path((guild, rule)): Path<(i64, String)>,
 ) -> Res {
-    require(&st, &s, guild, Level::Editor, false).await?;
+    // Brim makes the delete, so anti-nuke never counts it: Trusted Admin with 2FA.
+    let (min, step_up) = crate::access::level_of_bar(brim_core::bars::Bar::ADMIN_2FA);
+    require(&st, &s, guild, min, step_up).await?;
     st.discord
         .call(Method::DELETE, &rule_path(guild, &rule)?, None)
         .await?;

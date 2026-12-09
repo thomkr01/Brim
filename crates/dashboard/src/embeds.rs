@@ -1403,11 +1403,7 @@ async fn save(
         }
         None => stored_hook.clone().unwrap_or(Value::Null),
     };
-    if level < Level::Admin {
-        let pings = pings != "none" || stored_pings.as_deref().is_some_and(|p| p != "none");
-        let hook = !webhook.is_null() || stored_hook.is_some();
-        trusted_only(&mut tx, guild, b.id, pings, hook).await?;
-    }
+    may_change(&mut tx, guild, level, b.id, pings != "none", !webhook.is_null()).await?;
     let q = match b.id {
         Some(id) => sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "update embeds set name = $3, message = $4, channel_id = $5, updated_by = $6, updated_at = now(),
@@ -1492,39 +1488,62 @@ const MAX_SENDS: i64 = 100;
 /// Rights follow the message: one that pings, posts under another name or runs by itself is
 /// changed (saved or deleted) only by TA and up. Call it below that level, inside the
 /// transaction that holds the row lock.
-async fn trusted_only(
+/// The one "who may change this message" check, for save, delete, and the edit or delete of a
+/// sent copy. Below Trusted Admin a message is refused when it (now or after the change) pings
+/// members, sends as a webhook, runs by itself (schedule, trigger, sticky or tag), has a button that
+/// does something, or gives its text to another message's private answer. The stored row is read
+/// once, in `tx`, under the row lock a save and a rule save also take.
+async fn may_change(
     tx: &mut sqlx::PgConnection,
     guild: i64,
+    level: Level,
     id: Option<i64>,
     pings: bool,
     webhook: bool,
 ) -> Result<(), ApiError> {
-    if pings {
+    if level >= Level::Admin {
+        return Ok(());
+    }
+    let stored: Option<(bool, bool, Value, bool, bool)> = match id {
+        Some(id) => sqlx::query_as(
+            "select e.pings <> 'none', e.webhook is not null, e.message,
+                    exists(select 1 from message_rules where embed_id = e.id and guild_id = e.guild_id)
+                      or exists(select 1 from sticky_msgs where embed_id = e.id and guild_id = e.guild_id)
+                      or e.tag is not null,
+                    exists(select 1 from embeds o where o.guild_id = e.guild_id and o.id <> e.id
+                      and jsonb_path_exists(o.message, 'lax $.**.answer_from ? (@ == $id)', jsonb_build_object('id', e.id)))
+             from embeds e where e.id = $1 and e.guild_id = $2 for update",
+        )
+        .bind(id)
+        .bind(guild)
+        .fetch_optional(&mut *tx)
+        .await?,
+        None => None,
+    };
+    let (was_pings, was_hook, was_msg, runs, source) =
+        stored.unwrap_or((false, false, Value::Null, false, false));
+    if pings || was_pings {
         return Err(ApiError::Forbidden(
             "this message pings members: only the Owner, Extra Owners and Trusted Admins can change it",
         ));
     }
-    if webhook {
+    if webhook || was_hook {
         return Err(ApiError::Forbidden(
             "this message sends as a webhook: only the Owner, Extra Owners and Trusted Admins can change it",
         ));
     }
-    // Plan 4d.1: read in the same transaction, under the row lock a rule save also takes.
-    if let Some(id) = id {
-        let rules: bool = sqlx::query_scalar(
-            "select exists(select 1 from message_rules where embed_id = $1 and guild_id = $2)
-                 or exists(select 1 from sticky_msgs where embed_id = $1 and guild_id = $2)
-                 or exists(select 1 from embeds where id = $1 and guild_id = $2 and tag is not null)",
-        )
-        .bind(id)
-        .bind(guild)
-        .fetch_one(&mut *tx)
-        .await?;
-        if rules {
-            return Err(ApiError::BadRequest(
-                "this message runs by itself (schedule, trigger, sticky or tag): only the Owner, Extra Owners and Trusted Admins can change it".into(),
-            ));
-        }
+    if runs {
+        return Err(ApiError::Forbidden(
+            "this message runs by itself (schedule, trigger, sticky or tag): only the Owner, Extra Owners and Trusted Admins can change it",
+        ));
+    }
+    if has_action(&was_msg) {
+        return Err(ApiError::Forbidden(ACTION_ADMIN));
+    }
+    if source {
+        return Err(ApiError::Forbidden(
+            "a button of another message takes its answer from this message: only the Owner, Extra Owners and Trusted Admins can change it",
+        ));
     }
     Ok(())
 }
@@ -2211,6 +2230,8 @@ async fn delete_sent(
             "a webhook copy can only be deleted by the Owner, Extra Owners and Trusted Admins",
         ));
     }
+    // A copy of a message an Editor may not change is not theirs to delete either.
+    may_change(&mut *st.db.acquire().await?, guild, level, Some(id), false, false).await?;
     let done = match posted {
         None => "It was already deleted in Discord, so only its row in the Sent log went.",
         Some(m) => {
@@ -2316,6 +2337,7 @@ async fn edit_sent(
             "a webhook copy can only be edited by the Owner, Extra Owners and Trusted Admins",
         ));
     }
+    may_change(&mut *st.db.acquire().await?, guild, level, Some(id), false, false).await?;
     let Ready {
         name,
         msg,
@@ -2405,9 +2427,7 @@ async fn delete(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i6
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(ApiError::NotFound)?;
-    if level < Level::Admin {
-        trusted_only(&mut tx, guild, Some(id), pings != "none", hook.is_some()).await?;
-    }
+    may_change(&mut tx, guild, level, Some(id), pings != "none", hook.is_some()).await?;
     // Every copy in the Sent log goes too (the log rows go with the message).
     let copies: Vec<(i64, i64, Option<i64>)> = sqlx::query_as(
         "select channel_id, posted_id, webhook_id from message_sends

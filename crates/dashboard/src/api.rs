@@ -824,9 +824,9 @@ pub async fn put_section(
     keep_server_keys(&section, &mut b.value, &config[&section]);
     let fixed = crate::schema::fix_values(&section, &mut b.value, &config[&section]);
     validate(&section, &b.value, &config[&section])?;
-    if section == "lockdown" && main_roles_guarded(&config, &b.value, &config["lockdown"]) {
-        require(&st, &s, guild, Level::Owner, true).await?;
-    }
+    // Turning a protection off or making it weaker asks more than turning it on.
+    let (min, step_up) = access::change_bar(&section, &config[&section], &b.value);
+    require(&st, &s, guild, min, step_up).await?;
     section_ok(&st, guild, &section, &b.value, &config[&section]).await?;
     limits::check(&section, &b.value, &config[&section]).map_err(ApiError::BadRequest)?;
     // Turning a part on (the wizard's recommended setup, a part switch, its page) turns its module
@@ -1084,7 +1084,7 @@ pub async fn rollback(
         old["antinuke"]["quarantine_whitelist"] = qw(&now);
         held.push("the quarantine whitelist stays as it is".to_string());
     }
-    if level < rollback_bar(&old, &now) {
+    if level < access::config_bar(&now, &old).0 {
         return Err(ApiError::Forbidden(
             "this rollback changes a section only owners can edit",
         ));
@@ -1314,40 +1314,6 @@ pub async fn purge(
     Ok(Json(json!({})))
 }
 
-/// While Monitor Public Roles is on, changing the main roles needs anti-nuke's bar. `config`
-/// is the whole config whose monitor counts.
-fn main_roles_guarded(config: &Value, lockdown: &Value, was: &Value) -> bool {
-    lockdown["main_roles"] != was["main_roles"]
-        && config["antinuke"]["monitor_public_roles"] == true
-}
-
-/// Whether going from `now` to `new` changes the main roles while either has a monitor on.
-fn main_roles_bar(new: &Value, now: &Value) -> bool {
-    [new, now]
-        .iter()
-        .any(|c| main_roles_guarded(c, &new["lockdown"], &now["lockdown"]))
-}
-
-/// The highest level any section a rollback from `now` to `old` changes needs (permits are checked apart).
-fn rollback_bar(old: &Value, now: &Value) -> Level {
-    if main_roles_bar(old, now) {
-        return access::write_bar("antinuke").0;
-    }
-    let keys = |v: &Value| {
-        v.as_object()
-            .into_iter()
-            .flat_map(|o| o.keys().cloned())
-            .collect::<Vec<_>>()
-    };
-    keys(old)
-        .into_iter()
-        .chain(keys(now))
-        .filter(|k| k != "permits" && old.get(k) != now.get(k))
-        .map(|k| access::write_bar(&k).0)
-        .max()
-        .unwrap_or(Level::None)
-}
-
 /// A Discord snowflake as the bot reads one: a `u64` of 10^16 and more. The parse also takes a
 /// leading `+` and zeros, so `"+0123…"` is an id too.
 fn is_id(v: &Value) -> bool {
@@ -1518,14 +1484,13 @@ fn import_config(
     Ok((new, cleared, fixed))
 }
 
-/// Level and step-up an import needs: the bar of every section it changes, Admin + step-up for permits.
+/// Level and step-up an import needs: the bar of every change it makes, Admin + step-up for permits.
 fn import_bar(new: &Value, now: &Value) -> (Level, bool) {
-    let permits = new.get("permits") != now.get("permits");
-    let step_up = permits
-        || main_roles_bar(new, now)
-        || access::SENSITIVE.iter().any(|k| new.get(*k) != now.get(*k));
-    let floor = if permits { Level::Admin } else { Level::Editor };
-    (rollback_bar(new, now).max(floor), step_up)
+    let (min, step_up) = access::config_bar(now, new);
+    if new.get("permits") != now.get("permits") {
+        return (min.max(Level::Admin), true);
+    }
+    (min, step_up)
 }
 
 /// The bar of every section the file names and the import takes, as if each one changed.
@@ -2013,21 +1978,21 @@ mod logging_validate_tests {
 
     #[test]
     fn rollback_needs_the_bar_of_every_changed_section() {
-        let now = json!({"automod": {"enabled": true}, "antinuke": {"enabled": true}, "permits": {"ta": []}});
+        let now = json!({"automod": {"enabled": false}, "antinuke": {"enabled": true}, "permits": {"ta": []}});
         let mut old = now.clone();
-        assert_eq!(rollback_bar(&old, &now), Level::None);
+        assert_eq!(access::config_bar(&now, &old), (Level::Editor, false));
         old["permits"] = json!({"ta": ["1"]});
         assert_eq!(
-            rollback_bar(&old, &now),
-            Level::None,
+            access::config_bar(&now, &old),
+            (Level::Editor, false),
             "permits are checked apart"
         );
-        old["automod"]["enabled"] = json!(false);
-        assert_eq!(rollback_bar(&old, &now), Level::Editor);
+        old["automod"]["enabled"] = json!(true);
+        assert_eq!(access::config_bar(&now, &old), (Level::Editor, false));
         old.as_object_mut().unwrap().remove("antinuke");
         assert_eq!(
-            rollback_bar(&old, &now),
-            Level::Owner,
+            access::config_bar(&now, &old),
+            (Level::Owner, true),
             "a dropped section counts"
         );
     }
@@ -2042,25 +2007,14 @@ mod logging_validate_tests {
     }
 
     #[test]
-    fn main_roles_need_the_antinuke_bar_while_a_monitor_is_on() {
-        let now =
-            json!({"lockdown": {"main_roles": ["1"]}, "antinuke": {"monitor_public_roles": false}});
-        let mut new = now.clone();
-        new["lockdown"]["main_roles"] = json!(["2"]);
-        assert_eq!(rollback_bar(&new, &now), Level::Editor);
-        assert_eq!(import_bar(&new, &now), (Level::Editor, false));
-        let mut on = now.clone();
-        on["antinuke"]["monitor_public_roles"] = json!(true);
-        let mut new_on = on.clone();
-        new_on["lockdown"]["main_roles"] = json!(["2"]);
-        assert_eq!(rollback_bar(&new_on, &on), Level::Owner);
-        assert_eq!(import_bar(&new_on, &on), (Level::Owner, true));
-        assert!(main_roles_guarded(
-            &on,
-            &new_on["lockdown"],
-            &on["lockdown"]
-        ));
-        assert!(!main_roles_guarded(&on, &on["lockdown"], &on["lockdown"]));
+    fn main_roles_have_one_bar_for_every_writer() {
+        for monitor in [false, true] {
+            let now = json!({"lockdown": {"main_roles": ["1"]}, "antinuke": {"monitor_public_roles": monitor}});
+            let mut new = now.clone();
+            new["lockdown"]["main_roles"] = json!(["2"]);
+            assert_eq!(access::config_bar(&now, &new), (Level::Admin, true));
+            assert_eq!(import_bar(&new, &now), (Level::Admin, true));
+        }
     }
 
     #[test]

@@ -453,13 +453,8 @@ pub fn apply(doc: &mut Value, path: &str, e: Edit) {
 
 /// Trusted Admins may not change Miscellaneous or Anti-Nuke; everyone else needs Dashboard Edit.
 pub fn may_edit(level: &Level, section: &str) -> bool {
-    match section {
-        "misc" | "antinuke" | "panic" | "backups" => {
-            matches!(level, Level::Owner | Level::ExtraOwner)
-        }
-        "whitelist" => level.immune(),
-        _ => level.has("dashboard_edit"),
-    }
+    // The one bar table of the dashboard and this panel (`brim_core::bars`).
+    brim_core::bars::section(section).need.met_by(level)
 }
 
 const GREY: u32 = 0x2B2D31;
@@ -1088,7 +1083,9 @@ pub async fn try_run(app: &App, msg: &MessageCreate, rest: &str) -> Result<bool>
     }
     let key = changed_key(m, row);
     let security = key == CHANGED[1];
-    if brim_core::sections::SENSITIVE.contains(&section) {
+    // A section whose every change needs 2FA is changed on the dashboard (Misc too: "Remove dangerous
+    // roles" shows there who loses which roles first).
+    if brim_core::bars::section(section).step_up {
         let dashboard = dashboard_link(gid.get());
         let vars = [("dashboard", dashboard.as_str())];
         let said = crate::reply::say(app, gid, "reply.settings.needs_2fa_dashboard", &vars).await;
@@ -1116,23 +1113,6 @@ pub async fn try_run(app: &App, msg: &MessageCreate, rest: &str) -> Result<bool>
         },
         _ => vec![],
     };
-    // Monitor Public Roles keeps the main roles to the owner and Extra Owners.
-    if row.path == "lockdown.main_roles" {
-        let an = &app.cfg(gid.get()).await?.antinuke;
-        let no = if !an.monitor_public_roles {
-            None
-        } else if !matches!(level, Level::Owner | Level::ExtraOwner) {
-            Some(crate::reply::say(app, gid, "reply.settings.main_roles_owners", &[]).await)
-        } else if !fresh_2fa(app, msg.author.id.get(), gid.get()).await? {
-            Some(needs_2fa(app, gid).await)
-        } else {
-            None
-        };
-        if let Some(no) = no {
-            send_said(app, msg, no, true).await?;
-            return Ok(true);
-        }
-    }
     // The dashboard's rule too: a level role (Staff, Trusted Admin, Owner) is never a role Brim
     // gives to members, as permit_sync takes it back (`api::given_roles`).
     let gives = [
@@ -1175,31 +1155,16 @@ pub async fn try_run(app: &App, msg: &MessageCreate, rest: &str) -> Result<bool>
             return Ok(true);
         }
     }
-    // Turning a part on while its module is off turns the module on too (as the dashboard does), so
-    // it needs the module switch's bar: an Owner, Extra Owner or Trusted Admin with a fresh 2FA.
+    // Turning a part on while its module is off turns the module on too (as the dashboard does).
     let module = brim_core::sections::module_of(section)
         .filter(|_| row.path == format!("{section}.enabled") && !matches!(op, Op::Remove(..)));
-    if let Some(m) = module {
-        let (_, _, doc) = locked(app, gid).await?;
-        if doc["modules"][m] == false && doc[section]["enabled"] != true {
-            let no = if !matches!(
-                level,
-                Level::Owner | Level::ExtraOwner | Level::TrustedAdmin
-            ) {
-                Some(crate::reply::say(app, gid, "reply.settings.may_not_change", &[]).await)
-            } else if !fresh_2fa(app, msg.author.id.get(), gid.get()).await? {
-                Some(needs_2fa(app, gid).await)
-            } else {
-                None
-            };
-            if let Some(no) = no {
-                send_said(app, msg, no, true).await?;
-                return Ok(true);
-            }
-        }
-    }
+    // The dashboard's bar of the change itself (`brim_core::bars::config`): turning a protection
+    // off or making it weaker, and turning a module on, need a Trusted Admin with a fresh 2FA.
+    let fresh = fresh_2fa(app, msg.author.id.get(), gid.get()).await?;
+    let dashboard = dashboard_link(gid.get());
     let sections = [section];
     let saved = save_with(app, gid, msg.author.id.get(), &sections, |doc| {
+        let all = doc.clone();
         let before = doc[section].clone();
         let e = edit_for(row, &op, &ids, get_path(doc, row.path))?;
         apply(doc, row.path, e);
@@ -1211,6 +1176,13 @@ pub async fn try_run(app: &App, msg: &MessageCreate, rest: &str) -> Result<bool>
         );
         if let Some(m) = on.filter(|_| module.is_some()) {
             doc["modules"][m] = json!(true);
+        }
+        let bar = brim_core::bars::config(&all, doc);
+        if bar.is_some_and(|b| !b.need.met_by(&level)) {
+            return Err(Refusal::of("reply.settings.may_not_change", &[]));
+        }
+        if bar.is_some_and(|b| b.step_up && !fresh) {
+            return Err(Refusal::of(NEEDS_2FA, &[("dashboard", &dashboard)]));
         }
         Ok::<(), Refusal>(())
     });

@@ -13,24 +13,31 @@ pub enum Level {
 /// Sections that need Admin + TOTP step-up (spec 2.5.5).
 pub use brim_core::sections::SENSITIVE;
 
-/// Level and step-up a write to `section` needs.
+/// A core bar as the dashboard's level and step-up.
+pub fn level_of_bar(b: brim_core::bars::Bar) -> (Level, bool) {
+    use brim_core::bars::Need;
+    let l = match b.need {
+        Need::Editor => Level::Editor,
+        Need::TrustedAdmin => Level::Admin,
+        Need::Owner => Level::Owner,
+    };
+    (l, b.step_up)
+}
+
+/// Level and step-up any write to `section` needs (the one bar table, `brim_core::bars`).
 pub fn write_bar(section: &str) -> (Level, bool) {
-    // Trusted Admins cannot change Miscellaneous or Anti-Nuke (and Panic).
-    match section {
-        "misc" => (Level::Owner, false),
-        // Backups steer anti-nuke's revert and panic's restore, so they get its bar.
-        // Retention limits delete records, so the same bar (security review).
-        // The per-command settings can turn a moderation command off for every permit, so a
-        // stolen login must not be enough (owner decision 2026-11-19).
-        "antinuke" | "panic" | "backups" | "raider_list" | "retention" | "commands" => {
-            (Level::Owner, true)
-        }
-        // A module switch turns off verification, join checks or event logs at once: Owners,
-        // Extra Owners and Trusted Admins, with the 2FA step-up.
-        "modules" => (Level::Admin, true),
-        s if SENSITIVE.contains(&s) => (Level::Admin, true),
-        _ => (Level::Editor, false),
-    }
+    level_of_bar(brim_core::bars::section(section))
+}
+
+/// Level and step-up changing `section` from `before` to `after` needs: turning a protection off
+/// or making it weaker is Trusted Admin with 2FA (`brim_core::bars::change`).
+pub fn change_bar(section: &str, before: &serde_json::Value, after: &serde_json::Value) -> (Level, bool) {
+    level_of_bar(brim_core::bars::change(section, before, after))
+}
+
+/// Level and step-up changing a whole config needs (the permits apart); Editor when nothing changes.
+pub fn config_bar(before: &serde_json::Value, after: &serde_json::Value) -> (Level, bool) {
+    brim_core::bars::config(before, after).map_or((Level::Editor, false), level_of_bar)
 }
 
 pub const SECTIONS: &[&str] = &[
@@ -284,27 +291,15 @@ mod tests {
     fn every_section_has_a_write_bar() {
         for s in SECTIONS {
             let (min, step_up) = write_bar(s);
-            assert_eq!(step_up, SENSITIVE.contains(s));
-            let owner_only = matches!(
-                *s,
-                "misc"
-                    | "antinuke"
-                    | "panic"
-                    | "backups"
-                    | "raider_list"
-                    | "retention"
-                    | "commands"
-            );
-            let want = match (owner_only, step_up) {
-                (true, _) => Level::Owner,
-                (_, true) => Level::Admin,
-                _ => Level::Editor,
-            };
-            assert_eq!(min, want);
+            if SENSITIVE.contains(s) {
+                assert!(step_up && min >= Level::Admin, "{s}");
+            }
+            assert!(min >= Level::Editor, "{s}");
         }
         assert!(SENSITIVE.iter().all(|s| SECTIONS.contains(s)));
         // A viewer can never write, and an editor never touches anti-nuke.
         assert!(Level::Viewer < write_bar("misc").0 && Level::Editor < write_bar("antinuke").0);
+        assert_eq!(write_bar("misc"), (Level::Owner, true));
     }
 
     #[test]
