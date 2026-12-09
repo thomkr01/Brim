@@ -187,6 +187,30 @@ pub async fn lift_current(
     })
 }
 
+/// Whether banning `user` again for action log row `row` (an unban by `actor`) still puts back
+/// the ban it lifted: no later ban, softban or unban of the member, and `actor` did not ban them
+/// first (their own ban and unban cancel out, so the member stays unbanned).
+pub async fn reban_current(
+    pool: &PgPool,
+    guild_id: GuildId,
+    row: i64,
+    user: i64,
+    actor: i64,
+) -> Result<bool> {
+    let skip: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM action_log WHERE guild_id = $1 AND target_id = $2
+           AND ((id > $3 AND lower(action) IN ('ban', 'softban', 'unban'))
+             OR (id < $3 AND actor_id = $4 AND lower(action) IN ('ban', 'softban'))))",
+    )
+    .bind(guild_id)
+    .bind(user)
+    .bind(row)
+    .bind(actor)
+    .fetch_one(pool)
+    .await?;
+    Ok(!skip)
+}
+
 /// Why undoing this case would lift a punishment the case did not make: its ban or timeout has
 /// run out, a later case banned, timed out, quarantined or released the member, or the member's
 /// quarantine was made after it. `None` when the case's punishment is still the current one.
@@ -539,6 +563,40 @@ mod tests {
 
     /// B13: a deleted newest case never gives its number again, and cases an older binary made
     /// without the counter are counted too.
+    #[tokio::test]
+    async fn a_reban_waits_for_staff_after_a_later_ban_change() {
+        let Ok(url) = crate::db::test_url() else {
+            return;
+        };
+        let pool = crate::db::connect(&url).await.unwrap();
+        let g = 5_379_600_000 + std::process::id() as i64;
+        let row = |actor: i64, action: &'static str| {
+            sqlx::query_scalar::<_, i64>(
+                "INSERT INTO action_log (guild_id, actor_id, action, target_id) VALUES ($1, $2, $3, 7) RETURNING id",
+            )
+            .bind(g)
+            .bind(actor)
+            .bind(action)
+            .fetch_one(&pool)
+        };
+        // A nuker's unban of a member staff banned: banned again.
+        row(1, "Ban").await.unwrap();
+        let unban = row(9, "Unban").await.unwrap();
+        assert!(reban_current(&pool, g, unban, 7, 9).await.unwrap());
+        // Staff unbanned them after it: left for staff.
+        let later = row(1, "Unban").await.unwrap();
+        assert!(!reban_current(&pool, g, unban, 7, 9).await.unwrap());
+        // The nuker's own ban and unban cancel out: the member stays unbanned.
+        row(9, "Ban").await.unwrap();
+        let own = row(9, "Unban").await.unwrap();
+        assert!(later < own && !reban_current(&pool, g, own, 7, 9).await.unwrap());
+        sqlx::query("DELETE FROM action_log WHERE guild_id = $1")
+            .bind(g)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn a_case_number_is_never_given_twice() {
         let Ok(url) = crate::db::test_url() else {

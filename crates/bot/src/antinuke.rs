@@ -746,6 +746,14 @@ async fn guard_perms(
             .options
             .as_ref()
             .is_some_and(|o| o.kind.as_deref() == Some("0") && o.id.is_some_and(|i| i.cast() == q)),
+        A::ChannelCreate => e.changes.iter().any(|c| match c {
+            AuditLogChange::PermissionOverwrites {
+                new: Some(list), ..
+            } => list
+                .iter()
+                .any(|o| o.id.cast() == q && has_dangerous(o.allow.bits())),
+            _ => false,
+        }),
         _ => false,
     });
     let trusted = std::sync::atomic::AtomicBool::new(false);
@@ -998,17 +1006,41 @@ async fn guard_perms(
                 return Ok(());
             }
             let channel = target.cast();
+            // The category's overwrites: a channel made in a category copies them, so only what
+            // the new channel gives beyond its category is a grant.
             let live = async {
                 let c = app.http.channel(channel).await?.model().await?;
-                anyhow::Ok(c.permission_overwrites.unwrap_or_default())
+                let parent = match c.parent_id {
+                    Some(p) => {
+                        app.http
+                            .channel(p)
+                            .await?
+                            .model()
+                            .await?
+                            .permission_overwrites
+                    }
+                    None => None,
+                };
+                anyhow::Ok((
+                    c.permission_overwrites.unwrap_or_default(),
+                    parent.unwrap_or_default(),
+                ))
             }
             .await;
-            // Only the dangerous bits each overwrite still holds go; its other bits stay.
+            let danger = Permissions::from_bits_retain(brim_antinuke::DANGEROUS_PERMS);
+            // Only the new dangerous bits each overwrite still holds go; its other bits stay.
             let left: Vec<_> = match &live {
-                Ok(l) => l
+                Ok((l, parent)) => l
                     .iter()
-                    .filter(|o| given.contains(&(o.id, o.kind)) && has_dangerous(o.allow.bits()))
-                    .cloned()
+                    .filter(|o| given.contains(&(o.id, o.kind)))
+                    .filter_map(|o| {
+                        let had = parent
+                            .iter()
+                            .find(|p| (p.id, p.kind) == (o.id, o.kind))
+                            .map_or(Permissions::empty(), |p| p.allow);
+                        let extra = (o.allow & danger) - had;
+                        (!extra.is_empty()).then(|| (*o, extra))
+                    })
                     .collect(),
                 Err(_) => vec![],
             };
@@ -1022,16 +1054,14 @@ async fn guard_perms(
             };
             undo = async {
                 live?;
-                for o in left {
+                for (o, extra) in left {
                     let o = PermissionOverwrite {
                         id: o.id,
                         kind: match o.kind {
                             K::Member => PermissionOverwriteType::Member,
                             _ => PermissionOverwriteType::Role,
                         },
-                        allow: Some(
-                            o.allow - Permissions::from_bits_retain(brim_antinuke::DANGEROUS_PERMS),
-                        ),
+                        allow: Some(o.allow - extra),
                         deny: Some(o.deny),
                     };
                     app.http.update_channel_permission(channel, &o).await?;
@@ -2181,9 +2211,30 @@ fn newly_above(before: Option<&[u64]>, now: &[u64]) -> Vec<u64> {
     })
 }
 
-/// A role moved. Before the cache is dropped, keep what ranked above Brim; 5 seconds after the last
-/// move, staff and the owner learn of each role that now ranks above Brim, because Brim can no
-/// longer protect, take or give it.
+/// The roles above Brim when the server comes in (start or reconnect), so the first move after a
+/// restart is compared with something. `me`: Brim's own roles, when the payload holds them.
+pub fn seed_rank(
+    gid: Id<GuildMarker>,
+    roles: &[twilight_model::guild::Role],
+    me: Option<&[Id<RoleMarker>]>,
+) {
+    let Some(me) = me else { return };
+    let all = crate::hierarchy::ranked(gid, roles.to_vec());
+    let ranks: HashMap<_, _> = all.iter().map(|r| (r.id, r.position)).collect();
+    let top = crate::hierarchy::top_position(&ranks, me);
+    let mut up: Vec<_> = ranks
+        .iter()
+        .filter(|(_, p)| **p > top)
+        .map(|(r, p)| (*p, r.get()))
+        .collect();
+    up.sort_unstable_by(|a, b| b.cmp(a));
+    let now = up.into_iter().map(|(_, r)| r).collect();
+    ABOVE.lock().unwrap().entry(gid.get()).or_default().0 = Some(now);
+}
+
+/// A role moved. Before the cache is dropped, keep what ranked above Brim; 5 seconds after the
+/// first move of a burst (the later ones wait for that check), staff and the owner learn of each
+/// role that now ranks above Brim, because Brim can no longer protect, take or give it.
 pub fn role_moved(app: &std::sync::Arc<App>, gid: Id<GuildMarker>) {
     let cached = app.guilds.lock().unwrap().get(&gid).map(|i| above_bot(i));
     {
@@ -2838,11 +2889,20 @@ pub(crate) async fn revert_actor(
         }
         // An old row must not lift a ban another moderator made after it (the dashboard's rule):
         // left out, so it is not marked reverted either.
-        if let Ok(Inverse::Unban { user }) = serde_json::from_value::<Inverse>(inv.clone()) {
-            let g = gid.get() as i64;
-            if !brim_core::cases::lift_current(&app.pool, g, id, user as i64, case_no).await? {
+        match serde_json::from_value::<Inverse>(inv.clone()) {
+            Ok(Inverse::Unban { user }) => {
+                let g = gid.get() as i64;
+                if !brim_core::cases::lift_current(&app.pool, g, id, user as i64, case_no).await? {
+                    continue;
+                }
+            }
+            // Banning again after the actor's unban: only while that unban is the last word.
+            Ok(Inverse::Ban { user, .. })
+                if !reban_ok(app, gid, id, user, actor.get() as i64).await? =>
+            {
                 continue;
             }
+            _ => {}
         }
         kept.push((id, inv, at));
     }
@@ -3588,6 +3648,7 @@ async fn drop_webhooks_of(
     app: &App,
     gid: Id<GuildMarker>,
     actor: Id<UserMarker>,
+    kept: &[Id<twilight_model::id::marker::WebhookMarker>],
     sum: &mut RevertSummary,
 ) {
     let all = async { anyhow::Ok(app.http.guild_webhooks(gid).await?.models().await?) };
@@ -3600,7 +3661,7 @@ async fn drop_webhooks_of(
     };
     for w in all
         .iter()
-        .filter(|w| w.user.as_ref().is_some_and(|u| u.id == actor))
+        .filter(|w| w.user.as_ref().is_some_and(|u| u.id == actor) && !kept.contains(&w.id))
     {
         let op = Inverse::DeleteWebhook { id: w.id.get() };
         sum.ops += 1;
@@ -3799,9 +3860,11 @@ pub(crate) async fn revert_and_report(
                 let mut r = revert_actor(app, gid, actor, since, Some(&cfg.backups)).await;
                 // A webhook keeps posting after its maker is stopped: at containment every one of
                 // the nuker's goes, of any age (the revert above takes only the run's window).
+                // Only once the actor is stopped: an unread level stops nobody.
                 let hooks = cfg.backups.restore && cfg.backups.delete_webhooks;
-                if let (true, true, Ok(s)) = (contain, hooks, &mut r) {
-                    drop_webhooks_of(app, gid, actor, s).await;
+                if let (true, true, Ok(s)) = (done.stopped(), hooks, &mut r) {
+                    let kept = &cfg.whitelist.spam.webhooks;
+                    drop_webhooks_of(app, gid, actor, kept, s).await;
                 }
                 // The overwrite part of the containment, after the channels are back.
                 if done.applied == Applied::Quarantined {
@@ -4311,6 +4374,29 @@ async fn safe_to_give_back(
 }
 
 pub(crate) async fn run_inverse(app: &App, gid: Id<GuildMarker>, op: &Inverse) -> Result<()> {
+    apply_inverse(app, gid, op).await.map(drop)
+}
+
+/// Whether reverting row `row` (an unban of `user` by `actor`) may ban `user` again: the unban is
+/// still the last ban change ([`brim_core::cases::reban_current`]) and `user` is not immune, as
+/// Brim's own ban command refuses them.
+pub(crate) async fn reban_ok(
+    app: &App,
+    gid: Id<GuildMarker>,
+    row: i64,
+    user: u64,
+    actor: i64,
+) -> Result<bool> {
+    let g = gid.get() as i64;
+    Ok(
+        brim_core::cases::reban_current(&app.pool, g, row, user as i64, actor).await?
+            && !app.is_immune(gid, Id::new(user)).await?,
+    )
+}
+
+/// [`run_inverse`]; false when the op was skipped because the value changed since (a later rename,
+/// timeout or server name, or a temp ban that has ended): staff must judge that row.
+pub(crate) async fn apply_inverse(app: &App, gid: Id<GuildMarker>, op: &Inverse) -> Result<bool> {
     match op {
         Inverse::Unban { user } => {
             app.http.delete_ban(gid, Id::new(*user)).await?;
@@ -4388,7 +4474,7 @@ pub(crate) async fn run_inverse(app: &App, gid: Id<GuildMarker>, op: &Inverse) -
         // A temp ban comes back with its old end; one that would have ended by now is not redone.
         Inverse::Ban { user, until } => {
             if until.is_some_and(|t| t <= now_secs()) {
-                return Ok(());
+                return Ok(false);
             }
             let mut job = None;
             if let Some(t) = until {
@@ -4416,11 +4502,11 @@ pub(crate) async fn run_inverse(app: &App, gid: Id<GuildMarker>, op: &Inverse) -
             let m = app.http.guild_member(gid, Id::new(*user)).await;
             let m = match m.map_err(anyhow::Error::from) {
                 Ok(m) => m.model().await?,
-                Err(e) if crate::http_err::gone_any(&e) => return Ok(()),
+                Err(e) if crate::http_err::gone_any(&e) => return Ok(true),
                 Err(e) => return Err(e),
             };
             if m.communication_disabled_until.map(|t| t.as_secs()) != Some(*until) {
-                return Ok(());
+                return Ok(false);
             }
             app.http
                 .update_guild_member(gid, Id::new(*user))
@@ -4436,8 +4522,9 @@ pub(crate) async fn run_inverse(app: &App, gid: Id<GuildMarker>, op: &Inverse) -
         } => {
             if *role {
                 let live = app.http.roles(gid).await?.models().await?;
-                if live.iter().find(|r| r.id.get() == *id).map(|r| &r.name) != Some(from) {
-                    return Ok(());
+                let now = live.iter().find(|r| r.id.get() == *id).map(|r| &r.name);
+                if now != Some(from) {
+                    return Ok(now == Some(name));
                 }
                 app.http
                     .update_role(gid, Id::new(*id))
@@ -4447,7 +4534,7 @@ pub(crate) async fn run_inverse(app: &App, gid: Id<GuildMarker>, op: &Inverse) -
             } else {
                 let live = app.http.channel(Id::new(*id)).await?.model().await?;
                 if live.name.as_ref() != Some(from) {
-                    return Ok(());
+                    return Ok(live.name.as_ref() == Some(name));
                 }
                 app.http
                     .update_channel(Id::new(*id))
@@ -4485,7 +4572,7 @@ pub(crate) async fn run_inverse(app: &App, gid: Id<GuildMarker>, op: &Inverse) -
         Inverse::GuildName { name, from } => {
             let live = app.http.guild(gid).await?.model().await?.name;
             if live == *name || !brim_antinuke::still_set(from, &live) {
-                return Ok(());
+                return Ok(live == *name);
             }
             app.http
                 .update_guild(gid)
@@ -4503,7 +4590,7 @@ pub(crate) async fn run_inverse(app: &App, gid: Id<GuildMarker>, op: &Inverse) -
                 .icon
                 .map(|h| h.to_string());
             if live == *hash || !brim_antinuke::still_set(from, &live) {
-                return Ok(());
+                return Ok(live == *hash);
             }
             let icon = match hash {
                 Some(h) => Some(
@@ -4526,7 +4613,7 @@ pub(crate) async fn run_inverse(app: &App, gid: Id<GuildMarker>, op: &Inverse) -
         // Discord cannot undo a kick, so this is reported for re-invite, not executed.
         Inverse::Reinvite { .. } => {}
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The role ids an entry adds.
@@ -5122,6 +5209,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_rank_baseline_comes_from_the_server_payload() {
+        let gid = Id::new(9_123_101);
+        let role = |id: u64, position: i64| -> twilight_model::guild::Role {
+            serde_json::from_value(json!({"id": id.to_string(), "name": "r", "color": 0,
+                "colors": {"primary_color": 0, "secondary_color": null, "tertiary_color": null},
+                "hoist": false, "managed": false, "mentionable": false, "permissions": "0",
+                "position": position, "flags": 0}))
+            .unwrap()
+        };
+        let roles = [role(9_123_101, 0), role(2, 1), role(3, 2), role(4, 3)];
+        seed_rank(gid, &roles, Some(&[Id::new(3)]));
+        let above = ABOVE
+            .lock()
+            .unwrap()
+            .get(&gid.get())
+            .and_then(|e| e.0.clone());
+        assert_eq!(above, Some(vec![4]));
+    }
+
+    #[test]
     fn only_roles_new_above_brim_are_named() {
         assert!(
             newly_above(None, &[1, 2]).is_empty(),
@@ -5137,7 +5244,7 @@ mod tests {
             return;
         };
         let mut sum = RevertSummary::default();
-        drop_webhooks_of(&t.app, t.g(0), Id::new(424242), &mut sum).await;
+        drop_webhooks_of(&t.app, t.g(0), Id::new(424242), &[], &mut sum).await;
         assert_eq!(t.calls("DELETE /webhooks/71 "), 1);
         assert_eq!(
             t.calls("DELETE /webhooks/72 "),

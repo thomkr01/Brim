@@ -49,9 +49,24 @@ pub fn more_of(obj: &serde_json::Value, keys: &[&str]) -> More {
             if *k == "colors" && v.get("secondary_color").is_none_or(|c| c.is_null()) {
                 return None;
             }
-            Some((k.to_string(), v.clone()))
+            Some((k.to_string(), no_nulls(v)))
         })
         .collect()
+}
+
+/// `v` without null fields, so Discord's JSON and the bot's model read the same way.
+fn no_nulls(v: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match v {
+        Value::Object(o) => o
+            .iter()
+            .filter(|(_, x)| !x.is_null())
+            .map(|(k, x)| (k.clone(), no_nulls(x)))
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+        Value::Array(a) => a.iter().map(no_nulls).collect(),
+        _ => v.clone(),
+    }
 }
 
 /// Tags without their ids: a remade channel's tags get new ids.
@@ -79,16 +94,17 @@ pub fn more_differs(saved: &More, live: &More) -> bool {
     })
 }
 
-/// The body that sets the saved parts. A tag keeps its id only when the live channel still has
-/// it, so its posts keep the tag; other tags are made new.
-pub fn more_body(saved: &More, live: Option<&More>) -> serde_json::Value {
+/// The body that sets the saved parts named in `keys` ([`ROLE_MORE`] or [`CHANNEL_MORE`]): any
+/// other key in a stored image is never sent. A tag keeps its id only when the live channel still
+/// has it, so its posts keep the tag; other tags are made new.
+pub fn more_body(saved: &More, live: Option<&More>, keys: &[&str]) -> serde_json::Value {
     let live_ids: Vec<&serde_json::Value> = live
         .and_then(|l| l.get("available_tags"))
         .and_then(|t| t.as_array())
         .map(|t| t.iter().filter_map(|t| t.get("id")).collect())
         .unwrap_or_default();
     let mut body = serde_json::Map::new();
-    for (k, v) in saved {
+    for (k, v) in saved.iter().filter(|(k, _)| keys.contains(&k.as_str())) {
         let v = match (k.as_str(), v.as_array()) {
             ("available_tags", Some(tags)) => tags
                 .iter()
@@ -383,14 +399,14 @@ mod tests {
             &json!({"available_tags": [{"id": "1", "name": "bug"}]}),
             CHANNEL_MORE,
         );
-        let body = more_body(&saved, Some(&live));
+        let body = more_body(&saved, Some(&live), CHANNEL_MORE);
         assert_eq!(
             body["available_tags"],
             json!([{"id": "1", "name": "bug", "moderated": false}, {"name": "idea"}])
         );
         assert_eq!(body["bitrate"], 96000);
         // A remade channel: every tag is new.
-        assert!(more_body(&saved, None)["available_tags"]
+        assert!(more_body(&saved, None, CHANNEL_MORE)["available_tags"]
             .as_array()
             .unwrap()
             .iter()
@@ -402,6 +418,27 @@ mod tests {
             CHANNEL_MORE,
         );
         assert!(!more_differs(&saved, &renumbered));
+    }
+
+    #[test]
+    fn only_allowed_parts_are_sent_and_nulls_are_dropped() {
+        use serde_json::json;
+        let mut forged = More::new();
+        forged.insert("permissions".into(), json!("8"));
+        forged.insert("bitrate".into(), json!(64000));
+        assert_eq!(
+            more_body(&forged, None, CHANNEL_MORE),
+            json!({"bitrate": 64000})
+        );
+        let a = more_of(
+            &json!({"available_tags": [{"id": "1", "name": "x", "emoji_id": null}]}),
+            CHANNEL_MORE,
+        );
+        let b = more_of(
+            &json!({"available_tags": [{"id": "1", "name": "x"}]}),
+            CHANNEL_MORE,
+        );
+        assert_eq!(a, b);
     }
 
     #[test]

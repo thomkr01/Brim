@@ -29,6 +29,8 @@ pub(crate) struct Report {
     /// Done by an Owner, Extra Owner, Trusted Admin or Brim, and the asker may not include them.
     pub protected: usize,
     pub reinvite: Vec<u64>,
+    /// Brim started to protect the server, so the run stopped; the rest follows later.
+    pub paused: bool,
 }
 
 /// Runs the job. `payload`: `ids` (action_log rows), `by` (who asked), `owners` (also undo what an
@@ -51,23 +53,26 @@ pub(crate) async fn run(
     let level = app.level(gid, owner, by).await?;
     let owners = payload["owners"] == true && matches!(level, Level::Owner | Level::ExtraOwner);
     let r = crate::backup::as_rewrite(app, gid, undo(app, gid, (owner, by, owners), &ids)).await?;
-    let Some(r) = r else {
+    // What this part did is reported now: the next part reads only the rows still open.
+    if !r.paused || r.done > 0 || !r.failed.is_empty() {
+        report(app, gid, by, &r).await;
+    }
+    if r.paused {
         // Brim protects the server now: the rest waits, without a counted try.
         brim_core::jobs::retry(&app.pool, job_id, 60, false).await?;
         return Err(crate::channel_push::Held.into());
-    };
-    report(app, gid, by, &r).await;
+    }
     Ok(())
 }
 
-/// Undoes the rows, newest first. None: Brim started to protect the server, so it stopped; the
+/// Undoes the rows, newest first. When Brim starts to protect the server it stops (`paused`); the
 /// rows undone so far are marked.
 async fn undo(
     app: &App,
     gid: Id<GuildMarker>,
     (owner, by, owners): (Id<UserMarker>, Id<UserMarker>, bool),
     ids: &[i64],
-) -> Result<Option<Report>> {
+) -> Result<Report> {
     let g = gid.get() as i64;
     // Newest first so later changes are undone before the ones they depend on.
     let rows: Vec<(i64, i64, Value, Option<i32>)> = sqlx::query_as(
@@ -80,12 +85,13 @@ async fn undo(
     .fetch_all(&app.pool)
     .await?;
     let mut r = Report::default();
-    for (id, actor, raw, case_no) in rows {
+    for (id, actor_id, raw, case_no) in rows {
         if protecting::now(app, gid).await?.is_some() {
-            return Ok(None);
+            r.paused = true;
+            return Ok(r);
         }
         // An owner's, TA's or Brim's own row is undone only when an owner asked for it.
-        let actor = Id::<UserMarker>::new_checked(actor as u64);
+        let actor = Id::<UserMarker>::new_checked(actor_id as u64);
         let immune = match actor {
             Some(a) => a == app.me || app.level(gid, owner, a).await?.immune(),
             None => false,
@@ -115,15 +121,28 @@ async fn undo(
                 r.skipped += 1;
                 continue;
             }
-            Inverse::Reinvite { user } => r.reinvite.push(*user),
-            op => {
-                if let Err(e) = antinuke::run_inverse(app, gid, op).await {
-                    if !crate::http_err::gone_any(&e) {
-                        r.failed.push(format!("#{id}: {e}"));
-                        continue;
-                    }
-                }
+            // Banning again after an unban: only while that unban is still the last word, and
+            // never a member Brim's own commands would not ban.
+            Inverse::Ban { user, .. }
+                if !antinuke::reban_ok(app, gid, id, *user, actor_id).await? =>
+            {
+                r.skipped += 1;
+                continue;
             }
+            Inverse::Reinvite { user } => r.reinvite.push(*user),
+            op => match antinuke::apply_inverse(app, gid, op).await {
+                // The value changed since: a staff matter, so the row stays open.
+                Ok(false) => {
+                    r.skipped += 1;
+                    continue;
+                }
+                Ok(true) => {}
+                Err(e) if crate::http_err::gone_any(&e) => {}
+                Err(e) => {
+                    r.failed.push(format!("#{id}: {e}"));
+                    continue;
+                }
+            },
         }
         // The revert unbans as Brim, so Brim cannot tell that staff lifted a Raider List ban.
         if let Inverse::Unban { user } = inv {
@@ -135,7 +154,7 @@ async fn undo(
             .await?;
         r.done += 1;
     }
-    Ok(Some(r))
+    Ok(r)
 }
 
 /// The History line and the server log of a finished run.
@@ -190,6 +209,9 @@ fn summary(r: &Report) -> String {
     if !r.reinvite.is_empty() {
         let who = antinuke::capped(r.reinvite.iter().map(|u| format!("<@{u}>")));
         parts.push(format!("re-invite by hand: {}", who.join(" ")));
+    }
+    if r.paused {
+        parts.push("paused while Brim protects the server; the rest follows".into());
     }
     parts.join(". ") + "."
 }
@@ -270,6 +292,7 @@ mod tests {
             skipped: 2,
             protected: 4,
             reinvite: vec![7, 8],
+            paused: false,
         };
         let s = summary(&full);
         assert!(s.contains("12 failed") && s.contains("and 2 more"), "{s}");

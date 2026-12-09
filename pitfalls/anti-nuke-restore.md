@@ -140,3 +140,12 @@ The image saved only name, topic, NSFW and overwrites of a channel, and only the
 
 **A nuker's unbans, timeouts and renames stayed after a revert.**
 The undo rows covered creates and bans only. *Avoid:* each counted action that can come back saves its undo (`Ban` again, `EndTimeout`, `Rename`). An undo that a later change would overwrite checks the live value first (the timeout end, the name the nuker set), as the server name does.
+
+**A revert marked a skipped row as undone.**
+`run_inverse` returned `Ok` also when it skipped a row because the value changed since (a later rename, timeout or server name), so the Revert Center marked it reverted and staff could not pick it again. *Avoid:* `apply_inverse` returns false for a skip; the caller counts it as left for staff and does not mark the row.
+
+**A nuker's ban and unban made the revert ban the member.**
+The unban row's undo (ban again) ran first, then the ban row's undo was skipped as "a later unban exists". *Avoid:* `cases::reban_current` skips the re-ban when the same actor banned the member first or a later ban change exists, and `reban_ok` never bans an immune member.
+
+**A refused detail failed the whole restore step.**
+A bitrate above the boost level made the channel step fail after the channel was already made, and the channel lost its position. *Avoid:* the details (`set_more`) run last, each as its own counted step, and only the allowed keys are sent.

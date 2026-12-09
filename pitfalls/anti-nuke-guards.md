@@ -96,3 +96,6 @@ A role ranked above Brim cannot be protected, taken or given, and nothing told s
 
 **Message deletes and thread updates are not counted on purpose.**
 Moderators delete messages and archive threads all day, and Discord's audit log groups message deletes, so a count would be wrong and would quarantine staff. *Avoid:* do not add them to `watched` without a plan that keeps normal staff work out.
+
+**A channel made in a staff category counted as a dangerous grant.**
+Discord copies the category's overwrites into a new channel, so the create entry carried allows the category already gave. *Avoid:* only the dangerous allow bits beyond the parent category's overwrite for the same role or member count.

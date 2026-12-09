@@ -3498,6 +3498,31 @@ async fn a_new_channel_with_a_dangerous_allow_is_a_grant() {
         "a Trusted Admin may"
     );
     assert_eq!(roles(&t, 1, ta), Some(vec![AUTOROLE]));
+    // A channel made in a category copies the category's overwrites: what the category already
+    // gives is no grant, so a moderator who makes a channel there is not quarantined.
+    server(&t, 2, json!({ "antinuke": an })).await;
+    let (g, c, cat) = (t.g(2).get(), 902, 910);
+    let allow = (MANAGE_MESSAGES | VIEW).to_string();
+    let ow = json!({"id": ROLE.to_string(), "type": 0, "allow": allow, "deny": "0"});
+    t.set(|m| {
+        m.members.insert((g, plain), vec![AUTOROLE]);
+        m.overwrites.insert(c, vec![ow.clone()]);
+        m.overwrites.insert(cat, vec![ow.clone()]);
+        m.parents.insert(c, cat);
+    });
+    let e: AuditLogEntry = serde_json::from_value(json!({
+        "id": "9", "action_type": 10, "guild_id": g.to_string(), "target_id": c.to_string(),
+        "user_id": plain.to_string(), "reason": null,
+        "changes": [{"key": "permission_overwrites", "new_value": [ow]}],
+    }))
+    .unwrap();
+    crate::antinuke::on_audit(&t.app, &e).await.unwrap();
+    assert_eq!(
+        t.calls("/channels/902/permissions"),
+        0,
+        "the category gives it already"
+    );
+    assert_eq!(roles(&t, 2, plain), Some(vec![AUTOROLE]));
     t.cleanup().await;
 }
 

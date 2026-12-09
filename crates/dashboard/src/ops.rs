@@ -1444,7 +1444,8 @@ pub(crate) async fn backup(st: &AppState, guild: i64, l: &Live) -> Result<Option
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&(guild, key.clone()))
-            .copied();
+            .filter(|(_, at)| at.elapsed() < RUN_KEPT)
+            .map(|(id, _)| *id);
         if let Some(id) = held {
             let there: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM backups WHERE guild_id = $1 AND id = $2)",
@@ -1470,10 +1471,8 @@ pub(crate) async fn backup(st: &AppState, guild: i64, l: &Live) -> Result<Option
             .await?;
     if let Some(key) = run {
         let mut runs = RUN_BACKUPS.lock().unwrap_or_else(|e| e.into_inner());
-        if runs.len() >= 1_000 {
-            runs.clear();
-        }
-        runs.insert((guild, key), id);
+        runs.retain(|_, (_, at)| at.elapsed() < RUN_KEPT);
+        runs.insert((guild, key), (id, std::time::Instant::now()));
     }
     Ok(Some(id))
 }
@@ -1483,11 +1482,12 @@ tokio::task_local! {
     static FIX_RUN: Option<String>;
 }
 
-/// The backup each Fix all run took, by (server, run). A run lasts minutes; the newest 1,000 runs
-/// are plenty, so the map is cleared past that.
-static RUN_BACKUPS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<(i64, String), i64>>,
-> = std::sync::LazyLock::new(Default::default);
+/// The backup each Fix all run took, by (server, run), and when. A run lasts minutes: an entry
+/// older than [`RUN_KEPT`] is not reused (an old backup would undo later changes) and is dropped.
+type RunBackups = std::collections::HashMap<(i64, String), (i64, std::time::Instant)>;
+static RUN_BACKUPS: std::sync::LazyLock<std::sync::Mutex<RunBackups>> =
+    std::sync::LazyLock::new(Default::default);
+const RUN_KEPT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// Saves a fix's config as a version (refused when it changed since `cur`) and logs it.
 async fn save_fix(

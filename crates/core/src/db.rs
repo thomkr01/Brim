@@ -188,7 +188,8 @@ pub async fn set_dashboard_role(pool: &PgPool, pw: &str) -> Result<()> {
         "GRANT UPDATE (status, handled_by, handled_at) ON reports TO brim_dashboard",
         // The bot's own records of what happened: read only (and deleted with their server). The
         // case counter too: only the bot makes cases, and a lower counter would give a number again.
-        "REVOKE INSERT, UPDATE ON raid_log, joingate_actions, nuke_incidents, catch_hits, case_counters FROM brim_dashboard",
+        "REVOKE INSERT, UPDATE ON raid_log, joingate_actions, nuke_incidents, catch_hits FROM brim_dashboard",
+        "REVOKE INSERT, UPDATE, DELETE ON case_counters FROM brim_dashboard",
         // The stats counts (migration 4100): read only. Its staff actions count through the
         // `mod_actions` trigger, its server purge through `purge_guild`, both as the owner.
         "REVOKE INSERT, UPDATE, DELETE ON stat_events, stat_daily, stat_daily_all, stat_folded, stat_servers_ever, stat_members, stat_backfill FROM brim_dashboard",
@@ -479,6 +480,9 @@ mod tests {
             "INSERT INTO profile_snapshot SELECT * FROM profile_snapshot WHERE false",
             "UPDATE profile_snapshot SET username = 'x' WHERE false",
             "DELETE FROM profile_snapshot WHERE false",
+            "INSERT INTO case_counters SELECT * FROM case_counters WHERE false",
+            "UPDATE case_counters SET last = 1 WHERE false",
+            "DELETE FROM case_counters WHERE false",
             "INSERT INTO member_reads SELECT * FROM member_reads WHERE false",
             "UPDATE member_reads SET after = 1 WHERE false",
             "DELETE FROM member_reads WHERE false",

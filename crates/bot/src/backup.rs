@@ -60,11 +60,12 @@ async fn set_more(
     path: String,
     saved: &brim_antinuke::More,
     live: Option<&brim_antinuke::More>,
+    keys: &[&str],
 ) -> Result<()> {
     if saved.is_empty() {
         return Ok(());
     }
-    let body = brim_antinuke::more_body(saved, live);
+    let body = brim_antinuke::more_body(saved, live, keys);
     let req =
         twilight_http::request::RequestBuilder::raw(twilight_http::request::Method::Patch, path)
             .json(&body)
@@ -1027,6 +1028,13 @@ async fn execute(
     // A lock or panic that starts mid-restore stops a full load: the rest would write back the
     // permissions the lock just took. Checked before each step, not only at the start.
     let mut halted = false;
+    // (path, saved, live, is a role): the details, set after every object is made.
+    let mut more: Vec<(
+        String,
+        &brim_antinuke::More,
+        Option<&brim_antinuke::More>,
+        bool,
+    )> = vec![];
     for ch in &p.roles {
         if halt(app, gid, respect_lock, &mut halted, &mut done).await {
             break;
@@ -1045,13 +1053,12 @@ async fn execute(
                         .model()
                         .await?;
                     id_map.insert(r.id, new.id.get());
-                    set_more(
-                        http,
+                    more.push((
                         format!("guilds/{gid}/roles/{}", new.id),
                         &r.more,
                         None,
-                    )
-                    .await?;
+                        true,
+                    ));
                 }
                 Change::Update { live, to } => {
                     http.update_role(gid, Id::new(*live))
@@ -1061,7 +1068,7 @@ async fn execute(
                         .hoist(to.hoist)
                         .mentionable(to.mentionable)
                         .await?;
-                    set_more(http, format!("guilds/{gid}/roles/{live}"), &to.more, None).await?;
+                    more.push((format!("guilds/{gid}/roles/{live}"), &to.more, None, true));
                 }
                 Change::Delete(id) => {
                     http.delete_role(gid, Id::new(*id)).await?;
@@ -1100,7 +1107,7 @@ async fn execute(
                     }
                     let new = req.await?.model().await?;
                     id_map.insert(c.id, new.id.get());
-                    set_more(http, format!("channels/{}", new.id), &c.more, None).await?;
+                    more.push((format!("channels/{}", new.id), &c.more, None, false));
                     made.push(Position::from((
                         new.id,
                         u64::try_from(c.position).unwrap_or(0),
@@ -1132,7 +1139,7 @@ async fn execute(
                     }
                     req.await?;
                     let now = live.channels.iter().find(|c| c.id == *lid).map(|c| &c.more);
-                    set_more(http, format!("channels/{lid}"), &to.more, now).await?;
+                    more.push((format!("channels/{lid}"), &to.more, now, false));
                 }
                 Change::Delete(id) => {
                     http.delete_channel(Id::new(*id)).await?;
@@ -1159,6 +1166,24 @@ async fn execute(
     if !made.is_empty() {
         let r = http.update_guild_channel_positions(gid, &made).await;
         done.count(r.map(drop).map_err(Into::into), "channel positions");
+    }
+    // The details go last, each its own step: Discord may refuse one (a bitrate above the
+    // server's boost level) and the object is still made or fixed.
+    for (path, saved, now, role) in more.into_iter().filter(|_| !halted) {
+        let keys = if role {
+            brim_antinuke::ROLE_MORE
+        } else {
+            brim_antinuke::CHANNEL_MORE
+        };
+        let r = set_more(http, path, saved, now, keys).await;
+        done.count(
+            r,
+            if role {
+                "role details"
+            } else {
+                "channel details"
+            },
+        );
     }
 
     // A halted load writes no settings or role order over what the lock or revert set.

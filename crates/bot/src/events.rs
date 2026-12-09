@@ -934,6 +934,8 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
         Event::GuildCreate(g) => {
             crate::welcome::seed_voice(app, g);
             if let twilight_model::gateway::payload::incoming::GuildCreate::Available(g) = &**g {
+                let me = g.members.iter().find(|m| m.user.id == app.me);
+                antinuke::seed_rank(g.id, &g.roles, me.map(|m| &m.roles[..]));
                 for c in &g.channels {
                     app.note_category(c.id.get(), c.parent_id.map(|p| p.get()), true);
                 }

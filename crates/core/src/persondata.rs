@@ -44,8 +44,9 @@ const CASE_KEEP: &str = "case_no < (SELECT max(case_no) FROM cases m WHERE m.gui
 
 pub const PLACES: &[Place] = &[
     Place {
-        // The server's newest case stays, without the person (see `ANONYMIZE`), so its number is
-        // never given again (`cases::create` reads MAX(case_no)).
+        // The server's newest case stays, without the person (see `ANONYMIZE`). Case numbers now
+        // come from `case_counters`, so this rule is no longer needed for the numbers; it stays
+        // until an older binary, which reads MAX(case_no), can no longer run.
         // A warn that still counts stays, with the person, until it ends (owner decision 2026-11-19:
         // "Warns stay until they expire"); `sweep_kept` removes it then.
         keep: Some(CASE_KEEP),

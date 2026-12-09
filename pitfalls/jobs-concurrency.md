@@ -250,3 +250,6 @@ The punished names of the join gate had no cap, and the dehoist marks and anti-n
 
 **A kept permit level must not gate a command.**
 `App::cached_level` lives 5 s in the bot's memory and is dropped on member events, but the dashboard (another process) and the owner commands change permits without telling it. A moderator whose permit was just removed could still run `ban` for up to 5 s. The cache saved only 2 statements per command. *Avoid:* command gates read `app.level` fresh; only paths that are not a permit gate (log filters, anti-nuke immunity) use `cached_level`.
+
+**A map of Fix all backups was cleared whole and never expired.**
+Clearing it at 1,000 entries made runs in progress take extra backups, and an old entry could be reused days later. *Avoid:* keep the time with each entry, reuse it only for 30 minutes, and drop only old entries.

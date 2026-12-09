@@ -73,6 +73,8 @@ pub(crate) struct Mock {
     pub(crate) overwrites: HashMap<u64, Vec<Value>>,
     /// The guild an `overwrites` channel answers with; none when not set.
     pub(crate) channel_guild: HashMap<u64, u64>,
+    /// Channel -> its category, for `GET /channels/{id}`.
+    pub(crate) parents: HashMap<u64, u64>,
     /// Channels the mock can GET: id -> (guild, whether @everyone may view it).
     pub(crate) text_channels: HashMap<u64, (u64, bool)>,
     /// Member role-list edits fail with 500.
@@ -382,6 +384,9 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
             let mut j = json!({"id": c, "type": 0, "permission_overwrites": ows});
             if let Some(g) = m.channel_guild.get(&n(c)) {
                 j["guild_id"] = json!(g.to_string());
+            }
+            if let Some(p) = m.parents.get(&n(c)) {
+                j["parent_id"] = json!(p.to_string());
             }
             (200, j.to_string())
         }
