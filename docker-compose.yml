@@ -14,14 +14,17 @@ x-logging: &logging
 
 # No Linux capabilities and no privilege gain, so a bug in a service has less to work with (threat
 # model Q14, owner decision 2026-11-18): every service but the updater (see there); Postgres adds back only
-# what its entrypoint needs. Not read_only: compose refuses a secret from .env in a read-only container.
+# what its entrypoint needs. Only the MCP server is read_only: compose refuses a secret from .env in a
+# read-only container.
 x-hardening: &hardening
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
 
 services:
   postgres:
-    image: postgres:16
+    # Pinned by digest: a moved tag must not run here (it holds every secret). A new digest needs
+    # `docker compose pull postgres` once, since `up --pull never` pulls nothing (DEPLOY.md section 5).
+    image: postgres:16-trixie@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
     restart: unless-stopped
     <<: [*logging, *hardening]
     # The entrypoint makes the data folder its own and switches to the postgres user: only that.
@@ -37,11 +40,41 @@ services:
       POSTGRES_DB: brim
     volumes:
       - pgdata:/var/lib/postgresql/data
+    # Only on the internal network: nothing outside the compose project reaches it, and it reaches nothing.
+    networks: [private]
+    mem_limit: 1g
+    pids_limit: 200
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U brim -d brim"]
       interval: 5s
       timeout: 5s
       retries: 10
+
+  # Runs the migrations and sets the passwords of the database roles as the superuser, then stops.
+  # The bot, the dashboard and the MCP server start after it and log in with roles that are not superusers.
+  migrate:
+    image: ghcr.io/thomkr01/brim-bot:${BRIM_TAG:-${TOMMYBOT_TAG:-latest}}
+    build:
+      context: .
+      target: bot
+    command: ["brim", "migrate"]
+    restart: "no"
+    <<: [*logging, *hardening]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://brim:${POSTGRES_PASSWORD}@postgres:5432/brim
+      RUST_LOG: ${RUST_LOG:-info}
+      # Lets the MCP server's read-only database role log in (migration 2700).
+      MCP_DB_PASSWORD: ${MCP_DB_PASSWORD:-}
+      # Lets the dashboard's own database role log in (DEPLOY.md "Dashboard database role").
+      DASHBOARD_DB_PASSWORD: ${DASHBOARD_DB_PASSWORD:-}
+      # Lets the bot's own database role log in (DEPLOY.md "Bot database role").
+      BOT_DB_PASSWORD: ${BOT_DB_PASSWORD:?set BOT_DB_PASSWORD in .env, see DEPLOY.md "Bot database role"}
+    networks: [private]
+    mem_limit: 256m
+    pids_limit: 64
 
   bot:
     image: ghcr.io/thomkr01/brim-bot:${BRIM_TAG:-${TOMMYBOT_TAG:-latest}}
@@ -52,18 +85,14 @@ services:
     <<: [*logging, *hardening]
     secrets: [discord_token]
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     environment:
       # The bot token comes as a file (secrets below), not in the environment.
-      DATABASE_URL: postgres://brim:${POSTGRES_PASSWORD}@postgres:5432/brim
+      DATABASE_URL: postgres://brim_bot:${BOT_DB_PASSWORD:?set BOT_DB_PASSWORD in .env, see DEPLOY.md "Bot database role"}@postgres:5432/brim
       RUST_LOG: ${RUST_LOG:-info}
       # Also log to files here, read by the MCP server.
       LOG_DIR: /logs
-      # Lets the MCP server's read-only database role log in (migration 2700).
-      MCP_DB_PASSWORD: ${MCP_DB_PASSWORD:-}
-      # Lets the dashboard's own database role log in (not a superuser; DEPLOY.md "Dashboard database role").
-      DASHBOARD_DB_PASSWORD: ${DASHBOARD_DB_PASSWORD:-}
       # Key of anonymous form answers; bot and dashboard only, never MCP (DEPLOY.md "Forms key").
       FORMS_KEY: ${FORMS_KEY:-}
       # Links in the welcome message.
@@ -76,7 +105,10 @@ services:
       # CPU threads the NSFW image scan may use (1-8).
       NSFW_THREADS: ${NSFW_THREADS:-1}
     volumes:
-      - logs:/logs
+      - applogs:/logs
+    networks: [out, private]
+    mem_limit: 1g
+    pids_limit: 256
 
   dashboard:
     image: ghcr.io/thomkr01/brim-dashboard:${BRIM_TAG:-${TOMMYBOT_TAG:-latest}}
@@ -89,9 +121,9 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      # The bot runs the migrations and sets this role's password; the dashboard waits for both.
-      bot:
-        condition: service_started
+      # It runs the migrations and sets this role's password.
+      migrate:
+        condition: service_completed_successfully
     ports:
       # Localhost only: Docker's port rules bypass ufw. Reach it from outside via the tunnel or a proxy.
       - "127.0.0.1:${DASHBOARD_PORT:-8080}:8080"
@@ -109,7 +141,11 @@ services:
       RUST_LOG: ${RUST_LOG:-info}
       LOG_DIR: /logs
     volumes:
-      - logs:/logs
+      - applogs:/logs
+    # edge: the tunnel and the MCP server reach it there.
+    networks: [edge, private]
+    mem_limit: 512m
+    pids_limit: 256
 
   # Runs updates started from the dashboard (bot owner only). It alone holds the Docker socket, has no
   # open port, and only ever pulls this project's images and recreates bot and dashboard.
@@ -128,12 +164,17 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://brim:${POSTGRES_PASSWORD}@postgres:5432/brim
+      # The dump before an update is encrypted to this key, like the daily copies (DEPLOY.md section 8).
+      BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       # The compose file and .env, so it recreates the containers exactly as configured.
       - .:/project:ro
-      # A database dump before each update (the newest three), see DEPLOY.md "Restoring for real".
+      # A database dump before each update (the newest three, at most 30 days), see DEPLOY.md "Restoring for real".
       - ./pre-update:/backups
+    networks: [out, private]
+    mem_limit: 512m
+    pids_limit: 256
 
   # Read-only AI connector (MCP) server (status, logs, config, cases). Off unless COMPOSE_PROFILES includes
   # mcp; see DEPLOY.md. No Discord token and no Docker socket: it reads views as brim_mcp and the log files.
@@ -145,10 +186,12 @@ services:
     profiles: [mcp]
     restart: unless-stopped
     <<: [*logging, *hardening]
+    # It writes nothing to disk and gets no secret file, so its file system is read-only.
+    read_only: true
     depends_on:
-      # The bot runs the migration and sets the role's password.
-      bot:
-        condition: service_started
+      # It runs the migration and sets the role's password.
+      migrate:
+        condition: service_completed_successfully
     environment:
       # OAuth login through Discord (the dashboard's app); off until all are set. See DEPLOY.md.
       MCP_OAUTH_SECRET: ${MCP_OAUTH_SECRET:-}
@@ -157,23 +200,32 @@ services:
       # Exact https callbacks of the AI clients, comma-separated. Empty: only localhost clients can log in.
       MCP_OAUTH_REDIRECTS: ${MCP_OAUTH_REDIRECTS:-}
       DISCORD_CLIENT_ID: ${DISCORD_CLIENT_ID:-}
-      DISCORD_CLIENT_SECRET: ${DISCORD_CLIENT_SECRET:-}
+      # Only while OAuth is on (MCP_OAUTH_SECRET set): with OAuth off it does not need the app's secret.
+      DISCORD_CLIENT_SECRET: ${MCP_OAUTH_SECRET:+${DISCORD_CLIENT_SECRET:-}}
       # Callers use tokens from the dashboard's MCP tokens page; changes go through the dashboard. See DEPLOY.md 6.4.
       DASHBOARD_INTERNAL_URL: http://dashboard:8080
       MCP_DATABASE_URL: postgres://brim_mcp:${MCP_DB_PASSWORD:-}@postgres:5432/brim
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
-      - logs:/logs:ro
+      - applogs:/logs:ro
+    networks: [edge, private]
+    mem_limit: 256m
+    pids_limit: 64
 
   # Cloudflare Tunnel to the dashboard. Off unless COMPOSE_PROFILES=tunnel; see DEPLOY.md.
   cloudflared:
-    image: cloudflare/cloudflared:2026.11.2 # pinned: :latest changed the tunnel without a commit
+    # Pinned by digest: :latest changed the tunnel without a commit, and a moved tag must not run either.
+    image: cloudflare/cloudflared:2026.11.2@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6
     profiles: [tunnel]
     restart: unless-stopped
     <<: [*logging, *hardening]
     command: tunnel --no-autoupdate run
     environment:
       TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+    # Only with the dashboard and the MCP server, never with the database or the bot.
+    networks: [edge]
+    mem_limit: 256m
+    pids_limit: 128
 
   # rclone for scripts/backup.sh (`docker compose run`; never started by `up`). Pinned by digest, not
   # only by tag: it reads the encrypted dumps and holds the backup remote's credential, so a moved tag
@@ -190,6 +242,18 @@ secrets:
   discord_token:
     environment: DISCORD_TOKEN
 
+# private: internal, no way out (the database and who talks to it). Its name sorts after the others on
+# purpose: an older Docker takes the first network by name as the way out. edge: the tunnel, the
+# dashboard and the MCP server. out: the way out to Discord, GitHub and the image registry for the bot
+# and the updater.
+networks:
+  private:
+    internal: true
+  edge:
+  out:
+
 volumes:
   pgdata:
-  logs:
+  # The log files, written by the bot and the dashboard as the plain user of the image (uid 10001). A new
+  # volume takes that owner from the image; the old `logs` volume belonged to root.
+  applogs:

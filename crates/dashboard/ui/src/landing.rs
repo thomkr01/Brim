@@ -350,8 +350,6 @@ fn effects(seed: usize) -> impl IntoView {
 /// The verification panel's default text as the editor shows it (the bot's default in botmsg.rs, public variable name).
 const PANEL_TEXT: &str = "To access `{guild.name}`, you need to pass the verification first.";
 
-const REPO: &str = "https://github.com/thomkr01/Brim/blob/main";
-
 /// The appeal form needs a login; this sends the visitor there and back to the form.
 fn appeal_login(id: &str) -> Option<String> {
     let ok = (17..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit());
@@ -538,8 +536,8 @@ pub fn Landing(
             <footer class="tb-footer">
                 <a class="tb-link tb-link-strong" href="#/commands">"Docs"</a>
                 <button class="tb-link tb-link-strong" type="button" on:click=move |_| { if let Some(d) = sheet.get() { let _ = d.show_modal(); } }>"Appeal a ban"</button>
-                <a class="tb-link" href=format!("{REPO}/TERMS.md")>"Terms"</a>
-                <a class="tb-link" href=format!("{REPO}/PRIVACY.md")>"Privacy"</a>
+                <a class="tb-link" href="#/terms">"Terms"</a>
+                <a class="tb-link" href="#/privacy">"Privacy"</a>
                 <a class="tb-link tb-link-rust" href="https://www.rust-lang.org/">"Made in Rust "<span aria-hidden="true" inner_html=crate::icons::tag_html("crab").unwrap_or_default()></span></a>
             </footer>
             <dialog class="tb-sheet" aria-labelledby="tb-appeal-title" node_ref=sheet

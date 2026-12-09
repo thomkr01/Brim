@@ -17,6 +17,8 @@ pub struct Place {
     pub keep: Option<&'static str>,
     pub delete: bool,
     pub show: bool,
+    /// `col` is a list of user ids (`$1 = ANY(col)`), not one.
+    pub any: bool,
 }
 
 const fn p(table: &'static str, col: &'static str, hide: &'static [&'static str]) -> Place {
@@ -27,6 +29,15 @@ const fn p(table: &'static str, col: &'static str, hide: &'static [&'static str]
         keep: None,
         delete: true,
         show: true,
+        any: false,
+    }
+}
+
+/// A list of user ids (winners): kept and shown; [`ANONYMIZE`] takes the person out of it.
+const fn listed(table: &'static str, col: &'static str, hide: &'static [&'static str]) -> Place {
+    Place {
+        any: true,
+        ..kept(table, col, hide)
     }
 }
 
@@ -103,6 +114,27 @@ pub const PLACES: &[Place] = &[
     p("mod_actions", "target_id", &["mod_id", "audit_id"]),
     p("message_runs", "member_id", &[]),
     p("message_tag_runs", "member_id", &[]),
+    Place {
+        // A DM with a delete time stays until Brim deletes it (`ANONYMIZE` takes the person out).
+        keep: Some("delete_at IS NULL"),
+        // A message a button or rule sent them by DM (the Sent log).
+        ..p("message_sends", "dm_user", &["sent_by", "hook_gone_by"])
+    },
+    // Their presses of counting buttons (migration 4120).
+    p("button_presses", "user_id", &[]),
+    // Invite links they made with the invites command.
+    p("invite_links", "owner_id", &[]),
+    // Who may join a temporary voice channel. The channel row ends with the channel.
+    p("temp_voice_access", "user_id", &[]),
+    kept("temp_voice_channels", "owner_id", &["creator_id"]),
+    kept("temp_voice_channels", "creator_id", &["owner_id"]),
+    // Giveaways they host, sponsor or won: the giveaway stays for the server, [`ANONYMIZE`] takes them out.
+    kept("giveaways", "host_id", GIVEAWAY_HIDE),
+    kept("giveaways", "sponsor_id", GIVEAWAY_HIDE),
+    listed("giveaways", "winner_ids", GIVEAWAY_HIDE),
+    listed("giveaways", "past_winners", GIVEAWAY_HIDE),
+    kept("giveaway_plans", "host_id", &["created_by", "sponsor_id"]),
+    kept("giveaway_plans", "sponsor_id", &["created_by", "host_id"]),
     // The last seen name and avatar, kept for the avatar and name change logs (migration 4044).
     p("profile_snapshot", "user_id", &[]),
     Place {
@@ -123,6 +155,10 @@ pub const PLACES: &[Place] = &[
     kept("appeal_blacklist", "user_id", &["added_by"]),
     kept("report_blacklist", "user_id", &["added_by"]),
     kept("quarantines", "user_id", &[]),
+    // The channel access a live quarantine took away; it ends with the release.
+    kept("quarantine_overwrites", "user_id", &[]),
+    // A ban that follows a ban on another server: a moderation record, like a case.
+    kept("ban_sync_links", "user_id", &["actor_id", "mod_id"]),
     kept("extra_owners", "user_id", &[]),
     kept("trusted_admins", "user_id", &[]),
     kept("permit_members", "user_id", &["added_by"]),
@@ -134,19 +170,144 @@ pub const PLACES: &[Place] = &[
         &["source_owner", "source_guild", "ref", "reporter_id", "note", "detail"],
     ),
     kept("raider_appeals", "user_id", &["decided_by"]),
+    kept("raider_actions", "user_id", &[]),
+    // What anti-nuke and moderation did to them: kept, so a revert still finds the action.
+    kept("action_log", "target_id", &["actor_id", "audit_id"]),
+    kept("raider_reviews", "user_id", &["actor", "note"]),
+    kept("raider_allow", "user_id", &["by"]),
 ];
+
+/// Other people in a giveaway row: who made it, the other winners, the entry code.
+const GIVEAWAY_HIDE: &[&str] = &[
+    "created_by",
+    "host_id",
+    "sponsor_id",
+    "winner_ids",
+    "past_winners",
+    "code_hash",
+];
+
+/// Columns that hold a user id but are not in [`PLACES`], and why. The test
+/// `every_member_column_is_listed` fails for a new one that is in neither list.
+pub const NOT_ASKED: &[(&str, &str, &str)] = &[
+    (
+        "app_owner",
+        "user_id",
+        "the owner of the Discord application",
+    ),
+    ("guild_owners", "owner_id", "server owners, as Discord says"),
+    ("rescue_owners", "user_id", "who holds a server's ownership"),
+    (
+        "rescue_owners",
+        "discord_owner",
+        "who holds a server's ownership",
+    ),
+    (
+        "owner_handovers",
+        "new_owner",
+        "a server's ownership change",
+    ),
+    (
+        "owner_handovers",
+        "old_owner",
+        "a server's ownership change",
+    ),
+    (
+        "data_requests",
+        "user_id",
+        "the request itself, kept as the record that it was done",
+    ),
+    (
+        "invite_joins",
+        "inviter_id",
+        "the inviter of another member, part of that member's record",
+    ),
+    (
+        "invite_members",
+        "inviter_id",
+        "the inviter of another member, part of that member's record",
+    ),
+    (
+        "joingate_actions",
+        "adder_id",
+        "who added a bot, a staff action",
+    ),
+    (
+        "raider_evidence",
+        "source_owner",
+        "the owner of the server that reported, a staff action",
+    ),
+    (
+        "panic_hits",
+        "user_id",
+        "the count towards panic mode, minutes long",
+    ),
+    (
+        "heat_panic",
+        "raiders",
+        "the accounts of a running raid, minutes long",
+    ),
+    (
+        "permit_strip",
+        "user_id",
+        "a permit removal that is waiting, a staff action",
+    ),
+    (
+        "raider_evidence",
+        "reporter_id",
+        "the staff member who reported, a staff action",
+    ),
+    (
+        "dashboard_audit",
+        "user_id",
+        "who changed settings on the dashboard, a staff action",
+    ),
+    ("role_give_runs", "raiders", "a count, not a user id"),
+];
+
+/// Names of columns that hold a member's user id.
+pub const MEMBER_COLUMNS: &[&str] = &[
+    "user_id",
+    "member_id",
+    "target_id",
+    "reporter_id",
+    "owner_id",
+    "creator_id",
+    "host_id",
+    "sponsor_id",
+    "winner_ids",
+    "past_winners",
+    "inviter_id",
+    "adder_id",
+    "dm_user",
+    "new_owner",
+    "old_owner",
+    "discord_owner",
+    "source_owner",
+    "raiders",
+];
+
+/// The condition that finds the person's rows; $1 the user id.
+fn is_them(p: &Place) -> String {
+    if p.any {
+        format!("$1 = ANY({})", p.col)
+    } else {
+        format!("{} = $1", p.col)
+    }
+}
 
 /// `SELECT count(*)` of the rows a request would touch; $1 the user id.
 pub fn count_sql(p: &Place) -> String {
-    format!("SELECT count(*) FROM {} WHERE {} = $1", p.table, p.col)
+    format!("SELECT count(*) FROM {} WHERE {}", p.table, is_them(p))
 }
 
 /// The person's rows as JSON without the hidden columns; $1 the user id. At most 5,000 per table.
 pub fn show_sql(p: &Place) -> String {
     let hide: String = p.hide.iter().map(|c| format!(" - '{c}'")).collect();
     format!(
-        "SELECT COALESCE(jsonb_agg(r), '[]') FROM (SELECT to_jsonb(t){hide} AS r FROM {} t WHERE {} = $1 LIMIT 5000) x",
-        p.table, p.col
+        "SELECT COALESCE(jsonb_agg(r), '[]') FROM (SELECT to_jsonb(t){hide} AS r FROM {} t WHERE {} LIMIT 5000) x",
+        p.table,
+        is_them(p)
     )
 }
 
@@ -154,7 +315,7 @@ pub fn show_sql(p: &Place) -> String {
 pub fn delete_sql(p: &Place) -> Option<String> {
     p.delete.then(|| {
         let keep = p.keep.map(|k| format!(" AND {k}")).unwrap_or_default();
-        format!("DELETE FROM {} t WHERE {} = $1{keep}", p.table, p.col)
+        format!("DELETE FROM {} t WHERE {}{keep}", p.table, is_them(p))
     })
 }
 
@@ -171,6 +332,11 @@ pub const ANONYMIZE: &[&str] = &[
     // A repeating plan would copy the person into every new giveaway.
     "UPDATE giveaway_plans SET host_id = NULL WHERE host_id = $1",
     "UPDATE giveaway_plans SET sponsor_id = NULL WHERE sponsor_id = $1",
+    "UPDATE giveaways SET host_id = NULL WHERE host_id = $1",
+    "UPDATE giveaways SET sponsor_id = NULL WHERE sponsor_id = $1",
+    "UPDATE giveaways SET winner_ids = array_remove(winner_ids, $1) WHERE $1 = ANY(winner_ids)",
+    "UPDATE giveaways SET past_winners = array_remove(past_winners, $1) WHERE $1 = ANY(past_winners)",
+    "UPDATE message_sends SET dm_user = NULL WHERE dm_user = $1",
 ];
 
 /// Older config versions name the person (a removed staff member, a blocked ticket user): their id
@@ -250,5 +416,52 @@ mod tests {
             .iter()
             .filter(|p| p.table.starts_with("raider") || p.table.ends_with("blacklist"))
             .all(|p| delete_sql(p).is_none()));
+        let w = PLACES.iter().find(|p| p.col == "winner_ids").unwrap();
+        assert!(count_sql(w).ends_with("WHERE $1 = ANY(winner_ids)"));
+    }
+
+    /// Every column of the migrated schema that holds a member's user id is in a data request
+    /// (`PLACES`) or named in `NOT_ASKED` with a reason, so a new table cannot be left out unseen.
+    #[tokio::test]
+    async fn every_member_column_is_listed() {
+        let Ok(url) = crate::db::test_url() else {
+            return;
+        };
+        let pool = crate::db::connect(&url).await.unwrap();
+        let cols: Vec<(String, String)> = sqlx::query_as(
+            "SELECT c.table_name::text, c.column_name::text FROM information_schema.columns c
+             JOIN information_schema.tables t USING (table_schema, table_name)
+             WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE'
+               AND c.udt_name IN ('int8', '_int8') AND c.column_name = ANY($1)",
+        )
+        .bind(MEMBER_COLUMNS)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(cols.len() > 40, "{cols:?}");
+        let missing: Vec<_> = cols
+            .iter()
+            .filter(|(t, c)| {
+                !PLACES.iter().any(|p| p.table == t && p.col == c)
+                    && !NOT_ASKED.iter().any(|n| n.0 == t && n.1 == c)
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "add these to persondata PLACES (and PRIVACY.md), or to NOT_ASKED with a reason: {missing:?}"
+        );
+        // And no stale entry: each named column exists.
+        for p in PLACES {
+            sqlx::query(sqlx::AssertSqlSafe(count_sql(p)))
+                .bind(0_i64)
+                .fetch_one(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("{}.{}: {e}", p.table, p.col));
+        }
+        for q in ANONYMIZE {
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query(*q).bind(0_i64).execute(&mut *tx).await.unwrap();
+            tx.rollback().await.unwrap();
+        }
     }
 }

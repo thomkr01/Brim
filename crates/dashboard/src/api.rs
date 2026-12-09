@@ -239,6 +239,17 @@ pub async fn commands(State(st): State<AppState>) -> Res {
     Ok(Json(m.unwrap_or_else(|| json!({}))))
 }
 
+/// The Terms and the Privacy Policy of the running version, for the public pages (no login). A
+/// self-hosted copy shows its own texts, not the newest ones on GitHub.
+pub async fn legal(Path(doc): Path<String>) -> Res {
+    let text = match doc.as_str() {
+        "privacy" => include_str!("../../../PRIVACY.md"),
+        "terms" => include_str!("../../../TERMS.md"),
+        _ => return Err(ApiError::NotFound),
+    };
+    Ok(Json(json!({ "text": text })))
+}
+
 const MAX_WARN_ACTIONS: usize = 5;
 
 /// The length limits of the lists the dashboard adds to with "+", from the constants the saves

@@ -119,6 +119,16 @@ SQL
   fi
 
   step 1
+  # Only the newest 10 releases, as the Update page offers. The updater checks it itself: a row in
+  # update_runs alone must not install an old signed release with a known hole.
+  rel=$(mktemp) || { finish failed "No temporary folder. Nothing was changed."; return; }
+  if ! fetch "${RELEASES_URL:-https://api.github.com/repos/$BRIM_REPO/releases?per_page=10}" "$rel" 2> /dev/null; then
+    rm -f "$rel"
+    finish failed "GitHub did not answer with the list of releases. Nothing was changed. Try again in a few minutes."
+    return
+  fi
+  newest=$(grep -o '"tag_name": *"[^"]*"' "$rel" | cut -d'"' -f4 | head -n 10)
+  rm -f "$rel"
   # By digest: the registry cannot hand over anything but the approved bytes. The tags compose runs
   # move only after the backup, so a run that stops before it leaves every tag as it was.
   while read -r svc ref digest; do
@@ -133,6 +143,7 @@ SQL
     # and the label is part of the signed digest. A build of main from before releases has none.
     ver=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$img" 2> /dev/null)
     printf '%s\n' "$ver" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+' || { finish failed "The $svc image of build $(echo "$target" | cut -c1-7) is not a release. Only releases are installed. Nothing was changed."; return; }
+    printf '%s\n' "$newest" | grep -qxF "$ver" || { finish failed "$ver is not one of the 10 newest releases, so it is not installed. Nothing was changed."; return; }
     # A dashboard from before approved builds queues runs this updater refuses, and one from before
     # the rename to Brim (no org.brim.update) checks only the old repository: installing either would
     # leave the Update button with no way forward.
@@ -159,20 +170,45 @@ SQL
     finish failed "Not enough free disk space for the database backup before the update (free: $((${free:-0} / 1024)) MB, needed: twice the database, $((${size:-0} * 2 / 1024)) MB). Nothing was changed."
     return
   fi
+  # Encrypted to the backup key when it is set, like the daily copies (DEPLOY.md section 8): the dump holds
+  # sessions and 2FA secrets. A key age refuses stops the update before anything changes.
+  key=${BACKUP_AGE_RECIPIENT:-}
+  if [ -n "$key" ] && ! age -r "$key" < /dev/null > /dev/null 2>&1; then
+    finish failed "BACKUP_AGE_RECIPIENT in .env is not a valid age public key (age1...), so the database backup before the update cannot be encrypted. Nothing was changed."
+    return
+  fi
   dump=/backups/pre-update-$RUN.sql.gz
   if ! err=$( (umask 077; timeout 960 $DC exec -T postgres timeout 900 pg_dump --lock-wait-timeout=60s --clean --if-exists -Z 6 -U "$DB_USER" "$DB_NAME" > "$dump.tmp") 2>&1) || ! gunzip -t "$dump.tmp" 2> /dev/null; then
     rm -f "$dump.tmp"
     finish failed "The database backup before the update failed, nothing was changed: $(echo "${err:-the dump did not finish within 15 minutes or is not a complete gzip file}" | tail -c 300)"
     return
   fi
-  mv "$dump.tmp" "$dump"
-  # Keep the newest three.
-  ls -1t /backups/pre-update-*.sql.gz | tail -n +4 | xargs -r rm -f
+  if [ -n "$key" ]; then
+    if ! (umask 077; age -r "$key" -o "$dump.age.tmp" "$dump.tmp"); then
+      rm -f "$dump.tmp" "$dump.age.tmp"
+      finish failed "Encrypting the database backup before the update failed, nothing was changed."
+      return
+    fi
+    rm -f "$dump.tmp"
+    mv "$dump.age.tmp" "$dump.age"
+  else
+    mv "$dump.tmp" "$dump"
+  fi
+  # Keep the newest three; prune_dumps also removes any older than 30 days.
+  ls -1t /backups/pre-update-*.sql.gz* | tail -n +4 | xargs -r rm -f
   while read -r svc ref digest; do
     docker tag "${ref%:*}@$digest" "$ref" || { rollback "Could not tag the new $svc image."; return; }
   done < "$OLD"
   # --force-recreate: with a pinned tag the pull brings the same image, and the old container's
   # restart count would fail the health check.
+  # The migrations and role passwords, as the superuser, before the new bot starts as brim_bot. Only
+  # when the compose file has this step and the new bot image knows it: an older release's bot waits
+  # for the schema as brim_bot (migrations stay additive), so it needs no step.
+  bref=$(awk '$1 == "bot" { print $2 }' "$OLD")
+  if $DC config --services 2> /dev/null | grep -qx migrate \
+    && [ "$(docker image inspect -f '{{index .Config.Labels "org.brim.migrate"}}' "$bref" 2> /dev/null)" = 1 ]; then
+    out=$(timeout 900 $DC run --rm --no-deps -T migrate 2>&1) || { rollback "Updating the database failed or took over 15 minutes: $(echo "$out" | tail -c 300)"; return; }
+  fi
   out=$($DC up -d --no-deps --no-build --force-recreate bot 2>&1) || { rollback "Restarting the bot failed: $(echo "$out" | tail -c 300)"; return; }
   step 3
   out=$($DC up -d --no-deps --no-build --force-recreate dashboard 2>&1) || { rollback "Restarting the dashboard failed: $(echo "$out" | tail -c 300)"; return; }
@@ -183,6 +219,14 @@ SQL
   step 4
   settled || { rollback "The new version did not start properly."; return; }
   finish done ""
+  # Old images no longer named by a tag (the one before the rollback image, failed pulls) fill the disk.
+  # Only images with Brim's revision label; the rollback image keeps its tag.
+  docker image prune -f --filter label=org.opencontainers.image.revision > /dev/null 2>&1 || true
+}
+
+# Dumps from before an update are kept 30 days at most (PRIVACY.md).
+prune_dumps() {
+  find /backups -maxdepth 1 -name 'pre-update-*.sql.gz*' -mtime +30 -delete 2> /dev/null || true
 }
 
 # The bot runs the migrations and starts at the same time as this container: wait until the tables
@@ -196,6 +240,7 @@ q -c "update update_runs set status = 'failed', error = 'The updater restarted d
 n=0
 while :; do
   # The heartbeat carries this updater's commit: the dashboard warns when it lags behind.
+  [ $((n % 1200)) -eq 0 ] && prune_dumps
   [ $((n % 10)) -eq 0 ] && q -v sha="${BRIM_SHA:-}" <<'SQL'
 insert into updater_seen (id, at, sha, sha_at) values (true, now(), nullif(nullif(:'sha', ''), 'dev'), now())
 on conflict (id) do update set at = now(), sha = excluded.sha, sha_at = now();

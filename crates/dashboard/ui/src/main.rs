@@ -28,6 +28,7 @@ mod histdiff;
 mod home;
 mod icons;
 mod landing;
+mod legal;
 mod layout;
 mod lockdown;
 mod mcp;
@@ -940,7 +941,7 @@ fn App() -> impl IntoView {
     // The servers list and the public appeal page have no menu to open.
     let bare = move || route.get().first().is_none_or(|a| a == "appeal");
     view! {
-        <Show when=move || me.get().is_some() && !front() fallback=move || if !checked.get() { view! { <main class="boot"><Working /></main> }.into_any() } else if let Some(e) = me_err.get() { view! { <main><div class="card empty"><h2>"Brim could not load your sign-in"</h2><p>{e}</p><button on:click=|_| { let _ = web_sys::window().unwrap().location().reload(); }>"Try again"</button></div></main> }.into_any() } else if route.get().first().is_some_and(|a| a == "commands") { view! { <main><Commands /></main> }.into_any() } else { view! { <landing::Landing signed_in=me.get().is_some() /> }.into_any() }>
+        <Show when=move || me.get().is_some() && !front() fallback=move || if !checked.get() { view! { <main class="boot"><Working /></main> }.into_any() } else if let Some(e) = me_err.get() { view! { <main><div class="card empty"><h2>"Brim could not load your sign-in"</h2><p>{e}</p><button on:click=|_| { let _ = web_sys::window().unwrap().location().reload(); }>"Try again"</button></div></main> }.into_any() } else if route.get().first().is_some_and(|a| a == "commands") { view! { <main><Commands /></main> }.into_any() } else if let Some(doc) = route.get().first().and_then(|a| legal_doc(a)) { view! { <main><legal::Legal doc /></main> }.into_any() } else { view! { <landing::Landing signed_in=me.get().is_some() /> }.into_any() }>
             <header>
                 <button class="ghost menu-btn" class:hide=bare aria-label="menu" aria-expanded=move || nav_open.get().to_string() on:click=move |_| set_nav_open.update(|o| *o = !*o)>{icons::icon("menu")}</button>
                 <a class="logo" href="#/front" aria-label="Brim front page"><img src="/logo.svg" alt="" width="32" height="32" /><span>"Brim"</span></a><Show when=move || guild.get().is_some()><SearchBox guild pages=pages.get_value() /></Show><span class="sp"></span>
@@ -959,7 +960,7 @@ fn App() -> impl IntoView {
                 <nav class:open=move || nav_open.get() class:hide=bare on:click=move |_| set_nav_open.set(false)>
                     {move || match route.get().first() {
                         None => ().into_any(),
-                        Some(a) if ["commands", "update", "ui", "mcp-tokens", "raiders", "raider-appeal", "data-requests", "secure-account", "bot-stats"].contains(&a.as_str()) => server_list().into_any(),
+                        Some(a) if ["commands", "update", "ui", "mcp-tokens", "raiders", "raider-appeal", "data-requests", "secure-account", "bot-stats", "privacy", "terms"].contains(&a.as_str()) => server_list().into_any(),
                         Some(a) if a == "appeal" => ().into_any(),
                         Some(g) => {
                             let g = g.clone();
@@ -1045,6 +1046,7 @@ fn App() -> impl IntoView {
                             }}
                         }.into_any(),
                         [a] if a == "commands" => view! { <Commands /> }.into_any(),
+                        [a] if legal_doc(a).is_some() => view! { <legal::Legal doc=legal_doc(a).unwrap_or_default() /> }.into_any(),
                         [a] if a == "update" => view! { <Update /> }.into_any(),
                         [a] if a == "ui" => view! { <styleguide::StylePage /> }.into_any(),
                         [a] if a == "mcp-tokens" => view! { <McpTokens /> }.into_any(),
@@ -1140,6 +1142,11 @@ fn frame_of(r: &[String]) -> Vec<String> {
 /// One part of the address, as a signal.
 fn part_at(route: ReadSignal<Vec<String>>, n: usize) -> Signal<String> {
     Signal::derive(move || route.with(|r| r.get(n).cloned().unwrap_or_default()))
+}
+
+/// The page key of the Terms or Privacy page (public, also before login).
+fn legal_doc(key: &str) -> Option<&'static str> {
+    ["privacy", "terms"].into_iter().find(|d| *d == key)
 }
 
 /// The body of a server page (below the header and its tab row). `tab` and `sub` are the address parts after the page,

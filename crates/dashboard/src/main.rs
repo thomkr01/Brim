@@ -289,6 +289,7 @@ pub fn router(st: AppState, dist: &str) -> Router {
         .route("/api/limits", get(api::limits))
         .route("/api/previews", get(api::previews))
         .route("/api/commands", get(api::commands))
+        .route("/api/legal/{doc}", get(api::legal))
         .route(&format!("{g}/config"), get(api::get_config))
         .route(&format!("{g}/access"), get(api::page_access))
         .route(

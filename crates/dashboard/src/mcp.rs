@@ -100,7 +100,9 @@ async fn tokens(State(st): State<AppState>, s: Sess) -> Res {
     owner(&st, &s, false).await?;
     let rows: Option<Value> = sqlx::query_scalar(
         "select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'created_at', created_at,
-            'last_used_at', last_used_at, 'revoked_at', revoked_at) order by revoked_at nulls first, id desc)
+            'last_used_at', last_used_at, 'revoked_at', revoked_at, 'expires_at', expires_at,
+            'expired', expires_at <= now())
+            order by revoked_at nulls first, id desc)
          from mcp_tokens",
     )
     .fetch_one(&st.db)
@@ -132,9 +134,11 @@ async fn token_create(State(st): State<AppState>, s: Sess, Json(b): Json<NewToke
     sqlx::query("select pg_advisory_xact_lock(hashtextextended('mcp_tokens:', 0))")
         .execute(&mut *tx)
         .await?;
-    let live: i64 = sqlx::query_scalar("select count(*) from mcp_tokens where revoked_at is null")
-        .fetch_one(&mut *tx)
-        .await?;
+    let live: i64 = sqlx::query_scalar(
+        "select count(*) from mcp_tokens where revoked_at is null and expires_at > now()",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
     if live >= MAX_TOKENS {
         return Err(bad(format!(
             "{live} tokens are live; revoke one you no longer use first"
@@ -150,7 +154,7 @@ async fn token_create(State(st): State<AppState>, s: Sess, Json(b): Json<NewToke
     .fetch_one(&mut *tx)
     .await?;
     let by = s.user_id;
-    let what = format!("{} MCP token {id} (\"{name}\") was made on the dashboard by <@{by}> ({by}). It can read every server and propose changes.", brim_logging::emoji::KEY);
+    let what = format!("{} MCP token {id} (\"{name}\") was made on the dashboard by <@{by}> ({by}). It can read every server and propose changes, for 90 days.", brim_logging::emoji::KEY);
     crate::raiders::alert_owner(&mut *tx, by, "mcp", &what).await?;
     tx.commit().await?;
     tracing::info!(id, name, "mcp token created");
@@ -215,7 +219,8 @@ async fn service(st: &AppState, h: &HeaderMap) -> Result<Client, ApiError> {
         .filter(|t| t.len() >= 32)
         .ok_or(ApiError::Unauthorized)?;
     let (token_id, name): (i64, String) = sqlx::query_as(
-        "update mcp_tokens set last_used_at = now() where token_hash = $1 and revoked_at is null returning id, name",
+        "update mcp_tokens set last_used_at = now()
+         where token_hash = $1 and revoked_at is null and expires_at > now() returning id, name",
     )
     .bind(token_hash(got))
     .fetch_optional(&st.db)
@@ -486,6 +491,8 @@ async fn propose(State(st): State<AppState>, h: HeaderMap, Json(p): Json<Propose
         .guild_id
         .parse()
         .map_err(|_| bad("guild_id is not an id"))?;
+    // The preview reads the server's records like a read tool does.
+    read_logged(&st, guild, "propose_change", &client).await?;
     // Only actions with `{t}` in their path take a target, and only those check it, so drop any other:
     // it would reach the DM and the audit row unchecked.
     let takes_target = ACTIONS
@@ -654,7 +661,7 @@ async fn confirm(State(st): State<AppState>, h: HeaderMap, Json(c): Json<Confirm
                 decided_at = case when code_hash = $2 then now() else decided_at end,
                 body = case when code_hash <> $2 and attempts + 1 >= $4 then null else body end
              where id = $1 and token_id = $3 and status = 'pending' and expires_at > now() and attempts < $4
-               and exists (select 1 from mcp_tokens where id = $3 and revoked_at is null)
+               and exists (select 1 from mcp_tokens where id = $3 and revoked_at is null and expires_at > now())
              returning coalesce(code_hash = $2, false), $4 - attempts, guild_id, action, target, body, preview_hash",
         )
         .bind(c.id)
@@ -780,6 +787,7 @@ async fn confirm(State(st): State<AppState>, h: HeaderMap, Json(c): Json<Confirm
 async fn score(State(st): State<AppState>, h: HeaderMap, Path(guild): Path<i64>) -> Res {
     let client = service(&st, &h).await?;
     tracing::info!(guild, client = client.name, "mcp score");
+    read_logged(&st, guild, "score", &client).await?;
     let owner: i64 = st.discord.bot_owner().await?.parse()?;
     let (status, out) = run(
         &st,
@@ -792,6 +800,22 @@ async fn score(State(st): State<AppState>, h: HeaderMap, Path(guild): Path<i64>)
     )
     .await?;
     Ok(Json(json!({"status": status, "result": out})))
+}
+
+/// A line on the server's MCP read list (History page), as the MCP server writes for its reads.
+async fn read_logged(
+    st: &AppState,
+    guild: i64,
+    tool: &str,
+    client: &Client,
+) -> Result<(), ApiError> {
+    sqlx::query("insert into mcp_reads (guild_id, tool, via) values ($1, $2, $3)")
+        .bind(guild)
+        .bind(tool)
+        .bind(format!("token {}", client.name))
+        .execute(&st.db)
+        .await?;
+    Ok(())
 }
 
 /// One request through the dashboard's own router, as the bot owner.

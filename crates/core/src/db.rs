@@ -10,6 +10,9 @@ fn migrator() -> sqlx::migrate::Migrator {
 pub const DASHBOARD_ROLE: &str = "brim_dashboard";
 /// The MCP server's read-only role (migration 2700).
 pub const MCP_ROLE: &str = "brim_mcp";
+/// The bot's own role: not a superuser, it reads and writes rows. A one-shot `brim migrate` runs the
+/// migrations as the superuser before the bot starts.
+pub const BOT_ROLE: &str = "brim_bot";
 
 /// Whether this connection logs in under a name from before the rename to Brim (the bot, the
 /// dashboard or the MCP server of a server not moved yet).
@@ -73,6 +76,12 @@ pub async fn connect(url: &str) -> Result<PgPool> {
         .filter(|p| !p.is_empty())
     {
         set_dashboard_role(&pool, &pw).await?;
+    }
+    if let Some(pw) = std::env::var("BOT_DB_PASSWORD")
+        .ok()
+        .filter(|p| !p.is_empty())
+    {
+        set_bot_role(&pool, &pw).await?;
     }
     Ok(pool)
 }
@@ -201,6 +210,8 @@ pub async fn set_dashboard_role(pool: &PgPool, pw: &str) -> Result<()> {
         // The state of the bot's daily member reads (migration 4152): a wrong start would make the
         // bot mark sticky roles as left and delete stored names. Only the bot writes it.
         "REVOKE INSERT, UPDATE, DELETE ON member_reads FROM brim_dashboard",
+        // The application owner MCP logins are checked against (migration 4245): only the bot writes it.
+        "REVOKE INSERT, UPDATE, DELETE ON app_owner FROM brim_dashboard",
         // History and log lines the dashboard adds (a case or note edit, a staff action, a raider
         // report) and never changes or deletes: only the columns its statements name, so the id
         // and time are the defaults (a chosen id would block the bot's next line). A case's or
@@ -218,6 +229,48 @@ pub async fn set_dashboard_role(pool: &PgPool, pw: &str) -> Result<()> {
     let sql: String =
         sqlx::query_scalar("SELECT format('ALTER ROLE %I LOGIN PASSWORD %L', $1::text, $2::text)")
             .bind(DASHBOARD_ROLE)
+            .bind(pw)
+            .fetch_one(&mut *tx)
+            .await?;
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Makes the bot's role, gives it rows (not the schema) and sets its password from `BOT_DB_PASSWORD`.
+/// Run by `brim migrate` at every start, so it also covers tables added since and a restored database.
+pub async fn set_bot_role(pool: &PgPool, pw: &str) -> Result<()> {
+    let reset = RESET_ROLE.replace("brim_dashboard", "brim_bot");
+    let mut tx = pool.begin().await?;
+    for sql in [
+        "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'brim_bot') THEN CREATE ROLE brim_bot NOLOGIN; END IF; END $$",
+        reset.as_str(),
+        // 20 of max_connections 40: the bot's pool (10) and its listeners.
+        "ALTER ROLE brim_bot NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 20",
+        "GRANT USAGE ON SCHEMA public TO brim_bot",
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO brim_bot",
+        "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO brim_bot",
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO brim_bot",
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO brim_bot",
+        // It only reads which migrations ran.
+        "REVOKE INSERT, UPDATE, DELETE ON _sqlx_migrations FROM brim_bot",
+        // Written only by the erasure triggers (migration 4035), as for the dashboard.
+        "REVOKE ALL ON erasure_log, erasure_log_id_seq FROM brim_bot",
+        // Logins, 2FA, MCP tokens and updates belong to the dashboard and the updater: the bot only
+        // reads them (a 2FA check before a backup load), so a bot bug cannot bring back a revoked
+        // token or a logged-out AI login, or queue an update.
+        "REVOKE INSERT, UPDATE, DELETE ON dash_session, dash_totp, dash_fails, mcp_tokens, mcp_logout, update_runs FROM brim_bot",
+        // The functions closed to PUBLIC that the bot calls: a server purge and a stats count.
+        "GRANT EXECUTE ON FUNCTION purge_guild(BIGINT) TO brim_bot",
+        "GRANT EXECUTE ON FUNCTION stat_add(BIGINT, TEXT, TEXT, BIGINT, INT) TO brim_bot",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&mut *tx).await?;
+    }
+    let sql: String =
+        sqlx::query_scalar("SELECT format('ALTER ROLE %I LOGIN PASSWORD %L', $1::text, $2::text)")
+            .bind(BOT_ROLE)
             .bind(pw)
             .fetch_one(&mut *tx)
             .await?;
@@ -278,6 +331,9 @@ pub async fn set_mcp_password(pool: &PgPool, pw: &str) -> Result<()> {
         "GRANT INSERT (guild_id, tool, via) ON mcp_reads TO brim_mcp",
         "GRANT USAGE ON SEQUENCE mcp_reads_id_seq TO brim_mcp",
         "GRANT EXECUTE ON FUNCTION mcp_token_name(BYTEA) TO brim_mcp",
+        // Its token check that also marks the token used, and the application owner (migration 4245).
+        "GRANT EXECUTE ON FUNCTION mcp_token_use(BYTEA) TO brim_mcp",
+        "GRANT SELECT ON app_owner TO brim_mcp",
         // The time before which OAuth logins are refused (migration 4180).
         "GRANT SELECT ON mcp_logout TO brim_mcp",
     ] {
@@ -391,6 +447,50 @@ mod tests {
             .unwrap();
         let err = got.unwrap_err().to_string();
         assert!(err.contains("TommyBot names"), "{err}");
+    }
+
+    /// The bot's role reads and writes rows, purges a server and counts stats, but cannot change the
+    /// schema, roles, the migration list or the erasure log, and it starts on a database the owner set up.
+    #[tokio::test]
+    async fn bot_role_has_rows_only() {
+        let Ok(url) = test_url() else { return };
+        let _one = ROLE_TESTS.lock().await;
+        let owner = connect(&url).await.unwrap();
+        set_bot_role(&owner, "bottest1").await.unwrap();
+        let (_, host) = url.split_once('@').expect("the test URL names a user");
+        let bot = connect(&format!("postgres://{BOT_ROLE}:bottest1@{host}"))
+            .await
+            .unwrap();
+        let gid = 9_245_000_000_i64;
+        for ok in [
+            "INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at) VALUES ($1, 'role test', '{}', now())",
+            "DELETE FROM scheduled_jobs WHERE guild_id = $1",
+            "SELECT stat_add($1, 'role_test', 'bot', 1, NULL)",
+            "SELECT purge_guild($1)",
+        ] {
+            sqlx::query(ok).bind(gid).execute(&bot).await.expect(ok);
+        }
+        for refused in [
+            "CREATE TABLE bot_role_test (id INT)",
+            "INSERT INTO erasure_log (tbl, key) VALUES ('purge_guild', '{}')",
+            "DELETE FROM _sqlx_migrations WHERE version = 0",
+            "ALTER ROLE brim_dashboard PASSWORD 'x'",
+            "COPY scheduled_jobs TO PROGRAM 'true'",
+            "UPDATE mcp_tokens SET revoked_at = NULL",
+            "DELETE FROM mcp_logout",
+        ] {
+            let e = sqlx::query(refused).execute(&bot).await.unwrap_err();
+            assert!(
+                e.to_string().contains("permission denied") || e.to_string().contains("must be"),
+                "{refused}: {e}"
+            );
+        }
+        let su: bool =
+            sqlx::query_scalar("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+                .fetch_one(&bot)
+                .await
+                .unwrap();
+        assert!(!su);
     }
 
     /// The dashboard's role reads and writes rows but not the schema, roles or the migration list,

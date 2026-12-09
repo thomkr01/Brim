@@ -111,10 +111,23 @@ async fn read_only_role_and_tools() {
         );
     }
     // It reads the time before which OAuth logins are refused, and cannot move it.
+    // OAuth logins count only for the owner of the Discord application the bot saved.
+    sqlx::query("INSERT INTO app_owner (one, user_id) VALUES (true, 77) ON CONFLICT (one) DO UPDATE SET user_id = 77")
+        .execute(&admin)
+        .await
+        .unwrap();
     assert_eq!(
-        brim_mcp::oauth::login_live(&db, u64::MAX >> 2).await,
+        brim_mcp::oauth::login_live(&db, u64::MAX >> 2, "77").await,
         Some(true)
     );
+    assert_eq!(
+        brim_mcp::oauth::login_live(&db, u64::MAX >> 2, "78").await,
+        Some(false)
+    );
+    assert!(sqlx::query("UPDATE app_owner SET user_id = 78")
+        .execute(&db)
+        .await
+        .is_err());
     assert!(
         sqlx::query("INSERT INTO mcp_logout (one, at) VALUES (true, now())")
             .execute(&db)
@@ -174,7 +187,8 @@ async fn read_only_role_and_tools() {
     assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
 
     let cases = tool(&st, "cases", json!({"guild_id": g.to_string()})).await;
-    assert_eq!(cases[0]["reason"], "spam");
+    // Text written on Discord comes marked.
+    assert_eq!(cases[0]["reason"], json!({"untrusted_text": "spam"}));
     assert_eq!(cases[0]["user_id"], "42");
     assert_eq!(
         tool(&st, "case", json!({"guild_id": g, "case_no": 1})).await["kind"],
@@ -186,7 +200,7 @@ async fn read_only_role_and_tools() {
             "guild_config",
             json!({"guild_id": g.to_string(), "section": "automod"})
         )
-        .await["config"]["on"],
+        .await["config"]["untrusted_text"]["on"],
         true
     );
     assert_eq!(
@@ -254,7 +268,7 @@ async fn read_only_role_and_tools() {
         json!({"guild_id": g.to_string(), "user_id": "42"}),
     )
     .await;
-    assert_eq!(notes[0]["text"], "watch this one");
+    assert_eq!(notes[0]["text"]["untrusted_text"], "watch this one");
     let acts = tool(
         &st,
         "action_log",
@@ -284,9 +298,24 @@ async fn read_only_role_and_tools() {
         json!([])
     );
 
-    // A guild id given to a tool that does not take one logs nothing.
+    // A guild id given to a tool that does not take one logs no read of that server.
     tool(&st, "status", json!({"guild_id": g.to_string()})).await;
-    // Each read of this server left a row its staff see; reads of no server left none.
+    // Each read of this server left a row its staff see; a read of no server left a row with no server.
+    let bare: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM mcp_reads WHERE guild_id IS NULL AND tool = 'status' AND via = 'token mcp-test'",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert!(bare >= 2, "{bare}");
+    // The reads marked the token used.
+    let used: bool =
+        sqlx::query_scalar("SELECT last_used_at IS NOT NULL FROM mcp_tokens WHERE id = $1")
+            .bind(tok_id)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert!(used);
     let logged: Vec<(String, String)> =
         sqlx::query_as("SELECT tool, via FROM mcp_reads WHERE guild_id = $1 ORDER BY id")
             .bind(g)
@@ -302,6 +331,24 @@ async fn read_only_role_and_tools() {
     let (_, r) = rpc(&st, &format!("Bearer {TOKEN}"),
         json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "nsfw_scans", "arguments": {"guild_id": g.to_string()}}})).await;
     assert_eq!(r["result"]["isError"], true);
+    // A token past its 90 days is refused.
+    sqlx::query("UPDATE mcp_tokens SET expires_at = now() WHERE id = $1")
+        .bind(tok_id)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let (code, _) = rpc(
+        &st,
+        &format!("Bearer {TOKEN}"),
+        json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}),
+    )
+    .await;
+    assert_eq!(code, 401);
+    sqlx::query("UPDATE mcp_tokens SET expires_at = now() + interval '1 day' WHERE id = $1")
+        .bind(tok_id)
+        .execute(&admin)
+        .await
+        .unwrap();
     // A revoked token is refused at once.
     sqlx::query("UPDATE mcp_tokens SET revoked_at = now() WHERE id = $1")
         .bind(tok_id)
@@ -317,6 +364,10 @@ async fn read_only_role_and_tools() {
     assert_eq!(code, 401);
     sqlx::query("DELETE FROM mcp_tokens WHERE id = $1")
         .bind(tok_id)
+        .execute(&admin)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM mcp_reads WHERE guild_id IS NULL AND via = 'token mcp-test'")
         .execute(&admin)
         .await
         .unwrap();

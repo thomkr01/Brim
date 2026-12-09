@@ -143,9 +143,35 @@ async fn bot_owner(
     }
 }
 
+/// Saves the application's owner, which MCP logins are checked against (migration 4245). An unknown
+/// owner (a failed lookup) keeps the row as it is.
+async fn save_owner(
+    pool: &sqlx::PgPool,
+    owner: Option<twilight_model::id::Id<twilight_model::id::marker::UserMarker>>,
+) {
+    let Some(o) = owner else { return };
+    if let Err(e) = sqlx::query(
+        "INSERT INTO app_owner (one, user_id) VALUES (true, $1)
+         ON CONFLICT (one) DO UPDATE SET user_id = excluded.user_id, at = now()",
+    )
+    .bind(o.get() as i64)
+    .execute(pool)
+    .await
+    {
+        tracing::warn!(?e, "saving the application owner failed");
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let _log = brim_core::log::init("bot", tracing_subscriber::EnvFilter::from_default_env());
+    // `brim migrate`: the one-shot step that runs the migrations and sets the role passwords as the
+    // superuser, so the bot itself runs as `brim_bot` (DEPLOY.md "Database roles").
+    if std::env::args().nth(1).as_deref() == Some("migrate") {
+        db::connect(&std::env::var("DATABASE_URL")?).await?;
+        tracing::info!("the database schema and roles are ready");
+        return Ok(());
+    }
 
     let cfg = Config::from_env()?;
     let pool = db::connect(&cfg.database_url).await?;
@@ -168,6 +194,19 @@ async fn main() -> Result<()> {
         tracing::warn!(?e, "saving the dashboard previews failed");
     }
     let bot_owner = bot_owner(&http).await;
+    save_owner(&pool, bot_owner).await;
+    // Again every hour: a new application owner ends the old owner's MCP logins without a restart.
+    {
+        let (http, pool) = (client(), pool.clone());
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                save_owner(&pool, crate::bot_owner(&http).await).await;
+            }
+        });
+    }
     let mut app = app::App::new(
         http,
         client(),

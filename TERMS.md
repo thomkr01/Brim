@@ -1,6 +1,6 @@
 # Brim Terms of Service
 
-Last updated: 2026-11-11
+Last updated: 2026-12-09
 
 These terms apply when you add Brim ("the bot") to a Discord server or use its commands. By adding the bot, or letting someone on your server use it, you agree to these terms.
 
@@ -41,8 +41,6 @@ You can remove the bot from your server at any time. We can stop serving a serve
 
 ## Contact
 
-Questions, bug reports, and requests go to the [GitHub issues page](https://github.com/thomkr01/Brim/issues).
+Questions and bug reports go to the [GitHub issues page](https://github.com/thomkr01/Brim/issues). It is public: never put personal data there. For your own data, or a security problem, use the private ways in the Privacy Policy, under Contact.
 
-See also the [Privacy Policy](https://github.com/thomkr01/Brim/blob/main/PRIVACY.md).
-
-_These are template terms written for a small open-source project. They are not legal advice. Have a lawyer review them before relying on them for anything commercial._
+See also the [Privacy Policy](PRIVACY.md).

@@ -51,8 +51,16 @@ ENV BRIM_SHA=$GIT_SHA
 # The release (v1.2.3), set only by the Images workflow: the updater installs nothing without it.
 ARG VERSION=
 LABEL org.opencontainers.image.version=$VERSION
+# Bot, dashboard and MCP server run as this plain user, not root. /logs is its own, so a new log volume
+# takes that owner (docker-compose.yml `applogs`).
+RUN groupadd --system --gid 10001 brim \
+ && useradd --system --uid 10001 --gid brim --home-dir /app --shell /usr/sbin/nologin brim \
+ && mkdir /logs && chown brim:brim /logs
+USER 10001:10001
 
 FROM base AS bot
+# `brim migrate` exists in this image: the updater runs that step only for an image with this label.
+LABEL org.brim.migrate="1"
 COPY --from=builder /src/target/release/brim /usr/local/bin/brim
 CMD ["brim"]
 
@@ -89,6 +97,11 @@ RUN . /verifier.pin \
  && tar -xzf /gh.tgz -C /tmp \
  && mv "/tmp/gh_${GH_VERSION}_linux_${a}/bin/gh" /gh
 
+# age, which encrypts the database dump the updater makes before an update. Built from its source: the Go
+# module checksum database pins exactly this version's code.
+FROM golang:1.25.14-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59 AS agebuild
+RUN CGO_ENABLED=0 GOFLAGS=-trimpath GOBIN=/out go install filippo.io/age/cmd/age@v1.3.2
+
 # Carries out updates started from the dashboard; see scripts/updater.sh.
 # psql from the Postgres image, the Docker CLI and compose plugin from Docker's: no package installs.
 # Same Alpine release as the Postgres image, so the copied libraries match the C library.
@@ -101,6 +114,7 @@ COPY --from=pgclient /usr/lib/libedit.so.0* /usr/lib/libncursesw.so.6* /usr/lib/
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=dockercli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 COPY --from=ghcli /gh /usr/local/bin/gh
+COPY --from=agebuild /out/age /usr/local/bin/age
 COPY scripts/attest.sh /usr/local/lib/attest.sh
 COPY scripts/updater.sh /usr/local/bin/updater
 # Reported in its heartbeat: the dashboard warns when the updater is older than the newest build.

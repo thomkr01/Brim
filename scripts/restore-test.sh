@@ -36,7 +36,7 @@ for _ in $(seq 60); do
 done
 [ $ok -ge 2 ] || { echo "postgres did not start" >&2; exit 1; }
 # pg_dump has no roles, but the dump grants to these (tommybot_mcp: migration 2700, in every database).
-docker exec $name psql -U brim -q -v ON_ERROR_STOP=1 brim -c 'CREATE ROLE brim_mcp NOLOGIN' -c 'CREATE ROLE brim_dashboard NOLOGIN' -c 'CREATE ROLE tommybot_mcp NOLOGIN' > /dev/null
+docker exec $name psql -U brim -q -v ON_ERROR_STOP=1 brim -c 'CREATE ROLE brim_mcp NOLOGIN' -c 'CREATE ROLE brim_dashboard NOLOGIN' -c 'CREATE ROLE brim_bot NOLOGIN' -c 'CREATE ROLE tommybot_mcp NOLOGIN' > /dev/null
 # The same restore as scripts/restore.sh, with an empty deletion log: the whole schema replaced in one
 # transaction, with the deletion log step on this dump.
 { echo 'BEGIN; DROP SCHEMA public CASCADE; CREATE SCHEMA public;'; gunzip -c "$file"; scripts/restore-sql.sh /dev/null; } \

@@ -19,7 +19,7 @@ trap 'dc down -v -t 1 > /dev/null 2>&1; docker rm -f updtest-registry > /dev/nul
 push() {
   # The service label keeps the bot and mcp images apart: with the same bytes they share one digest, and
   # so one record, on an engine that builds without BuildKit.
-  printf 'FROM busybox:1.36\nLABEL org.opencontainers.image.revision=%s org.opencontainers.image.version=%s %s=%s test.service=%s\nCMD ["sh", "-c", "%s"]\n' "$2" "${VER:-v1.0.0}" "${LABEL:-org.brim.update}" "${4:-digest}" "$1" "$3" \
+  printf 'FROM busybox:1.36\nLABEL org.opencontainers.image.revision=%s org.opencontainers.image.version=%s %s=%s test.service=%s org.brim.migrate=1\nCMD ["sh", "-c", "%s"]\n' "$2" "${VER:-v1.0.0}" "${LABEL:-org.brim.update}" "${4:-digest}" "$1" "$3" \
     | docker build -q -t "127.0.0.1:5555/$1:latest" - > /dev/null
   docker push -q "127.0.0.1:5555/$1:latest" > /dev/null
   docker inspect -f '{{index .RepoDigests 0}}' "127.0.0.1:5555/$1:latest" | sed 's/.*@//' > "$dir/$1.digest"
@@ -61,13 +61,16 @@ services:
   bot: { image: "$reg/bot:latest", restart: unless-stopped }
   mcp: { image: "$reg/mcp:latest", restart: unless-stopped }
   dashboard: { image: "$reg/dashboard:latest", restart: unless-stopped, volumes: ["$dir/m:/m"] }
+  # The one-shot migration step, run by the updater before it restarts the bot: it notes each run.
+  migrate: { image: "$reg/bot:latest", command: ["sh", "-c", "echo ran >> /m/migrated"], restart: "no", volumes: ["$dir/m:/m"] }
   # Stands in for GitHub's attestation API.
   attest: { image: "busybox:1.36", command: ["httpd", "-f", "-p", "8080", "-h", "/att"], volumes: ["$dir/att:/att:ro"] }
   updater:
     image: brim-updater:test
     depends_on: { postgres: { condition: service_healthy } }
     # Shorter health waits than on a server: these stand-in images start at once.
-    environment: { DATABASE_URL: "postgres://postgres:x@postgres:5432/postgres", ATTEST_URL: "http://attest:8080", SETTLE_TRIES: 10, SETTLE_SECS: 5 }
+    # RELEASES_URL: GitHub's release list, served by the same stand-in. The backup key is a public key only.
+    environment: { DATABASE_URL: "postgres://postgres:x@postgres:5432/postgres", ATTEST_URL: "http://attest:8080", RELEASES_URL: "http://attest:8080/releases", BACKUP_AGE_RECIPIENT: "age1qfars8v2fxd508y4mjg8u83uyseauxp3lmhw3jmlflzcm6uqa9gqkknyat", SETTLE_TRIES: 10, SETTLE_SECS: 5 }
     volumes: ["/var/run/docker.sock:/var/run/docker.sock", ".:/project:ro", "$dir/b:/backups", "$dir/gh:/usr/local/bin/gh:ro"]
 YML
 
@@ -88,6 +91,8 @@ update_wait() {
   echo timeout
 }
 fail() { echo "FAIL: $*"; dc logs updater | tail -20; exit 1; }
+# The newest releases as GitHub lists them: the test images are v1.0.0.
+printf '[{"tag_name":"v1.0.1"},{"tag_name": "v1.0.0"}]' > "$dir/att/releases"
 
 push bot "$(sha a)" 'exec sleep 3600'
 push mcp "$(sha a)" 'exec sleep 3600'
@@ -165,14 +170,32 @@ esac
 [ "$(label)" = "$(sha a)" ] || fail "dashboard changed by a build that is not a release"
 echo "ok: build that is not a release refused"
 
+# A signed release that is not one of the 10 newest (an old one with a known hole) is refused.
+VER=v0.9.0 push bot "$(sha b)" 'exec sleep 3600'
+VER=v0.9.0 push mcp "$(sha b)" 'exec sleep 3600'
+VER=v0.9.0 push dashboard "$(sha b)" "$serve"
+r=$(update "$(sha b)")
+case $r in failed*) ;; *) fail "release that is not one of the newest 10: $r" ;; esac
+case $(sql "select error from update_runs order by id desc limit 1") in
+  *"not one of the 10 newest releases"*) ;; *) fail "old release not explained" ;;
+esac
+[ "$(label)" = "$(sha a)" ] || fail "dashboard changed by an old release"
+echo "ok: old release refused"
+
 # The good update: records name Brim, the dashboard carries only the new label.
+push bot "$(sha b)" 'exec sleep 3600'
+push mcp "$(sha b)" 'exec sleep 3600'
 push dashboard "$(sha b)" "$serve"
-attest bot
 r=$(update "$(sha b)")
 [ "$r" = "done|$(sha b)|5" ] || fail "good update: $r"
 [ "$(label)" = "$(sha b)" ] || fail "dashboard not on the new image"
 [ "$(label mcp)" = "$(sha b)" ] || fail "mcp not on the new image"
-ls "$dir"/b/pre-update-*.sql.gz > /dev/null 2>&1 || fail "no database dump before the good update"
+# The dump is encrypted to the backup key, and no plain copy is left.
+d=$(ls "$dir"/b/pre-update-*.sql.gz.age 2> /dev/null | head -n 1)
+[ -n "$d" ] || fail "no encrypted database dump before the good update"
+head -c 21 "$d" | grep -q 'age-encryption.org/v1' || fail "the dump is not an age file"
+ls "$dir"/b/pre-update-*.sql.gz > /dev/null 2>&1 && fail "a plain dump was left"
+[ -s "$dir/m/migrated" ] || fail "the migration step did not run before the bot restarted"
 echo "ok: good update"
 
 # A dashboard from before approved builds could never update again: refused.

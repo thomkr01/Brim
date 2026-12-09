@@ -122,6 +122,12 @@ async fn owner_gets_a_token_others_do_not() {
         .execute(&db)
         .await
         .unwrap();
+    // The bot saved OWNER as the owner of the Discord application.
+    let set_owner = |id: &'static str| {
+        sqlx::query("insert into app_owner (one, user_id) values (true, $1::bigint) on conflict (one) do update set user_id = excluded.user_id")
+            .bind(id)
+    };
+    set_owner(OWNER).execute(&db).await.unwrap();
     let api = mock_discord().await;
     let t = T(brim_mcp::State {
         db,
@@ -438,6 +444,11 @@ async fn owner_gets_a_token_others_do_not() {
         .execute(&t.0.db)
         .await
         .unwrap();
+    // Another account became the application owner: MCP_OWNER_ID's logins end at once.
+    set_owner("222").execute(&t.0.db).await.unwrap();
+    assert_eq!(t.mcp(&later).await, 401);
+    set_owner(OWNER).execute(&t.0.db).await.unwrap();
+    assert_eq!(t.mcp(&later).await, 200);
     // `/mcp` is limited per address: a flood of calls with made-up tokens gets 429.
     let mut limited = false;
     for _ in 0..130 {

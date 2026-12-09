@@ -91,19 +91,33 @@ impl OAuth {
     }
 }
 
-/// Whether a Discord login made at `auth` (seconds) still counts: it came after the last Secure my
-/// account press (`mcp_logout`). None when the time could not be read: a call is then refused, and
-/// a token request is asked to try again (it must not end the login).
-pub async fn login_live(db: &sqlx::PgPool, auth: u64) -> Option<bool> {
-    let at: Result<Option<i64>, _> =
-        sqlx::query_scalar("select floor(extract(epoch from at))::bigint from mcp_logout")
-            .fetch_optional(db)
-            .await;
-    match at {
+/// Whether a Discord login made at `auth` (seconds) by `owner` still counts: it came after the last
+/// Secure my account press (`mcp_logout`), and `owner` is still the owner of the Discord application
+/// (`app_owner`, written by the bot at its start). None when these could not be read: a call is then
+/// refused, and a token request is asked to try again (it must not end the login).
+pub async fn login_live(db: &sqlx::PgPool, auth: u64, owner: &str) -> Option<bool> {
+    let row: Result<(Option<i64>, Option<String>), _> = sqlx::query_as(
+        "select (select floor(extract(epoch from at))::bigint from mcp_logout),
+                (select user_id::text from app_owner)",
+    )
+    .fetch_one(db)
+    .await;
+    match row {
         // Strict: a login in the same second as the press is refused too.
-        Ok(at) => Some(at.is_none_or(|at| auth as i64 > at)),
+        Ok((at, app)) => {
+            if app.as_deref() != Some(owner) {
+                tracing::warn!(
+                    "mcp oauth: MCP_OWNER_ID is not the owner of the Discord application, so its logins are refused"
+                );
+                return Some(false);
+            }
+            Some(at.is_none_or(|at| auth as i64 > at))
+        }
         Err(e) => {
-            tracing::warn!(?e, "mcp oauth: the logout time could not be read");
+            tracing::warn!(
+                ?e,
+                "mcp oauth: the logout time or the owner could not be read"
+            );
             None
         }
     }
@@ -345,14 +359,14 @@ pub async fn callback(S(st): St, Query(q): Query<CallbackQ>) -> Response {
     let Some(login) = o.open(&q.state, "login") else {
         return (
             StatusCode::BAD_REQUEST,
-            Html("Innloggingen er utløpt. Prøv igjen fra AI-klienten."),
+            Html("The login timed out. Start it again from the AI client."),
         )
             .into_response();
     };
     let Some(code) = q.code else {
         return (
             StatusCode::BAD_REQUEST,
-            Html("Discord-innloggingen ble avbrutt."),
+            Html("The Discord login was cancelled."),
         )
             .into_response();
     };
@@ -362,16 +376,17 @@ pub async fn callback(S(st): St, Query(q): Query<CallbackQ>) -> Response {
             tracing::warn!("mcp oauth: discord login failed: {e:#}");
             return (
                 StatusCode::BAD_GATEWAY,
-                Html("Discord svarte ikke som ventet. Prøv igjen."),
+                Html("Discord did not answer as expected. Try again."),
             )
                 .into_response();
         }
     };
-    if user != o.owner_id {
+    // The application owner too: MCP_OWNER_ID can be left over from an earlier owner.
+    if user != o.owner_id || login_live(&st.db, now(), &user).await != Some(true) {
         tracing::warn!(user, "mcp oauth: login refused, not the owner");
         return (
             StatusCode::FORBIDDEN,
-            Html("Bare bot-eieren har tilgang til Brim MCP."),
+            Html("Only the bot owner can use Brim MCP."),
         )
             .into_response();
     }
@@ -395,7 +410,7 @@ pub async fn callback(S(st): St, Query(q): Query<CallbackQ>) -> Response {
 /// Secure my account was pressed after it.
 async fn tokens(st: &crate::State, o: &OAuth, sub: &str, cid: &str, auth: u64) -> Response {
     let left = (auth + REFRESH_S).saturating_sub(now());
-    let live = login_live(&st.db, auth).await;
+    let live = login_live(&st.db, auth, sub).await;
     if live.is_none() {
         return bad(
             StatusCode::SERVICE_UNAVAILABLE,

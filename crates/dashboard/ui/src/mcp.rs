@@ -13,6 +13,11 @@ fn when(v: &Value) -> String {
         .unwrap_or_else(|| "never".into())
 }
 
+/// Not revoked and not past its 90 days.
+fn is_live(t: &Value) -> bool {
+    t["revoked_at"].is_null() && t["expired"] != true
+}
+
 #[component]
 pub fn McpTokens() -> impl IntoView {
     let list = RwSignal::new(Vec::<Value>::new());
@@ -24,8 +29,8 @@ pub fn McpTokens() -> impl IntoView {
     let shown = RwSignal::new(false);
     let copied = RwSignal::new(None::<bool>);
     let (msg, need) = (Msg::default(), step_up());
-    // The cap counts live tokens; revoked ones stay in the list.
-    let live = move || list.with(|l| l.iter().filter(|t| t["revoked_at"].is_null()).count());
+    // The cap counts live tokens; revoked and ended ones stay in the list.
+    let live = move || list.with(|l| l.iter().filter(|t| is_live(t)).count());
     let load = move || {
         if list.is_disposed() {
             return;
@@ -83,15 +88,18 @@ pub fn McpTokens() -> impl IntoView {
             .map(|t| {
                 let id = t["id"].as_i64().unwrap_or_default();
                 let n = s(&t["name"]);
-                let live = t["revoked_at"].is_null();
+                let live = is_live(&t);
                 let n2 = n.clone();
                 view! {
                     <tr class:muted=!live>
                         <td>{n}</td>
                         <td data-label="Made">{when(&t["created_at"])}</td>
                         <td data-label="Last used">{when(&t["last_used_at"])}</td>
+                        <td data-label="Ends">{when(&t["expires_at"])}</td>
                         <td class="tact">{if live {
                             view! { <button class="danger" on:click=move |_| revoke(id, n2.clone())>"Revoke"</button> }.into_any()
+                        } else if t["revoked_at"].is_null() {
+                            view! { <span>"Ended"</span> }.into_any()
                         } else {
                             view! { <span>{format!("Revoked {}", when(&t["revoked_at"]))}</span> }.into_any()
                         }}</td>
@@ -103,7 +111,7 @@ pub fn McpTokens() -> impl IntoView {
     view! {
         <Head guild=String::new() page="Brim".into() big="MCP tokens".into() />
         <div class="card">
-            <p class="muted">"One token per place that uses the MCP server. Making or revoking a token needs 2FA."<Tip text="A token is the login of an AI client: it reads through the MCP server and can propose changes. An OAuth login only reads. Nothing changes until you give the AI client the code the bot sends you by DM, and the DM names the token. Revoke a token you no longer use, or at once if you get a DM you did not ask for." /></p>
+            <p class="muted">"One token per place that uses the MCP server. Making or revoking a token needs 2FA."<Tip text="A token is the login of an AI client: it reads through the MCP server and can propose changes. An OAuth login only reads. Nothing changes until you give the AI client the code the bot sends you by DM, and the DM names the token. A token works for 90 days; then make a new one. Revoke a token you no longer use, or at once if you get a DM you did not ask for." /></p>
             <div class="row">
                 <input placeholder="Name, for example VPS" aria-label="token name" maxlength="40" prop:value=name on:input=move |e| name.set(event_target_value(&e)) />
                 <button class="go" disabled=move || busy.get() || name.get().trim().is_empty() || !room(live(), "mcp_tokens") on:click=create>{busy_label(move || busy.get(), "Make token")}</button>
@@ -124,7 +132,7 @@ pub fn McpTokens() -> impl IntoView {
                 view! { <p class="muted">"No tokens yet."</p> }.into_any()
             }>
                 <table class="data">
-                    <thead><tr><th>"Name"</th><th>"Made"</th><th>"Last used"</th><th></th></tr></thead>
+                    <thead><tr><th>"Name"</th><th>"Made"</th><th>"Last used"</th><th>"Ends"</th><th></th></tr></thead>
                     <tbody>{rows}</tbody>
                 </table>
             </Show>

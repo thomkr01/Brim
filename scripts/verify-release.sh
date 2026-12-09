@@ -107,6 +107,12 @@ main() {
     docker tag "$PKG/brim-$img@$digest" "$PKG/brim-$img:latest"
   done < "$tmp/digests"
   git checkout -q --detach "$commit" || fail "git could not move to $tag. A file you changed may be in the way: look at 'git status'."
+  # The images of others (Postgres, the tunnel) are pinned by digest in the compose file of the release:
+  # fetch a new one by that digest, since `up --pull never` would stop on it.
+  imgs=$(docker compose config --images) || { echo "Stopped: docker compose cannot read the compose file of $tag with this .env (see the line above). Fix .env, then run this script again." >&2; exit 1; }
+  for ref in $(printf '%s\n' "$imgs" | grep '@sha256:' | grep -v "^$PKG/brim-"); do
+    docker pull -q "$ref" > /dev/null || { echo "Stopped: could not download $ref. Run this script again." >&2; exit 1; }
+  done
   echo "Checked and ready: $tag ($commit). Now run: docker compose up -d --pull never"
 }
 

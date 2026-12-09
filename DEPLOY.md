@@ -72,6 +72,7 @@ DISCORD_CLIENT_SECRET=<client secret from step 1.2>
 DASHBOARD_URL=https://brim.example.com
 POSTGRES_PASSWORD=<letters and digits only, it goes into a URL>
 DASHBOARD_DB_PASSWORD=<another one, letters and digits only>
+BOT_DB_PASSWORD=<a third one, letters and digits only>
 TUNNEL_TOKEN=<token from step 2.2>
 COMPOSE_PROFILES=tunnel
 ```
@@ -128,6 +129,16 @@ It needs `git`, `curl`, `tar`, `sha256sum` and `docker`, which the server alread
 
 **When the script is missing or old:** a server that does not have `scripts/verify-release.sh` yet, or a folder on a detached HEAD that does not have it (a server on v1.7.9 or older, or a folder you moved with `git checkout`), first goes back to `main` and pulls. This one line works from every state of the folder, after the Images run of the release that brings the script has finished: `cd ~/brim && git fetch -q origin main && git checkout -q main && git pull -q --ff-only && scripts/verify-release.sh && docker compose up -d --pull never && docker image prune -f`. The script then moves the folder back onto the release. It stops, and changes nothing, if you changed a tracked file that differs in `main` (git says "Your local changes ... would be overwritten"): run `git stash`, then the line, then `git stash pop`. From then on, use the command above.
 
+**Before the first update after 9 Dec 2026 (bot database role, pinned images):** the bot now logs in to Postgres as its own role, which is not a superuser (see "Bot database role" below). Add its password to `.env` once, then run the script twice: the first run brings the new script, and the second run downloads Postgres (and the tunnel, when it is on) by the digest that `docker-compose.yml` now pins. `docker compose up -d --pull never` stops with "No such image" until that is done.
+
+```bash
+cd ~/brim && grep -q '^BOT_DB_PASSWORD=.' .env || { p=$(openssl rand -hex 24) && [ -n "$p" ] && printf '\nBOT_DB_PASSWORD=%s\n' "$p" >> .env; }
+scripts/verify-release.sh && scripts/verify-release.sh && docker compose up -d --pull never && docker image prune -f
+docker compose ps
+```
+
+All services show `running`, and `migrate` shows `exited (0)`. The same release moves the log files to a new volume, `brim_applogs` (the bot, the dashboard and the MCP server now run as a user that is not root, and could not write to the old one). After it runs, remove the old volume: `docker volume rm brim_logs`.
+
 **Before the first update after 18 Nov 2026 (security review):** check that `DASHBOARD_URL` in `.env` starts with `https://` (`grep DASHBOARD_URL ~/brim/.env`). If it does not, the new dashboard stops at start with `DASHBOARD_URL must start with https://` in `docker compose logs dashboard`, and an update from the dashboard rolls back to the previous build.
 
 This installs the newest release (`latest`), not `main`'s newest commit. After you make a release, wait for its **Images** run on GitHub (Actions tab) to finish first, or you install the previous release. The files of the folder come from the release too, so `docker-compose.yml` is the one that release was tested with.
@@ -135,6 +146,8 @@ This installs the newest release (`latest`), not `main`'s newest commit. After y
 To build on the server instead of pulling (needed on amd64): `docker compose up -d --build`. Building takes a few GB of RAM and up to 20 minutes on a small arm64 server.
 
 Postgres runs with `shared_buffers=32MB` and `max_connections=40` (set in `docker-compose.yml`; the defaults are 128 MB and 100). That saves about 23 MB of RAM (measured, empty database) and each idle connection costs about 1.5 MB more. The 40 covers the worst case of all services together: bot pool 10 + 2 listeners, dashboard pool 10 + 2 listeners, MCP 3, the updater, the dumps and an admin shell (about 33). Raise `max_connections` when you add a service or enlarge a pool. A change to these lines applies with `docker compose up -d`, which restarts Postgres once (the bot and dashboard reconnect on their own).
+
+Each service is only on the networks it needs (`docker-compose.yml`, `networks:`): Postgres is on an internal network with no way out, the dashboard and the MCP server meet the tunnel on a second one (which also lets them reach Discord for logins), and the bot and the updater reach the internet on a third. Each service also has a memory and a process limit (`mem_limit`, `pids_limit`), so one service with a fault cannot take the whole server down. The bot, the dashboard and the MCP server run as a plain user (uid 10001), not as root, and the MCP server's file system is read-only. Postgres and the tunnel are pinned by digest: a new version comes with a release, and `scripts/verify-release.sh` downloads it.
 
 The updater image is plain Alpine with `psql` and the libraries it loads copied out of the pinned `postgres:18-alpine` image (see the `pgclient` stage in the `Dockerfile`), plus the Docker CLI and compose plugin; no package is installed. It is about 400 MB smaller on disk than building on the whole Postgres image.
 
@@ -146,7 +159,7 @@ The updater is the only container with the Docker socket. It has no open port an
 
 ### Dashboard database role
 
-The dashboard faces the internet, so it logs in to Postgres as its own role, `brim_dashboard`, and not as `brim` (a superuser, which can also run programs in the Postgres container and change other roles). The dashboard's role can read and change rows, but cannot change the schema, roles or files, and opens at most 12 connections. The bot makes the role at every start and sets its password from `DASHBOARD_DB_PASSWORD`; it runs all migrations, and the dashboard waits for them. The bot, the updater and the backup script stay on `brim`.
+The dashboard faces the internet, so it logs in to Postgres as its own role, `brim_dashboard`, and not as `brim` (a superuser, which can also run programs in the Postgres container and change other roles). The dashboard's role can read and change rows, but cannot change the schema, roles or files, and opens at most 12 connections. The bot makes the role at every start and sets its password from `DASHBOARD_DB_PASSWORD`; it runs all migrations, and the dashboard waits for them. The updater and the backup script stay on `brim`; the bot has its own role (below).
 
 A server set up before this (18 Nov 2026) does this once, after the **Images** workflow of that merge has finished. The first line makes a random password in `.env`, so you never type or copy it:
 
@@ -164,6 +177,10 @@ The same compose change hardens the bot and the dashboard, which hold the bot to
 Check (optional): `docker compose exec postgres psql -U brim brim -c "select usename, count(*) from pg_stat_activity where datname = 'brim' group by 1"` lists `brim_dashboard`.
 
 Going back to a build from before this: **Install** on the Update page fails and puts the running version back (that bot looks for the token in its environment, and that dashboard cannot start on the new role). By hand, take the compose file of that build as well, then pin it: `git checkout <sha> -- docker-compose.yml`, add `BRIM_TAG=<sha>` to `.env`, `docker compose pull && docker compose up -d`. Forward again: remove the `BRIM_TAG` line, `git checkout HEAD -- docker-compose.yml`, `docker compose pull && docker compose up -d`.
+
+### Bot database role
+
+The bot also logs in as its own role, `brim_bot`, and not as `brim`. It can read and change rows, purge a server and count statistics, but it cannot change the schema, roles or files, and it cannot run programs in the Postgres container. The migrations run in a separate step: the one-shot service `migrate` starts before the bot, runs every migration as `brim`, sets the passwords of the three roles (`brim_bot` from `BOT_DB_PASSWORD`, `brim_dashboard`, `brim_mcp`) and stops. The bot, the dashboard and the MCP server start only after it finished without an error. The updater runs the same step before it restarts the bot. `docker compose logs migrate` shows its result. Every `docker compose` command stops with `set BOT_DB_PASSWORD in .env` until the line is there (section 5).
 
 ### Forms key
 
@@ -189,9 +206,13 @@ For one emoji, replace the last words with its name: `sh upload mailbox`. The im
 
 The tool retries a Discord 429, 502, 503, 504 or network error and ends with the counts (replaced, created, failed). If some failed, it prints the one command that does only those; run it again after a short wait. An old emoji is deleted only after its new PNG is drawn, but a delete followed by a failed create leaves that emoji missing until the rerun.
 
+### Terms and Privacy
+
+The dashboard shows `TERMS.md` and `PRIVACY.md` at `#/terms` and `#/privacy`, also before login, and the front page links to them. They are built into the dashboard image. If you run your own copy of Brim, you are the one who stores the data: change the contact lines in both files to yours before you build, and read them against what your server does.
+
 ### Rolling back
 
-Use **Install** on the Update page (see above). Without the dashboard: pin an older release in `.env` (its version, for example `BRIM_TAG=v1.1.0`, or its short sha; see the package versions on GitHub), then `docker compose pull && docker compose up -d` (this pull is not checked; **Install** on the Update page is). Remove the line to follow `latest` again. Migrations only add to the database, so an older image keeps working on it, with one exception: migration 3989 removed the old `embeds.embed` column, so an image from before it (before 11-17) cannot save or show Message Builder messages. To bring the database back to its state before an update as well, restore the updater's dump from before it (see Restoring for real in section 8).
+Use **Install** on the Update page (see above). Without the dashboard: pin an older release in `.env` (its version, for example `BRIM_TAG=v1.1.0`, or its short sha; see the package versions on GitHub), then `docker compose pull && docker compose up -d` (this pull is not checked; **Install** on the Update page is). Remove the line to follow `latest` again. Migrations only add to the database, so an older image keeps working on it, with one exception: migration 3989 removed the old `embeds.embed` column, so an image from before it (before 11-17) cannot save or show Message Builder messages. A release from before 9 Dec 2026 has no `brim migrate` step: to go back that far by hand, also take its compose file (`git checkout <tag> -- docker-compose.yml`), since the `migrate` service of the newer file cannot run on its bot image. **Install** on the Update page needs nothing extra: it skips the step for an older bot image. To bring the database back to its state before an update as well, restore the updater's dump from before it (see Restoring for real in section 8).
 
 ```bash
 BRIM_TAG=v1.1.0
@@ -230,7 +251,7 @@ docker compose logs mcp | tail -3
 
 The log shows `mcp listening on 0.0.0.0:8090`. The bot restarts too, because it sets the `brim_mcp` password at start.
 
-**(dashboard)** Make a token: click the round account button (your initial) at the top right and choose **MCP tokens** (only the bot owner sees it). Type a name, for example `AI client`, and click **Make token**. Confirm 2FA when asked. The token starts with `tbmcp_` and is shown once: click **Copy**. Only a hash of it is stored, so a token you lose cannot be shown again: make a new one and revoke the old. The bot DMs you each time a token is made or revoked.
+**(dashboard)** Make a token: click the round account button (your initial) at the top right and choose **MCP tokens** (only the bot owner sees it). Type a name, for example `AI client`, and click **Make token**. Confirm 2FA when asked. The token starts with `tbmcp_` and is shown once: click **Copy**. A token works for 90 days. The page shows when each token ends; then make a new one. `.env` does not change for this. Only a hash of it is stored, so a token you lose cannot be shown again: make a new one and revoke the old. The bot DMs you each time a token is made or revoked.
 
 **(computer)** Test it with that token:
 
@@ -386,7 +407,7 @@ cd ~/brim && docker compose run --rm -v ~/.config/rclone:/config/rclone -v ~/bri
 AGE_KEY=/dev/shm/age.key scripts/restore.sh ~/brim-backups/2026-11-01.sql.gz.age; rm /dev/shm/age.key
 ```
 
-To undo an update together with its migrations, pin the previous version (see Rolling back), then restore the dump the updater made just before that update: `sudo scripts/restore.sh ~/brim/pre-update/pre-update-<id>.sql.gz` (`<id>` is the update's number; the newest three are kept; the files are readable only by root).
+To undo an update together with its migrations, pin the previous version (see Rolling back), then restore the dump the updater made just before that update: `sudo scripts/restore.sh ~/brim/pre-update/pre-update-<id>.sql.gz` (`<id>` is the update's number; the newest three are kept, none older than 30 days; the files are readable only by root). When `BACKUP_AGE_RECIPIENT` is set (section 8), the updater encrypts the dump to that key (`pre-update-<id>.sql.gz.age`), and the restore needs the key file like a daily copy.
 
 ## 9. Stolen Discord account
 
