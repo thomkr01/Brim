@@ -1312,7 +1312,14 @@ pub async fn run(
                     .model()
                     .await?;
                 let name = m.nick.or(m.user.global_name).unwrap_or(m.user.name);
-                let clean = crate::modview::sanitized(&name);
+                let mut clean = crate::modview::sanitized(&name);
+                // One name for both writers: with auto-dehoist on, the clean name is also
+                // dehoisted, so the member update that follows does not rename again.
+                if app.cfg(gid.get()).await?.misc.auto_dehoist {
+                    clean = crate::modview::dehoisted(&clean).unwrap_or(clean);
+                    let key = (gid.get(), user);
+                    app.dehoisted.lock().unwrap().insert(key, clean.clone());
+                }
                 if clean == name {
                     return plain(format!("<@{user}> already has a clean name"));
                 }
