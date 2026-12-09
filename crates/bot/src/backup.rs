@@ -583,6 +583,16 @@ async fn recreate_in(
     crate::relink::relink(app, gid, &id_map, &image).await;
     crate::lockdown::relink_roles(app, gid, &id_map).await;
     crate::protected::lock_guild(app, gid).await;
+    // Only what the rewrite made: `id_map` also maps the channels and roles it found live.
+    let before: HashSet<u64> = live.channels.iter().map(|c| c.id).collect();
+    let made: Vec<u64> = id_map
+        .values()
+        .copied()
+        .filter(|id| !before.contains(id))
+        .collect();
+    if let Err(e) = crate::lockdown::lock_new_channels(app, gid, &made).await {
+        tracing::warn!(?e, "locking the channels a nuke revert made again failed");
+    }
     let back: HashSet<u64> = ids
         .iter()
         .copied()
@@ -774,6 +784,16 @@ async fn restore_in(
     crate::relink::relink(app, gid, &id_map, image).await;
     crate::protected::lock_guild(app, gid).await;
     crate::lockdown::relink_roles(app, gid, &id_map).await;
+    // Only what the rewrite made: `id_map` also maps the channels and roles it found live.
+    let before: HashSet<u64> = live.channels.iter().map(|c| c.id).collect();
+    let made: Vec<u64> = id_map
+        .values()
+        .copied()
+        .filter(|id| !before.contains(id))
+        .collect();
+    if let Err(e) = crate::lockdown::lock_new_channels(app, gid, &made).await {
+        tracing::warn!(?e, "locking the channels a restore made again failed");
+    }
     // Webhooks that did not exist in the image were made since (old images have no list).
     if let (Some(f), Some(old)) = (filters, &image.webhooks) {
         if f.restore && f.delete_webhooks {

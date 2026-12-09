@@ -338,6 +338,76 @@ async fn plan_now(
     Ok(plan)
 }
 
+/// Channels a restore or a nuke revert made again (`made`) while a blind lock is on: those a main
+/// role sees by its own overwrite are hidden as the lock hid the others, and saved in its
+/// snapshot, so the unlock puts them back (P14). A server lock takes its bits from the roles, so a
+/// new channel is locked already.
+pub(crate) async fn lock_new_channels(app: &App, gid: Id<GuildMarker>, made: &[u64]) -> Result<()> {
+    if made.is_empty() {
+        return Ok(());
+    }
+    let _one = exclusive(app, gid).await;
+    let snaps = store::locks(&app.pool, gid.get()).await?;
+    // The overwrites other locks hold, as at the lock: one lock never saves another's state.
+    let held: Vec<(u64, u64)> = snaps
+        .iter()
+        .filter(|s| s.kind != Some(LockKind::Blind))
+        .flat_map(|s| s.channel_denies.iter().copied())
+        .collect();
+    let Some(snap) = snaps.into_iter().find(|s| s.kind == Some(LockKind::Blind)) else {
+        return Ok(());
+    };
+    let cfg = app.cfg(gid.get()).await?;
+    let main_roles: Vec<u64> = cfg.lockdown.main_roles.iter().map(|r| r.get()).collect();
+    let ows: Vec<(u64, u64, u64, u64)> = app
+        .http
+        .guild_channels(gid)
+        .await?
+        .models()
+        .await?
+        .iter()
+        .filter(|c| made.contains(&c.id.get()))
+        .flat_map(|c| {
+            c.permission_overwrites
+                .iter()
+                .flatten()
+                .filter(|o| {
+                    o.kind
+                        == twilight_model::channel::permission_overwrite::PermissionOverwriteType::Role
+                })
+                .map(move |o| (c.id.get(), o.id.get(), o.allow.bits(), o.deny.bits()))
+        })
+        .filter(|o| !held.contains(&(o.0, o.1)))
+        .collect();
+    let roles = crate::hierarchy::ranked(gid, app.http.roles(gid).await?.models().await?);
+    // Staff keep their channels, as at the lock (the role's permissions before the lock).
+    let staff: Vec<(u64, u64)> = brim_core::permits::all_staff_roles(&app.pool, gid.get() as i64)
+        .await?
+        .into_iter()
+        .filter_map(|s| roles.iter().find(|r| r.id.get() == s as u64))
+        .map(|r| {
+            let id = r.id.get();
+            let before = snap.role_perms.iter().find(|(x, _)| *x == id).map(|p| p.1);
+            (id, before.unwrap_or(r.permissions.bits()))
+        })
+        .filter(|(_, p)| p & (1 << 3) == 0)
+        .collect();
+    let mut plan = Plan {
+        ops: vec![],
+        snapshot: snap,
+    };
+    hide_allowed(&mut plan, gid.get(), &main_roles, &staff, &ows);
+    if plan.ops.is_empty() {
+        return Ok(());
+    }
+    // Saved before the calls, as a lock is: an unlock after a failure still puts them back. An
+    // update, not a new save: the lock keeps its state and its age.
+    let r = store::update_lock(&app.pool, gid.get(), &plan.snapshot).await;
+    forget_locks(gid.get());
+    r?;
+    apply(app, gid, plan).await
+}
+
 /// Runs the ops of a saved lock, then marks it done. Every op is safe to run twice.
 async fn apply(app: &App, gid: Id<GuildMarker>, mut plan: Plan) -> Result<()> {
     for op in &plan.ops {
