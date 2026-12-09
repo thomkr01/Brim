@@ -1709,9 +1709,12 @@ pub struct Import {
     config: Value,
     #[serde(default)]
     apply: bool,
-    /// The sections of the file to take; without it, all of them.
+    /// The sections of the file to take; without it, all of them. `messages` is the file's saved
+    /// messages (see `embeds::import_list`).
     #[serde(default)]
     sections: Option<Vec<String>>,
+    #[serde(default)]
+    messages: Option<Value>,
 }
 
 /// Copies another server's exported settings here; without `apply` it only previews the diff.
@@ -1746,9 +1749,29 @@ pub async fn import(
     {
         section_ok(&st, guild, k, &new[*k], &now[*k]).await?;
     }
+    // The file's saved messages, when the file has them and they are picked.
+    let messages = b.messages.as_ref().filter(|_| {
+        b.sections
+            .as_ref()
+            .is_none_or(|c| c.iter().any(|x| x == "messages"))
+    });
     if !b.apply {
+        let made = match messages {
+            Some(m) => Some(crate::embeds::import_list(&st, &s, guild, m, false).await?),
+            None => None,
+        };
         return Ok(Json(
-            json!({"diff": diff::diff(&now, &new), "cleared": cleared, "fixed": fixed}),
+            json!({"diff": diff::diff(&now, &new), "cleared": cleared, "fixed": fixed, "messages": made}),
+        ));
+    }
+    // Only the messages: no new version of the settings.
+    if new == now {
+        let made = match messages {
+            Some(m) => Some(crate::embeds::import_list(&st, &s, guild, m, true).await?),
+            None => None,
+        };
+        return Ok(Json(
+            json!({"version": b.expected_version, "cleared": cleared, "fixed": fixed, "messages": made}),
         ));
     }
     let permits = new["permits"] != now["permits"];
@@ -1785,8 +1808,12 @@ pub async fn import(
         },
     )
     .await;
+    let made = match messages {
+        Some(m) => Some(crate::embeds::import_list(&st, &s, guild, m, true).await?),
+        None => None,
+    };
     Ok(Json(
-        json!({"version": version, "cleared": cleared, "fixed": fixed}),
+        json!({"version": version, "cleared": cleared, "fixed": fixed, "messages": made}),
     ))
 }
 
@@ -3083,7 +3110,7 @@ pub(crate) mod g3_handler_tests {
             }
             rollback(State(st.clone()), s.clone(), Path((g, v)), body(b))
         };
-        go(1, 2, Some(json!(["automod"]))).await.unwrap();
+        let _ = go(1, 2, Some(json!(["automod"]))).await.unwrap();
         let (v, c) = store::current(&st.db, g).await.unwrap();
         assert_eq!(v, 3);
         assert_eq!(c["automod"]["enabled"], json!(true));
@@ -3092,7 +3119,7 @@ pub(crate) mod g3_handler_tests {
             json!(300),
             "a section not picked stays"
         );
-        go(1, 3, None).await.unwrap();
+        let _ = go(1, 3, None).await.unwrap();
         let (_, c) = store::current(&st.db, g).await.unwrap();
         assert_eq!(c["panic"]["window_secs"], json!(600));
         assert!(
@@ -3100,6 +3127,64 @@ pub(crate) mod g3_handler_tests {
             "a removed section stays removed"
         );
         cleanup(&st, g).await;
+    }
+
+    /// The saved messages of an export file come in as drafts with the text and embeds only, once:
+    /// the same file again adds nothing, and a message that fails a check is named.
+    #[tokio::test]
+    async fn imported_messages_come_as_plain_drafts_once() {
+        let Some((st, s, g)) = setup(9_887_100_000).await else {
+            return;
+        };
+        let file = json!([
+            {"name": "Hello", "body": {"content": "hi", "embeds": [{"title": "T"}],
+                "components": [{"type": 1, "components": [{"type": 2, "custom_id": "x"}]}]}},
+            {"name": "Long", "body": {"content": "a".repeat(2001)}},
+        ]);
+        let said = crate::embeds::import_list(&st, &s, g, &file, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                said["new"].clone(),
+                said["skipped"].as_array().unwrap().len()
+            ),
+            (json!(1), 1)
+        );
+        let n = |st: &AppState| {
+            let db = st.db.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>("select count(*) from embeds where guild_id = $1")
+                    .bind(g)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(n(&st).await, 0, "a preview adds nothing");
+        let said = crate::embeds::import_list(&st, &s, g, &file, true)
+            .await
+            .unwrap();
+        assert_eq!(said["new"], json!(1));
+        let body: Value = sqlx::query_scalar("select message from embeds where guild_id = $1")
+            .bind(g)
+            .fetch_one(&st.db)
+            .await
+            .unwrap();
+        assert_eq!(body, json!({"content": "hi", "embeds": [{"title": "T"}]}));
+        let again = crate::embeds::import_list(&st, &s, g, &file, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            (again["new"].clone(), again["same"].clone()),
+            (json!(0), json!(1))
+        );
+        assert_eq!(n(&st).await, 1);
+        sqlx::query("delete from embeds where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
     }
 
     /// A rollback runs the save's id check: an old version naming another server's channel is refused.

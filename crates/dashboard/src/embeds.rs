@@ -36,6 +36,7 @@ pub fn routes() -> Router<AppState> {
     let g = "/api/guilds/{guild}/embeds";
     Router::new()
         .route(g, get(list).post(save))
+        .route(&format!("{g}/export"), get(export))
         .route(&format!("{g}/emojis"), get(emojis))
         .route(&format!("{g}/targets"), get(targets))
         .route(&format!("{g}/channels"), get(channels).post(new_channel))
@@ -1327,6 +1328,99 @@ struct Save {
 /// Tells a JSON `null` (send as Brim) apart from a missing key (keep what is stored).
 fn some_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)
+}
+
+/// The saved messages for an export file: the name, the text and the embeds. What points at this
+/// server stays behind: buttons and menus (they run this server's forms, roles and tickets), the
+/// channel, "send as" and the pings.
+async fn export(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+    api::require(&st, &s, guild, Level::Editor, false).await?;
+    let rows: Vec<(String, Value)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "select name, {MSG} from embeds where guild_id = $1 order by position, lower(name), id"
+    )))
+    .bind(guild)
+    .fetch_all(&st.db)
+    .await?;
+    Ok(Json(json!(rows
+        .into_iter()
+        .map(|(name, m)| json!({"name": name, "body": plain_body(&m)}))
+        .collect::<Vec<_>>())))
+}
+
+/// The text and embeds of a saved message, nothing that points at a server.
+fn plain_body(m: &Value) -> Value {
+    json!({"content": m["content"].as_str().unwrap_or(""), "embeds": embeds(m)})
+}
+
+/// Adds the saved messages of an export file as drafts of this server, through the one save of a
+/// message, so every check of a save holds (its limits, and the cap of `MAX_MESSAGES`). A message
+/// the file carries as it is here already is left out; one that fails a check is named with the
+/// reason. Without `apply` it only counts. Returns `{new, same, skipped}`.
+pub(crate) async fn import_list(
+    st: &AppState,
+    s: &Sess,
+    guild: i64,
+    list: &Value,
+    apply: bool,
+) -> Result<Value, ApiError> {
+    api::require(st, s, guild, Level::Editor, false).await?;
+    let have: Vec<(String, Value)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "select name, {MSG} from embeds where guild_id = $1"
+    )))
+    .bind(guild)
+    .fetch_all(&st.db)
+    .await?;
+    let (mut new, mut same, mut skipped) = (0, 0, vec![]);
+    for item in list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(MAX_MESSAGES as usize)
+    {
+        let name = item["name"].as_str().unwrap_or("").trim().to_string();
+        let body = plain_body(&item["body"]);
+        if have
+            .iter()
+            .any(|(n, m)| *n == name && plain_body(m) == body)
+        {
+            same += 1;
+            continue;
+        }
+        let checked = if name.is_empty() || name.chars().count() > 100 {
+            Err("the name must be 1 to 100 characters".to_string())
+        } else {
+            limits(&body)
+        };
+        let made = match (checked, apply) {
+            (Err(e), _) => Err(e),
+            (Ok(()), false) => Ok(()),
+            (Ok(()), true) => save(
+                State(st.clone()),
+                s.clone(),
+                Path(guild),
+                Json(Save {
+                    id: None,
+                    name: name.clone(),
+                    body: Some(body),
+                    embed: None,
+                    channel: None,
+                    pings: None,
+                    webhook: None,
+                }),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| match e {
+                ApiError::BadRequest(m) => m,
+                _ => "it could not be saved".to_string(),
+            }),
+        };
+        match made {
+            Ok(()) => new += 1,
+            Err(e) => skipped.push(format!("{name}: {e}")),
+        }
+    }
+    Ok(json!({"new": new, "same": same, "skipped": skipped}))
 }
 
 /// Creates or updates a draft; the Discord message only changes on the next post.

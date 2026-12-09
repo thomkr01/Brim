@@ -1,5 +1,5 @@
 use leptos::{prelude::*, task::spawn_local};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 mod appeals;
 mod botmsgs;
@@ -46,6 +46,7 @@ mod records;
 mod recovery;
 mod give_role;
 mod roles;
+mod rollback;
 mod search;
 mod settings_import;
 mod secure;
@@ -502,9 +503,10 @@ fn History(guild: String) -> impl IntoView {
     let diff_seq = StoredValue::new(0u32);
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
     let version = RwSignal::new(0i64);
-    let busy = RwSignal::new(false);
+    // The version the Roll back box is open for.
+    let roll = RwSignal::new(None::<i64>);
     let access = expect_context::<Access>();
-    let (msg, need) = (Msg::default(), step_up());
+    let msg = Msg::default();
     let load = {
         let g = guild.clone();
         move || {
@@ -542,14 +544,15 @@ fn History(guild: String) -> impl IntoView {
             }
         });
     }
-    let (g1, g2, layout_guild) = (guild.clone(), guild.clone(), guild);
+    let (g1, layout_guild) = (guild.clone(), guild);
     view! {
         <settings_import::ImportPanel guild=layout_guild.clone() version done=Callback::new({ let load = load.clone(); move |_| load() }) />
+        <rollback::RollbackBox guild=layout_guild.clone() version open=roll done=Callback::new({ let load = load.clone(); move |_| load() }) />
         <For each=move || rows.get() key=|r| r["version"].as_i64() let:r>
             {
                 let v = r["version"].as_i64().unwrap_or(0);
                 let by = r["changed_by"].as_str().unwrap_or("?").to_string();
-                let (g1, g2, load) = (g1.clone(), g2.clone(), load.clone());
+                let g1 = g1.clone();
                 view! {
                     <div class="card row">
                         <b>{format!("v{v}")}</b>
@@ -570,9 +573,7 @@ fn History(guild: String) -> impl IntoView {
                             };
                             if !diff.is_disposed() && diff_seq.get_value() == id && diff.get_untracked().is_some() { diff.set(Some((v, cur, Some(r)))) }
                         }) }>"Diff vs current"</button>
-                        <button disabled=move || access.rank() < 3 || busy.get() title=move || if access.rank() < 3 { "Only Trusted Admins and owners can roll back" } else { "" } on:click=move |_| { let (g, load) = (g2.clone(), load.clone()); run_save(guard(busy, async move {
-                            let r = api("POST", &format!("/api/guilds/{g}/history/{v}/rollback"), Some(json!({"expected_version": version.get_untracked()}))).await;
-                            load(); r }), version, msg, need) }>{busy_label(move || busy.get(), "Roll back")}</button>
+                        <button disabled=move || access.rank() < 3 title=move || if access.rank() < 3 { "Only Trusted Admins and owners can roll back" } else { "" } on:click=move |_| roll.set(Some(v))>"Roll back"</button>
                     </div>
                 }
             }

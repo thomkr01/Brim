@@ -23,6 +23,9 @@ pub fn ImportPanel(
     let guild = StoredValue::new(guild);
     // The file's settings, its modules (name, title) and the ones switched on.
     let file = RwSignal::new(Value::Null);
+    // The file's saved messages, and the export switch for them (the History page only).
+    let messages = RwSignal::new(Value::Null);
+    let with_messages = RwSignal::new(false);
     let mods = RwSignal::new(Vec::<(String, String)>::new());
     let chosen = RwSignal::new(Vec::<String>::new());
     // (the diff and the cleared ids) of the chosen modules; the memo keeps the last one for the fade-out.
@@ -35,7 +38,7 @@ pub fn ImportPanel(
     let ask = move |apply: bool| {
         let (g, cfg, secs, v) = (guild.get_value(), file.get_untracked(), chosen.get_untracked(), version.get_untracked());
         async move {
-            api("POST", &format!("/api/guilds/{g}/import"), Some(json!({"expected_version": v, "config": cfg, "apply": apply, "sections": secs}))).await
+            api("POST", &format!("/api/guilds/{g}/import"), Some(json!({"expected_version": v, "config": cfg, "apply": apply, "sections": secs, "messages": messages.get_untracked()}))).await
         }
     };
     // Nothing chosen is nothing to ask the server.
@@ -56,14 +59,25 @@ pub fn ImportPanel(
     };
     let export = move |_| {
         let (g, only) = (guild.get_value(), only.get_value());
+        let with = only.is_none() && with_messages.get_untracked();
         spawn_local(async move {
-            match api("GET", &format!("/api/guilds/{g}/config"), None).await {
-                Ok(v) => {
+            let got = async {
+                let v = api("GET", &format!("/api/guilds/{g}/config"), None).await?;
+                let m = if with { Some(api("GET", &format!("/api/guilds/{g}/embeds/export"), None).await?) } else { None };
+                Ok::<_, String>((v, m))
+            }
+            .await;
+            match got {
+                Ok((v, m)) => {
                     let (name, config) = match &only {
                         Some(s) => (format!("brim-{s}-{g}.json"), json!({ s: v["config"][s] })),
                         None => (format!("brim-settings-{g}.json"), v["config"].clone()),
                     };
-                    download(&name, &format!("data:application/json;charset=utf-8,{}", js_sys::encode_uri_component(&serde_json::to_string_pretty(&json!({"version": v["version"], "config": config})).unwrap_or_default())));
+                    let mut file = json!({"version": v["version"], "config": config});
+                    if let Some(m) = m {
+                        file["messages"] = m;
+                    }
+                    download(&name, &format!("data:application/json;charset=utf-8,{}", js_sys::encode_uri_component(&serde_json::to_string_pretty(&file).unwrap_or_default())));
                 }
                 Err(e) => msg.err(e),
             }
@@ -97,6 +111,14 @@ pub fn ImportPanel(
             }
             let mut m: Vec<(String, String)> = names.iter().map(|n| (n.clone(), crate::section_name(n).unwrap_or_else(|| crate::histdiff::section_title(&schema, n)))).collect();
             m.sort_by(|a, b| a.1.cmp(&b.1));
+            // Saved messages ride along in a file made with the export switch on.
+            let msgs = f["messages"].clone();
+            let has = only.get_value().is_none() && msgs.as_array().is_some_and(|a| !a.is_empty());
+            messages.set(if has { msgs } else { Value::Null });
+            if has {
+                names.push("messages".into());
+                m.push(("messages".into(), "Saved messages".into()));
+            }
             chosen.set(names);
             mods.set(m);
             file.set(Value::Object(cfg));
@@ -128,7 +150,10 @@ pub fn ImportPanel(
             done.run(());
             let cleared = csv(&v["cleared"]);
             let fixed = v["fixed"].as_array().map_or(0, Vec::len);
-            let mut text = if cleared.is_empty() { "Imported!".to_string() } else { format!("Imported! Set these again, their ids were cleared: {cleared}") };
+            let mut text = if cleared.is_empty() { "Imported!".to_string() } else { format!("Imported! Set these again, they had no value of yours to keep: {cleared}") };
+            if let Some(n) = v["messages"]["new"].as_u64().filter(|n| *n > 0) {
+                text.push_str(&format!(" {n} saved messages added."));
+            }
             if fixed > 0 {
                 text.push_str(&format!(" {fixed} values were not allowed and are set to their default."));
             }
@@ -143,6 +168,11 @@ pub fn ImportPanel(
             <button class="ghost" disabled=locked on:click=move |_| { if let Some(i) = picker.get() { i.click() } }>"Import settings"</button>
             <input type="file" accept=".json,application/json" hidden=true node_ref=picker on:change=read />
         </div>
+        {only.get_value().is_none().then(|| view! {
+            <div class="row tog"><label>"Export saved messages too"</label>
+                <input type="checkbox" class="sw" aria-label="Export saved messages too" prop:checked=move || with_messages.get() on:change=move |e| with_messages.set(event_target_checked(&e)) /></div>
+        })}
+        <p class="muted">{if only.get_value().is_none() { "A file holds the settings of every module, and saved messages when the switch is on. It leaves out buttons and menus, message rules, forms, panels, giveaway templates, feeds and reaction roles. An import keeps this server's own channels, roles and people." } else { "A file holds this page's settings only. An import keeps this server's own channels, roles and people." }}</p>
         <Fade when=Signal::derive(move || preview.get().is_some())>{move || shown.get().map(|p| {
             let r = NodeRef::new();
             focus_on_open(r);
@@ -150,7 +180,10 @@ pub fn ImportPanel(
             let cleared = csv(&p["cleared"]);
             let fixed = p["fixed"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect::<Vec<_>>()).unwrap_or_default();
             let lines = changes.iter().map(|c| format!("{}: {}", c["path"].as_str().unwrap_or(""), if c["new"].is_null() { "removed".into() } else { c["new"].to_string() })).collect::<Vec<_>>().join("\n");
-            let empty = changes.is_empty();
+            let said = &p["messages"];
+            let (new_msgs, same_msgs) = (said["new"].as_u64().unwrap_or(0), said["same"].as_u64().unwrap_or(0));
+            let skipped = csv(&said["skipped"]);
+            let empty = changes.is_empty() && new_msgs == 0;
             let none_chosen = chosen.with(Vec::is_empty);
             let list = only.get_value().is_none().then(|| view! {
                 <div class="row"><button class="ghost" on:click=move |_| all(true)>"All on"</button><button class="ghost" on:click=move |_| all(false)>"All off"</button></div>
@@ -165,8 +198,10 @@ pub fn ImportPanel(
                 <b>"Import settings"</b>
                 {list}
                 {if none_chosen { view! { <p class="muted">"Nothing is chosen."</p> }.into_any() } else if empty { view! { <p class="muted">"This file changes nothing on this server."</p> }.into_any() } else { view! { <p>{if changes.len() == 1 { "1 change:".to_string() } else { format!("{} changes:", changes.len()) }}</p><pre>{lines}</pre> }.into_any() }}
+                {(new_msgs > 0 || same_msgs > 0 || !skipped.is_empty()).then(|| view! { <p>{format!("Saved messages: {new_msgs} to add, {same_msgs} already here.")}</p> })}
+                {(!skipped.is_empty()).then(|| view! { <p class="info">{format!("These saved messages are left out: {skipped}")}</p> })}
                 {(!fixed.is_empty()).then(|| view! { <p class="info">"These values are not allowed, so they are set to their default:"</p>{fixed.into_iter().map(|l| view! { <p class="wrapline">{l}</p> }).collect_view()} })}
-                {(!cleared.is_empty()).then(|| view! { <p class="info">{format!("Ids from the other server are cleared; set these again after the import: {cleared}")}</p> })}
+                {(!cleared.is_empty()).then(|| view! { <p class="info">{format!("Ids from the other server are cleared where this server has no value to keep; set these after the import: {cleared}")}</p> })}
                 <div class="row"><button class="ghost" on:click=move |_| abort()>"Abort"</button><button disabled=move || empty || wait.get() on:click=apply>"Import"</button></div>
             </div></div> }
         })}</Fade>
