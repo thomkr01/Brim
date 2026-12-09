@@ -447,6 +447,10 @@ main > p:has(> .working:only-child) { display:grid; place-items:center; min-heig
 .note.chk > .acts { flex:none; margin-left:auto; display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:flex-end; }
 .note.chk ol.manual { margin:8px 0 0; padding-left:var(--space-20); font-size:var(--fs-caption); }
 .note.chk ol.manual li { margin:4px 0; }
+.note.chk ul.lines { list-style:none; margin:var(--space-8) 0 0; padding:0; font-size:var(--fs-caption); color:var(--muted); }
+.note.chk ul.lines li { display:flex; align-items:center; justify-content:space-between; gap:var(--space-8); padding:var(--space-4) 0; }
+.note.chk ul.lines li > button { flex:none; background:none; color:var(--fg); border-color:var(--line); }
+@media (max-width:600px) { .note.chk ul.lines li { flex-wrap:wrap; } }
 .fixall { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; margin:4px 0 12px; }
 .fixall button.go { transition:transform 180ms var(--spring), background-color var(--dur) var(--ease), opacity var(--dur) var(--ease); }
 .note.setup-first, .note.req-text { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; margin:4px 0 12px; border-color:color-mix(in srgb, var(--warn) 60%, var(--line)); background:color-mix(in srgb, var(--warn) 10%, var(--b3)); }

@@ -1,0 +1,512 @@
+//! The one Overview row model. The server tells the page, for each row with a Fix: the level it
+//! needs (`need`, the same rule the Fix route checks first), the confirm text (`does`), the text
+//! after it ran (`done`), its line in the Fix all list (`line`) and whether Fix all runs it (`all`).
+//! Fix all runs only security rows (owner decision 2026-12-09, question 8). A row that is the
+//! owner's own choice gets a Keep: a kept row counts as passed while it says the same thing.
+use crate::{access::Level, auth::Sess, ApiError, AppState};
+use axum::Json;
+use brim_antinuke::security::{
+    AUTOMOD_WHITELIST, BOT_HOIST, CATCH_CHANNEL, CATCH_FILES, EVERYONE_TO_MAIN, EXPRESSIONS,
+    GOLDEN_NAME, LOG_FALLBACK, MEMBER_ROLE, MOD_LOG, PRIVATE, QUARANTINE_CHANNELS, QUARANTINE_ROLE,
+    STAFF_HOIST, STANDARD_ACCESS, TICKET_LOG_PLACE,
+};
+use brim_core::push::access::STAFF_ACCESS;
+use serde_json::{json, Value};
+
+/// The [`brim_antinuke::security::Fix::setting`] of a Keep; `role_id` names the row, `shown` what
+/// it said.
+pub(crate) const KEEP: &str = "keep_row";
+/// Shows a kept row again; `role_id` names the row.
+pub(crate) const UNKEEP: &str = "unkeep_row";
+/// The row id of one kept line of the recommended setup: `security_profile:<section.path>`.
+pub(crate) const PROFILE_LINE: &str = "security_profile:";
+
+/// What Fix all may do with a row.
+#[derive(PartialEq, Clone, Copy, Debug)]
+enum Kind {
+    /// A security row: Fix all runs it.
+    Security,
+    /// Not security: its own Fix only.
+    Own,
+    /// The owner's own choice: its own Fix and a Keep.
+    Choice,
+}
+
+/// The rows that are the owner's own choice (question 8): how the member list looks, where the
+/// ticket log sits, the golden channel's name and files, the notifications default, the standard
+/// set, staff access and Automod Immunity. Notes are choices too.
+fn kind(setting: &str, id: &str) -> Kind {
+    use Kind::*;
+    if id.starts_with(brim_antinuke::security::NOTE) {
+        return Choice;
+    }
+    match setting {
+        STAFF_HOIST | BOT_HOIST | TICKET_LOG_PLACE | GOLDEN_NAME | CATCH_FILES
+        | STANDARD_ACCESS | STAFF_ACCESS | AUTOMOD_WHITELIST | "notifications" => Choice,
+        // Who loses access, roles or immunity is counted or listed first; the recommended setup
+        // changes many sections; the rest are not security.
+        EVERYONE_TO_MAIN | crate::security_setup::FIX | "enforce_permits" => Own,
+        crate::exempt_roles::FIX | crate::voice::FIX | crate::forms::CHANNEL_FIX => Own,
+        crate::staff_role::FIX | KEEP | UNKEEP | "keep_previous_staff" => Own,
+        s if s.starts_with("rr_") && !s.starts_with("rr_takeoff") => Own,
+        _ => Security,
+    }
+}
+
+/// The level a Fix needs: Trusted Admin (the Fix route's own bar), or the bar of the settings
+/// section it writes when that is higher. The Fix route asks the same before it runs.
+pub(crate) fn need(setting: Option<&str>, role_id: Option<&str>) -> Level {
+    let section = |s: &str| crate::access::write_bar(s).0.max(Level::Admin);
+    match setting.unwrap_or_default() {
+        "enforce_permits" => section("misc"),
+        crate::security_setup::BACKUPS_FIX => section("backups"),
+        // `security_setup::apply` checks the bar of each section it changes; the row sends that.
+        crate::staff_role::FIX => Level::Owner,
+        s if s.starts_with("enable_") => brim_antinuke::security::MODULES
+            .iter()
+            .find(|m| m.2 == s)
+            .map_or(Level::Admin, |m| section(m.1)),
+        // Keeping a line of the recommended setup needs the bar of its section.
+        KEEP | UNKEEP => match role_id.and_then(|r| r.strip_prefix(PROFILE_LINE)) {
+            Some(key) => section(key.split('.').next().unwrap_or_default()),
+            None => Level::Admin,
+        },
+        _ => Level::Admin,
+    }
+}
+
+/// The confirm text, the Fix all line and the done text of a Fix, in plain words. The done text
+/// says what is true now, or that Brim does it now when the Fix only queued the work.
+fn words(r: &Value) -> (String, String, String) {
+    let f = &r["fix"];
+    let (setting, id, title, detail) = (
+        f["setting"].as_str().unwrap_or_default(),
+        r["id"].as_str().unwrap_or_default(),
+        r["title"].as_str().unwrap_or_default(),
+        r["detail"].as_str().unwrap_or_default().to_string(),
+    );
+    let w = |line: &str, done: &str| (detail.clone(), line.to_string(), done.to_string());
+    match (setting, id) {
+        (QUARANTINE_ROLE, _) => w(
+            "Make the quarantine role and deny it in every channel",
+            "Brim made the quarantine role and denied it in every channel.",
+        ),
+        (MEMBER_ROLE, _) if f["label"] == "Use main roles" => w(
+            "Give members who verify your main roles",
+            "Members who verify get your main roles now.",
+        ),
+        (MEMBER_ROLE, _) => w(
+            "Make a Member role and use it as the main role",
+            "Lockdown and verification use the Member role now.",
+        ),
+        (EVERYONE_TO_MAIN, _) => w(
+            "Move @everyone's permissions to the main roles",
+            "The main roles hold @everyone's permissions now, and @everyone holds none.",
+        ),
+        (AUTOMOD_WHITELIST, _) => (
+            format!("{detail} The Fix gives each permit named here Automod Immunity, as Auto Setup does."),
+            "Give the staff permits Automod Immunity".into(),
+            "The staff permits have Automod Immunity now.".into(),
+        ),
+        (MOD_LOG, _) => w("Make a private #mod-logs channel", "Brim made the #mod-logs channel."),
+        (LOG_FALLBACK, _) => w("Make a private #brim-logs channel", "Brim made the #brim-logs channel."),
+        (QUARANTINE_CHANNELS, _) => w(
+            "Deny the quarantine role in every channel",
+            "Quarantined members cannot see the channels now.",
+        ),
+        (PRIVATE, i) if i.starts_with("log_channel_unlocked_") => w(
+            "Lock a log channel so only Brim can purge it",
+            "Only Brim can delete messages in the log channel now.",
+        ),
+        (PRIVATE, _) => w("Hide a public log channel from members", "The log channel is private now."),
+        (STAFF_HOIST, _) => w(
+            "Show each staff role as its own group in the member list",
+            "Staff roles show as their own groups now.",
+        ),
+        (BOT_HOIST, _) => w(
+            "Give Brim its own group in the member list",
+            "Brim shows as its own group now.",
+        ),
+        (TICKET_LOG_PLACE, _) => w(
+            "Move the ticket log into the Logs category",
+            "The ticket log is with the other logs now.",
+        ),
+        (CATCH_CHANNEL, _) => w(
+            "Make a new golden channel where Auto Setup puts it",
+            "Brim made the golden channel again.",
+        ),
+        (GOLDEN_NAME, _) => w(
+            "Rename the golden channel to #golden-channel",
+            "The golden channel is #golden-channel again.",
+        ),
+        (CATCH_FILES, _) => w(
+            "Allow files in the golden channel",
+            "Members can send files in the golden channel now.",
+        ),
+        (STANDARD_ACCESS, _) => w(
+            "Give the channels the standard permissions",
+            "The channels have the standard permissions now.",
+        ),
+        (STAFF_ACCESS, _) => w(
+            "Let every staff role into the Logs and Staff categories",
+            "Every staff role can use the Logs and Staff categories now.",
+        ),
+        (EXPRESSIONS, _) => w(
+            "Take emoji, sticker, sound and event permissions from members and Moderators",
+            "Members cannot make emojis, stickers, sounds or events now.",
+        ),
+        (crate::overview::LOG_READERS, _) => w(
+            "Hide a log channel from roles and members without a staff permit",
+            "Only staff with a permit can read the log channel now.",
+        ),
+        (crate::overview::BOT_IN, _) => w(
+            "Let Brim into the channels it uses",
+            "Brim can use those channels now.",
+        ),
+        (crate::lockdown::FIX, _) => {
+            let does = f["does"].as_str().unwrap_or(&detail).to_string();
+            (does, format!("Fix: {title}"), f["done"].as_str().unwrap_or("The lock check line is right now.").to_string())
+        }
+        (crate::staff_role::FIX, _) => w("Make the Staff role again", "Brim made the Staff role again."),
+        (crate::exempt_roles::FIX, _) => w(
+            "Make the role exemptions member exemptions",
+            "Brim moves the members to exemptions by user ID now. The result goes to the security log.",
+        ),
+        (crate::voice::FIX, _) => w(
+            "Take the deleted or full picks off the Voice list",
+            "The voice settings do not use them now. Pick new ones on the Voice page.",
+        ),
+        (crate::forms::CHANNEL_FIX, _) => w(
+            "Make the deleted form channels again",
+            "Brim makes the form channels again now. A form's card says when it is done.",
+        ),
+        ("enable_suspicion", _) => w(
+            "Turn on the suspicious account filter",
+            "The suspicious account filter is on now.",
+        ),
+        ("enforce_permits", _) => w(
+            "Turn on: remove dangerous roles from members without permits",
+            "Brim takes the dangerous roles from members without a permit now.",
+        ),
+        (crate::security_setup::BACKUPS_FIX, _) => w("Turn on backups", "Backups are on now."),
+        (crate::security_setup::FIX, _) => {
+            let m: Vec<String> = r["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|c| format!("- {}", c["text"].as_str().unwrap_or_default()))
+                .collect();
+            (
+                format!("{detail}\n{}", m.join("\n")),
+                "Use the recommended security setup".into(),
+                "Brim uses the recommended security setup now.".into(),
+            )
+        }
+        ("verification_level", _) => w(
+            "Set the server verification level to Medium",
+            "The server verification level is Medium now.",
+        ),
+        ("content_filter", _) => w(
+            "Scan media from all members",
+            "Discord scans media from all members now.",
+        ),
+        ("notifications", _) => w(
+            "Notify members only for mentions",
+            "Members get notified only for mentions now.",
+        ),
+        ("keep_previous_staff", _) => w("Keep it", "Brim keeps it."),
+        (s, _) if s.starts_with("rr_takeoff") => w(
+            "Take the unsafe role off the reaction role menus",
+            "The role is off the menus now. Members who hold it keep it.",
+        ),
+        (s, _) if s.starts_with("rr_repost") => w(
+            "Post the deleted reaction role post again",
+            "Brim posted the reaction role post again.",
+        ),
+        (s, _) if s.starts_with("rr_strip") => w(
+            "Take the left-over reaction role from its members",
+            "Brim takes the role from its members now. The result goes to the security log.",
+        ),
+        (s, _) if s.starts_with("rr_delmade") => w("Delete the role Brim made", "Brim deleted the role."),
+        (s, _) if s.starts_with("rr_keep") => w("Keep the role", "Brim leaves the role as it is."),
+        (s, _) if s.starts_with("enable_") => (
+            detail.clone(),
+            format!("Turn on {title} with its default settings"),
+            format!("{title} is on now."),
+        ),
+        (_, "roles_bulk") => w(
+            "Take dangerous permissions from every role and channel below Brim",
+            "No role or channel below Brim gives dangerous permissions now.",
+        ),
+        (_, "everyone_perms") => w(
+            "Take the dangerous permissions from @everyone",
+            "@everyone has no dangerous permissions now.",
+        ),
+        (_, "quarantine_perms") => w(
+            "Take the dangerous permissions from the quarantine role",
+            "The quarantine role has no dangerous permissions now.",
+        ),
+        (_, "quarantine_not_right_under" | "quarantine_above_bot") => w(
+            "Move the quarantine role right below Brim",
+            "The quarantine role is right below Brim's role now.",
+        ),
+        (_, i) if i.starts_with("role_") => w(
+            &format!("Take the dangerous permissions from a role: {title}"),
+            "The role has no dangerous permissions now.",
+        ),
+        (_, i) if i.starts_with("overwrite_") => w(
+            "Take the dangerous permissions from a channel overwrite",
+            "The channel gives no dangerous permissions now.",
+        ),
+        // A row that says it itself.
+        _ => (
+            f["does"].as_str().unwrap_or(&detail).to_string(),
+            format!("{}: {title}", f["label"].as_str().unwrap_or("Fix")),
+            f["done"].as_str().unwrap_or("Brim made the change.").to_string(),
+        ),
+    }
+}
+
+/// What a row says, as a short key: a Keep holds while it is the same.
+pub(crate) fn digest(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let h = Sha256::digest(text.as_bytes());
+    h[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The kept rows of a server: (row id, what it said).
+pub(crate) async fn kept(st: &AppState, guild: i64) -> Result<Vec<(String, String)>, ApiError> {
+    Ok(
+        sqlx::query_as("SELECT row_id, shown FROM overview_kept WHERE guild_id = $1")
+            .bind(guild)
+            .fetch_all(&st.db)
+            .await?,
+    )
+}
+
+/// Fills the model of every row: `need`, `does`, `line`, `done`, `all` on its Fix and Keep, a
+/// Keep on choice rows, and a kept row counts as passed.
+pub(crate) fn finish(rows: &mut [Value], kept: &[(String, String)]) {
+    for r in rows.iter_mut() {
+        if !r["fix"].is_object() {
+            continue;
+        }
+        let id = r["id"].as_str().unwrap_or_default().to_string();
+        let setting = r["fix"]["setting"].as_str().unwrap_or_default().to_string();
+        let k = kind(&setting, &id);
+        if k == Kind::Choice && r["severity"] != "ok" {
+            let shown = digest(r["detail"].as_str().unwrap_or_default());
+            if kept.iter().any(|(i, s)| *i == id && *s == shown) {
+                r["severity"] = json!("ok");
+                r["detail"] = json!(format!(
+                    "{} You chose to keep it as it is.",
+                    r["detail"].as_str().unwrap_or_default()
+                ));
+                r["fix"] = Value::Null;
+                r["keep"] = unkeep(&id);
+            } else if !r["keep"].is_object() {
+                r["keep"] =
+                    json!({"label": "Keep", "setting": KEEP, "role_id": id, "shown": shown});
+            }
+        }
+        for key in ["fix", "keep"] {
+            if !r[key].is_object() {
+                continue;
+            }
+            let mut one = r.clone();
+            one["fix"] = r[key].clone();
+            let s = one["fix"]["setting"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let (does, line, done) = match s.as_str() {
+                KEEP => (
+                    "Brim leaves it as it is and counts this check as passed. It shows again when it changes."
+                        .to_string(),
+                    String::new(),
+                    "Brim leaves it as it is.".to_string(),
+                ),
+                UNKEEP => (
+                    "This check shows again as a problem.".to_string(),
+                    String::new(),
+                    "The check shows again.".to_string(),
+                ),
+                _ => words(&one),
+            };
+            let f = &mut r[key];
+            // A row that knows a higher bar itself (the recommended setup) keeps it.
+            let floor = f["need"].as_u64().unwrap_or(0) as u8;
+            f["need"] = json!(rank(need(Some(&s), f["role_id"].as_str())).max(floor));
+            f["does"] = json!(does);
+            f["done"] = json!(done);
+            f["line"] = json!(line);
+            // Who loses access is counted when the button is pressed (`ops::lose`): `{n}` is the count.
+            let lose = match s.as_str() {
+                EVERYONE_TO_MAIN => Some("every channel @everyone opened"),
+                STANDARD_ACCESS => Some("these channels"),
+                _ => None,
+            };
+            if let Some(what) = lose {
+                f["lose"] = json!(format!(
+                    "{{n}} members hold no main role and lose access to {what}."
+                ));
+                f["lose_unknown"] = json!(format!("Brim could not count the members who hold no main role. They lose access to {what}."));
+            }
+            // A lock check line set on purpose maybe (another role or one member): its own Fix.
+            f["all"] = json!(key == "fix" && kind(&s, &id) == Kind::Security && f["own"] != true);
+        }
+    }
+    // Strip all covers each role and overwrite strip.
+    let bulk = rows
+        .iter()
+        .any(|x| x["id"] == "roles_bulk" && x["fix"].is_object());
+    if bulk {
+        for r in rows.iter_mut() {
+            let id = r["id"].as_str().unwrap_or_default();
+            if (id.starts_with("role_") || id.starts_with("overwrite_")) && r["fix"].is_object() {
+                r["fix"]["all"] = json!(false);
+            }
+        }
+    }
+    for r in rows.iter_mut() {
+        if r["severity"] == "ok" && r["fix"].is_object() {
+            r["fix"]["all"] = json!(false);
+        }
+    }
+}
+
+fn unkeep(id: &str) -> Value {
+    json!({"label": "Show again", "setting": UNKEEP, "role_id": id})
+}
+
+/// The page's rank of a level: 3 Trusted Admin, 4 the owner or an Extra Owner.
+fn rank(l: Level) -> u8 {
+    match l {
+        Level::Owner => 4,
+        Level::Admin => 3,
+        Level::Editor => 2,
+        Level::Viewer => 1,
+        Level::None => 0,
+    }
+}
+
+/// Whether a row id may be kept: a choice row, or a line of the recommended setup.
+fn may_keep(id: &str) -> bool {
+    if let Some(key) = id.strip_prefix(PROFILE_LINE) {
+        return crate::security_setup::wanted().contains_key(key);
+    }
+    id.starts_with(brim_antinuke::security::NOTE)
+        || matches!(
+            id,
+            "staff_hoist"
+                | "bot_hoist"
+                | "ticket_log_place"
+                | "catch_files"
+                | "channel_access"
+                | "staff_access"
+                | "whitelist"
+                | "notifications"
+        )
+}
+
+/// The Keep and Show again of a row: stored per server, with what the row said.
+pub(crate) async fn keep(
+    st: &AppState,
+    s: &Sess,
+    guild: i64,
+    config: &Value,
+    setting: &str,
+    id: Option<&str>,
+    shown: Option<&str>,
+) -> crate::api::Res {
+    let id = id.filter(|i| may_keep(i)).ok_or_else(|| {
+        ApiError::BadRequest("This check cannot be kept. Reload the page.".into())
+    })?;
+    if setting == KEEP {
+        let shown = shown
+            .filter(|x| x.len() <= 64)
+            .ok_or_else(|| ApiError::BadRequest("Reload the page and try again.".into()))?;
+        sqlx::query(
+            "INSERT INTO overview_kept (guild_id, row_id, shown) VALUES ($1, $2, $3)
+             ON CONFLICT (guild_id, row_id) DO UPDATE SET shown = excluded.shown, at = now()",
+        )
+        .bind(guild)
+        .bind(id)
+        .bind(shown)
+        .execute(&st.db)
+        .await?;
+    } else {
+        sqlx::query("DELETE FROM overview_kept WHERE guild_id = $1 AND row_id = $2")
+            .bind(guild)
+            .bind(id)
+            .execute(&st.db)
+            .await?;
+    }
+    let what = if setting == KEEP {
+        "kept"
+    } else {
+        "showed again"
+    };
+    crate::api::log_by(
+        st,
+        s,
+        guild,
+        config,
+        None,
+        &format!("{what} the Overview check {id}"),
+    )
+    .await;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fix_all_runs_only_security_rows_and_choices_get_a_keep() {
+        let mut rows = vec![
+            json!({"id": "staff_hoist", "severity": "warn", "title": "t", "detail": "d", "fix": {"label": "Fix", "setting": STAFF_HOIST}}),
+            json!({"id": "quarantine_unset", "severity": "bad", "title": "t", "detail": "d", "fix": {"label": "Create role", "setting": QUARANTINE_ROLE}}),
+            json!({"id": "backups_off", "severity": "warn", "title": "t", "detail": "d", "fix": {"label": "Turn on backups", "setting": "backups_on"}}),
+            json!({"id": "voice_create_gone", "severity": "warn", "title": "t", "detail": "d", "fix": {"label": "Fix", "setting": "voice_picks"}}),
+        ];
+        finish(&mut rows, &[]);
+        assert_eq!(rows[0]["fix"]["all"], false);
+        assert_eq!(rows[0]["keep"]["setting"], KEEP);
+        assert_eq!(rows[1]["fix"]["all"], true);
+        assert_eq!(rows[1]["fix"]["need"], 3);
+        assert!(rows[1]["keep"].is_null());
+        // Backups need the owner: the page leaves them out of a Trusted Admin's Fix all.
+        assert_eq!(rows[2]["fix"]["need"], 4);
+        assert_eq!(rows[3]["fix"]["all"], false);
+        for r in &rows {
+            assert!(!r["fix"]["done"]
+                .as_str()
+                .unwrap()
+                .contains("has been fixed"));
+            assert!(!r["fix"]["line"].as_str().unwrap().is_empty());
+        }
+        // Kept with the same text: passed, with Show again. Another text: a problem again.
+        let shown = digest("d");
+        let mut again = vec![rows[0].clone()];
+        again[0]["keep"] = Value::Null;
+        let mut changed = again.clone();
+        finish(&mut again, &[("staff_hoist".into(), shown.clone())]);
+        assert_eq!(again[0]["severity"], "ok");
+        assert_eq!(again[0]["keep"]["setting"], UNKEEP);
+        changed[0]["detail"] = json!("other");
+        finish(&mut changed, &[("staff_hoist".into(), shown)]);
+        assert_eq!(changed[0]["severity"], "warn");
+    }
+
+    #[test]
+    fn only_choice_rows_and_profile_lines_can_be_kept() {
+        assert!(may_keep("staff_hoist"));
+        assert!(may_keep("note_golden_name"));
+        assert!(may_keep("security_profile:automod.auto_lockdown.enabled"));
+        assert!(!may_keep("security_profile:nothing.here"));
+        assert!(!may_keep("quarantine_unset"));
+        assert!(!may_keep("log_readers_5"));
+    }
+}

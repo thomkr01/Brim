@@ -523,155 +523,11 @@ fn refused(v: &Value) -> Option<String> {
     (!why.is_empty()).then(|| why.join("; "))
 }
 
-/// What a fix does, in plain words, for Fix all's confirm.
-fn action(r: &Value) -> String {
-    let (f, title) = (&r["fix"], s(&r["title"]));
-    match (f["setting"].as_str(), r["id"].as_str()) {
-        (Some("quarantine_role"), _) => {
-            "Create the Quarantine role and deny it in every channel".into()
-        }
-        (Some("member_role"), _) if f["label"] == "Use main roles" => {
-            "Give members who verify your main roles".into()
-        }
-        (Some("member_role"), _) => "Create a Member role and make it the main role".into(),
-        (Some("lockdown_check"), _) => format!("Fix: {title}"),
-        (Some("staff_access"), _) => {
-            "Let every staff role into the Logs and Staff categories".into()
-        }
-        (Some("catch_channel"), _) => "Make a new golden channel where Auto Setup puts it".into(),
-        (Some("catch_files"), _) => "Allow files in the golden channel".into(),
-        (Some("golden_name"), _) => "Rename the golden channel to #golden-channel".into(),
-        (Some("ticket_log_place"), _) => "Move the ticket log into the Logs category".into(),
-        (Some("bot_hoist"), _) => {
-            "Give Brim its own role, so it is its own group in the member list".into()
-        }
-        (Some("staff_hoist"), _) => {
-            "Show each staff role as its own group in the member list".into()
-        }
-        (Some("mod_log_channel"), _) => "Create a private #mod-logs channel".into(),
-        (Some("fallback_log_channel"), _) => "Create a private #brim-logs channel".into(),
-        (Some("enforce_permits"), _) => {
-            "Turn on: remove dangerous roles from members without permits".into()
-        }
-        (Some("backups_on"), _) => "Turn on backups".into(),
-        (Some(x), _) if x.starts_with("rr_takeoff") => {
-            "Take the unsafe role off the reaction role menus".into()
-        }
-        (Some(x), _) if x.starts_with("rr_repost") => "Post the deleted reaction role post again".into(),
-        (Some(x), _) if x.starts_with("enable_") => {
-            format!("Turn on {title} with its default settings")
-        }
-        (Some("quarantine_channels"), _) => "Deny the quarantine role in every channel".into(),
-        (Some("private_channel"), _) => "Hide a public log channel from members".into(),
-        (Some("log_readers"), _) => {
-            "Hide a log channel from roles and members without a staff permit".into()
-        }
-        (Some("bot_in"), _) => "Let Brim into the channels it uses".into(),
-        (Some("expression_perms"), _) => {
-            "Strip emoji, sticker, sound and event permissions from members and Moderators".into()
-        }
-        (Some(_), _) => format!("Change the server setting: {title}"),
-        (None, Some("roles_bulk")) => {
-            "Strip dangerous permissions from every role and channel below the bot".into()
-        }
-        (None, Some("everyone_perms")) => "Strip permissions from @everyone".into(),
-        (None, Some("quarantine_not_right_under")) => {
-            "Move the quarantine role right below the bot".into()
-        }
-        _ => format!("{}: {}", s(&f["label"]), s(&r["detail"])),
-    }
-}
-
-/// A single fix's confirm text: the problem, plus who loses access or which values change.
-fn confirm_text(r: &Value, detail: &str) -> String {
-    match r["fix"]["setting"].as_str() {
-        Some("everyone_to_main") => match r["members_lose"].as_u64() {
-            Some(n) => {
-                let at = if r["members_lose_more"] == true { "At least " } else { "" };
-                format!("{detail} {at}{n} members hold no main role and lose access to every channel @everyone opened.")
-            }
-            None => format!("{detail} Brim could not count the members who hold no main role. They lose access to every channel @everyone opened."),
-        },
-        Some("standard_access") => match r["members_lose"].as_u64() {
-            Some(0) => detail.to_string(),
-            Some(n) => {
-                let at = if r["members_lose_more"] == true { "At least " } else { "" };
-                format!("{detail} {at}{n} members hold no main role and lose access to these channels.")
-            }
-            None => format!("{detail} Brim could not count the members who hold no main role. They lose access to these channels."),
-        },
-        Some("automod_whitelist") => {
-            format!("{detail} Fix gives each permit named here the Automod Immunity flag, as Auto Setup does.")
-        }
-        Some("security_profile") => {
-            let m: Vec<String> = r["changes"].as_array().into_iter().flatten().map(|c| format!("- {}", s(c))).collect();
-            format!("{detail}\n{}", m.join("\n"))
-        }
-        // A fix that says what it changes (the lock check rows): that names who, where and
-        // which permission, so the row's text is not said twice.
-        _ => match r["fix"]["does"].as_str().filter(|d| !d.is_empty()) {
-            Some(d) => d.to_string(),
-            None => detail.to_string(),
-        },
-    }
-}
-
-/// The notice after a row's Fix: what is true now. A row that says it itself (`fix.done`) wins;
-/// else the words for its kind; else its title, for a title that names a fixed thing.
-fn done_text(r: &Value, title: &str) -> String {
-    if let Some(d) = r["fix"]["done"].as_str().filter(|d| !d.is_empty()) {
-        return format!("Done. {d}");
-    }
-    let id = s(&r["id"]);
-    let id = id.strip_prefix("note_").unwrap_or(&id);
-    let now = match id {
-        "quarantine_unset" | "quarantine_missing" => "Brim made the quarantine role.".into(),
-        "quarantine_above_bot" | "quarantine_not_right_under" => {
-            "The quarantine role is right below Brim's role now.".into()
-        }
-        "quarantine_perms" => "The quarantine role has no dangerous permissions now.".into(),
-        "quarantine_channels" => "Quarantined members cannot see the channels now.".into(),
-        "everyone_perms" => "@everyone has no dangerous permissions now.".into(),
-        "expression_perms" => {
-            "Members cannot create emojis, stickers, sounds or events now.".into()
-        }
-        "mod_log" => "Brim made the mod log channel.".into(),
-        "whitelist" => "The staff permits have Automod Immunity now.".into(),
-        "main_roles" => "Lockdown and verification know your member roles now.".into(),
-        "roles_bulk" => "No role or channel gives dangerous permissions now.".into(),
-        "log_fallback" => "Brim made the fallback log channel.".into(),
-        "staff_hoist" => "Staff roles are shown separately now.".into(),
-        "bot_hoist" => "Brim is shown separately now.".into(),
-        "ticket_log_place" => "The ticket log is with the other logs now.".into(),
-        "catch_gone" => "Brim made the golden channel again.".into(),
-        "golden_name" => "The golden channel has its name again.".into(),
-        "catch_files" => "Members can send files in the golden channel now.".into(),
-        "staff_mentions" => "Staff cannot mention @everyone now.".into(),
-        "channel_access" => "The channels have the standard permissions now.".into(),
-        "form_channel_gone" => "Brim made the form's channel again.".into(),
-        "voice_create_gone" | "voice_category_full" => {
-            "The voice settings do not use it now.".into()
-        }
-        "staff_role_gone" => "Brim made the Staff role again.".into(),
-        "exempt_roles" => "The members are exempt by user ID now.".into(),
-        "suspicion_off" => "The suspicious account filter is on now.".into(),
-        "enforce_permits_off" => "Brim removes dangerous roles kept without a permit now.".into(),
-        "owner_handover" => "Brim keeps nothing more from the old owner.".into(),
-        "backups_off" => "Backups are on now.".into(),
-        "security_profile" => "Brim uses the recommended security setup now.".into(),
-        i if i.starts_with("module_") => format!("{title} is on now."),
-        i if i.starts_with("role_") => "The role has no dangerous permissions now.".into(),
-        i if i.starts_with("overwrite_") => {
-            "The channel gives no dangerous permissions now.".into()
-        }
-        i if i.starts_with("log_channel_public_") => "The log channel is private now.".into(),
-        i if i.starts_with("log_channel_unlocked_") => {
-            "Members cannot purge the log channel now.".into()
-        }
-        i if i.starts_with("owner_handover:") => "Brim keeps it.".into(),
-        _ => format!("{title} has been fixed."),
-    };
-    format!("Done. {now}")
+/// A Fix's own words come from the server (`rowmodel.rs`): its confirm (`does`), its line in Fix
+/// all (`line`), what is true after it (`done`), the level it needs (`need`) and whether Fix all
+/// runs it (`all`).
+fn said(f: &Value, k: &str) -> String {
+    s(&f[k])
 }
 
 #[component]
@@ -679,9 +535,9 @@ pub fn Score(guild: String) -> impl IntoView {
     let raw = RwSignal::new(Vec::<Value>::new());
     // The first score has come: until then the ring shows the loading mark, never an empty 0%.
     let loaded = RwSignal::new(false);
-    // The score came from Brim's last read, because Discord held a new one back: ask once more.
+    // The score came from Brim's last read, because Discord held a new one back: ask again.
     let stale = RwSignal::new(false);
-    let asked_again = StoredValue::new(false);
+    let asked_again = StoredValue::new(0u8);
     let (msg, need) = (Msg::default(), step_up());
     let guilds = expect_context::<ReadSignal<Vec<Value>>>();
     let access = expect_context::<Access>();
@@ -705,14 +561,12 @@ pub fn Score(guild: String) -> impl IntoView {
         raw.get()
             .into_iter()
             .map(|mut r| {
-                if s(&r["id"]).starts_with("lockdown_") {
-                    for k in ["title", "detail"] {
-                        r[k] = json!(crate::lockdown::named(&s(&r[k]), &d));
-                    }
-                    for k in ["does", "done"] {
-                        if r["fix"][k].is_string() {
-                            r["fix"][k] = json!(crate::lockdown::named(&s(&r["fix"][k]), &d));
-                        }
+                for k in ["title", "detail"] {
+                    r[k] = json!(crate::lockdown::named(&s(&r[k]), &d));
+                }
+                for k in ["does", "done", "line"] {
+                    if r["fix"][k].is_string() {
+                        r["fix"][k] = json!(crate::lockdown::named(&s(&r["fix"][k]), &d));
                     }
                 }
                 r
@@ -730,8 +584,18 @@ pub fn Score(guild: String) -> impl IntoView {
             Ok(v) => {
                 setup_done.set(v["setup_done"] != false);
                 let list = v["rows"].as_array().cloned().unwrap_or_default();
-                // Members a lock check row names, by the member lookup the pickers use (25 a call).
+                // The rows show at once; the members they name get their names after.
                 let ids = crate::lockdown::members_in(&json!(list));
+                raw.set(list);
+                loaded.set(true);
+                // From Brim's last read: asked again, a few times, until Discord answers.
+                if v["fresh"] == false && asked_again.get_value() < 6 {
+                    asked_again.update_value(|n| *n += 1);
+                    stale.set(true);
+                } else if v["fresh"] != false {
+                    asked_again.set_value(0);
+                }
+                // Members a row names, by the member lookup the pickers use (25 a call).
                 let mut found = vec![];
                 for ids in ids.chunks(25) {
                     let url = format!("/api/guilds/{g}/members?ids={}", ids.join(","));
@@ -739,12 +603,8 @@ pub fn Score(guild: String) -> impl IntoView {
                         found.extend(m.as_array().cloned().unwrap_or_default());
                     }
                 }
-                dc.update(|d| d["found"] = json!(found));
-                raw.set(list);
-                loaded.set(true);
-                if v["fresh"] == false && !asked_again.get_value() {
-                    asked_again.set_value(true);
-                    stale.set(true);
+                if !dc.is_disposed() && !found.is_empty() {
+                    dc.update(|d| d["found"] = json!(found));
                 }
             }
             Err(e) => msg.err(e),
@@ -773,41 +633,14 @@ pub fn Score(guild: String) -> impl IntoView {
     let danger = |label: &str| {
         label.starts_with("Strip") || label.starts_with("Remove") || label == "Move to main roles"
     };
-    // What Fix all runs: every fix that needs no choice. Keep and Dismiss are the owner's choice,
-    // as is Move to main roles (who loses access); Strip all covers each role and overwrite
-    // strip. The quarantine and Member roles go first, as other fixes build on them.
+    // What Fix all runs: the security rows the server marks (`all`) that this user's level may
+    // run. The quarantine and Member roles go first, as other fixes build on them.
     let todo = move || {
-        let r = rows.get();
-        let bulk = r
-            .iter()
-            .any(|x| x["id"] == "roles_bulk" && x["fix"].is_object());
-        let mut v: Vec<Value> = r
+        let rank = access.rank() as u64;
+        let mut v: Vec<Value> = rows
+            .get()
             .into_iter()
-            .filter(|x| x["severity"] != "ok" && x["fix"].is_object())
-            .filter(|x| {
-                // Remove dangerous roles takes roles from members: its own confirm lists them.
-                // Move to members gives Automod Immunity: who gets it is the owner's choice.
-                // The recommended setup changes many sections at once: the owner presses it on purpose.
-                ![
-                    "everyone_to_main",
-                    "enforce_permits",
-                    "exempt_roles",
-                    "security_profile",
-                ]
-                .contains(&x["fix"]["setting"].as_str().unwrap_or_default())
-            })
-            // A lock check line set on purpose maybe (another role or one member): its own Fix only.
-            .filter(|x| x["fix"]["own"] != true)
-            // Taking a role from its members, or deleting it, is the owner's choice: not in Fix all.
-            .filter(|x| {
-                let f = x["fix"]["setting"].as_str().unwrap_or_default();
-                !f.starts_with("rr_strip") && !f.starts_with("rr_delmade") && !f.starts_with("rr_keep")
-            })
-            .filter(|x| {
-                let id = s(&x["id"]);
-                !id.starts_with("owner_handover")
-                    && !(bulk && (id.starts_with("role_") || id.starts_with("overwrite_")))
-            })
+            .filter(|x| x["fix"]["all"] == true && x["fix"]["need"].as_u64().unwrap_or(3) <= rank)
             .collect();
         v.sort_by_key(|x| match x["id"].as_str() {
             Some("quarantine_unset" | "quarantine_missing") => 0,
@@ -819,7 +652,10 @@ pub fn Score(guild: String) -> impl IntoView {
     let (g, reload) = (guild.clone(), load.clone());
     let fix_all = move |_| {
         let (g, load, list) = (g.clone(), reload.clone(), untrack(todo));
-        let steps: Vec<String> = list.iter().map(|r| format!("- {}", action(r))).collect();
+        let steps: Vec<String> = list
+            .iter()
+            .map(|r| format!("- {}", said(&r["fix"], "line")))
+            .collect();
         let a = Ask::new(format!("Fix all ({})?", list.len()))
             .text(format!(
                 "Brim does this, one after another:\n{}",
@@ -959,21 +795,26 @@ pub fn Score(guild: String) -> impl IntoView {
         };
         let (id, title, detail) = (s(&r["id"]), s(&r["title"]), s(&r["detail"]));
         // A row can offer a second choice (`keep`): the same button, sent to the same Fix route.
-        let button = |r: &Value| r["fix"]["label"].as_str().map(|l| {
+        let button = |r: &Value| {
+            r["fix"]["label"].as_str().map(|l| {
             let load = load.clone();
-            let (body, g, r2) = (r["fix"].clone(), g.clone(), r.clone());
-            let (l, id, title, detail) = (l.to_string(), id.clone(), title.clone(), detail.clone());
+            let (body, g) = (r["fix"].clone(), g.clone());
+            let (l, id, title) = (l.to_string(), id.clone(), title.clone());
             let label = l.clone();
-            let me = id.clone();
-            // The fix route needs a Trusted Admin, like Roll back on History; Miscellaneous (Remove
-            // dangerous roles) needs the owner or an Extra Owner.
-            let (bar, why) = if matches!(body["setting"].as_str(), Some("enforce_permits" | "security_profile" | "backups_on")) { (4, "Needs the owner or an Extra Owner") } else { (3, "Needs a Trusted Admin or the owner") };
+            // A Keep of one line of a row waits on its own.
+            let me = if body["setting"] == "keep_row" { s(&body["role_id"]) } else { id.clone() };
+            let id = me.clone();
+            // The level the server says this Fix needs; the route checks the same.
+            let bar = body["need"].as_u64().unwrap_or(3) as u8;
+            let why = if bar >= 4 { "Needs the owner or an Extra Owner" } else { "Needs a Trusted Admin or the owner" };
             view! { <button disabled=move || access.rank() < bar || busy.get().is_some() title=move || (access.rank() < bar).then_some(why) on:click=move |_| {
                 let (g, body, load, l, id, title) = (g.clone(), body.clone(), load.clone(), l.clone(), id.clone(), title.clone());
                 let enforce = (body["setting"] == "enforce_permits").then(|| (g.clone(), id.clone()));
-                let a = Ask::new(format!("{l}?")).text(confirm_text(&r2, &detail)).yes(l.clone());
-                let a = if danger(&l) { a.danger() } else { a };
-                let done = done_text(&r2, &title);
+                let done = format!("Done. {}", said(&body, "done"));
+                let does = said(&body, "does");
+                let lose = body["lose"].as_str().map(|t| (t.to_string(), said(&body, "lose_unknown")));
+                let danger = danger(&l);
+                let (gl, me2) = (g.clone(), id.clone());
                 let go = move || {
                     // Resumed after a 2FA code with this row's own fix, also if the row was drawn again meanwhile.
                     let make = move || {
@@ -985,28 +826,76 @@ pub fn Score(guild: String) -> impl IntoView {
                             r
                         }
                     };
-                    run_resumable(make, msg, need, move |v| { match refused(&v) { None if v["queued"] == true => msg.done("Brim is moving the members now. The result goes to the security log.".to_string()), None => msg.done(done.clone()), Some(why) => msg.err(format!("{title} was only partly fixed: {why}.")) } load() })
+                    run_resumable(make, msg, need, move |v| { match refused(&v) { None => msg.done(done.clone()), Some(why) => msg.err(format!("{title} was only partly fixed: {why}.")) } load() })
                 };
-                // Its confirm lists who loses which roles, read live when clicked.
                 if let Some((g, me)) = enforce {
+                    // Its confirm lists who loses which roles, read live when clicked.
                     crate::form::ask_enforce(g, "Turn on", move |b| { busy.try_set(b.then(|| me.clone())); }, go)
                 } else {
-                    ask(a, move |_| go())
+                    let confirm = move |text: String| {
+                        let a = Ask::new(format!("{l}?")).text(text).yes(l.clone());
+                        ask(if danger { a.danger() } else { a }, move |_| go())
+                    };
+                    match lose {
+                        // Who loses access is counted when pressed, so the Overview loads at once.
+                        Some((lose, unknown)) => {
+                            busy.set(Some(me2));
+                            spawn_local(async move {
+                                let n = api("GET", &format!("/api/guilds/{gl}/score/lose"), None).await.ok();
+                                busy.try_set(None);
+                                let text = match n.as_ref().and_then(|v| v["count"].as_u64().map(|c| (c, v["more"] == true))) {
+                                    Some((0, false)) => does,
+                                    Some((c, more)) => format!("{does} {}{}", if more { "At least " } else { "" }, lose.replace("{n}", &c.to_string())),
+                                    None => format!("{does} {unknown}"),
+                                };
+                                confirm(text)
+                            });
+                        }
+                        None => confirm(does),
+                    }
                 } }>{move || if busy.get().as_deref() == Some(me.as_str()) { view! { <Working /> }.into_any() } else { label.clone().into_any() }}</button> }
-        });
+        })
+        };
         let fix = button(&r);
-        let keep = r["keep"].is_object().then(|| { let mut k = r.clone(); k["fix"] = r["keep"].clone(); k }).and_then(|k| button(&k));
+        // The recommended setup lists each setting that differs, each with its own Keep.
+        let lines = r["changes"].as_array().filter(|c| !c.is_empty()).map(|c| {
+            let items = c
+                .iter()
+                .map(|c| {
+                    let keep = button(&json!({"fix": c["keep"]}));
+                    view! { <li><span>{s(&c["text"])}</span>{keep}</li> }
+                })
+                .collect_view();
+            view! { <ul class="lines">{items}</ul> }
+        });
+        let keep = r["keep"]
+            .is_object()
+            .then(|| {
+                let mut k = r.clone();
+                k["fix"] = r["keep"].clone();
+                k
+            })
+            .and_then(|k| button(&k));
         let steps: Vec<String> = r["steps"].as_array().into_iter().flatten().map(s).collect();
         let steps_empty = steps.is_empty();
         // Rows fixed on another dashboard page get one button to it; the rest are done in Discord.
         // Update is for the bot owner only, so that row gets no link (steps only).
         let to = |key: &str, label: &str| Some(Some((format!("#/{g}/{key}"), label.to_string())));
         let page = match id.as_str() {
-            _ if r["page"].is_string() => to(&s(&r["page"]), r["page_label"].as_str().unwrap_or("Open page")),
+            _ if r["page"].is_string() => to(
+                &s(&r["page"]),
+                r["page_label"].as_str().unwrap_or("Open page"),
+            ),
             "whitelist" => to("permits", "Open Permits"),
             "channel_setup_draft" => to("channel_setup", "Open Channel Setup"),
-            i if i.starts_with("message_webhook_gone_") => to(&format!("embeds/{}", &i["message_webhook_gone_".len()..]), "Open message"),
-            i if i.starts_with("message_dead_button_") => to(&format!("embeds/{}", &i["message_dead_button_".len()..]), "Open message"),
+            i if i.starts_with("message_webhook_gone_") => to(
+                &format!("embeds/{}", &i["message_webhook_gone_".len()..]),
+                "Open message",
+            ),
+            i if i.starts_with("message_dead_button_") => to(
+                &format!("embeds/{}", &i["message_dead_button_".len()..]),
+                "Open message",
+            ),
             i if i.starts_with("feed_broken_") => to("feeds", "Open Webhooks"),
             "sections_unread" => Some(None),
             i if i.starts_with("automod_paused") => to("discord_automod", "Open Discord AutoMod"),
@@ -1016,7 +905,12 @@ pub fn Score(guild: String) -> impl IntoView {
         let (one, manual) = match steps.len() {
             0 => (None, None),
             1 => (steps.first().cloned(), None),
-            _ => (None, Some(view! { <ol class="manual muted">{steps.into_iter().map(|t| view! { <li>{t}</li> }).collect_view()}</ol> })),
+            _ => (
+                None,
+                Some(
+                    view! { <ol class="manual muted">{steps.into_iter().map(|t| view! { <li>{t}</li> }).collect_view()}</ol> },
+                ),
+            ),
         };
         let detail = match one {
             Some(t) => format!("{detail} {t}"),
@@ -1033,7 +927,7 @@ pub fn Score(guild: String) -> impl IntoView {
             "warn" => "warning",
             _ => "error",
         };
-        view! { <div class="row note chk" class:bad={class == "err"}><div><b class=class>{crate::icons::icon(icon)}" "{title}</b>" "<span class="muted">{detail}</span>{manual}</div>{(chip.is_some() || fix.is_some() || keep.is_some()).then(|| view! { <span class="acts">{chip}{fix}{keep}</span> })}</div> }
+        view! { <div class="row note chk" class:bad={class == "err"}><div><b class=class>{crate::icons::icon(icon)}" "{title}</b>" "<span class="muted">{detail}</span>{manual}{lines}</div>{(chip.is_some() || fix.is_some() || keep.is_some()).then(|| view! { <span class="acts">{chip}{fix}{keep}</span> })}</div> }
     };
     let (id, g2, g3) = (guild.clone(), guild.clone(), guild.clone());
     let shown = crate::common::eased(problems, |r: &Value| s(&r["id"]));

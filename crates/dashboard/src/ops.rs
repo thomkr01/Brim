@@ -38,6 +38,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/guilds/{guild}/score", get(score))
         .route("/api/guilds/{guild}/score/fix", post(fix))
+        .route("/api/guilds/{guild}/score/lose", get(lose))
         .route(
             "/api/guilds/{guild}/enforce-permits",
             get(enforce_permits_preview),
@@ -429,37 +430,39 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
         brim_core::push::live::no_backup_now(&st.db, guild).await?,
         &crate::lockdown::temp_voice(&st, guild).await?,
     );
-    let mut more = crate::overview::rows(&st, guild, &config, &l).await?;
-    // Viewers do not see who: a member named by id is "a member" for them (owner decision 2026-11-17).
-    if level < Level::Editor {
-        crate::overview::hide_members(&mut more);
-    }
+    let more = crate::overview::rows(&st, guild, &config, &l).await?;
+    let kept = crate::rowmodel::kept(&st, guild).await?;
     if let Some(r) = rows.as_array_mut() {
         r.extend(rr);
         r.extend(lock);
         r.extend(more);
-        r.extend(crate::security_setup::rows(&config));
+        r.extend(crate::security_setup::rows(&config, &kept));
         // One row for missing permissions: the red one carries the steps.
         if r.iter().any(|x| x["id"] == "bot_missing_perms") {
             r.retain(|x| x["id"] != "bot_admin_only");
         }
-    }
-    // Move to main roles and the standard set ask first how many members they lock out.
-    // Read once for both rows: the member list is up to 20 pages.
-    let mut lose = None;
-    for r in rows.as_array_mut().into_iter().flatten().filter(|r| {
-        r["fix"]["setting"] == EVERYONE_TO_MAIN || r["fix"]["setting"] == STANDARD_ACCESS
-    }) {
-        if lose.is_none() {
-            lose = Some(members_without(&st, guild, &l.setup.main_roles).await);
-        }
-        if let Some(Ok((n, more))) = &lose {
-            r["members_lose"] = json!(n);
-            r["members_lose_more"] = json!(more);
+        crate::rowmodel::finish(r, &kept);
+        // Viewers do not see who: a member named by id is "a member" for them (owner decision 2026-11-17).
+        if level < Level::Editor {
+            crate::overview::hide_members(r);
         }
     }
     Ok(Json(
         json!({"rows": rows, "setup_done": setup_done, "fresh": fresh}),
+    ))
+}
+
+/// How many members lose access by "Move to main roles" or the standard set: read when the button
+/// is pressed, never on the Overview load (the member list is up to 20 pages).
+async fn lose(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+    require(&st, &s, guild, Level::Admin, false).await?;
+    let (_, config) = crate::store::current(&st.db, guild).await?;
+    let (l, _) = live_cached(&st, guild, &config).await?;
+    Ok(Json(
+        match members_without(&st, guild, &l.setup.main_roles).await {
+            Ok((n, more)) => json!({"count": n, "more": more}),
+            Err(_) => json!({"count": null}),
+        },
     ))
 }
 
@@ -991,10 +994,28 @@ async fn fix(
 
 async fn fix_in(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
     let level = require(&st, &s, guild, Level::Admin, true).await?;
+    // The level the row showed (`rowmodel::need`): one rule for the button and the route.
+    if level < crate::rowmodel::need(b.setting.as_deref(), b.role_id.as_deref()) {
+        return Err(ApiError::Forbidden(
+            "only the owner or an Extra Owner can do this",
+        ));
+    }
     // Protection first (P2): no Fix while Brim protects the server; most write to Discord, and the
     // rest wait with them, so Fix all gives one clear answer.
     crate::sections::not_protecting(&st, guild).await?;
     let (cur, c) = crate::store::current(&st.db, guild).await?;
+    if let Some(k @ (crate::rowmodel::KEEP | crate::rowmodel::UNKEEP)) = b.setting.as_deref() {
+        return crate::rowmodel::keep(
+            &st,
+            &s,
+            guild,
+            &c,
+            k,
+            b.role_id.as_deref(),
+            b.shown.as_deref(),
+        )
+        .await;
+    }
     if let Some(r) = setup_fix(
         &st,
         &s,
@@ -1779,7 +1800,8 @@ async fn setup_fix(
             done(json!({"ok": true, "version": version}))
         }
         crate::security_setup::FIX => {
-            let keys = crate::security_setup::apply(&mut config, level, shown)?;
+            let kept = crate::rowmodel::kept(st, guild).await?;
+            let keys = crate::security_setup::apply(&mut config, level, shown, &kept)?;
             if keys.is_empty() {
                 return done(json!({"ok": true}));
             }
@@ -2740,6 +2762,7 @@ mod tests {
             "backups",
             "guild_setup_done",
             "lock_snapshots",
+            "overview_kept",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "delete from {t} where guild_id = $1"
@@ -2967,13 +2990,47 @@ mod tests {
         let r = rows(&v, "security_profile").expect("the row is shown");
         assert_eq!(r["fix"]["setting"], crate::security_setup::FIX);
         let lines = r["changes"].as_array().unwrap();
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.as_str().unwrap().contains("2 minute(s) to 5 minute(s)")),
-            "{lines:?}"
-        );
+        let line = lines
+            .iter()
+            .find(|l| {
+                l["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("2 minute(s) to 5 minute(s)")
+            })
+            .unwrap_or_else(|| panic!("{lines:?}"));
+        // Kept: the line goes and counts as fine; Show again brings it back.
+        let keep = |k: &Value| {
+            Json(FixBody {
+                shown: k["shown"].as_str().map(String::from),
+                role_id: k["role_id"].as_str().map(String::from),
+                channel_id: None,
+                setting: k["setting"].as_str().map(String::from),
+                move_under_bot: false,
+            })
+        };
+        let _ = fix(State(st.clone()), s.clone(), Path(g), keep(&line["keep"]))
+            .await
+            .unwrap();
+        let v2 = score(State(st.clone()), s.clone(), Path(g))
+            .await
+            .unwrap()
+            .0;
+        let r2 = rows(&v2, "security_profile").expect("other lines still differ");
+        assert_eq!(r2["changes"].as_array().unwrap().len(), lines.len() - 1);
+        let mut back = line["keep"].clone();
+        back["setting"] = json!(crate::rowmodel::UNKEEP);
+        let _ = fix(State(st.clone()), s.clone(), Path(g), keep(&back))
+            .await
+            .unwrap();
+        // A row that is not a choice cannot be kept.
+        back["role_id"] = json!("quarantine_unset");
+        back["setting"] = json!(crate::rowmodel::KEEP);
+        assert!(fix(State(st.clone()), s.clone(), Path(g), keep(&back))
+            .await
+            .is_err());
         assert!(rows(&v, "backups_off").is_some());
+        assert_eq!(rows(&v, "backups_off").unwrap()["fix"]["need"], 4);
         let f = fix(
             State(st.clone()),
             s.clone(),

@@ -820,7 +820,7 @@ pub fn checks(
                 .find(|r| r.id == o.target)
                 .map_or(format!("role {}", o.target), |r| r.name.clone())
         } else {
-            format!("member {}", o.target)
+            format!("<@{}>", o.target)
         };
         let place = match synced_children(channels, c).len() {
             0 if c.kind == CATEGORY => format!("Category {}", c.name),

@@ -111,20 +111,57 @@ pub(crate) struct Change {
 }
 
 /// The differences for one server. Backups and Remove dangerous roles have their own rows, so they are left out here.
+#[cfg(test)]
 pub(crate) fn changes(config: &Value) -> Vec<Change> {
+    changes_kept(config, &[])
+}
+
+/// What a kept line holds: the value it had when it was kept.
+fn kept_as(now: &Value) -> String {
+    crate::rowmodel::digest(&now.to_string())
+}
+
+/// A stricter value counts as fine (owner decision 2026-12-09, question 9): a protection switch
+/// that is on where the setup leaves it off, or a harder action.
+fn stricter(key: &str, now: &Value, wanted: &Value) -> bool {
+    const ACTIONS: [&str; 5] = ["delete", "warn", "timeout", "kick", "ban"];
+    let rank = |v: &Value| {
+        let v = v.as_str()?.to_ascii_lowercase();
+        ACTIONS.iter().position(|a| *a == v)
+    };
+    match (now, wanted) {
+        (Value::Bool(true), Value::Bool(false)) => key.ends_with(".enabled"),
+        _ if key.ends_with(".action") || key.ends_with(".on_fail") => {
+            rank(now).zip(rank(wanted)).is_some_and(|(n, w)| n > w)
+        }
+        _ => false,
+    }
+}
+
+/// [`changes`] without the stricter values and the lines kept as they are.
+pub(crate) fn changes_kept(config: &Value, kept: &[(String, String)]) -> Vec<Change> {
     wanted()
         .iter()
         // Backups and Remove dangerous roles have their own rows: the second one lists who loses roles first.
         .filter(|(k, _)| !matches!(k.as_str(), "backups.enabled" | "misc.enforce_permits"))
         .filter_map(|(k, w)| {
             let now = current(config, k);
-            (!same(&now, w)).then_some(Change {
+            let line = format!("{}{k}", crate::rowmodel::PROFILE_LINE);
+            let keep = kept.iter().any(|(i, s)| *i == line && *s == kept_as(&now));
+            (!same(&now, w) && !stricter(k, &now, w) && !keep).then_some(Change {
                 key: k.as_str(),
                 now,
                 wanted: w,
             })
         })
         .collect()
+}
+
+/// The level the Fix of the profile row needs: the highest write bar of the sections it changes.
+pub(crate) fn need(list: &[Change]) -> Level {
+    list.iter()
+        .map(|c| crate::access::write_bar(section_of(c.key)).0)
+        .fold(Level::Admin, Level::max)
 }
 
 fn section_of(key: &str) -> &str {
@@ -194,14 +231,14 @@ pub(crate) fn digest(list: &[Change]) -> String {
 }
 
 /// The profile row (None when the server already has every value) and the Backups row.
-pub(crate) fn rows(config: &Value) -> Vec<Value> {
+pub(crate) fn rows(config: &Value, kept: &[(String, String)]) -> Vec<Value> {
     let mut out = vec![];
     if config["backups"]["enabled"] != true {
         out.push(json!(Check {
             id: "backups_off".into(),
             severity: Severity::Warn,
             title: "Backups are off",
-            detail: "Without a backup, Brim cannot put back the channels and roles an attacker deletes, and Panic mode has nothing to load. Backups stay inside Brim and are taken every 3 hours.".into(),
+            detail: "Without a backup, Brim cannot put back the channels and roles an attacker deletes, and Panic mode has nothing to load. Backups stay inside Brim.".into(),
             fix: Some(Fix {
                 label: "Turn on backups",
                 role_id: None,
@@ -212,7 +249,7 @@ pub(crate) fn rows(config: &Value) -> Vec<Value> {
             steps: vec![],
         }));
     }
-    let list = changes(config);
+    let list = changes_kept(config, kept);
     if !list.is_empty() {
         let mut row = json!(Check {
             id: "security_profile".into(),
@@ -232,8 +269,18 @@ pub(crate) fn rows(config: &Value) -> Vec<Value> {
             }),
             steps: vec![],
         });
-        row["changes"] = json!(lines(&list));
+        // Each line has its own Keep: a kept line counts as fine while it holds that value.
+        row["changes"] = json!(lines(&list)
+            .into_iter()
+            .zip(&list)
+            .map(|(text, c)| json!({"text": text, "keep": {"label": "Keep", "setting": crate::rowmodel::KEEP,
+                "role_id": format!("{}{}", crate::rowmodel::PROFILE_LINE, c.key), "shown": kept_as(&c.now)}}))
+            .collect::<Vec<_>>());
         row["fix"]["shown"] = json!(digest(&list));
+        row["fix"]["need"] = json!(match need(&list) {
+            Level::Owner => 4,
+            _ => 3,
+        });
         out.push(row);
     }
     out
@@ -246,8 +293,9 @@ pub(crate) fn apply(
     config: &mut Value,
     level: Level,
     shown: Option<&str>,
+    kept: &[(String, String)],
 ) -> Result<Vec<&'static str>, ApiError> {
-    let list = changes(config);
+    let list = changes_kept(config, kept);
     if shown.is_some_and(|d| d != digest(&list)) {
         return Err(ApiError::BadRequest(
             "The settings changed since this page loaded. Reload the page and look at the list again.".into(),
@@ -328,13 +376,13 @@ mod tests {
 
     #[test]
     fn the_profile_row_lists_only_what_differs() {
-        let all = apply(&mut json!({}), Level::Owner, None).unwrap();
+        let all = apply(&mut json!({}), Level::Owner, None, &[]).unwrap();
         assert!(all.len() > 40);
         let mut c = json!({});
-        apply(&mut c, Level::Owner, None).unwrap();
+        apply(&mut c, Level::Owner, None, &[]).unwrap();
         c["backups"]["enabled"] = json!(true);
         assert!(changes(&c).is_empty(), "applied once, nothing is left");
-        assert!(rows(&c).is_empty());
+        assert!(rows(&c, &[]).is_empty());
         // One value changed back shows once, with what it is and what it becomes.
         c["verification"]["time_limit_ms"] = json!(120_000);
         c["joinraid"].as_object_mut().unwrap().remove("count");
@@ -357,9 +405,9 @@ mod tests {
     #[test]
     fn a_missing_switch_is_off_and_a_lower_level_is_refused() {
         assert_eq!(current(&json!({}), "antinuke.enabled"), json!(false));
-        assert!(apply(&mut json!({}), Level::Admin, None).is_err());
+        assert!(apply(&mut json!({}), Level::Admin, None, &[]).is_err());
         let mut c = json!({"modules": {"server_joins": false}});
-        apply(&mut c, Level::Owner, None).unwrap();
+        apply(&mut c, Level::Owner, None, &[]).unwrap();
         assert_eq!(c["modules"]["server_joins"], json!(true));
         // A value equal to the bot's default is not written: it is not a difference.
         assert_eq!(c["joingate"]["unverified_bot"]["enabled"], json!(true));
@@ -367,28 +415,31 @@ mod tests {
     }
 
     /// An old Join Gate filter (one text) is on with that action, and the Fix keeps the action.
+    /// Ban is stricter than the recommended Kick, so it is no difference (question 9).
     #[test]
     fn an_old_join_gate_filter_keeps_its_action() {
         let mut c = json!({"joingate": {"suspicious": "Ban"}});
         assert_eq!(current(&c, "joingate.suspicious.enabled"), json!(true));
         let l = lines(&changes(&c));
-        assert!(
-            l.iter()
-                .any(|x| x.contains("Suspicious account") && x.contains("Ban to Kick")),
-            "{l:?}"
-        );
-        apply(&mut c, Level::Owner, None).unwrap();
-        assert_eq!(c["joingate"]["suspicious"]["action"], json!("Kick"));
+        assert!(!l.iter().any(|x| x.contains("Suspicious account")), "{l:?}");
+        apply(&mut c, Level::Owner, None, &[]).unwrap();
+        assert_eq!(c["joingate"]["suspicious"], json!("Ban"));
+        let mut t = json!({"joingate": {"suspicious": "Timeout"}});
+        assert!(lines(&changes(&t))
+            .iter()
+            .any(|x| x.contains("Timeout to Kick")));
+        apply(&mut t, Level::Owner, None, &[]).unwrap();
+        assert_eq!(t["joingate"]["suspicious"]["action"], json!("Kick"));
         // Only the section's own switch brings its module on.
         let mut m = json!({"modules": {"server_joins": false}, "joingate": {"enabled": true}});
-        apply(&mut m, Level::Owner, None).unwrap();
+        apply(&mut m, Level::Owner, None, &[]).unwrap();
         assert_eq!(
             m["modules"]["server_joins"],
             json!(true),
             "joingate.enabled is on already"
         );
         let mut n = json!({"modules": {"server_joins": false}, "joingate": {"enabled": true}, "joinraid": {"enabled": true}, "verification": {"enabled": true}, "raider_list": {"enabled": true}});
-        apply(&mut n, Level::Owner, None).unwrap();
+        apply(&mut n, Level::Owner, None, &[]).unwrap();
         assert_eq!(n["modules"]["server_joins"], json!(false));
     }
 
@@ -396,14 +447,39 @@ mod tests {
     fn a_press_after_another_save_is_refused() {
         let c = json!({});
         let d = digest(&changes(&c));
-        assert!(apply(&mut c.clone(), Level::Owner, Some(&d)).is_ok());
-        assert!(apply(&mut c.clone(), Level::Owner, Some("0")).is_err());
+        assert!(apply(&mut c.clone(), Level::Owner, Some(&d), &[]).is_ok());
+        assert!(apply(&mut c.clone(), Level::Owner, Some("0"), &[]).is_err());
         assert!(!changes(&c).iter().any(|c| c.key == "misc.enforce_permits"));
+    }
+
+    /// Stricter values are fine; a kept line counts as fine while it holds the kept value.
+    #[test]
+    fn stricter_and_kept_lines_are_fine() {
+        let mut c = json!({});
+        apply(&mut c, Level::Owner, None, &[]).unwrap();
+        c["automod"]["auto_lockdown"]["enabled"] = json!(true);
+        c["joinraid"]["action"] = json!("Ban");
+        c["raider_list"]["action"] = json!("kick");
+        let l = changes(&c);
+        assert_eq!(l.len(), 1, "only the weaker raider list action differs");
+        let key = format!("{}raider_list.action", crate::rowmodel::PROFILE_LINE);
+        let kept = vec![(key.clone(), kept_as(&json!("kick")))];
+        assert!(changes_kept(&c, &kept).is_empty());
+        assert!(rows(&c, &kept)
+            .iter()
+            .all(|r| r["id"] != "security_profile"));
+        // Changed after the keep: a difference again.
+        c["raider_list"]["action"] = json!("delete");
+        assert_eq!(changes_kept(&c, &kept).len(), 1);
+        let r = rows(&c, &kept);
+        let p = r.iter().find(|r| r["id"] == "security_profile").unwrap();
+        assert_eq!(p["changes"][0]["keep"]["role_id"], key);
+        assert_eq!(p["fix"]["need"], 4, "Raider List is an owner section");
     }
 
     #[test]
     fn backups_have_their_own_row() {
-        let r = rows(&json!({"backups": {"enabled": false}}));
+        let r = rows(&json!({"backups": {"enabled": false}}), &[]);
         assert!(r.iter().any(|r| r["id"] == "backups_off"));
         assert!(!changes(&json!({}))
             .iter()

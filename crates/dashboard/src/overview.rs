@@ -213,7 +213,7 @@ async fn log_readers(st: &AppState, guild: i64, l: &Live) -> Result<Vec<Value>, 
                             .iter()
                             .find(|r| r.id == o.target)
                             .map_or_else(|| "a deleted role".into(), |r| r.name.clone()),
-                        false => format!("{MEMBER}{}", o.target),
+                        false => format!("<@{}>", o.target),
                     })
                     .collect();
             (!who.is_empty()).then(|| {
@@ -863,26 +863,30 @@ async fn backups_late(st: &AppState, guild: i64, config: &Value) -> Result<Vec<V
     Ok(out)
 }
 
-/// How a row names a member: by Discord user ID.
-const MEMBER: &str = "member ";
-
-/// A row's member ids become "a member" (Viewers do not see who; owner decision 2026-11-17).
+/// A row's members (`<@id>`, or "member <id>" in older texts) become "a member": Viewers do not see
+/// who (owner decision 2026-11-17). Others see the names, which the page fills in.
 pub(crate) fn hide_members(rows: &mut [Value]) {
+    fn ids(t: &str, open: &str, close: &str) -> String {
+        let mut out = String::new();
+        let mut rest = t;
+        while let Some(i) = rest.find(open) {
+            let after = &rest[i + open.len()..];
+            let n = after.bytes().take_while(u8::is_ascii_digit).count();
+            out.push_str(&rest[..i]);
+            if n > 0 && after[n..].starts_with(close) {
+                out.push_str("a member");
+                rest = &after[n + close.len()..];
+            } else {
+                out.push_str(open);
+                rest = after;
+            }
+        }
+        out.push_str(rest);
+        out
+    }
     fn hide(v: &mut Value) {
         match v {
-            Value::String(t) => {
-                let mut out = String::new();
-                let mut rest = t.as_str();
-                while let Some(i) = rest.find(MEMBER) {
-                    let after = &rest[i + MEMBER.len()..];
-                    let n = after.bytes().take_while(u8::is_ascii_digit).count();
-                    out.push_str(&rest[..i]);
-                    out.push_str(if n > 0 { "a member" } else { MEMBER });
-                    rest = &after[n..];
-                }
-                out.push_str(rest);
-                *t = out;
-            }
+            Value::String(t) => *t = ids(&ids(t, "<@", ">"), "member ", ""),
             Value::Array(a) => a.iter_mut().for_each(hide),
             Value::Object(o) => o.values_mut().for_each(hide),
             _ => {}
@@ -1000,6 +1004,20 @@ mod tests {
         // With Administrator Brim is never shut out.
         let admin = live(roles(1 << 3), l.channels.clone(), setup());
         assert!(bot_access(&p, &admin).is_empty());
+    }
+
+    /// Viewers see "a member" where a row names a member, in either form; roles stay.
+    #[test]
+    fn viewers_see_no_member_ids() {
+        let mut r = vec![
+            json!({"detail": "<@12> and member 34 read <@&5>; member list", "fix": {"does": "<@12>"}}),
+        ];
+        hide_members(&mut r);
+        assert_eq!(
+            r[0]["detail"],
+            "a member and a member read <@&5>; member list"
+        );
+        assert_eq!(r[0]["fix"]["does"], "a member");
     }
 
     /// A ticket category with 50 channels has no room for a ticket.

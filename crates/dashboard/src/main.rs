@@ -38,6 +38,7 @@ mod reaction_roles;
 mod records;
 mod recovery;
 mod roles;
+mod rowmodel;
 mod schema;
 mod sections;
 mod secure;
