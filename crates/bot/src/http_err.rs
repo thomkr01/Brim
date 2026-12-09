@@ -77,6 +77,23 @@ pub fn refused(e: &anyhow::Error) -> bool {
         .is_some_and(|(s, _)| (400..500).contains(&s))
 }
 
+/// Discord or the database did not answer (a 5xx, a time out, no connection): a later try can get
+/// past it. A refusal (a 4xx), a bad job or a database error with a code is not an outage.
+pub fn outage(e: &anyhow::Error) -> bool {
+    if let Some(h) = e.downcast_ref::<Error>() {
+        return !status_code(h).is_some_and(|(s, _)| (400..500).contains(&s));
+    }
+    matches!(
+        e.downcast_ref::<sqlx::Error>(),
+        Some(
+            sqlx::Error::Io(_)
+                | sqlx::Error::Tls(_)
+                | sqlx::Error::PoolTimedOut
+                | sqlx::Error::PoolClosed
+        )
+    )
+}
+
 /// Discord's reason for a failed action, for the reply.
 pub fn why(e: &anyhow::Error) -> String {
     match e.downcast_ref::<Error>().map(|e| e.kind()) {
@@ -129,5 +146,20 @@ pub async fn ban(http: &Client, gid: Id<GuildMarker>, uid: Id<UserMarker>) -> Re
         Ok(r) => Ok(Some(r.model().await?)),
         Err(e) if gone(&e) => Ok(None),
         Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::outage;
+
+    #[test]
+    fn only_a_lost_connection_is_an_outage() {
+        assert!(outage(&sqlx::Error::PoolTimedOut.into()));
+        assert!(outage(
+            &anyhow::Error::from(sqlx::Error::PoolClosed).context("claiming")
+        ));
+        assert!(!outage(&anyhow::anyhow!("job payload has no actor")));
+        assert!(!outage(&sqlx::Error::RowNotFound.into()));
     }
 }

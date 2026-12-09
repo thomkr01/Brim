@@ -90,6 +90,15 @@ impl PanicTracker {
             .collect()
     }
 
+    /// Puts back a hit from before a restart (`at`: when it was counted). Starts nothing: the next
+    /// [`record`](Self::record) counts it with the window of that time.
+    pub fn seed(&mut self, guild: u64, executor: u64, at: Instant) {
+        self.hits
+            .entry(guild)
+            .or_default()
+            .push_back((at, executor));
+    }
+
     /// Call on every quarantine verdict. True means start panic mode (resets the guild).
     pub fn record(&mut self, guild: u64, executor: u64, now: Instant) -> bool {
         let q = self.hits.entry(guild).or_default();
@@ -251,6 +260,22 @@ mod tests {
         );
         assert!(!p.record(1, 10, t0));
         assert!(!p.record(1, 11, t0 + Duration::from_secs(61)));
+    }
+
+    /// Two nukers counted before a restart and a third after it start panic mode (B6); a seed
+    /// alone starts nothing, and a hit past the window does not count.
+    #[test]
+    fn seeded_hits_count_after_a_restart() {
+        let now = Instant::now() + Duration::from_secs(3600);
+        let mut t = PanicTracker::new(Duration::from_secs(600), 3);
+        t.seed(1, 10, now - Duration::from_secs(60));
+        t.seed(1, 11, now - Duration::from_secs(30));
+        t.seed(1, 12, now - Duration::from_secs(900));
+        assert!(t.record(1, 13, now));
+        let mut t = PanicTracker::new(Duration::from_secs(600), 3);
+        t.seed(1, 10, now - Duration::from_secs(900));
+        t.seed(1, 11, now - Duration::from_secs(30));
+        assert!(!t.record(1, 13, now));
     }
 
     #[test]

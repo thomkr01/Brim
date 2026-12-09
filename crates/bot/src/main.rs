@@ -318,16 +318,18 @@ async fn main() -> Result<()> {
         _ = shutdown_signal() => {}
         _ = runs.join_next() => {}
     }
-    let _ = stop_tx.send(true);
-    while runs.join_next().await.is_some() {}
-    tracing::info!("shutting down");
-    events::shutdown(&app).await;
-    // Last: the jobs this process holds go back now, and the next process takes them at once.
+    // First: the jobs this process holds go back now, and the next process takes them at once.
+    // Docker stops the bot after 10 s; the held logs below can take longer (B64).
+    brim_core::jobs::stop_claims();
     match brim_core::jobs::give_back(&app.pool).await {
         Ok(n) => tracing::info!(n, "gave the claimed jobs back"),
         Err(e) => tracing::warn!(?e, "giving the claimed jobs back failed"),
     }
-    // After the give back: it needs the pool.
+    let _ = stop_tx.send(true);
+    while runs.join_next().await.is_some() {}
+    tracing::info!("shutting down");
+    events::shutdown(&app).await;
+    // After the give back and the held logs: both need the pool.
     app.pool.close().await;
     Ok(())
 }

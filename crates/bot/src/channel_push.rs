@@ -60,8 +60,16 @@ const WAIT_HERE: f64 = 30.0;
 /// A Discord wait longer than this stops the push (owner decision 2026-12-05).
 const WAIT_MAX: f64 = 3600.0;
 
-/// Jobs that go before a push of the same server besides protection (`crate::protecting`).
-const BEFORE: [&str; 2] = ["staff_role_off", "temp_voice_disconnect"];
+/// Jobs that go before a push of the same server: protection (the one list in `jobs`, as the
+/// claim order uses it) and the dashboard actions that take priority.
+fn before() -> Vec<&'static str> {
+    [
+        jobs::PROTECT.as_slice(),
+        jobs::URGENT.as_slice(),
+        &["backup_load", "staff_role_off", "temp_voice_disconnect"],
+    ]
+    .concat()
+}
 
 /// Channels and roles deleted in Discord while a push of their server runs, from the gateway
 /// events: the push checks them before each step without asking Discord. Only servers with a
@@ -126,7 +134,7 @@ async fn paused(app: &App, gid: Id<GuildMarker>) -> Result<Option<&'static str>>
          AND NOT (kind = 'lock' AND payload->>'kind' IN ('channel', 'c')))",
     )
     .bind(guild)
-    .bind(BEFORE.to_vec())
+    .bind(before())
     .fetch_one(&app.pool)
     .await?;
     if before {

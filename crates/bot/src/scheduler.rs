@@ -152,6 +152,7 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
             }
         }
         "panic_end" => panic::end(app, gid, &job.payload).await?,
+        panic::RESUME_JOB => Box::pin(panic::resume(app, gid)).await?,
         "panic_start" => {
             if !app.panic_runs.lock().unwrap().contains_key(&gid.get()) {
                 let cfg = app.cfg(gid.get()).await?.panic.clone();
@@ -354,7 +355,7 @@ async fn dispatch_d(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
         crate::reaction_roles::CATCHUP_JOB => {
             // The queue's worker is a task of its own and needs the shared `App`.
             let shared = crate::invites::arc(app).context("the bot is not ready yet")?;
-            Box::pin(crate::reaction_roles::catchup_job(&shared, gid)).await?
+            Box::pin(crate::reaction_roles::catchup_job(&shared, gid, job)).await?
         }
         brim_core::temp_voice::END_JOB => {
             crate::temp_voice::end_job(app, gid, &job.payload).await?
@@ -368,7 +369,17 @@ async fn dispatch_d(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
         k @ (brim_core::forms::OPEN_JOB | brim_core::forms::CLOSE_JOB) => {
             brim_core::forms::time_job(&app.pool, gid.get() as i64, k, &job.payload).await?
         }
-        other => tracing::warn!(kind = other, "unknown job kind"),
+        // A kind of a newer Brim (a rollback to an older image, a newer dashboard): kept and
+        // looked at again in an hour, never deleted (B12).
+        other => {
+            tracing::warn!(
+                kind = other,
+                id = job.id,
+                "unknown job kind, kept for an hour"
+            );
+            jobs::retry(&app.pool, job.id, 3600, false).await?;
+            return Err(crate::channel_push::Held.into());
+        }
     }
     Ok(true)
 }
@@ -764,8 +775,32 @@ async fn settle(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
         Err(e) => {
             tracing::warn!(?e, id = job.id, kind = %job.kind, "job failed");
             metrics::JOBS_FAILED.fetch_add(1, Relaxed);
-            let last = job.attempts >= jobs::MAX_ATTEMPTS;
-            if last {
+            // Urgent work is not dropped for an outage, and a walk that saved a new place is not
+            // dropped while it moves on: neither counts as a try, within a time budget (P11).
+            let secs = jobs::retry_in(lane, job.attempts);
+            let free = if lane == jobs::Lane::Urgent && http_err::outage(&e) {
+                Some((jobs::URGENT_OUTAGE_SECS, None))
+            } else if lane == jobs::Lane::Heavy {
+                Some((jobs::WALK_SECS, Some(&job.payload)))
+            } else {
+                None
+            };
+            let waits = match free {
+                None => false,
+                Some((budget, moved)) => {
+                    match jobs::retry_free(&app.pool, job.id, secs, budget, moved).await {
+                        Ok(waits) => waits,
+                        Err(e) => {
+                            tracing::warn!(?e, id = job.id, "setting the retry time failed");
+                            true
+                        }
+                    }
+                }
+            };
+            let last = !waits && job.attempts >= jobs::MAX_ATTEMPTS;
+            if waits {
+                wake_after(lane, secs);
+            } else if last {
                 give_up_log(app, &job, &e).await;
                 if job.kind == "raider_lift" {
                     crate::raiders::lift_gave_up(app, &job, &e).await;
@@ -777,15 +812,8 @@ async fn settle(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
                     crate::channel_push::gave_up(app, &job, &e).await;
                 }
             } else {
-                let secs = jobs::retry_in(lane, job.attempts);
                 match jobs::retry(&app.pool, job.id, secs, true).await {
-                    // The worker looks again when the time is up, not at its next tick.
-                    Ok(()) => {
-                        tokio::spawn(async move {
-                            tokio::time::sleep(Duration::from_secs(secs as u64)).await;
-                            wake_of(lane).notify_one();
-                        });
-                    }
+                    Ok(()) => wake_after(lane, secs),
                     // The lease ends and the job runs again, later.
                     Err(e) => tracing::warn!(?e, id = job.id, "setting the retry time failed"),
                 }
@@ -800,7 +828,15 @@ async fn settle(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
     }
 }
 
-const SPAWNED: [&str; 6] = [
+/// Wakes the lane's worker when a retry time is up, not at its next tick.
+fn wake_after(lane: jobs::Lane, secs: i32) {
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(secs as u64)).await;
+        wake_of(lane).notify_one();
+    });
+}
+
+const SPAWNED: [&str; 7] = [
     // A DM can wait up to 3 s, as the giveaway DMs.
     brim_core::forms::DECIDED_JOB,
     // A DM can wait up to 3 s: 100 winner DMs must not hold back unbans and unlocks.
@@ -810,6 +846,7 @@ const SPAWNED: [&str; 6] = [
     crate::joingate::MISSED_REJOINS,
     crate::verify::given::CATCH_UP,
     "permit_sync",
+    crate::reaction_roles::CATCHUP_JOB,
 ];
 
 /// A dropped job (a temp ban that never ends, a lock that stays) must be visible on Discord, not

@@ -445,13 +445,16 @@ pub async fn resume(app: &App) -> Result<()> {
                 (true, kind) => unlock(app, gid, kind.as_ref()).await.map(drop),
                 (false, Some(k)) => {
                     let mut ops = plan_now(app, gid, k, &[]).await?.ops;
-                    // Only what the saved snapshot gives back: a channel made or changed since the
-                    // lock was saved has nothing there, so the unlock could not restore it.
+                    // Only what the saved snapshot gives back: a channel or role made or changed
+                    // since the lock was saved has nothing there, so the unlock could not restore it.
                     ops.retain(|o| match o {
                         Op::DenyChannelSend { channel, role }
                         | Op::HideChannel { channel, role }
                         | Op::ShowStaff { channel, role, .. } => {
                             snap.channel_denies.contains(&(*channel, *role))
+                        }
+                        Op::SetRolePerms { role, .. } => {
+                            snap.role_perms.iter().any(|(r, _)| r == role)
                         }
                         _ => true,
                     });

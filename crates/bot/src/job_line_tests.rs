@@ -54,7 +54,7 @@ async fn a_new_job_starts_at_once() {
         let id = jobs::enqueue(
             &t.app.pool,
             t.g(0).get() as i64,
-            "probe",
+            crate::reply::QUARANTINE_DM_COOLDOWN,
             json!({}),
             crate::app::now_secs(),
         )
@@ -385,7 +385,7 @@ async fn the_whole_line_with_many_servers_ends_fast() {
         let id = jobs::enqueue(
             &t.app.pool,
             t.g(9).get() as i64,
-            "probe",
+            crate::reply::QUARANTINE_DM_COOLDOWN,
             json!({}),
             crate::app::now_secs(),
         )

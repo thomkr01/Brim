@@ -239,7 +239,7 @@ async fn the_catch_up_gives_the_role_to_reactions_made_while_brim_was_down() {
     let Some(t) = T::new(967).await else { return };
     let id = setup(&t, on(), Style::Reaction, &[11, 12], &[]).await;
     t.set(|m| m.reacted = vec![USER]);
-    catchup_job(&t.app, t.g(0)).await.unwrap();
+    catchup_job(&t.app, t.g(0), &row(json!({}))).await.unwrap();
     assert!(seen(&t, &put(&t, USER, 11)).await);
     // The pick is kept, so a member who no longer reacts loses the role at the next catch-up.
     tokio::time::sleep(Duration::from_millis(400)).await;
@@ -248,8 +248,33 @@ async fn the_catch_up_gives_the_role_to_reactions_made_while_brim_was_down() {
         .unwrap()
         .contains(&(USER as i64)));
     t.set(|m| m.reacted = vec![]);
-    catchup_job(&t.app, t.g(0)).await.unwrap();
+    catchup_job(&t.app, t.g(0), &row(json!({}))).await.unwrap();
     assert!(seen(&t, &del(&t, USER, 11)).await);
+    t.cleanup().await;
+}
+
+/// A catch-up job with this payload and no row to save its place in.
+fn row(payload: Value) -> brim_core::jobs::Job {
+    brim_core::jobs::Job {
+        id: 0,
+        guild_id: 0,
+        kind: CATCHUP_JOB.into(),
+        payload,
+        attempts: 1,
+    }
+}
+
+/// A try after a failure goes on after the last emoji it finished (P11), not from the first.
+#[tokio::test]
+async fn the_catch_up_goes_on_from_its_saved_place() {
+    let Some(t) = T::new(946).await else { return };
+    let id = setup(&t, on(), Style::Reaction, &[11, 12], &[]).await;
+    t.set(|m| m.reacted = vec![USER]);
+    catchup_job(&t.app, t.g(0), &row(json!({"post": id, "item": 0})))
+        .await
+        .unwrap();
+    assert!(seen(&t, &put(&t, USER, 12)).await);
+    assert_eq!(t.calls(&put(&t, USER, 11)), 0);
     t.cleanup().await;
 }
 

@@ -547,8 +547,9 @@ fn breach(verdict: &Verdict, hot: bool, action: Action) -> Option<String> {
     }
 }
 
-/// Startup: the anti-nuke windows, permit command limits and heat panic from before a restart
-/// (N3), read from `action_log`, `command_uses` and `heat_panic`. Runs before the gateway.
+/// Startup: the anti-nuke windows, permit command limits, the panic counts and heat panic from
+/// before a restart (N3, B6), read from `action_log`, `command_uses`, `panic_hits` and
+/// `heat_panic`. Runs before the gateway.
 pub(crate) async fn seed_windows(app: &App) -> Result<()> {
     type Row = (i64, i64, String, i32, f64);
     let rows: Vec<Row> = sqlx::query_as(
@@ -582,6 +583,19 @@ pub(crate) async fn seed_windows(app: &App) -> Result<()> {
             if let Some(at) = now.checked_sub(Duration::from_secs_f64(ago.max(0.0))) {
                 rl.seed(guild, actor, &action, at);
             }
+        }
+    }
+    // The accounts that count towards panic mode (B6), each at its own time.
+    let hits: Vec<(i64, i64, bool, f64)> = sqlx::query_as(
+        "SELECT guild_id, user_id, heat, EXTRACT(EPOCH FROM now() - at)::float8 FROM panic_hits
+         WHERE at > now() - interval '1 day' ORDER BY at",
+    )
+    .fetch_all(&app.pool)
+    .await?;
+    for (g, u, heat, ago) in hits {
+        let tracker = if heat { &app.panic_heat } else { &app.panic };
+        if let Some(at) = now.checked_sub(Duration::from_secs_f64(ago.max(0.0))) {
+            tracker.lock().unwrap().seed(g as u64, u as u64, at);
         }
     }
     let heat: Vec<(i64, Vec<i64>, i64)> =

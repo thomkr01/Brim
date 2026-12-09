@@ -844,6 +844,43 @@ pub async fn shutdown(app: &App) {
     crate::welcome::flush_audit(app).await;
 }
 
+/// Events of one server that run past their first await at once (K4). Without a cap a wave of
+/// 2,000 joins queued 2,000 tasks on the 10 database connections, and a panic start or nuke
+/// revert waited about 0.5 s for one (2.8 s at most); with 16 per server it waits about 5 ms
+/// (13 ms at most) and the wave ends about 20 % sooner. Per server, so a raided server that waits
+/// on its own Discord limits never holds another server's events. Audit entries (anti-nuke) and
+/// interactions (a 3 s answer deadline) take no turn. Anything an event waits for from another
+/// event is noted before the turn (`note_parent`, `note_category`). Numbers in
+/// `scale_tests::urgent_claims_during_a_join_wave`.
+const SERVER_TURNS: usize = 16;
+
+static TURNS: std::sync::Mutex<
+    Option<std::collections::HashMap<u64, Arc<tokio::sync::Semaphore>>>,
+> = std::sync::Mutex::new(None);
+
+/// Waits for a turn of the event's server; None for an event that takes no turn.
+async fn turn(ev: &Event) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    if matches!(
+        ev,
+        Event::GuildAuditLogEntryCreate(_) | Event::InteractionCreate(_)
+    ) {
+        return None;
+    }
+    let guild = ev.guild_id()?.get();
+    let s = {
+        let mut m = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        let m = m.get_or_insert_with(std::collections::HashMap::new);
+        // Servers with no event waiting or running go first.
+        if m.len() > 10_000 {
+            m.retain(|_, s| Arc::strong_count(s) > 1);
+        }
+        m.entry(guild)
+            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(SERVER_TURNS)))
+            .clone()
+    };
+    s.acquire_owned().await.ok()
+}
+
 async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
     // Before any await: each event runs in its own task, so an await here would let a later voice
     // update of the same member (or one after a GuildCreate) take the logger lock first.
@@ -856,8 +893,10 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
                 }
             }
         }
-        // Before any await too: the delete of a channel just moved must see the move.
+        // Before any await too: the delete of a channel just moved must see the move, and the
+        // audit entry of a create or delete waits for the category noted here (`parent_of`).
         Event::ChannelCreate(c) => {
+            app.note_parent(&c.0);
             app.note_category(c.id.get(), c.parent_id.map(|p| p.get()), true)
         }
         Event::ChannelUpdate(c) => {
@@ -868,7 +907,10 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             .ids
             .iter()
             .for_each(|id| crate::qr::deleted((id.get(), 0))),
-        Event::ChannelDelete(c) => crate::qr::deleted((0, c.id.get())),
+        Event::ChannelDelete(c) => {
+            app.note_parent(&c.0);
+            crate::qr::deleted((0, c.id.get()))
+        }
         Event::ThreadDelete(t) => crate::qr::deleted((0, t.id.get())),
         Event::MemberUpdate(m) => {
             let (g, u) = (m.guild_id.get(), m.user.id.get());
@@ -898,6 +940,7 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
         _ => None,
     };
     let voice_old = voice.and_then(|v| v.1 .0);
+    let _turn = turn(ev).await;
     if let Some(guild) = guild_of(ev) {
         // A failed config read skips only the logs, never the protection below.
         match app.cfg(guild).await {
@@ -1054,7 +1097,6 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             app.invalidate_guild(r.guild_id)
         }
         Event::ChannelCreate(c) => {
-            app.note_parent(&c.0);
             c.guild_id.into_iter().for_each(|g| app.invalidate_guild(g));
             if let Err(e) = crate::setup::enforce_quarantine(app, c).await {
                 tracing::warn!(?e, channel = %c.id, "quarantine overwrite failed");
@@ -1098,7 +1140,6 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             }
         }
         Event::ChannelDelete(c) => {
-            app.note_parent(&c.0);
             if let Some(g) = c.guild_id {
                 crate::channel_push::deleted(g.get(), c.id.get());
             }
@@ -1297,45 +1338,21 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
                 slash::handle(app, &i.0).await?
             }
         }
-        // Anti-nuke first: the verification check can wait for the gateway delete.
         Event::GuildAuditLogEntryCreate(e) => {
             // Before anything slow: a grant handled in parallel must not use the old gate.
             verify::given::audit_changed(app, &e.0);
             // The catch-up after a reconnect may have handled this entry already.
             let g = e.0.guild_id.map(|g| g.get());
             let inflight = g.and_then(|g| crate::welcome::saw_audit(app, g, e.0.id.get()));
-            let new = g.is_none() || inflight.is_some();
-            let (nuke, rule) = if new {
-                let nuke = antinuke::on_audit(app, &e.0).await;
-                (nuke, crate::native::on_rule_audit(app, &e.0).await)
-            } else {
-                (Ok(()), Ok(()))
-            };
-            if let (true, Some(g)) = (new, g) {
+            if g.is_some() && inflight.is_none() {
+                return Ok(());
+            }
+            let r = on_audit_entry(app, &e.0, false).await;
+            if let Some(g) = g {
                 crate::welcome::handled_audit(app, g, &e.0).await;
             }
             drop(inflight);
-            let allow = crate::raiders::on_unban(app, &e.0).await;
-            if let Err(err) = verify::deleted::on_audit(app, &e.0).await {
-                tracing::warn!(?err, "verification channel delete check failed");
-            }
-            if let Err(err) = crate::protected::on_audit(app, &e.0).await {
-                tracing::warn!(?err, "reporting deleted log messages failed");
-            }
-            if let Err(err) = verify::given::on_audit(app, &e.0).await {
-                tracing::warn!(
-                    ?err,
-                    "taking back a verification role from another bot failed"
-                );
-            }
-            if let Err(err) = crate::msghooks::on_audit(app, &e.0).await {
-                tracing::warn!(?err, "recording a deleted Message Builder webhook failed");
-            }
-            // Stats are a side effect: their failure never stops protection.
-            if let Err(err) = crate::modstats::on_audit(app, &e.0).await {
-                tracing::warn!(?err, "recording a mod action failed");
-            }
-            nuke.and(allow).and(rule)?
+            r?
         }
         // Voice raid first: the anti-nuke recheck can wait out its fetch gap.
         Event::VoiceStateUpdate(v) => {
@@ -1388,6 +1405,44 @@ async fn scan_preview(app: &App, m: &twilight_model::channel::Message) -> Result
         }
     }
     Ok(())
+}
+
+/// Every handler of one audit log entry: live (`replayed` false) and the entries the catch-up
+/// read after Brim was away (B8). The caller holds the entry's claim (`welcome::saw_audit`), so
+/// each runs once per entry. Anti-nuke first: the verification check can wait for the gateway
+/// delete. Only the first error is returned; the other handlers still run.
+pub(crate) async fn on_audit_entry(
+    app: &App,
+    e: &twilight_model::guild::audit_log::AuditLogEntry,
+    replayed: bool,
+) -> Result<()> {
+    let nuke = if replayed {
+        antinuke::on_replayed(app, e).await
+    } else {
+        antinuke::on_audit(app, e).await
+    };
+    let rule = crate::native::on_rule_audit(app, e).await;
+    let allow = crate::raiders::on_unban(app, e).await;
+    if let Err(err) = verify::deleted::on_audit(app, e).await {
+        tracing::warn!(?err, "verification channel delete check failed");
+    }
+    if let Err(err) = crate::protected::on_audit(app, e).await {
+        tracing::warn!(?err, "reporting deleted log messages failed");
+    }
+    if let Err(err) = verify::given::on_audit(app, e).await {
+        tracing::warn!(
+            ?err,
+            "taking back a verification role from another bot failed"
+        );
+    }
+    if let Err(err) = crate::msghooks::on_audit(app, e).await {
+        tracing::warn!(?err, "recording a deleted Message Builder webhook failed");
+    }
+    // Stats are a side effect: their failure never stops protection.
+    if let Err(err) = crate::modstats::on_audit(app, e).await {
+        tracing::warn!(?err, "recording a mod action failed");
+    }
+    nuke.and(allow).and(rule)
 }
 
 #[cfg(test)]

@@ -317,7 +317,7 @@ async fn gap_alert(app: &App, gid: Id<GuildMarker>, why: &str) {
     }
 }
 
-/// Runs anti-nuke on the entries after `last`, oldest first. Pages back from the newest with
+/// Runs every audit entry handler on the entries after `last`, oldest first. Pages back from the newest with
 /// `before`, which Discord always returns newest first, until it reaches `last` or
 /// `CATCH_UP_MAX`; past the cap the newest entries are read and staff are told.
 pub(crate) async fn catch_up_audit(app: &App, gid: Id<GuildMarker>, last: u64) -> Result<()> {
@@ -376,11 +376,9 @@ pub(crate) async fn catch_up_audit(app: &App, gid: Id<GuildMarker>, last: u64) -
             continue;
         }
         stale += usize::from(crate::antinuke::too_old(&e));
-        if let Err(err) = crate::antinuke::on_replayed(app, &e).await {
-            tracing::warn!(?err, "anti-nuke on a missed audit entry failed");
-        }
-        if let Err(err) = crate::native::on_rule_audit(app, &e).await {
-            tracing::warn!(?err, "AutoMod rule check on a missed audit entry failed");
+        crate::verify::given::audit_changed(app, &e);
+        if let Err(err) = Box::pin(crate::events::on_audit_entry(app, &e, true)).await {
+            tracing::warn!(?err, "handling a missed audit entry failed");
         }
         handled_audit(app, gid.get(), &e).await;
     }
@@ -556,6 +554,8 @@ pub async fn purge_left(app: std::sync::Arc<App>) {
             // A catch-up only reads past the saved id, which trails the handled entries by seconds.
             "DELETE FROM audit_handled WHERE at < now() - interval '1 day'",
             "DELETE FROM heat_panic WHERE until < extract(epoch FROM now())",
+            // The longest panic window is a day (B6).
+            "DELETE FROM panic_hits WHERE at < now() - interval '1 day'",
             // The History page's AI read log keeps 90 days (migration 4021).
             "DELETE FROM mcp_reads WHERE at < now() - interval '90 days'",
             // Dashboard change lines keep 90 days (migration 4031, owner decision 2026-11-18).

@@ -67,6 +67,24 @@ pub async fn note(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>, heat: b
         let raiders = t.involved(gid.get(), now);
         (t.record(gid.get(), user.get(), now), raiders)
     };
+    // Kept for a restart (B6): a trip clears the guild's count, so it starts nothing twice.
+    let (g, u) = (gid.get() as i64, user.get() as i64);
+    let kept = match tripped {
+        true => sqlx::query("DELETE FROM panic_hits WHERE guild_id = $1 AND heat = $2")
+            .bind(g)
+            .bind(heat),
+        false => {
+            sqlx::query("INSERT INTO panic_hits (guild_id, heat, user_id) VALUES ($1, $2, $3)")
+                .bind(g)
+                .bind(heat)
+                .bind(u)
+        }
+    }
+    .execute(&app.pool)
+    .await;
+    if let Err(e) = kept {
+        tracing::warn!(?e, "saving the panic count failed");
+    }
     if !tripped {
         return Ok(());
     }
@@ -387,7 +405,9 @@ pub async fn start(app: &App, gid: Id<GuildMarker>, cfg: &PanicCfg, by: Option<u
     let ends = crate::app::now_secs() + cfg.duration_secs as i64;
     // The dashboard reads the mod command lock from this job, so it exists before the category calls.
     // No unlock until the end: nothing is locked before the full payload is saved.
-    let payload = |exempted: &[Value], unlock: bool| json!({"lock_mod_commands": cfg.lock_mod_commands, "unlock": unlock, "exempt": exempted, "locked": false, "locked_server": false});
+    // `steps` and `done` say how far the start came, so a restart goes on from there (B4).
+    // `lock_server` keeps the plan the steps count in, for a resume with changed settings.
+    let payload = |exempted: &[Value], unlock: bool| json!({"lock_mod_commands": cfg.lock_mod_commands, "lock_server": cfg.lock_on_trigger, "unlock": unlock, "exempt": exempted, "locked": false, "locked_server": false, "steps": 0, "done": false, "started_by": by});
     if let Err(e) = jobs::replace(
         &app.pool,
         gid.get() as i64,
@@ -473,8 +493,24 @@ pub async fn start(app: &App, gid: Id<GuildMarker>, cfg: &PanicCfg, by: Option<u
     let cause = if by.is_some() { "staff" } else { "antinuke" };
     brim_core::stats::spawn(&app.pool, gid.get() as i64, "panic_start", cause, 1, None);
     crate::reply::alert_owner(app, gid, "Panic mode started", LogKind::Panic).await;
+    run_steps(app, gid, cfg, by, &exempted, started, None).await
+}
+
+/// The steps of a panic start, from the first one `resumed` (the `panic_end` payload of a start a
+/// restart cut off) did not finish, or from the first. Each finished step is saved in the job.
+async fn run_steps(
+    app: &App,
+    gid: Id<GuildMarker>,
+    cfg: &PanicCfg,
+    by: Option<u64>,
+    exempted: &[Value],
+    started: Started<'_>,
+    resumed: Option<&Value>,
+) -> Result<()> {
+    let from = resumed.map_or(0, |p| p["steps"].as_u64().unwrap_or(0) as usize);
     let mut owned = vec![];
-    for step in panic_plan(cfg.lock_on_trigger, cfg.lock_mod_commands) {
+    let plan = panic_plan(cfg.lock_on_trigger, cfg.lock_mod_commands);
+    for (n, step) in plan.into_iter().enumerate().skip(from) {
         match step {
             // A failed step is logged, so the report below is still sent.
             // Panic's end lifts only a lock this call saved, also one an error left half applied;
@@ -483,6 +519,13 @@ pub async fn start(app: &App, gid: Id<GuildMarker>, cfg: &PanicCfg, by: Option<u
             // The role lock takes dangerous perms, the server lock takes writing from main roles.
             PanicStep::LockServer => {
                 for (kind, key) in [(LockKind::Role, ROLE_LOCK), (LockKind::Server, SERVER_LOCK)] {
+                    // Cut off by a restart after panic marked this lock its own: when a lock of
+                    // the kind is on, it is panic's, and it stays panic's.
+                    if resumed.is_some_and(|p| p[key] == true) && covered(app, gid, &kind).await {
+                        let made = created(app, gid, &kind).await;
+                        owned.push((kind, made));
+                        continue;
+                    }
                     let saved = take_lock(app, gid, kind.clone(), key).await;
                     let wait = if key == ROLE_LOCK {
                         ROLE_WAITS
@@ -497,7 +540,7 @@ pub async fn start(app: &App, gid: Id<GuildMarker>, cfg: &PanicCfg, by: Option<u
                         owned.push((kind, made));
                     } else if key == SERVER_LOCK {
                         // A lock staff made first covers writing, so the categories close with it.
-                        drop_exemptions(app, gid, &exempted).await;
+                        drop_exemptions(app, gid, exempted).await;
                     }
                 }
             }
@@ -545,7 +588,9 @@ pub async fn start(app: &App, gid: Id<GuildMarker>, cfg: &PanicCfg, by: Option<u
             }
             PanicStep::UnlockServer => {}
         }
+        own_step(app, gid, json!({"steps": n + 1})).await;
     }
+    own_step(app, gid, json!({"done": true})).await;
     // Staff can end panic from the dashboard while this ran: its end then read flags this
     // call had not set yet, or never saw these locks. Whatever the end missed is lifted here.
     if !ends_later(app, gid).await {
@@ -559,7 +604,7 @@ pub async fn start(app: &App, gid: Id<GuildMarker>, cfg: &PanicCfg, by: Option<u
                 tracing::warn!(?e, "panic: lifting a lock after an early end failed");
             }
         }
-        drop_exemptions(app, gid, &exempted).await;
+        drop_exemptions(app, gid, exempted).await;
         return Ok(());
     }
     // A lock from before panic may have been lifted while this ran, when `relock` still waited.
@@ -963,6 +1008,76 @@ async fn drop_exemptions(app: &App, gid: Id<GuildMarker>, exempted: &[Value]) {
     }
 }
 
+/// Saves how far panic's start came in the `panic_end` job. Only logged on failure: a restart then
+/// runs a finished step again.
+async fn own_step(app: &App, gid: Id<GuildMarker>, place: Value) {
+    let r = sqlx::query(
+        "UPDATE scheduled_jobs SET payload = payload || $2 WHERE guild_id = $1 AND kind = 'panic_end'",
+    )
+    .bind(gid.get() as i64)
+    .bind(place)
+    .execute(&app.pool)
+    .await;
+    if let Err(e) = r {
+        tracing::warn!(?e, "panic: saving the finished step failed");
+    }
+}
+
+/// The job that finishes a panic start a restart cut off: [`restore`] queues it. The locks and
+/// the backup load panic had not done yet run now (B4).
+pub(crate) const RESUME_JOB: &str = "panic_resume";
+
+/// Runs [`RESUME_JOB`]: the steps of the cut-off start that are not done. Nothing when panic
+/// ended meanwhile or its start finished.
+pub async fn resume(app: &App, gid: Id<GuildMarker>) -> Result<()> {
+    let p: Option<Value> = sqlx::query_scalar(
+        "SELECT payload FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'panic_end'
+           AND (locked_until IS NULL OR locked_until < now())",
+    )
+    .bind(gid.get() as i64)
+    .fetch_optional(&app.pool)
+    .await?;
+    let Some(p) = p.filter(|p| p["done"] == false) else {
+        return Ok(());
+    };
+    let mut cfg = app.cfg(gid.get()).await?.panic.clone();
+    // The plan of the start, not of today's settings: `steps` counts in it.
+    cfg.lock_on_trigger = p["lock_server"].as_bool().unwrap_or(cfg.lock_on_trigger);
+    cfg.lock_mod_commands = p["lock_mod_commands"]
+        .as_bool()
+        .unwrap_or(cfg.lock_mod_commands);
+    static RESUMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    // Apart from `start`'s tokens: the high bit.
+    let token = (1 << 63) | RESUMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    {
+        // `restore` armed it; none means the end ran meanwhile, and panic must not come back.
+        let mut runs = app.panic_runs.lock().unwrap();
+        match runs.get_mut(&gid.get()) {
+            Some(run) if run.starting == 0 => run.starting = token,
+            _ => return Ok(()),
+        }
+    }
+    // As `start`: a timed end stays at least a minute ahead while the missing steps run.
+    let ahead = sqlx::query(
+        "UPDATE scheduled_jobs SET run_at = greatest(run_at, now() + make_interval(secs => $2))
+         WHERE guild_id = $1 AND kind = 'panic_end' AND payload->'ended_by' IS NULL",
+    )
+    .bind(gid.get() as i64)
+    .bind(START_MARGIN_SECS as f64)
+    .execute(&app.pool)
+    .await;
+    if let Err(e) = ahead {
+        tracing::warn!(?e, "panic: moving the end after the resume failed");
+    }
+    let started = Started(app, gid, token);
+    tracing::info!(guild = gid.get(), from = %p["steps"], "panic: finishing a start a restart cut off");
+    // The start may have stopped before it saved this; the end reads it.
+    own_step(app, gid, json!({"unlock": cfg.unlock_when_ending})).await;
+    let exempted: Vec<Value> = p["exempt"].as_array().cloned().unwrap_or_default();
+    let by = crate::scheduler::id_of(&p, "started_by");
+    run_steps(app, gid, &cfg, by, &exempted, started, Some(&p)).await
+}
+
 /// Records in the `panic_end` job whether the lock under `key` ([`ROLE_LOCK`], [`SERVER_LOCK`]) is
 /// panic's own, so its end lifts only that one. Only logged on failure.
 pub(crate) async fn own_lock(app: &App, gid: Id<GuildMarker>, key: &str, locked: bool) {
@@ -1079,6 +1194,9 @@ pub async fn restore(app: &App) -> Result<()> {
         }
     }
     for (guild, payload) in jobs::pending(&app.pool, "panic_end").await? {
+        if payload["done"] == false {
+            jobs::enqueue_once(&app.pool, guild, RESUME_JOB, crate::app::now_secs()).await?;
+        }
         app.panic_runs.lock().unwrap().insert(
             guild as u64,
             PanicRun {

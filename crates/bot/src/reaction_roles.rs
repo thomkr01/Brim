@@ -8,7 +8,7 @@ use brim_core::{
     jobs,
     reaction_roles::{self as store, How, Menu, Post, Style, Tied, Why},
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, LazyLock, Mutex},
@@ -905,7 +905,7 @@ pub async fn on_reaction_remove(app: &Arc<App>, r: &ReactionRemove) -> Result<()
     };
     // Paused during an attack: the catch-up takes the role when it is over.
     if crate::protecting::now(app, gid).await?.is_some() {
-        jobs::enqueue_once(&app.pool, gid.get() as i64, CATCHUP_JOB, now_secs() + 600).await?;
+        queue_catchup(app, gid.get() as i64, now_secs() + 600).await?;
         return Ok(());
     }
     // Only a role Brim gave through this reaction goes with it. A refused reaction (taken back by Brim
@@ -933,7 +933,7 @@ pub async fn on_reaction_remove(app: &Arc<App>, r: &ReactionRemove) -> Result<()
         reaction: None,
     };
     if push(app, job).is_err() {
-        jobs::enqueue_once(&app.pool, gid.get() as i64, CATCHUP_JOB, now_secs() + 120).await?;
+        queue_catchup(app, gid.get() as i64, now_secs() + 120).await?;
     }
     Ok(())
 }
@@ -1011,17 +1011,23 @@ pub async fn react_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()>
 }
 
 /// The job `rr_catchup`: reads who reacted on each reaction menu of the server, and gives or takes
-/// the roles the events missed (a restart, an attack pause). Reads slowly, a page at a time.
-pub async fn catchup_job(app: &Arc<App>, gid: Id<GuildMarker>) -> Result<()> {
+/// the roles the events missed (a restart, an attack pause). Reads slowly, a page at a time. After
+/// each emoji it saves its place in the job (`post`, `item`), so a try after a failure goes on
+/// from there.
+pub async fn catchup_job(app: &Arc<App>, gid: Id<GuildMarker>, row: &jobs::Job) -> Result<()> {
     if crate::protecting::now(app, gid).await?.is_some() {
-        jobs::enqueue_once(&app.pool, gid.get() as i64, CATCHUP_JOB, now_secs() + 600).await?;
+        queue_catchup(app, gid.get() as i64, now_secs() + 600).await?;
         return Ok(());
     }
     if !app.cfg(gid.get()).await?.reaction_roles.enabled {
         return Ok(());
     }
     let g = gid.get() as i64;
+    let done = (row.payload["post"].as_i64(), row.payload["item"].as_u64());
     for post in store::reaction_posts(&app.pool, g).await? {
+        if done.0.is_some_and(|p| post.id < p) {
+            continue;
+        }
         let (Some(c), Some(m)) = (post.channel_id, post.message_id) else {
             continue;
         };
@@ -1029,11 +1035,23 @@ pub async fn catchup_job(app: &Arc<App>, gid: Id<GuildMarker>) -> Result<()> {
         let Some(menu) = post.menus.0.first().filter(|m| m.style == Style::Reaction) else {
             continue;
         };
-        for item in &menu.items {
+        for (n, item) in menu.items.iter().enumerate() {
+            if done.0 == Some(post.id) && done.1.is_some_and(|d| n as u64 <= d) {
+                continue;
+            }
+            let place = json!({"post": post.id, "item": n});
+            // A failed write only costs a longer redo.
+            let save = || async {
+                if let Err(e) = jobs::save_place(&app.pool, row.id, place.clone()).await {
+                    tracing::warn!(?e, id = row.id, "saving the catch-up place failed");
+                }
+            };
             let Some(e) = request_emoji(&item.emoji) else {
+                save().await;
                 continue;
             };
             let Some(reactors) = reactors(app, channel, message, &e).await? else {
+                save().await;
                 continue;
             };
             let role = item.role.get() as i64;
@@ -1075,8 +1093,25 @@ pub async fn catchup_job(app: &Arc<App>, gid: Id<GuildMarker>) -> Result<()> {
                     }
                 }
             }
+            save().await;
         }
     }
+    Ok(())
+}
+
+/// Queues a catch-up of the whole server. A pending one takes the new ask, so it starts again from
+/// the first menu: its saved place came from a pass that cannot have seen what changed since.
+async fn queue_catchup(app: &App, g: i64, at: i64) -> Result<()> {
+    jobs::enqueue_once(&app.pool, g, CATCHUP_JOB, at).await?;
+    sqlx::query(
+        "UPDATE scheduled_jobs SET payload = payload - 'post' - 'item'
+         WHERE guild_id = $1 AND kind = $2 AND (locked_until IS NULL OR locked_until < now())
+           AND payload ? 'post'",
+    )
+    .bind(g)
+    .bind(CATCHUP_JOB)
+    .execute(&app.pool)
+    .await?;
     Ok(())
 }
 
@@ -1126,7 +1161,7 @@ pub async fn on_ready(app: &App, shard: Option<twilight_model::gateway::ShardId>
         .filter(|g| crate::welcome::on_shard(*g as u64, shard))
         .enumerate()
     {
-        jobs::enqueue_once(&app.pool, g, CATCHUP_JOB, now + 5 + 3 * n as i64).await?;
+        queue_catchup(app, g, now + 5 + 3 * n as i64).await?;
     }
     Ok(())
 }

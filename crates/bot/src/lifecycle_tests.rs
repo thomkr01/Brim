@@ -1685,3 +1685,131 @@ async fn a_catch_channel_kick_deletes_the_spam_in_other_channels() {
         .await;
     t.cleanup().await;
 }
+
+/// B4: a restart while panic started, after its end job was saved and before its locks: the next
+/// start queues the resume, which takes the locks; a finished start queues nothing. B12: a job of
+/// a kind this build does not know is kept for an hour, not deleted.
+#[tokio::test]
+async fn a_panic_start_cut_off_by_a_restart_is_finished() {
+    let Some(t) = T::new(901).await else { return };
+    const SEND: u64 = 1 << 11;
+    let (g, gid) = (t.g(0).get(), t.g(0));
+    let panic = json!({"lock_on_trigger": true, "duration_secs": 600, "unlock_when_ending": true});
+    t.server_config(0, t.owner(), json!({ "panic": panic }))
+        .await;
+    t.set(|m| {
+        m.members.insert((g, crate::test_support::ME), vec![7]);
+        m.roles
+            .insert(g, vec![(g, false, SEND | (1 << 10), 0), (7, false, 0, 5)]);
+    });
+    // As `start` leaves it when the bot stops right after the end job was saved.
+    let cut = json!({"lock_mod_commands": false, "unlock": false, "exempt": [], "locked": false,
+        "locked_server": false, "steps": 0, "done": false, "started_by": null});
+    enqueue(&t, 0, "panic_end", cut, 600).await;
+    crate::panic::restore(&t.app).await.unwrap();
+    assert_eq!(pending(&t, 0, crate::panic::RESUME_JOB).await.len(), 1);
+    assert!(t.app.panic_runs.lock().unwrap().contains_key(&g));
+    crate::panic::resume(&t.app, gid).await.unwrap();
+    let p = pending(&t, 0, "panic_end").await[0].0.clone();
+    assert_eq!(
+        (p["done"].clone(), p["locked"].clone(), p["unlock"].clone()),
+        (json!(true), json!(true), json!(true))
+    );
+    let perms = t.mock.lock().unwrap().roles[&g]
+        .iter()
+        .find(|r| r.0 == g)
+        .unwrap()
+        .2;
+    assert_eq!(perms & SEND, 0, "the resumed start locked the server");
+    // A finished start: a second restart queues no resume.
+    t.exec("DELETE FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'panic_resume'")
+        .await;
+    crate::panic::restore(&t.app).await.unwrap();
+    assert!(pending(&t, 0, crate::panic::RESUME_JOB).await.is_empty());
+
+    // B12: a kind of a newer build stays, an hour later.
+    enqueue(&t, 0, "kind_of_a_newer_brim", json!({}), -1).await;
+    let job = jobs::claim_due_skipping(&t.app.pool, 50, jobs::Lane::Light, &[])
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|j| j.kind == "kind_of_a_newer_brim")
+        .unwrap();
+    super::settle(&t.app, jobs::Lane::Light, job).await;
+    let left: f64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM locked_until - now())::float8 FROM scheduled_jobs
+         WHERE guild_id = $1 AND kind = 'kind_of_a_newer_brim'",
+    )
+    .bind(g as i64)
+    .fetch_one(&t.app.pool)
+    .await
+    .unwrap();
+    assert!(left > 3000.0, "{left}");
+    t.cleanup().await;
+}
+
+/// B6: two nukers caught before a restart and a third after it start panic mode.
+#[tokio::test]
+async fn the_panic_count_survives_a_restart() {
+    let Some(t) = T::new(902).await else { return };
+    let (g, gid) = (t.g(0).get(), t.g(0));
+    let panic = json!({"executors": 3, "window_secs": 600, "duration_secs": 600});
+    t.server_config(0, t.owner(), json!({ "panic": panic }))
+        .await;
+    for u in [11, 12] {
+        crate::panic::note(&t.app, gid, Id::new(u), false)
+            .await
+            .unwrap();
+    }
+    // A restart: the count in memory is gone, the start reads it back.
+    *t.app.panic.lock().unwrap() =
+        brim_antinuke::PanicTracker::new(std::time::Duration::from_secs(600), 0);
+    crate::antinuke::seed_windows(&t.app).await.unwrap();
+    crate::panic::note(&t.app, gid, Id::new(13), false)
+        .await
+        .unwrap();
+    assert!(t.app.panic_runs.lock().unwrap().contains_key(&g));
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM panic_hits WHERE guild_id = $1")
+        .bind(g as i64)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "the trip cleared the count");
+    t.cleanup().await;
+}
+
+/// Every job that pages members or reactions runs on the heavy lane (P11): on the light lane it
+/// held a server's lock, unlock and panic end for minutes. A new walk goes in this list. Each
+/// `Walk::of` in the dispatch belongs to one of them.
+#[test]
+fn member_and_reaction_walks_run_on_the_heavy_lane() {
+    let walks = [
+        "verify_sweep",
+        "staff_role_off",
+        crate::exempt_roles::KIND,
+        "raider_scan",
+        "permit_sync",
+        crate::reaction_roles::STRIP_JOB,
+        crate::reaction_roles::CATCHUP_JOB,
+        crate::joingate::MISSED_REJOINS,
+        crate::verify::given::CATCH_UP,
+    ];
+    for k in walks {
+        assert_eq!(jobs::Lane::of(k), jobs::Lane::Heavy, "{k}");
+    }
+    let src = include_str!("scheduler.rs");
+    let named = [
+        "\"staff_role_off\"",
+        "\"verify_sweep\"",
+        "\"raider_scan\"",
+        "STRIP_JOB",
+    ];
+    for (at, _) in src.match_indices("Walk::of(job)") {
+        let arm = src[..at].rsplit("=>").nth(1).unwrap_or_default();
+        let key = arm.lines().last().unwrap_or_default();
+        assert!(
+            named.iter().any(|n| key.contains(n)),
+            "a walk that is not in the list: {key}"
+        );
+    }
+}

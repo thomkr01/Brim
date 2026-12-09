@@ -1,6 +1,7 @@
 //! Scale measurement: database statements and Discord requests per message and per join on
 //! a fully set up server, and the requests of a burst of joins. They print what they measure.
 //! Run: RUST_MIN_STACK=67108864 cargo test -p brim scale_tests -- --ignored --nocapture --test-threads=1
+use sqlx::Connection;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -340,4 +341,87 @@ async fn logs_that_wait_go_together() {
     );
     assert!(posts.iter().all(|l| l.matches("Test ").count() <= 10));
     t.cleanup().await;
+}
+
+/// K4: the pool has 10 connections and the gateway starts one task per event with no cap. During
+/// a wave of joins that all arrive at once: how long an urgent claim (panic start, nuke revert)
+/// waits for a connection, against the same claim on an idle bot, and how many connections the
+/// wave holds at most. It prints what it measures.
+#[test]
+#[ignore]
+fn urgent_claims_during_a_join_wave() {
+    rt().block_on(async {
+        let Some(t) = T::new(900).await else { return };
+        t.server_config(0, t.owner(), cfg()).await;
+        seed(&t);
+        const R: u64 = 2000;
+        t.set(|m| {
+            m.delay_ms = 50;
+            for c in [2011u64, 2012, 2010, 2009] {
+                m.text_channels.insert(c, (t.g(0).get(), false));
+            }
+            for i in 0..R {
+                m.members.insert((t.g(0).get(), t.base + 400_000 + i), vec![]);
+            }
+        });
+        let pool = t.app.pool.clone();
+        let claim = || {
+            let pool = pool.clone();
+            async move {
+                let s = Instant::now();
+                brim_core::jobs::claim_due(&pool, 1, brim_core::jobs::Lane::Urgent)
+                    .await
+                    .unwrap();
+                s.elapsed()
+            }
+        };
+        let stats = |mut v: Vec<Duration>| {
+            v.sort();
+            (v[v.len() / 2], v[v.len() * 99 / 100], v[v.len() - 1])
+        };
+        let mut idle = vec![];
+        for _ in 0..200 {
+            idle.push(claim().await);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let start = Instant::now();
+        for i in 0..R {
+            let (app, d) = (t.app.clone(), done.clone());
+            let ev = join(&t, t.base + 400_000 + i);
+            tokio::spawn(async move {
+                events::handle(app, ev, Default::default()).await;
+                d.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            });
+        }
+        let (mut wave, mut held, mut acq, mut own) = (vec![], 0u32, vec![], vec![]);
+        // A connection of its own, outside the pool: the database's own speed during the wave.
+        let mut solo = sqlx::postgres::PgConnection::connect(&brim_core::db::test_url().unwrap())
+            .await
+            .unwrap();
+        while done.load(std::sync::atomic::Ordering::Relaxed) < R
+            && start.elapsed() < Duration::from_secs(300)
+        {
+            held = held.max(pool.size() - pool.num_idle() as u32);
+            let s = Instant::now();
+            drop(pool.acquire().await.unwrap());
+            acq.push(s.elapsed());
+            let s = Instant::now();
+            sqlx::query("SELECT 1").execute(&mut solo).await.unwrap();
+            own.push(s.elapsed());
+            wave.push(claim().await);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let all = start.elapsed();
+        let (i50, i99, imax) = stats(idle);
+        let (w50, w99, wmax) = stats(wave.clone());
+        eprintln!(
+            "K4 JOIN WAVE {R} joins at once: handled in {all:?}; at most {held} of 10 connections in use; \
+             urgent claim idle p50 {i50:?} p99 {i99:?} max {imax:?}; during the wave ({} samples) p50 {w50:?} p99 {w99:?} max {wmax:?}",
+            wave.len()
+        );
+        let ((a50, _, amax), (o50, _, omax)) = (stats(acq), stats(own));
+        eprintln!("K4 parts: pool wait p50 {a50:?} max {amax:?}; one query on its own connection p50 {o50:?} max {omax:?}");
+        t.cleanup().await;
+    });
 }

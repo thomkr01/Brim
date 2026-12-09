@@ -4,7 +4,10 @@ use serde_json::Value;
 use sqlx::PgPool;
 use std::{
     collections::BTreeSet,
-    sync::{Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, MutexGuard,
+    },
 };
 
 #[derive(Debug, sqlx::FromRow)]
@@ -62,7 +65,7 @@ pub async fn enqueue_once<'e>(
 /// Jobs that fail this many times are dropped by the scheduler.
 pub const MAX_ATTEMPTS: i32 = 5;
 /// Kinds that can run for minutes; a separate worker takes them so they never delay unbans or unlocks.
-pub const HEAVY: [&str; 15] = [
+pub const HEAVY: [&str; 17] = [
     // Review posts, roles and tickets of form responses: Discord's rate limits slow them, so they
     // have their own worker and never hold back unbans or unlocks.
     "form_response",
@@ -87,14 +90,23 @@ pub const HEAVY: [&str; 15] = [
     "temp_voice_disconnect",
     // A Channel Setup push: one per server, it waits as long as Discord asks.
     crate::push::run::KIND,
+    // Reaction roles: pages every member to take a role, and every reactor of every menu after a
+    // restart. On the light lane they held a server's lock, unlock and panic end for minutes (P11).
+    "rr_strip",
+    "rr_catchup",
 ];
+/// Light kinds that protect the server. The claim takes them before every other light kind, so a
+/// lock, a timed unlock, the end of panic mode or a raid punishment never waits behind a server's
+/// other light jobs (owner rule 2026-12-05: protection goes first).
+pub const PROTECT: [&str; 4] = ["lock", "unlock", "panic_end", "raid_punish"];
 /// Heavy kinds that come in floods (one row per form answer). The claim takes them after every other
 /// kind, so a backup load, a giveaway end or a lockdown disconnect never waits behind them. They
 /// still run when nothing else is due.
 pub const LAST: [&str; 3] = ["form_response", "form_roles", "form_ticket"];
 /// Protection that must start at once: its own worker, so no other server's heavy job delays it
 /// (security review-11-17, s02:t-cap-job-fifo). Can run for minutes too.
-pub const URGENT: [&str; 2] = ["panic_start", "nuke_revert"];
+/// `panic_resume` finishes a panic start a restart cut off.
+pub const URGENT: [&str; 3] = ["panic_start", "nuke_revert", "panic_resume"];
 
 /// Which worker claims a job.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -159,6 +171,41 @@ pub fn retry_in(lane: Lane, tries: i32) -> i32 {
     steps[(tries.max(1) as usize - 1).min(steps.len() - 1)]
 }
 
+/// How long an urgent job is tried again when the fault is an outage (Discord or the database did
+/// not answer). An outage does not count as a try, so a 2 minute outage never drops a panic start
+/// or a nuke revert; a refusal still counts.
+pub const URGENT_OUTAGE_SECS: i32 = 30 * 60;
+/// How long a job that saves its place (a member or reaction walk) goes on: a try that moved the
+/// place does not count, so a long walk ends by this time and not after a number of tries.
+pub const WALK_SECS: i32 = 24 * 3600;
+
+/// [`retry`] without a counted try, while the job is younger than `budget` seconds (by its
+/// `run_at`) and, with `moved_from`, only when its payload changed since it was claimed (a walk
+/// saved a new place). False when not: the caller counts the try as usual.
+pub async fn retry_free(
+    pool: &PgPool,
+    id: i64,
+    secs: i32,
+    budget: i32,
+    moved_from: Option<&Value>,
+) -> Result<bool> {
+    unhold(&[id]).await;
+    let n = sqlx::query(
+        "UPDATE scheduled_jobs SET locked_until = now() + make_interval(secs => $2),
+                attempts = attempts - 1
+         WHERE id = $1 AND run_at > now() - make_interval(secs => $3)
+           AND ($4::jsonb IS NULL OR payload IS DISTINCT FROM $4)",
+    )
+    .bind(id)
+    .bind(secs)
+    .bind(budget)
+    .bind(moved_from)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(n == 1)
+}
+
 /// Holds a claimed row back for `secs` seconds, so the next claim takes it then. A failed try
 /// counts; with `counted` false it does not (a guard, not a failure, held it back).
 pub async fn retry(pool: &PgPool, id: i64, secs: i32, counted: bool) -> Result<()> {
@@ -178,14 +225,20 @@ pub async fn retry(pool: &PgPool, id: i64, secs: i32, counted: bool) -> Result<(
 /// Saves where a member walk stopped (`after`: the last member id it finished) in the job's payload,
 /// so a try after a failure starts there and not at the first member.
 pub async fn save_cursor(pool: &PgPool, id: i64, after: u64) -> Result<()> {
+    save_place(pool, id, serde_json::json!({"after": after.to_string()})).await
+}
+
+/// Merges `place` (an object) into the job's payload: where a walk stopped, so a try after a
+/// failure goes on from there.
+pub async fn save_place(pool: &PgPool, id: i64, place: Value) -> Result<()> {
     sqlx::query(
         "UPDATE scheduled_jobs
          SET payload = CASE WHEN jsonb_typeof(payload) = 'object' THEN payload ELSE '{}'::jsonb END
-                       || jsonb_build_object('after', $2::text)
+                       || $2
          WHERE id = $1",
     )
     .bind(id)
-    .bind(after.to_string())
+    .bind(place)
     .execute(pool)
     .await?;
     Ok(())
@@ -207,6 +260,15 @@ pub async fn renew(pool: &PgPool) -> Result<()> {
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// Set by [`stop_claims`]: this process claims no more rows.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// At shutdown, before [`give_back`]: no claim of this process takes a row from now on, so the
+/// workers that still run cannot take rows that would wait for their lease to end.
+pub fn stop_claims() {
+    STOPPED.store(true, Ordering::SeqCst);
 }
 
 /// At shutdown: gives back every row this process holds, so the next process takes them at once
@@ -242,7 +304,7 @@ pub async fn replace(
 }
 
 /// Leases due jobs of one [`Lane`] ([`URGENT`], [`HEAVY`] or all others) and returns them, the
-/// [`LAST`] kinds after the others and each group oldest first; call
+/// [`PROTECT`] kinds first, the [`LAST`] kinds after the others and each group oldest first; call
 /// [`finish`] when done.
 /// SKIP LOCKED keeps two instances from claiming the same row, and a crashed claimer's jobs
 /// return after the lease.
@@ -270,6 +332,9 @@ async fn claim_in(
     guild: Option<i64>,
     skip: &[i64],
 ) -> Result<Vec<Job>> {
+    if STOPPED.load(Ordering::SeqCst) {
+        return Ok(vec![]);
+    }
     let (kinds, light): (Vec<&str>, bool) = match lane {
         Lane::Urgent => (URGENT.to_vec(), false),
         Lane::Heavy => (HEAVY.to_vec(), false),
@@ -284,9 +349,11 @@ async fn claim_in(
                  WHERE run_at <= now() AND (locked_until IS NULL OR locked_until < now())
                    AND (kind = ANY($4)) <> $3 AND ($6::bigint IS NULL OR guild_id = $6)
                    AND NOT (guild_id = ANY($7))
-                 ORDER BY (kind = ANY($5)), run_at FOR UPDATE SKIP LOCKED LIMIT $1)
+                 ORDER BY NOT (kind = ANY($8)), (kind = ANY($5)), run_at
+                 FOR UPDATE SKIP LOCKED LIMIT $1)
              RETURNING id, guild_id, kind, payload, run_at, attempts)
-         SELECT id, guild_id, kind, payload, attempts FROM c ORDER BY (kind = ANY($5)), run_at",
+         SELECT id, guild_id, kind, payload, attempts FROM c
+         ORDER BY NOT (kind = ANY($8)), (kind = ANY($5)), run_at",
     )
     .bind(limit)
     .bind(LEASE_SECS)
@@ -295,9 +362,16 @@ async fn claim_in(
     .bind(LAST.to_vec())
     .bind(guild)
     .bind(skip)
+    .bind(PROTECT.to_vec())
     .fetch_all(pool)
     .await?;
-    held().extend(due.iter().map(|j| j.id));
+    let ids: Vec<i64> = due.iter().map(|j| j.id).collect();
+    // A claim that ran while the give back did: its rows go back too.
+    if STOPPED.load(Ordering::SeqCst) {
+        release(pool, &ids).await?;
+        return Ok(vec![]);
+    }
+    held().extend(ids);
     Ok(due)
 }
 
@@ -512,6 +586,8 @@ mod tests {
         each_lane_claims_only_its_kinds(&pool, gid).await;
         lease_expiry_and_replace(&pool, gid).await;
         form_kinds_go_last(&pool, gid).await;
+        protection_goes_first(&pool, gid).await;
+        an_outage_retry_is_not_counted_until_the_cap(&pool, gid).await;
         busy_servers_are_skipped(&pool, gid).await;
         held_rows_are_renewed_retried_and_given_back(&pool, gid).await;
     }
@@ -687,6 +763,71 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(then, ["form_response", "form_roles", "form_ticket"]);
+        clean(pool, gid).await;
+    }
+
+    /// Called from the claim test. A lock, unlock, panic end or raid punishment is claimed before
+    /// older light rows of the same server (P11).
+    async fn protection_goes_first(pool: &PgPool, gid: i64) {
+        for k in ["unban", "case_log"] {
+            enqueue(pool, gid, k, Value::Null, oldest(1)).await.unwrap();
+        }
+        for k in PROTECT {
+            enqueue(pool, gid, k, Value::Null, oldest(5)).await.unwrap();
+        }
+        let mut got: Vec<String> = claim_in(pool, 6, Lane::Light, Some(gid), &[])
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|j| j.kind)
+            .collect();
+        // Rows of one time come in any order.
+        got[..4].sort();
+        got[4..].sort();
+        let mut first = PROTECT.map(String::from);
+        first.sort();
+        assert_eq!(got[..4], first);
+        assert_eq!(got[4..], ["case_log", "unban"].map(String::from));
+        clean(pool, gid).await;
+    }
+
+    /// Called from the claim test. An urgent job's outage retry does not count, but only while the
+    /// job is younger than the cap; then the caller counts it.
+    async fn an_outage_retry_is_not_counted_until_the_cap(pool: &PgPool, gid: i64) {
+        let id = enqueue(pool, gid, "panic_start", Value::Null, oldest(1))
+            .await
+            .unwrap();
+        let got = claim_in(pool, 1, Lane::Urgent, Some(gid), &[])
+            .await
+            .unwrap();
+        assert_eq!(got[0].attempts, 1);
+        // `oldest` is far in the past: past the cap.
+        assert!(!retry_free(pool, id, 0, URGENT_OUTAGE_SECS, None)
+            .await
+            .unwrap());
+        sqlx::query("UPDATE scheduled_jobs SET run_at = now(), locked_until = NULL WHERE id = $1")
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+        claim_in(pool, 1, Lane::Urgent, Some(gid), &[])
+            .await
+            .unwrap();
+        // A walk that saved no new place counts; one that did does not.
+        let before = serde_json::json!({});
+        assert!(!retry_free(pool, id, 0, WALK_SECS, Some(&Value::Null))
+            .await
+            .unwrap());
+        save_cursor(pool, id, 5).await.unwrap();
+        assert!(retry_free(pool, id, 0, WALK_SECS, Some(&before))
+            .await
+            .unwrap());
+        let tries: i32 = sqlx::query_scalar("SELECT attempts FROM scheduled_jobs WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(tries, 1, "the outage try was not counted");
         clean(pool, gid).await;
     }
 
