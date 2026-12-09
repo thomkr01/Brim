@@ -52,7 +52,6 @@ pub fn weekday_utc() -> String {
 
 /// A `<t:unix:style>` timestamp as Discord shows it; 0 is now.
 #[cfg(target_arch = "wasm32")]
-
 pub fn time(secs: i64, style: &str) -> String {
     let d = if secs == 0 {
         js_sys::Date::new_0()

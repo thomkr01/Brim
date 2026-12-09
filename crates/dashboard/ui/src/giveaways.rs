@@ -295,7 +295,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
         move || draft.try_with(|o| o.as_ref().is_some_and(|o| d.with(|v| v != o))).unwrap_or(false),
         move || busy.try_get().unwrap_or(false),
         || None,
-        move || save_form(),
+        save_form,
     );
     // The open Start form as a template (a name is asked first).
     let save_template = move || {
