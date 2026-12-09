@@ -190,6 +190,13 @@ pub enum Op {
         channel: u64,
         role: u64,
     },
+    /// Allow `allow` (View Channel and what the role had of what a lock takes) for a staff
+    /// `role` on a channel a blind lock hides, so staff who have a main role keep working there.
+    ShowStaff {
+        channel: u64,
+        role: u64,
+        allow: u64,
+    },
     CreateLockedChannel,
     EnableJoinLock(JoinLock),
     PauseInvites,
@@ -313,12 +320,19 @@ pub fn hide_allowed(
     p: &mut Plan,
     guild_id: u64,
     main_roles: &[u64],
+    staff: &[(u64, u64)],
     overwrites: &[(u64, u64, u64, u64)],
 ) {
     let main: Vec<u64> = if main_roles.is_empty() {
         vec![guild_id]
     } else {
         main_roles.to_vec()
+    };
+    let own = |channel: u64, role: u64| {
+        overwrites
+            .iter()
+            .find(|o| (o.0, o.1) == (channel, role))
+            .copied()
     };
     for &(channel, role, allow, deny) in overwrites {
         if !main.contains(&role)
@@ -330,6 +344,28 @@ pub fn hide_allowed(
         p.snapshot.channel_denies.push((channel, role));
         p.snapshot.prior.push((channel, role, allow, deny));
         p.ops.push(Op::HideChannel { channel, role });
+        // A role deny beats a role's server-wide View, so a staff member with a main role would
+        // lose the channel too. Staff keep working: their role is allowed in, unless its own
+        // overwrite keeps it out or already lets it in.
+        for &(s, perms) in staff {
+            if main.contains(&s) || p.snapshot.channel_denies.contains(&(channel, s)) {
+                continue;
+            }
+            let give = VIEW_CHANNEL | (perms & SILENCE);
+            let (a, d) = own(channel, s).map_or((0, 0), |o| (o.2, o.3));
+            if d & VIEW_CHANNEL != 0 || a & give == give {
+                continue;
+            }
+            p.snapshot.channel_denies.push((channel, s));
+            if own(channel, s).is_some() {
+                p.snapshot.prior.push((channel, s, a, d));
+            }
+            p.ops.push(Op::ShowStaff {
+                channel,
+                role: s,
+                allow: give,
+            });
+        }
     }
 }
 
@@ -392,6 +428,12 @@ pub struct Problem {
     /// allowed in one channel, and a role's Administrator (owner decision 2026-12-08).
     #[serde(default)]
     pub own: bool,
+    /// What its Fix changes, in one sentence each, for the question before it runs.
+    #[serde(default)]
+    pub does: String,
+    /// What is true after its Fix, for the done notice.
+    #[serde(default)]
+    pub done: String,
 }
 
 /// What stops a lock from holding. A lock takes writing from the main roles only, so staff keep
@@ -428,26 +470,26 @@ pub fn tshoot(
             out.push(Problem {
                 id: format!("main_above_bot_{}", r.id),
                 title: format!("Brim cannot lock <@&{}>", r.id),
-                text: format!(
-                    "Main role <@&{}> is above Brim's role, so a lock cannot change it. Move Brim's role above it in Discord.",
-                    r.id
-                ),
+                text: "It is a main role above Brim's role, so a lock cannot change it. Move Brim's role above it in Discord.".into(),
                 fixes: vec![],
                 own: false,
+                does: String::new(),
+                done: String::new(),
             });
         } else if r.perms & (VIEW_CHANNEL | SEND_MESSAGES) != VIEW_CHANNEL | SEND_MESSAGES {
             out.push(Problem {
                 id: format!("main_missing_{}", r.id),
                 title: format!("<@&{}> has nothing for a lock to take", r.id),
-                text: format!(
-                    "Main role <@&{}> needs View Channel and Send Messages, so a lock has them to take.",
-                    r.id
-                ),
+                text:
+                    "A main role needs View Channel and Send Messages, so a lock has them to take."
+                        .into(),
                 fixes: vec![Fix::SetRolePerms {
                     role: r.id,
                     perms: r.perms | VIEW_CHANNEL | SEND_MESSAGES,
                 }],
                 own: false,
+                does: format!("Fix gives <@&{}> View Channel and Send Messages.", r.id),
+                done: format!("A lock can take writing from <@&{}> now.", r.id),
             });
         }
     }
@@ -465,10 +507,7 @@ pub fn tshoot(
             out.push(Problem {
                 id: format!("admin_{}", r.id),
                 title: format!("<@&{}> gets around a lockdown", r.id),
-                text: format!(
-                    "<@&{}> has Administrator, so a lock does not stop it.{above}",
-                    r.id
-                ),
+                text: format!("It has Administrator, so a lock does not stop it.{above}"),
                 fixes: fixable
                     .then_some(Fix::SetRolePerms {
                         role: r.id,
@@ -477,14 +516,15 @@ pub fn tshoot(
                     .into_iter()
                     .collect(),
                 own: true,
+                does: format!("Fix takes Administrator away from <@&{}>.", r.id),
+                done: format!("<@&{}> does not have Administrator now.", r.id),
             });
         } else if r.perms & takes != 0 {
             out.push(Problem {
                 id: format!("bypass_{}", r.id),
                 title: format!("<@&{}> gets around a lockdown", r.id),
                 text: format!(
-                    "<@&{}> can {} in every channel during a lock. [{}]{above}",
-                    r.id,
+                    "It can {} in every channel during a lock. [{}]{above}",
                     verb(r.perms & takes),
                     perm_names(r.perms & takes),
                 ),
@@ -496,6 +536,16 @@ pub fn tshoot(
                     .into_iter()
                     .collect(),
                 own: false,
+                does: format!(
+                    "Fix takes {} away from <@&{}>.",
+                    names_and(r.perms & takes),
+                    r.id
+                ),
+                done: format!(
+                    "<@&{}> cannot {} during a lock now.",
+                    r.id,
+                    verb(r.perms & takes)
+                ),
             });
         }
     }
@@ -531,8 +581,7 @@ pub fn tshoot(
                     id: format!("intended_{ch}_{m}"),
                     title: format!("The golden channel must let <@&{m}> write"),
                     text: format!(
-                        "{} must let <@&{m}> write, or the golden channel catches nobody. [{}]",
-                        place(ch),
+                        "Without it, the golden channel catches nobody. [{}]",
                         perm_names(missing),
                     ),
                     fixes: vec![Fix::SetOverwrite(Overwrite {
@@ -541,6 +590,12 @@ pub fn tshoot(
                         ..o
                     })],
                     own: false,
+                    does: format!(
+                        "Fix gives <@&{m}> {} in {} again.",
+                        names_and(missing),
+                        place(ch)
+                    ),
+                    done: format!("<@&{m}> can write in {} again.", place(ch)),
                 });
             }
         }
@@ -557,7 +612,8 @@ pub fn tshoot(
     };
     // (channel, kind, who, write bits, fixes, role and member ids)
     // The last: Brim cannot fix it without taking writing from members for good.
-    type Line = (u64, u8, Vec<String>, u64, Vec<Fix>, Vec<u64>, bool);
+    // and whether every one on it is a member.
+    type Line = (u64, u8, Vec<String>, u64, Vec<Fix>, Vec<u64>, bool, bool);
     let mut lines: Vec<Line> = vec![];
     for o in overwrites
         .iter()
@@ -585,6 +641,7 @@ pub fn tshoot(
                 l.3 |= extra(o);
                 l.4.extend(fix);
                 l.5.push(o.role);
+                l.7 &= o.member;
             }
             None => lines.push((
                 o.channel,
@@ -594,6 +651,7 @@ pub fn tshoot(
                 fix.into_iter().collect(),
                 vec![o.role],
                 false,
+                o.member,
             )),
         }
     }
@@ -646,23 +704,50 @@ pub fn tshoot(
     out.extend(
         lines
             .into_iter()
-            .map(|(channel, kind, who, bits, fixes, mut ids, kept)| Problem {
+            .map(|(channel, kind, who, bits, fixes, mut ids, kept, member)| Problem {
                 id: {
                     ids.sort_unstable();
                     let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
                     format!("overwrite_{channel}_{kind}_{}", ids.join("-"))
                 },
-                title: format!("A lockdown would not hold in {}", place(channel)),
-                text: format!(
-                    "{} lets {} {} there during a lock. [{}]{}",
-                    place(channel),
+                title: format!(
+                    "{} can {} in {} during a lock",
                     and_list(&who),
                     verb(bits),
-                    perm_names(bits),
-                    match kept {
-                        true => " Brim leaves it: @everyone may not write there, so members write only by this allow. Change it in Discord.",
-                        false => "",
-                    },
+                    place(channel)
+                ),
+                text: match kept {
+                    true => format!(
+                        "Their own allow there beats the lock. [{}] Brim leaves it: @everyone may not write there, so members write only by this allow. Change it in Discord.",
+                        perm_names(bits)
+                    ),
+                    false => format!("Their own allow there beats the lock. [{}]", perm_names(bits)),
+                },
+                does: match (kind, member) {
+                    (0, _) => format!(
+                        "Fix takes {} away from {} in {}. Members still write by their role, which a lock takes.",
+                        names_and(bits),
+                        and_list(&who),
+                        place(channel)
+                    ),
+                    (_, true) if who.len() == 1 => format!(
+                        "Fix takes {} away from {} in {}. It is that one member's own allow.",
+                        names_and(bits),
+                        who[0],
+                        place(channel)
+                    ),
+                    _ => format!(
+                        "Fix takes {} away from {} in {}.",
+                        names_and(bits),
+                        and_list(&who),
+                        place(channel)
+                    ),
+                },
+                done: format!(
+                    "{} cannot {} in {} during a lock now.",
+                    and_list(&who),
+                    verb(bits),
+                    place(channel)
                 ),
                 fixes,
                 own: kind == 1,
@@ -678,6 +763,12 @@ fn verb(bits: u64) -> &'static str {
         (false, true) => "talk",
         _ => "write",
     }
+}
+
+/// The names of `bits`, as "A", "A and B" or "A, B and C".
+fn names_and(bits: u64) -> String {
+    let names: Vec<String> = perm_names(bits).split(", ").map(String::from).collect();
+    and_list(&names)
 }
 
 /// "a", "a and b", "a, b and c".
@@ -1096,11 +1187,24 @@ mod tests {
             .iter()
             .any(|p| p.id == "overwrite_7_0_1" && p.fixes.len() == 1));
         // One line per channel and kind, the channel by name, the roles and members listed.
+        // The title says who and where, the text only why and which permission.
+        assert_eq!(
+            p[3].title,
+            "<@&11> and <@99> can write in #c7 during a lock"
+        );
         assert_eq!(
             p[3].text,
-            "#c7 lets <@&11> and <@99> write there during a lock. [Send Messages]"
+            "Their own allow there beats the lock. [Send Messages]"
         );
-        assert!(p[2].text.contains("lets <@&10> and @everyone write"));
+        assert_eq!(
+            p[3].done,
+            "<@&11> and <@99> cannot write in #c7 during a lock now."
+        );
+        assert_eq!(
+            p[3].does,
+            "Fix takes Send Messages away from <@&11> and <@99> in #c7."
+        );
+        assert!(p[2].title.starts_with("<@&10> and @everyone can write"));
         assert_eq!(
             p[0].fixes,
             vec![Fix::SetRolePerms {
@@ -1126,9 +1230,11 @@ mod tests {
             ids,
             vec!["bypass_1", "overwrite_7_0_1-10", "overwrite_7_1_99"]
         );
+        assert_eq!(staff[2].title, "<@99> can write in #c7 during a lock");
+        // One member's allow: the question says so.
         assert_eq!(
-            staff[2].text,
-            "#c7 lets <@99> write there during a lock. [Send Messages]"
+            staff[2].does,
+            "Fix takes Send Messages away from <@99> in #c7. It is that one member's own allow."
         );
         // With "Lock voice too" on, a voice allow beats the lock too; off, it is no issue.
         let talk = Overwrite {
@@ -1146,10 +1252,8 @@ mod tests {
         };
         assert!(lines(0).is_empty());
         let v = lines(VOICE);
-        assert_eq!(
-            v[0].text,
-            "#c8 lets <@&10> talk there during a lock. [Connect]"
-        );
+        assert_eq!(v[0].title, "<@&10> can talk in #c8 during a lock");
+        assert_eq!(v[0].text, "Their own allow there beats the lock. [Connect]");
         assert_eq!(
             v[0].fixes,
             vec![Fix::SetOverwrite(Overwrite { allow: 0, ..talk })]
@@ -1448,7 +1552,7 @@ mod tests {
             (9, 11, VIEW_CHANNEL, 0),
             (7, 10, VIEW_CHANNEL, 0),
         ];
-        hide_allowed(&mut p, G, &[10], &ow);
+        hide_allowed(&mut p, G, &[10], &[], &ow);
         assert!(p.ops.contains(&Op::HideChannel {
             channel: 7,
             role: 10
@@ -1464,7 +1568,20 @@ mod tests {
         assert_eq!(p.snapshot.prior, [(7, 10, VIEW_CHANNEL | (1 << 16), 0)]);
         // Without a main role, @everyone's own allow counts.
         let mut q = plan(&LockKind::Blind, G, &[], &roles(), 5, false);
-        hide_allowed(&mut q, G, &[], &[(7, G, VIEW_CHANNEL, 0)]);
+        hide_allowed(&mut q, G, &[], &[], &[(7, G, VIEW_CHANNEL, 0)]);
         assert_eq!(q.snapshot.channel_denies, [(7, G)]);
+        // Staff keep the channel: their role is allowed in with what it may do of the lock's
+        // part. A staff role kept out by its own overwrite, or a main role, gets nothing.
+        let mut s = plan(&LockKind::Blind, G, &[10], &roles(), 5, false);
+        let ow = [(7, 10, VIEW_CHANNEL, 0), (7, 13, 0, VIEW_CHANNEL)];
+        hide_allowed(&mut s, G, &[10], &[(12, 1 << 11), (13, 0), (10, 0)], &ow);
+        assert!(s.ops.contains(&Op::ShowStaff {
+            channel: 7,
+            role: 12,
+            allow: VIEW_CHANNEL | (1 << 11)
+        }));
+        assert_eq!(s.snapshot.channel_denies, [(7, 10), (7, 12)]);
+        // No prior for the staff role: the unlock deletes the overwrite it made.
+        assert_eq!(s.snapshot.prior, [(7, 10, VIEW_CHANNEL, 0)]);
     }
 }

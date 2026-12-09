@@ -11,6 +11,9 @@ pub const HISTORY: u64 = 1 << 16;
 /// What staff and the ticket's member get in a ticket channel: View Channel, Send Messages,
 /// Read Message History, Attach Files, Embed Links and Add Reactions.
 pub const TICKET_ACCESS: u64 = VIEW | SEND | HISTORY | (1 << 15) | (1 << 14) | (1 << 6);
+/// What a temporary voice channel gives its owner and each invited member: View Channel and
+/// Connect.
+pub const TEMP_VOICE_IN: u64 = VIEW | (1 << 20);
 /// The category Auto Setup keeps the staff-facing channels in: #staff-chat and Staff Voice for
 /// all staff, and the optional admin-chat and owner-chat with their own access (owner decision 2026-11-18).
 pub const STAFF_CATEGORY: &str = "Staff";

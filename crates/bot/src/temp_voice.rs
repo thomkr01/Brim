@@ -34,7 +34,7 @@ use crate::{app::App, automod::now_ms, events::send_log, http_err};
 const VIEW: Permissions = Permissions::VIEW_CHANNEL;
 const CONNECT: Permissions = Permissions::CONNECT;
 /// What a member in the channel is given (an owner or an invited member).
-const IN: Permissions = VIEW.union(CONNECT);
+const IN: Permissions = Permissions::from_bits_truncate(brim_core::push::access::TEMP_VOICE_IN);
 /// What Brim keeps on every channel it makes: to see it, join, and post the panel in its chat.
 const ME: Permissions = IN
     .union(Permissions::SEND_MESSAGES)

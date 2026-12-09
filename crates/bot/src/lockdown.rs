@@ -62,6 +62,27 @@ async fn exec(app: &App, gid: Id<GuildMarker>, op: &Op, snap: &Snapshot) -> Resu
                 .update_channel_permission(Id::new(*channel), &o)
                 .await?;
         }
+        Op::ShowStaff {
+            channel,
+            role,
+            allow: give,
+        } => {
+            crate::verify::given::mark_own(gid, *channel);
+            let (allow, deny) = snap
+                .prior
+                .iter()
+                .find(|p| p.0 == *channel && p.1 == *role)
+                .map_or((0, 0), |p| (p.2, p.3));
+            let o = PermissionOverwrite {
+                id: Id::new(*role),
+                kind: PermissionOverwriteType::Role,
+                allow: Some(Permissions::from_bits_retain(allow | give)),
+                deny: Some(Permissions::from_bits_retain(deny & !give)),
+            };
+            app.http
+                .update_channel_permission(Id::new(*channel), &o)
+                .await?;
+        }
         Op::CreateLockedChannel => {
             // @everyone may read it but not write, so members see why the server went quiet.
             let everyone = twilight_model::channel::permission_overwrite::PermissionOverwrite {
@@ -153,16 +174,23 @@ pub async fn lock_marked(
     }
     // Held until the lock is applied: a second lock waits, then sees this one as active.
     let _one = exclusive(app, gid).await;
-    let active: Vec<LockKind> = store::locks(&app.pool, gid.get())
-        .await?
-        .into_iter()
-        .filter_map(|s| s.kind)
+    let snaps = store::locks(&app.pool, gid.get()).await?;
+    let active: Vec<LockKind> = snaps.iter().filter_map(|s| s.kind.clone()).collect();
+    // The channel overwrites active locks hold: a second lock on one would save its locked state
+    // as the one to give back, and the unlocks would undo each other.
+    let held: Vec<(u64, u64)> = snaps
+        .iter()
+        .flat_map(|s| s.channel_denies.iter().copied())
         .collect();
     // A combined lock takes the parts no active lock has; its timer names what it took.
     let Some(kind) = kind.rest(&active) else {
         return Ok(false);
     };
-    let plan = plan_now(app, gid, &kind).await?;
+    // A channel a blind lock hid is locked already.
+    if matches!(kind, LockKind::Channel(c) if held.iter().any(|h| h.0 == c)) {
+        return Ok(false);
+    }
+    let plan = plan_now(app, gid, &kind, &held).await?;
     // Saved first so a failure halfway can still be unlocked exactly, or finished after a restart.
     let r = store::save_lock(&app.pool, gid.get(), &plan.snapshot).await;
     forget_locks(gid.get());
@@ -212,8 +240,14 @@ async fn exclusive(app: &App, gid: Id<GuildMarker>) -> tokio::sync::OwnedMutexGu
     m.lock_owned().await
 }
 
-/// The lock plan for the guild as it is now.
-async fn plan_now(app: &App, gid: Id<GuildMarker>, kind: &LockKind) -> Result<Plan> {
+/// The lock plan for the guild as it is now. `held` are channel overwrites active locks hold: a
+/// blind lock leaves them as they are (a channel lock keeps such a channel read-only).
+async fn plan_now(
+    app: &App,
+    gid: Id<GuildMarker>,
+    kind: &LockKind,
+    held: &[(u64, u64)],
+) -> Result<Plan> {
     let cfg = app.cfg(gid.get()).await?;
     let roles = crate::hierarchy::ranked(gid, app.http.roles(gid).await?.models().await?);
     let mine = app
@@ -258,26 +292,35 @@ async fn plan_now(app: &App, gid: Id<GuildMarker>, kind: &LockKind) -> Result<Pl
             .collect();
     }
     if *kind == LockKind::Blind {
-        // A main role's own View allow on a channel keeps it in sight: those are hidden one by one.
-        let ows: Vec<(u64, u64, u64, u64)> = app
-            .http
-            .guild_channels(gid)
-            .await?
-            .models()
-            .await?
-            .iter()
-            .flat_map(|c| {
-                c.permission_overwrites
+        // A main role's own View allow on a channel keeps it in sight: those are hidden one by
+        // one. A failed read must not stop the lock: it then takes View from the roles only.
+        match app.http.guild_channels(gid).await {
+            Ok(r) => {
+                let ows: Vec<(u64, u64, u64, u64)> = r
+                    .models()
+                    .await?
                     .iter()
-                    .flatten()
-                    .filter(|o| {
-                        o.kind
-                            == twilight_model::channel::permission_overwrite::PermissionOverwriteType::Role
+                    .flat_map(|c| {
+                        c.permission_overwrites
+                            .iter()
+                            .flatten()
+                            .filter(|o| o.kind == twilight_model::channel::permission_overwrite::PermissionOverwriteType::Role)
+                            .map(move |o| (c.id.get(), o.id.get(), o.allow.bits(), o.deny.bits()))
                     })
-                    .map(move |o| (c.id.get(), o.id.get(), o.allow.bits(), o.deny.bits()))
-            })
-            .collect();
-        hide_allowed(&mut plan, gid.get(), &main_roles, &ows);
+                    .filter(|o| !held.contains(&(o.0, o.1)))
+                    .collect();
+                let staff: Vec<(u64, u64)> =
+                    brim_core::permits::all_staff_roles(&app.pool, gid.get() as i64)
+                        .await?
+                        .into_iter()
+                        .filter_map(|s| info.iter().find(|r| r.id == s as u64))
+                        .filter(|r| r.perms & (1 << 3) == 0)
+                        .map(|r| (r.id, r.perms))
+                        .collect();
+                hide_allowed(&mut plan, gid.get(), &main_roles, &staff, &ows);
+            }
+            Err(e) => tracing::warn!(?e, "reading the channels for a blind lock failed"),
+        }
     }
     if !cfg.lockdown_prefs.pause_invites {
         plan.ops.retain(|o| *o != Op::PauseInvites);
@@ -301,7 +344,16 @@ async fn apply(app: &App, gid: Id<GuildMarker>, mut plan: Plan) -> Result<()> {
         if *op == Op::CreateLockedChannel && plan.snapshot.locked_channel.is_some() {
             continue;
         }
-        if let Some(created) = exec(app, gid, op, &plan.snapshot).await? {
+        let r = exec(app, gid, op, &plan.snapshot).await;
+        // One channel Brim cannot change must not leave the other channels of a blind lock open.
+        let r = match (op, r) {
+            (Op::HideChannel { .. } | Op::ShowStaff { .. }, Err(e)) => {
+                tracing::warn!(?e, "a blind lock channel step failed");
+                None
+            }
+            (_, r) => r?,
+        };
+        if let Some(created) = r {
             plan.snapshot.locked_channel = Some(created);
             let r = store::save_lock(&app.pool, gid.get(), &plan.snapshot).await;
             forget_locks(gid.get());
@@ -322,7 +374,17 @@ pub async fn resume(app: &App) -> Result<()> {
             match (unlocking, &snap.kind) {
                 (true, kind) => unlock(app, gid, kind.as_ref()).await.map(drop),
                 (false, Some(k)) => {
-                    let ops = plan_now(app, gid, k).await?.ops;
+                    let mut ops = plan_now(app, gid, k, &[]).await?.ops;
+                    // Only what the saved snapshot gives back: a channel made or changed since the
+                    // lock was saved has nothing there, so the unlock could not restore it.
+                    ops.retain(|o| match o {
+                        Op::DenyChannelSend { channel, role }
+                        | Op::HideChannel { channel, role }
+                        | Op::ShowStaff { channel, role, .. } => {
+                            snap.channel_denies.contains(&(*channel, *role))
+                        }
+                        _ => true,
+                    });
                     apply(
                         app,
                         gid,

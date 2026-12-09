@@ -19,7 +19,10 @@ use brim_automod::{
         Snapshot,
     },
 };
-use brim_core::{jobs, push::access::TICKET_ACCESS};
+use brim_core::{
+    jobs,
+    push::access::{TEMP_VOICE_IN, TICKET_ACCESS},
+};
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -389,9 +392,6 @@ pub(crate) async fn temp_voice(st: &AppState, guild: i64) -> Result<Vec<u64>, Ap
     Ok(ids.into_iter().map(|i| i as u64).collect())
 }
 
-/// What Brim's temporary voice channel gives a member who is in it: View Channel and Connect.
-const TEMP_VOICE_IN: u64 = brim_automod::lockdown::VIEW_CHANNEL | (1 << 20);
-
 /// The check on roles and channels already read: `channels` is Discord's channel list, `me` the
 /// bot's user id, `voice` the temporary voice channels. The Lockdown card and the Overview rows
 /// both use it.
@@ -431,34 +431,43 @@ fn problems_of(
             _ => format!("#{name}"),
         }
     };
-    let overwrites: Vec<Overwrite> = list
-        .iter()
-        .flat_map(|c| {
-            // A ticket's member may do what Brim's ticket layout gives them: only more counts.
-            let ticket = c["parent_id"]
-                .as_str()
-                .is_some_and(|p| tickets.contains(&p));
-            // So may a member of a temporary voice channel.
-            let layout = match (ticket, voice.contains(&num(&c["id"]))) {
-                (true, _) => TICKET_ACCESS,
-                (_, true) => TEMP_VOICE_IN,
-                _ => 0,
-            };
-            // Brim's own overwrite is the one that locks: it is not a way around a lock.
-            c["permission_overwrites"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(move |o| o["type"] == 0 || (o["type"] == 1 && o["id"] != me))
-                .map(move |o| Overwrite {
-                    channel: num(&c["id"]),
-                    role: num(&o["id"]),
-                    allow: num(&o["allow"]) & if o["type"] == 1 { !layout } else { !0 },
-                    deny: num(&o["deny"]),
-                    member: o["type"] == 1,
-                })
-        })
-        .collect();
+    // What Brim's own layout gives a member in a channel: a ticket's member may do what the ticket
+    // layout gives them, and a temporary voice channel's member what it gives them. Only more counts.
+    let layout_of = |c: &Value| {
+        let ticket = c["parent_id"]
+            .as_str()
+            .is_some_and(|p| tickets.contains(&p));
+        match (ticket, voice.contains(&num(&c["id"]))) {
+            (true, _) => TICKET_ACCESS,
+            (_, true) => TEMP_VOICE_IN,
+            _ => 0,
+        }
+    };
+    // A member overwrite is checked without its layout bits, and a Fix gives them back
+    // (`kept`), so a Fix never takes a member's access to their own ticket or voice channel.
+    let mut overwrites: Vec<Overwrite> = Vec::new();
+    let mut kept: Vec<(u64, u64, u64)> = Vec::new();
+    for c in &list {
+        let layout = layout_of(c);
+        // Brim's own overwrite is the one that locks: it is not a way around a lock.
+        for o in c["permission_overwrites"].as_array().into_iter().flatten() {
+            let member = o["type"] == 1;
+            if !(o["type"] == 0 || (member && o["id"] != me)) {
+                continue;
+            }
+            let (channel, role, allow) = (num(&c["id"]), num(&o["id"]), num(&o["allow"]));
+            if member && allow & layout != 0 {
+                kept.push((channel, role, allow & layout));
+            }
+            overwrites.push(Overwrite {
+                channel,
+                role,
+                allow: if member { allow & !layout } else { allow },
+                deny: num(&o["deny"]),
+                member,
+            });
+        }
+    }
     // The golden channel is checked against the layout Brim sets there, not skipped.
     let golden = num(&c["catch"]["channel"]);
     let catching = c["catch"]["enabled"] == true
@@ -469,7 +478,7 @@ fn problems_of(
         .into_iter()
         .collect();
     let prefs: LockdownPrefs = serde_json::from_value(c["lockdown"].clone()).unwrap_or_default();
-    tshoot(
+    let mut found = tshoot(
         guild as u64,
         &main,
         &staff,
@@ -479,7 +488,18 @@ fn problems_of(
         bot_pos,
         prefs.takes(),
         &intended,
-    )
+    );
+    for f in found.iter_mut().flat_map(|p| p.fixes.iter_mut()) {
+        if let Fix::SetOverwrite(o) = f {
+            if let Some((.., held)) = kept
+                .iter()
+                .find(|k| o.member && (k.0, k.1) == (o.channel, o.role))
+            {
+                o.allow |= held;
+            }
+        }
+    }
+    found
 }
 
 /// Fix setting of the Overview rows [`overview_check`].
@@ -545,18 +565,11 @@ pub(crate) fn overview_check(
             row["page"] = json!("lockdown_settings");
             row["page_label"] = json!("Open Lockdown");
             if row["fix"].is_object() {
-                // What Fix changes, for its question.
-                let does = match p.id.split('_').next() {
-                    Some("intended") => "Fix lets them write there again.",
-                    Some("main") => "Fix gives the role View Channel and Send Messages.",
-                    Some("admin") => "Fix takes Administrator away from the role.",
-                    Some("bypass") => "Fix takes these permissions away from the role.",
-                    _ if p.own => "Fix takes these permissions away from them in that channel.",
-                    _ => "Fix takes these permissions away in that channel. Members still write by their role, which a lock takes.",
-                };
                 row["fix"]["shown"] = json!(p.id);
                 row["fix"]["own"] = json!(p.own);
-                row["fix"]["does"] = json!(does);
+                // What Fix changes, for its question, and what is true after it, for the notice.
+                row["fix"]["does"] = json!(p.does);
+                row["fix"]["done"] = json!(p.done);
             }
             row
         })
@@ -1325,6 +1338,8 @@ mod tests {
             text: String::new(),
             fixes: vec![Fix::SetRolePerms { role: 1, perms: 0 }; n],
             own: false,
+            does: String::new(),
+            done: String::new(),
         };
         // "a" is one channel's line for two main roles: both fixes run. "r" only reports.
         let list = [p("a", 2), p("b", 1), p("r", 0)];
@@ -1362,6 +1377,16 @@ mod tests {
         assert!(ids(TEMP_VOICE_IN, &[9]).is_empty());
         assert_eq!(ids(TEMP_VOICE_IN, &[]), ["overwrite_9_1_7"]);
         assert_eq!(ids(TEMP_VOICE_IN | (1 << 11), &[9]), ["overwrite_9_1_7"]);
+        // The Fix takes only the extra: the member keeps View Channel and Connect.
+        let ch = json!([{"id": "9", "name": "vc", "type": 2, "permission_overwrites": [
+            {"id": "7", "type": 1, "allow": (TEMP_VOICE_IN | (1 << 11)).to_string(), "deny": "0"}]}]);
+        let fixes: Vec<Fix> = problems_of(1, &c, &[], &[], &ch, 10, "2", &[9])
+            .into_iter()
+            .flat_map(|p| p.fixes)
+            .collect();
+        assert!(
+            matches!(fixes[..], [Fix::SetOverwrite(o)] if o.allow == TEMP_VOICE_IN && o.member)
+        );
     }
 
     #[test]

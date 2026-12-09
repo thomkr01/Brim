@@ -604,12 +604,70 @@ fn confirm_text(r: &Value, detail: &str) -> String {
             let m: Vec<String> = r["changes"].as_array().into_iter().flatten().map(|c| format!("- {}", s(c))).collect();
             format!("{detail}\n{}", m.join("\n"))
         }
-        // A fix that says what it changes (the lock check rows).
-        _ => match r["fix"]["does"].as_str() {
-            Some(d) => format!("{detail} {d}"),
+        // A fix that says what it changes (the lock check rows): that names who, where and
+        // which permission, so the row's text is not said twice.
+        _ => match r["fix"]["does"].as_str().filter(|d| !d.is_empty()) {
+            Some(d) => d.to_string(),
             None => detail.to_string(),
         },
     }
+}
+
+/// The notice after a row's Fix: what is true now. A row that says it itself (`fix.done`) wins;
+/// else the words for its kind; else its title, for a title that names a fixed thing.
+fn done_text(r: &Value, title: &str) -> String {
+    if let Some(d) = r["fix"]["done"].as_str().filter(|d| !d.is_empty()) {
+        return format!("Done. {d}");
+    }
+    let id = s(&r["id"]);
+    let id = id.strip_prefix("note_").unwrap_or(&id);
+    let now = match id {
+        "quarantine_unset" | "quarantine_missing" => "Brim made the quarantine role.".into(),
+        "quarantine_above_bot" | "quarantine_not_right_under" => {
+            "The quarantine role is right below Brim's role now.".into()
+        }
+        "quarantine_perms" => "The quarantine role has no dangerous permissions now.".into(),
+        "quarantine_channels" => "Quarantined members cannot see the channels now.".into(),
+        "everyone_perms" => "@everyone has no dangerous permissions now.".into(),
+        "expression_perms" => {
+            "Members cannot create emojis, stickers, sounds or events now.".into()
+        }
+        "mod_log" => "Brim made the mod log channel.".into(),
+        "main_roles" => "Lockdown and verification know your member roles now.".into(),
+        "roles_bulk" => "No role or channel gives dangerous permissions now.".into(),
+        "log_fallback" => "Brim made the fallback log channel.".into(),
+        "staff_hoist" => "Staff roles are shown separately now.".into(),
+        "bot_hoist" => "Brim is shown separately now.".into(),
+        "ticket_log_place" => "The ticket log is with the other logs now.".into(),
+        "catch_gone" => "Brim made the golden channel again.".into(),
+        "golden_name" => "The golden channel has its name again.".into(),
+        "catch_files" => "Members can send files in the golden channel now.".into(),
+        "staff_mentions" => "Staff cannot mention @everyone now.".into(),
+        "channel_access" => "The channels have the standard permissions now.".into(),
+        "form_channel_gone" => "Brim made the form's channel again.".into(),
+        "voice_create_gone" | "voice_category_full" => {
+            "The voice settings do not use it now.".into()
+        }
+        "staff_role_gone" => "Brim made the Staff role again.".into(),
+        "exempt_roles" => "The members are exempt by user ID now.".into(),
+        "suspicion_off" => "The suspicious account filter is on now.".into(),
+        "enforce_permits_off" => "Brim removes dangerous roles kept without a permit now.".into(),
+        "owner_handover" => "Brim keeps nothing more from the old owner.".into(),
+        "backups_off" => "Backups are on now.".into(),
+        "security_profile" => "Brim uses the recommended security setup now.".into(),
+        i if i.starts_with("module_") => format!("{title} is on now."),
+        i if i.starts_with("role_") => "The role has no dangerous permissions now.".into(),
+        i if i.starts_with("overwrite_") => {
+            "The channel gives no dangerous permissions now.".into()
+        }
+        i if i.starts_with("log_channel_public_") => "The log channel is private now.".into(),
+        i if i.starts_with("log_channel_unlocked_") => {
+            "Members cannot purge the log channel now.".into()
+        }
+        i if i.starts_with("owner_handover:") => "Brim keeps it.".into(),
+        _ => format!("{title} has been fixed."),
+    };
+    format!("Done. {now}")
 }
 
 #[component]
@@ -646,6 +704,11 @@ pub fn Score(guild: String) -> impl IntoView {
                 if s(&r["id"]).starts_with("lockdown_") {
                     for k in ["title", "detail"] {
                         r[k] = json!(crate::lockdown::named(&s(&r[k]), &d));
+                    }
+                    for k in ["does", "done"] {
+                        if r["fix"][k].is_string() {
+                            r["fix"][k] = json!(crate::lockdown::named(&s(&r["fix"][k]), &d));
+                        }
                     }
                 }
                 r
@@ -905,6 +968,7 @@ pub fn Score(guild: String) -> impl IntoView {
                 let enforce = (body["setting"] == "enforce_permits").then(|| (g.clone(), id.clone()));
                 let a = Ask::new(format!("{l}?")).text(confirm_text(&r2, &detail)).yes(l.clone());
                 let a = if danger(&l) { a.danger() } else { a };
+                let done = done_text(&r2, &title);
                 let go = move || {
                     // Resumed after a 2FA code with this row's own fix, also if the row was drawn again meanwhile.
                     let make = move || {
@@ -916,7 +980,7 @@ pub fn Score(guild: String) -> impl IntoView {
                             r
                         }
                     };
-                    run_resumable(make, msg, need, move |v| { match refused(&v) { None if v["queued"] == true => msg.done("Brim is moving the members now. The result goes to the security log.".to_string()), None => msg.done(format!("Done. {title} has been fixed.")), Some(why) => msg.err(format!("{title} was only partly fixed: {why}.")) } load() })
+                    run_resumable(make, msg, need, move |v| { match refused(&v) { None if v["queued"] == true => msg.done("Brim is moving the members now. The result goes to the security log.".to_string()), None => msg.done(done.clone()), Some(why) => msg.err(format!("{title} was only partly fixed: {why}.")) } load() })
                 };
                 // Its confirm lists who loses which roles, read live when clicked.
                 if let Some((g, me)) = enforce {

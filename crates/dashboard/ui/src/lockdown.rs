@@ -299,6 +299,12 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
                 .collect()
         });
         let n = shown.len();
+        // What Fix issues leaves, and where it is fixed: its own Fix on Overview, or in Discord.
+        let (own, manual) = problems.with_untracked(|p| {
+            let rest: Vec<&Value> = p.iter().flatten().filter(|p| !has_fix(p)).collect();
+            let own = rest.iter().filter(|p| p["own"] == true && p["fixes"].as_array().is_some_and(|f| !f.is_empty())).count();
+            (own, rest.len() - own)
+        });
         let body = json!({"shown": shown});
         run_act(
             guard(busy, async move {
@@ -312,11 +318,22 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
             msg,
             need,
             move |_| {
-                // The same words as Overview's Fix all.
-                msg.done(match n {
+                // The same words as Overview's Fix all, and what is left.
+                let mut t = match n {
                     1 => "Done. 1 issue has been fixed.".to_string(),
                     n => format!("Done. {n} issues have been fixed."),
+                };
+                t.push_str(&match own {
+                    0 => String::new(),
+                    1 => " 1 is left: it has its own Fix on Overview.".into(),
+                    k => format!(" {k} are left: each has its own Fix on Overview."),
                 });
+                t.push_str(&match manual {
+                    0 => String::new(),
+                    1 => " 1 is left that Brim cannot fix: its line says why.".into(),
+                    k => format!(" {k} are left that Brim cannot fix: each line says why."),
+                });
+                msg.done(t);
                 check()
             },
         )
@@ -324,14 +341,15 @@ pub fn LockdownSettings(guild: String) -> impl IntoView {
     view! {
         <div class="card">
             <div class="row"><h2>"Compatibility check"</h2>
-                <Show when=move || problems.get().is_some_and(|p| !p.is_empty())><span class="chip">{move || format!("{} ISSUES", problems.get().map_or(0, |p| p.len()))}</span></Show>
+                <Show when=move || problems.get().is_some_and(|p| !p.is_empty())><span class="chip">{move || match problems.get().map_or(0, |p| p.len()) { 1 => "1 ISSUE".to_string(), n => format!("{n} ISSUES") }}</span></Show>
                 <Show when=move || problems.get().is_some_and(|p| p.iter().any(has_fix))><button on:click=move |_| fix() disabled=move || busy.get()>{busy_label(move || busy.get(), "Fix issues")}</button></Show></div>
             <p class="muted">"Checks that a lockdown stops every member. Staff roles keep writing during a lock, so they are not listed. Fix issues takes the permissions away from @everyone and the main roles, and from other roles that have them in every channel. Another role or a member allowed in one channel has its own Fix on Overview."</p>
             <Show when=move || problems.get().is_some_and(|p| p.is_empty())><p class="ok">"No issues found."</p></Show>
             <Show when=move || problems.get().is_some_and(|p| !p.is_empty())>
             <ul class="checks warn vlist">{move || problems.get().unwrap_or_default().into_iter().map(|p| {
-                let text = named(&s(&p["text"]), &dc.get());
-                view! { <li>{text}</li> }
+                // Who and where first, as the Overview row says it, then why.
+                let (title, text) = dc.with(|d| (named(&s(&p["title"]), d), named(&s(&p["text"]), d)));
+                view! { <li><b>{title}</b>" "{text}</li> }
             }).collect_view()}</ul>
             </Show>
             <button class="ghost" on:click=move |_| check()>"Check again"</button>
