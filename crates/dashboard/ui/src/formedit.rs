@@ -212,18 +212,14 @@ pub fn FormEditor(
             }
         })
     };
-    let back = move || {
-        if d.get_untracked() == orig.get_untracked() {
-            return on_close.run(());
-        }
-        ask(
-            Ask::new("Leave without saving?")
-                .text("Your changes to this form are lost.")
-                .yes("Leave")
-                .danger(),
-            move |_| on_close.run(()),
-        )
-    };
+    crate::guard::guard(
+        move || d.try_with(|v| orig.with(|o| v != o)).unwrap_or(false),
+        move || busy.try_get().unwrap_or(false),
+        move || why().map(String::from),
+        move || save(),
+    );
+    // Leaving asks through the one leave guard: save, discard or stay.
+    let back = move || crate::guard::leave(move || on_close.run(()));
     let as_template = move || {
         let v = to_setup(&d.get_untracked());
         ask(

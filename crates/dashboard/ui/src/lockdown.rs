@@ -205,7 +205,7 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
                 <Show when=move || join && !is_on()><span class="chip">"Only one join lock at a time"</span></Show>
                 <Show when=move || *kind == "server" && !is_on()><button class="ghost" title="Individual Channels" on:click=move |_| single.update(|x| *x = !*x)>"Individual channels"</button></Show>
                 <Show when=is_on fallback=move || view! { <span class="chip ok">"Already unlocked"</span><button class="danger" disabled=move || busy.get() || (join && join_locked()) on:click=move |_| if *kind == "server" { hide.set(true) } else { lock(kind, None) }>"Lock"</button> }>
-                    <span class="chip">{move || status.get()["unlock_at"].as_str().map_or("Locked".to_string(), |t| format!("Locked until {}", t.replace('T', " ").split('.').next().unwrap_or("")))}</span>
+                    <span class="chip">{move || status.get()["unlock_at"].as_str().map_or("Locked".to_string(), |t| { let at = crate::discord::stamp(t); if at.is_empty() { "Locked".to_string() } else { format!("Locked until {at}") } })}</span>
                     <button class="go" disabled=move || busy.get() on:click=move |_| act("unlock", json!({"kind": kind}))>"Unlock"</button>
                 </Show>
             </div> }

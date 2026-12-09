@@ -22,6 +22,8 @@ pub fn Panels(
     let busy = RwSignal::new(false);
     // The panel being made or changed: its id (none: new) and its buttons.
     let editing = RwSignal::new(None::<(Option<i64>, Value)>);
+    // The panel as it was opened: leaving with a different one asks first.
+    let opened = RwSignal::new(None::<(Option<i64>, Value)>);
     let channel = RwSignal::new(String::new());
     let preview = RwSignal::new(Value::Null);
     let turn = StoredValue::new(0u32);
@@ -160,7 +162,7 @@ pub fn Panels(
                 .map_or(25, |p| p["buttons"].as_u64().unwrap_or(25))
         }) as usize;
         Some(view! {
-            <div class="row"><crate::common::Back label="Panels" on_back=move |_| editing.set(None) /></div>
+            <div class="row"><crate::common::Back label="Panels" on_back=move |_| crate::guard::leave(move || editing.set(None)) /></div>
             <div class="card">
                 <h2>{if id.is_some() { "Edit panel" } else { "New panel" }}</h2>
                 <p class="muted small hint">"One button for each form. Members press it to answer in a pop-up."</p>
@@ -218,7 +220,7 @@ pub fn Panels(
         let none = all.is_empty();
         view! {
             <div class="row"><h2>"Panels"</h2><span class="sp"></span>
-                <AddButton label="New panel" attr:disabled=!can_add on:click=move |_| { channel.set(String::new()); editing.set(Some((None, json!([])))) } /></div>
+                <AddButton label="New panel" attr:disabled=!can_add on:click=move |_| { channel.set(String::new()); { opened.set(Some((None, json!([])))); editing.set(Some((None, json!([])))) } } /></div>
             {none.then(|| view! { <p class="muted">{if forms().is_empty() { "Make a form first." } else { "No panels yet. A panel is a message with a button for each form." }}</p> })}
             <ul class="stack">{all.into_iter().map(|p| {
                 let id = p["id"].as_i64().unwrap_or(0);
@@ -232,7 +234,7 @@ pub fn Panels(
                         <div class="muted small">{line}</div>
                     </div>
                     <div class="row">
-                        <button class="ghost" disabled=move || busy.get() on:click=move |_| { channel.set(posted.clone()); editing.set(Some((Some(id), b.clone()))) }>"Edit"</button>
+                        <button class="ghost" disabled=move || busy.get() on:click=move |_| { channel.set(posted.clone()); { opened.set(Some((Some(id), b.clone()))); editing.set(Some((Some(id), b.clone()))) } }>"Edit"</button>
                         <button class="danger" aria-label="delete this panel" disabled=move || busy.get() on:click=move |_| ask(
                             Ask::new("Delete this panel?").text("The message is taken down. The forms stay.").yes("Delete").danger(),
                             move |_| act(format!("{}/{id}/delete", base()), json!({}), "Deleted.", false))>"Delete"</button>
@@ -241,6 +243,12 @@ pub fn Panels(
             }).collect_view()}</ul>
         }.into_any()
     };
+    crate::guard::guard(
+        move || editing.try_with(|e| e.as_ref().is_some_and(|(_, b)| opened.with(|o| o.as_ref().is_none_or(|(_, ob)| ob != b)))).unwrap_or(false),
+        move || busy.try_get().unwrap_or(false),
+        || None,
+        move || save(false),
+    );
     view! {
         {move || match editor() { Some(e) => e.into_any(), None => list().into_any() }}
         <Toast msg />
