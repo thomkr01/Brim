@@ -659,7 +659,10 @@ fn security_panel(m: &Module) -> bool {
 pub(crate) fn changed_key(m: &Module, row: &Row) -> &'static str {
     let panel = security_panel(m);
     let section = row.path.split('.').next().unwrap_or_default();
-    let owners_only = !may_edit(&Level::TrustedAdmin, section) || row.path == "lockdown.main_roles";
+    let owners_only = !brim_core::bars::section(section)
+        .need
+        .met_by(&Level::TrustedAdmin)
+        || row.path == "lockdown.main_roles";
     CHANGED[usize::from(panel || owners_only)]
 }
 

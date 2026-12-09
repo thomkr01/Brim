@@ -742,7 +742,7 @@ async fn quarantine_drops_the_permit_and_migration_reports_inserts_only() {
         .unwrap();
     assert_eq!(permits::top_permit(&p, g, 32).await.unwrap(), None);
     assert_eq!(permits::top_permit(&p, old, 33).await.unwrap(), None);
-    // Owner, EO and TA are not permits: a quarantine leaves them.
+    // A Trusted Admin in quarantine is not trusted while it lasts; an Extra Owner stays one.
     sqlx::query("INSERT INTO trusted_admins (guild_id, user_id) VALUES ($1, 32)")
         .bind(g)
         .execute(&p)
@@ -750,8 +750,22 @@ async fn quarantine_drops_the_permit_and_migration_reports_inserts_only() {
         .unwrap();
     assert_eq!(
         permits::resolve(&p, g, 1, 32, false).await.unwrap(),
-        Level::TrustedAdmin
+        Level::None
     );
+    sqlx::query("INSERT INTO extra_owners (guild_id, user_id) VALUES ($1, 32)")
+        .bind(g)
+        .execute(&p)
+        .await
+        .unwrap();
+    assert_eq!(
+        permits::resolve(&p, g, 1, 32, false).await.unwrap(),
+        Level::ExtraOwner
+    );
+    sqlx::query("DELETE FROM extra_owners WHERE guild_id = $1")
+        .bind(g)
+        .execute(&p)
+        .await
+        .unwrap();
     // Member updates: only an unlisted, unquarantined holder of a permit role loses it.
     let un = |u: i64| permits::unentitled_roles(&p, g, u, 0, &[501, 999]);
     assert_eq!(un(31).await.unwrap(), Vec::<i64>::new(), "listed");

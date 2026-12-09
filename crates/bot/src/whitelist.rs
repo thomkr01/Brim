@@ -180,7 +180,10 @@ fn rows(exec: u64, kind: char, id: u64, picked: &[bool], allowed: &[bool]) -> Ve
 
 fn allowed(kind: char, level: &Level) -> Vec<bool> {
     (0..TYPES.len())
-        .map(|t| path(t, kind).is_some() && (t != 3 || may_edit(level, "antinuke")))
+        .map(|t| {
+            path(t, kind).is_some()
+                && (t != 3 || brim_core::bars::section("antinuke").need.met_by(level))
+        })
         .collect()
 }
 
