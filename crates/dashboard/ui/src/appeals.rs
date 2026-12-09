@@ -208,10 +208,10 @@ pub fn Blacklist(
         <For each=move || rows.get() key=|r| s(&r["user_id"]) let:r>
             {
                 let id = s(&r["user_id"]);
-                view! { <div class="card"><div class="row">
+                view! { <div class="card row bl">
                     <div class="grow"><code>{id.clone()}</code><div class="muted small">{crate::datareq::when(&r["at"])}</div></div>
-                    <div class="row"><button class="ghost" on:click=move |_| post(format!("/{id}/remove"), None)>"Remove"</button></div>
-                </div></div> }
+                    <button class="ghost" on:click=move |_| post(format!("/{id}/remove"), None)>"Remove"</button>
+                </div> }
             }
         </For>
         {crate::records::pager(page, move || rows.get().len(), load)}
