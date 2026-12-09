@@ -132,20 +132,27 @@ pub(crate) async fn bot_owner(
 
 /// Re-resolved on every request, including writes (spec 3.1).
 pub(crate) async fn level_of(st: &AppState, s: &Sess, guild: i64) -> Result<Level, ApiError> {
-    let flag = |table: &'static str| async move {
-        sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-            "select exists(select 1 from {table} where guild_id = $1 and user_id = $2)"
-        )))
-        .bind(guild)
-        .bind(s.user_id)
-        .fetch_one(&st.db)
-        .await
-    };
+    Ok(access_of(st, s, guild).await?.0)
+}
+
+/// The level and, when the level came from permits, the permit perms it was read from (empty for
+/// an Owner, Extra Owner or Trusted Admin: none were read).
+async fn access_of(
+    st: &AppState,
+    s: &Sess,
+    guild: i64,
+) -> Result<(Level, Vec<String>), ApiError> {
     // The real owner keeps Owner level while the bot catches up on a change (R-h3 round 2, 3);
     // the owner-only writes still wait for it.
     let discord_owner = owner_state(st, s, guild, false).await?.is_some();
-    let (mut extra_owner, mut trusted_admin) =
-        (flag("extra_owners").await?, flag("trusted_admins").await?);
+    let (mut extra_owner, mut trusted_admin): (bool, bool) = sqlx::query_as(
+        "select exists(select 1 from extra_owners where guild_id = $1 and user_id = $2),
+                exists(select 1 from trusted_admins where guild_id = $1 and user_id = $2)",
+    )
+    .bind(guild)
+    .bind(s.user_id)
+    .fetch_one(&st.db)
+    .await?;
     // A banned or departed EO/TA keeps the table row, so the list alone never grants access.
     if !discord_owner
         && (extra_owner || trusted_admin)
@@ -162,12 +169,13 @@ pub(crate) async fn level_of(st: &AppState, s: &Sess, guild: i64) -> Result<Leve
     } else {
         permit_perms(st, s, guild).await?
     };
-    Ok(access::level(&Facts {
+    let level = access::level(&Facts {
         discord_owner,
         extra_owner,
         trusted_admin,
         permit_perms: &perms,
-    }))
+    });
+    Ok((level, perms))
 }
 
 pub(crate) async fn require(
@@ -194,13 +202,12 @@ pub(crate) async fn staff(
     guild: i64,
     perms: &[&str],
 ) -> Result<Level, ApiError> {
-    let l = require(st, s, guild, Level::Viewer, false).await?;
-    if l >= Level::Admin
-        || permit_perms(st, s, guild)
-            .await?
-            .iter()
-            .any(|p| perms.contains(&p.as_str()))
-    {
+    let (l, held) = access_of(st, s, guild).await?;
+    if l < Level::Viewer {
+        return Err(ApiError::Forbidden("insufficient dashboard access"));
+    }
+    // The perms `access_of` read go on: a second read in the same request could only disagree.
+    if l >= Level::Admin || held.iter().any(|p| perms.contains(&p.as_str())) {
         Ok(l)
     } else {
         Err(ApiError::Forbidden("needs a permit for this page"))
@@ -256,22 +263,57 @@ pub async fn permit_catalog(_: Sess) -> Json<Value> {
         .collect::<Vec<_>>()))
 }
 
+/// Levels of one account in several servers, a few at a time: each one is its own few queries and
+/// Discord reads, so the page waits for the slowest group, not for the sum.
+async fn levels_of(
+    st: &AppState,
+    s: &Sess,
+    ids: &[i64],
+) -> Result<std::collections::HashMap<i64, Level>, ApiError> {
+    let mut out = std::collections::HashMap::new();
+    for chunk in ids.chunks(8) {
+        let mut set = tokio::task::JoinSet::new();
+        for &id in chunk {
+            let (st, s) = (st.clone(), s.clone());
+            set.spawn(async move { (id, level_of(&st, &s, id).await) });
+        }
+        for (id, level) in set.join_all().await {
+            out.insert(id, level?);
+        }
+    }
+    Ok(out)
+}
+
 pub async fn guilds(State(st): State<AppState>, s: Sess) -> Res {
     let mut out = vec![];
     let mut addable = vec![];
-    let bot_in = st.discord.bot_guild_ids().await?;
-    for g in crate::auth::user_guilds(&st, &s).await? {
+    let mine = crate::auth::user_guilds(&st, &s).await?;
+    // Where the bot is: its own table (the bot keeps it from the gateway), not a paged read of
+    // every server from Discord on each load.
+    let ids: Vec<i64> = mine.iter().filter_map(|g| g.id.parse().ok()).collect();
+    let bot_in: std::collections::HashSet<i64> = sqlx::query_scalar(
+        "select o.guild_id from guild_owners o where o.guild_id = any($1)
+           and not exists (select 1 from guild_left l where l.guild_id = o.guild_id)",
+    )
+    .bind(&ids)
+    .fetch_all(&st.db)
+    .await?
+    .into_iter()
+    .collect();
+    let in_ids: Vec<i64> = ids.into_iter().filter(|i| bot_in.contains(i)).collect();
+    let mut levels = levels_of(&st, &s, &in_ids).await?;
+    for g in mine {
         let Ok(id) = g.id.parse::<i64>() else {
             continue;
         };
-        if !bot_in.contains(&g.id) {
+        if !bot_in.contains(&id) {
             // Where the person may add the bot: listed after the servers the bot is in.
             if g.can_add_bot() {
                 addable.push(json!({"id": g.id, "name": g.name, "icon": g.icon, "banner": g.banner, "addable": true}));
             }
             continue;
         }
-        let level = level_of(&st, &s, id).await?;
+        let level = levels.remove(&id).unwrap_or(Level::None);
         if level > Level::None {
             out.push(json!({"id": g.id, "name": g.name, "icon": g.icon, "banner": g.banner, "level": level}));
         }

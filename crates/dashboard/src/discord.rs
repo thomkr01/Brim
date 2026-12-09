@@ -158,29 +158,6 @@ impl Discord {
         Ok(Some(r.error_for_status()?.json().await?))
     }
 
-    /// Ids of guilds the bot is in, paged 200 at a time.
-    pub async fn bot_guild_ids(&self) -> Result<Vec<String>> {
-        let mut out: Vec<String> = vec![];
-        loop {
-            let after = out
-                .last()
-                .map_or(String::new(), |id| format!("&after={id}"));
-            let page: Vec<Guild> = serde_json::from_value(
-                self.call(
-                    reqwest::Method::GET,
-                    &format!("/users/@me/guilds?limit=200{after}"),
-                    None,
-                )
-                .await?,
-            )?;
-            let n = page.len();
-            out.extend(page.into_iter().map(|g| g.id));
-            if n < 200 {
-                return Ok(out);
-            }
-        }
-    }
-
     /// Loads the custom emoji ids, as the bot does, for the messages the dashboard sends.
     pub async fn load_emojis(&self) -> Result<()> {
         #[derive(Deserialize)]

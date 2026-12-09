@@ -1052,57 +1052,65 @@ impl Summary {
 }
 
 /// Backs up every guild whose backups setting is on, once its own interval has passed since the
-/// last backup.
+/// last backup. A few servers at once: one slow server does not hold up the rest.
 pub async fn auto_backup(app: std::sync::Arc<App>) {
+    use futures_util::StreamExt;
     let mut tick = tokio::time::interval(TICK);
     loop {
         tick.tick().await;
         match all_guilds(&app).await {
             Ok(list) => {
-                for gid in list {
-                    let Ok(cfg) = app.cfg(gid.get()).await else {
-                        continue;
-                    };
-                    if !cfg.backups.auto || !cfg.backups.enabled || under_attack(&app, gid.get()) {
-                        continue;
-                    }
-                    // A lock is saved state too: its overwrites would become the restore source.
-                    if !matches!(locked_or_panic(&app, gid).await, Ok(false)) {
-                        continue;
-                    }
-                    match due(&app, gid, cfg.backups.interval_hours).await {
-                        Ok(true) => {}
-                        Ok(false) => continue,
-                        Err(e) => {
-                            tracing::warn!(?e, guild = gid.get(), "backup due check failed");
-                            continue;
-                        }
-                    }
-                    if let Err(e) = save(&app, gid, None).await {
-                        tracing::warn!(?e, guild = gid.get(), "auto backup failed");
-                    }
-                }
+                futures_util::stream::iter(list)
+                    .map(|gid| auto_one(&app, gid))
+                    .buffer_unordered(BACKUPS_AT_ONCE)
+                    .collect::<()>()
+                    .await;
             }
             Err(e) => tracing::warn!(?e, "listing guilds for backup failed"),
         }
     }
 }
 
-/// Every server Brim is in, paged: Discord returns at most 200 per request.
-async fn all_guilds(app: &App) -> Result<Vec<Id<GuildMarker>>> {
-    let mut out = Vec::new();
-    loop {
-        let mut req = app.http.current_user_guilds();
-        if let Some(last) = out.last() {
-            req = req.after(*last);
-        }
-        let page = req.await?.models().await?;
-        let n = page.len();
-        out.extend(page.into_iter().map(|g| g.id));
-        if n < 200 {
-            return Ok(out);
+/// Servers whose auto backup runs at the same time.
+const BACKUPS_AT_ONCE: usize = 4;
+
+async fn auto_one(app: &App, gid: Id<GuildMarker>) {
+    let Ok(cfg) = app.cfg(gid.get()).await else {
+        return;
+    };
+    if !cfg.backups.auto || !cfg.backups.enabled || under_attack(app, gid.get()) {
+        return;
+    }
+    // A lock is saved state too: its overwrites would become the restore source.
+    if !matches!(locked_or_panic(app, gid).await, Ok(false)) {
+        return;
+    }
+    match due(app, gid, cfg.backups.interval_hours).await {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            tracing::warn!(?e, guild = gid.get(), "backup due check failed");
+            return;
         }
     }
+    if let Err(e) = save(app, gid, None).await {
+        tracing::warn!(?e, guild = gid.get(), "auto backup failed");
+    }
+}
+
+/// Every server Brim is in, from its own table (the gateway keeps it): no paged read from Discord
+/// every 10 minutes.
+async fn all_guilds(app: &App) -> Result<Vec<Id<GuildMarker>>> {
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT o.guild_id FROM guild_owners o
+         WHERE NOT EXISTS (SELECT 1 FROM guild_left l WHERE l.guild_id = o.guild_id)",
+    )
+    .fetch_all(&app.pool)
+    .await?;
+    Ok(ids
+        .into_iter()
+        .filter_map(|g| Id::new_checked(g as u64))
+        .collect())
 }
 
 /// The server is in panic mode or has a lock on: a restore or a backup delete waits until it ends.
