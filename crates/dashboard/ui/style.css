@@ -416,6 +416,8 @@ table.stats tr.detail ul { margin:0; padding-left:var(--space-20); white-space:n
 .modal .card.ask input.code { font:600 var(--fs-figure)/1 Poppins, sans-serif; letter-spacing:.35em; text-align:center; max-width:240px; padding:var(--space-12); display:block; margin:12px auto 4px; }
 .modal .card.ask .qr { display:flex; justify-content:center; }
 .modal .card.ask .acts { display:flex; gap:8px; justify-content:center; margin-top:16px; flex-wrap:wrap; }
+/* Phone: three buttons stack one per row, full width, the main one last. */
+@media (max-width:600px) { .modal .card.ask .acts:has(> :nth-child(3)) { flex-direction:column; } }
 .modal .card.ask button.danger { background:var(--bad); border-color:var(--bad); color:var(--on-status); }
 .toast.saved { color:var(--ok); text-align:center; display:flex; align-items:center; justify-content:center; gap:8px; }
 .toast.saved .i { width:22px; height:22px; flex:none; }

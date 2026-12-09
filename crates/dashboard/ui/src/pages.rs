@@ -322,11 +322,11 @@ pub fn Wizard(guild: String) -> impl IntoView {
                         }).collect_view()
                     })}</ul>
                     // Owner decision 11-18: the run takes about a minute, so it says it is working.
-                    <Show when=busy><p role="status"><Working />{move || run.with(|v| match (v["state"].as_str(), v["note"].as_str()) {
+                    <Show when=busy><p role="status"><Working /><span>{move || run.with(|v| match (v["state"].as_str(), v["note"].as_str()) {
                         (Some("waiting"), Some(n)) => format!(" Auto Setup waits: {n}. It goes on by itself."),
                         _ if v["stopping"] == true => " Auto Setup stops after this step.".to_string(),
                         _ => " Auto Setup is running. This takes a little while on servers with many channels.".to_string(),
-                    })}</p></Show>
+                    })}</span></p></Show>
                     {move || run.with(|v| {
                         let need = v["steps"].as_array().map_or(0, |s| s.iter().filter(|r| !r["note"].is_null()).count());
                         let text = match v["state"].as_str() {
