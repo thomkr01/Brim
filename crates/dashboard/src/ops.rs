@@ -13,8 +13,9 @@ use brim_antinuke::{
     security::{
         checks, expression_targets, log_overwrites, move_under_bot, overwrite_targets, setting_fix,
         strip_targets, stripped, stripped_overwrite, synced_children, Check, Fix, Severity,
-        CATCH_CHANNEL, EVERYONE_TO_MAIN, EXPRESSIONS, EXPRESSION_PERMS, LOG_FALLBACK, MEMBER_ROLE,
-        MODULES, MOD_LOG, PRIVATE, QUARANTINE_CHANNELS, QUARANTINE_ROLE, STANDARD_ACCESS,
+        AUTOMOD_WHITELIST, CATCH_CHANNEL, EVERYONE_TO_MAIN, EXPRESSIONS, EXPRESSION_PERMS,
+        LOG_FALLBACK, MEMBER_ROLE, MODULES, MOD_LOG, PRIVATE, QUARANTINE_CHANNELS, QUARANTINE_ROLE,
+        STANDARD_ACCESS,
     },
     Inverse, RoleImg,
 };
@@ -1493,6 +1494,30 @@ async fn setup_fix(
             if let Some(ch) = made {
                 crate::sections::pin_catch_notice(st, &ch).await?;
             }
+            done(json!({"ok": true, "version": version}))
+        }
+        AUTOMOD_WHITELIST => {
+            // The flag Auto Setup gives the staff permits; the row lists the ones without it.
+            let mut tx = st.db.begin().await?;
+            let mut p = crate::store::read_permits(&mut tx, guild).await?;
+            let mut changed = false;
+            for x in p["custom"].as_array_mut().into_iter().flatten() {
+                let staff = matches!(x["name"].as_str(), Some("Admins" | "Moderators"));
+                let mut wl = x["whitelist"].as_array().cloned().unwrap_or_default();
+                if staff && !wl.iter().any(|f| f == "automod" || f == "all") {
+                    wl.push(json!("automod"));
+                    x["whitelist"] = json!(wl);
+                    changed = true;
+                }
+            }
+            if !changed {
+                return done(json!({"ok": true}));
+            }
+            crate::store::write_permits(&mut tx, guild, &p, s.user_id).await?;
+            let version = crate::store::commit(&mut tx, guild, cur, &config, s.user_id).await?;
+            tx.commit().await?;
+            let what = "gave the staff permits Automod Immunity from the security score";
+            log_by(st, s, guild, &config, Some(version), what).await;
             done(json!({"ok": true, "version": version}))
         }
         MEMBER_ROLE => {
@@ -3570,6 +3595,47 @@ mod tests {
             .unwrap();
         let (_, c) = crate::store::current(&st.db, g).await.unwrap();
         assert_eq!(c["automod"]["filters"]["suspicion"]["enabled"], json!(true));
+        // A Trusted Admin gives the staff permits Auto Setup's Automod Immunity flag; other
+        // flags and other permits stay.
+        sqlx::query("insert into permits (guild_id, name, rank, perms, limits, whitelist) values ($1,'Moderators',1,'{}','{}','{words}'), ($1,'Helpers',0,'{}','{}','{}')")
+            .bind(g).execute(&st.db).await.unwrap();
+        let (v, c) = crate::store::current(&st.db, g).await.unwrap();
+        let r = setup_fix(
+            &st,
+            &s,
+            g,
+            Level::Admin,
+            v,
+            &c,
+            Some(AUTOMOD_WHITELIST),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(r.0["version"].is_number());
+        assert!(brim_core::permits::unwhitelisted_staff(&st.db, g)
+            .await
+            .unwrap()
+            .is_empty());
+        let wl: Vec<(String, Vec<String>)> =
+            sqlx::query_as("select name, whitelist from permits where guild_id = $1 order by name")
+                .bind(g)
+                .fetch_all(&st.db)
+                .await
+                .unwrap();
+        assert_eq!(
+            wl,
+            [
+                ("Helpers".into(), vec![]),
+                ("Moderators".into(), vec!["words".into(), "automod".into()])
+            ]
+        );
+        sqlx::query("delete from permits where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
         wipe(&st, g).await;
     }
 

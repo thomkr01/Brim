@@ -600,6 +600,9 @@ fn confirm_text(r: &Value, detail: &str) -> String {
             }
             None => format!("{detail} Brim could not count the members who hold no main role. They lose access to these channels."),
         },
+        Some("automod_whitelist") => {
+            format!("{detail} Fix gives each permit named here the Automod Immunity flag, as Auto Setup does.")
+        }
         Some("security_profile") => {
             let m: Vec<String> = r["changes"].as_array().into_iter().flatten().map(|c| format!("- {}", s(c))).collect();
             format!("{detail}\n{}", m.join("\n"))
@@ -633,6 +636,7 @@ fn done_text(r: &Value, title: &str) -> String {
             "Members cannot create emojis, stickers, sounds or events now.".into()
         }
         "mod_log" => "Brim made the mod log channel.".into(),
+        "whitelist" => "The staff permits have Automod Immunity now.".into(),
         "main_roles" => "Lockdown and verification know your member roles now.".into(),
         "roles_bulk" => "No role or channel gives dangerous permissions now.".into(),
         "log_fallback" => "Brim made the fallback log channel.".into(),

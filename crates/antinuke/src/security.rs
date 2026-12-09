@@ -125,6 +125,10 @@ pub const QUARANTINE_ROLE: &str = "quarantine_role";
 /// The [`Fix::setting`] that makes a Member role as Auto Setup does and sets it as the main role.
 pub const MEMBER_ROLE: &str = "member_role";
 
+/// The [`Fix::setting`] that gives the staff permits the Automod Immunity flag, as Auto Setup
+/// makes them.
+pub const AUTOMOD_WHITELIST: &str = "automod_whitelist";
+
 /// The [`Fix::setting`]s that make the mod log or the fallback log channel as Auto Setup does.
 pub const MOD_LOG: &str = "mod_log_channel";
 pub const LOG_FALLBACK: &str = "fallback_log_channel";
@@ -693,7 +697,10 @@ pub fn checks(
             _ => format!("The {} permits have no Automod Immunity whitelist flag, so the automod can punish their members.", staff.join(" and ")),
         },
     );
-    row("whitelist", sev, "Automod whitelist", text, None);
+    let f = (!staff.is_empty())
+        .then(|| act("Fix", AUTOMOD_WHITELIST))
+        .flatten();
+    row("whitelist", sev, "Automod whitelist", text, f);
     let (sev, text) = pick(
         setup.mod_log,
         "Staff actions are recorded as cases in the mod log channel.",
@@ -1049,10 +1056,6 @@ pub fn steps(id: &str) -> Vec<String> {
         "everyone_perms" => &[
             "Set your main roles first, for example with Create Member role on the Main roles row.",
             "Then click Move to main roles here.",
-        ],
-        "whitelist" => &[
-            "Open the Permits page.",
-            "Turn on Automod Immunity on each permit named here, then save.",
         ],
         "sections_unread" => &[
             "Update Brim again.",
@@ -2126,6 +2129,8 @@ mod tests {
                 .as_ref()
                 .map(|f| (f.label, f.setting))
         };
+        // Auto Setup's Automod Immunity flag on the staff permits.
+        assert_eq!(setting("whitelist"), Some(("Fix", Some(AUTOMOD_WHITELIST))));
         // No main roles: nothing to move onto, so steps instead of a fix.
         assert_eq!(setting("everyone_perms"), None);
         assert!(!sev(&rows, "everyone_perms").unwrap().steps.is_empty());
@@ -2167,10 +2172,9 @@ mod tests {
             setting("module_anti-nuke"),
             Some(("Turn on", Some("enable_antinuke")))
         );
-        for id in ["bot_admin_only", "whitelist"] {
-            let r = sev(&rows, id).unwrap();
-            assert!(r.fix.is_none() && !r.steps.is_empty(), "{id}");
-        }
+        let r = sev(&rows, "bot_admin_only").unwrap();
+        assert!(r.fix.is_none() && !r.steps.is_empty());
+        assert!(sev(&rows, "whitelist").unwrap().steps.is_empty());
         // Rows with a fix, and passing rows, have no steps.
         assert!(sev(&rows, "mod_log").unwrap().steps.is_empty());
         let rows = checks(&SAFE, &roles, &[], 5, &setup(None, true));
