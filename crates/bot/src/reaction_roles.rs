@@ -257,14 +257,18 @@ enum Answer {
     Quiet,
 }
 
+type Pressed = (Vec<Id<RoleMarker>>, Option<Timestamp>, Option<Timestamp>);
+
 struct Job {
     gid: Id<GuildMarker>,
     user: Id<UserMarker>,
     post: i64,
     menu: usize,
     want: Want,
-    /// The member's roles as the press carried them; none (the catch-up): Brim reads the member.
-    have: Option<Vec<Id<RoleMarker>>>,
+    /// The member's roles, join time and timeout end as the press carried them; none (the
+    /// catch-up): Brim reads the member. The join time names this stay: a Join Gate action of an
+    /// earlier stay does not refuse the pick.
+    have: Option<Pressed>,
     answer: Answer,
     /// A reaction on this message: a refused or replaced pick takes the reaction back.
     reaction: Option<(Id<ChannelMarker>, Id<MessageMarker>)>,
@@ -434,7 +438,7 @@ async fn run(app: &Arc<App>, j: &Job) -> Result<Done> {
         Option<Timestamp>,
         Option<Timestamp>,
     ) = match j.have.as_ref().filter(|_| j.reaction.is_none()) {
-        Some(h) => (h.clone(), false, None, None),
+        Some((h, joined, timeout)) => (h.clone(), false, *joined, *timeout),
         None => match http_err::member(&app.http, gid, j.user).await? {
             Some(m) => (
                 m.roles,
@@ -723,7 +727,11 @@ async fn press(
         post: post.id,
         menu: at,
         want,
-        have: Some(member.roles.clone()),
+        have: Some((
+            member.roles.clone(),
+            member.joined_at,
+            member.communication_disabled_until,
+        )),
         answer: Answer::Reply(i.token.clone()),
         reaction: None,
     };
@@ -866,7 +874,11 @@ pub async fn on_reaction_add(app: &Arc<App>, r: &ReactionAdd) -> Result<()> {
         post: post.id,
         menu: at,
         want: Want::Add(item.role),
-        have: Some(member.roles.clone()),
+        have: Some((
+            member.roles.clone(),
+            member.joined_at,
+            member.communication_disabled_until,
+        )),
         answer: Answer::Quiet,
         reaction: Some((r.channel_id, r.message_id)),
     };
@@ -928,7 +940,7 @@ pub async fn on_reaction_remove(app: &Arc<App>, r: &ReactionRemove) -> Result<()
         post: post.id,
         menu: at,
         want: Want::Remove(item.role),
-        have: Some(vec![item.role]),
+        have: Some((vec![item.role], None, None)),
         answer: Answer::Quiet,
         reaction: None,
     };
