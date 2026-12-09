@@ -2308,7 +2308,7 @@ fn d3_entries(out: &mut Vec<Def>) {
             color: ORANGE,
             lines: vec![
                 l("Member", "{member}"),
-                l("Bot", "{by}"),
+                l("Given by", "{by}"),
                 format!("{NO} **{what}**"),
                 l("Why", "Brim's verification is on, so members verify through it. Turn verification off to let another bot verify."),
             ],
