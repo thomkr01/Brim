@@ -1608,8 +1608,9 @@ impl RaiderCategory {
 
 /// Live ids a backup restore must never delete: what the bot made or set up and a nuke does not
 /// make (N2): the quarantine role, the log channels, the ticket and panel categories, log channel and open
-/// tickets' channels, anti-nuke's ticket categories, the verification channel and roles, open
-/// temporary voice channels, form channels Brim made, roles made for reaction roles, and the
+/// tickets' channels, anti-nuke's ticket categories, the verification channel and roles, Brim's
+/// own channels from `push::layout::own_channels` (open tickets, held locks, form channels, temporary
+/// voice: the list Layout Guard uses), roles made for reaction roles, and the
 /// permit roles (Auto Setup's roles among them). They can be newer than the backup. A fixed list:
 /// any other config field (most are Editor level) must not shield a nuker's role or channel.
 /// Shared by the bot's restore and the dashboard's preview.
@@ -1619,35 +1620,16 @@ pub async fn restore_keep(
     config: &serde_json::Value,
 ) -> sqlx::Result<std::collections::HashSet<u64>> {
     let mut keep = config_ids(config);
-    let open: Vec<i64> = sqlx::query_scalar(
-        "SELECT channel_id FROM tickets WHERE guild_id = $1 AND closed_at IS NULL AND channel_id IS NOT NULL",
-    )
-    .bind(guild)
-    .fetch_all(pool)
-    .await?;
-    // Open temporary voice channels: they are newer than the backup and go by themselves.
-    let voice: Vec<i64> =
-        sqlx::query_scalar("SELECT channel_id FROM temp_voice_channels WHERE guild_id = $1")
+    // Brim's own channels: the same list Layout Guard uses, so the two never disagree.
+    keep.extend(crate::push::layout::own_channels(pool, guild).await?);
+    // The roles made for reaction roles: Brim made them after the backup too.
+    let roles: Vec<i64> =
+        sqlx::query_scalar("SELECT role_id FROM rr_made_roles WHERE guild_id = $1")
             .bind(guild)
             .fetch_all(pool)
             .await?;
-    // A form's own channel and the roles made for reaction roles: Brim made them after the backup
-    // too, and their rows still point at them.
-    let made: Vec<i64> = sqlx::query_scalar(
-        "SELECT channel_id FROM forms WHERE guild_id = $1 AND channel_made AND channel_id IS NOT NULL
-         UNION ALL SELECT role_id FROM rr_made_roles WHERE guild_id = $1",
-    )
-    .bind(guild)
-    .fetch_all(pool)
-    .await?;
     let permits = crate::permits::permit_roles(pool, guild).await?;
-    keep.extend(
-        open.into_iter()
-            .chain(voice)
-            .chain(made)
-            .chain(permits)
-            .map(|i| i as u64),
-    );
+    keep.extend(roles.into_iter().chain(permits).map(|i| i as u64));
     Ok(keep)
 }
 

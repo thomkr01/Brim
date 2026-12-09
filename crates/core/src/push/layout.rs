@@ -45,14 +45,26 @@ pub async fn temp_channels(
     guild: i64,
     ids: impl Iterator<Item = u64>,
 ) -> sqlx::Result<Temp> {
-    let ids_i: Vec<i64> = ids.map(|i| i as i64).collect();
+    temp(db, guild, Some(ids.map(|i| i as i64).collect())).await
+}
+
+/// Every channel Brim made for itself after a layout or a backup (open tickets, held locks, form
+/// channels, temporary voice). The same list as [`temp_channels`], for the whole server: a
+/// restore keeps these, so the guard and the restore can never disagree.
+pub async fn own_channels(db: &sqlx::PgPool, guild: i64) -> sqlx::Result<HashSet<u64>> {
+    Ok(temp(db, guild, None).await?.open)
+}
+
+/// `ids` None = every channel of the server.
+async fn temp(db: &sqlx::PgPool, guild: i64, ids_i: Option<Vec<i64>>) -> sqlx::Result<Temp> {
     let ids = &ids_i;
     let rows: Vec<(i64, bool, bool)> = sqlx::query_as(
         "SELECT channel_id, status <> 'closed', false FROM tickets
-         WHERE guild_id = $1 AND channel_id = ANY($2)
+         WHERE guild_id = $1 AND channel_id IS NOT NULL AND ($2::bigint[] IS NULL OR channel_id = ANY($2))
          UNION ALL
          SELECT (snapshot->>'locked_channel')::bigint, true, true FROM lock_snapshots
-         WHERE guild_id = $1 AND (snapshot->>'locked_channel')::bigint = ANY($2)",
+         WHERE guild_id = $1 AND snapshot ? 'locked_channel'
+           AND ($2::bigint[] IS NULL OR (snapshot->>'locked_channel')::bigint = ANY($2))",
     )
     .bind(guild)
     .bind(ids)
@@ -63,7 +75,8 @@ pub async fn temp_channels(
     };
     // A channel Brim made for a form: temporary until the form closes.
     let form: HashSet<u64> = sqlx::query_scalar::<_, i64>(
-        "SELECT channel_id FROM forms WHERE guild_id = $1 AND channel_made AND channel_id = ANY($2)",
+        "SELECT channel_id FROM forms WHERE guild_id = $1 AND channel_made AND channel_id IS NOT NULL
+           AND ($2::bigint[] IS NULL OR channel_id = ANY($2))",
     )
     .bind(guild)
     .bind(&ids_i)
@@ -80,7 +93,7 @@ pub async fn temp_channels(
     };
     // A temporary voice channel: it goes when its members leave.
     let voice = sqlx::query_scalar::<_, i64>(
-        "SELECT channel_id FROM temp_voice_channels WHERE guild_id = $1 AND channel_id = ANY($2)",
+        "SELECT channel_id FROM temp_voice_channels WHERE guild_id = $1 AND ($2::bigint[] IS NULL OR channel_id = ANY($2))",
     )
     .bind(guild)
     .bind(&ids_i)

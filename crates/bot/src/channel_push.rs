@@ -122,7 +122,8 @@ async fn paused(app: &App, gid: Id<GuildMarker>) -> Result<Option<&'static str>>
     }
     let guild = gid.get() as i64;
     let before: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind = ANY($2))",
+        "SELECT EXISTS(SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind = ANY($2)
+         AND NOT (kind = 'lock' AND payload->>'kind' IN ('channel', 'c')))",
     )
     .bind(guild)
     .bind(BEFORE.to_vec())
