@@ -83,6 +83,9 @@ fn the_listing_dm_names_everything_the_owner_checks() {
     }
 }
 
+/// Held by the tests that call [`expire`], which reads every entry of the shared database.
+static EXPIRE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 impl T {
     /// A user id only this test uses.
     fn u(&self, k: u64) -> Id<UserMarker> {
@@ -454,6 +457,8 @@ async fn alerts_and_checks_happen_once_and_a_5xx_retries() {
 
 #[tokio::test]
 async fn expiry_and_removal_lift_only_what_the_list_did() {
+    // `expire` works on the whole list: the two tests that call it run one at a time.
+    let _one = EXPIRE.lock().await;
     let Some(t) = T::new(54).await else { return };
     let o = t.owner();
     t.raider_list(0, o, json!({"enabled": true})).await;
@@ -645,6 +650,8 @@ async fn expiry_and_removal_lift_only_what_the_list_did() {
 
 #[tokio::test]
 async fn old_rejected_and_unreviewed_entries_go_with_their_evidence_but_reviews_stay() {
+    // `expire` works on the whole list: the two tests that call it run one at a time.
+    let _one = EXPIRE.lock().await;
     let Some(t) = T::new(55).await else { return };
     let (old_rej, old_pend, new_rej) = (t.u(1), t.u(2), t.u(3));
     // A removed entry goes after 30 days too, but not while a server has a list action to lift.

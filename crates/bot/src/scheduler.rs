@@ -677,6 +677,10 @@ async fn server_round(app: &Arc<App>, lane: jobs::Lane, busy: &Busy, parallel: u
             parallel.saturating_sub(b.len()),
         )
     };
+    // Tests run their own workers on one shared database: a worker of one test must not run
+    // another test's list-wide jobs (server 0), which that test reads back itself.
+    #[cfg(test)]
+    let skip = [skip, vec![0]].concat();
     if free == 0 {
         return;
     }
