@@ -9,6 +9,19 @@ use serde_json::{json, Value};
 #[derive(Clone, Copy)]
 pub struct Cfg(pub RwSignal<Value>);
 
+impl Cfg {
+    /// A save just stored `value` as `section` at `version`: every copy of the config (the sidebar, the module pages,
+    /// the Overview, the open form) reads this one signal, so none of them is left on the old version.
+    pub fn saved(&self, version: i64, section: &str, value: &Value) {
+        self.0.try_update(|c| {
+            if c["config"].is_object() {
+                c["version"] = json!(version);
+                c["config"][section] = value.clone();
+            }
+        });
+    }
+}
+
 /// Sidebar "Modules", in order. A NAV group name opens its module page; a page key opens that page.
 pub const MODULE_ORDER: &[&str] = &[
     "Auto Mod",

@@ -1307,6 +1307,8 @@ pub fn Section(
     // The whole config, so fields of other sections share one form and one save.
     let val = RwSignal::new(json!({}));
     let version = RwSignal::new(0i64);
+    // The one config signal of the app: a save here tells it, and a switch saved elsewhere reaches this form through it.
+    let side = use_context::<crate::modules::Cfg>();
     let dc = RwSignal::new(json!({}));
     let fields = RwSignal::new(Vec::<Value>::new());
     // The default of the section's `enabled` field, from the whole schema: a page may not show the switch.
@@ -1472,6 +1474,9 @@ pub fn Section(
                         version.set(c["version"].as_i64().unwrap_or(v));
                         val.set(c["config"].clone());
                         orig.set(c["config"].clone());
+                        if let Some(s) = side {
+                            s.0.try_set(c.clone());
+                        }
                     }
                     Ok(_) => {}
                     Err(e) => {
@@ -1484,6 +1489,30 @@ pub fn Section(
             })
         }
     };
+    // A newer config from another copy (a module switch in the menu or on the Overview): take it in, so the next
+    // save is not a conflict. A section with typed edits keeps them; only its on/off switch follows, when it is unedited.
+    if let Some(s) = side {
+        Effect::new(move |_| {
+            let c = s.0.get();
+            let v = c["version"].as_i64().unwrap_or(0);
+            if !c["config"].is_object() || !loaded.get_untracked() || v <= version.get_untracked() {
+                return;
+            }
+            let (mut cur, mut before) = (val.get_untracked(), orig.get_untracked());
+            for (k, now) in c["config"].as_object().into_iter().flatten() {
+                if cur[k.as_str()] == before[k.as_str()] {
+                    cur[k.as_str()] = now.clone();
+                    before[k.as_str()] = now.clone();
+                } else if cur[k.as_str()]["enabled"] == before[k.as_str()]["enabled"] && !now["enabled"].is_null() {
+                    cur[k.as_str()]["enabled"] = now["enabled"].clone();
+                    before[k.as_str()]["enabled"] = now["enabled"].clone();
+                }
+            }
+            val.set(cur);
+            orig.set(before);
+            version.set(v);
+        });
+    }
     let at = RwSignal::new(0usize);
     let act = {
         let g = guild.clone();
@@ -1622,19 +1651,30 @@ pub fn Section(
                 let r = async {
                     let mut last = json!({"version": version.get_untracked()});
                     let mut fixed: Vec<Value> = vec![];
+                    let mut done: Vec<String> = vec![];
                     for s in names
                         .iter()
                         .filter(|s| cur[s.as_str()] != before[s.as_str()])
                     {
                         let body =
                             json!({"expected_version": last["version"], "value": cur[s.as_str()]});
-                        last =
-                            api("PUT", &format!("/api/guilds/{g}/config/{s}"), Some(body)).await?;
+                        last = match api("PUT", &format!("/api/guilds/{g}/config/{s}"), Some(body)).await {
+                            Ok(l) => l,
+                            // A refusal after some sections were stored: say which parts are saved (a 2FA prompt passes as it is).
+                            Err(e) if e != "step_up_required" && !done.is_empty() => {
+                                return Err(format!("{e} Already saved: {}. Not saved: {s} and anything after it.", done.join(", ")));
+                            }
+                            Err(e) => return Err(e),
+                        };
+                        done.push(s.clone());
                         // Only a stored section counts as saved: a refused or 2FA-held one keeps the
                         // Save bar, and a later section builds on the version this one made.
                         version.try_set(last["version"].as_i64().unwrap_or(0));
                         fixed.extend(last["fixed"].as_array().cloned().unwrap_or_default());
                         orig.try_update(|o| o[s.as_str()] = cur[s.as_str()].clone());
+                        if let Some(sd) = side {
+                            sd.saved(version.try_get_untracked().unwrap_or(0), s, &cur[s.as_str()]);
+                        }
                     }
                     last["fixed"] = json!(fixed);
                     Ok(last)
