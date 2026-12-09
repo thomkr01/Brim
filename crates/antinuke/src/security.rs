@@ -1182,6 +1182,25 @@ pub fn ticket_log_check(channels: &[ChannelImg], log: Option<u64>) -> Option<Che
     })
 }
 
+/// Fix setting: move the channels outside a category into Text Channels and Voice Channels.
+pub const LOOSE_CHANNELS: &str = "loose_channels";
+
+/// The Overview row when channels sit outside a category (the rule Auto Setup asks about: the
+/// owner decides, question 10 of 2026-12-09). `n` counts what Auto Setup would move.
+pub fn loose_check(n: usize) -> Option<Check> {
+    (n > 0).then(|| Check {
+        id: "loose_channels".into(),
+        severity: Severity::Warn,
+        title: "Channels outside a category",
+        detail: match n {
+            1 => "1 channel is outside a category.".into(),
+            n => format!("{n} channels are outside a category."),
+        },
+        fix: act("Move them", LOOSE_CHANNELS),
+        steps: vec![],
+    })
+}
+
 /// Fix setting for [`catch_gone_check`].
 pub const CATCH_CHANNEL: &str = "catch_channel";
 
@@ -1948,6 +1967,11 @@ mod tests {
             "#ticket-logs is not in the Logs category, where staff find the other log channels."
         );
         assert_eq!(row.fix, act("Move it", TICKET_LOG_PLACE));
+        // Channels outside a category: a row only when there are any, and the owner's Fix.
+        assert!(loose_check(0).is_none());
+        let row = loose_check(2).unwrap();
+        assert_eq!(row.detail, "2 channels are outside a category.");
+        assert_eq!(row.fix, act("Move them", LOOSE_CHANNELS));
         assert!(ticket_log_check(&chans, Some(4)).is_none());
         assert!(ticket_log_check(&chans, None).is_none());
     }

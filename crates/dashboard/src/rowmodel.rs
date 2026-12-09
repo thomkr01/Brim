@@ -7,8 +7,8 @@ use crate::{access::Level, auth::Sess, ApiError, AppState};
 use axum::Json;
 use brim_antinuke::security::{
     AUTOMOD_WHITELIST, BOT_HOIST, CATCH_CHANNEL, CATCH_FILES, EVERYONE_TO_MAIN, EXPRESSIONS,
-    GOLDEN_NAME, LOG_FALLBACK, MEMBER_ROLE, MOD_LOG, PRIVATE, QUARANTINE_CHANNELS, QUARANTINE_ROLE,
-    STAFF_HOIST, STANDARD_ACCESS, TICKET_LOG_PLACE,
+    GOLDEN_NAME, LOG_FALLBACK, LOOSE_CHANNELS, MEMBER_ROLE, MOD_LOG, PRIVATE, QUARANTINE_CHANNELS,
+    QUARANTINE_ROLE, STAFF_HOIST, STANDARD_ACCESS, TICKET_LOG_PLACE,
 };
 use brim_core::push::access::STAFF_ACCESS;
 use serde_json::{json, Value};
@@ -42,7 +42,7 @@ fn kind(setting: &str, id: &str) -> Kind {
     }
     match setting {
         crate::overview_on::RESTORE_ON => Choice,
-        STAFF_HOIST | BOT_HOIST | TICKET_LOG_PLACE | GOLDEN_NAME | CATCH_FILES
+        STAFF_HOIST | BOT_HOIST | TICKET_LOG_PLACE | LOOSE_CHANNELS | GOLDEN_NAME | CATCH_FILES
         | STANDARD_ACCESS | STAFF_ACCESS | AUTOMOD_WHITELIST | "notifications" => Choice,
         // Who loses access, roles or immunity is counted or listed first; the recommended setup
         // changes many sections; the rest are not security.
@@ -137,6 +137,10 @@ fn words(r: &Value) -> (String, String, String) {
         (BOT_HOIST, _) => w(
             "Give Brim its own group in the member list",
             "Brim shows as its own group now.",
+        ),
+        (LOOSE_CHANNELS, _) => w(
+            "Move the channels outside a category into Text Channels and Voice Channels",
+            "The channels are in categories now.",
         ),
         (TICKET_LOG_PLACE, _) => w(
             "Move the ticket log into the Logs category",

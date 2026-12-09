@@ -479,7 +479,17 @@ pub(crate) async fn sort_loose(
 /// How many channels sit outside a category that Auto Setup would move (`sort_loose`).
 pub(crate) async fn loose(st: &AppState, guild: i64, config: &Value) -> Result<usize, ApiError> {
     let chans = channels(st, guild).await?;
-    Ok(loose_of(st, guild, config, &chans).await?.len())
+    loose_in(st, guild, config, &chans).await
+}
+
+/// [`loose`] on channels read already (the Overview row).
+pub(crate) async fn loose_in(
+    st: &AppState,
+    guild: i64,
+    config: &Value,
+    chans: &[ChannelImg],
+) -> Result<usize, ApiError> {
+    Ok(loose_of(st, guild, config, chans).await?.len())
 }
 
 /// The channels outside a category that `sort_loose` moves: not the verification, golden or ticket

@@ -367,6 +367,12 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
                 .and_then(|x| x.parse().ok()),
         ));
     }
+    // The same channels Auto Setup asks about moving (question 10).
+    rows.extend(brim_antinuke::security::loose_check(
+        crate::channel_access::loose_in(&st, guild, &config, &l.image.channels)
+            .await
+            .unwrap_or(0),
+    ));
     rows.extend(brim_antinuke::security::bot_hoist_check(
         &l.image.roles,
         &l.setup.bot_roles,
@@ -1183,6 +1189,31 @@ async fn fix_in(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
             &c,
             None,
             "moved the ticket log into the Logs category from the security score",
+        )
+        .await;
+        return Ok(Json(json!({"ok": true})));
+    }
+    if b.setting.as_deref() == Some(brim_antinuke::security::LOOSE_CHANNELS) {
+        // Only moves channels into a category; they keep their overwrites: no backup needed.
+        let mut moves = vec![];
+        let made = crate::channel_access::sort_loose(&st, guild, &c, &mut moves).await?;
+        if !crate::channel_access::send_moves(&st, guild, moves).await {
+            return Err(ApiError::BadRequest(
+                "Discord refused moving the channels. A category holds at most 50 channels: make room, then try again".into(),
+            ));
+        }
+        let also = if made.is_empty() {
+            String::new()
+        } else {
+            format!(", making {}", made.join(" and "))
+        };
+        log_by(
+            &st,
+            &s,
+            guild,
+            &c,
+            None,
+            &format!("moved the channels outside a category into Text Channels and Voice Channels{also} from the security score"),
         )
         .await;
         return Ok(Json(json!({"ok": true})));
