@@ -708,7 +708,7 @@ pub fn sub_view(p: Parts) -> impl IntoView {
 }
 
 fn head(p: Parts, icon: &'static str, title: String) -> impl IntoView {
-    view! { <h3>{crate::icons::icon(icon)}{title}<span class="sp"></span><button class="ghost" aria-label="Close" on:click=move |_| p.close()>"✕"</button></h3> }
+    view! { <h3>{crate::icons::icon(icon)}{title}<span class="sp"></span><button class="ghost" aria-label="Close" on:click=move |_| p.close()>{crate::icons::icon("close")}</button></h3> }
 }
 
 /// Focuses a popup's search box once it is on the page.

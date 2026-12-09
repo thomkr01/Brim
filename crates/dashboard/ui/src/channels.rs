@@ -450,11 +450,11 @@ fn grid_view(
                 .iter()
                 .map(|&(bit, cname)| {
                     let (mark, state) = if allow & bit != 0 {
-                        ("✓", "allowed")
+                        (crate::icons::icon("approve"), "allowed")
                     } else if deny & bit != 0 {
-                        ("✗", "denied")
+                        (crate::icons::icon("deny"), "denied")
                     } else {
-                        ("–", "neutral")
+                        ("–".into_any(), "neutral")
                     };
                     let (role, label) = (role.clone(), format!("{cname} for {rname}: {state}"));
                     view! { <td><button class="link cell" class:al=allow & bit != 0 class:de=deny & bit != 0 aria-label=label on:click=move |_| { let (a, d) = cycle(allow, deny, bit); set_grid(sid.get_value(), role.clone(), a, d) }>{mark}</button></td> }
@@ -466,7 +466,7 @@ fn grid_view(
     view! {
         <details class="adv" prop:open=move || open.get() on:toggle=move |e| open.set(event_target::<web_sys::HtmlElement>(&e).has_attribute("open"))>
             <summary>"Advanced"</summary>
-            <p class="muted">"Each role's Discord permissions here: ✓ allow, ✗ deny, – neutral. Dangerous Discord permissions are not here: Brim does those with permits."</p>
+            <p class="muted">"Each role's Discord permissions here. Click a cell to switch it between allow, deny and neutral (a dash). Dangerous Discord permissions are not here: Brim does those with permits."</p>
             <div class="gridwrap"><table class="data matrix"><thead><tr><th></th>{head}</tr></thead><tbody>{body}</tbody></table></div>
             <div class="row2">
                 <crate::form::ListPick items=Signal::derive(move || options.clone()) get=add set=Callback::new(move |v| add.set(v)) none="Add a role" label="role to add to the grid" />
@@ -1031,7 +1031,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         let role_chips = picked.iter().map(|r| {
             let (role, r2) = (role_of(r), r.clone());
             let name = role["name"].as_str().unwrap_or(r).to_string();
-            view! { <span class="mini r big" style=role_style(&role)>{name.clone()}" "<button class="link" aria-label=format!("remove {name}") on:click=move |_| { let (mut roles, st) = cur.get_value(); roles.retain(|x| *x != r2); set_access(sid.get_value(), access(&roles, st, true)) }>"×"</button></span> }
+            view! { <span class="mini r big" style=role_style(&role)>{name.clone()}" "<button class="link" aria-label=format!("remove {name}") on:click=move |_| { let (mut roles, st) = cur.get_value(); roles.retain(|x| *x != r2); set_access(sid.get_value(), access(&roles, st, true)) }>{crate::icons::icon("close")}</button></span> }
         }).collect_view();
         let options: Vec<_> = dc
             .with(|d| arr(&d["roles"]))

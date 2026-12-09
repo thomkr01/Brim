@@ -184,7 +184,7 @@ pub fn triggers(
                         on:click=move |_| r.update(|v| v["spec"][k][i]["on"] = json!(!on))>
                         <b>{if k == "words" { "Aa" } else { ".*" }}</b>" "{t}
                     </button>
-                    <button class="ghost x" aria-label="remove" disabled=locked on:click=move |_| r.update(|v| if let Some(l) = v["spec"][k].as_array_mut() { if i < l.len() { l.remove(i); } })>"×"</button>
+                    <button class="ghost x" aria-label="remove" disabled=locked on:click=move |_| r.update(|v| if let Some(l) = v["spec"][k].as_array_mut() { if i < l.len() { l.remove(i); } })>{crate::icons::icon("close")}</button>
                 </span>
             }
         };
@@ -221,7 +221,7 @@ pub fn triggers(
                         {move || r.with(|v| v["spec"]["channels"].as_array().cloned().unwrap_or_default()).into_iter().enumerate().map(|(i, c)| {
                             let c = c.as_str().unwrap_or("").to_string();
                             view! { <span class="tchip"><span>{chan_name(&c)}</span>
-                                <button class="ghost x" aria-label="stop watching" disabled=locked on:click=move |_| r.update(|v| if let Some(l) = v["spec"]["channels"].as_array_mut() { if i < l.len() { l.remove(i); } })>"×"</button></span> }
+                                <button class="ghost x" aria-label="stop watching" disabled=locked on:click=move |_| r.update(|v| if let Some(l) = v["spec"]["channels"].as_array_mut() { if i < l.len() { l.remove(i); } })>{crate::icons::icon("close")}</button></span> }
                         }).collect_view()}
                         <AddButton label="Add channel" class="chbtn" class:need=move || r.with(|v| v["spec"]["channels"].as_array().is_none_or(Vec::is_empty)) attr:aria-haspopup="dialog" attr:disabled=locked on:click=move |_| picker(add) />
                     </div>
@@ -283,7 +283,7 @@ pub fn triggers(
                     {move || r.with(|v| v["spec"]["roles"]["ids"].as_array().cloned().unwrap_or_default()).into_iter().enumerate().map(|(i, id)| {
                         let id = id.as_str().unwrap_or("").to_string();
                         view! { <span class="tchip"><span>"@"{role_name(&id)}</span>
-                            <button class="ghost x" aria-label="remove role" disabled=locked on:click=move |_| r.update(|v| if let Some(l) = v["spec"]["roles"]["ids"].as_array_mut() { if i < l.len() { l.remove(i); } })>"×"</button></span> }
+                            <button class="ghost x" aria-label="remove role" disabled=locked on:click=move |_| r.update(|v| if let Some(l) = v["spec"]["roles"]["ids"].as_array_mut() { if i < l.len() { l.remove(i); } })>{crate::icons::icon("close")}</button></span> }
                     }).collect_view()}
                 </div>
                 <div class="row"><label>"On"</label>

@@ -710,9 +710,9 @@ pub fn BotMessages(
         let edited = r["message"].is_object() && !locked;
         view! {
             <div class="mbhead">
-                {(!embedded).then(|| view! { <button class="ghost back" on:click=move |_| back(None)>"← Default messages"</button> })}
+                {(!embedded).then(|| view! { <crate::common::Back label="Default messages" on_back=move |_| back(None) /> })}
                 {embedded.then(|| view! { <button on:click=move |_| { let to = format!("/{}/bot_messages/{}", g.get_value(), rkey_link); crate::guard::leave(move || { let _ = web_sys::window().unwrap().location().set_hash(&to); }) }>"Edit with more tools"</button> })}
-                {from_tickets.then(|| view! { <button class="ghost back" on:click=move |_| back(Some(format!("/{}/tickets", g.get_value())))>"← Back to Tickets"</button> })}
+                {from_tickets.then(|| view! { <crate::common::Back label="Tickets" on_back=move |_| back(Some(format!("/{}/tickets", g.get_value()))) /> })}
                 <b class="name">{r["name"].as_str().unwrap_or("").to_string()}</b>
                 <span class="states">{badge(&r)}</span>
                 <span class="sp"></span>

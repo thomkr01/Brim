@@ -126,7 +126,9 @@ icons!(
     "star",
     "members",
     "owner",
-    "more"
+    "more",
+    "close",
+    "arrow_left"
 );
 
 /// A `{e:name}` tag as an inline icon, for previews of text a server owner wrote.

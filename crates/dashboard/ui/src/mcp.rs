@@ -120,7 +120,7 @@ pub fn McpTokens() -> impl IntoView {
             <Show when=move || made.get().is_some()>
                 <p><b>{move || format!("Token \"{}\" (shown once, it is not stored):", made.get().map(|m| m.0).unwrap_or_default())}</b></p>
                 <div class="row"><pre class:blur=move || !shown.get()>{move || made.get().map(|m| m.1).unwrap_or_default()}</pre>
-                    <button class="danger" on:click=move |_| shown.update(|v| *v = !*v)>{move || if shown.get() { "Hide" } else { "Show" }}</button>
+                    <button class="ghost" on:click=move |_| shown.update(|v| *v = !*v)>{move || if shown.get() { "Hide" } else { "Show" }}</button>
                     <button class="ghost" on:click=move |_| { let t = made.get_untracked().map(|m| m.1).unwrap_or_default(); spawn_local(async move { copied.set(Some(copy_text(&t).await)) }) }>{move || copy_label(copied.get())}</button></div>
                 <p class="muted">"Give it to the AI client as its login: in the client's MCP settings, the "<code>"Authorization: Bearer"</code>" header of the MCP server (DEPLOY.md 6.2). Never paste it in a chat."</p>
             </Show>

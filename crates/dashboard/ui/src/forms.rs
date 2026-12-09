@@ -214,7 +214,7 @@ pub fn Forms(guild: String) -> impl IntoView {
             })
             .unwrap_or_default();
         view! {
-            <div class="row"><button class="ghost" on:click=move |_| screen.set(Screen::List)>"← Forms"</button></div>
+            <div class="row"><crate::common::Back label="Forms" on_back=move |_| screen.set(Screen::List) /></div>
             <div class="newform">
             <h2>"New form"</h2>
             <div class="home-grid">

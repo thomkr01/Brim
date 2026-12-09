@@ -257,10 +257,10 @@ pub fn CaseList(guild: String) -> impl IntoView {
     }
 }
 
-/// One proof's label: what kind it is, with a ✓ on the bot's own copy of the member's message.
+/// One proof's label: what kind it is, with a tick on the bot's own copy of the member's message.
 fn proof_label(p: &Value) -> (&'static str, bool) {
     match (p["verified"].as_bool().unwrap_or(false), p["kind"].as_str()) {
-        (true, _) => ("✓ Verified", true),
+        (true, _) => ("Verified", true),
         (_, Some("link")) => ("Link", false),
         (_, Some("image")) => ("File", false),
         _ => ("Text", false),
@@ -434,7 +434,7 @@ pub fn CasePage(guild: String, no: String) -> impl IntoView {
                             format!("Added {} by ", crate::datareq::when(&p["at"]))
                         };
                         view! { <li>
-                            <span class="chip" class:ok=verified>{label}</span>
+                            <span class="chip" class:ok=verified>{verified.then(|| crate::icons::icon("approve"))}{label}</span>
                             <span class="body">{shown}
                                 {(!files.is_empty()).then(|| view! { <span class="muted">{format!("Files (not kept): {}", files.join(", "))}</span> })}
                                 <span class="muted">{from}{(!verified).then(|| by(&p["by"], &p["ai_client"]))}{jump.map(|j| view! { ". "<a href=j target="_blank" rel="noopener noreferrer">"Open in Discord"</a>" (if it still exists)" })}</span></span>

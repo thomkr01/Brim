@@ -288,7 +288,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
         let m = menus();
         let max = limit("menus", 5);
         Some(view! {
-            <div class="row"><button class="ghost" on:click=move |_| draft.set(Value::Null)>"← Posts"</button></div>
+            <div class="row"><crate::common::Back label="Posts" on_back=move |_| draft.set(Value::Null) /></div>
             <div class="fsplit"><div class="fside">
             <div class="card">
                 <h2>{if id.is_some() { "Edit post" } else { "New post" }}</h2>
