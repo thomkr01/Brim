@@ -2538,6 +2538,12 @@ async fn edit_sent(
     if body["content"].is_null() {
         body["content"] = json!("");
     }
+    // The row lock orders this edit with the dead-button pass on the same copy (`msgdead`).
+    let mut tx = st.db.begin().await?;
+    sqlx::query("select 1 from message_sends where id = $1 for update")
+        .bind(send)
+        .execute(&mut *tx)
+        .await?;
     // A copy keeps the author it was posted with: Brim's copy is edited by Brim, a webhook
     // copy through its webhook (its name and picture stay as they were posted).
     let edited = match hook {
@@ -2556,8 +2562,9 @@ async fn edit_sent(
         // Gone on Discord: the row stays in the log, without Jump and Edit message.
         sqlx::query("update message_sends set posted_id = null where id = $1")
             .bind(send)
-            .execute(&st.db)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         return Err(ApiError::BadRequest(
             "that copy was deleted on Discord: send a new one".into(),
         ));
@@ -2569,8 +2576,9 @@ async fn edit_sent(
     .bind(&msg)
     .bind(send)
     .bind(&warning)
-    .execute(&st.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     audit(
         &st,
         &s,

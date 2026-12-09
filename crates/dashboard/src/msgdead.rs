@@ -243,8 +243,17 @@ async fn grey_copies(st: &AppState, guild: i64, action: &str) -> Result<bool, Ap
     .await?;
     let mut edited = false;
     let mut failed = false;
-    for (send, embed, channel, posted, hook, body) in rows {
-        let Some(next) = grey(&body, action) else {
+    for (send, embed, channel, posted, hook, _) in rows {
+        // The row lock orders this with a person's edit of the same copy (`embeds::edit_sent`):
+        // the copy is read again under it, so neither write undoes the other.
+        let mut tx = st.db.begin().await?;
+        let body: Option<Value> = sqlx::query_scalar(
+            "select body from message_sends where id = $1 and posted_id is not null for update",
+        )
+        .bind(send)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(next) = body.and_then(|b| grey(&b, action)) else {
             continue;
         };
         let comps = crate::embeds::discord_body(&next, &format!("{embed}:{send}"), &Ctx::now())
@@ -270,7 +279,7 @@ async fn grey_copies(st: &AppState, guild: i64, action: &str) -> Result<bool, Ap
             Ok(None) => {
                 sqlx::query("update message_sends set posted_id = null where id = $1")
                     .bind(send)
-                    .execute(&st.db)
+                    .execute(&mut *tx)
                     .await?;
             }
             Err(e) => {
@@ -282,8 +291,9 @@ async fn grey_copies(st: &AppState, guild: i64, action: &str) -> Result<bool, Ap
         sqlx::query("update message_sends set body = $1 where id = $2")
             .bind(&next)
             .bind(send)
-            .execute(&st.db)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         tokio::time::sleep(PACE).await;
     }
     Ok(edited && !failed)
