@@ -557,11 +557,11 @@ async function extras(browser) {
     // Error toast stays until clicked (PITFALLS 6).
     await page.goto(`${base}/#/${G}/notes`);
     await page.waitForTimeout(800);
-    await page.fill('input[aria-label="user ID"]', 'abc');
+    // No member picked: the server refuses the note.
     await page.fill('input[aria-label="new note"]', 'x');
     await page.click('text=Add note');
     await page.waitForTimeout(6500);
-    if (!(await page.locator('.toast.bad').isVisible().catch(() => false))) note('toast', 'an error toast for a bad user ID was gone after 6.5 s (or never shown)');
+    if (!(await page.locator('.toast.bad').isVisible().catch(() => false))) note('toast', 'an error toast for a note with no member was gone after 6.5 s (or never shown)');
     await page.screenshot({ path: `${out}/toast_error.png` });
     // Dark slate only (owner decision 2026-11-18): no theme toggle in the top bar.
     if (await page.locator('button[aria-label="toggle light and dark theme"]').count()) fail('theme', 'the removed light/dark toggle is back');
