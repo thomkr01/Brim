@@ -866,12 +866,29 @@ async fn noted(st: &AppState, guild: i64, config: &Value) -> Result<Vec<Value>, 
 /// The [`Fix::setting`] that queues the given-up work again.
 pub(crate) const JOBS_AGAIN: &str = "jobs_again";
 
-/// Work that may run again days later: the member walks and catch-ups of the heavy lane. A
-/// restore and a Channel Setup push are not run late, and neither is protection of the moment.
+/// Work a Trusted Admin may run again days later: catch-ups and walks that read the server as it
+/// is now, and form and giveaway work. Not run again: a restore and a Channel Setup push, Owner
+/// work (backups, the Raider List scan, the Staff role off), a role strip from an old payload, and
+/// protection of the moment.
+const RUNS_AGAIN: &[&str] = &[
+    "form_response",
+    "form_roles",
+    "form_ticket",
+    "form_channel",
+    "giveaway_end",
+    "requarantine_missed",
+    "verify_catch_up",
+    "permit_sync",
+    "exempt_roles_move",
+    "verify_sweep",
+    "verify_grant_all",
+    "missed_joins",
+    "rr_catchup",
+    "enforce_permits_sweep",
+];
+
 fn runs_again(kind: &str) -> bool {
-    brim_core::jobs::HEAVY.contains(&kind)
-        && kind != "backup_load"
-        && kind != brim_core::push::run::KIND
+    RUNS_AGAIN.contains(&kind)
 }
 
 /// The Fix: queues each given-up job of the last 7 days that may run again, and clears the list.
@@ -882,14 +899,22 @@ pub(crate) async fn jobs_again(
     config: &Value,
 ) -> crate::api::Res {
     let mut tx = st.db.begin().await?;
-    let rows: Vec<(String, Value)> =
-        sqlx::query_as("DELETE FROM jobs_given_up WHERE guild_id = $1 RETURNING kind, payload")
-            .bind(guild)
-            .fetch_all(&mut *tx)
-            .await?;
+    // Only the work that runs again leaves the list: the rest still tells what to do by hand.
+    let rows: Vec<(String, Value)> = sqlx::query_as(
+        "DELETE FROM jobs_given_up WHERE guild_id = $1 AND kind = ANY($2) RETURNING kind, payload",
+    )
+    .bind(guild)
+    .bind(RUNS_AGAIN)
+    .fetch_all(&mut *tx)
+    .await?;
+    if rows.is_empty() {
+        return Err(crate::ApiError::BadRequest(
+            "None of this work can run again from here. Do it by hand.".into(),
+        ));
+    }
     let now = chrono::Utc::now().timestamp();
     let mut queued = vec![];
-    for (kind, payload) in rows.into_iter().filter(|(k, _)| runs_again(k)) {
+    for (kind, payload) in rows {
         brim_core::jobs::enqueue(&mut *tx, guild, &kind, payload, now).await?;
         queued.push(job_name(&kind));
     }

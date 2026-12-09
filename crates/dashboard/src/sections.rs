@@ -2114,13 +2114,22 @@ pub(crate) async fn remake_gone(
         }
     }
     // Appeals on with no channel set: the same Fix makes one (W5).
-    let a = &config["appeals"];
-    if a["enabled"] == true
-        && (a["channel"].is_null() || a["channel"] == "")
-        && !names.contains(&"appeals")
-    {
-        names.push("appeals");
+    let a = &mut config["appeals"];
+    if a["enabled"] == true && (a["channel"].is_null() || a["channel"] == "") {
+        // `log_channels` makes only what is null.
+        a["channel"] = Value::Null;
+        if !names.contains(&"appeals") {
+            names.push("appeals");
+        }
     }
+    // Events the owner left without a channel stay so: only the deleted ones get the new one.
+    let quiet: Vec<String> = config["logging"]["events"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, v)| v.is_null())
+        .map(|(k, _)| k.clone())
+        .collect();
     if let Some(ev) = config["logging"]["events"].as_object_mut() {
         for v in ev.values_mut().filter(|v| gone(v)) {
             *v = Value::Null;
@@ -2146,6 +2155,11 @@ pub(crate) async fn remake_gone(
     }
     .await;
     held.done().await;
+    if let Some(ev) = config["logging"]["events"].as_object_mut() {
+        for k in &quiet {
+            ev.insert(k.clone(), Value::Null);
+        }
+    }
     made
 }
 

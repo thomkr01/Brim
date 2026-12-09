@@ -318,12 +318,17 @@ async fn scan(app: &App, job: Job) -> Result<()> {
     }
     let Some(model) = app.nsfw.model() else {
         // Once per run: the Overview of each server with the filter on says so (W3).
-        static NOTED: std::sync::Once = std::sync::Once::new();
-        let mut first = false;
-        NOTED.call_once(|| first = true);
-        if first {
-            brim_core::bot_noted::set(&app.pool, brim_core::bot_noted::NSFW_MODEL, Some(""))
-                .await?;
+        static NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        use std::sync::atomic::Ordering::Relaxed;
+        if !NOTED.swap(true, Relaxed) {
+            let r =
+                brim_core::bot_noted::set(&app.pool, brim_core::bot_noted::NSFW_MODEL, Some(""))
+                    .await;
+            // A failed write is tried again at the next scan.
+            if r.is_err() {
+                NOTED.store(false, Relaxed);
+            }
+            r?;
         }
         return Ok(());
     };

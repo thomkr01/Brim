@@ -71,9 +71,16 @@ pub(crate) fn need(setting: Option<&str>, role_id: Option<&str>) -> Level {
             .find(|m| m.2 == s)
             .map_or(Level::Admin, |m| section(m.1)),
         // Keeping a line of the recommended setup needs the bar of its section.
-        KEEP | UNKEEP => match role_id.and_then(|r| r.strip_prefix(PROFILE_LINE)) {
-            Some(key) => section(key.split('.').next().unwrap_or_default()),
-            None => Level::Admin,
+        // A Keep needs the bar its row's Fix needs: a row is never kept below it.
+        KEEP | UNKEEP => match role_id {
+            Some(r) if r.starts_with(PROFILE_LINE) => section(
+                r[PROFILE_LINE.len()..]
+                    .split('.')
+                    .next()
+                    .unwrap_or_default(),
+            ),
+            Some("restore_off") => section("backups"),
+            _ => Level::Admin,
         },
         _ => Level::Admin,
     }
@@ -394,6 +401,15 @@ pub(crate) fn finish(rows: &mut [Value], kept: &[(String, String)]) {
             }
             // A lock check line set on purpose maybe (another role or one member): its own Fix.
             f["all"] = json!(key == "fix" && kind(&s, &id) == Kind::Security && f["own"] != true);
+        }
+    }
+    // The Keep of each line of the recommended setup carries its own bar.
+    for r in rows.iter_mut() {
+        for c in r["changes"].as_array_mut().into_iter().flatten() {
+            if c["keep"].is_object() {
+                let id = c["keep"]["role_id"].as_str().map(String::from);
+                c["keep"]["need"] = json!(rank(need(Some(KEEP), id.as_deref())));
+            }
         }
     }
     // Strip all covers each role and overwrite strip.

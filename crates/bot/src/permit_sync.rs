@@ -335,6 +335,12 @@ async fn walk(app: &App, gid: Id<GuildMarker>) -> Result<()> {
             warn_log(app, gid, log).await;
             changed = true;
         }
+        // "Remove dangerous roles" did nothing before the move: its member sweep runs now.
+        if app.cfg(gid.get()).await?.misc.enforce_permits {
+            let now = crate::app::now_secs();
+            brim_core::jobs::enqueue_once(&app.pool, g, crate::antinuke::ENFORCE_SWEEP, now)
+                .await?;
+        }
     }
     let here: HashSet<i64> = members.iter().map(|m| m.user.id.get() as i64).collect();
     let listed: Vec<i64> = sqlx::query_scalar(

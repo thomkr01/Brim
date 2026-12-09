@@ -1135,11 +1135,21 @@ fs.mkdirSync(out, { recursive: true });
   await page.goto(`${base}/#/${gid}/overview`);
   await page.waitForSelector('text=Members hold a role no reaction role menu offers any more', { timeout: 10000 }).catch(() => failed.push('reaction roles: no left-over role row'));
   await page.locator('button:text-is("Remove role from members")').first().waitFor({ timeout: 3000 }).catch(() => failed.push('reaction roles: no Remove role from members button'));
-  await page.locator('.chk button:text-is("Keep")').first().click({ timeout: 3000 }).catch(() => failed.push('reaction roles: no Keep button'));
+  await page.locator('.chk:has-text("Members hold a role no reaction role menu") button:text-is("Keep")').first().click({ timeout: 3000 }).catch(() => failed.push('reaction roles: no Keep button'));
   await page.locator('.card.ask button:text-is("Keep")').click({ timeout: 3000 }).catch(() => {});
   await page.waitForFunction(() => !document.body.innerText.includes('Members hold a role no reaction role menu offers any more'), null, { timeout: 8000 }).catch(() => failed.push('reaction roles: Keep did not take the row away'));
   psql(`delete from reaction_posts where guild_id = ${gid}`);
   psql(`delete from rr_dropped_roles where guild_id = ${gid}`);
+  // A line of the recommended setup can be kept: it leaves the list and the row counts it as fine.
+  const lines = page.locator('.chk ul.lines li');
+  const before = await lines.count();
+  if (before > 0) {
+    await lines.first().locator('button:text-is("Keep")').click({ timeout: 3000 }).catch(() => failed.push('overview: a setup line has no Keep button'));
+    await page.locator('.card.ask button:text-is("Keep")').click({ timeout: 3000 }).catch(() => {});
+    await page.waitForFunction((n) => document.querySelectorAll('.chk ul.lines li').length < n, before, { timeout: 8000 }).catch(() => failed.push('overview: Keep did not take the setup line away'));
+    if (psql(`select count(*) from overview_kept where guild_id = ${gid}`) === '0') failed.push('overview: the kept line is not in the database');
+    psql(`delete from overview_kept where guild_id = ${gid}`);
+  }
   // Leaving a page while its requests run (or fail, as while the dashboard restarts) must not read disposed signals.
   // The two modes share no state, so each runs in its own tab at the same time.
   await Promise.all(['slow', 'fail'].map(async (mode) => {
