@@ -475,17 +475,6 @@ pub(crate) fn hash() -> Vec<String> {
 /// The open "Diff vs current" box: the version, the current version and its lines (None while they load).
 type DiffBox = Option<(i64, i64, Option<Result<Vec<histdiff::Line>, String>>)>;
 
-/// A history time ("2026-11-20T11:42:05.39Z") in the viewer's local time; the text itself if it is no date.
-fn local_time(at: &str) -> String {
-    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_str(at));
-    if d.get_time().is_nan() {
-        return at.to_string();
-    }
-    d.to_locale_string("en-GB", &wasm_bindgen::JsValue::UNDEFINED)
-        .as_string()
-        .unwrap_or_else(|| at.to_string())
-}
-
 #[component]
 fn History(guild: String) -> impl IntoView {
     let (rows, set_rows) = signal(Vec::<Value>::new());
@@ -554,9 +543,10 @@ fn History(guild: String) -> impl IntoView {
                 let by = r["changed_by"].as_str().unwrap_or("?").to_string();
                 let g1 = g1.clone();
                 view! {
-                    <div class="card row">
-                        <b>{format!("v{v}")}</b>
-                        <span class="muted">"by "{records::who(names, by.clone())}{move || names.with(|n| n.contains_key(&by)).then(|| format!(" ({by})"))}{format!(" at {}", local_time(r["at"].as_str().unwrap_or("")))}</span>
+                    <div class="card"><div class="row">
+                        <div class="grow"><b>{format!("v{v}")}</b>
+                        <div class="muted small">"by "{records::who(names, by.clone())}{move || names.with(|n| n.contains_key(&by)).then(|| format!(" ({by})"))}{format!(" at {}", datareq::when(&r["at"]))}</div></div>
+                        <div class="row">
                         <button class="ghost" on:click=move |_| { let g = g1.clone(); let cur = version.get_untracked(); diff.set(Some((v, cur, None))); diff_seq.update_value(|n| *n += 1); let id = diff_seq.get_value(); spawn_local(async move {
                             let r = match api("GET", &format!("/api/guilds/{g}/history/{v}/{cur}"), None).await {
                                 Ok(d) => {
@@ -574,7 +564,8 @@ fn History(guild: String) -> impl IntoView {
                             if !diff.is_disposed() && diff_seq.get_value() == id && diff.get_untracked().is_some() { diff.set(Some((v, cur, Some(r)))) }
                         }) }>"Diff vs current"</button>
                         <button disabled=move || access.rank() < 3 title=move || if access.rank() < 3 { "Only Trusted Admins and owners can roll back" } else { "" } on:click=move |_| roll.set(Some(v))>"Roll back"</button>
-                    </div>
+                        </div>
+                    </div></div>
                 }
             }
         </For>

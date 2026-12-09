@@ -1278,6 +1278,7 @@ pub async fn rollback(
             }
         }
         permit_roles_ok(&st, guild, p, &cur).await?;
+        permits_dry_run(&st, guild, s.user_id, level, p, &cur).await?;
     }
     // Turning Tickets or Temporary voice on or off makes or removes their channels, as a save of
     // the section does. After every refusal above and before the transaction below, so a refused
@@ -1539,6 +1540,9 @@ fn unset(v: Option<&Value>) -> bool {
     }
 }
 
+/// The most ids an import names as cleared.
+const MAX_CLEARED: usize = 100;
+
 /// Takes the ids of the server a file came from out of `v` (they do not exist here). This server's
 /// own stay (`now`, what is stored here): an id of the file is replaced by this server's value
 /// at the same place, a list that holds ids by this server's list, and an id this server has where
@@ -1546,12 +1550,16 @@ fn unset(v: Option<&Value>) -> bool {
 /// An id with nothing of this server's to take its place is dropped and recorded in `cleared`,
 /// as `section.field`.
 fn own_ids(v: &mut Value, now: &Value, path: &str, cleared: &mut Vec<String>) {
+    // A hostile file cannot grow the list of names without end.
+    if cleared.len() >= MAX_CLEARED {
+        cleared.truncate(MAX_CLEARED);
+    }
     match v {
         Value::Object(o) => {
             let mine = now.as_object();
             let own_keys = mine.is_some_and(|m| m.keys().any(|k| is_id(&Value::String(k.clone()))));
             o.retain(|k, x| {
-                let p = format!("{path}.{k}");
+                let p = format!("{path}.{}", k.chars().take(40).collect::<String>());
                 let here = mine.and_then(|m| m.get(k)).filter(|y| !y.is_null());
                 if is_id(&Value::String(k.clone())) {
                     if !own_keys {
@@ -1807,6 +1815,15 @@ pub async fn import(
     let permits = new["permits"] != now["permits"];
     if permits {
         permit_roles_ok(&st, guild, &new["permits"], &now["permits"]).await?;
+        permits_dry_run(
+            &st,
+            guild,
+            s.user_id,
+            level,
+            &new["permits"],
+            &now["permits"],
+        )
+        .await?;
     }
     // Turning Tickets or Temporary voice on makes their channels, as a save of the section does.
     // Before the config lock below: no save waits while Discord answers.
@@ -1842,6 +1859,28 @@ pub async fn import(
     Ok(Json(
         json!({"version": version, "cleared": cleared, "fixed": fixed, "messages": made}),
     ))
+}
+
+/// Writes the permits in a transaction that is rolled back: every refusal of the real write
+/// (unknown permission, duplicate name, one role for two levels, the exemption rule) shows before
+/// Brim makes or removes any channel.
+async fn permits_dry_run(
+    st: &AppState,
+    guild: i64,
+    user: i64,
+    level: Level,
+    p: &Value,
+    cur: &Value,
+) -> Result<(), ApiError> {
+    let mut tx = st.db.begin().await?;
+    let tried = async {
+        store::write_permits(&mut tx, guild, p, user).await?;
+        store::write_levels(&mut tx, guild, &p["levels"]).await?;
+        keep_exemptions(&mut tx, guild, level, cur).await
+    }
+    .await;
+    tx.rollback().await?;
+    tried
 }
 
 /// Adds the file's saved messages after the settings are saved: a failure here is told in the
@@ -2461,6 +2500,26 @@ mod logging_validate_tests {
         let (new, _, _) = import_config(&file, &now, None).unwrap();
         assert_eq!(new["modules"]["messages"], json!(true));
         assert_eq!(new["raider_list"]["enabled"], json!(true));
+    }
+
+    /// A hostile file with many id keys cannot grow the list of cleared names without end, and a
+    /// trailing space in a permit name does not empty the permit.
+    #[test]
+    fn a_hostile_import_stays_small() {
+        let mut keys = serde_json::Map::new();
+        for i in 0..5000u64 {
+            keys.insert(format!("{}{i}", 10u64.pow(16) + 1), json!(0));
+        }
+        let long = "k".repeat(20_000);
+        let file = json!({"logging": {long: Value::Object(keys)}});
+        let (_, cleared, _) = import_config(&file, &json!({}), None).unwrap();
+        assert!(cleared.iter().all(|c| c.len() < 120), "short names");
+        let mut p = json!({"custom": [{"name": "Mods ", "members": ["1"]}]});
+        store::keep_current_members(
+            &mut p,
+            &json!({"custom": [{"name": "Mods", "members": ["1"]}]}),
+        );
+        assert_eq!(p["custom"][0]["members"], json!(["1"]));
     }
 
     /// A data delete leaves "0" where a person's id was: a rollback drops those entries.

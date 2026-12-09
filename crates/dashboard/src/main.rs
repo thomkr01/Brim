@@ -277,7 +277,10 @@ pub fn router(st: AppState, dist: &str) -> Router {
             put(api::put_section).layer(DefaultBodyLimit::max(256 * 1024)),
         )
         .route(&format!("{g}/permits"), put(api::put_permits))
-        .route(&format!("{g}/import"), post(api::import))
+        .route(
+            &format!("{g}/import"),
+            post(api::import).layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
         .route(&format!("{g}/history"), get(api::history))
         .route(&format!("{g}/mcp-reads"), get(api::mcp_reads))
         .route(
@@ -286,7 +289,7 @@ pub fn router(st: AppState, dist: &str) -> Router {
         )
         .route(
             &format!("{g}/history/{{version}}/rollback"),
-            post(api::rollback),
+            post(api::rollback).layer(DefaultBodyLimit::max(16 * 1024)),
         )
         .route(&format!("{g}/purge"), post(api::purge))
         .merge(sections::routes())

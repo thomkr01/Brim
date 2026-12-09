@@ -178,7 +178,7 @@ pub fn keep_current_members(target: &mut Value, cur: &Value) {
     for c in target["custom"].as_array_mut().into_iter().flatten() {
         let now = cur["custom"].as_array().into_iter().flatten();
         let now: Vec<Value> = now
-            .filter(|n| n["name"] == c["name"])
+            .filter(|n| n["name"].as_str().map(str::trim) == c["name"].as_str().map(str::trim))
             .flat_map(|n| n["members"].as_array().cloned().unwrap_or_default())
             .collect();
         c["members"] = match c.get("members") {
