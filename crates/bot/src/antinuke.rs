@@ -1039,7 +1039,7 @@ async fn guard_perms(
                             .find(|p| (p.id, p.kind) == (o.id, o.kind))
                             .map_or(Permissions::empty(), |p| p.allow);
                         let extra = (o.allow & danger) - had;
-                        (!extra.is_empty()).then(|| (*o, extra))
+                        (!extra.is_empty()).then_some((*o, extra))
                     })
                     .collect(),
                 Err(_) => vec![],
