@@ -241,10 +241,11 @@ async fn channels(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -
             })
     };
     let everyone = [guild.to_string()];
-    let list: Vec<Value> = all
-        .as_array()
-        .into_iter()
-        .flatten()
+    // Discord's order, as Channel Setup lists them (the category sort uses the categories too).
+    let mut sorted = all.as_array().cloned().unwrap_or_default();
+    crate::sections::discord_order(&mut sorted);
+    let list: Vec<Value> = sorted
+        .iter()
         .filter(|ch| matches!(ch["type"].as_u64(), Some(0 | 5 | 15)))
         .map(|ch| {
             json!({"id": ch["id"], "name": ch["name"],
