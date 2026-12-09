@@ -151,13 +151,21 @@ async fn report(app: &App, gid: Id<GuildMarker>, by: Id<UserMarker>, r: &Report)
     if let Err(e) = line {
         tracing::warn!(?e, "the revert's History line was not stored");
     }
-    let (title, color) = match r.failed.is_empty() {
-        true => ("Actions Reverted", DONE),
-        false => ("Actions Partly Reverted", RED),
+    let (title, color, key) = match r.failed.is_empty() {
+        true => ("Actions Reverted", DONE, "log.server.actions_reverted"),
+        false => (
+            "Actions Partly Reverted",
+            RED,
+            "log.server.actions_partly_reverted",
+        ),
     };
+    let asked = format!("<@{by}>");
     let log = Log::new(title, color)
-        .line("Asked by", &format!("<@{by}>"))
-        .text(&text);
+        .entry(key)
+        .line("Asked by", &asked)
+        .text(&text)
+        .var("by", &asked)
+        .var("result", &text);
     if let Err(e) = send_log(app, gid.get(), LogKind::Server, log).await {
         tracing::warn!(?e, "the revert log failed");
     }

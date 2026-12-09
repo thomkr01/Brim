@@ -87,3 +87,9 @@ Deleting threads and forum posts (audit type 112) was not an anti-nuke action. *
 `on_audit_as` used `app.cfg(..)?`, and the cache is empty after each save, `relink` and a listener reconnect. The entry was marked handled with no count and no `action_log` row. *Avoid:* `App::cfg_or_last` falls back to the last config loaded (kept through `forget`, set only by a read that is not stale), else after one retry returns Err with the defaults: the guards undo with nobody punished, the action is saved with `counted` 0 (`log_uncounted`) so `/revert` can undo it, and staff are told. The nuke run and its later passes use the same fallback.
 
 - **A loop breaker failed open.** After 5 reverts in 10 minutes for one (guild, actor, member), `fight_stopped` and `permit_fight_stopped` stopped every revert, so the bot that fought Brim won. *Avoid:* a breaker on a security revert slows it down (here at most one revert a minute, `FIGHT_SLOW`), never stops it; the alert stays once per window.
+
+**A new channel with a dangerous allow was not a grant.**
+The grant guard read role creates and bot adds only, so a nuker could make a channel whose overwrite gives a role Manage Channels or Manage Messages. *Avoid:* `ChannelCreate` goes through `guard_perms`; the dangerous allows are taken off the live overwrite and the maker counts as a grant.
+
+**Nobody learned that Brim's role was moved down.**
+A role ranked above Brim cannot be protected, taken or given, and nothing told staff. *Avoid:* `antinuke::role_moved` compares the roles above Brim before and 5 seconds after a role move, and logs and DMs the owner about each new one.

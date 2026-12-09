@@ -119,3 +119,6 @@ A member with no permit could make Brim look up many members by naming them, and
 
 **A reaction role press lost its join time in the queue.**
 The job kept only the roles of the press, so `flags()` read the join time as the epoch and judged every member as old. *Avoid:* the job carries the joined and timeout values of the press (`Pressed`).
+
+**A case number was given twice.**
+`cases::create` took `MAX(case_no) + 1`. When the newest case was deleted, the next case took the same number, so links and logs pointed to two cases. *Avoid:* the per-server counter `case_counters` (migration 4220) only goes up. It starts at the highest number in use.

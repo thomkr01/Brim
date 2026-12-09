@@ -507,6 +507,13 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
         ("PATCH", ["channels", t]) => (200, json!({"id": t, "type": 12}).to_string()),
         // An interaction's first answer, a follow-up and an edit of the answer: taken as sent.
         ("POST", ["interactions", _, _, "callback"]) => (204, String::new()),
+        // Two webhooks of the server: 71 made by 424242, 72 by user 1.
+        ("GET", ["guilds", _, "webhooks"]) => {
+            let hook = |id: &str, by: &str| json!({"id": id, "type": 1, "channel_id": "1000", "name": "h", "avatar": null,
+                "user": {"id": by, "username": "maker", "discriminator": "0", "avatar": null}});
+            (200, json!([hook("71", "424242"), hook("72", "1")]).to_string())
+        }
+        ("DELETE", ["webhooks", _]) => (204, String::new()),
         ("GET", ["webhooks", id]) => (
             200,
             json!({"id": id, "type": 1, "channel_id": "1000", "guild_id": "1", "name": "h", "avatar": null,

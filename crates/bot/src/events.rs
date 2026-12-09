@@ -1162,6 +1162,7 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
         }
         Event::RoleCreate(r) => app.invalidate_guild(r.guild_id),
         Event::RoleUpdate(r) => {
+            antinuke::role_moved(app, r.guild_id);
             app.invalidate_object(r.guild_id, r.role.id.get());
             app.log_public.lock().unwrap().clear();
         }

@@ -99,3 +99,6 @@ The ticket sent, reply, greeting and closing messages, the two usage lines, the 
 **A chain step cannot open a pop-up or run the rules button.** `chain_ok` allows answer, `info:` and giveaway steps only. A chain press is answered once (`run_chain` joins the lines), so a step that must answer the press on its own (form, ticket, rules) would send a second answer. The retry (`fixable`) is only for passing failures (Discord 429 or 5xx, a timeout, a busy database); a refusal stops the chain.
 
 **A counted press is one write, never a call to Discord.** `msgmenu::toggle` inserts or deletes the member's row in `button_presses` in one statement. Count only on a copy that has a Sent log row (a copy from before the Sent log has none).
+
+**The nuke owner DM went over 2000 characters.**
+The `AddRoles` undo text named every role in a long sentence, so a big revert made the DM fail. *Avoid:* keep each undo text short, and test the DM at the list cap.

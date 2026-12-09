@@ -135,6 +135,16 @@ fn every_anti_nuke_log_reads_as_before() {
             ("result", "set back"),
         ],
     );
+    let alert = format!("{NO} **Roles now rank above Brim**");
+    sec(
+        a(&alert).line("Roles", "<@&7>").line(
+            "Effect",
+            "Brim cannot protect, take or give these roles. Move Brim's role back to the top.",
+        ),
+        "Anti Nuke",
+        &an("bot_role_lowered"),
+        &[("alert", &alert), ("roles", "<@&7>")],
+    );
     let alert = format!("{NO} **A managed role holds dangerous permissions**");
     sec(
         a(&alert).line("Role", "<@&7>").line("Effect", "Enforce permits cannot take a bot or integration role off. Remove the permissions from the role instead."),

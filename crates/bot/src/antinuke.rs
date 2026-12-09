@@ -2106,6 +2106,78 @@ fn dangerous_below_bot(
         .collect()
 }
 
+/// Per server: the roles ranked above Brim's top role when last seen, and whether a check waits.
+type Above = HashMap<u64, (Option<Vec<u64>>, bool)>;
+static ABOVE: std::sync::LazyLock<std::sync::Mutex<Above>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The roles ranked above Brim's top role, highest first.
+fn above_bot(info: &crate::hierarchy::GuildInfo) -> Vec<u64> {
+    let mut up: Vec<_> = info
+        .roles
+        .iter()
+        .filter(|(_, p)| **p > info.bot_top)
+        .map(|(r, p)| (*p, r.get()))
+        .collect();
+    up.sort_unstable_by(|a, b| b.cmp(a));
+    up.into_iter().map(|(_, r)| r).collect()
+}
+
+/// The roles that rank above Brim now and did not before; empty when nothing was known before.
+fn newly_above(before: Option<&[u64]>, now: &[u64]) -> Vec<u64> {
+    before.map_or_else(Vec::new, |b| {
+        now.iter().filter(|r| !b.contains(r)).copied().collect()
+    })
+}
+
+/// A role moved. Before the cache is dropped, keep what ranked above Brim; 5 seconds after the last
+/// move, staff and the owner learn of each role that now ranks above Brim, because Brim can no
+/// longer protect, take or give it.
+pub fn role_moved(app: &std::sync::Arc<App>, gid: Id<GuildMarker>) {
+    let cached = app.guilds.lock().unwrap().get(&gid).map(|i| above_bot(i));
+    {
+        let mut above = ABOVE.lock().unwrap();
+        let e = above.entry(gid.get()).or_default();
+        if e.0.is_none() {
+            e.0 = cached;
+        }
+        if std::mem::replace(&mut e.1, true) {
+            return;
+        }
+    }
+    let app = app.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        ABOVE.lock().unwrap().entry(gid.get()).or_default().1 = false;
+        let now = match app.guild_info(gid).await {
+            Ok(i) => above_bot(&i),
+            Err(e) => return tracing::warn!(?e, "role rank check failed"),
+        };
+        let new = {
+            let mut above = ABOVE.lock().unwrap();
+            let e = above.entry(gid.get()).or_default();
+            let before = e.0.replace(now.clone());
+            newly_above(before.as_deref(), &now)
+        };
+        if new.is_empty() {
+            return;
+        }
+        let roles = capped(new.iter().map(|r| format!("<@&{r}>"))).join(", ");
+        let alert = format!("{NO} **Roles now rank above Brim**");
+        let log = security_log(
+            "Anti Nuke",
+            "log.anti_nuke.bot_role_lowered",
+            &[("alert", &alert), ("roles", &roles)],
+        );
+        if let Err(e) = send_log(&app, gid.get(), LogKind::AntiNuke, log).await {
+            tracing::warn!(?e, "role rank log failed");
+        }
+        let name = crate::reply::md(&crate::verify::guild_name(&app, gid).await);
+        let what = format!("**{name}**: {roles} now rank above Brim's role. Brim cannot protect, take or give these roles. Move Brim's role back to the top.");
+        crate::reply::dm_owner(&app, gid, "dm.security", &what).await;
+    });
+}
+
 /// Misc "enforce permits": a member with no permit loses the roles that give them dangerous permissions.
 pub async fn enforce_permits(app: &App, m: &MemberUpdate) -> Result<()> {
     let gid = m.guild_id;
@@ -4950,6 +5022,33 @@ pub(crate) async fn is_bot(app: &App, user: Id<UserMarker>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_roles_new_above_brim_are_named() {
+        assert!(
+            newly_above(None, &[1, 2]).is_empty(),
+            "no earlier count: no alert"
+        );
+        assert_eq!(newly_above(Some(&[1]), &[1, 2]), vec![2]);
+        assert!(newly_above(Some(&[1, 2]), &[1]).is_empty(), "Brim went up");
+    }
+
+    #[tokio::test]
+    async fn containment_deletes_every_webhook_of_the_nuker_only() {
+        let Some(t) = crate::test_support::T::new(905).await else {
+            return;
+        };
+        let mut sum = RevertSummary::default();
+        drop_webhooks_of(&t.app, t.g(0), Id::new(424242), &mut sum).await;
+        assert_eq!(t.calls("DELETE /webhooks/71 "), 1);
+        assert_eq!(
+            t.calls("DELETE /webhooks/72 "),
+            0,
+            "another member's webhook stays"
+        );
+        assert_eq!((sum.ops, sum.done.len(), sum.failed.len()), (1, 1, 0));
+        t.cleanup().await;
+    }
 
     #[test]
     fn a_nuker_left_free_is_reported_once_and_a_stopped_one_again() {

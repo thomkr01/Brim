@@ -671,6 +671,8 @@ pub const FACTS: &[&str] = &[
     "log.server.backup_created",
     "log.server.backup_loaded",
     "log.server.backup_not_loaded",
+    "log.server.actions_reverted",
+    "log.server.actions_partly_reverted",
     "log.auto_mod.auto_slowmode_on",
     "log.auto_mod.auto_slowmode_off",
     "log.auto_mod.auto_slowmode_failed",
@@ -2481,6 +2483,23 @@ fn d5_entries(out: &mut Vec<Def>) {
             "the backup ID and what the load did",
         );
     }
+    for (slug, title, color) in [
+        ("actions_reverted", "Actions Reverted", DONE),
+        ("actions_partly_reverted", "Actions Partly Reverted", RED),
+    ] {
+        plain(
+            out,
+            &format!("server.{slug}"),
+            title,
+            srv,
+            title,
+            color,
+            vec![l("Asked by", "{by}"), "{result}".into()],
+            &["by", "result"],
+            &["by", "result"],
+            "who asked for the revert and what it undid",
+        );
+    }
     plain(
         out,
         "auto_mod.auto_slowmode_on",
@@ -2799,6 +2818,7 @@ pub const SECURITY_LOGS: &[(&str, &str, u32, &[&str], &[(&str, &str, bool)])] = 
     ("log.anti_nuke.owner_notice", "Anti-nuke: a protection turned off", ALERT, &["Responsible|{by}", "{alert}", "Action|{action}"], &[]),
     ("log.anti_nuke.permit_roles_slowed", "Anti-nuke: setting back permit roles slowed down", ALERT, &["Responsible|{by}", "Member|{member}", "{alert}", "Action|{action}"], &[]),
     ("log.anti_nuke.locked_target_changed", "Anti-nuke: locked target changed in a lockdown", ALERT, &["Responsible|{by}", "{alert}", "Target|{target}", "Change|{result}"], &[]),
+    ("log.anti_nuke.bot_role_lowered", "Anti-nuke: roles now rank above Brim", ALERT, &["{alert}", "Roles|{roles}", "Effect|Brim cannot protect, take or give these roles. Move Brim's role back to the top."], &[]),
     ("log.anti_nuke.managed_role_dangerous", "Anti-nuke: managed role with dangerous permissions", ALERT, &["{alert}", "Role|{role}", "Effect|Enforce permits cannot take a bot or integration role off. Remove the permissions from the role instead."], &[]),
     ("log.anti_nuke.dangerous_roles_removed", "Anti-nuke: dangerous roles removed", ALERT, &["Member|{member}", "{alert}", "Roles|{roles}", "Result|{result}", "Reason|holds dangerous permissions without a permit"], &[]),
     ("log.anti_nuke.quarantine_role_missing", "Anti-nuke: quarantine role missing", ALERT, &["{alert}", "Effect|Quarantined members lose their roles but get no Quarantine role. Pick or make a new one in the anti-nuke settings."], &[]),

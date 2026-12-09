@@ -116,3 +116,21 @@ The security-score fixes (`ops::backup`) and the Channel Setup push inserted a b
 
 **A permit gave a role back while a quarantine started.**
 `guard_permit_removal` checked the quarantine once, before the give. A quarantine that started during the Discord call got the role back. *Avoid:* check the quarantine again after each give and take the role back when one started.
+
+**An old `restore_roles` undo row skipped the add roles filters.**
+`Inverse::RestoreRoles` gave roles back with no check of dangerous or permit roles, while `AddRoles` filters them. *Avoid:* one variant. `RestoreRoles` is gone; serde reads an old `restore_roles` row as `AddRoles` (`#[serde(alias)]`), so it goes through the same filters.
+
+**A nuke revert moved every role to its backup place.**
+The role order call sent the image position of all roles, so a revert also moved roles that staff had sorted after the backup. *Avoid:* `backup::role_positions` with `made_only` sends only the roles that the revert made again. A full restore still sends every role.
+
+**A role that Brim made again kept dangerous permissions.**
+`track_created` saved the role as the nuker made it. *Avoid:* when the creator is not immune, `track_created` takes `DANGEROUS_PERMS` off first.
+
+**The dashboard Load preview did not match the bot.**
+The dashboard built its own preview and left out the custom messages a load replaces and the former Staff overwrites a restore strips. *Avoid:* one `brim_core::backups::preview` for both. `Former` lives in core.
+
+**The Revert Center undid rows from the dashboard, outside the rewrite lock.**
+A restore or a nuke revert could run at the same time and fight it, and nothing waited while Brim protected. *Avoid:* the dashboard queues the bot job `revert_rows`, which runs under `backup::as_rewrite` and waits while Brim protects. Never run Discord undo steps in the dashboard.
+
+**Containment kept the nuker's older webhooks.**
+Only webhooks made during the nuke were deleted, so a webhook made the day before still posted spam. *Avoid:* `drop_webhooks_of` deletes every webhook of the nuker, of any age, when backups may delete webhooks.
