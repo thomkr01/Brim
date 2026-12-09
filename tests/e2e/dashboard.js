@@ -634,9 +634,12 @@ fs.mkdirSync(out, { recursive: true });
     changes: [{ pr: 244, what: 'Message Builder phase 8: drop the old embed column' }, { pr: 243, what: '<b>Setup wizard</b> redesign' }, { pr: 242, what: '' }], more: 2,
     builds: [{ sha: b, version: 'v1.1.0', at: '2026-11-21T18:00:00Z' }, { sha: a, version: 'v1.0.0', at: '2026-11-20T18:00:00Z' }, { sha: 'c'.repeat(40), version: 'v0.9.0', at: '2026-11-19T18:00:00Z' }] } }));
   await page.reload();
-  // Releases show by version: Running is v1.0.0, Newest v1.1.0.
-  await page.waitForSelector('p:has-text("Newest: v1.1.0")', { timeout: 5000 }).catch(() => failed.push('update: Newest does not name the release'));
-  if (!(await page.locator('p', { hasText: 'Running: v1.0.0' }).count())) failed.push('update: Running does not name the release');
+  // Releases show by version: the update box names v1.1.0 with its button on the right, the Running box v1.0.0.
+  await page.waitForSelector('.card:has(h3:text-is("New update available")) code:text-is("v1.1.0")', { timeout: 5000 }).catch(() => failed.push('update: the update box does not name the release'));
+  if (!(await page.locator('.card:has(h3:text-is("Running")) code:text-is("v1.0.0")').count())) failed.push('update: Running does not name the release');
+  if ((await page.locator('main .card').first().locator('h3').first().innerText()) !== 'New update available') failed.push('update: the update box is not the first card');
+  const upBox = await page.evaluate(() => { const c = document.querySelector('main .card'); const h = c.querySelector('h3').getBoundingClientRect(), b = c.querySelector('button.go').getBoundingClientRect(), k = c.getBoundingClientRect(); return { right: b.right > k.left + k.width / 2, level: b.top < h.bottom && b.bottom > h.top }; });
+  if (!upBox.right || !upBox.level) failed.push('update: Update now is not on the right, level with the title');
   await page.waitForSelector('li:has-text("Message Builder phase 8")', { timeout: 5000 }).catch(() => failed.push('update: no change lines'));
   if (!(await page.locator('li', { hasText: '<b>Setup wizard</b>' }).count())) failed.push('update: a change line is not shown as plain text');
   if (!(await page.locator('li', { hasText: 'and 2 more' }).count())) failed.push('update: no "and N more"');
@@ -647,23 +650,24 @@ fs.mkdirSync(out, { recursive: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: `${out}/update_phone.png`, fullPage: true });
   await page.setViewportSize({ width: 1280, height: 900 });
-  // A run (queued, running, done) shows in the one top card with Running and Newest, never in a card of its own and never moving.
+  // A run: queued and running show in the update box (it says Updating), a finished one under Running; the first card never moves.
   const topOf = () => page.evaluate(() => { const c = document.querySelector('main .card'); return { text: c.innerText, top: Math.round(c.getBoundingClientRect().top), cards: document.querySelectorAll('main .card').length }; });
   const base1 = { current: a, latest: { sha: b }, newer: true, updater: true, estimate: [2, 60, 10, 10, 20], changes: [], more: 0, builds: [{ sha: b, version: 'v1.1.0', at: '2026-11-21T18:00:00Z' }, { sha: a, version: 'v1.0.0', at: '2026-11-20T18:00:00Z' }] };
   let beforeTop = null;
   for (const run of [{ status: 'queued', step: 0 }, { status: 'running', step: 1, step_elapsed: 3, step_times: [2] }, { status: 'done', step: 4, to_sha: b, step_times: [2, 5, 5, 5, 5] }]) {
     await page.route('**/api/update', (r) => r.fulfill({ json: { ...base1, current: run.status === 'done' ? b : a, newer: run.status !== 'done', run } }));
     await page.reload();
-    await page.waitForSelector('main .card p:has-text("Running:")', { timeout: 5000 }).catch(() => failed.push(`update: no Running line in the ${run.status} state`));
+    await page.waitForSelector('main .card h3:text-is("Running")', { timeout: 5000 }).catch(() => failed.push(`update: no Running box in the ${run.status} state`));
     const c = await topOf();
-    if (!c.text.includes('Running:') || !c.text.includes('Newest:')) failed.push(`update: the top card lacks Running or Newest in the ${run.status} state`);
+    if (run.status !== 'done' && c.cards < 3) failed.push(`update: the update box is missing in the ${run.status} state`);
+    if (run.status === 'done' && c.text.includes('New update available')) failed.push('update: the update box shows after the update');
     if (await page.locator('h3:text-is("Last update")').count()) failed.push('update: a Last update card is shown');
     if (beforeTop !== null && c.top !== beforeTop) failed.push(`update: the top card moved from ${beforeTop} to ${c.top} in the ${run.status} state`);
     beforeTop = c.top;
     if (run.status !== 'done' && !c.text.includes('Updating')) failed.push(`update: no Updating title in the ${run.status} state`);
     if (run.status === 'running' && !(await page.locator('main .card .wizprog').count())) failed.push('update: no progress bar while running');
     if (run.status !== 'done' && c.text.includes('up to date')) failed.push('update: shows up to date before the update is done');
-    if (run.status === 'done' && !c.text.includes('Updated to v1.1.0')) failed.push('update: the finished update is not in the top card');
+    if (run.status === 'done' && !(await page.locator('.card:has(h3:text-is("Running")) :text("Updated to v1.1.0")').count())) failed.push('update: the finished update is not under Running');
     await page.unroute('**/api/update');
   }
   // Channel Setup tabs switch: the Channels grid is gone under Roles and Server, and back again.

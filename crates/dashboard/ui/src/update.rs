@@ -346,28 +346,53 @@ pub fn Update() -> impl IntoView {
         });
         let run_part = run(&d);
         let updating = active();
+        // The update box is there while an update is on offer or runs; an up to date server shows only the
+        // Running box. A finished run belongs to Running, the rest of a run to the update it belongs to.
+        let top = offer || updating;
+        let finished = d["run"]["status"] == "done";
+        let (run_top, run_now) = if top && !finished { (run_part, None) } else { (None, run_part) };
+        let blocked = updater_down(&d) || old_updater;
+        let notices = view! {
+            {side}
+            {if updater_down(&d) {
+                view! { <p class="warn">"The updater is not running, so updates cannot start. Start it as DEPLOY.md in the Brim repository on GitHub says, section 5 \"Updating\", paragraph \"From the dashboard\"."</p> }.into_any()
+            } else if old_updater {
+                view! { <p class="warn">"The updater on the server is too old to install an approved build. "{SERVER_HELP}</p> }.into_any()
+            } else {
+                ().into_any()
+            }}
+        };
+        let (notes_top, notes_now) = if top { (Some(notices), None) } else { (None, Some(notices)) };
+        let can_start = offer && !updating && !blocked;
+        let newest_view = view! { <code>{name(&d, newest)}</code>" "{news} };
         view! {
+            {top.then(|| view! {
+                <div class="card">
+                    <div class="row">
+                        <div class="grow">
+                            {if updating {
+                                view! { <h3><span class="working"><span class="dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span>"Updating"</span></h3> }.into_any()
+                            } else {
+                                view! { <h3>"New update available"</h3> }.into_any()
+                            }}
+                            <p>{newest_view}</p>
+                        </div>
+                        {can_start.then(|| view! { <div class="row"><button class="go" disabled=move || !busy.with(String::is_empty) on:click={ let s = latest_sha.clone(); move |_| start(s.clone()) }>{busy_label(move || !busy.with(String::is_empty), "Update now")}</button></div> })}
+                    </div>
+                    {changes}
+                    {push}
+                    {notes_top}
+                    {run_top}
+                </div>
+            })}
             <div class="card">
-                {updating.then(|| view! { <h3><span class="working"><span class="dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span>"Updating"</span></h3> })}
-                <p><b>"Running: "</b><code>{name(&d, &d["current"])}</code></p>
-                <p><b>"Newest: "</b>{if d["latest"].is_null() { view! { <span class="muted">{format!("Could not ask GitHub: {}.", d["error"].as_str().unwrap_or("no answer"))}</span> }.into_any() } else { view! { <code>{name(&d, newest)}</code>" "{news} }.into_any() }}</p>
+                <h3>"Running"</h3>
+                <p><code>{name(&d, &d["current"])}</code></p>
+                {d["latest"].is_null().then(|| view! { <p class="muted">{format!("Could not ask GitHub: {}.", d["error"].as_str().unwrap_or("no answer"))}</p> })}
                 {d["error"].as_str().filter(|_| !d["latest"].is_null()).map(|e| view! { <p class="warn">{format!("GitHub could not be asked just now ({e}); the list may be out of date.")}</p> })}
-                {changes}
-                {push}
-                {side}
-                {run_part}
-                {if updater_down(&d) {
-                    view! { <p class="warn">"The updater is not running, so updates cannot start. Start it as DEPLOY.md in the Brim repository on GitHub says, section 5 \"Updating\", paragraph \"From the dashboard\"."</p> }.into_any()
-                } else if old_updater {
-                    view! { <p class="warn">"The updater on the server is too old to install an approved build. "{SERVER_HELP}</p> }.into_any()
-                } else if fresh && !updating {
-                    view! { <p class="ok">"Brim is up to date."</p> }.into_any()
-                // Only a known newer build offers the button: with Newest unknown it would start nothing.
-                } else if active() || !offer {
-                    ().into_any()
-                } else {
-                    view! { <button class="go" disabled=move || !busy.with(String::is_empty) on:click={ let s = latest_sha.clone(); move |_| start(s.clone()) }>{busy_label(move || !busy.with(String::is_empty), "Update now")}</button> }.into_any()
-                }}
+                {notes_now}
+                {(fresh && !updating).then(|| view! { <p class="ok">"Brim is up to date."</p> })}
+                {run_now}
             </div>
         }
     };
