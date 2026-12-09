@@ -13,13 +13,13 @@ use twilight_model::gateway::{
 use crate::{automod::more_tests::msg, events, load_tests::wait, test_support::T};
 
 /// A server set up as Auto Setup leaves it: every protection on.
-fn cfg() -> Value {
+pub(crate) fn cfg() -> Value {
     serde_json::from_str(CFG).unwrap()
 }
 
 const CFG: &str = r#"{"antinuke":{"auto_quarantine":true,"enabled":true,"monitor_channel_perms":true,"monitor_public_roles":true,"prune":true,"quarantine_hold":true,"quarantine_role":"2003","strict_member_roles":true,"strict_mode":true,"ticket_categories":[],"vanity_guard":true},"appeals":{"channel":"2002","enabled":true},"automod":{"anti_spam":true,"auto_lockdown":{"mention_count":50,"mention_window_ms":3000,"mentions":true},"auto_slowmode":{"enabled":true},"enabled":true,"filters":{"attach_links":{"enabled":true},"attachments":{"enabled":true},"bad_sites":{"action":"timeout","duration_secs":86400,"enabled":true},"chars_lower":{"enabled":true},"chars_upper":{"enabled":true},"embeds":{"enabled":true},"emojis":{"enabled":true},"files":{"enabled":true},"images":{"enabled":true},"inactive_channel":{"enabled":false},"inactive_hours":1,"inactive_messages":10,"invites":{"action":"timeout","duration_secs":60,"enabled":true},"links":{"enabled":false},"mention_everyone":{"enabled":true},"mention_hour_cap":20,"mention_roles":{"enabled":true},"mention_users":{"enabled":true},"mentions":{"enabled":true},"newlines":{"enabled":true},"nsfw_links":{"action":"delete","enabled":true},"regular":{"enabled":false},"scam_links":{"action":"timeout","duration_secs":86400,"enabled":true},"similar":{"enabled":true},"stickers":{"enabled":true},"suspicion":{"enabled":true},"words":{"filter":{"enabled":false}},"zalgo":{"enabled":true}},"mode":"Heat System","monitor_webhooks":true,"strike":{"cap":3,"cap_timeout_ms":660000,"enabled":true,"multiplier_pct":200,"multiply":true,"reoffend_window_ms":3600000,"reset_heat_on_timeout":false,"strike_expiry_ms":3600000,"strike_timeout_ms":60000}},"backups":{"auto":true,"enabled":true,"interval_hours":3},"catch":{"action":"Softban","category":"2006","channel":"2012","dm":true,"enabled":true,"keep_top":true},"giveaways":{"enabled":true},"joingate":{"account_age":{"action":"Kick","enabled":true},"dm_punished":false,"enabled":true,"exclude_trusted_bots":false,"expose_min_age":true,"invite_in_name":{"action":"Timeout","enabled":true},"min_age_override_ms":432000000,"no_avatar":{"action":"Kick","enabled":true},"spammer":{"action":"Kick","enabled":true},"suspicious":{"action":"Kick","enabled":true},"unauthorized_bot":{"action":"Kick","enabled":true},"unverified_bot":{"action":"Kick","enabled":true},"username_filter":{"action":"Ban","enabled":true}},"joinraid":{"action":"Ban","active_ms":1800000,"count":10,"enabled":true,"flag_spammer":true,"id_flag_min":null,"id_granularity":"Adaptive","id_margin_ms":3600000,"lock":"Server","span_ms":10800000,"voice":{"action":"Timeout","active_ms":300000,"count":8,"enabled":true,"span_ms":10000},"warned_roles":["2014"]},"lockdown":{"main_roles":["2007"]},"logging":{"custom":[],"events":{},"fallback":"2010","ignored_channels":[],"routes":{"mod_command":"2009"}},"misc":{"always_dm":true,"auto_warn_actions":true,"compact_replies":true,"confirm":true,"enforce_permits":true,"enforce_quarantine_perms":true,"invite_tracking":true,"invites_public_top":true,"prefix":"t!","remove_main_roles_on_timeout":true,"use_slash":true},"permits":{"custom":[{"limits":{},"members":[],"name":"Admins","perms":["cases","ban","kick","timeout","warn"],"rank":1,"roles":["2001"],"whitelist":["automod"]}],"eo":[],"levels":{"owner":"2004","staff":"2014","trusted_admin":"2005"},"ta":[]},"raider_list":{"action":"ban","categories":["nuke","raid","scam","spam"],"enabled":true,"lift_on_removal":true,"scan_members":true},"tickets":{"enabled":true,"category":"2013","log_channel":"2008"},"verification":{"channel":"2011","enabled":true,"mode":"Captcha","on_fail":"Kick","replace_roles":true,"roles":["2007"],"target":"Everyone","time_limit_ms":300000}}"#;
 
-async fn stmts(t: &T) -> i64 {
+pub(crate) async fn stmts(t: &T) -> i64 {
     sqlx::query_scalar("SELECT coalesce(sum(calls),0)::bigint FROM pg_stat_statements WHERE query NOT ILIKE '%pg_stat_statements%'")
         .fetch_one(&t.app.pool).await.unwrap()
 }
@@ -35,14 +35,14 @@ async fn top(t: &T, label: &str) {
     }
 }
 
-async fn reset(t: &T) {
+pub(crate) async fn reset(t: &T) {
     sqlx::query("SELECT pg_stat_statements_reset()")
         .execute(&t.app.pool)
         .await
         .unwrap();
 }
 
-fn post(t: &T, channel: u64, id: u64, user: u64, text: &str) -> Event {
+pub(crate) fn post(t: &T, channel: u64, id: u64, user: u64, text: &str) -> Event {
     let m = msg(
         json!({"guild_id": t.g(0).to_string(), "channel_id": channel.to_string(),
         "id": id.to_string(), "content": text,
@@ -64,7 +64,7 @@ fn join(t: &T, user: u64) -> Event {
 }
 
 /// As a GuildCreate fills it live: the bot knows its channels.
-fn seed(t: &T) {
+pub(crate) fn seed(t: &T) {
     let info = crate::hierarchy::GuildInfo {
         owner: twilight_model::id::Id::new(t.owner()),
         roles: Default::default(),
@@ -88,7 +88,7 @@ fn seed(t: &T) {
         .insert(t.g(0), std::sync::Arc::new(info));
 }
 
-fn rt() -> tokio::runtime::Runtime {
+pub(crate) fn rt() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .thread_stack_size(32 << 20)

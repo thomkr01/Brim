@@ -1,0 +1,198 @@
+//! Speed measurements against a mock Discord that answers after a delay (one round trip) and
+//! counts what it is asked. They print what they measure; they run only on request:
+//! `cargo test -p brim-dashboard speed_tests -- --ignored --nocapture --test-threads=1`
+//! Needs a Postgres with `pg_stat_statements` for the statement counts.
+use axum::{
+    extract::State,
+    http::{HeaderMap, StatusCode, Uri},
+    Json, Router,
+};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+struct Mock {
+    delay: Duration,
+    hits: Mutex<BTreeMap<&'static str, usize>>,
+    user_guilds: Vec<i64>,
+    bot_guilds: Vec<i64>,
+}
+
+async fn answer(
+    State(m): State<Arc<Mock>>,
+    uri: Uri,
+    h: HeaderMap,
+) -> (StatusCode, Json<Value>) {
+    tokio::time::sleep(m.delay).await;
+    let parts: Vec<&str> = uri.path().split('/').filter(|p| !p.is_empty()).collect();
+    let query = uri.query().unwrap_or("");
+    let q = |k: &str| {
+        query
+            .split('&')
+            .find_map(|p| p.strip_prefix(&format!("{k}=")))
+            .map(String::from)
+    };
+    let mut hit = |k| *m.hits.lock().unwrap().entry(k).or_default() += 1;
+    match parts.as_slice() {
+        ["users", "@me", "guilds"] => {
+            let bearer = h
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.starts_with("Bearer"));
+            if bearer {
+                hit("user guild list");
+                let list = m.user_guilds.iter().map(|g| {
+                    json!({"id": g.to_string(), "name": format!("S{g}"), "icon": null, "owner": false, "permissions": "0"})
+                });
+                (StatusCode::OK, Json(json!(list.collect::<Vec<_>>())))
+            } else {
+                hit("bot guild list page");
+                let after: i64 = q("after").and_then(|a| a.parse().ok()).unwrap_or(0);
+                let page: Vec<Value> = m
+                    .bot_guilds
+                    .iter()
+                    .filter(|g| **g > after)
+                    .take(200)
+                    .map(|g| json!({"id": g.to_string(), "name": format!("S{g}"), "icon": null}))
+                    .collect();
+                (StatusCode::OK, Json(json!(page)))
+            }
+        }
+        ["guilds", id] => {
+            hit("guild");
+            (
+                StatusCode::OK,
+                Json(json!({"id": id, "name": format!("S{id}"), "owner_id": "999", "approximate_member_count": 5000})),
+            )
+        }
+        ["guilds", _, "members", _] => {
+            hit("member");
+            (StatusCode::NOT_FOUND, Json(json!({"code": 10007, "message": "x"})))
+        }
+        ["users", _] => {
+            hit("user");
+            (StatusCode::OK, Json(json!({"id": parts[1], "username": "u", "avatar": null, "bot": false})))
+        }
+        _ => {
+            hit("other");
+            (StatusCode::NOT_FOUND, Json(json!({"code": 0, "message": "x"})))
+        }
+    }
+}
+
+async fn serve(mock: Arc<Mock>) -> String {
+    let app = Router::new().fallback(answer).with_state(mock);
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+fn discord(api: String) -> crate::discord::Discord {
+    crate::discord::Discord {
+        http: reqwest::Client::builder().no_proxy().build().unwrap(),
+        client_id: String::new(),
+        client_secret: String::new(),
+        bot_token: "x".into(),
+        redirect_uri: String::new(),
+        api,
+        memo: Default::default(),
+        limits: Default::default(),
+    }
+}
+
+async fn statements(db: &sqlx::PgPool) -> i64 {
+    sqlx::query_scalar(
+        "select coalesce(sum(calls),0)::bigint from pg_stat_statements where query not ilike '%pg_stat_statements%'",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+async fn reset(db: &sqlx::PgPool) {
+    sqlx::query("select pg_stat_statements_reset()")
+        .execute(db)
+        .await
+        .unwrap();
+}
+
+async fn state(api: String) -> Option<(crate::AppState, crate::auth::Sess)> {
+    let url = brim_core::db::test_url().ok()?;
+    let db = brim_core::db::connect(&url).await.unwrap();
+    let st = crate::AppState {
+        db,
+        discord: discord(api),
+        secure: false,
+        rate: Default::default(),
+        ips: Default::default(),
+        vpn_logged: Default::default(),
+    };
+    let s = crate::auth::Sess {
+        id: String::new(),
+        user_id: 7,
+        username: "u".into(),
+        access_token: "t".into(),
+        stepped_up: false,
+        step_up_guild: None,
+        csrf: String::new(),
+    };
+    Some((st, s))
+}
+
+/// K1 and K2: the server list of the front page for an account in 60 servers, the bot in 40 of them
+/// and in 1,000 in all.
+#[tokio::test]
+#[ignore]
+async fn home_server_list() {
+    let base = 9_700_000_000_000i64 + std::process::id() as i64 * 1000;
+    let user_guilds: Vec<i64> = (0..60).map(|i| base + i).collect();
+    let mut bot_guilds: Vec<i64> = user_guilds[..40].to_vec();
+    bot_guilds.extend((0..960).map(|i| base + 100_000 + i));
+    let mock = Arc::new(Mock {
+        delay: Duration::from_millis(30),
+        hits: Default::default(),
+        user_guilds,
+        bot_guilds,
+    });
+    let api = serve(mock.clone()).await;
+    let Some((st, s)) = state(api).await else {
+        return;
+    };
+    let ids = |r: std::ops::Range<i64>| r.map(|i| base + i).collect::<Vec<_>>();
+    sqlx::query("delete from guild_owners where guild_id between $1 and $1 + 100000")
+        .bind(base)
+        .execute(&st.db)
+        .await
+        .unwrap();
+    for g in ids(0..40).into_iter().chain(ids(100_000..100_960)) {
+        sqlx::query("insert into guild_owners (guild_id, owner_id) values ($1, 999) on conflict do nothing")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+    }
+    for run in 0..3 {
+        st.discord.memo.lock().unwrap().clear();
+        mock.hits.lock().unwrap().clear();
+        reset(&st.db).await;
+        let started = Instant::now();
+        crate::api::guilds(axum::extract::State(st.clone()), s.clone())
+            .await
+            .unwrap();
+        let took = started.elapsed();
+        let db = statements(&st.db).await;
+        eprintln!(
+            "HOME run {run}: {took:?}; DB statements {db}; Discord {:?}",
+            mock.hits.lock().unwrap()
+        );
+    }
+    sqlx::query("delete from guild_owners where guild_id between $1 and $1 + 100000")
+        .bind(base)
+        .execute(&st.db)
+        .await
+        .unwrap();
+}
