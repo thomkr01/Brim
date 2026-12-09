@@ -543,10 +543,14 @@ async fn run_chain(app: &App, i: &Interaction, steps: &[Value]) -> Out {
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!("button chain step {}: {e:#}", n + 1);
-                lines.push(format!(
-                    "Step {} stopped: Brim could not finish it. Try again in a moment.",
-                    n + 1
-                ));
+                let step = (n + 1).to_string();
+                // A chain only runs on a server message.
+                if let Some(g) = i.guild_id {
+                    let vars = [("step_number", step.as_str())];
+                    lines.push(
+                        crate::reply::say_line(app, g, "reply.menu.chain_stopped", &vars).await,
+                    );
+                }
                 break;
             }
         };

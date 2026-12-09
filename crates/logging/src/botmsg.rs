@@ -5551,6 +5551,12 @@ fn confirm_and_button_replies(out: &mut Vec<Def>) {
             "This button is no longer in use.",
         ),
         (
+            "menu.chain_stopped",
+            "Button: a step stopped",
+            &["step_number"],
+            "Step {step_number} stopped: Brim could not finish it. Try again in a moment.",
+        ),
+        (
             "menu.count_off",
             "Button: press taken back",
             &[],
@@ -6828,6 +6834,7 @@ const VAR_INFO: &[(&str, &str, &str)] = &[
     ("applicant", "The member who answered, or Anonymous", "@alex"),
     ("answers", "The member's answers, a question and its answer each", "**Why do you want to help?**\nI like to help."),
     ("page_number", "The page the member just sent", "1"),
+    ("step_number", "The step of a button chain that stopped", "2"),
     ("page_count", "How many pages the form has", "3"),
     ("staff", "The member of staff who decided", "@sam"),
     (
