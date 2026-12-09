@@ -1619,6 +1619,16 @@ pub fn Section(
         </div> }
     });
     let saving = RwSignal::new(false);
+    // The folded part at the page bottom: long optional cards, then import and the raw settings.
+    let reload_adv = StoredValue::new_local(reload.clone());
+    let advanced = move |extra: Vec<AnyView>| {
+        view! { <details><summary>"Advanced"</summary>
+            <div class="stack">{extra}</div>
+            <crate::settings_import::ImportPanel guild=gs.get_value() version only=n.get_value() done=Callback::new(move |_| reload_adv.with_value(|r| r(0))) />
+            <p class="muted">"Raw JSON"</p>
+            {raw_editor(val, n.get_value(), msg)}
+        </details> }
+    };
     let reload_save = reload.clone();
     let do_save = move |_: ()| {
         // A second click while a save runs would send the same version again and get a conflict.
@@ -1797,8 +1807,13 @@ pub fn Section(
                         let fields = fs.into_iter().map(|f| { let only = f["only"].clone(); view! { <crate::common::Grow when=Signal::derive(move || val.with(|v| holds(v, &only)))><Field f=f.clone() val dc /></crate::common::Grow> } }).collect_view();
                         let captcha = (sec == "verification" && g == "Captcha").then(|| view! { <CaptchaPreview guild=gs.get_value() val /> });
                         let look = (sec == "tickets" && g == "Messages").then(|| view! { <TicketPreview guild=gs.get_value() val greeting=true edit=format!("#/{}/bot_messages/ticket.greeting/from-tickets", gs.get_value()) /> });
-                        (weight, view! { <div class="card" id=gid class:off=ring><h2>{g}</h2>{fields}{captcha}{look}<crate::common::Grow when=ring><p class="offnote"><crate::common::Tip text=Signal::derive(text.clone()) />"Not in use right now"</p></crate::common::Grow></div> }.into_any())
+                        let adv = g == "Advanced" || (sec == "misc" && matches!(g.as_str(), "Data kept" | "Invites"));
+                        (weight, view! { <div class="card" id=gid class:off=ring><h2>{g}</h2>{fields}{captcha}{look}<crate::common::Grow when=ring><p class="offnote"><crate::common::Tip text=Signal::derive(text.clone()) />"Not in use right now"</p></crate::common::Grow></div> }.into_any(), adv)
                     }).collect::<Vec<_>>();
+                    // Long optional settings sit in the folded "Advanced" part at the page bottom.
+                    let (cards, adv): (Vec<_>, Vec<_>) = cards.into_iter().partition(|c| !c.2);
+                    let cards: Vec<(usize, AnyView)> = cards.into_iter().map(|(w, c, _)| (w, c)).collect();
+                    let adv: Vec<AnyView> = adv.into_iter().map(|(_, c, _)| c).collect();
                     // Temporary voice channels: General on top over the full width, the create channels side by side as boxes of their own, then a small centered box to add one.
                     if sec == "voice" {
                         let n = creator_count.get();
@@ -1807,16 +1822,11 @@ pub fn Section(
                             {top}
                             <div class="vgrid">{(0..n).map(|i| view! { <CreatorBox i val dc /> }).collect_view()}</div>
                             <div class="vadd"><AddCreatorBox val /></div>
-                        </div> }.into_any();
+                        </div> {advanced(adv)} }.into_any();
                     }
-                    view! { <crate::common::Cards cards /> }.into_any()
+                    view! { <crate::common::Cards cards /> {advanced(adv)} }.into_any()
                 }}
             </div>
-            <details><summary>"Advanced"</summary>
-                <crate::settings_import::ImportPanel guild=gs.get_value() version only=n.get_value() done=Callback::new({ let reload = reload.clone(); move |_| reload(0) }) />
-                <p class="muted">"Raw JSON"</p>
-                {raw_editor(val, n.get_value(), msg)}
-            </details>
         </Show>
         <Fade when=Signal::derive(move || val.get() != orig.get())>
             <div class="bar"><b>"Unsaved changes"</b><button class="ghost" on:click=move |_| val.set(orig.get_untracked())>"Cancel"</button><button disabled=move || saving.get() || failed.get() on:click={ let save = save.clone(); move |_| save(()) }>{busy_label(move || saving.get(), "Save")}</button></div>

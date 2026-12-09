@@ -215,6 +215,13 @@ pub fn CaseList(guild: String) -> impl IntoView {
         load()
     };
     load();
+    // Picking a member searches at once.
+    Effect::new(move |prev: Option<()>| {
+        q.track();
+        if prev.is_some() {
+            first()
+        }
+    });
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
     Effect::new(move || {
         learn_names(
@@ -233,8 +240,7 @@ pub fn CaseList(guild: String) -> impl IntoView {
                 <option value="">"Any type"</option>
                 {["ban", "kick", "timeout", "warn", "quarantine", "sanitize", "purge", "slowmode", "verify"].map(|k| view! { <option value=k>{k}</option> }).to_vec()}
             </select>
-            <input placeholder="User or mod ID" aria-label="user or mod ID" prop:value=q on:input=move |e| q.set(event_target_value(&e)) on:change=move |_| first() />
-            <button class="ghost" on:click=move |_| first()>"Search"</button>
+            {crate::form::one_member(q)}
             {export_csv(list, "cases", &["case_no", "kind", "user_id", "mod_id", "reason", "proofs", "points", "active", "at"], msg)}
             <Toast msg />
         </div>
@@ -735,6 +741,13 @@ pub fn NoteList(guild: String) -> impl IntoView {
         load()
     };
     load();
+    // Picking a member searches at once.
+    Effect::new(move |prev: Option<()>| {
+        q.track();
+        if prev.is_some() {
+            first()
+        }
+    });
     let busy = RwSignal::new(false);
     let post = move |path: String, body: Value| {
         if busy.get_untracked() {
@@ -757,8 +770,7 @@ pub fn NoteList(guild: String) -> impl IntoView {
     };
     view! {
         <div class="card row">
-            <input placeholder="User ID" aria-label="user ID" prop:value=q on:input=move |e| q.set(event_target_value(&e)) on:change=move |_| first() />
-            <button class="ghost" on:click=move |_| first()>"Search"</button>
+            {crate::form::one_member(q)}
             <input placeholder="New note" aria-label="new note" maxlength="500" prop:value=text on:input=move |e| text.set(event_target_value(&e)) />
             <AddButton label="Add note" attr:disabled=move || busy.get() on:click=move |_| { post(String::new(), json!({"user_id": q.get_untracked(), "text": text.get_untracked()})) } />
             <button class="ghost" on:click=move |_| { ask(Ask::new("Remove every note of this user?").yes("Sweep user").danger(), move |_| post("/sweep".into(), json!({"user_id": q.get_untracked()}))) }>"Sweep user"</button>

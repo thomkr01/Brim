@@ -143,14 +143,9 @@ fn coverage(config: &Value, permits: &Value) -> Value {
     json!({"enabled": cfg.enabled, "rows": rows})
 }
 
-async fn discord_route(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
-    api::require(&st, &s, guild, Level::Viewer, false).await?;
-    let list = |v: Value| v.as_array().cloned().unwrap_or_default();
-    // The last read: every page lists channels and roles, so a page load never waits for Discord.
-    let (r, _) = crate::ops::reads_cached(&st, guild, false).await?;
-    let mut raw = list(r.channels);
-    // Discord's order: channels without a category first, then each category with its channels. Inside a
-    // group the text channels come before the voice ones, as Channel Setup lists them.
+/// Discord's order: channels without a category first, then each category with its channels. Inside a
+/// group the text channels come before the voice ones, as Channel Setup lists them.
+pub(crate) fn discord_order(raw: &mut [Value]) {
     let cat_pos: std::collections::HashMap<String, i64> = raw
         .iter()
         .filter(|c| c["type"] == 4)
@@ -171,6 +166,15 @@ async fn discord_route(State(st): State<AppState>, s: Sess, Path(guild): Path<i6
         };
         (group, group_pos, !is_cat, c["type"] == 2, pos)
     });
+}
+
+async fn discord_route(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+    api::require(&st, &s, guild, Level::Viewer, false).await?;
+    let list = |v: Value| v.as_array().cloned().unwrap_or_default();
+    // The last read: every page lists channels and roles, so a page load never waits for Discord.
+    let (r, _) = crate::ops::reads_cached(&st, guild, false).await?;
+    let mut raw = list(r.channels);
+    discord_order(&mut raw);
     let channels = raw
         .into_iter()
         .filter_map(|c| {
@@ -185,7 +189,10 @@ async fn discord_route(State(st): State<AppState>, s: Sess, Path(guild): Path<i6
             Some(json!({"id": c["id"], "name": c["name"], "kind": kind}))
         })
         .collect::<Vec<_>>();
-    let roles = list(r.roles).into_iter()
+    // Discord's role order: the highest role first, @everyone last.
+    let mut raw_roles = list(r.roles);
+    raw_roles.sort_by_key(|r| std::cmp::Reverse(r["position"].as_i64().unwrap_or(0)));
+    let roles = raw_roles.into_iter()
         .map(|r| json!({"id": r["id"], "name": r["name"], "managed": r["managed"], "position": r["position"], "permissions": r["permissions"], "color": r["color"]}))
         .collect::<Vec<_>>();
     // Only the member count: the lists above do not wait for it.

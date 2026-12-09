@@ -814,6 +814,10 @@ pub fn schema() -> Vec<Value> {
             page,
         );
         action["none_label"] = json!("Strike system");
+        // The bot's own default for the word blacklist is Warn (`WordsCfg::default`); the page shows the same.
+        if *k == "words.filter" {
+            action["default"] = json!("warn");
+        }
         let instant = INSTANT_FILTERS.contains(k);
         action["instant"] = json!(instant);
         let use_it = if *k == "mentions" {
@@ -1171,7 +1175,7 @@ pub fn schema() -> Vec<Value> {
             SPAM_FLAG_HELP,
         ),
         ti(
-            fg("ID flag", "id_flag_min", "int"),
+            dv(fg("ID flag", "id_flag_min", "int"), 4),
             "Minimum matches (empty turns it off)",
         ),
         ti(
