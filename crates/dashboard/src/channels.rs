@@ -289,7 +289,7 @@ pub(crate) async fn overview_check(
     // The score's own read: Discord is not asked twice. Push's own checks, with the role and
     // server edits too (W10).
     let w = world_of(st, guild, config.clone(), l).await?;
-    let why = match brim_core::push::run::check(&st.db, &w, l, draft, true, section_title).await? {
+    let why = match brim_core::push::run::check(&st.db, &w, l, draft, section_title).await? {
         Ok(_) => return Ok(None),
         Err(r) => r.text(),
     };
