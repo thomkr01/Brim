@@ -238,3 +238,12 @@ After a restart, missed entries went only through anti-nuke and the AutoMod rule
 
 **Unbounded event tasks took every database connection (2026-12-09, K4).**
 One task per gateway event and no cap: a wave of 2,000 joins queued 2,000 tasks on the 10 connections, and an urgent claim waited about 0.5 s (2.8 s at most) while the database answered in 1 ms. A bigger pool (20) did not help. *Avoid:* events of one server take one of 16 turns after the part that must run before any await (`events::turn`); audit entries and interactions take none. A wait for another event's state reads state noted before the turn (`note_parent` moved there), or a cap can make it wait on an event that has no turn yet.
+
+**Per-key locks were copied in four places and grew without end.**
+Protected locks, the banner draw, temp voice and the appeal log each kept their own map of locks, and an entry stayed for every server or appeal ever seen. *Avoid:* use `brim_core::keyed::Keyed` (one async lock per key; idle locks are dropped past 256).
+
+**One slow server held the automatic backup loop.**
+The 10 minute loop saved one server after another, so one slow server delayed every later server (8 servers, one 600 ms slower per call: nothing saved in 60 s). *Avoid:* the loop only queues one `auto_backup` job per server; the job line (heavy lane) runs a few at once and re-checks the config and `protecting::backup_ok` when it runs.
+
+**Bounded maps that dropped everything or nothing.**
+The punished names of the join gate had no cap, and the dehoist marks and anti-nuke panic tracker cleared all servers at once or never. *Avoid:* past the cap drop the biggest server's entries, and drop idle servers.
