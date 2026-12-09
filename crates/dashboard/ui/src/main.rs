@@ -545,7 +545,7 @@ fn History(guild: String) -> impl IntoView {
                 view! {
                     <div class="card"><div class="row">
                         <div class="grow"><b>{format!("v{v}")}</b>
-                        <div class="muted small">"by "{records::who(names, by.clone())}{move || names.with(|n| n.contains_key(&by)).then(|| format!(" ({by})"))}{format!(" at {}", datareq::when(&r["at"]))}</div></div>
+                        <div class="muted small">"by "{records::who(names, by.clone())}{move || names.with(|n| n.contains_key(&by)).then(|| format!(" ({by})"))}" at "<span style="white-space:nowrap">{datareq::when(&r["at"])}</span></div></div>
                         <div class="row">
                         <button class="ghost" on:click=move |_| { let g = g1.clone(); let cur = version.get_untracked(); diff.set(Some((v, cur, None))); diff_seq.update_value(|n| *n += 1); let id = diff_seq.get_value(); spawn_local(async move {
                             let r = match api("GET", &format!("/api/guilds/{g}/history/{v}/{cur}"), None).await {
