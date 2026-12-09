@@ -389,12 +389,10 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                     {full.then(|| view! {
                         <div class="row"><label for="gw-length">"Runs for"</label>
                             <input id="gw-length" prop:value=move || length.get() on:input=move |e| length.set(event_target_value(&e)) placeholder="2d, 12h or 1h 30m" /></div>
-                        <div class="row"><label for="gw-claim">"Claim time (hours)"</label>
+                        <div class="row"><label for="gw-claim">"Claim time (hours)"<crate::common::Tip text="Each winner presses Claim within this time. If not, Brim draws that place again (at most 3 times); a new winner has 24 hours." /></label>
                             <input id="gw-claim" type="number" min="1" max=limits["claim_hours"].as_i64().unwrap_or(720).to_string() prop:value=move || d.with(|v| v["claim_hours"].to_string()) on:change=num("claim_hours") /></div>
-                        <p class="muted small hint">"Each winner presses Claim within this time. If not, Brim draws that place again (at most 3 times); a new winner has 24 hours."</p>
                         <div class="row"><label>"Host"</label>{one_member(host)}</div>
-                        <div class="row"><label>"Sponsor"</label>{one_member(sponsor)}</div>
-                        <p class="muted small hint">"Both are optional. The host cannot enter. The sponsor is shown on the message and cannot enter; the winners' message names them."</p>
+                        <div class="row"><label>"Sponsor"<crate::common::Tip text="Both are optional. The host cannot enter. The sponsor is shown on the message and cannot enter; the winners' message names them." /></label>{one_member(sponsor)}</div>
                     })}
                     <details class="more"><summary>"Who can enter"</summary>
                         <Roles dc d key="required" label="Needs one of these roles" />
@@ -404,9 +402,8 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                             <input id="gw-age" type="number" min="0" prop:value=move || d.with(|v| v["req"]["min_age_days"].as_i64().unwrap_or(0).to_string()) on:change=num("min_age_days") /></div>
                         <div class="row"><label for="gw-member">"Time in the server (hours)"</label>
                             <input id="gw-member" type="number" min="0" prop:value=move || d.with(|v| v["req"]["min_member_hours"].as_i64().unwrap_or(0).to_string()) on:change=num("min_member_hours") /></div>
-                        <div class="row"><label for="gw-raid">"Block raid joiners"</label>
+                        <div class="row"><label for="gw-raid">"Block raid joiners"<crate::common::Tip text="Quarantined members, Raider List entries and members the Join Gate caught can never enter." /></label>
                             <input id="gw-raid" type="checkbox" class="sw" role="switch" prop:checked=move || d.with(|v| v["req"]["block_raid_joiners"] == true) on:change=move |e| { let c = event_target_checked(&e); d.update(|v| v["req"]["block_raid_joiners"] = json!(c)) } /></div>
-                        <p class="muted small hint">"Quarantined members, Raider List entries and members the Join Gate caught can never enter."</p>
                         <Extra dc d max=limits["extra"].as_i64().unwrap_or(50) />
                     </details>
                     <details class="more"><summary>"Extras"</summary>
@@ -421,18 +418,16 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                             <input id="gw-rolehours" type="number" min="1" max="8760" prop:value=move || d.with(|v| v["extras"]["role_hours"].as_i64().unwrap_or(168).to_string()) on:change=num("role_hours") /></div>
                         <div class="row"><label for="gw-thread">"Winner thread"</label>
                             <input id="gw-thread" type="checkbox" class="sw" role="switch" prop:checked=move || d.with(|v| v["extras"]["thread"] == true) on:change=move |e| { let c = event_target_checked(&e); d.update(|v| v["extras"]["thread"] = json!(c)) } /></div>
-                        <div class="row"><label for="gw-threadhours">"Close the thread after (hours)"</label>
+                        <div class="row"><label for="gw-threadhours">"Close the thread after (hours)"<crate::common::Tip text="Winners get the role at the draw and lose it after this time. The winner thread is private: the winners, the host and the sponsor. Brim closes it after this time." /></label>
                             <input id="gw-threadhours" type="number" min="1" max="720" prop:value=move || d.with(|v| v["extras"]["thread_hours"].as_i64().unwrap_or(72).to_string()) on:change=num("thread_hours") /></div>
-                        <p class="muted small hint">"Winners get the role at the draw and lose it after this time. The winner thread is private: the winners, the host and the sponsor. Brim closes it after this time."</p>
                         {full.then(|| view! {
                             <div class="row"><label for="gw-react">"Enter by reaction"</label>
                                 <input id="gw-react" type="checkbox" class="sw" role="switch" prop:checked=move || d.with(|v| v["extras"]["reaction"] == true) on:change=move |e| { let c = event_target_checked(&e); d.update(|v| v["extras"]["reaction"] = json!(c)) } /></div>
                         })}
                         {(!saved && new).then(|| view! {
-                            <div class="row"><label for="gw-code">"Entry code"</label>
+                            <div class="row"><label for="gw-code">"Entry code"<crate::common::Tip text="Reaction: members react with the button emoji instead of the button, and get no private answer. Entry code: members press Enter and type it; 3 wrong codes give a 10 minute wait. Brim keeps only a hash, so you cannot see the code again; a template, plan or duplicate never keeps it. Both stay as set once the giveaway starts." /></label>
                                 <input id="gw-code" maxlength="50" prop:value=move || d.with(|v| s(&v["code"])) on:input=move |e| { let t = event_target_value(&e); d.update(|v| v["code"] = json!(t)) } placeholder="optional" /></div>
                         })}
-                        <p class="muted small hint">"Reaction: members react with the button emoji instead of the button, and get no private answer. Entry code: members press Enter and type it; 3 wrong codes give a 10 minute wait. Brim keeps only a hash, so you cannot see the code again; a template, plan or duplicate never keeps it. Both stay as set once the giveaway starts."</p>
                     </details>
                     {(kind == "plan").then(|| view! { <plans::When d url=plans_url() /> })}
                     <div class="acts">

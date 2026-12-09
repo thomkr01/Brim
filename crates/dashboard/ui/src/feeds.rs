@@ -643,9 +643,8 @@ pub fn Feeds(guild: String) -> impl IntoView {
                     })}
                     <div class="row"><label for="feed-channel">"Channel"</label>
                         <crate::form::ListPick items=Signal::derive(move || items(&dc.get(), "channels")) get=Signal::derive(move || d.with(|v| s(&v["channel"]))) set=Callback::new(move |x: String| d.update(|v| v["channel"] = json!(x))) none="choose a channel" label="channel" /></div>
-                    <div class="row"><label for="feed-role">"Ping role"</label>
+                    <div class="row"><label for="feed-role">"Ping role"<crate::common::Tip text="Only this role is pinged. A feed never pings @everyone, @here or members." /></label>
                         <crate::form::ListPick items=Signal::derive(move || { let gid = g.get_value(); items(&dc.get(), "roles").into_iter().filter(|(id, _)| *id != gid).collect() }) get=Signal::derive(move || d.with(|v| s(&v["ping_role"]))) set=Callback::new(move |x: String| d.update(|v| v["ping_role"] = if x.is_empty() { Value::Null } else { json!(x) })) none="no ping" label="ping role" /></div>
-                    <p class="muted small hint">"Only this role is pinged. A feed never pings @everyone, @here or members."</p>
                     <details class="more"><summary>"More options"</summary>
                         {new.then(|| view! {
                             <div class="row"><label for="feed-source">"Source"</label>
@@ -655,12 +654,10 @@ pub fn Feeds(guild: String) -> impl IntoView {
                         })}
                         <div class="row"><label for="feed-name">"Name"</label>
                             <input id="feed-name" maxlength="80" prop:value=move || d.with(|v| s(&v["name"])) on:input=text("name") placeholder="the source's own name" /></div>
-                        <div class="row"><label for="feed-pic">"Picture link"</label>
+                        <div class="row"><label for="feed-pic">"Picture link"<crate::common::Tip text="Right-click a picture on a web page, pick Copy image address, and paste it here. Empty: the source's picture." /></label>
                             <input id="feed-pic" prop:value=move || d.with(|v| s(&v["picture"])) on:input=text("picture") placeholder="https://..." /></div>
-                        <p class="muted small hint">"Right-click a picture on a web page, pick Copy image address, and paste it here. Empty: the source's picture."</p>
-                        <div class="row"><label for="feed-bot">"Send as Brim"</label>
+                        <div class="row"><label for="feed-bot">"Send as Brim"<crate::common::Tip text="Off: posts carry the source's name and picture. On: Brim posts them as itself." /></label>
                             <input id="feed-bot" type="checkbox" class="sw" role="switch" prop:checked=move || d.with(|v| v["send_as_bot"] == true) on:change=move |e| { let c = event_target_checked(&e); d.update(|v| v["send_as_bot"] = json!(c)) } /></div>
-                        <p class="muted small hint">"Off: posts carry the source's name and picture. On: Brim posts them as itself."</p>
                         <Show when=hook>
                             <fieldset class="events"><legend>"Post these events"</legend>
                                 {TOGGLES.iter().map(|&(k, l)| view! {
