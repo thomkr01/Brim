@@ -850,14 +850,19 @@ async fn blacklist_remove(
     Ok(Json(json!({"ok": true})))
 }
 
-/// Purge all: clears the whole blacklist, so it needs an admin.
+/// Purge all: clears the whole blacklist, so it needs a Trusted Admin with 2FA (owner decision
+/// 2026-12-09), waits while panic locks mod commands, and leaves a log line.
 async fn blacklist_purge(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
-    api::require(&st, &s, guild, Level::Admin, false).await?;
+    api::require(&st, &s, guild, Level::Admin, true).await?;
+    let mut c = st.db.acquire().await?;
+    mod_lock_guard(&st, &s, guild, &mut c).await?;
     let n = sqlx::query("delete from appeal_blacklist where guild_id = $1")
         .bind(guild)
-        .execute(&st.db)
+        .execute(&mut *c)
         .await?
         .rows_affected();
+    drop(c);
+    crate::lockdown::audit(&st, &s, guild, format!("removed all {n} members from the appeal blacklist")).await?;
     Ok(Json(json!({"removed": n})))
 }
 

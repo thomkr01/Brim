@@ -5,6 +5,10 @@ use serde_json::Value;
 pub const NUKE_MINUTE: (i64, i64) = (2, 50);
 pub const NUKE_HOUR: (i64, i64) = (2, 500);
 pub const NUKE_HEAT: (i64, i64) = (1, 100);
+/// A permit's own command limit: uses a minute and an hour. Going past it quarantines, so 0 is
+/// never allowed; the top follows anti-nuke's caps.
+pub const PERMIT_MINUTE: (i64, i64) = (1, NUKE_MINUTE.1);
+pub const PERMIT_HOUR: (i64, i64) = (1, NUKE_HOUR.1);
 pub use brim_automod::heat::{
     HEAT_DECAY, HEAT_MAX, SIMILARITY, SLOW_CALM, SLOW_ON, SLOW_PCT, SLOW_SECS, WEBHOOK_MULTIPLIER,
     WEIGHTS,

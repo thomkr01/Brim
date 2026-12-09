@@ -1058,15 +1058,26 @@ pub async fn run(
                 return say(app, gid, "reply.note.removed", &[("id", &id)]).await;
             }
             ModCmd::NoteSweep { user, by } => {
-                let n = sqlx::query(
-                    "DELETE FROM notes WHERE guild_id=$1 AND ($2::bigint IS NULL OR user_id=$2) AND ($3::bigint IS NULL OR author_id=$3)",
+                // Every note of the server: a Trusted Admin with a fresh 2FA, as on the dashboard.
+                if user.is_none() && by.is_none() {
+                    if !actor.immune() {
+                        return plain("Removing every note needs a Trusted Admin, an Extra Owner or the Owner");
+                    }
+                    if !crate::settings::fresh_2fa(app, actor_id.get(), gid.get()).await? {
+                        return plain(crate::settings::needs_2fa_line(app, gid).await);
+                    }
+                }
+                // The one subject rule (`brim_core::notes::sweep`): never notes about yourself.
+                let n = brim_core::notes::sweep(
+                    &app.pool,
+                    g,
+                    user.map(|u| u as i64),
+                    by.map(|u| u as i64),
+                    actor_id.get() as i64,
+                    actor.immune(),
+                    app.bot_owner(gid).await?.get() as i64,
                 )
-                .bind(g)
-                .bind(user.map(|u| u as i64))
-                .bind(by.map(|u| u as i64))
-                .execute(&app.pool)
-                .await?
-                .rows_affected();
+                .await?;
                 let log = NoteLog {
                     action: NoteAction::Sweep,
                     user,

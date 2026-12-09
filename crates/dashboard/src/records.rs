@@ -597,13 +597,25 @@ async fn staff_action(
     Ok(())
 }
 
-/// Deleting erases the audit trail, so it stays with the trusted admins and owners.
+/// Deleting erases the audit trail, so it stays with the trusted admins and owners, with 2FA (owner
+/// decision 2026-12-09), never about yourself and never while panic locks mod commands.
 async fn case_delete(
     State(st): State<AppState>,
     s: Sess,
     Path((guild, no)): Path<(i64, i32)>,
 ) -> Res {
-    api::require(&st, &s, guild, crate::access::Level::Admin, false).await?;
+    let level = api::require(&st, &s, guild, crate::access::Level::Admin, true).await?;
+    unlocked(&st, &s, guild).await?;
+    let about: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select {} from cases where guild_id = $1 and case_no = $2",
+        cases::TARGET
+    )))
+    .bind(guild)
+    .bind(no)
+    .fetch_optional(&st.db)
+    .await?
+    .flatten();
+    subject_guard(&st, &s, level, guild, about).await?;
     let mut tx = st.db.begin().await?;
     let (user, kind, moderator, reason): (i64, String, i64, Option<String>) = sqlx::query_as(
         "delete from cases where guild_id = $1 and case_no = $2 returning user_id, kind, mod_id, reason",
@@ -962,20 +974,26 @@ async fn note_sweep(
     let level = api::staff(&st, &s, guild, &["notes_manage"]).await?;
     // The page asks before a sweep of the whole server; `all` must be explicit, an empty id is an error.
     let user = if b.all {
+        // Removing every note: a Trusted Admin with 2FA (owner decision 2026-12-09).
+        api::require(&st, &s, guild, crate::access::Level::Admin, true).await?;
         None
     } else {
         Some(user_id(&b.user_id)?)
     };
     subject_guard(&st, &s, level, guild, user).await?;
     unlocked(&st, &s, guild).await?;
-    let n = sqlx::query(
-        "delete from notes where guild_id = $1 and ($2::bigint is null or user_id = $2)",
+    // The one subject rule: never notes about yourself, below Trusted Admin never about an immune member.
+    let owner = crate::api::bot_owner(&st, guild, false).await?.unwrap_or(0);
+    let n = brim_core::notes::sweep(
+        &st.db,
+        guild,
+        user,
+        None,
+        s.user_id,
+        level >= crate::access::Level::Admin,
+        owner,
     )
-    .bind(guild)
-    .bind(user)
-    .execute(&st.db)
-    .await?
-    .rows_affected();
+    .await?;
     let log = NoteLog {
         action: NoteAction::Sweep,
         user: user.map(|u| u as u64),

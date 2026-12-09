@@ -434,6 +434,54 @@ pub fn check(
     Ok(())
 }
 
+/// A permit's `limits` as stored: each key a known permission, each value both numbers in
+/// [`crate::limits::PERMIT_MINUTE`] and [`crate::limits::PERMIT_HOUR`], the hour cap not below the
+/// minute cap. An action with both numbers empty is dropped. The dashboard save, the import and the
+/// rollback all store through this (`store::write_permits`).
+pub fn clean_limits(v: &serde_json::Value) -> Result<serde_json::Value, String> {
+    use crate::limits::{PERMIT_HOUR, PERMIT_MINUTE};
+    let mut out = serde_json::Map::new();
+    let Some(o) = v.as_object() else {
+        return if v.is_null() {
+            Ok(serde_json::json!({}))
+        } else {
+            Err("the limits of a permit must be a list of actions".into())
+        };
+    };
+    for (k, l) in o {
+        if !known(k, false) {
+            return Err(format!("unknown permission `{k}` in the limits"));
+        }
+        let n = |f: &str| l.get(f).filter(|x| !x.is_null());
+        match (n("per_min"), n("per_hour")) {
+            (None, None) => continue,
+            (Some(m), Some(h)) => {
+                let (m, h) = (m.as_i64().unwrap_or(-1), h.as_i64().unwrap_or(-1));
+                if !(PERMIT_MINUTE.0..=PERMIT_MINUTE.1).contains(&m)
+                    || !(PERMIT_HOUR.0..=PERMIT_HOUR.1).contains(&h)
+                {
+                    return Err(format!(
+                        "the `{k}` limit must be {} to {} a minute and {} to {} an hour",
+                        PERMIT_MINUTE.0, PERMIT_MINUTE.1, PERMIT_HOUR.0, PERMIT_HOUR.1
+                    ));
+                }
+                if h < m {
+                    return Err(format!(
+                        "the `{k}` limit allows fewer uses an hour than a minute"
+                    ));
+                }
+                out.insert(k.clone(), serde_json::json!({"per_min": m, "per_hour": h}));
+            }
+            _ => {
+                return Err(format!(
+                    "set both a minute and an hour limit for `{k}`, or neither"
+                ))
+            }
+        }
+    }
+    Ok(serde_json::Value::Object(out))
+}
+
 /// Per-permit command rate limit (spec 2.5.1). Sliding windows over recorded timestamps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 pub struct Limit {

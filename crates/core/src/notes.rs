@@ -134,3 +134,34 @@ mod tests {
             .unwrap();
     }
 }
+
+/// Removes notes in one sweep: about `user` (None: any member) and by `author` (None: anyone).
+/// One subject rule for the dashboard and the bot: a sweep never removes notes about the person
+/// who runs it, and below Trusted Admin (`actor_immune` false) never notes about an immune member
+/// (an Extra Owner, a Trusted Admin or the bot owner `owner`). The rows removed.
+pub async fn sweep(
+    db: &sqlx::PgPool,
+    guild: i64,
+    user: Option<i64>,
+    author: Option<i64>,
+    actor: i64,
+    actor_immune: bool,
+    owner: i64,
+) -> sqlx::Result<u64> {
+    Ok(sqlx::query(
+        "DELETE FROM notes n WHERE n.guild_id = $1 AND ($2::bigint IS NULL OR n.user_id = $2)
+           AND ($3::bigint IS NULL OR n.author_id = $3) AND n.user_id <> $4
+           AND ($5 OR (n.user_id <> $6
+             AND NOT EXISTS (SELECT 1 FROM extra_owners e WHERE e.guild_id = $1 AND e.user_id = n.user_id)
+             AND NOT EXISTS (SELECT 1 FROM trusted_admins t WHERE t.guild_id = $1 AND t.user_id = n.user_id)))",
+    )
+    .bind(guild)
+    .bind(user)
+    .bind(author)
+    .bind(actor)
+    .bind(actor_immune)
+    .bind(owner)
+    .execute(db)
+    .await?
+    .rows_affected())
+}

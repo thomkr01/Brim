@@ -106,9 +106,9 @@ pub fn Permits(guild: String) -> impl IntoView {
         let r = NodeRef::new();
         focus_on_open(r);
         view! { <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Edit permit" on:keydown=move |e| dialog_keys(&e, || { cfg.set(snap.get_untracked()); open.set(None) })><div class="card">
-            <PageTabs tabs={let mut t = vec![Tab::state("0", "General")]; if i >= 0 { t.push(Tab::state("1", "Permissions")); } t}
+            <PageTabs tabs={let mut t = vec![Tab::state("0", "General")]; if i >= 0 { t.push(Tab::state("1", "Permissions")); t.push(Tab::state("2", "Limits")); } t}
                 active=Signal::derive(move || tab.get().to_string())
-                on_pick=Callback::new(move |k: &'static str| { if k == "1" { section.set(None); } tab.set(if k == "1" { 1 } else { 0 }) }) />
+                on_pick=Callback::new(move |k: &'static str| { if k == "1" { section.set(None); } tab.set(k.parse().unwrap_or(0)) }) />
             <Show when=move || tab.get() == 0>
                 <div class="row"><label>"Permit Name"</label><input aria-label="permit name" disabled=i < 0 prop:value=move || match ids { Some("eo") => "Extra Owner".to_string(), Some(_) => "Trusted Admin".to_string(), None => cfg.get()["custom"][n]["name"].as_str().unwrap_or("").to_string() } on:change=move |e| set_field(n, "name", event_target_value(&e)) /></div>
                 {match ids {
@@ -149,6 +149,20 @@ pub fn Permits(guild: String) -> impl IntoView {
                         }
                     }
                 </For>
+            </Show>
+            <Show when=move || tab.get() == 2>
+                <p class="muted">"How often a member of this permit may use each permission. Going past a limit puts the member in quarantine. Empty: no limit of its own (ban, kick and timeout then follow Anti Nuke's limits)."</p>
+                {move || {
+                    let perms: Vec<String> = cfg.with(|c| c["custom"][n]["perms"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(String::from)).collect());
+                    if perms.is_empty() {
+                        return view! { <p class="muted">"This permit has no permissions yet."</p> }.into_any();
+                    }
+                    let label = move |k: &str| catalog.with_untracked(|c| c.as_array().into_iter().flatten().flat_map(|s| s["items"].as_array().cloned().unwrap_or_default()).find(|it| it["key"] == k).and_then(|it| it["label"].as_str().map(String::from))).unwrap_or_else(|| k.to_string());
+                    perms.into_iter().map(|k| view! {
+                        <Field f=json!({"path": format!("custom.{n}.limits.{k}.per_min"), "kind": "int", "title": format!("{} a minute", label(&k)), "min": 1, "max": 50}) val=cfg dc />
+                        <Field f=json!({"path": format!("custom.{n}.limits.{k}.per_hour"), "kind": "int", "title": format!("{} an hour", label(&k)), "min": 1, "max": 500}) val=cfg dc />
+                    }).collect_view().into_any()
+                }}
             </Show>
             <div class="row">
                 <button class="ghost" on:click=abort>"Abort"</button>
