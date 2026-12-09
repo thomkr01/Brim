@@ -616,7 +616,7 @@ fn RoutePick(
             <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Pick a channel" on:keydown=move |e| dialog_keys(&e, close)><div class="card">
                 <b>{move || { let t = target.get().unwrap_or_default(); if t.len() <= 3 { t.iter().map(|k| title(k)).collect::<Vec<_>>().join(", ") } else { format!("{} types", t.len()) } }}</b>
                 <div class="row"><label>"Pick a channel"</label><ListPick items=Signal::derive(move || items(&dc.get(), "channels")) get=channel set=Callback::new(move |v| channel.set(v)) none="choose a channel" label="channel" /></div>
-                <div class="row"><button class="ghost" on:click=move |_| close()>"Abort"</button><button disabled=move || channel.get().is_empty() on:click=apply>"Apply"</button></div>
+                <div class="row"><button class="ghost" on:click=move |_| close()>"Cancel"</button><button disabled=move || channel.get().is_empty() on:click=apply>"Apply"</button></div>
             </div></div>
         </Show>
     </div> }
@@ -910,7 +910,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
                     <Count n=Signal::derive(count) key="warn_actions" />
                     <button class="danger" on:click=move |_| set(json!([]))>"Delete all actions"</button>
                 </div>
-                <Show when=move || count() == 0><span class="muted">"No Custom Actions"</span></Show>
+                <Show when=move || count() == 0><span class="muted">"No custom actions"</span></Show>
                 {move || (0..count()).map(|i| { let bad = RwSignal::new(false); view! { <div class="row">
                     <input aria-label="points" prop:value=move || show(&get()[i]["points"]) on:change=move |e| { let t = event_target_value(&e); let x = t.trim().parse::<i64>(); bad.set(x.is_err() && !t.trim().is_empty()); if let Ok(x) = x { upd(i, "points", json!(x)) } } /><span>"points"</span>
                     <select aria-label="action" on:change=move |e| upd(i, "action", json!(event_target_value(&e)))>
@@ -1569,7 +1569,7 @@ pub fn Section(
                         let mut fs = fs.into_iter();
                         let first = fs.next().map(field);
                         view! { {first}<div class="atit" class:off=off><i>"While you are at it:"</i>{fs.map(field).collect_view()}</div>
-                            <Show when=move || off.get()><span class="chip bad dot">"These don't matter now!"</span></Show> }.into_any()
+                            <Show when=move || off.get()><span class="chip bad dot">"Not used while this is off"</span></Show> }.into_any()
                     } else { fs.into_iter().map(field).collect_view().into_any() };
                     let dirty = move || val.get() != orig.get();
                     view! { <div class="enter">
@@ -1779,7 +1779,7 @@ pub fn Section(
             </details>
         </Show>
         <Fade when=Signal::derive(move || val.get() != orig.get())>
-            <div class="bar"><b>"Changes detected!"</b><button class="ghost" on:click=move |_| val.set(orig.get_untracked())>"Cancel"</button><button disabled=move || saving.get() || failed.get() on:click={ let save = save.clone(); move |_| save(()) }>{busy_label(move || saving.get(), "Save")}</button></div>
+            <div class="bar"><b>"Unsaved changes"</b><button class="ghost" on:click=move |_| val.set(orig.get_untracked())>"Cancel"</button><button disabled=move || saving.get() || failed.get() on:click={ let save = save.clone(); move |_| save(()) }>{busy_label(move || saving.get(), "Save")}</button></div>
         </Fade>
         <Toast msg />
     }

@@ -1201,8 +1201,8 @@ pub fn Revert(guild: String) -> impl IntoView {
                 let id = r["id"].as_i64().unwrap_or(0);
                 view! { <div class="card row">
                     <input type="checkbox" aria-label=format!("select action {id}") disabled=r["reverted"].as_bool().unwrap_or(false) on:change=move |e| picked.update(|p| { p.retain(|x| *x != id); if event_target_checked(&e) { p.push(id) } }) />
-                    <b>{match s(&r["action"]).as_str() { "bot_role_cleared" => "Restore bot role permissions".into(), a => a.to_string() }}</b>
-                    <span class="muted">{format!("target {} at {}{}", names.with(|n| n.get(&s(&r["target_id"])).cloned()).unwrap_or_else(|| s(&r["target_id"])), crate::datareq::when(&r["at"]), if r["reverted"].as_bool().unwrap_or(false) { " (reverted)" } else { "" })}</span>
+                    <b>{match s(&r["action"]).as_str() { "bot_role_cleared" => "Restore bot role permissions".into(), a => plain_action(a) }}</b>
+                    <span class="muted">{format!("{} at {}{}", names.with(|n| n.get(&s(&r["target_id"])).cloned()).map_or_else(|| format!("Target ID {}", s(&r["target_id"])), |n| format!("Target {n}")), crate::datareq::when(&r["at"]), if r["reverted"].as_bool().unwrap_or(false) { " (reverted)" } else { "" })}</span>
                 </div> }
             }
         </For>
@@ -1483,7 +1483,7 @@ pub fn PurgeData(guild: String) -> impl IntoView {
             <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Delete server data" on:keydown=move |e| dialog_keys(&e, || open.set(false))><div class="card">
                 <p>"Type the server name "<b>{name}</b>" to delete all of its stored data."</p>
                 <input aria-label="server name" autocomplete="off" prop:value=typed on:input=move |e| typed.set(event_target_value(&e)) />
-                <div class="row"><button class="ghost" on:click=move |_| open.set(false)>"Abort"</button><button class="danger" disabled=move || !matches() || busy.get() on:click=purge>{busy_label(move || busy.get(), "Delete")}</button></div>
+                <div class="row"><button class="ghost" on:click=move |_| open.set(false)>"Cancel"</button><button class="danger" disabled=move || !matches() || busy.get() on:click=purge>{busy_label(move || busy.get(), "Delete")}</button></div>
             </div></div>
         </Fade>
         <Toast msg />
@@ -1832,4 +1832,11 @@ fn fold(
         </details>
     }
     .into_any()
+}
+
+/// A logged action's code as plain words: `role_create` shows as "Role create".
+fn plain_action(a: &str) -> String {
+    let w = a.replace('_', " ");
+    let mut c = w.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }

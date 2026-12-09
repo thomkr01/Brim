@@ -41,12 +41,15 @@ pub fn guard(
         save: Box::new(save),
     });
     LIVE.with_borrow_mut(|l| l.push((id, g.clone())));
-    on_cleanup(move || LIVE.with_borrow_mut(|l| l.retain(|(i, _)| *i != id)));
-    // A closed or reloaded tab: the browser asks itself.
-    let _ = window_event_listener(leptos::ev::beforeunload, move |e| {
+    // A closed or reloaded tab: the browser asks itself. The listener goes with the page.
+    let handle = window_event_listener(leptos::ev::beforeunload, move |e| {
         if (g.dirty)() {
             e.prevent_default()
         }
+    });
+    on_cleanup(move || {
+        LIVE.with_borrow_mut(|l| l.retain(|(i, _)| *i != id));
+        handle.remove();
     });
 }
 

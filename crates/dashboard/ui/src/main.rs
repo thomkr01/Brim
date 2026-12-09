@@ -995,7 +995,7 @@ fn App() -> impl IntoView {
                     {move || { page_tick.track(); match frame_key.get().as_slice() {
                         [] => view! {
                             <Head guild=String::new() page="Brim".into() big="Servers".into() />
-                            <div class="row"><input placeholder="Filter: [Type name or ID]" aria-label="filter servers" prop:value=filter on:input=move |e| set_filter.set(event_target_value(&e)) /><LostControl /><button class="ghost" on:click=move |_| { set_guilds_note.set("Loading servers...".into()); spawn_local(load_guilds()) }>"Refresh servers"</button></div>
+                            <div class="row"><input placeholder="Search by name or ID" aria-label="filter servers" prop:value=filter on:input=move |e| set_filter.set(event_target_value(&e)) /><LostControl /><button class="ghost" on:click=move |_| { set_guilds_note.set("Loading servers...".into()); spawn_local(load_guilds()) }>"Refresh servers"</button></div>
                             {move || if guilds_note.get() == NO_SERVERS { view! { <div class="card empty">
                                 <Pose pose=Brim::Waving class="pose-top" />
                                 <h2>"No servers you can manage."</h2>

@@ -83,9 +83,8 @@ pub const MISC_DEFAULTS: &str = "Saving also sets Brim's recommended values you 
 pub const MISC: &[Card] = &[
     Card { notes: &[MISC_DEFAULTS], ..card("Prefix", "Choose a prefix that your staff members can memorize easily, the prefix . is usually recommended.", &[("misc.prefix", "Prefix")], |c, _| {
         let p = c["misc"]["prefix"].as_str().unwrap_or("t!");
-        view! { {chat("you", text("Your mom gay"))}{typed(format!("{p}ban @member ?r toxic"))} }.into_any()
+        view! { {chat("you", text("Welcome to the server, everyone!"))}{typed(format!("{p}ban @member ?r toxic"))} }.into_any()
     }) },
-    card("Slash commands", "Enable Brim's slash commands.", &[("misc.use_slash", "Enable slash commands")], |c, _| {
         let p = c["misc"]["prefix"].as_str().unwrap_or("t!");
         let note = format!("Prefix commands like {p}ban always work too, with slash commands on or off.");
         if on(c, "misc.use_slash", true) { view! { {typed("/ban user: @member reason: toxic".into())}<p class="muted">{note}</p> }.into_any() } else { view! { <p>"Slash commands are off."</p><p class="muted">{note}</p> }.into_any() }
@@ -149,7 +148,7 @@ pub const WHITELIST: &[Card] = &[
     Card {
         notes: &[AUTO_WL, "This whitelist targets these filters: Regular Spam, Similar Spam, Characters/Walls Of Text, Emoji Spam, Zalgo Spam, New Lines."],
         ..card("Spam whitelist", "Pick the members, channels, categories and webhooks you want to whitelist when it comes to spam.", wl!(""), |_, _| {
-            view! { {chat("member", text("HAHAHA IM SPAMMING WOOO"))}{chat("member", text("HAHAHA IM SPAMMING WOOO"))} }.into_any()
+            view! { {chat("member", text("Spam spam spam spam"))}{chat("member", text("Spam spam spam spam"))} }.into_any()
         })
     },
     Card {
@@ -158,11 +157,11 @@ pub const WHITELIST: &[Card] = &[
     },
     Card {
         notes: &[AUTO_WL, "This whitelist is related to @user and @role mentions only."],
-        ..card("@ping whitelist", "Pick the members, channels, categories and webhooks you want to whitelist when it comes to spamming @user and @role mentions.", wl!("mentions."), |_, _| chat("member", text("@ark @Squeezy @REGEX @Revin you suck!")))
+        ..card("@ping whitelist", "Pick the members, channels, categories and webhooks you want to whitelist when it comes to spamming @user and @role mentions.", wl!("mentions."), |_, _| chat("member", text("@member1 @member2 @member3 @member4 stop it!")))
     },
     Card {
         notes: &[AUTO_WL, "This whitelist is related to @everyone and main role mentions only."],
-        ..card("@everyone whitelist", "Pick the members, channels, categories and webhooks you want to whitelist when it comes to sending @everyone mentions (or main roles).", wl!("everyone."), |_, _| chat("member", text("@everyone you suck!")))
+        ..card("@everyone whitelist", "Pick the members, channels, categories and webhooks you want to whitelist when it comes to sending @everyone mentions (or main roles).", wl!("everyone."), |_, _| chat("member", text("@everyone look at this!")))
     },
     Card {
         notes: &["You do not need this step if you use Brim's own tickets: they are always exempt.", "If you use another ticket bot, you should set this whitelist, or its new ticket channels count towards the antinuke limits."],

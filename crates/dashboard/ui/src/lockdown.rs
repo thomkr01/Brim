@@ -144,15 +144,16 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
         RwSignal::new(false),
         RwSignal::new(String::new()),
     );
+    // One press at a time: a slow request cannot be sent twice.
+    let busy = RwSignal::new(false);
     let act = move |path: &'static str, body: Value| {
+        if busy.get_untracked() {
+            return;
+        }
+        let url = format!("/api/guilds/{}/lockdown/{path}", g.get_value());
+        let call = crate::common::guard(busy, async move { api("POST", &url, Some(body)).await });
         spawn_local(async move {
-            match api(
-                "POST",
-                &format!("/api/guilds/{}/lockdown/{path}", g.get_value()),
-                Some(body),
-            )
-            .await
-            {
+            match call.await {
                 Ok(_) => {
                     msg.ok("Sent. It takes effect within a few seconds.");
                     // A sent update's text goes; a refused one stays to fix and send again.
@@ -160,6 +161,7 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
                         update.try_set(String::new());
                         note.try_set(false);
                     }
+                    load();
                     later(6000, load);
                 }
                 Err(e) => msg.err(e),
@@ -201,9 +203,9 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
                 <Show when=paused><span class="chip">"PAUSE INVITES + DMS"</span></Show>
                 <Show when=move || join && !is_on()><span class="chip">"ONLY 1 JOIN LOCK ALLOWED"</span></Show>
                 <Show when=move || *kind == "server" && !is_on()><button class="ghost" title="Individual Channels" on:click=move |_| single.update(|x| *x = !*x)>"Individual channels"</button></Show>
-                <Show when=is_on fallback=move || view! { <span class="chip ok">"Already Unlocked"</span><button class="danger" disabled=move || join && join_locked() on:click=move |_| if *kind == "server" { hide.set(true) } else { lock(kind, None) }>"Lock"</button> }>
+                <Show when=is_on fallback=move || view! { <span class="chip ok">"Already Unlocked"</span><button class="danger" disabled=move || busy.get() || (join && join_locked()) on:click=move |_| if *kind == "server" { hide.set(true) } else { lock(kind, None) }>"Lock"</button> }>
                     <span class="chip">{move || status.get()["unlock_at"].as_str().map_or("Locked".to_string(), |t| format!("Locked until {}", t.replace('T', " ").split('.').next().unwrap_or("")))}</span>
-                    <button class="go" on:click=move |_| act("unlock", json!({"kind": kind}))>"Unlock"</button>
+                    <button class="go" disabled=move || busy.get() on:click=move |_| act("unlock", json!({"kind": kind}))>"Unlock"</button>
                 </Show>
             </div> }
         }).collect_view()}
@@ -220,7 +222,7 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
                 <button class="ghost" on:click=move |_| note.update(|x| *x = !*x)>"Send an update"</button>
                 <Show when=move || note.get()>
                     <input placeholder="What members should know" aria-label="update for members" prop:value=update on:input=move |e| update.set(event_target_value(&e)) />
-                    <button on:click=move |_| { act("update", json!({"text": update.get_untracked()})) }>"Send"</button>
+                    <button disabled=move || busy.get() on:click=move |_| { act("update", json!({"text": update.get_untracked()})) }>"Send"</button>
                 </Show>
             </div>
         </Show>

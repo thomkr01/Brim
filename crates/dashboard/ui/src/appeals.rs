@@ -176,15 +176,15 @@ pub fn Blacklist(
         })
     };
     load();
+    let busy = RwSignal::new(false);
     let post = move |path: String, body: Option<Value>| {
+        if busy.get_untracked() {
+            return;
+        }
+        let url = format!("/api/guilds/{}/{base}/blacklist{path}", g.get_value());
+        let call = crate::common::guard(busy, async move { api("POST", &url, body).await });
         spawn_local(async move {
-            match api(
-                "POST",
-                &format!("/api/guilds/{}/{base}/blacklist{path}", g.get_value()),
-                body,
-            )
-            .await
-            {
+            match call.await {
                 Ok(_) => {
                     msg.clear();
                     // The last row of a later page is gone: show the page before it.
@@ -200,8 +200,8 @@ pub fn Blacklist(
     view! {
         <div class="card row">
             {crate::form::one_member(user)}
-            <button on:click=move |_| post(String::new(), Some(json!({"user_id": user.get_untracked()})))>"Blacklist user"</button>
-            <Show when=move || purge><button class="ghost" on:click=move |_| { ask(Ask::new("Remove every user from the appeals blacklist?").yes("Purge all").danger(), move |_| post("/purge".into(), None)) }>"Purge all"</button></Show>
+            <button disabled=move || busy.get() on:click=move |_| post(String::new(), Some(json!({"user_id": user.get_untracked()})))>"Blacklist user"</button>
+            <Show when=move || purge><button class="ghost" disabled=move || busy.get() on:click=move |_| { ask(Ask::new("Remove every user from the appeals blacklist?").yes("Purge all").danger(), move |_| post("/purge".into(), None)) }>"Purge all"</button></Show>
             <Toast msg />
         </div>
         <Show when=move || loaded.get() && rows.get().is_empty()><p class="card empty muted">"No blacklisted users."</p></Show>
@@ -210,7 +210,7 @@ pub fn Blacklist(
                 let id = s(&r["user_id"]);
                 view! { <div class="card row bl">
                     <div class="grow"><code>{id.clone()}</code><div class="muted small">{crate::datareq::when(&r["at"])}</div></div>
-                    <button class="ghost" on:click=move |_| post(format!("/{id}/remove"), None)>"Remove"</button>
+                    <button class="ghost" disabled=move || busy.get() on:click=move |_| post(format!("/{id}/remove"), None)>"Remove"</button>
                 </div> }
             }
         </For></div>
