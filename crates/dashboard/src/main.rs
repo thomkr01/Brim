@@ -40,10 +40,10 @@ mod schema;
 mod sections;
 mod secure;
 mod security_setup;
-mod staff_role;
-mod stats;
 #[cfg(test)]
 mod speed_tests;
+mod staff_role;
+mod stats;
 mod store;
 mod tickets;
 mod update;

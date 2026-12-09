@@ -244,7 +244,11 @@ async fn framed_with(
     let group =
         (!own.into_iter().chain(typed.as_deref()).any(secure) || secure(key)).then_some(key);
     // One read for all candidate keys (most logs have up to three), tried in order.
-    let keys: Vec<&str> = own.into_iter().chain(typed.as_deref()).chain(group).collect();
+    let keys: Vec<&str> = own
+        .into_iter()
+        .chain(typed.as_deref())
+        .chain(group)
+        .collect();
     let stored = crate::reply::stored_msgs(app, gid, &keys).await;
     for k in keys {
         // A copy without {text} is never sent (`render` falls back), so the next entry is tried.

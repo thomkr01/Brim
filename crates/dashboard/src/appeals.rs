@@ -1085,7 +1085,10 @@ mod tests {
 mod speed {
     use super::*;
     use crate::speed_tests::{discord, serve, state, Mock};
-    use std::{sync::Arc, time::{Duration, Instant}};
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
 
     #[tokio::test]
     #[ignore]
@@ -1100,9 +1103,15 @@ mod speed {
             channel_guild: 0,
         });
         let api = serve(mock.clone()).await;
-        let Some((mut st, _)) = state(api.clone()).await else { return };
+        let Some((mut st, _)) = state(api.clone()).await else {
+            return;
+        };
         st.discord = discord(api);
-        sqlx::query("delete from appeals where guild_id between $1 and $1 + 99").bind(base).execute(&st.db).await.unwrap();
+        sqlx::query("delete from appeals where guild_id between $1 and $1 + 99")
+            .bind(base)
+            .execute(&st.db)
+            .await
+            .unwrap();
         // Appeal i is in server base+i; server 0 is the slow one (its log channel is 1).
         let mut ids = vec![];
         for i in 0..8i64 {
@@ -1137,6 +1146,10 @@ mod speed {
             }
         }
         eprintln!("APPEAL LOGS 8 servers at once, server 0 slow: all done {:?}; slowest of the other 7 {:?}", start.elapsed(), fast);
-        sqlx::query("delete from appeals where guild_id between $1 and $1 + 99").bind(base).execute(&st.db).await.unwrap();
+        sqlx::query("delete from appeals where guild_id between $1 and $1 + 99")
+            .bind(base)
+            .execute(&st.db)
+            .await
+            .unwrap();
     }
 }

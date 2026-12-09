@@ -23,11 +23,7 @@ pub(crate) struct Mock {
     pub(crate) channel_guild: i64,
 }
 
-async fn answer(
-    State(m): State<Arc<Mock>>,
-    uri: Uri,
-    h: HeaderMap,
-) -> (StatusCode, Json<Value>) {
+async fn answer(State(m): State<Arc<Mock>>, uri: Uri, h: HeaderMap) -> (StatusCode, Json<Value>) {
     tokio::time::sleep(m.delay).await;
     for (p, ms) in &m.slow {
         if uri.path().contains(p) {
@@ -71,34 +67,54 @@ async fn answer(
         ["channels", id] => {
             hit("channel");
             let g = m.channel_guild.to_string();
-            (StatusCode::OK, Json(json!({"id": id, "guild_id": g, "type": 0})))
+            (
+                StatusCode::OK,
+                Json(json!({"id": id, "guild_id": g, "type": 0})),
+            )
         }
         ["channels", _, "messages"] => {
             hit("post");
-            (StatusCode::OK, Json(json!({"id": "777", "channel_id": parts[1]})))
+            (
+                StatusCode::OK,
+                Json(json!({"id": "777", "channel_id": parts[1]})),
+            )
         }
         ["channels", _, "messages", _] => {
             hit("log message");
-            (StatusCode::OK, Json(json!({"embeds": [{"description": "x", "fields": []}]})))
+            (
+                StatusCode::OK,
+                Json(json!({"embeds": [{"description": "x", "fields": []}]})),
+            )
         }
         ["guilds", id] => {
             hit("guild");
             (
                 StatusCode::OK,
-                Json(json!({"id": id, "name": format!("S{id}"), "owner_id": "999", "approximate_member_count": 5000})),
+                Json(
+                    json!({"id": id, "name": format!("S{id}"), "owner_id": "999", "approximate_member_count": 5000}),
+                ),
             )
         }
         ["guilds", _, "members", _] => {
             hit("member");
-            (StatusCode::NOT_FOUND, Json(json!({"code": 10007, "message": "x"})))
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({"code": 10007, "message": "x"})),
+            )
         }
         ["users", _] => {
             hit("user");
-            (StatusCode::OK, Json(json!({"id": parts[1], "username": "u", "avatar": null, "bot": false})))
+            (
+                StatusCode::OK,
+                Json(json!({"id": parts[1], "username": "u", "avatar": null, "bot": false})),
+            )
         }
         _ => {
             hit("other");
-            (StatusCode::NOT_FOUND, Json(json!({"code": 0, "message": "x"})))
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({"code": 0, "message": "x"})),
+            )
         }
     }
 }
@@ -191,11 +207,13 @@ async fn home_server_list() {
         .await
         .unwrap();
     for g in ids(0..40).into_iter().chain(ids(100_000..100_960)) {
-        sqlx::query("insert into guild_owners (guild_id, owner_id) values ($1, 999) on conflict do nothing")
-            .bind(g)
-            .execute(&st.db)
-            .await
-            .unwrap();
+        sqlx::query(
+            "insert into guild_owners (guild_id, owner_id) values ($1, 999) on conflict do nothing",
+        )
+        .bind(g)
+        .execute(&st.db)
+        .await
+        .unwrap();
     }
     for run in 0..3 {
         st.discord.memo.lock().unwrap().clear();

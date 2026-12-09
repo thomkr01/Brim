@@ -83,7 +83,8 @@ fn due_logs_with_one_slow_channel() {
                 guild: t.g(0),
                 channel_id: twilight_model::id::Id::new(2009 + i % 4),
                 kind: brim_logging::LogKind::Server,
-                embed: brim_logging::Log::new("Message Deleted", brim_logging::embed::GREEN).build(),
+                embed: brim_logging::Log::new("Message Deleted", brim_logging::embed::GREEN)
+                    .build(),
                 link: None,
                 file: None,
                 actors: vec![],
@@ -93,7 +94,10 @@ fn due_logs_with_one_slow_channel() {
         let start = Instant::now();
         events::send_due(&t.app, due).await;
         let posts = t.calls("POST /channels/");
-        eprintln!("DUE LOGS 24 posts in 4 channels, one slow: {:?}; posts sent {posts}", start.elapsed());
+        eprintln!(
+            "DUE LOGS 24 posts in 4 channels, one slow: {:?}; posts sent {posts}",
+            start.elapsed()
+        );
         t.cleanup().await;
     });
 }
@@ -154,7 +158,11 @@ fn tripped_webhook_messages() {
         for _ in 0..N {
             crate::webhooks::webhook_exempt(&t.app, t.g(0), hook, false).await;
         }
-        eprintln!("WEBHOOK CHECKS {N}: {:?}; webhook reads {}", start.elapsed(), t.calls("GET /webhooks/"));
+        eprintln!(
+            "WEBHOOK CHECKS {N}: {:?}; webhook reads {}",
+            start.elapsed(),
+            t.calls("GET /webhooks/")
+        );
         t.cleanup().await;
     });
 }

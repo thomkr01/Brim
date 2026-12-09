@@ -137,11 +137,7 @@ pub(crate) async fn level_of(st: &AppState, s: &Sess, guild: i64) -> Result<Leve
 
 /// The level and, when the level came from permits, the permit perms it was read from (empty for
 /// an Owner, Extra Owner or Trusted Admin: none were read).
-async fn access_of(
-    st: &AppState,
-    s: &Sess,
-    guild: i64,
-) -> Result<(Level, Vec<String>), ApiError> {
+async fn access_of(st: &AppState, s: &Sess, guild: i64) -> Result<(Level, Vec<String>), ApiError> {
     // The real owner keeps Owner level while the bot catches up on a change (R-h3 round 2, 3);
     // the owner-only writes still wait for it.
     let discord_owner = owner_state(st, s, guild, false).await?.is_some();

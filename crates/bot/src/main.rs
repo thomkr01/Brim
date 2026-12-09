@@ -82,13 +82,13 @@ mod resume_tests;
 mod retention;
 #[cfg(test)]
 mod scale_tests;
-#[cfg(test)]
-mod speed_tests;
 mod scheduler;
 mod settings;
 mod setup;
 mod slash;
 mod slowmode;
+#[cfg(test)]
+mod speed_tests;
 mod staff_hoist;
 mod sticky;
 mod tags;
