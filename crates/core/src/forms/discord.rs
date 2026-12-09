@@ -452,6 +452,13 @@ pub fn page_buttons(form: i64, page: usize, hash: &str) -> serde_json::Value {
     ]})
 }
 
+/// The Withdraw button under the member's own answer to an application.
+pub fn withdraw_button(form: i64) -> serde_json::Value {
+    serde_json::json!({"type": 1, "components": [
+        button("Withdraw", &format!("fm:w:{form}"), 4, "{e:x}"),
+    ]})
+}
+
 /// The buttons under a review post: Accept and Deny while an application waits, and Open ticket
 /// (or a link to the ticket made) when tickets are on and the member is known. None when empty.
 /// The bot sends this row and the dashboard draws it, so a preview never depends on the bot.

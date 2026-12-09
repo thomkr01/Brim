@@ -832,8 +832,8 @@ async fn the_forms_page_reads_and_decides() {
     assert!(delete_template(&pool, gid, t).await.unwrap());
 
     // Delete takes the responses with it, and only in its own server.
-    assert!(!delete(&pool, gid + 1, id).await.unwrap());
-    assert!(delete(&pool, gid, id).await.unwrap());
+    assert!(delete(&pool, gid + 1, id).await.unwrap().is_none());
+    assert!(delete(&pool, gid, id).await.unwrap().is_some());
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM form_responses WHERE form_id = $1")
         .bind(id)
         .fetch_one(&pool)
@@ -1000,6 +1000,47 @@ async fn a_decision_queues_one_job_and_the_review_id_is_bound_to_its_post() {
             .await
             .unwrap();
     assert_eq!(n, 1);
+    clean(&pool, gid).await;
+}
+
+#[tokio::test]
+async fn a_member_withdraws_a_waiting_application() {
+    let Some((pool, gid)) = db(25).await else {
+        return;
+    };
+    let s = staff();
+    let id = create(&pool, gid, 9, &s).await.unwrap().unwrap();
+    let user = 5_000_000_002;
+    let me = facts(user as u64, &[]);
+    let Sent::New { id: rid, .. } = send(&pool, gid, id, &me, &staff_answers(), &s.body.hash())
+        .await
+        .unwrap()
+    else {
+        panic!("sent")
+    };
+    assert!(waits(&pool, id, user).await.unwrap());
+    assert!(
+        !withdraw(&pool, gid + 1, id, user).await.unwrap(),
+        "another server"
+    );
+    assert!(withdraw(&pool, gid, id, user).await.unwrap());
+    assert!(!waits(&pool, id, user).await.unwrap());
+    assert!(!withdraw(&pool, gid, id, user).await.unwrap(), "once");
+    assert!(
+        decide(&pool, gid, id, rid, 9, true, "")
+            .await
+            .unwrap()
+            .is_err(),
+        "a withdrawn application is not decided"
+    );
+    assert_eq!(
+        review(&pool, gid, rid).await.unwrap().unwrap().status,
+        "withdrawn"
+    );
+    // A withdrawn member may apply again.
+    assert!(send(&pool, gid, id, &me, &staff_answers(), &s.body.hash())
+        .await
+        .is_ok());
     clean(&pool, gid).await;
 }
 
@@ -1283,7 +1324,7 @@ async fn a_job_waits_for_a_form_that_uses_a_channel_one_at_a_time() {
     .execute(&pool)
     .await
     .unwrap();
-    assert!(delete(&pool, g, plain).await.unwrap());
+    assert!(delete(&pool, g, plain).await.unwrap().is_some());
     let p: serde_json::Value = sqlx::query_scalar(
         "SELECT payload FROM scheduled_jobs WHERE guild_id = $1 AND payload ? 'gone'",
     )
