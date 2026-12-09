@@ -75,7 +75,7 @@ fn table_html(rows: Vec<Vec<String>>) -> String {
             format!("<tr>{tds}</tr>")
         })
         .collect();
-    format!("<table class=\"data\"><thead><tr>{th}</tr></thead><tbody>{body}</tbody></table>")
+    format!(r#"<table class="data"><thead><tr>{th}</tr></thead><tbody>{body}</tbody></table>"#)
 }
 
 /// One line of text, escaped, with its inline marks; a link to the other text opens its page here.
