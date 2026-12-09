@@ -433,10 +433,10 @@ async fn lock_thread(
 
 /// Kinds of the guild's active locks, oldest first.
 pub async fn active(app: &App, gid: Id<GuildMarker>) -> Result<Vec<LockKind>> {
-    Ok(store::locks(&app.pool, gid.get())
+    Ok(active_locks(app, gid.get())
         .await?
-        .into_iter()
-        .filter_map(|s| s.kind)
+        .iter()
+        .filter_map(|s| s.kind.clone())
         .collect())
 }
 
@@ -692,14 +692,13 @@ pub async fn raid_or_lock(app: &App, gid: Id<GuildMarker>) -> Result<bool> {
 
 /// Join lock of the guild's stored snapshot, if it has one.
 pub async fn join_lock(app: &App, gid: Id<GuildMarker>) -> Result<Option<JoinLock>> {
-    load_join_lock(&app.pool, gid.get()).await
+    Ok(join_lock_in(&active_locks(app, gid.get()).await?))
 }
 
-async fn load_join_lock(pool: &sqlx::PgPool, guild: u64) -> Result<Option<JoinLock>> {
-    let locks = store::locks(pool, guild).await?;
-    Ok(locks
+fn join_lock_in(locks: &[Snapshot]) -> Option<JoinLock> {
+    locks
         .iter()
-        .find_map(|s| s.kind.as_ref().and_then(join_lock_of)))
+        .find_map(|s| s.kind.as_ref().and_then(join_lock_of))
 }
 
 fn join_lock_of(kind: &LockKind) -> Option<JoinLock> {
@@ -1578,11 +1577,11 @@ mod tests {
         let p = plan(&LockKind::Join(JoinLock::Kick), gid, &[], &[], 0, false);
         store::save_lock(&pool, gid, &p.snapshot).await.unwrap();
         assert_eq!(
-            load_join_lock(&pool, gid).await.unwrap(),
+            join_lock_in(&store::locks(&pool, gid).await.unwrap()),
             Some(JoinLock::Kick)
         );
         store::take_lock(&pool, gid, &p.snapshot).await.unwrap();
-        assert_eq!(load_join_lock(&pool, gid).await.unwrap(), None);
+        assert_eq!(join_lock_in(&store::locks(&pool, gid).await.unwrap()), None);
         store::drop_lock(&pool, gid, &p.snapshot).await.unwrap();
     }
 

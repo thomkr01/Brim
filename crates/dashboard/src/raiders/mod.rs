@@ -77,6 +77,9 @@ fn id_time(id: i64) -> Option<String> {
     chrono::DateTime::from_timestamp_millis(ms).map(|t| t.to_rfc3339())
 }
 
+/// Discord reads of one page that run at once.
+const READS: usize = 8;
+
 /// The user (name, avatar, account age), every shown evidence row with its server's name and size,
 /// and the number of distinct server owners, for each of `users`.
 async fn describe(st: &AppState, users: &[i64]) -> Result<HashMap<i64, Value>, ApiError> {
@@ -98,20 +101,35 @@ async fn describe(st: &AppState, users: &[i64]) -> Result<HashMap<i64, Value>, A
     .bind(users)
     .fetch_all(&st.db)
     .await?;
+    // Reads go side by side, a few at a time: the page waits for the slowest, not for the sum.
+    let mut guilds: Vec<i64> = rows.iter().map(|r| r.1).collect();
+    guilds.sort_unstable();
+    guilds.dedup();
     let mut servers = HashMap::new();
-    for g in rows.iter().map(|r| r.1) {
-        if let std::collections::hash_map::Entry::Vacant(e) = servers.entry(g) {
-            let (name, members) = st
-                .discord
-                .guild_size(g)
-                .await?
-                .unwrap_or_else(|| (g.to_string(), 0));
-            e.insert((name, members));
+    for chunk in guilds.chunks(READS) {
+        let mut set = tokio::task::JoinSet::new();
+        for &g in chunk {
+            let st = st.clone();
+            set.spawn(async move { (g, st.discord.guild_size(g).await) });
+        }
+        for (g, size) in set.join_all().await {
+            servers.insert(g, size?.unwrap_or_else(|| (g.to_string(), 0)));
+        }
+    }
+    let mut who_is = HashMap::new();
+    for chunk in users.chunks(READS) {
+        let mut set = tokio::task::JoinSet::new();
+        for &u in chunk {
+            let st = st.clone();
+            set.spawn(async move { (u, st.discord.user(u).await) });
+        }
+        for (u, who) in set.join_all().await {
+            who_is.insert(u, who?.unwrap_or(Value::Null));
         }
     }
     let mut out = HashMap::new();
     for &u in users {
-        let who = st.discord.user(u).await?.unwrap_or(Value::Null);
+        let who = &who_is[&u];
         let evidence: Vec<Value> = rows
             .iter()
             .filter(|r| r.0 == u)

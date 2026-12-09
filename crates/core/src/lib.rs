@@ -8,6 +8,7 @@ pub mod forms;
 pub mod giveaway_plans;
 pub mod giveaways;
 pub mod invites;
+pub mod keyed;
 pub mod jobs;
 pub mod limits;
 pub mod log;
