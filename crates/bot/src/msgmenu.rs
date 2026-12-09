@@ -20,22 +20,40 @@ use crate::{app::App, infobtn::Out};
 
 pub const PREFIX: &str = "mb:";
 
-/// Last answer per (member, saved message, place), and recent answers per server, in ms.
-type Hits = (HashMap<(u64, i64, usize), i64>, HashMap<u64, Vec<i64>>);
+/// Last answer per (member, saved message, place), recent answers per server, and recent answers
+/// per (server, member), in ms.
+type Hits = (
+    HashMap<(u64, i64, usize), i64>,
+    HashMap<u64, Vec<i64>>,
+    HashMap<(u64, u64), Vec<i64>>,
+);
 static HITS: LazyLock<Mutex<Hits>> = LazyLock::new(Default::default);
 
-/// 1 answer per 3 seconds per member and menu or button, and `cap` a minute per server.
-/// `slot` tells the places of a message apart: a menu row, or a button after the 5 rows.
+/// The answers one member gets a minute in one server, over all buttons and menus, so one member
+/// cannot use up the server's `cap` alone.
+const MEMBER_MINUTE: usize = 20;
+
+/// 1 answer per 3 seconds per member and menu or button, `MEMBER_MINUTE` a minute per member, and
+/// `cap` a minute per server. `slot` tells the places of a message apart: a menu row, or a button
+/// after the 5 rows.
 fn allowed(guild: u64, user: u64, id: i64, slot: usize, now: i64, cap: usize) -> bool {
     let mut h = HITS.lock().unwrap_or_else(|e| e.into_inner());
-    let (per_member, per_server) = &mut *h;
-    if per_member.len() > 10_000 {
-        per_member.retain(|_, t| now - *t < 3_000);
+    let (per_place, per_server, per_member) = &mut *h;
+    if per_place.len() > 10_000 {
+        per_place.retain(|_, t| now - *t < 3_000);
     }
-    if per_member
+    if per_member.len() > 10_000 {
+        per_member.retain(|_, t| t.last().is_some_and(|t| now - t < 60_000));
+    }
+    if per_place
         .get(&(user, id, slot))
         .is_some_and(|t| now - t < 3_000)
     {
+        return false;
+    }
+    let m = per_member.entry((guild, user)).or_default();
+    m.retain(|t| now - t < 60_000);
+    if m.len() >= MEMBER_MINUTE {
         return false;
     }
     let s = per_server.entry(guild).or_default();
@@ -44,7 +62,8 @@ fn allowed(guild: u64, user: u64, id: i64, slot: usize, now: i64, cap: usize) ->
         return false;
     }
     s.push(now);
-    per_member.insert((user, id, slot), now);
+    m.push(now);
+    per_place.insert((user, id, slot), now);
     true
 }
 
@@ -279,6 +298,8 @@ fn embed_len(e: &Embed) -> usize {
 async fn vars(app: &App, i: &Interaction, text: &str) -> Result<Ctx> {
     let used = msgvars::used(text);
     let mut c = Ctx::now();
+    // A press has no trigger word: an answer saved before the save refused it shows nothing.
+    c.text.insert("msg_trigger", String::new());
     let Some(gid) = i.guild_id else {
         return Ok(c);
     };
@@ -733,6 +754,23 @@ mod tests {
             "other servers are not counted"
         );
         assert!(allowed(1, 99, 3, 0, 64_001, 30));
+    }
+
+    #[test]
+    fn one_member_cannot_use_the_server_budget() {
+        use super::{allowed, MEMBER_MINUTE};
+        for slot in 0..MEMBER_MINUTE {
+            assert!(allowed(7, 8, 9, slot, 10, 600), "place {slot}");
+        }
+        assert!(
+            !allowed(7, 8, 9, 99, 11, 600),
+            "the member's minute is used"
+        );
+        assert!(
+            allowed(7, 6, 9, 99, 11, 600),
+            "another member still gets an answer"
+        );
+        assert!(allowed(7, 8, 9, 99, 60_011, 600), "a minute later");
     }
 
     #[test]

@@ -341,7 +341,10 @@ async fn round(st: &AppState, etags: &mut Etags) -> anyhow::Result<()> {
          where kind = 'github'
            and ((state <> 'paused' and (asked = 'test' or (secret is null and asked is not null)))
              or (secret is null and state = 'on'
-                 and (last_check is null or last_check < now() - make_interval(secs => $1))))
+                 and (last_check is null or last_check < now() - make_interval(secs => $1))
+                 -- The Messages module is off: no timed checks, as RSS feeds.
+                 and coalesce((select c.config->'modules'->>'messages' from guild_config c
+                               where c.guild_id = feeds.guild_id order by c.version desc limit 1), 'true') <> 'false'))
          order by last_check nulls first limit 50",
     )
     .bind(secs)

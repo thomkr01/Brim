@@ -156,30 +156,13 @@ fn id_of(v: &Option<String>) -> Result<Option<i64>, ApiError> {
         .transpose()
 }
 
-/// A text channel or announcement channel of this server that is not one of Brim's own.
+/// A text channel or announcement channel of this server that Brim may post in (the one "may Brim
+/// post here" rule). Feeds, forms, giveaways and reaction roles post there, never in a thread.
 pub(crate) async fn check_channel(st: &AppState, guild: i64, channel: i64) -> Result<(), ApiError> {
     let ch = discord(st, Method::GET, &format!("/channels/{channel}"), None)
         .await?
         .unwrap_or_default();
-    // The bot is in many servers: never let an editor of this one post into another's channel.
-    if ch["guild_id"].as_str().and_then(|g| g.parse().ok()) != Some(guild) {
-        return Err(bad("that channel is not in this server"));
-    }
-    if !matches!(ch["type"].as_u64(), Some(0 | 5)) {
-        return Err(bad("pick a text or announcement channel"));
-    }
-    let (_, config) = crate::store::current(&st.db, guild).await?;
-    let parent: Vec<i64> = ch["parent_id"]
-        .as_str()
-        .and_then(|p| p.parse().ok())
-        .into_iter()
-        .collect();
-    if crate::embeds::bot_channel(&config, channel, &parent) {
-        return Err(bad(
-            "that is one of Brim's own channels (logs, appeals, tickets or verification): pick another",
-        ));
-    }
-    Ok(())
+    crate::embeds::may_post(st, guild, &ch, false, true).await
 }
 
 /// A role of this server to ping, not @everyone.
