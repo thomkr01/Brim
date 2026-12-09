@@ -542,15 +542,13 @@ pub async fn run(app: &App, msg: &MessageCreate, mut p: Parsed) -> Result<()> {
     if KNOWN.contains(&p.command.as_str()) {
         let cfg = app.cfg(gid.get()).await?;
         if cfg.misc.delete_invocation {
-            let owner = app.guild_info(gid).await?.owner;
-            if app.level(gid, owner, msg.author.id).await? != permits::Level::None {
+            if app.cached_level(gid, msg.author.id, None).await? != permits::Level::None {
                 let r = app.http.delete_message(msg.channel_id, msg.id).await;
                 crate::http_err::best_effort(r, "delete command message");
             }
         }
         if p.too_long {
-            let owner = app.guild_info(gid).await?.owner;
-            if app.level(gid, owner, msg.author.id).await? == permits::Level::None {
+            if app.cached_level(gid, msg.author.id, None).await? == permits::Level::None {
                 return Ok(());
             }
             return wrong_use(app, msg, gid, brim_core::duration::TOO_LONG).await;
@@ -569,8 +567,7 @@ pub async fn run(app: &App, msg: &MessageCreate, mut p: Parsed) -> Result<()> {
             return say_said(app, msg, &said).await;
         }
         "lock" | "unlock" => {
-            let owner = app.guild_info(gid).await?.owner;
-            let actor = app.level(gid, owner, msg.author.id).await?;
+            let actor = app.cached_level(gid, msg.author.id, None).await?;
             if p.kind.as_deref() == Some("update") {
                 let text = p.input.clone().unwrap_or_else(|| p.names.join(", "));
                 let said =
@@ -667,7 +664,7 @@ pub async fn run(app: &App, msg: &MessageCreate, mut p: Parsed) -> Result<()> {
     let cfg = app.cfg(gid.get()).await?;
     // Before any name lookup, so a member without the permit cannot make the bot search for and
     // answer hundreds of names.
-    let level = app.level(gid, owner, msg.author.id).await?;
+    let level = app.cached_level(gid, msg.author.id, None).await?;
     if !level.has(kind.name()) {
         if cfg.misc.ignore_no_permit && level == permits::Level::None {
             return Ok(());
@@ -1161,8 +1158,7 @@ async fn backup_prefix(
     gid: Id<GuildMarker>,
     p: &Parsed,
 ) -> Result<()> {
-    let owner = app.guild_info(gid).await?.owner;
-    let actor = app.level(gid, owner, msg.author.id).await?;
+    let actor = app.cached_level(gid, msg.author.id, None).await?;
     if actor == permits::Level::None {
         return Ok(());
     }
