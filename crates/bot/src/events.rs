@@ -795,6 +795,26 @@ async fn forget_log_channel(app: &App, gid: Id<GuildMarker>, c: &Channel) -> Res
     send_log(app, gid.get(), LogKind::Server, embed).await
 }
 
+/// A deleted message may be a giveaway card or a reaction role post. One read tells whether any
+/// is, so a server with neither pays one statement per delete, not two.
+async fn posts_deleted(app: &App, gid: Id<GuildMarker>, ids: &[i64]) -> Result<()> {
+    let (giveaway, reaction): (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM giveaways WHERE guild_id = $1 AND message_id = ANY($2) AND status = 'running'),
+                EXISTS (SELECT 1 FROM reaction_posts WHERE guild_id = $1 AND message_id = ANY($2))",
+    )
+    .bind(gid.get() as i64)
+    .bind(ids)
+    .fetch_one(&app.pool)
+    .await?;
+    if giveaway {
+        crate::giveaways::on_message_delete(app, gid, ids).await?;
+    }
+    if reaction {
+        crate::reaction_roles::on_message_delete(app, gid, ids).await?;
+    }
+    Ok(())
+}
+
 /// Sends held delete logs once their wait is over. `handle` only flushes when an event arrives,
 /// so a quiet guild would otherwise never log its deletes.
 pub async fn flush_logs(app: Arc<App>) {
@@ -1125,15 +1145,13 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
         }
         Event::MessageDelete(m) => {
             if let Some(g) = m.guild_id {
-                crate::giveaways::on_message_delete(app, g, &[m.id.get() as i64]).await?;
-                crate::reaction_roles::on_message_delete(app, g, &[m.id.get() as i64]).await?;
+                posts_deleted(app, g, &[m.id.get() as i64]).await?;
             }
         }
         Event::MessageDeleteBulk(m) => {
             if let Some(g) = m.guild_id {
                 let ids: Vec<i64> = m.ids.iter().map(|i| i.get() as i64).collect();
-                crate::giveaways::on_message_delete(app, g, &ids).await?;
-                crate::reaction_roles::on_message_delete(app, g, &ids).await?;
+                posts_deleted(app, g, &ids).await?;
             }
         }
         Event::ChannelDelete(c) => {
