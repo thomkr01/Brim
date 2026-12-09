@@ -50,30 +50,22 @@ const HISTORY_PAGES: usize = 100;
 
 const STAFF: Permissions = Permissions::from_bits_truncate(brim_core::push::access::TICKET_ACCESS);
 
-/// Hidden from @everyone (its role id is the guild id); the bot and staff get in. The member never
-/// sees the channel, everything reaches them by DM.
+/// The Tickets category ([`brim_core::push::access::ticket_category`]). The member never sees
+/// the channel, everything reaches them by DM.
 fn overwrites(gid: Id<GuildMarker>, bot: u64, staff: &[u64]) -> Vec<PermissionOverwrite> {
-    let allow = |id: u64, kind| PermissionOverwrite {
-        allow: STAFF,
-        deny: Permissions::empty(),
-        id: Id::new(id),
-        kind,
-    };
-    let mut v = vec![
-        PermissionOverwrite {
-            allow: Permissions::empty(),
-            deny: Permissions::VIEW_CHANNEL,
-            id: gid.cast(),
-            kind: PermissionOverwriteType::Role,
-        },
-        allow(bot, PermissionOverwriteType::Member),
-    ];
-    v.extend(
-        staff
-            .iter()
-            .map(|r| allow(*r, PermissionOverwriteType::Role)),
-    );
-    v
+    brim_core::push::access::ticket_category(gid.get(), bot, staff)
+        .into_iter()
+        .map(|o| PermissionOverwrite {
+            allow: Permissions::from_bits_retain(o.allow),
+            deny: Permissions::from_bits_retain(o.deny),
+            id: Id::new(o.target),
+            kind: if o.is_role {
+                PermissionOverwriteType::Role
+            } else {
+                PermissionOverwriteType::Member
+            },
+        })
+        .collect()
 }
 
 /// Roles of permits with Manage Tickets: the only ticket staff (owner decision 11-15, no access roles).
@@ -329,6 +321,14 @@ pub async fn ensure_category(app: &App, gid: Id<GuildMarker>) -> Result<Option<I
     static ONE: std::sync::LazyLock<Locks> = std::sync::LazyLock::new(Default::default);
     let m = ONE.lock().unwrap().entry(gid.get()).or_default().clone();
     let _one = m.lock().await;
+    // The same lock the dashboard's Tickets setup holds until it saved: one maker at a time, so
+    // the bot and the dashboard never make two categories. The config is read after it.
+    let mut held = app.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("tickets_setup:{gid}"))
+        .execute(&mut *held)
+        .await?;
+    app.forget_cfg(gid.get());
     let cfg = app.cfg(gid.get()).await?;
     let t = &cfg.tickets;
     if !t.enabled {
@@ -357,6 +357,7 @@ pub async fn ensure_category(app: &App, gid: Id<GuildMarker>) -> Result<Option<I
     })
     .await?
     .map_err(anyhow::Error::msg)?;
+    held.commit().await?;
     Ok(Some(category))
 }
 

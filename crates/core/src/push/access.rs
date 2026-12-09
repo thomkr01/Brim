@@ -11,6 +11,28 @@ pub const HISTORY: u64 = 1 << 16;
 /// What staff and the ticket's member get in a ticket channel: View Channel, Send Messages,
 /// Read Message History, Attach Files, Embed Links and Add Reactions.
 pub const TICKET_ACCESS: u64 = VIEW | SEND | HISTORY | (1 << 15) | (1 << 14) | (1 << 6);
+/// The Tickets category, one rule for the bot and the dashboard: hidden from @everyone (its role
+/// id is the server id); Brim and the roles of the ticket staff get [`TICKET_ACCESS`].
+pub fn ticket_category(guild: u64, bot: u64, staff: &[u64]) -> Vec<OverwriteImg> {
+    let allow = |target, is_role| OverwriteImg {
+        target,
+        is_role,
+        allow: TICKET_ACCESS,
+        deny: 0,
+    };
+    let mut v = vec![
+        OverwriteImg {
+            target: guild,
+            is_role: true,
+            allow: 0,
+            deny: VIEW,
+        },
+        allow(bot, false),
+    ];
+    v.extend(staff.iter().map(|r| allow(*r, true)));
+    v
+}
+
 /// What a temporary voice channel gives its owner and each invited member: View Channel and
 /// Connect.
 pub const TEMP_VOICE_IN: u64 = VIEW | (1 << 20);
