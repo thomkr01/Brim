@@ -1035,6 +1035,11 @@ async fn a_member_withdraws_a_waiting_application() {
         panic!("sent")
     };
     assert!(waits(&pool, gid, id, user).await.unwrap());
+    // The member reads back their own answers, never another member's or another server's.
+    let mine = waiting(&pool, gid, id, user).await.unwrap().unwrap();
+    assert_eq!(mine.get("q1"), staff_answers().get("q1"));
+    assert!(waiting(&pool, gid, id, user + 1).await.unwrap().is_none());
+    assert!(waiting(&pool, gid + 1, id, user).await.unwrap().is_none());
     assert!(
         !withdraw(&pool, gid + 1, id, user).await.unwrap(),
         "another server"

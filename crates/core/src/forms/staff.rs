@@ -248,16 +248,30 @@ pub async fn withdraw(pool: &PgPool, guild: i64, form: i64, user: i64) -> Result
 
 /// Whether the member has an application of `form` that waits for a decision.
 pub async fn waits(pool: &PgPool, guild: i64, form: i64, user: i64) -> Result<bool> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM form_responses r JOIN forms f ON f.id = r.form_id
-         WHERE r.form_id = $1 AND r.guild_id = $3 AND r.user_id = $2 AND r.status = 'open'
-           AND f.kind = 'application')",
-    )
-    .bind(form)
-    .bind(user)
-    .bind(guild)
-    .fetch_one(pool)
-    .await?)
+    Ok(waiting(pool, guild, form, user).await?.is_some())
+}
+
+/// The answers of the member's application of `form` that waits for a decision. Only the
+/// member's own row: the caller passes the logged-in user.
+pub async fn waiting(
+    pool: &PgPool,
+    guild: i64,
+    form: i64,
+    user: i64,
+) -> Result<Option<serde_json::Map<String, serde_json::Value>>> {
+    let row: Option<sqlx::types::Json<serde_json::Map<String, serde_json::Value>>> =
+        sqlx::query_scalar(
+            "SELECT r.answers FROM form_responses r JOIN forms f ON f.id = r.form_id
+             WHERE r.form_id = $1 AND r.guild_id = $3 AND r.user_id = $2 AND r.status = 'open'
+               AND f.kind = 'application'
+             ORDER BY r.id DESC LIMIT 1",
+        )
+        .bind(form)
+        .bind(user)
+        .bind(guild)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map(|j| j.0))
 }
 
 /// What a template keeps: the form without its name and times.

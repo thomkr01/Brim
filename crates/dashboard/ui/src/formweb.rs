@@ -71,9 +71,13 @@ pub fn FormPage(guild: String, form: String) -> impl IntoView {
     };
     let waits = move || info.with(|i| i["waits"] == true);
     let withdraw_card = move || {
-        waits().then(|| view! { <div class="card row">
-            <span class="chip">"Waiting for staff"</span>
-            <span class="sp"></span><button class="ghost" on:click=withdraw>"Withdraw"</button>
+        // The answers staff read now: the server sends only the logged-in person's own.
+        let lines = info.with(|i| i["sent"].as_array().cloned().unwrap_or_default());
+        waits().then(|| view! { <div class="card">
+            <div class="row"><span class="chip">"Waiting for staff"</span>
+                <span class="sp"></span><button class="ghost" on:click=withdraw>"Withdraw"</button></div>
+            {(!lines.is_empty()).then(|| view! { <h3>"Your answers"</h3> })}
+            {lines.into_iter().map(|l| view! { <p class="muted small">{s(&l[0])}</p><p class="keepws">{s(&l[1])}</p> }).collect_view()}
         </div> })
     };
     view! {

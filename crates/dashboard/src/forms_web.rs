@@ -251,6 +251,84 @@ async fn picks(
     }))
 }
 
+/// The answers of a waiting application as (question, answer) lines, with the names of the
+/// members, roles and channels it picked. Questions the form no longer has are left out.
+async fn sent_answers(
+    st: &AppState,
+    guild: i64,
+    body: &Body,
+    answers: &Map<String, Value>,
+) -> Result<Vec<[String; 2]>, ApiError> {
+    let picked = |k: QKind| {
+        body.questions
+            .iter()
+            .any(|q| q.kind == k && answers.get(&q.id).is_some_and(|a| !a.is_null()))
+    };
+    let img = if picked(QKind::Role) || picked(QKind::Channel) {
+        let roles = st
+            .discord
+            .memo_get(format!("/guilds/{guild}/roles"))
+            .await?
+            .unwrap_or_default();
+        let channels = st
+            .discord
+            .memo_get(format!("/guilds/{guild}/channels"))
+            .await?
+            .unwrap_or_default();
+        Some(brim_core::push::live::live_image(guild, &roles, &channels))
+    } else {
+        None
+    };
+    let mut out = vec![];
+    for q in body.questions.iter().filter(|q| q.kind != QKind::Text) {
+        let Some(a) = answers.get(&q.id).filter(|a| !a.is_null()) else {
+            continue;
+        };
+        let ids: Vec<&str> = a
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let mut names = vec![];
+        for id in &ids {
+            let n: u64 = id.parse().unwrap_or(0);
+            let name = match (q.kind, &img) {
+                (QKind::Role, Some(i)) => i
+                    .roles
+                    .iter()
+                    .find(|r| r.id == n)
+                    .map(|r| format!("@{}", r.name)),
+                (QKind::Channel, Some(i)) => i
+                    .channels
+                    .iter()
+                    .find(|c| c.id == n)
+                    .map(|c| format!("#{}", c.name)),
+                (QKind::Member, _) => {
+                    st.discord
+                        .memo_get(format!("/users/{n}"))
+                        .await?
+                        .and_then(|u| {
+                            u["global_name"]
+                                .as_str()
+                                .or(u["username"].as_str())
+                                .map(|s| format!("@{s}"))
+                        })
+                }
+                _ => Some(id.to_string()),
+            };
+            names.push(name.unwrap_or_else(|| id.to_string()));
+        }
+        let text = if ids.is_empty() {
+            a.as_str().unwrap_or_default().to_string()
+        } else {
+            names.join(", ")
+        };
+        out.push([q.title.clone(), text]);
+    }
+    Ok(out)
+}
+
 /// The page: the form's questions when the person may answer now, else why not; and their
 /// answer that waits, with Withdraw.
 async fn page(State(st): State<AppState>, s: Sess, Path((guild, form)): Path<(i64, i64)>) -> Res {
@@ -261,8 +339,14 @@ async fn page(State(st): State<AppState>, s: Sess, Path((guild, form)): Path<(i6
         return Ok(Json(json!({"state": "outside"})));
     }
     let facts = facts(&st, guild, s.user_id, &who).await?;
+    // Only the logged-in person's own application, by their Discord user id.
+    let waiting = store::waiting(&st.db, guild, form, s.user_id).await?;
+    let sent = match &waiting {
+        Some(a) => sent_answers(&st, guild, &f.body, a).await?,
+        None => vec![],
+    };
     let head = json!({"name": f.name, "description": f.description, "kind": f.kind, "server": server(&st, guild).await,
-        "waits": store::waits(&st.db, guild, form, s.user_id).await?});
+        "waits": waiting.is_some(), "sent": sent});
     let mut out = match store::can_start(&st.db, (guild, form), &facts, Via::Web).await? {
         Err(e) => json!({"state": "refused", "text": e.text()}),
         Ok(body) => {
