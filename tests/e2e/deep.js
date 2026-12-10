@@ -736,6 +736,8 @@ async function proofs(browser) {
 async function fixall(browser) {
   for (const code of ['ta', 'x']) {
     execSync(`psql "${db}" -q -f tests/e2e/levels.sql`);
+    // The matrix queues panic start and end jobs; with no bot they wait, and Brim counts as protecting.
+    sql(`delete from scheduled_jobs where guild_id = ${G} and kind in ('panic_start', 'panic_end')`);
     // Fix all shows only once the wizard has run.
     sql(`insert into guild_setup_done (guild_id, done_by) values (${G}, ${USERS.x[0]}) on conflict do nothing`);
     const { ctx, page } = await login(browser, code);

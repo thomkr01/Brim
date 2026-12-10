@@ -112,7 +112,8 @@ pub fn lowest(section_name: &str) -> Bar {
 
 /// The bar of changing `section` from `before` to `after`.
 pub fn change(section_name: &str, before: &Value, after: &Value) -> Bar {
-    if before == after {
+    // A section never saved is null: writing it as an empty one changes nothing.
+    if before == after || (before.is_null() && after.as_object().is_some_and(|o| o.is_empty())) {
         return section(section_name);
     }
     // Auto Setup sets the quarantine role and the main roles at Trusted Admin level (owner rule: "if
@@ -360,6 +361,8 @@ mod tests {
             change("antinuke", &Value::Null, &json!({"quarantine_role": "2"})),
             Bar::ADMIN_2FA
         );
+        // An empty write over a section nobody saved changes nothing: the section's own bar.
+        assert_eq!(change("antinuke", &Value::Null, &json!({})), Bar::OWNER_2FA);
         let c = json!({"enabled": false, "quarantine_role": "2"});
         assert_eq!(change("antinuke", &a, &c), Bar::OWNER_2FA);
         // The main roles are a lockdown setting: a protection change.
