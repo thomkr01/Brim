@@ -134,3 +134,6 @@ Reaction roles refused a role with a dangerous channel overwrite, a quarantine, 
 
 **A module switch could stop a part with a higher bar than its own.**
 Sticky roles moved from Misc (Owner with 2FA) into the Community module, whose switch has the Admin with 2FA bar. An admin could then stop or start sticky roles through the switch. *Avoid:* the bar of a module switch change uses `bars::change_in`, which adds the bar of each part the switch moves (sticky roles while they are on). The section save, the module that a part turns on, `bars::config` (import, rollback, the bot's panel) all use it. A move into a module never lowers a bar.
+
+## A section never saved is null, not empty (bars)
+`bars::only_keys_changed` compared a null `before` section with an `after` that had only the changed key, so a Trusted Admin's first quarantine role (a Fix on a server with no saved anti-nuke section) was asked for owner level and Fix all was refused. Null now counts as an empty section. Found by the e2e step "Fix all" in `tests/e2e/deep.js`, which presses Fix all as a Trusted Admin and as an owner.

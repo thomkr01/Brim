@@ -390,6 +390,7 @@ pub fn CasePage(guild: String, no: String) -> impl IntoView {
                 <div class="card">
                     <div class="row"><h2>{format!("#{case_no} {kind}")}</h2><span class="chip" class:ok=active>{if active { "open" } else { "closed" }}</span><span class="sp"></span>
                         <button on:click=move |_| { reason.set(start.clone()); open.set(active); editing.set(true) }>"Edit"</button>
+                        {(rank >= 3 && !matches!(kind.as_str(), "purge" | "slowmode")).then(|| view! { <button class="ghost" disabled=move || busy.get() on:click=move |_| { ask(Ask::new("Reset this member's strikes?").text("The strike count of this member goes back to none. Their cases stay.").yes("Reset"), move |_| post("/strikes/clear".into(), json!({}), |_, _| ())) }>"Reset strikes"</button> })}
                         {(rank >= 3).then(|| view! { <button class="ghost" disabled=move || busy.get() on:click=move |_| { ask(Ask::new("Delete this case for good?").text("Its proofs and its history go with it.").yes("Delete").danger(), move |_| { let (url, to) = (format!("{}/delete", base.get_value()), back.get_value()); run_act(guard(busy, async move { api("POST", &url, Some(json!({}))).await }), msg, need, move |_| { let _ = window().location().set_hash(&to); }) }) }>"Delete"</button> })}
                     </div>
                     <dl class="facts">

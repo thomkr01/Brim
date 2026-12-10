@@ -8,7 +8,7 @@ const base = process.env.DASHBOARD_URL || 'http://127.0.0.1:8080';
 const mock = process.env.DISCORD_API_BASE || 'http://127.0.0.1:9100';
 const out = process.env.E2E_OUT || '/tmp/e2e-deep';
 const db = process.env.DATABASE_URL;
-const only = (process.env.DEEP_ONLY || 'matrix,proofs,pages,owner,extras,contrast,overflow').split(',');
+const only = (process.env.DEEP_ONLY || 'matrix,proofs,fixall,pages,owner,extras,contrast,overflow').split(',');
 fs.mkdirSync(out, { recursive: true });
 const G = '100000000000000001', G2 = '100000000000000002';
 const sql = (q) => execSync(`psql "${db}" -qAtc "${q.replace(/"/g, '\\"')}"`).toString().trim();
@@ -732,9 +732,35 @@ async function proofs(browser) {
   sql(`delete from cases where guild_id = ${G} and case_no >= 900001`);
 }
 
+// One Fix all press per level on the Overview: it says what it did, and no fix is refused.
+async function fixall(browser) {
+  for (const code of ['ta', 'x']) {
+    execSync(`psql "${db}" -q -f tests/e2e/levels.sql`);
+    // Fix all shows only once the wizard has run.
+    sql(`insert into guild_setup_done (guild_id, done_by) values (${G}, ${USERS.x[0]}) on conflict do nothing`);
+    const { ctx, page } = await login(browser, code);
+    stepUp(USERS[code][0], true);
+    await page.goto(`${base}/#/${G}/overview`);
+    const all = page.locator('.fixall button.go');
+    if (!(await all.first().waitFor({ timeout: 20000 }).then(() => true, () => false))) {
+      note('fixall', `${code}: Overview offers no Fix all (nothing to fix)`);
+      await ctx.close();
+      continue;
+    }
+    await all.first().click();
+    await page.locator('.card.ask button:text-is("Fix all")').click({ timeout: 5000 }).catch(() => fail('fixall', `${code}: no confirm for Fix all`));
+    const said = await page.waitForSelector('text=/Done\\. \\d+ issues? ha(s|ve) been fixed/', { timeout: 60000 }).then((e) => e.textContent()).catch(() => '');
+    const body = await page.evaluate(() => document.body.innerText);
+    if (!said) fail('fixall', `${code}: Fix all gave no "Done" message`);
+    if (/These failed/.test(body)) fail('fixall', `${code}: ${body.match(/These failed[^\n]*/)[0]} [${page.writes.filter((w) => w.s >= 400).map((w) => `${w.s} ${w.url} ${w.body}`).join(' | ')}]`);
+    // The mock keeps no Discord state, so rows that need a change in Discord stay listed: only a refusal fails here.
+    await ctx.close();
+  }
+}
+
 (async () => {
   const browser = await chromium.launch();
-  for (const [n, f] of Object.entries({ matrix, proofs, pages, owner, extras, contrast, overflow })) {
+  for (const [n, f] of Object.entries({ matrix, proofs, fixall, pages, owner, extras, contrast, overflow })) {
     if (!only.includes(n)) continue;
     console.log(`== ${n}`);
     try { await f(browser); } catch (e) { fail(n, `crashed: ${e.stack.split('\n').slice(0, 3).join(' ')}`); }

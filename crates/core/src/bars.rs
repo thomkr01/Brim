@@ -214,7 +214,12 @@ fn only_changed(before: &Value, after: &Value, key: &str) -> bool {
 /// Whether the values that differ are all under `keys`.
 fn only_keys_changed(before: &Value, after: &Value, keys: &[&str]) -> bool {
     let strip = |v: &Value| {
-        let mut v = v.clone();
+        // A section never saved is null: it counts as an empty one, as a Fix of a new server sees it.
+        let mut v = if v.is_null() {
+            Value::Object(Default::default())
+        } else {
+            v.clone()
+        };
         if let Some(o) = v.as_object_mut() {
             for k in keys {
                 o.remove(*k);
@@ -350,6 +355,11 @@ mod tests {
         let a = json!({"enabled": true, "quarantine_role": "1"});
         let b = json!({"enabled": true, "quarantine_role": "2"});
         assert_eq!(change("antinuke", &a, &b), Bar::ADMIN_2FA);
+        // A section nobody saved yet is null: the first quarantine role asks the same.
+        assert_eq!(
+            change("antinuke", &Value::Null, &json!({"quarantine_role": "2"})),
+            Bar::ADMIN_2FA
+        );
         let c = json!({"enabled": false, "quarantine_role": "2"});
         assert_eq!(change("antinuke", &a, &c), Bar::OWNER_2FA);
         // The main roles are a lockdown setting: a protection change.

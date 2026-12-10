@@ -46,6 +46,10 @@ pub fn routes() -> Router<AppState> {
             post(proof_remove),
         )
         .route(&format!("{g}/cases/{{no}}/delete"), post(case_delete))
+        .route(
+            &format!("{g}/cases/{{no}}/strikes/clear"),
+            post(case_strikes_clear),
+        )
         .route(&format!("{g}/mod_stats"), get(mod_stats))
         .route(&format!("{g}/mod_stats/{{user}}"), get(mod_actions))
         .route(&format!("{g}/raid_log"), get(raid_log))
@@ -641,6 +645,37 @@ async fn case_delete(
     if let Err(e) = jobs::enqueue(&st.db, guild, "case_delete_log", json!(log), at).await {
         tracing::warn!(?e, guild, "queueing the case delete log failed");
     }
+    ok()
+}
+
+/// Sets the automod strikes of the case's member back to none: the same step as the `clearstrikes`
+/// command, with the same guards as a case delete. The action row names the case it came from.
+async fn case_strikes_clear(
+    State(st): State<AppState>,
+    s: Sess,
+    Path((guild, no)): Path<(i64, i32)>,
+) -> Res {
+    let level = api::require(&st, &s, guild, crate::access::Level::Admin, true).await?;
+    unlocked(&st, &s, guild).await?;
+    let about: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select {} from cases where guild_id = $1 and case_no = $2",
+        cases::TARGET
+    )))
+    .bind(guild)
+    .bind(no)
+    .fetch_optional(&st.db)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    let user = about.ok_or(ApiError::Forbidden("this case has no member"))?;
+    subject_guard(&st, &s, level, guild, Some(user)).await?;
+    let mut tx = st.db.begin().await?;
+    sqlx::query("delete from automod_strikes where guild_id = $1 and user_id = $2")
+        .bind(guild)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    staff_action(&mut tx, guild, &s, "strikes_clear", user, no, None).await?;
+    tx.commit().await?;
     ok()
 }
 
@@ -1408,6 +1443,41 @@ mod tests {
                 json!({"case_no": 1, "kind": "warn", "user": 5, "moderator": 6, "by": s.user_id, "reason": "spam"})
             ]
         );
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
+    }
+
+    /// The strike reset takes the member's strikes away and records who did it, on the case it came from.
+    #[tokio::test]
+    async fn a_case_page_resets_the_strikes_of_its_member() {
+        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(9_895_800_000).await else {
+            return;
+        };
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
+        for sql in [
+            "insert into cases (guild_id, case_no, kind, user_id, mod_id) values ($1, 1, 'warn', 5, 6)",
+            "insert into automod_strikes (guild_id, user_id, strikes, last_strike_ms, last_cap_duration_ms, cap_end_ms) values ($1, 5, 3, 0, 0, 0), ($1, 8, 2, 0, 0, 0)",
+        ] {
+            sqlx::query(sql).bind(g).execute(&st.db).await.unwrap();
+        }
+        let r = case_strikes_clear(State(st.clone()), s.clone(), Path((g, 1))).await;
+        assert!(r.is_ok(), "{r:?}");
+        let left: Vec<i64> =
+            sqlx::query_scalar("select user_id from automod_strikes where guild_id = $1")
+                .bind(g)
+                .fetch_all(&st.db)
+                .await
+                .unwrap();
+        assert_eq!(left, [8]);
+        let done: i64 = sqlx::query_scalar(
+            "select count(*) from mod_actions where guild_id = $1 and kind = 'strikes_clear' and target_id = 5 and case_no = 1",
+        )
+        .bind(g)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        assert_eq!(done, 1);
+        let r = case_strikes_clear(State(st.clone()), s, Path((g, 2))).await;
+        assert!(matches!(r, Err(ApiError::NotFound)), "{r:?}");
         brim_core::db::purge_guild(&st.db, g).await.unwrap();
     }
 
