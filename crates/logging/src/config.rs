@@ -260,6 +260,10 @@ pub struct CustomLog {
 pub struct LogConfig {
     /// Receives every log type without its own route (`#brim-logs`).
     pub fallback: Option<Id<ChannelMarker>>,
+    /// Receives the dashboard's config change logs (`#config-logs`); empty uses `fallback`. The
+    /// dashboard posts there, so it is a log channel like the others.
+    #[serde(deserialize_with = "crate::lenient::opt")]
+    pub config_changes: Option<Id<ChannelMarker>>,
     #[serde(deserialize_with = "crate::lenient::map")]
     pub routes: HashMap<LogKind, Id<ChannelMarker>>,
     /// One channel per Discord event type.
@@ -338,6 +342,7 @@ impl LogConfig {
     pub fn channels(&self) -> std::collections::BTreeSet<Id<ChannelMarker>> {
         self.fallback
             .into_iter()
+            .chain(self.config_changes)
             .chain(self.routes.values().copied())
             .chain(self.events.values().copied())
             .chain(self.custom.iter().map(|c| c.channel))
@@ -355,7 +360,13 @@ impl LogConfig {
         if was_fallback {
             self.fallback = None;
         }
-        was_fallback || before != (self.routes.len(), self.events.len(), self.custom.len())
+        let was_changes = self.config_changes == Some(channel);
+        if was_changes {
+            self.config_changes = None;
+        }
+        was_fallback
+            || was_changes
+            || before != (self.routes.len(), self.events.len(), self.custom.len())
     }
 }
 
@@ -483,6 +494,26 @@ mod tests {
         assert!(!cfg.forget(Id::new(77)));
         assert!(cfg.forget(kept));
         assert_eq!(cfg.fallback, None);
+    }
+
+    #[test]
+    fn the_config_changes_channel_is_a_log_channel() {
+        let c: LogConfig = serde_json::from_value(serde_json::json!({
+            "fallback": "1", "config_changes": "8"
+        }))
+        .unwrap();
+        assert!(c.channels().contains(&Id::new(8)));
+        let mut gone = c.clone();
+        assert!(gone.forget(Id::new(8)));
+        assert_eq!(gone.config_changes, None);
+        // An empty field reads as none and keeps the other logs.
+        let empty: LogConfig =
+            serde_json::from_value(serde_json::json!({"fallback": "1", "config_changes": ""}))
+                .unwrap();
+        assert_eq!(
+            (empty.fallback, empty.config_changes),
+            (Some(Id::new(1)), None)
+        );
     }
 
     #[test]

@@ -788,7 +788,7 @@ async fn forget_log_channel(app: &App, gid: Id<GuildMarker>, c: &Channel) -> Res
         let mut log: LogConfig =
             serde_json::from_value(doc["logging"].clone()).map_err(|e| e.to_string())?;
         log.forget(c.id);
-        // Merged in, so keys LogConfig does not model (the dashboard's config_changes) survive.
+        // Merged in, so keys LogConfig does not model survive.
         let new = serde_json::to_value(log).map_err(|e| e.to_string())?;
         if let (Some(old), serde_json::Value::Object(new)) = (doc["logging"].as_object_mut(), new) {
             old.extend(new);

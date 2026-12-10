@@ -1704,13 +1704,14 @@ pub async fn restore_keep(
 }
 
 /// The config fields `restore_keep` keeps: an id, a list of ids, or a map's values.
-const KEEP_FIELDS: [&str; 15] = [
+const KEEP_FIELDS: [&str; 16] = [
     "/antinuke/quarantine_role",
     "/appeals/channel",
     "/catch/channel",
     "/catch/category",
     "/antinuke/ticket_categories",
     "/logging/fallback",
+    "/logging/config_changes",
     "/logging/routes",
     "/logging/events",
     "/logging/custom",
@@ -1963,7 +1964,7 @@ mod tests {
         let keep = config_ids(&json!({
             "antinuke": {"quarantine_role": "11", "ticket_categories": ["12"]},
             "logging": {"fallback": "13", "routes": {"mod_command": "14"}, "events": {"message_delete": "15"},
-                        "custom": [{"channel": "16", "events": []}]},
+                        "custom": [{"channel": "16", "events": []}], "config_changes": "30"},
             "tickets": {"category": "17", "log_channel": "18",
                         "panels": [{"id": "help", "category": "22", "ping_roles": ["23"]}]},
             "verification": {"channel": "19", "roles": ["20"]},
@@ -1976,7 +1977,7 @@ mod tests {
         }));
         assert_eq!(
             keep,
-            (11..=20).chain([22, 24, 25, 26, 27, 28, 29]).collect()
+            (11..=20).chain([22, 24, 25, 26, 27, 28, 29, 30]).collect()
         );
     }
     use serde_json::{json, Value};

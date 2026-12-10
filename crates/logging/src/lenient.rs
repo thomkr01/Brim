@@ -61,6 +61,15 @@ where
         .collect())
 }
 
+/// An optional value that reads as `None` when it cannot be read (an empty text for a channel).
+pub fn opt<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    Ok(Option::<Value>::deserialize(d)?.and_then(|v| serde_json::from_value(v).ok()))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{LogConfig, LogKind};

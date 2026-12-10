@@ -989,7 +989,7 @@ pub async fn fallback_alert(
     // Also in the log, so it is seen with the owner's DMs closed (S-h3 6). Read from the raw
     // config: the logging section may be one that failed.
     let ch: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT coalesce(config->'logging'->>'config_changes', config->'logging'->>'fallback')
+        "SELECT coalesce(nullif(config->'logging'->>'config_changes', ''), config->'logging'->>'fallback')
          FROM guild_config WHERE guild_id = $1 ORDER BY version DESC LIMIT 1",
     )
     .bind(gid.get() as i64)

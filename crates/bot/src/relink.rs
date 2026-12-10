@@ -221,6 +221,15 @@ fn relink_logs(doc: &mut Value, before: &Value, map: &HashMap<u64, u64>) -> usiz
         now.fallback = Some(f);
         n += 1;
     }
+    if let Some(f) = old
+        .config_changes
+        .as_ref()
+        .and_then(new)
+        .filter(|_| now.config_changes.is_none())
+    {
+        now.config_changes = Some(f);
+        n += 1;
+    }
     for (k, c) in &old.routes {
         if let Some(c) = new(c).filter(|_| !now.routes.contains_key(k)) {
             now.routes.insert(*k, c);
@@ -244,7 +253,7 @@ fn relink_logs(doc: &mut Value, before: &Value, map: &HashMap<u64, u64>) -> usiz
         }
     }
     if n > 0 {
-        // Merged in, so keys LogConfig does not model (the dashboard's config_changes) survive.
+        // Merged in, so keys LogConfig does not model survive.
         if let (Some(o), Ok(Value::Object(new))) = (
             doc["logging"].as_object_mut(),
             serde_json::to_value(now.clone()),
@@ -328,13 +337,18 @@ mod tests {
         assert_eq!(
             doc["logging"]["config_changes"],
             json!("8"),
-            "unmodelled keys survive"
+            "a set config changes channel stays"
         );
         assert_eq!(
             relink_logs(&mut doc, &before, &map),
             0,
             "a taken slot stays"
         );
+        // A forgotten config changes channel comes back like a route.
+        let mut doc = json!({"logging": {"fallback": "9"}});
+        let before = json!({"config_changes": old_ch.to_string()});
+        assert_eq!(relink_logs(&mut doc, &before, &map), 1);
+        assert_eq!(doc["logging"]["config_changes"], json!(new_ch.to_string()));
     }
 
     #[tokio::test]
