@@ -80,10 +80,24 @@ pub(crate) fn clean(v: &Value, own: &str) -> Result<Value, String> {
     Ok(json!({"name": name, "avatar": avatar}))
 }
 
+/// A name as people read it: no invisible characters, one space between words, lower case.
+fn plain(name: &str) -> String {
+    let seen: String = name
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}')
+        })
+        .collect();
+    seen.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
 /// Refuses a "Send as" name that is a staff member's name (user name, display name or server
 /// nickname), so a webhook post cannot pass as staff. Staff = [`brim_core::permits::staff_users`].
 pub(crate) async fn not_staff_name(st: &AppState, guild: i64, name: &str) -> Result<(), ApiError> {
-    let want = name.trim().to_lowercase();
+    let want = plain(name);
     let owner: Option<i64> =
         sqlx::query_scalar("select owner_id from guild_owners where guild_id = $1")
             .bind(guild)
@@ -106,7 +120,7 @@ pub(crate) async fn not_staff_name(st: &AppState, guild: i64, name: &str) -> Res
         if names
             .iter()
             .filter_map(|n| n.as_str())
-            .any(|n| n.trim().to_lowercase() == want)
+            .any(|n| plain(n) == want)
         {
             return Err(ApiError::BadRequest(
                 "that name belongs to a staff member: pick another webhook name".into(),

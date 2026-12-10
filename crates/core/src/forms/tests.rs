@@ -1019,13 +1019,13 @@ async fn a_member_withdraws_a_waiting_application() {
     else {
         panic!("sent")
     };
-    assert!(waits(&pool, id, user).await.unwrap());
+    assert!(waits(&pool, gid, id, user).await.unwrap());
     assert!(
         !withdraw(&pool, gid + 1, id, user).await.unwrap(),
         "another server"
     );
     assert!(withdraw(&pool, gid, id, user).await.unwrap());
-    assert!(!waits(&pool, id, user).await.unwrap());
+    assert!(!waits(&pool, gid, id, user).await.unwrap());
     assert!(!withdraw(&pool, gid, id, user).await.unwrap(), "once");
     assert!(
         decide(&pool, gid, id, rid, 9, true, "")

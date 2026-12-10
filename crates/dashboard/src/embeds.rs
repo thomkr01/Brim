@@ -1517,6 +1517,10 @@ async fn save(
         ),
         None => None,
     };
+    // Before the row lock: this reads Discord once per staff member.
+    if let Some(n) = b.webhook.as_ref().and_then(|w| w["name"].as_str()) {
+        crate::msghooks::not_staff_name(&st, guild, n).await?;
+    }
     let mut tx = st.db.begin().await?;
     // Read under a row lock, so a ping switched on a moment earlier cannot slip past the check.
     let stored: Option<(String, Option<Value>)> = match b.id {
@@ -1540,12 +1544,7 @@ async fn save(
         .unwrap_or_else(|| "none".into());
     let webhook = match &b.webhook {
         Some(w) => {
-            let v = crate::msghooks::clean(w, crate::msghooks::base(&st))
-                .map_err(ApiError::BadRequest)?;
-            if let Some(n) = v["name"].as_str() {
-                crate::msghooks::not_staff_name(&st, guild, n).await?;
-            }
-            v
+            crate::msghooks::clean(w, crate::msghooks::base(&st)).map_err(ApiError::BadRequest)?
         }
         None => stored_hook.clone().unwrap_or(Value::Null),
     };
@@ -2378,7 +2377,7 @@ async fn sends(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i64
         // `slot` is 5 + row * 5 + button for a button (the bot's `Spot::slot`); 0 to 4 are menus.
         "select p.send_id, max(s.body #>> array['components', ((p.slot - 5) / 5)::text, 'components', ((p.slot - 5) % 5)::text, 'label']), count(*)
          from button_presses p join message_sends s on s.id = p.send_id
-         where s.id in (select id from message_sends where embed_id = $1 and guild_id = $2 and source <> 'sticky'
+         where p.slot >= 5 and s.id in (select id from message_sends where embed_id = $1 and guild_id = $2 and source <> 'sticky'
                         order by sent_at desc, id desc limit 25)
          group by p.send_id, p.slot order by p.send_id, p.slot",
     )

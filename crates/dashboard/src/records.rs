@@ -1113,7 +1113,7 @@ async fn report_status(
         &mut *tx,
         guild,
         "report_post",
-        json!({"id": id, "by": s.user_id}),
+        json!({"id": id, "by": s.user_id, "status": status}),
         chrono::Utc::now().timestamp(),
     )
     .await?;

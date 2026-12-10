@@ -310,6 +310,9 @@ pub async fn post_job(app: &App, gid: Id<GuildMarker>, payload: &serde_json::Val
     let Some(mut embed) = msg.embeds.first().cloned() else {
         return Ok(());
     };
+    // The status this job was queued for: a later change queues its own job, and a press in
+    // Discord in between must not be written as this decision.
+    let status = payload["status"].as_str().map_or(status, String::from);
     let open = status == "open";
     let what = if open { "reopened" } else { "dismissed" };
     let line = format!(
