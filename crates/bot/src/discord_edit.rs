@@ -171,8 +171,7 @@ mod tests {
         .await
         .unwrap();
         // Audit entries made now (their ids carry the time), after the start.
-        let now_id =
-            ((crate::app::now_secs() as u64 * 1000 + 1000 - 1_420_070_400_000) << 22) as u64;
+        let now_id = (crate::app::now_secs() as u64 * 1000 + 1000 - 1_420_070_400_000) << 22;
         let with = |id: u64,
                     action: u8,
                     target: u64,
