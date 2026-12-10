@@ -4,6 +4,10 @@ All notable changes to Brim (called by its earlier name before 2026-11-20) are l
 
 ## [Unreleased]
 
+### Fixed
+- Update: the migration step stopped with `role "tommybot_mcp" does not exist` on a server that was moved to the Brim names, so the bot, dashboard and MCP server did not start. Brim now makes that unused role before the migrations run.
+- Update: the old bot, dashboard, MCP and updater images stayed on the disk after every update. `scripts/clean-images.sh` and the updater now remove them.
+
 ### Changed
 - Update page and DEPLOY.md: the Update page no longer shows a command to run on the server, so a changed page cannot hand the owner a harmful one. It says what is wrong and names the DEPLOY.md section with the steps. The old command (`git pull && docker compose pull`) failed on a folder left on a detached HEAD by a release install, and pulled images without the signature check. DEPLOY.md now gives one line for a server on v1.7.9 or older without the script, and for a detached HEAD.
 - Emojis and dashboard icons: every icon now has a smooth orange gradient from left to right. Icons that mean pass, fail or caution end in green, red or amber instead of rust orange. The file names and the way the bot sends them are the same, so run the emoji upload with `--replace` to update them on Discord.

@@ -62,6 +62,7 @@ pub async fn connect(url: &str) -> Result<PgPool> {
         wait_for_schema(&pool).await?;
         return Ok(pool);
     }
+    ensure_old_mcp_role(&pool).await?;
     // An older binary after a rollback must start on a newer schema: migrations stay additive.
     migrator().set_ignore_missing(true).run(&pool).await?;
     lock_old_roles(&pool).await?;
@@ -84,6 +85,23 @@ pub async fn connect(url: &str) -> Result<PgPool> {
         set_bot_role(&pool, &pw).await?;
     }
     Ok(pool)
+}
+
+/// Migration 4180 grants to `tommybot_mcp`, which migration 2700 made only on a database that was
+/// first migrated before the rename. A server moved to the Brim names renamed it to `brim_mcp`, and a
+/// database restored into a new Postgres has no roles, so the grant failed with "role does not exist".
+/// A migration that already ran may not change (its checksum is stored), so the role is made before
+/// the migrations run. It cannot log in and holds no right a login could use; `lock_old_roles` keeps it so.
+async fn ensure_old_mcp_role(pool: &PgPool) -> Result<()> {
+    // The handler covers two starts at once: both see no role and both try to make it.
+    sqlx::query(
+        "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tommybot_mcp') THEN
+            CREATE ROLE tommybot_mcp NOLOGIN CONNECTION LIMIT 5; END IF;
+         EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// The old roles may not log in: migration 2700 makes `tommybot_mcp` in every database, and an image
@@ -423,6 +441,93 @@ mod tests {
             .unwrap();
             assert!(!login, "the old dashboard role may not log in");
         }
+    }
+
+    /// A server moved to the Brim names has no `tommybot_mcp` (the rename took it), and migration 4180
+    /// grants to it. The database is made by the real migrations, then put back to an old server's
+    /// state: no old role, migration 4180 not run. `connect` must make the role and run 4180.
+    #[tokio::test]
+    async fn migration_4180_runs_on_a_server_without_the_old_mcp_role() {
+        let Ok(url) = test_url() else { return };
+        let _one = ROLE_TESTS.lock().await;
+        let owner = connect(&url).await.unwrap();
+        let (base, _) = url
+            .split_once('?')
+            .unwrap_or((&url, ""))
+            .0
+            .rsplit_once('/')
+            .unwrap();
+        let scratch = format!("{base}/brim_oldvol_test");
+        let _ = sqlx::query("DROP DATABASE IF EXISTS brim_oldvol_test WITH (FORCE)")
+            .execute(&owner)
+            .await;
+        sqlx::query("CREATE DATABASE brim_oldvol_test")
+            .execute(&owner)
+            .await
+            .unwrap();
+        let pool = connect(&scratch).await.unwrap();
+        // The rename of a moved server: same role, other name, grants stay (roles are server wide).
+        let had: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tommybot_mcp')",
+        )
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+        sqlx::query("DROP ROLE IF EXISTS tommybot_mcp_gone")
+            .execute(&owner)
+            .await
+            .unwrap();
+        if had {
+            sqlx::query("ALTER ROLE tommybot_mcp RENAME TO tommybot_mcp_gone")
+                .execute(&owner)
+                .await
+                .unwrap();
+        }
+        sqlx::query("DROP TABLE mcp_logout")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 4180")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let again = connect(&scratch).await;
+        let made: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tommybot_mcp' AND NOT rolcanlogin)",
+        )
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+        let ran: bool = match &again {
+            Ok(p) => sqlx::query_scalar("SELECT to_regclass('mcp_logout') IS NOT NULL")
+                .fetch_one(p)
+                .await
+                .unwrap(),
+            Err(_) => false,
+        };
+        // Put the cluster back before any assertion.
+        drop(pool);
+        sqlx::query("DROP DATABASE brim_oldvol_test WITH (FORCE)")
+            .execute(&owner)
+            .await
+            .unwrap();
+        if had {
+            sqlx::query("DROP ROLE IF EXISTS tommybot_mcp")
+                .execute(&owner)
+                .await
+                .unwrap();
+            sqlx::query("ALTER ROLE tommybot_mcp_gone RENAME TO tommybot_mcp")
+                .execute(&owner)
+                .await
+                .unwrap();
+        }
+        assert!(
+            again.is_ok(),
+            "migrations failed on a server without tommybot_mcp: {:?}",
+            again.err()
+        );
+        assert!(made, "the old role is made, and may not log in");
+        assert!(ran, "migration 4180 ran");
     }
 
     /// A server still on the TommyBot names stops at start with a clear error and changes nothing.
