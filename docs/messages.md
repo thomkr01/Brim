@@ -1,0 +1,29 @@
+# Messages
+
+[Back to the README](../README.md)
+
+<p align="center"><img src="images/messages.png" alt="The message builder with a live preview" width="100%"></p>
+
+## Bot messages
+
+The Bot Messages page edits every text that Brim sends. You see a live preview of the Discord message while you type.
+
+## Custom messages
+
+A custom message has text, up to 10 embeds and buttons. You type straight into the message. Brim posts it and edits the posted copy in place when you change it.
+
+- **Schedules** post a saved message on a timetable.
+- **Triggers** answer words in member messages, or every N messages.
+- **Sticky messages** stay at the bottom of a channel.
+- **Buttons** can do things: open a form, enter a giveaway, or answer in private.
+- `/tag` posts a saved message.
+
+## Commands
+
+Brim answers slash commands and the prefix form, for example `t!help`. See [Commands](commands.md).
+
+## Feeds
+
+The Webhooks page posts feeds from GitHub, GitLab and other services into a channel.
+
+Next: [Community](community.md)

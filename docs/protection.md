@@ -1,0 +1,48 @@
+# Protection
+
+[Back to the README](../README.md)
+
+This page lists what Brim does to keep a server safe. You change every setting in the dashboard.
+
+## Anti-nuke
+
+A nuke is a mass ban, a mass kick, or many changes to channels, roles or webhooks. Brim counts these actions. It reacts when a count passes its limit.
+
+- The account that did it goes into quarantine.
+- A bot that nukes stays in the server. Brim empties its role and puts it in quarantine.
+- Brim reverts what was deleted. It cleans the channels the attacker made.
+
+## Panic mode
+
+Panic mode locks the server for a short time. At the end, Brim sends one report. It tells you who it contained and what it restored.
+
+## Join gate and join raid
+
+The join gate checks new accounts and bots. Brim logs each punishment with the reason. For a bot, the log shows who added it. When a raid starts, Brim locks the server. The two parts are on the Server Joins page.
+
+## Golden channel
+
+The golden channel is a trap. A hacked account writes in every channel. Whoever writes in the golden channel gets a punishment.
+
+## Lockdown
+
+Lock one channel, one category or the whole server. You can set a timer. Unlock puts back exactly what the lock changed.
+
+## Verification
+
+Members solve a captcha in Discord or on the web. The time limit stops while a member is timed out. Brim makes a deleted verification channel again.
+
+## More
+
+- Auto slowmode for a channel that floods.
+- Protected log channels. This covers the main log channel, the other log channels and the config changes channel (#config-logs). Brim makes them again when someone deletes them.
+- Voice raid detection, and limits on mass voice disconnects and moves.
+- Auto-dehoist removes symbols at the start of names.
+- An NSFW image scan. It runs on Brim's own server.
+- The Raider List. It is off by default. It acts on accounts that the bot owner confirmed from the reports of several servers.
+
+## Undo
+
+Brim can keep backups every 3 hours. You can browse a backup as a channel tree with its roles. Brim logs every action it takes.
+
+Next: [Moderation](moderation.md)

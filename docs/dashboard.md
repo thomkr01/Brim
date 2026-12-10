@@ -1,0 +1,32 @@
+# Dashboard
+
+[Back to the README](../README.md)
+
+You log in to the dashboard with Discord. Two-factor login protects the settings that matter most. Each staff member sees only the pages that their permits allow.
+
+## Set up a server
+
+- **Wizard.** Steps through the main settings. Auto Setup builds the log channels, the roles and a safe channel layout in the background.
+- **Overview.** Lists what is off, wrong or not working, with a Fix for each row and a Fix all. The Overview also shows a security score.
+
+## Channels
+
+- **Channel Setup.** You edit channels, categories and who can see them as a draft. Brim checks the draft and sends it to Discord in one queue.
+- **Edit in Discord.** A Trusted Admin, or a member with the permit "Edit Channels in Discord", can make, rename and move channels in Discord for 1 to 60 minutes. Brim makes a backup first and gives that person a temporary role. Anti-nuke leaves their channel work alone. At the end, Save sets who can see and write in the new channels, and Discard puts the saved layout back.
+- **Layout Guard.** Brim puts its own channels back if someone changes them.
+
+## Staff
+
+- **Permits.** Owner, Extra Owner and Trusted Admin are the top levels. You add your own permits for staff groups and give them to Discord user IDs. A permit higher in the list outranks the ones below it.
+- **Staff role.** An optional role that Brim gives to all staff.
+
+## Records and tools
+
+- **History.** Who changed which setting, and when.
+- **Backups.** Browse a backup as a channel tree and load it.
+- **Revert Center.** Revert the actions of a member.
+- **Bot Profile.** The server owner and the Extra Owners give Brim its own nickname, bio, avatar and banner in that server. The bot owner sets the global status and activity.
+- **Commands.** See [Commands](commands.md).
+- **Update.** The bot owner installs a new release here. The steps for the server are in [DEPLOY.md](../DEPLOY.md).
+
+Next: [Commands](commands.md)
