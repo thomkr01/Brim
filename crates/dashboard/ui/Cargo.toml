@@ -2,7 +2,7 @@
 name = "brim-dashboard-ui"
 version = "0.1.0"
 edition = "2021"
-license-file = "../../../LICENSE"
+license = "Apache-2.0"
 
 # Built with `trunk build` (wasm32); deliberately not a member of the root workspace.
 [workspace]
