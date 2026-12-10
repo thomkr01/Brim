@@ -1924,12 +1924,14 @@ impl Editor {
         let message_live = move || {
             let (embeds, brows) = shape.get();
             let (ne, nr) = (embeds.len(), brows.len());
-            let (name, avatar) = cur.with(|c| crate::discord::sender(&c["webhook"]));
+            // Read inside their own nodes: a read here would draw the whole message, and its text
+            // boxes, again on every key.
+            let sender = move || cur.with(|c| crate::discord::sender(&c["webhook"]));
             view! {
                 <div class="dmsg live">
-                    <img class="avatar" src=avatar alt="" />
+                    <img class="avatar" src=move || sender().1 alt="" />
                     <div>
-                        <b>{name}" "</b><span class="chip">"APP"</span>
+                        <b>{move || sender().0}" "</b><span class="chip">"APP"</span>
                         <Ed cur ptr="/body/content" ph="Text above the embeds (optional)" max=2000 multi=true md=true />
                         {embeds.into_iter().enumerate().map(|(k, (thumb, inl))| embed_view(k, thumb, inl, true)).collect_view()}
                         {buttons_live(brows)}

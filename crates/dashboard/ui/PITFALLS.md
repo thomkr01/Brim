@@ -797,3 +797,6 @@ Buttons with no busy flag (Lockdown Lock and Unlock, Add note, the Appeals black
 
 **The account menu opened off the left edge of a phone.**
 On a phone the header hides its spacer (`.sp`) so the search box can take the room. A page without the search box (the server list, the account pages) then left the account button in the middle of the row, and its menu, placed `right:0` under the button, ran past the left edge: every item was cut. *Avoid:* the header logo takes the free room on phones (`margin-right:auto`), so the account button stays at the right edge on every page. Check a header change on a phone both with and without the search box.
+
+**Typing in the message editor broke it after the first key.**
+The live message read the webhook sender from the edited message at its top. Every key changed that message, so the whole live message, with the text box being typed in, was drawn again. The old box was disposed while it still handled the key ("Tried to access a reactive value that has already been disposed"), and the box stopped drawing its marks. *Avoid:* a view that holds text boxes reads only its shape at the top. A value that changes while typing (the sender name and avatar) is read inside its own node (`move || ...`).
