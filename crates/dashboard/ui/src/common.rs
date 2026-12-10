@@ -1323,7 +1323,7 @@ fn text_at(x: f64, y: f64, skip: &web_sys::Element) -> bool {
 
 /// Places the hover card (`.bubble`) of the hovered or focused element, the one rule for every info icon:
 /// beside it on the same line (right, else left) when that space holds no text or control; else centred
-/// over it, below it when the header would cover it. It always stays inside the page area (or the dialog
+/// over it (below it inside a settings row, so it never covers its own label), below it when the header would cover it. It always stays inside the page area (or the dialog
 /// card), never under the sidebar or past the screen.
 pub fn place_bubble(e: &web_sys::Event) {
     use wasm_bindgen::JsCast;
@@ -1400,7 +1400,9 @@ pub fn place_bubble(e: &web_sys::Event) {
     };
     let above = i.top() - gap - r.height();
     let below = i.bottom() + gap;
-    if above < top || (below + r.height() <= vh && covered(below) < covered(above)) {
+    // Inside a settings row the card goes below: above it would sit on the row's own label.
+    let in_row = t.closest(".row").ok().flatten().is_some();
+    if above < top || (below + r.height() <= vh && (in_row || covered(below) < covered(above))) {
         let _ = t.class_list().add_1("below");
     }
 }
@@ -1413,6 +1415,15 @@ pub fn Tip(
 ) -> impl IntoView {
     let place = |e: &web_sys::Event| place_bubble(e);
     view! { <span class="tip" tabindex="0" role="note" aria-label=text on:mouseenter=move |e| place(&e) on:focus=move |e| place(&e)>{crate::icons::icon(icon)}<span class="bubble" aria-hidden="true">{text}</span></span> }
+}
+
+/// A label with its info icon tied to the last word, so the icon never wraps alone onto its own line.
+pub fn tied(label: String, tip: Option<impl IntoView + 'static>) -> impl IntoView {
+    let (head, last) = match label.rsplit_once(' ') {
+        Some((h, l)) => (format!("{h} "), l.to_string()),
+        None => (String::new(), label),
+    };
+    view! { {head}<span class="lw">{last}{tip}</span> }
 }
 
 /// Made-up words the [`Working`] animation shows (the owner's fun-words.md).
