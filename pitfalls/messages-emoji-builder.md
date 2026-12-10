@@ -49,6 +49,19 @@ Index and rules: [PITFALLS.md](../PITFALLS.md).
 
 **A saved edit of a DM sent outside any server was never sent.** The raider notice DM was saved on the Bot messages page, but it is sent with no server, so the copy lookup read nothing and sent the default. The data request DM has the same path, but it is locked. *Avoid:* an entry sent outside a server is listed in `botmsg::BOT_WIDE`: its one copy is stored under guild 0 (`botmsg::copy_guild`), and only the bot owner may save it (`botmsgs::may_edit`). Every sender with no server reads that copy: `reply::dm_msg` with `None`, and `reply::frame_embeds` (async, takes the app). Callers: raider notices in `raiders/review.rs` and `raiders/tasks.rs`, data request in `datareq.rs`. Not live tested.
 
+## Where Brim posts, records and dead buttons (messages, forms, feeds, tickets, appeals)
+
+- **Each sender had its own "may Brim post here" list.** Messages, feeds, forms, giveaways, reaction roles and ticket panels each refused a different set of Brim's own channels, so one of them could post in a log channel or the golden channel. *Avoid:* every sender calls `brim_core::post_here` (`refusal` with the DB check, or `own` for a list); a new Brim-owned channel goes there once.
+- **A module switch was read only by the dashboard.** Stickies, feed rounds, GitHub events and form answers still ran with Messages or Forms off. *Avoid:* every runner of a module's parts reads the switch itself (see "A module switch must reach every reader of its parts").
+- **Post first, record second.** A restart between the two posted a feed item twice or left a sticky copy nobody owned. *Avoid:* record first and undo the record when the post fails; a repost cleans copies that the Sent log has but no sticky points to.
+- **The Sent log counted copies by slot with the wrong base.** `slot / 5` and `slot % 5` ignored the 5 fixed slots before the rows. *Avoid:* subtract the fixed slots before the row and column math.
+- **Deleting a form left its buttons on panels and review posts.** Saving the panel then failed on a missing form. *Avoid:* a delete takes the form out of every panel in the same transaction and queues `form_posts_gone` for its review posts; an old button answers "no longer in use".
+- **A form channel was taken over by its topic text.** Anyone who could set a topic could make Brim adopt their channel. *Avoid:* adopt a channel only by the id Brim stored; a topic is a label, never proof.
+- **Form roles were dropped after a fixed number of waits during protection.** *Avoid:* wait while Brim protects, however long, and tell staff once.
+- **A report post did not change when staff decided on the dashboard.** *Avoid:* store the post's channel and message id at post time and edit it from one bot job (`report_post`); appeal log edits go through one job (`appeal_log`) for the same reason.
+- **Greying a dead button and a person's copy edit both wrote the same copy.** *Avoid:* both take the `message_sends` row lock and read the copy again under it.
+- **`{msg_trigger}` in a button answer was always empty.** *Avoid:* refuse it at save in button, chain step and option answers, and in a saved message that a button copies.
+
 ## The preview of a default message missed the buttons Brim adds
 Default messages can carry buttons that code adds (`giveaway.running`, `ticket.confirm`, link buttons under logs). The editor and preview drew only the stored message. The bot now saves the real button rows with its samples (`previews.rs`, `added_buttons`, key to rows); `added_buttons_belong_to_real_messages` fails when a key is not a message. Label and emoji come from the same builders and constants the bot posts with (`enter_row`, `claim_row`, `link_row`, `GO_MESSAGE`, `GO_POLL`, `GO_CHANNEL`).
 *Avoid:* a new button under a default message is added to that table in the same change. The preview must never show an example that the bot cannot post (a running giveaway shows a count of winners).
