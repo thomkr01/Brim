@@ -1,7 +1,7 @@
 //! Message Builder rules on the bot's side: "every N messages" counting (kept across restarts),
 //! trigger words in members' messages, the quiet wait before a sticky moves down, and a deleted or
-//! remade channel's rules. The dashboard runs the sends (it holds the send code): the bot marks a
-//! count rule due, or queues a trigger answer or a sticky repost.
+//! remade channel's rules. Here the bot marks a count rule due, or queues a trigger answer or a
+//! sticky repost; the message runner (`msgrun/`) sends them.
 use crate::app::App;
 use anyhow::Result;
 use brim_core::msgtrig;
@@ -307,7 +307,7 @@ pub async fn on_message(app: &App, m: &Message, guild: Id<GuildMarker>) -> Resul
 }
 
 /// Starts (or extends) the quiet wait of a channel with stickies. Once nobody wrote there for
-/// [`QUIET`], one repost is queued for the dashboard: a burst of 20 messages gives one repost.
+/// [`QUIET`], one repost is queued for the message runner: a burst of 20 messages gives one repost.
 async fn sticky(app: &App, m: &Message, guild: Id<GuildMarker>, rules: &Rules) -> Result<()> {
     let ch = m.channel_id.get();
     let Some(&bots) = rules.stickies.get(&ch) else {
@@ -393,7 +393,7 @@ async fn sticky(app: &App, m: &Message, guild: Id<GuildMarker>, rules: &Rules) -
 
 /// Finds the first trigger rule of this channel that the message sets off and queues its answer
 /// (or, on cooldown, the cooldown DM). Prefix commands and timed-out members are skipped; the
-/// dashboard checks again that the message is still there and the member is not held.
+/// message runner checks again that the message is still there and the member is not held.
 async fn trigger(app: &App, m: &Message, guild: Id<GuildMarker>, rules: &Rules) -> Result<()> {
     let (g, user, ch) = (guild.get(), m.author.id.get(), m.channel_id.get());
     let Some(member) = &m.member else {
