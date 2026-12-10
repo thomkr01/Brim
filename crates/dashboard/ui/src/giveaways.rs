@@ -673,6 +673,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
         view! {
             <div class="row"><h2>"Running"</h2><span class="sp"></span>
                 <AddButton label="Start a giveaway" attr:disabled=move || busy.get() || !on attr:title=(!on).then_some("Turn giveaways on in the settings first") on:click=move |_| start_new() /></div>
+            {(!on).then(|| view! { <p class="muted">"Giveaways are off, so you cannot start one. Turn them on in Settings."</p> })}
             {if run.is_empty() { view! { <p class="muted">"No giveaway is running."</p> }.into_any() } else { view! { <ul class="stack">{run.into_iter().map(row_view).collect_view()}</ul> }.into_any() }}
             <plans::Lists data chan busy on_new=Callback::new(move |_| new_plan()) on_use=Callback::new(copy_into_form)
                 on_edit=Callback::new(edit_saved) on_delete=Callback::new(delete_saved) />

@@ -78,7 +78,7 @@ use commands::Commands;
 use datareq::DataRequests;
 use mcp::McpTokens;
 use pages::{
-    Catch, Logging, LostControl, NukeCoverage, PurgeData, Rescue, RescuePrompt, Revert, Score,
+    Catch, Logging, LostControl, NukeCoverage, Rescue, RescuePrompt, Revert, Score,
     Tickets, Wizard,
 };
 use raiders::{RaiderAppeal, RaiderMatches, RaiderReview};
@@ -1191,7 +1191,7 @@ fn page_body(
         ("tickets", _) => view! { <Tickets guild=g.clone() tab /> }.into_any(),
         ("rescue", _) => view! { <Rescue guild=g.clone() /> }.into_any(),
         ("bot_profile", _) => view! { <profile::BotProfile guild=g.clone() /> }.into_any(),
-        ("misc", _) => view! { {sec("misc", "")}<PurgeData guild=g.clone() /> }.into_any(),
+        ("misc", _) => sec("misc", "").into_any(),
         ("lockdown", _) => view! { <LockdownManage guild=g.clone() /> }.into_any(),
         ("lockdown_settings", _) => view! { <LockdownSettings guild=g.clone() /> }.into_any(),
         ("discord_automod", _) => view! { <DiscordRules guild=g.clone() /> }.into_any(),

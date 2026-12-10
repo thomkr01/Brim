@@ -96,6 +96,8 @@ textarea { width:100%; min-height:320px; font-family:ui-monospace, monospace; fo
 @media (min-width:2300px) { :root { --w-wide:1600px; } .cards { display:block; column-count:3; column-gap:var(--space-24); } .cards > .col { display:contents; } main .cards .card { break-inside:avoid; margin-bottom:var(--space-24); } }
 @media (min-width:3200px) { :root { --w-wide:min(2300px, calc(100 * var(--vw) - 360px)); } .cards { column-count:4; } }
 .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0; } .sp { flex:1; }
+/* A heading with a button beside it: the heading has no bottom margin, so both sit level; a heading after text or a list keeps a card gap above. */
+.row > h2 { margin:0; } main > :is(p, ul) + :is(h2, .row:has(> h2)) { margin-top:var(--space-24); }
 .row label { flex:0 0 100%; font-weight:700; }
 /* A label and its field side by side outside a .row (Secure my account): the gap keeps the text off the field. */
 .field { display:inline-flex; align-items:center; gap:var(--space-8); margin:0 var(--space-12) var(--space-8) 0; max-width:100%; } .field > input { min-width:0; flex:1 1 auto; }
@@ -136,6 +138,8 @@ td code { overflow-wrap:anywhere; } /* long JSON or ids in a table cell wrap on 
 .lpl li { padding:var(--space-8) var(--space-12); cursor:pointer; } .lpl li.hi, .lpl li:hover { background:color-mix(in srgb, var(--primary) 18%, transparent); } .lpl li[aria-selected=true] { font-weight:600; } .lpl li.muted { cursor:default; }
 .pick { display:flex; flex-wrap:wrap; gap:4px 12px; max-height:140px; overflow:auto; flex:1; }
 details { margin:12px 0; }
+/* The Advanced fold of a settings page: a card gap above, and a card gap between its label and the first card. */
+details.adv { margin:var(--space-24) 0; } details.adv[open] > summary { margin-bottom:var(--space-24); }
 /* Score ring (wizard and Overview): sunken track, flat middle. --p is not inherited, so the ring copies it to --n, which animates and drives both the arc and the number. */
 @property --n { syntax:'<integer>'; inherits:true; initial-value:0; }
 .ring { --n:var(--p); position:relative; width:136px; height:136px; flex:none; display:grid; place-items:center; transition:--n 900ms var(--quint); }
@@ -443,7 +447,7 @@ button:has(> .working) { background:none; border-color:transparent; color:var(--
 :is(p, div):has(> .working:only-child) { text-align:center; }
 main > p:has(> .working:only-child) { display:grid; place-items:center; min-height:calc(50 * var(--vh)); margin:0; }
 /* Info icons, Misc, AutoMod pause */
-.row label .tip { margin-left:8px; }
+.row label .tip { margin-left:8px; } .lw { white-space:nowrap; }
 .chip.warn { background:var(--warn); color:#000; }
 .chip.warn .tip { width:14px; height:14px; margin-left:4px; } .chip.warn .tip .i, .chip.warn .tip svg { width:14px; height:14px; }
 

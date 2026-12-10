@@ -1525,7 +1525,7 @@ pub fn schema() -> Vec<Value> {
         hp(
             ti(
                 dv(fg("Invites", "invite_max_age_secs", "int"), 86_400),
-                "Longest invite link lifetime in seconds",
+                "Longest invite link lifetime",
             ),
             "Default and maximum for links made with /invites create. 0 means members may also pick never; at most 604800 (7 days).",
         ),
@@ -1538,7 +1538,7 @@ pub fn schema() -> Vec<Value> {
         ),
         hp(
             ti(
-                dv(fg("Advanced", "answers_per_minute", "int"), 600),
+                dv(fg("Message buttons", "answers_per_minute", "int"), 600),
                 "Private answers a minute",
             ),
             "How many private answers the buttons and menus of your saved messages give in a minute in this server. A member still gets one answer from a button every 3 seconds. 30 to 600.",
@@ -1547,7 +1547,7 @@ pub fn schema() -> Vec<Value> {
             ti(
                 dv(
                     multi(
-                        "Advanced",
+                        "Message buttons",
                         "info_kinds",
                         &[
                             "About Brim",
@@ -1577,7 +1577,7 @@ pub fn schema() -> Vec<Value> {
             ti(
                 dv(
                     choice(
-                        "Advanced",
+                        "Message buttons",
                         "info_period",
                         &["7 days", "30 days", "all time"],
                     ),

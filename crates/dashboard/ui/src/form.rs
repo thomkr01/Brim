@@ -84,11 +84,12 @@ const UNITS: [(&str, f64); 4] = [
     ("day", 86400.0),
 ];
 
-/// `3 hour(s)`: a duration in its largest whole unit.
+/// `3 hours`: a duration in its largest whole unit.
 fn span(ms: f64) -> String {
     let secs = ms / 1000.0;
     let u = best_unit(secs);
-    format!("{} {}(s)", secs / UNITS[u].1, UNITS[u].0)
+    let n = secs / UNITS[u].1;
+    format!("{n} {}{}", UNITS[u].0, if n == 1.0 { "" } else { "s" })
 }
 
 /// The schema range of a number field, in stored units; a side without a bound is infinite.
@@ -693,10 +694,10 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
                 <button class="ghost" aria-label="more" disabled=move || hi() <= num() on:click=move |_| set_n(secs() / UNITS[unit()].1 + 1.0, true)>"+"</button>
                 <select aria-label="unit" on:change=move |e| chosen.set(UNITS.iter().position(|(u, _)| *u == event_target_value(&e)))>
                     {UNITS.iter().map(|(u, _)| view! { <option value=*u prop:selected=move || UNITS[unit()].0 == *u>{*u}</option> }).collect_view()}
-                </select></div>
-                <span class="chip">{move || { let s = secs(); let u = best_unit(s); let n = s / UNITS[u].1; format!("{n} {}{}", UNITS[u].0, if n == 1.0 { "" } else { "s" }) }}</span>
+                </select>
+                <span class="chip">{move || { let s = secs(); let u = best_unit(s); let n = s / UNITS[u].1; format!("{n} {}{}", UNITS[u].0, if n == 1.0 { "" } else { "s" }) }}</span></div>
                 {not_a_number(bad)}
-                {move || range_error((lo, hi()), num(), Some(per)).map(|e| view! { <span class="err">{e}</span> })} }.into_any()
+                {move || (!get().is_null()).then(|| range_error((lo, hi()), num(), Some(per))).flatten().map(|e| view! { <span class="err">{e}</span> })} }.into_any()
         }
         "int" | "float" | "pct" => {
             let float = kind != "int";
@@ -1092,7 +1093,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
         .as_str()
         .map_or_else(|| tail.replace('_', " "), String::from);
     // The group's name labels the control inside, whatever kind it is.
-    view! { <div class="row" class:tog=kind == "bool" role="group" aria-label=label.clone()><label>{label.clone()}{tip}</label>{input}{f["warn"].as_str().map(|w| view! { <span class="warn wline">{w.to_string()}</span> })}</div> }
+    view! { <div class="row" class:tog=kind == "bool" role="group" aria-label=label.clone()><label>{crate::common::tied(label.clone(), tip)}</label>{input}{f["warn"].as_str().map(|w| view! { <span class="warn wline">{w.to_string()}</span> })}</div> }
 }
 
 /// Raw JSON of one section of the config in `val`.
@@ -1620,7 +1621,7 @@ pub fn Section(
     // The folded part at the page bottom: long optional cards, then import and the raw settings.
     let reload_adv = StoredValue::new_local(reload.clone());
     let advanced = move |extra: Vec<AnyView>| {
-        view! { <details><summary>"Advanced"</summary>
+        view! { <details class="adv"><summary>"Advanced"</summary>
             <div class="stack">{extra}</div>
             <crate::settings_import::ImportPanel guild=gs.get_value() version only=n.get_value() done=Callback::new(move |_| reload_adv.with_value(|r| r(0))) />
             <p class="muted">"Raw JSON"</p>
@@ -1805,13 +1806,17 @@ pub fn Section(
                         let fields = fs.into_iter().map(|f| { let only = f["only"].clone(); view! { <crate::common::Grow when=Signal::derive(move || val.with(|v| holds(v, &only)))><Field f=f.clone() val dc /></crate::common::Grow> } }).collect_view();
                         let captcha = (sec == "verification" && g == "Captcha").then(|| view! { <CaptchaPreview guild=gs.get_value() val /> });
                         let look = (sec == "tickets" && g == "Messages").then(|| view! { <TicketPreview guild=gs.get_value() val greeting=true edit=format!("#/{}/bot_messages/ticket.greeting/from-tickets", gs.get_value()) /> });
-                        let adv = g == "Advanced" || (sec == "misc" && matches!(g.as_str(), "Data kept" | "Invites"));
+                        let adv = g == "Advanced" || (sec == "misc" && matches!(g.as_str(), "Data kept" | "Invites" | "Message buttons"));
                         (weight, view! { <div class="card" id=gid class:off=ring><h2>{g}</h2>{fields}{captcha}{look}<crate::common::Grow when=ring><p class="offnote"><crate::common::Tip text=Signal::derive(text.clone()) />"Not in use right now"</p></crate::common::Grow></div> }.into_any(), adv)
                     }).collect::<Vec<_>>();
                     // Long optional settings sit in the folded "Advanced" part at the page bottom.
                     let (cards, adv): (Vec<_>, Vec<_>) = cards.into_iter().partition(|c| !c.2);
                     let cards: Vec<(usize, AnyView)> = cards.into_iter().map(|(w, c, _)| (w, c)).collect();
-                    let adv: Vec<AnyView> = adv.into_iter().map(|(_, c, _)| c).collect();
+                    let mut adv: Vec<AnyView> = adv.into_iter().map(|(_, c, _)| c).collect();
+                    // The danger card is the last thing on the Misc page, inside the fold.
+                    if sec == "misc" {
+                        adv.push(view! { <crate::pages::PurgeData guild=gs.get_value() /> }.into_any());
+                    }
                     // Temporary voice channels: General on top over the full width, the create channels side by side as boxes of their own, then a small centered box to add one.
                     if sec == "voice" {
                         let n = creator_count.get();
@@ -1909,7 +1914,7 @@ mod raid_tests {
         let age = serde_json::json!({"min": 5_000, "max": 8_640_000_000_i64});
         assert_eq!(
             range_error(range(&age), 0.0, Some(0.001)).as_deref(),
-            Some("Must be between 5 second(s) and 100 day(s)")
+            Some("Must be between 5 seconds and 100 days")
         );
         assert_eq!(range_error(range(&serde_json::json!({})), -9.0, None), None);
     }
@@ -1926,9 +1931,9 @@ mod raid_tests {
     fn raid_summary_reads_the_settings() {
         assert_eq!(
             super::raid_summary(&serde_json::json!({})),
-            "If 10 flagged accounts join within 3 hour(s), Brim will start banning flagged accounts for 30 minute(s)."
+            "If 10 flagged accounts join within 3 hours, Brim will start banning flagged accounts for 30 minutes."
         );
         let c = serde_json::json!({"joinraid": {"count": 5, "span_ms": 600_000, "action": "Kick", "active_ms": 86_400_000}});
-        assert_eq!(super::raid_summary(&c), "If 5 flagged accounts join within 10 minute(s), Brim will start kicking flagged accounts for 1 day(s).");
+        assert_eq!(super::raid_summary(&c), "If 5 flagged accounts join within 10 minutes, Brim will start kicking flagged accounts for 1 day.");
     }
 }
