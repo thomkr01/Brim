@@ -164,7 +164,14 @@ pub(crate) fn discord_order(raw: &mut [Value]) {
             None if is_cat => (1, pos),
             None => (0, 0),
         };
-        (group, group_pos, !is_cat, c["type"] == 2, pos, c["id"].as_str().unwrap_or("").to_string())
+        (
+            group,
+            group_pos,
+            !is_cat,
+            c["type"] == 2,
+            pos,
+            c["id"].as_str().unwrap_or("").to_string(),
+        )
     });
 }
 
