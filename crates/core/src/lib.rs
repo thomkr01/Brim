@@ -22,6 +22,7 @@ pub mod log;
 pub mod models;
 pub mod msgaction;
 pub mod msgsched;
+pub mod msgsend;
 pub mod msgtrig;
 pub mod msgvars;
 pub mod notes;

@@ -15,6 +15,7 @@ use axum::{
     routing::{get, put},
     Json, Router,
 };
+use brim_core::msgsend::msghook;
 use reqwest::Method;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -24,7 +25,6 @@ const MAX_BYTES: usize = 1 << 20;
 const MAX_STORED: i64 = 50;
 const SIDE: u32 = 512;
 const MAX_PIXELS: u64 = 16_000_000;
-const HOOK_NAME: &str = "Brim messages";
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -283,175 +283,30 @@ async fn serve(State(st): State<AppState>, Path(file): Path<String>) -> Response
     }
 }
 
-/// Brim's webhook in `channel`, made on first use: (webhook id, token). `stale`: a webhook
-/// Discord says is gone, so a new one is made in its place. A per-channel lock stops two first
-/// sends at the same time from making two webhooks.
-async fn hook(
+/// [`msghook::edit`] with the dashboard's errors.
+pub(crate) async fn edit(
     st: &AppState,
     guild: i64,
-    channel: i64,
-    stale: Option<i64>,
-) -> Result<(i64, String), ApiError> {
-    let mut tx = st.db.begin().await?;
-    sqlx::query("select pg_advisory_xact_lock(hashtext('message_webhook'), $1::int)")
-        .bind((channel % i64::from(i32::MAX)) as i32)
-        .execute(&mut *tx)
-        .await?;
-    let row: Option<(i64, String)> = sqlx::query_as(
-        "select webhook_id, token from message_webhooks where channel_id = $1 and guild_id = $2",
-    )
-    .bind(channel)
-    .bind(guild)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if let Some(r) = row.filter(|r| Some(r.0) != stale) {
-        return Ok(r);
-    }
-    let r = st
-        .discord
-        .send(
-            Method::POST,
-            &format!("/channels/{channel}/webhooks"),
-            Some(json!({"name": HOOK_NAME})),
-        )
-        .await?;
-    match r.status().as_u16() {
-        200..=299 => {}
-        403 => {
-            return Err(ApiError::BadRequest(
-                "Brim needs Manage Webhooks in that channel to send as a webhook".into(),
-            ))
-        }
-        s => {
-            let v: Value = r.json().await.unwrap_or_default();
-            return Err(ApiError::BadRequest(format!(
-                "Discord refused the webhook ({s}): {}",
-                v["message"].as_str().unwrap_or("")
-            )));
-        }
-    }
-    let v: Value = r.json().await.unwrap_or_default();
-    let (Some(id), Some(token)) = (
-        v["id"].as_str().and_then(|i| i.parse::<i64>().ok()),
-        v["token"].as_str(),
-    ) else {
-        return Err(anyhow::anyhow!("Discord made a webhook without an id or token").into());
-    };
-    sqlx::query(
-        "insert into message_webhooks (channel_id, guild_id, webhook_id, token) values ($1, $2, $3, $4)
-         on conflict (channel_id) do update set guild_id = $2, webhook_id = $3, token = $4, last_used = now()",
-    )
-    .bind(channel)
-    .bind(guild)
-    .bind(id)
-    .bind(token)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok((id, token.to_string()))
+    webhook: i64,
+    message: i64,
+    body: Value,
+) -> Result<Option<Value>, ApiError> {
+    msghook::edit(st, guild, webhook, message, body)
+        .await
+        .map_err(ApiError::of)
 }
 
-/// The token of a webhook this server's copies went through.
-async fn token(st: &AppState, guild: i64, webhook: i64) -> Result<Option<String>, ApiError> {
-    Ok(sqlx::query_scalar(
-        "select token from message_webhooks where webhook_id = $1 and guild_id = $2",
-    )
-    .bind(webhook)
-    .bind(guild)
-    .fetch_optional(&st.db)
-    .await?)
-}
-
-/// Discord's answer with readable errors; `None` for 404 (the webhook or the message is gone).
-async fn answer(r: reqwest::Response) -> Result<Option<Value>, ApiError> {
-    let status = r.status().as_u16();
-    let v: Value = r.json().await.unwrap_or_default();
-    match status {
-        200..=299 => Ok(Some(v)),
-        404 => Ok(None),
-        400 => Err(ApiError::BadRequest(format!(
-            "Discord refused the message: {v}"
-        ))),
-        _ => Err(anyhow::anyhow!("discord {status}: {}", v["message"]).into()),
-    }
-}
-
-/// Posts `body` in `channel` through Brim's webhook there, as `who`. Returns (message id,
-/// webhook id). A webhook someone deleted is made again once.
-pub(crate) async fn post(
+/// [`msghook::delete`] with the dashboard's errors.
+pub(crate) async fn delete(
     st: &AppState,
     guild: i64,
+    webhook: i64,
     channel: i64,
-    who: &Value,
-    mut body: Value,
-) -> Result<(i64, i64, Value), ApiError> {
-    body["username"] = who["name"].clone();
-    if let Some(a) = who["avatar"].as_str() {
-        body["avatar_url"] = json!(a);
-    }
-    let mut stale = None;
-    for _ in 0..2 {
-        let (id, tok) = hook(st, guild, channel, stale).await?;
-        stale = Some(id);
-        // with_components: without it Discord drops the message's buttons.
-        let r = st
-            .discord
-            .send(
-                Method::POST,
-                &format!("/webhooks/{id}/{tok}?wait=true&with_components=true"),
-                Some(body.clone()),
-            )
-            .await?;
-        if r.status() == 404 {
-            let v: Value = r.json().await.unwrap_or_default();
-            if v["code"].as_u64() != Some(UNKNOWN_WEBHOOK) {
-                break;
-            }
-            // Deleted in Discord (the bot notices it from the audit log too): make it again.
-            mark_gone(st, guild, id).await?;
-            continue;
-        }
-        if let Some(v) = answer(r).await? {
-            sqlx::query(
-                "update message_webhooks set last_used = now() where webhook_id = $1 and guild_id = $2",
-            )
-            .bind(id)
-            .bind(guild)
-                .execute(&st.db)
-                .await?;
-            let m = v["id"]
-                .as_str()
-                .and_then(|m| m.parse().ok())
-                .ok_or_else(|| ApiError::from(anyhow::anyhow!("Discord gave no message id")))?;
-            return Ok((m, id, v));
-        }
-    }
-    Err(ApiError::BadRequest("that channel no longer exists".into()))
-}
-
-/// Discord's error code for "Unknown Webhook".
-const UNKNOWN_WEBHOOK: u64 = 10015;
-
-/// A webhook found gone (deleted in Discord): its copies still up are marked, so the Sent log and
-/// Overview say they can no longer be edited, and its row goes so the next send makes a new one.
-/// The bot marks them too, with who deleted it, when the audit log entry comes first.
-async fn mark_gone(st: &AppState, guild: i64, webhook: i64) -> Result<(), ApiError> {
-    let mut tx = st.db.begin().await?;
-    sqlx::query(
-        "update message_sends set hook_gone_at = now() where webhook_id = $1 and guild_id = $2
-         and posted_id is not null and hook_gone_at is null",
-    )
-    .bind(webhook)
-    .bind(guild)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query("delete from message_webhooks where webhook_id = $1 and guild_id = $2")
-        .bind(webhook)
-        .bind(guild)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    Ok(())
+    message: i64,
+) -> Result<(), ApiError> {
+    msghook::delete(st, guild, webhook, channel, message)
+        .await
+        .map_err(ApiError::of)
 }
 
 /// Overview: one warning per message with copies that can no longer be edited because their
@@ -502,88 +357,6 @@ pub(crate) async fn overview_check(
         });
     }
     Ok(out)
-}
-
-/// Edits a copy a webhook posted, with Discord's answer. `None`: the copy is gone. Only its webhook can edit it, so a
-/// webhook that is gone (deleted in Discord) is an error and the copy stays in the log.
-pub(crate) async fn edit(
-    st: &AppState,
-    guild: i64,
-    webhook: i64,
-    message: i64,
-    body: Value,
-) -> Result<Option<Value>, ApiError> {
-    let gone = || {
-        ApiError::BadRequest(
-            "Brim's webhook for that copy was deleted in Discord, so the copy cannot be edited: send a new one and delete the old copy in Discord".into(),
-        )
-    };
-    let Some(tok) = token(st, guild, webhook).await? else {
-        mark_gone(st, guild, webhook).await?;
-        return Err(gone());
-    };
-    let r = st
-        .discord
-        .send(
-            Method::PATCH,
-            &format!("/webhooks/{webhook}/{tok}/messages/{message}?with_components=true"),
-            Some(body),
-        )
-        .await?;
-    if r.status() == 404 {
-        let v: Value = r.json().await.unwrap_or_default();
-        return match v["code"].as_u64() {
-            Some(UNKNOWN_WEBHOOK) => {
-                mark_gone(st, guild, webhook).await?;
-                Err(gone())
-            }
-            _ => Ok(None),
-        };
-    }
-    answer(r).await
-}
-
-/// Deletes a copy a webhook posted; a copy already gone counts as done. When the webhook itself
-/// is gone, Brim deletes the copy as a bot instead (this needs Manage Messages there).
-pub(crate) async fn delete(
-    st: &AppState,
-    guild: i64,
-    webhook: i64,
-    channel: i64,
-    message: i64,
-) -> Result<(), ApiError> {
-    if let Some(tok) = token(st, guild, webhook).await? {
-        let r = st
-            .discord
-            .send(
-                Method::DELETE,
-                &format!("/webhooks/{webhook}/{tok}/messages/{message}"),
-                None,
-            )
-            .await?;
-        match r.status().as_u16() {
-            200..=299 => return Ok(()),
-            404 => {
-                let v: Value = r.json().await.unwrap_or_default();
-                if v["code"].as_u64() != Some(UNKNOWN_WEBHOOK) {
-                    return Ok(());
-                }
-            }
-            s => return Err(anyhow::anyhow!("discord {s} deleting a webhook copy").into()),
-        }
-    }
-    let r = st
-        .discord
-        .send(
-            Method::DELETE,
-            &format!("/channels/{channel}/messages/{message}"),
-            None,
-        )
-        .await?;
-    match r.status().as_u16() {
-        200..=299 | 404 => Ok(()),
-        s => Err(anyhow::anyhow!("discord {s} deleting a webhook copy as the bot").into()),
-    }
 }
 
 /// After a message is deleted: Brim's webhook in a channel that no saved message sends to
@@ -752,7 +525,7 @@ mod tests {
         };
         send("-1 hour").execute(&st.db).await.unwrap();
         assert!(overview_check(&st, g, &[]).await.unwrap().is_empty());
-        mark_gone(&st, g, 66).await.unwrap();
+        msghook::mark_gone(&st, g, 66).await.unwrap();
         let c = overview_check(&st, g, &[]).await.unwrap();
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].id, format!("message_webhook_gone_{e}"));

@@ -118,6 +118,19 @@ impl<E: Into<anyhow::Error>> From<E> for ApiError {
     }
 }
 
+impl ApiError {
+    /// A failed send of the shared send path (`brim_core::msgsend`): a reason staff can act on is
+    /// shown as it is.
+    pub fn of(e: brim_core::msgsend::Fail) -> Self {
+        use brim_core::msgsend::Fail;
+        match e {
+            Fail::Refused(t) => ApiError::BadRequest(t),
+            Fail::NotFound => ApiError::NotFound,
+            Fail::Other(e) => ApiError::Internal(e),
+        }
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (code, body) = match self {
