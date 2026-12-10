@@ -35,7 +35,7 @@ async fn a_daily_member_read_goes_on_after_a_restart_or_a_failure() {
     t.server_config(
         0,
         t.owner(),
-        json!({"misc": {"sticky_roles": true}, "logging": {"fallback": "55"}}),
+        json!({"sticky_roles": {"enabled": true}, "logging": {"fallback": "55"}}),
     )
     .await;
     members(&t, PAGES);

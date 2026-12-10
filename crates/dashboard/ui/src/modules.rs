@@ -31,6 +31,7 @@ pub const MODULE_ORDER: &[&str] = &[
     "Tickets",
     "Messages",
     "Logging",
+    "Community",
 ];
 
 /// NAV groups that are no module: their pages are general sidebar links.
@@ -66,6 +67,7 @@ fn flag(page: &str) -> Option<&'static str> {
         "giveaways",
         "reaction_roles",
         "voice",
+        "sticky_roles",
     ]
     .into_iter()
     .find(|k| *k == page)
@@ -76,7 +78,7 @@ fn module_key(part: &str) -> Option<&'static str> {
     match part {
         "joingate" | "joinraid" | "verification" | "raider_list" => Some("server_joins"),
         "catch" => Some("moderation"),
-        "giveaways" | "reaction_roles" => Some("messages"),
+        "giveaways" | "reaction_roles" | "sticky_roles" => Some("community"),
         _ => None,
     }
 }
@@ -107,6 +109,7 @@ pub fn switch_of(group: &str) -> Option<(&'static str, &'static str)> {
         "Server Joins" => Some(("modules", "server_joins")),
         "Moderation" => Some(("modules", "moderation")),
         "Messages" => Some(("modules", "messages")),
+        "Community" => Some(("modules", "community")),
         "logging" | "Logging" => Some(("modules", "logging")),
         _ => None,
     }
@@ -135,6 +138,9 @@ fn off_effect(section: &str) -> &'static str {
         "server_joins" => "New members are not checked: Join Gate, Join Raid, Verification and the Raider List stop. Their settings are kept.",
         "moderation" => "Staff lose the moderation commands: ban, kick, timeout, warn, purge, slowmode, cases, notes and the others. Members cannot report messages and the golden channel stops. Lock, unlock, unquarantine, unban, untimeout, unwarn and closecase still work, and Anti Nuke and Auto Mod still punish and record cases. Their settings are kept.",
         "messages" => "Triggers, sticky messages, schedules, tags and automatic feed posts stop. Their settings are kept.",
+        "community" => "Giveaways, forms, reaction roles and sticky roles stop. Running giveaways still end and draw their winners. Members do not get their roles back when they rejoin. Their settings are kept.",
+        "reaction_roles" => "The menus stop giving roles. Brim then holds roles from Discord's join questions until a member verifies.",
+        "sticky_roles" => "Members do not get their roles back when they rejoin.",
         "logging" => "Event logs (messages, members, channels, roles and more) stop. Security and moderation logs still post.",
         "antinuke" => "Nobody is counted or punished for dangerous actions. Changes only permit holders may make (dangerous permissions, the vanity URL) are still undone.",
         "automod" => "Auto Mod checks no messages on this server.",
@@ -281,6 +287,7 @@ pub fn blurb(p: &str) -> &'static str {
         "giveaways" => "Members press Enter to join; Brim draws the winners at the end time.",
         "forms" => "Forms members answer on a website, in a pop-up or in DMs, and the answers.",
         "reaction_roles" => "Members press a button, menu or reaction on a post to get or lose a role.",
+        "sticky_roles" => "Members get their roles back when they rejoin.",
         "voice" => "Members join a channel to get their own voice channel with a control panel. Brim removes it when it is empty.",
         "permits" => "Who may do what with Brim.",
         "backups" => "Backups of your server, by hand or on a schedule.",
@@ -367,5 +374,12 @@ mod tests {
         let on = json!({"config": {"joingate": {"enabled": true}}});
         assert_eq!(part_on(&on, "joingate"), Some(true));
         assert_eq!(part_on(&json!(null), "joingate"), None);
+        // The Community parts follow the Community switch, not Messages.
+        let c = json!({"config": {"modules": {"messages": false}, "sticky_roles": {"enabled": true}, "reaction_roles": {"enabled": true}}});
+        assert_eq!(part_on(&c, "sticky_roles"), Some(true));
+        assert_eq!(part_on(&c, "reaction_roles"), Some(true));
+        let c = json!({"config": {"modules": {"community": false}, "sticky_roles": {"enabled": true}}});
+        assert_eq!(module_off(&c, "sticky_roles"), Some("community"));
+        assert_eq!(module_on(&c, "Community"), Some(false));
     }
 }

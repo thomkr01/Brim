@@ -159,10 +159,16 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
             ("embeds", "Custom messages"),
             ("bot_messages", "Default messages"),
             ("feeds", "Webhooks"),
+            ("voice", "Temporary channels"),
+        ],
+    ),
+    (
+        "Community",
+        &[
             ("giveaways", "Giveaways"),
             ("forms", "Forms"),
             ("reaction_roles", "Reaction roles"),
-            ("voice", "Temporary channels"),
+            ("sticky_roles", "Sticky roles"),
         ],
     ),
     (
@@ -220,6 +226,8 @@ fn page_icon(p: &str) -> &'static str {
         "giveaways" => "trophy",
         "forms" => "page",
         "reaction_roles" => "autorole",
+        "Community" => "members",
+        "sticky_roles" => "role_add",
         "voice" => "channel_voice",
         "rescue" => "rescue_key",
         "bot_profile" => "bot",

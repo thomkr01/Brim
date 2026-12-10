@@ -575,6 +575,8 @@ pub const SENSITIVE: &[&str] = &[
     // Reaction roles give roles to members: Trusted Admins and above, with the step-up.
     "reaction_roles",
     "voice",
+    // Sticky roles give roles back: the Misc bar they had before the move (Owner with 2FA).
+    "sticky_roles",
 ];
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1142,10 +1144,6 @@ pub struct MiscCfg {
     pub warn_actions: Vec<crate::warn::Threshold>,
     /// Take the main roles away while a member is timed out.
     pub remove_main_roles_on_timeout: bool,
-    /// Give a member's roles back when they rejoin (safe roles only, see `bot::sticky`).
-    pub sticky_roles: bool,
-    /// Roles sticky roles never gives back.
-    pub sticky_never: Vec<Id<RoleMarker>>,
     /// Strip hoisting symbols from the front of names on join and on every name change.
     pub auto_dehoist: bool,
     /// Invite Tracking: track which invite each joiner used (needs Manage Server).
@@ -1188,8 +1186,6 @@ impl Default for MiscCfg {
             auto_warn_actions: true,
             warn_actions: vec![],
             remove_main_roles_on_timeout: true,
-            sticky_roles: false,
-            sticky_never: vec![],
             auto_dehoist: false,
             invite_tracking: true,
             invites_public_top: true,
@@ -1426,8 +1422,10 @@ pub struct ModulesCfg {
     /// The moderation commands (not lock, unlock and unquarantine), member reports and the catch
     /// channel. Anti Nuke and Auto Mod still punish and record cases.
     pub moderation: bool,
-    /// Triggers, sticky messages, "every N messages" and clock schedules, tags, feeds and giveaways.
+    /// Triggers, sticky messages, "every N messages" and clock schedules, tags and feeds.
     pub messages: bool,
+    /// Giveaways, forms, reaction roles and sticky roles.
+    pub community: bool,
     /// Event logs. Security and moderation logs still post (`LogKind::ignorable`).
     pub logging: bool,
 }
@@ -1438,6 +1436,7 @@ impl Default for ModulesCfg {
             server_joins: true,
             moderation: true,
             messages: true,
+            community: true,
             logging: true,
         }
     }
@@ -1448,9 +1447,49 @@ pub fn module_of(section: &str) -> Option<&'static str> {
     match section {
         "joingate" | "joinraid" | "verification" | "raider_list" => Some("server_joins"),
         "catch" => Some("moderation"),
-        "giveaways" | "reaction_roles" => Some("messages"),
+        "giveaways" | "reaction_roles" | "sticky_roles" => Some("community"),
         _ => None,
     }
+}
+
+/// The config in the shape of the Community module, or `None` when it has that shape already.
+/// Before it, sticky roles sat in `misc` and Messages off stopped giveaways and reaction roles. A
+/// server keeps what ran: Messages off gives Community off, unless sticky roles were on; then
+/// Community stays on and giveaways and reaction roles go off. The migration
+/// `4260_move_community.sql` does the same on stored configs; an import, a rollback and the bot's
+/// read run this.
+pub fn move_community(cfg: &Value) -> Option<Value> {
+    let misc = &cfg["misc"];
+    let old_sticky = misc.get("sticky_roles").is_some() || misc.get("sticky_never").is_some();
+    let messages_off =
+        cfg["modules"]["messages"] == false && cfg["modules"].get("community").is_none();
+    if !old_sticky && !messages_off {
+        return None;
+    }
+    let mut c = cfg.clone();
+    if old_sticky {
+        let sticky = &mut c["sticky_roles"];
+        if !sticky.is_object() {
+            *sticky = serde_json::json!({});
+        }
+        for (from, to) in [("sticky_roles", "enabled"), ("sticky_never", "never")] {
+            if let Some(v) = c["misc"].as_object_mut().and_then(|m| m.remove(from)) {
+                c["sticky_roles"][to] = v;
+            }
+        }
+    }
+    if messages_off {
+        let sticky_on = c["sticky_roles"]["enabled"] == true;
+        c["modules"]["community"] = Value::Bool(sticky_on);
+        if sticky_on {
+            for k in ["giveaways", "reaction_roles"] {
+                if c[k]["enabled"] == true {
+                    c[k]["enabled"] = Value::Bool(false);
+                }
+            }
+        }
+    }
+    Some(c)
 }
 
 /// The module a write must turn on with its part: the part goes from off (`before`) to on (`after`)
@@ -1486,7 +1525,7 @@ pub struct CatchCfg {
     pub users: Vec<Id<UserMarker>>,
 }
 
-/// Giveaways (part of the Messages module): the switch and what a new giveaway starts with.
+/// Giveaways (part of the Community module): the switch and what a new giveaway starts with.
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct GiveawaysCfg {
@@ -1529,7 +1568,17 @@ impl Default for GiveawaysCfg {
     }
 }
 
-/// Reaction roles (part of the Messages module): the switch. Off until the server turns it on
+/// Sticky roles (part of the Community module; before, two `misc` settings): give a member's roles
+/// back when they rejoin (safe roles only, see `bot::sticky`).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct StickyRolesCfg {
+    pub enabled: bool,
+    /// Roles sticky roles never gives back.
+    pub never: Vec<Id<RoleMarker>>,
+}
+
+/// Reaction roles (part of the Community module): the switch. Off until the server turns it on
 /// (owner decision 2026-11-30). The posts and menus are rows (`reaction_roles.rs`).
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -1845,6 +1894,42 @@ mod tests {
     }
 
     #[test]
+    fn move_community_keeps_what_ran() {
+        let moved = |c: Value| move_community(&c);
+        // Nothing to move: no new shape, no copy.
+        assert_eq!(
+            moved(json!({"modules": {"messages": false, "community": true}})),
+            None
+        );
+        assert_eq!(
+            moved(json!({"misc": {"prefix": "!"}, "giveaways": {"enabled": true}})),
+            None
+        );
+        // Messages off, no sticky roles: Community off, parts untouched.
+        let c =
+            moved(json!({"modules": {"messages": false}, "giveaways": {"enabled": true}})).unwrap();
+        assert_eq!(c["modules"]["community"], false);
+        assert_eq!(c["giveaways"]["enabled"], true);
+        // Messages off with sticky roles on: Community on, giveaways and reaction roles off.
+        let c = moved(json!({"modules": {"messages": false}, "misc": {"sticky_roles": true, "sticky_never": ["5"], "prefix": "!"},
+                             "giveaways": {"enabled": true}, "reaction_roles": {"enabled": true}}))
+        .unwrap();
+        assert_eq!(c["modules"]["community"], true);
+        assert_eq!(c["sticky_roles"], json!({"enabled": true, "never": ["5"]}));
+        assert_eq!(c["misc"], json!({"prefix": "!"}));
+        assert_eq!(
+            (&c["giveaways"]["enabled"], &c["reaction_roles"]["enabled"]),
+            (&json!(false), &json!(false))
+        );
+        // Messages on: the sticky keys move, no module changes.
+        let c = moved(json!({"misc": {"sticky_roles": false}})).unwrap();
+        assert_eq!(c["sticky_roles"]["enabled"], false);
+        assert!(c["modules"].get("community").is_none());
+        // The moved shape moves no more.
+        assert_eq!(move_community(&c), None);
+    }
+
+    #[test]
     fn a_restore_keeps_only_the_named_config_ids() {
         let keep = config_ids(&json!({
             "antinuke": {"quarantine_role": "11", "ticket_categories": ["12"]},
@@ -2041,6 +2126,51 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+    }
+
+    /// The migration and `move_community` are one rule: each case ends the same both ways. The
+    /// SQL runs on a temporary `guild_config`, so the rows of other tests are not touched.
+    #[tokio::test]
+    async fn the_community_migration_equals_move_community() {
+        let Ok(url) = crate::db::test_url() else {
+            return;
+        };
+        let pool = crate::db::connect(&url).await.unwrap();
+        let cases = [
+            json!({"modules": {"messages": false}, "giveaways": {"enabled": true}}),
+            json!({"modules": {"messages": false}, "misc": {"sticky_roles": true, "sticky_never": ["5"], "prefix": "!"},
+                   "giveaways": {"enabled": true}, "reaction_roles": {"enabled": true}}),
+            json!({"modules": {"messages": false}, "misc": {"sticky_roles": false}, "giveaways": {"enabled": true}}),
+            json!({"misc": {"sticky_roles": true}}),
+            json!({"misc": {"prefix": "!"}, "modules": {"messages": false, "community": true}}),
+        ];
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("CREATE TEMP TABLE guild_config (LIKE public.guild_config INCLUDING DEFAULTS) ON COMMIT DROP")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        for (i, c) in cases.iter().enumerate() {
+            sqlx::query("INSERT INTO guild_config (guild_id, version, config) VALUES ($1, 1, $2)")
+                .bind(i as i64)
+                .bind(c)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        sqlx::raw_sql(include_str!("../migrations/4260_move_community.sql"))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        for (i, c) in cases.iter().enumerate() {
+            let got: Value =
+                sqlx::query_scalar("SELECT config FROM guild_config WHERE guild_id = $1")
+                    .bind(i as i64)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+            assert_eq!(got, move_community(c).unwrap_or(c.clone()), "case {i}");
+        }
+        tx.rollback().await.unwrap();
     }
 
     #[test]

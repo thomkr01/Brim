@@ -4667,7 +4667,7 @@ macro_rules! congrats {
 /// The value of `{congrats}`, for a giveaway that has winners.
 pub const CONGRATS: &str = congrats!();
 
-/// Giveaways (Messages module): the posted message in its three states, the winners post, the
+/// Giveaways (Community module): the posted message in its three states, the winners post, the
 /// winner DM, the private answers to the Enter button and the command replies. The default
 /// message follows the usual giveaway layout: the prize as the title, then the end time, the host,
 /// the entries and the winner count.

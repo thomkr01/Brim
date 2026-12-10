@@ -284,7 +284,7 @@ async fn picks_gone(
     l: &Live,
 ) -> Result<Vec<Value>, ApiError> {
     // An empty list is a failed Discord read, never a server without channels or roles.
-    if config["modules"]["messages"] == false
+    if config["modules"]["community"] == false
         || l.image.channels.is_empty()
         || l.image.roles.is_empty()
     {

@@ -54,7 +54,7 @@ pub async fn on_member_update(app: &App, m: &MemberUpdate) -> Result<()> {
     let Some(joined) = m.joined_at.and_then(at) else {
         return Ok(());
     };
-    if m.user.bot || !app.cfg(m.guild_id.get()).await?.misc.sticky_roles {
+    if m.user.bot || !app.cfg(m.guild_id.get()).await?.sticky_roles.enabled {
         return Ok(());
     }
     save(
@@ -112,7 +112,7 @@ pub async fn on_ban(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> Re
     .bind(u.to_string())
     .execute(&app.pool)
     .await?;
-    if !app.cfg(gid.get()).await?.misc.sticky_roles {
+    if !app.cfg(gid.get()).await?.sticky_roles.enabled {
         return Ok(());
     }
     forget(&app.pool, g, u).await
@@ -187,7 +187,7 @@ pub async fn on_join(
         return Ok(());
     };
     let cfg = app.cfg(gid.get()).await?;
-    if m.member.user.bot || !cfg.misc.sticky_roles {
+    if m.member.user.bot || !cfg.sticky_roles.enabled {
         return Ok(());
     }
     let (g, u) = (gid.get() as i64, user.get() as i64);
@@ -223,7 +223,7 @@ pub async fn on_join(
 
 /// Called by `verify::grant` after it set the verification roles, so they cannot wipe these.
 pub async fn restore_pending(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> Result<()> {
-    if !app.cfg(gid.get()).await?.misc.sticky_roles {
+    if !app.cfg(gid.get()).await?.sticky_roles.enabled {
         return Ok(());
     }
     let info = crate::lockdown::unlocked_info(app, gid).await?;
@@ -304,7 +304,7 @@ pub async fn run_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()> {
     let joined = p["joined_at"]
         .as_i64()
         .context("job payload has no joined_at")?;
-    if !app.cfg(gid.get()).await?.misc.sticky_roles {
+    if !app.cfg(gid.get()).await?.sticky_roles.enabled {
         return Ok(());
     }
     let Some(member) = http_err::member(&app.http, gid, user).await? else {
@@ -380,7 +380,7 @@ async fn restore(
         info,
         permit,
         cfg.antinuke.quarantine_role,
-        &cfg.misc.sticky_never,
+        &cfg.sticky_roles.never,
     );
     // Added now, `timeout_roles` would take them away again a moment later.
     let main = &cfg.lockdown.main_roles;
@@ -549,14 +549,15 @@ pub async fn sweep(app: &App) -> Result<()> {
         "SELECT guild_id, guild_id IN (SELECT guild_id FROM guild_left) FROM
            (SELECT DISTINCT ON (guild_id) guild_id, config FROM guild_config
             ORDER BY guild_id, version DESC) c
-         WHERE c.config->'misc'->>'sticky_roles' = 'true'",
+         WHERE c.config->'sticky_roles'->>'enabled' = 'true'
+            OR c.config->'misc'->>'sticky_roles' = 'true'",
     )
     .fetch_all(&app.pool)
     .await?;
     let mut on = vec![];
     for (g, gone) in rows {
-        // The bot reads the section with serde, so a broken misc section counts as off.
-        if !app.cfg(g as u64).await?.misc.sticky_roles {
+        // The bot reads the section with serde (old shape too), so a broken section counts as off.
+        if !app.cfg(g as u64).await?.sticky_roles.enabled {
             continue;
         }
         on.push(g);
@@ -600,7 +601,7 @@ async fn sync(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     loop {
         // Looked at again for each page: turned off meanwhile ends the sync (the hourly prune
         // removes its rows and its place).
-        if !app.cfg(gid.get()).await?.misc.sticky_roles {
+        if !app.cfg(gid.get()).await?.sticky_roles.enabled {
             return Ok(());
         }
         let req = app.http.guild_members(gid).limit(1000);

@@ -721,7 +721,7 @@ async fn a_join_quarantine_rejoin_keeps_sticky_roles_for_verification() {
     let mut v = web_verification();
     v["quarantine_on_join"] = json!(true);
     let cfg = json!({"antinuke": {"quarantine_role": Q.to_string()}, "verification": v,
-                     "misc": {"sticky_roles": true}});
+                     "sticky_roles": {"enabled": true}});
     server(&t, 0, cfg).await;
     let (g, u) = (t.g(0).get() as i64, t.base * 10 + 1);
     // Left while in the join quarantine; their roles from before are saved.
@@ -781,7 +781,7 @@ async fn a_logged_raider_loses_saved_sticky_roles() {
                       "active_ms": 60000, "string_patterns": [], "flag_younger_than_ms": null,
                       "flag_no_avatar": true, "flag_spammer": false, "action": "Log"});
     let cfg = json!({"antinuke": {"quarantine_role": Q.to_string()}, "joinraid": raid,
-                     "misc": {"sticky_roles": true}});
+                     "sticky_roles": {"enabled": true}});
     server(&t, 0, cfg).await;
     let (g, u) = (t.g(0).get() as i64, t.base * 10 + 1);
     sqlx::query(
@@ -841,7 +841,7 @@ async fn a_logged_raider_loses_saved_sticky_roles() {
 #[tokio::test]
 async fn verifying_during_a_timeout_does_not_give_back_main_roles() {
     let Some(t) = T::new(85).await else { return };
-    let cfg = json!({"misc": {"sticky_roles": true, "remove_main_roles_on_timeout": true},
+    let cfg = json!({"sticky_roles": {"enabled": true}, "misc": {"remove_main_roles_on_timeout": true},
                      "lockdown": {"main_roles": [ROLE.to_string()]}});
     server(&t, 0, cfg).await;
     let (g, u) = (t.g(0).get() as i64, t.base * 10 + 1);

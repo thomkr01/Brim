@@ -13,7 +13,8 @@ use brim_core::{
     permits::{self, Level, RateLimiter},
     sections::{
         AntinukeCfg, AppealsCfg, AutomodCfg, BackupsCfg, CatchCfg, GiveawaysCfg, LockdownCfg,
-        MiscCfg, PanicCfg, RaiderListCfg, ReactionRolesCfg, TicketsCfg, WhitelistCfg,
+        MiscCfg, PanicCfg, RaiderListCfg, ReactionRolesCfg, StickyRolesCfg, TicketsCfg,
+        WhitelistCfg,
     },
 };
 use brim_logging::{LogConfig, Logger};
@@ -50,6 +51,7 @@ pub struct GuildCfg {
     pub raider_list: RaiderListCfg,
     pub giveaways: GiveawaysCfg,
     pub reaction_roles: ReactionRolesCfg,
+    pub sticky_roles: StickyRolesCfg,
     pub voice: brim_core::temp_voice::VoiceCfg,
     pub modules: brim_core::sections::ModulesCfg,
     /// Per-command settings (`cmdcfg`); empty on a server that changed none.
@@ -158,6 +160,7 @@ pub fn check_section(name: &str, v: &Value, old: &Value) -> Result<(), String> {
         "raider_list" => t::<RaiderListCfg>(v),
         "giveaways" => t::<GiveawaysCfg>(v),
         "reaction_roles" => t::<ReactionRolesCfg>(v),
+        "sticky_roles" => t::<StickyRolesCfg>(v),
         "voice" => t::<brim_core::temp_voice::VoiceCfg>(v),
         "modules" => t::<brim_core::sections::ModulesCfg>(v),
         "commands" => t::<brim_core::cmdcfg::CommandsCfg>(v),
@@ -178,7 +181,8 @@ impl GuildCfg {
     pub(crate) fn parse(cfg: &Value) -> Self {
         // A number outside its range (saved before the limits, or written past the checks) is never
         // used: it reads at the nearest end of its range, so a strict old value stays strict.
-        let mut cfg = cfg.clone();
+        // An old shape (sticky roles in Misc) reads as the Community module's.
+        let mut cfg = brim_core::sections::move_community(cfg).unwrap_or_else(|| cfg.clone());
         for change in brim_core::limits::clamp_stored(&mut cfg) {
             tracing::warn!(%change, "config value out of range, using the nearest allowed value");
         }
@@ -209,6 +213,7 @@ impl GuildCfg {
             raider_list: section(cfg, "raider_list", &mut f),
             giveaways: section(cfg, "giveaways", &mut f),
             reaction_roles: section(cfg, "reaction_roles", &mut f),
+            sticky_roles: section(cfg, "sticky_roles", &mut f),
             voice: section(cfg, "voice", &mut f),
             modules: section(cfg, "modules", &mut f),
             commands: section(cfg, "commands", &mut f),
@@ -238,9 +243,11 @@ impl GuildCfg {
                 c.logging.routes.remove(&brim_logging::LogKind::Appeal);
             }
         }
-        if !c.modules.messages {
+        // Community off also closes forms: `forms` reads `modules.community` at each entry point.
+        if !c.modules.community {
             c.giveaways.enabled = false;
             c.reaction_roles.enabled = false;
+            c.sticky_roles.enabled = false;
         }
         // Moderation off: its commands are refused by the command gates (`cmdcfg::module_off`).
         if !c.modules.moderation {
@@ -913,6 +920,20 @@ mod tests {
             .as_ref()
             .is_some_and(|r| !r.enabled && !r.voice.enabled));
         assert!(c.logging.off && !c.modules.messages);
+        // Messages off no longer stops the Community parts; Community off does.
+        let mut parts = on.clone();
+        for k in ["giveaways", "reaction_roles", "sticky_roles"] {
+            parts[k] = json!({"enabled": true});
+        }
+        parts["modules"] = json!({"messages": false, "community": true});
+        let c = GuildCfg::parse(&parts);
+        assert!(c.giveaways.enabled && c.reaction_roles.enabled && c.sticky_roles.enabled);
+        parts["modules"] = json!({"community": false});
+        let c = GuildCfg::parse(&parts);
+        assert!(!c.giveaways.enabled && !c.reaction_roles.enabled && !c.sticky_roles.enabled);
+        // An old shape reads as the new one.
+        let c = GuildCfg::parse(&json!({"misc": {"sticky_roles": true, "sticky_never": ["7"]}}));
+        assert!(c.sticky_roles.enabled && c.sticky_roles.never.len() == 1);
         // Moderation off: its commands are off, the safety commands and Backups are not.
         let mut m = on.clone();
         m["catch"] = json!({"enabled": true});

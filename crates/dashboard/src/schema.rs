@@ -1361,20 +1361,6 @@ pub fn schema() -> Vec<Value> {
         ),
         hp(
             ti(
-                fg("Members", "sticky_roles", "bool"),
-                "Give roles back on rejoin",
-            ),
-            "Members get their roles back when they rejoin. Roles with dangerous permissions, permit roles, bot roles and roles above Brim are never given back. A member who has to verify gets them after verifying.",
-        ),
-        only_when_on(
-            ti(
-                fg("Members", "sticky_never", "roles"),
-                "Roles never given back",
-            ),
-            "misc.sticky_roles",
-        ),
-        hp(
-            ti(
                 fg("Members", "auto_dehoist", "bool"),
                 "Remove symbols from the start of names",
             ),
@@ -2018,6 +2004,20 @@ pub fn schema() -> Vec<Value> {
                 ti(fg("General", "dm", "bool"), "DM the member first, with the appeal link"),
                 ti(fg("General", "keep_top", "bool"), "Keep the channel in place (top of the server, or the bottom of Information)"),
                 ti(fg("Whitelist", "users", "users"), "Whitelisted members"),
+            ],
+        ),
+        (
+            "sticky_roles",
+            "Sticky roles",
+            vec![
+                hp(
+                    dv(ti(fg("General", "enabled", "bool"), "Give roles back on rejoin"), false),
+                    "Members get their roles back when they rejoin. Roles with dangerous permissions, permit roles, bot roles and roles above Brim are never given back. A member who has to verify gets them after verifying.",
+                ),
+                only_when_on(
+                    ti(fg("General", "never", "roles"), "Roles never given back"),
+                    "sticky_roles.enabled",
+                ),
             ],
         ),
         (
