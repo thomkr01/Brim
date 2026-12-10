@@ -297,6 +297,7 @@ pub fn desired(live: &[RoleImg], draft: &Draft, rc: &RoleCtx) -> Vec<RoleNode> {
                         hoist: false,
                         mentionable: false,
                         managed: false,
+                        bot: false,
                     };
                     (img, true)
                 }
@@ -715,6 +716,7 @@ mod tests {
             hoist: false,
             mentionable: false,
             managed: false,
+            bot: false,
         }
     }
 

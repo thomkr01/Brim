@@ -8,8 +8,8 @@ use crate::{
 };
 use brim_antinuke::{
     security::{
-        role_overwrite, standard_access as plan, standard_access_check, synced_children, Check,
-        Standard,
+        role_overwrite, standard_access as plan, standard_access_check, stray_managed,
+        synced_children, Check, Standard,
     },
     ChannelImg, OverwriteImg, RoleImg, CATEGORY,
 };
@@ -84,9 +84,20 @@ async fn channels(st: &AppState, guild: i64) -> Result<Vec<ChannelImg>, ApiError
     Ok(crate::recovery::live_image(guild, &json!([]), &list).channels)
 }
 
-/// Managed (bot) roles: the standard set keeps their access, so no bot loses a channel.
+/// Bot roles: the standard set keeps their access, so no bot loses a channel. A booster or
+/// integration role is managed too, but sees a channel only when Channel Setup gives it access.
 fn bot_roles(roles: &[RoleImg]) -> Vec<u64> {
-    roles.iter().filter(|r| r.managed).map(|r| r.id).collect()
+    roles.iter().filter(|r| r.bot).map(|r| r.id).collect()
+}
+
+/// Managed roles that are no bot's: their overwrites never make a channel one with its own
+/// access, and the old automatic allow is taken off ([`stray_managed`]).
+fn other_managed(roles: &[RoleImg]) -> Vec<u64> {
+    roles
+        .iter()
+        .filter(|r| r.managed && !r.bot)
+        .map(|r| r.id)
+        .collect()
 }
 
 /// Why the standard set may not run, from the settings alone: it hides open channels from
@@ -953,12 +964,14 @@ pub(crate) fn overview_check(
     roles: &[RoleImg],
     config: &Value,
 ) -> Option<Check> {
-    let (main, bots, known, skip) = (
+    let other = other_managed(roles);
+    let (main, bots, mut known, skip) = (
         main_roles(config),
         bot_roles(roles),
         known(st, config),
         own_access(config),
     );
+    known.extend(&other);
     if config_gate(config).is_some() || !main.iter().all(|m| roles.iter().any(|r| r.id == *m)) {
         return None;
     }
@@ -986,17 +999,15 @@ pub(crate) fn overview_check(
             more.push(c.id);
         }
     }
-    standard_access_check(
-        chans,
-        &Standard {
-            guild: guild as u64,
-            main_roles: &main,
-            bot_roles: &bots,
-            known: &known,
-            skip: &skip,
-        },
-        &more,
-    )
+    let s = Standard {
+        guild: guild as u64,
+        main_roles: &main,
+        bot_roles: &bots,
+        known: &known,
+        skip: &skip,
+    };
+    more.extend(stray_managed(chans, &s, &other).into_iter().map(|(c, _)| c));
+    standard_access_check(chans, &s, &more)
 }
 
 /// Gives every open channel the standard set: @everyone cannot view, the main roles (and the
@@ -1010,23 +1021,30 @@ pub(crate) async fn standard_access(st: &AppState, guild: i64, config: &Value) -
         get(format!("/guilds/{guild}/channels")).await?,
     );
     let img = crate::recovery::live_image(guild, &roles, &list);
-    let (main, bots, known, skip) = (
+    let other = other_managed(&img.roles);
+    let (main, bots, mut known, skip) = (
         main_roles(config),
         bot_roles(&img.roles),
         known(st, config),
         own_access(config),
     );
-    let changes = plan(
-        &img.channels,
-        &Standard {
-            guild: guild as u64,
-            main_roles: &main,
-            bot_roles: &bots,
-            known: &known,
-            skip: &skip,
-        },
-    );
+    known.extend(&other);
+    let s = Standard {
+        guild: guild as u64,
+        main_roles: &main,
+        bot_roles: &bots,
+        known: &known,
+        skip: &skip,
+    };
+    let changes = plan(&img.channels, &s);
     let mut failed = 0;
+    // The old automatic allow of a booster or integration role goes (not what Channel Setup gave).
+    for (c, role) in stray_managed(&img.channels, &s, &other) {
+        let at = format!("/channels/{c}/permissions/{role}");
+        if st.discord.call(Method::DELETE, &at, None).await.is_err() {
+            failed += 1;
+        }
+    }
     let mut refused = None;
     for (c, o) in changes {
         // @everyone's deny comes last on each channel: skip it when a role could not be let in,

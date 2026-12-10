@@ -27,6 +27,7 @@ fn role(id: u64) -> RoleImg {
         hoist: false,
         mentionable: false,
         managed: false,
+        bot: false,
     }
 }
 

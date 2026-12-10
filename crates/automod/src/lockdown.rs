@@ -1461,6 +1461,7 @@ mod tests {
                     hoist: false,
                     mentionable: false,
                     managed: false,
+                    bot: false,
                 },
                 RoleImg {
                     more: Default::default(),
@@ -1472,6 +1473,7 @@ mod tests {
                     hoist: false,
                     mentionable: false,
                     managed: false,
+                    bot: false,
                 },
             ]
         };

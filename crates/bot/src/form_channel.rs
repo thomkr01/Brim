@@ -113,7 +113,7 @@ async fn open_set(app: &App, gid: Id<GuildMarker>) -> Vec<u64> {
     if brim_core::shapes::gate(cfg.verification.enabled, &main, &given).is_some() {
         return vec![];
     }
-    let bots: Vec<u64> = info.managed.iter().map(|r| r.get()).collect();
+    let bots: Vec<u64> = info.bots.iter().map(|r| r.get()).collect();
     brim_core::shapes::open(gid.get(), &main, &bots)
         .iter()
         .filter(|o| o.target != gid.get())

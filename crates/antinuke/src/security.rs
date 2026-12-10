@@ -1311,8 +1311,8 @@ pub struct Standard<'a> {
     pub guild: u64,
     /// Lockdown main roles: verified members.
     pub main_roles: &'a [u64],
-    /// Managed (bot) roles: they keep what @everyone gave them, so other bots and Brim do
-    /// not lose a channel when @everyone is denied View.
+    /// Bot roles (a bot's own role, not a booster or integration role): they keep what @everyone
+    /// gave them, so other bots and Brim do not lose a channel when @everyone is denied View.
     pub bot_roles: &'a [u64],
     /// Overwrite targets that do not make a channel one with its own access: the bot member and
     /// the quarantine role.
@@ -1397,6 +1397,39 @@ pub fn standard_overwrites(c: &ChannelImg, s: &Standard) -> Vec<OverwriteImg> {
     out
 }
 
+/// The automatic allow the standard set once gave a managed role that is no bot's (Server
+/// Booster, integration and subscriber roles), as (channel, role): on an open channel (@everyone
+/// denied View, a main role let in, nothing of the channel's own access) an overwrite of such a
+/// role that holds exactly the old standard bits and no deny. A role let in on purpose by Channel
+/// Setup is a limited channel's picked role, or holds more bits, so it never matches. Such a role
+/// sees a channel only when Channel Setup gives it access.
+pub fn stray_managed(channels: &[ChannelImg], s: &Standard, managed: &[u64]) -> Vec<(u64, u64)> {
+    let skipped =
+        |c: &ChannelImg| s.skip.contains(&c.id) || c.parent.is_some_and(|p| s.skip.contains(&p));
+    channels
+        .iter()
+        .filter(|c| !skipped(c))
+        .filter(|c| {
+            let everyone = role_overwrite(c, s.guild);
+            everyone.deny & VIEW != 0
+                && s.main_roles
+                    .iter()
+                    .any(|&m| role_overwrite(c, m).allow & VIEW != 0)
+        })
+        .flat_map(|c| {
+            c.overwrites
+                .iter()
+                .filter(|o| {
+                    o.is_role
+                        && managed.contains(&o.target)
+                        && o.deny == 0
+                        && (o.allow == MEMBER_ACCESS || o.allow == MEMBER_ACCESS | (1 << 11))
+                })
+                .map(move |o| (c.id, o.target))
+        })
+        .collect()
+}
+
 /// Every [`standard_overwrites`] change, as (channel, overwrite), categories first.
 pub fn standard_access(channels: &[ChannelImg], s: &Standard) -> Vec<(u64, OverwriteImg)> {
     let skipped =
@@ -1467,6 +1500,7 @@ mod tests {
             hoist: false,
             mentionable: false,
             managed,
+            bot: false,
         }
     }
 
@@ -2324,6 +2358,71 @@ mod tests {
             "quarantine_channels"
         )
         .is_none());
+    }
+
+    /// A booster or integration role (managed, no bot) keeps no automatic allow: the old exact
+    /// standard bits on an open channel are found; a limited channel and other bits are not.
+    #[test]
+    fn the_old_automatic_allow_of_a_managed_non_bot_role_is_found() {
+        let o = |t, allow, deny| OverwriteImg {
+            target: t,
+            is_role: true,
+            allow,
+            deny,
+        };
+        let channels = [
+            chan(
+                1,
+                0,
+                None,
+                vec![
+                    o(1, 0, VIEW),
+                    o(2, MEMBER_ACCESS, 0),
+                    o(9, MEMBER_ACCESS, 0),
+                ],
+            ),
+            chan(
+                2,
+                0,
+                None,
+                vec![
+                    o(1, 0, VIEW),
+                    o(2, MEMBER_ACCESS, 0),
+                    o(9, MEMBER_ACCESS | (1 << 11), 0),
+                ],
+            ),
+            // More bits than the automatic ones: given on purpose.
+            chan(
+                3,
+                0,
+                None,
+                vec![
+                    o(1, 0, VIEW),
+                    o(2, MEMBER_ACCESS, 0),
+                    o(9, MEMBER_ACCESS | (1 << 20), 0),
+                ],
+            ),
+            // A limited channel (no main role let in): Channel Setup's own picked role.
+            chan(4, 0, None, vec![o(1, 0, VIEW), o(9, MEMBER_ACCESS, 0)]),
+            chan(
+                5,
+                0,
+                None,
+                vec![
+                    o(1, 0, VIEW),
+                    o(2, MEMBER_ACCESS, 0),
+                    o(9, MEMBER_ACCESS, 0),
+                ],
+            ),
+        ];
+        let s = Standard {
+            guild: 1,
+            main_roles: &[2],
+            bot_roles: &[],
+            known: &[9],
+            skip: &[5],
+        };
+        assert_eq!(stray_managed(&channels, &s, &[9]), [(1, 9), (2, 9)]);
     }
 
     #[test]

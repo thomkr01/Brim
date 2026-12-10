@@ -165,6 +165,7 @@ pub fn live_image(guild: i64, roles: &Value, channels: &Value) -> Image {
                 hoist: r["hoist"].as_bool().unwrap_or(false),
                 mentionable: r["mentionable"].as_bool().unwrap_or(false),
                 managed: r["managed"].as_bool().unwrap_or(false),
+                bot: r["tags"]["bot_id"].is_string(),
             })
             .collect(),
         channels: items(channels)
