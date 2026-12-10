@@ -132,3 +132,5 @@ The bot's start test marks every server it does not hold as left (`guild_left`).
 
 **A local build folder was committed with a fix.**
 A test build ran with `CARGO_TARGET_DIR` set to a folder inside the repo (`target-ui16`). Only `/target` was ignored, and the fix was staged with `git add -A`, so 1,890 build files went into the commit and then to main. The trace check read the commit text, the authors and the added lines for names, but not the list of files. *Avoid:* a build folder goes outside the repo or under `target`; `/target-*/` is ignored. Stage the files by name, and before a push read `git diff --stat` of the whole range for files that do not belong.
+
+- **`one_mode_at_a_time_and_unsaved_work_blocks_a_new_one` failed about one run in three.** The test put its event at `started_at * 1000 + 1`, but `started_at` comes back as `extract(epoch ...)::bigint`, which rounds: a start in the first half of a second rounded down, so the event fell before the real start and was not noted. *Avoid:* a test time made from a rounded or truncated stored time keeps a full unit of margin (`(started_at + 1) * 1000`).

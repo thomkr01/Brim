@@ -802,7 +802,8 @@ mod tests {
         assert!(start(&mut tx, g, 8, 30, None).await.unwrap().is_none());
         tx.commit().await.unwrap();
         // Only the starter's channels of entries made while it runs are noted, once each.
-        let now = m.started_at * 1000 + 1;
+        // `started_at` is whole seconds, rounded: one second on is always inside the mode.
+        let now = (m.started_at + 1) * 1000;
         assert_eq!(note(&db, g, 7, 11, now, true).await.unwrap(), Some(true));
         assert_eq!(note(&db, g, 7, 11, now, false).await.unwrap(), Some(true));
         assert_eq!(note(&db, g, 7, 14, now, false).await.unwrap(), Some(false));
