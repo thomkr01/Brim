@@ -106,6 +106,13 @@ pub async fn run(app: Arc<App>) {
 }
 
 /// The Messages module is off: no schedule, sticky, trigger answer or tag posts.
+/// Why the runner waits: Brim protects the server now. The bot reads its memory first (a raid
+/// it knows of before the database does), then the database (`crate::protecting::now`).
+async fn emergency(app: &App, guild: i64) -> Result<Option<&'static str>, Fail> {
+    let gid = Id::new_checked(guild as u64).ok_or(Fail::NotFound)?;
+    Ok(crate::protecting::now(app, gid).await?.map(|w| w.text()))
+}
+
 async fn messages_off(app: &App, guild: i64) -> Result<bool, Fail> {
     Ok(!app.cfg(guild as u64).await?.modules.messages)
 }

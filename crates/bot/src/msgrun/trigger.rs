@@ -73,6 +73,9 @@ async fn answer(
     let Some((embed, spec, true)) = row else {
         return Ok(());
     };
+    if super::messages_off(app, guild).await? {
+        return Ok(());
+    }
     if !saver_may_run(app, guild, rule, "trigger").await? {
         return Ok(());
     }
@@ -81,7 +84,7 @@ async fn answer(
         return Ok(());
     }
     // Paused answers are not sent later (plan 4).
-    if let Some(why) = msgsend::emergency(app, guild).await? {
+    if let Some(why) = super::emergency(app, guild).await? {
         return issue(app, guild, rule, &format!("Skipped an answer: {why}")).await;
     }
     // Someone automod removed, timed out or quarantined gets no answer.

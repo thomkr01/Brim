@@ -76,7 +76,10 @@ async fn post(
     (member, name): (i64, &str),
 ) -> Result<String, Fail> {
     // The command checked these; checked again here, as the state may have changed since.
-    if let Some(why) = msgsend::emergency(app, guild).await? {
+    if super::messages_off(app, guild).await? {
+        return Ok(said("reply.tag.module_off", &[]));
+    }
+    if let Some(why) = super::emergency(app, guild).await? {
         return Ok(not_posted(why));
     }
     let tag: Option<String> =
@@ -118,7 +121,10 @@ async fn post(
 /// A built-in tag: posts the server's edited version of the entry `key`, or its default, as
 /// Brim with no pings, after the same pause and channel checks as a saved message.
 async fn post_entry(app: &App, guild: i64, key: &str, channel: i64) -> Result<String, Fail> {
-    if let Some(why) = msgsend::emergency(app, guild).await? {
+    if super::messages_off(app, guild).await? {
+        return Ok(said("reply.tag.module_off", &[]));
+    }
+    if let Some(why) = super::emergency(app, guild).await? {
         return Ok(not_posted(why));
     }
     check_channel(app, guild, channel).await?;

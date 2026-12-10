@@ -201,7 +201,7 @@ async fn run(app: &App, d: &Due) -> Result<(), Fail> {
         // The channel may have become a log, ticket, verification or appeal channel since the save.
         check_channel(app, d.guild, ch).await?;
     }
-    if let Some(why) = msgsend::emergency(app, d.guild).await? {
+    if let Some(why) = super::emergency(app, d.guild).await? {
         // A "once" run waits out the pause for up to an hour; other runs go at their next time.
         if d.once && d.late < ONCE_GRACE {
             sqlx::query(

@@ -107,7 +107,7 @@ async fn repost(app: &App, guild: i64, channel: i64, bots_only: bool) -> Result<
     }
     let ids: Vec<i64> = rows.iter().map(|r| r.0).collect();
     // Paused reposts are not made later (plan 4): the next message after the pause queues one.
-    if let Some(why) = msgsend::emergency(app, guild).await? {
+    if let Some(why) = super::emergency(app, guild).await? {
         return issue(app, guild, &ids, &format!("Skipped a repost: {why}")).await;
     }
     let mut ok = Vec::with_capacity(rows.len());

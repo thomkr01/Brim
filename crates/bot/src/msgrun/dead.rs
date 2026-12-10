@@ -87,6 +87,11 @@ pub(super) async fn sweep_one(app: &App) -> Result<bool, Fail> {
     };
     let mut before = after;
     for (guild, action) in pairs {
+        // No edits while Brim protects the server: the next pass looks again.
+        if super::emergency(app, guild).await?.is_some() {
+            before = (guild, action);
+            continue;
+        }
         let config = if action.starts_with("ticket:") {
             sqlx::query_scalar(
                 "select config from guild_config where guild_id = $1 order by version desc limit 1",
