@@ -1784,10 +1784,9 @@ mod tests {
         assert!(slash("ban").contains("/softban user") && !slash("ban").contains("/ban remove"));
         assert!(slash("unban").contains("/ban remove user"));
         assert!(slash("unlock").contains("/lock remove") && slash("lock").contains("/lock update"));
+        assert!(slash("tag").contains("/tag"));
         let apps = c["apps"].as_array().unwrap();
-        assert!(apps
-            .iter()
-            .any(|a| a["name"].as_str().unwrap().starts_with("/tag")));
+        assert!(!apps.is_empty());
         for word in ["slock", "softban", "r", "jg", "ban"] {
             assert!(
                 c["reserved"].as_array().unwrap().iter().any(|w| w == word),
