@@ -2007,6 +2007,28 @@ pub fn schema() -> Vec<Value> {
             ],
         ),
         (
+            "greetings",
+            "Greetings",
+            vec![
+                hp(
+                    dv(ti(fg("Greetings", "enabled", "bool"), "Greet new members"), false),
+                    "Brim says hi when a member joins. With verification on, after they pass it. Never during a raid, panic, an anti-nuke action or a lockdown.",
+                ),
+                hp(
+                    ti(fg("Greetings", "channel", "channel"), "Channel"),
+                    "Empty: the System Messages channel of your Discord server settings.",
+                ),
+                hp(
+                    dv(ti(fg("Goodbyes", "leave", "bool"), "Say bye when a member leaves"), false),
+                    "Not for members Brim removed itself, or members who never passed verification.",
+                ),
+                only_when_on(
+                    hp(ti(fg("Goodbyes", "leave_channel", "channel"), "Channel"), "Empty: the greetings channel."),
+                    "greetings.leave",
+                ),
+            ],
+        ),
+        (
             "sticky_roles",
             "Sticky roles",
             vec![

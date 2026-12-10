@@ -118,6 +118,12 @@ pub fn arc(app: &App) -> Option<Arc<App>> {
     app.tracker.lock().unwrap().app.as_ref()?.upgrade()
 }
 
+/// Sets the shared `App` that [`arc`] gives, as the first gateway event does.
+#[cfg(test)]
+pub(crate) fn set_app(app: &Arc<App>) {
+    app.tracker.lock().unwrap().app = Some(Arc::downgrade(app));
+}
+
 /// Asks for a fresh invite list when tracking is not healthy (a permission given back, tracking
 /// turned on), so a command does not wait for the next join.
 pub fn reseed(app: &App, gid: u64) {

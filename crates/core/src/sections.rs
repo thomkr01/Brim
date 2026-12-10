@@ -1424,7 +1424,7 @@ pub struct ModulesCfg {
     pub moderation: bool,
     /// Triggers, sticky messages, "every N messages" and clock schedules, tags and feeds.
     pub messages: bool,
-    /// Giveaways, forms, reaction roles and sticky roles.
+    /// Greetings, giveaways, forms, reaction roles and sticky roles.
     pub community: bool,
     /// Event logs. Security and moderation logs still post (`LogKind::ignorable`).
     pub logging: bool,
@@ -1447,7 +1447,7 @@ pub fn module_of(section: &str) -> Option<&'static str> {
     match section {
         "joingate" | "joinraid" | "verification" | "raider_list" => Some("server_joins"),
         "catch" => Some("moderation"),
-        "giveaways" | "reaction_roles" | "sticky_roles" => Some("community"),
+        "giveaways" | "reaction_roles" | "sticky_roles" | "greetings" => Some("community"),
         _ => None,
     }
 }
@@ -1566,6 +1566,18 @@ impl Default for GiveawaysCfg {
             max_running: crate::giveaways::MAX_RUNNING as u32,
         }
     }
+}
+
+/// Greetings (part of the Community module): a post when a member joins and, with `leave`, when
+/// one leaves. No channel picked: the server's System Messages channel (`bot::greetings`).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct GreetingsCfg {
+    pub enabled: bool,
+    pub channel: Option<Id<ChannelMarker>>,
+    pub leave: bool,
+    /// No channel picked: the join channel.
+    pub leave_channel: Option<Id<ChannelMarker>>,
 }
 
 /// Sticky roles (part of the Community module; before, two `misc` settings): give a member's roles

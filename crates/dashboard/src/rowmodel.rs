@@ -154,6 +154,10 @@ fn words(r: &Value) -> (String, String, String) {
             "Make a private #appeals channel",
             "Brim made the #appeals channel.",
         ),
+        (crate::greetings::JOIN_LINE, _) => w(
+            "Turn off Discord's own join line",
+            "Discord no longer posts its join line. Boost and other system messages stay.",
+        ),
         (crate::overview_on::RESTORE_ON, _) => w(
             "Turn on every part of Restore after a nuke",
             "Brim undoes all of an attack now.",

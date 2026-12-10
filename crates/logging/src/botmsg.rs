@@ -555,6 +555,7 @@ fn build() -> Vec<Def> {
     giveaways(&mut out);
     forms(&mut out);
     reaction_roles(&mut out);
+    greetings(&mut out);
     voice(&mut out);
     mod_entries(&mut out);
     d3_entries(&mut out);
@@ -4959,6 +4960,35 @@ fn reaction_roles(out: &mut Vec<Def>) {
     }
 }
 
+/// Greetings (Community): the post when a member joins or leaves, and the post of many joins at
+/// once. Only the greeted members are pinged (`bot::greetings`).
+fn greetings(out: &mut Vec<Def>) {
+    let g = "Greetings";
+    let rows: &[(&str, &str, &[&'static str], &str)] = &[
+        (
+            "greet.join",
+            "A member joined",
+            &["member", "member.username", "guild.name", "guild.member_count"],
+            "{e:welcome} Welcome to **{guild.name}**, {member}! You are member number {guild.member_count}.",
+        ),
+        (
+            "greet.leave",
+            "A member left",
+            &["member", "member.username", "guild.name", "guild.member_count"],
+            "{e:goodbye} **{member.username}** left the server.",
+        ),
+        (
+            "greet.join_many",
+            "Many members joined",
+            &["gr_members", "gr_count", "guild.name", "guild.member_count"],
+            "{e:welcome} Welcome to **{guild.name}**, {gr_members}!",
+        ),
+    ];
+    for (key, name, vars, text) in rows {
+        out.push(say(key, name, g, vars, text));
+    }
+}
+
 /// Temporary voice channels: the owner panel and its answers.
 fn voice(out: &mut Vec<Def>) {
     let g = "Voice";
@@ -6788,7 +6818,7 @@ pub fn area(d: &Def) -> Option<(&'static str, &'static str)> {
         "Tickets" => ("Tickets", "Ticket messages"),
         "Ticket commands" => ("Tickets", g),
         "Verification" | "Welcome" | "Webhooks" | "Giveaways" | "Forms" | "Reaction roles"
-        | "Voice" => ("Members and server", g),
+        | "Greetings" | "Voice" => ("Members and server", g),
         "Giveaway commands" => ("Commands", g),
         OUTSIDE | "Owner DMs" => ("Members and server", "Bot owner"),
         "Security" => {
@@ -6813,6 +6843,11 @@ pub fn area(d: &Def) -> Option<(&'static str, &'static str)> {
 
 /// (variable, name in the editor, example for the preview and the test DM).
 const VAR_INFO: &[(&str, &str, &str)] = &[
+    ("member", "The member (mention)", "@alex"),
+    ("member.username", "Member's username", "alex"),
+    ("guild.member_count", "How many members the server has", "120"),
+    ("gr_members", "The members who joined (mentions)", "@alex, @sam, @kim"),
+    ("gr_count", "How many members joined", "12"),
     ("rr_roles", "The roles of the post, one line each, with the emoji and the description", "@News Updates about the server\n@Events Game nights and meetups"),
     ("roles", "The roles Brim did not change", "@Helpers, @Trial"),
     ("roles_added", "The roles Brim gave", "@News"),
@@ -7114,6 +7149,7 @@ const FUNCTIONS: &[(&str, &str, &[&str])] = &[
     ("giveaway.", "ga", &["giveaway"]),
     ("form.", "fm", &["form"]),
     ("rr.", "rr", &[]),
+    ("greet.", "gr", &["greet"]),
     ("voice.", "vc", &["voice"]),
     ("reply.giveaway.", "ga", &["giveaway"]),
     ("ticket.", "tk", &["ticket"]),
@@ -7733,13 +7769,14 @@ pub fn unknown_vars(key: &str, msg: &Value) -> Vec<String> {
     let Some(d) = find(key) else { return vec![] };
     let mut found = Vec::new();
     collect(msg, &mut found);
-    // The ticket panel, the giveaway, form and voice messages fill Brim emoji tags themselves.
+    // The ticket panel, the giveaway, form, greeting and voice messages fill Brim emoji tags themselves.
     found.retain(|n| {
         !d.vars.iter().any(|v| public_name(key, v) == *n)
             && !((key == "ticket.panel"
                 || key.starts_with("giveaway.")
                 || key.starts_with("form.")
                 || key.starts_with("rr.")
+                || key.starts_with("greet.")
                 || key.starts_with("voice."))
                 && n.starts_with("e:"))
     });

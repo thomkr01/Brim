@@ -13,6 +13,7 @@ macro_rules! icons {
 }
 icons!(
     "bot",
+    "goodbye",
     "role_add",
     "welcome",
     "dashboard",

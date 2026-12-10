@@ -33,6 +33,7 @@ mod general;
 mod give_all;
 mod give_role;
 mod giveaways;
+mod greetings;
 mod hierarchy;
 mod http_err;
 mod info;

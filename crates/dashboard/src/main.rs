@@ -19,6 +19,7 @@ mod give_all;
 mod give_role;
 mod giveaway_plans;
 mod giveaways;
+mod greetings;
 mod layout;
 mod lockdown;
 mod mcp;

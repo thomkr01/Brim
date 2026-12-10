@@ -12,9 +12,9 @@ use brim_automod::{
 use brim_core::{
     permits::{self, Level, RateLimiter},
     sections::{
-        AntinukeCfg, AppealsCfg, AutomodCfg, BackupsCfg, CatchCfg, GiveawaysCfg, LockdownCfg,
-        MiscCfg, PanicCfg, RaiderListCfg, ReactionRolesCfg, StickyRolesCfg, TicketsCfg,
-        WhitelistCfg,
+        AntinukeCfg, AppealsCfg, AutomodCfg, BackupsCfg, CatchCfg, GiveawaysCfg, GreetingsCfg,
+        LockdownCfg, MiscCfg, PanicCfg, RaiderListCfg, ReactionRolesCfg, StickyRolesCfg,
+        TicketsCfg, WhitelistCfg,
     },
 };
 use brim_logging::{LogConfig, Logger};
@@ -52,6 +52,7 @@ pub struct GuildCfg {
     pub giveaways: GiveawaysCfg,
     pub reaction_roles: ReactionRolesCfg,
     pub sticky_roles: StickyRolesCfg,
+    pub greetings: GreetingsCfg,
     pub voice: brim_core::temp_voice::VoiceCfg,
     pub modules: brim_core::sections::ModulesCfg,
     /// Per-command settings (`cmdcfg`); empty on a server that changed none.
@@ -161,6 +162,7 @@ pub fn check_section(name: &str, v: &Value, old: &Value) -> Result<(), String> {
         "giveaways" => t::<GiveawaysCfg>(v),
         "reaction_roles" => t::<ReactionRolesCfg>(v),
         "sticky_roles" => t::<StickyRolesCfg>(v),
+        "greetings" => t::<GreetingsCfg>(v),
         "voice" => t::<brim_core::temp_voice::VoiceCfg>(v),
         "modules" => t::<brim_core::sections::ModulesCfg>(v),
         "commands" => t::<brim_core::cmdcfg::CommandsCfg>(v),
@@ -214,6 +216,7 @@ impl GuildCfg {
             giveaways: section(cfg, "giveaways", &mut f),
             reaction_roles: section(cfg, "reaction_roles", &mut f),
             sticky_roles: section(cfg, "sticky_roles", &mut f),
+            greetings: section(cfg, "greetings", &mut f),
             voice: section(cfg, "voice", &mut f),
             modules: section(cfg, "modules", &mut f),
             commands: section(cfg, "commands", &mut f),
@@ -248,6 +251,7 @@ impl GuildCfg {
             c.giveaways.enabled = false;
             c.reaction_roles.enabled = false;
             c.sticky_roles.enabled = false;
+            c.greetings.enabled = false;
         }
         // Moderation off: its commands are refused by the command gates (`cmdcfg::module_off`).
         if !c.modules.moderation {
@@ -922,15 +926,17 @@ mod tests {
         assert!(c.logging.off && !c.modules.messages);
         // Messages off no longer stops the Community parts; Community off does.
         let mut parts = on.clone();
-        for k in ["giveaways", "reaction_roles", "sticky_roles"] {
+        for k in ["giveaways", "reaction_roles", "sticky_roles", "greetings"] {
             parts[k] = json!({"enabled": true});
         }
         parts["modules"] = json!({"messages": false, "community": true});
         let c = GuildCfg::parse(&parts);
         assert!(c.giveaways.enabled && c.reaction_roles.enabled && c.sticky_roles.enabled);
+        assert!(c.greetings.enabled);
         parts["modules"] = json!({"community": false});
         let c = GuildCfg::parse(&parts);
         assert!(!c.giveaways.enabled && !c.reaction_roles.enabled && !c.sticky_roles.enabled);
+        assert!(!c.greetings.enabled);
         // An old shape reads as the new one.
         let c = GuildCfg::parse(&json!({"misc": {"sticky_roles": true, "sticky_never": ["7"]}}));
         assert!(c.sticky_roles.enabled && c.sticky_roles.never.len() == 1);
