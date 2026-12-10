@@ -294,13 +294,14 @@ pub fn preview_box(m: &Value, edit: &str) -> AnyView {
 /// A message the bot sends: content, embeds, button rows; flag 64 marks it "only you can see this".
 pub fn bot(m: &Value) -> AnyView {
     let content = m["content"].as_str().unwrap_or("");
+    let (name, avatar) = sender(&m["_as"]);
     // `_edit`: the editor's own preview, where a click on a part opens that part for editing.
     let edit = m["_edit"] == true;
     view! {
         <div class="dmsg">
-            <img class="avatar" src="/logo.svg" alt="" />
+            <img class="avatar" src=avatar alt="" />
             <div>
-                <b>"Brim "</b><span class="chip">"APP"</span>" "<small class="muted">{now()}</small>
+                <b>{name}" "</b><span class="chip">"APP"</span>" "<small class="muted">{now()}</small>
                 {(!content.is_empty()).then(|| view! { <div class="md" data-p=edit.then_some("/body/content") inner_html=md(content) /> })}
                 {m["embeds"].as_array().into_iter().flatten().map(embed).collect_view()}
                 {m["components"].as_array().into_iter().flatten().enumerate().map(|(i, r)| view! { <div class="drow">{r["components"].as_array().into_iter().flatten().enumerate().map(|(j, c)| if c["type"] == 3 { menu(i, c) } else { button(c, edit.then_some((i, j)), (i, j)) }).collect_view()}</div> }).collect_view()}
@@ -308,6 +309,15 @@ pub fn bot(m: &Value) -> AnyView {
             </div>
         </div>
     }.into_any()
+}
+
+/// Who a message shows as sent by: Brim, or `as` = `{"name", "avatar"}` (a webhook or a feed's
+/// own name and picture). A webhook with no picture shows Brim's here.
+pub fn sender(as_: &Value) -> (String, String) {
+    let name = as_["name"].as_str().map(str::trim).filter(|n| !n.is_empty());
+    // The server checks the link at save (https, or its own uploads on a local setup).
+    let avatar = as_["avatar"].as_str().filter(|a| a.starts_with("http") || a.starts_with('/'));
+    (name.unwrap_or("Brim").to_string(), avatar.unwrap_or("/logo.svg").to_string())
 }
 
 /// The verification panel as a member sees it, and pressable: Verify and Help show what Discord

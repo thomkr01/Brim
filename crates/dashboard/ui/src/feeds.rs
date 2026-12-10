@@ -440,7 +440,10 @@ pub fn Feeds(guild: String) -> impl IntoView {
                 .cloned()
                 .unwrap_or_else(|| row["default"].clone());
             orig.set(body.clone());
-            cur.set(json!({"body": body}));
+            // The preview shows the name and picture the posts carry.
+            let pick = |a: &str, b: &str| [&f[a], &f[b]].into_iter().find(|v| v.as_str().is_some_and(|t| !t.trim().is_empty())).cloned().unwrap_or(Value::Null);
+            let sender = if f["send_as_bot"] == true { Value::Null } else { json!({"name": pick("name", "source_name"), "avatar": pick("picture", "source_picture")}) };
+            cur.set(json!({"body": body, "webhook": sender}));
             ed.reset();
             ed.edit.set(admin().then_some(true));
             open.set(Some((f, row)));
