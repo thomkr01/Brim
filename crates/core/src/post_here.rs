@@ -32,15 +32,22 @@ pub async fn refusal(
         return Ok(Some(why.to_string()));
     }
     // A channel Brim made for a form holds only that form's button and goes with the form. A
-    // review channel is not refused: forms may share one.
-    let form: bool = sqlx::query_scalar(
-        "select exists(select 1 from forms where guild_id = $1 and channel_made and channel_id = $2)",
+    // review channel is not refused: forms may share one. A ticket channel counts also when it
+    // was moved out of the ticket category.
+    let (form, ticket): (bool, bool) = sqlx::query_as(
+        "select exists(select 1 from forms where guild_id = $1 and channel_made and channel_id = $2),
+                exists(select 1 from tickets where guild_id = $1 and channel_id = any($3))",
     )
     .bind(guild)
     .bind(ch.id)
+    .bind(std::iter::once(ch.id).chain(ch.up.iter().copied()).collect::<Vec<i64>>())
     .fetch_one(db)
     .await?;
-    Ok(form.then(|| refused("the channel Brim made for a form")))
+    Ok(if ticket {
+        Some(refused("a ticket channel"))
+    } else {
+        form.then(|| refused("the channel Brim made for a form"))
+    })
 }
 
 fn refused(what: &str) -> String {

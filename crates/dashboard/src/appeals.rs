@@ -243,16 +243,6 @@ async fn submit(
     if !c.enabled {
         return Err(ApiError::NotFound);
     }
-    let fields: Vec<_> = c.fields.iter().take(MAX_APPEAL_FIELDS).collect();
-    if b.answers.len() != fields.len() {
-        return Err(ApiError::BadRequest(
-            "answer count does not match the form".into(),
-        ));
-    }
-    let mut given = Vec::new();
-    for (f, a) in fields.iter().zip(&b.answers) {
-        given.push(check(f, a).map_err(|m| ApiError::BadRequest(format!("{}: {m}", f.label)))?);
-    }
     if blacklisted(&st, guild, s.user_id).await? {
         return Err(ApiError::Forbidden(
             "you can no longer appeal in this server",
@@ -268,9 +258,20 @@ async fn submit(
             "too many looks at appeal pages: try again in a minute".into(),
         ));
     }
+    // Who is not punished here learns nothing of the questions, not even from the checks.
     let (kind, _) = punishment(&st, guild, s.user_id)
         .await?
         .ok_or(ApiError::Forbidden("you are not banned or timed out here"))?;
+    let fields: Vec<_> = c.fields.iter().take(MAX_APPEAL_FIELDS).collect();
+    if b.answers.len() != fields.len() {
+        return Err(ApiError::BadRequest(
+            "answer count does not match the form".into(),
+        ));
+    }
+    let mut given = Vec::new();
+    for (f, a) in fields.iter().zip(&b.answers) {
+        given.push(check(f, a).map_err(|m| ApiError::BadRequest(format!("{}: {m}", f.label)))?);
+    }
     // Withdraw and appeal again must not become a way to flood staff.
     let today: i64 = sqlx::query_scalar(
         "select count(*) from appeals where guild_id = $1 and user_id = $2 and created_at > now() - interval '1 day'",

@@ -313,6 +313,10 @@ async fn handle(app: &App, r: &Row, f: &feed::Feed) -> Result<(), Fail> {
         let one = std::slice::from_ref(&item.id);
         remember(app, r.id, one).await.map_err(db)?;
         if let Err(e) = post(app, r, &Piece::item(r, item), Some(&item.id)).await {
+            // An item Discord refused stays remembered, so the feed moves past it.
+            if matches!(&e, Fail::Post(w) if w.starts_with(SKIPPED)) {
+                return Err(e);
+            }
             sqlx::query("delete from feed_seen where feed_id = $1 and item = $2")
                 .bind(r.id)
                 .bind(&item.id)
@@ -347,6 +351,9 @@ async fn handle(app: &App, r: &Row, f: &feed::Feed) -> Result<(), Fail> {
     .map_err(db)?;
     Ok(())
 }
+
+/// The start of the error for an item Discord refused (400): that item is skipped for good.
+const SKIPPED: &str = "Discord refused the message (that item is skipped)";
 
 async fn remember(app: &App, feed: i64, items: &[String]) -> sqlx::Result<()> {
     sqlx::query(
@@ -549,7 +556,7 @@ async fn post(app: &App, r: &Row, p: &Piece, item: Option<&str>) -> Result<(), F
     // The channel may have become one of Brim's own since the feed was saved.
     let place = post_here(app, r.guild_id, r.channel_id)
         .await
-        .map_err(|e| Fail::Check(format!("database: {e}")))?;
+        .map_err(|e| Fail::Check(format!("Brim could not check the channel: {e}")))?;
     if let Some(why) = place {
         return Err(Fail::Post(why));
     }
@@ -583,7 +590,7 @@ async fn post(app: &App, r: &Row, p: &Piece, item: Option<&str>) -> Result<(), F
         match crate::http_err::status(e) {
         Some(403) => Fail::Post("Brim may not post in that channel (it needs View Channel and Send Messages, or Manage Webhooks for the webhook)".into()),
         Some(404) => Fail::Post("the channel was deleted".into()),
-        Some(400) => Fail::Post(format!("Discord refused the message (that item is skipped): {e}")),
+        Some(400) => Fail::Post(format!("{SKIPPED}: {e}")),
         _ => Fail::Check(format!("Discord did not take the post: {e}")),
     }
     };
@@ -684,15 +691,19 @@ pub(crate) async fn post_here(app: &App, guild: i64, channel: i64) -> Result<Opt
     let config = config.unwrap_or_default();
     let gid = Id::new_checked(guild as u64).context("no server id")?;
     let ch = Id::new_checked(channel as u64).context("no channel id")?;
-    // The parent (a thread's channel) and the category; unknown ones check the channel alone.
-    let up: Vec<i64> = match app.channel_scope(gid, ch).await {
-        Ok((parent, category)) => [Some(parent).filter(|p| *p != ch), category]
-            .into_iter()
-            .flatten()
-            .map(|c| c.get() as i64)
-            .collect(),
-        Err(_) => vec![],
+    // The parent (a thread's channel) and the category. Unknown for another reason: no post now
+    // (a thread of a log channel would pass on its own id), and the caller tries again later.
+    let (parent, category) = match app.channel_scope(gid, ch).await {
+        Ok(s) => s,
+        // The channel is gone: the post itself fails and says so.
+        Err(e) if crate::http_err::gone_any(&e) => return Ok(None),
+        Err(e) => return Err(e),
     };
+    let up: Vec<i64> = [Some(parent).filter(|p| *p != ch), category]
+        .into_iter()
+        .flatten()
+        .map(|c| c.get() as i64)
+        .collect();
     let at = brim_core::post_here::Channel {
         id: channel,
         kind: None,

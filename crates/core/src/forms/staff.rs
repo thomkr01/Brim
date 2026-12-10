@@ -216,11 +216,11 @@ pub async fn decide(
     Ok(Ok(()))
 }
 
-/// The member withdraws their open application of `form`. The review post loses its Accept and
+/// The member withdraws their open applications of `form`. The review post loses its Accept and
 /// Deny buttons by the same job as a decision. False when nothing waits.
 pub async fn withdraw(pool: &PgPool, guild: i64, form: i64, user: i64) -> Result<bool> {
     let mut tx = pool.begin().await?;
-    let id: Option<i64> = sqlx::query_scalar(
+    let ids: Vec<i64> = sqlx::query_scalar(
         "UPDATE form_responses SET status = 'withdrawn', decided_at = now()
          WHERE form_id = $1 AND guild_id = $2 AND user_id = $3 AND status = 'open'
            AND form_id IN (SELECT id FROM forms WHERE kind = 'application')
@@ -229,31 +229,33 @@ pub async fn withdraw(pool: &PgPool, guild: i64, form: i64, user: i64) -> Result
     .bind(form)
     .bind(guild)
     .bind(user)
-    .fetch_optional(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
-    let Some(id) = id else {
-        return Ok(false);
-    };
-    crate::jobs::enqueue(
-        &mut *tx,
-        guild,
-        DECIDED_JOB,
-        serde_json::json!({"id": id}),
-        Utc::now().timestamp(),
-    )
-    .await?;
+    // A form that takes several answers can have more than one waiting: each post is drawn again.
+    for id in &ids {
+        crate::jobs::enqueue(
+            &mut *tx,
+            guild,
+            DECIDED_JOB,
+            serde_json::json!({"id": id}),
+            Utc::now().timestamp(),
+        )
+        .await?;
+    }
     tx.commit().await?;
-    Ok(true)
+    Ok(!ids.is_empty())
 }
 
 /// Whether the member has an application of `form` that waits for a decision.
-pub async fn waits(pool: &PgPool, form: i64, user: i64) -> Result<bool> {
+pub async fn waits(pool: &PgPool, guild: i64, form: i64, user: i64) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM form_responses r JOIN forms f ON f.id = r.form_id
-         WHERE r.form_id = $1 AND r.user_id = $2 AND r.status = 'open' AND f.kind = 'application')",
+         WHERE r.form_id = $1 AND r.guild_id = $3 AND r.user_id = $2 AND r.status = 'open'
+           AND f.kind = 'application')",
     )
     .bind(form)
     .bind(user)
+    .bind(guild)
     .fetch_one(pool)
     .await?)
 }

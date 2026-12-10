@@ -508,7 +508,7 @@ async fn start(
         Ok(b) => b,
         Err(e) => {
             let mut r = not_sent(app, gid, &e).await;
-            if matches!(e, NotSent::Already) && store::waits(&app.pool, form, user).await? {
+            if matches!(e, NotSent::Already) && store::waits(&app.pool, g, form, user).await? {
                 r = with_withdraw(r, form);
             }
             return Ok(r);
@@ -668,7 +668,7 @@ async fn send_page(
                 vec![],
                 InteractionResponseType::ChannelMessageWithSource,
             );
-            if store::waits(&app.pool, form, user).await? {
+            if store::waits(&app.pool, g, form, user).await? {
                 with_withdraw(r, form)
             } else {
                 r

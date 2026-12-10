@@ -499,6 +499,12 @@ pub(crate) async fn post(app: &App, g: &Giveaway) -> Result<Option<i64>> {
     // Text Brim carries into a channel goes through the server's word, scam, phishing and
     // invite filters, as ticket relays do.
     let cfg = app.cfg(g.guild_id as u64).await?;
+    // The channel may have become one of Brim's own (a log or ticket channel) since the save.
+    if let Some(why) = crate::feeds::post_here(app, g.guild_id, g.channel_id).await? {
+        store::set_issue(&app.pool, g.guild_id, g.id, Some(&why)).await?;
+        problem_log(app, g, &why).await;
+        return Ok(None);
+    }
     if crate::tickets::dm::filtered(app, &cfg, &g.prize) {
         store::set_issue(&app.pool, g.guild_id, g.id, Some(BAD_PRIZE)).await?;
         problem_log(app, g, BAD_PRIZE).await;

@@ -314,26 +314,34 @@ async fn delete(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i6
     let Some(panels) = store::delete(&st.db, guild, id).await? else {
         return Err(ApiError::NotFound);
     };
-    // The posts of the panels that offered it lose its button; a panel left empty goes.
-    for p in panels {
-        let Some(p) = store::panel(&st.db, guild, p).await? else {
-            continue;
-        };
-        let post = p.channel_id.zip(p.message_id);
-        if p.message.0.is_empty() {
-            store::delete_panel(&st.db, guild, p.id).await?;
-            if let Some((c, m)) = post {
-                take_down(&st, c, m).await;
-            }
-        } else if let Some((c, m)) = post {
-            let path = format!("/channels/{c}/messages/{m}");
-            let body = panel_body(&st, guild, &p.message.0).await?;
-            if let Err(e) = crate::embeds::discord(&st, Method::PATCH, &path, Some(body)).await {
-                tracing::warn!(?e, c, m, "editing a form panel failed");
+    audit(&st, &s, guild, format!("deleted the form #{id}")).await?;
+    // The posts of the panels that offered it lose its button; a panel left empty goes. The form
+    // is gone already: a panel that cannot be cleaned now goes to the log, not a failed delete.
+    let clean = async {
+        for p in panels {
+            let Some(p) = store::panel(&st.db, guild, p).await? else {
+                continue;
+            };
+            let post = p.channel_id.zip(p.message_id);
+            if p.message.0.is_empty() {
+                store::delete_panel(&st.db, guild, p.id).await?;
+                if let Some((c, m)) = post {
+                    take_down(&st, c, m).await;
+                }
+            } else if let Some((c, m)) = post {
+                let path = format!("/channels/{c}/messages/{m}");
+                let body = panel_body(&st, guild, &p.message.0).await?;
+                if let Err(e) = crate::embeds::discord(&st, Method::PATCH, &path, Some(body)).await
+                {
+                    tracing::warn!(?e, c, m, "editing a form panel failed");
+                }
             }
         }
+        Ok::<_, ApiError>(())
+    };
+    if let Err(e) = clean.await {
+        tracing::warn!(?e, guild, "cleaning the panels of a deleted form failed");
     }
-    audit(&st, &s, guild, format!("deleted the form #{id}")).await?;
     Ok(Json(json!({"ok": true})))
 }
 
