@@ -276,8 +276,8 @@ mod tests {
             m.members.insert((g, 851), vec![]);
         });
         let three = start(503, Who::All, None).await.unwrap();
-        assert!(run::stop(&t.app.pool, gi).await.unwrap());
-        assert!(!run::stop(&t.app.pool, gi).await.unwrap());
+        assert!(run::stop(&t.app.pool, gi, None).await.unwrap());
+        assert!(!run::stop(&t.app.pool, gi, None).await.unwrap());
         assert!(t.take(run::KIND).await.is_empty());
         go(three).await;
         assert!(roles(851).is_empty());

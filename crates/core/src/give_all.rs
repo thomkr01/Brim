@@ -144,17 +144,27 @@ pub async fn running(pool: &PgPool, guild: i64, at: i64) -> sqlx::Result<Option<
 
 /// Stop: the rest is cancelled, the members who got the role keep it. A job not started yet is
 /// deleted; a running one ends at its next page. False when no run is running.
-pub async fn stop(pool: &PgPool, guild: i64) -> sqlx::Result<bool> {
-    let mut tx = pool.begin().await?;
+/// Takes a pool, or a transaction it then joins (Secure my account stops runs in its own). With
+/// `by`, only a run that person started.
+pub async fn stop<'a>(
+    db: impl sqlx::Acquire<'a, Database = sqlx::Postgres>,
+    guild: i64,
+    by: Option<i64>,
+) -> sqlx::Result<bool> {
+    let mut tx = db.begin().await?;
     let stopped = sqlx::query(
         "UPDATE role_give_runs SET state = 'stopped', ended_at = now()
-         WHERE guild_id = $1 AND state = 'running'",
+         WHERE guild_id = $1 AND state = 'running' AND ($2::bigint IS NULL OR started_by = $2)",
     )
     .bind(guild)
+    .bind(by)
     .execute(&mut *tx)
     .await?
     .rows_affected()
         == 1;
+    if !stopped && by.is_some() {
+        return Ok(false);
+    }
     sqlx::query(
         "DELETE FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2
            AND (locked_until IS NULL OR locked_until < now())",

@@ -355,13 +355,16 @@ async fn claim_in(
         Lane::Light => ([HEAVY.as_slice(), URGENT.as_slice()].concat(), true),
     };
     let due: Vec<Job> = sqlx::query_as(
-        "WITH c AS (
+        "WITH gone AS (
+             -- Undone by Secure my account while claimed (migration 4271): never runs again.
+             DELETE FROM scheduled_jobs WHERE undone AND (locked_until IS NULL OR locked_until < now())),
+         c AS (
              UPDATE scheduled_jobs
              SET locked_until = now() + make_interval(secs => $2), attempts = attempts + 1
              WHERE id IN (
                  SELECT id FROM scheduled_jobs
                  WHERE run_at <= now() AND (locked_until IS NULL OR locked_until < now())
-                   AND (kind = ANY($4)) <> $3 AND ($6::bigint IS NULL OR guild_id = $6)
+                   AND NOT undone AND (kind = ANY($4)) <> $3 AND ($6::bigint IS NULL OR guild_id = $6)
                    AND NOT (guild_id = ANY($7))
                  ORDER BY NOT (kind = ANY($8)), (kind = ANY($5)), run_at
                  FOR UPDATE SKIP LOCKED LIMIT $1)
@@ -888,6 +891,44 @@ mod tests {
     }
 
     /// Future jobs only, so the claim test never takes them.
+    /// A job Secure my account marked `undone` while it was claimed is never claimed again: the next
+    /// claim after its lease deletes it, and a job still under a lease (running) is left to end.
+    /// An urgent kind: the light lane tests claim without a server filter.
+    #[tokio::test]
+    async fn an_undone_job_is_never_claimed_again() {
+        let Some((pool, gid)) = setup(9).await else {
+            return;
+        };
+        let (live, ended, plain) = (
+            enqueue(&pool, gid, "nuke_revert", Value::Null, oldest(1))
+                .await
+                .unwrap(),
+            enqueue(&pool, gid, "nuke_revert", Value::Null, oldest(2))
+                .await
+                .unwrap(),
+            enqueue(&pool, gid, "nuke_revert", Value::Null, oldest(3))
+                .await
+                .unwrap(),
+        );
+        sqlx::query("UPDATE scheduled_jobs SET undone = true, locked_until = now() + interval '1 minute' WHERE id = $1")
+            .bind(live).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE scheduled_jobs SET undone = true, locked_until = now() - interval '1 second' WHERE id = $1")
+            .bind(ended).execute(&pool).await.unwrap();
+        let got = claim_in(&pool, 10, Lane::Urgent, Some(gid), &[])
+            .await
+            .unwrap();
+        assert_eq!(got.iter().map(|j| j.id).collect::<Vec<_>>(), [plain]);
+        let left: Vec<i64> =
+            sqlx::query_scalar("SELECT id FROM scheduled_jobs WHERE guild_id = $1 ORDER BY id")
+                .bind(gid)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(left, [live, plain]);
+        forget(&[plain]);
+        clean(&pool, gid).await;
+    }
+
     #[tokio::test]
     async fn reschedule_moves_a_users_job() {
         let Some((pool, gid)) = setup(4).await else {

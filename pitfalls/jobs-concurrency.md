@@ -253,3 +253,6 @@ The punished names of the join gate had no cap, and the dehoist marks and anti-n
 
 **A map of Fix all backups was cleared whole and never expired.**
 Clearing it at 1,000 entries made runs in progress take extra backups, and an old entry could be reused days later. *Avoid:* keep the time with each entry, reuse it only for 30 minutes, and drop only old entries.
+
+**A lease does not say that a job runs.**
+The first Secure my account undo took `locked_until >= now()` as "running" and left those jobs alone. But `jobs::retry` and `retry_free` hold a failed job back with the same column, and a Channel Setup push that waits behind another person's push or behind protection holds a lease too (`channel_push::hold`). So a job waiting for its next try was reported as "running, no safe stop" and ran later, and a waiting push could be read as running, which stopped another person's push. Also `locked_until >= now()` is NULL for a row never claimed, so a `not claimed` test skipped every unclaimed row. *Avoid:* never read "runs now" from the lease. A push runs when `channel_drafts.pushing` is set and `push_state.job` names its row. To stop a claimed job from outside, mark it (`scheduled_jobs.undone`, migration 4271): `jobs::claim_in` never takes a marked row and deletes it once its lease ends. Wrap a nullable comparison in `coalesce` before you negate it.
