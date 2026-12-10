@@ -52,8 +52,8 @@ pub fn routes() -> Router<AppState> {
 
 use brim_core::msgsend::{self as send, answer_of, answer_spots, chars, pings_members, LINKS};
 pub(crate) use brim_core::msgsend::{
-    buttons, discord_body, embeds, emoji_lists, missing, missing_in, rows, Answer, Ready, Sender,
-    MSG, PINGS,
+    buttons, discord_body, embeds, emoji_lists, missing, missing_in, rows, Ready, Sender, MSG,
+    PINGS,
 };
 
 /// The dashboard's Discord client for the shared send path: a GET is reused for 2 s
@@ -108,7 +108,7 @@ pub(crate) async fn discord(
         .map_err(ApiError::of)
 }
 
-pub(crate) use brim_core::msgsend::{unloaded, DM_CAP, SCHEDULE_CAP, TRIGGER_CAP};
+pub(crate) use brim_core::msgsend::{unloaded, SCHEDULE_CAP};
 
 /// [`send::ready`] with the dashboard's errors.
 pub(crate) async fn ready(
@@ -152,14 +152,6 @@ pub(crate) async fn may_post(
 /// [`send::emergency`] with the dashboard's errors.
 pub(crate) async fn emergency(st: &AppState, guild: i64) -> Result<Option<&'static str>, ApiError> {
     send::emergency(st, guild).await.map_err(ApiError::of)
-}
-
-/// [`send::dm_claim`] with the dashboard's errors.
-pub(crate) async fn dm_claim(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    guild: i64,
-) -> Result<bool, ApiError> {
-    send::dm_claim(tx, guild).await.map_err(ApiError::of)
 }
 
 /// The message's version as the page last read it (its `updated_at` in microseconds): a schedule

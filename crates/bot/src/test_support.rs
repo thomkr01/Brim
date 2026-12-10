@@ -528,6 +528,11 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
         ("POST", ["webhooks", _, _]) | ("PATCH", ["webhooks", _, _, "messages", "@original"]) => {
             (200, "{}".into())
         }
+        // A member's message is still there, and a copy Brim posted goes.
+        ("GET", ["channels", c, "messages", id]) => {
+            (200, json!({"id": id, "channel_id": c}).to_string())
+        }
+        ("DELETE", ["channels", _, "messages", _]) => (204, String::new()),
         _ => err(404, 10004),
     }
 }

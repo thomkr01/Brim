@@ -436,9 +436,7 @@ pub(crate) async fn runner(st: AppState) {
     loop {
         let mut more = false;
         for r in [
-            crate::msgtrig::answer_one(&st).await,
             tick(&st).await,
-            crate::msgtrig::delete_due(&st).await,
             crate::giveaway_plans::run_one(&st).await,
             crate::msgdead::sweep_one(&st).await,
         ] {
