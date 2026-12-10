@@ -121,6 +121,25 @@ jobs:
             echo dashboard=false >> "$GITHUB_OUTPUT"
           fi
 
+  # Builds the dashboard page stage of the Dockerfile, where the page is built for the image. That stage
+  # copies only some files, so a file the page includes from outside its folder is missing there, though
+  # dashboard-ui builds in the full tree. Not pushed. Runs where e2e runs (a release tag, on request,
+  # a push to a join/* branch), and a failure here stops the release before its images.
+  image-ui:
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/join/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      # Reads the cache of the dashboard image (image-cache.yml writes it); writes nothing.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          target: ui
+          push: false
+          provenance: false
+          cache-from: type=gha,scope=dashboard
+
   # Slow, so it runs once when all work is done: for a release tag, on request, and on a push to a
   # join/* branch (the finished work joined in one line) that changed the dashboard, its web app or
   # the browser test. Work branches and main skip it, and a skipped job counts as passed. The Images

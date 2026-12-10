@@ -32,6 +32,8 @@ COPY crates/dashboard/ui/Cargo.lock ./
 RUN v=$(awk '$0 == "name = \"wasm-bindgen\"" { getline; gsub(/"/, "", $3); print $3 }' Cargo.lock) \
  && echo "$v" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' && cargo install wasm-bindgen-cli --locked --version "$v"
 COPY assets /src/assets
+# The page includes this one file of the core crate through #[path] (ui/src/main.rs), so it sits at its own path.
+COPY crates/core/src/push/merge.rs /src/crates/core/src/push/merge.rs
 COPY crates/dashboard/ui ./
 # The UI's Cargo.lock is committed: `cargo fetch --locked` fails if it is out of date instead of
 # picking new upstream versions.
