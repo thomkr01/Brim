@@ -1823,7 +1823,7 @@ pub fn Section(
                         let top = cards.into_iter().map(|(_, c)| c).collect_view();
                         return view! { <div class="voicepage">
                             {top}
-                            <div class="vgrid">{(0..n).map(|i| view! { <CreatorBox i val dc /> }).collect_view()}</div>
+                            {(n > 0).then(|| view! { <div class="vgrid">{(0..n).map(|i| view! { <CreatorBox i val dc /> }).collect_view()}</div> })}
                             <div class="vadd"><AddCreatorBox val /></div>
                         </div> {advanced(adv)} }.into_any();
                     }

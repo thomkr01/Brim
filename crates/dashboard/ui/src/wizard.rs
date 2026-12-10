@@ -85,6 +85,7 @@ pub const MISC: &[Card] = &[
         let p = c["misc"]["prefix"].as_str().unwrap_or("t!");
         view! { {chat("you", text("Welcome to the server, everyone!"))}{typed(format!("{p}ban @member ?r toxic"))} }.into_any()
     }) },
+    card("Slash commands", "Enable Brim's slash commands.", &[("misc.use_slash", "Enable slash commands")], |c, _| {
         let p = c["misc"]["prefix"].as_str().unwrap_or("t!");
         let note = format!("Prefix commands like {p}ban always work too, with slash commands on or off.");
         if on(c, "misc.use_slash", true) { view! { {typed("/ban user: @member reason: toxic".into())}<p class="muted">{note}</p> }.into_any() } else { view! { <p>"Slash commands are off."</p><p class="muted">{note}</p> }.into_any() }
