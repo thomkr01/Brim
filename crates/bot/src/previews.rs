@@ -425,7 +425,7 @@ const SENDS_WITH_BUTTONS: &[(&str, usize)] = &[
     ("bot/src/datareq.rs", 1),
     ("bot/src/events.rs", 4),
     ("bot/src/form_channel.rs", 1),
-    ("bot/src/forms.rs", 6),
+    ("bot/src/forms.rs", 7),
     ("bot/src/giveaways.rs", 8),
     ("bot/src/invite_cmds.rs", 1),
     ("bot/src/joingate.rs", 1),
@@ -439,7 +439,7 @@ const SENDS_WITH_BUTTONS: &[(&str, usize)] = &[
     ("bot/src/raiders/tasks.rs", 1),
     ("bot/src/reaction_roles.rs", 4),
     ("bot/src/reply.rs", 7),
-    ("bot/src/reports.rs", 6),
+    ("bot/src/reports.rs", 8),
     ("bot/src/scheduler.rs", 1),
     ("bot/src/settings/mod.rs", 2),
     ("bot/src/slash.rs", 1),
@@ -455,7 +455,7 @@ const SENDS_WITH_BUTTONS: &[(&str, usize)] = &[
     ("bot/src/whitelist.rs", 5),
     ("dashboard/src/appeals.rs", 1),
     ("dashboard/src/discord.rs", 1),
-    ("dashboard/src/embeds.rs", 2),
+    ("dashboard/src/embeds.rs", 3),
     ("dashboard/src/msgdead.rs", 1),
 ];
 
