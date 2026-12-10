@@ -22,8 +22,6 @@
   <a href="https://discord.gg/tWnpKSZxPA"><img alt="Join the Brim Discord server" src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
 </p>
 
-<p align="center"><img src="docs/images/front.png" alt="The Brim website front page" width="100%"></p>
-
 [Brim](https://brim.thomkr.com) is a Discord bot written in [Rust](https://rust-lang.org/). It is one small program that reacts while an attack is still going on. You change every setting in a web dashboard, so you do not have to learn commands.
 
 - **Stops attacks.** Anti-nuke, panic mode, join raid detection, lockdown and automod.
@@ -36,16 +34,16 @@
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/overview.png" alt="Overview page"><br><b>Overview.</b> Brim shows what is off or wrong. One click fixes it.</td>
-    <td width="50%"><img src="docs/images/messages.png" alt="Message builder"><br><b>Message builder.</b> Edit on the left. See the Discord message on the right.</td>
+    <td width="50%"><img src="docs/images/overview.png" alt="Overview page" width="100%"><br><b>Overview.</b> Brim shows what is off or wrong. One click fixes it.</td>
+    <td width="50%"><img src="docs/images/statistics.png" alt="Statistics page" width="100%"><br><b>Statistics.</b> Graphs of what Brim and your staff did.</td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/images/permits.png" alt="Permits page"><br><b>Permits.</b> Staff get only the rights you give them.</td>
-    <td width="50%"><img src="docs/images/automod.png" alt="Auto Mod page"><br><b>Auto Mod.</b> A heat score for spam, mentions and links, with strikes.</td>
+    <td width="50%"><img src="docs/images/messages.png" alt="Message builder" width="100%"><br><b>Message builder.</b> Edit on the left. See the Discord message on the right.</td>
+    <td width="50%"><img src="docs/images/channel-setup.png" alt="Channel Setup page" width="100%"><br><b>Channel Setup.</b> Edit channels as a draft. Brim checks it before it reaches Discord.</td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/images/channel-setup.png" alt="Channel Setup page"><br><b>Channel Setup.</b> Edit channels as a draft. Brim checks it before it reaches Discord.</td>
-    <td width="50%"><img src="docs/images/phone-overview.png" alt="The dashboard on a phone" width="260"><br><b>On a phone.</b> The dashboard works on a small screen too.</td>
+    <td width="50%"><img src="docs/images/anti-nuke.png" alt="Anti Nuke page" width="100%"><br><b>Anti Nuke.</b> A limit for each dangerous action, with a rule for each.</td>
+    <td width="50%"><img src="docs/images/history.png" alt="History page" width="100%"><br><b>History.</b> Every settings change is saved. Roll back any of them.</td>
   </tr>
 </table>
 
