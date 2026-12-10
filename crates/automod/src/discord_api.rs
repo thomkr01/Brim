@@ -285,9 +285,10 @@ impl Api {
             if let Some(p) = permit {
                 p.complete(res.as_ref().ok().and_then(|r| headers(r.headers())));
             }
-            let res = res?;
+            // Without the URL: a webhook path holds its token, and errors reach the logs.
+            let res = res.map_err(reqwest::Error::without_url)?;
             let status = res.status();
-            let text = res.text().await?;
+            let text = res.text().await.map_err(reqwest::Error::without_url)?;
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS && n < tries {
                 tokio::time::sleep(retry_after(&text)).await;
                 continue;
