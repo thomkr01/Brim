@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::future::Future;
 
+pub mod dead;
 pub mod msghook;
 
 /// The HTTP methods the send path uses.

@@ -475,7 +475,6 @@ async fn main() -> anyhow::Result<()> {
             tokio::time::sleep(wait).await;
         }
     });
-    tokio::spawn(msgrules::runner(st.clone()));
     tokio::spawn(feedfollow::run(st.clone()));
     // Feed secrets stored before sealing (migration of existing rows; a no-op after the first start).
     match feedhooks::seal_old(&st).await {
