@@ -23,6 +23,9 @@ Compose copies a secret with `environment:` into the container at start and refu
 **A service that stops being root cannot write to its old volume.**
 The bot, the dashboard and the MCP server now run as uid 10001. The `logs` volume was made when they ran as root, so its folder belongs to root and the new user cannot write a log file there. Docker copies the owner from the image only into a new, empty volume. *Avoid:* when a service changes its user, give it a new volume name (`applogs`), whose folder the image makes and owns (`Dockerfile`, `base` stage), and tell the owner in DEPLOY.md to remove the old one. Try it on a real Docker daemon with the old volume in place.
 
+**A test read a root-only file that passed only as root.**
+The updater writes its database dump as root with mode 600, as it must on a server. `tests/e2e/updater.sh` read the dump's first bytes from the host. Locally the test ran as root and passed; CI runs it as the runner user, so `head` got "Permission denied" and the test failed. Root cause: a test of a private file read it as the host user, so it depended on who ran it. *Avoid:* read a file a container keeps private from inside that container (`dc exec -T updater ...`), and check its owner and mode there too. Never loosen the mode for a test. Run a Docker test once as a plain user in the docker group before you push it.
+
 **The Update page showed an older build as the newest.**
 GitHub's `status=success` filter on the Images runs list left out a finished green run for over 15 minutes (the unfiltered list had it), so the page could neither show nor install the new build. *Avoid:* never trust GitHub's `status=` filter for something that must be current: list the runs unfiltered and check `conclusion == "success"` in our code (`update::runs_to_builds`, at most the 10 GHCR keeps). When the page is up to date on a commit the list does not have yet, "Newest" shows the running commit, never an older one.
 

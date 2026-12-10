@@ -193,7 +193,10 @@ r=$(update "$(sha b)")
 # The dump is encrypted to the backup key, and no plain copy is left.
 d=$(ls "$dir"/b/pre-update-*.sql.gz.age 2> /dev/null | head -n 1)
 [ -n "$d" ] || fail "no encrypted database dump before the good update"
-head -c 21 "$d" | grep -q 'age-encryption.org/v1' || fail "the dump is not an age file"
+# Read inside the updater: the dump is root's with mode 600, as on a server, and CI runs this test as
+# another user. The mode is part of the check.
+[ "$(dc exec -T updater stat -c '%u %a' "/backups/${d##*/}")" = "0 600" ] || fail "the dump is not private to root"
+dc exec -T updater head -c 21 "/backups/${d##*/}" | grep -q 'age-encryption.org/v1' || fail "the dump is not an age file"
 ls "$dir"/b/pre-update-*.sql.gz > /dev/null 2>&1 && fail "a plain dump was left"
 [ -s "$dir/m/migrated" ] || fail "the migration step did not run before the bot restarted"
 echo "ok: good update"
