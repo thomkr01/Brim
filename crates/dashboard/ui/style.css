@@ -324,6 +324,8 @@ header details div p { margin:0; padding:var(--space-8) var(--space-12); }
 .m-only { display:none; }
 /* On a phone the header row has no room for Commands and Update; they move into the account menu. */
 @media (max-width:600px) { header { gap:8px; padding:0 var(--space-12); } header .logo span, header .sp, header > a.ghost { display:none; } header details div a.m-only { display:block; } header .search { flex:1; min-width:0; } header .search input { width:100%; max-width:none; } .embed .fields > div { grid-column:1 / -1 !important; } }
+/* Without the search box (server list, account pages) the logo takes the free room, so the account menu opens at the right edge and is not cut on a phone. */
+@media (max-width:600px) { header .logo { margin-right:auto; } }
 button.link.err { color:var(--bad); } button.link.err.on { border:1px solid var(--bad); border-radius:var(--radius-row); padding:var(--space-4) var(--space-8); background:color-mix(in srgb, var(--bad) 15%, transparent); }
 /* Wizard: the sub-options of a switch, ringed red with a note while the switch is off. */
 .atit { background:var(--b3); border-radius:var(--radius-row); padding:var(--space-8) var(--space-12); margin:8px 0; box-shadow:0 0 0 2px transparent; transition:box-shadow var(--dur) var(--ease); } .atit.off { box-shadow:0 0 0 2px var(--bad); }

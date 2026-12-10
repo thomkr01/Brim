@@ -795,3 +795,5 @@ About 18 dialogs repeated the frame (role, focus, Escape) and used the character
 Buttons with no busy flag (Lockdown Lock and Unlock, Add note, the Appeals blacklist) sent twice on a double click; a failed load of names or permits left empty pickers with no message.
 *Avoid:* a button that posts uses `common::guard(busy, fut)` with `disabled=busy`; a load that can fail shows its error (`msg.err`) and never an empty list.
 
+**The account menu opened off the left edge of a phone.**
+On a phone the header hides its spacer (`.sp`) so the search box can take the room. A page without the search box (the server list, the account pages) then left the account button in the middle of the row, and its menu, placed `right:0` under the button, ran past the left edge: every item was cut. *Avoid:* the header logo takes the free room on phones (`margin-right:auto`), so the account button stays at the right edge on every page. Check a header change on a phone both with and without the search box.
