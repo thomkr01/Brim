@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or help
+    url: https://discord.gg/tWnpKSZxPA
+    about: Ask on the Brim Discord server. Issues are for bugs, ideas and other work.
+  - name: Security problem
+    url: https://github.com/thomkr01/Brim/security/advisories/new
+    about: Report it in private. Never in a public issue. See SECURITY.md.

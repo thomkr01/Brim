@@ -4,7 +4,7 @@ Thank you for your help. This page tells you how to make a change that is easy t
 
 ## Where to start
 
-- **Bugs and ideas:** open an [issue](https://github.com/thomkr01/Brim/issues).
+- **Bugs, ideas and other things:** open an [issue](https://github.com/thomkr01/Brim/issues/new/choose). Pick the form that fits: Bug, Idea or Other. The form asks the questions we need.
 - **Questions:** ask on the [Brim Discord server](https://discord.gg/tWnpKSZxPA).
 - **Security problems:** never in public. Read [SECURITY.md](SECURITY.md).
 - **Something to work on:** an open issue is fine. If it is big, say in the issue that you work on it. Then two people do not build the same thing.

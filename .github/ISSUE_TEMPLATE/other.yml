@@ -1,0 +1,12 @@
+name: Other
+description: Anything that is not a bug or an idea.
+title: "[Other] "
+labels: ["Other"]
+body:
+  - type: textarea
+    id: details
+    attributes:
+      label: What is it about?
+      description: Say it in a few short lines. Use the title for the topic.
+    validations:
+      required: true

@@ -90,4 +90,4 @@ Brim's source code is open source under the [Apache License 2.0](LICENSE). Any u
 
 ## Support
 
-Ask a question on the [Brim Discord server](https://discord.gg/tWnpKSZxPA). Report a bug in [Issues](https://github.com/thomkr01/Brim/issues). To help with the code, read [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, read [SECURITY.md](SECURITY.md).
+Ask a question on the [Brim Discord server](https://discord.gg/tWnpKSZxPA). Report a bug, send an idea or open another issue with a [form](https://github.com/thomkr01/Brim/issues/new/choose). To help with the code, read [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, read [SECURITY.md](SECURITY.md).
