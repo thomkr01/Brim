@@ -883,7 +883,8 @@ fs.mkdirSync(out, { recursive: true });
   if (!(await page.locator('.mrow .nm b:text-is("Ban")').count())) failed.push('bot messages: search does not find Ban');
   await find.fill('');
   await page.click('button.card.hub.sub:has-text("Punishment DMs")');
-  if (await page.locator('.mrow .nm b:text-is("Ban")').count()) failed.push('bot messages: a folded group still shows its messages');
+  // The group eases shut, then its rows go.
+  await page.locator('.mrow .nm b:text-is("Ban")').first().waitFor({ state: 'detached', timeout: 3000 }).catch(() => failed.push('bot messages: a folded group still shows its messages'));
   await find.fill('ban');
   if (!(await page.locator('.mrow .nm b:text-is("Ban")').count())) failed.push('bot messages: a search does not open a folded group');
   await find.fill('');
@@ -901,7 +902,7 @@ fs.mkdirSync(out, { recursive: true });
   psql(`delete from cases where guild_id = ${cg}; insert into cases (guild_id, case_no, kind, user_id, mod_id, reason) values (${cg}, 1, 'ban', 200000000000000042, 200000000000000007, 'spam'); insert into case_proofs (guild_id, case_no, kind, body, added_by, verified, channel_id, message_id, sent_at, files) values (${cg}, 1, 'text', 'free nitro at example.test', 1, true, 300000000000000001, 5, now(), '{a.png}')`);
   await page.goto(`${base}/#/${cg}/cases`);
   await page.click('.caselist a.card', { timeout: 5000 }).catch(() => failed.push('cases: no case row'));
-  await page.waitForSelector('.proofs .chip:text-is("✓ Verified")', { timeout: 5000 }).catch(() => failed.push('cases: case page shows no verified proof'));
+  await page.waitForSelector('.proofs .chip:text-is("Verified")', { timeout: 5000 }).catch(() => failed.push('cases: case page shows no verified proof'));
   await page.click('.casepage button:text-is("Edit")').catch(() => failed.push('cases: no Edit button'));
   await page.fill('.casepage input[aria-label="reason"]', 'e2e reason');
   await page.selectOption('.casepage select[aria-label="case state"]', 'closed');
@@ -950,7 +951,9 @@ fs.mkdirSync(out, { recursive: true });
   await page.click('.tabs button:has-text("Winners post")', { timeout: 3000 }).catch(() => failed.push('giveaways: no Winners post switch'));
   await page.locator('.msgswitch .dbtn.added', { hasText: 'Claim' }).waitFor({ timeout: 8000 }).catch(() => failed.push('giveaways: the Winners post preview has no Claim button'));
   if (!(await page.locator('.msgswitch .live .ed').count()) || !(await page.locator('.msgswitch button', { hasText: 'Edit with more tools' }).count())) failed.push('giveaways: no editor or more-tools button beside the preview');
+  // The open tab stays in the address, so after a reload the Messages tab is still open.
   await page.reload();
+  await page.click('.tabs button:has-text("Giveaways")', { timeout: 5000 }).catch(() => failed.push('giveaways: no Giveaways tab'));
   const pickGeneral = async () => { await page.getByPlaceholder('choose a channel').first().click(); await page.locator('[role=option]', { hasText: '#general' }).first().dispatchEvent('mousedown'); };
   await page.locator('button.add:has-text("Start a giveaway"):not([disabled])').first().click({ timeout: 10000 }).catch(async () => { failed.push('giveaways: Start a giveaway is off'); await page.screenshot({ path: `${out}/giveaway_off.png` }); });
   await pickGeneral();
@@ -1007,7 +1010,8 @@ fs.mkdirSync(out, { recursive: true });
   await page.waitForSelector('#fm-name', { timeout: 5000 }).catch(() => failed.push('forms: the editor did not open'));
   if ((await page.inputValue('#fm-name').catch(() => '')) !== 'Staff application') failed.push('forms: the starter did not fill the name');
   if ((await page.locator('.fq').count()) !== 5) failed.push('forms: the staff starter should show 5 questions');
-  if (!(await page.locator('.fprev h2:has-text("Staff application")').count())) failed.push('forms: no website preview');
+  // Only the Pop-up way is built, so the editor opens on the pop-up preview.
+  if (!(await page.locator('.fmodal h3:has-text("Staff application")').count())) failed.push('forms: no pop-up preview');
   // A mouse drag from the grip lifts the question and moves it; the preview follows. Then it goes back.
   const firstQ = (await page.locator('.fq .fqt').first().innerText()).trim();
   const dragQ = async (from, to) => {
@@ -1060,13 +1064,8 @@ fs.mkdirSync(out, { recursive: true });
   await page.locator('button.add:has-text("Add question")').click();
   await page.locator('.fmodal').waitFor({ timeout: 3000 });
   if (!(await page.locator('.fview .chip:has-text("Page 2")').count())) failed.push('forms: six questions should make two pop-up pages');
-  await page.locator('.chipset button:text-is("DM")').click();
-  await page.locator('.fview .dmsg').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: no DM preview'));
-  await page.locator('#fm-dmembed').check();
-  await page.locator('.fview .dmsg .embed').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: the DM preview did not become an embed'));
-  await page.locator('.chipset ~ .row button:text-is("Edit message")').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: no Edit message button beside the embed switch'));
-  await page.locator('.fview .dmsg .embed:has-text("Question 1 of")').waitFor({ timeout: 5000 }).catch(() => failed.push('forms: the DM embed is not the server message'));
-  await page.locator('#fm-dmembed').uncheck();
+  // Only the Pop-up way shows for now; the DM and Website chips come back when each way ships.
+  if (await page.locator('.chipset button:text-is("DM"), .chipset button:text-is("Website")').count()) failed.push('forms: a way that is not built shows a chip');
   // The switch under the chips turns the picked way off and on.
   await page.locator('#fm-way').uncheck();
   if (await page.locator('#fm-way').isChecked()) failed.push('forms: the way switch did not turn off');
