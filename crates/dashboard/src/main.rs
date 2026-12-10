@@ -60,8 +60,8 @@ use axum::{
     extract::DefaultBodyLimit,
     http::{
         header::{
-            CACHE_CONTROL, CONTENT_SECURITY_POLICY, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
-            X_FRAME_OPTIONS,
+            CACHE_CONTROL, CONTENT_SECURITY_POLICY, REFERRER_POLICY, STRICT_TRANSPORT_SECURITY,
+            X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
         },
         HeaderValue, StatusCode,
     },
@@ -271,6 +271,7 @@ pub fn router(st: AppState, dist: &str) -> Router {
     let csp = HeaderValue::from_str(&script_csp(html.as_deref()))
         .expect("hashes and keywords are header-safe");
     let page = html.map(axum::response::Html);
+    let secure = st.secure;
     let root = Router::new();
     // Without a built UI the fallback below answers / with its "not built" message.
     let root = match page {
@@ -282,6 +283,7 @@ pub fn router(st: AppState, dist: &str) -> Router {
         .route("/invite", get(auth::invite))
         .route("/auth/callback", get(auth::callback))
         .route("/auth/logout", post(auth::logout))
+        .route("/auth/logout-all", post(auth::logout_all))
         .route("/api/me", get(auth::me))
         .route("/api/totp/enroll", post(auth::totp_enroll))
         .route("/api/totp/verify", post(auth::totp_verify))
@@ -376,6 +378,15 @@ pub fn router(st: AppState, dist: &str) -> Router {
         .layer(SetResponseHeaderLayer::overriding(
             X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
+        ))
+        // HTTPS only from now on (a year), also when the edge does not add it. Not on a local http run,
+        // where a browser would then refuse the plain address. Not for subdomains: the dashboard may
+        // be on a domain whose other sites the owner runs on plain http.
+        .layer(SetResponseHeaderLayer::overriding(
+            STRICT_TRANSPORT_SECURITY,
+            move |_: &Response| {
+                secure.then(|| HeaderValue::from_static("max-age=31536000"))
+            },
         ))
         .layer(SetResponseHeaderLayer::overriding(
             REFERRER_POLICY,
@@ -552,6 +563,17 @@ mod tests {
         std::fs::create_dir_all(&dist).unwrap();
         std::fs::write(dist.join("ui-0123456789abcdef_bg.wasm"), "w").unwrap();
         std::fs::write(dist.join("logo.svg"), "s").unwrap();
+        // The same router on https: every answer, static files too, carries HSTS.
+        let https = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let https_base = format!("http://{}", https.local_addr().unwrap());
+        let app = router(
+            AppState {
+                secure: true,
+                ..st.clone()
+            },
+            dist.to_str().unwrap(),
+        );
+        tokio::spawn(async move { axum::serve(https, app).await });
         let app = router(st, dist.to_str().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await });
         let http = reqwest::Client::builder()
@@ -587,6 +609,22 @@ mod tests {
         assert_eq!(asset.headers()["x-content-type-options"], "nosniff");
         assert_eq!(asset.headers()["referrer-policy"], "same-origin");
         assert_eq!(asset.headers()["cache-control"], "no-cache");
+        assert!(
+            asset.headers().get("strict-transport-security").is_none(),
+            "never on a local http run"
+        );
+        for path in ["/app.wasm", "/auth/login"] {
+            let r = http
+                .get(format!("{https_base}{path}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                r.headers()["strict-transport-security"],
+                "max-age=31536000",
+                "{path}"
+            );
+        }
         // Only a file named by its content hash is kept; a copied asset is checked on each load.
         let wasm = get("/ui-0123456789abcdef_bg.wasm").await.unwrap();
         assert_eq!(wasm.status(), 200);

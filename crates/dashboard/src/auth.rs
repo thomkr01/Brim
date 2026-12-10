@@ -56,9 +56,7 @@ fn peer(req: &Request) -> Option<IpAddr> {
 /// and for a client address that sends more than four times that, so requests without a login or with
 /// a made-up session id are limited too (security review t-edge-unknown-rules).
 pub async fn rate_limit(State(st): State<AppState>, req: Request, next: Next) -> Response {
-    let sid = CookieJar::from_headers(req.headers())
-        .get("sid")
-        .map(|c| c.value().to_string());
+    let sid = sid_of(&CookieJar::from_headers(req.headers()), st.secure).map(|c| c.0);
     let ok = brim_core::ratelimit::take(
         &st.rate,
         &format!("ip:{}", brim_core::ratelimit::ip_key(&client(&req))),
@@ -143,10 +141,57 @@ pub fn token() -> String {
     B64.encode(b)
 }
 
+/// The name a cookie has. On https it gets the `__Host-` prefix: the browser then keeps it only with
+/// Secure, `Path=/` and no Domain, so a sibling subdomain cannot plant a session or a login state
+/// (session fixation). A local http run keeps the plain names, because a browser refuses a
+/// `__Host-` cookie without Secure.
+pub(crate) fn name(base: &'static str, secure: bool) -> &'static str {
+    match (base, secure) {
+        ("sid", true) => "__Host-sid",
+        ("oauth_state", true) => "__Host-oauth_state",
+        ("login_next", true) => "__Host-login_next",
+        _ => base,
+    }
+}
+
+/// The session cookie, and whether it came under the old plain name `sid`. On https that name is
+/// read only for the sessions made before the move to `__Host-sid` (`dash_session.old_cookie`,
+/// migration 4270): a login stays open across the update, and a planted `sid` of a newer session
+/// is refused.
+pub(crate) fn sid_of(jar: &CookieJar, secure: bool) -> Option<(String, bool)> {
+    if let Some(c) = jar.get(name("sid", secure)) {
+        return Some((c.value().to_string(), false));
+    }
+    jar.get("sid")
+        .filter(|_| secure)
+        .map(|c| (c.value().to_string(), true))
+}
+
+/// Sets the session cookie, and removes an old plain `sid` that would otherwise stay in the browser.
+pub(crate) fn set_sid(jar: CookieJar, sid: String, secure: bool) -> CookieJar {
+    drop_sid(jar, secure).add(cookie("sid", sid, secure))
+}
+
+/// Removes the session cookie under both names.
+pub(crate) fn drop_sid(jar: CookieJar, secure: bool) -> CookieJar {
+    let jar = jar.remove(cookie("sid", String::new(), secure));
+    if secure && jar.get("sid").is_some() {
+        // The old cookie was set Secure on `Path=/`; the removal matches it.
+        let old = Cookie::build(("sid", ""))
+            .http_only(true)
+            .same_site(SameSite::Lax)
+            .secure(true)
+            .path("/");
+        jar.remove(old)
+    } else {
+        jar
+    }
+}
+
 /// Also the removal cookie (`jar.remove(cookie(name, ..))`): a removal needs the same `Path=/`, or the
-/// browser applies it to `/auth` only and keeps the cookie.
-pub(crate) fn cookie(name: &'static str, val: String, secure: bool) -> Cookie<'static> {
-    Cookie::build((name, val))
+/// browser applies it to `/auth` only and keeps the cookie. `base` is the plain name; see [`name`].
+pub(crate) fn cookie(base: &'static str, val: String, secure: bool) -> Cookie<'static> {
+    Cookie::build((name(base, secure), val))
         .http_only(true)
         .same_site(SameSite::Lax)
         .secure(secure)
@@ -184,18 +229,15 @@ impl FromRequestParts<AppState> for Sess {
             return Ok(s.clone());
         }
         let jar = CookieJar::from_headers(&parts.headers);
-        let sid = jar
-            .get("sid")
-            .ok_or(ApiError::Unauthorized)?
-            .value()
-            .to_string();
+        let (sid, old) = sid_of(&jar, st.secure).ok_or(ApiError::Unauthorized)?;
         let id = sid_hash(&sid);
         // A login lasts 7 days, and ends after 24 hours without use (owner decision, security review).
         #[allow(clippy::type_complexity)]
         let row: (i64, String, String, String, Option<DateTime<Utc>>, Option<i64>, bool, bool) = sqlx::query_as(
             "select user_id, username, access_token, csrf, step_up_until, step_up_guild, last_seen_at < now() - interval '5 minutes', verify_only
-             from dash_session where id = $1 and expires_at > now() and last_seen_at > now() - make_interval(hours => $2)",
-        ).bind(&id).bind(IDLE_HOURS).fetch_optional(&st.db).await?.ok_or(ApiError::Unauthorized)?;
+             from dash_session where id = $1 and expires_at > now() and last_seen_at > now() - make_interval(hours => $2)
+               and (old_cookie or not $3)",
+        ).bind(&id).bind(IDLE_HOURS).bind(old).fetch_optional(&st.db).await?.ok_or(ApiError::Unauthorized)?;
         let (user_id, username, access_token, csrf, step_up, step_up_guild, stale, verify_only) =
             row;
         // A login for web verification opens the verification page and nothing else.
@@ -300,7 +342,7 @@ pub async fn callback(
             "The login was cancelled on Discord.",
         ));
     };
-    if jar.get("oauth_state").map(|c| c.value()) != Some(&q.state) {
+    if jar.get(name("oauth_state", st.secure)).map(|c| c.value()) != Some(&q.state) {
         tracing::warn!("dashboard login refused: oauth state mismatch");
         return Ok(login_failed(
             StatusCode::FORBIDDEN,
@@ -329,14 +371,14 @@ pub async fn callback(
     };
     tracing::info!(user = %me.id, "dashboard login");
     // A new session id at each login; the browser's old session ends, so a planted id never gets a login.
-    if let Some(old) = jar.get("sid") {
+    if let Some((old, _)) = sid_of(&jar, st.secure) {
         sqlx::query("delete from dash_session where id = $1")
-            .bind(sid_hash(old.value()))
+            .bind(sid_hash(&old))
             .execute(&st.db)
             .await?;
     }
     let next = jar
-        .get("login_next")
+        .get(name("login_next", st.secure))
         .map_or("/".into(), |c| c.value().to_string());
     // A login for web verification gets a short session for that page only: every member of a big
     // server verifies, and none of them needs a dashboard login (or their Discord token kept) for days.
@@ -350,13 +392,10 @@ pub async fn callback(
     sqlx::query("insert into dash_session (id, user_id, username, access_token, csrf, expires_at, verify_only) values ($1,$2,$3,$4,$5,$6,$7)")
         .bind(sid_hash(&sid)).bind(me.id.parse::<i64>().map_err(anyhow::Error::from)?).bind(me.username).bind(seal_token(&st, &sid, &tok)).bind(csrf)
         .bind(Utc::now() + life).bind(verify_only).execute(&st.db).await?;
-    Ok((
-        jar.remove(cookie("oauth_state", String::new(), st.secure))
-            .remove(cookie("login_next", String::new(), st.secure))
-            .add(cookie("sid", sid, st.secure)),
-        Redirect::to(&next),
-    )
-        .into_response())
+    let jar = jar
+        .remove(cookie("oauth_state", String::new(), st.secure))
+        .remove(cookie("login_next", String::new(), st.secure));
+    Ok((set_sid(jar, sid, st.secure), Redirect::to(&next)).into_response())
 }
 
 /// The session user's servers. When Discord refuses the session's token (the person removed the
@@ -385,10 +424,23 @@ pub async fn logout(
         .bind(&s.id)
         .execute(&st.db)
         .await?;
-    Ok((
-        jar.remove(cookie("sid", String::new(), st.secure)),
-        Json(json!({"ok": true})),
-    ))
+    Ok((drop_sid(jar, st.secure), Json(json!({"ok": true}))))
+}
+
+/// "Log out everywhere": ends every dashboard login of the person, on every device, this one too.
+/// For every user, so a stolen cookie can be ended without the bot owner's Secure my account.
+pub async fn logout_all(
+    State(st): State<AppState>,
+    s: Sess,
+    jar: CookieJar,
+) -> Result<(CookieJar, Json<serde_json::Value>), ApiError> {
+    let ended = sqlx::query("delete from dash_session where user_id = $1")
+        .bind(s.user_id)
+        .execute(&st.db)
+        .await?
+        .rows_affected();
+    tracing::info!(user = s.user_id, ended, "dashboard: logged out everywhere");
+    Ok((drop_sid(jar, st.secure), Json(json!({"ended": ended}))))
 }
 
 pub async fn me(State(st): State<AppState>, s: Sess) -> Result<Json<serde_json::Value>, ApiError> {
@@ -553,7 +605,7 @@ pub async fn totp_verify(
         .await?;
     tx.commit().await?;
     Ok((
-        jar.add(cookie("sid", new, st.secure)),
+        set_sid(jar, new, st.secure),
         Json(json!({"stepped_up": true})),
     ))
 }
@@ -619,7 +671,7 @@ fn totp_purpose(user: i64) -> String {
 /// A dashboard 2FA secret as stored: XOR a key stream from the app's
 /// client secret, a random nonce and `purpose` (what the row is), with a tag, so a copy of the
 /// database alone does not give the secret. `s1:<nonce>:<data>:<tag>`, in hex.
-fn seal(st: &AppState, purpose: &str, plain: &str) -> String {
+pub(crate) fn seal(st: &AppState, purpose: &str, plain: &str) -> String {
     let mut nonce = [0u8; 16];
     rand::fill(&mut nonce);
     let nonce = hex(&nonce);
@@ -634,7 +686,7 @@ fn seal(st: &AppState, purpose: &str, plain: &str) -> String {
 
 /// The secret from [`seal`]; a value stored before sealing as it is. None when the tag does not
 /// match: the client secret changed (or the row was copied from another user).
-fn open(st: &AppState, purpose: &str, stored: &str) -> Option<String> {
+pub(crate) fn open(st: &AppState, purpose: &str, stored: &str) -> Option<String> {
     let Some(rest) = stored.strip_prefix("s1:") else {
         return Some(stored.to_string());
     };
@@ -1340,18 +1392,127 @@ mod tests {
         assert_ne!(sid_hash("abc"), "abc");
     }
 
+    /// The `Set-Cookie` lines of a jar's changes.
+    fn set_cookies(jar: CookieJar) -> Vec<String> {
+        let r = (jar, ()).into_response();
+        r.headers()
+            .get_all(axum::http::header::SET_COOKIE)
+            .iter()
+            .map(|v| v.to_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn jar_of(cookies: &str) -> CookieJar {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(axum::http::header::COOKIE, cookies.parse().unwrap());
+        CookieJar::from_headers(&h)
+    }
+
     #[test]
     fn removal_cookie_has_the_login_path() {
-        let mut h = axum::http::HeaderMap::new();
-        h.insert(axum::http::header::COOKIE, "sid=x".parse().unwrap());
-        let jar = CookieJar::from_headers(&h).remove(cookie("sid", String::new(), true));
-        let r = (jar, ()).into_response();
-        let set = r.headers()[axum::http::header::SET_COOKIE]
-            .to_str()
-            .unwrap();
+        let set = set_cookies(drop_sid(jar_of("sid=x"), false));
         assert!(
-            set.starts_with("sid=;") && set.contains("Path=/") && set.contains("Max-Age=0"),
-            "{set}"
+            set.len() == 1
+                && set[0].starts_with("sid=;")
+                && set[0].contains("Path=/")
+                && set[0].contains("Max-Age=0"),
+            "{set:?}"
         );
+    }
+
+    /// On https the session cookie is `__Host-sid` (Secure, `Path=/`, no Domain); the plain names stay
+    /// on a local http run. A logout removes both names, a new login sets the new one and removes
+    /// the old one.
+    #[test]
+    fn https_cookies_have_the_host_prefix() {
+        assert_eq!(name("sid", true), "__Host-sid");
+        assert_eq!(name("oauth_state", true), "__Host-oauth_state");
+        assert_eq!(name("login_next", true), "__Host-login_next");
+        assert_eq!(name("sid", false), "sid");
+        let set = set_cookies(set_sid(jar_of("sid=old"), "new".into(), true));
+        assert!(
+            set.iter().any(|c| c.starts_with("__Host-sid=new;")
+                && c.contains("Secure")
+                && c.contains("Path=/")
+                && !c.contains("Domain")),
+            "{set:?}"
+        );
+        assert!(
+            set.iter()
+                .any(|c| c.starts_with("sid=;") && c.contains("Max-Age=0") && c.contains("Secure")),
+            "{set:?}"
+        );
+        let set = set_cookies(drop_sid(jar_of("__Host-sid=a; sid=b"), true));
+        assert_eq!(set.len(), 2, "{set:?}");
+        assert_eq!(
+            sid_of(&jar_of("__Host-sid=a; sid=b"), true),
+            Some(("a".into(), false))
+        );
+        assert_eq!(sid_of(&jar_of("sid=b"), true), Some(("b".into(), true)));
+        assert_eq!(sid_of(&jar_of("sid=b"), false), Some(("b".into(), false)));
+        assert_eq!(sid_of(&jar_of("__Host-sid=a"), false), None);
+    }
+
+    /// The move to `__Host-sid` (migration 4270): a session from before the move still opens with its
+    /// old `sid` cookie, so nobody is logged out by the update; a newer session planted under the
+    /// old name is refused. "Log out everywhere" ends every session of the person, and only theirs.
+    #[tokio::test]
+    async fn old_cookie_only_for_old_sessions_and_log_out_everywhere() {
+        let Some((st, _, _)) = crate::api::g3_handler_tests::setup(9_499_300_000).await else {
+            return;
+        };
+        let st = AppState { secure: true, ..st };
+        let user = 9_499_400_000 + std::process::id() as i64;
+        let other = user + 1;
+        let sess = |cookie: String| {
+            let (mut parts, _) = axum::http::Request::builder()
+                .header("cookie", cookie)
+                .body(())
+                .unwrap()
+                .into_parts();
+            let st = st.clone();
+            async move { Sess::from_request_parts(&mut parts, &st).await }
+        };
+        let rows = [
+            (format!("before-{user}"), user, true),
+            (format!("after-{user}"), user, false),
+            (format!("phone-{user}"), user, false),
+            (format!("theirs-{user}"), other, false),
+        ];
+        for (sid, u, old) in &rows {
+            sqlx::query("insert into dash_session (id, user_id, username, access_token, csrf, expires_at, old_cookie) values ($1, $2, 't', 'tok', 'c', now() + interval '1 day', $3)")
+                .bind(sid_hash(sid)).bind(u).bind(old).execute(&st.db).await.unwrap();
+        }
+        let (before, after) = (&rows[0].0, &rows[1].0);
+        assert!(
+            sess(format!("sid={before}")).await.is_ok(),
+            "logged in at the update"
+        );
+        assert!(
+            matches!(
+                sess(format!("sid={after}")).await,
+                Err(ApiError::Unauthorized)
+            ),
+            "a newer session under the old name"
+        );
+        let s = sess(format!("__Host-sid={after}")).await.unwrap();
+        let (jar, Json(v)) =
+            logout_all(State(st.clone()), s, jar_of(&format!("__Host-sid={after}")))
+                .await
+                .unwrap();
+        assert_eq!(v["ended"], 3);
+        assert!(set_cookies(jar)[0].starts_with("__Host-sid=;"));
+        let left: Vec<i64> =
+            sqlx::query_scalar("select user_id from dash_session where user_id = any($1)")
+                .bind(vec![user, other])
+                .fetch_all(&st.db)
+                .await
+                .unwrap();
+        assert_eq!(left, vec![other], "another person's login stays");
+        sqlx::query("delete from dash_session where user_id = $1")
+            .bind(other)
+            .execute(&st.db)
+            .await
+            .unwrap();
     }
 }
