@@ -1,5 +1,5 @@
-//! The one runner of saved messages that post by themselves: trigger answers (and their timed deletes),
-//! sticky reposts and `/tag` posts. The bot queues the
+//! The one runner of saved messages that post by themselves: trigger answers (and their timed
+//! deletes), schedules, sticky reposts and `/tag` posts. The bot queues the
 //! work (`msgrules.rs`) and this task posts it through the shared send path
 //! (`brim_core::msgsend`), with the bot's Discord client and its one rate limiter. A NOTIFY on
 //! `message_runs` wakes it at once; it looks again at least every 10 s. Each queue row is claimed
@@ -15,6 +15,7 @@ use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use twilight_model::id::Id;
 
+mod schedule;
 mod sticky;
 mod tag;
 mod trigger;
@@ -74,6 +75,7 @@ pub async fn run(app: Arc<App>) {
         for r in [
             trigger::answer_one(&app).await,
             trigger::delete_due(&app).await,
+            schedule::tick(&app).await,
             sticky::repost_one(&app).await,
             tag::run_one(&app).await,
         ] {

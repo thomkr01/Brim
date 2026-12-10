@@ -108,7 +108,7 @@ pub(crate) async fn discord(
         .map_err(ApiError::of)
 }
 
-pub(crate) use brim_core::msgsend::{unloaded, SCHEDULE_CAP};
+pub(crate) use brim_core::msgsend::unloaded;
 
 /// [`send::ready`] with the dashboard's errors.
 pub(crate) async fn ready(

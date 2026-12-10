@@ -259,6 +259,7 @@ dependencies = [
  "brim-automod",
  "brim-core",
  "brim-logging",
+ "chrono",
  "futures-util",
  "image",
  "qrcode",
