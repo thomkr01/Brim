@@ -181,7 +181,7 @@ impl Ctx {
     /// Roles the Advanced grid may set: any role of the server except the quarantine role, the
     /// bot's and managed roles, whose overwrites Brim or their bot keep.
     pub fn grid_role(&self, role: u64) -> bool {
-        self.roles.iter().any(|r| r.id == role && !r.bot)
+        self.roles.iter().any(|r| r.id == role && !r.managed)
             && self.setup.quarantine_role != Some(role)
             && !self.setup.bot_roles.contains(&role)
     }
@@ -2120,6 +2120,12 @@ pub(crate) mod tests {
             ..role(9, 0)
         });
         assert!(ctx.pickable(9) && !ctx.pickable(8));
+        // Channel Setup gives such a role access only through a limited channel's picked roles:
+        // the Advanced grid (the one way to write a role onto an open channel) leaves it out, so
+        // an allow of it on an open channel is never one Channel Setup made.
+        assert!(!ctx.grid_role(9) && !ctx.grid_role(8));
+        let mut g = draft(json!({"11": {"grid": {"9": [1 << 10, 0]}}}));
+        assert!(validate(&mut g, &live, &ctx).is_err());
         for r in [Q, 5, G, 8, MAIN] {
             let mut d = draft(json!({"11": {"access": {"roles": [r.to_string()]}}}));
             assert!(validate(&mut d, &live, &ctx).is_err(), "role {r}");
