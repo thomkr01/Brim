@@ -53,7 +53,7 @@ const HARMLESS: &[&str] = &[
     "ignored_channels",
     "ignored_roles",
     "whitelisted_categories",
-    "sticky_never",
+    "sticky_roles.never",
     "blocked_roles",
 ];
 
@@ -146,7 +146,9 @@ fn picks(config: &Value) -> Vec<Pick> {
         }
         for (path, title, kind, id) in crate::schema::refs_in(&schema, k, &config[k]) {
             let Ok(id) = id.parse::<u64>() else { continue };
-            if HARMLESS.iter().any(|h| path.ends_with(h)) {
+            // Matched with the section, so a list named `never` elsewhere is not left out.
+            let full = format!("{k}.{path}");
+            if HARMLESS.iter().any(|h| full.ends_with(h)) {
                 continue;
             }
             // One line per thing a section points at, also when two fields hold it (D5).
@@ -461,8 +463,8 @@ async fn given(
             For::Verification,
         ));
     }
-    // Giveaways and forms are parts of Messages: while it is off, they do not run.
-    let messages = config["modules"]["messages"] != false;
+    // Giveaways and forms are parts of Community: while it is off, they do not run.
+    let community = config["modules"]["community"] != false;
     let won: Vec<u64> = sqlx::query_scalar::<_, Option<String>>(
         "SELECT extras->>'winner_role' FROM giveaways WHERE guild_id = $1 AND status = 'running' AND extras ? 'winner_role'
          UNION SELECT extras->>'winner_role' FROM giveaway_plans WHERE guild_id = $1 AND enabled AND extras ? 'winner_role'",
@@ -473,7 +475,7 @@ async fn given(
     .iter()
     .filter_map(|r| r.as_deref()?.parse().ok())
     .collect();
-    if messages {
+    if community {
         uses.push(("Giveaways (winner role)", "giveaways", won, For::Giveaway));
     }
     let forms: Vec<Value> = sqlx::query_scalar(
@@ -482,7 +484,7 @@ async fn given(
     .bind(guild)
     .fetch_all(&st.db)
     .await?;
-    if messages {
+    if community {
         uses.push((
             "Forms (roles on submit)",
             "forms",
@@ -666,8 +668,9 @@ pub(crate) async fn let_bot_in(
 async fn noted(st: &AppState, guild: i64, config: &Value) -> Result<Vec<Value>, ApiError> {
     let db = &st.db;
     let mut out = vec![];
-    // Messages, giveaways and forms are parts of Messages: while it is off, they do not run.
+    // Messages run with the Messages module, giveaways and forms with Community: off, they do not run.
     let messages = config["modules"]["messages"] != false;
+    let community = config["modules"]["community"] != false;
     // Each card on the Messages page says why; the row counts the same rows (W10): a schedule
     // stopped or still failing, any trigger with a problem (paused or not).
     let (stopped, failing, triggers): (i64, i64, i64) = sqlx::query_as(
@@ -728,7 +731,7 @@ async fn noted(st: &AppState, guild: i64, config: &Value) -> Result<Vec<Value>, 
     .bind(guild)
     .fetch_one(db)
     .await?;
-    if messages && running + plans > 0 {
+    if community && running + plans > 0 {
         let mut g = vec![];
         if running > 0 {
             g.push(if running == 1 {
@@ -757,7 +760,7 @@ async fn noted(st: &AppState, guild: i64, config: &Value) -> Result<Vec<Value>, 
             Some(("giveaways", "Giveaways")),
         ));
     }
-    if messages && !brim_core::forms::anonymous_ready() {
+    if community && !brim_core::forms::anonymous_ready() {
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM forms WHERE guild_id = $1 AND open AND body->>'anonymous' = 'true' ORDER BY id",
         )

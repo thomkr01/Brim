@@ -909,10 +909,10 @@ async fn gate(
         i32,
         bool,
     );
-    // Forms are part of the Messages module: with it off, every form is closed.
+    // The Community module's switch closes every form (a missing switch is on).
     let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT kind, open, body, opens_at, closes_at, next_number,
-                coalesce((SELECT c.config->'modules'->>'messages' FROM guild_config c
+                coalesce((SELECT c.config->'modules'->>'community' FROM guild_config c
                           WHERE c.guild_id = forms.guild_id ORDER BY c.version DESC LIMIT 1), 'true') <> 'false'
          FROM forms WHERE id = $1 AND guild_id = $2 {}",
         if lock { "FOR UPDATE OF forms" } else { "" }

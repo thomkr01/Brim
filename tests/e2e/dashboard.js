@@ -513,11 +513,15 @@ fs.mkdirSync(out, { recursive: true });
   // Every module shows its master switch, open or not.
   await page.waitForSelector(SW, { timeout: 8000 }).catch(() => {});
   const navSw = await page.$$eval('nav input.sw', (l) => l.map((e) => e.getAttribute('aria-label')).sort().join());
-  if (navSw !== 'Anti Nuke on or off,Auto Mod on or off,Logging on or off,Messages on or off,Moderation on or off,Server Joins on or off,Tickets on or off') failed.push(`module switch: sidebar shows ${navSw}`);
+  if (navSw !== 'Anti Nuke on or off,Auto Mod on or off,Community on or off,Logging on or off,Messages on or off,Moderation on or off,Server Joins on or off,Tickets on or off') failed.push(`module switch: sidebar shows ${navSw}`);
   // A part with its own on/off shows its switch on the module page.
   await page.goto(`${base}/#/${gid}/module/server_joins`);
   const partSw = await page.waitForFunction(() => document.querySelectorAll('main a.card.link input.sw').length === 4, null, { timeout: 8000 }).then(() => true).catch(() => false);
   if (!partSw) failed.push('part switch: Server Joins does not show 4 part switches');
+  // Community: Giveaways, Reaction roles and Sticky roles have a switch, Forms only an arrow.
+  await page.goto(`${base}/#/${gid}/module/community`);
+  const commSw = await page.waitForFunction(() => document.querySelectorAll('main a.card.link').length >= 4 && document.querySelectorAll('main a.card.link input.sw').length === 3, null, { timeout: 8000 }).then(() => true).catch(() => false);
+  if (!commSw) failed.push('part switch: Community does not show its cards with 3 part switches');
   await page.goto(`${base}/#/${gid}/module/anti_nuke`);
   const sw = page.locator(SW);
   await sw.waitFor({ timeout: 8000 }).catch(() => failed.push('module switch: none in the sidebar'));

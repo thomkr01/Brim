@@ -1173,6 +1173,8 @@ pub async fn rollback(
     // Config may hold sensitive sections and permits, so a rollback needs the same bar as editing them.
     let level = require(&st, &s, guild, Level::Admin, true).await?;
     let snapshot = version(&st, guild, v).await?;
+    // A version saved before the Community module reads in its shape.
+    let snapshot = brim_core::sections::move_community(&snapshot).unwrap_or(snapshot);
     let (_, now) = store::current(&st.db, guild).await?;
     // What the rollback writes: this server's settings with the chosen sections of the snapshot.
     // A removed section never comes back; a section the snapshot lacks goes back to its defaults.
@@ -1655,7 +1657,11 @@ fn import_config(
     now: &Value,
     chosen: Option<&[String]>,
 ) -> Result<(Value, Vec<String>, Vec<String>), ApiError> {
-    let file = file
+    // A file exported before the Community module reads in its shape.
+    let moved = brim_core::sections::move_community(file);
+    let file = moved
+        .as_ref()
+        .unwrap_or(file)
         .as_object()
         .ok_or_else(|| ApiError::BadRequest("this is not a Brim settings export".into()))?;
     let (mut new, mut cleared, mut fixed) = (now.clone(), vec![], vec![]);
@@ -2537,12 +2543,30 @@ mod logging_validate_tests {
     /// on here stays on.
     #[test]
     fn import_turns_the_module_of_a_part_on_and_keeps_the_raider_list() {
-        let now = json!({"modules": {"messages": false}, "giveaways": {"enabled": false},
+        let now = json!({"modules": {"community": false}, "giveaways": {"enabled": false},
             "raider_list": {"enabled": true}});
         let file = json!({"giveaways": {"enabled": true}, "raider_list": {"enabled": false}});
         let (new, _, _) = import_config(&file, &now, None).unwrap();
-        assert_eq!(new["modules"]["messages"], json!(true));
+        assert_eq!(new["modules"]["community"], json!(true));
         assert_eq!(new["raider_list"]["enabled"], json!(true));
+    }
+
+    /// A file exported before the Community module comes in its shape: sticky roles in their own
+    /// section, and Messages off keeps giveaways off.
+    #[test]
+    fn an_old_file_comes_in_the_community_shape() {
+        let file = json!({"modules": {"messages": false}, "misc": {"sticky_roles": true, "prefix": "!"},
+            "giveaways": {"enabled": true}});
+        let (new, _, _) = import_config(&file, &json!({}), None).unwrap();
+        assert_eq!(new["sticky_roles"]["enabled"], json!(true));
+        assert!(new["misc"].get("sticky_roles").is_none());
+        assert_eq!(new["modules"]["community"], json!(true));
+        assert_eq!(new["giveaways"]["enabled"], json!(false));
+        // Giveaways already on here: the file does not turn them on, so Community stays off.
+        let file = json!({"modules": {"messages": false}, "giveaways": {"enabled": true}});
+        let now = json!({"giveaways": {"enabled": true}});
+        let (new, _, _) = import_config(&file, &now, None).unwrap();
+        assert_eq!(new["modules"]["community"], json!(false));
     }
 
     /// A hostile file with many id keys cannot grow the list of cleared names without end, and a
@@ -3288,14 +3312,14 @@ pub(crate) mod g3_handler_tests {
             &st,
             g,
             1,
-            json!({"giveaways": {"enabled": true}, "modules": {"messages": false}}),
+            json!({"giveaways": {"enabled": true}, "modules": {"community": false}}),
         )
         .await;
         put_version(
             &st,
             g,
             2,
-            json!({"modules": {"messages": false}, "panic": {"window_secs": 300}}),
+            json!({"modules": {"community": false}, "panic": {"window_secs": 300}}),
         )
         .await;
         let b = json!({"expected_version": 2, "sections": ["giveaways", "panic"]});
@@ -3304,7 +3328,7 @@ pub(crate) mod g3_handler_tests {
             .unwrap();
         let (_, c) = store::current(&st.db, g).await.unwrap();
         assert_eq!(c["giveaways"]["enabled"], json!(true));
-        assert_eq!(c["modules"]["messages"], json!(true));
+        assert_eq!(c["modules"]["community"], json!(true));
         assert!(c.get("panic").is_none(), "{c}");
         cleanup(&st, g).await;
     }

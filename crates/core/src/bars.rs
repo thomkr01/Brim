@@ -83,9 +83,9 @@ pub fn section(section: &str) -> Bar {
         // Retention limits delete records, so the same bar (security review).
         // The per-command settings can turn a moderation command off for every permit, so a
         // stolen login must not be enough (owner decision 2026-11-19).
-        "misc" | "antinuke" | "panic" | "backups" | "raider_list" | "retention" | "commands" => {
-            Bar::OWNER_2FA
-        }
+        // Sticky roles moved out of Misc with its bar: a move never lowers a bar.
+        "misc" | "sticky_roles" | "antinuke" | "panic" | "backups" | "raider_list"
+        | "retention" | "commands" => Bar::OWNER_2FA,
         // A module switch turns off verification, join checks or event logs at once.
         "modules" => Bar::ADMIN_2FA,
         s if crate::sections::SENSITIVE.contains(&s) => Bar::ADMIN_2FA,
@@ -306,6 +306,7 @@ mod tests {
     fn the_bar_table() {
         for s in [
             "misc",
+            "sticky_roles",
             "antinuke",
             "panic",
             "backups",

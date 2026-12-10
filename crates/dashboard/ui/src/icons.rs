@@ -13,6 +13,8 @@ macro_rules! icons {
 }
 icons!(
     "bot",
+    "role_add",
+    "welcome",
     "dashboard",
     "image",
     "calendar",

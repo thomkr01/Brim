@@ -279,6 +279,7 @@ async fn clean(pool: &PgPool, gid: i64) {
         "DELETE FROM forms WHERE guild_id = $1",
         "DELETE FROM scheduled_jobs WHERE guild_id = $1",
         "DELETE FROM form_panels WHERE guild_id = $1",
+        "DELETE FROM guild_config WHERE guild_id = $1",
     ] {
         sqlx::query(q).bind(gid).execute(pool).await.unwrap();
     }
@@ -464,7 +465,21 @@ async fn submit_follows_the_answering_rules() {
         send(&pool, gid, id, &other, &a, &h).await,
         Err(NotSent::Closed)
     );
+    // Open, but the Community module is off: closed too.
     s.open = true;
+    update(&pool, gid, id, &s).await.unwrap().unwrap();
+    let module = |on: bool| {
+        sqlx::query("INSERT INTO guild_config (guild_id, version, config) VALUES ($1, (SELECT coalesce(max(version), 0) + 1 FROM guild_config WHERE guild_id = $1), $2)")
+            .bind(gid)
+            .bind(serde_json::json!({"modules": {"community": on}}))
+            .execute(&pool)
+    };
+    module(false).await.unwrap();
+    assert_eq!(
+        send(&pool, gid, id, &other, &a, &h).await,
+        Err(NotSent::Closed)
+    );
+    module(true).await.unwrap();
     s.opens_at = Some(Utc::now() + chrono::TimeDelta::hours(1));
     update(&pool, gid, id, &s).await.unwrap().unwrap();
     assert!(matches!(
