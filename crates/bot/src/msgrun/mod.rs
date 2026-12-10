@@ -15,6 +15,7 @@ use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use twilight_model::id::Id;
 
+mod plans;
 mod schedule;
 mod sticky;
 mod tag;
@@ -78,6 +79,7 @@ pub async fn run(app: Arc<App>) {
             schedule::tick(&app).await,
             sticky::repost_one(&app).await,
             tag::run_one(&app).await,
+            plans::run_one(&app).await,
         ] {
             match r {
                 // More may be due: go on at once.

@@ -1,11 +1,10 @@
 //! Giveaway templates and plans (see `brim_core::giveaway_plans`): the list on the Giveaways page,
-//! save and delete, a preview of the next runs, and the runner that starts a plan's giveaway. A
-//! plan runs with the rights of who last saved it (the `giveaways` permit or Trusted Admin and up)
-//! and stops when they have lost them.
+//! save and delete, and a preview of the next runs. The bot starts a plan's giveaway
+//! (`crates/bot/src/msgrun/plans.rs`).
 use crate::{
-    api::{self, Res},
+    api::Res,
     auth::Sess,
-    giveaways::{bad, check_role, id_of, member, settings, writer},
+    giveaways::{bad, check_role, id_of, member, writer},
     lockdown::audit,
     msgrules::lines_view,
     ApiError, AppState,
@@ -16,7 +15,7 @@ use axum::{
     Json, Router,
 };
 use brim_core::{
-    giveaway_plans::{self as plans, Plan, Ran},
+    giveaway_plans::{self as plans, Plan},
     giveaways::{Extras, Req},
     msgsched,
 };
@@ -163,159 +162,4 @@ async fn delete(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i6
     )
     .await?;
     Ok(Json(json!({"ok": true})))
-}
-
-/// Plans looked at in one pass, and the lanes they run in.
-const BATCH: usize = 200;
-const LANES: usize = 8;
-
-/// Starts the due plans of one pass: the oldest `BATCH`, in `LANES` lanes side by side. Two runners
-/// or a restart never start a plan twice (the claim in [`plans::run`]). True when more may be
-/// due. The saver's rights are read first: one who lost them stops the plan, and a level that
-/// cannot be read now is tried again. A plan whose run fails is moved a minute on with the
-/// reason, so it never blocks the others.
-pub(crate) async fn run_one(st: &AppState) -> Result<bool, ApiError> {
-    static UP: std::sync::OnceLock<chrono::DateTime<Utc>> = std::sync::OnceLock::new();
-    let up = *UP.get_or_init(Utc::now);
-    let due = plans::due(&st.db, BATCH as i64).await?;
-    let more = due.len() == BATCH;
-    let mut lanes = vec![vec![]; LANES];
-    for (i, d) in due.into_iter().enumerate() {
-        lanes[i % LANES].push(d);
-    }
-    let mut set = tokio::task::JoinSet::new();
-    for lane in lanes.into_iter().filter(|l| !l.is_empty()) {
-        let st = st.clone();
-        set.spawn(async move {
-            for (id, guild, by) in lane {
-                if let Err(e) = try_plan(&st, id, guild, by, up).await {
-                    tracing::warn!(?e, id, "a giveaway plan could not run");
-                    let why = "Brim could not run this plan and tries again in a minute.";
-                    if let Err(e) = plans::delay(&st.db, id, why).await {
-                        tracing::warn!(?e, id, "a giveaway plan could not be moved on");
-                    }
-                }
-            }
-        });
-    }
-    while let Some(r) = set.join_next().await {
-        if let Err(e) = r {
-            tracing::error!(?e, "a giveaway plan lane stopped");
-        }
-    }
-    Ok(more)
-}
-
-/// One plan of [`run_one`].
-async fn try_plan(
-    st: &AppState,
-    id: i64,
-    guild: i64,
-    by: i64,
-    up: chrono::DateTime<Utc>,
-) -> Result<(), ApiError> {
-    let saver = Sess {
-        id: String::new(),
-        user_id: by,
-        username: String::new(),
-        access_token: String::new(),
-        stepped_up: false,
-        step_up_guild: None,
-        csrf: String::new(),
-    };
-    match api::staff(st, &saver, guild, &["giveaways"]).await {
-        Ok(_) => {}
-        Err(ApiError::Forbidden(_)) => {
-            let why = format!("Stopped: the member who last saved this plan (user id {by}) can no longer manage giveaways. Someone who can saves it again and turns it on.");
-            plans::pause(&st.db, guild, id, by, &why).await?;
-            return Ok(());
-        }
-        Err(e) => return Err(e),
-    }
-    let cfg = settings(st, guild).await?;
-    if let Some(Ran::Started(g)) = plans::run(&st.db, id, by, cfg.as_ref(), up).await? {
-        tracing::info!(plan = id, giveaway = g, "giveaway plan started");
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use brim_core::giveaway_plans::Save;
-
-    /// The runner starts the plan of an owner and stops the plan of a member without rights.
-    #[tokio::test]
-    async fn the_runner_stops_a_plan_whose_saver_lost_their_rights() {
-        let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_520_000).await else {
-            return;
-        };
-        st.discord.memo.lock().unwrap().insert(
-            format!("/guilds/{g}/members/9"),
-            (std::time::Instant::now(), Some(json!({"roles": []}))),
-        );
-        sqlx::query("insert into guild_config (guild_id, version, config) values ($1, 1, $2)")
-            .bind(g)
-            .bind(json!({"giveaways": {"enabled": true}}))
-            .execute(&st.db)
-            .await
-            .unwrap();
-        let hourly = Some(json!({"tz": "UTC", "lines": [{"kind": "every", "minutes": 60}]}));
-        let mut ids = vec![];
-        for (name, by) in [("Owner", 7), ("Gone", 9)] {
-            let s = Save {
-                name: name.into(),
-                channel_id: Some(2),
-                prize: "Nitro".into(),
-                host_id: None,
-                sponsor_id: None,
-                winners: 1,
-                duration_secs: 3600,
-                claim_hours: None,
-                req: Req::default(),
-                extras: Extras::default(),
-                spec: hourly.clone(),
-                enabled: true,
-                wait_for_end: false,
-            };
-            let p = plans::save(&st.db, g, None, &s, by, Utc::now())
-                .await
-                .unwrap()
-                .unwrap();
-            sqlx::query(
-                "update giveaway_plans set next_at = now() - interval '1 minute' where id = $1",
-            )
-            .bind(p.id)
-            .execute(&st.db)
-            .await
-            .unwrap();
-            ids.push(p.id);
-        }
-        run_one(&st).await.unwrap();
-        let made = |plan: i64| {
-            sqlx::query_scalar::<_, i64>("select count(*) from giveaways where plan_id = $1")
-                .bind(plan)
-                .fetch_one(&st.db)
-        };
-        assert_eq!(made(ids[0]).await.unwrap(), 1, "the owner's plan started");
-        assert_eq!(made(ids[1]).await.unwrap(), 0);
-        let (on, issue): (bool, Option<String>) =
-            sqlx::query_as("select enabled, issue from giveaway_plans where id = $1")
-                .bind(ids[1])
-                .fetch_one(&st.db)
-                .await
-                .unwrap();
-        assert!(!on);
-        assert!(issue
-            .unwrap()
-            .starts_with("Stopped: the member who last saved this plan (user id 9)"));
-        for q in [
-            "delete from giveaway_plans where guild_id = $1",
-            "delete from giveaways where guild_id = $1",
-            "delete from scheduled_jobs where guild_id = $1",
-            "delete from guild_config where guild_id = $1",
-        ] {
-            sqlx::query(q).bind(g).execute(&st.db).await.unwrap();
-        }
-    }
 }

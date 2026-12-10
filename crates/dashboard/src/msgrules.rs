@@ -345,10 +345,7 @@ pub(crate) async fn runner(st: AppState) {
     };
     loop {
         let mut more = false;
-        for r in [
-            crate::giveaway_plans::run_one(&st).await,
-            crate::msgdead::sweep_one(&st).await,
-        ] {
+        for r in [crate::msgdead::sweep_one(&st).await] {
             match r {
                 // More may be due: go on at once.
                 Ok(m) => more |= m,
