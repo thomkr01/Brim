@@ -115,6 +115,10 @@ Everything else is optional. Per-server settings live in the dashboard. Dashboar
 
 `tests/e2e/run.sh` runs the workspace tests against a local Postgres, starts the dashboard against `tests/e2e/mock_discord.py` (a fake Discord REST API) and lets headless Chromium log in and open every dashboard page, failing on console errors, HTTP 5xx or blank pages. Screenshots land in `/tmp/e2e`. Needs postgresql-16, trunk, node with playwright (`NODE_PATH` set to the global modules). The bot itself needs a real token, so gateway behaviour is not covered.
 
+## License
+
+Brim's source code is open source under the [Apache License 2.0](LICENSE). Any use of this code must keep the [NOTICE](NOTICE) and give credit to the Brim project with a link to this repository. The Brim name, mascot and artwork are not under that licence: use them only with an unchanged copy of Brim that you host yourself (see NOTICE).
+
 ## Legal
 
 See [PRIVACY.md](PRIVACY.md) and [TERMS.md](TERMS.md).

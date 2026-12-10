@@ -1,0 +1,22 @@
+Brim
+Copyright 2026 thomkr01 (github.com/thomkr01)
+
+Brim's source code is licensed under the Apache License, Version 2.0 (see LICENSE). The Brim name, mascot and artwork are not part of that licence. See the next section.
+
+Any use of this code, in whole or in part, must keep this notice and the copyright
+notices, and must give credit to the Brim project with a link to
+https://github.com/thomkr01/Brim. A changed file must say that it was changed.
+
+Brim name and artwork
+
+The Brim name, the mascot and the artwork are in assets/banner, assets/icons, assets/logo and assets/mascot. You may use them only with an unchanged copy of Brim that you host yourself. A copy with changed code may not carry the Brim name, the mascot or the artwork. Do not use them for another product or service, to mislead people about who made the bot, or for anything unlawful. The owner keeps all other rights.
+
+Third-party parts in this repository keep their own licences:
+
+- Poppins fonts (assets/fonts): SIL Open Font License 1.1. See assets/fonts/LICENSE-poppins-OFL.txt.
+- Emoji names and keywords (assets/emoji): Emojibase (MIT) and Unicode CLDR (Unicode License v3). See assets/emoji/NOTICE and assets/emoji/LICENSE-emojibase.
+- Captcha font (crates/automod/assets): a subset of DejaVu Sans, Bitstream Vera licence. See crates/automod/assets/LICENSE-captcha-font.md.
+- Word list in crates/automod/wordlists/racist.txt: grawlix-racism, MIT. The licence text is at the top of the file.
+- NSFW image model (models/nsfw.onnx): nsfw_model by Gant Laborde, MIT. See models/README.md.
+- vendor/twilight-model: twilight-model, ISC licence, with the recorded patch.
+- Rust crates are used as dependencies under their own licences (see Cargo.lock).

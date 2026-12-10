@@ -6,7 +6,7 @@ These terms apply when you add Brim ("the bot") to a Discord server or use its c
 
 ## What the bot is
 
-Brim is a free Discord moderation and server-management bot written in Rust. It is open source and provided as-is. There is no paid tier.
+Brim is a free Discord moderation and server-management bot written in Rust. It is open source under the Apache License 2.0 and provided as-is. The Brim name, mascot and artwork are not under that licence: use them only with an unchanged copy of Brim that you host yourself (see NOTICE in the repository). There is no paid tier.
 
 ## Who can use it
 
