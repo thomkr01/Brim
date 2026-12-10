@@ -287,7 +287,7 @@ pub fn blurb(p: &str) -> &'static str {
         "bot_messages" => "The messages Brim sends by itself, which you can edit.",
         "feeds" => "New YouTube videos and RSS posts, posted in your channels.",
         "giveaways" => "Members press Enter to join; Brim draws the winners at the end time.",
-        "forms" => "Forms members answer on a website, in a pop-up or in DMs, and the answers.",
+        "forms" => "Ask members questions, for example for staff applications, and review the answers.",
         "reaction_roles" => "Members press a button, menu or reaction on a post to get or lose a role.",
         "sticky_roles" => "Members get their roles back when they rejoin.",
         "greetings" => "Brim says hi when a member joins, and bye when one leaves if you want.",

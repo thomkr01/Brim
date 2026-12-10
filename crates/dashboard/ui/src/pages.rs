@@ -411,7 +411,7 @@ fn Community(guild: String) -> impl IntoView {
             {ROWS.iter().filter(|(k, ..)| access.of(k) != "hidden").map(|(key, name, what)| {
                 let (key, name, what, g) = (*key, *name, *what, guild.clone());
                 view! {
-                    <div class="row note sec-row">
+                    <div class="row note sec-row part-row">
                         <div class="sec-text"><b>{name}</b><br/><span class="muted">{what}</span>
                             {move || (access.of(key) != "full").then(|| view! { <br/><span class="muted">{if key == "sticky_roles" { "Only the Owner and Extra Owners can change this." } else { "Only Trusted Admins and up can change this." }}</span> })}
                         </div>
