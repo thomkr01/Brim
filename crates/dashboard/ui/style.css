@@ -86,7 +86,7 @@ textarea { width:100%; min-height:320px; font-family:ui-monospace, monospace; fo
 /* Settings cards grid (universal layout PR 4, owner decision 2026-11-20 "no empty spaces"): two fixed columns from 900 px, one below.
    Each card sits right under the card above it; Cards in common.rs splits the list so the columns are about equal.
    Not CSS columns: those rebalance, so a card that grows (a switch shows more rows) would jump to the other column. */
-.voicepage { display:grid; grid-template-columns:minmax(0, 1fr); gap:var(--space-24); } .voicepage > *, .vgrid > * { min-width:0; } .voicepage input:not([type=checkbox]) { min-width:0; } .vgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap:var(--space-24); align-items:start; } .vadd { display:flex; justify-content:center; } .vadd .card { display:flex; justify-content:center; }
+.voicepage .card { margin-bottom:0; } .voicepage { display:grid; grid-template-columns:minmax(0, 1fr); gap:var(--space-24); } .voicepage > *, .vgrid > * { min-width:0; } .voicepage input:not([type=checkbox]) { min-width:0; } .vgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap:var(--space-24); align-items:start; } .vadd { display:flex; justify-content:center; } .vadd .card { display:flex; justify-content:center; }
 .cards { display:flex; gap:var(--space-24); align-items:flex-start; }
 .cards > .col { flex:1 1 0; min-width:0; display:flex; flex-direction:column; gap:var(--space-24); }
 @media (max-width:900px) { .cards { flex-direction:column; align-items:stretch; } .cards > .col { flex:none; } .cards > .col:empty { display:none; } }
@@ -139,7 +139,7 @@ td code { overflow-wrap:anywhere; } /* long JSON or ids in a table cell wrap on 
 .pick { display:flex; flex-wrap:wrap; gap:4px 12px; max-height:140px; overflow:auto; flex:1; }
 details { margin:12px 0; }
 /* The Advanced fold of a settings page: a card gap above, and a card gap between its label and the first card. */
-details.adv { margin:var(--space-24) 0; } details.adv[open] > summary { margin-bottom:var(--space-24); }
+details.adv { margin:var(--space-24) 0; } details.adv[open] > summary { margin-bottom:var(--space-24); } details.adv > .stack { margin-bottom:var(--space-24); }
 /* Score ring (wizard and Overview): sunken track, flat middle. --p is not inherited, so the ring copies it to --n, which animates and drives both the arc and the number. */
 @property --n { syntax:'<integer>'; inherits:true; initial-value:0; }
 .ring { --n:var(--p); position:relative; width:136px; height:136px; flex:none; display:grid; place-items:center; transition:--n 900ms var(--quint); }
@@ -228,7 +228,7 @@ details.more { margin:0 0 12px; } details.more summary { cursor:pointer; color:v
 .qr { background:#fff; display:inline-block; padding:var(--space-8); border-radius:var(--radius-row); } .qr svg { width:200px; height:200px; display:block; }
 @media (max-width:900px) { header .menu-btn { display:block; } nav { display:none; position:fixed; top:80px; z-index:20; } .m-srv { display:block; padding:0 var(--space-16); background:var(--b2); } .m-srv .srv-row { margin:0; padding:var(--space-8) 0; } nav .srv-row { display:none; } nav.open { display:flex; animation:fade var(--dur) var(--ease); } main { padding:var(--space-16) var(--space-16) calc(var(--space-56) + var(--space-40)); } .head h1 { font-size:var(--fs-page-title-phone); } }
 .stack { display:flex; flex-direction:column; gap:var(--space-24); list-style:none; margin:0; padding:0; } .stack .card { margin:0; }
-.lockrow h3, .card.empty h3 { margin:0; } .chip.ok { background:var(--ok); color:#000; }
+.lockrow h3, .card.empty h3 { margin:0; } @media (max-width:600px) { .lockrow h3 { flex:1 0 100%; } .lockrow > .sp { display:none; } } /* phone: the title has its own line, the state chip and its button share the next one */ .chip.ok { background:var(--ok); color:#000; }
 .card.empty { text-align:center; }
 /* The one add button (AddButton in common.rs): green pill, a circle plus, a text naming the thing. */
 button.add { display:inline-flex; align-items:center; gap:var(--space-8); background:var(--ok); border-color:var(--ok); color:#000; text-transform:none; }
@@ -417,6 +417,10 @@ table.stats tr.detail ul { margin:0; padding-left:var(--space-20); white-space:n
 .modal { background:var(--scrim); }
 .modal .card.ask { width:min(calc(92 * var(--vw)),440px); text-align:center; padding:var(--space-24) var(--space-24) var(--space-20); border-radius:var(--radius-dialog); }
 .modal .card.ask > .i { width:56px; height:56px; display:block; margin:0 auto 8px; }
+/* A dialog's button row sits a field gap (20 px) under its last field. */
+.modal .card > .row:last-child { margin-top:var(--space-20); }
+/* A back button and the heading under it. */
+.row:has(> button.back) { margin-bottom:var(--space-16); } button.back + :is(h2, h3) { margin-top:var(--space-16); }
 .modal .card.ask h2 { margin:4px 0 8px; font-size:var(--fs-section-title); }
 .modal .card.ask p { margin:8px 0; }
 .modal .card.ask input { width:100%; margin:12px 0 4px; }
@@ -885,7 +889,7 @@ nav a:active, .tabs a:active, a.btn:active, a.ghost:active, label.ghost:active {
 details.how { margin:0 0 var(--space-24); } details.how summary { cursor:pointer; font-weight:600; } details.how ol { margin:var(--space-8) 0 0; padding-left:var(--space-20); } details.how li { margin:var(--space-4) 0; }
 nav .nav-label { margin:var(--space-16) var(--space-16) var(--space-4); font-size:var(--fs-caption); text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
 nav a .chip { float:right; } nav a .sw { float:right; margin:0; }
-.mod-state { display:flex; align-items:center; gap:var(--space-8); margin:0 0 var(--space-16); } .ms-text { display:grid; } .ms-text > span { grid-area:1/1; } .ms-text > .hid { visibility:hidden; }
+.mod-state { display:flex; align-items:flex-start; gap:var(--space-8); margin:0 0 var(--space-16); } .ms-text { display:grid; line-height:var(--space-24); } .ms-text > span { grid-area:1/1; } .ms-text > .hid { visibility:hidden; }
 .home { display:flex; flex-direction:column; gap:var(--space-24); } .home .card { margin:0; display:flex; flex-direction:column; gap:var(--space-8); align-items:flex-start; } .home .card > * { margin:0; } .home .row { align-self:stretch; justify-content:space-between; } .home .card .btn, .home .card a { margin-top:auto; } .home .home-score { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:var(--space-16); } .home .home-score-text { display:flex; flex-direction:column; align-items:flex-start; align-self:stretch; gap:var(--space-8); min-width:0; } .home .home-score-text > * { margin:0; }
 .cmds details.card { padding:0; } .cmds summary { list-style:none; padding:var(--space-12) var(--space-16); } .cmds summary::-webkit-details-marker { display:none; } .cmds summary::after { content:""; width:var(--space-8); height:var(--space-8); border:solid var(--muted); border-width:0 2px 2px 0; transform:rotate(-45deg); transition:transform var(--dur) var(--ease); } .cmds details[open] summary::after { transform:rotate(45deg); } .cmds summary code { font-weight:700; } .cmds .cmd-body { padding:0 var(--space-16) var(--space-12); border-top:1px solid var(--line); }
 .logcats { display:flex; flex-direction:column; gap:var(--space-12); } .logcat summary { display:flex; align-items:center; gap:var(--space-12); cursor:pointer; } .logcat .logrow { margin:var(--space-8) 0; } .logcat .logrow label { display:flex; align-items:center; gap:var(--space-8); }

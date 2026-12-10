@@ -1367,7 +1367,10 @@ pub fn place_bubble(e: &web_sys::Event) {
     // where the card really stands and count the probe points over text. A side is kept when no text
     // is under the middle of the card (the first and last probe rows may touch a neighbour line); else the card goes above.
     let mut placed = false;
-    for side in ["right", "left"] {
+    // Inside a settings row the card never goes beside the icon: that is the row's own label and switch.
+    let in_row = t.closest(".row").ok().flatten().is_some();
+    for side in if in_row { &[][..] } else { &["right", "left"][..] } {
+        let side = *side;
         let _ = t.class_list().add_1(side);
         let c = b.get_bounding_client_rect();
         let (x0, y0, bw, bh) = (c.left(), c.top(), c.width(), c.height());
@@ -1401,7 +1404,6 @@ pub fn place_bubble(e: &web_sys::Event) {
     let above = i.top() - gap - r.height();
     let below = i.bottom() + gap;
     // Inside a settings row the card goes below: above it would sit on the row's own label.
-    let in_row = t.closest(".row").ok().flatten().is_some();
     if above < top || (below + r.height() <= vh && (in_row || covered(below) < covered(above))) {
         let _ = t.class_list().add_1("below");
     }
