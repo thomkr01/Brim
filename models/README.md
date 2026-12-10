@@ -8,7 +8,7 @@ The NSFW image scan's model (`crates/bot/src/nsfw.rs`), built into the bot binar
 - Upstream files, to check a new conversion against: the zip has SHA-256
   `57278dd5a158b7ad8cb4f8d32f26c5f836d0d038044a2119f76fecff7aa241e9`, the `saved_model.tflite` in it
   `6d9271fd927ef46328e8168babeaf4169abed8f5808d79383f448f90c67f36d4`.
-- Licence: MIT, Copyright (c) 2019 Gant Laborde.
+- Licence: MIT, Copyright (c) 2020 The nsfw_model Developers. The text is in `models/LICENSE-nsfw-model.md` (copied from the upstream repository, file `LICENSE.md`).
 - Classes, in output order: drawings, hentai, neutral, porn, sexy.
 - Converted to ONNX once, because tract cannot load the TFLite file or the frozen graph:
   `python -m tf2onnx.convert --tflite saved_model.tflite --output nsfw.onnx --opset 13` (tf2onnx with tensorflow-cpu).
