@@ -126,7 +126,7 @@ CI runs on the tag, with the slow **e2e** job (the dashboard in a browser and th
 **(server)**
 
 ```bash
-cd ~/brim && scripts/verify-release.sh && docker compose up -d --pull never && docker image prune -f
+cd ~/brim && scripts/verify-release.sh && docker compose up -d --pull never && scripts/clean-images.sh
 ```
 
 `scripts/verify-release.sh` installs the newest release and nothing else. It stops, and changes nothing, unless every check passes:
@@ -138,13 +138,13 @@ cd ~/brim && scripts/verify-release.sh && docker compose up -d --pull never && d
 
 It needs `git`, `curl`, `tar`, `sha256sum` and `docker`, which the server already has. It downloads the GitHub CLI for the check and compares it with the checksum in `scripts/verifier.pin`; nothing is installed and no token is needed. It stops with a message when the folder is not a clone of `github.com/thomkr01/Brim` (a fork changes `BRIM_REPO` in `scripts/attest.sh` to its own repository) or when `BRIM_TAG` is set in `.env`. After it, the folder is on the files of the release (`git status` says "HEAD detached"). `git pull` fails there with "You are not currently on a branch": run the script again instead. `--pull never` makes compose run the checked images and nothing else. A release older than the folder's files is refused. To go back to `main`: `git checkout main`.
 
-**When the script is missing or old:** a server that does not have `scripts/verify-release.sh` yet, or a folder on a detached HEAD that does not have it (a server on v1.7.9 or older, or a folder you moved with `git checkout`), first goes back to `main` and pulls. This one line works from every state of the folder, after the Images run of the release that brings the script has finished: `cd ~/brim && git fetch -q origin main && git checkout -q main && git pull -q --ff-only && scripts/verify-release.sh && docker compose up -d --pull never && docker image prune -f`. The script then moves the folder back onto the release. It stops, and changes nothing, if you changed a tracked file that differs in `main` (git says "Your local changes ... would be overwritten"): run `git stash`, then the line, then `git stash pop`. From then on, use the command above.
+**When the script is missing or old:** a server that does not have `scripts/verify-release.sh` yet, or a folder on a detached HEAD that does not have it (a server on v1.7.9 or older, or a folder you moved with `git checkout`), first goes back to `main` and pulls. This one line works from every state of the folder, after the Images run of the release that brings the script has finished: `cd ~/brim && git fetch -q origin main && git checkout -q main && git pull -q --ff-only && scripts/verify-release.sh && docker compose up -d --pull never && scripts/clean-images.sh`. The script then moves the folder back onto the release. It stops, and changes nothing, if you changed a tracked file that differs in `main` (git says "Your local changes ... would be overwritten"): run `git stash`, then the line, then `git stash pop`. From then on, use the command above.
 
 **Before the first update after 9 Dec 2026 (bot database role, pinned images):** the bot now logs in to Postgres as its own role, which is not a superuser (see "Bot database role" below). Add its password to `.env` once, then run the script twice: the first run brings the new script, and the second run downloads Postgres (and the tunnel, when it is on) by the digest that `docker-compose.yml` now pins. `docker compose up -d --pull never` stops with "No such image" until that is done.
 
 ```bash
 cd ~/brim && grep -q '^BOT_DB_PASSWORD=.' .env || { p=$(openssl rand -hex 24) && [ -n "$p" ] && printf '\nBOT_DB_PASSWORD=%s\n' "$p" >> .env; }
-scripts/verify-release.sh && scripts/verify-release.sh && docker compose up -d --pull never && docker image prune -f
+scripts/verify-release.sh && scripts/verify-release.sh && docker compose up -d --pull never && scripts/clean-images.sh
 docker compose ps
 ```
 
@@ -176,7 +176,7 @@ A server set up before this (18 Nov 2026) does this once, after the **Images** w
 
 ```bash
 cd ~/brim && grep -q '^DASHBOARD_DB_PASSWORD=.' .env || { p=$(openssl rand -hex 24) && [ -n "$p" ] && printf '\nDASHBOARD_DB_PASSWORD=%s\n' "$p" >> .env; }
-scripts/verify-release.sh && docker compose up -d --pull never && docker image prune -f
+scripts/verify-release.sh && docker compose up -d --pull never && scripts/clean-images.sh
 docker compose ps
 docker compose logs dashboard | tail -20
 ```
@@ -201,7 +201,7 @@ Once, on the server (the Update button does not change `.env` or `docker-compose
 
 ```bash
 cd ~/brim && grep -q '^FORMS_KEY=.' .env || { k=$(openssl rand -hex 32) && [ -n "$k" ] && printf '\nFORMS_KEY=%s\n' "$k" >> .env; }
-scripts/verify-release.sh && docker compose up -d --pull never && docker image prune -f
+scripts/verify-release.sh && docker compose up -d --pull never && scripts/clean-images.sh
 docker compose ps
 ```
 
