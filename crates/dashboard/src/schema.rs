@@ -116,6 +116,13 @@ fn unless(mut v: Value, key: &str, path: &str, vals: &[&str]) -> Value {
 }
 
 /// Hides the field unless the switch at `path` is on.
+/// The label of an empty channel field whose empty value means a default channel. The form shows
+/// only labels it knows (`form::NONE_LABELS`).
+fn none_label(mut f: Value, label: &str) -> Value {
+    f["none_label"] = json!(label);
+    f
+}
+
 fn only_when_on(mut v: Value, path: &str) -> Value {
     v["only"] = json!({"path": path, "in": [true]});
     v
@@ -2014,16 +2021,22 @@ pub fn schema() -> Vec<Value> {
                     dv(ti(fg("Greetings", "enabled", "bool"), "Greet new members"), false),
                     "Brim says hi when a member joins. With verification on, after they pass it. Never during a raid, panic, an anti-nuke action or a lockdown.",
                 ),
-                hp(
-                    ti(fg("Greetings", "channel", "channel"), "Channel"),
-                    "Empty: the System Messages channel of your Discord server settings.",
+                none_label(
+                    hp(
+                        ti(fg("Greetings", "channel", "channel"), "Channel"),
+                        "Empty: the System Messages channel of your Discord server settings.",
+                    ),
+                    "System Messages channel",
                 ),
                 hp(
                     dv(ti(fg("Goodbyes", "leave", "bool"), "Say bye when a member leaves"), false),
                     "Not for members Brim removed itself, or members who never passed verification.",
                 ),
                 only_when_on(
-                    hp(ti(fg("Goodbyes", "leave_channel", "channel"), "Channel"), "Empty: the greetings channel."),
+                    none_label(
+                        hp(ti(fg("Goodbyes", "leave_channel", "channel"), "Channel"), "Empty: the greetings channel."),
+                        "Greetings channel",
+                    ),
                     "greetings.leave",
                 ),
             ],

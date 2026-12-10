@@ -234,6 +234,9 @@ const NUKE_WORDS: [(&str, &str, &str, &str); 17] = [
     ),
 ];
 
+/// Labels of an empty channel field that means a default channel (schema `none_label`).
+const NONE_LABELS: [&str; 2] = ["System Messages channel", "Greetings channel"];
+
 /// Pick one of (id, label): a box that opens the whole list on focus and filters it as you type
 /// (not a native datalist: Firefox shows none on focus). `none` is the label of "nothing" (id "").
 /// The one picker for every channel, role and category field (ui PITFALLS "One picker").
@@ -966,13 +969,15 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
         }
         "channel" | "role" => {
             let key = match kind.as_str() { "channel" => "channels", "category" => "categories", _ => "roles" };
+            // An empty value that means a default channel names it (schema `none_label`).
+            let none = f["none_label"].as_str().and_then(|l| NONE_LABELS.iter().find(|x| **x == l)).copied().unwrap_or("none");
             // A log route/event entry is unset by dropping its key: the bot cannot parse a null channel there.
             let entry = path.rsplit_once('.').filter(|(m, _)| m.ends_with(".routes") || m.ends_with(".events")).map(|(m, k)| (m.to_string(), k.to_string()));
             view! { <ListPick items=Signal::derive(move || items(&dc.get(), key)) get=Signal::derive(move || get().as_str().unwrap_or("").to_string())
                 set=Callback::new(move |s: String| match (&entry, s.is_empty()) {
                     (Some((m, k)), true) => val.update(|v| { let mut o = get_path(v, m); if let Some(o) = o.as_object_mut() { o.remove(k); } set_path(v, m, o) }),
                     _ => set(if s.is_empty() { Value::Null } else { json!(s) }),
-                }) none="none" label=if kind == "role" { "role" } else { "channel" } /> }.into_any()
+                }) none=none label=if kind == "role" { "role" } else { "channel" } /> }.into_any()
         }
         "users" => {
             let cap = f["cap"].as_u64();
