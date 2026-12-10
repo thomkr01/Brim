@@ -1175,7 +1175,7 @@ pub fn schema() -> Vec<Value> {
             SPAM_FLAG_HELP,
         ),
         ti(
-            dv(fg("ID flag", "id_flag_min", "int"), 4),
+            fg("ID flag", "id_flag_min", "int"),
             "Minimum matches (empty turns it off)",
         ),
         ti(
