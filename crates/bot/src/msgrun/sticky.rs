@@ -372,4 +372,46 @@ mod tests {
         );
         t.cleanup().await;
     }
+
+    /// A repost posts the new copy first, then deletes the old one, so one copy stays up.
+    #[tokio::test]
+    async fn a_repost_replaces_the_old_copy() {
+        let Some(t) = T::new(620).await else { return };
+        let (g, ch) = sticky(&t, 1, false, 0, t.owner() as i64).await;
+        t.set(|m| {
+            m.text_channels.insert(ch as u64, (g as u64, false));
+        });
+        // The mock gives every message id 1: the old copy has its own id to see it deleted.
+        sqlx::query(
+            "with s as (insert into message_sends (embed_id, guild_id, channel_id, posted_id, body, sent_by, detail, source)
+               select embed_id, guild_id, channel_id, 5, '{}', 0, '', 'sticky' from sticky_msgs where channel_id = $1 returning id)
+             update sticky_msgs set posted_id = 5, send_id = s.id from s where channel_id = $1",
+        )
+        .bind(ch)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+        super::repost(&t.app, g, ch, false).await.unwrap();
+        let posted: Option<i64> =
+            sqlx::query_scalar("select posted_id from sticky_msgs where channel_id = $1")
+                .bind(ch)
+                .fetch_one(&t.app.pool)
+                .await
+                .unwrap();
+        assert_eq!(posted, Some(1), "a new copy is posted");
+        assert_eq!(
+            t.calls(&format!("DELETE /channels/{ch}/messages/5")),
+            1,
+            "the old copy is deleted"
+        );
+        let up: i64 = sqlx::query_scalar(
+            "select count(*) from message_sends where channel_id = $1 and source = 'sticky' and posted_id is not null",
+        )
+        .bind(ch)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+        assert_eq!(up, 1, "one copy is up");
+        t.cleanup().await;
+    }
 }

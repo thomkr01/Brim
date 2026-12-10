@@ -430,6 +430,7 @@ const SENDS_WITH_BUTTONS: &[(&str, usize)] = &[
     ("bot/src/invite_cmds.rs", 1),
     ("bot/src/joingate.rs", 1),
     ("bot/src/msgmenu.rs", 1),
+    ("bot/src/msgrun/dead.rs", 1),
     // The Discord AutoMod timeout DM: the same `dm.automod_timeout` as Auto Mod sends.
     ("bot/src/native.rs", 1),
     ("bot/src/nsfw.rs", 1),
@@ -455,8 +456,8 @@ const SENDS_WITH_BUTTONS: &[(&str, usize)] = &[
     ("bot/src/whitelist.rs", 5),
     ("dashboard/src/appeals.rs", 1),
     ("dashboard/src/discord.rs", 1),
-    ("dashboard/src/embeds.rs", 3),
-    ("dashboard/src/msgdead.rs", 1),
+    // Saved messages are sent by the shared path `brim_core::msgsend`.
+    ("dashboard/src/embeds.rs", 1),
 ];
 
 #[test]

@@ -347,7 +347,7 @@ fs.mkdirSync(out, { recursive: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: `${out}/sent_delete_done_phone.png`, fullPage: true });
   await page.setViewportSize({ width: 1280, height: 900 });
-  // Schedules: a weekly time, shown with its next runs, saved, then run once by the dashboard.
+  // Schedules: a weekly time, shown with its next runs, saved with its next run (the bot runs it).
   await page.click('.tabs button:has-text("Automate")');
   await page.click('button.add:has-text("Add new schedule")');
   if (!(await page.locator('.rule button:text-is("Save schedule")').isDisabled())) failed.push('schedules: a schedule without a channel can be saved');
@@ -369,13 +369,7 @@ fs.mkdirSync(out, { recursive: true });
   await page.waitForSelector('.rcard:has-text("Mon, Fri")', { timeout: 5000 }).catch(() => failed.push('schedules: saved schedule not listed'));
   await page.screenshot({ path: `${out}/schedule_list.png` });
   const psql = (q) => require('child_process').execSync(`psql "${process.env.DATABASE_URL}" -qAtc "${q}"`).toString().trim();
-  // A run that is due now: a quarter-hour repeat that started 15 minutes before this minute.
-  const minute = Math.floor(Date.now() / 60000) * 60;
-  psql(`update message_rules set spec = jsonb_set(spec, '{lines}', '[{\\"kind\\": \\"every\\", \\"minutes\\": 15}]'::jsonb) || '{\\"start\\": ${minute - 900}}'::jsonb, next_at = to_timestamp(${minute})`);
-  let ran = '0';
-  for (let i = 0; i < 30 && ran === '0'; i++) { await page.waitForTimeout(1000); ran = psql("select count(*) from message_sends where source = 'schedule'"); }
-  if (ran !== '1') failed.push(`schedules: a due schedule sent ${ran} copies, not 1`);
-  if (psql("select count(*) from message_rules where next_at > now() + interval '10 minutes'") !== '1') failed.push('schedules: next run not moved after a run');
+  if (psql("select count(*) from message_rules where kind = 'schedule' and enabled and next_at > now()") !== '1') failed.push('schedules: the save did not queue the next run');
   await page.click('.rcard button[aria-label="delete schedule"]');
   await page.click('.modal button:text-is("Delete")');
   await page.waitForSelector('text=Schedule deleted.', { timeout: 5000 }).catch(() => failed.push('schedules: delete failed'));
@@ -399,23 +393,12 @@ fs.mkdirSync(out, { recursive: true });
   await page.click('.trig button:text-is("Save trigger")');
   await page.waitForSelector('text=Trigger saved.', { timeout: 5000 }).catch(() => failed.push('triggers: save failed'));
   await page.waitForSelector('.rcard:has-text("“hello” in #general")', { timeout: 5000 }).catch(() => failed.push('triggers: saved trigger not listed'));
-  // This message sends as a webhook, which cannot reply: answer as Brim to see the reply.
-  psql("update embeds set webhook = null where webhook is not null");
-  psql("insert into message_runs (rule_id, guild_id, channel_id, member_id, message_id, matched) select id, guild_id, 300000000000000001, 200000000000000004, 777, 'hello' from message_rules where kind = 'trigger'; notify message_runs");
-  let answered = '0';
-  for (let i = 0; i < 20 && answered === '0'; i++) { await page.waitForTimeout(500); answered = psql("select count(*) from message_sends where source = 'trigger'"); }
-  if (answered !== '1') failed.push(`triggers: a queued answer sent ${answered} copies, not 1`);
-  const replies = (await (await fetch(`${mock}/sent`)).json()).filter((m) => m.body && m.body.includes('"message_reference"'));
-  if (!replies.length || !replies[0].body.includes('"message_id":"777"') || !replies[0].body.includes('"allowed_mentions":{"parse":[]}')) failed.push(`triggers: answer is not a reply without pings: ${replies[0] && replies[0].body}`);
-  psql("update message_sends set delete_at = now() where source = 'trigger'");
-  let deleted = false;
-  for (let i = 0; i < 30 && !deleted; i++) { await page.waitForTimeout(500); deleted = psql("select count(*) from message_sends where source = 'trigger' and posted_id is null") === '1'; }
-  if (!deleted) failed.push('triggers: delete after did not delete the answer');
+  if (psql("select count(*) from message_rules where kind = 'trigger' and enabled") !== '1') failed.push('triggers: the saved trigger is not on');
   await page.screenshot({ path: `${out}/trigger_list.png` });
   await page.click('.rcard button[aria-label="delete trigger"]');
   await page.click('.modal button:text-is("Delete")');
   await page.waitForSelector('text=Trigger deleted.', { timeout: 5000 }).catch(() => failed.push('triggers: delete failed'));
-  // Sticky: made in #general and posted at once; a repost posts a new copy, then deletes the old one.
+  // Sticky: made in #general; the save queues the first post for the bot.
   await page.click('.tabs button:has-text("Automate")');
   await page.click('button.add:has-text("Add channel")');
   if (!(await page.locator('button:text-is("Save sticky")').isDisabled())) failed.push('sticky: a sticky without a channel can be saved');
@@ -429,21 +412,10 @@ fs.mkdirSync(out, { recursive: true });
   await page.click('button:text-is("Save sticky")');
   await page.waitForSelector('text=Sticky saved.', { timeout: 5000 }).catch(() => failed.push('sticky: save failed'));
   await page.waitForSelector('.rcard:has-text("#general")', { timeout: 5000 }).catch(() => failed.push('sticky: saved sticky not listed'));
-  let stuck = '0';
-  for (let i = 0; i < 20 && stuck === '0'; i++) { await page.waitForTimeout(500); stuck = psql("select count(*) from sticky_msgs where posted_id is not null"); }
-  if (stuck !== '1') failed.push('sticky: not posted when saved');
-  // The mock gives every message id 1: give the first copy its own id to see it deleted.
-  psql("update message_sends set posted_id = 5 where source = 'sticky'; update sticky_msgs set posted_id = 5");
-  psql("insert into sticky_runs (channel_id, guild_id, bots_only) select channel_id, guild_id, false from sticky_msgs; notify message_runs");
-  let moved = false;
-  for (let i = 0; i < 20 && !moved; i++) { await page.waitForTimeout(500); moved = psql("select count(*) from sticky_msgs where posted_id = 1") === '1'; }
-  if (!moved) failed.push('sticky: a queued repost did not post a new copy');
-  const gone = (await (await fetch(`${mock}/sent`)).json()).some((m) => m.method === 'DELETE' && m.path === '/channels/300000000000000001/messages/5');
-  if (!gone) failed.push('sticky: the old copy was not deleted');
-  if (psql("select count(*) from message_sends where source = 'sticky' and posted_id is not null") !== '1') failed.push('sticky: more than one copy is up');
+  if (psql("select count(*) from sticky_runs") !== '1') failed.push('sticky: the save did not queue a post');
   await page.screenshot({ path: `${out}/sticky_list.png` });
   // Its webhook deleted in Discord: the card says so (it clears at the next repost).
-  psql("update message_sends set hook_gone_at = now() from sticky_msgs k where message_sends.id = k.send_id");
+  psql("with s as (insert into message_sends (embed_id, guild_id, channel_id, posted_id, body, sent_by, detail, source, hook_gone_at) select embed_id, guild_id, channel_id, 1, '{}', 0, '', 'sticky', now() from sticky_msgs returning id, channel_id) update sticky_msgs k set send_id = s.id, posted_id = 1 from s where k.channel_id = s.channel_id");
   await page.click('.tabs button:has-text("Send")');
   await page.click('.tabs button:has-text("Automate")');
   await page.waitForSelector('.rcard .err:has-text("webhook for this copy was deleted")', { timeout: 5000 }).catch(() => failed.push('sticky: no notice for a deleted webhook'));
@@ -454,21 +426,11 @@ fs.mkdirSync(out, { recursive: true });
   await page.click('.rcard button[aria-label="remove sticky"]');
   await page.click('.modal button:text-is("Remove")');
   await page.waitForSelector('text=Sticky removed.', { timeout: 5000 }).catch(() => failed.push('sticky: remove failed'));
-  // Tag: set in the Automate tab; a queued /tag run posts as Brim with no pings and writes its result.
+  // Tag: set in the Automate tab (the bot posts it on /tag).
   await page.fill('#mbtag', 'Rules');
   await page.click('button:text-is("Save tag")');
   await page.waitForSelector('text=Tag saved.', { timeout: 5000 }).catch(() => failed.push('tag: save failed'));
   if (psql("select count(*) from embeds where tag = 'rules'") !== '1') failed.push('tag: not stored lower case');
-  psql("insert into message_tag_runs (guild_id, embed_id, channel_id, member_id, member_name) select guild_id, id, 300000000000000001, 200000000000000007, 'e2e-mod' from embeds where tag = 'rules'; notify message_runs");
-  let tagged = '';
-  for (let i = 0; i < 20 && !tagged; i++) { await page.waitForTimeout(500); tagged = psql("select coalesce(result, '') from message_tag_runs"); }
-  if (!tagged.startsWith('Posted')) failed.push(`tag: run result ${tagged}`);
-  if (psql("select count(*) from message_sends where detail = 'Sent by e2e-mod with /tag rules'") !== '1') failed.push('tag: no Sent log entry');
-  // Built-in tag: a run with an entry key (no saved message) posts that entry.
-  psql("insert into message_tag_runs (guild_id, entry, channel_id, member_id, member_name) select guild_id, 'tag.dangerous_permissions', 300000000000000001, 200000000000000008, 'e2e-mod' from embeds where tag = 'rules'; notify message_runs");
-  let builtIn = '';
-  for (let i = 0; i < 20 && !builtIn; i++) { await page.waitForTimeout(500); builtIn = psql("select coalesce(result, '') from message_tag_runs where entry is not null"); }
-  if (builtIn !== 'Posted the built-in tag.') failed.push(`tag: built-in run result ${builtIn}`);
   await page.screenshot({ path: `${out}/tag_card.png` });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: `${out}/tag_card_phone.png`, fullPage: true });

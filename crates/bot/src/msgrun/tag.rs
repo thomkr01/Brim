@@ -256,6 +256,39 @@ mod tests {
             .expect("one post");
         assert!(post.contains("\"parse\":[]"), "a tag never pings: {post}");
         assert!(!post.contains("\"roles\""), "{post}");
+        let sent: i64 = sqlx::query_scalar(
+            "select count(*) from message_sends where guild_id = $1 and detail = 'Sent by sam with /tag rules'",
+        )
+        .bind(g)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+        assert_eq!(sent, 1, "the Sent log names who used /tag");
+        // A built-in tag: a run with an entry key and no saved message posts that entry.
+        sqlx::query(
+            "insert into message_tag_runs (guild_id, entry, channel_id, member_id, member_name) values ($1, 'tag.dangerous_permissions', $2, 43, 'sam')",
+        )
+        .bind(g)
+        .bind(ch)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+        let mut built_in = None;
+        for _ in 0..50 {
+            run_one(&t.app).await.unwrap();
+            built_in = sqlx::query_scalar::<_, Option<String>>(
+                "select result from message_tag_runs where guild_id = $1 and entry is not null",
+            )
+            .bind(g)
+            .fetch_one(&t.app.pool)
+            .await
+            .unwrap();
+            if built_in.is_some() {
+                break;
+            }
+        }
+        let (key, _) = result_entry(&built_in.unwrap()).unwrap();
+        assert_eq!(key, "reply.tag.posted_built_in");
         t.cleanup().await;
     }
 }
