@@ -1,0 +1,25 @@
+name: Idea
+description: Suggest a new feature or a better way to do something.
+title: "[Idea] "
+labels: ["Idea"]
+body:
+  - type: textarea
+    id: want
+    attributes:
+      label: What do you want to do?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why do you need it?
+      description: Say what problem it solves.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How do you do it today?
+      description: Say what you use now, if anything.
+    validations:
+      required: false

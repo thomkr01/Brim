@@ -1,0 +1,64 @@
+name: Bug
+description: Something in Brim does not work as it should.
+title: "[Bug] "
+labels: ["Bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. For a security problem, do not use this form. Read SECURITY.md.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+      description: Say what you saw.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it happen again?
+      description: List the steps. Start from a fresh page or a fresh message.
+      placeholder: |
+        1. Open the Overview page.
+        2. Click ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Brim version
+      description: The Update page in the dashboard shows it.
+      placeholder: v1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: hosting
+    attributes:
+      label: Which Brim do you use?
+      options:
+        - My own server (self-hosted)
+        - The public bot
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: Where does it happen?
+      description: A Discord command or channel, or a dashboard page.
+      placeholder: Dashboard, Channel Setup page
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Log lines or a picture
+      description: Paste log lines or drop a picture here. Remove tokens, passwords and private names first.
+    validations:
+      required: false
