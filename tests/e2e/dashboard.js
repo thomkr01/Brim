@@ -991,6 +991,11 @@ fs.mkdirSync(out, { recursive: true });
   await page.goto(`${base}/#/${gid}/wizard`);
   await page.locator('#wizsteps button:has-text("Voice"), .steps button:has-text("Voice")').first().click({ timeout: 5000 }).catch(() => failed.push('voice: the wizard has no Voice step'));
   await page.waitForSelector('text=Do you want temporary private channels for your own use?', { timeout: 5000 }).catch(() => failed.push('voice: the wizard does not ask'));
+  // The wizard's Community step: Sticky roles has a switch; Giveaways, Forms and Reaction roles a Set up link.
+  await page.goto(`${base}/#/${gid}/wizard`);
+  await page.locator('.steps button:has-text("Community")').first().click({ timeout: 5000 }).catch(() => failed.push('community step: the wizard has no Community step'));
+  await page.waitForSelector('#wizstep input.sw[aria-label="Sticky roles on or off"]', { timeout: 5000 }).catch(() => failed.push('community step: no Sticky roles switch'));
+  if ((await page.locator('#wizstep a.btn:has-text("Set up")').count()) < 3) failed.push('community step: fewer than 3 Set up links');
   // Forms: a starter opens the editor, a question is changed and added (the pop-up preview gets a
   // second page), the form is saved, switched off, answered (a row seeded here) and the response accepted.
   psql(`delete from forms where guild_id = ${gid}`);

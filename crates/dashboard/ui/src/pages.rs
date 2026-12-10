@@ -362,7 +362,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 </div> }.into_any())
             }
             2 => arrows(view! { <crate::security_step::Security guild=g.clone() /> }.into_any()),
-            6 => arrows(community(&g)),
+            6 => arrows(view! { <Community guild=g.clone() /> }.into_any()),
             7 => arrows(view! { <Rescue guild=g.clone() /> }.into_any()),
             8 => { if !marked.get_value() { marked.set_value(true); let g = g.clone(); spawn_local(async move { if let Err(e) = api("POST", &format!("/api/guilds/{g}/wizard/done"), None).await { msg.err(format!("Setup could not be marked as done: {e}")) } }) }
                 view! { <div class="card"><Pose pose=Brim::ThumbsUp class="pose-side" /><h2>"All done!"</h2><p>"Brim is set up. Every setting can be changed later on its own page, and the Overview shows your security score."</p><a class="btn go" href=format!("#/{}/overview", g)>"Go to Overview"</a><Toast msg /></div> }.into_any() }
@@ -372,44 +372,65 @@ pub fn Wizard(guild: String) -> impl IntoView {
     }
 }
 
-/// The wizard's optional Community step (W13): one row per community page, each with a link to
-/// it. Nothing is turned on here.
-fn community(g: &str) -> AnyView {
-    const PAGES: [(&str, &str, &str); 4] = [
-        (
-            "giveaways",
-            "Giveaways",
-            "Run giveaways with an Enter button, entry rules and winner roles.",
-        ),
-        (
-            "forms",
-            "Forms",
-            "Ask members questions, for example for staff applications, and review the answers.",
-        ),
-        (
-            "feeds",
-            "Webhooks",
-            "Post news from other sites, such as YouTube or GitHub, in a channel.",
-        ),
-        (
-            "reaction_roles",
-            "Reaction roles",
-            "Let members pick their own roles with buttons, a menu or reactions.",
-        ),
+/// The wizard's optional Community step (W13), the Community module's parts. A switch only where
+/// on works by itself: Greetings (with a System Messages channel to post in) and Sticky roles; it
+/// saves at once at the part's own bar, as the module page's switch does. Once on, "Set up your own
+/// way" opens the page. Giveaways, Forms and Reaction roles need content: "Set up" opens the page.
+#[component]
+fn Community(guild: String) -> impl IntoView {
+    const ROWS: [(&str, &str, &str); 5] = [
+        ("greetings", "Greetings", "Brim says hi when a member joins, in Discord's System Messages channel."),
+        ("sticky_roles", "Sticky roles", "Members get their roles back when they rejoin."),
+        ("giveaways", "Giveaways", "Run giveaways with an Enter button, entry rules and winner roles."),
+        ("forms", "Forms", "Ask members questions, for example for staff applications, and review the answers."),
+        ("reaction_roles", "Reaction roles", "Let members pick their own roles with buttons, a menu or reactions."),
     ];
+    let (access, cfg) = (expect_context::<Access>(), expect_context::<modules::Cfg>().0);
+    let (msg, need, busy) = (Msg::default(), step_up(), RwSignal::new(false));
+    // Greetings works by itself only with a channel to post in: a picked one, or Discord's System
+    // Messages channel (None until read).
+    let system = RwSignal::new(None::<bool>);
+    let g = guild.clone();
+    spawn_local(async move {
+        if let Ok(d) = api("GET", &format!("/api/guilds/{g}/discord"), None).await {
+            system.try_set(Some(d["system_channel"].is_string()));
+        }
+    });
+    let switched = move |key: &str| match key {
+        "sticky_roles" => true,
+        "greetings" => {
+            system.get() == Some(true)
+                || cfg.with(|c| c["config"]["greetings"]["channel"].is_string() || modules::part_on(c, "greetings") == Some(true))
+        }
+        _ => false,
+    };
     view! {
         <div class="card">
             <h2>"Community"</h2>
-            <p class="muted">"Optional. Set these up when you want them; each has its own page in the menu on the left."</p>
-            {PAGES.iter().map(|(key, name, what)| view! {
-                <div class="row note sec-row">
-                    <div class="sec-text"><b>{*name}</b><br/><span class="muted">{*what}</span></div>
-                    <a class="btn ghost" href=format!("#/{g}/{key}")>"Open"</a>
-                </div>
+            <p class="muted">"Optional. Turn on what works by itself, or set up the rest on its own page."</p>
+            {ROWS.iter().filter(|(k, ..)| access.of(k) != "hidden").map(|(key, name, what)| {
+                let (key, name, what, g) = (*key, *name, *what, guild.clone());
+                view! {
+                    <div class="row note sec-row">
+                        <div class="sec-text"><b>{name}</b><br/><span class="muted">{what}</span>
+                            {move || (access.of(key) != "full").then(|| view! { <br/><span class="muted">{if key == "sticky_roles" { "Only the Owner and Extra Owners can change this." } else { "Only Trusted Admins and up can change this." }}</span> })}
+                        </div>
+                        {move || {
+                            let page = format!("#/{g}/{key}");
+                            match (switched(key), modules::part_on(&cfg.get(), key)) {
+                                (true, Some(on)) => view! {
+                                    {on.then(|| view! { <a class="btn ghost" href=page.clone()>"Set up your own way"</a> })}
+                                    <modules::ModuleSwitch guild=g.clone() section=key group=name.to_string() on msg need busy />
+                                }.into_any(),
+                                _ => view! { <a class="btn ghost" href=page>"Set up"</a> }.into_any(),
+                            }
+                        }}
+                    </div>
+                }
             }).collect_view()}
         </div>
+        <Toast msg />
     }
-    .into_any()
 }
 
 /// Scrolls the step pills sideways so the current one is in view (one row on a phone).

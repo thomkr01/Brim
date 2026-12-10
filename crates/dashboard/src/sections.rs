@@ -219,7 +219,8 @@ async fn discord_route(State(st): State<AppState>, s: Sess, Path(guild): Path<i6
         .await
         .unwrap_or_default();
     Ok(Json(
-        json!({"channels": channels, "roles": roles, "members": info["approximate_member_count"], "bot_roles": bot_roles}),
+        json!({"channels": channels, "roles": roles, "members": info["approximate_member_count"], "bot_roles": bot_roles,
+               "system_channel": r.g["system_channel_id"]}),
     ))
 }
 
