@@ -1389,6 +1389,7 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             if let Err(e) = crate::reaction_roles::on_leave(app, m.guild_id, m.user.id).await {
                 tracing::warn!(?e, "removing a leaver's reaction role picks failed");
             }
+            crate::greetings::on_leave(app, m.guild_id, &m.user).await;
             crate::sticky::on_leave(app, m.guild_id, m.user.id).await?
         }
         Event::BanAdd(b) => {
@@ -1515,6 +1516,7 @@ pub(crate) async fn on_audit_entry(
     if let Err(err) = crate::msghooks::on_audit(app, e).await {
         tracing::warn!(?err, "recording a deleted Message Builder webhook failed");
     }
+    crate::greetings::on_audit(app, e);
     // Stats are a side effect: their failure never stops protection.
     if let Err(err) = crate::modstats::on_audit(app, e).await {
         tracing::warn!(?err, "recording a mod action failed");

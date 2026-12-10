@@ -21,6 +21,7 @@ mod formresp;
 mod forms;
 mod giveaway_plans;
 mod giveaways;
+mod greetings;
 mod reaction_roles;
 mod guard;
 mod help;
@@ -165,6 +166,7 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
     (
         "Community",
         &[
+            ("greetings", "Greetings"),
             ("giveaways", "Giveaways"),
             ("forms", "Forms"),
             ("reaction_roles", "Reaction roles"),
@@ -228,6 +230,7 @@ fn page_icon(p: &str) -> &'static str {
         "reaction_roles" => "autorole",
         "Community" => "members",
         "sticky_roles" => "role_add",
+        "greetings" => "welcome",
         "voice" => "channel_voice",
         "rescue" => "rescue_key",
         "bot_profile" => "bot",
@@ -1186,6 +1189,7 @@ fn page_body(
         ("giveaways", _) => view! { <giveaways::Giveaways guild=g.clone() /> }.into_any(),
         ("forms", _) => view! { <forms::Forms guild=g.clone() /> }.into_any(),
         ("reaction_roles", _) => view! { <reaction_roles::ReactionRoles guild=g.clone() /> }.into_any(),
+        ("greetings", _) => view! { <greetings::Greetings guild=g.clone() /> }.into_any(),
         ("voice", _) => view! { {sec("voice", "")} }.into_any(),
         ("history", _) => view! { <History guild=g.clone() /> }.into_any(),
         ("overview", _) => view! { <Score guild=g.clone() /> }.into_any(),

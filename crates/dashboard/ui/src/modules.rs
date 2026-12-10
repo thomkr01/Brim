@@ -68,6 +68,7 @@ fn flag(page: &str) -> Option<&'static str> {
         "reaction_roles",
         "voice",
         "sticky_roles",
+        "greetings",
     ]
     .into_iter()
     .find(|k| *k == page)
@@ -78,7 +79,7 @@ fn module_key(part: &str) -> Option<&'static str> {
     match part {
         "joingate" | "joinraid" | "verification" | "raider_list" => Some("server_joins"),
         "catch" => Some("moderation"),
-        "giveaways" | "reaction_roles" | "sticky_roles" => Some("community"),
+        "giveaways" | "reaction_roles" | "sticky_roles" | "greetings" => Some("community"),
         _ => None,
     }
 }
@@ -138,9 +139,10 @@ fn off_effect(section: &str) -> &'static str {
         "server_joins" => "New members are not checked: Join Gate, Join Raid, Verification and the Raider List stop. Their settings are kept.",
         "moderation" => "Staff lose the moderation commands: ban, kick, timeout, warn, purge, slowmode, cases, notes and the others. Members cannot report messages and the golden channel stops. Lock, unlock, unquarantine, unban, untimeout, unwarn and closecase still work, and Anti Nuke and Auto Mod still punish and record cases. Their settings are kept.",
         "messages" => "Triggers, sticky messages, schedules, tags and automatic feed posts stop. Their settings are kept.",
-        "community" => "Giveaways, forms, reaction roles and sticky roles stop. Running giveaways still end and draw their winners. Members do not get their roles back when they rejoin. Their settings are kept.",
+        "community" => "Greetings, giveaways, forms, reaction roles and sticky roles stop. Running giveaways still end and draw their winners. Members do not get their roles back when they rejoin. Their settings are kept.",
         "reaction_roles" => "The menus stop giving roles. Brim then holds roles from Discord's join questions until a member verifies.",
         "sticky_roles" => "Members do not get their roles back when they rejoin.",
+        "greetings" => "Brim no longer says hi or bye to members.",
         "logging" => "Event logs (messages, members, channels, roles and more) stop. Security and moderation logs still post.",
         "antinuke" => "Nobody is counted or punished for dangerous actions. Changes only permit holders may make (dangerous permissions, the vanity URL) are still undone.",
         "automod" => "Auto Mod checks no messages on this server.",
@@ -288,6 +290,7 @@ pub fn blurb(p: &str) -> &'static str {
         "forms" => "Forms members answer on a website, in a pop-up or in DMs, and the answers.",
         "reaction_roles" => "Members press a button, menu or reaction on a post to get or lose a role.",
         "sticky_roles" => "Members get their roles back when they rejoin.",
+        "greetings" => "Brim says hi when a member joins, and bye when one leaves if you want.",
         "voice" => "Members join a channel to get their own voice channel with a control panel. Brim removes it when it is empty.",
         "permits" => "Who may do what with Brim.",
         "backups" => "Backups of your server, by hand or on a schedule.",

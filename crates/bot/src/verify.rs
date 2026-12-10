@@ -563,6 +563,8 @@ pub(crate) async fn self_grant(
         &format!("{:?}", v.verify.mode),
         1,
     );
+    // Greeted on their own pass, never from the mass grant (`grant_all` calls `grant`).
+    crate::greetings::on_join(app, gid, user).await;
     Ok(())
 }
 

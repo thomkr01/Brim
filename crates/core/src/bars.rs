@@ -90,7 +90,7 @@ pub fn section(section: &str) -> Bar {
         "modules" => Bar::ADMIN_2FA,
         s if crate::sections::SENSITIVE.contains(&s) => Bar::ADMIN_2FA,
         // Settings of a whole feature (owner decision 2026-12-09).
-        "tickets" | "giveaways" => Bar {
+        "tickets" | "giveaways" | "greetings" => Bar {
             need: Need::TrustedAdmin,
             step_up: false,
         },
@@ -322,6 +322,7 @@ mod tests {
         }
         assert_eq!(section("tickets").need, Need::TrustedAdmin);
         assert_eq!(section("giveaways").need, Need::TrustedAdmin);
+        assert_eq!(section("greetings"), section("giveaways"));
         assert_eq!(section("appeals"), Bar::EDITOR);
         // The gate before the change is known is never above the bar of a change.
         for s in ["antinuke", "tickets", "misc", "automod", "appeals"] {

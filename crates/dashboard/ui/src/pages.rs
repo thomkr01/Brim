@@ -505,7 +505,7 @@ const MODULE_CARDS: [(&str, &str); 5] = [
         "Your own messages, the messages Brim sends by itself, and webhooks.",
     ),
     ("Logging", "Choose where Brim logs what happens."),
-    ("Community", "Giveaways, forms, reaction roles and sticky roles."),
+    ("Community", "Greetings, giveaways, forms, reaction roles and sticky roles."),
 ];
 
 /// Master switch of a system: reads and writes its `enabled` key.
