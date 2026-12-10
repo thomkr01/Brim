@@ -222,6 +222,9 @@ SQL
   # Old images no longer named by a tag (the one before the rollback image, failed pulls) fill the disk.
   # Only images with Brim's revision label; the rollback image keeps its tag.
   docker image prune -f --filter label=org.opencontainers.image.revision > /dev/null 2>&1 || true
+  # An image pulled by its digest keeps its name with the tag <none>, which prune does not count as unused.
+  docker image ls --filter 'reference=ghcr.io/thomkr01/brim-*' --format '{{.Tag}} {{.ID}}' 2> /dev/null \
+    | awk '$1 == "<none>" {print $2}' | sort -u | xargs docker rmi > /dev/null 2>&1 || true
 }
 
 # Dumps from before an update are kept 30 days at most (PRIVACY.md).
