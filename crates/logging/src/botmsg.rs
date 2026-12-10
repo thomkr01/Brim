@@ -442,6 +442,13 @@ fn build() -> Vec<Def> {
         RED,
         &format!("{LOCK} You have been quarantined in `{{guild.name}}`. You can DM Brim to reach this server's staff."),
     ));
+    out.push(say(
+        "dm.trigger_cooldown",
+        "Trigger answer on cooldown",
+        g,
+        &["trigger", "channel", "cooldown"],
+        "Brim answers “{trigger}” in {channel} at most once every {cooldown}, so there was no answer this time.",
+    ));
     out.push(plain("dm.invite_link", "Your invite link", g, &["code", "expiry", "uses"], "Your invite link", BLUE, &format!("{CHAIN} Your invite link: https://discord.gg/{{code}}\nIt {{expiry}}, {{uses}}. Joins through it count for you.")));
     out.push(plain(
         "dm.automod_timeout",
@@ -6212,10 +6219,31 @@ fn tickets_and_verify(out: &mut Vec<Def>) {
     out.push(say("reply.tag.slow_down", "Reply: slow down", g, &[], "Slow down: one tag every 10 seconds per member, the same tag in a channel once every 30 seconds, and 10 tags a minute in this server."));
     out.push(say(
         "reply.tag.no_answer",
-        "Reply: dashboard did not answer",
+        "Reply: no answer in time",
         g,
         &[],
-        "Not posted: Brim's dashboard did not answer. Try again in a minute.",
+        "Not posted: Brim did not answer in time. Try again in a minute.",
+    ));
+    out.push(say(
+        "reply.tag.posted",
+        "Reply: posted",
+        g,
+        &["tag", "warning"],
+        "Posted “{tag}”. {warning}",
+    ));
+    out.push(say(
+        "reply.tag.posted_built_in",
+        "Reply: posted the built-in tag",
+        g,
+        &[],
+        "Posted the built-in tag.",
+    ));
+    out.push(say(
+        "reply.tag.not_posted",
+        "Reply: not posted",
+        g,
+        &["reason"],
+        "Not posted: {reason}.",
     ));
     out.push(say(
         "reply.tag.queued",
@@ -6955,6 +6983,13 @@ const VAR_INFO: &[(&str, &str, &str)] = &[
     ),
     ("level", "Staff level (Staff, Trusted Admin or Owner)", "Staff"),
     ("reason", "Reason", "Spamming in #general"),
+    (
+        "warning",
+        "A note about pictures Discord could not load (empty when none)",
+        "Discord could not load the big image, so it does not show in Discord.",
+    ),
+    ("trigger", "The word or pattern the member wrote", "hello"),
+    ("cooldown", "Time between two answers", "5 minutes"),
     ("moderator", "Moderator name", "alex"),
     (
         "moderator_code",
@@ -7197,6 +7232,7 @@ const FUNCTIONS: &[(&str, &str, &[&str])] = &[
     ("feed.", "feed", &["feed"]),
     ("tag.", "tag", &["tag"]),
     ("reply.tag.", "tag", &["tag"]),
+    ("dm.trigger_", "msg", &[]),
     ("welcome.", "wel", &["welcome"]),
     ("log.", "log", &["log"]),
     ("reply.", "cmd", &["command"]),
@@ -7391,6 +7427,9 @@ pub fn var_info(key: &str, name: &str) -> (&'static str, &'static str) {
 }
 
 fn var_info_raw(key: &str, name: &str) -> (&'static str, &'static str) {
+    if key == "reply.tag.not_posted" && name == "reason" {
+        return ("Why Brim did not post it", "the message was deleted");
+    }
     // A running giveaway has a number of winners, not names.
     if key == "giveaway.running" && name == "winners" {
         return ("The number of winners", "2");

@@ -1,9 +1,9 @@
 //! `/tag name`: staff with the `tags` permit (or Owner, Extra Owners, Trusted Admins) post a saved
 //! message (Message Builder) or a built-in entry ([`BUILT_IN`]) by its tag, in the channel where
 //! they type it. The bot checks the permit and the rate limits and queues the post
-//! (`message_tag_runs`); the dashboard sends it as Brim with no pings (paused during panic
-//! mode, a lockdown or an anti-nuke case) and writes the result back, which the bot shows in its
-//! reply.
+//! (`message_tag_runs`); the bot's message runner (`msgrun/tag.rs`) sends it as Brim with no
+//! pings (paused while Brim protects the server) and writes the result back, which this command
+//! shows in its reply.
 use std::time::Duration;
 
 use anyhow::Result;
@@ -202,7 +202,7 @@ pub async fn command(
         .await?;
     tx.commit().await?;
     if let Some(r) = result(app, run, g, WAIT).await? {
-        return Ok(r);
+        return Ok(shown(app, gid, &r, out).await);
     }
     // Not claimed yet: take it back, so it can never post after this reply says it did not.
     let dropped = sqlx::query(
@@ -219,12 +219,26 @@ pub async fn command(
     }
     // Claimed and being posted: wait for its result once more.
     match result(app, run, g, WAIT).await? {
-        Some(r) => Ok(r),
+        Some(r) => Ok(shown(app, gid, &r, out).await),
         None => say("reply.tag.queued", &[("tag", &tag)]).await,
     }
 }
 
-/// The dashboard's result for a run, read until it is there or `wait` has passed.
+/// The reply for a run's result: its `reply.tag.*` entry.
+async fn shown(app: &App, gid: Id<GuildMarker>, result: &str, out: &mut Vec<Embed>) -> String {
+    match crate::msgrun::result_entry(result) {
+        Ok((key, vars)) => {
+            let vars: Vec<(&str, &str)> =
+                vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            let said = crate::reply::say(app, gid, &key, &vars).await;
+            *out = said.embeds;
+            said.text
+        }
+        Err(text) => text.to_string(),
+    }
+}
+
+/// The runner's result for a run, read until it is there or `wait` has passed.
 async fn result(app: &App, run: i64, g: i64, wait: Duration) -> Result<Option<String>> {
     let start = tokio::time::Instant::now();
     while start.elapsed() < wait {
