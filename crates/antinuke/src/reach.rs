@@ -226,6 +226,7 @@ mod tests {
             hoist: false,
             mentionable: false,
             managed,
+            bot: false,
         }
     }
 

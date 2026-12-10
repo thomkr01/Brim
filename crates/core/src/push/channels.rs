@@ -175,13 +175,13 @@ impl Ctx {
             && !self.setup.bot_roles.contains(&role)
             && self.setup.quarantine_role != Some(role)
             && !self.setup.main_roles.contains(&role)
-            && !self.roles.iter().any(|r| r.id == role && r.managed)
+            && !self.roles.iter().any(|r| r.id == role && r.bot)
     }
 
     /// Roles the Advanced grid may set: any role of the server except the quarantine role, the
     /// bot's and managed roles, whose overwrites Brim or their bot keep.
     pub fn grid_role(&self, role: u64) -> bool {
-        self.roles.iter().any(|r| r.id == role && !r.managed)
+        self.roles.iter().any(|r| r.id == role && !r.bot)
             && self.setup.quarantine_role != Some(role)
             && !self.setup.bot_roles.contains(&role)
     }
@@ -305,13 +305,14 @@ fn apply(c: &ChannelImg, ows: Vec<OverwriteImg>, a: &Access, ctx: &Ctx) -> Vec<O
             });
         }
         // Hidden from @everyone, so the bot roles keep their view: Brim without Administrator
-        // and other bots lose no channel.
+        // and other bots lose no channel. Booster and integration roles do not: they see a
+        // channel only when Channel Setup gives them access.
         let bots = ctx
             .setup
             .bot_roles
             .iter()
             .copied()
-            .chain(ctx.roles.iter().filter(|r| r.managed).map(|r| r.id));
+            .chain(ctx.roles.iter().filter(|r| r.bot).map(|r| r.id));
         for r in bots.filter(|_| hidden) {
             edit(&mut ows, r, true, |o| {
                 o.allow |= VIEW;
@@ -1395,6 +1396,7 @@ pub(crate) mod tests {
             hoist: false,
             mentionable: false,
             managed: false,
+            bot: false,
         }
     }
 
@@ -2109,8 +2111,15 @@ pub(crate) mod tests {
         ctx.setup.bot_roles = vec![5];
         ctx.roles.push(RoleImg {
             managed: true,
+            bot: true,
             ..role(8, 0)
         });
+        // A booster or integration role (managed, no bot) may be picked: it sees a channel only so.
+        ctx.roles.push(RoleImg {
+            managed: true,
+            ..role(9, 0)
+        });
+        assert!(ctx.pickable(9) && !ctx.pickable(8));
         for r in [Q, 5, G, 8, MAIN] {
             let mut d = draft(json!({"11": {"access": {"roles": [r.to_string()]}}}));
             assert!(validate(&mut d, &live, &ctx).is_err(), "role {r}");

@@ -16,6 +16,10 @@ pub struct RoleImg {
     pub mentionable: bool,
     /// Bot/integration roles can't be created or deleted by us, so plans ignore them.
     pub managed: bool,
+    /// A bot's own role (Discord's `tags.bot_id`): the one kind of managed role that keeps its
+    /// access to open channels. A booster or integration role is managed but not a bot role.
+    #[serde(default)]
+    pub bot: bool,
     /// [`ROLE_MORE`] parts.
     #[serde(default, skip_serializing_if = "More::is_empty")]
     pub more: More,
@@ -485,6 +489,7 @@ mod tests {
             hoist: false,
             mentionable: false,
             managed: false,
+            bot: false,
         }
     }
     fn chan(id: u64, name: &str, kind: u8, parent: Option<u64>) -> ChannelImg {

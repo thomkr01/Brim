@@ -731,6 +731,7 @@ mod tests {
             bot_top: roles[&id(10)],
             role_perms: HashMap::from([(id(21), brim_antinuke::DANGEROUS_PERMS & (1 << 2))]),
             managed: HashSet::from([id(22)]),
+            bots: Default::default(),
             unpermittable: HashSet::new(),
             parents: HashMap::new(),
             channels: HashSet::new(),

@@ -70,6 +70,7 @@ pub(crate) fn seed(t: &T) {
         roles: Default::default(),
         role_perms: Default::default(),
         managed: Default::default(),
+        bots: Default::default(),
         unpermittable: Default::default(),
         parents: Default::default(),
         channels: [1000u64, 2011, 2012, 2010, 2009]

@@ -881,6 +881,7 @@ mod tests {
             hoist: false,
             mentionable: false,
             managed: false,
+            bot: false,
         }
     }
 

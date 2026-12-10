@@ -108,6 +108,7 @@ async fn flood() {
             roles: Default::default(),
             role_perms: Default::default(),
             managed: Default::default(),
+            bots: Default::default(),
             unpermittable: Default::default(),
             parents: Default::default(),
             channels: chans.into_iter().map(twilight_model::id::Id::new).collect(),

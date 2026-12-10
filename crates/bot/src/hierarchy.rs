@@ -40,6 +40,8 @@ pub struct GuildInfo {
     pub role_perms: HashMap<Id<RoleMarker>, u64>,
     /// Bot, booster and integration roles: Discord hands these out itself.
     pub managed: HashSet<Id<RoleMarker>>,
+    /// The bots' own roles (a managed role with a bot behind it).
+    pub bots: HashSet<Id<RoleMarker>>,
     /// Linked roles and server subscription or purchase roles: Discord gives them, so they carry
     /// no permit ([`App::sync_unpermittable`] stores them with Onboarding's).
     pub unpermittable: HashSet<Id<RoleMarker>>,
@@ -107,6 +109,11 @@ impl App {
             bot_top: top_position(&roles, &me.roles),
             role_perms: all.iter().map(|r| (r.id, r.permissions.bits())).collect(),
             managed: all.iter().filter(|r| r.managed).map(|r| r.id).collect(),
+            bots: all
+                .iter()
+                .filter(|r| r.tags.as_ref().is_some_and(|t| t.bot_id.is_some()))
+                .map(|r| r.id)
+                .collect(),
             unpermittable: all
                 .iter()
                 .filter(|r| {
@@ -214,6 +221,7 @@ impl App {
             roles: HashMap::new(),
             role_perms: HashMap::new(),
             managed: HashSet::new(),
+            bots: Default::default(),
             unpermittable: HashSet::new(),
             parents: HashMap::new(),
             channels: HashSet::new(),

@@ -50,6 +50,7 @@ pub fn role_img(r: Role) -> RoleImg {
         hoist: r.hoist,
         mentionable: r.mentionable,
         managed: r.managed,
+        bot: r.tags.as_ref().is_some_and(|t| t.bot_id.is_some()),
     }
 }
 
@@ -1740,6 +1741,7 @@ mod tests {
             hoist: false,
             mentionable: false,
             managed: false,
+            bot: false,
         };
         let mut p = Plan {
             roles: vec![
@@ -1774,6 +1776,7 @@ mod tests {
             hoist: false,
             mentionable: false,
             managed: false,
+            bot: false,
         };
         let image = Image {
             roles: vec![role(1, 5), role(2, 4)],
@@ -1810,6 +1813,7 @@ mod tests {
             hoist: false,
             mentionable: false,
             managed: false,
+            bot: false,
         };
         let img = |roles| Image {
             roles,
