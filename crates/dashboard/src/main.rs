@@ -462,6 +462,15 @@ async fn main() -> anyhow::Result<()> {
     });
     tokio::spawn(msgrules::runner(st.clone()));
     tokio::spawn(feedfollow::run(st.clone()));
+    // Feed secrets stored before sealing (migration of existing rows; a no-op after the first start).
+    match feedhooks::seal_old(&st).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(n, "sealed the old feed secrets"),
+        Err(e) => tracing::warn!(
+            ?e,
+            "sealing the old feed secrets failed; they are tried again at the next start"
+        ),
+    }
     if let Err(e) = st.discord.load_emojis().await {
         tracing::warn!(?e, "custom emojis not loaded, using Unicode fallbacks");
     }
