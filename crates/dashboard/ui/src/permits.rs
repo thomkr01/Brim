@@ -250,7 +250,7 @@ pub fn Permits(guild: String) -> impl IntoView {
                 {move || cfg.with(|c| c["custom"].as_array().is_none_or(Vec::is_empty)).then(|| view! { <p class="muted" role="listitem">"No permits of your own yet. Make one for a staff group, such as Moderators, with Add new permit, then add people to it by their Discord user ID."</p> })}
             </div>
             <StaffRole guild=staff_guild />
-            <Fade when=Signal::derive(move || open.get().is_some())>{move || dlg.get().map(|i| dialog(i))}</Fade>
+            <Fade when=Signal::derive(move || open.get().is_some())>{move || dlg.get().map(&dialog)}</Fade>
             <Fade when=Signal::derive(move || deleting.get().is_some())>{move || del.get().map(|n| { let r = NodeRef::new(); focus_on_open(r); view! { <div class="modal" node_ref=r role="dialog" aria-modal="true" aria-label="Delete permit" on:keydown=move |e| dialog_keys(&e, || deleting.set(None))><div class="card"><p>{format!("Delete the permit \"{}\"?", cfg.get_untracked()["custom"][n]["name"].as_str().unwrap_or(""))}</p>
                 <div class="row"><button class="ghost" on:click=move |_| deleting.set(None)>"Cancel"</button><button class="danger" on:click=move |_| { open.set(None); delete(n); deleting.set(None) }>"Delete"</button></div></div></div> } })}
     </Fade>
