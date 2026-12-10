@@ -1456,37 +1456,45 @@ pub fn module_of(section: &str) -> Option<&'static str> {
 /// Before it, sticky roles sat in `misc` and Messages off stopped giveaways and reaction roles. A
 /// server keeps what ran: Messages off gives Community off, unless sticky roles were on; then
 /// Community stays on and giveaways and reaction roles go off. The migration
-/// `4260_move_community.sql` does the same on stored configs; an import, a rollback and the bot's
-/// read run this.
+/// `4260_move_community.sql` does the same on stored configs; an import of an old file runs this.
+/// A new file always holds `modules.community` (the export writes it), so it is never read as old.
 pub fn move_community(cfg: &Value) -> Option<Value> {
-    let misc = &cfg["misc"];
-    let old_sticky = misc.get("sticky_roles").is_some() || misc.get("sticky_never").is_some();
     let messages_off =
         cfg["modules"]["messages"] == false && cfg["modules"].get("community").is_none();
-    if !old_sticky && !messages_off {
+    let moved = move_sticky(cfg);
+    if !messages_off {
+        return moved;
+    }
+    let mut c = moved.unwrap_or_else(|| cfg.clone());
+    let sticky_on = c["sticky_roles"]["enabled"] == true;
+    c["modules"]["community"] = Value::Bool(sticky_on);
+    if sticky_on {
+        for k in ["giveaways", "reaction_roles"] {
+            if c[k]["enabled"] == true {
+                c[k]["enabled"] = Value::Bool(false);
+            }
+        }
+    }
+    Some(c)
+}
+
+/// The sticky role keys moved from `misc` to `sticky_roles`, or `None` when none is in `misc`.
+/// Only the keys move: a value written after the update (Messages off) keeps its new meaning. The
+/// bot's read runs this, so a config written by an older dashboard still gives roles back.
+pub fn move_sticky(cfg: &Value) -> Option<Value> {
+    let misc = &cfg["misc"];
+    if misc.get("sticky_roles").is_none() && misc.get("sticky_never").is_none() {
         return None;
     }
     let mut c = cfg.clone();
-    if old_sticky {
-        let sticky = &mut c["sticky_roles"];
-        if !sticky.is_object() {
-            *sticky = serde_json::json!({});
-        }
-        for (from, to) in [("sticky_roles", "enabled"), ("sticky_never", "never")] {
-            if let Some(v) = c["misc"].as_object_mut().and_then(|m| m.remove(from)) {
-                c["sticky_roles"][to] = v;
-            }
-        }
+    if !c["sticky_roles"].is_object() {
+        c["sticky_roles"] = serde_json::json!({});
     }
-    if messages_off {
-        let sticky_on = c["sticky_roles"]["enabled"] == true;
-        c["modules"]["community"] = Value::Bool(sticky_on);
-        if sticky_on {
-            for k in ["giveaways", "reaction_roles"] {
-                if c[k]["enabled"] == true {
-                    c[k]["enabled"] = Value::Bool(false);
-                }
-            }
+    for (from, to) in [("sticky_roles", "enabled"), ("sticky_never", "never")] {
+        match c["misc"].as_object_mut().and_then(|m| m.remove(from)) {
+            // SQL's jsonb_strip_nulls drops a null; this does the same.
+            Some(Value::Null) | None => {}
+            Some(v) => c["sticky_roles"][to] = v,
         }
     }
     Some(c)
@@ -1939,6 +1947,15 @@ mod tests {
         assert!(c["modules"].get("community").is_none());
         // The moved shape moves no more.
         assert_eq!(move_community(&c), None);
+        // Community set: only the keys move, the parts stay on.
+        let c = moved(json!({"modules": {"messages": false, "community": true}, "misc": {"sticky_roles": true, "sticky_never": null},
+                             "giveaways": {"enabled": true}}))
+        .unwrap();
+        assert_eq!(c["sticky_roles"], json!({"enabled": true}));
+        assert_eq!(c["giveaways"]["enabled"], true);
+        // The bot's read moves only the keys: Messages off saved after the update stays as it is.
+        let c = json!({"modules": {"messages": false}, "giveaways": {"enabled": true}});
+        assert_eq!(move_sticky(&c), None);
     }
 
     #[test]
@@ -2155,6 +2172,11 @@ mod tests {
             json!({"modules": {"messages": false}, "misc": {"sticky_roles": false}, "giveaways": {"enabled": true}}),
             json!({"misc": {"sticky_roles": true}}),
             json!({"misc": {"prefix": "!"}, "modules": {"messages": false, "community": true}}),
+            // Community already set: the parts stay as they are, the keys still move.
+            json!({"modules": {"messages": false, "community": true}, "misc": {"sticky_roles": true},
+                   "giveaways": {"enabled": true}, "reaction_roles": {"enabled": true}}),
+            // A null list is left out both ways.
+            json!({"misc": {"sticky_roles": true, "sticky_never": null}}),
         ];
         let mut tx = pool.begin().await.unwrap();
         sqlx::query("CREATE TEMP TABLE guild_config (LIKE public.guild_config INCLUDING DEFAULTS) ON COMMIT DROP")

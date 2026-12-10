@@ -555,6 +555,10 @@ pub(crate) async fn self_grant(
 ) -> Result<()> {
     let on_join = crate::antinuke::quarantine_kind(app, gid, user).await?;
     anyhow::ensure!(on_join != Some(false), QUARANTINED);
+    let greet = match app.cfg(gid.get()).await {
+        Ok(c) if c.greetings.enabled => first_pass(app, gid, user, v).await,
+        _ => None,
+    };
     grant(app, gid, user, v).await?;
     count(
         app,
@@ -564,8 +568,28 @@ pub(crate) async fn self_grant(
         1,
     );
     // Greeted on their own pass, never from the mass grant (`grant_all` calls `grant`).
-    crate::greetings::on_join(app, gid, user).await;
+    if let Some(u) = greet {
+        crate::greetings::on_join(app, gid, &u).await;
+    }
     Ok(())
+}
+
+/// The member, when they lack a role verification gives: a first pass. A member greeted at the
+/// join (no verification needed), or verified again, holds them all and is not greeted twice.
+async fn first_pass(
+    app: &App,
+    gid: Id<GuildMarker>,
+    user: Id<UserMarker>,
+    v: &VerificationCfg,
+) -> Option<twilight_model::user::User> {
+    let (roles, _) = safe_roles(app, gid, v).await.ok()?;
+    match async { anyhow::Ok(app.http.guild_member(gid, user).await?.model().await?) }.await {
+        Ok(m) => roles.iter().any(|r| !m.roles.contains(r)).then_some(m.user),
+        Err(e) => {
+            tracing::warn!(?e, %gid, "reading a verified member's roles failed");
+            None
+        }
+    }
 }
 
 /// Counts a verification event in the stats; `how` is the way (`Captcha`) or the outcome (`Kick`).

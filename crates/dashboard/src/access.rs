@@ -30,13 +30,14 @@ pub fn write_bar(section: &str) -> (Level, bool) {
 }
 
 /// Level and step-up changing `section` from `before` to `after` needs: turning a protection off
-/// or making it weaker is Trusted Admin with 2FA (`brim_core::bars::change`).
+/// or making it weaker is Trusted Admin with 2FA (`brim_core::bars::change_in`).
 pub fn change_bar(
     section: &str,
     before: &serde_json::Value,
     after: &serde_json::Value,
+    config: &serde_json::Value,
 ) -> (Level, bool) {
-    level_of_bar(brim_core::bars::change(section, before, after))
+    level_of_bar(brim_core::bars::change_in(section, before, after, config))
 }
 
 /// Level and step-up changing a whole config needs (the permits apart); Editor when nothing changes.

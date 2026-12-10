@@ -68,7 +68,11 @@ pub fn ImportPanel(
             }
             .await;
             match got {
-                Ok((v, m)) => {
+                Ok((mut v, m)) => {
+                    // The Community switch is always in the file: an import reads a file without it as made before the module.
+                    if let Some(o) = v["config"]["modules"].as_object_mut() {
+                        o.entry("community").or_insert(json!(true));
+                    }
                     let (name, config) = match &only {
                         Some(s) => (format!("brim-{s}-{g}.json"), json!({ s: v["config"][s] })),
                         None => (format!("brim-settings-{g}.json"), v["config"].clone()),

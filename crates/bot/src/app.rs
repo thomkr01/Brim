@@ -183,8 +183,8 @@ impl GuildCfg {
     pub(crate) fn parse(cfg: &Value) -> Self {
         // A number outside its range (saved before the limits, or written past the checks) is never
         // used: it reads at the nearest end of its range, so a strict old value stays strict.
-        // An old shape (sticky roles in Misc) reads as the Community module's.
-        let mut cfg = brim_core::sections::move_community(cfg).unwrap_or_else(|| cfg.clone());
+        // Sticky role keys an older dashboard wrote in Misc read in their own section.
+        let mut cfg = brim_core::sections::move_sticky(cfg).unwrap_or_else(|| cfg.clone());
         for change in brim_core::limits::clamp_stored(&mut cfg) {
             tracing::warn!(%change, "config value out of range, using the nearest allowed value");
         }
@@ -929,7 +929,8 @@ mod tests {
         for k in ["giveaways", "reaction_roles", "sticky_roles", "greetings"] {
             parts[k] = json!({"enabled": true});
         }
-        parts["modules"] = json!({"messages": false, "community": true});
+        // A Messages off saved after the update has no Community key: Community stays on.
+        parts["modules"] = json!({"messages": false});
         let c = GuildCfg::parse(&parts);
         assert!(c.giveaways.enabled && c.reaction_roles.enabled && c.sticky_roles.enabled);
         assert!(c.greetings.enabled);

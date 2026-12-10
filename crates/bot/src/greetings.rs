@@ -55,7 +55,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// A member (never a bot) joined and may stay (Join Gate is done, no raid caught them, and they
 /// need no verification), or passed verification themselves.
-pub(crate) async fn on_join(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) {
+pub(crate) async fn on_join(app: &App, gid: Id<GuildMarker>, user: &User) {
     let Ok(cfg) = app.cfg(gid.get()).await else {
         return;
     };
@@ -66,7 +66,13 @@ pub(crate) async fn on_join(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker
     if crate::protecting::now_or_doubt(app, gid).await.is_some() {
         return;
     }
-    push(app, gid, item(user.get(), String::new(), false));
+    push(app, gid, item(user.id.get(), name(user), false));
+}
+
+fn name(user: &User) -> String {
+    user.global_name
+        .clone()
+        .unwrap_or_else(|| user.name.clone())
 }
 
 /// A member left. No goodbye for one Brim removed itself, or one who never passed verification.
@@ -90,11 +96,7 @@ pub(crate) async fn on_leave(app: &App, gid: Id<GuildMarker>, user: &User) {
             }
         }
     }
-    let name = user
-        .global_name
-        .clone()
-        .unwrap_or_else(|| user.name.clone());
-    push(app, gid, item(user.id.get(), name, true));
+    push(app, gid, item(user.id.get(), name(user), true));
 }
 
 /// Brim's own kick or ban of a member: their leave gets no goodbye.
@@ -196,8 +198,9 @@ fn next(q: &mut VecDeque<Item>, guild: u64, now: Instant) -> Option<Post> {
 
 /// The server's queue: one post a second until it is empty.
 async fn run(app: Arc<App>, gid: Id<GuildMarker>) {
-    // Read once per run: the System Messages channel and the member count.
+    // The System Messages channel and the member count, read again after a minute in a long run.
     let mut server: Option<(Option<Id<ChannelMarker>>, u64)> = None;
+    let mut read_at = Instant::now();
     loop {
         tokio::time::sleep(PACE).await;
         let post = {
@@ -223,7 +226,8 @@ async fn run(app: Arc<App>, gid: Id<GuildMarker>) {
             }
             continue;
         }
-        if server.is_none() {
+        if server.is_none() || read_at.elapsed() >= MAX_AGE {
+            read_at = Instant::now();
             server = match app.http.guild(gid).with_counts(true).await {
                 Ok(r) => r.model().await.ok().map(|g| {
                     let n = g
@@ -375,7 +379,10 @@ mod tests {
                 .cloned()
                 .collect::<Vec<_>>()
         };
-        on_join(&t.app, g, Id::new(u)).await;
+        let user = |id: u64| -> User {
+            serde_json::from_value(serde_json::json!({"id": id.to_string(), "username": "x", "discriminator": "0", "avatar": null})).unwrap()
+        };
+        on_join(&t.app, g, &user(u)).await;
         tokio::time::sleep(Duration::from_millis(1600)).await;
         let sent = posts();
         assert_eq!(sent.len(), 1, "{sent:?}");
@@ -392,9 +399,6 @@ mod tests {
             .execute(&t.app.pool)
             .await
             .unwrap();
-        let user = |id: u64| -> User {
-            serde_json::from_value(serde_json::json!({"id": id.to_string(), "username": "x", "discriminator": "0", "avatar": null})).unwrap()
-        };
         on_leave(&t.app, g, &user(u + 1)).await;
         // Panic mode runs: a join is not greeted, now or later.
         sqlx::query("INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at) VALUES ($1, 'panic_end', '{}', now() + interval '1 hour')")
@@ -402,7 +406,7 @@ mod tests {
             .execute(&t.app.pool)
             .await
             .unwrap();
-        on_join(&t.app, g, Id::new(u + 2)).await;
+        on_join(&t.app, g, &user(u + 2)).await;
         tokio::time::sleep(Duration::from_millis(1600) + LEAVE_WAIT).await;
         assert_eq!(posts().len(), 1, "{:?}", posts());
         sqlx::query("DELETE FROM scheduled_jobs WHERE guild_id = $1")
