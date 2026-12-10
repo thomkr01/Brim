@@ -17,6 +17,6 @@ Third-party parts in this repository keep their own licences:
 - Emoji names and keywords (assets/emoji): Emojibase (MIT) and Unicode CLDR (Unicode License v3). See assets/emoji/NOTICE and assets/emoji/LICENSE-emojibase.
 - Captcha font (crates/automod/assets): a subset of DejaVu Sans, Bitstream Vera licence. See crates/automod/assets/LICENSE-captcha-font.md.
 - Word list in crates/automod/wordlists/racist.txt: grawlix-racism, MIT. The licence text is at the top of the file.
-- NSFW image model (models/nsfw.onnx): nsfw_model by Gant Laborde, MIT. See models/README.md.
-- vendor/twilight-model: twilight-model, ISC licence, with the recorded patch.
+- NSFW image model (models/nsfw.onnx): nsfw_model, MIT. See models/README.md and models/LICENSE-nsfw-model.md.
+- vendor/twilight-model: twilight-model, ISC licence, with the recorded patch. The licence text is in vendor/LICENSE-twilight-model.md.
 - Rust crates are used as dependencies under their own licences (see Cargo.lock).
