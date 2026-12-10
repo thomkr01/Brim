@@ -32,20 +32,17 @@
 
 ## See it
 
-<table>
-  <tr>
-    <td width="50%"><img src="docs/images/overview.png" alt="Overview page" width="100%"><br><b>Overview.</b> Brim shows what is off or wrong. One click fixes it.</td>
-    <td width="50%"><img src="docs/images/statistics.png" alt="Statistics page" width="100%"><br><b>Statistics.</b> Graphs of what Brim and your staff did.</td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/images/messages.png" alt="Message builder" width="100%"><br><b>Message builder.</b> Edit on the left. See the Discord message on the right.</td>
-    <td width="50%"><img src="docs/images/channel-setup.png" alt="Channel Setup page" width="100%"><br><b>Channel Setup.</b> Edit channels as a draft. Brim checks it before it reaches Discord.</td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/images/anti-nuke.png" alt="Anti Nuke page" width="100%"><br><b>Anti Nuke.</b> A limit for each dangerous action, with a rule for each.</td>
-    <td width="50%"><img src="docs/images/history.png" alt="History page" width="100%"><br><b>History.</b> Every settings change is saved. Roll back any of them.</td>
-  </tr>
-</table>
+<p align="center"><img src="docs/images/overview.png" alt="Overview page" width="100%"><br><b>Overview.</b> Brim shows what is off or wrong. One click fixes it.</p>
+
+<p align="center"><img src="docs/images/statistics.png" alt="Statistics page" width="100%"><br><b>Statistics.</b> Graphs of what Brim and your staff did.</p>
+
+<p align="center"><img src="docs/images/messages.png" alt="Message builder" width="100%"><br><b>Message builder.</b> Edit on the left. See the Discord message on the right.</p>
+
+<p align="center"><img src="docs/images/giveaways.png" alt="Giveaway message editor" width="100%"><br><b>Giveaways.</b> Edit the giveaway message and see it as members see it.</p>
+
+<p align="center"><img src="docs/images/forms.png" alt="Form editor" width="100%"><br><b>Forms.</b> Build a form. See it as members see it.</p>
+
+<p align="center"><img src="docs/images/channel-setup.png" alt="Channel Setup page, Roles tab" width="100%"><br><b>Channel Setup.</b> Roles and channels as a draft. Brim checks it before it reaches Discord.</p>
 
 ## Features
 
