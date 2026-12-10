@@ -1091,10 +1091,11 @@ pub async fn history(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>
     let level = require(&st, &s, guild, Level::Viewer, false).await?;
     // Viewers do not see who on the staff changed what (the ids of Owners, Extra Owners and TAs).
     let hide = level <= Level::Viewer;
-    // The change lines of each version (what was changed, as the config-changes log shows it).
+    // The change lines of each version. The row shows who and the version, so the mention and " -> config vN" that the Discord log needs are cut.
     let rows: Vec<(i32, i64, chrono::DateTime<chrono::Utc>, Option<String>)> = sqlx::query_as(
         "select c.version, coalesce(c.changed_by, 0), c.created_at,
-                    (select string_agg(a.text, '; ' order by a.id) from dashboard_audit a
+                    (select regexp_replace(regexp_replace(string_agg(a.text, '; ' order by a.id),
+                              ' \\(<@[0-9]+>\\)', '', 'g'), ' -> config v[0-9]+', '', 'g') from dashboard_audit a
                       where a.guild_id = c.guild_id and a.config_version = c.version)
                from guild_config c where c.guild_id = $1 order by c.version desc limit 200",
     )
@@ -2914,6 +2915,19 @@ pub(crate) mod g3_handler_tests {
         .await
         .unwrap();
         assert_eq!(row, (7, "owner did a thing".into(), Some(3)));
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
+    }
+
+    /// The History page shows the change line without the mention and the config version note.
+    #[tokio::test]
+    async fn history_lines_have_no_mention_or_version_note() {
+        let Some((st, s, g)) = setup(9_879_510_000).await else {
+            return;
+        };
+        put_version(&st, g, 3, json!({})).await;
+        log_by(&st, &s, g, &json!({}), Some(3), "ran x").await;
+        let Json(v) = history(State(st.clone()), s, Path(g)).await.unwrap();
+        assert_eq!(v[0]["lines"], "owner ran x");
         brim_core::db::purge_guild(&st.db, g).await.unwrap();
     }
 
