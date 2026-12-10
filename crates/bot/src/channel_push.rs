@@ -665,7 +665,8 @@ pub(crate) async fn dropped(app: &App, gid: Id<GuildMarker>, job: &Job, why: &st
     end_job(app, gid, job, why).await;
 }
 
-/// Whether every person who pressed is still Owner or Extra Owner (owner decision 2026-12-05).
+/// Whether every person who pressed is still Owner or Extra Owner (owner decision 2026-12-05),
+/// or the saver of Edit in Discord who may still use it.
 pub(crate) async fn allowed(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<bool> {
     let owner = app.guild_info(gid).await?.owner;
     let ids = pressers(p);
@@ -678,14 +679,20 @@ pub(crate) async fn allowed(app: &App, gid: Id<GuildMarker>, p: &Value) -> Resul
     if ids.is_empty() || ids.len() != listed + 1 {
         return Ok(false);
     }
+    // The Save of Edit in Discord (`discord_edit` names the saver): the saver may still use the
+    // mode (Trusted Admin and above, or the permit). The dashboard built that part of the draft
+    // only from the mode's channels. Everyone else who pressed must be Owner or Extra Owner.
+    let saver = p["discord_edit"]
+        .as_str()
+        .and_then(|s| s.parse::<u64>().ok());
     for u in ids {
         let Some(u) = Id::new_checked(u) else {
             return Ok(false);
         };
-        if !matches!(
-            app.level(gid, owner, u).await?,
-            Level::Owner | Level::ExtraOwner
-        ) {
+        let l = app.level(gid, owner, u).await?;
+        let ok = matches!(l, Level::Owner | Level::ExtraOwner)
+            || (saver == Some(u.get()) && (l.immune() || l.has(brim_core::discord_edit::PERM)));
+        if !ok {
             return Ok(false);
         }
     }

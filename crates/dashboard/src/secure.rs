@@ -318,6 +318,20 @@ async fn undo_jobs(tx: &mut sqlx::PgConnection, user: i64) -> Result<Undone, Api
             cancelled += 1;
         }
     }
+    // Edit in Discord of this account ends: Anti Nuke counts its channel work again and the role
+    // comes off.
+    let edits: Vec<i64> = sqlx::query_scalar(
+        "update discord_edit set ended_why = 'Secure my account', ends_at = least(ends_at, now()),
+           state = case when cardinality(touched) = 0 then 'done' else 'ended' end
+         where started_by = $1 and state = 'on' returning guild_id",
+    )
+    .bind(user)
+    .fetch_all(&mut *tx)
+    .await?;
+    for guild in edits {
+        brim_core::discord_edit::queue_role_off(&mut *tx, guild).await?;
+        stopped += 1;
+    }
     let gives: Vec<i64> = sqlx::query_scalar(
         "select guild_id from role_give_runs where started_by = $1 and state = 'running'
            and started_at > now() - make_interval(hours => $2)",

@@ -49,6 +49,7 @@ fn kind(setting: &str, id: &str) -> Kind {
         EVERYONE_TO_MAIN | crate::security_setup::FIX | "enforce_permits" => Own,
         crate::exempt_roles::FIX | crate::voice::FIX | crate::forms::CHANNEL_FIX => Own,
         crate::feeds::AGAIN | crate::overview::JOBS_AGAIN => Own,
+        crate::discord_edit::END_FIX | crate::discord_edit::SAVE_FIX => Own,
         crate::staff_role::FIX | KEEP | UNKEEP | "keep_previous_staff" => Own,
         s if s.starts_with("rr_") && !s.starts_with("rr_takeoff") => Own,
         _ => Security,
@@ -205,6 +206,18 @@ fn words(r: &Value) -> (String, String, String) {
         (crate::feeds::AGAIN, _) => w(
             "Check a stopped feed again",
             "Brim checks the feed again now. The Webhooks page shows the result.",
+        ),
+        (crate::discord_edit::END_FIX, "discord_edit_role") => w(
+            "Take the Edit in Discord role off",
+            "Brim takes the role off now.",
+        ),
+        (crate::discord_edit::END_FIX, _) => w(
+            "End Edit in Discord now",
+            "Edit in Discord is off. Brim takes the role off now. Save or discard the changes on Channel Setup.",
+        ),
+        (crate::discord_edit::SAVE_FIX, _) => w(
+            "Save the Edit in Discord changes",
+            "Brim saved the changes. It sets the permissions on the new channels now.",
         ),
         (crate::overview::JOBS_AGAIN, _) => w(
             "Run the work Brim gave up on again",

@@ -459,7 +459,7 @@ async fn save(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
     let Some(version) = version else {
         return Err(AGAIN);
     };
-    prune(&st.db, guild, version).await?;
+    prune(&mut *st.db.acquire().await?, guild, version).await?;
     log_by(
         &st,
         &s,
@@ -577,14 +577,23 @@ async fn try_record_own(
         );
         return Ok(());
     }
-    record(&st.db, guild, &image, "brim setup", user, note, version).await?;
+    record(
+        &mut *st.db.acquire().await?,
+        guild,
+        &image,
+        "brim setup",
+        user,
+        note,
+        version,
+    )
+    .await?;
     Ok(())
 }
 
 /// `saved` with exactly what `t` wrote taken from live: whole channels and roles it made or wrote
 /// (gone ones removed), single overwrites, the place of what it only moved, and the server
 /// settings it set. A change made by hand on the same channel or role in anything else stays out.
-fn take_in(saved: &Image, live: &Image, t: &crate::discord::Touched) -> Image {
+pub(crate) fn take_in(saved: &Image, live: &Image, t: &crate::discord::Touched) -> Image {
     let mut out = saved.clone();
     for c in out.channels.iter_mut() {
         let Some(l) = live.channels.iter().find(|l| l.id == c.id) else {
@@ -793,7 +802,7 @@ async fn rollback(
     let image = without(image, &t.all);
     let note = format!("Rolled back to v{version}");
     let Some(new) = record(
-        &st.db,
+        &mut *st.db.acquire().await?,
         guild,
         &image,
         "rollback",

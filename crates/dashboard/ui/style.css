@@ -1146,3 +1146,5 @@ body.dropped [data-i]:not([style*="translate"]), body.dropped [data-i]:not([styl
 .caselist .card.bl > .row { margin:0; } /* a list card row has no extra gap under it */
 .stack + h2, .stack + h3 { margin-top:var(--space-24); } /* a list followed by a heading keeps the page's section gap */
 .modal .card.rb > .row:last-child { margin-top:var(--space-16); } /* the Roll back box: buttons 16 px under the switches, as the .acts row of the ask boxes */
+/* Edit in Discord (Channel Setup): the Save list, one row per channel. */
+.de-list { display:flex; flex-direction:column; max-height:calc(60 * var(--vh)); overflow:auto; } .de-row { display:flex; flex-direction:column; gap:var(--space-8); padding:var(--space-12) 0; border-top:1px solid var(--line); } .de-row:first-child { border-top:0; } .de-row .seg.lv { flex-wrap:wrap; } @media (max-width:600px) { .de-row .seg.lv { flex-direction:column; width:100%; } } /* a phone: one choice a row, as the pings choice of Send */ .de-row .ic { display:inline-flex; }

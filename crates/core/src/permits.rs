@@ -324,6 +324,11 @@ pub const CATALOG: &[PermSection] = &[
                 "Manage Forms",
                 "Make forms, panels and templates, and read and decide responses",
             ),
+            perm(
+                "edit_in_discord",
+                "Edit Channels in Discord",
+                "Turn on Edit in Discord on Channel Setup: make, rename and move channels in Discord for a set time, then save them",
+            ),
         ],
     },
     PermSection {

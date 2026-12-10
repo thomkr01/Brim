@@ -43,6 +43,16 @@ fn payload(by: i64, also: &[i64], twofa_at: i64) -> Value {
     json!({"by": by.to_string(), "also": also, "twofa_at": twofa_at})
 }
 
+/// [`payload`] for a waiting push `old`: the saver of Edit in Discord stays named, so the bot
+/// still lets them through below Owner (`channel_push::allowed`).
+fn merged(by: i64, also: &[i64], twofa_at: i64, old: &Value) -> Value {
+    let mut p = payload(by, also, twofa_at);
+    if !old["discord_edit"].is_null() {
+        p["discord_edit"] = old["discord_edit"].clone();
+    }
+    p
+}
+
 /// Unix seconds of the oldest of the newest 2FA checks for `guild` of each of `users`. Someone with
 /// no 2FA check for this server on record counts as 0, so a push that holds their change does not
 /// start before someone confirms it with 2FA.
@@ -175,7 +185,7 @@ pub(crate) async fn edited(
         let mine = twofa_at(&mut *db, guild, &[user]).await?;
         let by = id(&p["by"]).unwrap_or(user);
         let t = p["twofa_at"].as_i64().unwrap_or(0).min(mine);
-        let new = payload(by, &also, t);
+        let new = merged(by, &also, t, p);
         if &new != p {
             set_payload(&mut *db, *job, &new).await?;
         }
@@ -242,7 +252,7 @@ pub(crate) async fn press(
         let mut also = ids(&p["also"]);
         also.extend(id(&p["by"]));
         also.extend(&editors);
-        let new = payload(user, &also, twofa);
+        let new = merged(user, &also, twofa, p);
         if &new == p {
             return Ok(Pressed::Nothing);
         }

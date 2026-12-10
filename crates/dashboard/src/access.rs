@@ -173,6 +173,8 @@ pub fn page(page: &str, l: Level, perms: &[String]) -> PageAccess {
         // Pages whose buttons are mostly for reading; the server refuses the few writes.
         "overview" | "history" | "backups" => Full,
         // Owner decision 2026-11-11: only owners change channels; trusted admins may look.
+        // Below Trusted Admin, the Edit in Discord card only (`discord_edit::who`).
+        "channel_setup" if l < Level::Admin && has(&[brim_core::discord_edit::PERM]) => Read,
         "channel_setup" if l < Level::Admin => Hidden,
         "channel_setup" => need(Level::Owner),
         // Lock, unlock and the member update are the page; a viewer only watches.
@@ -249,6 +251,16 @@ mod tests {
         );
         assert_eq!(page("automod", Level::Viewer, &[]), PageAccess::Read);
         assert_eq!(page("lockdown", Level::Viewer, &[]), PageAccess::Read);
+        // Edit in Discord: the permit shows Channel Setup (its card) below Trusted Admin.
+        assert_eq!(
+            page("channel_setup", Level::Editor, &[]),
+            PageAccess::Hidden
+        );
+        assert_eq!(
+            page("channel_setup", Level::Editor, &p(&["edit_in_discord"])),
+            PageAccess::Read
+        );
+        assert_eq!(page("channel_setup", Level::Admin, &[]), PageAccess::Read);
         assert_eq!(page("lockdown", Level::Editor, &[]), PageAccess::Full);
         assert_eq!(page("automod", Level::Editor, &[]), PageAccess::Full);
         assert_eq!(page("antinuke", Level::Admin, &[]), PageAccess::Read);

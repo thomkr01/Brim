@@ -75,7 +75,7 @@ async fn world_edit(st: &AppState, guild: i64) -> Result<World, ApiError> {
 }
 
 /// [`world`] with the live read it came from, for the layout checks after a push.
-async fn world_live(st: &AppState, guild: i64) -> Result<(World, ops::Live), ApiError> {
+pub(crate) async fn world_live(st: &AppState, guild: i64) -> Result<(World, ops::Live), ApiError> {
     let (_, config) = store::current(&st.db, guild).await?;
     let l = ops::live(st, guild, &config).await?;
     Ok((world_of(st, guild, config, &l).await?, l))
@@ -119,7 +119,7 @@ async fn load_locked(tx: &mut sqlx::PgConnection, guild: i64) -> sqlx::Result<Dr
 
 /// Stores the draft and returns its new version; an empty one without a `next` is deleted, unless
 /// a push waits or runs (its row holds the push).
-async fn save(
+pub(crate) async fn save(
     tx: &mut sqlx::PgConnection,
     guild: i64,
     draft: &Draft,
@@ -399,6 +399,7 @@ async fn put_draft(
 ) -> Res {
     // Access first, so someone without it learns nothing about the draft's shape.
     let level = require(&st, &s, guild, Level::Owner, false).await?;
+    crate::discord_edit::not_on(&st, guild).await?;
     let body = serde_json::from_value::<PutBody>(b)
         .map_err(|e| ApiError::BadRequest(format!("invalid draft: {e}")))?;
     let (mut draft, base) = (body.draft, body.base);
@@ -544,6 +545,7 @@ async fn push(
     Json(b): Json<Value>,
 ) -> Result<Response, ApiError> {
     require(&st, &s, guild, Level::Owner, true).await?;
+    crate::discord_edit::not_on(&st, guild).await?;
     let (w, l) = world_live(&st, guild).await?;
     let (draft, version) = load(&st, guild).await?;
     // Push queues exactly the draft the user reviewed.

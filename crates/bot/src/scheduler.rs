@@ -92,6 +92,20 @@ async fn dispatch(app: &Arc<App>, job: &Job) -> Result<()> {
         jobs::retry(&app.pool, job.id, 60, false).await?;
         return Err(crate::channel_push::Held.into());
     }
+    // Protection first: Edit in Discord ends when Brim starts to protect the server.
+    // One UPDATE, its error only logged: it never holds the protection job back.
+    if matches!(
+        job.kind.as_str(),
+        "lock"
+            | "raid_lock"
+            | "raid_punish"
+            | "panic_start"
+            | "panic_resume"
+            | "nuke_revert"
+            | "backup_load"
+    ) {
+        crate::discord_edit::protection(app, gid).await;
+    }
     // Runs every join step, which needs the shared app.
     if job.kind == crate::joingate::MISSED_JOINS {
         return Box::pin(crate::joingate::missed_joins(app, gid, job)).await;
@@ -348,6 +362,9 @@ async fn dispatch_d(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
     match job.kind.as_str() {
         "ticket_close_check" => crate::tickets::close_check(app, gid, &job.payload).await?,
         "auto_backup" => crate::backup::auto_job(app, gid).await?,
+        brim_core::discord_edit::END_JOB => {
+            crate::discord_edit::end_job(app, gid, &job.payload).await?
+        }
         // Boxed: each arm of this large match adds its future to the frame of every job (a test
         // thread has 2 MB).
         brim_core::forms::RESPONSE_JOB => {

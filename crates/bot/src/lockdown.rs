@@ -172,6 +172,8 @@ pub async fn lock_marked(
         }
         return Ok(true);
     }
+    // Every lock with a snapshot is protection (`protect::why`): Edit in Discord ends.
+    crate::discord_edit::protection(app, gid).await;
     // Held until the lock is applied: a second lock waits, then sees this one as active.
     let _one = exclusive(app, gid).await;
     let snaps = store::locks(&app.pool, gid.get()).await?;

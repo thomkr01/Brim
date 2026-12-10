@@ -223,6 +223,11 @@ async function matrix(browser) {
     ['POST', `${g}/form-panels/999999`, () => ({ buttons: [{ form: 999999, label: '', emoji: '' }] }), 'viewer', false, ['forms']],
     ['POST', `${g}/form-panels/999999/post`, () => ({ channel: '1' }), 'viewer', false, ['forms']],
     ['POST', `${g}/form-panels/999999/delete`, () => ({}), 'viewer', false, ['forms']],
+    // Edit in Discord: Trusted Admin and up, or the permit; nothing is on, so an allowed call answers 400.
+    ['GET', `${g}/discord-edit`, () => undefined, 'admin', false, ['edit_in_discord']],
+    ['POST', `${g}/discord-edit/end`, () => ({}), 'admin', false, ['edit_in_discord']],
+    ['POST', `${g}/discord-edit/save`, () => ({ picks: {} }), 'admin', true, ['edit_in_discord']],
+    ['POST', `${g}/discord-edit/discard`, () => ({}), 'admin', true, ['edit_in_discord']],
     // last: wipes the server's data
     ['POST', `${g}/purge`, () => ({}), 'owner', true],
   ];

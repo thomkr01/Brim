@@ -386,6 +386,7 @@ pub async fn start(app: &App, gid: Id<GuildMarker>, cfg: &PanicCfg, by: Option<u
         return Ok(());
     }
     let started = Started(app, gid, token);
+    crate::discord_edit::protection(app, gid).await;
     // An end that failed waits for its retry with its locks still on: a new start would replace its
     // job, and with it the claim on those locks, which then never lift. That panic runs on.
     let pending: Result<bool, _> = sqlx::query_scalar(

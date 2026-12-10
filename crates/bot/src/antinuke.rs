@@ -30,7 +30,7 @@ use twilight_http::request::{AuditLogReason, Method, RequestBuilder};
 use twilight_model::{
     gateway::payload::incoming::MemberUpdate,
     guild::{
-        audit_log::{AuditLogChange, AuditLogEntry, AuditLogEventType as A},
+        audit_log::{AuditLogChange, AuditLogChangeKey, AuditLogEntry, AuditLogEventType as A},
         Permissions,
     },
     http::permission_overwrite::{PermissionOverwrite, PermissionOverwriteType},
@@ -299,6 +299,9 @@ async fn on_audit_as(app: &App, e: &AuditLogEntry, replayed: bool) -> Result<()>
     {
         keep(guard_rank(app, &cfg, e, actor, punish).await);
     }
+    // Edit in Discord: the starter's channel makes and edits are saved uncounted (deletes count).
+    // Noted also with anti-nuke off: Save and Discard work on the list.
+    let spare = edit_in_discord(app, gid, actor, e).await;
     if let Some(err) = cfg_err {
         // The defaults have anti-nuke off: the action is saved uncounted, so `/revert` and the
         // Revert Center can still undo it.
@@ -308,7 +311,7 @@ async fn on_audit_as(app: &App, e: &AuditLogEntry, replayed: bool) -> Result<()>
     if !punish {
         return failed;
     }
-    let counted = count_audit(app, &cfg, gid, actor, e, replayed).await;
+    let counted = count_audit(app, &cfg, gid, actor, e, replayed, spare).await;
     counted.and(failed)
 }
 
@@ -352,7 +355,43 @@ async fn log_uncounted(
     }
 }
 
-/// The counting half of `on_audit`: voice, then the watched cards.
+/// Edit in Discord: whether this channel entry is one the mode lets through uncounted
+/// (`crate::discord_edit::spared`, which also notes the starter's channel in the mode's list).
+async fn edit_in_discord(
+    app: &App,
+    gid: Id<GuildMarker>,
+    actor: Id<UserMarker>,
+    e: &AuditLogEntry,
+) -> bool {
+    use brim_core::discord_edit::Act;
+    let act = match e.action_type {
+        A::ChannelCreate => Act::Make,
+        // Only the name and the place: a topic, slowmode or NSFW change still counts on a channel
+        // the starter did not make. The parent has no key of its own (`Other`).
+        A::ChannelUpdate => Act::Edit {
+            moves_only: e.changes.iter().all(|c| {
+                matches!(
+                    c.key(),
+                    None | Some(AuditLogChangeKey::Name | AuditLogChangeKey::Position)
+                )
+            }),
+        },
+        A::ChannelDelete
+        | A::ChannelOverwriteCreate
+        | A::ChannelOverwriteUpdate
+        | A::ChannelOverwriteDelete => Act::Other,
+        _ => return false,
+    };
+    let Some(channel) = e.target_id.map(|t| t.get()) else {
+        return false;
+    };
+    // The entry's own time, from its id: an entry read after downtime is judged at its time.
+    let at_ms = ((e.id.get() >> 22) + 1_420_070_400_000) as i64;
+    crate::discord_edit::spared(app, gid, actor, channel, at_ms, act).await
+}
+
+/// The counting half of `on_audit`: voice, then the watched cards. `spare`: an Edit in Discord
+/// entry, saved with `counted` 0 so `/revert` and the Revert Center can still undo it.
 async fn count_audit(
     app: &App,
     cfg: &GuildCfg,
@@ -360,6 +399,7 @@ async fn count_audit(
     actor: Id<UserMarker>,
     e: &AuditLogEntry,
     replayed: bool,
+    spare: bool,
 ) -> Result<()> {
     if matches!(e.action_type, A::MemberDisconnect | A::MemberMove) {
         return crate::voice_nuke::note(app, cfg, gid, e, replayed).await;
@@ -373,6 +413,22 @@ async fn count_audit(
     // An entry read after downtime counts at its own time; past the hour window it cannot trip,
     // but is still logged (counted 0) for /revert and the Revert Center.
     let ago = replay_age(e.id.get(), replayed);
+    if spare {
+        let target = e.target_id.map(|t| t.get());
+        let inv = inverse(action, e);
+        save_actions(
+            app,
+            gid,
+            actor,
+            action,
+            target,
+            &inv,
+            (0, ago),
+            Some(e.id.get()),
+        )
+        .await;
+        return Ok(());
+    }
     // Ticket bots open and close channels all day; the gateway event names the category first.
     // Only a bot is exempt, and not for a channel just moved in: a nuker moves channels into the
     // category and deletes them. Panic's Whitelisted Categories are panic-only.
@@ -3559,6 +3615,7 @@ async fn quarantine_and_revert(
         return Ok(());
     };
     let _claim = RunClaim(app, key, token);
+    crate::discord_edit::protection(app, gid).await;
     async {
         let since = now_secs() - 3600;
         let payload = json!({"actor": actor.get(), "why": why, "since": since});

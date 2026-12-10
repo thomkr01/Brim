@@ -216,3 +216,27 @@ async fn a_press_holds_only_the_people_who_edited_since_the_last_press() {
     press_as(&db, g, 5, chrono::Utc::now().timestamp(), &d).await;
     assert_eq!(jobs(&db, g).await[0]["also"], json!(["8"]));
 }
+
+/// The Save of Edit in Discord names its saver; an Owner who joins the waiting push keeps that
+/// mark, so the bot still lets the saver through below Owner.
+#[tokio::test]
+async fn a_press_that_joins_the_save_of_edit_in_discord_keeps_its_saver() {
+    let Some((db, g)) = setup(9).await else {
+        return;
+    };
+    let d = draft(&["1"]);
+    store(&db, g, &d).await;
+    press_as(&db, g, 5, 1_000, &d).await;
+    sqlx::query(r#"UPDATE scheduled_jobs SET payload = payload || '{"discord_edit": "5"}' WHERE guild_id = $1"#)
+        .bind(g)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(press_as(&db, g, 6, 2_000, &d).await, Pressed::Joined);
+    assert_eq!(
+        jobs(&db, g).await,
+        [json!({"by": "6", "also": ["5"], "twofa_at": 2_000, "discord_edit": "5"})]
+    );
+    edit_as(&db, g, 8, &draft(&["1", "2"])).await;
+    assert_eq!(jobs(&db, g).await[0]["discord_edit"], json!("5"));
+}

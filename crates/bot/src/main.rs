@@ -23,6 +23,7 @@ mod d7_texts_tests;
 mod datareq;
 mod deadroles;
 mod dehoist;
+mod discord_edit;
 mod discord_health;
 mod events;
 mod exempt_roles;

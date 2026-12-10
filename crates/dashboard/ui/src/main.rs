@@ -1,6 +1,7 @@
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::Value;
 
+mod discord_edit;
 #[path = "../../../core/src/push/merge.rs"]
 mod draft_merge;
 mod appeals;
@@ -1301,7 +1302,10 @@ fn page_top(g: &String, p: &String, rest: &[String], acc: &str, access: Access) 
         let note = (acc == "read").then(|| view! { <p class="card info" role="note">"You can view this page, but your permit does not let you change it."</p> });
         // Hard pages open with a folded "How it works" box (the same steps as the header's "?").
         let how = help.map(|steps| view! { <details class="card how"><summary>"How it works"</summary><ol>{steps.iter().map(|s| view! { <li>{*s}</li> }).collect_view()}</ol></details> });
-        view! { {head}{how}{note} }.into_any()
+        // Above the page, so a read-only Channel Setup keeps it working (Trusted Admin, the permit).
+        let edit =
+            (p == "channel_setup").then(|| view! { <discord_edit::DiscordEdit guild=g.clone() /> });
+        view! { {head}{how}{note}{edit} }.into_any()
     }
 }
 

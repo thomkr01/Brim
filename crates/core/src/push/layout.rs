@@ -185,7 +185,7 @@ pub fn safety_with(l: &Live, s: Option<&Settings>) -> brim_antinuke::security::G
 }
 
 /// Keeps the newest `KEEP` versions.
-pub async fn prune(db: &PgPool, guild: i64, version: i32) -> sqlx::Result<()> {
+pub async fn prune(db: &mut sqlx::PgConnection, guild: i64, version: i32) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM server_layouts WHERE guild_id = $1 AND version <= $2")
         .bind(guild)
         .bind(version - KEEP)
@@ -197,7 +197,7 @@ pub async fn prune(db: &PgPool, guild: i64, version: i32) -> sqlx::Result<()> {
 /// Saves `image` as the next version, only while `expected` is still the newest one: a change
 /// made on top of an older version must not hide a newer one. `None` when it was not the newest.
 pub async fn record(
-    db: &PgPool,
+    db: &mut sqlx::PgConnection,
     guild: i64,
     image: &Image,
     source: &str,
@@ -218,7 +218,7 @@ pub async fn record(
     .bind(user)
     .bind(note)
     .bind(expected)
-    .fetch_optional(db)
+    .fetch_optional(&mut *db)
     .await?;
     if let Some(v) = version {
         prune(db, guild, v).await?;
@@ -513,7 +513,14 @@ pub async fn after_push(
     if !new.is_empty() {
         return Recorded::Unsafe(new);
     }
-    match record(db, guild, &image, "dashboard push", user, note, version).await {
+    let mut c = match db.acquire().await {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("layout: save after a push in {guild} failed: {e}");
+            return Recorded::Failed;
+        }
+    };
+    match record(&mut c, guild, &image, "dashboard push", user, note, version).await {
         Ok(Some(v)) => Recorded::Saved(v),
         Ok(None) => Recorded::Skipped,
         Err(e) => {

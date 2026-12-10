@@ -753,6 +753,23 @@ fs.mkdirSync(out, { recursive: true });
     await comeBack();
     await page.waitForSelector('.cs-bar', { state: 'detached', timeout: 6000 }).catch(() => failed.push('queued push: a page left open shows changes the server no longer has'));
   }
+  // Edit in Discord: the switch asks first, the card then says who has it and until when, End now turns it off.
+  {
+    const sql = (q) => require('child_process').execFileSync('psql', [process.env.DATABASE_URL, '-q', '-A', '-t', '-c', q]).toString().trim();
+    sql(`delete from discord_edit where guild_id = ${gid}`);
+    await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1channel_setup')}`);
+    const card = page.locator('.card:has(h2:text-is("Edit in Discord"))');
+    await card.locator('#de-on').click({ timeout: 6000 }).catch(() => failed.push('edit in discord: no switch on Channel Setup'));
+    await page.click('.modal button:text-is("Turn on")', { timeout: 5000 }).catch(() => failed.push('edit in discord: the switch did not ask first'));
+    await card.locator('p:has-text("On for you until")').waitFor({ timeout: 8000 }).catch(() => failed.push('edit in discord: the card does not say it is on'));
+    if (sql(`select state from discord_edit where guild_id = ${gid}`) !== 'on') failed.push('edit in discord: the mode is not on in the database');
+    if (sql(`select count(*) from scheduled_jobs where kind = 'discord_edit_end' and guild_id = ${gid}`) === '0') failed.push('edit in discord: no end job');
+    await page.screenshot({ path: `${out}/edit_in_discord_on.png` });
+    await card.locator('button:text-is("End now")').click();
+    await card.locator('#de-on').waitFor({ timeout: 8000 }).catch(() => failed.push('edit in discord: End now did not turn it off'));
+    if (sql(`select state from discord_edit where guild_id = ${gid}`) !== 'done') failed.push('edit in discord: End now with no change did not end it');
+    sql(`delete from scheduled_jobs where kind = 'discord_edit_end' and guild_id = ${gid}`);
+  }
   // A route tab click keeps its tab row: the page is not built again, so nothing blanks, fades twice or jumps (ui/PITFALLS.md, "A route tab built the whole page again").
   for (const [from, tab] of [['tickets', 'Panels'], ['logging/brim/essential', 'discord'], ['lockdown', 'Settings']]) {
     await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, `$1${from}`)}`);

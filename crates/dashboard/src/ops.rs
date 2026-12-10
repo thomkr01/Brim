@@ -443,6 +443,7 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
     );
     let mut more = crate::overview::rows(&st, guild, &config, &l).await?;
     more.extend(crate::overview_on::rows(&st, guild, &config, &l).await?);
+    more.extend(crate::discord_edit::rows(&st, guild).await?);
     more.extend(crate::greetings::rows(&config, &l.guild));
     let kept = crate::rowmodel::kept(&st, guild).await?;
     if let Some(r) = rows.as_array_mut() {
@@ -1931,6 +1932,9 @@ async fn setup_fix(
         crate::greetings::JOIN_LINE => {
             crate::greetings::fix(st, s, guild, &config).await?;
             done(json!({"ok": true}))
+        }
+        crate::discord_edit::END_FIX | crate::discord_edit::SAVE_FIX => {
+            done(crate::discord_edit::fix(st, s, guild, setting).await?)
         }
         crate::overview_on::BACKUP_NOW => {
             if level < Level::Owner {

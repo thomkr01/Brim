@@ -9,6 +9,7 @@ mod channels;
 mod datareq;
 mod diff;
 mod discord;
+mod discord_edit;
 mod embeds;
 mod exempt_roles;
 mod feedfollow;
@@ -317,6 +318,7 @@ pub fn router(st: AppState, dist: &str) -> Router {
         .route(&format!("{g}/purge"), post(api::purge))
         .merge(sections::routes())
         .merge(auto_setup::routes())
+        .merge(discord_edit::routes())
         .merge(ops::routes())
         .merge(lockdown::routes())
         .merge(recovery::routes())

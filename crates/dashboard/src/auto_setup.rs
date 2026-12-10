@@ -116,6 +116,7 @@ async fn start(
     Json(b): Json<Setup>,
 ) -> Res {
     api::require(&st, &s, guild, Level::Admin, true).await?;
+    crate::discord_edit::not_on(&st, guild).await?;
     sections::not_protecting(&st, guild).await?;
     let (cur, config) = store::current(&st.db, guild).await?;
     if cur != b.expected_version {

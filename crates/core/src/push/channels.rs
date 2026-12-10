@@ -103,6 +103,10 @@ pub struct Item {
     pub grid: BTreeMap<String, [u64; 2]>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub delete: bool,
+    /// Start from no overwrites, as a channel made in the draft does (its category's with
+    /// `reset`): the Save of Edit in Discord never takes an overwrite made by hand.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub clean: bool,
 }
 
 /// Keeps an explicit `null` apart from a missing field.
@@ -796,6 +800,7 @@ pub fn desired(live: &[ChannelImg], draft: &Draft, ctx: &Ctx) -> Vec<Node> {
         let follows = follows && parent_ows.is_some() && !it.keep;
         let base = match (c, parent_ows) {
             (None, p) => quarantine(p.unwrap_or_default()),
+            (Some(_), p) if it.clean => quarantine(p.filter(|_| it.reset).unwrap_or_default()),
             (Some(_), Some(p)) if it.reset || follows => p,
             (Some(c), _) => c.overwrites.clone(),
         };

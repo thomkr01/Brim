@@ -516,6 +516,7 @@ async fn api_post(path: String) -> Result<Value, String> {
 #[component]
 pub fn ChannelSetup(guild: String) -> impl IntoView {
     let data = RwSignal::new(Value::Null);
+    let denied = RwSignal::new(false);
     let dc = RwSignal::new(Value::Null);
     let sel = RwSignal::new(None::<String>);
     // (id, true when the name is edited in the right panel rather than in the tree)
@@ -547,6 +548,8 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             }
             match r {
                 Ok(v) => adopt(v),
+                // A permit holder of Edit in Discord only: the card above the page is theirs.
+                Err(e) if e.contains("insufficient dashboard access") => denied.set(true),
                 Err(e) => msg.err(e),
             }
             if let Ok(d) = d {
@@ -1390,7 +1393,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
     };
 
     view! {
-        <div class="cs">
+        <div class="cs" hidden=move || denied.get()>
             <Fade when=Signal::derive(move || moving.get().is_some())>{move || shown_move.get().map(move_view)}</Fade>
             <crate::layout::LayoutGuard guild=g.get_value() msg reload=layout_tick />
             {move || {

@@ -824,6 +824,7 @@ impl T {
             "DELETE FROM role_give_runs WHERE guild_id BETWEEN $1 AND $1 + 9",
             "DELETE FROM rr_held_roles WHERE guild_id BETWEEN $1 AND $1 + 9",
             "DELETE FROM temp_voice_channels WHERE guild_id BETWEEN $1 AND $1 + 9",
+            "DELETE FROM discord_edit WHERE guild_id BETWEEN $1 AND $1 + 9",
             // After the permits: deleting them notes their members in permit_strip.
             "DELETE FROM permit_strip WHERE guild_id BETWEEN $1 AND $1 + 9",
             "DELETE FROM permit_audit_seen WHERE guild_id BETWEEN $1 AND $1 + 9",
