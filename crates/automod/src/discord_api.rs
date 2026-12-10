@@ -188,6 +188,8 @@ fn retry_after(body: &str) -> Duration {
 pub struct Api {
     http: reqwest::Client,
     token: String,
+    /// The API's address: Discord's, or a local stand-in in tests.
+    base: String,
     /// The bot's one rate limiter: Discord counts every client of the token together.
     limiter: Option<RateLimiter>,
 }
@@ -215,6 +217,7 @@ impl Api {
                 .build()
                 .unwrap_or_default(),
             token: token.into(),
+            base: API.into(),
             limiter: None,
         }
     }
@@ -222,6 +225,12 @@ impl Api {
     /// Waits on `limiter` (the one the twilight clients use) before each request.
     pub fn with_limiter(mut self, limiter: RateLimiter) -> Self {
         self.limiter = Some(limiter);
+        self
+    }
+
+    /// Sends [`Self::raw`] calls to `base` (ending in `/api/v10`) instead of Discord: for tests.
+    pub fn with_base(mut self, base: &str) -> Self {
+        self.base = base.into();
         self
     }
 
@@ -241,6 +250,21 @@ impl Api {
         body: Option<Value>,
         tries: u32,
     ) -> Result<Value> {
+        let (status, text) = self.exchange(req, body, tries).await?;
+        if !(200..300).contains(&status) {
+            bail!("discord {status}: {text}");
+        }
+        Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    /// One request with the token, through the shared rate limiter: Discord's status and body.
+    /// On 429 it waits what Discord says and tries again, at most `tries` attempts.
+    async fn exchange(
+        &self,
+        req: reqwest::RequestBuilder,
+        body: Option<Value>,
+        tries: u32,
+    ) -> Result<(u16, String)> {
         let req = req.header("Authorization", format!("Bot {}", self.token));
         let req = if let Some(b) = body {
             req.json(&b)
@@ -248,7 +272,6 @@ impl Api {
             req
         };
         let endpoint = endpoint(&req);
-        // On 429 wait what Discord says and retry; a few tries, then give up with the error.
         for n in 1..=tries {
             let permit = match (&self.limiter, &endpoint) {
                 (Some(l), Some(e)) => Some(l.acquire(e.clone()).await),
@@ -265,19 +288,29 @@ impl Api {
             let res = res?;
             let status = res.status();
             let text = res.text().await?;
-            if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                if n == tries {
-                    break;
-                }
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS && n < tries {
                 tokio::time::sleep(retry_after(&text)).await;
                 continue;
             }
-            if !status.is_success() {
-                bail!("discord {status}: {text}");
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                break;
             }
-            return Ok(serde_json::from_str(&text).unwrap_or(Value::Null));
+            return Ok((status.as_u16(), text));
         }
         bail!("discord rate limit: still limited after {tries} tries")
+    }
+
+    /// Any API call by its path (`/channels/1/messages`), for callers that read the status
+    /// themselves: Discord's status and its JSON answer (Null when empty).
+    pub async fn raw(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(u16, Value)> {
+        let req = self.http.request(method, format!("{}{path}", self.base));
+        let (status, text) = self.exchange(req, body, MAX_RETRIES).await?;
+        Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
     }
 
     /// Pause invites and DMs between members until `until_ms` (unix ms, clamped to 24h from

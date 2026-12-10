@@ -244,7 +244,7 @@ fn named(ids: &[u64]) -> String {
 
 /// A History line of the push, posted also to the config-changes log as the dashboard posts its
 /// change lines (`log_change`): a queued push is logged where a Push always was.
-async fn history(app: &App, guild: i64, by: i64, text: &str) {
+pub(crate) async fn history(app: &App, guild: i64, by: i64, text: &str) {
     run::history(&app.pool, guild, by, text).await;
     let ch: Option<Option<String>> = sqlx::query_scalar(
         "SELECT config->'logging'->>'config_changes' FROM guild_config

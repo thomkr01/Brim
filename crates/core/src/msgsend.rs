@@ -1267,3 +1267,59 @@ pub fn unloaded(answer: &Value) -> Option<String> {
         )
     })
 }
+
+/// Deletes a copy Brim posted for a sticky (by the id it stored, never another message) and
+/// marks its Sent log row as gone; a copy already gone counts as done. False when the delete
+/// failed.
+pub async fn remove_sticky_copy<R: Rest>(
+    st: &R,
+    guild: i64,
+    channel: i64,
+    posted: i64,
+    send: Option<i64>,
+) -> bool {
+    let hook: Option<i64> = match send {
+        Some(s) => sqlx::query_scalar(
+            "select webhook_id from message_sends where id = $1 and guild_id = $2",
+        )
+        .bind(s)
+        .bind(guild)
+        .fetch_optional(st.db())
+        .await
+        .ok()
+        .flatten()
+        .flatten(),
+        None => None,
+    };
+    let r = match hook {
+        Some(h) => msghook::delete(st, guild, h, channel, posted).await,
+        None => discord(
+            st,
+            Verb::Delete,
+            &format!("/channels/{channel}/messages/{posted}"),
+            None,
+        )
+        .await
+        .map(|_| ()),
+    };
+    if let Err(e) = r {
+        tracing::warn!(%e, channel, posted, "deleting an old sticky copy failed");
+        return false;
+    }
+    let q = match send {
+        Some(id) => {
+            sqlx::query("update message_sends set posted_id = null where id = $1 and guild_id = $2")
+                .bind(id)
+                .bind(guild)
+        }
+        None => sqlx::query(
+            "update message_sends set posted_id = null where posted_id = $1 and guild_id = $2 and source = 'sticky'",
+        )
+        .bind(posted)
+        .bind(guild),
+    };
+    if let Err(e) = q.execute(st.db()).await {
+        tracing::warn!(?e, "marking an old sticky copy gone failed");
+    }
+    true
+}

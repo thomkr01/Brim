@@ -59,6 +59,7 @@ mod msgbackup;
 mod msghooks;
 mod msgmenu;
 mod msgrules;
+mod msgrun;
 mod native;
 mod nsfw;
 mod owner;
@@ -323,6 +324,7 @@ async fn main() -> Result<()> {
     }
     tokio::spawn(nsfw::sweep(app.clone()));
     tokio::spawn(feeds::run(app.clone()));
+    tokio::spawn(msgrun::run(app.clone()));
 
     if let Err(e) = slash::register(&app).await {
         tracing::warn!(?e, "slash command registration failed");

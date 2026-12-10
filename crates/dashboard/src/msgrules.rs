@@ -439,7 +439,6 @@ pub(crate) async fn runner(st: AppState) {
             crate::msgtrig::answer_one(&st).await,
             tick(&st).await,
             crate::msgtrig::delete_due(&st).await,
-            crate::msgsticky::repost_one(&st).await,
             crate::msgtags::run_one(&st).await,
             crate::giveaway_plans::run_one(&st).await,
             crate::msgdead::sweep_one(&st).await,

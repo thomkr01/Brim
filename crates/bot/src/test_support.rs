@@ -686,7 +686,7 @@ impl T {
             http(),
             http(),
             pool,
-            brim_automod::discord_api::Api::new(""),
+            brim_automod::discord_api::Api::new("").with_base(&format!("http://{addr}/api/v10")),
             Id::new(ME),
         );
         app.bot_owner = Some(Id::new(BOT_OWNER));
@@ -829,6 +829,14 @@ impl T {
             "DELETE FROM permit_strip WHERE guild_id BETWEEN $1 AND $1 + 9",
             "DELETE FROM permit_audit_seen WHERE guild_id BETWEEN $1 AND $1 + 9",
             "DELETE FROM member_reads WHERE guild_id BETWEEN $1 AND $1 + 9",
+            "DELETE FROM embeds WHERE guild_id BETWEEN $1 AND $1 + 9",
+            "DELETE FROM message_sends WHERE guild_id BETWEEN $1 AND $1 + 9",
+            "DELETE FROM message_webhooks WHERE guild_id BETWEEN $1 AND $1 + 9",
+            "DELETE FROM message_dms WHERE guild_id BETWEEN $1 AND $1 + 9",
+            "DELETE FROM sticky_runs WHERE guild_id BETWEEN $1 AND $1 + 9",
+            "DELETE FROM message_runs WHERE guild_id BETWEEN $1 AND $1 + 9",
+            "DELETE FROM message_tag_runs WHERE guild_id BETWEEN $1 AND $1 + 9",
+            "DELETE FROM dashboard_audit WHERE guild_id BETWEEN $1 AND $1 + 9",
         ] {
             self.exec(sql).await;
         }
