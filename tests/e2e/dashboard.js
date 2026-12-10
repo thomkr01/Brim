@@ -1233,6 +1233,13 @@ fs.mkdirSync(out, { recursive: true });
     await page.waitForFunction(() => document.querySelector('.stat-card h3')?.textContent === 'All actions' && !document.body.innerText.includes('E2E bans'), null, { timeout: 10000 }).catch(() => failed.push('stats: Reset to default does not bring back the premade graphs'));
     sql(`delete from stat_layout where guild_id = ${gid}; delete from stat_daily where guild_id = ${gid} and kind in ('ban', 'kick', 'timeout')`);
   }
+  // Last, as it ends this login: "Log out everywhere" in the account menu ends every login of the person.
+  await page.goto(`${base}/#/`);
+  await page.click('summary[aria-label="account menu"]');
+  await page.click('header >> text=Log out everywhere');
+  await page.locator('button', { hasText: 'Log out everywhere' }).last().click();
+  await page.waitForTimeout(1000);
+  if ((await page.evaluate(async () => (await fetch('/api/me')).status)) !== 401) failed.push('Log out everywhere: the login still works');
   await browser.close();
   if (failed.length) { console.log('FAIL\n' + failed.join('\n')); process.exit(1); }
   console.log('PASS');
