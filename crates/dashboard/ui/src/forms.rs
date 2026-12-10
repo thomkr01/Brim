@@ -17,7 +17,7 @@ enum Screen {
 /// A form with no questions yet.
 fn blank(kind: &str) -> Value {
     json!({"kind": kind, "name": "", "description": "", "open": true, "opens_at": null, "closes_at": null,
-        "body": {"questions": [], "ways": {"popup": true, "dm": true, "web": true}}})
+        "body": {"questions": [], "ways": {"popup": true, "dm": false, "web": false}}})
 }
 
 fn kind_name(k: &str) -> &'static str {

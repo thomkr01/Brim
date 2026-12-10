@@ -378,8 +378,9 @@ impl Default for Ways {
     fn default() -> Self {
         Self {
             popup: true,
-            dm: true,
-            web: true,
+            // DM and Website do not work yet: off until each way ships (B30).
+            dm: false,
+            web: false,
         }
     }
 }
