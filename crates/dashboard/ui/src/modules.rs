@@ -152,7 +152,6 @@ fn off_effect(section: &str) -> &'static str {
         "verification" => "New members no longer pass a check before they get access.",
         "catch" => "Brim no longer punishes anyone who writes in the golden channel.",
         "raider_list" => "New members are no longer checked against the Raider List.",
-        "reaction_roles" => "The menus stop giving roles.",
         "voice" => "Members can no longer make a temporary voice channel. Open ones stay until they are empty.",
         _ => "",
     }
