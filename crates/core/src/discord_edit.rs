@@ -54,6 +54,23 @@ fn as_text<S: serde::Serializer>(n: &i64, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_str(&n.to_string())
 }
 
+fn opt_text<S: serde::Serializer>(n: &Option<u64>, s: S) -> Result<S::Ok, S::Error> {
+    match n {
+        Some(n) => s.serialize_str(&n.to_string()),
+        None => s.serialize_none(),
+    }
+}
+
+/// The answer that gives a channel `ows`: open to the members, some roles, or staff.
+fn gives(ows: &[brim_antinuke::OverwriteImg], ctx: &Ctx) -> &'static str {
+    let a = access_of(ows, ctx);
+    match (a.limited == Some(true), a.roles.is_empty()) {
+        (false, _) => "members",
+        (true, false) => "roles",
+        (true, true) => "staff",
+    }
+}
+
 impl Mode {
     pub fn on(&self) -> bool {
         self.state == "on"
@@ -279,6 +296,12 @@ pub struct Change {
     pub kind: u8,
     /// The name of its category now (made and changed) or before (deleted).
     pub category: Option<String>,
+    /// Its category's id, so the Save list follows a new category's answer.
+    #[serde(serialize_with = "opt_text")]
+    pub category_id: Option<u64>,
+    /// For a new channel in a category the starter did not make: what that category gives, as
+    /// an answer (`members`, `staff` or `roles`). The list never offers it twice.
+    pub category_gives: Option<&'static str>,
     /// `new`, `changed` or `deleted`.
     pub what: &'static str,
     /// The answer Save takes when none is given: `category` or `members`. None: one must be
@@ -344,15 +367,16 @@ fn default_pick(c: &ChannelImg, verified: bool) -> Option<&'static str> {
     }
 }
 
-/// The Save list: what the starter made, changed and deleted. `verified`: the server has main
-/// roles, so "members" means the verified members and is a safe default.
+/// The Save list: what the starter made, changed and deleted. With main roles (`ctx`) "members"
+/// means the verified members and is a safe default.
 pub fn changes(
     ids: &[u64],
     live: &[ChannelImg],
     saved: &[ChannelImg],
     made: &[i64],
-    verified: bool,
+    ctx: &Ctx,
 ) -> Vec<Change> {
+    let verified = !ctx.setup.main_roles.is_empty();
     let name_in = |list: &[ChannelImg], id: Option<u64>| {
         id.and_then(|p| list.iter().find(|c| c.id == p))
             .map(|c| c.name.clone())
@@ -379,6 +403,12 @@ pub fn changes(
             },
             what,
             default: (what == "new").then(|| default_pick(c, verified)).flatten(),
+            category_id: c.parent,
+            category_gives: c
+                .parent
+                .filter(|p| what == "new" && c.kind != CATEGORY && !is_made(made, *p))
+                .and_then(|p| live.iter().find(|x| x.id == p))
+                .map(|cat| gives(&cat.overwrites, ctx)),
         });
     }
     out
@@ -730,7 +760,7 @@ mod tests {
     #[test]
     fn the_save_list_names_each_change() {
         let (saved, live) = server();
-        let list = changes(&[11, NEW, NEW + 1, 12], &live, &saved, &MADE, true);
+        let list = changes(&[11, NEW, NEW + 1, 12], &live, &saved, &MADE, &ctx());
         let what: Vec<_> = list.iter().map(|c| (c.what, c.default)).collect();
         assert_eq!(
             what,
@@ -741,7 +771,11 @@ mod tests {
             ]
         );
         assert_eq!(list[1].category.as_deref(), Some("c10"));
-        let list = changes(&[NEW + 1], &live, &saved, &MADE, false);
+        // Its category 10 is staff only and was not made in the mode.
+        assert_eq!(list[1].category_gives, Some("staff"));
+        let mut c = ctx();
+        c.setup.main_roles.clear();
+        let list = changes(&[NEW + 1], &live, &saved, &MADE, &c);
         assert_eq!(list[0].default, None);
     }
 

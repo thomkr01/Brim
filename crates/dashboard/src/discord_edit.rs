@@ -99,7 +99,7 @@ async fn state(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
             .unwrap_or_default();
         let ids = mode::ids(&m.touched, &w.channels, &saved, &w.temp.open);
         let verified = !w.ctx.setup.main_roles.is_empty();
-        out["changes"] = json!(mode::changes(&ids, &w.channels, &saved, &m.made, verified));
+        out["changes"] = json!(mode::changes(&ids, &w.channels, &saved, &m.made, &w.ctx));
         out["verified"] = json!(verified);
         let roles: Vec<Value> = w
             .ctx

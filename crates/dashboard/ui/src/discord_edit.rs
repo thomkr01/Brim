@@ -204,22 +204,45 @@ pub fn DiscordEdit(guild: String) -> impl IntoView {
                 p[sid.get_value()][k] = v;
             })
         };
-        let see_opts: Vec<(&'static str, &'static str)> = [
-            ("category", "Same as its category"),
-            ("members", members),
-            ("staff", "Staff"),
-            ("roles", "Some roles"),
-        ]
-        .into_iter()
-        .filter(|(k, _)| *k != "category" || in_cat)
-        .collect();
-        let see = see_opts
-            .into_iter()
-            .map(|(k, label)| {
-                let on = move || get("see") == k;
-                view! { <button class="ghost" class:on=on aria-pressed=move || on().to_string() on:click=move |_| set("see", json!(k))>{label}</button> }
-            })
-            .collect_view();
+        // What the category gives: a new category's answer as it is picked above, else what the
+        // server says. That answer is not offered twice; "Some roles" stays (other roles).
+        let cat = StoredValue::new((s(&c["category_id"]), s(&c["category_gives"])));
+        let cat_see = move || {
+            let (id, gives) = cat.get_value();
+            picks.with(|p| p[&id]["see"].as_str().map(String::from)).unwrap_or(gives)
+        };
+        let label = move |k: &str| match k {
+            "members" => members,
+            "staff" => "Staff",
+            _ => "Some roles",
+        };
+        let see = move || {
+            let same = if in_cat { cat_see() } else { String::new() };
+            let mut opts: Vec<(&'static str, String)> = vec![];
+            if in_cat {
+                let t = match same.as_str() {
+                    "" => "Same as its category".to_string(),
+                    k => format!("Same as its category: {}", label(k)),
+                };
+                opts.push(("category", t));
+            }
+            for k in ["members", "staff", "roles"] {
+                if k == "roles" || k != same {
+                    opts.push((k, label(k).to_string()));
+                }
+            }
+            // An answer equal to the category's shows as "Same as its category".
+            let same = StoredValue::new(same);
+            opts.into_iter()
+                .map(|(k, text)| {
+                    let on = move || {
+                        let see = get("see");
+                        see == k || (k == "category" && same.with_value(|x| x != "roles" && see == x.as_str()))
+                    };
+                    view! { <button class="ghost" class:on=on aria-pressed=move || on().to_string() on:click=move |_| set("see", json!(k))>{text}</button> }
+                })
+                .collect_view()
+        };
         let roles: Vec<(String, String)> = state.with_untracked(|v| {
             v["roles"]
                 .as_array()
@@ -245,11 +268,12 @@ pub fn DiscordEdit(guild: String) -> impl IntoView {
                     view! { <crate::form::ListPick items=Signal::derive(move || roles.clone()) get=role
                         set=Callback::new(move |v: String| set("roles", if v.is_empty() { json!([]) } else { json!([v]) })) none="Select a role" label="role that can see it" /> }
                 })}
-                {move || (text_like && get("see") == "members").then(|| view! {
+                // Open to the members, also through its category: who can write.
+                {move || (text_like && (get("see") == "members" || (get("see") == "category" && cat_see() == "members"))).then(|| view! {
                     <div class="lbl">"Who can write"</div>
                     <div class="seg lv" role="group" aria-label="who can write">
                         <button class="ghost" class:on=move || get("write") != "staff" on:click=move |_| set("write", Value::Null)>{members}</button>
-                        <button class="ghost" class:on=move || get("write") == "staff" on:click=move |_| set("write", json!("staff"))>"Staff only"</button>
+                        <button class="ghost" class:on=move || get("write") == "staff" on:click=move |_| { set("see", json!("members")); set("write", json!("staff")) }>"Staff only"</button>
                     </div>
                 })}
             </div>
