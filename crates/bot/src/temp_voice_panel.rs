@@ -43,7 +43,7 @@ static RENAMED: LazyLock<Mutex<HashMap<u64, Vec<i64>>>> = LazyLock::new(Default:
 
 pub(crate) fn made_log(owner: u64, channel: u64, name: &str) -> Log {
     Log::new("Temporary Channel Made", ORANGE)
-        .entry("log.voice.temporary_channel_made")
+        .entry("log.temp_voice.temporary_channel_made")
         .user_fact("Owner", "channel_owner", owner)
         .fact("Channel", "channel", &brim_logging::embed::channel(channel))
         .fact("Name", "new_name", &brim_core::msgvars::escape(name))
@@ -51,13 +51,13 @@ pub(crate) fn made_log(owner: u64, channel: u64, name: &str) -> Log {
 
 pub(crate) fn removed_log(owner: u64) -> Log {
     Log::new("Temporary Channel Removed", ORANGE)
-        .entry("log.voice.temporary_channel_removed")
+        .entry("log.temp_voice.temporary_channel_removed")
         .user_fact("Owner", "channel_owner", owner)
 }
 
 pub(crate) fn stopped_log(why: &str) -> Log {
     Log::new("Temporary Channel Not Made", ORANGE)
-        .entry("log.voice.temporary_channel_not_made")
+        .entry("log.temp_voice.temporary_channel_not_made")
         .fact("Why", "why", why)
 }
 
@@ -581,7 +581,7 @@ async fn rename(
         gid,
         action_log(
             "Temporary Channel Renamed",
-            "log.voice.temporary_channel_renamed",
+            "log.temp_voice.temporary_channel_renamed",
             user.get(),
             ch.get(),
             &brim_core::msgvars::escape(&name),
@@ -715,7 +715,7 @@ async fn picked_members(
                     gid,
                     action_log(
                         "Temporary Channel Member Removed",
-                        "log.voice.temporary_channel_member_removed",
+                        "log.temp_voice.temporary_channel_member_removed",
                         by.get(),
                         ch.get(),
                         &picked
@@ -782,14 +782,14 @@ mod tests {
     #[test]
     fn the_logs_read_as_their_defaults() {
         use crate::d3_texts_tests::check;
-        check("voice", made_log(6, 7, "Chess night"), true);
-        check("voice", removed_log(6), true);
-        check("voice", stopped_log("the cap is reached"), true);
+        check("temp_voice", made_log(6, 7, "Chess night"), true);
+        check("temp_voice", removed_log(6), true);
+        check("temp_voice", stopped_log("the cap is reached"), true);
         check(
-            "voice",
+            "temp_voice",
             action_log(
                 "Temporary Channel Renamed",
-                "log.voice.temporary_channel_renamed",
+                "log.temp_voice.temporary_channel_renamed",
                 6,
                 7,
                 "Chess",
@@ -797,10 +797,10 @@ mod tests {
             true,
         );
         check(
-            "voice",
+            "temp_voice",
             action_log(
                 "Temporary Channel Member Removed",
-                "log.voice.temporary_channel_member_removed",
+                "log.temp_voice.temporary_channel_member_removed",
                 6,
                 7,
                 "<@8>",
