@@ -154,6 +154,7 @@ A module's setup is simple: one on/off switch, a few clear fields, and defaults 
 3. Look at your own result in a browser at desktop and phone width before you report it. A script that finds no star over text is not enough: look at the picture.
 4. A change that alters the page flow updates `tests/e2e/dashboard.js` in the same change.
 5. This file, `PITFALLS.md` and `MAP.md` change in the same commit as the page.
+6. Review checklist: a page that has a draft (text the member can lose) calls the leave guard, `guard::guard`.
 
 ## Brim poses (2026-11-21)
 

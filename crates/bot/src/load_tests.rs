@@ -461,7 +461,7 @@ async fn a_wrongly_marked_server_is_not_purged() {
          FROM generate_series(0, 4) i UNION ALL SELECT $1 + 5, now() - interval '1 day'",
     )
     .await;
-    crate::welcome::purge_removed(&t.app).await.unwrap();
+    crate::data_purge::purge_removed(&t.app).await.unwrap();
     let kept = sqlx::query_scalar::<_, i64>(
         "SELECT guild_id - $1 FROM guild_config WHERE guild_id BETWEEN $1 AND $1 + 9 ORDER BY 1",
     )

@@ -78,6 +78,14 @@ impl Field {
             Field::Banner => "banner",
         }
     }
+    fn name(self) -> &'static str {
+        match self {
+            Field::Nick => "nickname",
+            Field::Bio => "bio",
+            Field::Avatar => "avatar",
+            Field::Banner => "banner",
+        }
+    }
     fn image(self) -> bool {
         matches!(self, Field::Avatar | Field::Banner)
     }
@@ -443,7 +451,20 @@ async fn apply(
         "bot profile change"
     );
     match status {
-        "succeeded" => Ok(Json(json!({"status": status}))),
+        "succeeded" => {
+            // The config-changes log hears of it too, like every other change of this server.
+            if let Ok((_, config)) = crate::store::current(&st.db, guild).await {
+                let did = if op == "reset" { "reset" } else { "changed" };
+                let text = format!(
+                    "{} (<@{}>) {did} the bot's {} in this server",
+                    s.username,
+                    s.user_id,
+                    f.name()
+                );
+                api::log_change(st, guild, s.user_id, &config, None, text).await;
+            }
+            Ok(Json(json!({"status": status})))
+        }
         _ => Err(ApiError::BadRequest(error.unwrap_or_default())),
     }
 }

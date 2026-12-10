@@ -573,6 +573,7 @@ pub(crate) const KNOWN: &[&str] = &[
     "opencase",
     "caseon",
     "clearwarns",
+    "clearstrikes",
     "warns",
     "modcases",
 ];
@@ -703,8 +704,8 @@ pub async fn run(app: &App, msg: &MessageCreate, mut p: Parsed) -> Result<()> {
         }
         "unban" | "untimeout" | "unwarn" | "quarantine" | "unquarantine" | "purge" | "slowmode"
         | "cases" | "case" | "verify" | "sanitize" | "note" | "notes" | "editc" | "editreason"
-        | "proof" | "closecase" | "caseoff" | "opencase" | "caseon" | "clearwarns" | "warns"
-        | "modcases" => return modcmds::run_prefix(app, msg, p).await,
+        | "proof" | "closecase" | "caseoff" | "opencase" | "caseon" | "clearwarns"
+        | "clearstrikes" | "warns" | "modcases" => return modcmds::run_prefix(app, msg, p).await,
         "backups" => return backup_prefix(app, msg, gid, &p).await,
         _ => return Ok(()),
     };
@@ -1015,18 +1016,31 @@ pub(crate) async fn apply_warn_actions(
             return Ok(Some((no, false)));
         }
     }
+    // Like a typed ban or timeout: the appeal link in the DM, and the server's purge setting.
+    let appeal = appeals::note(
+        &app.cfg(g.get()).await?.appeals,
+        &misc.ban_appeal_message,
+        g,
+    )
+    .filter(|_| matches!(kind, "ban" | "timeout"));
     let notice = reply::Notice {
         kind,
         reason: Some(&why),
         duration_s: secs,
         moderator: (!misc.hide_staff_in_dms).then_some(app.me.cast()),
-        appeal: None,
+        appeal,
     };
     let dm = reply::wants_dm(false, misc).then(|| reply::tell(app, g, u, notice));
     let act = async {
         match secs {
             Some(s) => timeout(app, g, u, s, &why).await?,
-            None if kind == "ban" => drop(app.http.create_ban(g, u).reason(&why).await?),
+            None if kind == "ban" => drop(
+                app.http
+                    .create_ban(g, u)
+                    .delete_message_seconds(misc.purge_secs())
+                    .reason(&why)
+                    .await?,
+            ),
             None => drop(app.http.remove_guild_member(g, u).reason(&why).await?),
         }
         anyhow::Ok(())

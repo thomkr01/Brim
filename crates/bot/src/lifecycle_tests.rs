@@ -1900,7 +1900,7 @@ fn old_catch_hits_move_into_the_total() {
             .unwrap()
         };
         assert_eq!(shown().await, 10);
-        crate::welcome::prune_catch_hits(&t.app.pool).await.unwrap();
+        crate::data_purge::prune_catch_hits(&t.app.pool).await.unwrap();
         assert_eq!(shown().await, 10);
         let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM catch_hits WHERE guild_id = $1")
             .bind(g)
@@ -1909,7 +1909,7 @@ fn old_catch_hits_move_into_the_total() {
             .unwrap();
         assert_eq!(rows, 3);
         // A second run adds nothing.
-        crate::welcome::prune_catch_hits(&t.app.pool).await.unwrap();
+        crate::data_purge::prune_catch_hits(&t.app.pool).await.unwrap();
         assert_eq!(shown().await, 10);
         sqlx::query("DELETE FROM catch_hits WHERE guild_id = $1").bind(g).execute(&t.app.pool).await.unwrap();
         sqlx::query("DELETE FROM catch_total WHERE guild_id = $1").bind(g).execute(&t.app.pool).await.unwrap();

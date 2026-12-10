@@ -323,8 +323,6 @@ pub struct App {
     pub dehoisted: Mutex<HashMap<(u64, u64), String>>,
     /// Last public command per (guild, member), in ms.
     pub cmd_cooldown: Mutex<HashMap<(u64, u64), i64>>,
-    /// When (ms) a (guild, member, command) may run again, for a command's own cooldown (`cmdcfg`).
-    pub cmd_waits: Mutex<HashMap<(u64, u64, &'static str), i64>>,
     /// Anti-nuke heat per (guild, staff member) for panic mode's heat algorithm.
     pub nuke_heat: Mutex<HashMap<(u64, u64), HeatState>>,
     /// The open nuke case per guild and when it last grew; a long quiet gap starts a new case.
@@ -344,7 +342,7 @@ pub struct App {
     pub last_audit: Mutex<HashMap<u64, u64>>,
     /// The last 1000 audit entry ids seen per guild: live and catch-up handle each once.
     pub audit_recent: Mutex<HashMap<u64, std::collections::VecDeque<u64>>>,
-    /// Newest handled audit id per guild not yet written to `audit_seen` (`welcome::flush_audit`).
+    /// Newest handled audit id per guild not yet written to `audit_seen` (`audit_catchup::flush_audit`).
     pub audit_done: Mutex<HashMap<u64, u64>>,
     /// `last_audit` as it stood when `Ready` came in: where the catch-up starts.
     pub audit_floor: Mutex<HashMap<u64, u64>>,
@@ -472,7 +470,6 @@ impl App {
             punished_names: Default::default(),
             dehoisted: Default::default(),
             cmd_cooldown: Default::default(),
-            cmd_waits: Default::default(),
             crowd: Default::default(),
             nuke_heat: Default::default(),
             nukes: Default::default(),

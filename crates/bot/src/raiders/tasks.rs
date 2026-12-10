@@ -206,13 +206,12 @@ pub async fn on_saved(app: &App, gid: Id<GuildMarker>, version: Option<i32>) -> 
     if !turned_on(&on) {
         return Ok(());
     }
-    sqlx::query(
-        "INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at)
-         SELECT $1, 'raider_scan', '{}', now()
-         WHERE NOT EXISTS (SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'raider_scan')",
+    brim_core::jobs::enqueue_once(
+        &app.pool,
+        gid.get() as i64,
+        "raider_scan",
+        crate::automod::now_ms() / 1000,
     )
-    .bind(gid.get() as i64)
-    .execute(&app.pool)
     .await?;
     Ok(())
 }

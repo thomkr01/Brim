@@ -1255,7 +1255,7 @@ async fn act(
                         0 => cfg.misc.timeout_secs() as i64,
                         ms => ms / 1000,
                     };
-                    timeout(app, gid, uid, secs, "Automod").await
+                    timeout(app, gid, uid, secs, "Join Gate").await
                 }
                 Action::Kick => app
                     .http

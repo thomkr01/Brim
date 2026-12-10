@@ -89,6 +89,17 @@ docker compose ps
 
 `scripts/verify-release.sh` takes the newest release, not the newest commit of `main`. It checks before it installs: see "Updating" (section 5) for what it checks and what it needs. All services should show `running` (postgres `healthy`). Open `https://brim.example.com` and log in with Discord. The containers restart on their own after a crash or a reboot.
 
+### Optional settings in `.env`
+
+All of these can stay unset. `.env.example` has the full comments.
+
+- `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`: Cloudflare Turnstile keys for web verification. Without them, Web mode only asks the member to sign in.
+- `PHISHING_LIST_URL` and `NSFW_LIST_URL`: the domain lists of the link filters. Unset uses the built-in source. Set but empty turns that list off.
+- `TOR_LIST_URL`, `VPN_LIST_URL` and `HOSTING_LIST_URL`: the address lists the join checks read, as space-separated URLs. Without Docker only: `docker-compose.yml` does not pass them.
+- `GITHUB_TOKEN`: a GitHub token with no scopes. It raises the limit for followed GitHub repositories on the Webhooks page, and Brim then checks each repository every minute.
+- `METRICS_ADDR`: Prometheus metrics from the bot, without Docker only. Keep it on localhost or a private network.
+- `NSFW_THREADS`: CPU threads for the NSFW image scan, 1 to 8.
+
 ## 4. GitHub packages (images)
 
 GitHub Actions builds the images only for a **release**: a version tag such as `v1.2.0` on a commit of `main`. CI runs on every push, the tag push too; the **Images** workflow starts when that CI run passed and publishes four packages to GitHub's container registry (GHCR): `brim-bot`, `brim-dashboard`, `brim-updater` and `brim-mcp` (arm64, tags: the version, the short commit sha, and `latest`; the newest 15 package versions are kept, one per release build, so the 10 releases the Update page lists stay pullable). A push to `main` without a tag builds no images. `latest` is always the highest release: a re-run of an older release does not move it back. `docker compose pull` downloads them. Each image has a signed build record (attestation) on GitHub; check one with `gh attestation verify oci://ghcr.io/thomkr01/brim-bot:v1.2.0 -R thomkr01/Brim`.
@@ -149,7 +160,7 @@ Postgres runs with `shared_buffers=32MB` and `max_connections=40` (set in `docke
 
 Each service is only on the networks it needs (`docker-compose.yml`, `networks:`): Postgres is on an internal network with no way out, the dashboard and the MCP server meet the tunnel on a second one (which also lets them reach Discord for logins), and the bot and the updater reach the internet on a third. Each service also has a memory and a process limit (`mem_limit`, `pids_limit`), so one service with a fault cannot take the whole server down. The bot, the dashboard and the MCP server run as a plain user (uid 10001), not as root, and the MCP server's file system is read-only. Postgres and the tunnel are pinned by digest: a new version comes with a release, and `scripts/verify-release.sh` downloads it.
 
-The updater image is plain Alpine with `psql` and the libraries it loads copied out of the pinned `postgres:18-alpine` image (see the `pgclient` stage in the `Dockerfile`), plus the Docker CLI and compose plugin; no package is installed. It is about 400 MB smaller on disk than building on the whole Postgres image.
+The updater image is plain Alpine with `psql` and the libraries it loads copied out of the pinned `postgres:19-alpine` image (see the `pgclient` stage in the `Dockerfile`), plus the Docker CLI and compose plugin; no package is installed. It is about 400 MB smaller on disk than building on the whole Postgres image.
 
 ### From the dashboard
 

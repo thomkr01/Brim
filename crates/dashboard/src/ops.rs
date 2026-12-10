@@ -2458,14 +2458,12 @@ pub(crate) async fn count_code_fail(
 /// give-back: it pauses the Extra Owners, Trusted Admins and strong permits of the previous holder
 /// (the new one can keep them on Overview) and moves the Owner level role.
 async fn owner_check_now(tx: &mut sqlx::PgConnection, guild: i64) -> Result<(), ApiError> {
-    sqlx::query(
-        "insert into scheduled_jobs (guild_id, kind, payload, run_at)
-         select $1, 'owner_check', '{}', now()
-         where not exists (select 1 from scheduled_jobs where guild_id = $1 and kind = 'owner_check'
-           and (locked_until is null or locked_until < now()))",
+    brim_core::jobs::enqueue_once(
+        &mut *tx,
+        guild,
+        "owner_check",
+        chrono::Utc::now().timestamp(),
     )
-    .bind(guild)
-    .execute(&mut *tx)
     .await?;
     Ok(())
 }

@@ -1318,6 +1318,7 @@ async fn filter_action(
         FilterAction::Warn => {
             let lock = WARNS.of((gid.get(), uid.get()));
             let _turn = lock.lock().await;
+            let why = format!("automod filter: {factor}");
             let case_no = cases::create(
                 &app.pool,
                 NewCase {
@@ -1325,7 +1326,7 @@ async fn filter_action(
                     kind: "warn",
                     user_id: uid.get() as i64,
                     mod_id: app.me.get() as i64,
-                    reason: Some("automod filter"),
+                    reason: Some(&why),
                     points: cfg.misc.warn_base_points,
                     duration_s: None,
                     proof: None,
@@ -1639,15 +1640,9 @@ pub(crate) async fn on_rule_change(
     }
     if let Some(wait_ms) = rule_sync_gate(guild, now_ms(), false) {
         // One sync at the window's end, so the last change in it is not left standing.
-        let queued = sqlx::query(
-            "INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at)
-             SELECT $1, 'keyword_rule_sync', '{}', now() + make_interval(secs => $2)
-             WHERE NOT EXISTS (SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'keyword_rule_sync')",
-        )
-        .bind(guild as i64)
-        .bind(wait_ms as f64 / 1000.0)
-        .execute(&app.pool)
-        .await;
+        let at = now_ms() / 1000 + (wait_ms as i64 + 999) / 1000;
+        let queued =
+            brim_core::jobs::enqueue_once(&app.pool, guild as i64, "keyword_rule_sync", at).await;
         if let Err(e) = queued {
             tracing::warn!(?e, guild, "queueing the keyword rule sync failed");
         }

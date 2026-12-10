@@ -102,3 +102,6 @@ The ticket sent, reply, greeting and closing messages, the two usage lines, the 
 
 **The nuke owner DM went over 2000 characters.**
 The `AddRoles` undo text named every role in a long sentence, so a big revert made the DM fail. *Avoid:* keep each undo text short, and test the DM at the list cap.
+
+**A log kind moved and its saved texts stayed behind.**
+Giveaway and temporary voice logs went to the Server and Voice kinds, so they could not have their own channel. A saved copy of a log text is keyed `log.<kind>.<title>`; a new kind with the old keys would lose the server's edited copies. *Avoid:* when a log moves to a new kind, the migration renames the saved keys in `bot_messages` and `bot_messages_undo` (migration 4286), the titles move to the new group in `LOG_TYPES`, and the new kind goes into `LogKind`, `ignorable`, the schema kind list and the label tables together. A quiet kind (no Brim logs fallback) is listed in `LogConfig::target`.

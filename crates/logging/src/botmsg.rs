@@ -154,6 +154,8 @@ const TICKET_REPLIES: &[(&str, &str, &[&str], bool, &str)] = &[
     ("closing", "closing the ticket", &[], false, "Closing ticket..."),
     ("log_not_saved", "ticket log could not be saved", &["error"], true, "Could not save the ticket log, so the ticket stays open: {error}."),
     ("no_delete_perm", "no permission to delete the channel", &[], true, "Missing permissions to delete this channel."),
+    ("reopened_member", "your ticket is open again (DM)", &["channel"], false, "Your ticket is open again in {channel}. Its channel was lost and then put back, so it was not closed by staff."),
+    ("reopened_owner", "tickets are open again (DM to the owner)", &["count"], false, "{count} ticket(s) are open again, because their channels were put back after they were lost. The members were told."),
     ("close_unfinished", "closing did not finish", &[], true, "Closing this ticket did not finish, so it is still open. Please close it again."),
     ("not_ticket", "channel is not a ticket", &[], true, "This channel is not a ticket channel."),
     ("dm_server_missing", "server not found (DM)", &[], true, "The server was not found."),
@@ -647,11 +649,11 @@ pub const FACTS: &[&str] = &[
     "log.auto_mod.discord_automod_sync_failed",
     "log.auto_mod.warn_action",
     "log.auto_mod.automod_action_failed",
-    "log.voice.temporary_channel_made",
-    "log.voice.temporary_channel_removed",
-    "log.voice.temporary_channel_not_made",
-    "log.voice.temporary_channel_renamed",
-    "log.voice.temporary_channel_member_removed",
+    "log.temp_voice.temporary_channel_made",
+    "log.temp_voice.temporary_channel_removed",
+    "log.temp_voice.temporary_channel_not_made",
+    "log.temp_voice.temporary_channel_renamed",
+    "log.temp_voice.temporary_channel_member_removed",
     "log.auto_mod.discord_automod_rule_approved",
     "log.auto_mod.discord_automod_rule_not_approved",
     "log.auto_mod.rule_not_read",
@@ -1420,7 +1422,7 @@ const FACT_VARS: &[(&str, &str, &str)] = &[
     (
         "not_recreated",
         "Deleted channels or roles no backup holds (empty when none)",
-        "`1` deleted channels or roles did not come back: no backup holds them.",
+        "`1` deleted channels or roles did not come back: no backup holds them, or restoring them failed.",
     ),
     (
         "older_backup",
@@ -2042,9 +2044,9 @@ fn d3_entries(out: &mut Vec<Def>) {
         d3(
             out,
             D3 {
-                key: log(&format!("voice.{slug}")),
+                key: log(&format!("temp_voice.{slug}")),
                 name: title,
-                group: "Voice logs",
+                group: "Temporary voice logs",
                 title: title.into(),
                 color: ORANGE,
                 lines,
@@ -6321,6 +6323,8 @@ pub const LOGS: &[(&str, &str)] = &[
     ("mod_command", "Moderation logs"),
     ("appeal", "Appeal logs"),
     ("voice", "Voice logs"),
+    ("temp_voice", "Temporary voice logs"),
+    ("giveaway", "Giveaway logs"),
     ("poll", "Poll logs"),
     ("user", "User logs"),
     ("ticket", "Ticket logs"),
@@ -6390,12 +6394,6 @@ pub const LOG_TYPES: &[(&str, &[&str])] = &[
             "Scheduled Action Failed",
             "Scheduled Action Dropped",
             "Unlock Incomplete",
-            "Giveaway Started",
-            "Giveaway Ended",
-            "Giveaway Cancelled",
-            "Giveaway Rerolled",
-            "Giveaway Edited",
-            "Giveaway Message Problem",
             "App Command Permission Update",
             "Boost Level Changed",
         ],
@@ -6500,17 +6498,26 @@ pub const LOG_TYPES: &[(&str, &[&str])] = &[
         ],
     ),
     ("appeal", &["Appeal Not Accepted"]),
+    ("voice", &["Voice Join", "Voice Leave", "Voice Move"]),
     (
-        "voice",
+        "temp_voice",
         &[
-            "Voice Join",
-            "Voice Leave",
-            "Voice Move",
             "Temporary Channel Made",
             "Temporary Channel Removed",
             "Temporary Channel Not Made",
             "Temporary Channel Renamed",
             "Temporary Channel Member Removed",
+        ],
+    ),
+    (
+        "giveaway",
+        &[
+            "Giveaway Started",
+            "Giveaway Ended",
+            "Giveaway Cancelled",
+            "Giveaway Rerolled",
+            "Giveaway Edited",
+            "Giveaway Message Problem",
         ],
     ),
     ("poll", &["Poll Created", "Poll Ended"]),
@@ -6599,6 +6606,8 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
             "roleinfo",
             "serverinfo",
             "security",
+            "mydata",
+            "tag",
         ],
     ),
     (
@@ -6634,6 +6643,8 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
             "unwarn",
             "warns",
             "clearwarns",
+            "clearstrikes",
+            "revert",
             "quarantine",
             "unquarantine",
             "purge",
@@ -6829,11 +6840,12 @@ pub fn area(d: &Def) -> Option<(&'static str, &'static str)> {
         | "Confirm prompt"
         | "Buttons and menus" => ("Commands", g),
         "Message logs" => ("Logging", "Messages"),
-        "Member logs" | "User logs" | "Voice logs" => ("Logging", "Members and voice"),
-        "Role logs" | "Channel logs" | "Server logs" | "Invite logs" | "Webhook logs"
-        | "Emoji logs" | "Sticker logs" | "Event logs" | "Thread logs" | "Poll logs" => {
-            ("Logging", "Server")
+        "Member logs" | "User logs" | "Voice logs" | "Temporary voice logs" => {
+            ("Logging", "Members and voice")
         }
+        "Role logs" | "Channel logs" | "Server logs" | "Invite logs" | "Webhook logs"
+        | "Emoji logs" | "Sticker logs" | "Event logs" | "Thread logs" | "Poll logs"
+        | "Giveaway logs" => ("Logging", "Server"),
         "Moderation logs" | "Appeal logs" | "Report logs" => {
             ("Logging", "Moderation, appeals and reports")
         }

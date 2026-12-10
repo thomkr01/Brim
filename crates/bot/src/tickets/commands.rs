@@ -1066,6 +1066,27 @@ mod tests {
         t.cleanup().await;
     }
 
+    /// A ticket that ended only because its channel was deleted opens again in the channel a restore
+    /// made; a ticket staff closed stays closed.
+    #[tokio::test]
+    async fn a_restore_opens_tickets_that_lost_their_channel() {
+        let Some(t) = crate::test_support::T::new(321).await else {
+            return;
+        };
+        let gid = t.g(0);
+        t.exec("DELETE FROM tickets WHERE guild_id = $1").await;
+        t.exec("INSERT INTO tickets (guild_id, number, user_id, channel_id, status, closed_at) VALUES ($1, 1, $1 * 10 + 1, 701, 'closed', now())").await;
+        t.exec("INSERT INTO tickets (guild_id, number, user_id, channel_id, status, closed_at, closed_by) VALUES ($1, 2, $1 * 10 + 2, 702, 'closed', now(), 5)").await;
+        let map = std::collections::HashMap::from([(701, 801), (702, 802)]);
+        super::super::relink(&t.app, gid, &map).await;
+        let open = "SELECT count(*) FROM tickets WHERE guild_id = $1 AND number = 1 AND status = 'open' AND channel_id = 801 AND closed_at IS NULL";
+        assert_eq!(t.count(open).await, 1);
+        let kept = "SELECT count(*) FROM tickets WHERE guild_id = $1 AND number = 2 AND status = 'closed' AND channel_id = 702";
+        assert_eq!(t.count(kept).await, 1);
+        t.exec("DELETE FROM tickets WHERE guild_id = $1").await;
+        t.cleanup().await;
+    }
+
     #[test]
     fn ids_take_mentions_and_numbers_only() {
         assert_eq!(ids("<@1> <@!2> <@&3> 4"), Ok(vec![1, 2, 3, 4]));

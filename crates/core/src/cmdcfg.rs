@@ -39,9 +39,10 @@ pub enum Only {
     Permit,
     /// Trusted Admins, Extra Owners and the Owner.
     Ta,
-    /// Extra Owners and the Owner.
+    /// Extra Owners and the Owner. An Extra Owner counts as the Owner, so the older "owner" is
+    /// read as this.
+    #[serde(alias = "owner")]
     Eo,
-    Owner,
 }
 
 impl Only {
@@ -50,7 +51,6 @@ impl Only {
             Only::Permit => true,
             Only::Ta => level.immune(),
             Only::Eo => matches!(level, Level::Owner | Level::ExtraOwner),
-            Only::Owner => *level == Level::Owner,
         }
     }
 
@@ -60,7 +60,6 @@ impl Only {
             Only::Permit => "members with the permit",
             Only::Ta => "the server owner, Extra Owners and Trusted Admins",
             Only::Eo => "the server owner and Extra Owners",
-            Only::Owner => "the server owner",
         }
     }
 }
@@ -205,7 +204,10 @@ mod tests {
         assert_eq!(allowed(Only::Permit), [true; 5]);
         assert_eq!(allowed(Only::Ta), [false, false, true, true, true]);
         assert_eq!(allowed(Only::Eo), [false, false, false, true, true]);
-        assert_eq!(allowed(Only::Owner), [false, false, false, false, true]);
+        assert_eq!(
+            serde_json::from_value::<Only>(json!("owner")).unwrap(),
+            Only::Eo
+        );
     }
 
     #[test]

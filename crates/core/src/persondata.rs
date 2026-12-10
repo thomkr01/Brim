@@ -243,6 +243,11 @@ pub const NOT_ASKED: &[(&str, &str, &str)] = &[
         "the count towards panic mode, minutes long",
     ),
     (
+        "command_cooldowns",
+        "user_id",
+        "a command cooldown, an hour long at most",
+    ),
+    (
         "heat_panic",
         "raiders",
         "the accounts of a running raid, minutes long",

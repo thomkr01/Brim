@@ -362,7 +362,26 @@ async fn post_gathered(
         }
     };
     if let Some(rx) = rx {
-        match rx.await {
+        // A waiter that stops after its turn came but before it posts hands the turn on.
+        struct Waiting<'a>(
+            &'a LogPosts,
+            Id<ChannelMarker>,
+            Option<tokio::sync::oneshot::Receiver<Turn>>,
+        );
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                if let Some(mut rx) = self.2.take() {
+                    rx.close();
+                    if let Ok(Turn::Post) = rx.try_recv() {
+                        hand_on(self.0, self.1);
+                    }
+                }
+            }
+        }
+        let mut waiting = Waiting(&app.log_posts, channel, Some(rx));
+        let turn = waiting.2.as_mut().unwrap().await;
+        waiting.2 = None;
+        match turn {
             Ok(Turn::Done(r)) => return r.map_err(anyhow::Error::msg),
             Ok(Turn::Post) => {}
             // The posting task stopped before this log: it goes alone.
@@ -415,21 +434,25 @@ async fn post_gathered(
         Err(e) => Err(e),
     };
     // The next waiting log posts next; none waiting frees the channel.
-    let mut q = app.log_posts.lock().unwrap();
+    hand_on(&app.log_posts, channel);
+    free.2 = false;
+    own
+}
+
+/// The channel's turn goes to the first waiting log that still listens. With none, the channel is
+/// free again.
+fn hand_on(posts: &LogPosts, channel: Id<ChannelMarker>) {
+    let mut q = posts.lock().unwrap();
     if let Some(waiting) = q.get_mut(&channel) {
         while let Some((e, tx)) = waiting.pop_front() {
-            match tx.send(Turn::Post) {
-                Ok(()) => {
-                    free.2 = false;
-                    break;
-                }
-                // Its task stopped: the log is dropped with it, as before.
-                Err(_) => drop(e),
+            if tx.send(Turn::Post).is_ok() {
+                return;
             }
+            // Its task stopped: the log is dropped with it, as before.
+            drop(e);
         }
     }
-    drop(q);
-    own
+    q.remove(&channel);
 }
 
 async fn post_embeds(
@@ -777,7 +800,7 @@ async fn forget_log_channel(app: &App, gid: Id<GuildMarker>, c: &Channel) -> Res
     let name = c.name.as_deref().unwrap_or("unknown");
     let embed = Log::new("Log Channel Deleted", RED)
         .line("Channel", &format!("#{name} (`{}`)", c.id))
-        .text("Its logs now go to the main log channel. Pick a new channel on the dashboard.");
+        .text("Its logs now go to the main log channel. Mod command and voice logs have no main channel, so they stop until you pick a new channel on the dashboard.");
     send_log(app, gid.get(), LogKind::Server, embed).await
 }
 
@@ -887,7 +910,7 @@ pub async fn shutdown(app: &App) {
             tracing::warn!(?e, "log send failed during shutdown");
         }
     }
-    crate::welcome::flush_audit(app).await;
+    crate::audit_catchup::flush_audit(app).await;
 }
 
 /// Events of one server that run past their first await at once (K4). Without a cap a wave of
@@ -1421,13 +1444,13 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             verify::given::audit_changed(app, &e.0);
             // The catch-up after a reconnect may have handled this entry already.
             let g = e.0.guild_id.map(|g| g.get());
-            let inflight = g.and_then(|g| crate::welcome::saw_audit(app, g, e.0.id.get()));
+            let inflight = g.and_then(|g| crate::audit_catchup::saw_audit(app, g, e.0.id.get()));
             if g.is_some() && inflight.is_none() {
                 return Ok(());
             }
             let r = on_audit_entry(app, &e.0, false).await;
             if let Some(g) = g {
-                crate::welcome::handled_audit(app, g, &e.0).await;
+                crate::audit_catchup::handled_audit(app, g, &e.0).await;
             }
             drop(inflight);
             r?
@@ -1453,6 +1476,9 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             crate::activity::on_reaction(app, r).await?
         }
         Event::ReactionRemove(r) => {
+            if let Err(e) = crate::giveaways::on_reaction_remove(app, r).await {
+                tracing::warn!(?e, "taking a giveaway entry back failed");
+            }
             if let Err(e) = crate::reaction_roles::on_reaction_remove(app, r).await {
                 tracing::warn!(?e, "taking a reaction role back failed");
             }
@@ -1486,7 +1512,7 @@ async fn scan_preview(app: &App, m: &twilight_model::channel::Message) -> Result
 }
 
 /// Every handler of one audit log entry: live (`replayed` false) and the entries the catch-up
-/// read after Brim was away (B8). The caller holds the entry's claim (`welcome::saw_audit`), so
+/// read after Brim was away (B8). The caller holds the entry's claim (`audit_catchup::saw_audit`), so
 /// each runs once per entry. Anti-nuke first: the verification check can wait for the gateway
 /// delete. Only the first error is returned; the other handlers still run.
 pub(crate) async fn on_audit_entry(
@@ -1527,6 +1553,30 @@ pub(crate) async fn on_audit_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A waiter that stops after its turn came hands the turn on; the channel does not stay busy.
+    #[tokio::test]
+    async fn a_stopped_waiter_does_not_block_the_log_channel() {
+        let posts = LogPosts::default();
+        let ch = Id::new(5);
+        let embed = || Log::new("Test", 0).build();
+        let (tx1, rx1) = tokio::sync::oneshot::channel();
+        let (tx2, mut rx2) = tokio::sync::oneshot::channel();
+        posts.lock().unwrap().insert(
+            ch,
+            std::collections::VecDeque::from([(embed(), tx1), (embed(), tx2)]),
+        );
+        // The first waiter gets its turn, then stops before it posts.
+        hand_on(&posts, ch);
+        let mut rx1 = rx1;
+        rx1.close();
+        assert!(matches!(rx1.try_recv(), Ok(Turn::Post)));
+        hand_on(&posts, ch);
+        assert!(matches!(rx2.try_recv(), Ok(Turn::Post)));
+        // Nobody waits: the channel is free.
+        hand_on(&posts, ch);
+        assert!(posts.lock().unwrap().get(&ch).is_none());
+    }
 
     /// The ignore lists check every actor (author and deleter); a failed read and a security log are sent.
     #[tokio::test]

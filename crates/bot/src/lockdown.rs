@@ -208,7 +208,14 @@ pub async fn lock_marked(
     }
     apply(app, gid, plan).await?;
     announce(app, gid, state_log(false)).await;
-    if kind.covers().0 {
+    // The same "Lock voice too" switch as the plan: with it off, voice stays open, temporary voice too.
+    if kind.covers().0
+        && app
+            .cfg(gid.get())
+            .await
+            .map(|c| c.lockdown_prefs.voice)
+            .unwrap_or(true)
+    {
         // Temporary voice channels: everyone inside is disconnected, by a job that survives a restart.
         brim_core::jobs::enqueue_once(
             &app.pool,
@@ -772,15 +779,10 @@ fn join_lock_of(kind: &LockKind) -> Option<JoinLock> {
     kind.covers().2
 }
 
+/// Every lock and unlock goes to the mod command log.
 async fn announce(app: &App, gid: Id<GuildMarker>, log: Log) {
-    let on = app
-        .cfg(gid.get())
-        .await
-        .is_ok_and(|c| c.lockdown_prefs.updates);
-    if on {
-        if let Err(e) = send_log(app, gid.get(), LogKind::ModCommand, log).await {
-            tracing::warn!(?e, "lockdown update log failed");
-        }
+    if let Err(e) = send_log(app, gid.get(), LogKind::ModCommand, log).await {
+        tracing::warn!(?e, "lockdown update log failed");
     }
 }
 

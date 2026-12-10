@@ -97,15 +97,8 @@ async fn owner_state(
         due
     };
     if due {
-        sqlx::query(
-            "insert into scheduled_jobs (guild_id, kind, payload, run_at)
-             select $1, 'owner_check', '{}', now()
-             where not exists (select 1 from scheduled_jobs where guild_id = $1 and kind = 'owner_check'
-               and (locked_until is null or locked_until < now()))",
-        )
-        .bind(guild)
-        .execute(&st.db)
-        .await?;
+        brim_core::jobs::enqueue_once(&st.db, guild, "owner_check", chrono::Utc::now().timestamp())
+            .await?;
     }
     Ok(Some(false))
 }
@@ -475,7 +468,8 @@ async fn change_log_channels(
     let mut before = None;
     if let Some(v) = version {
         before = sqlx::query_scalar(
-            "select config->'logging'->>'config_changes' from guild_config where guild_id = $1 and version = $2",
+            "select coalesce(nullif(config->'logging'->>'config_changes', ''), config->'logging'->>'fallback')
+             from guild_config where guild_id = $1 and version = $2",
         )
         .bind(guild)
         .bind(v - 1)
@@ -487,9 +481,15 @@ async fn change_log_channels(
         })
         .flatten();
     }
-    let mut channels: Vec<String> = config["logging"]["config_changes"]
-        .as_str()
-        .map(String::from)
+    // No config-changes channel: the Brim logs channel hears of it.
+    let own = |c: &Value| {
+        c["logging"]["config_changes"]
+            .as_str()
+            .filter(|c| !c.is_empty())
+            .or_else(|| c["logging"]["fallback"].as_str())
+            .map(String::from)
+    };
+    let mut channels: Vec<String> = own(config)
         .into_iter()
         .chain(before)
         .filter(|c| !c.is_empty())
@@ -1091,12 +1091,24 @@ pub async fn history(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>
     let level = require(&st, &s, guild, Level::Viewer, false).await?;
     // Viewers do not see who on the staff changed what (the ids of Owners, Extra Owners and TAs).
     let hide = level <= Level::Viewer;
-    let rows: Vec<(i32, i64, chrono::DateTime<chrono::Utc>)> =
-        sqlx::query_as("select version, coalesce(changed_by, 0), created_at from guild_config where guild_id = $1 order by version desc limit 200")
-            .bind(guild).fetch_all(&st.db).await?;
+    // The change lines of each version (what was changed, as the config-changes log shows it).
+    let rows: Vec<(i32, i64, chrono::DateTime<chrono::Utc>, Option<String>)> = sqlx::query_as(
+        "select c.version, coalesce(c.changed_by, 0), c.created_at,
+                    (select string_agg(a.text, '; ' order by a.id) from dashboard_audit a
+                      where a.guild_id = c.guild_id and a.config_version = c.version)
+               from guild_config c where c.guild_id = $1 order by c.version desc limit 200",
+    )
+    .bind(guild)
+    .fetch_all(&st.db)
+    .await?;
     Ok(Json(json!(rows
         .iter()
-        .map(|(v, by, at)| json!({"version": v, "changed_by": if hide { "0".into() } else { by.to_string() }, "at": at}))
+        .map(|(v, by, at, lines)| json!({
+            "version": v,
+            "changed_by": if hide { "0".into() } else { by.to_string() },
+            "at": at,
+            "lines": if hide { None } else { lines.as_deref() },
+        }))
         .collect::<Vec<_>>())))
 }
 

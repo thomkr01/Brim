@@ -1811,9 +1811,10 @@ pub(crate) async fn create(
 }
 
 /// Log types, each with its own channel: (config path, channel name).
-const LOG_CHANNELS: [(&[&str], &str); 11] = [
+const LOG_CHANNELS: [(&[&str], &str); 12] = [
     (&["logging", "fallback"], "brim-logs"),
     (&["logging", "routes", "mod_command"], "mod-logs"),
+    (&["logging", "config_changes"], "config-logs"),
     (&["logging", "routes", "report"], "reports"),
     (&["appeals", "channel"], "appeals"),
     (&["logging", "routes", "auto_mod"], "automod-logs"),
@@ -1910,8 +1911,8 @@ pub(crate) async fn quarantine_channels(
     Some(failed)
 }
 
-/// Essential logs, always created: the main log channel and the mod log.
-const ESSENTIAL: [&str; 2] = ["brim-logs", "mod-logs"];
+/// Essential logs, always created: the main log channel, the mod log and the config changes log.
+const ESSENTIAL: [&str; 3] = ["brim-logs", "mod-logs", "config-logs"];
 
 /// The [`ESSENTIAL`] log channels plus the named ones.
 pub(crate) fn essentials_and(only: Option<Vec<String>>) -> impl Fn(&str) -> bool {

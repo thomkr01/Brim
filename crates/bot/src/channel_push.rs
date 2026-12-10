@@ -247,8 +247,8 @@ fn named(ids: &[u64]) -> String {
 pub(crate) async fn history(app: &App, guild: i64, by: i64, text: &str) {
     run::history(&app.pool, guild, by, text).await;
     let ch: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT config->'logging'->>'config_changes' FROM guild_config
-         WHERE guild_id = $1 ORDER BY version DESC LIMIT 1",
+        "SELECT coalesce(nullif(config->'logging'->>'config_changes', ''), config->'logging'->>'fallback')
+           FROM guild_config WHERE guild_id = $1 ORDER BY version DESC LIMIT 1",
     )
     .bind(guild)
     .fetch_optional(&app.pool)

@@ -457,7 +457,7 @@ fn the_nuke_report_reads_as_before() {
             old = old.line("Could not undo", &format!("\n- Unban {}", user(9)));
         }
         if missing > 0 {
-            old = old.line("Not recreated", &format!("`{missing}` deleted channels or roles did not come back: no backup holds them. Turn on Backups so anti-nuke can recreate them."));
+            old = old.line("Not recreated", &format!("`{missing}` deleted channels or roles did not come back: no backup holds them, or restoring them failed. Turn on Backups so anti-nuke can recreate them."));
         }
         if stripped > 0 {
             old = old.line("Older backup", &format!("`{stripped}` recreated roles or channels came from an older backup and got no dangerous permissions (role permissions or channel overwrite allows). Give them back by hand if they should have them."));

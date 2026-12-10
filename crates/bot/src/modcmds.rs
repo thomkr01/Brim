@@ -103,6 +103,10 @@ pub enum ModCmd {
     ClearWarns {
         user: u64,
     },
+    /// `clearstrikes`: forgets the member's Auto Mod strike steps.
+    ClearStrikes {
+        user: u64,
+    },
     Verify {
         user: u64,
     },
@@ -160,7 +164,7 @@ impl ModCmd {
         match self {
             Self::Unban { .. } | Self::Hackban { .. } => "ban",
             Self::Untimeout { .. } => "timeout",
-            Self::Unwarn { .. } | Self::ClearWarns { .. } => "warn",
+            Self::Unwarn { .. } | Self::ClearWarns { .. } | Self::ClearStrikes { .. } => "warn",
             Self::Quarantine { .. } | Self::Unquarantine { .. } => "quarantine",
             Self::Purge { .. } => "purge",
             Self::NoteList { .. } => "notes_view",
@@ -279,6 +283,7 @@ impl ModCmd {
             | Self::Hackban { user }
             | Self::Untimeout { user }
             | Self::ClearWarns { user }
+            | Self::ClearStrikes { user }
             | Self::Quarantine { user }
             | Self::Unquarantine { user }
             // Verify can end a quarantine, so it gets the same checks as unquarantine.
@@ -352,6 +357,7 @@ pub fn from_prefix(p: &Parsed, resolved: Option<u64>) -> Result<ModCmd, String> 
         "untimeout" | "unmute" => ModCmd::Untimeout { user: need_user()? },
         "unwarn" => ModCmd::Unwarn { case: case()? },
         "clearwarns" => ModCmd::ClearWarns { user: need_user()? },
+        "clearstrikes" => ModCmd::ClearStrikes { user: need_user()? },
         "closecase" | "caseoff" | "opencase" | "caseon" => ModCmd::CaseSet {
             case: case()?,
             active: matches!(p.command.as_str(), "opencase" | "caseon"),
@@ -1151,6 +1157,20 @@ pub async fn run(
                 .await;
                 return plain(format!("Cleared the warns of <@{user}>"));
             }
+            ModCmd::ClearStrikes { user } => {
+                brim_automod::store::clear_strikes(&app.pool, gid.get(), user).await?;
+                stat(
+                    app,
+                    g,
+                    actor_id.get(),
+                    "strikes_clear",
+                    Some(user as i64),
+                    None,
+                )
+                .await;
+                let text = format!("Cleared the Auto Mod strikes of <@{user}>");
+                return plain(text);
+            }
             ModCmd::Unban { user } => {
                 let act = async {
                     Ok(app
@@ -1241,7 +1261,7 @@ pub async fn run(
             }
             ModCmd::Quarantine { user } => {
                 // Through contain, so a bot also loses its managed role's permissions.
-                let act = antinuke::contain(app, gid, Id::new(user), None, antinuke::Kind::Real);
+                let act = antinuke::contain_by_staff(app, gid, Id::new(user), actor.has("kick"));
                 let (d, r) = reply::dm_and_act(
                     reply::dm_first("quarantine"),
                     notice("quarantine", user),

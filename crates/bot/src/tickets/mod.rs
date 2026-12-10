@@ -941,6 +941,61 @@ pub async fn on_channel_delete(
     Ok(())
 }
 
+/// A restore made ticket channels again (`map`: old id to new id). A ticket that ended only because
+/// its channel was deleted (no one closed it) opens again in the new channel, and its member and the
+/// server's owner are told. A ticket that staff closed stays closed (owner decision 2026-12-09).
+pub async fn relink(app: &App, gid: Id<GuildMarker>, map: &std::collections::HashMap<u64, u64>) {
+    let mut opened: Vec<(i64, u64)> = vec![];
+    for (old, new) in map {
+        let r: Result<Option<i64>, _> = sqlx::query_scalar(
+            "UPDATE tickets SET channel_id = $3, status = 'open', closed_at = NULL, last_activity_at = now()
+             WHERE guild_id = $1 AND channel_id = $2 AND status = 'closed' AND closed_by IS NULL
+             RETURNING user_id",
+        )
+        .bind(gid.get() as i64)
+        .bind(*old as i64)
+        .bind(*new as i64)
+        .fetch_optional(&app.pool)
+        .await;
+        match r {
+            Ok(Some(user)) => opened.push((user, *new)),
+            Ok(None) => {}
+            // The member opened another ticket meanwhile: this one stays closed.
+            Err(e) => tracing::warn!(?e, %gid, "reopening a ticket failed"),
+        }
+    }
+    if opened.is_empty() {
+        return;
+    }
+    // A mass delete must not turn into a wave of DMs: the members of the first 100 are told.
+    for (user, channel) in opened.iter().take(100) {
+        let (Some(user), ch) = (Id::new_checked(*user as u64), format!("<#{channel}>")) else {
+            continue;
+        };
+        crate::reply::dm_msg(
+            app,
+            Some(gid),
+            user,
+            "reply.ticket.reopened_member",
+            &[("channel", &ch)],
+            &[],
+        )
+        .await;
+    }
+    if let Ok(info) = app.guild_info(gid).await {
+        let count = opened.len().to_string();
+        crate::reply::dm_msg(
+            app,
+            Some(gid),
+            info.owner,
+            "reply.ticket.reopened_owner",
+            &[("count", &count)],
+            &[],
+        )
+        .await;
+    }
+}
+
 /// The `ticket_close_check` job, queued when a close starts (T-03): a ticket still closing then
 /// was cut off by a restart. With its channel gone it is closed; else it opens again and staff are told.
 pub async fn close_check(app: &App, gid: Id<GuildMarker>, payload: &Value) -> Result<()> {

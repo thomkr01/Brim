@@ -23,14 +23,8 @@ pub(crate) async fn live_owner(app: &App, gid: Id<GuildMarker>) -> Result<Option
 pub async fn owner_seen(app: &App, gid: Id<GuildMarker>, owner: Id<UserMarker>) -> Result<()> {
     if let Err(e) = on_owner(app, gid, owner).await {
         tracing::warn!(?e, %gid, "owner change not processed, retrying as a job");
-        sqlx::query(
-            "INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at)
-             SELECT $1, 'owner_check', '{}', now() + interval '30 seconds'
-             WHERE NOT EXISTS (SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'owner_check')",
-        )
-        .bind(gid.get() as i64)
-        .execute(&app.pool)
-        .await?;
+        let at = crate::automod::now_ms() / 1000 + 30;
+        brim_core::jobs::enqueue_once(&app.pool, gid.get() as i64, "owner_check", at).await?;
     }
     Ok(())
 }

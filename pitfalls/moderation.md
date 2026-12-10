@@ -122,3 +122,6 @@ The job kept only the roles of the press, so `flags()` read the join time as the
 
 **A case number was given twice.**
 `cases::create` took `MAX(case_no) + 1`. When the newest case was deleted, the next case took the same number, so links and logs pointed to two cases. *Avoid:* the per-server counter `case_counters` (migration 4220) only goes up. It starts at the highest number in use.
+
+**A warn-point ban was not a normal ban, and cooldowns were lost at a restart.**
+`commands::apply_warn_actions` banned with no purge days and no appeal link in the DM. Command cooldowns lived in a memory map (`App::cmd_waits`). A quarantine of a bot kicked it when the quarantine failed, with only the quarantine permit. A reason of any length went into `cases`, so a case list could pass Discord's limits. *Avoid:* an automatic punishment takes the same settings as a typed one (purge days, appeal note). A cooldown end is a row in `command_cooldowns` (migration 4285; `cmdcfg::wait` is one statement). The kick of a bot needs the kick permit (`antinuke::contain_by_staff`). `cases::create` cuts a reason to `CASE_TEXT_MAX`.

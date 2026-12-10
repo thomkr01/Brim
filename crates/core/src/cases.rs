@@ -43,6 +43,9 @@ pub struct NewCase<'a> {
 /// Inserts the case and its action_log row atomically; returns the per-guild case number.
 pub async fn create(pool: &PgPool, c: NewCase<'_>) -> Result<i32> {
     let target = (c.user_id != 0).then_some(c.user_id);
+    // Every case path ends here, so a long reason (an Auto Mod text, a pasted message) never
+    // makes a case list too long to show.
+    let reason: Option<String> = c.reason.map(|r| r.chars().take(CASE_TEXT_MAX).collect());
     let mut tx = pool.begin().await?;
     // The server's counter only goes up, so a deleted newest case never gives its number again.
     // Its row lock also serializes the numbering per server. MAX(case_no) covers cases an older
@@ -65,7 +68,7 @@ pub async fn create(pool: &PgPool, c: NewCase<'_>) -> Result<i32> {
     .bind(c.kind)
     .bind(c.user_id)
     .bind(c.mod_id)
-    .bind(c.reason)
+    .bind(&reason)
     .bind(c.points)
     .bind(c.duration_s)
     .bind(case_no)

@@ -11,10 +11,7 @@ use brim_core::{
     cmdcfg::{self, CmdCfg, CommandsCfg},
     permits::Level,
 };
-use std::{
-    collections::{BTreeSet, HashMap},
-    sync::LazyLock,
-};
+use std::{collections::BTreeSet, sync::LazyLock};
 use twilight_model::{
     application::{
         command::CommandType,
@@ -132,23 +129,32 @@ fn custom<'a>(all: &'a CommandsCfg, word: &str) -> Option<&'a str> {
         .map(|(name, _)| name.as_str())
 }
 
-/// When (ms) each (server, member, command) may run again. Past the cap only run-out entries
-/// go, so one busy server never resets another's cooldowns.
-fn wait(
-    until: &mut HashMap<(u64, u64, &'static str), i64>,
-    key: (u64, u64, &'static str),
-    secs: u32,
-    now: i64,
-) -> Option<i64> {
-    if until.len() > 10_000 {
-        until.retain(|_, t| *t > now);
-    }
-    match until.get(&key) {
-        Some(t) if *t > now => Some((*t - now + 999) / 1000),
-        // Still full of running cooldowns: this use goes uncounted, the map never grows on.
-        _ if until.len() > 10_000 => None,
-        _ => {
-            until.insert(key, now + i64::from(secs) * 1000);
+/// Seconds the member must still wait before this command may run again, or `None` when it runs
+/// now (and then starts the cooldown). The end is kept in the database, so a restart does not
+/// end it. A failed read lets the use through.
+async fn wait(pool: &sqlx::PgPool, key: (u64, u64, &str), secs: u32) -> Option<i64> {
+    let r: Result<(i64, Option<i64>), _> = sqlx::query_as(
+        "WITH put AS (
+            INSERT INTO command_cooldowns AS c (guild_id, user_id, name, until)
+            VALUES ($1, $2, $3, now() + $4 * interval '1 second')
+            ON CONFLICT (guild_id, user_id, name) DO UPDATE SET until = EXCLUDED.until
+            WHERE c.until <= now()
+            RETURNING 1)
+         SELECT (SELECT count(*) FROM put),
+                (SELECT CEIL(EXTRACT(EPOCH FROM until - now()))::bigint FROM command_cooldowns
+                  WHERE guild_id = $1 AND user_id = $2 AND name = $3)",
+    )
+    .bind(key.0 as i64)
+    .bind(key.1 as i64)
+    .bind(key.2)
+    .bind(secs as i32)
+    .fetch_one(pool)
+    .await;
+    match r {
+        Ok((0, left)) => left.filter(|l| *l > 0),
+        Ok(_) => None,
+        Err(e) => {
+            tracing::warn!(?e, "reading a command cooldown failed");
             None
         }
     }
@@ -165,6 +171,7 @@ const KEPT: &[&str] = &[
     "untimeout",
     "unwarn",
     "closecase",
+    "revert",
 ];
 
 /// Whether the Moderation module switch stops command `name`.
@@ -182,7 +189,7 @@ fn module_refusal(shown: &str) -> String {
 /// Why the server's settings stop this use, as the text for the member. `on` is the switch of the
 /// form used and `shown` the command as typed (`t!ban`, `/ban`).
 #[allow(clippy::too_many_arguments)]
-fn refusal(
+async fn refusal(
     app: &App,
     gid: Id<GuildMarker>,
     user: Id<UserMarker>,
@@ -200,14 +207,7 @@ fn refusal(
         return Some(format!("Only {who} can use `{shown}` on this server."));
     }
     if c.cooldown_secs > 0 && !level.immune() {
-        let key = (gid.get(), user.get(), name);
-        let now = crate::automod::now_ms();
-        let left = wait(
-            &mut app.cmd_waits.lock().unwrap(),
-            key,
-            c.cooldown_secs,
-            now,
-        );
+        let left = wait(&app.pool, (gid.get(), user.get(), name), c.cooldown_secs).await;
         if let Some(left) = left {
             return Some(format!(
                 "`{shown}` has a cooldown on this server. Try again in {left} s."
@@ -276,7 +276,7 @@ pub async fn prefix(
         .chain(sibling.iter().map(|s| (s.0, &s.1)))
     {
         let shown = format!("{}{name}", cfg.misc.prefix);
-        if let Some(no) = refusal(app, gid, m.author.id, name, c, c.prefix, &level, &shown) {
+        if let Some(no) = refusal(app, gid, m.author.id, name, c, c.prefix, &level, &shown).await {
             if !quiet {
                 crate::commands::say(app, m, &no).await?;
             }
@@ -350,7 +350,7 @@ pub async fn slash(app: &App, i: &Interaction, data: &CommandData) -> Result<Opt
             CommandType::ChatInput => format!("/{name}"),
             _ => data.name.clone(),
         };
-        let no = refusal(app, gid, user, name, &c, c.slash, &level, &shown);
+        let no = refusal(app, gid, user, name, &c, c.slash, &level, &shown).await;
         if no.is_some() {
             return Ok(no);
         }
@@ -386,7 +386,7 @@ pub async fn button_settings(
         return Ok(None);
     };
     let on = c.prefix || c.slash;
-    Ok(refusal(app, gid, user, name, &c, on, level, name))
+    Ok(refusal(app, gid, user, name, &c, on, level, name).await)
 }
 
 #[cfg(test)]
@@ -470,15 +470,31 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cooldown_counts_per_member_and_command() {
-        let mut m = HashMap::new();
-        assert_eq!(wait(&mut m, (1, 2, "ban"), 10, 0), None);
-        assert_eq!(wait(&mut m, (1, 2, "ban"), 10, 1), Some(10));
-        assert_eq!(wait(&mut m, (1, 2, "ban"), 10, 9_001), Some(1));
-        assert_eq!(wait(&mut m, (1, 2, "kick"), 10, 1), None);
-        assert_eq!(wait(&mut m, (1, 3, "ban"), 10, 1), None);
-        assert_eq!(wait(&mut m, (1, 2, "ban"), 10, 10_000), None);
+    /// A cooldown counts per server, member and command, and its end is in the database.
+    #[tokio::test]
+    async fn cooldown_counts_per_member_and_command() {
+        let Some(t) = T::new(320).await else {
+            return;
+        };
+        let g = t.g(0).get();
+        sqlx::query("DELETE FROM command_cooldowns WHERE guild_id = $1")
+            .bind(g as i64)
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+        let p = &t.app.pool;
+        assert_eq!(wait(p, (g, 2, "ban"), 10).await, None);
+        assert_eq!(wait(p, (g, 2, "ban"), 10).await, Some(10));
+        assert_eq!(wait(p, (g, 2, "kick"), 10).await, None);
+        assert_eq!(wait(p, (g, 3, "ban"), 10).await, None);
+        sqlx::query(
+            "UPDATE command_cooldowns SET until = now() - interval '1 second' WHERE guild_id = $1",
+        )
+        .bind(g as i64)
+        .execute(p)
+        .await
+        .unwrap();
+        assert_eq!(wait(p, (g, 2, "ban"), 10).await, None);
     }
 
     fn message(t: &T, id: u64, author: u64, content: &str) -> MessageCreate {

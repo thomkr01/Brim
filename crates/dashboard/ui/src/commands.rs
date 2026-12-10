@@ -165,11 +165,10 @@ const SEVERAL: [(&str, &str); 7] = [
     ("cooldown_secs", "Cooldown"),
 ];
 
-const ONLY: [(&str, &str); 4] = [
+const ONLY: [(&str, &str); 3] = [
     ("permit", "Everyone the permit allows"),
     ("ta", "Trusted Admins, Extra Owners and the Owner"),
     ("eo", "Extra Owners and the Owner"),
-    ("owner", "Only the Owner"),
 ];
 
 /// A typed number of seconds as the setting stores it; an emptied box is the default.
@@ -528,7 +527,7 @@ pub fn Commands() -> impl IntoView {
                 <div class="row">
                     <label>"Who may use it"</label>
                     <select aria-label="who may use it" disabled=safety prop:value=move || show(&get("only")) on:change=move |e| set("only", json!(event_target_value(&e)))>
-                        {ONLY.iter().map(|(k, t)| view! { <option value=*k selected=move || get("only") == *k>{*t}</option> }).collect_view()}
+                        {ONLY.iter().map(|(k, t)| view! { <option value=*k selected=move || get("only") == *k || (*k == "eo" && get("only") == "owner")>{*t}</option> }).collect_view()}
                     </select>
                     <span class="muted fullrow">"This only narrows it. Nobody gets a command their permit does not include."</span>
                 </div>

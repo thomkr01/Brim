@@ -251,9 +251,9 @@ fn is_unknown_channel(e: &anyhow::Error) -> bool {
         .is_some_and(|e| http_err::api_code(e) == Some(10003))
 }
 
-/// One line in the Voice log; a failed log never stops the work.
+/// One line in the Temporary voice log; a failed log never stops the work.
 pub(crate) async fn log(app: &App, gid: Id<GuildMarker>, l: Log) {
-    if let Err(e) = send_log(app, gid.get(), LogKind::Voice, l).await {
+    if let Err(e) = send_log(app, gid.get(), LogKind::TempVoice, l).await {
         tracing::warn!(?e, %gid, "temporary voice channel log failed");
     }
 }

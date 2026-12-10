@@ -204,7 +204,11 @@ async fn unlock(
     let mut job = payload.unwrap_or_else(|| json!({}));
     job["by"] = json!(s.user_id);
     jobs::enqueue(&st.db, guild, "unlock", job, now()).await?;
-    audit(&st, &s, guild, "unlocked the server".into()).await?;
+    let line = match which {
+        Some(_) => "asked Brim to lift a lock",
+        None => "asked Brim to lift every lock",
+    };
+    audit(&st, &s, guild, line.into()).await?;
     Ok(Json(json!({"ok": true})))
 }
 

@@ -4,6 +4,7 @@ mod answer_texts_tests;
 mod antinuke;
 mod app;
 mod appeals;
+mod audit_catchup;
 mod automod;
 mod backup;
 mod caps;
@@ -20,6 +21,7 @@ mod d4_texts_tests;
 mod d5_texts_tests;
 #[cfg(test)]
 mod d7_texts_tests;
+mod data_purge;
 mod datareq;
 mod deadroles;
 mod dehoist;
@@ -236,10 +238,10 @@ async fn main() -> Result<()> {
         }
     });
 
-    if let Err(e) = welcome::load_audit_seen(&app).await {
+    if let Err(e) = audit_catchup::load_audit_seen(&app).await {
         tracing::warn!(?e, "loading the last audit entries failed");
     }
-    tokio::spawn(welcome::flush_audit_loop(app.clone()));
+    tokio::spawn(audit_catchup::flush_audit_loop(app.clone()));
     if let Err(e) = antinuke::seed_windows(&app).await {
         tracing::warn!(
             ?e,
@@ -312,7 +314,7 @@ async fn main() -> Result<()> {
     tokio::spawn(events::flush_logs(app.clone()));
     tokio::spawn(backup::auto_backup(app.clone()));
     tokio::spawn(tickets::auto_close(app.clone()));
-    tokio::spawn(welcome::purge_left(app.clone()));
+    tokio::spawn(data_purge::purge_left(app.clone()));
     // CPU the image scan may use: one model run per worker at a time.
     let workers = std::env::var("NSFW_THREADS")
         .ok()

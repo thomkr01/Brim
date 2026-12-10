@@ -1,5 +1,5 @@
 //! Each server's own retention limits (`retention` section, security review, owner decision 2026-11-17).
-//! Run by the hourly sweep in `welcome::purge_left`. Open reports, appeals and tickets are never
+//! Run by the hourly sweep in `data_purge::purge_left`. Open reports, appeals and tickets are never
 //! deleted, and the newest case and ticket of a server stay so their numbers are never given again.
 use anyhow::Result;
 use brim_core::{

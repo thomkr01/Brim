@@ -3268,7 +3268,18 @@ pub(crate) async fn contain(
     reason: Option<&str>,
     kind: Kind,
 ) -> Result<Contained> {
-    contain_with(app, gid, actor, reason, kind, true).await
+    contain_with(app, gid, actor, reason, kind, (true, true)).await
+}
+
+/// [`contain`] for a staff member's quarantine command: a bot that cannot be contained is kicked
+/// only when `may_kick` (the staff member has the kick permit); else the quarantine fails.
+pub(crate) async fn contain_by_staff(
+    app: &App,
+    gid: Id<GuildMarker>,
+    user: Id<UserMarker>,
+    may_kick: bool,
+) -> Result<Contained> {
+    contain_with(app, gid, user, None, Kind::Real, (true, may_kick)).await
 }
 
 /// [`contain`]; `hide` false leaves [`hide_channels`] to the caller, so a nuke's revert does not
@@ -3279,7 +3290,7 @@ async fn contain_with(
     actor: Id<UserMarker>,
     reason: Option<&str>,
     kind: Kind,
-    hide: bool,
+    (hide, may_kick): (bool, bool),
 ) -> Result<Contained> {
     let member = app.http.guild_member(gid, actor).await?.model().await?;
     if !member.user.bot {
@@ -3307,6 +3318,10 @@ async fn contain_with(
         },
         || quarantine_as(app, gid, actor, reason, kind),
         || async move {
+            anyhow::ensure!(
+                may_kick,
+                "the bot could not be quarantined, and kicking it needs the kick permit"
+            );
             app.http
                 .remove_guild_member(gid, actor)
                 .reason(BOT_ROLE_REASON)
@@ -3950,7 +3965,9 @@ pub(crate) async fn revert_and_report(
                         applied: Applied::Failed("they are immune, so nobody was punished"),
                         bot_role: None,
                     }),
-                    Ok(false) => contain_with(app, gid, actor, None, Kind::Real, false).await,
+                    Ok(false) => {
+                        contain_with(app, gid, actor, None, Kind::Real, (false, true)).await
+                    }
                     Err(e) => {
                         tracing::warn!(?e, "reading a nuker's level failed, not containing");
                         unread = Some(e);
@@ -4359,7 +4376,7 @@ pub(crate) fn nuke_dm(
     }
     if sum.missing > 0 {
         never.push(format!(
-            "`{}` deleted channels or roles did not come back: no backup holds them",
+            "`{}` deleted channels or roles did not come back: no backup holds them, or restoring them failed",
             sum.missing
         ));
     }
@@ -4435,7 +4452,7 @@ pub(crate) fn report_log(
             "Not recreated",
             "not_recreated",
             &given(sum.missing > 0, format!(
-                "`{}` deleted channels or roles did not come back: no backup holds them. Turn on Backups so anti-nuke can recreate them.",
+                "`{}` deleted channels or roles did not come back: no backup holds them, or restoring them failed. Turn on Backups so anti-nuke can recreate them.",
                 sum.missing
             )),
         )

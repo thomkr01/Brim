@@ -32,6 +32,8 @@ const LOG_KINDS: &[&str] = &[
     "mod_command",
     "appeal",
     "voice",
+    "temp_voice",
+    "giveaway",
     "poll",
     "user",
 ];
@@ -500,6 +502,16 @@ pub fn schema() -> Vec<Value> {
             ),
             "Mod logs",
         ),
+        ti(
+            hp(
+                pg(
+                    fg("Channels", "config_changes", "channel"),
+                    "brim_essential",
+                ),
+                "Changes made on the dashboard and to the bot's profile. Empty uses the Brim logs channel.",
+            ),
+            "Config changes",
+        ),
         pg(
             fg("Ignored", "ignored_channels", "channels"),
             "brim_customize",
@@ -528,6 +540,8 @@ pub fn schema() -> Vec<Value> {
             "join_raid" => "Join raid triggers and results will be sent to this channel.",
             "panic" => "Panic mode triggers and results will be sent to this channel.",
             "voice" => "Voice joins, leaves and moves. Only logged once you pick a channel here.",
+            "temp_voice" => "Temporary voice channels made, renamed and removed. Only logged once you pick a channel here.",
+            "giveaway" => "Giveaways started, ended, rerolled and cancelled.",
             "user" => "Members' own avatar, username and display name changes. To show the old value, Brim stores every member's last seen name and avatar while these logs are on (it reads the member list once a day), and deletes it when the member leaves, or 90 days after these logs are turned off.",
             _ => "Logs of this type will go to this channel instead of the Brim logs channel.",
         };
@@ -671,11 +685,6 @@ pub fn schema() -> Vec<Value> {
         ti(
             dv(fg("Status", "monitor_webhooks", "bool"), true),
             "Monitor unwhitelisted webhooks",
-        ),
-        // Display only: the heat system is the one mode, the stored value is ignored.
-        ti(
-            dv(choice("Status", "mode", &["Heat System"]), "Heat System"),
-            "AutoMod mode",
         ),
         ti(
             dv(fg("Auto timeouts", "strike.enabled", "bool"), true),
@@ -1978,7 +1987,6 @@ pub fn schema() -> Vec<Value> {
                     dv(fg("Lock scope", "joins", "bool"), false),
                     "Lock server joins",
                 ),
-                ti(fg("Lock scope", "updates", "bool"), "Make lockdown updates"),
                 ti(
                     dv(fg("Lock scope", "pause_invites", "bool"), true),
                     "Pause invites and member DMs when kicking new members",
@@ -2261,7 +2269,6 @@ fn bool_help(sec: &str, path: &str, card: &str) -> Option<String> {
         ("lockdown", "channels") => "A server lock takes the chat permissions from your main roles in every channel.",
         ("lockdown", "roles") => "A server lock takes dangerous permissions, such as Ban Members and Manage Channels, from every role below Brim. Staff can still write.",
         ("lockdown", "joins") => "A server lock bans members who join while it is on.",
-        ("lockdown", "updates") => "Posts each lock and unlock in the mod command log.",
         ("lockdown", "pause_invites") => "While a lock kicks new members, Discord invites and member DMs are paused too.",
         ("lockdown", "voice") => "Main roles also cannot join, speak, use the soundboard or stream in voice channels.",
         ("catch", "enabled") => "Hacked accounts post in every channel. Anyone who writes in the golden channel is punished, except the Owner, Extra Owners, Trusted Admins, whitelisted members and bots.",

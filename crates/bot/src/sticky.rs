@@ -541,7 +541,7 @@ pub(crate) fn restorable(
     (give, skipped)
 }
 
-/// Hourly from `welcome::purge_left`: syncs each guild with sticky roles on once a day
+/// Hourly from `data_purge::purge_left`: syncs each guild with sticky roles on once a day
 /// (`member_reads`: a restart does not sync again, a failed sync goes on from its place), then
 /// deletes rows past retention and rows of guilds with the setting off.
 pub async fn sweep(app: &App) -> Result<()> {

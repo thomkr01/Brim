@@ -126,7 +126,6 @@ pub struct LockdownPrefs {
     pub channels: bool,
     pub roles: bool,
     pub joins: bool,
-    pub updates: bool,
     /// A kick lock also pauses Discord invites.
     pub pause_invites: bool,
     /// A channel lock also takes voice from main roles.
@@ -139,7 +138,6 @@ impl Default for LockdownPrefs {
             channels: true,
             roles: false,
             joins: false,
-            updates: false,
             pause_invites: true,
             voice: false,
         }
@@ -1325,7 +1323,6 @@ mod tests {
             channels: true,
             roles: true,
             joins: false,
-            updates: false,
             pause_invites: true,
             voice: false,
         };

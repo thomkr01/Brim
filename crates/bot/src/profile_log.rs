@@ -39,7 +39,7 @@ async fn routed(app: &App, guild: Id<GuildMarker>) -> Result<bool> {
         .any(|e| cfg.logging.target(LogKind::User, Some(*e)).is_some()))
 }
 
-/// Hourly from `welcome::purge_left`: reads the whole member list of each server that sends one of
+/// Hourly from `data_purge::purge_left`: reads the whole member list of each server that sends one of
 /// the two logs somewhere, once a day (`member_reads`: a restart does not read again, a failed read
 /// goes on from its place, and a server that turns the logs on is read within the hour). So a
 /// member's first change is logged too, and a leave missed while the bot was offline is caught.

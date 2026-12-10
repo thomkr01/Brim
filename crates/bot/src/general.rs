@@ -113,6 +113,22 @@ const CMDS: &[Cmd] = &[
         "Server info",
         "",
     ),
+    (
+        "mydata",
+        &[],
+        "",
+        "mydata",
+        "Ask what Brim stores about you (slash command)",
+        "",
+    ),
+    (
+        "tag",
+        &[],
+        "",
+        "tag",
+        "Post a saved message by its tag (slash command)",
+        "",
+    ),
     // Security facts: the dashboard's Overview bar, Dashboard Access (view or edit).
     (
         "security",
@@ -237,7 +253,7 @@ const CMDS: &[Cmd] = &[
     ),
     (
         "ban",
-        &["b"],
+        &["b", "softban"],
         "ban",
         "ban MEMBERS [TIME] [?r REASON] [?dm] [?s] [?p]",
         "Ban, softban with ?s",
@@ -314,6 +330,22 @@ const CMDS: &[Cmd] = &[
         "clearwarns MEMBER",
         "Remove all warns",
         "clearwarns @member",
+    ),
+    (
+        "revert",
+        &[],
+        "immune",
+        "revert MEMBER TIME",
+        "Undo a member's recent logged actions (slash command)",
+        "revert @member 2h",
+    ),
+    (
+        "clearstrikes",
+        &[],
+        "warn",
+        "clearstrikes MEMBER",
+        "Forget a member's Auto Mod strikes",
+        "clearstrikes @member",
     ),
     (
         "quarantine",
@@ -1629,6 +1661,30 @@ mod tests {
             assert_eq!(slash_words(n, &[]), Some(vec![n.to_string()]));
             assert!(definitions().iter().any(|d| d.name == n), "{n}");
         }
+    }
+
+    /// The command lists agree: every prefix command the bot answers and every slash command it
+    /// registers is in the catalog, so it shows in help and on the Commands page, and a server can
+    /// turn it off. Only a hidden command and the user menus are left out.
+    #[test]
+    fn the_command_lists_agree() {
+        let listed = |w: &str| lookup(w).is_some();
+        let mut missing: Vec<String> = crate::commands::KNOWN
+            .iter()
+            .filter(|n| !listed(n) && !["verifysetup"].contains(n))
+            .map(|n| format!("prefix {n}"))
+            .collect();
+        missing.extend(
+            definitions()
+                .iter()
+                .chain(crate::slash::definitions().iter())
+                // `/panic` starts and ends what `anpanic` shows.
+                .filter(|d| {
+                    d.kind == CommandType::ChatInput && !listed(&d.name) && d.name != "panic"
+                })
+                .map(|d| format!("slash {}", d.name)),
+        );
+        assert!(missing.is_empty(), "not in the catalog: {missing:?}");
     }
 
     /// Bot messages has one entry per command; the logging crate keeps its own copy of the list.

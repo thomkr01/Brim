@@ -36,6 +36,10 @@ pub enum LogKind {
     Appeal,
     /// Voice joins, leaves and moves; only sent once a channel is picked for them.
     Voice,
+    /// Temporary voice channels made, renamed and removed; only sent once a channel is picked.
+    TempVoice,
+    /// Giveaways started, ended, rerolled and cancelled.
+    Giveaway,
     /// Polls made and ended.
     Poll,
     /// A member's own avatar and name changes (the only logs that need stored member data).
@@ -283,7 +287,7 @@ impl LogKind {
         use LogKind::*;
         match self {
             Message | Member | Voice | Thread | Channel | Role | Invite | Emoji | Sticker
-            | Webhook | ScheduledEvent | Server | Poll | User => true,
+            | Webhook | ScheduledEvent | Server | Poll | User | TempVoice | Giveaway => true,
             Report | AutoMod | AutoModRule | AntiNuke | Verification | JoinGate | JoinRaid
             | Panic | ModCommand | Appeal => false,
         }
@@ -310,9 +314,20 @@ impl LogConfig {
                     .map(|c| c.channel)
                     .or_else(|| self.events.get(&e).copied())
             })
-            .or_else(|| self.routes.get(&kind).copied().filter(|_| !quiet));
+            .or_else(|| self.routes.get(&kind).copied().filter(|_| !quiet))
+            // Before these kinds had their own route, their logs followed Voice and Server.
+            .or_else(|| match kind {
+                LogKind::TempVoice => self.routes.get(&LogKind::Voice).copied(),
+                LogKind::Giveaway => self.routes.get(&LogKind::Server).copied(),
+                _ => None,
+            });
         // Mod logs never go to the general log channel; voice logs are too noisy for it.
-        if quiet || matches!(kind, LogKind::ModCommand | LogKind::Voice) {
+        if quiet
+            || matches!(
+                kind,
+                LogKind::ModCommand | LogKind::Voice | LogKind::TempVoice
+            )
+        {
             routed
         } else {
             routed.or(self.fallback)

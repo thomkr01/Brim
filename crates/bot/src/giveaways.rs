@@ -29,7 +29,7 @@ use twilight_model::{
         thread::AutoArchiveDuration,
         ChannelType,
     },
-    gateway::payload::incoming::ReactionAdd,
+    gateway::payload::incoming::{ReactionAdd, ReactionRemove},
     http::interaction::{InteractionResponse, InteractionResponseData, InteractionResponseType},
     id::{
         marker::{ChannelMarker, GuildMarker, RoleMarker, UserMarker},
@@ -642,7 +642,7 @@ async fn problem_log(app: &App, g: &Giveaway, why: &str) {
         .line("Giveaway", &format!("`#{}` {}", g.id, reply::md(&g.prize)))
         .line("Channel", &format!("<#{}>", g.channel_id))
         .text(why);
-    if let Err(e) = send_log(app, g.guild_id as u64, LogKind::Server, log).await {
+    if let Err(e) = send_log(app, g.guild_id as u64, LogKind::Giveaway, log).await {
         tracing::warn!(?e, "the giveaway problem log failed");
     }
 }
@@ -683,7 +683,7 @@ pub(crate) async fn repost_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Re
             .line("Giveaway", &format!("`#{}` {}", g.id, reply::md(&g.prize)))
             .line("Channel", &format!("<#{}>", g.channel_id))
             .text("The giveaway message was deleted. Brim posted it again; the entries stay.");
-        if let Err(e) = send_log(app, gid.get(), LogKind::Server, log).await {
+        if let Err(e) = send_log(app, gid.get(), LogKind::Giveaway, log).await {
             tracing::warn!(?e, "the giveaway re-post log failed");
         }
     }
@@ -1310,24 +1310,27 @@ pub(crate) async fn sync_reactions(app: &App) -> Result<()> {
     Ok(())
 }
 
+/// The giveaway whose message is `message`, when it may be a running reaction giveaway.
+async fn reaction_giveaway(app: &App, gid: Id<GuildMarker>, message: u64) -> Result<Option<i64>> {
+    let known = REACTS.read().unwrap().get(&message).map(|e| e.0);
+    Ok(match known {
+        Some(id) => Some(id),
+        None if REACTS_READY.load(std::sync::atomic::Ordering::Acquire) => None,
+        None => store::by_message(&app.pool, gid.get() as i64, message as i64)
+            .await?
+            .map(|g| g.id),
+    })
+}
+
 /// A reaction on a running reaction giveaway with its emoji enters the member: one insert, no
 /// message edit (the entry count follows at the refresh) and no answer. A member the rules keep
 /// out gets one DM with the reason; nobody is told during an attack or when moderation caught them.
-/// Taking the reaction away does not leave: an entry is an entry.
 pub async fn on_reaction(app: &App, r: &ReactionAdd) -> Result<()> {
     let (Some(gid), Some(member)) = (r.guild_id, r.member.as_ref()) else {
         return Ok(());
     };
-    let known = REACTS.read().unwrap().get(&r.message_id.get()).map(|e| e.0);
-    let id = match known {
-        Some(id) => id,
-        None if REACTS_READY.load(std::sync::atomic::Ordering::Acquire) => return Ok(()),
-        None => {
-            match store::by_message(&app.pool, gid.get() as i64, r.message_id.get() as i64).await? {
-                Some(g) => g.id,
-                None => return Ok(()),
-            }
-        }
+    let Some(id) = reaction_giveaway(app, gid, r.message_id.get()).await? else {
+        return Ok(());
     };
     if member.user.bot {
         return Ok(());
@@ -1353,6 +1356,24 @@ pub async fn on_reaction(app: &App, r: &ReactionAdd) -> Result<()> {
     }
     let payload = json!({ "id": g.id, "user": r.user_id.get() as i64, "denied": why.text() });
     jobs::enqueue(&app.pool, g.guild_id, store::DM_JOB, payload, now_secs()).await?;
+    Ok(())
+}
+
+/// Taking the reaction away takes the member out of a running reaction giveaway (owner decision
+/// 2026-12-09). The entry count follows at the refresh.
+pub async fn on_reaction_remove(app: &App, r: &ReactionRemove) -> Result<()> {
+    let Some(gid) = r.guild_id else {
+        return Ok(());
+    };
+    let Some(id) = reaction_giveaway(app, gid, r.message_id.get()).await? else {
+        return Ok(());
+    };
+    let Some(g) = store::get(&app.pool, gid.get() as i64, id).await? else {
+        return Ok(());
+    };
+    if g.extras.reaction && same_emoji(&r.emoji, &reaction_emoji(&g.button_emoji)) {
+        store::remove_entry(&app.pool, g.guild_id, g.id, r.user_id.get() as i64).await?;
+    }
     Ok(())
 }
 
@@ -1508,7 +1529,7 @@ async fn claim(app: &App, i: &Interaction, id: i64) -> Result<String> {
             let log = Log::new("Giveaway Prize Claimed", ORANGE)
                 .line("Giveaway", &format!("`#{id}` {}", reply::md(&prize)))
                 .line("Winner", &format!("<@{}> `{}`", user.id, user.id));
-            if let Err(e) = send_log(app, gid.get(), LogKind::Server, log).await {
+            if let Err(e) = send_log(app, gid.get(), LogKind::Giveaway, log).await {
                 tracing::warn!(?e, "the giveaway claim log failed");
             }
             line(app, gid, "giveaway.claimed", &[("prize", &prize)]).await
@@ -1553,7 +1574,7 @@ pub(crate) async fn claim_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Res
             .line("Giveaway", &format!("`#{id}` {}", reply::md(&g.prize)))
             .line("Last winner", &format!("<@{user}> `{user}`"))
             .text(why);
-        if let Err(e) = send_log(app, gid.get(), LogKind::Server, log).await {
+        if let Err(e) = send_log(app, gid.get(), LogKind::Giveaway, log).await {
             tracing::warn!(?e, "the giveaway claim log failed");
         }
         Ok(())
@@ -1809,7 +1830,7 @@ pub(crate) async fn end_job(app: &App, gid: Id<GuildMarker>, job: i64, p: &Value
         n if n.is_empty() => log,
         n => log.text(&n),
     };
-    if let Err(e) = send_log(app, gid.get(), LogKind::Server, log).await {
+    if let Err(e) = send_log(app, gid.get(), LogKind::Giveaway, log).await {
         tracing::warn!(?e, "the giveaway end log failed");
     }
     Ok(())
@@ -2433,7 +2454,7 @@ pub(crate) async fn redraw(
     if let Some(r) = reason.filter(|r| !r.is_empty()) {
         log = log.line("Reason", &reply::md(r));
     }
-    if let Err(e) = send_log(app, g.guild_id as u64, LogKind::Server, log).await {
+    if let Err(e) = send_log(app, g.guild_id as u64, LogKind::Giveaway, log).await {
         tracing::warn!(?e, "the giveaway reroll log failed");
     }
     Ok(Redrawn::Done(new))
@@ -2457,7 +2478,7 @@ pub(crate) async fn cancel(
         let log = Log::new("Giveaway Cancelled", ORANGE)
             .line("Giveaway", &format!("`#{}` {}", g.id, reply::md(&g.prize)))
             .line("By", &format!("<@{by}>"));
-        if let Err(e) = send_log(app, gid.get(), LogKind::Server, log).await {
+        if let Err(e) = send_log(app, gid.get(), LogKind::Giveaway, log).await {
             tracing::warn!(?e, "the giveaway cancel log failed");
         }
     }
@@ -2514,7 +2535,7 @@ pub(crate) async fn started_log(app: &App, g: &Giveaway) {
     if let Some(s) = g.sponsor_id {
         log = log.line("Sponsor", &format!("<@{s}>"));
     }
-    if let Err(e) = send_log(app, g.guild_id as u64, LogKind::Server, log).await {
+    if let Err(e) = send_log(app, g.guild_id as u64, LogKind::Giveaway, log).await {
         tracing::warn!(?e, "the giveaway start log failed");
     }
 }
@@ -2525,7 +2546,7 @@ pub(crate) async fn edited_log(app: &App, g: &Giveaway, by: Id<UserMarker>, what
         .line("Giveaway", &format!("`#{}` {}", g.id, reply::md(&g.prize)))
         .line("By", &format!("<@{by}>"))
         .text(what);
-    if let Err(e) = send_log(app, g.guild_id as u64, LogKind::Server, log).await {
+    if let Err(e) = send_log(app, g.guild_id as u64, LogKind::Giveaway, log).await {
         tracing::warn!(?e, "the giveaway edit log failed");
     }
 }
