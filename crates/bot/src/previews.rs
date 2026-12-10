@@ -344,10 +344,10 @@ fn added_buttons() -> Value {
         "form.choose": crate::forms::choose_rows(1, 1, brim_core::forms::Ways { popup: true, dm: true, web: false }),
         "form.dm_started": [crate::forms_dm::dms_row(Id::new(1))],
         "form.dm_summary": crate::forms_dm::summary_rows(1),
+        // The sample question is typed, like the sample question text: Skip and Cancel.
         "form.dm_question": crate::forms_dm::question_rows(1, 0, &brim_core::forms::Question {
-            kind: brim_core::forms::QKind::Choice,
+            kind: brim_core::forms::QKind::Paragraph,
             required: false,
-            options: ["Yes", "No"].map(|l| brim_core::forms::Opt { label: l.into(), ..Default::default() }).into(),
             ..Default::default()
         }),
         // The post of a button menu: Brim adds its button (`reaction_roles.rs`).

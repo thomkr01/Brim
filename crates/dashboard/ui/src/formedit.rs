@@ -637,7 +637,7 @@ fn Questions(
                             <input id="fm-outcasts" type="checkbox" class="sw" role="switch" prop:checked=move || d.with(|v| v["body"]["outcasts"] == true)
                                 on:change=move |e| { let on = event_target_checked(&e); d.update(|v| v["body"]["outcasts"] = json!(on)) } /></div></div>
                         {web_link().map(|l| { let l2 = l.clone(); view! {
-                            <div class="row"><code class="grow">{l}</code><button class="ghost" on:click=move |_| { let t = l2.clone(); spawn_local(async move { copied.set(Some(copy_text(&t).await)) }) }>{move || copy_label(copied.get())}</button></div> }})}
+                            <div class="row"><code class="fullrow">{l}</code><button class="ghost" on:click=move |_| { let t = l2.clone(); spawn_local(async move { copied.set(Some(copy_text(&t).await)) }) }>{move || copy_label(copied.get())}</button></div> }})}
                     })}
                     {move || (ways_on() > 1).then(|| view! {
                         <div class="row"><label for="fm-opens">"Button opens"</label>

@@ -72,7 +72,7 @@ pub fn FormPage(guild: String, form: String) -> impl IntoView {
     let waits = move || info.with(|i| i["waits"] == true);
     let withdraw_card = move || {
         waits().then(|| view! { <div class="card row">
-            <span class="chip info">"Waiting for staff"</span>
+            <span class="chip">"Waiting for staff"</span>
             <span class="sp"></span><button class="ghost" on:click=withdraw>"Withdraw"</button>
         </div> })
     };
