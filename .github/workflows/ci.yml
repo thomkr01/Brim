@@ -4,6 +4,10 @@ on:
   # Every push: commits go straight to main and are checked there. A tag
   # push runs CI too: that run decides if a release gets images (images.yml).
   push:
+  # A pull request from a fork gets the same fast checks. This is plain `pull_request`: the jobs
+  # have no secrets and a read-only token there. images.yml and image-cache.yml publish only a push
+  # of the owner, so a pull request never builds an image.
+  pull_request:
   # Runs every job, e2e too, on request: Actions > CI > Run workflow.
   workflow_dispatch:
 
