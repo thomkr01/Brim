@@ -200,9 +200,10 @@ async fn press(
     .await?
     .rows_affected();
     let by = s.user_id;
+    let jobs = undo_jobs(&mut tx, by).await?;
     let mut what = format!(
-        "{} Secure my account was pressed on the dashboard by <@{by}> ({by}), with the Rescue Key of server {guild}. It logged out {sessions} dashboard sessions, cancelled {updates} queued updates, revoked {tokens} MCP tokens, logged out every AI (OAuth) login and closed {writes} changes waiting for a code.",
-        brim_logging::emoji::SHIELD
+        "{} Secure my account was pressed on the dashboard by <@{by}> ({by}), with the Rescue Key of server {guild}. It logged out {sessions} dashboard sessions, cancelled {updates} queued updates, revoked {tokens} MCP tokens, logged out every AI (OAuth) login and closed {writes} changes waiting for a code. Of the Discord work your account queued in the last {JOB_HOURS} hours, it cancelled {} jobs that had not started and stopped {} that had (a job that runs at this moment ends on its own, and is not tried again).",
+        brim_logging::emoji::SHIELD, jobs.cancelled, jobs.stopped
     );
     if running {
         what.push_str(
@@ -222,12 +223,115 @@ async fn press(
         "secure my account pressed"
     );
     Ok((
-        jar.remove(crate::auth::cookie("sid", String::new(), st.secure)),
+        crate::auth::drop_sid(jar, st.secure),
         Json(
             json!({"sessions": sessions, "updates": updates, "tokens": tokens, "writes": writes,
-            "update_running": running, "guild": guild.to_string()}),
+            "update_running": running, "guild": guild.to_string(), "jobs_cancelled": jobs.cancelled,
+            "jobs_stopped": jobs.stopped}),
         ),
     ))
+}
+
+/// How far back the press undoes the account's Discord work: the dashboard's idle logout, so all the
+/// time a stolen login could have been used.
+const JOB_HOURS: i32 = 24;
+
+/// Kinds of the account's Discord work the press cancels while they wait. Each carries `by`, set by
+/// the dashboard from the session (never from the request). Not here: work that turns protection on
+/// (lock, panic start, raid jobs, backups) and log and alert jobs, which are the trace. A dashboard
+/// "end panic now" moves the bot's own `panic_end` to now (`ended_by`, no `by`), so it has run already.
+const UNDO: [&str; 7] = [
+    "revert_rows",
+    "backup_load",
+    "rr_strip",
+    "staff_role_off",
+    brim_core::giveaways::ACTION_JOB,
+    "appeal_accept",
+    "unlock",
+];
+
+struct Undone {
+    /// Jobs that had not started, and the account's waiting push.
+    cancelled: i64,
+    /// Started work: the account's running push and give-to-everyone run (their own Stop), and
+    /// claimed jobs (running, or waiting for their next try), which are never tried again.
+    stopped: i64,
+}
+
+/// Undoes the Discord work `user` queued in the last [`JOB_HOURS`], and only theirs: jobs of
+/// [`UNDO`] kinds with their `by`, the Channel Setup push they pressed (a waiting one is cancelled;
+/// a running one gets the page's Stop: what was sent stays, the rest stays as changes, and the
+/// next waiting push goes with it as on the page), and the "Give a role to everyone" run they
+/// started (its own Stop).
+async fn undo_jobs(tx: &mut sqlx::PgConnection, user: i64) -> Result<Undone, ApiError> {
+    let me = user.to_string();
+    // A claimed row may run now or wait for its next try (a retry holds the lease too): it is
+    // marked, so no claim takes it again (`jobs::claim_in`).
+    let (mut cancelled, mut stopped): (i64, i64) = sqlx::query_as(
+        "with mine as (
+           select id, coalesce(locked_until >= now(), false) as claimed from scheduled_jobs
+           where kind = any($2) and payload->>'by' = $1 and not undone
+             and queued_at > now() - make_interval(hours => $3)
+           for update),
+         gone as (delete from scheduled_jobs where id in (select id from mine where not claimed) returning 1),
+         marked as (update scheduled_jobs set undone = true where id in (select id from mine where claimed) returning 1)
+         select (select count(*) from gone), (select count(*) from marked)",
+    )
+    .bind(&me)
+    .bind(&UNDO[..])
+    .bind(JOB_HOURS)
+    .fetch_one(&mut *tx)
+    .await?;
+    let guilds: Vec<i64> = sqlx::query_scalar(
+        "select distinct guild_id from scheduled_jobs where kind = $1 and payload->>'by' = $2
+           and queued_at > now() - make_interval(hours => $3)",
+    )
+    .bind(brim_core::push::run::KIND)
+    .bind(&me)
+    .bind(JOB_HOURS)
+    .fetch_all(&mut *tx)
+    .await?;
+    for guild in guilds {
+        let q = crate::push_queue::locked(&mut *tx, guild).await?;
+        // The running push is the job the draft names; a lease alone also marks a push that waits.
+        let job = q.state["job"]
+            .as_i64()
+            .or_else(|| q.state["job"].as_str()?.parse().ok());
+        let runs_mine = q.sending.is_some()
+            && sqlx::query_scalar::<_, bool>(
+                "select exists(select 1 from scheduled_jobs where id = $1 and payload->>'by' = $2)",
+            )
+            .bind(job.unwrap_or(0))
+            .bind(&me)
+            .fetch_one(&mut *tx)
+            .await?;
+        if runs_mine {
+            if crate::push_queue::stop(&mut *tx, guild, "Secure my account").await? {
+                stopped += 1;
+            }
+        } else if q
+            .waiting
+            .as_ref()
+            .is_some_and(|(_, p)| p["by"].as_str() == Some(&me))
+            && crate::push_queue::cancel(&mut *tx, guild).await?
+        {
+            cancelled += 1;
+        }
+    }
+    let gives: Vec<i64> = sqlx::query_scalar(
+        "select guild_id from role_give_runs where started_by = $1 and state = 'running'
+           and started_at > now() - make_interval(hours => $2)",
+    )
+    .bind(user)
+    .bind(JOB_HOURS)
+    .fetch_all(&mut *tx)
+    .await?;
+    for guild in gives {
+        if brim_core::give_all::stop(&mut *tx, guild, Some(user)).await? {
+            stopped += 1;
+        }
+    }
+    Ok(Undone { cancelled, stopped })
 }
 
 #[cfg(test)]
@@ -403,8 +507,73 @@ mod tests {
             .execute(&db).await.unwrap();
         q("insert into mcp_writes (token_id, client, guild_id, action, code_hash, expires_at) values (1, 'c', 1, 'a', '\\x01', now() + interval '1 hour')")
             .execute(&db).await.unwrap();
+        // The account's Discord work of the last 24 hours. Cancelled: its waiting job and its
+        // waiting push. Stopped: its give-to-everyone run, and its claimed job, which is marked so
+        // no claim takes it again. Left: another person's job and push (one that holds the
+        // account's edits too), a lock, and a job from before the window.
+        let (h, i) = (9_700_000_003_i64, 9_700_000_004_i64);
+        for sql in [
+            "delete from channel_drafts where guild_id in (9700000003, 9700000004)",
+            "delete from role_give_runs where guild_id in (9700000003, 9700000004)",
+        ] {
+            q(sql).execute(&db).await.unwrap();
+        }
+        q("insert into scheduled_jobs (guild_id, kind, payload, run_at, queued_at, locked_until) values
+            (9700000003, 'revert_rows', '{\"by\": 77}', now() + interval '1 hour', now(), null),
+            (9700000003, 'unlock', '{\"by\": 77}', now() + interval '1 hour', now() - interval '25 hours', null),
+            (9700000003, 'revert_rows', '{\"by\": 5}', now() + interval '1 hour', now(), null),
+            (9700000003, 'lock', '{\"by\": 77}', now() + interval '1 hour', now(), null),
+            (9700000003, 'backup_load', '{\"by\": 77}', now(), now(), now() + interval '1 minute'),
+            (9700000003, 'channel_push', '{\"by\": \"77\", \"also\": []}', now() + interval '1 hour', now(), null),
+            (9700000004, 'channel_push', '{\"by\": \"5\", \"also\": [\"77\"]}', now() + interval '1 hour', now(), null)")
+            .execute(&db).await.unwrap();
+        q("insert into channel_drafts (guild_id, draft, updated_by) values (9700000003, '{}', 77)")
+            .execute(&db)
+            .await
+            .unwrap();
+        brim_core::give_all::start(&db, i, 1, brim_core::give_all::Who::All, None, 77, 10)
+            .await
+            .unwrap()
+            .unwrap();
         let (c, b) = go(&st, sess(owner, true), "k", &code).await;
         assert_eq!(c, 200, "{b}");
+        assert_eq!(
+            (b["jobs_cancelled"].as_i64(), b["jobs_stopped"].as_i64()),
+            (Some(2), Some(2)),
+            "{b}"
+        );
+        let kept: Vec<String> = sqlx::query_scalar(
+            "select kind || ':' || coalesce(payload->>'by', '') || ':' || undone from scheduled_jobs where guild_id = $1 order by kind, payload->>'by'",
+        )
+        .bind(h)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            kept,
+            [
+                "backup_load:77:true",
+                "lock:77:false",
+                "revert_rows:5:false",
+                "unlock:77:false"
+            ]
+        );
+        assert_eq!(
+            brim_core::give_all::get(&db, i)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            "stopped"
+        );
+        let theirs: i64 = sqlx::query_scalar(
+            "select count(*) from scheduled_jobs where guild_id = $1 and kind = 'channel_push'",
+        )
+        .bind(i)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(theirs, 1, "another person's push stays");
         assert_eq!(
             (
                 b["sessions"].as_u64(),

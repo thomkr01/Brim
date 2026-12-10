@@ -105,7 +105,7 @@ async fn start(
 /// Brim do less, and must be quick.
 async fn stop(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     require(&st, &s, guild, Level::Admin, false).await?;
-    let done = run::stop(&st.db, guild).await?;
+    let done = run::stop(&st.db, guild, None).await?;
     if done {
         let (_, config) = crate::store::current(&st.db, guild).await?;
         log_by(

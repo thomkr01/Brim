@@ -404,8 +404,14 @@ async fn off_locked(
     }
     let now = chrono::Utc::now().timestamp();
     if !made {
-        brim_core::jobs::enqueue(&mut *tx, guild, "staff_role_off", json!({"role": id}), now)
-            .await?;
+        brim_core::jobs::enqueue(
+            &mut *tx,
+            guild,
+            "staff_role_off",
+            json!({"role": id, "by": s.user_id}),
+            now,
+        )
+        .await?;
     }
     let version = store::commit(&mut tx, guild, cur, &config, s.user_id).await?;
     tx.commit().await?;
@@ -414,8 +420,14 @@ async fn off_locked(
         if let Err(e) = st.discord.call(Method::DELETE, &at, None).await {
             // It has no channel access any more; take it from its holders instead.
             tracing::warn!(?e, guild, "deleting the Staff role failed");
-            brim_core::jobs::enqueue(&st.db, guild, "staff_role_off", json!({"role": id}), now)
-                .await?;
+            brim_core::jobs::enqueue(
+                &st.db,
+                guild,
+                "staff_role_off",
+                json!({"role": id, "by": s.user_id}),
+                now,
+            )
+            .await?;
         }
     }
     Ok((version, stripped, cleared))

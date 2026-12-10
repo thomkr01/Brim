@@ -614,7 +614,14 @@ pub(crate) async fn fix(st: &AppState, s: &Sess, guild: i64, config: &Value, set
             if store::given_to(&st.db, guild, n, 1).await?.is_empty() {
                 return Err(bad("Brim has no record of who got this role from a menu, so it took it from nobody. Press Keep, or take the role off in Discord."));
             }
-            brim_core::jobs::enqueue(&st.db, guild, "rr_strip", json!({"role": n}), now()).await?;
+            brim_core::jobs::enqueue(
+                &st.db,
+                guild,
+                "rr_strip",
+                json!({"role": n, "by": s.user_id}),
+                now(),
+            )
+            .await?;
             "queued taking a left-over reaction role from its members"
         }
         "rr_keep" => {
