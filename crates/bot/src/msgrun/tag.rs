@@ -150,9 +150,12 @@ fn permissions() -> String {
         .join("\n")
 }
 
+/// A Bot messages entry and its variables.
+pub(crate) type Entry = (String, Vec<(String, String)>);
+
 /// The command's reply for a stored result: the entry it names, or the text as it is (a result
 /// an older Brim wrote).
-pub(crate) fn result_entry(result: &str) -> Result<(String, Vec<(String, String)>), &str> {
+pub(crate) fn result_entry(result: &str) -> Result<Entry, &str> {
     let v: Value = serde_json::from_str(result).map_err(|_| result)?;
     let key = v["key"].as_str().ok_or(result)?.to_string();
     let vars = v["vars"]
