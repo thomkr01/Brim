@@ -38,7 +38,7 @@
 
 <p align="center"><img src="docs/images/messages.png" alt="Message builder" width="100%"><br><b>Message builder.</b> Edit on the left. See the Discord message on the right.</p>
 
-<p align="center"><img src="docs/images/giveaways.png" alt="Giveaway message editor" width="100%"><br><b>Giveaways.</b> Edit the giveaway message and see it as members see it.</p>
+<p align="center"><img src="docs/images/tickets.png" alt="Tickets settings page" width="100%"><br><b>Tickets.</b> Members open private ticket channels. See the ticket panel as members see it.</p>
 
 <p align="center"><img src="docs/images/forms.png" alt="Form editor" width="100%"><br><b>Forms.</b> Build a form. See it as members see it.</p>
 
