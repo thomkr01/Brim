@@ -406,10 +406,17 @@ async fn add(
     if all >= MAX_FEEDS || here >= MAX_PER_CHANNEL {
         return Err(bad("the feed limit was reached meanwhile: reload the page"));
     }
-    let id: i64 = sqlx::query_scalar(
-        "insert into feeds (guild_id, channel_id, kind, target, ping_role, name, picture, source_name,
+    // The id first: the secret is sealed for this one row.
+    let id: i64 = sqlx::query_scalar("select nextval(pg_get_serial_sequence('feeds', 'id'))")
+        .fetch_one(&mut *tx)
+        .await?;
+    let sealed = secret
+        .as_deref()
+        .map(|p| crate::feedhooks::seal_secret(&st, id, p));
+    sqlx::query(
+        "insert into feeds (id, guild_id, channel_id, kind, target, ping_role, name, picture, source_name,
                             source_picture, send_as_bot, created_by, secret, events)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning id",
+         values ($14, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
     )
     .bind(guild)
     .bind(channel)
@@ -422,9 +429,10 @@ async fn add(
     .bind(&source_picture)
     .bind(b.send_as_bot)
     .bind(s.user_id)
-    .bind(&secret)
+    .bind(&sealed)
     .bind(&events)
-    .fetch_one(&mut *tx)
+    .bind(id)
+    .execute(&mut *tx)
     .await?;
     tx.commit().await?;
     let what = if source_name.is_empty() {
@@ -731,7 +739,7 @@ async fn secret(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i6
     )
     .bind(id)
     .bind(guild)
-    .bind(&new)
+    .bind(crate::feedhooks::seal_secret(&st, id, &new))
     .execute(&st.db)
     .await?;
     sqlx::query("update feed_refused set n = 0 where feed_id = $1 and guild_id = $2")

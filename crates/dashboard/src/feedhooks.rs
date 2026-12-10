@@ -163,7 +163,7 @@ async fn take(st: &AppState, id: i64, h: &HeaderMap, body: &[u8]) -> Result<Stat
     .await?;
     let Some(Hook {
         kind,
-        secret: Some(secret),
+        secret: Some(stored),
         events,
         primed,
         state,
@@ -174,16 +174,19 @@ async fn take(st: &AppState, id: i64, h: &HeaderMap, body: &[u8]) -> Result<Stat
         refused(st, id, "gone").await;
         return Err(Taken::No);
     };
+    // None after a new client secret: every call is refused until a new feed secret is made.
+    let secret = crate::auth::open(st, &purpose(id), &stored).unwrap_or_default();
     if state != "on" {
         refused(st, id, "off").await;
         return Err(Taken::No);
     }
     let github = kind == "github";
-    let signed = if github {
-        signed_github(secret.as_bytes(), header(h, "x-hub-signature-256"), body)
-    } else {
-        same(secret.as_bytes(), header(h, "x-gitlab-token").as_bytes())
-    };
+    let signed = !secret.is_empty()
+        && if github {
+            signed_github(secret.as_bytes(), header(h, "x-hub-signature-256"), body)
+        } else {
+            same(secret.as_bytes(), header(h, "x-gitlab-token").as_bytes())
+        };
     if !signed {
         refused(st, id, "secret").await;
         return Err(Taken::No);
@@ -362,6 +365,39 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
         .step_by(2)
         .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
         .collect()
+}
+
+/// What a feed secret is sealed for: one feed's row, so a sealed secret copied to another feed
+/// does not open.
+fn purpose(feed: i64) -> String {
+    format!("feed:{feed}")
+}
+
+/// A feed secret as stored (`auth::seal` with the client secret), so a copy of the database alone
+/// (a dump) cannot sign calls for any feed.
+pub(crate) fn seal_secret(st: &AppState, feed: i64, plain: &str) -> String {
+    crate::auth::seal(st, &purpose(feed), plain)
+}
+
+/// Seals the feed secrets stored as plain text before sealing. Runs once at each start; a row a
+/// new secret replaced meanwhile is left alone.
+pub async fn seal_old(st: &AppState) -> sqlx::Result<u64> {
+    let plain: Vec<(i64, String)> = sqlx::query_as(
+        "select id, secret from feeds where secret is not null and secret not like 's1:%'",
+    )
+    .fetch_all(&st.db)
+    .await?;
+    let mut done = 0;
+    for (id, secret) in plain {
+        done += sqlx::query("update feeds set secret = $3 where id = $1 and secret = $2")
+            .bind(id)
+            .bind(&secret)
+            .bind(seal_secret(st, id, &secret))
+            .execute(&st.db)
+            .await?
+            .rows_affected();
+    }
+    Ok(done)
 }
 
 /// A new feed secret: 32 random bytes as 64 hex characters.
@@ -1417,6 +1453,14 @@ mod tests {
         .fetch_one(&st.db)
         .await
         .unwrap();
+        // A secret stored before sealing is sealed at the next start, and still signs.
+        seal_old(&st).await.unwrap();
+        let stored: String = sqlx::query_scalar("select secret from feeds where id = $1")
+            .bind(id)
+            .fetch_one(&st.db)
+            .await
+            .unwrap();
+        assert!(stored.starts_with("s1:") && !stored.contains(&secret));
         let queued = || async {
             sqlx::query_scalar::<_, String>(
                 "select event from feed_events where feed_id = $1 order by id",
