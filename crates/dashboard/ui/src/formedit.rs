@@ -577,7 +577,8 @@ fn Questions(d: RwSignal<Value>, guild: String, limits: Signal<Value>) -> impl I
             }
         })
     };
-    let pv = RwSignal::new("web");
+    // Only the pop-up works today; the DM and Website chips come back when each way ships.
+    let pv = RwSignal::new("popup");
     let gm = StoredValue::new(guild.clone());
     let way = move |key: &'static str,
                     label: &'static str,
@@ -609,14 +610,8 @@ fn Questions(d: RwSignal<Value>, guild: String, limits: Signal<Value>) -> impl I
                 <div class="card">
                     <h2>"Ways to answer"</h2>
                     <div class="chipset" role="group" aria-label="ways to answer">
-                        {way("web", "Website", Signal::derive(|| "A page with a Discord login.".to_string()), Signal::derive(|| false))}
                         {way("popup", "Pop-up", pop_line, Signal::derive(|| false))}
-                        {way("dm", "DM", dm_line, Signal::derive(pickers))}
                     </div>
-                    <div class="row"><div class="tog"><label for="fm-way">"Use this way"</label>
-                        <input id="fm-way" type="checkbox" class="sw" role="switch" disabled=move || pv.get() == "dm" && pickers()
-                            prop:checked=move || d.with(|v| v["body"]["ways"][pv.get()] != false && !(pv.get() == "dm" && pickers()))
-                            on:change=move |e| { let on = event_target_checked(&e); d.update(|v| v["body"]["ways"][pv.get_untracked()] = json!(on)) } /></div></div>
                     {move || (pv.get() == "dm").then(|| view! {
                         <div class="row"><div class="tog"><label for="fm-dmembed">"Send as an embed"</label>
                             <input id="fm-dmembed" type="checkbox" class="sw" role="switch" prop:checked=move || d.with(|v| v["body"]["dm_embed"] == true)

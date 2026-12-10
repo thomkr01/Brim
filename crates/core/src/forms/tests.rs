@@ -72,6 +72,7 @@ fn a_body_breaks_its_rules_with_a_sentence() {
     assert!(twins.problem(kind).is_some(), "two questions with one id");
 
     b.questions.push(ask("q6", QKind::Role, "Pick your role"));
+    b.ways.dm = true;
     assert!(
         b.problem(kind).unwrap().contains("DMs"),
         "no pickers in a DM"
