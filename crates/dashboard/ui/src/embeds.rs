@@ -1014,7 +1014,11 @@ fn shown_answer(c: &Value, r: usize, b: usize) -> Option<Value> {
         return None;
     }
     if b["answer_from"].is_number() {
-        return Some(json!({"content": "The answer is a copy of a saved message, made when this message is sent."}));
+        // The copy taken at the last save; none yet before the first save.
+        if b["answer_copy"].is_object() {
+            return Some(json!({"content": b["answer_copy"]["content"], "embeds": b["answer_copy"]["embeds"]}));
+        }
+        return Some(json!({"content": "The answer is a copy of a saved message, taken when you save this message."}));
     }
     Some(b["answer"].clone())
 }
@@ -1319,10 +1323,12 @@ fn pop_body(
                 set(&|o| match v.parse::<i64>() {
                     Ok(id) => {
                         o.remove("answer");
+                        o.remove("answer_copy");
                         o.insert("answer_from".into(), json!(id));
                     }
                     Err(_) => {
                         o.remove("answer_from");
+                        o.remove("answer_copy");
                         o.entry("answer").or_insert(json!({"content": ""}));
                     }
                 })
@@ -1347,7 +1353,10 @@ fn pop_body(
                         if let Some(n) = now.as_ref().filter(|n| !list.iter().any(|(k, _)| k == *n)) { list.push((n.clone(), "The saved message (not found)".into())) }
                         list.into_iter().map(|(k, n)| { let sel = now.as_ref() == Some(&k); view! { <option value=k selected=sel>{format!("A copy of {n}")}</option> } }).collect_view() }}
                 </select></div>
-                <Show when=move || from().is_none() fallback=|| view! { <p class="muted small">"Brim copies the text and embeds of that saved message when this message is sent. Later changes to it reach new copies only."</p> }>
+                <Show when=move || from().is_none() fallback=move || view! { <p class="muted small">{move || match cur.with(|c| c.pointer(&at("answer_copy/at")).and_then(Value::as_i64)) {
+                    Some(t) => format!("Taken from that saved message on {}. Save this message again to take its new text.", crate::discord::time(t, "D")),
+                    None => "Brim takes the text and embeds of that saved message when you save this message. Later changes to it count only after you save this message again.".to_string(),
+                }}</p> }>
                     <div class="tools">{crate::msgparts::tool_buttons(parts)}</div>
                     <div class="live ansbox md" on:keydown=on_key><Ed cur ptr=at("answer/content") ph="Answer" max=2000 multi=true md=true answer=true /></div>
                     <Show when=embedded fallback=move || view! { <div class="row"><button class="ghost" on:click=move |_| embed(true)>"Add an embed"</button></div> }>
@@ -1915,11 +1924,12 @@ impl Editor {
         let message_live = move || {
             let (embeds, brows) = shape.get();
             let (ne, nr) = (embeds.len(), brows.len());
+            let (name, avatar) = cur.with(|c| crate::discord::sender(&c["webhook"]));
             view! {
                 <div class="dmsg live">
-                    <img class="avatar" src="/logo.svg" alt="" />
+                    <img class="avatar" src=avatar alt="" />
                     <div>
-                        <b>"Brim "</b><span class="chip">"APP"</span>
+                        <b>{name}" "</b><span class="chip">"APP"</span>
                         <Ed cur ptr="/body/content" ph="Text above the embeds (optional)" max=2000 multi=true md=true />
                         {embeds.into_iter().enumerate().map(|(k, (thumb, inl))| embed_view(k, thumb, inl, true)).collect_view()}
                         {buttons_live(brows)}
@@ -1995,7 +2005,7 @@ impl Editor {
                 view! {
                     <div class="pvwrap" class:phone=phone class:can=move || edit.get().is_some()
                         on:click=move |e| if !preview_edit(&e, self) { preview_menu(e, answer) }>
-                        {move || cur.with(|c| crate::discord::bot(&with_added(c, editable(c, crate::msgparts::examples(&body_to_save(c))))))}
+                        {move || cur.with(|c| { let mut m = with_added(c, editable(c, crate::msgparts::examples(&body_to_save(c)))); m["_as"] = c["webhook"].clone(); crate::discord::bot(&m) })}
                         {move || note.then(|| cur.with(added_notice))}
                         {move || match pop.get() { Some((Pop::Said(r, b), _, _)) => Some((r, ANSWER_BUTTON + b)), _ => answer.get() }.and_then(|(r, o)| cur.with(|c| if o >= ANSWER_BUTTON { shown_answer(c, r, o - ANSWER_BUTTON) } else {
                                 c.pointer(&format!("/body/components/{r}/components/0/options/{o}/answer")).cloned().map(|a| json!({"content": a}))
@@ -2274,8 +2284,10 @@ pub fn Embeds(
             let r = async {
                 let v = api("POST", &base(), Some(json!({"id": c["id"], "name": c["name"], "body": body_to_save(&c), "channel": c["channel"], "pings": c["pings"].as_str().unwrap_or("none"), "webhook": c["webhook"]}))).await?;
                 if same() {
-                    cur.update(|c| { c["id"] = v["id"].clone(); c["missing"] = v["missing"].clone(); c["missing_answer"] = v["missing_answer"].clone(); c["version"] = v["version"].clone(); });
-                    orig.set(snapshot(&c));
+                    cur.update(|c| { c["id"] = v["id"].clone(); c["missing"] = v["missing"].clone(); c["missing_answer"] = v["missing_answer"].clone(); c["version"] = v["version"].clone();
+                        // The buttons as stored: an answer taken from a saved message carries its copy.
+                        if v["components"].is_array() && c["body"].is_object() { c["body"]["components"] = v["components"].clone(); } });
+                    orig.set(snapshot(&cur.get_untracked()));
                 }
                 let id = v["id"].clone();
                 // Discord answers 0 x 0 for a picture it could not load: said as an error, since

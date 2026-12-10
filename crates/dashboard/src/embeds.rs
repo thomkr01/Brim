@@ -237,7 +237,8 @@ fn chain_ok(steps: &Value) -> Result<(), String> {
         let Some(o) = st.as_object() else {
             return Err(format!("step {n} must be an object"));
         };
-        keys_ok(o, &["action", "answer", "answer_from"]).map_err(|e| format!("step {n}: {e}"))?;
+        keys_ok(o, &["action", "answer", "answer_from", "answer_copy"])
+            .map_err(|e| format!("step {n}: {e}"))?;
         let a = o.get("action").and_then(Value::as_str).unwrap_or("");
         if a == "chain"
             || a == "rules"
@@ -351,6 +352,7 @@ fn components_ok(m: &Value) -> Result<(), String> {
                     "action",
                     "answer",
                     "answer_from",
+                    "answer_copy",
                     "actions",
                     "count",
                 ],
@@ -896,6 +898,7 @@ pub(crate) fn discord_body(m: &Value, key: &str, ctx: &msgvars::Ctx) -> Value {
                             // The answer stays in the Sent log's copy, never in what Discord gets.
                             o.remove("answer");
                             o.remove("answer_from");
+                            o.remove("answer_copy");
                             o.remove("actions");
                             o.remove("action")
                         });
@@ -1555,6 +1558,7 @@ async fn save(
         !webhook.is_null(),
     )
     .await?;
+    stamp_answers(&st, guild, &mut body).await?;
     let q = match b.id {
         Some(id) => sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "update embeds set name = $3, message = $4, channel_id = $5, updated_by = $6, updated_at = now(),
@@ -1588,7 +1592,7 @@ async fn save(
     tx.commit().await?;
     match (id, b.id) {
         (Some((id, version)), _) => Ok(Json(
-            json!({"id": id, "missing": missing(&body), "missing_answer": missing_in(&body, true), "version": version}),
+            json!({"id": id, "missing": missing(&body), "missing_answer": missing_in(&body, true), "version": version, "components": body.get("components")}),
         )),
         (None, Some(_)) => Err(ApiError::NotFound),
         (None, None) => Err(ApiError::BadRequest(format!(
@@ -1710,12 +1714,9 @@ pub(crate) struct Ready {
     pub(crate) webhook: Option<Value>,
 }
 
-/// An answer button that takes its answer from a saved message gets a copy of that message's text
-/// and embeds now, so the Sent log holds what this copy says; later edits of the saved message
-/// change new copies only, as for every part of a send.
-async fn copy_answers(st: &AppState, guild: i64, msg: &mut Value) -> Result<(), ApiError> {
-    // Where a copy is wanted: the button, or a step of its chain.
-    let mut from: Vec<(String, i64)> = vec![];
+/// Where an answer is taken from a saved message: (JSON pointer of the button or chain step, id).
+fn answer_spots(msg: &Value) -> Vec<(String, i64)> {
+    let mut from = vec![];
     for (r, row) in rows(msg).iter().enumerate() {
         for (n, b) in buttons(row).iter().enumerate() {
             let at = format!("/components/{r}/components/{n}");
@@ -1729,30 +1730,79 @@ async fn copy_answers(st: &AppState, guild: i64, msg: &mut Value) -> Result<(), 
             }
         }
     }
-    for (at, from) in from {
-        let src: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "select {MSG} from embeds where id = $1 and guild_id = $2"
-        )))
-        .bind(from)
-        .bind(guild)
-        .fetch_optional(&st.db)
-        .await?;
-        let Some(src) = src else {
-            return Err(ApiError::BadRequest(
-                "a private answer takes its text from a saved message that does not exist".into(),
-            ));
-        };
-        let copy = json!({"content": src["content"], "embeds": src["embeds"]});
-        if missing_in(&copy, true).is_some()
-            || msgvars::used(&copy.to_string()).contains(&"msg_trigger")
-        {
-            return Err(ApiError::BadRequest(
-                "a private answer takes its text from a saved message that is empty or not ready"
-                    .into(),
-            ));
+    from
+}
+
+/// The text and embeds of the saved message `from`, checked as an answer.
+async fn answer_of(st: &AppState, guild: i64, from: i64) -> Result<Value, ApiError> {
+    let src: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select {MSG} from embeds where id = $1 and guild_id = $2"
+    )))
+    .bind(from)
+    .bind(guild)
+    .fetch_optional(&st.db)
+    .await?;
+    let Some(src) = src else {
+        return Err(ApiError::BadRequest(
+            "a private answer takes its text from a saved message that does not exist".into(),
+        ));
+    };
+    let copy = json!({"content": src["content"], "embeds": src["embeds"]});
+    if missing_in(&copy, true).is_some()
+        || msgvars::used(&copy.to_string()).contains(&"msg_trigger")
+    {
+        return Err(ApiError::BadRequest(
+            "a private answer takes its text from a saved message that is empty or not ready"
+                .into(),
+        ));
+    }
+    Ok(copy)
+}
+
+/// At save, an answer taken from a saved message is copied into the button (`answer_copy`, with
+/// the time): later edits of that message change this button only when it is saved again. A copy
+/// the client sent is never kept.
+async fn stamp_answers(st: &AppState, guild: i64, msg: &mut Value) -> Result<(), ApiError> {
+    let mut spots = vec![];
+    for (r, row) in rows(msg).iter().enumerate() {
+        for (n, b) in buttons(row).iter().enumerate() {
+            let at = format!("/components/{r}/components/{n}");
+            let steps = b["actions"].as_array().map_or(0, Vec::len);
+            spots.extend((0..steps).map(|k| format!("{at}/actions/{k}")));
+            spots.push(at);
         }
+    }
+    for p in spots {
+        if let Some(o) = msg.pointer_mut(&p).and_then(Value::as_object_mut) {
+            o.remove("answer_copy");
+        }
+    }
+    let now = chrono::Utc::now().timestamp();
+    for (at, from) in answer_spots(msg) {
+        let mut copy = answer_of(st, guild, from).await?;
+        copy["at"] = json!(now);
+        if let Some(o) = msg.pointer_mut(&at).and_then(Value::as_object_mut) {
+            o.insert("answer_copy".into(), copy);
+        }
+    }
+    Ok(())
+}
+
+/// An answer button that takes its answer from a saved message gets the text copied at save, so
+/// the Sent log holds what this copy says. A message saved before that copy existed takes the
+/// saved message's text now.
+async fn copy_answers(st: &AppState, guild: i64, msg: &mut Value) -> Result<(), ApiError> {
+    for (at, from) in answer_spots(msg) {
+        let kept = msg
+            .pointer(&format!("{at}/answer_copy"))
+            .map(|c| json!({"content": c["content"], "embeds": c["embeds"]}));
+        let copy = match kept {
+            Some(c) => c,
+            None => answer_of(st, guild, from).await?,
+        };
         if let Some(o) = msg.pointer_mut(&at).and_then(Value::as_object_mut) {
             o.remove("answer_from");
+            o.remove("answer_copy");
             o.insert("answer".into(), copy);
         }
     }
@@ -3233,6 +3283,54 @@ mod tests {
             matches!(e, crate::ApiError::BadRequest(ref m) if m.contains("100")),
             "{e:?}"
         );
+        sqlx::query("delete from embeds where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+    }
+
+    /// An answer taken from a saved message is copied at save; a later edit of that message
+    /// does not change it, and a copy sent by the client is never kept.
+    #[tokio::test]
+    async fn an_answer_from_a_saved_message_is_copied_at_save() {
+        let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_320_000_000).await else {
+            return;
+        };
+        let src: i64 = sqlx::query_scalar(
+            "insert into embeds (guild_id, name, message, updated_by) values ($1, 's', '{\"content\": \"old\"}', 7) returning id",
+        )
+        .bind(g)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        let mut m = json!({"content": "x", "components": [{"type": 1, "components": [
+            {"type": 2, "style": 1, "label": "a", "action": "answer", "answer_from": src},
+            {"type": 2, "style": 1, "label": "b", "action": "answer", "answer": {"content": "typed"},
+             "answer_copy": {"content": "forged"}}
+        ]}]});
+        super::stamp_answers(&st, g, &mut m).await.unwrap();
+        assert_eq!(
+            m["components"][0]["components"][0]["answer_copy"]["content"],
+            "old"
+        );
+        assert!(m["components"][0]["components"][0]["answer_copy"]["at"].is_i64());
+        assert!(m["components"][0]["components"][1]
+            .get("answer_copy")
+            .is_none());
+        sqlx::query("update embeds set message = '{\"content\": \"new\"}' where id = $1")
+            .bind(src)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        super::copy_answers(&st, g, &mut m).await.unwrap();
+        assert_eq!(
+            m["components"][0]["components"][0]["answer"]["content"],
+            "old"
+        );
+        assert!(m["components"][0]["components"][0]
+            .get("answer_from")
+            .is_none());
         sqlx::query("delete from embeds where guild_id = $1")
             .bind(g)
             .execute(&st.db)
