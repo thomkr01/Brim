@@ -129,3 +129,6 @@ The module switch saves in the background, and the test then read the config ver
 
 **The browser test found no server after the unit tests ran on the same database.**
 The bot's start test marks every server it does not hold as left (`guild_left`). The e2e seeds were then hidden from the server list. *Avoid:* `tests/e2e/run.sh` clears `guild_left` for the two mock servers when it seeds them.
+
+**A local build folder was committed with a fix.**
+A test build ran with `CARGO_TARGET_DIR` set to a folder inside the repo (`target-ui16`). Only `/target` was ignored, and the fix was staged with `git add -A`, so 1,890 build files went into the commit and then to main. The trace check read the commit text, the authors and the added lines for names, but not the list of files. *Avoid:* a build folder goes outside the repo or under `target`; `/target-*/` is ignored. Stage the files by name, and before a push read `git diff --stat` of the whole range for files that do not belong.
