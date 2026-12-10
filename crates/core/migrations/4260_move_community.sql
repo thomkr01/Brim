@@ -11,17 +11,15 @@ SET config = jsonb_set(config #- '{misc,sticky_roles}' #- '{misc,sticky_never}',
                                             'never', config->'misc'->'sticky_never')))
 WHERE config->'misc' ? 'sticky_roles' OR config->'misc' ? 'sticky_never';
 
+-- One step for 2), only where Community is not set yet, so a server that has it keeps its parts.
 UPDATE guild_config
-SET config = jsonb_set(config, '{modules,community}',
-    to_jsonb(coalesce(config->'sticky_roles'->'enabled' = 'true', false)))
+SET config = CASE WHEN coalesce(config->'sticky_roles'->'enabled' = 'true', false)
+    THEN jsonb_set(config, '{modules,community}', 'true')
+        || CASE WHEN config->'giveaways'->'enabled' = 'true'
+            THEN jsonb_build_object('giveaways', jsonb_set(config->'giveaways', '{enabled}', 'false'))
+            ELSE '{}' END
+        || CASE WHEN config->'reaction_roles'->'enabled' = 'true'
+            THEN jsonb_build_object('reaction_roles', jsonb_set(config->'reaction_roles', '{enabled}', 'false'))
+            ELSE '{}' END
+    ELSE jsonb_set(config, '{modules,community}', 'false') END
 WHERE config->'modules'->'messages' = 'false' AND NOT config->'modules' ? 'community';
-
-UPDATE guild_config
-SET config = jsonb_set(config, '{giveaways,enabled}', 'false')
-WHERE config->'modules'->'messages' = 'false' AND config->'modules'->'community' = 'true'
-  AND config->'giveaways'->'enabled' = 'true';
-
-UPDATE guild_config
-SET config = jsonb_set(config, '{reaction_roles,enabled}', 'false')
-WHERE config->'modules'->'messages' = 'false' AND config->'modules'->'community' = 'true'
-  AND config->'reaction_roles'->'enabled' = 'true';

@@ -132,6 +132,21 @@ pub fn change(section_name: &str, before: &Value, after: &Value) -> Bar {
     base
 }
 
+/// The bar of a change to `section` in a server whose config is `cfg`: [`change`], and, when the
+/// Community switch moves while sticky roles are on, the sticky roles bar too. Community off stops
+/// sticky roles, and a move into a module never lowers a bar.
+pub fn change_in(section_name: &str, before: &Value, after: &Value, cfg: &Value) -> Bar {
+    let bar = change(section_name, before, after);
+    let on = |v: &Value| v["community"] != false;
+    if section_name == "modules"
+        && on(before) != on(after)
+        && cfg["sticky_roles"]["enabled"] == true
+    {
+        return bar.max(section("sticky_roles"));
+    }
+    bar
+}
+
 /// The bar of changing a whole config from `before` to `after`: the highest bar of each section
 /// that changes. The permits are checked apart (their own route and rules).
 pub fn config(before: &Value, after: &Value) -> Option<Bar> {
@@ -148,11 +163,11 @@ pub fn config(before: &Value, after: &Value) -> Option<Bar> {
         .filter(|k| k != "permits")
         .filter(|k| before.get(k) != after.get(k))
         .map(|k| {
-            change(
-                &k,
+            let (b, a) = (
                 before.get(&k).unwrap_or(&null),
                 after.get(&k).unwrap_or(&null),
-            )
+            );
+            change_in(&k, b, a, before).max(change_in(&k, b, a, after))
         })
         .reduce(Bar::max)
 }
@@ -363,5 +378,22 @@ mod tests {
         let auto = json!({"antinuke": {"enabled": true}, "panic": {"executors": 3}, "backups": {"enabled": true, "auto": false}});
         assert_eq!(turned_off(&on, &auto), vec!["Automatic backups"]);
         assert!(turned_off(&off, &on).is_empty());
+    }
+
+    /// Community off stops sticky roles: while they are on, the switch asks their bar too.
+    #[test]
+    fn the_community_switch_asks_the_sticky_bar() {
+        let (on, off) = (json!({}), json!({"community": false}));
+        let sticky = json!({"sticky_roles": {"enabled": true}});
+        assert_eq!(change_in("modules", &on, &off, &sticky), Bar::OWNER_2FA);
+        assert_eq!(change_in("modules", &off, &on, &sticky), Bar::OWNER_2FA);
+        assert_eq!(change_in("modules", &on, &off, &json!({})), Bar::ADMIN_2FA);
+        // The switch written as it was (missing is on) is no move.
+        let same = json!({"community": true});
+        assert_eq!(change_in("modules", &on, &same, &sticky), Bar::ADMIN_2FA);
+        // A whole config: the import, the rollback and the bot's panel.
+        let a = json!({"sticky_roles": {"enabled": true}, "modules": {}});
+        let b = json!({"sticky_roles": {"enabled": true}, "modules": {"community": false}});
+        assert_eq!(config(&a, &b), Some(Bar::OWNER_2FA));
     }
 }

@@ -885,7 +885,7 @@ pub async fn put_section(
     }
     let fixed = prepare_value(&section, &mut b.value, &config[&section])?;
     // Turning a protection off or making it weaker asks more than turning it on.
-    let (min, step_up) = access::change_bar(&section, &config[&section], &b.value);
+    let (min, step_up) = access::change_bar(&section, &config[&section], &b.value, &config);
     require(&st, &s, guild, min, step_up).await?;
     section_ok(&st, guild, &section, &b.value, &config[&section]).await?;
     // Turning a part on (the wizard's recommended setup, a part switch, its page) turns its module
@@ -896,8 +896,11 @@ pub async fn put_section(
         &b.value,
         &config["modules"],
     );
-    if module.is_some() {
-        let (min, step_up) = access::write_bar("modules");
+    if let Some(m) = module {
+        // Community on gives sticky roles back too, so it asks their bar when they are on.
+        let mut mods = config["modules"].clone();
+        mods[m] = json!(true);
+        let (min, step_up) = access::change_bar("modules", &config["modules"], &mods, &config);
         require(&st, &s, guild, min, step_up).await?;
     }
     let stored = config.clone();
@@ -1173,8 +1176,6 @@ pub async fn rollback(
     // Config may hold sensitive sections and permits, so a rollback needs the same bar as editing them.
     let level = require(&st, &s, guild, Level::Admin, true).await?;
     let snapshot = version(&st, guild, v).await?;
-    // A version saved before the Community module reads in its shape.
-    let snapshot = brim_core::sections::move_community(&snapshot).unwrap_or(snapshot);
     let (_, now) = store::current(&st.db, guild).await?;
     // What the rollback writes: this server's settings with the chosen sections of the snapshot.
     // A removed section never comes back; a section the snapshot lacks goes back to its defaults.
@@ -2158,6 +2159,10 @@ fn reads(section: &str, v: Value) -> Result<(), serde_json::Error> {
             serde_json::from_value::<brim_core::sections::ReactionRolesCfg>(v).map(drop)
         }
         "retention" => serde_json::from_value::<brim_core::sections::RetentionCfg>(v).map(drop),
+        "sticky_roles" => {
+            serde_json::from_value::<brim_core::sections::StickyRolesCfg>(v).map(drop)
+        }
+        "greetings" => serde_json::from_value::<brim_core::sections::GreetingsCfg>(v).map(drop),
         "commands" => serde_json::from_value::<brim_core::cmdcfg::CommandsCfg>(v).map(drop),
         "modules" => serde_json::from_value::<brim_core::sections::ModulesCfg>(v).map(drop),
         "voice" => serde_json::from_value::<brim_core::temp_voice::VoiceCfg>(v).map(drop),

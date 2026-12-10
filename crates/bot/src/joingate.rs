@@ -280,7 +280,7 @@ pub async fn on_join(
     // A live join that stays and needs no verification is greeted now; a verifying one when it
     // passes (`verify::self_grant`).
     if !held && !raided && !verifying && at.is_none() && !user.bot {
-        crate::greetings::on_join(app, gid, user.id).await;
+        crate::greetings::on_join(app, gid, user).await;
     }
     let restored = crate::sticky::on_join(app, m, (held, raided), verifying).await;
     // After a gate rename the join-time name is stale: dehoisting it would undo the rename.
