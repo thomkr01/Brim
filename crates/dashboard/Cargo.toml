@@ -17,6 +17,7 @@ serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 chrono.workspace = true
+twilight-model.workspace = true
 axum = "0.8"
 axum-extra = { version = "0.12", features = ["cookie"] }
 base64 = "0.23"

@@ -298,7 +298,7 @@ pub fn FormEditor(
             "review" => view! { <Review d dc set_kind /> }.into_any(),
             "advanced" => view! { <Advanced d dc orig data msg guild=guild.clone() /> }.into_any(),
             "responses" => view! { <crate::formresp::Responses guild=g2.clone() id=id.get_untracked().unwrap_or(0) kind=Signal::derive(move || d.with(|v| s(&v["kind"]))) dc /> }.into_any(),
-            _ => view! { <Questions d guild=g2.clone() limits=Signal::derive(move || data.with(|v| v.as_ref().map_or(Value::Null, |v| v["limits"].clone()))) /> }.into_any(),
+            _ => view! { <Questions d id guild=g2.clone() limits=Signal::derive(move || data.with(|v| v.as_ref().map_or(Value::Null, |v| v["limits"].clone()))) /> }.into_any(),
         }}
         <Toast msg />
     }
@@ -527,7 +527,12 @@ fn Advanced(
 
 /// The ways to answer, the questions and the preview.
 #[component]
-fn Questions(d: RwSignal<Value>, guild: String, limits: Signal<Value>) -> impl IntoView {
+fn Questions(
+    d: RwSignal<Value>,
+    id: RwSignal<Option<i64>>,
+    guild: String,
+    limits: Signal<Value>,
+) -> impl IntoView {
     let ids = Memo::new(move |_| d.with(|v| qs(v).iter().map(|q| s(&q["id"])).collect::<Vec<_>>()));
     let open = RwSignal::new(String::new());
     let fresh = RwSignal::new(String::new());
@@ -569,8 +574,18 @@ fn Questions(d: RwSignal<Value>, guild: String, limits: Signal<Value>) -> impl I
             }
         })
     };
-    // Only the pop-up works today; the DM and Website chips come back when each way ships.
     let pv = RwSignal::new("popup");
+    // The form's page, once it is saved: staff can post it anywhere.
+    let gl = StoredValue::new(guild.clone());
+    let web_link = move || {
+        id.get().map(|id| {
+            let origin = web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default();
+            format!("{origin}/#/form/{}/{id}", gl.get_value())
+        })
+    };
+    let copied = RwSignal::new(None::<bool>);
+    let on = move |w: &str| d.with(|v| v["body"]["ways"][w] == true || (w == "popup" && v["body"]["ways"]["popup"].is_null()));
+    let ways_on = move || ["popup", "dm", "web"].iter().filter(|w| on(w)).count();
     let gm = StoredValue::new(guild.clone());
     let way = move |key: &'static str,
                     label: &'static str,
@@ -603,6 +618,8 @@ fn Questions(d: RwSignal<Value>, guild: String, limits: Signal<Value>) -> impl I
                     <h2>"Ways to answer"</h2>
                     <div class="chipset" role="group" aria-label="ways to answer">
                         {way("popup", "Pop-up", pop_line, Signal::derive(|| false))}
+                        {way("dm", "DM", dm_line, Signal::derive(|| false))}
+                        {way("web", "Website", Signal::derive(|| "A page with a Discord login.".to_string()), Signal::derive(|| false))}
                     </div>
                     <div class="row"><div class="tog"><label for="fm-way">"Use this way"</label>
                         <input id="fm-way" type="checkbox" class="sw" role="switch" disabled=move || pv.get() == "dm" && pickers()
@@ -615,6 +632,20 @@ fn Questions(d: RwSignal<Value>, guild: String, limits: Signal<Value>) -> impl I
                             {move || d.with(|v| v["body"]["dm_embed"] == true).then(|| view! {
                                 <button class="ghost" on:click=move |_| { let to = format!("/{}/bot_messages/form.dm_question", gm.get_value()); crate::guard::leave(move || { let _ = web_sys::window().unwrap().location().set_hash(&to); }) }>"Edit message"</button> })}</div>
                     })}
+                    {move || (pv.get() == "web").then(|| view! {
+                        <div class="row"><div class="tog"><label for="fm-outcasts">"Banned and quarantined people may answer"<crate::common::Tip text="Only on the website. They log in with Discord and pick the server. Such a form cannot give roles or open tickets." /></label>
+                            <input id="fm-outcasts" type="checkbox" class="sw" role="switch" prop:checked=move || d.with(|v| v["body"]["outcasts"] == true)
+                                on:change=move |e| { let on = event_target_checked(&e); d.update(|v| v["body"]["outcasts"] = json!(on)) } /></div></div>
+                        {web_link().map(|l| { let l2 = l.clone(); view! {
+                            <div class="row"><code class="grow">{l}</code><button class="ghost" on:click=move |_| { let t = l2.clone(); spawn_local(async move { copied.set(Some(copy_text(&t).await)) }) }>{move || copy_label(copied.get())}</button></div> }})}
+                    })}
+                    {move || (ways_on() > 1).then(|| view! {
+                        <div class="row"><label for="fm-opens">"Button opens"</label>
+                            <select id="fm-opens" on:change=move |e| { let w = event_target_value(&e); d.update(|v| v["body"]["opens"] = json!(w)) }>
+                                {[("popup", "Pop-up"), ("dm", "DM"), ("choose", "Let the member choose")].into_iter().map(|(k, l)| view! {
+                                    <option value=k disabled=move || k != "choose" && !on(k)
+                                        selected=move || d.with(|v| v["body"]["opens"].as_str().unwrap_or("popup") == k)>{l}</option> }).collect_view()}
+                            </select></div> })}
                     <p class="muted small hint">{move || match pv.get() { "popup" => pop_line.get(), "dm" => dm_line.get(), _ => "A page with a Discord login.".to_string() }}</p>
                 </div>
                 <div class="row"><h2>"Questions"</h2><span class="sp"></span><Count n=Signal::derive(move || ids.with(Vec::len)) key="questions" /></div>
@@ -975,11 +1006,22 @@ fn DmPreview(d: RwSignal<Value>, guild: String) -> impl IntoView {
             };
             let (k, p) = (s(&q["kind"]), at.get().min(n - 1));
             let opts: Vec<Value> = q["options"].as_array().cloned().unwrap_or_default();
-            let comp = match k.as_str() {
-                "choice" => json!([{"components": opts.iter().take(5).map(|o| json!({"type": 2, "style": 2, "label": s(&o["label"])})).collect::<Vec<_>>()}]),
+            let mut comp = match k.as_str() {
+                "choice" => json!(opts.chunks(5).map(|r| json!({"components": r.iter().map(|o| json!({"type": 2, "style": 2, "label": s(&o["label"])})).collect::<Vec<_>>()})).collect::<Vec<_>>()),
                 "dropdown" | "checkboxes" => json!([{"components": [{"type": 3, "placeholder": "Choose", "options": opts}]}]),
                 _ => json!([]),
             };
+            // The last row Brim adds under each question (forms_dm.rs `question`).
+            let mut last = vec![];
+            if k == "text" {
+                last.push(json!({"type": 2, "style": 1, "label": "Continue", "emoji": {"name": "{e:approve}"}}));
+            } else if q["required"] == false {
+                last.push(json!({"type": 2, "style": 2, "label": "Skip"}));
+            }
+            last.push(json!({"type": 2, "style": 2, "label": "Cancel", "emoji": {"name": "{e:deny}"}}));
+            if let Some(a) = comp.as_array_mut() {
+                a.push(json!({"components": last}));
+            }
             let hint = s(&q["description"]);
             let ask = if k == "text" { String::new() } else { s(&q["title"]) };
             let m = if v["body"]["dm_embed"] == true {

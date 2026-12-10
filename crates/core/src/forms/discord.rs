@@ -219,6 +219,34 @@ pub struct Btn {
     pub label: String,
     /// A Brim emoji tag (`{e:name}`) or one typed emoji.
     pub emoji: String,
+    /// The website button Brim adds when the form is on the website: its text (empty: "<form> on
+    /// the website") and emoji.
+    pub web_label: String,
+    pub web_emoji: String,
+}
+
+/// The page of a form on the website, when the dashboard has an address (`DASHBOARD_URL`).
+pub fn web_link(guild: i64, form: i64) -> Option<String> {
+    let base = std::env::var("DASHBOARD_URL")
+        .ok()
+        .filter(|u| !u.trim().is_empty())?;
+    Some(format!(
+        "{}/#/form/{guild}/{form}",
+        base.trim_end_matches('/')
+    ))
+}
+
+/// The website button of a form: a link button with the panel's text and emoji.
+pub fn web_button(name: &str, link: &str, b: &Btn) -> Value {
+    let label = Some(b.web_label.trim())
+        .filter(|l| !l.is_empty())
+        .map_or_else(|| format!("{name} on the website"), String::from);
+    let mut j =
+        serde_json::json!({"type": 2, "style": 5, "label": clip(&label, MAX_LABEL), "url": link});
+    if let Some(e) = brim_logging::emoji::button_json(b.web_emoji.trim()) {
+        j["emoji"] = e;
+    }
+    j
 }
 
 /// A saved panel. `message_id` is the post in `channel_id`, once it is posted.
@@ -268,7 +296,10 @@ pub async fn save_panel(
         if !seen.insert(b.form) {
             return Ok(Err("A form is on the panel twice.".into()));
         }
-        if long(&b.label, MAX_LABEL) || long(&b.emoji, MAX_LABEL) {
+        if [&b.label, &b.emoji, &b.web_label, &b.web_emoji]
+            .iter()
+            .any(|t| long(t, MAX_LABEL))
+        {
             return Ok(Err(format!(
                 "A button text is longer than {MAX_LABEL} characters."
             )));
@@ -283,6 +314,19 @@ pub async fn save_panel(
             .await?;
     if known != ids.len() as i64 {
         return Ok(Err("A form of the panel does not exist anymore.".into()));
+    }
+    // A form on the website adds its website button: Discord takes 25 buttons in all.
+    let web: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM forms WHERE guild_id = $1 AND id = ANY($2) AND body->'ways'->>'web' = 'true'",
+    )
+    .bind(guild)
+    .bind(&ids)
+    .fetch_one(pool)
+    .await?;
+    if buttons.len() as i64 + web > MAX_BUTTONS as i64 {
+        return Ok(Err(format!(
+            "A panel has at most {MAX_BUTTONS} buttons, website buttons included."
+        )));
     }
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('form_panels:' || $1::text, 0))")
@@ -377,9 +421,15 @@ pub async fn on_panel(pool: &PgPool, guild: i64, message: i64, form: i64) -> Res
 }
 
 /// The panel message: the `form.panel` entry (`look` is the server's edited copy) with the forms
-/// that have a description listed as `{fm_forms}`, and one button per form in the order of the panel.
-/// `forms` gives each button's form name and description. The button ids are the ones the bot reads.
-pub fn panel_message(buttons: &[Btn], forms: &[(String, String)], look: Option<&Value>) -> Value {
+/// that have a description listed as `{fm_forms}`, and one button per form in the order of the panel,
+/// each followed by its website button when `links` has the form's page. `forms` gives each button's
+/// form name and description. The button ids are the ones the bot reads. At most 25 buttons.
+pub fn panel_message(
+    buttons: &[Btn],
+    forms: &[(String, String)],
+    links: &[Option<String>],
+    look: Option<&Value>,
+) -> Value {
     use serde_json::json;
     let text: Vec<String> = forms
         .iter()
@@ -402,10 +452,15 @@ pub fn panel_message(buttons: &[Btn], forms: &[(String, String)], look: Option<&
             }
         }
     }
+    // Form buttons come first: website buttons use only the room the form buttons leave.
+    let shown = buttons.len().min(forms.len()).min(MAX_BUTTONS);
+    let mut room = MAX_BUTTONS - shown;
     let buttons: Vec<Value> = buttons
         .iter()
         .zip(forms)
-        .map(|(b, (name, _))| {
+        .take(shown)
+        .enumerate()
+        .flat_map(|(n, (b, (name, _)))| {
             let label = Some(b.label.trim())
                 .filter(|l| !l.is_empty())
                 .unwrap_or(name);
@@ -414,7 +469,16 @@ pub fn panel_message(buttons: &[Btn], forms: &[(String, String)], look: Option<&
             if let Some(e) = brim_logging::emoji::button_json(b.emoji.trim()) {
                 j["emoji"] = e;
             }
-            j
+            let web = links
+                .get(n)
+                .cloned()
+                .flatten()
+                .filter(|_| room > 0)
+                .map(|l| {
+                    room -= 1;
+                    web_button(name, &l, b)
+                });
+            std::iter::once(j).chain(web)
         })
         .collect();
     let rows: Vec<Value> = buttons

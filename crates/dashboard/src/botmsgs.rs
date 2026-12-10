@@ -171,7 +171,7 @@ async fn added_buttons(
         ..Default::default()
     };
     all["form.panel"] =
-        brim_core::forms::panel_message(&[sample], &[("Form".into(), String::new())], None)
+        brim_core::forms::panel_message(&[sample], &[("Form".into(), String::new())], &[], None)
             ["components"]
             .clone();
     // The temporary channel panel: the buttons the bot posts under it.

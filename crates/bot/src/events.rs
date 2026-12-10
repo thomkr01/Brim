@@ -1082,6 +1082,10 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
                 return Ok(());
             }
             if let (false, None) = (m.author.bot, m.guild_id) {
+                // A member who answers a form in DMs: the DM is the answer, not a ticket.
+                if crate::forms_dm::on_dm(app, m).await? {
+                    return Ok(());
+                }
                 return tickets::on_dm(app, m).await;
             }
             // Auto Mod runs next to the command, not after it: a command's lookups and replies
@@ -1433,6 +1437,7 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
                 && !crate::undo::handle(app, &i.0).await?
                 && !crate::giveaways::handle(app, &i.0).await?
                 && !crate::forms::handle(app, &i.0).await?
+                && !crate::forms_dm::handle(app, &i.0).await?
                 && !crate::reaction_roles::handle(app, &i.0).await?
                 && !crate::temp_voice_panel::handle(app, &i.0).await?
             {

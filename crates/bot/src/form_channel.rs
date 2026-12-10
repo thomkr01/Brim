@@ -212,6 +212,11 @@ async fn post(
     let m = store::panel_message(
         &[btn],
         &[(f.name.clone(), f.description.clone())],
+        &[f.body
+            .ways
+            .web
+            .then(|| store::web_link(gid.get() as i64, f.id))
+            .flatten()],
         look.as_ref(),
     );
     let (content, embeds): (String, Vec<Embed>) = brim_logging::overlay::parts(&m);

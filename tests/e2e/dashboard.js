@@ -1043,12 +1043,19 @@ fs.mkdirSync(out, { recursive: true });
   await page.locator('button.add:has-text("Add question")').click();
   await page.locator('.fmodal').waitFor({ timeout: 3000 });
   if (!(await page.locator('.fview .chip:has-text("Page 2")').count())) failed.push('forms: six questions should make two pop-up pages');
-  // Only the Pop-up way shows for now; the DM and Website chips come back when each way ships.
-  if (await page.locator('.chipset button:text-is("DM"), .chipset button:text-is("Website")').count()) failed.push('forms: a way that is not built shows a chip');
   // The switch under the chips turns the picked way off and on.
   await page.locator('#fm-way').uncheck();
   if (await page.locator('#fm-way').isChecked()) failed.push('forms: the way switch did not turn off');
   await page.locator('#fm-way').check();
+  // Website: a second way on shows "Button opens" and the switch for banned and quarantined people.
+  await page.locator('.chipset button:text-is("Website")').click({ timeout: 3000 }).catch(() => failed.push('forms: no Website chip'));
+  await page.locator('#fm-way').check();
+  await page.locator('#fm-opens').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: two ways on show no Button opens'));
+  if (!(await page.locator('#fm-outcasts').count())) failed.push('forms: no switch for banned and quarantined people');
+  await page.locator('#fm-way').uncheck();
+  if (await page.locator('#fm-opens').count()) failed.push('forms: one way on still shows Button opens');
+  await page.locator('.chipset button:text-is("DM")').click({ timeout: 3000 }).catch(() => failed.push('forms: no DM chip'));
+  await page.locator('.chipset button:text-is("Pop-up")').click({ timeout: 3000 });
   // The new question opens by itself.
   await page.locator('.fq').last().locator('.fqb input[maxlength="45"]').fill('Anything else?');
   await page.screenshot({ path: `${out}/forms_editor.png` });

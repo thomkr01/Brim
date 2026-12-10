@@ -5,6 +5,7 @@ mod discord_edit;
 #[path = "../../../core/src/push/merge.rs"]
 mod draft_merge;
 mod appeals;
+mod formweb;
 mod botmsgs;
 mod channels;
 mod chart;
@@ -959,7 +960,7 @@ fn App() -> impl IntoView {
     // The header logo opens the public front page, also when signed in.
     let front = move || route.get().first().is_some_and(|a| a == "front");
     // The servers list and the public appeal page have no menu to open.
-    let bare = move || route.get().first().is_none_or(|a| a == "appeal");
+    let bare = move || route.get().first().is_none_or(|a| ["appeal", "form", "my-forms"].contains(&a.as_str()));
     view! {
         <Show when=move || me.get().is_some() && !front() fallback=move || if !checked.get() { view! { <main class="boot"><Working /></main> }.into_any() } else if let Some(e) = me_err.get() { view! { <main><div class="card empty"><h2>"Brim could not load your sign-in"</h2><p>{e}</p><button on:click=|_| { let _ = web_sys::window().unwrap().location().reload(); }>"Try again"</button></div></main> }.into_any() } else if route.get().first().is_some_and(|a| a == "commands") { view! { <main><Commands /></main> }.into_any() } else if let Some(doc) = route.get().first().and_then(|a| legal_doc(a)) { view! { <main><legal::Legal doc /></main> }.into_any() } else { view! { <landing::Landing signed_in=me.get().is_some() /> }.into_any() }>
             <header>
@@ -970,7 +971,7 @@ fn App() -> impl IntoView {
                 <Bell route />
                 <details>
                     <summary aria-label="account menu">{move || me.get().and_then(|m| m["username"].as_str().and_then(|u| u.chars().next()).map(|c| c.to_uppercase().to_string())).unwrap_or_default()}</summary>
-                    <div><a href="#/">"Servers"</a><a class="m-only" href="#/commands">"Commands"</a><Show when=move || me.get().is_some_and(|m| m["bot_owner"] == true)><a class="m-only" href="#/update">"Update"</a><a href="#/mcp-tokens">"MCP tokens"</a><a href="#/bot-stats">"Bot statistics"</a><a href="#/raiders">"Raider List review"</a><a href="#/data-requests">"Data requests"</a><a href="#/secure-account">"Secure my account"</a></Show><a href="#/raider-appeal">"Raider List status"</a><button title="Lets you make protected changes in Discord for 10 minutes" on:click=move |_| two_fa.set(true)>"Confirm 2FA"</button><button on:click=move |_| spawn_local(async { let _ = api("POST", "/auth/logout", None).await; signed_out(); web_sys::window().unwrap().location().reload().ok(); })>"Logout"</button><button on:click=move |_| ask(Ask::new("Log out everywhere?").text("This ends your Brim logins on every device, this one too.").yes("Log out everywhere"), |_| spawn_local(async { let _ = api("POST", "/auth/logout-all", None).await; signed_out(); web_sys::window().unwrap().location().reload().ok(); }))>"Log out everywhere"</button></div>
+                    <div><a href="#/">"Servers"</a><a class="m-only" href="#/commands">"Commands"</a><Show when=move || me.get().is_some_and(|m| m["bot_owner"] == true)><a class="m-only" href="#/update">"Update"</a><a href="#/mcp-tokens">"MCP tokens"</a><a href="#/bot-stats">"Bot statistics"</a><a href="#/raiders">"Raider List review"</a><a href="#/data-requests">"Data requests"</a><a href="#/secure-account">"Secure my account"</a></Show><a href="#/raider-appeal">"Raider List status"</a><a href="#/my-forms">"Forms while banned"</a><button title="Lets you make protected changes in Discord for 10 minutes" on:click=move |_| two_fa.set(true)>"Confirm 2FA"</button><button on:click=move |_| spawn_local(async { let _ = api("POST", "/auth/logout", None).await; signed_out(); web_sys::window().unwrap().location().reload().ok(); })>"Logout"</button><button on:click=move |_| ask(Ask::new("Log out everywhere?").text("This ends your Brim logins on every device, this one too.").yes("Log out everywhere"), |_| spawn_local(async { let _ = api("POST", "/auth/logout-all", None).await; signed_out(); web_sys::window().unwrap().location().reload().ok(); }))>"Log out everywhere"</button></div>
                 </details>
             </header>
             <Toast msg=switch_msg /><StepUp enrolled /><Dialog /><RescuePrompt guild page=Signal::derive(move || route.get().get(1).cloned()) />
@@ -981,7 +982,7 @@ fn App() -> impl IntoView {
                     {move || match route.get().first() {
                         None => ().into_any(),
                         Some(a) if ["commands", "update", "ui", "mcp-tokens", "raiders", "raider-appeal", "data-requests", "secure-account", "bot-stats", "privacy", "terms"].contains(&a.as_str()) => server_list().into_any(),
-                        Some(a) if a == "appeal" => ().into_any(),
+                        Some(a) if ["appeal", "form", "my-forms"].contains(&a.as_str()) => ().into_any(),
                         Some(g) => {
                             let g = g.clone();
                             let page = route.get().get(1).cloned().unwrap_or_default();
@@ -1076,6 +1077,8 @@ fn App() -> impl IntoView {
                         [a] if a == "secure-account" => view! { <secure::SecureAccount me=Signal::derive(move || me.get()) /> }.into_any(),
                         [a] if a == "raider-appeal" => view! { <RaiderAppeal /> }.into_any(),
                         [a, g] if a == "appeal" =>view! { <AppealForm guild=g.clone() /> }.into_any(),
+                        [a, g, f] if a == "form" => view! { <formweb::FormPage guild=g.clone() form=f.clone() /> }.into_any(),
+                        [a] if a == "my-forms" => view! { <formweb::MyForms /> }.into_any(),
                         // No level on this server, or its access did not load: no Home (it offered the wizard).
                         [g] if home_blocked.get().is_some() => view! { <Head guild=g.clone() page="Home".to_string() />{no_access(access, home_blocked.get_untracked() == Some(true), "You have no access to this server in Brim. Ask a server owner if you need it.")} }.into_any(),
                         [g] => view! { <Head guild=g.clone() page="Home".to_string() /><home::Home guild=g.clone() /> }.into_any(),

@@ -800,3 +800,5 @@ On a phone the header hides its spacer (`.sp`) so the search box can take the ro
 
 **Typing in the message editor broke it after the first key.**
 The live message read the webhook sender from the edited message at its top. Every key changed that message, so the whole live message, with the text box being typed in, was drawn again. The old box was disposed while it still handled the key ("Tried to access a reactive value that has already been disposed"), and the box stopped drawing its marks. *Avoid:* a view that holds text boxes reads only its shape at the top. A value that changes while typing (the sender name and avatar) is read inside its own node (`move || ...`).
+
+**A radio button in a row grew to fill the row.** `.row input:not([type=checkbox])` gave every other input `flex:1` and a 120 px minimum, radios too, so the website form showed its options far from their buttons. *Avoid:* a rule for text boxes in a row leaves out both checkboxes and radios.

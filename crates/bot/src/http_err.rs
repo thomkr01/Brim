@@ -113,8 +113,13 @@ pub fn why(e: &anyhow::Error) -> String {
     }
 }
 
+/// The member closed their DMs to Brim.
+pub fn dms_closed(e: &Error) -> bool {
+    status_code(e).is_some_and(|(_, c)| c == Some(DMS_CLOSED))
+}
+
 fn expected(e: &Error) -> bool {
-    gone(e) || status_code(e).is_some_and(|(_, c)| c == Some(DMS_CLOSED))
+    gone(e) || dms_closed(e)
 }
 
 /// For calls whose failure must not stop the caller. Unexpected failures are logged so a

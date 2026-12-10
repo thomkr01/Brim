@@ -337,6 +337,19 @@ fn added_buttons() -> Value {
         "reply.report.user_cases": [crate::reports::pager(1, 0, 3)],
         "welcome.added": [links(&["Setup Wizard", "Support"])],
         "reply.help.invite": [links(&["Add Brim", "Dashboard", "Support"])],
+        // Forms: the buttons under the answers to a member (`forms.rs`, `forms_dm.rs`).
+        "form.page_saved": [brim_core::forms::page_buttons(1, 1, "a1b2")],
+        "form.sent": [brim_core::forms::withdraw_button(1)],
+        "form.updated": [brim_core::forms::withdraw_button(1)],
+        "form.choose": crate::forms::choose_rows(1, 1, brim_core::forms::Ways { popup: true, dm: true, web: false }),
+        "form.dm_started": [crate::forms_dm::dms_row(Id::new(1))],
+        "form.dm_summary": crate::forms_dm::summary_rows(1),
+        "form.dm_question": crate::forms_dm::question_rows(1, 0, &brim_core::forms::Question {
+            kind: brim_core::forms::QKind::Choice,
+            required: false,
+            options: ["Yes", "No"].map(|l| brim_core::forms::Opt { label: l.into(), ..Default::default() }).into(),
+            ..Default::default()
+        }),
         // The post of a button menu: Brim adds its button (`reaction_roles.rs`).
         "rr.post": brim_core::reaction_roles::post_message(
             None,
@@ -425,7 +438,8 @@ const SENDS_WITH_BUTTONS: &[(&str, usize)] = &[
     ("bot/src/datareq.rs", 1),
     ("bot/src/events.rs", 4),
     ("bot/src/form_channel.rs", 1),
-    ("bot/src/forms.rs", 7),
+    ("bot/src/forms.rs", 8),
+    ("bot/src/forms_dm.rs", 11),
     ("bot/src/giveaways.rs", 8),
     ("bot/src/invite_cmds.rs", 1),
     ("bot/src/joingate.rs", 1),

@@ -5105,7 +5105,7 @@ fn forms(out: &mut Vec<Def>) {
             "{e:docs} Forms",
             ORANGE,
             &[
-                "Press a button below to fill in a form. Brim opens it in a pop-up.".into(),
+                "Press a button below to fill in a form.".into(),
                 String::new(),
                 "{forms}".into(),
             ],
@@ -5137,6 +5137,24 @@ fn forms(out: &mut Vec<Def>) {
     );
     review.required = vec!["answers"];
     out.push(review);
+    let mut summary = def(
+        "form.dm_summary",
+        "Form answers to check (DM)",
+        g,
+        false,
+        &["form_title", "answers"],
+        embed(
+            "{e:docs} {form_title}",
+            ORANGE,
+            &[
+                "Check your answers. Press Send, or Change to fix one.".into(),
+                String::new(),
+                "{answers}".into(),
+            ],
+        ),
+    );
+    summary.required = vec!["answers"];
+    out.push(summary);
     let rows: &[(&str, &str, &[&'static str], &str)] = &[
         ("form.sent", "Form sent", &["form_title", "response_number"], "{e:success} Your answers to **{form_title}** are sent. Your response number is **{response_number}**."),
         ("form.updated", "Form answers changed", &["form_title", "response_number"], "{e:success} Your answers to **{form_title}** are changed. Your response number is **{response_number}**."),
@@ -5148,6 +5166,10 @@ fn forms(out: &mut Vec<Def>) {
         ("form.status_withdrawn", "Review post: withdrawn line", &[], "{e:x} Withdrawn by the member."),
         ("form.withdrawn", "Form application withdrawn", &["form_title"], "{e:success} Your application to **{form_title}** is withdrawn. You can apply again."),
         ("form.ticket_opened", "Staff: ticket opened", &["channel"], "{e:success} The ticket is open: {channel}"),
+        ("form.dm_started", "Form sent to DMs", &["form_title"], "{e:success} Check your DMs. Brim asks the questions of **{form_title}** there."),
+        ("form.dm_closed", "Form: Brim cannot DM you", &["form_title", "other_ways"], "{e:error} Brim cannot send you a DM, so you cannot answer **{form_title}** there. Turn on DMs from server members and try again. {other_ways}"),
+        ("form.dm_timed_out", "Form in DMs timed out", &["form_title"], "{e:clock} Your answers to **{form_title}** were kept for 30 minutes and are gone now. Press the form's button in the server to start again."),
+        ("form.choose", "Form: pick a way to answer", &["form_title"], "How do you want to answer **{form_title}**?"),
     ];
     for (key, name, vars, text) in rows {
         out.push(say(key, name, g, vars, text));
@@ -6909,6 +6931,7 @@ const VAR_INFO: &[(&str, &str, &str)] = &[
     ("applicant", "The member who answered, or Anonymous", "@alex"),
     ("answers", "The member's answers, a question and its answer each", "**Why do you want to help?**\nI like to help."),
     ("page_number", "The page the member just sent", "1"),
+    ("other_ways", "The other ways to answer the form, empty when there are none", "You can answer in a pop-up instead."),
     ("step_number", "The step of a button chain that stopped", "2"),
     ("page_count", "How many pages the form has", "3"),
     ("staff", "The member of staff who decided", "@sam"),

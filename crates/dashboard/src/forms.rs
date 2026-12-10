@@ -172,6 +172,11 @@ async fn check_roles(
             .collect();
         crate::give_role::check(st, guild, &give, "role", brim_core::give_role::For::Form).await?;
     }
+    // Letting banned and quarantined people answer loosens the quarantine: as strong as giving roles.
+    if new.body.outcasts && old.is_none_or(|o| !o.body.outcasts) {
+        let (min, step_up) = crate::access::level_of_bar(brim_core::bars::GIVES_ROLE);
+        api::require(st, s, guild, min, step_up).await?;
+    }
     // Who may answer: roles of this server only, or nobody could match them.
     if old.is_none_or(|o| o.body.who.roles().ne(new.body.who.roles())) {
         let who: Vec<i64> = new.body.who.roles().map(|r| r.get() as i64).collect();
@@ -483,12 +488,19 @@ async fn open_ticket(
 /// The panel's message as Discord gets it: the saved `form.panel` copy, the forms' names and
 /// descriptions, and one button per form.
 async fn panel_body(st: &AppState, guild: i64, buttons: &[Btn]) -> Result<Value, ApiError> {
-    let mut forms = vec![];
+    let (mut forms, mut links) = (vec![], vec![]);
     for b in buttons {
         let f = found(st, guild, b.form)
             .await
             .map_err(|_| bad("a form of the panel does not exist anymore"))?;
         forms.push((f.name.clone(), f.description.clone()));
+        links.push(
+            f.body
+                .ways
+                .web
+                .then(|| store::web_link(guild, f.id))
+                .flatten(),
+        );
     }
     let look: Option<Value> = sqlx::query_scalar(
         "select message from bot_messages where guild_id = $1 and key = 'form.panel'",
@@ -496,7 +508,7 @@ async fn panel_body(st: &AppState, guild: i64, buttons: &[Btn]) -> Result<Value,
     .bind(guild)
     .fetch_optional(&st.db)
     .await?;
-    Ok(store::panel_message(buttons, &forms, look.as_ref()))
+    Ok(store::panel_message(buttons, &forms, &links, look.as_ref()))
 }
 
 async fn panels(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {

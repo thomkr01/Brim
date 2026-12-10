@@ -368,7 +368,7 @@ pub fn AppealForm(guild: String) -> impl IntoView {
 }
 
 /// The server, the reason the member was told and, for a temporary punishment only, its end.
-fn about(i: &Value, guild: String) -> impl IntoView {
+pub(crate) fn about(i: &Value, guild: String) -> impl IntoView {
     let name = s(&i["server"]["name"]);
     let icon = i["server"]["icon"]
         .as_str()
@@ -386,7 +386,7 @@ fn about(i: &Value, guild: String) -> impl IntoView {
 }
 
 /// A centred card for a state with nothing to fill in: the mascot, a headline and one line.
-fn panel(pose: Brim, title: &'static str, text: impl IntoView + 'static) -> impl IntoView {
+pub(crate) fn panel(pose: Brim, title: &'static str, text: impl IntoView + 'static) -> impl IntoView {
     view! { <div class="card empty"><Pose pose class="pose-top" /><h2>{title}</h2><p class="muted">{text}</p></div> }
 }
 

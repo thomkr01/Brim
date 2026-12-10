@@ -67,6 +67,7 @@ Index and rules: [PITFALLS.md](../PITFALLS.md).
 
 ## The preview of a default message missed the buttons Brim adds
 Default messages can carry buttons that code adds (`giveaway.running`, `ticket.confirm`, link buttons under logs). The editor and preview drew only the stored message. The bot now saves the real button rows with its samples (`previews.rs`, `added_buttons`, key to rows); `added_buttons_belong_to_real_messages` fails when a key is not a message. Label and emoji come from the same builders and constants the bot posts with (`enter_row`, `claim_row`, `link_row`, `GO_MESSAGE`, `GO_POLL`, `GO_CHANNEL`).
+Form replies had the same gap: `form.sent`, `form.updated` and `form.page_saved` carry Withdraw or page buttons but had no rows in the table (found when the DM way added `form.dm_question` and `form.dm_summary`).
 *Avoid:* a new button under a default message is added to that table in the same change. The preview must never show an example that the bot cannot post (a running giveaway shows a count of winners).
 
 **A picture variable stayed as typed text in the link slot.** `fill_value` skips every `url` key, so only `fill_links` fills a link. *Avoid:* a new link variable (`{sponsor_picture}`, `{banner}`) goes in the `LINKS` list of `fill_links` in `botmsg.rs`, and its message key must be one that calls it (`feed.*` and `giveaway.*`). An empty or non-web value then drops the slot, so Discord never gets an empty link.

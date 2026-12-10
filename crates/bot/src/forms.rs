@@ -53,7 +53,7 @@ const WAIT_SECS: i64 = 600;
 const WAITS: u64 = 6;
 
 /// A row of buttons the core builds (the dashboard draws the same one).
-fn component(v: Value) -> Component {
+pub(crate) fn component(v: Value) -> Component {
     serde_json::from_value(v).expect("a button row of the core is a component")
 }
 
@@ -73,7 +73,7 @@ pub(crate) fn review_row(
     store::review_buttons(id, decide, t, can_open).map(component)
 }
 
-fn reply_now(
+pub(crate) fn reply_now(
     text: &str,
     embeds: Vec<Embed>,
     components: Vec<Component>,
@@ -92,7 +92,7 @@ fn reply_now(
 }
 
 /// A private answer made of the `form.reply` entry around `text`.
-async fn tell(app: &App, gid: Id<GuildMarker>, text: &str) -> InteractionResponse {
+pub(crate) async fn tell(app: &App, gid: Id<GuildMarker>, text: &str) -> InteractionResponse {
     let (t, e) = rendered(app, gid, "form.reply", &[("text", text)]).await;
     reply_now(
         &t,
@@ -104,7 +104,7 @@ async fn tell(app: &App, gid: Id<GuildMarker>, text: &str) -> InteractionRespons
 
 /// The private "This button is no longer in use" answer of every old button (the entry
 /// `reply.menu.button_unused`, the same as for saved messages).
-async fn unused(app: &App, gid: Id<GuildMarker>) -> InteractionResponse {
+pub(crate) async fn unused(app: &App, gid: Id<GuildMarker>) -> InteractionResponse {
     let said = crate::reply::say(app, gid, "reply.menu.button_unused", &[]).await;
     reply_now(
         &said.text,
@@ -409,12 +409,12 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
     Ok(true)
 }
 
-struct Who<'a> {
-    gid: Id<GuildMarker>,
-    user: &'a twilight_model::user::User,
-    member: &'a twilight_model::guild::PartialMember,
+pub(crate) struct Who<'a> {
+    pub gid: Id<GuildMarker>,
+    pub user: &'a twilight_model::user::User,
+    pub member: &'a twilight_model::guild::PartialMember,
     /// The message a button sits on.
-    message: Option<u64>,
+    pub message: Option<u64>,
 }
 
 async fn route(
@@ -428,18 +428,19 @@ async fn route(
     let data = i.data.as_ref();
     Ok(match (parts.as_slice(), data) {
         (["o", form], Some(InteractionData::MessageComponent(_))) => {
-            Some(start(app, who, num(form), None, true).await?)
+            open(app, i, who, num(form), None).await?
         }
-        (["n", form, page, hash], Some(InteractionData::MessageComponent(_))) => Some(
-            start(
-                app,
-                who,
-                num(form),
-                Some((num(page).max(0) as usize, hash)),
-                false,
-            )
-            .await?,
-        ),
+        // A way the member picked (see `choose`).
+        (["h", form, w], Some(InteractionData::MessageComponent(_))) => {
+            let way = match *w {
+                "d" => Via::Dm,
+                _ => Via::Popup,
+            };
+            open(app, i, who, num(form), Some(way)).await?
+        }
+        (["n", form, page, hash], Some(InteractionData::MessageComponent(_))) => {
+            Some(start(app, who, num(form), Some((num(page).max(0) as usize, hash))).await?)
+        }
         (["x", form], Some(InteractionData::MessageComponent(_))) => {
             store::drop_draft(&app.pool, num(form), who.user.id.get() as i64).await?;
             let name = store::get(&app.pool, who.gid.get() as i64, num(form))
@@ -472,27 +473,97 @@ async fn route(
     })
 }
 
+/// A press of the form's button opens the way the form sets (`Body::opens_way`), or asks the
+/// member to pick one. `picked`: the member's pick, from the private answer `choose` made.
+async fn open(
+    app: &App,
+    i: &Interaction,
+    who: &Who<'_>,
+    form: i64,
+    picked: Option<Via>,
+) -> Result<Option<InteractionResponse>> {
+    let g = who.gid.get() as i64;
+    if picked.is_none() {
+        let on = match who.message {
+            Some(m) => store::on_panel(&app.pool, g, m as i64, form).await?,
+            None => false,
+        };
+        if !on {
+            return Ok(Some(unused(app, who.gid).await));
+        }
+    }
+    let f = store::get(&app.pool, g, form).await?;
+    // A form that is gone gets its answer from the pop-up's checks.
+    let way = match (picked, &f) {
+        (Some(w), _) => Some(w),
+        (None, Some(f)) => f.body.opens_way(),
+        (None, None) => Some(Via::Popup),
+    };
+    Ok(match (way, f) {
+        (Some(Via::Dm), _) => {
+            crate::forms_dm::start(app, i, who, form).await?;
+            None
+        }
+        (Some(Via::Popup), _) | (_, None) => Some(start(app, who, form, None).await?),
+        (_, Some(f)) => Some(choose(app, who.gid, &f).await),
+    })
+}
+
+/// The private answer that asks the member how to answer: one button per way that is on.
+async fn choose(app: &App, gid: Id<GuildMarker>, f: &store::Form) -> InteractionResponse {
+    let (t, e) = rendered(app, gid, "form.choose", &[("form_title", &f.name)]).await;
+    let rows = choose_rows(f.guild_id, f.id, f.body.ways)
+        .into_iter()
+        .map(component)
+        .collect();
+    reply_now(
+        &t,
+        e,
+        rows,
+        InteractionResponseType::ChannelMessageWithSource,
+    )
+}
+
+/// One button per way that is on, the website as a link (also the preview's sample).
+pub(crate) fn choose_rows(guild: i64, form: i64, w: store::Ways) -> Vec<Value> {
+    let mut row = vec![];
+    for (on, label, id, emoji) in [
+        (w.popup, "Pop-up", "p", "{e:docs}"),
+        (w.dm, "DM", "d", "{e:note}"),
+    ] {
+        if on {
+            let mut b = serde_json::json!({"type": 2, "style": 1, "label": label,
+                "custom_id": format!("fm:h:{form}:{id}")});
+            if let Some(e) = brim_logging::emoji::button_json(emoji) {
+                b["emoji"] = e;
+            }
+            row.push(b);
+        }
+    }
+    if let Some(l) = w.web.then(|| store::web_link(guild, form)).flatten() {
+        let mut b = serde_json::json!({"type": 2, "style": 5, "label": "Website", "url": l});
+        if let Some(e) = brim_logging::emoji::button_json("{e:website}") {
+            b["emoji"] = e;
+        }
+        row.push(b);
+    }
+    if row.is_empty() {
+        vec![]
+    } else {
+        vec![serde_json::json!({"type": 1, "components": row})]
+    }
+}
+
 /// The pop-up of a page, after the checks that need no answers.
-/// `panel`: the button of a panel, so the message must be a posted panel with this form.
 /// `next`: a Continue or Fix button, with the hash of the questions it was made for.
 async fn start(
     app: &App,
     who: &Who<'_>,
     form: i64,
     next: Option<(usize, &str)>,
-    panel: bool,
 ) -> Result<InteractionResponse> {
     let gid = who.gid;
     let g = gid.get() as i64;
-    if panel {
-        let on = match who.message {
-            Some(m) => store::on_panel(&app.pool, g, m as i64, form).await?,
-            None => false,
-        };
-        if !on {
-            return Ok(unused(app, gid).await);
-        }
-    }
     let user = who.user.id.get() as i64;
     let f = crate::giveaways::facts(
         app,
@@ -537,7 +608,7 @@ async fn start(
 }
 
 /// Adds the Withdraw button to a private answer about an application that waits.
-fn with_withdraw(mut r: InteractionResponse, form: i64) -> InteractionResponse {
+pub(crate) fn with_withdraw(mut r: InteractionResponse, form: i64) -> InteractionResponse {
     if let Some(d) = r.data.as_mut() {
         d.components = Some(vec![component(store::withdraw_button(form))]);
     }
@@ -562,7 +633,7 @@ async fn withdraw(app: &App, who: &Who<'_>, form: i64) -> Result<InteractionResp
     ))
 }
 
-async fn not_sent(app: &App, gid: Id<GuildMarker>, e: &NotSent) -> InteractionResponse {
+pub(crate) async fn not_sent(app: &App, gid: Id<GuildMarker>, e: &NotSent) -> InteractionResponse {
     tell(app, gid, &e.text()).await
 }
 
@@ -842,10 +913,11 @@ fn shown(q: &Question, a: &Value) -> String {
     }
 }
 
-fn answers_text(body: &Body, answers: &Map<String, Value>) -> String {
+pub(crate) fn answers_text(body: &Body, answers: &Map<String, Value>) -> String {
     let mut out = String::new();
     for q in body.questions.iter().filter(|q| q.kind != QKind::Text) {
-        let Some(a) = answers.get(&q.id) else {
+        // A skipped question of a DM form holds null until the send.
+        let Some(a) = answers.get(&q.id).filter(|a| !a.is_null()) else {
             continue;
         };
         out.push_str(&format!("**{}**\n{}\n\n", escape(&q.title), shown(q, a)));
@@ -1473,8 +1545,7 @@ mod tests {
         let g = t.g(0).get() as i64;
         let b = store::Btn {
             form,
-            label: String::new(),
-            emoji: String::new(),
+            ..Default::default()
         };
         let p = store::save_panel(&t.app.pool, g, None, &[b])
             .await
@@ -1597,7 +1668,7 @@ mod tests {
             member: &m,
             message: Some(500),
         };
-        let r = start(&t.app, &who, form, None, true).await.unwrap();
+        let r = start(&t.app, &who, form, None).await.unwrap();
         assert_ne!(r.kind, InteractionResponseType::Modal);
         let hash = store::get(&t.app.pool, g, form)
             .await

@@ -32,6 +32,7 @@ mod exempt_roles;
 mod feeds;
 mod form_channel;
 mod forms;
+mod forms_dm;
 mod general;
 mod give_all;
 mod give_role;

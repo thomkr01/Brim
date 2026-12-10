@@ -59,6 +59,8 @@ pub(crate) struct Mock {
     pub(crate) role_tags: HashMap<u64, Value>,
     /// Log and DM messages fail with 403.
     pub(crate) fail_message: bool,
+    /// DM messages (channel 77) fail with 403 "Cannot send messages to this user".
+    pub(crate) dms_closed: bool,
     /// Log and DM messages fail with 502.
     pub(crate) fail_message_5xx: bool,
     /// Channel deletes fail with 500.
@@ -472,6 +474,7 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
         }
         ("POST", ["channels", c, "messages"]) if m.fail_channels.contains(&n(c)) => err(403, 50001),
         ("POST", ["channels", _, "messages"]) if m.fail_message => err(403, 50013),
+        ("POST", ["channels", "77", "messages"]) if m.dms_closed => err(403, 50007),
         ("POST", ["channels", _, "messages"]) if m.fail_message_5xx => err(502, 0),
         // Codes c1, c2, ... in the order invites are made.
         ("POST", ["channels", c, "invites"]) => {

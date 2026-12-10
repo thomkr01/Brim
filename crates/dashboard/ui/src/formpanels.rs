@@ -148,6 +148,7 @@ pub fn Panels(
             }
         })
     };
+    let web_on = move |fid: i64| forms().iter().any(|f| f["id"].as_i64() == Some(fid) && f["ways"]["web"] == true);
     let editor = move || {
         let (id, _) = editing.get()?;
         let b = buttons();
@@ -165,7 +166,7 @@ pub fn Panels(
             <div class="row"><crate::common::Back label="Panels" on_back=move |_| crate::guard::leave(move || editing.set(None)) /></div>
             <div class="card">
                 <h2>{if id.is_some() { "Edit panel" } else { "New panel" }}</h2>
-                <p class="muted small hint">"One button for each form. Members press it to answer in a pop-up."</p>
+                <p class="muted small hint">"One button for each form. A form on the website gets a second button that opens its page."</p>
                 <ul class="stack">{b.iter().enumerate().map(|(i, x)| {
                     let fid = x["form"].as_i64().unwrap_or(0);
                     let upd = move |k: &'static str, v: String| {
@@ -181,6 +182,12 @@ pub fn Panels(
                             <input placeholder=name_of(fid) prop:value=s(&x["label"]) maxlength="80" on:change=move |e| upd("label", event_target_value(&e)) /></div>
                         <div class="row"><label>"Button emoji"</label>
                             <input placeholder="none, or like {e:docs}" prop:value=s(&x["emoji"]) maxlength="80" on:change=move |e| upd("emoji", event_target_value(&e)) /></div>
+                        {web_on(fid).then(|| view! {
+                            <div class="row"><label>"Website button text"</label>
+                                <input placeholder=format!("{} on the website", name_of(fid)) prop:value=s(&x["web_label"]) maxlength="80" on:change=move |e| upd("web_label", event_target_value(&e)) /></div>
+                            <div class="row"><label>"Website button emoji"</label>
+                                <input placeholder="none, or like {e:website}" prop:value=s(&x["web_emoji"]) maxlength="80" on:change=move |e| upd("web_emoji", event_target_value(&e)) /></div>
+                        })}
                     </li> }
                 }).collect_view()}</ul>
                 <div class="row"><label>"Add a form"</label>

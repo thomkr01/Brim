@@ -1096,8 +1096,7 @@ async fn panels_keep_their_limits_and_their_server() {
     let a = create(&pool, gid, 9, &s).await.unwrap().unwrap();
     let btn = |form| Btn {
         form,
-        label: String::new(),
-        emoji: String::new(),
+        ..Default::default()
     };
     assert!(
         save_panel(&pool, gid, None, &[]).await.unwrap().is_err(),
@@ -1139,12 +1138,25 @@ async fn panels_keep_their_limits_and_their_server() {
         !on_panel(&pool, gid, 500, a + 1).await.unwrap(),
         "a form not on it"
     );
-    let m = panel_message(&[btn(a)], &[("Staff".into(), String::new())], None);
+    let m = panel_message(&[btn(a)], &[("Staff".into(), String::new())], &[], None);
     assert_eq!(
         m["components"][0]["components"][0]["custom_id"],
         format!("fm:o:{a}")
     );
     assert_eq!(m["components"][0]["components"][0]["label"], "Staff");
+    // Website buttons never push a form button off: they use only the room that is left.
+    let many: Vec<Btn> = (0..20).map(|k| btn(a + k)).collect();
+    let names: Vec<(String, String)> = (0..20).map(|k| (format!("F{k}"), String::new())).collect();
+    let links: Vec<Option<String>> = (0..20).map(|_| Some("https://x.test/#/f".into())).collect();
+    let m = panel_message(&many, &names, &links, None);
+    let all: Vec<&serde_json::Value> = m["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|r| r["components"].as_array().unwrap())
+        .collect();
+    assert_eq!(all.len(), 25);
+    assert_eq!(all.iter().filter(|b| b["style"] == 1).count(), 20);
     assert!(!delete_panel(&pool, gid + 1, p).await.unwrap());
     assert!(delete_panel(&pool, gid, p).await.unwrap());
     // A copy of a saved message whose button opens the form counts as a panel of that form, in
@@ -1357,4 +1369,153 @@ async fn a_job_waits_for_a_form_that_uses_a_channel_one_at_a_time() {
         .execute(&pool)
         .await
         .unwrap();
+}
+
+/// With one way on the button opens it; with more, "Button opens" decides, and a choice that
+/// points at a way that is off lets the member pick.
+#[test]
+fn the_button_opens_the_way_the_form_sets() {
+    let mut b = staff().body;
+    assert_eq!(b.opens_way(), Some(Via::Popup));
+    b.ways = Ways {
+        popup: false,
+        dm: true,
+        web: false,
+    };
+    assert_eq!(b.opens_way(), Some(Via::Dm), "one way on");
+    b.ways.popup = true;
+    assert_eq!(b.opens_way(), Some(Via::Popup), "the default");
+    b.opens = Opens::Dm;
+    assert_eq!(b.opens_way(), Some(Via::Dm));
+    b.opens = Opens::Choose;
+    assert_eq!(b.opens_way(), None);
+    b.ways.dm = false;
+    b.ways.web = true;
+    b.opens = Opens::Dm;
+    assert_eq!(b.opens_way(), None, "DM is off: the member picks");
+    // Old forms have no "opens": the pop-up.
+    let old: Body = serde_json::from_value(json!({"ways": {"popup": true, "dm": true}})).unwrap();
+    assert_eq!(old.opens, Opens::Popup);
+}
+
+/// A DM form asks the first question with no entry; a skipped one holds null. One DM form per
+/// member, and a step moves once.
+#[tokio::test]
+async fn a_dm_draft_moves_once_and_one_dm_form_runs_per_member() {
+    let b = staff().body;
+    assert_eq!(b.next_dm(&Map::new()), Some(0));
+    let mut a = staff_answers();
+    a.insert("q3".into(), Value::Null);
+    assert_eq!(b.next_dm(&a), None);
+    a.remove("q2");
+    assert_eq!(b.next_dm(&a), Some(1));
+    let Some((pool, gid)) = db(6).await else {
+        return;
+    };
+    let mut s = staff();
+    s.body.ways.dm = true;
+    let one = create(&pool, gid, 1, &s).await.unwrap().unwrap();
+    let two = create(&pool, gid, 1, &s).await.unwrap().unwrap();
+    let user = gid + 1;
+    dm_begin(&pool, one, user, "h", 0).await.unwrap();
+    let got = map(json!({"q1": "UTC"}));
+    assert!(dm_move(&pool, one, user, 0, &got, 1).await.unwrap());
+    assert!(
+        !dm_move(&pool, one, user, 0, &got, 1).await.unwrap(),
+        "moved already"
+    );
+    let d = dm_draft(&pool, user).await.unwrap().unwrap();
+    assert_eq!((d.form, d.guild, d.draft.step, d.live), (one, gid, 1, true));
+    assert_eq!(d.draft.answers, got);
+    // The pop-up's draft read never takes a DM draft.
+    assert!(draft(&pool, one, user).await.unwrap().is_none());
+    dm_begin(&pool, two, user, "h", 0).await.unwrap();
+    let d = dm_draft(&pool, user).await.unwrap().unwrap();
+    assert_eq!(d.form, two, "the other DM form ended");
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM form_drafts WHERE user_id = $1")
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(form_guild(&pool, two).await.unwrap(), Some(gid));
+    // A send in DMs uses up the draft: a second press of Send stores nothing.
+    let f = facts(user as u64, &[]);
+    let (all, seen) = (staff_answers(), s.body.hash());
+    let dm = Submission {
+        guild: gid,
+        form: two,
+        facts: &f,
+        answers: &all,
+        via: Via::Dm,
+        seen: &seen,
+        started_at: None,
+    };
+    assert!(submit_again(&pool, &dm).await.is_ok());
+    assert_eq!(submit_again(&pool, &dm).await, Err(NotSent::Already));
+    clean(&pool, gid).await;
+}
+
+/// "Banned and quarantined people may answer" lifts the quarantine (and "not verified" with it)
+/// on the website only, for a quarantined person only, and such a form gives no roles or tickets.
+#[tokio::test]
+async fn the_banned_switch_lifts_only_the_quarantine_and_only_on_the_website() {
+    let mut s = staff();
+    s.body.outcasts = true;
+    s.body.roles_on_submit = vec![Id::new(5)];
+    assert!(s.problem(Utc::now()).unwrap().contains("cannot give roles"));
+    s.body.roles_on_submit.clear();
+    s.body.ticket_each = true;
+    assert!(s.problem(Utc::now()).is_some());
+    s.body.ticket_each = false;
+    s.body.anonymous = true;
+    assert!(s
+        .body
+        .problem(Kind::Form)
+        .unwrap()
+        .contains("cannot be anonymous"));
+    s.body.anonymous = false;
+    s.body.ways = Ways {
+        popup: true,
+        dm: false,
+        web: true,
+    };
+    let Some((pool, gid)) = db(7).await else {
+        return;
+    };
+    let form = create(&pool, gid, 1, &s).await.unwrap().unwrap();
+    let mut kept = facts(gid as u64 + 1, &[]);
+    kept.quarantined = true;
+    kept.unverified = true;
+    let at = (gid, form);
+    assert!(can_start(&pool, at, &kept, Via::Web).await.unwrap().is_ok());
+    assert!(matches!(
+        can_start(&pool, at, &kept, Via::Popup).await.unwrap(),
+        Err(NotSent::Refused(_))
+    ));
+    // Not verified alone is no reason to lift anything.
+    let mut new = facts(gid as u64 + 2, &[]);
+    new.unverified = true;
+    assert!(can_start(&pool, at, &new, Via::Web).await.unwrap().is_err());
+    // A timeout or the Raider List still blocks.
+    kept.timed_out = true;
+    assert!(can_start(&pool, at, &kept, Via::Web)
+        .await
+        .unwrap()
+        .is_err());
+    kept.timed_out = false;
+    kept.flagged = true;
+    assert!(can_start(&pool, at, &kept, Via::Web)
+        .await
+        .unwrap()
+        .is_err());
+    // Switch off: the quarantine blocks the website too.
+    s.body.outcasts = false;
+    update(&pool, gid, form, &s).await.unwrap().unwrap();
+    kept.flagged = false;
+    assert!(can_start(&pool, at, &kept, Via::Web)
+        .await
+        .unwrap()
+        .is_err());
+    clean(&pool, gid).await;
 }

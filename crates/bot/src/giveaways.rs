@@ -742,24 +742,7 @@ async fn flags(
     user: u64,
     joined_ms: Option<i64>,
 ) -> Result<(bool, bool, bool)> {
-    let joined = joined_ms
-        .and_then(sqlx::types::chrono::DateTime::from_timestamp_millis)
-        .unwrap_or_default();
-    Ok(sqlx::query_as(
-        "SELECT
-           EXISTS (SELECT 1 FROM quarantines WHERE guild_id = $1 AND user_id = $2),
-           (EXISTS (SELECT 1 FROM raiders WHERE user_id = $2 AND status = 'confirmed'
-                      AND (expires_at IS NULL OR expires_at > now()))
-              AND NOT EXISTS (SELECT 1 FROM raider_allow WHERE guild_id = $1 AND user_id = $2))
-           OR EXISTS (SELECT 1 FROM joingate_actions WHERE guild_id = $1 AND user_id = $2
-                        AND created_at >= $3),
-           EXISTS (SELECT 1 FROM raid_log WHERE guild_id = $1 AND user_id = $2 AND created_at >= $3)",
-    )
-    .bind(gid.get() as i64)
-    .bind(user as i64)
-    .bind(joined)
-    .fetch_one(&app.pool)
-    .await?)
+    brim_core::giveaways::flags(&app.pool, gid.get() as i64, user as i64, joined_ms).await
 }
 
 pub(crate) fn ms(t: Option<Timestamp>) -> Option<i64> {

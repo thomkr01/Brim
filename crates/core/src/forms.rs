@@ -20,9 +20,11 @@ use twilight_model::id::{
 
 mod channel;
 mod discord;
+mod dm;
 mod staff;
 pub use channel::*;
 pub use discord::*;
+pub use dm::*;
 pub use staff::*;
 
 /// Forms per server (abuse limit).
@@ -378,11 +380,21 @@ impl Default for Ways {
     fn default() -> Self {
         Self {
             popup: true,
-            // DM and Website do not work yet: off until each way ships (B30).
             dm: false,
             web: false,
         }
     }
+}
+
+/// What the form's button opens when more than one way is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Opens {
+    #[default]
+    Popup,
+    Dm,
+    /// The member picks one of the ways that are on.
+    Choose,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -409,6 +421,8 @@ impl Via {
 pub struct Body {
     pub questions: Vec<Question>,
     pub ways: Ways,
+    /// What the button opens when more than one way is on.
+    pub opens: Opens,
     /// Who can answer: the giveaway entry rules (extra entries do not apply).
     pub who: Req,
     /// Answering again replaces the member's latest response until staff decide on it.
@@ -435,6 +449,9 @@ pub struct Body {
     pub ticket_type: String,
     /// A channel for the form while it is planned and open.
     pub channel: Choice,
+    /// On the website only: people banned from the server or in its quarantine may answer. Off by
+    /// default; turning it on is as strong as giving roles (Trusted Admin with 2FA).
+    pub outcasts: bool,
 }
 
 impl Body {
@@ -484,6 +501,19 @@ impl Body {
         if self.roles_on_submit.len() > MAX_ROLES || dup(&self.roles_on_submit) {
             return Some(format!("Give at most {MAX_ROLES} different roles."));
         }
+        // A role or a ticket would let a quarantined member past the quarantine.
+        if self.outcasts && (!self.roles_on_submit.is_empty() || self.ticket_each) {
+            return Some(
+                "A form that banned and quarantined people may answer cannot give roles or open tickets."
+                    .into(),
+            );
+        }
+        // Staff must see who answers, or a banned person could send without end and not be blocked.
+        if self.outcasts && self.anonymous {
+            return Some(
+                "A form that banned and quarantined people may answer cannot be anonymous.".into(),
+            );
+        }
         // Brim must know the member to give a role or open a ticket.
         if self.anonymous && (!self.roles_on_submit.is_empty() || self.ticket_each) {
             return Some("An anonymous form cannot give roles or open tickets.".into());
@@ -495,6 +525,22 @@ impl Body {
             return Some(p.into());
         }
         self.who.problem()
+    }
+
+    /// The way the form's button opens, or None when the member picks one of the ways that are on.
+    /// With one way on, the button opens it. A website-only form answers with its link.
+    pub fn opens_way(&self) -> Option<Via> {
+        let w = self.ways;
+        let on: Vec<Via> = [(w.popup, Via::Popup), (w.dm, Via::Dm), (w.web, Via::Web)]
+            .into_iter()
+            .filter_map(|(on, v)| on.then_some(v))
+            .collect();
+        match (on.as_slice(), self.opens) {
+            ([one], _) => Some(*one),
+            (_, Opens::Popup) if w.popup => Some(Via::Popup),
+            (_, Opens::Dm) if w.dm => Some(Via::Dm),
+            _ => None,
+        }
     }
 
     /// A short hash of the questions and the anonymous switch. A pop-up page or a web page carries it, so a send after
@@ -945,6 +991,20 @@ async fn gate(
     if seen.is_some_and(|h| body.hash() != h) {
         return Ok(Err(NotSent::Changed));
     }
+    // The one named exception to "quarantine blocks": a form that lets banned and quarantined
+    // people answer, on the website only. The website marks a banned person as quarantined (kept
+    // out by the server). Their roles were taken, so "not verified" is lifted with it; nothing else.
+    let lifted;
+    let facts = if via == Via::Web && body.outcasts && facts.quarantined {
+        lifted = Facts {
+            quarantined: false,
+            unverified: false,
+            ..*facts
+        };
+        &lifted
+    } else {
+        facts
+    };
     if let Some(r) = refusal(&body.who, None, None, facts) {
         return Ok(Err(NotSent::Refused(r)));
     }
@@ -1032,11 +1092,17 @@ async fn submit_in(
     };
     let user = s.facts.user;
     let (uid, ukey, last) = standing(tx, s.form, &body, user).await?;
-    sqlx::query("DELETE FROM form_drafts WHERE form_id = $1 AND user_id = $2")
+    let dropped = sqlx::query("DELETE FROM form_drafts WHERE form_id = $1 AND user_id = $2")
         .bind(s.form)
         .bind(user as i64)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
+    // A DM send uses up its draft. The form row lock queues a second press of Send, and it then
+    // finds no draft: the first press sent the answers.
+    if s.via == Via::Dm && dropped == 0 {
+        return Ok(Err(NotSent::Already));
+    }
     if let Some(e) = blocked(&body, &last, now) {
         return Ok(Err(e));
     }

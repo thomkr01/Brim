@@ -300,6 +300,35 @@ pub struct Facts<'a> {
     pub now_ms: i64,
 }
 
+/// Brim's own records of a member for [`Facts`]: quarantined, flagged (on the Raider List and not
+/// let back in here, or acted on by the join checks in this stay) and a raid joiner of this stay.
+/// One copy for the bot and the dashboard's form page.
+pub async fn flags(
+    pool: &PgPool,
+    guild: i64,
+    user: i64,
+    joined_ms: Option<i64>,
+) -> Result<(bool, bool, bool)> {
+    let joined = joined_ms
+        .and_then(sqlx::types::chrono::DateTime::from_timestamp_millis)
+        .unwrap_or_default();
+    Ok(sqlx::query_as(
+        "SELECT
+           EXISTS (SELECT 1 FROM quarantines WHERE guild_id = $1 AND user_id = $2),
+           (EXISTS (SELECT 1 FROM raiders WHERE user_id = $2 AND status = 'confirmed'
+                      AND (expires_at IS NULL OR expires_at > now()))
+              AND NOT EXISTS (SELECT 1 FROM raider_allow WHERE guild_id = $1 AND user_id = $2))
+           OR EXISTS (SELECT 1 FROM joingate_actions WHERE guild_id = $1 AND user_id = $2
+                        AND created_at >= $3),
+           EXISTS (SELECT 1 FROM raid_log WHERE guild_id = $1 AND user_id = $2 AND created_at >= $3)",
+    )
+    .bind(guild)
+    .bind(user)
+    .bind(joined)
+    .fetch_one(pool)
+    .await?)
+}
+
 const DAY_MS: i64 = 86_400_000;
 
 /// The first rule that keeps `f` out. Moderation first (blocked roles, quarantine, flags, timeout), then

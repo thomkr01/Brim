@@ -409,9 +409,16 @@ pub(crate) fn items(dc: &Value, key: &str) -> Vec<(String, String)> {
 }
 
 /// Member select: chips of the picked users, a search box that also takes a pasted ID.
+/// `at`: the search route (`?q=` is added) of a page outside the server's staff pages (a form on
+/// the website); names of picked IDs are then not looked up.
 #[component]
-pub fn UserPick(get: Signal<Value>, set: Callback<Value>) -> impl IntoView {
+pub fn UserPick(
+    get: Signal<Value>,
+    set: Callback<Value>,
+    #[prop(optional)] at: Option<String>,
+) -> impl IntoView {
     let g = StoredValue::new(crate::hash().into_iter().next().unwrap_or_default());
+    let at = StoredValue::new(at);
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
     let found = RwSignal::new(Vec::<(String, String)>::new());
     let query = RwSignal::new(String::new());
@@ -426,7 +433,7 @@ pub fn UserPick(get: Signal<Value>, set: Callback<Value>) -> impl IntoView {
         l
     };
     let ids = strs(&get.get_untracked());
-    if !ids.is_empty() {
+    if !ids.is_empty() && at.with_value(Option::is_none) {
         spawn_local(async move {
             if let Ok(v) = api(
                 "GET",
@@ -468,8 +475,9 @@ pub fn UserPick(get: Signal<Value>, set: Callback<Value>) -> impl IntoView {
             let r = api(
                 "GET",
                 &format!(
-                    "/api/guilds/{}/members?q={}",
-                    g.get_value(),
+                    "{}?q={}",
+                    at.get_value()
+                        .unwrap_or_else(|| format!("/api/guilds/{}/members", g.get_value())),
                     js_sys::encode_uri_component(&q)
                 ),
                 None,
