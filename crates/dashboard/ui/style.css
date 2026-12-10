@@ -81,7 +81,7 @@ button.go { background:var(--ok); border-color:var(--ok); color:#000; } button.d
 /* An icon on a filled button takes the button's text colour, not its own orange gradient (design README, Emojis and icons): orange on green, red or orange does not read. */
 :is(button.go, button.danger, a.btn:not(.ghost), .wiz .nav) .i svg [fill^="url("] { fill:currentColor; }
 :is(button.go, button.danger, a.btn:not(.ghost), .wiz .nav) .i svg [stroke^="url("] { stroke:currentColor; }
-:focus-visible { outline:2px solid var(--info); outline-offset:2px; }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 textarea { width:100%; min-height:320px; font-family:ui-monospace, monospace; font-size:var(--fs-caption); }
 /* Settings cards grid (universal layout PR 4, owner decision 2026-11-20 "no empty spaces"): two fixed columns from 900 px, one below.
    Each card sits right under the card above it; Cards in common.rs splits the list so the columns are about equal.
@@ -814,6 +814,10 @@ input.hue::-webkit-slider-thumb { appearance:none; width:16px; height:16px; bord
 .land .land-help { margin:var(--space-4) 0 0; color:var(--text-secondary); font-size:var(--fs-caption); line-height:1.5; }
 /* Layout helpers that replace one-off inline styles (CI refuses a fixed style="..." in a page). */
 .grow { flex:1; } .fullrow { flex:1 1 100%; } .center { text-align:center; } .keepws { white-space:pre-wrap; }
+/* One member picker: the picked chip and the search field stay on one line, so a bar with it stays level. */
+/* Once a member is picked the chip stands in for the field (remove it to pick another). */
+.one.picked .pick { flex:0 1 auto; max-width:100%; } .one.picked .pick input { display:none; } .one.picked .pick .chip { max-width:100%; }
+.one { display:contents; } .one .pick { flex-wrap:nowrap; align-items:center; } .one .pick .chip { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .pick.col { max-height:calc(50 * var(--vh)); flex-direction:column; flex-wrap:nowrap; }
 .vstack { display:grid; gap:var(--space-8); width:100%; } .vstack.tight { gap:var(--space-4); }
 textarea.ta-s { min-height:60px; } textarea.ta-m { min-height:80px; } textarea.ta-l { min-height:120px; }

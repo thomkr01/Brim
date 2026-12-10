@@ -368,8 +368,8 @@ pub fn ListPick(
 
 /// One member (an ID string) through the shared member picker: the newest pick replaces the old one.
 pub fn one_member(id: RwSignal<String>) -> impl IntoView {
-    view! { <UserPick get=Signal::derive(move || { let v = id.get(); if v.is_empty() { json!([]) } else { json!([v]) } })
-    set=Callback::new(move |v: Value| id.set(strs(&v).pop().unwrap_or_default())) /> }
+    view! { <div class="one" class:picked=move || !id.get().is_empty()><UserPick get=Signal::derive(move || { let v = id.get(); if v.is_empty() { json!([]) } else { json!([v]) } })
+    set=Callback::new(move |v: Value| id.set(strs(&v).pop().unwrap_or_default())) /></div> }
 }
 
 /// (id, label) pairs from `/discord` for `key`: "channels" (no categories), "categories" or "roles".
@@ -984,15 +984,15 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
         "route_pick" => view! { <RoutePick f=f.clone() get=Signal::derive(get) set=Callback::new(set) dc /> }.into_any(),
         "multi" => {
             let opts: Vec<String> = strs(&f["options"]);
-            view! { <div class="pick">
+            // The chip set part (as on the form page): a chip is orange while its choice is on.
+            view! { <div class="chipset" role="group">
                 {opts.into_iter().map(|o| {
-                    let (o2, l) = (o.clone(), opt_label(&o));
-                    view! { <label><input type="checkbox" prop:checked=move || strs(&get()).contains(&o) on:change=move |e| {
+                    let (o2, o3, l) = (o.clone(), o.clone(), opt_label(&o));
+                    view! { <button class="chip" class:on=move || strs(&get()).contains(&o) aria-pressed=move || strs(&get()).contains(&o3).to_string() on:click=move |_| {
                         let mut cur = strs(&get());
-                        cur.retain(|x| *x != o2);
-                        if event_target_checked(&e) { cur.push(o2.clone()); }
+                        if cur.contains(&o2) { cur.retain(|x| *x != o2); } else { cur.push(o2.clone()); }
                         set(json!(cur));
-                    } /> {l}</label> }
+                    }>{l}</button> }
                 }).collect_view()}
             </div> }.into_any()
         }
