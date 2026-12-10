@@ -288,6 +288,7 @@ pub const POST_JOB: &str = "report_post";
 pub async fn post_job(app: &App, gid: Id<GuildMarker>, payload: &serde_json::Value) -> Result<()> {
     let id = payload["id"].as_i64().unwrap_or(0);
     let by = payload["by"].as_i64().unwrap_or(0);
+    #[allow(clippy::type_complexity)]
     let row: Option<(String, Option<i64>, Option<i64>, i64, i64, i64)> = sqlx::query_as(
         "SELECT status, log_channel_id, log_message_id, channel_id, message_id, reporter_id
          FROM reports WHERE id=$1 AND guild_id=$2",
