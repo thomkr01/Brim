@@ -1640,7 +1640,7 @@ pub(crate) async fn on_rule_change(
     }
     if let Some(wait_ms) = rule_sync_gate(guild, now_ms(), false) {
         // One sync at the window's end, so the last change in it is not left standing.
-        let at = now_ms() / 1000 + (wait_ms as i64 + 999) / 1000;
+        let at = now_ms() / 1000 + (wait_ms + 999) / 1000;
         let queued =
             brim_core::jobs::enqueue_once(&app.pool, guild as i64, "keyword_rule_sync", at).await;
         if let Err(e) = queued {
