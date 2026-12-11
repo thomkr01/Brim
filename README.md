@@ -42,7 +42,7 @@
 
 <p align="center"><img src="docs/images/forms.png" alt="Form editor" width="100%"><br><b>Forms.</b> Build a form. See it as members see it.</p>
 
-<p align="center"><img src="docs/images/channel-setup.png" alt="Channel Setup page, Roles tab" width="100%"><br><b>Channel Setup.</b> Roles and channels as a draft. Brim checks it before it reaches Discord.</p>
+<p align="center"><img src="docs/images/channel-setup.png" alt="Channel Setup page, Channels tab" width="100%"><br><b>Channel Setup.</b> Your categories and channels, and who can see each. Layout Guard checks Discord against it.</p>
 
 ## Features
 
