@@ -771,7 +771,12 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
                 <label class="ghost">"Import"<input type="file" accept=".txt,text/plain" hidden=true on:change=import /></label>
             </div></div> }.into_any()
         }
-        "color" => view! { <input type="color" prop:value=move || show(&get()) on:change=move |e| set(json!(event_target_value(&e))) /> }.into_any(),
+        "color" => {
+            let value = Signal::derive(move || crate::colorpick::parse(&show(&get())));
+            let dflt = crate::colorpick::parse(&show(&default.get_value()));
+            let write = Callback::new(move |c: Option<u32>| set(json!(format!("#{:06x}", c.or(dflt).unwrap_or(0)))));
+            view! { <crate::colorpick::ColorField value set=write default=dflt label="colour" /> }.into_any()
+        }
         // Pictures to click (the giveaway banner): each option is a picture, "none" has no picture.
         "choice" if f["pictures"] == true => {
             let opts = f["options"].as_array().cloned().unwrap_or_default();

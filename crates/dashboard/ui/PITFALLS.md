@@ -817,3 +817,6 @@ Hover lifted or scaled buttons and cards, so they jumped under the pointer. Hove
 
 ## A CSS selector cannot see text
 `button:has(> .i:only-child)` also matched buttons with an icon and bare text (`:only-child` ignores text), so "Back" shrank into a circle. Say it where the button is written: an icon-only button has class `ib`. `tools/ui-centring.mjs` fails on an icon-only button without it.
+
+## A colour picked in more than one way
+Two colour boxes used the system dialog and the embed editor had its own popup, and the premade colour was written four times. Every colour box is `ColorField`; the field hands in its premade colour from the one place that defines it (`EMBED_COLOUR`, the schema default). `tools/ui-sizes.mjs` fails on a `type="color"` input.
