@@ -11,7 +11,7 @@ You log in to the dashboard with Discord. Two-factor login protects the settings
 
 ## Channels
 
-- **Channel Setup.** You edit channels, categories and who can see them as a draft. Brim checks the draft and sends it to Discord in one queue.
+- **Channel Setup.** You edit channels and categories as a draft. For each one you pick who can see it and who can write in it. Under "Advanced", switches turn off what members can do there, such as Attach Files or Create Threads. All are on by default, as in Discord, and staff keep them. Brim checks the draft and sends it to Discord in one queue.
 - **Edit in Discord.** A Trusted Admin, or a member with the permit "Edit Channels in Discord", can make, rename and move channels in Discord for 1 to 60 minutes. Brim makes a backup first and gives that person a temporary role. Anti-nuke leaves their channel work alone. At the end, Save sets who can see and write in the new channels, and Discard puts the saved layout back.
 - **Layout Guard.** Brim puts its own channels back if someone changes them.
 

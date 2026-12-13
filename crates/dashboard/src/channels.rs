@@ -352,6 +352,7 @@ fn view(w: &World, draft: &Draft, level: Level, version: &str) -> (Vec<Node>, Ve
         "grid_roles": w.ctx.roles.iter().filter(|r| w.ctx.grid_role(r.id)).map(|r| r.id.to_string()).collect::<Vec<_>>(),
         // Which of "Admins only" and "Owner only" have roles to let in.
         "tiers": {"admins": !w.ctx.admins.is_empty(), "owner": !w.ctx.owners.is_empty()},
+        "verified": !w.ctx.setup.main_roles.is_empty(),
     });
     (tree, issues, reply)
 }

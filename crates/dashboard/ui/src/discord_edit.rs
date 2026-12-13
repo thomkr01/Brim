@@ -192,11 +192,7 @@ pub fn DiscordEdit(guild: String) -> impl IntoView {
         let verified = state.with_untracked(|v| v["verified"] == true);
         let in_cat = c["kind"] != 4 && c["category"].is_string();
         let text_like = matches!(c["kind"].as_u64(), Some(0 | 5));
-        let members = if verified {
-            "Verified members"
-        } else {
-            "@everyone"
-        };
+        let members = crate::channels::members_name(verified);
         let sid = StoredValue::new(id);
         let get = move |k: &str| picks.with(|p| p[sid.get_value()][k].clone());
         let set = move |k: &'static str, v: Value| {
@@ -211,26 +207,13 @@ pub fn DiscordEdit(guild: String) -> impl IntoView {
             let (id, gives) = cat.get_value();
             picks.with(|p| p[&id]["see"].as_str().map(String::from)).unwrap_or(gives)
         };
-        let label = move |k: &str| match k {
-            "members" => members,
-            "staff" => "Staff",
-            _ => "Some roles",
-        };
         let see = move || {
             let same = if in_cat { cat_see() } else { String::new() };
-            let mut opts: Vec<(&'static str, String)> = vec![];
-            if in_cat {
-                let t = match same.as_str() {
-                    "" => "Same as its category".to_string(),
-                    k => format!("Same as its category: {}", label(k)),
-                };
-                opts.push(("category", t));
-            }
-            for k in ["members", "staff", "roles"] {
-                if k == "roles" || k != same {
-                    opts.push((k, label(k).to_string()));
-                }
-            }
+            let opts = crate::channels::see_answers(
+                in_cat.then_some(same.as_str()),
+                &["members", "staff", "roles"],
+                members,
+            );
             // An answer equal to the category's shows as "Same as its category".
             let same = StoredValue::new(same);
             opts.into_iter()

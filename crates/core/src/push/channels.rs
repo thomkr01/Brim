@@ -23,6 +23,10 @@ const THREADS: u64 = (1 << 35) | (1 << 36) | (1 << 38);
 /// Send, Read History, Connect, Speak, Attach Files, Embed Links, Add Reactions, External Emoji.
 pub const HARMLESS: u64 =
     VIEW | SEND | (1 << 16) | (1 << 20) | (1 << 21) | (1 << 15) | (1 << 14) | (1 << 6) | (1 << 18);
+/// What members may do in a channel, the Advanced switches: Attach Files, Embed Links, Add
+/// Reactions, Use External Emojis, Create Public and Private Threads, Speak. On by default (no deny).
+pub const LIMITS: u64 =
+    (1 << 15) | (1 << 14) | (1 << 6) | (1 << 18) | (1 << 35) | (1 << 36) | (1 << 21);
 const MAX_ITEMS: usize = 500;
 /// Roles or strip targets one item may name; Discord allows 100 overwrites per channel.
 const MAX_LIST: usize = 100;
@@ -101,6 +105,10 @@ pub struct Item {
     /// The Advanced grid: role id -> [allow, deny] of the `HARMLESS` permissions, set last.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub grid: BTreeMap<String, [u64; 2]>,
+    /// The `LIMITS` members may not use here: denied to @everyone, allowed to staff and the bots.
+    /// Left out = unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<u64>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub delete: bool,
     /// Start from no overwrites, as a channel made in the draft does (its category's with
@@ -221,6 +229,8 @@ pub struct Node {
     pub temp: Option<&'static str>,
     /// Role overwrites as the Advanced grid shows them: [role id, allow, deny], `HARMLESS` bits only.
     pub grid: Vec<(String, u64, u64)>,
+    /// The `LIMITS` @everyone is denied: the Advanced switches that are off.
+    pub limits: u64,
     pub issues: Vec<Issue>,
     /// The desired channel; a new one has a stand-in id.
     #[serde(skip)]
@@ -429,6 +439,37 @@ fn apply(c: &ChannelImg, ows: Vec<OverwriteImg>, a: &Access, ctx: &Ctx) -> Vec<O
     ows
 }
 
+/// Sets the Advanced switches: @everyone is denied `limits` and keeps the other `LIMITS`; staff and
+/// the bot roles are allowed what is limited, so they keep it. A read-only channel keeps its thread
+/// denies (members do not write there).
+fn limit(ows: &mut Vec<OverwriteImg>, limits: u64, ctx: &Ctx) {
+    let read_only = access_of(ows, ctx).read_only;
+    let keep = if read_only { THREADS } else { 0 };
+    edit(ows, ctx.guild, true, |o| {
+        o.allow &= !limits;
+        o.deny = (o.deny & !(LIMITS & !keep)) | limits;
+    });
+    if limits == 0 {
+        return;
+    }
+    let bots = ctx.roles.iter().filter(|r| r.bot).map(|r| r.id);
+    let keepers: Vec<u64> = ctx
+        .staff
+        .iter()
+        .chain(&ctx.levels)
+        .chain(&ctx.staff_role)
+        .chain(&ctx.setup.bot_roles)
+        .copied()
+        .chain(bots)
+        .collect();
+    for r in keepers {
+        edit(ows, r, true, |o| {
+            o.allow |= limits;
+            o.deny &= !limits;
+        });
+    }
+}
+
 /// The row's badge and the custom roles it shows (owner decision 2026-11-18): the verification channel
 /// "Unverified", a limited one its custom roles or else "Staff", a members' channel where the
 /// main roles cannot send "Members read only" (Information), any other members' channel none.
@@ -613,6 +654,20 @@ pub fn validate(draft: &mut Draft, live: &[ChannelImg], ctx: &Ctx) -> Result<(),
             if role.is_none() || (allow | deny) & !HARMLESS != 0 || allow & deny != 0 {
                 return Err(format!(
                     "{key}: the grid takes roles of this server and only View, Send, Read History, Connect, Speak, Attach Files, Embed Links, Add Reactions and External Emoji"
+                ));
+            }
+        }
+        if let Some(l) = it.limits {
+            if l & !LIMITS != 0 {
+                return Err(format!("{key}: limits takes only Attach Files, Embed Links, Add Reactions, Use External Emojis, Create Threads and Speak"));
+            }
+            if ctx
+                .setup
+                .verification_channel
+                .is_some_and(|v| v.to_string() == *key)
+            {
+                return Err(format!(
+                    "{key}: the verification channel keeps the permissions verification needs"
                 ));
             }
         }
@@ -828,6 +883,9 @@ pub fn desired(live: &[ChannelImg], draft: &Draft, ctx: &Ctx) -> Vec<Node> {
                 });
             }
         }
+        if let Some(l) = it.limits {
+            limit(&mut ows, l, ctx);
+        }
 
         // Taking a category's overwrites (reset, move, follow) must not drop the quarantine deny.
         let q = ctx.setup.quarantine_role;
@@ -901,6 +959,11 @@ pub fn desired(live: &[ChannelImg], draft: &Draft, ctx: &Ctx) -> Vec<Node> {
                 .filter(|o| o.is_role && (o.allow | o.deny) & HARMLESS != 0)
                 .map(|o| (o.target.to_string(), o.allow & HARMLESS, o.deny & HARMLESS))
                 .collect(),
+            limits: img
+                .overwrites
+                .iter()
+                .find(|o| o.is_role && o.target == ctx.guild)
+                .map_or(0, |o| o.deny & LIMITS),
             issues: vec![],
             img,
             changed,
@@ -1637,6 +1700,58 @@ pub(crate) mod tests {
             Some("y"),
             "not a ticket channel"
         );
+    }
+
+    #[test]
+    fn advanced_switches_deny_everyone_and_staff_keep_them() {
+        let c = ctx();
+        const FILES: u64 = 1 << 15;
+        let n = desired(&live(), &draft(json!({"13": {"limits": FILES}})), &c);
+        let ows = &node(&n, "13").img.overwrites;
+        let of = |t: u64| {
+            ows.iter()
+                .find(|o| o.is_role && o.target == t)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(of(G).deny & LIMITS, FILES);
+        assert_eq!(of(STAFF).allow & FILES, FILES);
+        assert_eq!(node(&n, "13").limits, FILES);
+        // The access stays as it was.
+        assert_eq!(
+            node(&n, "13").access,
+            node(&desired(&live(), &draft(json!({})), &c), "13").access
+        );
+        // On again: the deny goes, the rest is left.
+        let back = desired(
+            &n.iter()
+                .filter(|x| !x.new)
+                .map(|x| x.img.clone())
+                .collect::<Vec<_>>(),
+            &draft(json!({"13": {"limits": 0}})),
+            &c,
+        );
+        assert_eq!(node(&back, "13").limits, 0);
+        // A read-only channel keeps the members' thread denies whatever the switches say.
+        let mut c = ctx();
+        c.setup.main_roles = vec![];
+        let ro = desired(
+            &live(),
+            &draft(json!({"13": {"access": {"read_only": true}, "limits": 0}})),
+            &c,
+        );
+        let e = node(&ro, "13")
+            .img
+            .overwrites
+            .iter()
+            .find(|o| o.target == G)
+            .cloned()
+            .unwrap();
+        assert_eq!(e.deny & THREADS, THREADS);
+        // Only the switches' permissions, and never on the verification channel.
+        assert!(validate(&mut draft(json!({"13": {"limits": 8}})), &live(), &c).is_err());
+        c.setup.verification_channel = Some(13);
+        assert!(validate(&mut draft(json!({"13": {"limits": FILES}})), &live(), &c).is_err());
     }
 
     #[test]

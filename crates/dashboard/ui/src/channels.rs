@@ -308,8 +308,8 @@ fn openness(n: &Value) -> u8 {
 
 fn level_name(r: u8) -> &'static str {
     match r {
-        5 => "Public",
-        4 => "Read-only",
+        5 => "Members see and write",
+        4 => "Members read, staff write",
         3 => "Unverified",
         2 => "Some roles",
         1 => "Staff",
@@ -317,31 +317,74 @@ fn level_name(r: u8) -> &'static str {
     }
 }
 
-/// The levels of "Who can see this" (plan 3.2): key, name, what it means.
-const LEVELS: [(&str, &str, &str); 6] = [
-    (
-        "public",
-        "Public",
-        "Everyone who is verified sees and writes",
-    ),
-    ("read", "Read-only", "Members read, staff write"),
-    (
-        "staff",
-        "Staff",
-        "Only staff (the Moderators permit and above) see it",
-    ),
-    (
-        "admins",
-        "Admins",
-        "Only Admins, Trusted Admins and the Owner role see it",
-    ),
-    ("owner", "Owner", "Only the Owner role sees it"),
-    ("roles", "Some roles", "Only the roles you pick, plus staff"),
+/// The access levels (plan 3.2): key, what it means (the button's tip).
+const LEVELS: [(&str, &str); 6] = [
+    ("public", "Members see and write"),
+    ("read", "Members read, staff write"),
+    ("staff", "Only staff (the Moderators permit and above) see it"),
+    ("admins", "Only Admins, Trusted Admins and the Owner role see it"),
+    ("owner", "Only the Owner role sees it"),
+    ("roles", "Only the roles you pick, plus staff"),
 ];
 
 /// The Staff level's text while the Staff role is on.
 const STAFF_WITH_ROLE: &str =
     "Only staff see it: the Moderators permit and above, and the Staff role";
+
+/// "Verified members" while the server has a verified role, else "@everyone".
+pub(crate) fn members_name(verified: bool) -> &'static str {
+    if verified {
+        "Verified members"
+    } else {
+        "@everyone"
+    }
+}
+
+/// The name of a "Who can see it" answer.
+pub(crate) fn see_name(k: &str, members: &'static str) -> &'static str {
+    match k {
+        "members" => members,
+        "staff" => "Staff",
+        "admins" => "Admins",
+        "owner" => "Owner",
+        _ => "Some roles",
+    }
+}
+
+/// The "Who can see it" answers in order, for Channel Setup and the Edit in Discord Save. In a
+/// category (`cat`: its answer, "" when not known yet) "Same as its category" comes first and its
+/// answer is not offered twice; "Some roles" stays (other roles).
+pub(crate) fn see_answers(
+    cat: Option<&str>,
+    keys: &[&'static str],
+    members: &'static str,
+) -> Vec<(&'static str, String)> {
+    let mut out = vec![];
+    if let Some(c) = cat {
+        let text = match c {
+            "" => "Same as its category".to_string(),
+            k => format!("Same as its category: {}", see_name(k, members)),
+        };
+        out.push(("category", text));
+    }
+    for &k in keys {
+        if k == "roles" || cat != Some(k) {
+            out.push((k, see_name(k, members).to_string()));
+        }
+    }
+    out
+}
+
+/// The "Who can see it" answer of an access level.
+fn see_of(level: &str) -> &'static str {
+    match level {
+        "public" | "read" => "members",
+        "staff" => "staff",
+        "admins" => "admins",
+        "owner" => "owner",
+        _ => "roles",
+    }
+}
 
 /// The level a channel's access is at.
 fn level_key(a: &Value) -> &'static str {
@@ -378,6 +421,18 @@ const GRID: [(u64, &str, bool); 9] = [
     (1 << 21, "Speak", true),
 ];
 
+/// Create Public Threads and Create Private Threads: one switch.
+const THREADS: u64 = (1 << 35) | (1 << 36);
+/// The Advanced switches (Discord's names): bits, name, for voice. `LIMITS` in the push rules.
+const LIMITS: [(u64, &str, bool); 6] = [
+    (1 << 15, "Attach Files", false),
+    (1 << 14, "Embed Links", false),
+    (1 << 6, "Add Reactions", false),
+    (1 << 18, "Use External Emojis", false),
+    (THREADS, "Create Threads", false),
+    (1 << 21, "Speak", true),
+];
+
 /// Neutral, then Allow, then Deny, then Neutral again.
 fn cycle(allow: u64, deny: u64, bit: u64) -> (u64, u64) {
     if allow & bit != 0 {
@@ -389,13 +444,13 @@ fn cycle(allow: u64, deny: u64, bit: u64) -> (u64, u64) {
     }
 }
 
-/// "Advanced" (folded): per role, each harmless Discord permission as Allow / Neutral / Deny.
+/// The per-role part of "Advanced": each harmless Discord permission as Allow / Neutral / Deny.
 /// Dangerous Discord permissions are not in it (plan question 4).
 fn grid_view(
     n: &Value,
     kind: u64,
     sid: StoredValue<String>,
-    (open, added): (RwSignal<bool>, RwSignal<Vec<String>>),
+    added: RwSignal<Vec<String>>,
     set_grid: impl Fn(String, String, u64, u64) + Copy + 'static,
     dc: RwSignal<Value>,
     grid_roles: Vec<String>,
@@ -464,15 +519,12 @@ fn grid_view(
         })
         .collect_view();
     view! {
-        <details class="adv" prop:open=move || open.get() on:toggle=move |e| open.set(event_target::<web_sys::HtmlElement>(&e).has_attribute("open"))>
-            <summary>"Advanced"</summary>
-            <p class="muted">"Each role's Discord permissions here. Click a cell to switch it between allow, deny and neutral (a dash). Dangerous Discord permissions are not here: Brim does those with permits."</p>
-            <div class="gridwrap"><table class="data matrix"><thead><tr><th></th>{head}</tr></thead><tbody>{body}</tbody></table></div>
-            <div class="row2">
-                <crate::form::ListPick items=Signal::derive(move || options.clone()) get=add set=Callback::new(move |v| add.set(v)) none="Add a role" label="role to add to the grid" />
-                <button class="ghost" aria-label="add the role to the grid" on:click=move |_| { let r = add.get_untracked(); if r.is_empty() { return } added.update(|a| a.push(format!("{} {r}", sid.get_value()))) }>"Add"</button>
-            </div>
-        </details>
+        <p class="muted">"Each role's Discord permissions here. Click a cell to switch it between allow, deny and neutral (a dash). Dangerous Discord permissions are not here: Brim does those with permits."</p>
+        <div class="gridwrap"><table class="data matrix"><thead><tr><th></th>{head}</tr></thead><tbody>{body}</tbody></table></div>
+        <div class="row2">
+            <crate::form::ListPick items=Signal::derive(move || options.clone()) get=add set=Callback::new(move |v| add.set(v)) none="Add a role" label="role to add to the grid" />
+            <button class="ghost" aria-label="add the role to the grid" on:click=move |_| { let r = add.get_untracked(); if r.is_empty() { return } added.update(|a| a.push(format!("{} {r}", sid.get_value()))) }>"Add"</button>
+        </div>
     }
 }
 
@@ -691,6 +743,9 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 o.remove("grid");
             }
         })
+    };
+    let set_limits = move |id: String, l: u64| {
+        edit(&move |d: &mut Value, _: &[Value]| item(d, &id)["limits"] = json!(l))
     };
     let set_grid = move |id: String, role: String, allow: u64, deny: u64| {
         edit(&move |d: &mut Value, _: &[Value]| {
@@ -1043,14 +1098,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             .map(|r| (s(&r["id"]), s(&r["name"])))
             .collect();
         let none_left = options.is_empty();
-        // Owner decision 11-18: Information reads as "Everyone" but members only read there.
-        let note = n["tag"].as_str().filter(|t| *t != "Staff").map(|t| {
-            let text = match t {
-                "Unverified" => "Only members who have not verified yet see it.",
-                _ => "Members read it; staff write.",
-            };
-            view! { <p class="line muted">{text}</p> }
-        });
+        let note = (n["tag"] == "Unverified").then(|| view! { <p class="line muted">"Only members who have not verified yet see it."</p> });
         let follow = if cat {
             t.iter().filter(|c| c["exception"] == true && c["fixed"].is_null() && parent(&t, c).as_deref() == Some(id.as_str())).map(|c| {
                 let cid = s(&c["id"]);
@@ -1060,10 +1108,8 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             ().into_any()
         } else if let Some(f) = n["fixed"].as_str() {
             view! { <p class="line muted">{format!("Keeps its own permissions: {f} needs it.")}</p> }.into_any()
-        } else if n["exception"] == true {
-            view! { <p class="line"><span class="exc">{icon("info")}</span>"Has its own settings. Category changes do not change it. "<button class="link info" on:click=move |_| reset(sid.get_value())>"Reset to category"</button></p> }.into_any()
         } else {
-            view! { <p class="line muted">"Follows the category."</p> }.into_any()
+            ().into_any()
         };
         let cats = (!cat).then(|| {
             let opts: Vec<(String, String)> = t.iter().filter(|c| is_cat(c) && c["deleted"] != true).map(|c| (s(&c["id"]), s(&c["name"]))).collect();
@@ -1077,43 +1123,101 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         let tiers = data.with(|v| v["tiers"].clone());
         let unverified = n["tag"] == "Unverified";
         let staff_role = data.with(|v| v["staff_role"] == true);
+        // "Who can see it" and "Who can write", as the Edit in Discord Save asks them.
+        let members = members_name(data.with(|v| v["verified"] == true));
+        let in_cat = !cat && p.is_some() && n["fixed"].is_null();
+        let follows = in_cat && n["exception"] != true;
+        let cat_acc = p.as_deref().and_then(|c| find(&t, c)).map(|c| c["access"].clone()).unwrap_or(Value::Null);
+        let cat_see = see_of(level_key(&cat_acc));
+        let own_see = see_of(key);
+        // Its own access equal to the category's (not "Some roles") shows as "Same as its category".
+        let same = in_cat && key == level_key(&cat_acc) && key != "roles";
+        let see_now = match () {
+            _ if show_roles => "roles",
+            _ if follows || same => "category",
+            _ => own_see,
+        };
         let levels = (!unverified).then(|| {
-            let opts: Vec<_> = LEVELS
-                .iter()
-                .filter(|(k, _, _)| match *k {
+            let keys: Vec<&'static str> = ["members", "staff", "admins", "owner", "roles"]
+                .into_iter()
+                .filter(|k| match *k {
                     "admins" => tiers["admins"] == true,
                     "owner" => tiers["owner"] == true,
                     _ => true,
                 })
-                .map(|&(k, name, tip)| {
-                    // With the Staff role on it opens Staff channels too, next to the permit roles.
-                    let tip = if k == "staff" && staff_role { STAFF_WITH_ROLE } else { tip };
-                    let on = if show_roles { k == "roles" } else { k == key };
-                    let roles = picked.clone();
-                    // Admins only and Owner only hide it from part of staff: owner or extra owner only.
-                    let locked = !can && matches!(k, "admins" | "owner") && !on;
-                    let tip = if locked { "Only the owner or an extra owner can hide a channel from staff." } else { tip };
-                    view! { <button class="ghost" class:on=on aria-label=name aria-pressed=on.to_string() title=tip disabled=locked on:click=move |_| {
-                        if on { return }
-                        let id = sid.get_value();
-                        if k == "roles" {
-                            roles_mode.set(Some(id.clone()));
-                            if !roles.is_empty() { return }
-                        } else {
-                            roles_mode.set(None);
-                        }
-                        set_access(id, level_access(k));
-                    }>{name}</button> }
-                })
                 .collect();
-            view! { <div class="seg lv" role="group" aria-label="who can see this">{opts}</div> }
+            let roles = picked.clone();
+            let mut opts = see_answers(in_cat.then_some(cat_see), &keys, members);
+            // Seen as its category but written otherwise: its own answer shows too.
+            if !opts.iter().any(|(k, _)| *k == see_now) {
+                opts.insert(1, (see_now, see_name(see_now, members).to_string()));
+            }
+            let opts: Vec<_> = opts.into_iter().map(|(k, text)| {
+                let on = k == see_now;
+                // Admins only and Owner only hide it from part of staff: owner or extra owner only.
+                let locked = !can && matches!(k, "admins" | "owner") && !on;
+                let tip = match k {
+                    _ if locked => "Only the owner or an extra owner can hide a channel from staff.",
+                    "category" => "It takes its category's permissions",
+                    "staff" if staff_role => STAFF_WITH_ROLE,
+                    k => LEVELS.iter().find(|(l, _)| *l == if k == "members" { "public" } else { k }).map_or("", |(_, t)| *t),
+                };
+                let roles = roles.clone();
+                let aria = format!("can see: {text}");
+                view! { <button class="ghost" class:on=on aria-label=aria aria-pressed=on.to_string() title=tip disabled=locked on:click=move |_| {
+                    if on { return }
+                    let id = sid.get_value();
+                    roles_mode.set((k == "roles").then(|| id.clone()));
+                    match k {
+                        "category" => reset(id),
+                        "roles" if !roles.is_empty() => {}
+                        "members" => set_access(id, level_access("public")),
+                        k => set_access(id, level_access(k)),
+                    }
+                }>{text}</button> }
+            }).collect();
+            view! { <div class="seg lv" role="group" aria-label="who can see it">{opts}</div> }
         });
+        // Members who see it: who can write. A limited channel: everyone who sees it writes.
+        let open_to_members = !show_roles && matches!(see_now, "members" | "category") && (if see_now == "category" { cat_see } else { own_see }) == "members";
+        let read_only = acc["read_only"] == true;
+        let write = (!unverified).then(|| if open_to_members {
+            let pick = move |on: bool, text: &'static str, level: &'static str| view! {
+                <button class="ghost" class:on=on aria-label=format!("can write: {text}") aria-pressed=on.to_string() on:click=move |_| if !on { set_access(sid.get_value(), level_access(level)) }>{text}</button>
+            };
+            view! {
+                <div class="lbl">"Who can write"</div>
+                <div class="seg lv" role="group" aria-label="who can write">{pick(!read_only, members, "public")}{pick(read_only, "Staff only", "read")}</div>
+            }.into_any()
+        } else {
+            view! { <p class="line muted">"Everyone who can see it can write."</p> }.into_any()
+        });
+        // The Advanced switches: what members may do here, on by default as in Discord.
+        let limits = n["limits"].as_u64().unwrap_or(0);
+        let switches = LIMITS
+            .iter()
+            .filter(|(_, _, v)| *v == matches!(kind, 2 | 13))
+            // Members do not write in a read-only channel, so they start no threads there either.
+            .filter(|(b, _, _)| !(*b == THREADS && read_only))
+            .map(|&(bit, name, _)| {
+                let off = limits & bit == bit;
+                view! { <div class="row tog"><label for=format!("adv-{bit}")>{name}</label>
+                    <input id=format!("adv-{bit}") type="checkbox" class="sw" role="switch" aria-label=name prop:checked=!off
+                        on:change=move |_| set_limits(sid.get_value(), limits ^ bit) /></div> }
+            })
+            .collect_view();
+        let switches = view! {
+            <p class="muted">"What members can do here. All are on by default, as in Discord. Turn one off to stop it in this channel. Staff keep it."</p>
+            <div class="advsw">{switches}</div>
+            <div class="lbl">"Per role"</div>
+        }
+        .into_any();
         let grid_roles = data.with(|v| strs(&v["grid_roles"]));
         let grid = grid_view(
             &n,
             kind,
             sid,
-            (adv_open, grid_added),
+            grid_added,
             set_grid,
             dc,
             grid_roles,
@@ -1126,7 +1230,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         };
         view! { <div class="card cs-panel">
             {head}
-            <div class="lbl">"Who can see this"</div>
+            <div class="lbl">"Who can see it"</div>
             {levels}
             {note}
             {show_roles.then(|| view! {
@@ -1136,14 +1240,19 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                     <span hidden=none_left><crate::form::ListPick items=Signal::derive(move || options.clone()) get=role_pick set=Callback::new(move |v| role_pick.set(v)) none="Choose a role to add" label="role to add" /></span>
                     <button class="ghost" aria-label="add the chosen role" hidden=none_left on:click=move |_| { let r = role_pick.get_untracked(); if r.is_empty() { return } let (mut roles, st) = cur.get_value(); roles.push(r); set_access(sid.get_value(), access(&roles, st, true)) }>"Add"</button>
                 </div>
-                <div class="row2">
-                    <input type="checkbox" class="sw" aria-label="staff can see it" prop:checked=staff disabled={ !can } title=(!can).then_some("Only the owner or an extra owner can change this")
+                <div class="row tog">
+                    <label for="cs-staff">"Staff can see it"<Tip text=staff_tip.to_string() /></label>
+                    <input id="cs-staff" type="checkbox" class="sw" role="switch" aria-label="staff can see it" prop:checked=staff disabled={ !can } title=(!can).then_some("Only the owner or an extra owner can change this")
                         on:change=move |e| { let (roles, _) = cur.get_value(); set_access(sid.get_value(), access(&roles, event_target_checked(&e), true)) } />
-                    <span>"Staff can see it"</span><Tip text=staff_tip.to_string() />
                 </div>
             })}
+            {write}
             {follow}
-            {grid}
+            <details class="adv" prop:open=move || adv_open.get() on:toggle=move |e| adv_open.set(event_target::<web_sys::HtmlElement>(&e).has_attribute("open"))>
+                <summary>"Advanced"</summary>
+                {switches}
+                {grid}
+            </details>
             {temp.map(|t| view! { <p class="line muted">{t}</p> })}
             {(!ticket).then(|| view! {
                 <div class="lbl">"Position"</div>
@@ -1446,8 +1555,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn see_answers_put_the_category_first_and_once() {
+        let m = members_name(true);
+        let keys = ["members", "staff", "roles"];
+        let names = |v: Vec<(&str, String)>| v.into_iter().map(|x| x.1).collect::<Vec<_>>();
+        assert_eq!(names(see_answers(None, &keys, m)), ["Verified members", "Staff", "Some roles"]);
+        assert_eq!(
+            names(see_answers(Some("members"), &keys, m)),
+            ["Same as its category: Verified members", "Staff", "Some roles"]
+        );
+        // "Some roles" stays: other roles than the category's.
+        assert_eq!(
+            names(see_answers(Some("roles"), &keys, members_name(false))),
+            ["Same as its category: Some roles", "@everyone", "Staff", "Some roles"]
+        );
+        assert_eq!(see_answers(Some(""), &keys, m)[0].1, "Same as its category");
+        for (k, _) in LEVELS {
+            assert!(["members", "staff", "admins", "owner", "roles"].contains(&see_of(k)));
+        }
+    }
+
+    #[test]
     fn levels_read_and_set_the_access() {
-        for (k, _, _) in LEVELS.iter().filter(|(k, _, _)| *k != "roles") {
+        for (k, _) in LEVELS.iter().filter(|(k, _)| *k != "roles") {
             assert_eq!(level_key(&level_access(k)), *k);
         }
         assert_eq!(

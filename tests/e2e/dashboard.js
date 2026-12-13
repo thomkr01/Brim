@@ -660,6 +660,19 @@ fs.mkdirSync(out, { recursive: true });
   }
   await page.locator('.cs-tabs button', { hasText: 'Channels' }).click();
   if (!(await page.locator('.cs-grid:has(select.addch)').isVisible())) failed.push('channel setup: Channels did not come back');
+  // The right panel asks who can see and who can write; an Advanced switch turned off sets the channel's limits in the draft.
+  {
+    const sql = (q) => require('child_process').execFileSync('psql', [process.env.DATABASE_URL, '-q', '-A', '-t', '-c', q]).toString().trim();
+    await page.locator('.cs-grid .tr:has-text("general")').first().click();
+    await page.locator('.cs-panel .seg[aria-label="who can see it"]').waitFor({ timeout: 5000 }).catch(() => failed.push('channel setup: no "Who can see it" in the panel'));
+    if (!(await page.locator('.cs-panel .seg[aria-label="who can write"] button[aria-pressed="true"]').count())) failed.push('channel setup: no "Who can write" answer for an open text channel');
+    await page.locator('.cs-panel details.adv summary').click();
+    await page.locator('.cs-panel input[aria-label="Attach Files"]').click({ timeout: 5000 }).catch(() => failed.push('channel setup: no Attach Files switch under Advanced'));
+    await page.waitForFunction(() => document.querySelector('.cs-panel input[aria-label="Attach Files"]') && !document.querySelector('.cs-panel input[aria-label="Attach Files"]').checked, null, { timeout: 5000 }).catch(() => failed.push('channel setup: the Attach Files switch did not turn off at once'));
+    await page.waitForTimeout(800);
+    if (!sql(`select draft::text from channel_drafts where guild_id = ${gid}`).includes('"limits": 32768')) failed.push('channel setup: the switch did not save limits in the draft');
+    sql(`delete from channel_drafts where guild_id = ${gid}`);
+  }
   // Queued push: the bot runs the push (the e2e has none), so the rows it writes are seeded here. A page that was
   // away reads the server again when it is shown (the stale-page fix), the bar shows each state, Stop and Cancel work.
   {
