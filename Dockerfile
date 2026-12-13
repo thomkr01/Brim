@@ -90,7 +90,7 @@ FROM postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac
 
 # The GitHub CLI, which checks the Sigstore signature of a build record (scripts/attest.sh). Pinned by
 # the checksum in scripts/verifier.pin: the download fails the build when it differs.
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS ghcli
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS ghcli
 COPY scripts/verifier.pin /verifier.pin
 RUN . /verifier.pin \
  && case "$(uname -m)" in aarch64) a=arm64; s=$GH_SHA256_ARM64 ;; x86_64) a=amd64; s=$GH_SHA256_AMD64 ;; *) exit 1 ;; esac \
@@ -101,7 +101,7 @@ RUN . /verifier.pin \
 
 # age, which encrypts the database dump the updater makes before an update. Built from its source: the Go
 # module checksum database pins exactly this version's code.
-FROM golang:1.25.14-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59 AS agebuild
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS agebuild
 RUN CGO_ENABLED=0 GOFLAGS=-trimpath GOBIN=/out go install filippo.io/age/cmd/age@v1.3.2
 
 # Carries out updates started from the dashboard; see scripts/updater.sh.
