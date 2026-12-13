@@ -715,9 +715,11 @@ fn cannot_post(
 /// order, each saying whether Brim can post there and why not.
 async fn channels(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     api::require(&st, &s, guild, Level::Viewer, false).await?;
-    let list = |v: Option<Value>| v.and_then(|v| v.as_array().cloned()).unwrap_or_default();
-    let chans = list(discord(&st, Method::GET, &format!("/guilds/{guild}/channels"), None).await?);
-    let roles = list(discord(&st, Method::GET, &format!("/guilds/{guild}/roles"), None).await?);
+    let list = |v: Value| v.as_array().cloned().unwrap_or_default();
+    let d = &st.discord;
+    let known = |p: &'static str| async move { d.known(&format!("/guilds/{guild}/{p}")).await };
+    let chans = list(known("channels").await?);
+    let roles = list(known("roles").await?);
     let me = st.discord.client_id.clone();
     // Without Brim's own roles the check would grey channels it can post in: skip it then.
     let mine = st.discord.member_roles(guild, &me).await.ok();

@@ -5,6 +5,7 @@ All notable changes to Brim (called by its earlier name before 2026-11-20) are l
 ## [Unreleased]
 
 ### Fixed
+- Dashboard: a settings save, for example Temporary voice channels with a new create channel, failed with "Discord is limiting requests" when Discord held back a read of the server's channels. Checks and lists now use the channels and roles Brim already read, so the save goes through at once.
 - History: rows showed a bare user id, the config version twice and Discord markup such as backticks.
 - Overview: the cards sat one alone on a third row. They now fill each row by width.
 - Update: the migration step stopped with `role "tommybot_mcp" does not exist` on a server that was moved to the Brim names, so the bot, dashboard and MCP server did not start. Brim now makes that unused role before the migrations run.

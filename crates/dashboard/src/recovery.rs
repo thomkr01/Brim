@@ -14,7 +14,6 @@ use axum::{
 use brim_antinuke::Image;
 use brim_core::{jobs, sections::BackupsCfg};
 use brim_logging::perm_names;
-use reqwest::Method;
 use serde_json::{json, Value};
 
 pub fn routes() -> Router<AppState> {
@@ -156,11 +155,9 @@ async fn preview(State(st): State<AppState>, s: Sess, Path((guild, id)): Path<(i
     let (image, at, messages) = row.ok_or(ApiError::NotFound)?;
     let (_, config) = store::current(&st.db, guild).await?;
     let (roles, channels) = (
+        st.discord.known(&format!("/guilds/{guild}/roles")).await?,
         st.discord
-            .call(Method::GET, &format!("/guilds/{guild}/roles"), None)
-            .await?,
-        st.discord
-            .call(Method::GET, &format!("/guilds/{guild}/channels"), None)
+            .known(&format!("/guilds/{guild}/channels"))
             .await?,
     );
     let live = live_image(guild, &roles, &channels);

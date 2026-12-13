@@ -610,11 +610,8 @@ async fn check_ids(
     if foreign_id(section, new, old, &Value::Null, &Value::Null).is_none() {
         return Ok(());
     }
-    let get = |p| async move {
-        st.discord
-            .call(reqwest::Method::GET, &format!("/guilds/{guild}/{p}"), None)
-            .await
-    };
+    // What Brim knows: a save never fails because Discord holds a read back (PITFALLS discord-api).
+    let get = |p| async move { st.discord.known(&format!("/guilds/{guild}/{p}")).await };
     let (channels, roles) = (get("channels").await?, get("roles").await?);
     match foreign_id(section, new, old, &channels, &roles) {
         Some(id) => Err(ApiError::BadRequest(format!(
@@ -3051,6 +3048,138 @@ pub(crate) mod g3_handler_tests {
         .await;
         assert!(matches!(r, Err(ApiError::Conflict(2))), "{r:?}");
         cleanup(&st, g).await;
+    }
+
+    /// The owner's server, 2026-12-13: a voice save with a new create channel failed with "Discord
+    /// is limiting requests", because the id check read the channel list fresh and Discord said
+    /// 429. The check now uses the list Brim already read, so the save goes through at once.
+    #[tokio::test]
+    async fn a_save_goes_through_when_discord_holds_the_channel_read_back() {
+        use axum::response::IntoResponse;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let Some((mut st, s, g)) = setup(9_779_000_000).await else {
+            return;
+        };
+        let reads = std::sync::Arc::new(AtomicU32::new(0));
+        let r = reads.clone();
+        let app = axum::Router::new()
+            .route(
+                &format!("/guilds/{g}/channels"),
+                axum::routing::get(move || async move {
+                    match r.fetch_add(1, Ordering::SeqCst) {
+                        0 => Json(json!([{"id": "323456789012345678", "type": 2}])).into_response(),
+                        _ => (
+                            axum::http::StatusCode::TOO_MANY_REQUESTS,
+                            [("retry-after", "40")],
+                        )
+                            .into_response(),
+                    }
+                }),
+            )
+            .route(
+                &format!("/guilds/{g}/roles"),
+                axum::routing::get(|| async { Json(json!([])) }),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        st.discord.api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await });
+        put_version(&st, g, 1, json!({"voice": {"enabled": false}})).await;
+        let path = format!("/guilds/{g}/channels");
+        // The page load read the list (the picker shows it).
+        st.discord
+            .call(reqwest::Method::GET, &path, None)
+            .await
+            .unwrap();
+        // A write cleared the 2 s memo; Discord now answers 429 to the read.
+        st.discord.memo.lock().unwrap().remove(&path);
+        let at = Instant::now();
+        let value = json!({"enabled": true, "creators": [{"channel": "323456789012345678"}]});
+        let r = put_section(
+            State(st.clone()),
+            s.clone(),
+            Path((g, "voice".to_string())),
+            body(json!({"expected_version": 1, "value": value})),
+        )
+        .await;
+        assert!(r.is_ok(), "{r:?}");
+        assert!(at.elapsed() < std::time::Duration::from_secs(2), "no wait");
+        assert_eq!(reads.load(Ordering::SeqCst), 2, "the 429 was answered");
+        let (_, c) = store::current(&st.db, g).await.unwrap();
+        assert_eq!(c["voice"]["creators"], value["creators"]);
+        // An id that is in no list Brim has is still refused.
+        let (v, _) = store::current(&st.db, g).await.unwrap();
+        let other = json!({"enabled": true, "creators": [{"channel": "423456789012345678"}]});
+        let r = put_section(
+            State(st.clone()),
+            s.clone(),
+            Path((g, "voice".to_string())),
+            body(json!({"expected_version": v, "value": other})),
+        )
+        .await;
+        assert!(
+            matches!(&r, Err(ApiError::BadRequest(e)) if e.contains("not a channel")),
+            "{r:?}"
+        );
+        cleanup(&st, g).await;
+    }
+
+    /// The checks of a settings save read Discord only through `Discord::known`: a fresh read
+    /// there fails the save when Discord holds the read back (PITFALLS discord-api). `users_only`
+    /// is the one exception: it checks ids Brim has never read, so nothing is known about them.
+    #[test]
+    fn save_checks_read_discord_only_through_known() {
+        let body = |src: &'static str, f: &str| {
+            let at = src
+                .find(&format!("fn {f}("))
+                .unwrap_or_else(|| panic!("no fn {f}"));
+            let end = src[at..].find("\n}\n").map_or(src.len(), |e| at + e);
+            &src[at..end]
+        };
+        let api = include_str!("api.rs");
+        let ops = include_str!("ops.rs");
+        let fresh = [
+            ".call(",
+            "get_json(",
+            "memo_get(",
+            "member_roles(",
+            ".member(",
+        ];
+        let checks = [
+            (api, "section_ok"),
+            (api, "check_ids"),
+            (api, "check_held_roles"),
+            (ops, "roles_and_bot_pos"),
+            (ops, "roles_and_mine"),
+            (ops, "roles_of"),
+        ];
+        for (src, f) in checks {
+            let b = body(src, f);
+            for t in fresh {
+                assert!(
+                    !b.contains(t),
+                    "{f} reads Discord fresh ({t}): use Discord::known"
+                );
+            }
+        }
+        // A new check in `section_ok` is one of the above, or this test must learn it.
+        let ok = body(api, "section_ok");
+        let calls: Vec<&str> = ok
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|w| ok.contains(&format!("{w}(")) && api.contains(&format!("async fn {w}(")))
+            .collect();
+        for c in calls {
+            assert!(
+                [
+                    "section_ok",
+                    "commands_known",
+                    "check_ids",
+                    "check_held_roles",
+                    "users_only"
+                ]
+                .contains(&c),
+                "section_ok calls {c}: add it to this test's checks"
+            );
+        }
     }
 
     /// An import that turns Temporary voice on makes its channels as the switch does, and makes

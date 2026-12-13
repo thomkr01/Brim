@@ -83,13 +83,12 @@ impl Role {
 }
 
 /// Positions are ranks in Discord's order (ties broken by id), as in `recovery::live_image`.
+/// For checks: what Brim knows ([`crate::discord::Discord::known`]); Discord itself refuses a write
+/// above Brim's role.
 async fn roles_of(st: &AppState, guild: i64) -> Result<Vec<Role>, ApiError> {
-    let mut roles: Vec<Role> = serde_json::from_value(
-        st.discord
-            .call(Method::GET, &format!("/guilds/{guild}/roles"), None)
-            .await?,
-    )
-    .map_err(anyhow::Error::from)?;
+    let mut roles: Vec<Role> =
+        serde_json::from_value(st.discord.known(&format!("/guilds/{guild}/roles")).await?)
+            .map_err(anyhow::Error::from)?;
     let rank = brim_core::roles::ranks(
         roles
             .iter()
@@ -125,11 +124,15 @@ fn top_of(roles: &[Role], mine: &[String]) -> i64 {
 /// The server's roles and the ids of the bot's own roles.
 async fn roles_and_mine(st: &AppState, guild: i64) -> Result<(Vec<Role>, Vec<String>), ApiError> {
     let roles = roles_of(st, guild).await?;
-    let me = st.discord.call(Method::GET, "/users/@me", None).await?;
-    let mine = st
-        .discord
-        .member_roles(guild, me["id"].as_str().unwrap_or_default())
-        .await?;
+    let me = st.discord.known("/users/@me").await?;
+    let me = me["id"].as_str().unwrap_or_default();
+    let member = st.discord.known_member(guild, me).await?;
+    let mine = member["roles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r.as_str().map(String::from))
+        .collect();
     Ok((roles, mine))
 }
 
