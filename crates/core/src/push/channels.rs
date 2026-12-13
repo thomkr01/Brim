@@ -443,8 +443,14 @@ fn apply(c: &ChannelImg, ows: Vec<OverwriteImg>, a: &Access, ctx: &Ctx) -> Vec<O
 /// the bot roles are allowed what is limited, so they keep it. A read-only channel keeps its thread
 /// denies (members do not write there).
 fn limit(ows: &mut Vec<OverwriteImg>, limits: u64, ctx: &Ctx) {
-    let read_only = access_of(ows, ctx).read_only;
-    let keep = if read_only { THREADS } else { 0 };
+    // A lock's denies (SILENCE) and a read-only channel's thread denies are not the switches'.
+    let keep = if ctx.locked {
+        LIMITS
+    } else if access_of(ows, ctx).read_only {
+        THREADS
+    } else {
+        0
+    };
     edit(ows, ctx.guild, true, |o| {
         o.allow &= !limits;
         o.deny = (o.deny & !(LIMITS & !keep)) | limits;
@@ -452,7 +458,6 @@ fn limit(ows: &mut Vec<OverwriteImg>, limits: u64, ctx: &Ctx) {
     if limits == 0 {
         return;
     }
-    let bots = ctx.roles.iter().filter(|r| r.bot).map(|r| r.id);
     let keepers: Vec<u64> = ctx
         .staff
         .iter()
@@ -460,9 +465,12 @@ fn limit(ows: &mut Vec<OverwriteImg>, limits: u64, ctx: &Ctx) {
         .chain(&ctx.staff_role)
         .chain(&ctx.setup.bot_roles)
         .copied()
-        .chain(bots)
         .collect();
     for r in keepers {
+        // Discord takes at most 100 overwrites on a channel.
+        if ows.len() >= MAX_LIST && !ows.iter().any(|o| o.is_role && o.target == r) {
+            continue;
+        }
         edit(ows, r, true, |o| {
             o.allow |= limits;
             o.deny &= !limits;
@@ -874,6 +882,10 @@ pub fn desired(live: &[ChannelImg], draft: &Draft, ctx: &Ctx) -> Vec<Node> {
             Some(a) => apply(&img, img.overwrites.clone(), a, ctx),
             None => img.overwrites.clone(),
         };
+        // The switches go before the grid, so a role's own cell wins.
+        if let Some(l) = it.limits {
+            limit(&mut ows, l, ctx);
+        }
         // The grid goes before the quarantine and verification shapes, which always win.
         for (t, [allow, deny]) in &it.grid {
             if let Ok(t) = t.parse() {
@@ -882,9 +894,6 @@ pub fn desired(live: &[ChannelImg], draft: &Draft, ctx: &Ctx) -> Vec<Node> {
                     o.deny = (o.deny & !HARMLESS) | deny;
                 });
             }
-        }
-        if let Some(l) = it.limits {
-            limit(&mut ows, l, ctx);
         }
 
         // Taking a category's overwrites (reset, move, follow) must not drop the quarantine deny.
@@ -936,6 +945,7 @@ pub fn desired(live: &[ChannelImg], draft: &Draft, ctx: &Ctx) -> Vec<Node> {
         crate::shapes::everyone_last(&mut img.overwrites, ctx.guild);
         done.insert(key.clone(), img.overwrites.clone());
         let access = access_of(&img.overwrites, ctx);
+        let read_only = access.read_only;
         let (tag, tag_roles) = tag_of(&img, &access, ctx);
         nodes.push(Node {
             id: key,
@@ -963,7 +973,10 @@ pub fn desired(live: &[ChannelImg], draft: &Draft, ctx: &Ctx) -> Vec<Node> {
                 .overwrites
                 .iter()
                 .find(|o| o.is_role && o.target == ctx.guild)
-                .map_or(0, |o| o.deny & LIMITS),
+                // A read-only channel's thread denies are its own, not a switch.
+                .map_or(0, |o| {
+                    o.deny & LIMITS & if read_only { !THREADS } else { !0 }
+                }),
             issues: vec![],
             img,
             changed,
@@ -1748,6 +1761,45 @@ pub(crate) mod tests {
             .cloned()
             .unwrap();
         assert_eq!(e.deny & THREADS, THREADS);
+        // A lock's denies stay when a switch goes back on.
+        let mut c = ctx();
+        c.locked = true;
+        let mut l = live();
+        let i = l.iter().position(|x| x.id == 13).unwrap();
+        l[i].overwrites.push(ow(G, 0, 1 << 6));
+        let n = desired(&l, &draft(json!({"13": {"limits": 0}})), &c);
+        let e = node(&n, "13")
+            .img
+            .overwrites
+            .iter()
+            .find(|o| o.target == G)
+            .cloned()
+            .unwrap();
+        assert_eq!(e.deny & (1 << 6), 1 << 6);
+        // A role's own grid cell wins over a switch.
+        let c = ctx();
+        let n = desired(
+            &live(),
+            &draft(json!({"13": {"limits": FILES, "grid": {STAFF.to_string(): [0, FILES]}}})),
+            &c,
+        );
+        let s = node(&n, "13")
+            .img
+            .overwrites
+            .iter()
+            .find(|o| o.target == STAFF)
+            .cloned()
+            .unwrap();
+        assert_eq!((s.allow & FILES, s.deny & FILES), (0, FILES));
+        // A read-only channel's thread denies are not shown as a switch that is off.
+        let mut c = ctx();
+        c.setup.main_roles = vec![];
+        let ro = desired(
+            &live(),
+            &draft(json!({"13": {"access": {"read_only": true}}})),
+            &c,
+        );
+        assert_eq!(node(&ro, "13").limits, 0);
         // Only the switches' permissions, and never on the verification channel.
         assert!(validate(&mut draft(json!({"13": {"limits": 8}})), &live(), &c).is_err());
         c.setup.verification_channel = Some(13);

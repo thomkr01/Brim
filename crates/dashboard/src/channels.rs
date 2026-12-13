@@ -353,6 +353,8 @@ fn view(w: &World, draft: &Draft, level: Level, version: &str) -> (Vec<Node>, Ve
         // Which of "Admins only" and "Owner only" have roles to let in.
         "tiers": {"admins": !w.ctx.admins.is_empty(), "owner": !w.ctx.owners.is_empty()},
         "verified": !w.ctx.setup.main_roles.is_empty(),
+        // A lock, panic or nuke revert is on: the Advanced switches wait for its end.
+        "locked": w.ctx.locked,
     });
     (tree, issues, reply)
 }

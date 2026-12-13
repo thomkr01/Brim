@@ -763,6 +763,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             it["reset"] = json!(true);
             if let Some(o) = it.as_object_mut() {
                 o.remove("access");
+                o.remove("limits");
             }
         })
     };
@@ -1108,6 +1109,8 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             ().into_any()
         } else if let Some(f) = n["fixed"].as_str() {
             view! { <p class="line muted">{format!("Keeps its own permissions: {f} needs it.")}</p> }.into_any()
+        } else if n["exception"] == true {
+            view! { <p class="line"><span class="exc">{icon("info")}</span>"Has its own settings. Category changes do not change it. "<button class="link info" on:click=move |_| reset(sid.get_value())>"Reset to category"</button></p> }.into_any()
         } else {
             ().into_any()
         };
@@ -1130,8 +1133,9 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         let cat_acc = p.as_deref().and_then(|c| find(&t, c)).map(|c| c["access"].clone()).unwrap_or(Value::Null);
         let cat_see = see_of(level_key(&cat_acc));
         let own_see = see_of(key);
-        // Its own access equal to the category's (not "Some roles") shows as "Same as its category".
-        let same = in_cat && key == level_key(&cat_acc) && key != "roles";
+        // Seen by the same members as its category (not "Some roles"): "Same as its category", also
+        // when who can write differs. An answer is never shown twice.
+        let same = in_cat && own_see == cat_see && own_see != "roles";
         let see_now = match () {
             _ if show_roles => "roles",
             _ if follows || same => "category",
@@ -1147,12 +1151,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 })
                 .collect();
             let roles = picked.clone();
-            let mut opts = see_answers(in_cat.then_some(cat_see), &keys, members);
-            // Seen as its category but written otherwise: its own answer shows too.
-            if !opts.iter().any(|(k, _)| *k == see_now) {
-                opts.insert(1, (see_now, see_name(see_now, members).to_string()));
-            }
-            let opts: Vec<_> = opts.into_iter().map(|(k, text)| {
+            let opts: Vec<_> = see_answers(in_cat.then_some(cat_see), &keys, members).into_iter().map(|(k, text)| {
                 let on = k == see_now;
                 // Admins only and Owner only hide it from part of staff: owner or extra owner only.
                 let locked = !can && matches!(k, "admins" | "owner") && !on;
@@ -1194,20 +1193,24 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         });
         // The Advanced switches: what members may do here, on by default as in Discord.
         let limits = n["limits"].as_u64().unwrap_or(0);
+        let locked = data.with(|v| v["locked"] == true);
         let switches = LIMITS
             .iter()
-            .filter(|(_, _, v)| *v == matches!(kind, 2 | 13))
-            // Members do not write in a read-only channel, so they start no threads there either.
-            .filter(|(b, _, _)| !(*b == THREADS && read_only))
+            // A category gives them to text and voice channels alike.
+            .filter(|(_, _, v)| cat || *v == matches!(kind, 2 | 13))
+            // Members who cannot write cannot attach, embed or start threads either (Discord needs
+            // Send Messages for those); reactions and external emojis in reactions stay theirs.
+            .filter(|(b, _, _)| !(read_only && [1 << 15, 1 << 14, THREADS].contains(b)))
             .map(|&(bit, name, _)| {
                 let off = limits & bit == bit;
                 view! { <div class="row tog"><label for=format!("adv-{bit}")>{name}</label>
-                    <input id=format!("adv-{bit}") type="checkbox" class="sw" role="switch" aria-label=name prop:checked=!off
+                    <input id=format!("adv-{bit}") type="checkbox" class="sw" role="switch" aria-label=name prop:checked=!off disabled=locked
                         on:change=move |_| set_limits(sid.get_value(), limits ^ bit) /></div> }
             })
             .collect_view();
         let switches = view! {
             <p class="muted">"What members can do here. All are on by default, as in Discord. Turn one off to stop it in this channel. Staff keep it."</p>
+            {locked.then(|| view! { <p class="line muted">"A lock is on. Change these after it ends."</p> })}
             <div class="advsw">{switches}</div>
             <div class="lbl">"Per role"</div>
         }

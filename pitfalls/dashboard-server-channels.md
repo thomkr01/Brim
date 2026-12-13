@@ -130,3 +130,6 @@ The push only changes the overwrites a draft item names, so a channel made in Di
 
 **A press that joined a waiting push dropped a mark of that push.**
 `push_queue::press` and `edited` build the job payload again from `by`, `also` and `twofa_at`. A key that only one kind of push has (`discord_edit`, the saver of Edit in Discord) was lost, and the bot then refused the saver below Owner. *Avoid:* build a joined payload with `push_queue::merged`, which keeps that key.
+
+**A rule that clears permission bits removed a lock's denies.**
+The Advanced switches of Channel Setup (`Item.limits`) first cleared every switch bit on @everyone and then denied the ones that were off. A channel lock also denies some of those bits (Add Reactions, threads, Speak), so a switch turned back on during a lock opened them again. The switch state was also read from @everyone's denies, so the lock's bits and a read-only channel's thread denies showed as switches that were off. *Avoid:* a rule clears only the bits it owns. While `Ctx::locked` it only adds, a read-only channel keeps its thread denies, and the switch state leaves those bits out. Set the switches before the grid, so that a role's own cell wins.
