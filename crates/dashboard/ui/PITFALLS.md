@@ -820,3 +820,6 @@ Hover lifted or scaled buttons and cards, so they jumped under the pointer. Hove
 
 ## A colour picked in more than one way
 Two colour boxes used the system dialog and the embed editor had its own popup, and the premade colour was written four times. Every colour box is `ColorField`; the field hands in its premade colour from the one place that defines it (`EMBED_COLOUR`, the schema default). `tools/ui-sizes.mjs` fails on a `type="color"` input.
+
+## A popup placed once, before its content is complete
+A popup was moved into the window only when it opened. A list that loaded later made it taller and it ran off the bottom. `msgparts::fit` now checks again each time the popup changes size, so every popup that calls it stays inside the window. The e2e colour picker step fails if the popup leaves the window at a desktop, a phone and a low window size. Swatches take their shape from one rule (a circle), not from the row radius, so a size change cannot turn dots into squares.

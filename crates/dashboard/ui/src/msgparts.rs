@@ -535,25 +535,39 @@ pub fn place(left: f64, bottom: f64) -> (f64, f64) {
     )
 }
 
-/// Near the bottom of the window a popup opens upwards, so it is never cut off.
-pub fn fit(el: NodeRef<leptos::html::Div>, top: f64) {
-    let Some(e) = el.get() else { return };
-    let r = e.get_bounding_client_rect();
-    let vh = window()
-        .inner_height()
-        .ok()
-        .and_then(|h| h.as_f64())
-        .unwrap_or(800.0);
-    if r.bottom() > vh - 8.0 && r.height() < vh {
-        let z = crate::common::screen_zoom();
-        let sy = window().scroll_y().unwrap_or(0.0);
-        let _ = web_sys::HtmlElement::style(&e).set_property(
-            "top",
-            &format!(
-                "{}px",
-                (top - (r.bottom() - vh + 8.0) / z).max((sy + 8.0) / z)
-            ),
-        );
+/// A popup never runs past the window: when it is too low it moves up. It checks again each time it
+/// changes size (a list that loads later), so the rule holds for every popup.
+pub fn fit(el: NodeRef<leptos::html::Div>) {
+    use wasm_bindgen::{closure::Closure, JsCast};
+    let Some(e) = el.get_untracked() else {
+        // The popup is not in the page yet: look again on the next frame.
+        let cb = Closure::once_into_js(move || fit(el));
+        let _ = window().request_animation_frame(cb.unchecked_ref());
+        return;
+    };
+    let go = {
+        let e = e.clone();
+        move || {
+            let r = e.get_bounding_client_rect();
+            let vh = window()
+                .inner_height()
+                .ok()
+                .and_then(|h| h.as_f64())
+                .unwrap_or(800.0);
+            if r.bottom() > vh - 8.0 && r.height() < vh - 16.0 {
+                let z = crate::common::screen_zoom();
+                let sy = window().scroll_y().unwrap_or(0.0);
+                let _ = web_sys::HtmlElement::style(&e)
+                    .set_property("top", &format!("{}px", (vh - 8.0 - r.height() + sy) / z));
+            }
+        }
+    };
+    go();
+    let again = Closure::<dyn Fn()>::new(go);
+    if let Ok(ro) = web_sys::ResizeObserver::new(again.as_ref().unchecked_ref()) {
+        ro.observe(&e);
+        let keep = StoredValue::new_local((ro, again));
+        on_cleanup(move || keep.with_value(|(ro, _)| ro.disconnect()));
     }
 }
 
@@ -685,7 +699,7 @@ pub fn sub_view(p: Parts) -> impl IntoView {
             let el = NodeRef::<leptos::html::Div>::new();
             Effect::new(move |_| {
                 p.cur.track();
-                fit(el, top)
+                fit(el)
             });
             let body = move |s: Sub| match s {
                 Sub::Vars(brace) => vars_body(p, brace),
