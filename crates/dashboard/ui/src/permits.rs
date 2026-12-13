@@ -523,7 +523,7 @@ pub fn StaffRole(guild: String) -> impl IntoView {
                     }}</p> }.into_any()
                 }
                 Some(_) => view! { <label class="field">"Role to use"
-                    <crate::form::ListPick items=Signal::derive(move || roles.get()) get=pick set=Callback::new(move |v| pick.set(v)) none="Make a new Staff role" label="Staff role" disabled=Signal::derive(move || !can()) />
+                    <crate::form::ListPick items=Signal::derive(move || roles.get()) get=pick set=Callback::new(move |v| pick.set(v)) none="Make a new Staff role" plain=true label="Staff role" disabled=Signal::derive(move || !can()) />
                 </label> }.into_any(),
             }}
             {move || (state.with(|s| s.is_some()) && !can()).then(|| view! { <p class="muted">"Only the Owner or an Extra Owner can change this."</p> })}

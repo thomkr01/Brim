@@ -12,6 +12,7 @@ All notable changes to Brim (called by its earlier name before 2026-11-20) are l
 
 ### Changed
 - Server Joins: Verification is the first card, before Join Gate, Join Raid and Raider List.
+- Dashboard: an empty channel, role or category box shows its label in grey, so "nothing chosen" is easy to tell from a chosen value.
 - Channel Setup: the panel asks "Who can see it" and "Who can write", as the Edit in Discord Save does. The first answer names the category's choice, such as "Category: Verified members". The panel has no Position part: rows move by drag or by the row menu.
 - README: six full-screen dashboard pictures, Channel Setup with the new panel among them.
 - Update page and DEPLOY.md: the Update page no longer shows a command to run on the server, so a changed page cannot hand the owner a harmful one. It says what is wrong and names the DEPLOY.md section with the steps. The old command (`git pull && docker compose pull`) failed on a folder left on a detached HEAD by a release install, and pulled images without the signature check. DEPLOY.md now gives one line for a server on v1.7.9 or older without the script, and for a detached HEAD.

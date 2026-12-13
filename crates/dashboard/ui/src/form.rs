@@ -249,6 +249,8 @@ pub fn ListPick(
     label: &'static str,
     #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional, into)] need: Signal<bool>,
+    /// The empty label is an action, not "nothing chosen": it stays in the normal colour.
+    #[prop(optional)] plain: bool,
 ) -> impl IntoView {
     let (open, q, hi) = (
         RwSignal::new(false),
@@ -341,7 +343,7 @@ pub fn ListPick(
     let input = |e: &web_sys::Event| event_target::<web_sys::HtmlInputElement>(e);
     view! {
         <div class="lp">
-            <input node_ref=field role="combobox" aria-expanded=move || open.get().to_string() aria-label=label autocomplete="off" prop:disabled=disabled class:need=need
+            <input node_ref=field role="combobox" aria-expanded=move || open.get().to_string() aria-label=label autocomplete="off" prop:disabled=disabled class:need=need class:empty=move || !plain && get.get().is_empty()
                 placeholder=move || Some(name(&get.get())).filter(|n| !n.is_empty()).unwrap_or_else(|| "Search".into()) prop:value=move || if open.get() { q.get() } else { name(&get.get()) }
                 on:focus=move |_| { q.set(String::new()); hi.set(0); open.set(true) }
                 on:click=move |_| open.set(true)

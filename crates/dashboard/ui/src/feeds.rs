@@ -673,7 +673,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
                     </details>
                     <Show when=webhook>
                         <details class="more"><summary>"Advanced"</summary>
-                            <p class="muted small hint">"Post an event type in another channel. The same address and secret are used."</p>
+                            <p class="muted small">"Post an event type in another channel. The same address and secret are used."</p>
                             {move || TOGGLES.iter().copied()
                                 .filter(|(k, _)| d.with(|v| v["events"].as_array().is_some_and(|a| a.iter().any(|e| e == k))))
                                 .map(|(k, l)| view! {
