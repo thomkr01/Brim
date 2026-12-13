@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>The Discord security and moderation bot that reacts in seconds.</b><br>
-  Stops raids, nukes and spam. Puts back what an attacker broke. Free, with every feature.
+  Stops raids, nukes and spam. Puts back what an attacker broke.
 </p>
 
 <p align="center">
@@ -10,7 +10,6 @@
   <a href="LICENSE"><img alt="Apache License 2.0" src="https://img.shields.io/badge/license-Apache_2.0-f07f22?labelColor=232326"></a>
   <img alt="Written in Rust" src="https://img.shields.io/badge/written_in-Rust-f07f22?labelColor=232326">
   <img alt="Self-hosted with Docker" src="https://img.shields.io/badge/self--hosted-Docker-f07f22?labelColor=232326">
-  <img alt="Free, every feature" src="https://img.shields.io/badge/free-every_feature-f07f22?labelColor=232326">
 </p>
 
 <p align="center">
