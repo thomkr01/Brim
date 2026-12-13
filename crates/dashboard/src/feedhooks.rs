@@ -152,11 +152,12 @@ struct Hook {
     primed: bool,
     state: String,
     routes: Value,
+    main_only: bool,
 }
 
 async fn take(st: &AppState, id: i64, h: &HeaderMap, body: &[u8]) -> Result<StatusCode, Taken> {
     let row: Option<Hook> = sqlx::query_as(
-        "select kind, secret, events, primed, state, routes from feeds
+        "select kind, secret, events, primed, state, routes, main_only from feeds
          where id = $1 and kind in ('github', 'gitlab')",
     )
     .bind(id)
@@ -169,6 +170,7 @@ async fn take(st: &AppState, id: i64, h: &HeaderMap, body: &[u8]) -> Result<Stat
         primed,
         state,
         routes,
+        main_only,
     }) = row
     else {
         // A deleted feed (or one never made) has no row: `refused` knows an id that was a webhook
@@ -271,6 +273,9 @@ async fn take(st: &AppState, id: i64, h: &HeaderMap, body: &[u8]) -> Result<Stat
             .await?;
         }
     }
+    if main_only && off_main(github, event, &p) {
+        return Ok(StatusCode::NO_CONTENT);
+    }
     let out = if github {
         github_post(event, &p)
     } else {
@@ -322,6 +327,27 @@ async fn take(st: &AppState, id: i64, h: &HeaderMap, body: &[u8]) -> Result<Stat
         .and_then(|c| c.parse::<i64>().ok());
     queue(st, id, delivery, out.entry, &out.vars, Some(&hash), channel).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// A push to a branch other than the repository's default branch, or a branch made or deleted.
+/// The default branch comes from the event itself. Without it nothing is dropped. Tags and every
+/// other event type pass.
+fn off_main(github: bool, event: &str, p: &Value) -> bool {
+    let default = if github {
+        st(&p["repository"]["default_branch"])
+    } else {
+        st(&p["project"]["default_branch"])
+    };
+    if default.is_empty() {
+        return false;
+    }
+    match (github, event) {
+        (true, "push") | (false, "Push Hook") => {
+            st(&p["ref"]).strip_prefix("refs/heads/") != Some(default)
+        }
+        (true, "create" | "delete") => st(&p["ref_type"]) == "branch",
+        _ => false,
+    }
 }
 
 /// Queues one event; a delivery id seen before (a retry, a replay) is ignored.
@@ -1594,6 +1620,102 @@ mod tests {
             take(&st, id, &signed(&secret, &issue, "issues", "p1"), &issue).await,
             Err(Taken::No)
         ));
+        sqlx::query("delete from feeds where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn only_the_default_branch_passes_the_main_only_switch() {
+        let gh = |r: &str| json!({"ref": r, "repository": {"default_branch": "trunk"}});
+        assert!(!off_main(true, "push", &gh("refs/heads/trunk")));
+        assert!(off_main(true, "push", &gh("refs/heads/work")));
+        assert!(off_main(true, "push", &gh("refs/tags/v1")));
+        let made =
+            |t: &str| json!({"ref": "x", "ref_type": t, "repository": {"default_branch": "trunk"}});
+        assert!(off_main(true, "create", &made("branch")));
+        assert!(off_main(true, "delete", &made("branch")));
+        assert!(!off_main(true, "create", &made("tag")));
+        // Other event types are never touched, and an event without a default branch passes.
+        assert!(!off_main(true, "issues", &gh("refs/heads/work")));
+        assert!(!off_main(
+            true,
+            "push",
+            &json!({"ref": "refs/heads/work", "repository": {}})
+        ));
+        let gl = |r: &str| json!({"ref": r, "project": {"default_branch": "main"}});
+        assert!(!off_main(false, "Push Hook", &gl("refs/heads/main")));
+        assert!(off_main(false, "Push Hook", &gl("refs/heads/work")));
+        assert!(!off_main(false, "Tag Push Hook", &gl("refs/tags/v1")));
+        assert!(!off_main(
+            false,
+            "Merge Request Hook",
+            &gl("refs/heads/work")
+        ));
+    }
+
+    /// The switch on a real database: a push to the default branch is queued, a push to another
+    /// branch is not, a pull request always is, and with the switch off every push is.
+    #[tokio::test]
+    async fn main_only_drops_pushes_to_other_branches() {
+        let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_497_000_000).await else {
+            return;
+        };
+        let secret = new_secret();
+        let id: i64 = sqlx::query_scalar(
+            "insert into feeds (guild_id, channel_id, kind, target, created_by, secret, events, primed)
+             values ($1, 1, 'github', '', 7, $2, '{push,pull_request,create}', true) returning id",
+        )
+        .bind(g)
+        .bind(&secret)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        seal_old(&st).await.unwrap();
+        let queued = || async {
+            sqlx::query_scalar::<_, String>(
+                "select event from feed_events where feed_id = $1 order by id",
+            )
+            .bind(id)
+            .fetch_all(&st.db)
+            .await
+            .unwrap()
+        };
+        let mut repo = gh_repo();
+        repo["default_branch"] = json!("main");
+        let push = |r: &str, n: u32| {
+            serde_json::to_vec(&json!({"ref": r, "repository": repo, "sender": sender(),
+                "head_commit": {"url": "https://github.com/x/y/commit/1"},
+                "commits": [{"id": format!("{n:040}"), "message": "m", "url": "https://github.com/x/y/commit/1",
+                             "author": {"name": "a"}}]}))
+            .unwrap()
+        };
+        let pr = serde_json::to_vec(&json!({"action": "opened", "repository": repo, "sender": sender(),
+            "pull_request": {"number": 3, "title": "T", "body": "B", "html_url": "https://github.com/x/y/pull/3"}})).unwrap();
+        let made = serde_json::to_vec(
+            &json!({"ref": "work", "ref_type": "branch", "repository": repo, "sender": sender()}),
+        )
+        .unwrap();
+        let send = |body: Vec<u8>, event: &'static str, d: &'static str| {
+            let h = signed(&secret, &body, event, d);
+            let st = st.clone();
+            async move { take(&st, id, &h, &body).await.is_ok() }
+        };
+        assert!(send(push("refs/heads/main", 1), "push", "m1").await);
+        assert!(send(push("refs/heads/work", 2), "push", "m2").await);
+        assert!(send(made.clone(), "create", "m3").await);
+        assert!(send(pr, "pull_request", "m4").await);
+        assert_eq!(queued().await, ["push", "pull_request"]);
+        sqlx::query("update feeds set main_only = false where id = $1")
+            .bind(id)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        assert!(send(push("refs/heads/work", 5), "push", "m5").await);
+        assert!(send(made, "create", "m6").await);
+        assert_eq!(queued().await, ["push", "pull_request", "push", "create"]);
         sqlx::query("delete from feeds where guild_id = $1")
             .bind(g)
             .execute(&st.db)

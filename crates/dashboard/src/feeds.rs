@@ -68,6 +68,7 @@ struct FeedRow {
     primed: bool,
     webhook: bool,
     routes: Value,
+    main_only: bool,
 }
 
 /// GitHub and GitLab feeds: events come in, nothing is fetched.
@@ -81,7 +82,7 @@ async fn rows(st: &AppState, guild: i64, id: Option<i64>) -> Result<Vec<Value>, 
                 send_as_bot, message, state, extract(epoch from last_check)::float8 as last_check,
                 extract(epoch from last_post)::float8 as last_post, last_error,
                 case when kind in ('github', 'gitlab') and secret is not null then null else asked end as asked,
-                events, primed, routes,
+                events, primed, routes, main_only,
                 secret is not null as webhook
          from feeds where guild_id = $1 and ($2::bigint is null or id = $2) order by id",
     )
@@ -114,7 +115,7 @@ async fn rows(st: &AppState, guild: i64, id: Option<i64>) -> Result<Vec<Value>, 
                 "send_as_bot": r.send_as_bot, "message": r.message, "state": r.state,
                 "last_check": r.last_check.map(|t| t as i64), "last_post": r.last_post.map(|t| t as i64),
                 "last_error": r.last_error, "asked": r.asked, "entry": entry,
-                "events": r.events, "routes": r.routes, "connected": r.primed, "hook_url": hook, "webhook": r.webhook,
+                "events": r.events, "routes": r.routes, "main_only": r.main_only, "connected": r.primed, "hook_url": hook, "webhook": r.webhook,
             })
         })
         .collect())
@@ -297,6 +298,9 @@ struct Add {
     /// GitHub and GitLab webhook: event type -> channel, for the types that post elsewhere.
     #[serde(default)]
     routes: Option<std::collections::BTreeMap<String, String>>,
+    /// Webhook feeds: post a push only when it goes to the default branch; left out = on.
+    #[serde(default)]
+    main_only: Option<bool>,
     /// GitHub: through a webhook (the repository's admin sets it up). False: Brim follows the
     /// public repository itself (`feedfollow`).
     #[serde(default)]
@@ -449,8 +453,8 @@ async fn add(
         .map(|p| crate::feedhooks::seal_secret(&st, id, p));
     sqlx::query(
         "insert into feeds (id, guild_id, channel_id, kind, target, ping_role, name, picture, source_name,
-                            source_picture, send_as_bot, created_by, secret, events, routes)
-         values ($14, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $15)",
+                            source_picture, send_as_bot, created_by, secret, events, routes, main_only)
+         values ($14, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $15, $16)",
     )
     .bind(guild)
     .bind(channel)
@@ -467,6 +471,7 @@ async fn add(
     .bind(&events)
     .bind(id)
     .bind(&routes)
+    .bind(b.main_only.unwrap_or(true))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -522,6 +527,9 @@ struct Save {
     /// Webhook feeds: event type -> channel; left out = unchanged.
     #[serde(default)]
     routes: Option<std::collections::BTreeMap<String, String>>,
+    /// Webhook feeds: post a push only when it goes to the default branch; left out = unchanged.
+    #[serde(default)]
+    main_only: Option<bool>,
 }
 
 /// Changes where and how a feed posts.
@@ -571,6 +579,7 @@ async fn save(
     sqlx::query(
         "update feeds set channel_id = $3, ping_role = $4, name = $5, picture = $6, send_as_bot = $7,
                 events = $8, routes = $9, route_errors = '{}',
+                main_only = case when $10::bool is null then main_only else $10 end,
                 state = case when state = 'broken' and channel_id <> $3 then 'on' else state end,
                 fails = case when channel_id <> $3 then 0 else fails end
          where id = $1 and guild_id = $2",
@@ -584,6 +593,7 @@ async fn save(
     .bind(b.send_as_bot)
     .bind(&events)
     .bind(&routes)
+    .bind(b.main_only.filter(|_| hooked(&kind) && webhook))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
