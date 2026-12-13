@@ -250,9 +250,9 @@ pub fn Wizard(guild: String) -> impl IntoView {
     // Same side arrows as the settings cards of steps 1-8.
     let arrows = move |body: AnyView| {
         view! { <div class="card wiz">
-            <button class="nav back" aria-label="previous" disabled=move || step.get() == 0 on:click=move |_| to(step.get_untracked().saturating_sub(1))>{crate::icons::icon("page_prev")}</button>
+            <button class="nav back ib" aria-label="previous" disabled=move || step.get() == 0 on:click=move |_| to(step.get_untracked().saturating_sub(1))>{crate::icons::icon("page_prev")}</button>
             <div class="wizbody">{body}</div>
-            <button class="nav" aria-label="next" on:click=move |_| to(step.get_untracked() + 1)>{crate::icons::icon("page_next")}</button>
+            <button class="nav ib" aria-label="next" on:click=move |_| to(step.get_untracked() + 1)>{crate::icons::icon("page_next")}</button>
         </div> }.into_any()
     };
     // Which way the last step change went, so the new slide comes in from that side.

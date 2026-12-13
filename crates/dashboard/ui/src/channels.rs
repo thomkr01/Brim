@@ -908,12 +908,12 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
     };
     let acts = move |id: String, deleted: bool, panel: bool| {
         if deleted {
-            return view! { <button class="link" title="Undo delete" aria-label="undo delete" on:click=move |_| set_delete(id.clone(), false)>{icon("restore")}</button> }.into_any();
+            return view! { <button class="link ib" title="Undo delete" aria-label="undo delete" on:click=move |_| set_delete(id.clone(), false)>{icon("restore")}</button> }.into_any();
         }
         let id2 = id.clone();
         view! {
-            <button class="link" title="Rename" aria-label="rename" on:click=move |_| editing.set(Some((id.clone(), panel)))>{icon("edit")}</button>
-            <button class="link" title="Delete" aria-label="delete" on:click=move |_| set_delete(id2.clone(), true)>{icon("trash")}</button>
+            <button class="link ib" title="Rename" aria-label="rename" on:click=move |_| editing.set(Some((id.clone(), panel)))>{icon("edit")}</button>
+            <button class="link ib" title="Delete" aria-label="delete" on:click=move |_| set_delete(id2.clone(), true)>{icon("trash")}</button>
         }
         .into_any()
     };
@@ -1086,7 +1086,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         let role_chips = picked.iter().map(|r| {
             let (role, r2) = (role_of(r), r.clone());
             let name = role["name"].as_str().unwrap_or(r).to_string();
-            view! { <span class="mini r big" style=role_style(&role)>{name.clone()}" "<button class="link" aria-label=format!("remove {name}") on:click=move |_| { let (mut roles, st) = cur.get_value(); roles.retain(|x| *x != r2); set_access(sid.get_value(), access(&roles, st, true)) }>{crate::icons::icon("close")}</button></span> }
+            view! { <span class="mini r big" style=role_style(&role)>{name.clone()}" "<crate::common::CloseButton label={format!("remove {name}")} on:click=move |_| { let (mut roles, st) = cur.get_value(); roles.retain(|x| *x != r2); set_access(sid.get_value(), access(&roles, st, true)) } /></span> }
         }).collect_view();
         let options: Vec<_> = dc
             .with(|d| arr(&d["roles"]))

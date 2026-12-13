@@ -494,7 +494,7 @@ pub fn UserPick(
     view! { <div class="pick">
         {move || strs(&get.get()).into_iter().map(|id| {
             let label = names.with(|n| n.get(&id).cloned()).unwrap_or_else(|| id.clone());
-            view! { <span class="chip">{label}" "<button class="link" aria-label="remove" on:click=move |_| { let mut cur = strs(&get.get_untracked()); cur.retain(|x| *x != id); set.run(json!(cur)) }>{crate::icons::icon("close")}</button></span> }
+            view! { <span class="chip">{label}" "<crate::common::CloseButton label="remove" on:click=move |_| { let mut cur = strs(&get.get_untracked()); cur.retain(|x| *x != id); set.run(json!(cur)) } /></span> }
         }).collect_view()}
         <input placeholder="Search a member or paste an ID" aria-label="search a member or paste an ID" prop:value=query on:input=move |e| query.set(event_target_value(&e)) on:change=move |e| search(event_target_value(&e)) />
         {move || found.get().into_iter().map(|(id, name)| view! { <button class="ghost" on:click=move |_| add(id.clone())>{name}</button> }).collect_view()}
@@ -1018,7 +1018,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
             view! { <div class="pick">
                 {move || strs(&get()).into_iter().map(|id| {
                     let label = items(&dc.get(), &key.get_value()).into_iter().find(|(i, _)| *i == id).map_or_else(|| id.clone(), |(_, l)| l);
-                    view! { <span class="chip">{label}" "<button class="link" aria-label="remove" on:click=move |_| { let mut cur = strs(&get()); cur.retain(|x| *x != id); set(json!(cur)) }>{crate::icons::icon("close")}</button></span> }
+                    view! { <span class="chip">{label}" "<crate::common::CloseButton label="remove" on:click=move |_| { let mut cur = strs(&get()); cur.retain(|x| *x != id); set(json!(cur)) } /></span> }
                 }).collect_view()}
                 <ListPick items=Signal::derive(move || { let on = strs(&get()); items(&dc.get(), &key.get_value()).into_iter().filter(|(i, _)| !on.contains(i)).collect() })
                     get=Signal::derive(String::new) none="" label=label
@@ -1595,7 +1595,7 @@ pub fn Section(
         });
         let act = act.clone();
         view! { <div class="card wiz">
-            <button class="nav back" aria-label="previous" disabled=move || at.get() == 0 on:click=move |_| at.update(|i| *i = i.saturating_sub(1))>{crate::icons::icon("page_prev")}</button>
+            <button class="nav back ib" aria-label="previous" disabled=move || at.get() == 0 on:click=move |_| at.update(|i| *i = i.saturating_sub(1))>{crate::icons::icon("page_prev")}</button>
             <div class="wizbody">
                 {move || { let c = &cs[at.get()]; let all = fields.get();
                     let fs: Vec<Value> = c.fields.iter().filter_map(|(p, l)| all.iter().find(|f| f["path"] == *p).map(|f| { let mut f = f.clone(); if !l.is_empty() { f["title"] = json!(l); } f })).collect();
@@ -1629,7 +1629,7 @@ pub fn Section(
                     </div> } }}
                 <p class="muted">{move || format!("{} / {}", at.get() + 1, cs.len())}</p>
             </div>
-            <button class="nav" aria-label="next" on:click=move |_| if at.get() + 1 < cs.len() { at.update(|i| *i += 1) } else if let Some(n) = next { n.run(()) }>{crate::icons::icon("page_next")}</button>
+            <button class="nav ib" aria-label="next" on:click=move |_| if at.get() + 1 < cs.len() { at.update(|i| *i += 1) } else if let Some(n) = next { n.run(()) }>{crate::icons::icon("page_next")}</button>
         </div> }
     });
     let saving = RwSignal::new(false);

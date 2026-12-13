@@ -704,7 +704,7 @@ pub fn sub_view(p: Parts) -> impl IntoView {
 }
 
 fn head(p: Parts, icon: &'static str, title: String) -> impl IntoView {
-    view! { <h3>{crate::icons::icon(icon)}{title}<span class="sp"></span><button class="ghost" aria-label="Close" on:click=move |_| p.close()>{crate::icons::icon("close")}</button></h3> }
+    view! { <h3>{crate::icons::icon(icon)}{title}<span class="sp"></span><crate::common::CloseButton label="Close" on:click=move |_| p.close() /></h3> }
 }
 
 /// Focuses a popup's search box once it is on the page.
@@ -1045,8 +1045,8 @@ pub fn tool_buttons(p: Parts) -> impl IntoView {
     };
     view! {
         <button class="ghost" title="Variables" aria-label="Variables" on:mousedown=move |e| go(e, Sub::Vars(false))>"{ }"</button>
-        <button class="ghost" title="Time" aria-label="Time" on:mousedown=move |e| go(e, Sub::Time(None))>{crate::icons::icon("clock")}</button>
-        <button class="ghost" title="Emoji" aria-label="Emoji" on:mousedown=move |e| go(e, Sub::Emoji(Dest::Text))>{crate::icons::icon("emoji")}</button>
+        <button class="ghost ib" title="Time" aria-label="Time" on:mousedown=move |e| go(e, Sub::Time(None))>{crate::icons::icon("clock")}</button>
+        <button class="ghost ib" title="Emoji" aria-label="Emoji" on:mousedown=move |e| go(e, Sub::Emoji(Dest::Text))>{crate::icons::icon("emoji")}</button>
     }
 }
 

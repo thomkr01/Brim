@@ -282,7 +282,7 @@ where
         let (h, m) = (r["hoist"] == true, r["mentionable"] == true);
         view! { <div class="card cs-panel">
             <div class="ttl"><h2>{s(&r["name"])}</h2><span class="sp"></span>
-                {(!off).then(|| view! { <button class="link" title="Delete" aria-label="delete" on:click=move |_| remove(sid.get_value(), new)>{icon("trash")}</button> })}
+                {(!off).then(|| view! { <button class="link ib" title="Delete" aria-label="delete" on:click=move |_| remove(sid.get_value(), new)>{icon("trash")}</button> })}
             </div>
             {locked.map(|t| view! { <p class="line muted">{icon("lock")}{t}</p> })}
             <label class="lbl" for="role-name">"Name"</label>

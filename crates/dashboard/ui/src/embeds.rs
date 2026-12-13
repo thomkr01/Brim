@@ -837,7 +837,7 @@ fn ChainSteps(cur: RwSignal<Value>, at: String, parts: Parts) -> impl IntoView {
                             prop:value=move || steps().get(i).map(|x| get_str(x, "/answer/content")).unwrap_or_default()
                             on:input=move |e| { let t = event_target_value(&e); edit(&|a| a[i]["answer"] = json!({"content": t})) } />
                     </Show>
-                    <button class="link" aria-label="remove this step" disabled=move || count.get() <= 2 on:click=move |_| edit(&|a| { a.remove(i); })>{crate::icons::icon("close")}</button>
+                    <crate::common::CloseButton label="remove this step" disabled={move || count.get() <= 2} on:click=move |_| edit(&|a| { a.remove(i); }) />
                 </div>
             }).collect_view()}
             <div class="row"><AddButton label="Add a step" attr:disabled=move || { count.get() >= 10 } on:click=move |_| edit(&|a| a.push(json!({"action": "answer", "answer": {"content": ""}})))/>
@@ -1157,7 +1157,7 @@ fn pop_body(
     let close = move || pop.set(None);
     let head = move |icon: &'static str, title: String| {
         view! {
-            <h3>{crate::icons::icon(icon)}{title}<span class="sp"></span><button class="ghost" aria-label="Close" on:click=move |_| close()>{crate::icons::icon("close")}</button></h3>
+            <h3>{crate::icons::icon(icon)}{title}<span class="sp"></span><crate::common::CloseButton label="Close" on:click=move |_| close() /></h3>
         }
     };
     match p {
@@ -1779,7 +1779,7 @@ impl Editor {
             let (_, _, title, img) = SLOTS[s];
             let url = move || cur.with(|c| get_str(c, &slot_ptr(k, s)));
             if !img {
-                return view! { <button class="lnk" class:set=move || !url().is_empty() title=title aria-label=title on:click=move |e| open_pop(e, Pop::Slot(k, s))>{crate::icons::icon("link")}</button> }.into_any();
+                return view! { <button class="lnk ib" class:set=move || !url().is_empty() title=title aria-label=title on:click=move |e| open_pop(e, Pop::Slot(k, s))>{crate::icons::icon("link")}</button> }.into_any();
             }
             view! {
             <button class=move || if url().is_empty() { format!("slot {cls}") } else { "slotbtn".into() } class:need=move || { let u = url(); !u.is_empty() && !https(&u) }
@@ -1806,8 +1806,8 @@ impl Editor {
             view! {
                 <div class="blk fbox" style=format!("grid-column:span {span}")>
                     <div class="fctl">
-                        <button class="ghost" title="Move up" aria-label="Move field up" on:click=move |_| mv(-1)>{crate::icons::icon("arrow_up")}</button>
-                        <button class="ghost" title="Move down" aria-label="Move field down" on:click=move |_| mv(1)>{crate::icons::icon("arrow_down")}</button>
+                        <button class="ghost ib" title="Move up" aria-label="Move field up" on:click=move |_| mv(-1)>{crate::icons::icon("arrow_up")}</button>
+                        <button class="ghost ib" title="Move down" aria-label="Move field down" on:click=move |_| mv(1)>{crate::icons::icon("arrow_down")}</button>
                         <label><input type="checkbox" aria-label=format!("Inline: embed {}, field {}", k + 1, i + 1) prop:checked=move || cur.with(|c| c.pointer(&fp("inline")) == Some(&json!(true)))
                             on:change=move |e| { let v = event_target_checked(&e); edit_embed(k, Box::new(move |em| {
                                 if let Some(f) = em.pointer_mut(&format!("/fields/{i}")).and_then(Value::as_object_mut) { f.insert("inline".into(), json!(v)); }
@@ -1818,8 +1818,8 @@ impl Editor {
                                 if let Some(e) = document().query_selector(&sel).ok().flatten().and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok()) { let _ = e.focus(); }
                             }) } />"Inline"</label>
                         <span class="sp"></span>
-                        <button class="ghost" title="Remove field" aria-label="Remove field" on:click=move |_| edit_embed(k, Box::new(move |e| {
-                            if let Some(a) = e["fields"].as_array_mut() { a.remove(i); if a.is_empty() { e.as_object_mut().map(|o| o.remove("fields")); } } }))>{crate::icons::icon("close")}</button>
+                        <crate::common::CloseButton label="Remove field" on:click=move |_| edit_embed(k, Box::new(move |e| {
+                            if let Some(a) = e["fields"].as_array_mut() { a.remove(i); if a.is_empty() { e.as_object_mut().map(|o| o.remove("fields")); } } })) />
                     </div>
                     <b><Ed cur ptr=fp("name") ph="Field name" max=256 md=true req=true /></b>
                     <div class="md"><Ed cur ptr=fp("value") ph="Field value" max=1024 multi=true md=true req=true /></div>
@@ -1840,7 +1840,7 @@ impl Editor {
             view! {
                 <div class="embed th" style=move || format!("border-left-color:{}", color())>
                     <button class="edge" title="Change colour" aria-label="Change embed colour" on:click=move |e| open_pop(e, Pop::Color(k))></button>
-                    {many.then(|| view! { <button class="x ghost" title="Remove embed" aria-label="Remove embed" on:click=move |_| { pop.set(None); cur.update(|c| { if let Some(a) = c["body"]["embeds"].as_array_mut() { a.remove(k); } }) }>{crate::icons::icon("close")}</button> })}
+                    {many.then(|| view! { <crate::common::CloseButton label="Remove embed" class="x" on:click=move |_| { pop.set(None); cur.update(|c| { if let Some(a) = c["body"]["embeds"].as_array_mut() { a.remove(k); } }) } /> })}
                     <span class="thumbslot">{slot(k, 0, "thumbimg")}</span>
                     <small class="author blk">{slot(k, 2, "ico")}{slot(k, 4, "")}<b><Ed cur ptr=ep("/author/name") ph="Author name" max=256 /></b></small>
                     <b class="blk ttl">{slot(k, 5, "")}<Ed cur ptr=ep("/title") ph="Title" max=256 md=true /></b>
@@ -1885,7 +1885,7 @@ impl Editor {
             view! {
                 <div class="dmenu edit">
                     <div class="dsel"><Ed cur ptr=format!("{base}/placeholder") ph="Text on the closed menu (optional)" max=150 novars=true /><span class="caret">"⌄"</span>
-                        <button class="ghost" title="Remove menu" aria-label="Remove menu" on:click=move |_| remove_row(r)>{crate::icons::icon("close")}</button></div>
+                        <crate::common::CloseButton label="Remove menu" on:click=move |_| remove_row(r) /></div>
                     {(0..n).map(|o| view! {
                         <div class="dopt">
                             <button class="eslot" title="Emoji" aria-label=format!("Emoji for option {}", o + 1) on:click=move |e| parts.open(Sub::Emoji(Dest::Opt(r, o)), e.current_target().and_then(|t| t.dyn_into().ok()).as_ref())>
@@ -1893,9 +1893,9 @@ impl Editor {
                             <div class="otext"><b><Ed cur ptr=op(o, "label") ph="Option name" max=100 req=true novars=true /></b>
                                 <small><Ed cur ptr=op(o, "description") ph="Description (optional)" max=100 novars=true /></small></div>
                             <span class="fctl">
-                                <button class="ghost" title="Move up" aria-label="Move option up" on:click=move |_| opts(Box::new(move |a| if o > 0 { a.swap(o, o - 1) }))>{crate::icons::icon("arrow_up")}</button>
-                                <button class="ghost" title="Move down" aria-label="Move option down" on:click=move |_| opts(Box::new(move |a| if o + 1 < a.len() { a.swap(o, o + 1) }))>{crate::icons::icon("arrow_down")}</button>
-                                <button class="ghost" title="Remove option" aria-label="Remove option" on:click=move |_| opts(Box::new(move |a| { if o < a.len() { a.remove(o); } }))>{crate::icons::icon("close")}</button>
+                                <button class="ghost ib" title="Move up" aria-label="Move option up" on:click=move |_| opts(Box::new(move |a| if o > 0 { a.swap(o, o - 1) }))>{crate::icons::icon("arrow_up")}</button>
+                                <button class="ghost ib" title="Move down" aria-label="Move option down" on:click=move |_| opts(Box::new(move |a| if o + 1 < a.len() { a.swap(o, o + 1) }))>{crate::icons::icon("arrow_down")}</button>
+                                <crate::common::CloseButton label="Remove option" on:click=move |_| opts(Box::new(move |a| { if o < a.len() { a.remove(o); } })) />
                             </span>
                             <button class="ans ghost" class:need=move || cur.with(|c| get_str(c, &op(o, "answer")).trim().is_empty()) on:click=move |e| open_pop(e, Pop::Answer(r, o))>{crate::icons::icon("message")}"Answer"</button>
                         </div>
@@ -1917,7 +1917,7 @@ impl Editor {
                         {move || { let l = get("label"); if l.is_empty() { "Button".to_string() } else { l } }}{move || (!ready()).then_some(" ↗")}</button> }
                 }).collect_view()}
                 {(n < 5).then(|| view! { <AddButton label="Add button" class="addf inl" on:click=move |_| cur.update(|c| { if let Some(a) = c.pointer_mut(&format!("/body/components/{r}/components")).and_then(Value::as_array_mut) { a.push(json!({"type": 2, "style": 5, "label": "", "url": ""})) } }) /> })}
-                <button class="addf inl ghost" title="Remove row" aria-label="Remove button row" on:click=move |_| remove_row(r)>{crate::icons::icon("close")}</button>
+                <crate::common::CloseButton label="Remove button row" on:click=move |_| remove_row(r) />
             </div>
         }.into_any() }).collect_view()
         };
@@ -1978,7 +1978,7 @@ impl Editor {
                     }.into_any() } else { view! {
                         <div class="tools">
                             {WRAPS.map(|(l, name, o, c, k, sh)| { let t = tip(name, k, sh); view! { <button class="ghost" title=t.clone() aria-label=t on:mousedown=move |e| { e.prevent_default(); wrap_sel(o, c) }>{l}</button> } }).collect_view()}
-                            <button class="ghost" title=tip("Link", "k", false) aria-label=tip("Link", "k", false) on:mousedown=|e| { e.prevent_default(); link() }>{crate::icons::icon("link")}</button>
+                            <button class="ghost ib" title=tip("Link", "k", false) aria-label=tip("Link", "k", false) on:mousedown=|e| { e.prevent_default(); link() }>{crate::icons::icon("link")}</button>
                             {LINES.map(|(l, tip, p)| view! { <button class="ghost" title=tip aria-label=tip on:mousedown=move |e| { e.prevent_default(); line_sel(p) }>{l}</button> }).collect_view()}
                             {crate::msgparts::tool_buttons(parts)}
                             <button class="ghost" class:on=move || marks.get() title="Show or hide the ** marks" aria-label="Toggle Markdown" aria-pressed=move || marks.get().to_string() on:mousedown=move |e| { e.prevent_default(); marks.update(|m| *m = !*m) }>"Toggle Markdown"</button>
@@ -2469,8 +2469,8 @@ pub fn Embeds(
                 <button class="nm" on:click=move |_| show(m1.clone())><b>{name}</b></button>
                 {states(&m)}
                 <span class="acts">
-                    <button class="ghost" title="Duplicate" aria-label="Duplicate" disabled={n >= 100} on:click=move |_| duplicate(m2.clone())>{crate::icons::icon("copy")}</button>
-                    <button class="ghost" title="Delete" aria-label="Delete" on:click=move |_| remove(id, n2.clone())>{crate::icons::icon("trash")}</button>
+                    <button class="ghost ib" title="Duplicate" aria-label="Duplicate" disabled={n >= 100} on:click=move |_| duplicate(m2.clone())>{crate::icons::icon("copy")}</button>
+                    <button class="ghost ib" title="Delete" aria-label="Delete" on:click=move |_| remove(id, n2.clone())>{crate::icons::icon("trash")}</button>
                 </span>
             </div>
         }.into_any()
@@ -2600,7 +2600,7 @@ pub fn Embeds(
                             <span class="sp"></span>
                             {link.clone().map(|u| view! { <a class="btn ghost" href=u target="_blank" rel="noopener">"Jump"</a> })}
                             <button class="ghost" disabled=move || !editable || link.is_none() || sid.is_none() || why().is_some() || busy.get().is_some() on:click=move |_| save(sid)>{busy_label(move || sid.is_some() && busy.get() == Some(sid), "Edit message")}</button>
-                            {sid.map(|s| view! { <button class="danger" aria-label="delete this copy" title="Delete this copy" disabled=move || busy.get().is_some() on:click=move |_| del_sent(s)>{crate::icons::icon("trash")}</button> })}
+                            {sid.map(|s| view! { <button class="danger ib" aria-label="delete this copy" title="Delete this copy" disabled=move || busy.get().is_some() on:click=move |_| del_sent(s)>{crate::icons::icon("trash")}</button> })}
                         </li> }
                     }).collect_view()}</ul> }.into_any()
                 }}
@@ -2648,7 +2648,7 @@ pub fn Embeds(
                     prop:value=move || cur.with(|c| c["name"].as_str().unwrap_or("").to_string()) on:input=move |e| { let v = event_target_value(&e); cur.update(|c| c["name"] = json!(v)) } />
                 {move || cur.with(|c| states(c))}
                 <Show when=move || cur.with(|c| c["id"].is_i64())>
-                    <button class="ghost" title="Delete" aria-label="Delete" on:click=move |_| { let c = cur.get_untracked(); remove(c["id"].as_i64().unwrap_or(0), c["name"].as_str().unwrap_or("").to_string()) }>{crate::icons::icon("trash")}</button>
+                    <button class="ghost ib" title="Delete" aria-label="Delete" on:click=move |_| { let c = cur.get_untracked(); remove(c["id"].as_i64().unwrap_or(0), c["name"].as_str().unwrap_or("").to_string()) }>{crate::icons::icon("trash")}</button>
                 </Show>
             </div>
             <PageTabs tabs=vec![Tab::state("message", "Message").icon("edit"), Tab::state("automate", "Automate").icon("clock"), Tab::state("send", "Send").icon("send")]

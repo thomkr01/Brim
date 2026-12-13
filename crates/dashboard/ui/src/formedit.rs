@@ -875,7 +875,7 @@ fn Options(d: RwSignal<Value>, id: String, limits: Signal<Value>) -> impl IntoVi
                     <Grip sorter />
                     <input aria-label="option" maxlength="100" placeholder="Option" prop:value=move || s(&opts()[i]["label"]) on:input=move |e| { let t = event_target_value(&e); edit(&|a| a[i]["label"] = json!(t)) } />
                     <input aria-label="option help text" maxlength="100" placeholder="Help text" prop:value=move || s(&opts()[i]["description"]) on:input=move |e| { let t = event_target_value(&e); edit(&|a| a[i]["description"] = json!(t)) } />
-                    <button class="link" aria-label="remove this option" disabled=move || opts().len() <= 2 on:click=move |_| edit(&|a| { a.remove(i); })>{crate::icons::icon("close")}</button>
+                    <crate::common::CloseButton label="remove this option" disabled={move || opts().len() <= 2} on:click=move |_| edit(&|a| { a.remove(i); }) />
                 </div>
             }).collect_view() }}
             <div class="row"><AddButton label="Add option" attr:disabled=move || { opts().len() >= top() } on:click=move |_| edit(&|a| a.push(json!({"label": ""}))) />

@@ -150,7 +150,7 @@ pub fn sticky_tab(
                 </div>
                 <span class="sp"></span>
                 <button class="ghost" disabled=locked on:click=move |_| open_editing(v2.clone())>"Change"</button>
-                <button class="ghost" aria-label="remove sticky" disabled=locked on:click=move |_| remove(id)>{crate::icons::icon("trash")}</button>
+                <button class="ghost ib" aria-label="remove sticky" disabled=locked on:click=move |_| remove(id)>{crate::icons::icon("trash")}</button>
             </li>
         }
     };

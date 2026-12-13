@@ -618,7 +618,7 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
                 view! { <div class="card row">
                     <div><h3>{s(&r["name"])}" "
                         // A save approves the rule, so a paused one is renamed only through "Review and approve".
-                        {(r["approved"] != false).then(|| view! { <button class="ghost" title="Rename" on:click=move |_| {
+                        {(r["approved"] != false).then(|| view! { <button class="ghost ib" title="Rename" on:click=move |_| {
                             let (r3, id4) = (r3.clone(), id4.clone());
                             ask(Ask::new("Rename the rule").input(s(&r3["name"])).yes("Rename"), move |name| {
                                 if !name.trim().is_empty() { let mut v = r3; v["name"] = json!(name); call("PUT", format!("/{id4}"), Some(v)); }
