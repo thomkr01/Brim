@@ -49,6 +49,8 @@ pub(crate) struct Mock {
     pub(crate) roles: HashMap<u64, Vec<(u64, bool, u64, i64)>>,
     /// Channels whose messages fail (a log channel the bot cannot see).
     pub(crate) fail_channels: Vec<u64>,
+    /// Channels Discord no longer has: a read answers Unknown Channel (10003).
+    pub(crate) gone_channels: Vec<u64>,
     /// Role permission edits fail (the role is above the bot).
     pub(crate) fail_role_edit: bool,
     /// Members by (guild, user) timed out until this ISO time.
@@ -300,6 +302,7 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
             Some(_) => (204, String::new()),
             None => err(404, 10007),
         },
+        ("GET", ["channels", c]) if m.gone_channels.contains(&n(c)) => err(404, 10003),
         ("GET", ["channels", c]) if m.text_channels.contains_key(&n(c)) => {
             let (g, open) = m.text_channels[&n(c)];
             let (allow, deny) = if open { ("1024", "0") } else { ("0", "1024") };

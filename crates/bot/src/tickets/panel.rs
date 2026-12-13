@@ -1033,4 +1033,57 @@ mod tests {
             .await;
         t.cleanup().await;
     }
+
+    /// A panel whose own category was deleted, and a ticket category the cache lists: the ticket
+    /// channel is made in the ticket category, never at the top level (under Text Channels).
+    #[tokio::test]
+    async fn a_panel_with_a_deleted_category_opens_in_the_ticket_category() {
+        let Some(t) = crate::test_support::T::new(951).await else {
+            return;
+        };
+        const CAT: u64 = 600;
+        const DEAD: u64 = 700;
+        let panels =
+            json!([{"id": "panel-1", "name": "Create ticket", "category": DEAD.to_string()}]);
+        t.server_config(
+            0,
+            t.owner(),
+            json!({"tickets": {"enabled": true, "category": CAT.to_string(), "panels": panels}}),
+        )
+        .await;
+        let gid = t.g(0);
+        let info = crate::hierarchy::GuildInfo {
+            owner: Id::new(t.owner()),
+            roles: Default::default(),
+            role_perms: Default::default(),
+            managed: Default::default(),
+            bots: Default::default(),
+            unpermittable: Default::default(),
+            parents: Default::default(),
+            channels: [Id::new(CAT)].into(),
+            nsfw: Default::default(),
+            voice: Default::default(),
+            bot_top: 10,
+            fetched: std::time::Instant::now(),
+        };
+        t.app
+            .guilds
+            .lock()
+            .unwrap()
+            .insert(gid, std::sync::Arc::new(info));
+        t.set(|m| m.gone_channels.push(DEAD));
+        let user: User = serde_json::from_value(
+            json!({"id": "77", "username": "m", "discriminator": "0", "avatar": null}),
+        )
+        .unwrap();
+        let cfg = t.app.cfg(gid.get()).await.unwrap();
+        let p = cfg.tickets.panels[0].clone();
+        let made = open(&t.app, gid, &cfg, &p, "", &user, &[], &[])
+            .await
+            .unwrap();
+        assert!(made.is_ok(), "{made:?}");
+        assert_eq!(t.calls(&format!("\"parent_id\":\"{CAT}\"")), 1);
+        assert_eq!(t.calls(&format!("\"parent_id\":\"{DEAD}\"")), 0);
+        t.cleanup().await;
+    }
 }
