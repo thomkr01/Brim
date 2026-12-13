@@ -187,3 +187,47 @@ jobs:
               echo "::warning::Could not delete $branch: $out"
             fi
           done
+      # Branches from before this job deleted landed branches: their work is on main or not wanted. Each
+      # is deleted only while it points at the commit named here, so a branch with new work stays. A
+      # branch that is gone already is skipped. With an empty list this step does nothing.
+      - name: Delete old branches
+        env:
+          PR_TOKEN: ${{ secrets.PR_TOKEN }}
+          REPO: ${{ github.repository }}
+          OLD: |
+            docs/development-pr-flow abea1abebbfe1a2e2470d2126b227c300debbd02
+            docs/remove-working-notes 90b314515465547a7e7667129c4432a1d80299b2
+            feat/channel-who-can-write 01a232f0342893f571c324f99c7a77843c2e50a0
+            feat/log-titles-by-area 4c7137fc63f48bbe04a2447b8507a4fe72d97a63
+            fix/centre-by-layout 54e31d36a2893ee64c61b9857621400e319177bb
+            fix/centre-by-layout-2 c7da4c6e3144b599df758870b0c4864e0e516362
+            fix/migrate-missing-role e2c784a6680e8261af2d8344b792e10a4dd0550f
+            fix/migrate-missing-role-2 42316777d42cea1eebcdd0606abd8c8b6db3f21a
+            join/migrate-missing-role e2c784a6680e8261af2d8344b792e10a4dd0550f
+            join/migrate-missing-role-2 42316777d42cea1eebcdd0606abd8c8b6db3f21a
+            fix/overview-grid 957e7b0627a7d04fe616b5dc370c1a6911b2c2ca
+            fix/readme-link 7b5e2a46377e2ea488000ded18cabe7b9ad89307
+            fix/temp-channel-panel-buttons 5db8c8f4660a49695c387c0ef836eeeea79e977e
+            join/community-forms-ui-login 4a7dc0f16d88fe9d12c8d38be5625424d8f090e4
+            join/update-and-secure-pages 27f7491d4335cf6e728cf3727ac43367d7665fd4
+            perf/measured-speedups d8e8d759de3d05d5f02fe3ef627ae55256831212
+            perf/speed-and-scale f3a998885e412492f03c175476261079a4a2ddfe
+            dependabot/cargo/cargo-69893a433e f466dab4ecbe19e47db1d71edf7a8c0176250ff9
+            dependabot/github_actions/actions-940422bd60 390447c0b36e660dafed0bc494286d4e29065337
+        run: |
+          set -euo pipefail
+          [ -n "$PR_TOKEN" ] || { echo "::notice::The PR_TOKEN secret is not set. No old branch is deleted."; exit 0; }
+          while read -r branch sha; do
+            [ -n "$branch" ] || continue
+            ref=$(jq -rn --arg b "$branch" '$b | @uri' | sed 's/%2F/\//g')
+            now=$(GH_TOKEN=$PR_TOKEN gh api "repos/$REPO/git/ref/heads/$ref" --jq .object.sha 2>/dev/null) || { echo "Gone already: $branch"; continue; }
+            if [ "$now" != "$sha" ]; then
+              echo "Kept $branch: it has new commits."
+              continue
+            fi
+            if GH_TOKEN=$PR_TOKEN gh api -X DELETE "repos/$REPO/git/refs/heads/$ref" --silent; then
+              echo "Deleted $branch."
+            else
+              echo "::warning::Could not delete $branch."
+            fi
+          done <<<"$OLD"
