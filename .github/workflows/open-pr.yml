@@ -1,0 +1,137 @@
+name: Pull requests
+
+# Opens a pull request for each work branch of the owner, so every change has a page to find and
+# compare. Main still moves forward only by a fast-forward push of a checked commit; GitHub then shows
+# the pull request as merged.
+#
+# Safety:
+# - workflow_run always runs this file as it is on main. A branch cannot change the steps that hold
+#   the token, and nothing here checks out or runs code from a branch.
+# - Only a push to this repository by its owner goes on. A fork, a pull request event and other
+#   people's pushes stop at the job `if`.
+# - Branch names and commit text are data: they go through env and jq, never into a script line.
+# - PR_TOKEN is a fine-grained token for this repository with only "Pull requests: write". It cannot
+#   push, merge, read secrets or change settings. The token of the run only reads.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [requested]
+    branches: [main, 'feat/**', 'fix/**', 'docs/**', 'chore/**', 'join/**']
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  # The event and the repository are in the key, so a fork's run of the same branch name cannot cancel
+  # a run of the owner.
+  group: pull-requests-${{ github.event.workflow_run.event }}-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+
+jobs:
+  # A push to a work branch: opens one pull request to main, if no pull request is open for the branch.
+  # The title is the commit title when the branch has one commit, otherwise the branch name in words.
+  # The text is the commit titles and texts. A later push changes only the commits.
+  open:
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.actor.login == github.repository_owner &&
+      github.event.workflow_run.head_branch != 'main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Open the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_TOKEN: ${{ secrets.PR_TOKEN }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PR_TOKEN" ]; then
+            echo "::notice::The PR_TOKEN secret is not set. No pull request is opened."
+            exit 0
+          fi
+          open=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f head="$OWNER:$BRANCH" --jq 'length')
+          if [ "$open" != 0 ]; then
+            echo "A pull request is already open for this branch."
+            exit 0
+          fi
+          gh api "repos/$REPO/compare/main...$HEAD_SHA" > "$RUNNER_TEMP/compare.json"
+          cd "$RUNNER_TEMP"
+          count=$(jq '.commits | length' compare.json)
+          if [ "$count" = 0 ]; then
+            echo "The branch has no commits that main does not have."
+            exit 0
+          fi
+          if [ "$count" = 1 ]; then
+            title=$(jq -r '.commits[0].commit.message | split("\n")[0]' compare.json)
+            body=$(jq -r '.commits[0].commit.message | split("\n")[1:] | join("\n") | ltrimstr("\n")' compare.json)
+          else
+            title=$(jq -rn --arg b "$BRANCH" '
+              ($b | split("/")) as $p
+              | ({"feat": "Feature", "fix": "Fix", "docs": "Docs", "chore": "Chore", "join": "Join"}[$p[0]] // $p[0]) as $kind
+              | "\($kind): \($p[1:] | join("/") | gsub("[-_]+"; " "))"')
+            body=$(jq -r '[.commits[].commit.message
+              | (split("\n")) as $l
+              | "- **\($l[0])**" + ($l[1:] | join("\n") | ltrimstr("\n") | rtrimstr("\n")
+                  | if . == "" then "" else "\n\n" + (split("\n") | map(if . == "" then "" else "  " + . end) | join("\n")) end)
+              ] | join("\n")' compare.json)
+          fi
+          body=${body:0:60000}
+          if out=$(GH_TOKEN=$PR_TOKEN gh api "repos/$REPO/pulls" -f title="$title" -f body="$body" \
+              -f head="$BRANCH" -f base=main --jq '.html_url' 2>&1); then
+            echo "Opened $out"
+          elif grep -q 'already exists' <<<"$out"; then
+            echo "A pull request is already open for this branch."
+          else
+            echo "::error::GitHub refused the pull request: $out"
+            exit 1
+          fi
+
+  # A push to main: closes the open pull requests whose commits are now on main with a new hash (a
+  # join branch rebases them). The match is the commit text and author time, which a rebase keeps.
+  # A pull request whose own head is on main is left alone: GitHub shows it as merged.
+  close-landed:
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.actor.login == github.repository_owner &&
+      github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Close the pull requests that landed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_TOKEN: ${{ secrets.PR_TOKEN }}
+          REPO: ${{ github.repository }}
+          MAIN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PR_TOKEN" ]; then
+            echo "::notice::The PR_TOKEN secret is not set. No pull request is closed."
+            exit 0
+          fi
+          key='.commit.author.date + " " + (.commit.message | @base64)'
+          for page in 1 2 3; do
+            gh api "repos/$REPO/commits?sha=$MAIN_SHA&per_page=100&page=$page" --jq ".[] | {k: ($key), sha}"
+          done | jq -s 'map({(.k): .sha}) | add // {}' > main.json
+          gh api --paginate "repos/$REPO/pulls?state=open&base=main&per_page=100" \
+            --jq ".[] | select(.head.repo.full_name == \"$REPO\") | \"\(.number) \(.head.sha)\"" |
+          while read -r number head; do
+            status=$(gh api "repos/$REPO/compare/$head...$MAIN_SHA" --jq '.status')
+            if [ "$status" = ahead ] || [ "$status" = identical ]; then
+              continue
+            fi
+            gh api --paginate "repos/$REPO/pulls/$number/commits?per_page=100" --jq ".[] | $key" > pr.txt
+            landed=$(jq -rR --slurpfile m main.json 'select(length > 0) | $m[0][.] // "MISSING"' pr.txt)
+            if [ -z "$landed" ] || grep -q MISSING <<<"$landed"; then
+              continue
+            fi
+            shas=$(cut -c1-7 <<<"$landed" | paste -sd, - | sed 's/,/, /g')
+            GH_TOKEN=$PR_TOKEN gh api "repos/$REPO/issues/$number/comments" \
+              -f body="These commits are on main now: $shas." --silent
+            GH_TOKEN=$PR_TOKEN gh api -X PATCH "repos/$REPO/pulls/$number" -f state=closed --silent
+            echo "Closed #$number: its commits are on main as $shas."
+          done

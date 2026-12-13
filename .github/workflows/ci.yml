@@ -6,7 +6,9 @@ on:
   push:
   # A pull request from a fork gets the same fast checks. This is plain `pull_request`: the jobs
   # have no secrets and a read-only token there. images.yml and image-cache.yml publish only a push
-  # of the owner, so a pull request never builds an image.
+  # of the owner, so a pull request never builds an image. A pull request from a branch of this
+  # repository skips the jobs (each job's `if`): the push of the same commit already runs
+  # them, and the pull request shows those checks.
   pull_request:
   # Runs every job, e2e too, on request: Actions > CI > Run workflow.
   workflow_dispatch:
@@ -22,6 +24,7 @@ env:
 
 jobs:
   check:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -53,6 +56,7 @@ jobs:
   # Images publish only after CI passed, so this also keeps a crate with a known advisory, or a
   # vendored crate that is not its upstream release plus the recorded patch, out of the images.
   supply-chain:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -72,6 +76,7 @@ jobs:
         run: cargo audit -f vendor/twilight-model.lock
 
   dashboard-ui:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -102,6 +107,7 @@ jobs:
   # Says if a push changed the dashboard, its web app or the browser test. A push whose range cannot
   # be read counts as changed.
   changes:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     outputs:
       dashboard: ${{ steps.diff.outputs.dashboard }}

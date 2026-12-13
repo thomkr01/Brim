@@ -51,13 +51,19 @@ Fill in the template. Say what was wrong, what you changed, how you tried it, an
 
 If a test fails, run it on a clean `main` first. If it fails there too, say so in the pull request. Do not skip, loosen or delete a test to get a green check.
 
+## How a change lands
+
+`main` moves forward only by a fast-forward to a commit whose checks passed. There are no merge commits, and nothing is squashed. GitHub then shows the pull request as merged.
+
+The owner's own work goes the same way. A push to a branch named `feat/...`, `fix/...`, `docs/...`, `chore/...` or `join/...` opens a pull request for it (`.github/workflows/open-pr.yml`), so every change has a page to find and compare. A `join/...` branch puts finished branches in one line to land them together. When their commits reach `main` with a new hash, their own pull requests close with a note that names those commits.
+
 ## Tools
 
 Use any tool you like. Every change follows the same rules, and you answer for every line of it. The checks run on every pull request.
 
 ## Credit
 
-Your commits land under your own name. So GitHub lists you as a contributor. Each release note names the people whose pull requests it holds.
+Your commits land under your own name. So GitHub lists you as a contributor. Each line of a release note names its pull request and thanks the people who made it.
 
 ## License
 
