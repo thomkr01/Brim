@@ -20,7 +20,10 @@ fn exact(group: &str, log: Log) {
     let (built, vars) = log.parts();
     let vars: Vec<(&str, &str)> = vars.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
     let e = overlay::bot_embed(&k, None, &vars);
-    assert_eq!(e.title, built.title, "{k} title");
+    assert!(
+        brim_logging::titles::reads_as_built(&k, e.title.as_deref(), built.title.as_deref()),
+        "{k} title"
+    );
     assert_eq!(e.description, built.description, "{k} description");
     assert_eq!(e.color, built.color, "{k} colour");
     let f = |e: &twilight_model::channel::message::Embed| {

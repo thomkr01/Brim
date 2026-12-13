@@ -11,6 +11,7 @@ All notable changes to Brim (called by its earlier name before 2026-11-20) are l
 - Update: the old bot, dashboard, MCP and updater images stayed on the disk after every update. `scripts/clean-images.sh` and the updater now remove them.
 
 ### Changed
+- Logs: every log title now starts with its area, in sentence case, for example "Voice: Member moved", "Role: Created" and "Message: Edited". The Bot messages page lists the entries under the same titles. A title that a server changed stays as written.
 - Changes now come in through pull requests. From now on, each line of the release notes names its pull request in place of its commits.
 - Server Joins: Verification is the first card, before Join Gate, Join Raid and Raider List.
 - Dashboard: an empty channel, role or category box shows its label in grey, so "nothing chosen" is easy to tell from a chosen value.

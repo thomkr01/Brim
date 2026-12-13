@@ -231,6 +231,18 @@ async fn framed_with(
     embed: &Embed,
     meta: &Meta,
 ) -> Embed {
+    let mut out = framed_by_entry(app, gid, key, embed, meta).await;
+    brim_logging::titles::retitle(key, embed, &mut out);
+    out
+}
+
+async fn framed_by_entry(
+    app: &App,
+    gid: Id<GuildMarker>,
+    key: &str,
+    embed: &Embed,
+    meta: &Meta,
+) -> Embed {
     if brim_logging::botmsg::find(key).is_none_or(|d| d.locked) {
         return embed.clone();
     }
@@ -1796,11 +1808,56 @@ mod tests {
         put("log.auto_mod", "Group edit").await;
         assert_eq!(
             title(framed(&t.app, g, "log.auto_mod", &built("NSFW Image Found")).await),
-            "NSFW Image Found"
+            "Automod: NSFW image found"
         );
         assert_eq!(
             title(framed(&t.app, g, "log.auto_mod", &built("Warn Action")).await),
             "Group edit"
+        );
+        t.cleanup().await;
+    }
+
+    /// A log is sent under its area first ("Voice: Member moved"); a title the server's own edit
+    /// wrote stays, and an edit that only frames `{title}` takes the shown one.
+    #[tokio::test]
+    async fn a_log_title_leads_with_its_area_until_the_server_words_it() {
+        let Some(t) = crate::test_support::T::new(994).await else {
+            return;
+        };
+        let g = t.g(0);
+        let built = |t: &str| Log::new(t, 5).line("Channel", "#a").build();
+        let title = |e: Embed| e.title.unwrap();
+        assert_eq!(
+            title(framed(&t.app, g, "log.member", &built("Member Move")).await),
+            "Voice: Member moved"
+        );
+        assert_eq!(
+            title(framed(&t.app, g, "log.role", &built("Role Create")).await),
+            "Role: Created"
+        );
+        // A frame that keeps `{title}` shows the new title.
+        let put = |key: &'static str, title: &'static str| {
+            let pool = t.app.pool.clone();
+            async move {
+                sqlx::query("insert into bot_messages (guild_id, key, message, updated_by) values ($1, $2, $3, 1)")
+                    .bind(g.get() as i64)
+                    .bind(key)
+                    .bind(serde_json::json!({"embeds": [{"title": title, "description": "{text}"}]}))
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+        };
+        put("log.role.role_create", "{title}").await;
+        assert_eq!(
+            title(framed(&t.app, g, "log.role", &built("Role Create")).await),
+            "Role: Created"
+        );
+        // The server's own words stay.
+        put("log.role.role_delete", "A role is gone").await;
+        assert_eq!(
+            title(framed(&t.app, g, "log.role", &built("Role Delete")).await),
+            "A role is gone"
         );
         t.cleanup().await;
     }

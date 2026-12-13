@@ -866,11 +866,14 @@ pub async fn framed(
                 });
         // A copy that lost a required fact is never sent (`render` would fall back anyway).
         if let Some(s) = stored.filter(|s| botmsg::missing_text(k, s).is_none()) {
-            let e = brim_logging::overlay::over(k, &s, &embed, &vars, false);
+            let mut e = brim_logging::overlay::over(k, &s, &embed, &vars, false);
+            brim_logging::titles::retitle(group, &embed, &mut e);
             return serde_json::to_value(e).unwrap_or_default();
         }
     }
-    serde_json::to_value(embed).unwrap_or_default()
+    let mut shown = embed.clone();
+    brim_logging::titles::retitle(group, &embed, &mut shown);
+    serde_json::to_value(shown).unwrap_or_default()
 }
 
 /// Who every member is, for [`Discord::private_channel_of`]: the main roles (`lockdown.main_roles`)

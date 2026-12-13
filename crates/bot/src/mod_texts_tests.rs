@@ -30,7 +30,10 @@ pub(crate) fn same(key: &str, log: Log, colour: bool) {
     vars.extend(extra.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     let m = botmsg::render(key, None, &vars);
     let e = reply::parts(&m).1.remove(0);
-    assert_eq!(e.title, built.title, "{key} title");
+    assert!(
+        brim_logging::titles::reads_as_built(key, e.title.as_deref(), built.title.as_deref()),
+        "{key} title"
+    );
     assert_eq!(e.description, built.description, "{key} description");
     let f = |e: &Embed| {
         e.fields
