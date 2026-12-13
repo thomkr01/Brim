@@ -392,9 +392,12 @@ mod tests {
         let f = row(&t, form).await;
         assert_eq!(
             (f.channel_id, f.channel_made, f.channel_panel),
-            (Some(610), true, None)
+            (Some(t.base as i64 + 610), true, None)
         );
-        assert_eq!(t.calls("POST /channels/610/messages"), 0);
+        assert_eq!(
+            t.calls(&format!("POST /channels/{}/messages", t.base + 610)),
+            0
+        );
         // Running it again changes nothing: no second channel.
         run_job(&t, form).await;
         assert_eq!(t.calls(&format!("POST /guilds/{g}/channels")), 1);
@@ -425,7 +428,7 @@ mod tests {
             (f.channel_id, f.channel_made, f.channel_panel),
             (None, false, None)
         );
-        assert_eq!(t.calls("DELETE /channels/610 "), 1);
+        assert_eq!(t.calls(&format!("DELETE /channels/{} ", t.base + 610)), 1);
         // Switched on again: a new channel and the button.
         s.open = true;
         s.opens_at = None;
@@ -437,7 +440,7 @@ mod tests {
         let f = row(&t, form).await;
         assert_eq!(
             (f.channel_id, f.channel_made, f.channel_panel),
-            (Some(610), true, Some(1))
+            (Some(t.base as i64 + 611), true, Some(1))
         );
         // Deleting the form removes the channel too.
         assert!(store::delete(&t.app.pool, g, form).await.unwrap().is_some());
@@ -446,7 +449,7 @@ mod tests {
                 job(&t.app, t.g(0), 1, &p).await.unwrap();
             }
         }
-        assert_eq!(t.calls("DELETE /channels/610 "), 2);
+        assert_eq!(t.calls(&format!("DELETE /channels/{} ", t.base + 611)), 1);
         t.cleanup().await;
     }
 
