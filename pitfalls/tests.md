@@ -145,3 +145,6 @@ The test number picks a test's guild and channel ids. The panel test used 951, w
 
 **Tickets tests failed with a duplicate channel id in CI, on branches that did not touch tickets.**
 The mock gave every channel made with POST /guilds/{id}/channels the id 610, and `tickets.channel_id` is unique over all guilds, so two tests that opened a ticket at the same time saved the same id (the one-in-several flake behind `tickets_channel_id_key`). *Avoid:* a channel the mock makes gets an id from the test's own base (`T::new` sets `next_channel` to `base + 610`); a test that needs the id writes `t.base + 610`, never `610`. Set `next_channel` by hand only to a number under the test's own base.
+
+**The local e2e run used a web app built before the page change under test.**
+`tests/e2e/run.sh` built the web app only when `crates/dashboard/ui/dist/index.html` did not exist, so an old build stayed in use and the new page parts were missing (the colour picker check found no `button.cfield`). *Avoid:* `run.sh` now builds the web app again when any file in `crates/dashboard/ui/src`, its `index.html` or its `Cargo.toml` is newer than the built `index.html`. Never copy or reuse a `dist` folder from another head.

@@ -27,7 +27,10 @@ fi
 [ -n "${SKIP_UNIT:-}" ] || cargo test --workspace
 # The web app builds while the dashboard server builds below, so the two builds overlap.
 ui=
-[ -f $DASHBOARD_DIST/index.html ] || { (cd crates/dashboard/ui && trunk build --release) & ui=$!; }
+# A built web app older than its sources is built again: a stale one hides the page changes under test.
+if [ ! -f $DASHBOARD_DIST/index.html ] || [ -n "$(find crates/dashboard/ui/src crates/dashboard/ui/index.html crates/dashboard/ui/Cargo.toml -newer $DASHBOARD_DIST/index.html -print -quit)" ]; then
+  (cd crates/dashboard/ui && trunk build --release) & ui=$!
+fi
 
 # The permission matrix runs at the same time as dashboard.js, on its own database, dashboard and
 # mock (each counts what its mock was sent), so neither sees the other's rows. DEEP=1 runs all of
