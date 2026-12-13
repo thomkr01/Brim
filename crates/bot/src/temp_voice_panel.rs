@@ -5,10 +5,6 @@ use anyhow::Result;
 use brim_core::temp_voice::{self as store, Row, MAX_ACCESS};
 use brim_logging::embed::{Log, ORANGE};
 use serde_json::Value;
-use std::{
-    collections::HashMap,
-    sync::{LazyLock, Mutex},
-};
 use twilight_http::request::AuditLogReason;
 use twilight_model::{
     application::interaction::{Interaction, InteractionData},
@@ -20,23 +16,17 @@ use twilight_model::{
     },
     http::interaction::{InteractionResponse, InteractionResponseData, InteractionResponseType},
     id::{
-        marker::{ChannelMarker, GuildMarker, UserMarker},
+        marker::{ChannelMarker, GuildMarker, MessageMarker, UserMarker},
         Id,
     },
 };
 
 use crate::{
     app::{App, GuildCfg},
-    automod::now_ms,
     giveaways::rendered,
     http_err,
     temp_voice::{self as engine, is_own},
 };
-
-/// Discord lets a channel's name change twice in ten minutes.
-const RENAMES: usize = 2;
-const RENAME_WINDOW_MS: i64 = 10 * 60_000;
-static RENAMED: LazyLock<Mutex<HashMap<u64, Vec<i64>>>> = LazyLock::new(Default::default);
 
 // ---------------------------------------------------------------------------------------------
 // Logs
@@ -97,18 +87,16 @@ async fn post(
     key: &str,
     owner: Id<UserMarker>,
     buttons: bool,
-) -> Result<()> {
+) -> Result<Id<MessageMarker>> {
     let (text, embeds) =
         rendered(app, gid, key, &[("channel_owner", &format!("<@{owner}>"))]).await;
-    let rows: Vec<Component> = if buttons {
-        serde_json::from_value(Value::Array(store::panel_rows()))?
-    } else {
-        vec![]
+    let row = store::get(&app.pool, ch.get() as i64).await?;
+    let rows: Vec<Component> = match (&row, buttons) {
+        (Some(r), true) => buttons_of(r)?,
+        _ => vec![],
     };
     // `@here` pings only while the channel is hidden, so it reaches only those who may see it.
-    let private = store::get(&app.pool, ch.get() as i64)
-        .await?
-        .is_some_and(|r| r.hidden);
+    let private = row.is_some_and(|r| r.hidden);
     let mentions = AllowedMentions {
         users: vec![owner],
         parse: if key == "voice.claim_open" && private {
@@ -118,14 +106,56 @@ async fn post(
         },
         ..Default::default()
     };
-    app.http
+    let sent = app
+        .http
         .create_message(ch)
         .content(&text)
         .embeds(&embeds)
         .components(&rows)
         .allowed_mentions(Some(&mentions))
+        .await?
+        .model()
         .await?;
-    Ok(())
+    Ok(sent.id)
+}
+
+/// The panel's buttons for the channel's state now (`store::panel_rows`).
+fn buttons_of(row: &Row) -> Result<Vec<Component>> {
+    Ok(serde_json::from_value(Value::Array(store::panel_rows(
+        row.locked,
+        row.hidden,
+        row.claimable_since.is_some(),
+    )))?)
+}
+
+/// Puts the panel's buttons in line with the channel's record: the one place that edits them, so
+/// a press, the owner leaving or coming back, and a claim all end the same. A deleted panel is
+/// left alone.
+pub(crate) async fn refresh(app: &App, ch: Id<ChannelMarker>) {
+    let go = async || -> Result<()> {
+        let Some(row) = store::get(&app.pool, ch.get() as i64).await? else {
+            return Ok(());
+        };
+        let Some(msg) = row.panel_msg.and_then(|m| Id::new_checked(m as u64)) else {
+            return Ok(());
+        };
+        let rows = buttons_of(&row)?;
+        match app
+            .http
+            .update_message(ch, msg)
+            .components(Some(&rows))
+            .await
+        {
+            Err(e) if http_err::gone(&e) => Ok(()),
+            r => r.map(drop).map_err(Into::into),
+        }
+    };
+    if let Err(e) = go().await {
+        tracing::warn!(
+            ?e,
+            "updating the buttons of a temporary channel panel failed"
+        );
+    }
 }
 
 /// The owner left and others are inside: tells them in the channel's chat that Claim is open.
@@ -164,8 +194,13 @@ pub(crate) async fn made(
     name: &str,
 ) {
     engine::log(app, gid, made_log(owner.get(), ch.get(), name)).await;
-    if let Err(e) = post(app, gid, ch, "voice.panel", owner, true).await {
-        tracing::warn!(?e, %gid, "posting the panel of a temporary channel failed");
+    match post(app, gid, ch, "voice.panel", owner, true).await {
+        Ok(msg) => {
+            if let Err(e) = store::set_panel(&app.pool, ch.get() as i64, msg.get() as i64).await {
+                tracing::warn!(?e, %gid, "saving the panel of a temporary channel failed");
+            }
+        }
+        Err(e) => tracing::warn!(?e, %gid, "posting the panel of a temporary channel failed"),
     }
 }
 
@@ -184,6 +219,7 @@ pub(crate) async fn give(
     if let Some(row) = store::get(&app.pool, ch.get() as i64).await? {
         apply(app, gid, &row).await?;
     }
+    refresh(app, ch).await;
     if let Err(e) = post(app, gid, ch, "voice.owner_changed", to, false).await {
         tracing::warn!(?e, %gid, "telling the new owner of a temporary channel failed");
     }
@@ -275,16 +311,16 @@ fn modal(id: &str, title: &str, field: Component) -> InteractionResponse {
     }
 }
 
-/// A member picker as a private message: `what` is `invite`, `remove` or `transfer`.
-fn picker(what: &str, text: &str, many: bool) -> InteractionResponse {
+/// The member picker of Transfer, as a private message.
+fn picker(text: &str) -> InteractionResponse {
     let menu = Component::SelectMenu(SelectMenu {
         channel_types: None,
-        custom_id: format!("{}pick:{what}", store::PANEL_ID),
+        custom_id: format!("{}pick:transfer", store::PANEL_ID),
         default_values: None,
         disabled: false,
         id: None,
         kind: SelectMenuType::User,
-        max_values: Some(if many { 5 } else { 1 }),
+        max_values: Some(1),
         min_values: Some(1),
         options: None,
         placeholder: Some("Pick a member".into()),
@@ -371,9 +407,7 @@ async fn route(
     let Some(row) = store::get(&app.pool, ch.get() as i64).await? else {
         return Ok(tell(app, gid, "This is not an open temporary channel.").await);
     };
-    let cfg = app.cfg(gid.get()).await?;
-    let mut parts = rest.split(':');
-    let action = parts.next().unwrap_or_default();
+    let action = rest.split(':').next().unwrap_or_default();
     if action == "claim" {
         return claim(app, gid, ch, user, &row).await;
     }
@@ -391,6 +425,7 @@ async fn route(
             };
             store::set_flags(&app.pool, c, l, h).await?;
             apply(app, gid, &store::get(&app.pool, c).await?.unwrap_or(row)).await?;
+            refresh(app, ch).await;
             let what = if action == "lock" {
                 "The channel is locked: only invited members come in."
             } else {
@@ -409,6 +444,7 @@ async fn route(
             };
             store::set_flags(&app.pool, c, l, h).await?;
             apply(app, gid, &store::get(&app.pool, c).await?.unwrap_or(row)).await?;
+            refresh(app, ch).await;
             let what = if action == "unlock" {
                 "The channel is unlocked."
             } else {
@@ -436,47 +472,24 @@ async fn route(
             };
             tell(app, gid, &text).await
         }
-        ("name", Some(InteractionData::MessageComponent(_))) => modal(
-            &format!("{}name", store::PANEL_ID),
-            "Rename the channel",
-            input("v", "New name", 100, ""),
-        ),
-        ("name", _) => {
-            rename(
+        ("name" | "invite" | "remove", _) => {
+            tell(
                 app,
-                &cfg,
                 gid,
-                ch,
-                user,
-                typed(i).unwrap_or_default().as_str(),
+                "That button is gone. The name is set on the dashboard. The owner invites and removes members with the `voice` command in this channel's chat.",
             )
-            .await?
+            .await
         }
-        ("invite", Some(InteractionData::MessageComponent(_))) => {
-            if lockdown_on(app, gid).await {
-                return Ok(tell(app, gid, PROTECTING).await);
-            }
-            picker("invite", "Who do you want to invite?", true)
+        ("transfer", Some(InteractionData::MessageComponent(_))) => {
+            picker("Who gets the channel? They must be inside it.")
         }
-        ("remove", Some(InteractionData::MessageComponent(_))) => {
-            picker("remove", "Who do you want to remove?", true)
-        }
-        ("transfer", Some(InteractionData::MessageComponent(_))) => picker(
-            "transfer",
-            "Who gets the channel? They must be inside it.",
-            false,
-        ),
         ("pick", Some(InteractionData::MessageComponent(m))) => {
-            let what = parts.next().unwrap_or_default();
             let picked: Vec<Id<UserMarker>> = m
                 .values
                 .iter()
                 .filter_map(|v| v.parse::<u64>().ok().and_then(Id::new_checked))
                 .collect();
-            if what == "invite" && lockdown_on(app, gid).await {
-                return Ok(tell(app, gid, PROTECTING).await);
-            }
-            picked_members(app, gid, &row, user, what, &picked).await?
+            transfer(app, gid, &row, user, &picked).await?
         }
         _ => tell(app, gid, "That button does nothing here.").await,
     })
@@ -528,207 +541,136 @@ async fn claim(
     Ok(tell(app, gid, "You own the channel now.").await)
 }
 
-async fn rename(
+async fn transfer(
     app: &App,
-    cfg: &GuildCfg,
     gid: Id<GuildMarker>,
-    ch: Id<ChannelMarker>,
-    user: Id<UserMarker>,
-    text: &str,
+    row: &Row,
+    by: Id<UserMarker>,
+    picked: &[Id<UserMarker>],
 ) -> Result<InteractionResponse> {
-    let name = store::clean_name(text);
-    if name == store::FALLBACK_NAME && text.trim().is_empty() {
-        return Ok(tell(app, gid, "Type a name.").await);
-    }
-    // Auto Mod's word and link filters. A refused name is not used; the member is punished as
-    // for a message, unless they are Owner, Extra Owner or Trusted Admin.
-    if cfg.automod.enabled && !app.is_immune(gid, user).await? {
-        if let Some((filter, reason)) = crate::automod::name_refused(&cfg.automod, &name) {
-            if let Err(e) =
-                crate::automod::punish_name(app, cfg, gid, user, ch, &name, (filter, reason)).await
-            {
-                tracing::warn!(?e, %gid, "punishing a refused channel name failed");
-            }
-            return Ok(tell(app, gid, "That name is not allowed in this server.").await);
-        }
-    }
-    let now = now_ms();
-    let wait = {
-        let mut r = RENAMED.lock().unwrap_or_else(|e| e.into_inner());
-        if r.len() > 10_000 {
-            r.retain(|_, v| v.iter().any(|t| now - t < RENAME_WINDOW_MS));
-        }
-        let v = r.entry(ch.get()).or_default();
-        v.retain(|t| now - t < RENAME_WINDOW_MS);
-        if v.len() >= RENAMES {
-            Some((v[0] + RENAME_WINDOW_MS - now).max(0) / 60_000 + 1)
-        } else {
-            v.push(now);
-            None
-        }
+    let ch = Id::new(row.channel_id as u64);
+    let Some(to) = picked.first().copied() else {
+        return Ok(tell(app, gid, "Pick a member.").await);
     };
-    if let Some(min) = wait {
+    let inside = app
+        .logger
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .voice_members(gid, ch);
+    if to == by || !inside.contains(&to) {
         return Ok(tell(
             app,
             gid,
-            &format!("Discord allows two name changes in ten minutes. Try again in {min} min."),
+            "The new owner must be another member inside the channel.",
         )
         .await);
     }
-    app.http.update_channel(ch).name(&name).await?;
-    engine::log(
-        app,
-        gid,
-        action_log(
-            "Temporary Channel Renamed",
-            "log.temp_voice.temporary_channel_renamed",
-            user.get(),
-            ch.get(),
-            &brim_core::msgvars::escape(&name),
-        ),
-    )
-    .await;
-    Ok(tell(
-        app,
-        gid,
-        &format!(
-            "The name is now **{}**.",
-            brim_logging::embed::clip(&name, 100)
-        ),
-    )
-    .await)
+    if !http_err::member(&app.http, gid, to)
+        .await?
+        .is_some_and(|m| !m.user.bot)
+    {
+        return Ok(tell(app, gid, "Bots cannot own a channel.").await);
+    }
+    if store::owned(&app.pool, gid.get() as i64, to.get() as i64)
+        .await?
+        .is_some()
+    {
+        return Ok(tell(app, gid, "That member owns a channel already.").await);
+    }
+    if !give(app, gid, ch, row.owner_id, to).await? {
+        return Ok(tell(app, gid, "The channel changed owner already. Try again.").await);
+    }
+    Ok(tell(app, gid, "The channel has a new owner.").await)
 }
 
-async fn picked_members(
+/// Invites (`invite`) or removes (`remove`) the members `picked`: the one place for both, run by
+/// the `voice` command. Returns what to tell the owner.
+async fn change_access(
     app: &App,
     gid: Id<GuildMarker>,
     row: &Row,
     by: Id<UserMarker>,
     what: &str,
     picked: &[Id<UserMarker>],
-) -> Result<InteractionResponse> {
+) -> Result<String> {
     let ch = Id::new(row.channel_id as u64);
     let c = row.channel_id;
     let mut done = 0;
     let mut skipped = vec![];
-    match what {
-        "transfer" => {
-            let Some(to) = picked.first().copied() else {
-                return Ok(tell(app, gid, "Pick a member.").await);
-            };
-            let inside = app
-                .logger
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .voice_members(gid, ch);
-            if to == by || !inside.contains(&to) {
-                return Ok(tell(
-                    app,
-                    gid,
-                    "The new owner must be another member inside the channel.",
-                )
-                .await);
-            }
-            if !http_err::member(&app.http, gid, to)
-                .await?
-                .is_some_and(|m| !m.user.bot)
-            {
-                return Ok(tell(app, gid, "Bots cannot own a channel.").await);
-            }
-            if store::owned(&app.pool, gid.get() as i64, to.get() as i64)
-                .await?
-                .is_some()
-            {
-                return Ok(tell(app, gid, "That member owns a channel already.").await);
-            }
-            if !give(app, gid, ch, row.owner_id, to).await? {
-                return Ok(tell(app, gid, "The channel changed owner already. Try again.").await);
-            }
-            return Ok(tell(app, gid, "The channel has a new owner.").await);
+    let owner = Id::new(row.owner_id as u64);
+    for u in picked {
+        let member = http_err::member(&app.http, gid, *u).await?;
+        if member.as_ref().is_none_or(|m| m.user.bot) || *u == owner || *u == app.me {
+            skipped.push(*u);
+            continue;
         }
-        "invite" | "remove" => {
-            let owner = Id::new(row.owner_id as u64);
-            for u in picked {
-                let member = http_err::member(&app.http, gid, *u).await?;
-                if member.as_ref().is_none_or(|m| m.user.bot) || *u == owner || *u == app.me {
-                    skipped.push(*u);
-                    continue;
-                }
-                if what == "remove"
-                    && app.level(gid, app.guild_info(gid).await?.owner, *u).await?
-                        != brim_core::permits::Level::None
-                {
-                    // A permit holder, Owner, Extra Owner or Trusted Admin is never removed.
-                    skipped.push(*u);
-                    continue;
-                }
-                let kind = if what == "invite" {
-                    "invited"
-                } else {
-                    "blocked"
-                };
-                if !store::set_access(&app.pool, c, u.get() as i64, kind).await? {
-                    // The ones saved before the cap still take effect.
-                    if done > 0 {
-                        if let Some(r) = store::get(&app.pool, c).await? {
-                            apply(app, gid, &r).await?;
-                        }
-                    }
-                    return Ok(tell(
-                        app,
-                        gid,
-                        &format!(
-                            "A channel holds at most {MAX_ACCESS} invited and removed members."
-                        ),
-                    )
-                    .await);
-                }
-                done += 1;
-            }
+        if what == "remove"
+            && app.level(gid, app.guild_info(gid).await?.owner, *u).await?
+                != brim_core::permits::Level::None
+        {
+            // A permit holder, Owner, Extra Owner or Trusted Admin is never removed.
+            skipped.push(*u);
+            continue;
+        }
+        let kind = if what == "invite" {
+            "invited"
+        } else {
+            "blocked"
+        };
+        if !store::set_access(&app.pool, c, u.get() as i64, kind).await? {
+            // The ones saved before the cap still take effect.
             if done > 0 {
                 if let Some(r) = store::get(&app.pool, c).await? {
                     apply(app, gid, &r).await?;
                 }
             }
-            if what == "remove" {
-                let inside = app
-                    .logger
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .voice_members(gid, ch);
-                for u in picked
-                    .iter()
-                    .filter(|u| inside.contains(u) && !skipped.contains(u))
-                {
-                    let r = app
-                        .http
-                        .update_guild_member(gid, *u)
-                        .channel_id(None)
-                        .reason("Removed from a temporary channel")
-                        .await;
-                    if let Err(e) = r {
-                        tracing::warn!(?e, "disconnecting a removed member failed");
-                    }
-                }
-                engine::log(
-                    app,
-                    gid,
-                    action_log(
-                        "Temporary Channel Member Removed",
-                        "log.temp_voice.temporary_channel_member_removed",
-                        by.get(),
-                        ch.get(),
-                        &picked
-                            .iter()
-                            .map(|u| format!("<@{u}>"))
-                            .collect::<Vec<_>>()
-                            .join(" "),
-                    ),
-                )
+            return Ok(format!(
+                "A channel holds at most {MAX_ACCESS} invited and removed members."
+            ));
+        }
+        done += 1;
+    }
+    if done > 0 {
+        if let Some(r) = store::get(&app.pool, c).await? {
+            apply(app, gid, &r).await?;
+        }
+    }
+    if what == "remove" {
+        let inside = app
+            .logger
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .voice_members(gid, ch);
+        for u in picked
+            .iter()
+            .filter(|u| inside.contains(u) && !skipped.contains(u))
+        {
+            let r = app
+                .http
+                .update_guild_member(gid, *u)
+                .channel_id(None)
+                .reason("Removed from a temporary channel")
                 .await;
+            if let Err(e) = r {
+                tracing::warn!(?e, "disconnecting a removed member failed");
             }
         }
-        _ => return Ok(tell(app, gid, "That did nothing.").await),
+        engine::log(
+            app,
+            gid,
+            action_log(
+                "Temporary Channel Member Removed",
+                "log.temp_voice.temporary_channel_member_removed",
+                by.get(),
+                ch.get(),
+                &picked
+                    .iter()
+                    .map(|u| format!("<@{u}>"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+        )
+        .await;
     }
     let verb = if what == "invite" {
         "Invited"
@@ -739,7 +681,57 @@ async fn picked_members(
     if !skipped.is_empty() {
         text.push_str(" Brim did not use bots, the owner, or members with a permit.");
     }
-    Ok(tell(app, gid, &text).await)
+    Ok(text)
+}
+
+/// `voice invite MEMBER...` and `voice remove MEMBER...` (up to five members), typed in the chat
+/// of the owner's own temporary channel. The same rule as the panel's buttons had: the channel's
+/// owner, or Owner, Extra Owner and Trusted Admin.
+pub(crate) async fn command(
+    app: &App,
+    gid: Id<GuildMarker>,
+    invoker: Id<UserMarker>,
+    here: Option<Id<ChannelMarker>>,
+    args: &[&str],
+) -> Result<(
+    String,
+    Option<Embed>,
+    Vec<twilight_model::channel::message::Component>,
+)> {
+    let say = async |text: &str| {
+        let (t, e) = rendered(app, gid, "voice.reply", &[("text", text)]).await;
+        Ok((t, e.into_iter().next(), vec![]))
+    };
+    let what = match args.first().copied() {
+        Some(w @ ("invite" | "remove")) if args.len() > 1 => w,
+        _ => return say("Use `voice invite MEMBER` or `voice remove MEMBER`, in the chat of your temporary channel.").await,
+    };
+    let row = match here {
+        Some(ch) => store::get(&app.pool, ch.get() as i64).await?,
+        None => None,
+    };
+    let Some(row) = row else {
+        return say("Use this in the chat of your temporary channel.").await;
+    };
+    if !may(app, gid, &row, invoker).await? {
+        return say("Only the owner of this channel can do that.").await;
+    }
+    if what == "invite" && lockdown_on(app, gid).await {
+        return say(PROTECTING).await;
+    }
+    let mut picked = vec![];
+    for w in args[1..].iter().take(5) {
+        if let Some(u) = crate::giveaways::mention_id(w).and_then(Id::new_checked) {
+            picked.push(u);
+            continue;
+        }
+        match crate::targets::resolve(app, gid, w).await? {
+            Ok(u) => picked.push(u),
+            Err(e) => return say(&e).await,
+        }
+    }
+    let text = change_access(app, gid, &row, invoker, what, &picked).await?;
+    say(&text).await
 }
 
 /// A channel Brim made was changed by someone else: an invited or removed member whose own
@@ -785,17 +777,6 @@ mod tests {
         check("temp_voice", made_log(6, 7, "Chess night"), true);
         check("temp_voice", removed_log(6), true);
         check("temp_voice", stopped_log("the cap is reached"), true);
-        check(
-            "temp_voice",
-            action_log(
-                "Temporary Channel Renamed",
-                "log.temp_voice.temporary_channel_renamed",
-                6,
-                7,
-                "Chess",
-            ),
-            true,
-        );
         check(
             "temp_voice",
             action_log(
@@ -905,8 +886,16 @@ mod tests {
         let said = go(&t, b, press(&t, b, "unlock", &[])).await;
         assert!(said.contains("Only the owner"), "{said}");
         assert!(row(&t).await.locked && t.calls(&path) == 0);
-        // The owner: the channel opens, Brim writes the list of rights once.
+        // The owner: the channel opens, Brim writes the list of rights once, and the panel's
+        // buttons follow the new state.
+        store::set_panel(&t.app.pool, first(&t) as i64, 777)
+            .await
+            .unwrap();
         go(&t, a, press(&t, a, "unlock", &[])).await;
+        assert_eq!(
+            t.calls(&format!("PATCH /channels/{}/messages/777 ", first(&t))),
+            1
+        );
         assert!(!row(&t).await.locked);
         assert_eq!(t.calls(&path), 1);
         go(&t, a, press(&t, a, "lock", &[])).await;
@@ -928,7 +917,19 @@ mod tests {
         let Some(t) = T::new(893).await else { return };
         let (a, b, c) = setup(&t).await;
         let ch = first(&t) as i64;
-        go(&t, a, press(&t, a, "pick:invite", &[b])).await;
+        let say = async |who: u64, words: &[&str]| {
+            let here = Some(Id::new(first(&t)));
+            let r = command(&t.app, t.g(0), Id::new(who), here, words)
+                .await
+                .unwrap();
+            serde_json::to_string(&r).unwrap()
+        };
+        let (mb, mc) = (format!("<@{b}>"), format!("<@{c}>"));
+        // Only the owner may; a word that is no command says how to use it.
+        let said = say(b, &["invite", &mb]).await;
+        assert!(said.contains("Only the owner"), "{said}");
+        assert!(say(a, &["invite"]).await.contains("voice invite MEMBER"));
+        say(a, &["invite", &mb]).await;
         assert_eq!(
             store::access(&t.app.pool, ch).await.unwrap(),
             [(b as i64, "invited".to_string())]
@@ -939,7 +940,7 @@ mod tests {
             .lock()
             .unwrap()
             .voice_update(t.g(0), Id::new(b), Some(Id::new(first(&t))));
-        go(&t, a, press(&t, a, "pick:remove", &[b])).await;
+        say(a, &["remove", &mb]).await;
         assert_eq!(
             store::access(&t.app.pool, ch).await.unwrap(),
             [(b as i64, "blocked".to_string())]
@@ -951,7 +952,7 @@ mod tests {
         // A Trusted Admin is never removed.
         t.exec("INSERT INTO trusted_admins (guild_id, user_id) VALUES ($1, $1 + 103)")
             .await;
-        go(&t, a, press(&t, a, "pick:remove", &[c])).await;
+        say(a, &["remove", &mc]).await;
         assert!(store::access(&t.app.pool, ch)
             .await
             .unwrap()
@@ -963,8 +964,11 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let said = go(&t, a, press(&t, a, "pick:invite", &[c])).await;
+        let said = say(a, &["invite", &mc]).await;
         assert!(said.contains("at most 25"), "{said}");
+        // The old buttons say where they went.
+        let said = go(&t, a, press(&t, a, "invite", &[])).await;
+        assert!(said.contains("button is gone"), "{said}");
         assert_eq!(
             store::access_count(&t.app.pool, ch).await.unwrap(),
             MAX_ACCESS
@@ -1017,17 +1021,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_name_goes_through_the_filters_and_discords_two_in_ten_minutes() {
+    async fn the_limit_is_a_number_from_0_to_99() {
         let Some(t) = T::new(895).await else { return };
         let (a, _, _) = setup(&t).await;
-        let said = go(&t, a, typed_in(&t, a, "name", "darn room")).await;
-        assert!(said.contains("not allowed"), "{said}");
-        assert_eq!(t.calls("\"name\":\"darn room\""), 0, "the name is not used");
-        go(&t, a, typed_in(&t, a, "name", "Chess")).await;
-        go(&t, a, typed_in(&t, a, "name", "Chess night")).await;
-        let said = go(&t, a, typed_in(&t, a, "name", "Third")).await;
-        assert!(said.contains("two name changes"), "{said}");
-        assert_eq!(t.calls(&format!("PATCH /channels/{} ", first(&t))), 2);
         // The limit: a number from 0 to 99.
         let said = go(&t, a, typed_in(&t, a, "limit", "100")).await;
         assert!(said.contains("0 to 99"), "{said}");

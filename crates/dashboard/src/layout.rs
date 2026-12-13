@@ -1012,6 +1012,11 @@ mod tests {
         assert_eq!(t.open, HashSet::from([c, c + 2, c + 3, c + 4]));
         assert_eq!(t.all, HashSet::from([c, c + 1, c + 2, c + 3, c + 4]));
         assert_eq!(t.lock, HashSet::from([c + 3]), "the lock's #server-locked");
+        assert_eq!(
+            t.voice,
+            HashSet::from([c + 4]),
+            "a temporary voice channel is no ticket"
+        );
         // Another server's ticket record does not count here.
         let none = temp_channels(&db, g + 1, ids.into_iter()).await.unwrap();
         assert!(none.all.is_empty());

@@ -1263,34 +1263,6 @@ pub(crate) fn name_hits<'a>(am: &'a AutomodCfg, text: &str) -> Vec<(&'a FilterCf
     hits
 }
 
-/// The message id of a name punished as if it were a message: there is nothing to delete.
-const NO_MESSAGE: u64 = 1;
-
-/// Punishes a member for a name [`name_refused`] refused, the way a message of that text would be:
-/// the filter's own action, or a strike when it has none.
-pub(crate) async fn punish_name(
-    app: &App,
-    cfg: &GuildCfg,
-    gid: Id<GuildMarker>,
-    user: Id<UserMarker>,
-    ch: Id<ChannelMarker>,
-    text: &str,
-    (fc, reason): (&FilterCfg, &'static str),
-) -> Result<()> {
-    let author = app.http.user(user).await?.model().await?;
-    // The text as a message nobody can delete: the action's log and the case's proof hold it.
-    let m: Message = serde_json::from_value(serde_json::json!({
-        "id": NO_MESSAGE.to_string(), "channel_id": ch.to_string(), "guild_id": gid.to_string(),
-        "author": {"id": user.to_string(), "username": author.name, "discriminator": "0", "avatar": null},
-        "content": text, "timestamp": "2026-01-01T00:00:00.000000+00:00", "edited_timestamp": null,
-        "tts": false, "mention_everyone": false, "mentions": [], "mention_roles": [],
-        "attachments": [], "embeds": [], "pinned": false, "type": 0}))?;
-    match own_action(fc, &cfg.automod) {
-        Some((action, secs)) => filter_action(app, cfg, gid, &m, action, (reason, secs)).await,
-        None => strike_member(app, cfg, gid, (user, &author.name), ch, None, Some(reason)).await,
-    }
-}
-
 /// A filter's own action replaces the strike system: no strike is recorded.
 async fn filter_action(
     app: &App,
@@ -1301,12 +1273,10 @@ async fn filter_action(
     (factor, duration_secs): (&str, Option<i64>),
 ) -> Result<()> {
     let uid = m.author.id;
-    if m.id.get() != NO_MESSAGE {
-        crate::http_err::best_effort(
-            app.http.delete_message(m.channel_id, m.id).await,
-            "automod delete",
-        );
-    }
+    crate::http_err::best_effort(
+        app.http.delete_message(m.channel_id, m.id).await,
+        "automod delete",
+    );
     if action != FilterAction::Delete && cfg.automod.strike.reset_heat_on_timeout {
         if let Some((s, _)) = app.heat.lock().unwrap().get_mut(&(gid.get(), uid.get())) {
             s.value = 0.0;

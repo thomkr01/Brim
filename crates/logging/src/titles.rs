@@ -267,11 +267,6 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "temp_voice",
-        "Temporary Channel Renamed",
-        "Temporary channel renamed",
-    ),
-    (
-        "temp_voice",
         "Temporary Channel Member Removed",
         "Temporary channel member removed",
     ),

@@ -2657,7 +2657,7 @@ fn id_arg(w: Option<&&str>) -> Result<i64, String> {
         .ok_or_else(|| format!("`{w}` is not a giveaway number"))
 }
 
-fn mention_id(w: &str) -> Option<u64> {
+pub(crate) fn mention_id(w: &str) -> Option<u64> {
     let inner = w
         .strip_prefix("<@")
         .and_then(|r| r.strip_suffix('>'))

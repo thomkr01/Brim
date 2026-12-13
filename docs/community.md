@@ -9,7 +9,7 @@ Community is one module with a switch for each part.
 - **Forms.** A member answers in a Discord pop-up, one question at a time in DMs, or on a web page after a Discord login. A form can be anonymous. Where a form allows it, banned and quarantined members can answer on the web page.
 - **Reaction roles.** Members pick roles with buttons, menus or reactions. This part is off until you turn it on.
 - **Sticky roles.** A member who comes back gets their safe roles again. Leaving does not remove a Muted role.
-- **Temporary voice channels.** A member joins a create channel and gets a private voice channel with an owner panel. A server lock closes these channels too when "Lock voice too" is on.
+- **Temporary voice channels.** A member joins a create channel and gets a private voice channel with an owner panel. The panel shows only the button that fits: Lock or Unlock, Hide or Show, Limit, Transfer, and Claim while the owner is away. The owner types `/voice invite` or `/voice remove` in the channel's chat to let members in or keep them out. The name comes from the dashboard setting. A server lock closes these channels too when "Lock voice too" is on.
 - **Tickets.** See [Moderation](moderation.md).
 - **Invite tracking.** `/invites` shows who invited whom.
 
