@@ -58,7 +58,7 @@ Where things are. Open the path, do not search. Paths are from the repo root.
 
 ## Design
 - Tokens: `crates/dashboard/ui/design/tokens.json` (source), `tokens.css` (made by `node tools/design-tokens.mjs`; `--check` in CI), `bundle.css` (`tb-` classes). Short names (`--b1`, `--fg`, `--primary`) and the orange title gradient `--orange-grad` are in `crates/dashboard/ui/style.css` (the gradient on `.land`). Spacing tokens `--space-N`; screen scale `--z`.
-- Rules: `crates/dashboard/ui/design/README.md`; pitfalls: `crates/dashboard/ui/PITFALLS.md`. Checks: `tools/ui-sizes.mjs`.
+- Rules: `crates/dashboard/ui/design/README.md`; pitfalls: `crates/dashboard/ui/PITFALLS.md`. Checks: `tools/ui-sizes.mjs`, `tools/ui-centring.mjs` (hand positions).
 - Fonts: Poppins, `assets/fonts/*.woff2`.
 
 ## Commands
@@ -73,7 +73,7 @@ Where things are. Open the path, do not search. Paths are from the repo root.
 
 ## Tests
 - Unit and database: `cargo test --workspace` (set `DATABASE_URL`; only a scratch database, see `docs/development.md`). Lint: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`.
-- Dashboard web app: in `crates/dashboard/ui`: `cargo test --locked`, `cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings`, `node ../../../tools/design-tokens.mjs --check`, `node ../../../tools/ui-sizes.mjs`. Build: `trunk build --release`.
+- Dashboard web app: in `crates/dashboard/ui`: `cargo test --locked`, `cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings`, `node ../../../tools/design-tokens.mjs --check`, `node ../../../tools/ui-sizes.mjs`, `node ../../../tools/ui-centring.mjs`. Build: `trunk build --release`.
 - Browser sweep (e2e): `tests/e2e/run.sh` (local Postgres, `mock_discord.py`, `dashboard.js` opens every page; `jumps.js` is the jump detector it injects); `DEEP=1` adds `deep.js`; `tests/e2e/updater.sh` tests the updater; `tests/verify/run.sh` tests the build-record check with a real signature; `tests/e2e/live.sh` and `live.py` need a real test bot and never run against production.
 
 ## CI and release
