@@ -140,3 +140,6 @@ The daily database backup and its off-site copy run from the host's cron, so Bri
 
 **The last push of a join showed e2e as skipped.**
 The `changes` job compared a push with the previous push, so a late push with only test changes skipped e2e although the join changed the dashboard. *Avoid:* on a `join/*` branch the comparison is with main, so the head that lands carries its own e2e result; `land-check.sh` refuses a join that touches the dashboard and has no green e2e on its head.
+
+**A landed branch stayed behind when the join changed its work.**
+The workflow deletes a branch only when every commit on it is on main with the same title, files and changed lines. A join that folds a fix into a commit (or edits a text) leaves the branch kept, and it would stay for good. *Avoid:* a change goes on the work branch first as a new commit, and the join carries commits word for word; `land-check.sh` refuses a landing when a branch has work in the head that is not all there or changed. An old branch kept this way is named in the workflow log and deleted once by the coordinator's cleanup list.

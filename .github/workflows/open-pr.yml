@@ -1,8 +1,10 @@
 name: Pull requests
 
-# Opens a pull request for each work branch of the owner, so every change has a page to find and
-# compare. Main still moves forward only by a fast-forward push of a checked commit; GitHub then shows
-# the pull request as merged.
+# Opens one pull request for each join branch of the owner (the finished work of a landing in one line),
+# so every landing has a page to find and compare. Work branches (feat/, fix/, docs/, chore/) get their
+# checks and no pull request. Main moves forward only by a fast-forward push of a checked commit;
+# GitHub then shows the join's pull request as merged, and the branches whose work is on main are
+# deleted.
 #
 # Safety:
 # - workflow_run always runs this file as it is on main. A branch cannot change the steps that hold
@@ -11,12 +13,14 @@ name: Pull requests
 #   people's pushes stop at the job `if`.
 # - Branch names and commit text are data: they go through env and jq, never into a script line.
 # - PR_TOKEN is a fine-grained token for this repository with only "Pull requests: write". It cannot
-#   push, merge, read secrets or change settings. The token of the run only reads.
+#   merge, read secrets or change settings. It may delete a branch whose work is on main ("Contents: Read
+#   and write"); if that right is missing the workflow says so and goes on. The token of the run only reads.
+# - A pull request from a fork is never touched.
 on:
   workflow_run:
     workflows: [CI]
     types: [requested]
-    branches: [main, 'feat/**', 'fix/**', 'docs/**', 'chore/**', 'join/**']
+    branches: [main, 'join/**']
 
 permissions:
   contents: read
@@ -28,7 +32,7 @@ concurrency:
   group: pull-requests-${{ github.event.workflow_run.event }}-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
 
 jobs:
-  # A push to a work branch: opens one pull request to main, if no pull request is open for the branch.
+  # A push to a join branch: opens one pull request to main, if no pull request is open for the branch.
   # The title is the commit title when the branch has one commit, otherwise the branch name in words.
   # The text is the commit titles and texts. A later push changes only the commits.
   open:
@@ -36,7 +40,7 @@ jobs:
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.actor.login == github.repository_owner &&
-      github.event.workflow_run.head_branch != 'main'
+      startsWith(github.event.workflow_run.head_branch, 'join/')
     runs-on: ubuntu-24.04
     steps:
       - name: Open the pull request
@@ -90,11 +94,14 @@ jobs:
             exit 1
           fi
 
-  # A push to main: closes the open pull requests whose commits are now on main with a new hash (a
-  # join branch carries them over). A commit matches by its title, among the commits main got since
-  # the pull request branched, so a changed text or a new author time still matches. A pull request
-  # whose own head is on main is left alone: GitHub shows it as merged.
-  close-landed:
+  # A push to main. (1) Closes the open pull requests whose commits are now on main with a new hash (a
+  # join carries them over). A commit matches by its title, among the commits main got since the pull
+  # request branched, so a changed text or a new author time still matches. A pull request whose own
+  # head is on main is left alone: GitHub shows it as merged. (2) Deletes the branches of the owner
+  # whose work is on main: a branch with no commit that main lacks, or whose every commit is on main
+  # (same title, same files and same number of changed lines). A branch with other commits is kept and
+  # named in the log. A pull request from a fork is never touched.
+  after-landing:
     if: >-
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
@@ -137,4 +144,46 @@ jobs:
               -f body="These commits are on main now: $shas." --silent
             GH_TOKEN=$PR_TOKEN gh api -X PATCH "repos/$REPO/pulls/$number" -f state=closed --silent
             echo "Closed #$number: its commits are on main as $shas."
+          done
+      - name: Delete the branches whose work is on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_TOKEN: ${{ secrets.PR_TOKEN }}
+          REPO: ${{ github.repository }}
+          MAIN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PR_TOKEN" ]; then
+            echo "::notice::The PR_TOKEN secret is not set. No branch is deleted."
+            exit 0
+          fi
+          # One line per commit: title, changed files, changed lines.
+          sig='[(.commit.message | split("\n")[0]), ((.files // []) | map(.filename) | sort | join(",")), ((.stats.additions // 0) | tostring) + "/" + ((.stats.deletions // 0) | tostring)] | @tsv'
+          lines() { for sha in "$@"; do gh api "repos/$REPO/commits/$sha" --jq "$sig"; done; }
+          gh api --paginate "repos/$REPO/branches?per_page=100" --jq '.[].name' |
+          grep -E '^(feat|fix|docs|chore|join)/' |
+          while read -r branch; do
+            compare=$(gh api "repos/$REPO/compare/$MAIN_SHA...$(jq -rn --arg b "$branch" '$b | @uri')")
+            status=$(jq -r '.status' <<<"$compare")
+            if [ "$status" = behind ] || [ "$status" = identical ]; then
+              ok=yes
+            else
+              ok=yes
+              base=$(jq -r '.merge_base_commit.sha' <<<"$compare")
+              mainsha=$(gh api "repos/$REPO/compare/$base...$MAIN_SHA" --jq '.commits[].sha')
+              lines $mainsha | sort -u > main.tsv
+              lines $(jq -r '.commits[].sha' <<<"$compare") | sort -u > branch.tsv
+              if [ ! -s branch.tsv ] || [ -n "$(comm -23 branch.tsv main.tsv)" ]; then ok=no; fi
+            fi
+            if [ "$ok" != yes ]; then
+              echo "Kept $branch: it has commits that are not on main."
+              continue
+            fi
+            if out=$(GH_TOKEN=$PR_TOKEN gh api -X DELETE "repos/$REPO/git/refs/heads/$(jq -rn --arg b "$branch" '$b | @uri' | sed 's/%2F/\//g')" 2>&1); then
+              echo "Deleted $branch: its work is on main."
+            elif grep -qiE 'Resource not accessible|403|404|Must have admin' <<<"$out"; then
+              echo "::warning::Could not delete $branch. The token PR_TOKEN needs the right Contents: Read and write, or the branch is gone already."
+            else
+              echo "::warning::Could not delete $branch: $out"
+            fi
           done
