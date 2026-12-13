@@ -271,6 +271,11 @@ mod tests {
     use crate::test_support::T;
     use serde_json::json;
 
+    /// `tick` takes any due rule in the database, not only the caller's. A test that ticks holds this
+    /// lock from its first insert to its last check, so no other test's tick claims its rule and
+    /// sends it through the wrong mock.
+    static TICKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     async fn rule(t: &T, spec: Value, next: &str, saver: i64) -> (i64, i64, i64) {
         t.server_config(1, t.owner(), json!({})).await;
         let g = t.g(1).get() as i64;
@@ -330,6 +335,7 @@ mod tests {
     /// run that is too late.
     #[tokio::test]
     async fn a_due_rule_is_claimed_once_and_a_late_run_is_skipped() {
+        let _one = TICKING.lock().await;
         let Some(t) = T::new(615).await else { return };
         let spec = json!({"tz": "UTC", "start": 0, "lines": [{"kind": "every", "minutes": 60}]});
         let (_, _, rid) = rule(
@@ -355,6 +361,7 @@ mod tests {
     /// check).
     #[tokio::test]
     async fn a_due_run_sends_one_copy_and_moves_on() {
+        let _one = TICKING.lock().await;
         let Some(t) = T::new(616).await else { return };
         let minute = Utc::now().timestamp() / 60 * 60;
         let spec = json!({"tz": "UTC", "start": minute - 900, "lines": [{"kind": "every", "minutes": 15}]});
