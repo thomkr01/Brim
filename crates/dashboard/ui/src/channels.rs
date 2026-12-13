@@ -352,7 +352,7 @@ pub(crate) fn see_name(k: &str, members: &'static str) -> &'static str {
 }
 
 /// The "Who can see it" answers in order, for Channel Setup and the Edit in Discord Save. In a
-/// category (`cat`: its answer, "" when not known yet) "Same as its category" comes first and its
+/// category (`cat`: its answer, "" when not known yet) "Category: <its answer>" comes first and its
 /// answer is not offered twice; "Some roles" stays (other roles).
 pub(crate) fn see_answers(
     cat: Option<&str>,
@@ -362,8 +362,8 @@ pub(crate) fn see_answers(
     let mut out = vec![];
     if let Some(c) = cat {
         let text = match c {
-            "" => "Same as its category".to_string(),
-            k => format!("Same as its category: {}", see_name(k, members)),
+            "" => "Category".to_string(),
+            k => format!("Category: {}", see_name(k, members)),
         };
         out.push(("category", text));
     }
@@ -1080,11 +1080,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             )
         });
         let p = parent(&t, &n);
-        let list = siblings(&t, p.as_deref(), cat);
-        let at = list.iter().position(|x| *x == id).unwrap_or(0);
-        let last = list.len().saturating_sub(1);
         let sid = StoredValue::new(id.clone());
-        let pv = StoredValue::new(p.clone());
         let cur = StoredValue::new((picked.clone(), staff));
         let role_pick = RwSignal::new(String::new());
         let role_chips = picked.iter().map(|r| {
@@ -1114,12 +1110,6 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         } else {
             ().into_any()
         };
-        let cats = (!cat).then(|| {
-            let opts: Vec<(String, String)> = t.iter().filter(|c| is_cat(c) && c["deleted"] != true).map(|c| (s(&c["id"]), s(&c["name"]))).collect();
-            let cur = p.clone().unwrap_or_default();
-            view! { <crate::form::ListPick items=Signal::derive(move || opts.clone()) get=Signal::derive(move || cur.clone()) none="No category" label="category"
-                set=Callback::new(move |v: String| { let np = (!v.is_empty()).then_some(v); let at = siblings(&tree.get_untracked(), np.as_deref(), false).len(); ask_move(sid.get_value(), np, at) }) /> }
-        });
         // The level list (plan 3.2): one control instead of Everyone / Only these roles.
         let key = level_key(&acc);
         let show_roles = key == "roles" || roles_mode.get().as_deref() == Some(id.as_str());
@@ -1133,7 +1123,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         let cat_acc = p.as_deref().and_then(|c| find(&t, c)).map(|c| c["access"].clone()).unwrap_or(Value::Null);
         let cat_see = see_of(level_key(&cat_acc));
         let own_see = see_of(key);
-        // Seen by the same members as its category (not "Some roles"): "Same as its category", also
+        // Seen by the same members as its category (not "Some roles"): "Category: <its answer>", also
         // when who can write differs. An answer is never shown twice.
         let same = in_cat && own_see == cat_see && own_see != "roles";
         let see_now = match () {
@@ -1257,14 +1247,6 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 {grid}
             </details>
             {temp.map(|t| view! { <p class="line muted">{t}</p> })}
-            {(!ticket).then(|| view! {
-                <div class="lbl">"Position"</div>
-                <div class="row2">
-                    <button class="ghost" aria-label="Move up" disabled={at == 0} on:click=move |_| move_to(sid.get_value(), pv.get_value(), at.saturating_sub(1))>{icon("arrow_up")}"Move up"</button>
-                    <button class="ghost" aria-label="Move down" disabled={at >= last} on:click=move |_| move_to(sid.get_value(), pv.get_value(), at + 1)>{icon("arrow_down")}"Move down"</button>
-                    {cats}
-                </div>
-            })}
         </div> }.into_any()
     };
 
@@ -1565,14 +1547,14 @@ mod tests {
         assert_eq!(names(see_answers(None, &keys, m)), ["Verified members", "Staff", "Some roles"]);
         assert_eq!(
             names(see_answers(Some("members"), &keys, m)),
-            ["Same as its category: Verified members", "Staff", "Some roles"]
+            ["Category: Verified members", "Staff", "Some roles"]
         );
         // "Some roles" stays: other roles than the category's.
         assert_eq!(
             names(see_answers(Some("roles"), &keys, members_name(false))),
-            ["Same as its category: Some roles", "@everyone", "Staff", "Some roles"]
+            ["Category: Some roles", "@everyone", "Staff", "Some roles"]
         );
-        assert_eq!(see_answers(Some(""), &keys, m)[0].1, "Same as its category");
+        assert_eq!(see_answers(Some(""), &keys, m)[0].1, "Category");
         for (k, _) in LEVELS {
             assert!(["members", "staff", "admins", "owner", "roles"].contains(&see_of(k)));
         }

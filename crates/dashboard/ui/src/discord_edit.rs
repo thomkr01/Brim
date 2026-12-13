@@ -214,7 +214,7 @@ pub fn DiscordEdit(guild: String) -> impl IntoView {
                 &["members", "staff", "roles"],
                 members,
             );
-            // An answer equal to the category's shows as "Same as its category".
+            // An answer equal to the category's shows as "Category: <its answer>".
             let same = StoredValue::new(same);
             opts.into_iter()
                 .map(|(k, text)| {
