@@ -554,9 +554,9 @@ main > p:has(> .working:only-child) { display:grid; place-items:center; min-heig
 .sv i { position:absolute; width:14px; height:14px; border-radius:50%; border:2px solid #fff; box-shadow:0 0 0 1px #0008; transform:translate(-50%,-50%); pointer-events:none; }
 input.hue { width:100%; margin:12px 0 8px; appearance:none; height:12px; border-radius:var(--radius-row); padding:0; border:0; background:linear-gradient(to right,red,#ff0,lime,cyan,blue,#f0f,red); }
 input.hue::-webkit-slider-thumb { appearance:none; width:16px; height:16px; border-radius:50%; background:#fff; border:2px solid #0008; } input.hue::-moz-range-thumb { width:14px; height:14px; border-radius:50%; background:#fff; border:2px solid #0008; }
-.sw10 { display:grid; grid-template-columns:repeat(10,1fr); gap:4px; margin:8px 0; } .sw10 button { aspect-ratio:1; padding:0; min-width:0; border-radius:var(--radius-row); border:1px solid #0004; }
+.sw10 { display:grid; grid-template-columns:repeat(10,1fr); gap:4px; margin:8px 0; } .sw10 button { aspect-ratio:1; padding:0; min-width:0; border:1px solid #0004; }
 .sw10 button.none { background:repeating-linear-gradient(45deg,var(--b3),var(--b3) 3px,var(--line) 3px,var(--line) 6px); }
-.cpop .hexrow { display:flex; gap:8px; align-items:center; } .cpop .hexrow i { width:32px; height:32px; border-radius:var(--radius-row); flex:none; } .cpop .hexrow input { flex:1; min-width:0; font-family:ui-monospace,monospace; } .cpop small { display:block; color:var(--muted); font-size:var(--fs-caption); margin-top:8px; }
+.cpop .hexrow { display:flex; gap:8px; align-items:center; } .cpop .hexrow i { width:32px; height:32px; flex:none; } .cpop .hexrow input { flex:1; min-width:0; font-family:ui-monospace,monospace; } .cpop small { display:block; color:var(--muted); font-size:var(--fs-caption); margin-top:8px; }
 .pop .mo { display:flex; align-items:center; justify-content:space-between; margin:8px 0 8px; } .pop .mo button { padding:var(--space-4) var(--space-8); min-width:0; }
 .pop .cal { display:grid; grid-template-columns:repeat(7,1fr); gap:4px; text-align:center; font-size:var(--fs-caption); } .pop .cal b { font-size:var(--fs-caption); color:var(--muted); font-weight:600; padding:var(--space-4) 0; }
 .pop .cal button { background:none; border:0; color:var(--fg); padding:var(--space-8) 0; min-width:0; border-radius:var(--radius-row); font-weight:400; text-transform:none; } .pop .cal button:hover { background:var(--b3); } .pop .cal button.on { background:var(--primary); color:var(--on-primary); font-weight:600; }
@@ -1185,9 +1185,11 @@ nav a:has(> .i) > :is(.sw, .chip) { float:none; margin-left:auto; flex:none; }
 .tools { --icon-btn: calc(1.15em + var(--space-12)); }
 /* Colour picker (colorpick.rs): the box of a setting, and the shared popup */
 .cfield { display:inline-flex; align-items:center; gap:var(--space-8); background:var(--b3); border:1px solid var(--line); border-radius:var(--radius-button); padding:var(--space-8) var(--space-12); color:var(--fg); font-size:var(--fs-ui); min-width:0; }
-.cfield i, .hexrow i, .sw10 button { box-shadow:inset 0 0 0 1px #ffffff1f; } .cfield i { width:var(--space-20); height:var(--space-20); border-radius:var(--radius-row); flex:none; } .cfield span { font-family:ui-monospace,monospace; }
+.cfield i, .hexrow i, .sw10 button { box-shadow:inset 0 0 0 1px #ffffff1f; } .cfield i { width:var(--space-20); height:var(--space-20); flex:none; } .cfield span { font-family:ui-monospace,monospace; }
 .cfield i.none, .hexrow i.none { background:repeating-linear-gradient(45deg,var(--b3),var(--b3) 3px,var(--line) 3px,var(--line) 6px); }
 .cpop .cform { display:flex; align-items:center; gap:var(--space-8); margin:var(--space-8) 0; } .cpop .cform .ghost, .cpop .cs-head .ghost { padding:var(--space-4) var(--space-12); min-width:0; }
 .cpop .cs-head { display:flex; align-items:center; gap:var(--space-8); margin:var(--space-12) 0 var(--space-4); } .cpop p.muted { margin:var(--space-4) 0 0; }
 .sw10 button.on { box-shadow:var(--ol-pick); }
 .cpop .cform .seg button { padding:var(--space-8) var(--space-12); }
+
+.cfield i, .hexrow i, .sw10 button { border-radius:50%; }

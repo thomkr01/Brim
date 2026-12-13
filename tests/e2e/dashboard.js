@@ -155,6 +155,19 @@ fs.mkdirSync(out, { recursive: true });
     await val.fill('');
     await val.press('Enter');
     if ((await box.innerText()).trim() !== first) failed.push('colour picker: a cleared box did not bring back the default');
+    // The popup lies inside the window at a desktop size and at a phone size.
+    const inside = () => page.evaluate(() => { const r = document.querySelector('.cpop')?.getBoundingClientRect(); return !!r && r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth; });
+    const wide = page.viewportSize();
+    for (const size of [wide, { width: 390, height: 844 }, { width: 1400, height: 700 }]) {
+      await page.keyboard.press('Escape');
+      await page.setViewportSize(size);
+      await box.scrollIntoViewIfNeeded();
+      await box.click();
+      await pop.waitFor({ timeout: 3000 });
+      await page.waitForTimeout(400);
+      if (!(await inside())) failed.push(`colour picker: the popup runs outside the window at ${size.width}x${size.height}`);
+    }
+    await page.setViewportSize(wide);
     await page.keyboard.press('Escape');
     if (await pop.count()) failed.push('colour picker: Escape did not close it');
   }

@@ -1949,7 +1949,7 @@ impl Editor {
             let el = NodeRef::<leptos::html::Div>::new();
             Effect::new(move |_| {
                 cur.track(); // a choice inside the popup can make it taller
-                crate::msgparts::fit(el, top)
+                crate::msgparts::fit(el)
             });
             let cls = match p { Pop::Color(_) => "pop cpop", _ => "pop slotpop" };
             view! {

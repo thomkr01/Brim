@@ -332,7 +332,7 @@ pub fn ColorField(
         </button>
         {move || open.get().map(|(left, top)| {
             let el = NodeRef::<leptos::html::Div>::new();
-            Effect::new(move |_| { value.track(); crate::msgparts::fit(el, top) });
+            Effect::new(move |_| { value.track(); crate::msgparts::fit(el) });
             view! {
                 <Portal>
                     <div class="popbg" on:click=move |_| open.set(None)></div>
