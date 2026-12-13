@@ -11,6 +11,7 @@ A nuke is a mass ban, a mass kick, or many changes to channels, roles or webhook
 - The account that did it goes into quarantine.
 - A bot that nukes stays in the server. Brim empties its role and puts it in quarantine.
 - Brim reverts what was deleted. It cleans the channels the attacker made.
+- Optional: one quarantine channel, where quarantined members send plain text to staff, with a 2 minute slowmode. It is read only during a lockdown, panic mode or a raid.
 
 ## Panic mode
 

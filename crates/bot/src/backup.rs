@@ -615,7 +615,7 @@ pub(crate) async fn as_rewrite<T>(
 async fn quarantine_after(app: &App, gid: Id<GuildMarker>) {
     let r = async {
         for c in app.http.guild_channels(gid).await?.models().await? {
-            crate::setup::enforce_quarantine(app, &c).await?;
+            crate::setup::enforce_quarantine(app, &c, true).await?;
         }
         anyhow::Ok(())
     };

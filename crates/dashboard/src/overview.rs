@@ -1103,6 +1103,8 @@ mod tests {
             log_channels: vec![30],
             bot: 7,
             verification_channel: None,
+            quarantine_channel: None,
+            enforce_quarantine: true,
             verification_roles: vec![],
             staff_roles: vec![4],
         }

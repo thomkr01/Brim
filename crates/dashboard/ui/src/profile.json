@@ -66,6 +66,7 @@
   "raider_list.enabled": true,
   "raider_list.action": "ban",
   "misc.enforce_permits": true,
+  "misc.enforce_quarantine_perms": true,
   "misc.default_timeout_secs": 86400,
   "misc.ban_purge_days": 1,
   "misc.warn_actions": [

@@ -376,6 +376,8 @@ pub async fn security_page(app: &App, gid: Id<GuildMarker>) -> Result<Embed> {
         log_channels: cfg.log_channels().iter().map(|c| c.get()).collect(),
         bot: app.me.get(),
         verification_channel: cfg.verification.channel.map(|c| c.get()),
+        quarantine_channel: cfg.antinuke.quarantine_channel.map(|c| c.get()),
+        enforce_quarantine: cfg.misc.enforce_quarantine_perms,
         verification_roles: cfg.verification.roles.iter().map(|r| r.get()).collect(),
         staff_roles: staff.iter().map(|&r| r as u64).collect(),
     };

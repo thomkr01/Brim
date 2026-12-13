@@ -493,7 +493,7 @@ async fn enforce_quarantine_gives_the_verification_channel_its_shape() {
         (2, shape(2, 704)), // the saved channel was deleted
         (3, shape(3, 705)), // verification is off
     ] {
-        let r = crate::setup::enforce_quarantine(&t.app, &c).await;
+        let r = crate::setup::enforce_quarantine(&t.app, &c, false).await;
         assert!(r.is_ok(), "{i}: {r:?}");
     }
     let put = |c: u64, deny: Option<u64>| {
@@ -518,6 +518,73 @@ async fn enforce_quarantine_gives_the_verification_channel_its_shape() {
     for c in [701, 703, 705] {
         assert_eq!(put(c, Some(QUARANTINE_DENY)), 1, "{c} gets the deny");
     }
+    t.cleanup().await;
+}
+
+/// The quarantine channel gets its plain text shape and at least 2 minutes of slowmode; with
+/// `enforce_quarantine_perms` off a changed channel keeps the overwrite set by hand.
+#[tokio::test]
+async fn enforce_quarantine_keeps_the_quarantine_channel_and_stops_when_off() {
+    use brim_core::sections::{QuarantineSpots, QUARANTINE_DENY};
+    let Some(t) = T::new(400).await else { return };
+    let an = json!({"quarantine_role": Q.to_string(), "quarantine_channel": "710"});
+    server(
+        &t,
+        0,
+        json!({"antinuke": an, "misc": {"enforce_quarantine_perms": true}}),
+    )
+    .await;
+    server(
+        &t,
+        1,
+        json!({"antinuke": an, "misc": {"enforce_quarantine_perms": false}}),
+    )
+    .await;
+    let chan = |i: u64, id: u64, slow: u16| -> Channel {
+        let ow = json!([{"id": Q.to_string(), "type": 0, "allow": "0", "deny": QUARANTINE_DENY.to_string()}]);
+        serde_json::from_value(
+            json!({"id": id.to_string(), "type": 0, "guild_id": t.g(i).to_string(),
+                                      "rate_limit_per_user": slow, "permission_overwrites": ow}),
+        )
+        .unwrap()
+    };
+    for (i, c) in [
+        (0, chan(0, 710, 5)),
+        (0, chan(0, 711, 0)),
+        (1, chan(1, 710, 0)),
+    ] {
+        let r = crate::setup::enforce_quarantine(&t.app, &c, false).await;
+        assert!(r.is_ok(), "{i}: {r:?}");
+    }
+    let (allow, deny) = QuarantineSpots {
+        verification: None,
+        open: Some(710),
+    }
+    .shape(710, false);
+    let log = t.mock.lock().unwrap().log.clone();
+    let put = |c: u64| {
+        log.iter()
+            .filter(|l| l.starts_with(&format!("PUT /channels/{c}/permissions/{Q} ")))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let opened = put(710);
+    assert_eq!(opened.len(), 1, "only server 0: server 1 is off");
+    assert!(
+        opened[0].contains(&format!("\"allow\":\"{allow}\"")),
+        "{opened:?}"
+    );
+    assert!(
+        opened[0].contains(&format!("\"deny\":\"{deny}\"")),
+        "{opened:?}"
+    );
+    assert!(put(711).is_empty(), "the full deny stays");
+    let slow: Vec<_> = log
+        .iter()
+        .filter(|l| l.starts_with("PATCH /channels/710 "))
+        .collect();
+    assert_eq!(slow.len(), 1, "{slow:?}");
+    assert!(slow[0].contains("\"rate_limit_per_user\":120"), "{slow:?}");
     t.cleanup().await;
 }
 

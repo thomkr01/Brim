@@ -7,7 +7,7 @@ use twilight_model::{
     guild::Permissions,
     http::permission_overwrite::{PermissionOverwrite, PermissionOverwriteType},
     id::{
-        marker::{ChannelMarker, GuildMarker, RoleMarker},
+        marker::{ChannelMarker, GuildMarker},
         Id,
     },
 };
@@ -16,12 +16,15 @@ use twilight_http::request::AuditLogReason;
 
 use crate::app::App;
 
-use brim_core::sections::{verification_shape, QUARANTINE_DENY, VERIFY_ALLOW, VERIFY_DENY};
+use brim_core::sections::{verification_shape, QuarantineSpots, QCHAN_SLOWMODE};
 
-/// `misc.enforce_quarantine_perms`: puts the quarantine overwrite back on a channel that lacks it.
-/// The verification channel gets [`quarantine_overwrite`]'s verification shape instead, which the
-/// join quarantine can read.
-pub async fn enforce_quarantine(app: &App, c: &Channel) -> Result<()> {
+/// `misc.enforce_quarantine_perms`: puts the quarantine role's overwrite back on a channel that
+/// lacks it, by the one rule `QuarantineSpots`: the verification channel gets the shape the join
+/// quarantine can read, the quarantine channel its plain text shape (read only while Brim protects)
+/// and its slowmode, every other channel the full deny. `made`: the channel is new or a restore
+/// remade it. With the switch off the server sets the overwrites by hand, but a channel made while
+/// Brim protects (a raid, panic, a nuke) still gets the deny.
+pub async fn enforce_quarantine(app: &App, c: &Channel, made: bool) -> Result<()> {
     let Some(gid) = c.guild_id else {
         return Ok(());
     };
@@ -31,52 +34,56 @@ pub async fn enforce_quarantine(app: &App, c: &Channel) -> Result<()> {
         return Ok(());
     }
     let cfg = app.cfg(gid.get()).await?;
-    let Some(role) = cfg
-        .antinuke
-        .quarantine_role
-        .filter(|_| cfg.misc.enforce_quarantine_perms)
-    else {
+    let Some(role) = cfg.antinuke.quarantine_role else {
         return Ok(());
     };
-    let (mut normal, mut shaped) = (false, false);
-    for o in c
+    let open = cfg.antinuke.quarantine_channel == Some(c.id);
+    let protecting = match cfg.misc.enforce_quarantine_perms && !open {
+        true => false,
+        false => crate::protecting::now_or_doubt(app, gid).await.is_some(),
+    };
+    if !cfg.misc.enforce_quarantine_perms && !(made && protecting) {
+        return Ok(());
+    }
+    let own = c
         .permission_overwrites
         .iter()
         .flatten()
-        .filter(|o| o.id == role.cast())
-    {
-        let (allow, deny) = (o.allow.bits(), o.deny.bits());
-        normal = deny & QUARANTINE_DENY == QUARANTINE_DENY && allow & QUARANTINE_DENY == 0;
-        shaped = verification_shape(allow, deny);
-    }
+        .rfind(|o| o.id == role.cast())
+        .map(|o| (o.allow.bits(), o.deny.bits()));
+    let shaped = own.is_some_and(|(a, d)| verification_shape(a, d));
     let verification = cfg.verification.channel == Some(c.id)
         || (shaped && new_verification_channel(app, gid, c.id).await?);
-    if (verification && shaped) || (!verification && normal) {
-        return Ok(());
-    }
-    app.http
-        .update_channel_permission(c.id, &quarantine_overwrite(role, verification))
-        .reason("Sanitizing the channel: quarantine permissions were missing")
-        .await?;
-    Ok(())
-}
-
-/// The quarantine role's overwrite: the full deny, or the verification channel's shape.
-pub(crate) fn quarantine_overwrite(
-    role: Id<RoleMarker>,
-    verification: bool,
-) -> PermissionOverwrite {
-    let (allow, deny) = if verification {
-        (VERIFY_ALLOW, VERIFY_DENY)
-    } else {
-        (0, QUARANTINE_DENY)
+    let spots = QuarantineSpots {
+        verification: verification.then_some(c.id.get()),
+        open: cfg.antinuke.quarantine_channel.map(|c| c.get()),
     };
-    PermissionOverwrite {
-        id: role.cast(),
-        kind: PermissionOverwriteType::Role,
-        allow: Some(Permissions::from_bits_truncate(allow)),
-        deny: Some(Permissions::from_bits_truncate(deny)),
+    // Out of a lock the quarantine channel sends again: its read only shape is put back.
+    let (allow, deny) = spots.shape(c.id.get(), protecting);
+    let fits = own.is_some_and(|(a, d)| match open && !verification && !protecting {
+        true => a == allow && d & deny == deny,
+        false => spots.fits(c.id.get(), a, d),
+    });
+    if !fits {
+        let o = PermissionOverwrite {
+            id: role.cast(),
+            kind: PermissionOverwriteType::Role,
+            allow: Some(Permissions::from_bits_truncate(allow)),
+            deny: Some(Permissions::from_bits_truncate(deny)),
+        };
+        app.http
+            .update_channel_permission(c.id, &o)
+            .reason("Sanitizing the channel: quarantine permissions were missing")
+            .await?;
     }
+    if open && !verification && c.rate_limit_per_user.unwrap_or(0) < QCHAN_SLOWMODE {
+        app.http
+            .update_channel(c.id)
+            .rate_limit_per_user(QCHAN_SLOWMODE)
+            .reason("The quarantine channel keeps its slowmode")
+            .await?;
+    }
+    Ok(())
 }
 
 /// A channel with the verification shape that is being set up as the verification channel: the
@@ -106,6 +113,8 @@ async fn new_verification_channel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use brim_core::sections::QUARANTINE_DENY;
 
     #[test]
     fn quarantine_denies_access_invites_and_threads() {
