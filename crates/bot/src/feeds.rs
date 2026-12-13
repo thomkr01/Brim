@@ -885,17 +885,49 @@ async fn post_event(app: &App, r: &Row, routed: Option<i64>, p: &Piece) -> Resul
         channel_id: channel,
         ..r.clone()
     };
-    match post(app, &own, p, None).await {
-        Err(Fail::Post(why)) if !why.starts_with(SKIPPED) => {
+    let res = post(app, &own, p, None).await;
+    match unusable(&res) {
+        Some(why) => {
+            // The Overview reads this (`feeds.route_errors`); a save of the feed or a good post
+            // there clears it.
+            let _ = sqlx::query(
+                "update feeds set route_errors = route_errors || jsonb_build_object($2::text, $3::text) where id = $1",
+            )
+            .bind(r.id)
+            .bind(channel.to_string())
+            .bind(why)
+            .execute(&app.pool)
+            .await;
             let log = Log::new("Feed Event Channel Not Used", ORANGE)
                 .line("Feed", &feed_label(r))
                 .line("Channel", &format!("<#{channel}>"))
-                .line("Why", &why)
+                .line("Why", why)
                 .line("Effect", "The event was posted in the feed's channel instead.");
             let _ = send_log(app, r.guild_id as u64, LogKind::Webhook, log).await;
             post(app, r, p, None).await
         }
-        other => other,
+        None => {
+            if res.is_ok() {
+                let _ = sqlx::query(
+                    "update feeds set route_errors = route_errors - $2 where id = $1 and route_errors ? $2",
+                )
+                .bind(r.id)
+                .bind(channel.to_string())
+                .execute(&app.pool)
+                .await;
+            }
+            res
+        }
+    }
+}
+
+/// Why an event's own channel cannot take it, so it goes to the feed's channel: a refusal that
+/// a retry does not fix. A message Discord refuses (`SKIPPED`) would fail in any channel, and a
+/// failure for now (`Check`) is tried again.
+fn unusable(res: &Result<(), Fail>) -> Option<&str> {
+    match res {
+        Err(Fail::Post(why)) if !why.starts_with(SKIPPED) => Some(why),
+        _ => None,
     }
 }
 
@@ -1034,6 +1066,17 @@ pub async fn channel_deleted(app: &App, channel: u64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_event_moves_to_the_feed_channel_only_for_a_channel_problem() {
+        assert!(unusable(&Ok(())).is_none());
+        assert!(unusable(&Err(Fail::Check("Discord is down".into()))).is_none());
+        assert!(unusable(&Err(Fail::Post(format!("{SKIPPED}: bad")))).is_none());
+        assert_eq!(
+            unusable(&Err(Fail::Post("the channel was deleted".into()))),
+            Some("the channel was deleted")
+        );
+    }
 
     #[test]
     fn a_label_never_shows_an_empty_address() {

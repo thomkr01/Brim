@@ -570,7 +570,7 @@ async fn save(
     // A broken feed whose channel was changed is tried again.
     sqlx::query(
         "update feeds set channel_id = $3, ping_role = $4, name = $5, picture = $6, send_as_bot = $7,
-                events = $8, routes = $9,
+                events = $8, routes = $9, route_errors = '{}',
                 state = case when state = 'broken' and channel_id <> $3 then 'on' else state end,
                 fails = case when channel_id <> $3 then 0 else fails end
          where id = $1 and guild_id = $2",
@@ -922,15 +922,15 @@ pub(crate) async fn overview_check(
         .collect();
     // Event types posted in their own channel, where that channel is gone or Brim may not post in
     // it now: the bot posts those events in the feed's channel, and this row says so.
-    let routed: Vec<(i64, String, Value)> = sqlx::query_as(
-        "select id, coalesce(nullif(name, ''), nullif(source_name, ''), target), routes
+    let routed: Vec<(i64, String, Value, Value)> = sqlx::query_as(
+        "select id, coalesce(nullif(name, ''), nullif(source_name, ''), target), routes, route_errors
          from feeds where guild_id = $1 and routes <> '{}'::jsonb and secret is not null order by id",
     )
     .bind(guild)
     .fetch_all(&st.db)
     .await?;
-    for (id, name, routes) in routed {
-        let dead = dead_routes(st, guild, config, chans, &routes).await?;
+    for (id, name, routes, errors) in routed {
+        let dead = dead_routes(st, guild, config, chans, &routes, &errors).await?;
         if dead.is_empty() {
             continue;
         }
@@ -970,12 +970,15 @@ async fn dead_routes(
     config: &Value,
     chans: &[brim_antinuke::ChannelImg],
     routes: &Value,
+    errors: &Value,
 ) -> Result<Vec<(String, i64, String)>, ApiError> {
     let mut dead = Vec::new();
     for (event, c) in routes.as_object().into_iter().flatten() {
         let Some(id) = c.as_str().and_then(|c| c.parse::<i64>().ok()) else {
             continue;
         };
+        // The bot saw this channel refuse a post (a missing permission, for example).
+        let seen = errors[c.as_str().unwrap_or_default()].as_str().map(str::to_string);
         let why = match chans.iter().find(|x| x.id as i64 == id) {
             None => Some("the channel was deleted".to_string()),
             Some(ch) => {
@@ -985,7 +988,9 @@ async fn dead_routes(
                     kind: Some(u64::from(ch.kind)),
                     up: &up,
                 };
-                brim_core::post_here::refusal(&st.db, guild, config, &at, false).await?
+                brim_core::post_here::refusal(&st.db, guild, config, &at, false)
+                    .await?
+                    .or(seen)
             }
         };
         if let Some(why) = why {
@@ -1015,13 +1020,13 @@ pub(crate) async fn routes_fix(
         .and_then(|f| f.parse().ok())
         .ok_or_else(|| bad("Reload the page and try again."))?;
     let what = label(st, guild, id).await?;
-    let routes: Value =
-        sqlx::query_scalar("select routes from feeds where id = $1 and guild_id = $2")
+    let (routes, errors): (Value, Value) =
+        sqlx::query_as("select routes, route_errors from feeds where id = $1 and guild_id = $2")
             .bind(id)
             .bind(guild)
             .fetch_one(&st.db)
             .await?;
-    let dead = dead_routes(st, guild, config, chans, &routes).await?;
+    let dead = dead_routes(st, guild, config, chans, &routes, &errors).await?;
     if dead.is_empty() {
         return Err(bad("every event channel of this feed works now: reload the page"));
     }
@@ -1030,7 +1035,8 @@ pub(crate) async fn routes_fix(
     let mut changed = 0;
     for (event, channel, _) in &dead {
         changed += sqlx::query(
-            "update feeds set routes = routes - $3 where id = $1 and guild_id = $2 and routes->>$3 = $4",
+            "update feeds set routes = routes - $3, route_errors = route_errors - $4
+             where id = $1 and guild_id = $2 and routes->>$3 = $4",
         )
         .bind(id)
         .bind(guild)
@@ -1087,7 +1093,7 @@ mod tests {
         let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_498_300_000).await else {
             return;
         };
-        let news = brim_antinuke::ChannelImg {
+        let news = || brim_antinuke::ChannelImg {
             id: 10,
             name: "news".into(),
             kind: 0,
@@ -1099,11 +1105,19 @@ mod tests {
             more: Default::default(),
         };
         let routes = serde_json::json!({"release": "10", "issues": "11"});
-        let dead = super::dead_routes(&st, g, &serde_json::json!({}), &[news], &routes)
+        let none = serde_json::json!({});
+        let dead = super::dead_routes(&st, g, &none, &[news()], &routes, &none)
             .await
             .unwrap();
         assert_eq!(dead.len(), 1);
         assert_eq!((dead[0].0.as_str(), dead[0].1), ("issues", 11));
+        // A channel the bot saw refuse a post is dead too, with the bot's reason.
+        let seen = serde_json::json!({"10": "Brim may not post in that channel"});
+        let dead = super::dead_routes(&st, g, &none, &[news()], &routes, &seen)
+            .await
+            .unwrap();
+        assert_eq!(dead.len(), 2);
+        assert_eq!((dead[1].0.as_str(), dead[1].2.as_str()), ("release", "Brim may not post in that channel"));
     }
 
     /// Send latest on a feed with nothing waiting: `asked` is null and must not fail the read.
