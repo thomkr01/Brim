@@ -301,7 +301,7 @@ mod tests {
             let m = update(t.g(g), u, name, av);
             async move { on_member_update(&app, &m).await.unwrap() }
         };
-        let logs = || (t.calls("User Avatar Changed"), t.calls("User Name Changed"));
+        let logs = || (t.calls("User: Avatar changed"), t.calls("User: Name changed"));
         up(0, user, "old", Some(a)).await;
         up(0, user, "old", Some(a)).await;
         assert_eq!(logs(), (0, 0), "the first sight and no change log nothing");

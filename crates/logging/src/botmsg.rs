@@ -608,7 +608,27 @@ fn build() -> Vec<Def> {
     for d in out.iter_mut().filter(|d| HIDDEN.contains(&d.key.as_str())) {
         d.locked = true;
     }
+    shown_titles(&mut out);
     out
+}
+
+/// The editor shows each log under the title it is sent with ([`crate::titles`]): the entry's
+/// name and a default title written out in its template.
+fn shown_titles(out: &mut [Def]) {
+    for d in out.iter_mut() {
+        let Some(rest) = d.key.strip_prefix("log.") else {
+            continue;
+        };
+        let group = rest.split('.').next().unwrap_or_default();
+        if let Some(t) = crate::titles::shown(group, &d.name) {
+            d.name = t;
+        }
+        if let Some(title) = d.template["embeds"][0]["title"].as_str() {
+            if let Some(t) = crate::titles::shown(group, title) {
+                d.template["embeds"][0]["title"] = t.into();
+            }
+        }
+    }
 }
 
 /// Texts that warn the real owner or let them get their access back: nobody may change them, not

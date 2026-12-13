@@ -10,6 +10,7 @@ pub mod emoji;
 pub mod lenient;
 pub mod overlay;
 mod render;
+pub mod titles;
 
 use cache::{CachedMessage, MessageCache};
 pub use config::{CustomLog, LogConfig, LogEvent, LogKind};
