@@ -50,6 +50,8 @@ const MAX_KEPT: usize = 2000;
 const MAX_THREADS: usize = 200_000;
 /// A kick or ban audit entry suppresses the member leave for the same user within this window.
 const REMOVAL_WINDOW: Duration = Duration::from_secs(10);
+/// How long an audit entry is kept to tell a repeat of it (see [`Logger::repeat`]).
+const REPEAT_WINDOW: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LogMessage {
@@ -146,6 +148,17 @@ pub struct Logger {
     archives: VecDeque<HeldArchive>,
     /// Threads a person changed (audit log), to tell their archive from the automatic one.
     thread_audits: VecDeque<(Instant, Id<ChannelMarker>)>,
+    /// Audit entries logged lately, to log each change once.
+    audits: VecDeque<RecentAudit>,
+}
+
+/// An audit entry the logger saw: its id, where it was and what it changed.
+struct RecentAudit {
+    at: Instant,
+    id: u64,
+    place: (Option<Id<GuildMarker>>, Option<u64>),
+    /// A hash of the action, actor, changes and options.
+    what: u64,
 }
 
 impl Logger {
@@ -167,6 +180,7 @@ impl Logger {
             active_threads: HashSet::new(),
             archives: VecDeque::new(),
             thread_audits: VecDeque::new(),
+            audits: VecDeque::new(),
         }
     }
 
@@ -683,7 +697,50 @@ impl Logger {
         }
     }
 
+    /// True when `e` was logged already. Discord can send one entry more than once, or make
+    /// several entries with the same changes for one edit. A
+    /// change with the same old and new value as the last one on that target is not a new change,
+    /// because the first one already replaced the old value. An entry with no changes (a kick, a
+    /// pin) can happen again for real, so only its id counts.
+    fn repeat(&mut self, e: &AuditLogEntry, now: Instant) -> bool {
+        while self
+            .audits
+            .front()
+            .is_some_and(|a| now.duration_since(a.at) >= REPEAT_WINDOW)
+        {
+            self.audits.pop_front();
+        }
+        let id = e.id.get();
+        let place = (e.guild_id, e.target_id.map(|t| t.get()));
+        let what = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            serde_json::to_string(&(e.action_type, e.user_id, &e.changes, &e.options))
+                .unwrap_or_default()
+                .hash(&mut h);
+            h.finish()
+        };
+        let last = self.audits.iter().rev().find(|a| a.place == place);
+        let seen = self.audits.iter().any(|a| a.id == id)
+            || (!e.changes.is_empty() && last.is_some_and(|a| a.what == what));
+        if !seen {
+            if self.audits.len() >= MAX_RECENT {
+                self.audits.pop_front();
+            }
+            self.audits.push_back(RecentAudit {
+                at: now,
+                id,
+                place,
+                what,
+            });
+        }
+        seen
+    }
+
     fn audit(&mut self, e: &AuditLogEntry, now: Instant) -> Option<Entry> {
+        if self.repeat(e, now) {
+            return None;
+        }
         match e.action_type {
             AuditLogEventType::MemberKick | AuditLogEventType::MemberBanAdd
                 if e.user_id == Some(self.me) =>
@@ -956,6 +1013,52 @@ mod tests {
         assert!(d.contains("▸ **Reason:** cleanup\n**Changes**\n▸ **Name:**\n```diff\n- mods\n```\n```diff\n+ staff\n```"));
     }
 
+    /// One change is logged once: a repeat of its entry, and a new entry with the same old and
+    /// new value right after it, give no second log. A change back and a change on another
+    /// target are logged, and so is a second kick, which has no changes and can happen again.
+    #[test]
+    fn an_audit_change_is_logged_once() {
+        let ev = |id: u64, action: u16, target: u64, changes: serde_json::Value| {
+            let entry: AuditLogEntry = serde_json::from_value(serde_json::json!({
+                "action_type": action, "id": id.to_string(), "user_id": "10", "guild_id": "9",
+                "target_id": target.to_string(), "changes": changes
+            }))
+            .unwrap();
+            Event::GuildAuditLogEntryCreate(Box::new(GuildAuditLogEntryCreate(entry)))
+        };
+        let name = |old: &str, new: &str| serde_json::json!([{ "key": "name", "old_value": old, "new_value": new }]);
+        let cfg = LogConfig {
+            fallback: Some(Id::new(5)),
+            ..Default::default()
+        };
+        let mut logger = Logger::new(Id::new(1));
+        let now = Instant::now();
+        let mut logs = |e: Event| logger.handle(G, &cfg, &e, now).len();
+        // A server edit (action 1) sent again, then made again as two more entries.
+        assert_eq!(logs(ev(1, 1, 9, name("Brim", "Brim Support"))), 1);
+        assert_eq!(logs(ev(1, 1, 9, name("Brim", "Brim Support"))), 0);
+        assert_eq!(logs(ev(2, 1, 9, name("Brim", "Brim Support"))), 0);
+        assert_eq!(logs(ev(3, 1, 9, name("Brim", "Brim Support"))), 0);
+        // The change back, and the first change made again after it, are real changes.
+        assert_eq!(logs(ev(4, 1, 9, name("Brim Support", "Brim"))), 1);
+        assert_eq!(logs(ev(5, 1, 9, name("Brim", "Brim Support"))), 1);
+        // The same change on another role (action 31) is its own log.
+        assert_eq!(logs(ev(6, 31, 20, name("mods", "staff"))), 1);
+        assert_eq!(logs(ev(7, 31, 21, name("mods", "staff"))), 1);
+        // Two kicks (action 20) of one member are two logs; the same kick entry again is not.
+        assert_eq!(logs(ev(8, 20, 30, serde_json::json!([]))), 1);
+        assert_eq!(logs(ev(9, 20, 30, serde_json::json!([]))), 1);
+        assert_eq!(logs(ev(9, 20, 30, serde_json::json!([]))), 0);
+        // Past the window the entry is forgotten.
+        let later = now + REPEAT_WINDOW;
+        assert_eq!(
+            logger
+                .handle(G, &cfg, &ev(10, 31, 21, name("mods", "staff")), later)
+                .len(),
+            1
+        );
+    }
+
     #[test]
     fn messages_are_cached_only_with_a_message_log() {
         let m: twilight_model::gateway::payload::incoming::MessageCreate = serde_json::from_value(serde_json::json!({
@@ -1105,9 +1208,12 @@ mod tests {
         ))
     }
 
+    /// An audit entry with a new id, as Discord gives each entry.
     fn audit_event(action: u16, executor: u64) -> Event {
+        static ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let entry: AuditLogEntry = serde_json::from_value(serde_json::json!({
-            "action_type": action, "id": "1", "user_id": executor.to_string(), "guild_id": "9",
+            "action_type": action, "id": id.to_string(), "user_id": executor.to_string(), "guild_id": "9",
             "target_id": "20", "options": { "channel_id": "30" }, "changes": []
         }))
         .unwrap();
