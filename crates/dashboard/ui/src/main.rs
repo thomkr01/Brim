@@ -122,10 +122,10 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
     (
         "Server Joins",
         &[
+            ("verification", "Verification"),
             ("joingate", "Join Gate"),
             ("joinraid", "Join Raid"),
             ("raider_list", "Raider List"),
-            ("verification", "Verification"),
         ],
     ),
     (
