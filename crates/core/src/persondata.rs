@@ -64,6 +64,8 @@ pub const PLACES: &[Place] = &[
         // `proof`: the column from before migration 4037 (staff proof; the file leaves proofs out).
         ..p("cases", "user_id", &["mod_id", "proof"])
     },
+    // The colours a person saved in the colour picker (their own list per server).
+    p("user_saved_colours", "user_id", &[]),
     // Note text is left out of the file until owner decision decides (staff write notes privately).
     p("notes", "user_id", &["author_id", "text"]),
     Place {
