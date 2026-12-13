@@ -50,7 +50,7 @@ fn ago(t: &Value) -> String {
 }
 
 fn blank() -> Value {
-    json!({"id": null, "kind": "auto", "target": "", "channel": "", "ping_role": null, "name": "", "picture": "", "send_as_bot": false,
+    json!({"id": null, "kind": "auto", "target": "", "channel": "", "ping_role": null, "name": "", "picture": "", "send_as_bot": false, "main_only": true,
            "events": ["push", "pull_request", "issues", "release"]})
 }
 
@@ -673,6 +673,8 @@ pub fn Feeds(guild: String) -> impl IntoView {
                     </details>
                     <Show when=webhook>
                         <details class="more"><summary>"Advanced"</summary>
+                            <div class="row"><label for="feed-main">"Only the main branch"<crate::common::Tip text="On: a push is posted only when it goes to the repository's main branch. Pushes to other branches and new or deleted branches are skipped. Pull requests, issues and the other events are not affected." /></label>
+                                <input id="feed-main" type="checkbox" class="sw" role="switch" prop:checked=move || d.with(|v| v["main_only"] != false) on:change=move |e| { let c = event_target_checked(&e); d.update(|v| v["main_only"] = json!(c)) } /></div>
                             <p class="muted small">"Post an event type in another channel. The same address and secret are used."</p>
                             {move || TOGGLES.iter().copied()
                                 .filter(|(k, _)| d.with(|v| v["events"].as_array().is_some_and(|a| a.iter().any(|e| e == k))))

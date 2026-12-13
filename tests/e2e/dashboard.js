@@ -825,6 +825,7 @@ fs.mkdirSync(out, { recursive: true });
   if (!(await page.locator('.modal details.more summary', { hasText: 'Advanced' }).count())) failed.push('feeds: a webhook feed has no Advanced part');
   await page.locator('.modal details.more summary', { hasText: 'Advanced' }).click();
   if ((await page.locator('.modal .lp input[placeholder="Feed channel"]').count()) < 4) failed.push('feeds: Advanced shows no "Feed channel" box for each switched-on event');
+  if (!(await page.locator('#feed-main').isChecked())) failed.push('feeds: "Only the main branch" is not on for a new webhook feed');
   await page.selectOption('#feed-source', 'rss');
   if (await page.locator('.modal details.more summary', { hasText: 'Advanced' }).count()) failed.push('feeds: an RSS feed shows the Advanced event channels');
   // Bot messages: the grouped list, a message opens in the editor, Revert asks first.
