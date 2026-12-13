@@ -2319,3 +2319,12 @@ pub fn sentence(w: &str) -> String {
     let mut c = w.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }
+
+/// The name of settings version `v` in the History rows: its time to the second, for example
+/// `2026-12-13 15:19:42`. The server writes it (`name` of each row); the number is for the routes.
+pub(crate) fn version_name(rows: &[Value], v: i64) -> String {
+    rows.iter()
+        .find(|r| r["version"].as_i64() == Some(v))
+        .and_then(|r| r["name"].as_str())
+        .map_or_else(|| format!("v{v}"), String::from)
+}

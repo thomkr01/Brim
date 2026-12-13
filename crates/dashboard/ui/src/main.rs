@@ -472,7 +472,7 @@ fn Bell(route: ReadSignal<Vec<String>>) -> impl IntoView {
         {move || appeals.get().into_iter().map(|a| view! { <a href=format!("#/appeal/{}", a["guild"].as_str().unwrap_or(""))>{format!("Your {} appeal #{} was {}", a["kind"].as_str().unwrap_or(""), a["id"], if a["status"] == "accepted" { "approved" } else { "denied" })}</a> }).collect_view()}
         {move || if rows.get().is_empty() { view! { <p class="muted">"No recent changes"</p> }.into_any() } else {
             let history = format!("#/{}/history", guild().unwrap_or_default());
-            rows.get().into_iter().take(5).map(|r| view! { <a href=history.clone()>{format!("v{} · {}", r["version"], r["at"].as_str().unwrap_or("").get(..16).unwrap_or(""))}</a> }).collect_view().into_any() }}
+            rows.get().into_iter().take(5).map(|r| view! { <a href=history.clone()>{r["name"].as_str().unwrap_or("").to_string()}</a> }).collect_view().into_any() }}
     </div></details> }
 }
 
@@ -557,7 +557,7 @@ fn History(guild: String) -> impl IntoView {
     let (g1, layout_guild) = (guild.clone(), guild);
     view! {
         <settings_import::ImportPanel guild=layout_guild.clone() version done=Callback::new({ let load = load.clone(); move |_| load() }) />
-        <rollback::RollbackBox guild=layout_guild.clone() version open=roll done=Callback::new({ let load = load.clone(); move |_| load() }) />
+        <rollback::RollbackBox guild=layout_guild.clone() version rows open=roll done=Callback::new({ let load = load.clone(); move |_| load() }) />
         <div class="stack caselist"><For each=move || rows.get() key=|r| r["version"].as_i64() let:r>
             {
                 let v = r["version"].as_i64().unwrap_or(0);
@@ -565,7 +565,7 @@ fn History(guild: String) -> impl IntoView {
                 let g1 = g1.clone();
                 view! {
                     <div class="card bl"><div class="row">
-                        <div class="grow"><b>{format!("v{v}")}</b>
+                        <div class="grow"><b>{r["name"].as_str().unwrap_or("").to_string()}</b>
                         <div class="muted small">"by "{records::who(names, by.clone())}{move || names.with(|n| n.contains_key(&by)).then(|| format!(" ({by})"))}<span class="nowrap">" at "{datareq::when(&r["at"])}</span></div>
                         {r["lines"].as_str().map(|t| view! { <div class="muted small">{t.to_string()}</div> })}</div>
                         <div class="row">
@@ -594,12 +594,12 @@ fn History(guild: String) -> impl IntoView {
         <Toast msg />
         <Fade when=Signal::derive(move || diff.get().is_some())>{move || diff_shown.get().map(|(v, cur, body)| {
             view! { <crate::common::Modal label="Diff vs current" close=Callback::new(move |_| { diff.set(None) })><div class="card">
-                <b>{format!("Diff of v{v} vs current")}</b>
+                <b>{format!("Diff of {} vs current", rows.with(|r| version_name(r, v)))}</b>
                 {match body {
                     None => view! { <p><Working /></p> }.into_any(),
                     Some(Ok(l)) if l.is_empty() => view! { <p class="muted">"No differences."</p> }.into_any(),
                     Some(Ok(l)) => {
-                        let (was, now) = (format!("v{v}"), format!("Current (v{cur})"));
+                        let (was, now) = rows.with(|r| (version_name(r, v), format!("Current ({})", version_name(r, cur))));
                         view! { <table class="data diffs"><thead><tr><th>"Setting"</th><th>{was.clone()}</th><th>{now.clone()}</th></tr></thead><tbody>
                             {l.into_iter().map(|l| view! { <tr><td><b>{l.what}</b></td><td class="err" data-label=was.clone()>{l.old}</td><td class="ok" data-label=now.clone()>{l.new}</td></tr> }).collect_view()}
                         </tbody></table> }.into_any()

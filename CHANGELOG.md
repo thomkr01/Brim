@@ -11,6 +11,7 @@ All notable changes to Brim (called by its earlier name before 2026-11-20) are l
 - Update: the old bot, dashboard, MCP and updater images stayed on the disk after every update. `scripts/clean-images.sh` and the updater now remove them.
 
 ### Changed
+- History: a settings version is named by its time, for example `2026-12-13 15:19:42`, in place of `v136`. The list, the diff, the Roll back box and the config-changes log use the same name. If two versions of a server share one second, the later name adds the microseconds.
 - Changes now come in through pull requests. From now on, each line of the release notes names its pull request in place of its commits.
 - Server Joins: Verification is the first card, before Join Gate, Join Raid and Raider List.
 - Dashboard: an empty channel, role or category box shows its label in grey, so "nothing chosen" is easy to tell from a chosen value.
