@@ -21,6 +21,9 @@ env:
   DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
   # The service database is a throwaway one (db::test_url refuses any other).
   BRIM_TEST_DB: "1"
+  # Debug builds keep file and line numbers but no full debug info: the test build is about a fifth
+  # faster. Panics and failed asserts still name their file and line.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   check:
@@ -44,14 +47,27 @@ jobs:
         with:
           # Pinned by commit, the action no longer reads the toolchain from its ref name.
           toolchain: stable
-          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Format
-        run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+
+  # Format and lints in their own job, at the same time as the tests: a lint fail shows in about two
+  # minutes, and the tests do not wait for clippy.
+  clippy:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          # Pinned by commit, the action no longer reads the toolchain from its ref name.
+          toolchain: stable
+          components: rustfmt, clippy
+      - name: Format
+        run: cargo fmt --all -- --check
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
   # Images publish only after CI passed, so this also keeps a crate with a known advisory, or a
   # vendored crate that is not its upstream release plus the recorded patch, out of the images.
@@ -132,45 +148,56 @@ jobs:
             echo dashboard=false >> "$GITHUB_OUTPUT"
           fi
 
-  # Builds the dashboard page stage of the Dockerfile, where the page is built for the image. That stage
-  # copies only some files, so a file the page includes from outside its folder is missing there, though
-  # dashboard-ui builds in the full tree. Not pushed. Runs where e2e runs (a release tag, on request,
-  # a push to a join/* branch), and a failure here stops the release before its images.
-  image-ui:
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/join/')
-    runs-on: ubuntu-latest
+  # Builds the four images of the Dockerfile (bot, dashboard, mcp, updater) without pushing, so a base
+  # image or Dockerfile change, or a file a stage does not copy, fails here and not first on the release
+  # tag. Runs where e2e runs (a release tag, on request, a push to a join/* branch) and on each push to
+  # main. One job on the arm64 runners of the releases: the builder stage is built once for the three
+  # Rust images, and the dashboard image builds the web app stage. A push to main writes the build cache
+  # the releases and the next joins read (main's scope; branches and pull requests only read it).
+  image-build:
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/join/') || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04-arm
+    env:
+      WRITE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      # Reads the cache of the dashboard image (image-cache.yml writes it); writes nothing.
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+      - name: dashboard
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
-          target: ui
+          target: dashboard
           push: false
           provenance: false
           cache-from: type=gha,scope=dashboard
-
-  # Builds the four images of the Dockerfile (bot, dashboard, mcp, updater) without pushing, so a base
-  # image or Dockerfile change fails here and not first on the release tag. Runs where image-ui runs.
-  image-build:
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/join/')
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [bot, dashboard, mcp, updater]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      # Reads the cache of the image (image-cache.yml and the Images workflow write it); writes nothing.
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+          cache-to: ${{ env.WRITE == 'true' && 'type=gha,scope=dashboard,mode=max' || '' }}
+      - name: bot
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
-          target: ${{ matrix.target }}
+          target: bot
           push: false
           provenance: false
-          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-from: type=gha,scope=bot
+          cache-to: ${{ env.WRITE == 'true' && 'type=gha,scope=bot,mode=max' || '' }}
+      - name: mcp
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          target: mcp
+          push: false
+          provenance: false
+          cache-from: type=gha,scope=mcp
+          cache-to: ${{ env.WRITE == 'true' && 'type=gha,scope=mcp,mode=max' || '' }}
+      - name: updater
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          target: updater
+          push: false
+          provenance: false
+          cache-from: type=gha,scope=updater
+          cache-to: ${{ env.WRITE == 'true' && 'type=gha,scope=updater,mode=max' || '' }}
 
   # Slow, so it runs once when all work is done: for a release tag, on request, and on a push to a
   # join/* branch (the finished work joined in one line) that, compared with main, changed the dashboard, its web app or
@@ -212,32 +239,89 @@ jobs:
           echo CARGO_PROFILE_RELEASE_OPT_LEVEL=1 >> "$GITHUB_ENV"
           echo CARGO_PROFILE_RELEASE_LTO=false >> "$GITHUB_ENV"
           echo CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 >> "$GITHUB_ENV"
+      # One key with e2e-cache below, which a push to main runs: a join branch reads main's cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          shared-key: e2e
           workspaces: |
             .
             crates/dashboard/ui
       - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2
         with:
           tool: trunk@0.21.14
+      # The built web app is kept by a hash of every file its build reads (tools/ui-inputs.mjs), the
+      # toolchain and the profile. When none changed, run.sh finds dist and does not build it again.
+      - name: Web app inputs
+        id: ui
+        run: echo "key=ui-dist-${{ github.ref_type == 'tag' && 'release' || 'light' }}-$(rustc -V | cut -d' ' -f2)-trunk-0.21.14-$(node tools/ui-inputs.mjs)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: dist
+        with:
+          path: crates/dashboard/ui/dist
+          key: ${{ steps.ui.outputs.key }}
+      # The restored files keep their old times; run.sh builds again a web app older than its sources.
+      - if: steps.dist.outputs.cache-hit == 'true'
+        run: touch crates/dashboard/ui/dist/index.html
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-1.64.1-chromium
       - run: mkdir -p "$E2E_OUT" && npm i --no-save playwright@1.64.1 && npx playwright install --with-deps chromium
-      # Both at once: the updater test needs only Docker, the sweep the Postgres service and cargo.
-      # Together they took about 20 minutes one after the other, the updater test 7 of them.
-      - name: Dashboard browser sweep and updater against Docker
-        run: |
-          { tests/e2e/updater.sh; r=$?; echo "Updater test ended after ${SECONDS}s"; exit $r; } > "$E2E_OUT/updater.log" 2>&1 & upd=$!
-          sweep=0; tests/e2e/run.sh || sweep=$?
-          echo "Sweep ended after ${SECONDS}s"
-          updater=0; wait "$upd" || updater=$?
-          echo "::group::Updater against Docker (exit $updater)"; cat "$E2E_OUT/updater.log"; echo "::endgroup::"
-          echo "Browser sweep: exit $sweep. Updater against Docker: exit $updater."
-          [ "$sweep" -eq 0 ] && [ "$updater" -eq 0 ]
+      - name: Dashboard browser sweep
+        run: tests/e2e/run.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: e2e-screenshots
           path: e2e-out
+
+  # The updater against Docker, where e2e runs, as its own job: it needs only Docker, so it runs at the
+  # same time as the browser sweep. The Images workflow builds a release only when it passed on its tag.
+  e2e-updater:
+    needs: changes
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || (startsWith(github.ref, 'refs/heads/join/') && needs.changes.outputs.dashboard == 'true')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Updater against Docker
+        run: tests/e2e/updater.sh
+
+  # A push to main builds what e2e builds, light, and keeps it in main's cache, which every join branch
+  # reads: the libraries of the dashboard server and the web app, and the built web app.
+  e2e-cache:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          # Pinned by commit, the action no longer reads the toolchain from its ref name.
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      # The same profile as a branch run of e2e, so the cache keys match.
+      - name: Light build profile
+        run: |
+          echo CARGO_PROFILE_RELEASE_OPT_LEVEL=1 >> "$GITHUB_ENV"
+          echo CARGO_PROFILE_RELEASE_LTO=false >> "$GITHUB_ENV"
+          echo CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: e2e
+          workspaces: |
+            .
+            crates/dashboard/ui
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2
+        with:
+          tool: trunk@0.21.14
+      - name: Web app inputs
+        id: ui
+        run: echo "key=ui-dist-light-$(rustc -V | cut -d' ' -f2)-trunk-0.21.14-$(node tools/ui-inputs.mjs)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: dist
+        with:
+          path: crates/dashboard/ui/dist
+          key: ${{ steps.ui.outputs.key }}
+      - name: Build the web app and the dashboard server
+        run: |
+          [ "${{ steps.dist.outputs.cache-hit }}" = true ] || (cd crates/dashboard/ui && trunk build --release)
+          cargo build --release -p brim-dashboard

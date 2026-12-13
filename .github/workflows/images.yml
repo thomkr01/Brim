@@ -58,10 +58,12 @@ jobs:
           # Only the owner makes releases: write access alone could tag an old commit as the highest.
           [ "$ACTOR" = "$OWNER" ] || stop "The tag was pushed by $ACTOR, not by $OWNER."
           printf '%s\n' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+' || stop "$TAG is not a release tag (v1.2.3)."
-          # e2e always runs for a tag (elsewhere it runs only when the dashboard changed), and a skipped job counts as passed: so ask.
-          e2e=$(gh api "repos/$GH_REPO/actions/runs/$CI_RUN/jobs?per_page=100" --jq '[.jobs[] | select(.name == "e2e")][0].conclusion') \
-            || { echo "Could not read the jobs of CI run $CI_RUN."; exit 1; }
-          [ "$e2e" = success ] || stop "The e2e job of CI run $CI_RUN is ${e2e:-missing}, not passed."
+          # e2e and e2e-updater always run for a tag (elsewhere only when the dashboard changed), and a skipped job counts as passed: so ask.
+          for job in e2e e2e-updater; do
+            e2e=$(gh api "repos/$GH_REPO/actions/runs/$CI_RUN/jobs?per_page=100" --jq "[.jobs[] | select(.name == \"$job\")][0].conclusion") \
+              || { echo "Could not read the jobs of CI run $CI_RUN."; exit 1; }
+            [ "$e2e" = success ] || stop "The $job job of CI run $CI_RUN is ${e2e:-missing}, not passed."
+          done
           tags=$(git ls-remote --tags "https://github.com/$GH_REPO") || { echo "Could not read the tags."; exit 1; }
           # An annotated tag names its commit on the peeled (^{}) line.
           at=$(printf '%s\n' "$tags" | awk -v t="refs/tags/$TAG" '$2 == t "^{}" { p = $1 } $2 == t { l = $1 } END { print p != "" ? p : l }')
