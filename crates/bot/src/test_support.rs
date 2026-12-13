@@ -853,3 +853,95 @@ impl T {
         }
     }
 }
+
+#[cfg(test)]
+mod number_tests {
+    use std::collections::BTreeMap;
+
+    /// Numbers that more than one test already uses, with how many tests use each. The number picks a
+    /// test's guild and channel ids, so two tests with one number can make rows with the same id when
+    /// they run together. A new test takes a number that is not used (the failure names the free
+    /// ones); this list only shrinks.
+    const SHARED: &[(u64, usize)] = &[
+        (203, 2),
+        (620, 2),
+        (632, 2),
+        (736, 2),
+        (903, 2),
+        (904, 2),
+        (905, 2),
+        (906, 2),
+        (960, 2),
+        (962, 2),
+        (963, 2),
+        (964, 2),
+        (965, 2),
+        (966, 2),
+        (967, 2),
+        (968, 4),
+        (969, 4),
+        (970, 3),
+        (972, 2),
+        (976, 2),
+        (977, 2),
+        (979, 2),
+        (987, 2),
+        (988, 3),
+        (989, 2),
+        (990, 2),
+        (991, 2),
+        (992, 4),
+        (993, 4),
+        (994, 4),
+        (995, 3),
+        (996, 3),
+        (997, 2),
+    ];
+
+    fn walk(dir: &std::path::Path, out: &mut BTreeMap<u64, usize>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                let src = std::fs::read_to_string(&p).unwrap();
+                for mark in ["T::new(", "with_limiter("] {
+                    for part in src.split(mark).skip(1) {
+                        let digits: String =
+                            part.chars().take_while(char::is_ascii_digit).collect();
+                        // A call with a name in place of a number is not counted.
+                        if let Ok(n) = digits.parse::<u64>() {
+                            if part[digits.len()..].starts_with([')', ',']) {
+                                *out.entry(n).or_default() += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_new_test_shares_a_test_number() {
+        let mut used = BTreeMap::new();
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut used,
+        );
+        // This file names the marks in its own code; those are not calls.
+        used.remove(&0);
+        let clashes: Vec<String> = used
+            .iter()
+            .filter(|(n, c)| **c > SHARED.iter().find(|s| s.0 == **n).map_or(1, |s| s.1))
+            .map(|(n, c)| format!("{n} ({c} tests)"))
+            .collect();
+        let free: Vec<u64> = (900..1000)
+            .filter(|n| !used.contains_key(n))
+            .take(8)
+            .collect();
+        assert!(
+            clashes.is_empty(),
+            "test numbers used by more tests than before: {clashes:?}. Free numbers: {free:?}"
+        );
+    }
+}
