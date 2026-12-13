@@ -5,6 +5,8 @@ All notable changes to Brim (called by its earlier name before 2026-11-20) are l
 ## [Unreleased]
 
 ### Fixed
+- Logs: one server edit made three identical Guild Update logs, because Discord can send the same audit log change more than once. Brim now logs each audit log change once.
+- Dashboard: a popup ran off the bottom of the window when its content grew, and colour swatches were rounded squares on a narrow screen. A popup now moves up when its size changes, and every swatch is round.
 - Dashboard: a settings save, for example Temporary voice channels with a new create channel, failed with "Discord is limiting requests" when Discord held back a read of the server's channels. Checks and lists now use the channels and roles Brim already read, so the save goes through at once.
 - Channel Setup: a temporary voice channel showed the badge "Ticket". It now shows "Temporary", with a note that it goes away when it is empty and that Layout Guard leaves it out.
 - History: rows showed a bare user id, the config version twice and Discord markup such as backticks.
@@ -26,6 +28,7 @@ All notable changes to Brim (called by its earlier name before 2026-11-20) are l
 - Emojis and dashboard icons: every icon now has a smooth orange gradient from left to right. Icons that mean pass, fail or caution end in green, red or amber instead of rust orange. The file names and the way the bot sends them are the same, so run the emoji upload with `--replace` to update them on Discord.
 
 ### Added
+- Quarantine: an optional Quarantine channel, empty by default. Quarantined members read and send plain text there to talk to staff, with a slowmode of at least 2 minutes and no files, links, pings, reactions, threads, invites or apps. A lockdown, panic mode or a raid lock makes it read only. With "Always enforce Quarantine role permissions" off, Overview shows a row, and channels made while Brim protects the server still block the Quarantine role.
 - Webhooks: a GitHub or GitLab webhook feed has a switch "Only the main branch" under Advanced. It is on: a push is posted only when it goes to the repository's main branch, and pushes to other branches and new or deleted branches are skipped. Pull requests, issues, releases and the other events are not affected. Turn it off to post every push. Migration 4173.
 - Dashboard: one colour picker for every colour (embed colour, role colour, the captcha colours) in place of the system colour dialog. Type or paste Hex, RGB or HSL. Trusted Admins and above can save colours, one list per server that follows them to every device. Reset puts back Brim's own colour; a cleared box does the same.
 - Overview: one row follows the daily database backup that goes off-site. It says "Last off-site backup was" with the time. It warns when no good off-site copy arrived for over 36 hours, when the last run failed or was not encrypted, when the script has not run, and when no off-site copy is set up. The row names DEPLOY.md section 8 and has no Fix, because the script runs on the server. `scripts/backup.sh` notes each run in the new table `db_backup_status` (migration 4196); the bot and the dashboard cannot write it. A restore clears it, so an old good time never shows as new. The server needs no change: the next daily run fills the row.
