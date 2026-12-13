@@ -652,7 +652,6 @@ pub const FACTS: &[&str] = &[
     "log.temp_voice.temporary_channel_made",
     "log.temp_voice.temporary_channel_removed",
     "log.temp_voice.temporary_channel_not_made",
-    "log.temp_voice.temporary_channel_renamed",
     "log.temp_voice.temporary_channel_member_removed",
     "log.auto_mod.discord_automod_rule_approved",
     "log.auto_mod.discord_automod_rule_not_approved",
@@ -2017,17 +2016,6 @@ fn d3_entries(out: &mut Vec<Def>) {
             vec![l("Why", "{why}")],
             &["why"][..],
             "why no channel was made",
-        ),
-        (
-            "temporary_channel_renamed",
-            "Temporary Channel Renamed",
-            vec![
-                l("Member", "{member}"),
-                l("Channel", "{channel}"),
-                l("What", "{what}"),
-            ],
-            &["member", "channel", "what"][..],
-            "who renamed the channel and the new name",
         ),
         (
             "temporary_channel_member_removed",
@@ -5007,11 +4995,10 @@ fn voice(out: &mut Vec<Def>) {
         &[
             "This channel is private. Only you and the members you invite can join. It goes one minute after the last person leaves.".into(),
             String::new(),
-            "**Lock** and **Unlock** close or open the channel for everyone.".into(),
-            "**Hide** and **Show** take the channel out of the channel list or put it back.".into(),
-            "**Limit** sets how many members fit. **Rename** changes the name.".into(),
-            "**Invite** lets members in. **Remove** takes a member out.".into(),
-            "**Transfer** gives the channel to a member inside it. **Claim** takes a channel whose owner has left.".into(),
+            "The panel shows the button that fits the channel now: **Lock** or **Unlock** closes or opens it for everyone, **Hide** or **Show** takes it out of the channel list or puts it back.".into(),
+            "**Limit** sets how many members fit. **Transfer** gives the channel to a member inside it.".into(),
+            "**Claim** shows when the owner has left and others are still inside.".into(),
+            "Only you can type `/voice invite` or `/voice remove` in this chat to let members in or keep them out. The name is set on the dashboard.".into(),
         ],
     );
     panel["content"] = "{channel_owner}".into();
@@ -6527,7 +6514,6 @@ pub const LOG_TYPES: &[(&str, &[&str])] = &[
             "Temporary Channel Made",
             "Temporary Channel Removed",
             "Temporary Channel Not Made",
-            "Temporary Channel Renamed",
             "Temporary Channel Member Removed",
         ],
     ),
@@ -6624,6 +6610,7 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
             "invite",
             "invites",
             "ping",
+            "voice",
             "info",
             "roleinfo",
             "serverinfo",

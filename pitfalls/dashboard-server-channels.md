@@ -136,3 +136,6 @@ The Advanced switches of Channel Setup (`Item.limits`) first cleared every switc
 
 **A staff allow could reach a quarantined member.**
 When an Advanced switch is off, Brim allows that permission to the staff roles. Anti-nuke quarantines a staff member by taking away every role except the quarantine role and their managed roles. In Discord, a role allow wins over a role deny, so a managed role in the staff list would still give a quarantined member that allow, past the quarantine role's deny. *Avoid:* a rule that allows a permission to staff roles leaves out managed roles. A quarantined member can keep only those, so the quarantine stays stronger. Brim's own roles are held by the bot only.
+
+**A temporary voice channel showed the badge "Ticket".**
+`push::layout::Temp` had a set for forms and one for locks, none for temporary voice channels, which went only into `open`; `view` labelled everything else in `open` "Ticket". *Avoid:* every kind of channel Brim makes for itself has its own set in `Temp` and its own label and note in `view` and `temp_note`; a new kind never falls through to the ticket label. The check: `temp_channels_come_from_the_ticket_and_lock_records` asserts `Temp::voice` holds the voice channel.

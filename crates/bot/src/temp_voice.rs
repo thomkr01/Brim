@@ -473,11 +473,15 @@ async fn joined(
         return Ok(());
     }
     store::clear_empty(&app.pool, c).await?;
-    if store::get(&app.pool, c)
+    if let Some(r) = store::get(&app.pool, c)
         .await?
-        .is_some_and(|r| r.owner_id == user.get() as i64)
+        .filter(|r| r.owner_id == user.get() as i64)
     {
         store::clear_claimable(&app.pool, c).await?;
+        if r.claimable_since.is_some() {
+            // The owner is back: Claim goes from the panel.
+            crate::temp_voice_panel::refresh(app, ch).await;
+        }
     }
     Ok(())
 }
@@ -519,6 +523,8 @@ async fn left(
             at,
         )
         .await?;
+        // The owner is away: Claim shows on the panel.
+        crate::temp_voice_panel::refresh(app, ch).await;
         crate::temp_voice_panel::claim_open(app, gid, ch, user).await;
     }
     Ok(())
@@ -574,6 +580,7 @@ pub(crate) async fn claim_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Res
         if u.get() as i64 == row.owner_id {
             // The owner is back inside: nothing to give.
             store::clear_claimable(&app.pool, row.channel_id).await?;
+            crate::temp_voice_panel::refresh(app, ch).await;
             return Ok(());
         }
         // Never a bot, and never someone Brim cannot find.
@@ -692,6 +699,7 @@ pub(crate) async fn restart(app: &Arc<App>, gid: Id<GuildMarker>) -> Result<()> 
                 at,
             )
             .await?;
+            crate::temp_voice_panel::refresh(app, ch).await;
         }
     }
     // A lockdown that was on before the restart: the job may have run before the voice states

@@ -5,12 +5,14 @@ All notable changes to Brim (called by its earlier name before 2026-11-20) are l
 ## [Unreleased]
 
 ### Fixed
+- Channel Setup: a temporary voice channel showed the badge "Ticket". It now shows "Temporary", with a note that it goes away when it is empty and that Layout Guard leaves it out.
 - History: rows showed a bare user id, the config version twice and Discord markup such as backticks.
 - Overview: the cards sat one alone on a third row. They now fill each row by width.
 - Update: the migration step stopped with `role "tommybot_mcp" does not exist` on a server that was moved to the Brim names, so the bot, dashboard and MCP server did not start. Brim now makes that unused role before the migrations run.
 - Update: the old bot, dashboard, MCP and updater images stayed on the disk after every update. `scripts/clean-images.sh` and the updater now remove them.
 
 ### Changed
+- Temporary voice channels: the panel shows only the button that fits the channel (Unlock when it is locked, Lock when it is open; Show when it is hidden, Hide when it is visible), and Claim only while the owner is away. The buttons change when the state changes. Rename, Invite and Remove are no longer buttons: the name comes from the dashboard setting, and the owner types `/voice invite` or `/voice remove` (prefix `voice invite @member`) in the channel's chat. The "Temporary Channel Renamed" log is gone with Rename. Migration 4143.
 - Changes now come in through pull requests. From now on, each line of the release notes names its pull request in place of its commits.
 - Server Joins: Verification is the first card, before Join Gate, Join Raid and Raider List.
 - Dashboard: an empty channel, role or category box shows its label in grey, so "nothing chosen" is easy to tell from a chosen value.

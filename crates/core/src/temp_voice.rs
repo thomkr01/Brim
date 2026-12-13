@@ -171,12 +171,14 @@ pub struct Row {
     pub hidden: bool,
     pub empty_since: Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
     pub claimable_since: Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
+    /// The panel message, so its buttons can follow the channel's state.
+    pub panel_msg: Option<i64>,
 }
 
 macro_rules! select {
     ($rest:literal) => {
         concat!(
-            "SELECT channel_id, guild_id, creator_id, owner_id, locked, hidden, empty_since, claimable_since FROM temp_voice_channels ",
+            "SELECT channel_id, guild_id, creator_id, owner_id, locked, hidden, empty_since, claimable_since, panel_msg FROM temp_voice_channels ",
             $rest
         )
     };
@@ -290,6 +292,16 @@ pub async fn clear_claimable(pool: &PgPool, channel: i64) -> sqlx::Result<()> {
         .map(drop)
 }
 
+/// Remembers the message that holds the panel's buttons.
+pub async fn set_panel(pool: &PgPool, channel: i64, msg: i64) -> sqlx::Result<()> {
+    sqlx::query("UPDATE temp_voice_channels SET panel_msg = $2 WHERE channel_id = $1")
+        .bind(channel)
+        .bind(msg)
+        .execute(pool)
+        .await
+        .map(drop)
+}
+
 pub async fn set_flags(
     pool: &PgPool,
     channel: i64,
@@ -392,9 +404,11 @@ pub async fn among(pool: &PgPool, guild: i64, ids: &[i64]) -> sqlx::Result<Vec<i
 /// Custom ids of the panel's buttons start with this; the action follows.
 pub const PANEL_ID: &str = "tv:";
 
-/// The buttons of an owner's panel (two rows of five), as the bot posts them and the dashboard
-/// shows them under the preview. Every press is checked by Brim against its own record.
-pub fn panel_rows() -> Vec<serde_json::Value> {
+/// The buttons of an owner's panel, as the bot posts them and the dashboard shows them under the
+/// preview. Only the button that applies shows: Unlock when the channel is locked, else Lock;
+/// Show when it is hidden, else Hide; Claim only while the owner is away. Every press is checked
+/// by Brim against its own record.
+pub fn panel_rows(locked: bool, hidden: bool, claimable: bool) -> Vec<serde_json::Value> {
     use serde_json::json;
     let b = |id: &str, label: &str, emoji: &str, style: u8| {
         let mut j = json!({"type": 2, "style": style, "label": label, "custom_id": format!("{PANEL_ID}{id}")});
@@ -403,22 +417,24 @@ pub fn panel_rows() -> Vec<serde_json::Value> {
         }
         j
     };
-    vec![
-        json!({"type": 1, "components": [
-            b("lock", "Lock", "{e:lock}", 2),
-            b("unlock", "Unlock", "{e:unlock}", 2),
-            b("hide", "Hide", "{e:eye_off}", 2),
-            b("show", "Show", "{e:eye}", 2),
-            b("limit", "Limit", "{e:members}", 2),
-        ]}),
-        json!({"type": 1, "components": [
-            b("name", "Rename", "{e:edit}", 2),
-            b("invite", "Invite", "{e:invite}", 1),
-            b("remove", "Remove", "{e:kick}", 4),
-            b("transfer", "Transfer", "{e:owner}", 2),
-            b("claim", "Claim", "{e:owner}", 3),
-        ]}),
-    ]
+    let mut row = vec![
+        if locked {
+            b("unlock", "Unlock", "{e:unlock}", 2)
+        } else {
+            b("lock", "Lock", "{e:lock}", 2)
+        },
+        if hidden {
+            b("show", "Show", "{e:eye}", 2)
+        } else {
+            b("hide", "Hide", "{e:eye_off}", 2)
+        },
+        b("limit", "Limit", "{e:members}", 2),
+        b("transfer", "Transfer", "{e:owner}", 2),
+    ];
+    if claimable {
+        row.push(b("claim", "Claim", "{e:owner}", 3));
+    }
+    vec![json!({"type": 1, "components": row})]
 }
 
 #[cfg(test)]
@@ -438,21 +454,38 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_has_ten_buttons_with_their_own_ids() {
-        let rows = panel_rows();
-        let ids: Vec<String> = rows
+    fn the_panel_shows_only_the_buttons_that_apply() {
+        let ids = |l, h, c| -> Vec<String> {
+            panel_rows(l, h, c)
+                .iter()
+                .flat_map(|r| r["components"].as_array().unwrap().iter())
+                .map(|b| {
+                    b["custom_id"]
+                        .as_str()
+                        .unwrap()
+                        .trim_start_matches(PANEL_ID)
+                        .to_string()
+                })
+                .collect()
+        };
+        assert_eq!(
+            ids(true, true, false),
+            ["unlock", "show", "limit", "transfer"]
+        );
+        assert_eq!(
+            ids(false, false, false),
+            ["lock", "hide", "limit", "transfer"]
+        );
+        assert_eq!(
+            ids(true, false, true),
+            ["unlock", "hide", "limit", "transfer", "claim"]
+        );
+        // No Rename, Invite or Remove: the name is set on the dashboard, members by command.
+        let all = [ids(true, true, true), ids(false, false, true)].concat();
+        assert!(all
             .iter()
-            .flat_map(|r| r["components"].as_array().unwrap().iter())
-            .map(|b| b["custom_id"].as_str().unwrap().to_string())
-            .collect();
-        assert_eq!(ids.len(), 10);
-        let mut sorted = ids.clone();
-        sorted.sort();
-        sorted.dedup();
-        assert_eq!(sorted.len(), 10);
-        assert!(ids
-            .iter()
-            .all(|i| i.starts_with(PANEL_ID) && i.len() <= 100));
+            .all(|i| !["name", "invite", "remove"].contains(&i.as_str())));
+        assert!(all.iter().all(|i| format!("{PANEL_ID}{i}").len() <= 100));
     }
 
     #[test]

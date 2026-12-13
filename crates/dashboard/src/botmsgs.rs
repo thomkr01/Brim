@@ -175,7 +175,7 @@ async fn added_buttons(
             ["components"]
             .clone();
     // The temporary channel panel: the buttons the bot posts under it.
-    all["voice.panel"] = json!(brim_core::temp_voice::panel_rows());
+    all["voice.panel"] = json!(brim_core::temp_voice::panel_rows(true, true, false));
     // The appeal log is posted by the dashboard, with its decision buttons.
     all["log.appeal.appeal_sent"] = crate::appeals::decision_row(0);
     // Panels and menus that Brim builds from the live settings are not drawn: the notice says so.

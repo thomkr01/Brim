@@ -90,6 +90,14 @@ const CMDS: &[Cmd] = &[
     ),
     ("ping", &[], "", "ping", "Latency, uptime and memory", ""),
     (
+        "voice",
+        &["vc"],
+        "",
+        "voice invite MEMBER | voice remove MEMBER",
+        "The owner of a temporary voice channel invites or removes members, typed in its chat",
+        "voice invite @member",
+    ),
+    (
         "info",
         &["whois", "i"],
         "",
@@ -1296,6 +1304,7 @@ pub async fn try_run(app: &App, msg: &MessageCreate, rest: &str) -> Result<bool>
             | "invites"
             | "giveaway"
             | "ping"
+            | "voice"
             | "info"
             | "roleinfo"
             | "serverinfo"
@@ -1328,6 +1337,18 @@ pub fn slash_words(name: &str, o: &[CommandDataOption]) -> Option<Vec<String>> {
     }
     if name == "giveaway" {
         return Some(crate::giveaways::slash_words(o));
+    }
+    if name == "voice" {
+        let mut w = vec![name.to_string()];
+        if let Some(CommandDataOption {
+            name: sub,
+            value: CommandOptionValue::SubCommand(so),
+        }) = o.first()
+        {
+            w.push(sub.clone());
+            w.extend(crate::slash::user(so, "member").map(|u| format!("<@{u}>")));
+        }
+        return Some(w);
     }
     if !matches!(
         name,
@@ -1381,6 +1402,18 @@ pub fn definitions() -> Vec<Command> {
                     .option(UserBuilder::new("user", "Default: you")),
             )
             .option(SubCommandBuilder::new("server", "This server"))
+            .build(),
+    );
+    defs.push(
+        chat("voice", "Manage your temporary voice channel")
+            .option(
+                SubCommandBuilder::new("invite", "Let a member into your channel")
+                    .option(UserBuilder::new("member", "The member").required(true)),
+            )
+            .option(
+                SubCommandBuilder::new("remove", "Keep a member out of your channel")
+                    .option(UserBuilder::new("member", "The member").required(true)),
+            )
             .build(),
     );
     use twilight_model::channel::ChannelType as C;
@@ -1632,6 +1665,7 @@ pub(crate) async fn answer(
                 crate::invite_cmds::run(app, gid, invoker, level, here, slash, &words[1..]).await?;
             Ok((t, e, vec![]))
         }
+        "voice" => crate::temp_voice_panel::command(app, gid, invoker, here, &words[1..]).await,
         "giveaway" => crate::giveaways::command(app, gid, invoker, level, here, &words[1..]).await,
         "raider" => text(&crate::raiders::command(app, gid, invoker, level, &words[1..]).await?),
         "tshoot" if arg == Some("lockdown") => {

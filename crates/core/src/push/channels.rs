@@ -223,7 +223,7 @@ pub struct Node {
     /// its own when it moves.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fixed: Option<&'static str>,
-    /// "Ticket" or "Lockdown" for an open ticket's channel or the lock's `#server-locked`: shown,
+    /// "Ticket", "Form", "Temporary" or "Lockdown" for an open ticket's channel, a form's channel, a temporary voice channel or the lock's `#server-locked`: shown,
     /// but its name, place and existence are not layout.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temp: Option<&'static str>,

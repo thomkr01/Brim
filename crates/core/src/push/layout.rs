@@ -90,6 +90,7 @@ async fn temp(db: &sqlx::PgPool, guild: i64, ids_i: Option<Vec<i64>>) -> sqlx::R
         all: ids(|_| true),
         lock: ids(|r| r.2),
         form: HashSet::new(),
+        voice: HashSet::new(),
     };
     // A temporary voice channel: it goes when its members leave.
     let voice = sqlx::query_scalar::<_, i64>(
@@ -100,9 +101,11 @@ async fn temp(db: &sqlx::PgPool, guild: i64, ids_i: Option<Vec<i64>>) -> sqlx::R
     .fetch_all(db)
     .await?
     .into_iter()
-    .map(|c| c as u64);
-    t.open.extend(voice.clone());
-    t.all.extend(voice);
+    .map(|c| c as u64)
+    .collect::<HashSet<u64>>();
+    t.open.extend(&voice);
+    t.all.extend(&voice);
+    t.voice = voice;
     t.open.extend(&form);
     t.all.extend(&form);
     t.form = form;
@@ -117,6 +120,8 @@ pub struct Temp {
     pub lock: HashSet<u64>,
     /// The part of `open` made for a form.
     pub form: HashSet<u64>,
+    /// The part of `open` that is a temporary voice channel.
+    pub voice: HashSet<u64>,
 }
 
 /// `img` without the channels in `ids`.
