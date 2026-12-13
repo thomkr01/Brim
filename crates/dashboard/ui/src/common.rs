@@ -2319,3 +2319,9 @@ pub fn sentence(w: &str) -> String {
     let mut c = w.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }
+
+/// The one close or remove cross. It is a flex box that centres the icon on both axes (class `button.close`, see style.css), so it cannot turn into an oval or sit low. Every close and remove button in the dashboard uses it.
+#[component]
+pub fn CloseButton(#[prop(into)] label: String, #[prop(optional, into)] disabled: Signal<bool>, #[prop(optional)] class: &'static str) -> impl IntoView {
+    view! { <button class=format!("close {class}") title=label.clone() aria-label=label disabled=move || disabled.get()>{crate::icons::icon("close")}</button> }
+}

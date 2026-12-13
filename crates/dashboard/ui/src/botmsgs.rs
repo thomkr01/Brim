@@ -607,8 +607,8 @@ pub fn BotMessages(
                                 <span class="states">{badge(&r)}</span>
                                 <span class="acts">
                                     {(may(&r) && undo_ok).then(|| { let k = key.clone(); view! { <button class="ghost" disabled=move || busy.get() title="Bring back your edited version (for 24 hours after the revert)" on:click=move |_| undo(k.clone())>{crate::icons::icon("refresh")}"Undo"</button> } })}
-                                    <button class="ghost" title=if can_edit { "Edit" } else { "View" } aria-label=if can_edit { "Edit" } else { "View" } on:click=move |_| show(r2.clone())>{crate::icons::icon(if can_edit { "edit" } else { "eye" })}</button>
-                                    {(may(&r) && edited).then(|| view! { <button class="ghost" title="Revert to default" aria-label="Revert to default" disabled=move || busy.get() on:click=move |_| revert(r3.clone())>{crate::icons::icon("revert")}</button> })}
+                                    <button class="ghost ib" title=if can_edit { "Edit" } else { "View" } aria-label=if can_edit { "Edit" } else { "View" } on:click=move |_| show(r2.clone())>{crate::icons::icon(if can_edit { "edit" } else { "eye" })}</button>
+                                    {(may(&r) && edited).then(|| view! { <button class="ghost ib" title="Revert to default" aria-label="Revert to default" disabled=move || busy.get() on:click=move |_| revert(r3.clone())>{crate::icons::icon("revert")}</button> })}
                                 </span>
                             </div>
                         }

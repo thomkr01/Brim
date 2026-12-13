@@ -268,8 +268,7 @@ pub(crate) fn line_view(
                     }.into_any(),
                     _ => time_box().into_any(),
                 }}
-                <button class="ghost" aria-label="remove this time" disabled=move || locked.get() || rule.with(|r| r["spec"]["lines"].as_array().map_or(0, Vec::len) <= 1)
-                    on:click=move |_| rule.update(|r| { if let Some(a) = r["spec"]["lines"].as_array_mut() { if i < a.len() { a.remove(i); } } })>{crate::icons::icon("close")}</button>
+                <crate::common::CloseButton label="remove this time" disabled={move || locked.get() || rule.with(|r| r["spec"]["lines"].as_array().map_or(0, Vec::len) <= 1)} on:click=move |_| rule.update(|r| { if let Some(a) = r["spec"]["lines"].as_array_mut() { if i < a.len() { a.remove(i); } } }) />
             </div>
             {move || (kind() == "monthly").then(|| month_calendar(rule, i, locked))}
             <p class="muted small nexts">{move || {
@@ -457,7 +456,7 @@ pub fn automate_tab(
                 </div>
                 <span class="sp"></span>
                 <button class="ghost" disabled=locked on:click=move |_| open_editing(v2.clone())>"Change"</button>
-                <button class="ghost" aria-label="delete schedule" disabled=locked on:click=move |_| remove(id)>{crate::icons::icon("trash")}</button>
+                <button class="ghost ib" aria-label="delete schedule" disabled=locked on:click=move |_| remove(id)>{crate::icons::icon("trash")}</button>
             </li>
         }
     };

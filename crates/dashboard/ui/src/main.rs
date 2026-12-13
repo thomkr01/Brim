@@ -933,7 +933,7 @@ fn App() -> impl IntoView {
             None => view! { <i>{name.chars().next().unwrap_or('?').to_string()}</i> }.into_any(),
         };
         // The button sits next to the link, not inside it: a button inside a link is invalid HTML.
-        view! { <div class="srv-row"><a class="srv" href="#/" title="Switch server">{icon}<span>{name}</span></a><button class="ghost refresh" title="Refresh the server and this page" aria-label="refresh the server and this page" disabled=move || refreshing.get() on:click=move |_| refresh()>{icons::icon("refresh")}</button></div> }
+        view! { <div class="srv-row"><a class="srv" href="#/" title="Switch server">{icon}<span>{name}</span></a><button class="ghost refresh ib" title="Refresh the server and this page" aria-label="refresh the server and this page" disabled=move || refreshing.get() on:click=move |_| refresh()>{icons::icon("refresh")}</button></div> }
     };
     // Nothing is drawn until /api/me answers: the landing page drawn first showed for a moment
     // after every login before the app replaced it.
@@ -964,7 +964,7 @@ fn App() -> impl IntoView {
     view! {
         <Show when=move || me.get().is_some() && !front() fallback=move || if !checked.get() { view! { <main class="boot"><Working /></main> }.into_any() } else if let Some(e) = me_err.get() { view! { <main><div class="card empty"><h2>"Brim could not load your sign-in"</h2><p>{e}</p><button on:click=|_| { let _ = web_sys::window().unwrap().location().reload(); }>"Try again"</button></div></main> }.into_any() } else if route.get().first().is_some_and(|a| a == "commands") { view! { <main><Commands /></main> }.into_any() } else if let Some(doc) = route.get().first().and_then(|a| legal_doc(a)) { view! { <main><legal::Legal doc /></main> }.into_any() } else { view! { <landing::Landing signed_in=me.get().is_some() /> }.into_any() }>
             <header>
-                <button class="ghost menu-btn" class:hide=bare aria-label="menu" aria-expanded=move || nav_open.get().to_string() on:click=move |_| set_nav_open.update(|o| *o = !*o)>{icons::icon("menu")}</button>
+                <button class="ghost menu-btn ib" class:hide=bare aria-label="menu" aria-expanded=move || nav_open.get().to_string() on:click=move |_| set_nav_open.update(|o| *o = !*o)>{icons::icon("menu")}</button>
                 <a class="logo" href="#/front" aria-label="Brim front page"><img src="/logo.svg" alt="" width="32" height="32" /><span>"Brim"</span></a><Show when=move || guild.get().is_some()><SearchBox guild pages=pages.get_value() /></Show><span class="sp"></span>
                 <a class="ghost" href="#/commands">"Commands"</a>
                 <Show when=move || me.get().is_some_and(|m| m["bot_owner"] == true)><a class="ghost" href="#/update">"Update"</a></Show>

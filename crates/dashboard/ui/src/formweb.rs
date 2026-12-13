@@ -168,7 +168,7 @@ fn field(q: Value, answers: RwSignal<Map<String, Value>>, picks: &Value, search:
             view! { <div class="pick">
                 {move || list().into_iter().map(|v| {
                     let name = names.with_value(|n| n.iter().find(|x| x.0 == v).map_or_else(|| v.clone(), |x| x.1.clone()));
-                    view! { <span class="chip">{name}" "<button class="link" aria-label="remove" on:click=move |_| toggle(v.clone(), false)>{crate::icons::icon("close")}</button></span> }
+                    view! { <span class="chip">{name}" "<crate::common::CloseButton label="remove" on:click=move |_| toggle(v.clone(), false) /></span> }
                 }).collect_view()}
                 <ListPick items=items get=Signal::derive(String::new) set=Callback::new(move |v: String| if !v.is_empty() { toggle(v, true) }) none label />
             </div> }.into_any()

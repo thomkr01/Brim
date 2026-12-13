@@ -38,7 +38,7 @@ a { color:inherit; }
 header { position:sticky; top:0; z-index:30; height:80px; display:flex; align-items:center; gap:16px; padding:0 var(--space-24); background:var(--b2); }
 header .logo { display:flex; align-items:center; gap:12px; font-weight:700; font-size:var(--fs-section-title); text-decoration:none; }
 header .menu-btn { display:none; }
-.i { display:inline-block; width:1.15em; height:1.15em; vertical-align:-.2em; } .i svg { display:block; width:100%; height:100%; }
+.i { display:inline-block; width:1.15em; height:1.15em; vertical-align:middle; } .i svg { display:block; width:100%; height:100%; }
 header details { position:relative; margin:0; } header summary { list-style:none; cursor:pointer; width:40px; height:40px; border-radius:50%; background:var(--b3); display:grid; place-items:center; font-weight:700; color:var(--fg); }
 header details div { animation:enter var(--dur) var(--ease); position:absolute; right:0; top:48px; min-width:160px; background:var(--b2); border-radius:var(--radius-row); padding:var(--space-8); box-shadow:0 4px 16px #0008; }
 header details div a, header details div button { display:block; width:100%; text-align:left; padding:var(--space-8) var(--space-12); border-radius:var(--radius-row); background:none; border:0; color:var(--fg); text-decoration:none; text-transform:none; font-weight:400; }
@@ -69,7 +69,7 @@ button, input, textarea, select { font:inherit; color:inherit; background:var(--
 input, textarea, select { border-color:var(--muted); }
 button { cursor:pointer; background:var(--primary); color:var(--on-primary); border-color:var(--primary); font-weight:600; border-radius:var(--radius-button); } button:active:not(:disabled) { transform:scale(.96); }
 /* Tap motion (design system): pressable things rise 2px on hover with the spring. Rows and text links do not. */
-@media (hover:hover) { button:not(:disabled):not(.link):not(.chrow):not(.vitem):not(.nm):not(.ecell):not(.day):not(:has(> .working)):not(.seg button):not(.tchip button):not(.cal button):not(header details div button):not(.rowmenu div button):not(.rowmenu summary):not(.dmenu .ans):hover, a.btn:hover, a.ghost:hover { transform:translateY(-2px); } }
+@media (hover:hover) { button:not(:disabled):not(.link):not(.chrow):not(.vitem):not(.nm):not(.ecell):not(.day):not(:has(> .working)):not(.seg button):not(.tchip button):not(.cal button):not(header details div button):not(.rowmenu div button):not(.rowmenu summary):not(.dmenu .ans):hover, a.btn:hover, a.ghost:hover { box-shadow:var(--ol-hover); } }
 /* A disabled button must look it (design system: half opacity). A button that shows the working sign, or a selected one that is locked for this viewer, stays clear. */
 button:disabled:not(:has(> .working)):not(.on):not([aria-pressed=true]) { opacity:.5; cursor:not-allowed; }
 button.ghost { background:none; color:var(--fg); border-color:var(--line); }
@@ -117,9 +117,9 @@ textarea { width:100%; min-height:320px; font-family:ui-monospace, monospace; fo
 /* Label first, then the switch, also where the switch is written before its text (Apple style: the knob is white, the label stands first). */
 label:has(> input.sw) > input.sw, .row2 > input.sw { order:9; }
 label.row2:has(> input.sw), label.row:has(> input.sw) { flex:1 1 100%; justify-content:space-between; }
-input[type=checkbox].sw { --sw-w:44px; --sw-h:24px; --sw-pad:calc(var(--space-4) / 2); appearance:none; width:var(--sw-w); height:var(--sw-h); padding:0; border-radius:var(--radius-button); background:var(--switch-off); position:relative; flex:none; cursor:pointer; border:0; }
+input[type=checkbox].sw { --sw-w:44px; --sw-h:24px; --sw-pad:calc(var(--space-4) / 2); appearance:none; width:var(--sw-w); height:var(--sw-h); border-radius:var(--radius-button); background:var(--switch-off); display:flex; align-items:center; padding:0 var(--sw-pad); box-sizing:border-box; flex:none; cursor:pointer; border:0; }
 /* Apple's proportion: the knob is the track height less 2 px on each side (iOS: track 51 x 31, knob 27). OFF is Apple's grey, never red. */
-input[type=checkbox].sw::after { content:""; position:absolute; top:var(--sw-pad); left:var(--sw-pad); width:calc(var(--sw-h) - 2 * var(--sw-pad)); height:calc(var(--sw-h) - 2 * var(--sw-pad)); border-radius:50%; background:#fff; transition:transform var(--dur) var(--ease); }
+input[type=checkbox].sw::after { content:""; flex:none; width:calc(var(--sw-h) - 2 * var(--sw-pad)); height:calc(var(--sw-h) - 2 * var(--sw-pad)); border-radius:50%; background:#fff; transition:transform var(--dur) var(--ease); }
 input[type=checkbox].sw:checked { background:var(--ok); } input[type=checkbox].sw:checked::after { transform:translateX(calc(var(--sw-w) - var(--sw-h))); }
 input[type=checkbox].sw:disabled { opacity:.6; cursor:progress; }
 /* Number steppers: the - and + are small circles beside the field (design rule "Round buttons"). */
@@ -263,8 +263,7 @@ button.x .i, button.link .i, h3 > button.ghost .i { width:1.15em; height:1.15em;
 .tip { display:inline-grid; place-items:center; width:20px; height:20px; margin-left:8px; vertical-align:middle; position:relative; cursor:help; flex:none; border-radius:50%; }
 .tip .i, .tip svg { width:20px; height:20px; display:block; }
 /* Only the icon grows: scaling the whole .tip would scale the card too and push it past the edge. */
-.tip .i { transition:transform var(--dur-fast) var(--ease); }
-.tip:hover .i, .tip:focus-visible .i { transform:scale(1.12); } .tip:focus-visible { outline:2px solid var(--focus); }
+.tip:focus-visible { outline:2px solid var(--focus); }
 .tip .bubble, .copyvar .bubble { position:absolute; z-index:20; bottom:calc(100% + 12px); left:50%; transform:translate(calc(-50% + var(--dx, 0px)), 4px); width:max-content; max-width:min(280px, calc(80 * var(--vw))); background:#0c0c0c; border:1px solid var(--line); border-radius:var(--radius-row); padding:var(--space-12) var(--space-16); white-space:normal; color:#f5f5f5; font:400 var(--fs-caption)/1.5 Poppins, sans-serif; text-align:left; text-transform:none; box-shadow:0 10px 30px #0007; opacity:0; pointer-events:none; transition:opacity var(--dur) var(--ease), transform var(--dur) var(--ease); }
 .tip:hover .bubble, .tip:focus .bubble, .copyvar:hover .bubble, .copyvar:focus-visible .bubble { opacity:1; transform:translate(calc(-50% + var(--dx, 0px)), 0); }
 .tip.below .bubble, .copyvar.below .bubble { bottom:auto; top:calc(100% + 12px); }
@@ -278,7 +277,7 @@ main { overflow-x:clip; }
 /* Wizard cards: arrows on the sides, settings left, Discord-like preview right. */
 .card.wiz { display:flex; gap:12px; align-items:stretch; }
 .wiz .wizbody { flex:1; min-width:0; }
-.wiz .nav { width:32px; flex:none; font-size:var(--fs-section-title); padding:0; background:var(--ok); border-color:var(--ok); }
+.wiz .nav { display:flex; align-items:center; justify-content:center; width:32px; flex:none; font-size:var(--fs-section-title); padding:0; background:var(--ok); border-color:var(--ok); }
 .wiz .nav.back { background:var(--bad); border-color:var(--bad); }
 .wiz .nav:disabled { opacity:.3; }
 @media (max-width:600px) { .card.wiz { gap:var(--space-8); padding:var(--space-12); } .wiz .nav { width:24px; } }
@@ -306,7 +305,7 @@ header .search .results a { display:flex; flex-direction:column; padding:var(--s
 .dmsg { margin:8px 0; display:flex; gap:12px; background:#313338; color:#dbdee1; border-radius:var(--radius-row); padding:var(--space-12); } .dmsg > i { width:40px; height:40px; border-radius:50%; background:var(--primary); color:var(--on-primary); display:grid; place-items:center; font-style:normal; font-weight:700; flex:none; } .dmsg > div { flex:1; min-width:0; margin-top:4px; overflow-wrap:anywhere; }
 .dmsg .embed { background:#2b2d31; margin-top:4px; max-width:516px; } .embed .link { color:#00a8fc; } .embed .author { display:flex; align-items:center; gap:8px; } .embed .ico { width:24px; height:24px; border-radius:50%; }
 .dmsg > .avatar { width:40px; height:40px; border-radius:50%; flex:none; } .dmsg > i.user { background:#4e5058; color:#fff; } .dmsg small.muted { color:#949ba4; } .dmsg .eph { display:block; margin-top:4px; } .dmsg .embed pre { white-space:pre-wrap; } .dmsg .embed > b { font-size:var(--fs-ui); color:#f2f3f5; }
-.mention { background:#5865f24d; color:#c9cdfb; border-radius:var(--radius-row); padding:0 var(--space-4); font-weight:500; } .ts { background:#ffffff14; border-radius:var(--radius-row); padding:0 var(--space-4); } .emo { width:1.3em; height:1.3em; vertical-align:-.3em; } img.emo { display:inline-block; }
+.mention { background:#5865f24d; color:#c9cdfb; border-radius:var(--radius-row); padding:0 var(--space-4); font-weight:500; } .ts { background:#ffffff14; border-radius:var(--radius-row); padding:0 var(--space-4); } .emo { width:1.3em; height:1.3em; vertical-align:middle; } img.emo { display:inline-block; }
 .drow { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; } .dbtn { padding:var(--space-4) var(--space-16); line-height:24px; border-radius:var(--radius-row); font-size:var(--fs-ui); font-weight:500; color:#fff; background:#4e5058; } .dbtn.primary { background:#5865f2; } .dbtn.success { background:#248046; } .dbtn.danger { background:#da373c; } .dbtn.added { outline:1px dashed #b5bac1; outline-offset:2px; cursor:default; }
 /* A preview line whose text a settings change just altered. */
 .chg { animation:chg 1.4s var(--ease); border-radius:var(--radius-row); } @keyframes chg { from { background:color-mix(in srgb, var(--primary) 45%, transparent); box-shadow:0 0 0 3px color-mix(in srgb, var(--primary) 45%, transparent); } }
@@ -325,7 +324,7 @@ header details div p { margin:0; padding:var(--space-8) var(--space-12); }
 @media (max-width:600px) { header { gap:8px; padding:0 var(--space-12); } header .logo span, header .sp, header > a.ghost { display:none; } header details div a.m-only { display:block; } header .search { flex:1; min-width:0; } header .search input { width:100%; max-width:none; } .embed .fields > div { grid-column:1 / -1 !important; } }
 /* Without the search box (server list, account pages) the logo takes the free room, so the account menu opens at the right edge and is not cut on a phone. */
 @media (max-width:600px) { header .logo { margin-right:auto; } }
-button.link.err { color:var(--bad); } button.link.err.on { border:1px solid var(--bad); border-radius:var(--radius-row); padding:var(--space-4) var(--space-8); background:color-mix(in srgb, var(--bad) 15%, transparent); }
+button.link.err { color:var(--bad); } button.link.err.on:not(.ib) { border:1px solid var(--bad); border-radius:var(--radius-row); padding:var(--space-4) var(--space-8); background:color-mix(in srgb, var(--bad) 15%, transparent); }
 /* Wizard: the sub-options of a switch, ringed red with a note while the switch is off. */
 .atit { background:var(--b3); border-radius:var(--radius-row); padding:var(--space-8) var(--space-12); margin:8px 0; box-shadow:0 0 0 2px transparent; transition:box-shadow var(--dur) var(--ease); } .atit.off { box-shadow:0 0 0 2px var(--bad); }
 .atit input[type=checkbox].sw, nav a input[type=checkbox].sw { --sw-w:36px; --sw-h:20px; }
@@ -348,7 +347,7 @@ button.link.err { color:var(--bad); } button.link.err.on { border:1px solid var(
 fieldset { border:0; padding:0; margin:0; min-width:0; } fieldset.ro, .tabs.ro { opacity:.55; }
 .card.na { opacity:.55; }
 .checks li.warn { color:var(--warn); } .checks li.warn::before { content:"⚠ "; }
-nav a:not(.srv) .i, nav summary .i { width:20px; height:20px; margin-right:12px; vertical-align:-4px; }
+nav a:not(.srv) .i, nav summary .i { width:20px; height:20px; }
 nav a.on .i [fill^="url"] { fill:currentColor; } nav a.on .i [stroke^="url"] { stroke:currentColor; }
 /* Channel Setup: tree on the left, the selected item on the right; stacked on a phone. */
 .cs-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:var(--space-24); align-items:start; } .cs-grid > .card { margin:0; min-width:0; }
@@ -387,7 +386,7 @@ nav a.on .i [fill^="url"] { fill:currentColor; } nav a.on .i [stroke^="url"] { s
 .cs .row2 { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin:12px 0; } .cs .row2 .tip { margin-left:0; } .cs .row2 button .i { margin-right:8px; }
 .cs select.add { width:auto; padding:var(--space-4) var(--space-12); font-size:var(--fs-caption); font-weight:600; background:none; }
 .cs button { text-transform:none; } .cs .addgrp { display:inline-flex; } .cs select.addch { width:auto; padding:var(--space-8) var(--space-8) var(--space-8) var(--space-12); font-weight:600; background:none; cursor:pointer; border-radius:var(--radius-row) 0 0 var(--radius-row); } .cs .addgrp button { border-left:0; border-radius:0 var(--radius-row) var(--radius-row) 0; }
-.cs .line { margin:12px 0 0; font-size:var(--fs-caption); } .cs .line .i { width:18px; height:18px; vertical-align:-4px; margin-right:8px; }
+.cs .line { margin:12px 0 0; font-size:var(--fs-caption); } .cs .line .i { width:18px; height:18px; }
 .cs .line button.link { display:inline; color:var(--info); text-decoration:underline; }
 .cs .modal h2 { display:flex; gap:8px; align-items:center; } .cs .modal h2 .i { width:22px; height:22px; flex:none; }
 .cs .issue { background:var(--b3); border-left:3px solid var(--bad); border-radius:var(--radius-row); padding:var(--space-8) var(--space-12); margin:8px 0; overflow-wrap:anywhere; } .cs .issue small { display:block; color:var(--muted); }
@@ -468,7 +467,7 @@ main > p:has(> .working:only-child) { display:grid; place-items:center; min-heig
 .note.chk details.lines > ul.lines, .note.chk details.lines > ol.manual { margin-top:var(--space-8); }
 .note.chk ul.lines { flex-basis:100%; list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:var(--space-4); font-size:var(--fs-caption); color:var(--muted); }
 .note.chk ul.lines li { display:flex; align-items:center; justify-content:space-between; gap:var(--space-8); }
-.note.chk ul.lines li > button { flex:none; background:none; color:var(--fg); border-color:var(--line); padding:var(--space-4) var(--space-8); }
+.note.chk ul.lines li > button:not(.ib) { flex:none; background:none; color:var(--fg); border-color:var(--line); padding:var(--space-4) var(--space-8); }
 .fixall { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; margin:4px 0 12px; }
 .fixall button.go { transition:transform 180ms var(--spring), background-color var(--dur) var(--ease), opacity var(--dur) var(--ease); }
 .note.setup-first, .note.req-text { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; margin:4px 0 12px; border-color:color-mix(in srgb, var(--warn) 60%, var(--line)); background:color-mix(in srgb, var(--warn) 10%, var(--b3)); }
@@ -505,7 +504,7 @@ main > p:has(> .working:only-child) { display:grid; place-items:center; min-heig
 .mlist .mrow .sw8 { grid-row:1 / 3; align-self:stretch; border-radius:var(--radius-row); }
 .mlist .mrow .nm { grid-column:2; background:none; border:0; padding:0; color:var(--fg); text-align:left; text-transform:none; font-weight:400; cursor:pointer; overflow-wrap:anywhere; }
 .mlist .mrow .states { grid-column:2; grid-row:2; } .mlist .mrow .states:empty { display:none; }
-.mlist .mrow .acts { grid-column:3; grid-row:1 / 3; display:flex; gap:4px; } .mlist .mrow .acts button { padding:var(--space-4) var(--space-8); }
+.mlist .mrow .acts { grid-column:3; grid-row:1 / 3; display:flex; gap:4px; } .mlist .mrow .acts button:not(.ib) { padding:var(--space-4) var(--space-8); }
 /* Saved messages in categories (msgcats.rs): the Default messages rows (`HubRow`, `.hubsubs`), no grip; a row moves by drag or the arrow keys. */
 .msort { display:flex; } .msort > .mrow { flex:1; min-width:0; } .msort:focus-visible { outline:none; } .msort:focus-visible > .mrow { box-shadow:var(--ol-pick); }
 .mcathead { position:relative; }
@@ -516,7 +515,7 @@ main > p:has(> .working:only-child) { display:grid; place-items:center; min-heig
 .states { display:inline-flex; gap:8px; align-items:center; flex-wrap:wrap; } .states .tip { margin:0; width:18px; height:18px; } .states .tip .i { width:18px; height:18px; }
 .mbhead { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:0 0 8px; }
 .mbhead input.name { font-size:var(--fs-section-title); font-weight:700; min-width:0; flex:1 1 200px; }
-.tabs button .i { width:16px; height:16px; margin-right:8px; vertical-align:-3px; }
+.tabs button .i { width:16px; height:16px; }
 .mcard { margin:0 0 var(--space-24); }
 .small { font-size:var(--fs-caption); } .pvtop { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:8px; } .pvtop h2 { margin:0; } .pvnote { margin:0 0 var(--space-8); }
 /* Base two-choice selector: the open choice is the orange one. Pages may add to it (the scoped rules below). */
@@ -528,7 +527,6 @@ main > p:has(> .working:only-child) { display:grid; place-items:center; min-heig
 .pvwrap.phone { max-width:380px; margin:0 auto; } textarea.json { width:100%; min-height:420px; font-family:ui-monospace,monospace; font-size:var(--fs-caption); }
 .dmsg .embed { position:relative; } .embed.th { padding-right:calc(var(--space-56) + var(--space-48) + var(--space-4)); } .embed .thumbslot { position:absolute; right:16px; top:12px; }
 .embed .edge { position:absolute; left:-4px; top:0; bottom:0; width:10px; padding:0; border:0; border-radius:var(--radius-row) 0 0 var(--radius-row); background:transparent; cursor:pointer; } .embed .edge:hover, .embed .edge:focus-visible { background:color-mix(in srgb, #fff 25%, transparent); }
-.embed .x { position:absolute; right:-32px; top:0; color:#949ba4; padding:0 var(--space-8); font-size:var(--fs-ui); min-width:0; }
 .embed .thumbimg { width:80px; height:80px; border-radius:var(--radius-row); object-fit:cover; display:block; } .embed .bigimg { max-width:100%; max-height:300px; border-radius:var(--radius-row); display:block; } .embed .ico { object-fit:cover; }
 .slot { display:grid; place-items:center; padding:0; background:#ffffff0a; border:1px dashed #ffffff33; border-radius:var(--radius-row); color:#949ba4; cursor:pointer; min-width:0; }
 .slot .i { width:18px; height:18px; filter:grayscale(1) brightness(1.6); opacity:.55; } .slot:hover { border-color:#00a8fc; } .slot:hover .i { opacity:.9; }
@@ -562,10 +560,10 @@ input.hue::-webkit-slider-thumb { appearance:none; width:16px; height:16px; bord
 .pop .mo { display:flex; align-items:center; justify-content:space-between; margin:8px 0 8px; } .pop .mo button { padding:var(--space-4) var(--space-8); min-width:0; }
 .pop .cal { display:grid; grid-template-columns:repeat(7,1fr); gap:4px; text-align:center; font-size:var(--fs-caption); } .pop .cal b { font-size:var(--fs-caption); color:var(--muted); font-weight:600; padding:var(--space-4) 0; }
 .pop .cal button { background:none; border:0; color:var(--fg); padding:var(--space-8) 0; min-width:0; border-radius:var(--radius-row); font-weight:400; text-transform:none; } .pop .cal button:hover { background:var(--b3); } .pop .cal button.on { background:var(--primary); color:var(--on-primary); font-weight:600; }
-@media (max-width:600px) { .embed.th { padding-right:var(--space-16); } .embed .thumbslot { position:static; align-self:flex-end; } .addembed { margin-left:0; } .embed .x { right:8px; top:4px; }
+@media (max-width:600px) { .embed.th { padding-right:var(--space-16); } .embed .thumbslot { position:static; align-self:flex-end; } .addembed { margin-left:0; }
   .pop { position:fixed; left:8px !important; right:8px; top:auto !important; bottom:8px; width:auto !important; max-height:calc(75 * var(--vh)); overflow:auto; } }
 /* Message Builder 2b: variables, time tags, emojis, select menus. */
-.ed img.emo, .md img.emo { display:inline-block; width:1.3em; height:1.3em; max-width:none; vertical-align:-.3em; margin:0; }
+.ed img.emo, .md img.emo { display:inline-block; width:1.3em; height:1.3em; max-width:none; vertical-align:middle; margin:0; }
 .ed .mk { display:inline-block; width:0; overflow:hidden; vertical-align:bottom; white-space:pre; } .ed .spl { background:#1e1f22; border-radius:var(--radius-row); } .ed .lnk { display:inline-flex; max-width:100%; vertical-align:bottom; } .ed .lt { flex:0 1 auto; overflow-wrap:anywhere; background:#1e1f22; color:#00a8fc; border-radius:var(--radius-row) 0 0 var(--radius-row); padding:0 var(--space-4); } .ed .lt:empty { display:inline-block; min-width:2em; } .ed .lt:empty::before { content:"Text"; color:#6d6f78; } .ed .lu { background:#404249; color:#b5bac1; border-radius:0 var(--radius-row) var(--radius-row) 0; padding:0 var(--space-4); font-size:.9em; flex:1 1 0; min-width:4em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .vchip { display:inline-block; background:#5865f23d; color:#c9cdfb; border-radius:var(--radius-row); padding:0 var(--space-8); font-size:.92em; line-height:1.35; cursor:pointer; user-select:none; white-space:normal; overflow-wrap:anywhere; } .vchip.ts { background:#ffffff1a; color:inherit; } .vchip.mem { box-shadow:inset 0 0 0 1px #ffffff33; }
 .popbg.sub { z-index:46; } .pop.subpop { z-index:47; } .subpop > input { margin:8px 0 4px; } .subpop small { display:block; color:var(--muted); font-size:var(--fs-caption); font-weight:600; margin:8px 0 4px; }
@@ -574,7 +572,7 @@ input.hue::-webkit-slider-thumb { appearance:none; width:16px; height:16px; bord
 .vitem b { font-weight:600; } .vitem code { font-size:var(--fs-caption); color:var(--muted); align-self:center; } .vitem span { grid-column:1 / -1; font-size:var(--fs-caption); color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .vitem:disabled { opacity:.45; cursor:not-allowed; }
 .elist { max-height:260px; overflow:auto; } .egrid { display:grid; grid-template-columns:repeat(8,1fr); gap:4px; } .ecell { background:none; border:0; padding:var(--space-4) 0; min-width:0; font-size:var(--fs-section-title); line-height:1.2; border-radius:var(--radius-row); } .ecell:hover { background:var(--b3); } .ecell .emo { width:26px; height:26px; }
 .noemo .i { width:18px; height:18px; filter:grayscale(1) brightness(1.6); opacity:.55; } .eslot { width:32px; height:32px; padding:0; min-width:0; flex:none; border:1px dashed #ffffff33; border-radius:var(--radius-row); background:none; display:inline-flex; align-items:center; justify-content:center; font-size:var(--fs-section-title); } .eslot .emo { width:22px; height:22px; }
-.dbtn .emo { width:18px; height:18px; vertical-align:-3px; margin-right:4px; } .dbtn.link-b > span { margin-right:4px; } .dbtn.link-b .noemo { display:none; }
+.dbtn .emo { width:18px; height:18px; } .dbtn.link-b > span { margin-right:4px; } .dbtn.link-b .noemo { display:none; }
 .drow > .dmenu { flex:1 1 100%; max-width:400px; } .dmenu { background:#1e1f22; border:1px solid #ffffff14; border-radius:var(--radius-row); color:#dbdee1; font-size:var(--fs-ui); }
 .dmenu .dsel { display:flex; align-items:center; gap:8px; padding:var(--space-8) var(--space-12); color:#949ba4; cursor:pointer; } .dmenu .dsel > .ed { flex:1; } .dmenu .caret { margin-left:auto; font-size:var(--fs-ui); }
 .dmenu .dopts { display:none; border-top:1px solid #ffffff14; max-height:240px; overflow:auto; } .dmenu.open .dopts { display:block; }
@@ -619,7 +617,7 @@ input.hue::-webkit-slider-thumb { appearance:none; width:16px; height:16px; bord
 .trig input[type=number] { width:100px; }
 /* Message Builder 7: Sticky tab, and the list mark for a message that needs a look. */
 .states .dot.need { width:8px; height:8px; border-radius:50%; background:var(--bad); }
-.rcard b .i { width:16px; height:16px; vertical-align:-3px; }
+.rcard b .i { width:16px; height:16px; }
 .sentlog button.danger .i { filter:brightness(0) invert(1); }
 .capprev { margin-top:12px; } .capprev img { display:block; max-width:100%; }
 .hookf { display:flex; flex-direction:column; gap:8px; padding:var(--space-8) 0 var(--space-4) var(--space-12); border-left:2px solid var(--line); } .hookf input[type=file] { max-width:100%; }
@@ -827,7 +825,7 @@ textarea.ta-s { min-height:60px; } textarea.ta-m { min-height:80px; } textarea.t
 nav a, .tabs a, .card.link, .gcard, label.ghost { transition:transform 180ms var(--spring), background-color var(--dur) var(--ease), color var(--dur) var(--ease); -webkit-tap-highlight-color:transparent; }
 nav a:active, .tabs a:active, a.btn:active, a.ghost:active, label.ghost:active { transform:scale(.96); }
 .card.link:active, .gcard:active { transform:scale(.98); }
-@media (hover:hover) { .card.link:hover, .gcard:hover, label.ghost:hover { transform:translateY(-2px); } }
+@media (hover:hover) { .card.link:hover, .gcard:hover, label.ghost:hover { box-shadow:var(--ol-hover); } }
 
 @media (prefers-reduced-motion:reduce) { :is(button, nav a, .tabs a, a.btn, a.ghost, label.ghost, .card.link, .gcard):is(:hover, :active) { transform:none; } }
 /* Style page (#/ui): one line per text size token. */
@@ -855,7 +853,7 @@ nav a:active, .tabs a:active, a.btn:active, a.ghost:active, label.ghost:active {
 /* Channel Setup row menu (⋮): Move up, Move down, Move to category (Layout Guard L3). */
 .cs .rowmenu, .feeds .rowmenu { position:relative; } .cs .rowmenu summary, .feeds .rowmenu summary { list-style:none; cursor:pointer; padding:0 var(--space-8); color:var(--muted); font-weight:700; } .cs .rowmenu summary::-webkit-details-marker, .feeds .rowmenu summary::-webkit-details-marker { display:none; }
 .cs .rowmenu > div, .feeds .rowmenu > div { animation:enter var(--dur) var(--ease); position:absolute; right:0; top:100%; z-index:5; min-width:180px; background:var(--b2); border:1px solid var(--line); border-radius:var(--radius-field); padding:var(--space-8); box-shadow:0 4px 16px #0008; }
-.cs .rowmenu > div button, .feeds .rowmenu > div button { display:block; width:100%; text-align:left; padding:var(--space-8) var(--space-12); border-radius:var(--radius-row); background:none; border:0; color:var(--fg); text-transform:none; font-weight:400; }
+.cs .rowmenu > div button:not(.ib), .feeds .rowmenu > div button:not(.ib) { display:block; width:100%; text-align:left; padding:var(--space-8) var(--space-12); border-radius:var(--radius-row); background:none; border:0; color:var(--fg); text-transform:none; font-weight:400; }
 .cs .rowmenu > div button:not(:disabled):hover, .feeds .rowmenu > div button:not(:disabled):hover { background:color-mix(in srgb, var(--b3) 50%, transparent); }
 .cs .rowmenu.up > div { top:auto; bottom:100%; } .cs .rowmenu .mv { display:flex; flex-direction:column; gap:var(--space-4); padding:var(--space-8) var(--space-12); font-size:var(--fs-caption); color:var(--muted); } .cs .rowmenu .mv select { width:100%; }
 /* Feeds page: one row per feed (switch, source icon, name and details, menu); add button is the green pill. */
@@ -893,7 +891,7 @@ nav a:active, .tabs a:active, a.btn:active, a.ghost:active, label.ghost:active {
 /* "How it works" box on hard pages: folded by default, three numbered steps. */
 details.how { margin:0 0 var(--space-24); } details.how summary { cursor:pointer; font-weight:600; } details.how ol { margin:var(--space-8) 0 0; padding-left:var(--space-20); } details.how li { margin:var(--space-4) 0; }
 nav .nav-label { margin:var(--space-16) var(--space-16) var(--space-4); font-size:var(--fs-caption); text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
-nav a .chip { float:right; } nav a .sw { float:right; margin:0; }
+nav a .sw { margin:0; }
 .mod-state { display:flex; align-items:flex-start; gap:var(--space-8); margin:0 0 var(--space-16); } .ms-text { display:grid; line-height:var(--space-24); } .ms-text > span { grid-area:1/1; } .ms-text > .hid { visibility:hidden; }
 .home { display:flex; flex-direction:column; gap:var(--space-24); } .home .card { margin:0; display:flex; flex-direction:column; gap:var(--space-8); align-items:flex-start; } .home .card > * { margin:0; } .home .row { align-self:stretch; justify-content:space-between; } .home .card .btn, .home .card a { margin-top:auto; } .home .home-score { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:var(--space-16); } .home .home-score-text { display:flex; flex-direction:column; align-items:flex-start; align-self:stretch; gap:var(--space-8); min-width:0; } .home .home-score-text > * { margin:0; }
 .cmds details.card { padding:0; } .cmds summary { list-style:none; padding:var(--space-12) var(--space-16); } .cmds summary::-webkit-details-marker { display:none; } .cmds summary::after { content:""; width:var(--space-8); height:var(--space-8); border:solid var(--muted); border-width:0 2px 2px 0; transform:rotate(-45deg); transition:transform var(--dur) var(--ease); } .cmds details[open] summary::after { transform:rotate(45deg); } .cmds summary code { font-weight:700; } .cmds .cmd-body { padding:0 var(--space-16) var(--space-12); border-top:1px solid var(--line); }
@@ -942,7 +940,7 @@ button.card.hub { display:flex; align-items:center; gap:var(--space-16); width:1
 button.card.hub .ico { width:40px; height:40px; flex:none; } button.card.hub .ico .i { width:100%; height:100%; }
 button.card.hub .txt { flex:1; min-width:0; display:flex; flex-direction:column; gap:var(--space-4); overflow-wrap:anywhere; }
 button.card.hub .chev .i { width:24px; height:24px; transition:transform var(--dur) var(--ease); } button.card.hub.on .chev .i { transform:rotate(90deg); }
-button.card.hub.sub { padding:var(--space-12) var(--space-16); margin:0 0 var(--space-8); }
+button.card.hub.sub:not(.ib) { padding:var(--space-12) var(--space-16); margin:0 0 var(--space-8); }
 .hubsubs .mlist { margin:0 0 var(--space-12) var(--space-16); }
 /* Backup row: the text wraps, the three buttons stay on one line at the right. */
 .bktext { flex:1 1 12em; min-width:0; overflow-wrap:anywhere; } .bkbtns { display:flex; gap:var(--space-8); flex:none; margin-left:auto; }
@@ -1081,7 +1079,7 @@ body.dropped [data-i]:not([style*="translate"]), body.dropped [data-i]:not([styl
 /* The CONGRATS letters never break apart in the editor: no wrap between them. */
 .ed .vemo[data-tok^="{e:congrats_"] { display:inline; white-space:nowrap; } .ed .vemo[data-tok^="{e:congrats_"]:not([data-tok="{e:congrats_8}"])::after { content:"\2060"; }
 @media (max-width:600px) { .ed .vemo[data-tok^="{e:congrats_"] .i.emo, .ed .vemo[data-tok="{e:confetti}"] .i.emo { width:1em; height:1em; } }
-.ed .vemo { display:inline-block; user-select:none; vertical-align:-.25em; } .ed .vemo .i.emo { display:inline-block; width:1.3em; height:1.3em; }
+.ed .vemo { display:inline-block; user-select:none; vertical-align:middle; } .ed .vemo .i.emo { display:inline-block; width:1.3em; height:1.3em; }
 
 .mcard.marks .ed .mk { width:auto; overflow:visible; opacity:.45; } .mcard.marks .ed .cb .mk { height:auto; } .mcard.marks .ed .cb { display:block; margin-bottom:-1lh; } .mcard.marks .ed .co, .mcard.marks .ed .cc { display:block; } .mcard.marks .ed .cc { margin-top:-1lh; }
 
@@ -1153,3 +1151,35 @@ body.dropped [data-i]:not([style*="translate"]), body.dropped [data-i]:not([styl
 .caseacts { display:flex; flex-wrap:wrap; gap:var(--space-8); } @media (max-width:600px) { .casepage .row > .sp { display:none; } .caseacts { flex:1 0 100%; } }
 
 .advsw { margin-bottom:var(--space-16); }
+/* The one close control (CloseButton in common.rs): the orange close icon at the size of the other icons in its line. It centres its icon by itself (flex, both axes) and sits in whatever row or chip holds it, because those centre their items (flex, align-items:center). No padding, no ring: nothing can make it an oval. */
+button.close { display:inline-flex; align-items:center; justify-content:center; flex:none; padding:0; min-width:0; background:none; border:0; border-radius:50%; line-height:1; color:inherit; }
+button.close .i { display:inline-flex; width:1.15em; height:1.15em; } button.close:not(:disabled):hover { box-shadow:var(--ol-hover); }
+/* A chip, role chip or tab chip with a close control: one centred row; the chip's own padding is the same on every side. */
+.chip:has(> button.close), .mini:has(> button.close), .tchip:has(> button.close) { display:inline-flex; align-items:center; gap:var(--space-4); }
+/* The close control of an embed sits in the box's top right corner, the same distance from the top and the right; the thumbnail slot lies under it on the same right edge. */
+.embed .x { position:absolute; right:var(--space-16); top:var(--space-16); }
+.embed:has(.x) .thumbslot { top:calc(var(--space-16) + 1.15em + var(--space-8)); }
+@media (max-width:600px) { .embed .x { right:var(--space-16); top:var(--space-16); } .embed:has(.x) { padding-top:calc(var(--space-16) + 1.15em + var(--space-8)); } .embed:has(.x) .thumbslot { top:auto; } }
+button.close, .pop h3 button.close, .live .fctl button.close, .chip > button.close, .mini > button.close, .tchip > button.close, .frow > button.close { padding:0; margin:0; min-width:0; display:inline-flex; }
+/* The one size of a round icon button: the line's icon plus one spacing token, the same on every page. */
+:root { --icon-btn: calc(1.15em + var(--space-24)); }
+/* A dense line (the control row of a field) has its own smaller round size, the same for every icon button in that line. */
+.live .fctl { --icon-btn: calc(1.15em + var(--space-8)); }
+/* Icon-only buttons (the one rule, README "Round buttons"): a button whose only content is an icon is square by rule and a perfect circle, its icon centred on both axes; its size comes from the icon plus one padding token, so every icon button in every row is the same shape. Hover is the grey outline layer, never a lift. */
+:where(button.ib) { display:inline-flex; align-items:center; justify-content:center; flex:none; line-height:1; }
+button.ghost.ib { box-sizing:border-box; width:var(--icon-btn); height:var(--icon-btn); padding:0; min-width:0; border-radius:50%; line-height:1; }
+button.ib:not(:disabled):hover { box-shadow:var(--ol-hover); }
+/* Icon and text in one control: a centred row (flex, both axes, one gap token). The icon's place comes from the row, never from a baseline offset (vertical-align) set by hand per page. */
+:where(button:has(> .i):not(.add):not(.close):not(.ib), .tabs button:has(> .i), .dbtn:has(> .emo), a.btn:has(> .i), a.ghost:has(> .i), label.ghost:has(> .i)) { display:inline-flex; align-items:center; justify-content:center; gap:var(--space-8); }
+nav a:not(.srv):has(> .i), nav summary:has(> .i) { display:flex; align-items:center; gap:var(--space-12); line-height:1.54; }
+nav a:not(.srv) .i, nav summary .i { margin-right:0; flex:none; }
+.tabs button .i { margin-right:0; flex:none; }
+nav a:has(> .i) > :is(.sw, .chip) { float:none; margin-left:auto; flex:none; }
+.live .addf.inl.close:not(.add) { display:inline-flex; align-items:center; justify-content:center; aspect-ratio:1; padding:var(--space-8); border-radius:50%; }
+/* The control row of a field wraps when the box is narrow (a phone), so nothing is pushed out of the box. */
+.live .fctl { flex-wrap:wrap; row-gap:var(--space-4); }
+.live .fctl > button.close { margin-left:auto; }
+/* On a phone the control row is too narrow for every part on one line: the buttons and the cross share the first line, the "Inline" switch takes the second (a layout rule, no hand sizes). */
+@media (max-width:600px) { .live .fctl:has(> label):has(> button.close) > label { order:2; flex:1 1 100%; } .live .fctl > button.close { order:1; } }
+/* The editor toolbar is a dense line of text buttons: its icon-only buttons are the round size of that line, so the row keeps its height. */
+.tools { --icon-btn: calc(1.15em + var(--space-12)); }

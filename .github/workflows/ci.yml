@@ -99,6 +99,8 @@ jobs:
         run: node ../../../tools/design-tokens.mjs --check
       - name: Sizes come from the tokens
         run: node ../../../tools/ui-sizes.mjs
+      - name: Content is centred by layout
+        run: node ../../../tools/ui-centring.mjs
       - name: Clippy
         run: cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
       - name: Test

@@ -124,9 +124,9 @@ pub fn pager(
 ) -> impl IntoView {
     let shown = move || page.get() > 0 || count() == 50;
     view! { <Show when=shown><div class="row pager">
-        <button class="ghost" aria-label="previous page" disabled=move || page.get() == 0 on:click=move |_| { page.update(|p| *p -= 1); load() }>{crate::icons::icon("page_prev")}</button>
+        <button class="ghost ib" aria-label="previous page" disabled=move || page.get() == 0 on:click=move |_| { page.update(|p| *p -= 1); load() }>{crate::icons::icon("page_prev")}</button>
         <span>{move || format!("Page {}", page.get() + 1)}</span>
-        <button class="ghost" aria-label="next page" disabled=move || count() < 50 on:click=move |_| { page.update(|p| *p += 1); load() }>{crate::icons::icon("page_next")}</button>
+        <button class="ghost ib" aria-label="next page" disabled=move || count() < 50 on:click=move |_| { page.update(|p| *p += 1); load() }>{crate::icons::icon("page_next")}</button>
     </div></Show> }
 }
 
