@@ -117,8 +117,12 @@ pub fn change(section_name: &str, before: &Value, after: &Value) -> Bar {
         return section(section_name);
     }
     // Auto Setup sets the quarantine role and the main roles at Trusted Admin level (owner rule: "if
-    // Auto Setup may do it, a Trusted Admin may"), so every writer of the two asks the same.
-    if section_name == "antinuke" && only_changed(before, after, "quarantine_role") {
+    // Auto Setup may do it, a Trusted Admin may"), so every writer of the two asks the same. The
+    // quarantine channel is a new feature: Trusted Admin, with 2FA as it opens a channel to
+    // quarantined members.
+    if section_name == "antinuke"
+        && only_keys_changed(before, after, &["quarantine_role", "quarantine_channel"])
+    {
         return Bar::ADMIN_2FA;
     }
     // The block list and the snippets are staff tools: the bot's ticket commands change them with
@@ -207,11 +211,6 @@ fn turns_on(before: &Value, after: &Value, key: &str) -> bool {
     }
 }
 
-/// Whether `key` is the only key whose value differs.
-fn only_changed(before: &Value, after: &Value, key: &str) -> bool {
-    only_keys_changed(before, after, &[key])
-}
-
 /// Whether the values that differ are all under `keys`.
 fn only_keys_changed(before: &Value, after: &Value, keys: &[&str]) -> bool {
     let strip = |v: &Value| {
@@ -251,6 +250,11 @@ pub fn turned_off(before: &Value, after: &Value) -> Vec<&'static str> {
     {
         // Not set is on: the default of `BackupsCfg::auto` is true.
         out.push("Automatic backups");
+    }
+    // Not set is on: the default of `MiscCfg::enforce_quarantine_perms` is true.
+    let enforced = |v: &Value| was(v, &["misc", "enforce_quarantine_perms"]) != Value::Bool(false);
+    if enforced(before) && !enforced(after) {
+        out.push("Quarantine permissions in channels");
     }
     out
 }
@@ -363,6 +367,8 @@ mod tests {
         );
         // An empty write over a section nobody saved changes nothing: the section's own bar.
         assert_eq!(change("antinuke", &Value::Null, &json!({})), Bar::OWNER_2FA);
+        let q = json!({"enabled": true, "quarantine_role": "1", "quarantine_channel": "3"});
+        assert_eq!(change("antinuke", &a, &q), Bar::ADMIN_2FA);
         let c = json!({"enabled": false, "quarantine_role": "2"});
         assert_eq!(change("antinuke", &a, &c), Bar::OWNER_2FA);
         // The main roles are a lockdown setting: a protection change.
@@ -391,6 +397,19 @@ mod tests {
         let auto = json!({"antinuke": {"enabled": true}, "panic": {"executors": 3}, "backups": {"enabled": true, "auto": false}});
         assert_eq!(turned_off(&on, &auto), vec!["Automatic backups"]);
         assert!(turned_off(&off, &on).is_empty());
+        let q = |v: Value| json!({"misc": v});
+        assert_eq!(
+            turned_off(
+                &q(json!({})),
+                &q(json!({"enforce_quarantine_perms": false}))
+            ),
+            vec!["Quarantine permissions in channels"]
+        );
+        assert!(turned_off(
+            &q(json!({"enforce_quarantine_perms": false})),
+            &q(json!({}))
+        )
+        .is_empty());
     }
 
     /// Community off stops sticky roles: while they are on, the switch asks their bar too.

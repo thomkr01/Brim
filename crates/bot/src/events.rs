@@ -1213,7 +1213,7 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
         }
         Event::ChannelCreate(c) => {
             c.guild_id.into_iter().for_each(|g| app.invalidate_guild(g));
-            if let Err(e) = crate::setup::enforce_quarantine(app, c).await {
+            if let Err(e) = crate::setup::enforce_quarantine(app, c, true).await {
                 tracing::warn!(?e, channel = %c.id, "quarantine overwrite failed");
             }
         }
@@ -1224,7 +1224,7 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             c.guild_id
                 .into_iter()
                 .for_each(|g| app.invalidate_object(g, c.id.get()));
-            if let Err(e) = crate::setup::enforce_quarantine(app, c).await {
+            if let Err(e) = crate::setup::enforce_quarantine(app, c, false).await {
                 tracing::warn!(?e, channel = %c.id, "quarantine overwrite failed");
             }
             // A slowmode staff change in Discord's own UI while an auto slowmode starts wins.

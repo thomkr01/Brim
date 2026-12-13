@@ -1405,7 +1405,11 @@ pub(crate) async fn module_channels(
         changed(config, "voice") && on && v["creators"].as_array().is_none_or(Vec::is_empty);
     let off = stored["voice"]["enabled"] == true && !on;
     let cleanup = off && stored["voice"]["made"] == true;
-    if !(tickets || voice || cleanup) {
+    // A new quarantine channel gets its shape at once, and the one before it the full deny.
+    let qc = |c: &Value| own(&c["antinuke"]["quarantine_channel"]);
+    let quarantine =
+        qc(config) != qc(stored) && own(&config["antinuke"]["quarantine_role"]).is_some();
+    if !(tickets || voice || cleanup || quarantine) {
         return Ok(Held(None));
     }
     let held = hold(st, guild, expected, voice || cleanup, tickets).await?;
@@ -1419,10 +1423,70 @@ pub(crate) async fn module_channels(
         if tickets {
             ticket_channels(st, guild, config).await?;
         }
+        if quarantine {
+            quarantine_moved(st, guild, stored, config).await?;
+        }
         Ok(())
     }
     .await;
     held.or_done(made).await
+}
+
+/// The quarantine channel changed: the new one must be a text channel of this server and not the
+/// verification channel. It gets its shape and at least [`QCHAN_SLOWMODE`] seconds of slowmode,
+/// and the channel before it gets the full deny (a deleted one is skipped).
+///
+/// [`QCHAN_SLOWMODE`]: brim_core::sections::QCHAN_SLOWMODE
+async fn quarantine_moved(
+    st: &AppState,
+    guild: i64,
+    stored: &Value,
+    config: &Value,
+) -> Result<(), ApiError> {
+    let qc = |c: &Value| own(&c["antinuke"]["quarantine_channel"]);
+    let Some(role) = own(&config["antinuke"]["quarantine_role"]) else {
+        return Ok(());
+    };
+    if let Some(new) = qc(config) {
+        if own(&config["verification"]["channel"]).as_deref() == Some(new.as_str()) {
+            return Err(ApiError::BadRequest(
+                "The verification channel cannot be the quarantine channel too. Pick another channel.".into(),
+            ));
+        }
+        let c = st
+            .discord
+            .call(Method::GET, &format!("/channels/{new}"), None)
+            .await
+            .map_err(|_| {
+                ApiError::BadRequest(
+                    "Brim could not read the quarantine channel from Discord. Pick it again."
+                        .into(),
+                )
+            })?;
+        if c["guild_id"].as_str() != Some(guild.to_string().as_str()) || c["type"] != 0 {
+            return Err(ApiError::BadRequest(
+                "The quarantine channel must be a text channel of this server.".into(),
+            ));
+        }
+        quarantine_put(st, &role, &new, config).await?;
+        let slow = brim_core::sections::QCHAN_SLOWMODE;
+        if c["rate_limit_per_user"].as_u64().unwrap_or(0) < u64::from(slow) {
+            let body = json!({"rate_limit_per_user": slow});
+            st.discord
+                .call(Method::PATCH, &format!("/channels/{new}"), Some(body))
+                .await?;
+        }
+    }
+    if let Some(old) = qc(stored).filter(|o| Some(o) != qc(config).as_ref()) {
+        if let Err(e) = quarantine_put(st, &role, &old, config).await {
+            tracing::warn!(
+                ?e,
+                channel = old,
+                "denying the old quarantine channel failed"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The checks and locks before Brim makes or removes a part's channels: refused while Brim protects
@@ -1869,16 +1933,34 @@ async fn log_setup(
     Ok(Json(json!({"version": version, "created": created})))
 }
 
-/// The quarantine role's overwrite in the verification channel (`verification_shape`).
-fn verification_overwrite(role: &str) -> Value {
-    use brim_core::sections::{VERIFY_ALLOW, VERIFY_DENY};
-    json!({"id": role, "type": 0, "allow": VERIFY_ALLOW.to_string(), "deny": VERIFY_DENY.to_string()})
+/// The channels the quarantine role is let into, from the saved config (`QuarantineSpots`).
+pub(crate) fn quarantine_spots(config: &Value) -> brim_core::sections::QuarantineSpots {
+    let id = |v: &Value| own(v).and_then(|x| x.parse().ok());
+    brim_core::sections::QuarantineSpots {
+        verification: id(&config["verification"]["channel"]),
+        open: id(&config["antinuke"]["quarantine_channel"]),
+    }
 }
 
-/// Sets the quarantine overwrite on every channel (the verification channel gets the shape the
-/// join quarantine can read) and returns how many it could not set (the bot lacks Manage Roles
-/// there); `None` when the channels could not be listed. Runs after the commit, so a failure here
-/// loses no setup.
+/// Puts the quarantine role's overwrite from [`quarantine_spots`] on `channel`.
+pub(crate) async fn quarantine_put(
+    st: &AppState,
+    role: &str,
+    channel: &str,
+    config: &Value,
+) -> anyhow::Result<()> {
+    let id = channel.parse().unwrap_or_default();
+    let (allow, deny) = quarantine_spots(config).shape(id, false);
+    let body = json!({"type": 0, "allow": allow.to_string(), "deny": deny.to_string()});
+    let path = format!("/channels/{channel}/permissions/{role}");
+    st.discord.call(Method::PUT, &path, Some(body)).await?;
+    Ok(())
+}
+
+/// Sets the quarantine overwrite on every channel by [`quarantine_spots`] (the verification
+/// channel gets the shape the join quarantine can read, the quarantine channel its plain text
+/// shape) and returns how many it could not set (the bot lacks Manage Roles there); `None` when the
+/// channels could not be listed. Runs after the commit, so a failure here loses no setup.
 pub(crate) async fn quarantine_channels(
     st: &AppState,
     guild: i64,
@@ -1890,21 +1972,9 @@ pub(crate) async fn quarantine_channels(
         .call(Method::GET, &format!("/guilds/{guild}/channels"), None)
         .await
         .ok()?;
-    let body = json!({"type": 0, "deny": brim_core::sections::QUARANTINE_DENY.to_string()});
     let mut failed = 0;
-    let verification = own(&config["verification"]["channel"]);
     for id in channels.as_array()?.iter().filter_map(|c| c["id"].as_str()) {
-        let path = format!("/channels/{id}/permissions/{role}");
-        let body = match verification.as_deref() == Some(id) {
-            true => verification_overwrite(role),
-            false => body.clone(),
-        };
-        if st
-            .discord
-            .call(Method::PUT, &path, Some(body))
-            .await
-            .is_err()
-        {
+        if quarantine_put(st, role, id, config).await.is_err() {
             failed += 1;
         }
     }
@@ -2519,6 +2589,59 @@ mod tests {
                 {"id": "80", "position": 6}
             ])
         );
+    }
+
+    /// A new quarantine channel gets its shape and the slowmode, the one before it the full deny;
+    /// the verification channel and a channel of another server are refused.
+    #[tokio::test]
+    async fn a_new_quarantine_channel_gets_its_shape_and_the_old_one_the_deny() {
+        let seen: crate::Shared<String, Value> = Default::default();
+        let (s2, s3) = (seen.clone(), seen.clone());
+        let app = axum::Router::new()
+            .route(
+                "/channels/{id}",
+                axum::routing::get(|Path(id): Path<String>| async move {
+                    let guild = if id == "99" { "2" } else { "1" };
+                    Json(json!({"id": id, "type": 0, "guild_id": guild, "rate_limit_per_user": 10}))
+                })
+                .patch(
+                    move |Path(id): Path<String>, Json(b): Json<Value>| async move {
+                        s2.lock().unwrap().insert(format!("patch {id}"), b);
+                        Json(json!({}))
+                    },
+                ),
+            )
+            .route(
+                "/channels/{id}/permissions/{role}",
+                axum::routing::put(
+                    move |Path((id, _)): Path<(String, String)>, Json(b): Json<Value>| async move {
+                        s3.lock().unwrap().insert(format!("put {id}"), b);
+                        axum::http::StatusCode::NO_CONTENT
+                    },
+                ),
+            );
+        let st = mock_state(app).await;
+        let cfg = |c: &str| {
+            json!({"antinuke": {"quarantine_role": "5", "quarantine_channel": c},
+                   "verification": {"channel": "70"}})
+        };
+        quarantine_moved(&st, 1, &cfg("11"), &cfg("12"))
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap().clone();
+        let (allow, deny) = quarantine_spots(&cfg("12")).shape(12, false);
+        assert_eq!(seen["put 12"]["allow"], json!(allow.to_string()));
+        assert_eq!(seen["put 12"]["deny"], json!(deny.to_string()));
+        let full = brim_core::sections::QUARANTINE_DENY.to_string();
+        assert_eq!(
+            seen["put 11"],
+            json!({"type": 0, "allow": "0", "deny": full})
+        );
+        assert_eq!(seen["patch 12"], json!({"rate_limit_per_user": 120}));
+        for bad in ["70", "99"] {
+            let r = quarantine_moved(&st, 1, &cfg("11"), &cfg(bad)).await;
+            assert!(matches!(r, Err(ApiError::BadRequest(_))), "{bad}");
+        }
     }
 
     #[tokio::test]

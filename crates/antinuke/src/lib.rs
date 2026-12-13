@@ -435,6 +435,64 @@ pub fn verification_shape(allow: u64, deny: u64) -> bool {
     allow == VERIFY_ALLOW && deny & VERIFY_DENY == VERIFY_DENY
 }
 
+/// The quarantine channel: quarantined members read and send plain text there. View Channel,
+/// Read Message History and Send Messages allowed.
+pub const QCHAN_ALLOW: u64 = VERIFY_ALLOW | (1 << 11);
+/// The rest of [`VERIFY_DENY`], and the parts of a message that carry more than text: Send TTS,
+/// Embed Links, Attach Files, Mention @everyone, @here and All Roles, External Emojis, External
+/// Stickers, Voice Messages and Polls.
+pub const QCHAN_DENY: u64 = (VERIFY_DENY
+    | (1 << 12)
+    | (1 << 14)
+    | (1 << 15)
+    | (1 << 17)
+    | (1 << 18)
+    | (1 << 37)
+    | (1 << 46)
+    | (1 << 49))
+    & !QCHAN_ALLOW;
+/// The quarantine channel's slowmode in seconds. A lower one is put back.
+pub const QCHAN_SLOWMODE: u16 = 120;
+
+/// The one rule of the quarantine role's overwrite in a channel, for every writer and every check:
+/// the verification channel lets it read, the quarantine channel lets it read and send plain text,
+/// and every other channel denies it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QuarantineSpots {
+    pub verification: Option<u64>,
+    /// The quarantine channel (`antinuke.quarantine_channel`).
+    pub open: Option<u64>,
+}
+
+impl QuarantineSpots {
+    /// The (allow, deny) Brim writes for the quarantine role in `channel`. While `locked` (a lock,
+    /// panic mode or a raid), the quarantine channel is read only.
+    pub fn shape(&self, channel: u64, locked: bool) -> (u64, u64) {
+        if self.verification == Some(channel) {
+            (VERIFY_ALLOW, VERIFY_DENY)
+        } else if self.open == Some(channel) && locked {
+            (QCHAN_ALLOW & !(1 << 11), QCHAN_DENY | (1 << 11))
+        } else if self.open == Some(channel) {
+            (QCHAN_ALLOW, QCHAN_DENY)
+        } else {
+            (0, QUARANTINE_DENY)
+        }
+    }
+
+    /// The quarantine role's overwrite `allow`, `deny` in `channel` is right. In the quarantine
+    /// channel a lock's Send deny is right too.
+    pub fn fits(&self, channel: u64, allow: u64, deny: u64) -> bool {
+        if self.verification == Some(channel) {
+            verification_shape(allow, deny)
+        } else if self.open == Some(channel) {
+            (allow == QCHAN_ALLOW || allow == QCHAN_ALLOW & !(1 << 11))
+                && deny & QCHAN_DENY == QCHAN_DENY
+        } else {
+            deny & QUARANTINE_DENY == QUARANTINE_DENY && allow & QUARANTINE_DENY == 0
+        }
+    }
+}
+
 pub fn gained_dangerous(old: u64, new: u64) -> bool {
     has_dangerous(new & !old)
 }
@@ -710,6 +768,42 @@ mod tests {
         );
         const { assert!(VERIFY_DENY & (1 << 31) != 0 && VERIFY_DENY & (1 << 50) != 0) };
         assert!(!verification_shape(0, QUARANTINE_DENY), "the normal deny");
+    }
+
+    #[test]
+    fn the_quarantine_channel_sends_plain_text_only() {
+        let s = QuarantineSpots {
+            verification: Some(1),
+            open: Some(2),
+        };
+        assert_eq!(s.shape(1, false), (VERIFY_ALLOW, VERIFY_DENY));
+        assert_eq!(s.shape(3, false), (0, QUARANTINE_DENY));
+        let (allow, deny) = s.shape(2, false);
+        assert_eq!(allow, (1 << 10) | (1 << 11) | (1 << 16));
+        assert_eq!(allow & deny, 0);
+        // No files, links, pings, reactions, threads, invites, commands or voice.
+        for bit in [0, 6, 12, 14, 15, 17, 18, 20, 31, 35, 36, 37, 38, 46, 49, 50] {
+            assert!(deny & (1 << bit) != 0, "bit {bit}");
+        }
+        assert!(!has_dangerous(allow));
+        for (c, locked) in [(1, false), (2, false), (2, true), (3, false)] {
+            let (a, d) = s.shape(c, locked);
+            assert!(s.fits(c, a, d), "{c} {locked}");
+        }
+        let (a, d) = s.shape(2, true);
+        assert_eq!(a & (1 << 11), 0, "a lock takes Send");
+        assert!(d & (1 << 11) != 0);
+        // A lock's deny on top of the open shape still fits.
+        assert!(s.fits(2, allow & !(1 << 11), deny | (1 << 11) | (1 << 17)));
+        assert!(!s.fits(2, allow | (1 << 15), deny), "files ride along");
+        assert!(!s.fits(2, allow, deny & !(1 << 14)), "links");
+        assert!(!s.fits(3, allow, deny), "an open shape elsewhere");
+        assert!(
+            !s.fits(2, 0, QUARANTINE_DENY),
+            "the full deny in the channel"
+        );
+        let none = QuarantineSpots::default();
+        assert_eq!(none.shape(2, false), (0, QUARANTINE_DENY));
     }
 
     fn engine(pm: u32, ph: u32) -> AntiNuke {

@@ -300,6 +300,35 @@ async fn plan_now(
             .map(|o| (c, o.id.get(), o.allow.bits(), o.deny.bits()))
             .collect();
     }
+    // The quarantine channel lets the quarantine role send, which taking Send from the main roles
+    // does not reach: a lock of the channels makes it read only there too, and the unlock puts the
+    // overwrite back. A failed read must not stop the lock.
+    let quarantine = cfg
+        .antinuke
+        .quarantine_channel
+        .zip(cfg.antinuke.quarantine_role)
+        .map(|(c, r)| (c.get(), r.get()))
+        .filter(|&(c, _)| kind.covers().0 || *kind == LockKind::Channel(c))
+        .filter(|p| !held.contains(p) && !plan.snapshot.channel_denies.contains(p));
+    if let Some((c, r)) = quarantine {
+        match app.http.channel(Id::new(c)).await {
+            Ok(ch) => {
+                let ch = ch.model().await?;
+                let own = ch.permission_overwrites.unwrap_or_default();
+                if let Some(o) = own.iter().find(|o| o.id.get() == r) {
+                    plan.snapshot
+                        .prior
+                        .push((c, r, o.allow.bits(), o.deny.bits()));
+                }
+                plan.snapshot.channel_denies.push((c, r));
+                plan.ops.push(Op::DenyChannelSend {
+                    channel: c,
+                    role: r,
+                });
+            }
+            Err(e) => tracing::warn!(?e, "reading the quarantine channel for a lock failed"),
+        }
+    }
     if *kind == LockKind::Blind {
         // A main role's own View allow on a channel keeps it in sight: those are hidden one by
         // one. A failed read must not stop the lock: it then takes View from the roles only.

@@ -25,6 +25,9 @@ pub struct AntinukeCfg {
     pub limits: HashMap<NukeAction, LimitCfg>,
     /// Quarantined members are moved to this role (none: all roles removed).
     pub quarantine_role: Option<Id<RoleMarker>>,
+    /// The one channel quarantined members may read and send plain text in (none: no channel).
+    /// The shape is `QuarantineSpots`.
+    pub quarantine_channel: Option<Id<ChannelMarker>>,
     /// Watch member prunes.
     pub prune: bool,
     /// Punish anyone who touches a quarantined member (roles, nickname, timeout, kick, ban).
@@ -49,6 +52,7 @@ impl Default for AntinukeCfg {
             enabled: false,
             limits: HashMap::new(),
             quarantine_role: None,
+            quarantine_channel: None,
             prune: false,
             quarantine_hold: true,
             vanity_guard: false,
@@ -1280,7 +1284,9 @@ impl Default for PanicCfg {
     }
 }
 
-pub use brim_antinuke::{verification_shape, QUARANTINE_DENY, VERIFY_ALLOW, VERIFY_DENY};
+pub use brim_antinuke::{
+    verification_shape, QuarantineSpots, QCHAN_SLOWMODE, QUARANTINE_DENY, VERIFY_ALLOW, VERIFY_DENY,
+};
 
 /// Server backups: off until a guild turns on `enabled`; then the 3-hour auto backup runs. The rest are the
 /// restore filters (`anr`), used by anti-nuke reverts and panic mode, never by `/backup load`.
@@ -1704,8 +1710,9 @@ pub async fn restore_keep(
 }
 
 /// The config fields `restore_keep` keeps: an id, a list of ids, or a map's values.
-const KEEP_FIELDS: [&str; 16] = [
+const KEEP_FIELDS: [&str; 17] = [
     "/antinuke/quarantine_role",
+    "/antinuke/quarantine_channel",
     "/appeals/channel",
     "/catch/channel",
     "/catch/category",

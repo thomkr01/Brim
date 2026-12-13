@@ -946,6 +946,63 @@ async fn panic_stops_writing_and_puts_it_back() {
     t.cleanup().await;
 }
 
+/// A lock of the channels makes the quarantine channel read only for the quarantine role, which
+/// the main roles' lock does not reach, and the unlock puts its overwrite back.
+#[tokio::test]
+async fn a_lock_makes_the_quarantine_channel_read_only() {
+    let Some(t) = T::new(401).await else { return };
+    const SEND: u64 = 1 << 11;
+    const QROLE: u64 = 9;
+    const QCHAN: u64 = 730;
+    let (g, gid) = (t.g(0).get(), t.g(0));
+    let an = json!({"quarantine_role": QROLE.to_string(), "quarantine_channel": QCHAN.to_string()});
+    t.server_config(0, t.owner(), json!({ "antinuke": an }))
+        .await;
+    let (allow, deny) = brim_core::sections::QuarantineSpots {
+        verification: None,
+        open: Some(QCHAN),
+    }
+    .shape(QCHAN, false);
+    t.set(|m| {
+        m.members.insert((g, crate::test_support::ME), vec![7]);
+        m.roles.insert(
+            g,
+            vec![(g, false, SEND | (1 << 10), 0), (QROLE, false, 0, 1), (7, false, 0, 5)],
+        );
+        m.overwrites.insert(
+            QCHAN,
+            vec![json!({"id": QROLE.to_string(), "type": 0, "allow": allow.to_string(), "deny": deny.to_string()})],
+        );
+        m.channel_guild.insert(QCHAN, g);
+    });
+    let puts = || {
+        let m = t.mock.lock().unwrap();
+        m.log
+            .iter()
+            .filter(|l| l.starts_with(&format!("PUT /channels/{QCHAN}/permissions/{QROLE} ")))
+            .map(|l| serde_json::from_str::<Value>(l.splitn(3, ' ').nth(2).unwrap()).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let bits = |v: &Value, k: &str| v[k].as_str().unwrap().parse::<u64>().unwrap();
+    crate::lockdown::lock(&t.app, gid, LockKind::Server)
+        .await
+        .unwrap();
+    let locked = puts();
+    assert_eq!(locked.len(), 1, "{locked:?}");
+    assert_eq!(bits(&locked[0], "allow") & SEND, 0);
+    assert_ne!(bits(&locked[0], "deny") & SEND, 0);
+    crate::lockdown::unlock(&t.app, gid, Some(&LockKind::Server))
+        .await
+        .unwrap();
+    let back = puts();
+    assert_eq!(back.len(), 2, "{back:?}");
+    assert_eq!(
+        (bits(&back[1], "allow"), bits(&back[1], "deny")),
+        (allow, deny)
+    );
+    t.cleanup().await;
+}
+
 /// Owner decision 13-11: a lock from before panic that is lifted during panic (its timer ran) is taken
 /// again by panic, which then owns it; a role a restore made again under a lock is locked too;
 /// an end that ran or is running while panic started is seen by the start.

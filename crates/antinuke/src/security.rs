@@ -44,10 +44,25 @@ pub struct Setup {
     /// Members in verification's join quarantine must read it: its quarantine overwrite has
     /// [`crate::verification_shape`] instead of the full deny.
     pub verification_channel: Option<u64>,
+    /// The channel quarantined members may use (`antinuke.quarantine_channel`).
+    pub quarantine_channel: Option<u64>,
+    /// `misc.enforce_quarantine_perms`: off, nobody puts the quarantine overwrite back on a channel
+    /// and the check skips it.
+    pub enforce_quarantine: bool,
     /// The roles verification gives; empty means verification is off.
     pub verification_roles: Vec<u64>,
     /// The staff permits' roles (Moderators and up): they may hold Mention @everyone.
     pub staff_roles: Vec<u64>,
+}
+
+impl Setup {
+    /// The channels the quarantine role is let into ([`crate::QuarantineSpots`]).
+    pub fn spots(&self) -> crate::QuarantineSpots {
+        crate::QuarantineSpots {
+            verification: self.verification_channel,
+            open: self.quarantine_channel,
+        }
+    }
 }
 
 /// Ordered from fine to worst.
@@ -869,25 +884,24 @@ pub fn checks(
             }),
         );
     }
-    // Auto Setup and Channel Setup deny the quarantine role View Channel everywhere; a synced
-    // channel is covered by its category.
-    if let Some(q) = quarantine {
+    // Auto Setup and Channel Setup deny the quarantine role View Channel everywhere but the
+    // channels of `spots`; a synced channel is covered by its category, which never is one of them.
+    // Off, the server sets the quarantine role's overwrites by hand: the recommended setup row
+    // names the switch instead.
+    if let Some(q) = quarantine.filter(|_| setup.enforce_quarantine) {
+        let spots = setup.spots();
         let open: Vec<&str> = channels
             .iter()
             .filter(|c| {
-                c.parent
-                    .and_then(|p| channels.iter().find(|x| x.id == p))
-                    .is_none_or(|cat| !synced(c, cat))
+                spots.open == Some(c.id)
+                    || c.parent
+                        .and_then(|p| channels.iter().find(|x| x.id == p))
+                        .is_none_or(|cat| !synced(c, cat))
             })
             .filter(|c| {
-                !c.overwrites.iter().any(|o| {
-                    o.is_role
-                        && o.target == q.id
-                        && match Some(c.id) == setup.verification_channel {
-                            true => crate::verification_shape(o.allow, o.deny),
-                            false => o.deny & VIEW != 0,
-                        }
-                })
+                !c.overwrites
+                    .iter()
+                    .any(|o| o.is_role && o.target == q.id && spots.fits(c.id, o.allow, o.deny))
             })
             .map(|c| c.name.as_str())
             .collect();
@@ -897,7 +911,7 @@ pub fn checks(
                 Severity::Bad,
                 "Quarantined members can see channels",
                 format!(
-                    "{} is not denied View Channel in {} channel(s): {}{}.",
+                    "{} does not have Brim's quarantine permissions in {} channel(s): {}{}.",
                     q.name,
                     open.len(),
                     open[..open.len().min(10)].join(", "),
@@ -1533,6 +1547,8 @@ mod tests {
             log_channels: vec![],
             bot: 7,
             verification_channel: None,
+            quarantine_channel: None,
+            enforce_quarantine: true,
             verification_roles: vec![],
             staff_roles: vec![5],
         }
@@ -2314,13 +2330,19 @@ mod tests {
             target: 5,
             is_role: true,
             allow: 0,
+            deny: crate::QUARANTINE_DENY,
+        };
+        // Only View and Send denied: the role still reacts, joins voice and starts threads.
+        let part = OverwriteImg {
             deny: VIEW | 0x800,
+            ..deny.clone()
         };
         let channels = [
             chan(10, CATEGORY, None, vec![deny.clone()]),
             chan(11, 0, Some(10), vec![deny.clone()]), // synced, covered
             chan(12, 0, Some(10), vec![]),             // own overwrites, open
             chan(13, 0, None, vec![]),                 // open
+            chan(14, 0, None, vec![part]),             // part of the deny
         ];
         let setup = Setup {
             quarantine_role: Some(5),
@@ -2329,11 +2351,62 @@ mod tests {
         let rows = checks(&SAFE, &roles, &channels, 4, &setup);
         let r = sev(&rows, "quarantine_channels").unwrap();
         assert_eq!(r.severity, Severity::Bad);
-        assert!(r.detail.contains("2 channel(s): c12, c13"), "{}", r.detail);
+        assert!(
+            r.detail.contains("3 channel(s): c12, c13, c14"),
+            "{}",
+            r.detail
+        );
         assert_eq!(r.fix.as_ref().unwrap().setting, Some(QUARANTINE_CHANNELS));
+        // Off, the server sets them by hand: no row.
+        let by_hand = Setup {
+            enforce_quarantine: false,
+            ..setup.clone()
+        };
+        assert!(sev(
+            &checks(&SAFE, &roles, &channels, 4, &by_hand),
+            "quarantine_channels"
+        )
+        .is_none());
+        // The quarantine channel needs its own shape, also when synced to its category; a lock's
+        // Send deny there is right.
+        let (allow, qdeny) = crate::QuarantineSpots {
+            verification: None,
+            open: Some(11),
+        }
+        .shape(11, false);
+        let open_shape = OverwriteImg {
+            allow,
+            deny: qdeny,
+            ..deny.clone()
+        };
+        let locked = OverwriteImg {
+            allow: allow & !0x800,
+            deny: qdeny | 0x800,
+            ..deny.clone()
+        };
+        let with_channel = Setup {
+            quarantine_channel: Some(11),
+            ..setup.clone()
+        };
+        let detail = |o: &OverwriteImg| {
+            let all = [
+                chan(10, CATEGORY, None, vec![deny.clone()]),
+                chan(11, 0, Some(10), vec![o.clone()]),
+            ];
+            sev(
+                &checks(&SAFE, &roles, &all, 4, &with_channel),
+                "quarantine_channels",
+            )
+            .map(|r| r.detail.clone())
+        };
+        assert_eq!(detail(&open_shape), None);
+        assert_eq!(detail(&locked), None);
+        assert!(detail(&deny).is_some_and(|d| d.contains("1 channel(s): c11")));
         // The verification channel needs the shape the join quarantine reads, not the full deny.
         let verifying = Setup {
             verification_channel: Some(13),
+            quarantine_channel: None,
+            enforce_quarantine: true,
             verification_roles: vec![],
             ..setup
         };

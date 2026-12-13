@@ -1394,7 +1394,7 @@ pub fn schema() -> Vec<Value> {
                 dv(fg("Members", "enforce_quarantine_perms", "bool"), true),
                 "Always enforce Quarantine role permissions",
             ),
-            "Brim keeps the right Quarantine role permissions in every channel.",
+            "Brim keeps the right Quarantine role permissions in every channel. Turn it off only to set them by hand: Brim then leaves them, except in channels made while it protects the server.",
         ),
         sx(
             "logging",
@@ -1424,6 +1424,16 @@ pub fn schema() -> Vec<Value> {
                     "Quarantine role",
                 ),
                 "Quarantined members are moved to this role.",
+            ),
+        ),
+        sx(
+            "antinuke",
+            hp(
+                ti(
+                    fg("Key roles and channels", "quarantine_channel", "channel"),
+                    "Quarantine channel",
+                ),
+                "Optional. Pick a channel only staff can see. Quarantined members can then read and send plain text there, with a 2 minute slowmode, to talk to staff. No files, links, pings, reactions or threads. It is read only during a lockdown, panic mode or a raid. Leave it empty for no channel.",
             ),
         ),
         sx(

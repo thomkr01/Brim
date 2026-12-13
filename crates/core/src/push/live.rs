@@ -103,6 +103,9 @@ pub async fn live_from(
             log_channels: log_channel_ids(config),
             bot: me.parse().unwrap_or_default(),
             verification_channel: id(&config["verification"]["channel"]),
+            quarantine_channel: id(&config["antinuke"]["quarantine_channel"]),
+            // Not set is on, as `MiscCfg`'s default.
+            enforce_quarantine: config["misc"]["enforce_quarantine_perms"] != false,
             verification_roles: config["verification"]["roles"]
                 .as_array()
                 .into_iter()

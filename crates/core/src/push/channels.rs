@@ -2,7 +2,6 @@
 //! that turn the live server into the draft. Shared by the dashboard (edits, the checks at Push) and
 //! the bot (the push run), so both use one copy of the rules.
 use super::live::Live;
-use crate::sections::QUARANTINE_DENY;
 use brim_antinuke::{
     security::{self, private_overwrites, stripped_overwrite, synced, GuildSafety, Setup},
     ChannelImg, OverwriteImg, RoleImg, CATEGORY,
@@ -830,14 +829,17 @@ pub fn desired(live: &[ChannelImg], draft: &Draft, ctx: &Ctx) -> Vec<Node> {
                 .map(|k| ((*k).clone(), None, &draft.items[*k])),
         )
         .collect();
-    let quarantine = |mut ows: Vec<OverwriteImg>| {
+    let spots = ctx.setup.spots();
+    // A new or clean channel gets the quarantine role's shape (`QuarantineSpots`).
+    let quarantine = |mut ows: Vec<OverwriteImg>, id: u64| {
         if let Some(q) = ctx.setup.quarantine_role {
             if !ows.iter().any(|o| o.is_role && o.target == q) {
+                let (allow, deny) = spots.shape(id, ctx.locked);
                 ows.push(OverwriteImg {
                     target: q,
                     is_role: true,
-                    allow: 0,
-                    deny: QUARANTINE_DENY,
+                    allow,
+                    deny,
                 });
             }
         }
@@ -867,8 +869,10 @@ pub fn desired(live: &[ChannelImg], draft: &Draft, ctx: &Ctx) -> Vec<Node> {
         let follows = c.is_some_and(|c| live_cat.is_some_and(|cat| synced(c, cat)));
         let follows = follows && parent_ows.is_some() && !it.keep;
         let base = match (c, parent_ows) {
-            (None, p) => quarantine(p.unwrap_or_default()),
-            (Some(_), p) if it.clean => quarantine(p.filter(|_| it.reset).unwrap_or_default()),
+            (None, p) => quarantine(p.unwrap_or_default(), id_of[&key]),
+            (Some(_), p) if it.clean => {
+                quarantine(p.filter(|_| it.reset).unwrap_or_default(), id_of[&key])
+            }
             (Some(_), Some(p)) if it.reset || follows => p,
             (Some(c), _) => c.overwrites.clone(),
         };
@@ -911,14 +915,17 @@ pub fn desired(live: &[ChannelImg], draft: &Draft, ctx: &Ctx) -> Vec<Node> {
         if let Some(o) = held.filter(|o| !ows.iter().any(|x| x.is_role && x.target == o.target)) {
             ows.push(o.clone());
         }
-        // The verification channel keeps the shape the join quarantine reads, whatever it takes.
-        if let Some(q) = q.filter(|_| ctx.setup.verification_channel == Some(id_of[&key])) {
+        // The verification channel keeps the shape the join quarantine reads, and the quarantine
+        // channel its own, whatever they take.
+        let id = id_of[&key];
+        if let Some(q) = q.filter(|_| [spots.verification, spots.open].contains(&Some(id))) {
             ows.retain(|o| !(o.is_role && o.target == q));
+            let (allow, deny) = spots.shape(id, ctx.locked);
             ows.push(OverwriteImg {
                 target: q,
                 is_role: true,
-                allow: crate::sections::VERIFY_ALLOW,
-                deny: crate::sections::VERIFY_DENY,
+                allow,
+                deny,
             });
         }
         for o in ows.iter_mut() {
@@ -1458,6 +1465,7 @@ pub fn what(step: &Step) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::sections::QUARANTINE_DENY;
     use serde_json::json;
 
     /// The page title the dashboard gives the Logging section.
@@ -1535,6 +1543,8 @@ pub(crate) mod tests {
                 log_channels: vec![13],
                 bot: 7,
                 verification_channel: None,
+                quarantine_channel: None,
+                enforce_quarantine: true,
                 verification_roles: vec![],
                 staff_roles: vec![],
             },
@@ -2056,6 +2066,27 @@ pub(crate) mod tests {
             !other.iter().any(|o| o.allow == VERIFY_ALLOW),
             "only the verification channel"
         );
+    }
+
+    #[test]
+    fn the_quarantine_channel_keeps_its_shape_and_a_lock_makes_it_read_only() {
+        let (live, mut ctx) = (live(), ctx());
+        ctx.setup.quarantine_channel = Some(11);
+        let spots = ctx.setup.spots();
+        let d = draft(json!({"11": {"parent": "20"}, "12": {"parent": "20"}}));
+        let (allow, deny) = spots.shape(11, false);
+        let n = desired(&live, &d, &ctx);
+        assert_eq!(node(&n, "11").img.overwrites, vec![ow(Q, allow, deny)]);
+        assert!(!node(&n, "12")
+            .img
+            .overwrites
+            .iter()
+            .any(|o| o.target == Q && o.allow != 0));
+        ctx.locked = true;
+        let (allow, deny) = spots.shape(11, true);
+        assert_eq!(allow & (1 << 11), 0);
+        let n = desired(&live, &d, &ctx);
+        assert_eq!(node(&n, "11").img.overwrites, vec![ow(Q, allow, deny)]);
     }
 
     #[test]
