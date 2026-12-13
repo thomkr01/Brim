@@ -226,7 +226,7 @@ async fn channels(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -
         .collect();
     let all = st
         .discord
-        .call(Method::GET, &format!("/guilds/{guild}/channels"), None)
+        .known(&format!("/guilds/{guild}/channels"))
         .await?;
     let denies = |ch: &Value, bit: u64, roles: &[String]| {
         ch["permission_overwrites"]
@@ -377,7 +377,7 @@ async fn problems(st: &AppState, guild: i64) -> Result<Vec<Problem>, ApiError> {
     let (info, bot_pos) = roles(st, guild).await?;
     let channels = st
         .discord
-        .call(Method::GET, &format!("/guilds/{guild}/channels"), None)
+        .known(&format!("/guilds/{guild}/channels"))
         .await?;
     let bot = st.discord.bot_id().await?;
     let staff = brim_core::permits::all_staff_roles(&st.db, guild).await?;

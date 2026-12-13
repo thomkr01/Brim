@@ -179,7 +179,7 @@ async fn unfit(
     // Off takes every overwrite of the role away, so it may hold only the ones Brim adds.
     let chans = st
         .discord
-        .call(Method::GET, &format!("/guilds/{guild}/channels"), None)
+        .known(&format!("/guilds/{guild}/channels"))
         .await?;
     let opens = chans.as_array().into_iter().flatten().any(|c| {
         let ows = c["permission_overwrites"].as_array().into_iter().flatten();
