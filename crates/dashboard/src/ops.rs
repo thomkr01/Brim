@@ -1113,8 +1113,15 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
     }
     if b.setting.as_deref() == Some(crate::feeds::ROUTES_FIX) {
         let l = live(&st, guild, &c).await?;
-        return crate::feeds::routes_fix(&st, &s, guild, &c, &l.image.channels, b.channel_id.as_deref())
-            .await;
+        return crate::feeds::routes_fix(
+            &st,
+            &s,
+            guild,
+            &c,
+            &l.image.channels,
+            b.channel_id.as_deref(),
+        )
+        .await;
     }
     if b.setting.as_deref() == Some(crate::feeds::AGAIN) {
         return crate::feeds::try_again(&st, &s, guild, b.channel_id.as_deref()).await;

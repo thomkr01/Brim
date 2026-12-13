@@ -978,7 +978,9 @@ async fn dead_routes(
             continue;
         };
         // The bot saw this channel refuse a post (a missing permission, for example).
-        let seen = errors[c.as_str().unwrap_or_default()].as_str().map(str::to_string);
+        let seen = errors[c.as_str().unwrap_or_default()]
+            .as_str()
+            .map(str::to_string);
         let why = match chans.iter().find(|x| x.id as i64 == id) {
             None => Some("the channel was deleted".to_string()),
             Some(ch) => {
@@ -1028,7 +1030,9 @@ pub(crate) async fn routes_fix(
             .await?;
     let dead = dead_routes(st, guild, config, chans, &routes, &errors).await?;
     if dead.is_empty() {
-        return Err(bad("every event channel of this feed works now: reload the page"));
+        return Err(bad(
+            "every event channel of this feed works now: reload the page",
+        ));
     }
     let names: Vec<String> = dead.iter().map(|d| d.0.clone()).collect();
     // The routes read above may have changed meanwhile: only a route still on a dead channel goes.
@@ -1117,7 +1121,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(dead.len(), 2);
-        assert_eq!((dead[1].0.as_str(), dead[1].2.as_str()), ("release", "Brim may not post in that channel"));
+        assert_eq!(
+            (dead[1].0.as_str(), dead[1].2.as_str()),
+            ("release", "Brim may not post in that channel")
+        );
     }
 
     /// Send latest on a feed with nothing waiting: `asked` is null and must not fail the read.
@@ -1174,7 +1181,9 @@ mod tests {
             super::check_room(&st, g, 4, None).await.is_err(),
             "10 per server"
         );
-        let c = super::overview_check(&st, g, &serde_json::json!({}), &[]).await.unwrap();
+        let c = super::overview_check(&st, g, &serde_json::json!({}), &[])
+            .await
+            .unwrap();
         assert_eq!(c.len(), 1);
         assert!(c[0].detail.contains("answered 500"), "{}", c[0].detail);
         sqlx::query("delete from feeds where guild_id = $1")

@@ -317,7 +317,9 @@ async fn take(st: &AppState, id: i64, h: &HeaderMap, body: &[u8]) -> Result<Stat
         return Ok(StatusCode::NO_CONTENT);
     }
     // The event type's own channel, if the feed has one; the bot falls back to the feed's channel.
-    let channel = routes[out.toggle].as_str().and_then(|c| c.parse::<i64>().ok());
+    let channel = routes[out.toggle]
+        .as_str()
+        .and_then(|c| c.parse::<i64>().ok());
     queue(st, id, delivery, out.entry, &out.vars, Some(&hash), channel).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1534,9 +1536,14 @@ mod tests {
             .unwrap();
         let issue2 = serde_json::to_vec(&json!({"action": "opened", "repository": gh_repo(), "sender": sender(),
             "issue": {"number": 2, "title": "T2", "body": "B", "html_url": "https://github.com/x/y/issues/2"}})).unwrap();
-        assert!(take(&st, id, &signed(&secret, &issue2, "issues", "d-route"), &issue2)
-            .await
-            .is_ok());
+        assert!(take(
+            &st,
+            id,
+            &signed(&secret, &issue2, "issues", "d-route"),
+            &issue2
+        )
+        .await
+        .is_ok());
         let chans: Vec<Option<i64>> =
             sqlx::query_scalar("select channel_id from feed_events where feed_id = $1 order by id")
                 .bind(id)

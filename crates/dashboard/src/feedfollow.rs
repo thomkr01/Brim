@@ -548,9 +548,17 @@ async fn events(st: &AppState, r: &Due, etags: &mut Etags) -> Result<(), Why> {
                     if let Some(out) = feedhooks::github_post(name, &p)
                         .filter(|o| r.events.iter().any(|t| t == o.toggle))
                     {
-                        feedhooks::queue(st, r.id, &format!("gh:{id}"), out.entry, &out.vars, None, None)
-                            .await
-                            .map_err(db)?;
+                        feedhooks::queue(
+                            st,
+                            r.id,
+                            &format!("gh:{id}"),
+                            out.entry,
+                            &out.vars,
+                            None,
+                            None,
+                        )
+                        .await
+                        .map_err(db)?;
                     }
                 }
             }

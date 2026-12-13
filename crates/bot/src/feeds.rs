@@ -902,7 +902,10 @@ async fn post_event(app: &App, r: &Row, routed: Option<i64>, p: &Piece) -> Resul
                 .line("Feed", &feed_label(r))
                 .line("Channel", &format!("<#{channel}>"))
                 .line("Why", why)
-                .line("Effect", "The event was posted in the feed's channel instead.");
+                .line(
+                    "Effect",
+                    "The event was posted in the feed's channel instead.",
+                );
             let _ = send_log(app, r.guild_id as u64, LogKind::Webhook, log).await;
             post(app, r, p, None).await
         }
