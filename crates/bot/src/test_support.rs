@@ -708,6 +708,9 @@ impl T {
             // test binaries running side by side never share a guild.
             base: 3_300_000_000_000 + std::process::id() as u64 * 10_000 + n * 10,
         };
+        // A channel the mock makes gets an id of this test's own, so two tests that open a ticket at
+        // the same time never save the same channel id.
+        t.mock.lock().unwrap().next_channel = t.base + 610;
         t.cleanup().await;
         Some(t)
     }

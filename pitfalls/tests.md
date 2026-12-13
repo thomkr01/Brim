@@ -142,3 +142,6 @@ A test build ran with `CARGO_TARGET_DIR` set to a folder inside the repo (`targe
 
 **Two tests with the same number met in one database.**
 The test number picks a test's guild and channel ids. The panel test used 951, which the invites test used too, so both made a ticket with the same channel id and the second failed with `tickets_channel_id_key` in CI (it passed locally by luck). *Avoid:* a new test takes a number no other test uses (`grep -rhoE "(T::new|with_limiter)\([0-9]+" crates | grep -oE "[0-9]+$" | sort -un` lists the used ones; 907 to 939 were free on 2026-12-13).
+
+**Tickets tests failed with a duplicate channel id in CI, on branches that did not touch tickets.**
+The mock gave every channel made with POST /guilds/{id}/channels the id 610, and `tickets.channel_id` is unique over all guilds, so two tests that opened a ticket at the same time saved the same id (the one-in-several flake behind `tickets_channel_id_key`). *Avoid:* a channel the mock makes gets an id from the test's own base (`T::new` sets `next_channel` to `base + 610`); a test that needs the id writes `t.base + 610`, never `610`. Set `next_channel` by hand only to a number under the test's own base.
