@@ -13,10 +13,9 @@
 </p>
 
 <p align="center">
-  <a href="docs/install.md"><img alt="Install Brim" src="https://img.shields.io/badge/INSTALL_BRIM-F07F22?style=for-the-badge"></a>
-  <a href="DEPLOY.md"><img alt="Run Brim on a server" src="https://img.shields.io/badge/RUN_ON_A_SERVER-232326?style=for-the-badge"></a>
+  <a href="https://brim.thomkr.com"><img alt="Add Brim to your server" src="https://img.shields.io/badge/ADD_BRIM-F07F22?style=for-the-badge"></a>
+  <a href="docs/install.md"><img alt="Host Brim yourself" src="https://img.shields.io/badge/HOST_IT_YOURSELF-232326?style=for-the-badge"></a>
   <br>
-  <a href="https://brim.thomkr.com"><img alt="Brim website" src="https://img.shields.io/badge/brim.thomkr.com-232326?style=flat-square"></a>
   <a href="https://discord.gg/tWnpKSZxPA"><img alt="Join the Brim Discord server" src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
 </p>
 
