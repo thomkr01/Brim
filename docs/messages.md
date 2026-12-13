@@ -24,6 +24,6 @@ Brim answers slash commands and the prefix form, for example `t!help`. See [Comm
 
 ## Feeds
 
-The Webhooks page posts feeds from GitHub, GitLab and other services into a channel.
+The Webhooks page posts feeds from GitHub, GitLab and other services into a channel. A GitHub or GitLab webhook feed can send one event type, for example Releases, to another channel: open the feed and use Advanced. The address and secret stay the same.
 
 Next: [Community](community.md)

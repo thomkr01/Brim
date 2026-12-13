@@ -37,6 +37,7 @@ pub async fn on_audit(app: &App, e: &AuditLogEntry) -> Result<()> {
     let feeds: Vec<String> = sqlx::query_scalar(
         "select coalesce(nullif(f.name, ''), nullif(f.source_name, ''), f.target) from feeds f
          join message_webhooks w on w.channel_id = f.channel_id
+              or exists (select 1 from jsonb_each_text(f.routes) r where r.value = w.channel_id::text)
          where w.webhook_id = $1 and w.guild_id = $2 order by f.id",
     )
     .bind(hook)
@@ -147,7 +148,8 @@ async fn on_moved(app: &App, e: &AuditLogEntry) -> Result<()> {
     let (guild, hook) = (gid.get() as i64, target.get() as i64);
     let row: Option<i64> = sqlx::query_scalar(
         "select w.channel_id from message_webhooks w where w.webhook_id = $1 and w.guild_id = $2
-         and exists (select 1 from feeds f where f.channel_id = w.channel_id)",
+         and exists (select 1 from feeds f where f.channel_id = w.channel_id
+                     or exists (select 1 from jsonb_each_text(f.routes) r where r.value = w.channel_id::text))",
     )
     .bind(hook)
     .bind(guild)
@@ -190,7 +192,9 @@ pub async fn sweep(app: &App) -> Result<()> {
     let old: Vec<(i64, i64)> = sqlx::query_as(
         "select channel_id, webhook_id from message_webhooks w where last_used < now() - interval '30 days'
          and not exists (select 1 from message_sends m where m.webhook_id = w.webhook_id and m.posted_id is not null)
-         and not exists (select 1 from feeds f where f.channel_id = w.channel_id)
+         and not exists (select 1 from feeds f where f.channel_id = w.channel_id
+                         or exists (select 1 from jsonb_each_text(f.routes) r
+                                    where r.value = w.channel_id::text))
          order by last_used limit 50",
     )
     .fetch_all(&app.pool)

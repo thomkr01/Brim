@@ -48,7 +48,7 @@ fn kind(setting: &str, id: &str) -> Kind {
         // changes many sections; the rest are not security.
         EVERYONE_TO_MAIN | crate::security_setup::FIX | "enforce_permits" => Own,
         crate::exempt_roles::FIX | crate::voice::FIX | crate::forms::CHANNEL_FIX => Own,
-        crate::feeds::AGAIN | crate::overview::JOBS_AGAIN => Own,
+        crate::feeds::AGAIN | crate::feeds::ROUTES_FIX | crate::overview::JOBS_AGAIN => Own,
         crate::discord_edit::END_FIX | crate::discord_edit::SAVE_FIX => Own,
         crate::staff_role::FIX | KEEP | UNKEEP | "keep_previous_staff" => Own,
         s if s.starts_with("rr_") && !s.starts_with("rr_takeoff") => Own,
@@ -202,6 +202,10 @@ fn words(r: &Value) -> (String, String, String) {
         (crate::overview::GONE_AGAIN, _) => w(
             "Make the deleted channels again",
             "Brim made the deleted channels again.",
+        ),
+        (crate::feeds::ROUTES_FIX, _) => w(
+            "Post the events of unusable channels in the feed's channel",
+            "Those events post in the feed's channel now.",
         ),
         (crate::feeds::AGAIN, _) => w(
             "Check a stopped feed again",

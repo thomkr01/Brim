@@ -671,6 +671,20 @@ pub fn Feeds(guild: String) -> impl IntoView {
                             </fieldset>
                         </Show>
                     </details>
+                    <Show when=webhook>
+                        <details class="more"><summary>"Advanced"</summary>
+                            <p class="muted small hint">"Post an event type in another channel. The same address and secret are used."</p>
+                            {move || TOGGLES.iter().copied()
+                                .filter(|(k, _)| d.with(|v| v["events"].as_array().is_some_and(|a| a.iter().any(|e| e == k))))
+                                .map(|(k, l)| view! {
+                                    <div class="row"><label>{l}</label>
+                                        <crate::form::ListPick items=Signal::derive(move || items(&dc.get(), "channels")) get=Signal::derive(move || d.with(|v| s(&v["routes"][k]))) set=Callback::new(move |x: String| d.update(|v| {
+                                            if !v["routes"].is_object() { v["routes"] = json!({}); }
+                                            v["routes"][k] = json!(x);
+                                        })) none="Feed channel" label="channel" /></div>
+                                }).collect_view()}
+                        </details>
+                    </Show>
                     <div class="acts">
                         <button class="ghost" on:click=move |_| close()>"Cancel"</button>
                         <button disabled=move || why().is_some() || busy.get() title=move || why().unwrap_or("") on:click=save>{busy_label(move || busy.get() && doing.get() == "dialog", if new { "Add feed" } else { "Save" })}</button>

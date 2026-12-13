@@ -1019,6 +1019,8 @@ pub fn steps(id: &str) -> Vec<String> {
         "message_dead_button"
     } else if id.starts_with("feed_broken_") {
         "feed_broken"
+    } else if id.starts_with("feed_routes_") {
+        "feed_routes"
     } else {
         id
     };
@@ -1069,6 +1071,11 @@ pub fn steps(id: &str) -> Vec<String> {
             "Fix the cause named here: give Brim Manage Webhooks in that channel, pick another channel, or correct the feed address.",
             "Open the Webhooks page (the link here).",
             "Click Send latest in the feed's menu.",
+        ],
+        "feed_routes" => &[
+            "Open the Webhooks page and change the feed.",
+            "Under Advanced, pick another channel for each event named here, or clear it.",
+            "Click Save.",
         ],
         "channel_setup_draft" => &[
             "Open the Channel Setup page.",

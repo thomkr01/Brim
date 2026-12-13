@@ -369,7 +369,9 @@ pub(crate) async fn forget_unused(st: &AppState, guild: i64) -> Result<(), ApiEr
                          and e.channel_id = w.channel_id)
          and not exists (select 1 from message_sends m where m.webhook_id = w.webhook_id
                          and m.posted_id is not null)
-         and not exists (select 1 from feeds f where f.channel_id = w.channel_id)",
+         and not exists (select 1 from feeds f where f.channel_id = w.channel_id
+                         or exists (select 1 from jsonb_each_text(f.routes) r
+                                    where r.value = w.channel_id::text))",
     )
     .bind(guild)
     .fetch_all(&st.db)

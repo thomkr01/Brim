@@ -818,6 +818,14 @@ fs.mkdirSync(out, { recursive: true });
     await page.keyboard.press('Escape');
   }
   await page.setViewportSize({ width: 1400, height: 900 });
+  // A webhook feed: each event type may have its own channel under Advanced; an empty one says it uses the feed's channel.
+  await page.locator('.modal details.more summary', { hasText: 'More options' }).click();
+  await page.selectOption('#feed-source', 'gitlab');
+  if (!(await page.locator('.modal details.more summary', { hasText: 'Advanced' }).count())) failed.push('feeds: a webhook feed has no Advanced part');
+  await page.locator('.modal details.more summary', { hasText: 'Advanced' }).click();
+  if ((await page.locator('.modal .lp input[placeholder="Feed channel"]').count()) < 4) failed.push('feeds: Advanced shows no "Feed channel" box for each switched-on event');
+  await page.selectOption('#feed-source', 'rss');
+  if (await page.locator('.modal details.more summary', { hasText: 'Advanced' }).count()) failed.push('feeds: an RSS feed shows the Advanced event channels');
   // Bot messages: the grouped list, a message opens in the editor, Revert asks first.
   await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1bot_messages')}`);
   // Six main areas, all closed at first; an area opens to its sub-groups, a sub-group to its messages.

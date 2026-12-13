@@ -314,7 +314,7 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
     rows.extend(crate::msghooks::overview_check(&st, guild, &l.image.channels).await?);
     rows.extend(crate::forms::overview_check(&st, guild, &l.image.channels).await?);
     rows.extend(crate::msgdead::overview_check(&st, guild, &config).await?);
-    rows.extend(crate::feeds::overview_check(&st, guild, &l.image.channels).await?);
+    rows.extend(crate::feeds::overview_check(&st, guild, &config, &l.image.channels).await?);
     if crate::overview::on(&config, "voice") {
         rows.extend(crate::voice::overview_check(&config, &l.image.channels));
     }
@@ -1110,6 +1110,11 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
     }
     if b.setting.as_deref() == Some(crate::overview::BOT_IN) {
         return crate::overview::let_bot_in(&st, &s, guild, &c).await;
+    }
+    if b.setting.as_deref() == Some(crate::feeds::ROUTES_FIX) {
+        let l = live(&st, guild, &c).await?;
+        return crate::feeds::routes_fix(&st, &s, guild, &c, &l.image.channels, b.channel_id.as_deref())
+            .await;
     }
     if b.setting.as_deref() == Some(crate::feeds::AGAIN) {
         return crate::feeds::try_again(&st, &s, guild, b.channel_id.as_deref()).await;

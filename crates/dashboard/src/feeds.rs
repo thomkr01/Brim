@@ -67,6 +67,7 @@ struct FeedRow {
     events: Vec<String>,
     primed: bool,
     webhook: bool,
+    routes: Value,
 }
 
 /// GitHub and GitLab feeds: events come in, nothing is fetched.
@@ -80,7 +81,7 @@ async fn rows(st: &AppState, guild: i64, id: Option<i64>) -> Result<Vec<Value>, 
                 send_as_bot, message, state, extract(epoch from last_check)::float8 as last_check,
                 extract(epoch from last_post)::float8 as last_post, last_error,
                 case when kind in ('github', 'gitlab') and secret is not null then null else asked end as asked,
-                events, primed,
+                events, primed, routes,
                 secret is not null as webhook
          from feeds where guild_id = $1 and ($2::bigint is null or id = $2) order by id",
     )
@@ -113,7 +114,7 @@ async fn rows(st: &AppState, guild: i64, id: Option<i64>) -> Result<Vec<Value>, 
                 "send_as_bot": r.send_as_bot, "message": r.message, "state": r.state,
                 "last_check": r.last_check.map(|t| t as i64), "last_post": r.last_post.map(|t| t as i64),
                 "last_error": r.last_error, "asked": r.asked, "entry": entry,
-                "events": r.events, "connected": r.primed, "hook_url": hook, "webhook": r.webhook,
+                "events": r.events, "routes": r.routes, "connected": r.primed, "hook_url": hook, "webhook": r.webhook,
             })
         })
         .collect())
@@ -293,6 +294,9 @@ struct Add {
     /// GitHub and GitLab: the event types that post; none given = the defaults.
     #[serde(default)]
     events: Option<Vec<String>>,
+    /// GitHub and GitLab webhook: event type -> channel, for the types that post elsewhere.
+    #[serde(default)]
+    routes: Option<std::collections::BTreeMap<String, String>>,
     /// GitHub: through a webhook (the repository's admin sets it up). False: Brim follows the
     /// public repository itself (`feedfollow`).
     #[serde(default)]
@@ -315,6 +319,31 @@ fn check_events(events: &Option<Vec<String>>) -> Result<Vec<String>, ApiError> {
         }
     }
     Ok(out)
+}
+
+/// The channel of each event type that has its own (`routes`), checked like the feed's channel.
+/// An empty channel means the feed's channel and is not kept. Only webhook feeds have routes.
+async fn check_routes(
+    st: &AppState,
+    guild: i64,
+    routes: &Option<std::collections::BTreeMap<String, String>>,
+    had: &Value,
+) -> Result<Value, ApiError> {
+    use crate::feedhooks::TOGGLES;
+    let mut out = serde_json::Map::new();
+    for (event, channel) in routes.iter().flatten().filter(|(_, c)| !c.is_empty()) {
+        if !TOGGLES.iter().any(|t| t.0 == event) {
+            return Err(bad("that is not an event type Brim posts"));
+        }
+        let id: i64 = channel.parse().map_err(|_| bad("pick a channel"))?;
+        // A route that did not change stays, even when its channel is gone now: the Overview names
+        // it and its Fix removes it, and no other save may fail because of it.
+        if had[event].as_str() != Some(&id.to_string()) {
+            check_channel(st, guild, id).await?;
+        }
+        out.insert(event.clone(), json!(id.to_string()));
+    }
+    Ok(Value::Object(out))
 }
 
 /// "group/project" from a GitLab project link (also self-hosted); `None` for anything else.
@@ -343,6 +372,11 @@ async fn add(
     check_channel(&st, guild, channel).await?;
     check_role(&st, guild, role).await?;
     let events = check_events(&b.events)?;
+    let routes = if b.webhook || b.kind == "gitlab" {
+        check_routes(&st, guild, &b.routes, &json!({})).await?
+    } else {
+        json!({})
+    };
     // A webhook: nothing to read; the repository's name comes with its first event. A followed
     // GitHub repository is read once here, so a wrong name is said now.
     let (target, source_name, source_picture, secret) = match b.kind.as_str() {
@@ -415,8 +449,8 @@ async fn add(
         .map(|p| crate::feedhooks::seal_secret(&st, id, p));
     sqlx::query(
         "insert into feeds (id, guild_id, channel_id, kind, target, ping_role, name, picture, source_name,
-                            source_picture, send_as_bot, created_by, secret, events)
-         values ($14, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                            source_picture, send_as_bot, created_by, secret, events, routes)
+         values ($14, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $15)",
     )
     .bind(guild)
     .bind(channel)
@@ -432,6 +466,7 @@ async fn add(
     .bind(&sealed)
     .bind(&events)
     .bind(id)
+    .bind(&routes)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -484,6 +519,9 @@ struct Save {
     send_as_bot: bool,
     #[serde(default)]
     events: Option<Vec<String>>,
+    /// Webhook feeds: event type -> channel; left out = unchanged.
+    #[serde(default)]
+    routes: Option<std::collections::BTreeMap<String, String>>,
 }
 
 /// Changes where and how a feed posts.
@@ -501,8 +539,8 @@ async fn save(
     if let Some(n) = &name {
         crate::msghooks::not_staff_name(&st, guild, n).await?;
     }
-    let (old, kind, had): (i64, String, Vec<String>) = sqlx::query_as(
-        "select channel_id, kind, events from feeds where id = $1 and guild_id = $2",
+    let (old, kind, had, had_routes, webhook): (i64, String, Vec<String>, Value, bool) = sqlx::query_as(
+        "select channel_id, kind, events, routes, secret is not null from feeds where id = $1 and guild_id = $2",
     )
     .bind(id)
     .bind(guild)
@@ -512,6 +550,11 @@ async fn save(
     let events = match (&b.events, hooked(&kind)) {
         (Some(_), true) => check_events(&b.events)?,
         _ => had,
+    };
+    // Only a webhook feed has routes; a followed repository, RSS and YouTube keep none.
+    let routes = match (&b.routes, hooked(&kind) && webhook) {
+        (Some(_), true) => check_routes(&st, guild, &b.routes, &had_routes).await?,
+        _ => had_routes,
     };
     check_role(&st, guild, role).await?;
     let mut tx = st.db.begin().await?;
@@ -527,7 +570,7 @@ async fn save(
     // A broken feed whose channel was changed is tried again.
     sqlx::query(
         "update feeds set channel_id = $3, ping_role = $4, name = $5, picture = $6, send_as_bot = $7,
-                events = $8,
+                events = $8, routes = $9,
                 state = case when state = 'broken' and channel_id <> $3 then 'on' else state end,
                 fails = case when channel_id <> $3 then 0 else fails end
          where id = $1 and guild_id = $2",
@@ -540,6 +583,7 @@ async fn save(
     .bind(&picture)
     .bind(b.send_as_bot)
     .bind(&events)
+    .bind(&routes)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -839,6 +883,7 @@ pub(crate) async fn try_again(st: &AppState, s: &Sess, guild: i64, feed: Option<
 pub(crate) async fn overview_check(
     st: &AppState,
     guild: i64,
+    config: &Value,
     chans: &[brim_antinuke::ChannelImg],
 ) -> Result<Vec<brim_antinuke::security::Check>, ApiError> {
     use brim_antinuke::security::{steps, Check, Severity};
@@ -849,7 +894,7 @@ pub(crate) async fn overview_check(
     .bind(guild)
     .fetch_all(&st.db)
     .await?;
-    Ok(rows
+    let mut out: Vec<brim_antinuke::security::Check> = rows
         .into_iter()
         .map(|(id, name, channel, why)| {
             let at = chans
@@ -874,7 +919,145 @@ pub(crate) async fn overview_check(
                 steps: steps("feed_broken"),
             }
         })
-        .collect())
+        .collect();
+    // Event types posted in their own channel, where that channel is gone or Brim may not post in
+    // it now: the bot posts those events in the feed's channel, and this row says so.
+    let routed: Vec<(i64, String, Value)> = sqlx::query_as(
+        "select id, coalesce(nullif(name, ''), nullif(source_name, ''), target), routes
+         from feeds where guild_id = $1 and routes <> '{}'::jsonb and secret is not null order by id",
+    )
+    .bind(guild)
+    .fetch_all(&st.db)
+    .await?;
+    for (id, name, routes) in routed {
+        let dead = dead_routes(st, guild, config, chans, &routes).await?;
+        if dead.is_empty() {
+            continue;
+        }
+        let list: Vec<String> = dead
+            .iter()
+            .map(|(e, _, why)| format!("{} ({why})", event_label(e)))
+            .collect();
+        out.push(brim_antinuke::security::Check {
+            id: format!("feed_routes_{id}"),
+            severity: brim_antinuke::security::Severity::Warn,
+            title: "Feed event channel not usable",
+            detail: format!(
+                "The feed “{name}” posts these events in their own channel: {}. They post in the feed's channel instead.",
+                list.join(", ")
+            ),
+            fix: Some(brim_antinuke::security::Fix {
+                label: "Use the feed's channel",
+                role_id: None,
+                channel_id: Some(id.to_string()),
+                setting: Some(ROUTES_FIX),
+                move_under_bot: false,
+            }),
+            steps: steps("feed_routes"),
+        });
+    }
+    Ok(out)
+}
+
+/// The Overview Fix of a feed's event channels that do not work: those events use the feed's
+/// channel (the same fallback the bot uses), so the feed's rule and the Fix never disagree.
+pub(crate) const ROUTES_FIX: &str = "feed_routes";
+
+/// The routes of one feed that post nowhere now: (event type, channel id, why).
+async fn dead_routes(
+    st: &AppState,
+    guild: i64,
+    config: &Value,
+    chans: &[brim_antinuke::ChannelImg],
+    routes: &Value,
+) -> Result<Vec<(String, i64, String)>, ApiError> {
+    let mut dead = Vec::new();
+    for (event, c) in routes.as_object().into_iter().flatten() {
+        let Some(id) = c.as_str().and_then(|c| c.parse::<i64>().ok()) else {
+            continue;
+        };
+        let why = match chans.iter().find(|x| x.id as i64 == id) {
+            None => Some("the channel was deleted".to_string()),
+            Some(ch) => {
+                let up: Vec<i64> = ch.parent.into_iter().map(|p| p as i64).collect();
+                let at = brim_core::post_here::Channel {
+                    id,
+                    kind: Some(u64::from(ch.kind)),
+                    up: &up,
+                };
+                brim_core::post_here::refusal(&st.db, guild, config, &at, false).await?
+            }
+        };
+        if let Some(why) = why {
+            dead.push((event.clone(), id, why));
+        }
+    }
+    dead.sort();
+    Ok(dead)
+}
+
+fn event_label(event: &str) -> &str {
+    crate::feedhooks::TOGGLES
+        .iter()
+        .find(|t| t.0 == event)
+        .map_or(event, |t| t.1)
+}
+
+pub(crate) async fn routes_fix(
+    st: &AppState,
+    s: &Sess,
+    guild: i64,
+    config: &Value,
+    chans: &[brim_antinuke::ChannelImg],
+    feed: Option<&str>,
+) -> Res {
+    let id: i64 = feed
+        .and_then(|f| f.parse().ok())
+        .ok_or_else(|| bad("Reload the page and try again."))?;
+    let what = label(st, guild, id).await?;
+    let routes: Value =
+        sqlx::query_scalar("select routes from feeds where id = $1 and guild_id = $2")
+            .bind(id)
+            .bind(guild)
+            .fetch_one(&st.db)
+            .await?;
+    let dead = dead_routes(st, guild, config, chans, &routes).await?;
+    if dead.is_empty() {
+        return Err(bad("every event channel of this feed works now: reload the page"));
+    }
+    let names: Vec<String> = dead.iter().map(|d| d.0.clone()).collect();
+    // The routes read above may have changed meanwhile: only a route still on a dead channel goes.
+    let mut changed = 0;
+    for (event, channel, _) in &dead {
+        changed += sqlx::query(
+            "update feeds set routes = routes - $3 where id = $1 and guild_id = $2 and routes->>$3 = $4",
+        )
+        .bind(id)
+        .bind(guild)
+        .bind(event)
+        .bind(channel.to_string())
+        .execute(&st.db)
+        .await?
+        .rows_affected();
+    }
+    if changed == 0 {
+        return Err(bad("the event channels changed meanwhile: reload the page"));
+    }
+    audit(
+        st,
+        s,
+        guild,
+        format!(
+            "set the feed “{what}” to post {} in the feed's channel, from the security score",
+            names
+                .iter()
+                .map(|e| event_label(e).to_lowercase())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    )
+    .await?;
+    Ok(Json(json!({"ok": true})))
 }
 
 #[cfg(test)]
@@ -896,6 +1079,31 @@ mod tests {
         );
         assert_eq!(gitlab_path("https://gitlab.com/group"), None);
         assert_eq!(gitlab_path(""), None);
+    }
+
+    /// An event channel that is gone is dead; a good one is not.
+    #[tokio::test]
+    async fn a_route_to_a_deleted_channel_is_dead() {
+        let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_498_300_000).await else {
+            return;
+        };
+        let news = brim_antinuke::ChannelImg {
+            id: 10,
+            name: "news".into(),
+            kind: 0,
+            parent: None,
+            position: 0,
+            topic: None,
+            nsfw: false,
+            overwrites: vec![],
+            more: Default::default(),
+        };
+        let routes = serde_json::json!({"release": "10", "issues": "11"});
+        let dead = super::dead_routes(&st, g, &serde_json::json!({}), &[news], &routes)
+            .await
+            .unwrap();
+        assert_eq!(dead.len(), 1);
+        assert_eq!((dead[0].0.as_str(), dead[0].1), ("issues", 11));
     }
 
     /// Send latest on a feed with nothing waiting: `asked` is null and must not fail the read.
@@ -952,7 +1160,7 @@ mod tests {
             super::check_room(&st, g, 4, None).await.is_err(),
             "10 per server"
         );
-        let c = super::overview_check(&st, g, &[]).await.unwrap();
+        let c = super::overview_check(&st, g, &serde_json::json!({}), &[]).await.unwrap();
         assert_eq!(c.len(), 1);
         assert!(c[0].detail.contains("answered 500"), "{}", c[0].detail);
         sqlx::query("delete from feeds where guild_id = $1")

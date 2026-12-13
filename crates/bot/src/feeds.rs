@@ -868,8 +868,35 @@ struct Queued {
     event_id: i64,
     event: String,
     vars: Value,
+    /// The event type's own channel (`feeds.routes`, set when the dashboard queued it).
+    routed: Option<i64>,
     #[sqlx(flatten)]
     feed: Row,
+}
+
+/// Posts one event in its own channel, when its type has one. A channel Brim may not post in (or
+/// that is gone) sends it to the feed's channel instead, so no event is lost; the Overview names
+/// the route (`feeds::overview_check`). A failure for now (`Check`) is not a reason to move.
+async fn post_event(app: &App, r: &Row, routed: Option<i64>, p: &Piece) -> Result<(), Fail> {
+    let Some(channel) = routed.filter(|c| *c != r.channel_id) else {
+        return post(app, r, p, None).await;
+    };
+    let own = Row {
+        channel_id: channel,
+        ..r.clone()
+    };
+    match post(app, &own, p, None).await {
+        Err(Fail::Post(why)) if !why.starts_with(SKIPPED) => {
+            let log = Log::new("Feed Event Channel Not Used", ORANGE)
+                .line("Feed", &feed_label(r))
+                .line("Channel", &format!("<#{channel}>"))
+                .line("Why", &why)
+                .line("Effect", "The event was posted in the feed's channel instead.");
+            let _ = send_log(app, r.guild_id as u64, LogKind::Webhook, log).await;
+            post(app, r, p, None).await
+        }
+        other => other,
+    }
 }
 
 /// Posts the GitHub and GitLab events the dashboard queued (`feed_events`), oldest first, every
@@ -924,7 +951,7 @@ async fn events_round(app: &App, prune: bool, wait: &mut HashMap<i64, Instant>) 
     .execute(&app.pool)
     .await?;
     let todo: Vec<Queued> = sqlx::query_as(
-        "select e.id as event_id, e.event, e.vars, f.id, f.guild_id, f.channel_id, f.kind, f.target,
+        "select e.id as event_id, e.event, e.vars, e.channel_id as routed, f.id, f.guild_id, f.channel_id, f.kind, f.target,
                 f.ping_role, f.name, f.picture, f.source_name, f.source_picture, f.send_as_bot,
                 f.message, f.primed, f.asked, f.fails
          from feed_events e join feeds f on f.id = e.feed_id
@@ -970,7 +997,7 @@ async fn events_round(app: &App, prune: bool, wait: &mut HashMap<i64, Instant>) 
             let _ = send_log(app, r.guild_id as u64, LogKind::Webhook, log).await;
             Ok(())
         } else {
-            post(app, r, &Piece::event(&q.event, &q.vars), None).await
+            post_event(app, r, q.routed, &Piece::event(&q.event, &q.vars)).await
         };
         // Posted, blocked, or refused for good: the event is done. Failed for now: tried again.
         if matches!(res, Err(Fail::Check(_))) {

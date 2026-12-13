@@ -496,7 +496,7 @@ async fn events(st: &AppState, r: &Due, etags: &mut Etags) -> Result<(), Why> {
         if let Some((out, id, _)) = pick {
             // A new delivery key each time, so a second Send latest posts again.
             let key = format!("gh:{id}:latest:{}", chrono::Utc::now().timestamp_millis());
-            feedhooks::queue(st, r.id, &key, out.entry, &out.vars, None)
+            feedhooks::queue(st, r.id, &key, out.entry, &out.vars, None, None)
                 .await
                 .map_err(db)?;
         }
@@ -548,7 +548,7 @@ async fn events(st: &AppState, r: &Due, etags: &mut Etags) -> Result<(), Why> {
                     if let Some(out) = feedhooks::github_post(name, &p)
                         .filter(|o| r.events.iter().any(|t| t == o.toggle))
                     {
-                        feedhooks::queue(st, r.id, &format!("gh:{id}"), out.entry, &out.vars, None)
+                        feedhooks::queue(st, r.id, &format!("gh:{id}"), out.entry, &out.vars, None, None)
                             .await
                             .map_err(db)?;
                     }
@@ -672,6 +672,7 @@ async fn commits(st: &AppState, r: &Due, etags: &mut Etags) -> Result<(), Why> {
                 &format!("gh:c:{head}"),
                 out.entry,
                 &out.vars,
+                None,
                 None,
             )
             .await

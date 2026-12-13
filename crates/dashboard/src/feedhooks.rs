@@ -151,11 +151,12 @@ struct Hook {
     events: Vec<String>,
     primed: bool,
     state: String,
+    routes: Value,
 }
 
 async fn take(st: &AppState, id: i64, h: &HeaderMap, body: &[u8]) -> Result<StatusCode, Taken> {
     let row: Option<Hook> = sqlx::query_as(
-        "select kind, secret, events, primed, state from feeds
+        "select kind, secret, events, primed, state, routes from feeds
          where id = $1 and kind in ('github', 'gitlab')",
     )
     .bind(id)
@@ -167,6 +168,7 @@ async fn take(st: &AppState, id: i64, h: &HeaderMap, body: &[u8]) -> Result<Stat
         events,
         primed,
         state,
+        routes,
     }) = row
     else {
         // A deleted feed (or one never made) has no row: `refused` knows an id that was a webhook
@@ -264,6 +266,7 @@ async fn take(st: &AppState, id: i64, h: &HeaderMap, body: &[u8]) -> Result<Stat
                 "ping",
                 &Map::new(),
                 None,
+                None,
             )
             .await?;
         }
@@ -313,7 +316,9 @@ async fn take(st: &AppState, id: i64, h: &HeaderMap, body: &[u8]) -> Result<Stat
     if seen {
         return Ok(StatusCode::NO_CONTENT);
     }
-    queue(st, id, delivery, out.entry, &out.vars, Some(&hash)).await?;
+    // The event type's own channel, if the feed has one; the bot falls back to the feed's channel.
+    let channel = routes[out.toggle].as_str().and_then(|c| c.parse::<i64>().ok());
+    queue(st, id, delivery, out.entry, &out.vars, Some(&hash), channel).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -325,16 +330,18 @@ pub(crate) async fn queue(
     event: &str,
     vars: &Map<String, Value>,
     hash: Option<&str>,
+    channel: Option<i64>,
 ) -> sqlx::Result<()> {
     sqlx::query(
-        "insert into feed_events (feed_id, delivery, event, vars, body_hash)
-         values ($1, $2, $3, $4, $5) on conflict do nothing",
+        "insert into feed_events (feed_id, delivery, event, vars, body_hash, channel_id)
+         values ($1, $2, $3, $4, $5, $6) on conflict do nothing",
     )
     .bind(id)
     .bind(delivery)
     .bind(event)
     .bind(Value::Object(vars.clone()))
     .bind(hash)
+    .bind(channel)
     .execute(&st.db)
     .await
     .map(drop)
@@ -1519,6 +1526,24 @@ mod tests {
             .await
             .is_ok());
         assert_eq!(queued().await.len(), 2);
+        // An event type with its own channel is queued with it; the others keep none.
+        sqlx::query("update feeds set routes = '{\"issues\": \"555\"}' where id = $1")
+            .bind(id)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        let issue2 = serde_json::to_vec(&json!({"action": "opened", "repository": gh_repo(), "sender": sender(),
+            "issue": {"number": 2, "title": "T2", "body": "B", "html_url": "https://github.com/x/y/issues/2"}})).unwrap();
+        assert!(take(&st, id, &signed(&secret, &issue2, "issues", "d-route"), &issue2)
+            .await
+            .is_ok());
+        let chans: Vec<Option<i64>> =
+            sqlx::query_scalar("select channel_id from feed_events where feed_id = $1 order by id")
+                .bind(id)
+                .fetch_all(&st.db)
+                .await
+                .unwrap();
+        assert_eq!(chans, [None, None, Some(555)]);
         // A form-encoded GitHub hook is told what to change.
         let mut form = signed(&secret, &issue, "issues", "d3");
         form.insert(
@@ -1550,7 +1575,8 @@ mod tests {
         .fetch_one(&st.db)
         .await
         .unwrap();
-        assert_eq!((n, dropped), (30, 3));
+        // (one more event than before the route check above was queued, so one more is dropped)
+        assert_eq!((n, dropped), (30, 4));
         // A paused feed takes nothing.
         sqlx::query("update feeds set state = 'paused' where id = $1")
             .bind(id)
