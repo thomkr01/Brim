@@ -12,6 +12,7 @@ All notable changes to Brim (called by its earlier name before 2026-11-20) are l
 
 ### Changed
 - Changes now come in through pull requests. From now on, each line of the release notes names its pull request in place of its commits.
+- Dashboard: icons, round buttons, close crosses, chips, tabs, sidebar rows and switches are now centred by layout, so no icon sits low in its circle and a cross is no longer an oval. Buttons and cards no longer jump up on hover; they get a quiet grey outline. A new check fails the build on any position set by hand.
 - Server Joins: Verification is the first card, before Join Gate, Join Raid and Raider List.
 - Dashboard: an empty channel, role or category box shows its label in grey, so "nothing chosen" is easy to tell from a chosen value.
 - Channel Setup: the panel asks "Who can see it" and "Who can write", as the Edit in Discord Save does. The first answer names the category's choice, such as "Category: Verified members". The panel has no Position part: rows move by drag or by the row menu.

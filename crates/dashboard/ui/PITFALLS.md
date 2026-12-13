@@ -802,3 +802,18 @@ On a phone the header hides its spacer (`.sp`) so the search box can take the ro
 The live message read the webhook sender from the edited message at its top. Every key changed that message, so the whole live message, with the text box being typed in, was drawn again. The old box was disposed while it still handled the key ("Tried to access a reactive value that has already been disposed"), and the box stopped drawing its marks. *Avoid:* a view that holds text boxes reads only its shape at the top. A value that changes while typing (the sender name and avatar) is read inside its own node (`move || ...`).
 
 **A radio button in a row grew to fill the row.** `.row input:not([type=checkbox])` gave every other input `flex:1` and a 120 px minimum, radios too, so the website form showed its options far from their buttons. *Avoid:* a rule for text boxes in a row leaves out both checkboxes and radios.
+
+## Content placed by hand, not centred by layout
+An icon, chip cross, switch knob or row item was moved by a `vertical-align` number, float, negative margin or absolute offset, so it sat low or off the middle. Make the box flex or grid with `align-items:center` and let the icon be a block; `vertical-align` takes only a keyword. `tools/ui-centring.mjs` catches it.
+
+## A text-button style reaches icon-only buttons
+A `button` rule with padding, `min-width` or `line-height` made icon-only buttons ovals. Icon-only buttons (class `ib`) have one rule (`--icon-btn`, padding 0); a new `button` padding rule must be weaker or exclude them. `tools/ui-centring.mjs` catches it.
+
+## The same control written by hand in many places
+Twenty close crosses had their own classes, sizes and places. A control that repeats is one shared part (`CloseButton`). `tools/ui-centring.mjs` catches a hand-written cross.
+
+## Hover moves the box
+Hover lifted or scaled buttons and cards, so they jumped under the pointer. Hover is the grey outline layer (`--ol-hover`) on the element's own box. `tools/ui-centring.mjs` catches it.
+
+## A CSS selector cannot see text
+`button:has(> .i:only-child)` also matched buttons with an icon and bare text (`:only-child` ignores text), so "Back" shrank into a circle. Say it where the button is written: an icon-only button has class `ib`. `tools/ui-centring.mjs` fails on an icon-only button without it.
