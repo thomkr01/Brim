@@ -91,8 +91,9 @@ jobs:
           fi
 
   # A push to main: closes the open pull requests whose commits are now on main with a new hash (a
-  # join branch rebases them). The match is the commit text and author time, which a rebase keeps.
-  # A pull request whose own head is on main is left alone: GitHub shows it as merged.
+  # join branch carries them over). A commit matches by its title, among the commits main got since
+  # the pull request branched, so a changed text or a new author time still matches. A pull request
+  # whose own head is on main is left alone: GitHub shows it as merged.
   close-landed:
     if: >-
       github.event.workflow_run.event == 'push' &&
@@ -113,20 +114,22 @@ jobs:
             echo "::notice::The PR_TOKEN secret is not set. No pull request is closed."
             exit 0
           fi
-          key='.commit.author.date + " " + (.commit.message | @base64)'
-          for page in 1 2 3; do
-            gh api "repos/$REPO/commits?sha=$MAIN_SHA&per_page=100&page=$page" --jq ".[] | {k: ($key), sha}"
-          done | jq -s 'map({(.k): .sha}) | add // {}' > main.json
+          title='.commit.message | split("\n")[0]'
           gh api --paginate "repos/$REPO/pulls?state=open&base=main&per_page=100" \
             --jq ".[] | select(.head.repo.full_name == \"$REPO\") | \"\(.number) \(.head.sha)\"" |
           while read -r number head; do
-            status=$(gh api "repos/$REPO/compare/$head...$MAIN_SHA" --jq '.status')
+            compare=$(gh api "repos/$REPO/compare/$head...$MAIN_SHA")
+            status=$(jq -r '.status' <<<"$compare")
             if [ "$status" = ahead ] || [ "$status" = identical ]; then
               continue
             fi
-            gh api --paginate "repos/$REPO/pulls/$number/commits?per_page=100" --jq ".[] | $key" > pr.txt
+            base=$(jq -r '.merge_base_commit.sha' <<<"$compare")
+            gh api "repos/$REPO/compare/$base...$MAIN_SHA" --jq ".commits[] | {k: ($title), sha}" |
+              jq -s 'map({(.k): .sha}) | add // {}' > main.json
+            gh api --paginate "repos/$REPO/pulls/$number/commits?per_page=100" --jq ".[] | $title" > pr.txt
             landed=$(jq -rR --slurpfile m main.json 'select(length > 0) | $m[0][.] // "MISSING"' pr.txt)
             if [ -z "$landed" ] || grep -q MISSING <<<"$landed"; then
+              echo "Left #$number open: not all of its commits are on main."
               continue
             fi
             shas=$(cut -c1-7 <<<"$landed" | paste -sd, - | sed 's/,/, /g')
