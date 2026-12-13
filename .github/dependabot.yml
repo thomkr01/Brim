@@ -28,6 +28,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # The updater stage copies libraries from the pinned Postgres image and must use the same Alpine
+    # release. Lift this when the pinned Postgres image is on Alpine 3.25, then move both together.
+    ignore:
+      - dependency-name: alpine
+        versions: [">= 3.25, < 3.26"]
   # The postgres, cloudflared and rclone images in docker-compose.yml (the backup scripts use them too).
   - package-ecosystem: docker-compose
     directory: /
