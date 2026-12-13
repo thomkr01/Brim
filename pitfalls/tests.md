@@ -59,6 +59,8 @@ A native AutoMod test never approved its rule, so every hit stopped before the w
 
 - **An e2e step waited for any row, not the one it made.** The notes check waited for "a note is listed", which old notes already met; the reload then swapped the card under the fill, so Save sent the old text. *Avoid:* wait for the exact value the step created.
 
+- **A second e2e run on the same database found an old message.** `dashboard.js` finds its custom message by the name "e2e". `run.sh` cleared the sends, rules and stickies, but not the messages, so each run on the same database added one more "e2e" message. The Sent icon check then read the old rows and failed (`embeds: list shows no Sent icon`); on a fresh database it passed. CI starts with a fresh database, so only local re-runs hit it. *Avoid:* `run.sh` deletes the mock servers' messages before `dashboard.js`; a step that finds a row by name needs a clean table.
+
 - **An e2e step waited for a dropdown, not its options.** The Logging Cancel check waited for the channel select, which shows only "none" until the channel list loads. *Avoid:* wait for the option the step will pick (`option:nth-child(2)`).
 
 - **A mock was kinder than Discord, and a test passed only because of it.** The Ban Sync mock's ban PUT replaced the reason, but Discord keeps the first ban's reason (and writes no audit entry) when a banned user is banned again, so `a_synced_ban_replaces_a_shorter_local_temp_ban` passed. *Avoid:* when a live run shows Discord behaving differently, fix the mock first (the mock PUT, in `test_support.rs`, keeps an existing reason) and re-run the tests that touch it. The code fix is under "A second ban keeps the first ban's reason" (section 2).

@@ -56,6 +56,8 @@ fi
 # The bot saves the buttons it adds under its messages at start; the mock has no bot, so seed the Enter button.
 psql "$DATABASE_URL" -q -c "insert into bot_previews (id, messages) values (true, '{\"buttons\": {\"giveaway.running\": [{\"type\": 1, \"components\": [{\"type\": 2, \"style\": 1, \"label\": \"Enter\", \"custom_id\": \"gw:e:1\", \"emoji\": {\"name\": \"🎫\"}}]}], \"giveaway.winners\": [{\"type\": 1, \"components\": [{\"type\": 2, \"style\": 3, \"label\": \"Claim\", \"custom_id\": \"gw:c:1\", \"emoji\": {\"name\": \"🏆\"}}]}]}}') on conflict (id) do update set messages = excluded.messages"
 psql "$DATABASE_URL" -q -c "delete from message_sends; delete from message_rules; delete from sticky_msgs; delete from scheduled_jobs where kind = 'case_log'"
+# dashboard.js finds its message by the name "e2e"; a message left by an earlier run has the same name.
+psql "$DATABASE_URL" -q -c "delete from embeds where guild_id in (100000000000000001, 100000000000000002)"
 # The server list reads where the bot is from the bot's own table; the mock has no bot, so seed both mock servers.
 psql "$DATABASE_URL" -q -c "insert into guild_owners (guild_id, owner_id) values (100000000000000001, 200000000000000001), (100000000000000002, 200000000000000001) on conflict (guild_id) do update set owner_id = excluded.owner_id"
 # The bot's start test marks every server it does not hold as left, so on a database the unit tests
