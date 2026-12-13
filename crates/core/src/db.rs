@@ -190,6 +190,9 @@ pub async fn set_dashboard_role(pool: &PgPool, pw: &str) -> Result<()> {
         "ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE UPDATE ON SEQUENCES FROM brim_dashboard",
         // It only reads which migrations ran.
         "REVOKE INSERT, UPDATE, DELETE ON _sqlx_migrations FROM brim_dashboard",
+        // The result of the host's database backup script (migration 4196): written only by that script
+        // as the database owner, so no bug here can show a late or failed backup as fine.
+        "REVOKE INSERT, UPDATE, DELETE ON db_backup_status FROM brim_dashboard",
         // It adds change lines, never rewrites one (it still deletes them in a server purge).
         "REVOKE UPDATE ON dashboard_audit FROM brim_dashboard",
         // Deletions a restore applies again (migration 4035): written only by its triggers, so a
@@ -280,6 +283,8 @@ pub async fn set_bot_role(pool: &PgPool, pw: &str) -> Result<()> {
         // reads them (a 2FA check before a backup load), so a bot bug cannot bring back a revoked
         // token or a logged-out AI login, or queue an update.
         "REVOKE INSERT, UPDATE, DELETE ON dash_session, dash_totp, dash_fails, mcp_tokens, mcp_logout, update_runs FROM brim_bot",
+        // The result of the host's database backup script (migration 4196), written only by that script.
+        "REVOKE INSERT, UPDATE, DELETE ON db_backup_status FROM brim_bot",
         // The functions closed to PUBLIC that the bot calls: a server purge and a stats count.
         "GRANT EXECUTE ON FUNCTION purge_guild(BIGINT) TO brim_bot",
         "GRANT EXECUTE ON FUNCTION stat_add(BIGINT, TEXT, TEXT, BIGINT, INT) TO brim_bot",
@@ -583,6 +588,8 @@ mod tests {
             "COPY scheduled_jobs TO PROGRAM 'true'",
             "UPDATE mcp_tokens SET revoked_at = NULL",
             "DELETE FROM mcp_logout",
+            "UPDATE db_backup_status SET problem = 'none'",
+            "DELETE FROM db_backup_status",
         ] {
             let e = sqlx::query(refused).execute(&bot).await.unwrap_err();
             assert!(
@@ -691,6 +698,9 @@ mod tests {
             "INSERT INTO member_reads SELECT * FROM member_reads WHERE false",
             "UPDATE member_reads SET after = 1 WHERE false",
             "DELETE FROM member_reads WHERE false",
+            "INSERT INTO db_backup_status SELECT * FROM db_backup_status WHERE false",
+            "UPDATE db_backup_status SET problem = 'none' WHERE false",
+            "DELETE FROM db_backup_status WHERE false",
             "UPDATE mod_actions SET mod_id = 1 WHERE false",
             "UPDATE raider_evidence SET user_id = 1 WHERE false",
             "DELETE FROM case_edits WHERE false",

@@ -141,6 +141,94 @@ fn config_rows(config: &Value, has_backup: bool, has_key: bool, vpn_lists: bool)
     out
 }
 
+/// The off-site backup of the database is late after this many hours without a good copy. The
+/// backup runs from cron once a day (DEPLOY.md section 8), so a day that failed or never ran makes
+/// the gap about 48 hours at the next run: 36 hours warns one missed day, and not a late cron.
+const OFFSITE_LATE_HOURS: i64 = 36;
+
+/// The last run of `scripts/backup.sh`, as it noted itself (table `db_backup_status`).
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub(crate) struct DbBackup {
+    pub ran_at: chrono::DateTime<chrono::Utc>,
+    pub local_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub off_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub off_on: bool,
+    pub problem: String,
+}
+
+fn utc(t: chrono::DateTime<chrono::Utc>) -> String {
+    t.format("%Y-%m-%d %H:%M UTC").to_string()
+}
+
+/// The one Overview row of the database backup: a calm line when the off-site copy is fresh,
+/// a warning when it is late or the last run failed or it is not set up. Facts only: no file name,
+/// bucket or error text is stored or shown. No row has a Fix: the script runs on the host.
+pub(crate) fn offsite_row(s: Option<&DbBackup>, now: chrono::DateTime<chrono::Utc>) -> Value {
+    let late = chrono::Duration::hours(OFFSITE_LATE_HOURS);
+    let (sev, title, detail): (Severity, &'static str, String) = match s {
+        None => (
+            Severity::Warn,
+            "No database backup has reported",
+            "Brim has not heard from the database backup. It runs on the server (cron), outside Brim. Set it up as DEPLOY.md section 8 says.".into(),
+        ),
+        Some(s) => {
+            let off = s.off_at.map_or("never".to_string(), utc);
+            match s.problem.as_str() {
+                "dump_failed" => (
+                    Severity::Bad,
+                    "The last database backup failed",
+                    format!("The dump of the database failed, so nothing was saved or sent off-site. The last off-site copy was: {off}. See the cron mail or log on the server, and DEPLOY.md section 8."),
+                ),
+                "not_encrypted" => (
+                    Severity::Bad,
+                    "The last database backup was not encrypted",
+                    format!("The copy stayed on the server, unencrypted, and nothing was sent off-site. The last off-site copy was: {off}. Set the encryption key as DEPLOY.md section 8 says."),
+                ),
+                "upload_failed" => (
+                    Severity::Bad,
+                    "The last off-site backup failed",
+                    format!("The copy was saved on the server, but it did not reach the off-site storage. The last off-site copy was: {off}. See the cron mail or log on the server, and DEPLOY.md section 8."),
+                ),
+                "restore_test_failed" => (
+                    Severity::Warn,
+                    "The monthly backup restore test failed",
+                    format!("The copy was saved, but the test that restores it on a spare database failed. The last off-site copy was: {off}. See DEPLOY.md section 8, Restore test."),
+                ),
+                _ if now - s.ran_at > late => (
+                    Severity::Warn,
+                    "The database backup did not run",
+                    format!("The database backup has not reported for over {OFFSITE_LATE_HOURS} hours. Its last run was: {}. Check cron on the server, as DEPLOY.md section 8 says.", utc(s.ran_at)),
+                ),
+                _ if !s.off_on => (
+                    Severity::Warn,
+                    "The database has no off-site backup",
+                    format!("The daily database backup stays on the server only (last copy: {}). If the server is lost, so is the backup. Set up the off-site copy as DEPLOY.md section 8 says.", s.local_at.map_or("never".to_string(), utc)),
+                ),
+                _ if s.off_at.is_none_or(|t| now - t > late) => (
+                    Severity::Warn,
+                    "The off-site backup is late",
+                    format!("No copy reached the off-site storage for over {OFFSITE_LATE_HOURS} hours. The last off-site copy was: {off}. See DEPLOY.md section 8."),
+                ),
+                _ => (
+                    Severity::Ok,
+                    "Off-site database backup is current",
+                    format!("Last off-site backup was: {off}. Last copy on the server: {}.", s.local_at.map_or("never".to_string(), utc)),
+                ),
+            }
+        }
+    };
+    check("db_backup_offsite", sev, title, detail, None, vec![], None)
+}
+
+/// Reads the script's note. A table that is not there yet (before the migration) is no note.
+async fn offsite(db: &sqlx::PgPool) -> Result<Value, ApiError> {
+    let s: Option<DbBackup> =
+        sqlx::query_as("SELECT ran_at, local_at, off_at, off_on, problem FROM db_backup_status")
+            .fetch_optional(db)
+            .await?;
+    Ok(offsite_row(s.as_ref(), chrono::Utc::now()))
+}
+
 /// Every on-but-not-working row of a server.
 pub(crate) async fn rows(
     st: &AppState,
@@ -161,6 +249,7 @@ pub(crate) async fn rows(
     .fetch_one(db)
     .await?;
     let mut out = config_rows(config, has_backup, has_key, st.ips.loaded());
+    out.push(offsite(db).await?);
     if config["misc"]["enforce_permits"] == true && !moved {
         out.push(check(
             "permits_not_moved",
@@ -371,6 +460,120 @@ async fn picks_gone(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs only when DATABASE_URL points at a scratch Postgres: the row reads what the script wrote.
+    #[tokio::test]
+    async fn the_database_backup_row_reads_the_note_of_the_script() {
+        let Ok(url) = brim_core::db::test_url() else {
+            return;
+        };
+        let db = brim_core::db::connect(&url).await.unwrap();
+        sqlx::query("DELETE FROM db_backup_status")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(offsite(&db).await.unwrap()["severity"], "warn");
+        sqlx::query("INSERT INTO db_backup_status (ran_at, local_at, off_at, off_on, problem) VALUES (now(), now(), now(), true, 'none')")
+            .execute(&db)
+            .await
+            .unwrap();
+        let r = offsite(&db).await.unwrap();
+        assert_eq!(r["severity"], "ok");
+        sqlx::query("UPDATE db_backup_status SET off_at = now() - interval '2 days'")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            offsite(&db).await.unwrap()["title"],
+            "The off-site backup is late"
+        );
+        sqlx::query("DELETE FROM db_backup_status")
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn the_database_backup_row_says_what_is_wrong_in_plain_words() {
+        use chrono::{Duration, TimeZone, Utc};
+        let now = Utc.with_ymd_and_hms(2026, 12, 13, 12, 0, 0).unwrap();
+        let ok = DbBackup {
+            ran_at: now - Duration::hours(8),
+            local_at: Some(now - Duration::hours(8)),
+            off_at: Some(now - Duration::hours(8)),
+            off_on: true,
+            problem: "none".into(),
+        };
+        let r = offsite_row(Some(&ok), now);
+        assert_eq!(r["severity"], "ok");
+        assert!(r["detail"]
+            .as_str()
+            .unwrap()
+            .starts_with("Last off-site backup was: 2026-12-13 04:00 UTC."));
+        let sev = |s: &DbBackup| offsite_row(Some(s), now)["severity"].clone();
+        // Nothing reported yet.
+        assert_eq!(offsite_row(None, now)["severity"], "warn");
+        // 35 hours is still on time; 37 is late; never sent is late.
+        let mut s = ok.clone();
+        s.off_at = Some(now - Duration::hours(35));
+        assert_eq!(sev(&s), "ok");
+        s.off_at = Some(now - Duration::hours(37));
+        let r = offsite_row(Some(&s), now);
+        assert_eq!(r["title"], "The off-site backup is late");
+        s.off_at = None;
+        assert_eq!(
+            offsite_row(Some(&s), now)["title"],
+            "The off-site backup is late"
+        );
+        // Not set up: a warning that names the section, with the time of the last local copy.
+        let mut s = ok.clone();
+        s.off_on = false;
+        s.off_at = None;
+        let r = offsite_row(Some(&s), now);
+        assert_eq!(r["title"], "The database has no off-site backup");
+        assert!(r["detail"]
+            .as_str()
+            .unwrap()
+            .contains("DEPLOY.md section 8"));
+        // The script itself stopped (cron): the last run is old.
+        let mut s = ok.clone();
+        s.ran_at = now - Duration::hours(40);
+        assert_eq!(
+            offsite_row(Some(&s), now)["title"],
+            "The database backup did not run"
+        );
+        // Each failed run names itself, and the worst ones are red.
+        for (p, title, bad) in [
+            ("dump_failed", "The last database backup failed", true),
+            (
+                "not_encrypted",
+                "The last database backup was not encrypted",
+                true,
+            ),
+            ("upload_failed", "The last off-site backup failed", true),
+            (
+                "restore_test_failed",
+                "The monthly backup restore test failed",
+                false,
+            ),
+        ] {
+            let mut s = ok.clone();
+            s.problem = p.into();
+            let r = offsite_row(Some(&s), now);
+            assert_eq!(r["title"], title);
+            assert_eq!(r["severity"], if bad { "bad" } else { "warn" });
+            let d = r["detail"].as_str().unwrap();
+            assert!(d.contains("DEPLOY.md section 8"), "{p}: {d}");
+            // No shell command and no link in the text.
+            assert!(
+                !d.contains("```")
+                    && !d.contains("http")
+                    && !d.contains("sudo")
+                    && !d.contains("scripts/")
+            );
+            assert!(r["fix"].is_null());
+        }
+    }
 
     #[test]
     fn rows_follow_each_part_rule() {

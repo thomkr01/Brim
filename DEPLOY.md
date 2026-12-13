@@ -379,6 +379,12 @@ RCLONE_REMOTE=b2:brim-backups
 
 Each run uploads the encrypted copies the bucket does not have yet, so a copy a failed day could not send goes with the next one. Leave `RCLONE_REMOTE` unset to keep local copies only.
 
+### The Overview row
+
+Each run of `scripts/backup.sh` notes its result in the database: the times of the last copy on the server and of the last copy that reached the off-site storage, whether an off-site copy is set up, and one fixed word for a problem (the dump failed, the copy was not encrypted, the upload failed, the restore test failed). It holds no file name, bucket, key or error text. The bot and the dashboard can only read it. The note is written as the last step, in every case, and the off-site time only after the remote lists today's copy.
+
+The Overview shows one row from it: "Last off-site backup was" with the time, or a warning. The warning appears when no good off-site copy arrived for 36 hours (one missed daily run), when the last run failed, when the copy was not encrypted, when the script has not run for 36 hours, and when `RCLONE_REMOTE` is not set. The row has no Fix, because the script runs on the server. Until the first run after an update, the row says no backup has reported. A restore clears the note, so the row says that too until the next run.
+
 ### Schedule
 
 Test with `~/brim/scripts/backup.sh`, then add to `crontab -e`:
