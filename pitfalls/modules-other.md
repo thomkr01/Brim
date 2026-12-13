@@ -4,7 +4,7 @@ Index and rules: [PITFALLS.md](../PITFALLS.md).
 
 **A cleanup of Brim's webhooks knew only one of their users.**
 `message_webhooks` held only Message Builder webhooks, so the 30-day sweep (`msghooks::sweep`) and the dashboard `forget_unused` deleted a webhook no saved message used, which would take a feed's webhook too.
-*Avoid:* every query that deletes rows of `message_webhooks` (or the webhooks) also keeps a channel that a feed posts in (`not exists (select 1 from feeds ...)`). A new user of that table adds itself to both queries.
+*Avoid:* every query that deletes rows of `message_webhooks` (or the webhooks) also keeps a channel that a feed posts in (`not exists (select 1 from feeds ...)`). A new user of that table adds itself to both queries. A feed's event channel (`feeds.routes`, event type to channel id) is such a user too: the same queries also keep a channel named in `routes` (`jsonb_each_text(f.routes)`), and so does the bot's "webhook moved" and "webhook deleted" handling (`bot/src/msghooks.rs`). A first version of the feed event channels missed the last two.
 
 **A timed thread lock never ended.**
 `lock_marked` queued an `unlock` job for timed server locks but not thread locks, so `t!lock 1h` in a thread stayed locked. *Avoid:* the thread branch queues the same `unlock` job with its `lock` kind, and a thread lock or unlock first drops older timers of that thread (`forget_timers`), so an old timer cannot lift a newer lock. The dashboard's "unlock all" does not delete every `unlock` job: it does not lift threads, so their timers stay, and the bot drops the timer of each lock it lifts.
