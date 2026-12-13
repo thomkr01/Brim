@@ -44,6 +44,7 @@ mod records;
 mod recovery;
 mod roles;
 mod rowmodel;
+mod savedcolours;
 mod schema;
 mod sections;
 mod secure;
@@ -359,6 +360,7 @@ pub fn router(st: AppState, dist: &str) -> Router {
         .merge(feedhooks::routes())
         .merge(msgtags::routes())
         .merge(msgcats::routes())
+        .merge(savedcolours::routes())
         .merge(botmsgs::routes())
         .merge(stats::routes())
         .merge(update::routes())
