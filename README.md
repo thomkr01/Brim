@@ -10,6 +10,7 @@
   <a href="LICENSE"><img alt="Apache License 2.0" src="https://img.shields.io/badge/license-Apache_2.0-f07f22?labelColor=232326"></a>
   <img alt="Written in Rust" src="https://img.shields.io/badge/written_in-Rust-f07f22?labelColor=232326">
   <img alt="Self-hosted with Docker" src="https://img.shields.io/badge/self--hosted-Docker-f07f22?labelColor=232326">
+  <img alt="Servers Brim is in" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fbrim.thomkr.com%2Fapi%2Fbadge%2Fservers">
 </p>
 
 <p align="center">
