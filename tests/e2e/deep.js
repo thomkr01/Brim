@@ -51,12 +51,18 @@ async function login(browser, code, opts = {}) {
   return { ctx, page };
 }
 
-// The dashboard allows 20 requests a second per session; wait and retry on 429.
+// The dashboard allows 20 requests a second per session; wait and retry on 429. The session's csrf
+// token is read once and kept in the page; a refusal for a bad token reads it again and tries once more.
 const call = (page, m, path, body) => page.evaluate(async ([m, p, b]) => {
   const go = async (f) => { for (let i = 0; ; i++) { const r = await f(); if (r.status !== 429 || i > 20) return r; await new Promise((ok) => setTimeout(ok, 300)); } };
-  const me = await (await go(() => fetch('/api/me'))).json();
-  const r = await go(() => fetch(p, { method: m, headers: { 'content-type': 'application/json', 'x-csrf-token': me.csrf }, body: b === undefined ? undefined : JSON.stringify(b) }));
-  return { s: r.status, t: (await r.text()).slice(0, 160) };
+  const send = async () => {
+    window.__csrf ??= (await (await go(() => fetch('/api/me'))).json()).csrf;
+    const r = await go(() => fetch(p, { method: m, headers: { 'content-type': 'application/json', 'x-csrf-token': window.__csrf }, body: b === undefined ? undefined : JSON.stringify(b) }));
+    return { s: r.status, t: (await r.text()).slice(0, 160) };
+  };
+  let r = await send();
+  if (r.s === 403 && r.t.includes('bad csrf token')) { window.__csrf = undefined; r = await send(); }
+  return r;
 }, [m, path, body]);
 const getJson = (page, path) => page.evaluate(async (p) => {
   for (let i = 0; i < 20; i++) { const r = await fetch(p); if (r.status !== 429) return r.ok ? r.json() : null; await new Promise((ok) => setTimeout(ok, 300)); }
@@ -239,7 +245,8 @@ async function matrix(browser) {
       for (const [m, path, body, min, step, staff] of routes()) {
         // the owner's purge would wipe the data the later phases use
         if (path.endsWith('/purge') && !path.includes('blacklist') && RANK[lvl] >= RANK.owner && up) continue;
-        const cfgRes = await getJson(page, `${g}/config`);
+        // Only a body made from the config needs it read first.
+        const cfgRes = body.length ? await getJson(page, `${g}/config`) : null;
         const v = cfgRes?.version ?? 0;
         // A dropped request names its route here; before, one network error ended the whole matrix and said nothing about which call it was.
         let r;

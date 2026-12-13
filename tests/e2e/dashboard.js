@@ -12,32 +12,36 @@ fs.mkdirSync(out, { recursive: true });
 
 (async () => {
   const browser = await chromium.launch();
-  const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 } });
-  await ctx.addCookies([{ name: 'oauth_state', value: 's', url: base }]);
-  const page = await ctx.newPage();
-  const errors = [];
-  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
-  // The dashboard gives a session 40 API requests at once and 20 more each second (auth.rs BURST and
-  // RATE) and answers 429 past that; a page whose first requests get a 429 stays empty. These steps
-  // open pages faster than a person does, so every page load first waits exactly until the limit
-  // has room for it (a count of this page's own requests, no fixed sleep).
-  let tokens = 40, at = Date.now();
-  const refill = () => { const now = Date.now(); tokens = Math.min(40, tokens + ((now - at) / 1000) * 20); at = now; };
-  page.on('request', (q) => { if (q.url().includes('/api/')) { refill(); tokens -= 1; } });
-  const goto = page.goto.bind(page);
-  page.goto = async (...a) => {
-    refill();
-    // 15: a page load sends up to about 10 requests.
-    if (tokens < 15) await page.waitForTimeout(Math.ceil(((15 - tokens) / 20) * 1000));
-    const r = await goto(...a);
-    // A page with unsaved edits asks first (guard.rs); these steps never keep edits, so they discard.
-    await page.locator('[role="dialog"] button:text-is("Discard changes")').click({ timeout: 600 }).catch(() => {});
-    return r;
+  // A logged-in window with its own session: its errors list, and a goto that keeps to the request limit.
+  const openPage = async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    await ctx.addCookies([{ name: 'oauth_state', value: 's', url: base }]);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+    // The dashboard gives a session 40 API requests at once and 20 more each second (auth.rs BURST and
+    // RATE) and answers 429 past that; a page whose first requests get a 429 stays empty. These steps
+    // open pages faster than a person does, so every page load first waits exactly until the limit
+    // has room for it (a count of this page's own requests, no fixed sleep).
+    let tokens = 40, at = Date.now();
+    const refill = () => { const now = Date.now(); tokens = Math.min(40, tokens + ((now - at) / 1000) * 20); at = now; };
+    page.on('request', (q) => { if (q.url().includes('/api/')) { refill(); tokens -= 1; } });
+    const goto = page.goto.bind(page);
+    page.goto = async (...a) => {
+      refill();
+      // 15: a page load sends up to about 10 requests.
+      if (tokens < 15) await page.waitForTimeout(Math.ceil(((15 - tokens) / 20) * 1000));
+      const r = await goto(...a);
+      // A page with unsaved edits asks first (guard.rs); these steps never keep edits, so they discard.
+      await page.locator('[role="dialog"] button:text-is("Discard changes")').click({ timeout: 600 }).catch(() => {});
+      return r;
+    };
+    page.on('console', (m) => m.type() === 'error' && errors.push(`console: ${m.text()}`));
+    page.on('response', (r) => r.status() >= 500 && errors.push(`${r.status()} ${r.url()}`));
+    await page.goto(`${base}/auth/callback?code=x&state=s`);
+    return { ctx, page, errors };
   };
-  page.on('console', (m) => m.type() === 'error' && errors.push(`console: ${m.text()}`));
-  page.on('response', (r) => r.status() >= 500 && errors.push(`${r.status()} ${r.url()}`));
-
-  await page.goto(`${base}/auth/callback?code=x&state=s`);
+  const { ctx, page, errors } = await openPage();
   await page.waitForSelector('a.gcard', { timeout: 15000 });
   await page.screenshot({ path: `${out}/servers.png` });
   // The front page (the logo) and back to the server list: the server list stays the app's, so the card still opens its server.
@@ -52,7 +56,7 @@ fs.mkdirSync(out, { recursive: true });
   await page.waitForFunction(() => [...document.querySelectorAll('a[href^="#/"]')].some((a) => /^#\/\d+\/module\//.test(a.getAttribute('href'))), null, { timeout: 15000 });
 
   // The orange line is as wide as the open tab's text and starts where it starts, within 1 px. The bar's own left and width are read (not the numbers the script set), so a wrong drawing shows too (ui/PITFALLS.md, "The tab line was wider than the text").
-  const lineOff = () => page.evaluate(() => document.fonts.ready.then(() => {
+  const lineOff = (p = page) => p.evaluate(() => document.fonts.ready.then(() => {
     for (const row of document.querySelectorAll('main .tabs[data-slide]')) {
       const on = row.querySelector(':scope > .on');
       if (!on) continue;
@@ -81,7 +85,7 @@ fs.mkdirSync(out, { recursive: true });
   links.push(links[0].replace(/^(#\/\d+\/).*/, '$1raider_matches'));
   links.push('#/commands', '#/update', '#/raiders', '#/raider-appeal');
   console.log(`${links.length} pages`);
-  for (const h of links) {
+  const check = async (page, errors, h) => {
     errors.length = 0;
     await page.goto(`${base}/${h}`);
     await page.waitForFunction(() => document.body.innerText.trim().length >= 40, null, { timeout: 5000 }).catch(() => {}); // the blank-page check below reports it
@@ -104,7 +108,7 @@ fs.mkdirSync(out, { recursive: true });
       return '';
     });
     if (badTab) failed.push(`${h}: ${badTab}`);
-    const offTab = await lineOff();
+    const offTab = await lineOff(page);
     if (offTab) failed.push(`${h}: ${offTab}`);
     if (errors.length || text.length < 40) failed.push(`${h}: ${errors.join(' | ') || 'blank page'}`);
     // A ">" in an unbraced view! attribute ends the tag, and the rest of the code shows up as page text.
@@ -112,7 +116,12 @@ fs.mkdirSync(out, { recursive: true });
     // Password managers: no field may be offered to a manager (index.html quiet). A password field would be one.
     const pm = await page.evaluate(() => [...document.querySelectorAll('input,textarea')].filter((e) => e.type === 'password' || !e.hasAttribute('autocomplete') || (e.getAttribute('autocomplete') !== 'one-time-code' && !e.hasAttribute('data-1p-ignore'))).map((e) => e.outerHTML.slice(0, 80)));
     if (pm.length) failed.push(`${h}: fields open to password managers: ${pm.join(' ')}`);
-  }
+  };
+  // The pages are only opened and read, so four windows, each with its own session, share the list.
+  const windows = [{ page, errors }, ...(await Promise.all([1, 2, 3].map(openPage)))];
+  const queue = [...links];
+  await Promise.all(windows.map(async (w) => { for (let h; (h = queue.shift()); ) await check(w.page, w.errors, h); }));
+  for (const w of windows.slice(1)) await w.ctx.close();
   // Verification: the captcha preview is drawn from the page's settings and redrawn on a change.
   await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1verification')}`);
   const capSrc = () => page.$eval('.capprev img', (i) => i.src);
