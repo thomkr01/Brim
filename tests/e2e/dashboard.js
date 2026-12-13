@@ -126,6 +126,38 @@ fs.mkdirSync(out, { recursive: true });
     await page.waitForTimeout(1500);
     if ((await capSrc()) === cap1) failed.push('verification: captcha preview not redrawn after a change');
   }
+  // Colour picker: one part for every colour box (here the captcha colour). Type RGB, save, remove, reset, clear, Escape.
+  {
+    const box = page.locator('button.cfield').first();
+    const pop = page.locator('.cpop');
+    const val = pop.locator('input[aria-label="colour value"]');
+    const saved = () => page.evaluate(async (g) => (await fetch(`/api/guilds/${g}/saved-colours`)).json(), links[0].replace(/^#\/(\d+)\/.*/, '$1'));
+    await box.scrollIntoViewIfNeeded();
+    const first = (await box.innerText()).trim();
+    await box.click();
+    await pop.waitFor({ timeout: 3000 }).catch(() => failed.push('colour picker: did not open'));
+    if (!(await pop.locator('button:text-is("Reset")').isDisabled())) failed.push('colour picker: Reset is not dimmed at the default colour');
+    await pop.locator('button:text-is("RGB")').click();
+    await val.fill('10, 20, 30');
+    await val.press('Enter');
+    if (!(await box.innerText()).includes('10, 20, 30')) failed.push('colour picker: a typed RGB colour was not taken');
+    await pop.locator('button:text-is("Save")').click();
+    await page.waitForTimeout(800);
+    if (!(await saved()).includes(0x0a141e)) failed.push('colour picker: Save did not keep the colour on the server');
+    await pop.locator('button:text-is("Remove")').click();
+    await page.waitForTimeout(800);
+    if ((await saved()).includes(0x0a141e)) failed.push('colour picker: Remove did not take the colour off the server');
+    await pop.locator('button:text-is("Reset")').click();
+    await pop.locator('button:text-is("Hex")').click();
+    if ((await box.innerText()).trim() !== first) failed.push(`colour picker: Reset did not bring back ${first} (${(await box.innerText()).trim()})`);
+    await val.fill('10, 20, 30');
+    await val.press('Enter');
+    await val.fill('');
+    await val.press('Enter');
+    if ((await box.innerText()).trim() !== first) failed.push('colour picker: a cleared box did not bring back the default');
+    await page.keyboard.press('Escape');
+    if (await pop.count()) failed.push('colour picker: Escape did not close it');
+  }
   // Message Builder: a new message from the list, the bot posts it, then edits the same message.
   const embeds = links[0].replace(/^(#\/\d+\/).*/, '$1embeds');
   await page.goto(`${base}/${embeds}`);

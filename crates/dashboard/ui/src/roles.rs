@@ -278,7 +278,7 @@ where
         } else {
             format!("{}.", dangerous.join(", "))
         };
-        let color = format!("#{:06x}", r["color"].as_u64().unwrap_or(0));
+        let cval = r["color"].as_u64().unwrap_or(0) as u32;
         let (h, m) = (r["hoist"] == true, r["mentionable"] == true);
         view! { <div class="card cs-panel">
             <div class="ttl"><h2>{s(&r["name"])}</h2><span class="sp"></span>
@@ -288,8 +288,8 @@ where
             <label class="lbl" for="role-name">"Name"</label>
             <input id="role-name" aria-label="role name" maxlength="100" prop:value=s(&r["name"]) disabled=off
                 on:change=move |e| { let v = event_target_value(&e); if !v.trim().is_empty() { set(sid.get_value(), "name", json!(v.trim())) } } />
-            <div class="row2"><label class="row2"><input type="color" aria-label="colour" prop:value=color disabled=off
-                on:change=move |e| { let c = u64::from_str_radix(event_target_value(&e).trim_start_matches('#'), 16).unwrap_or(0); set(sid.get_value(), "color", json!(c)) } /><span>"Colour"</span></label></div>
+            <div class="row2"><span>"Colour"</span><crate::colorpick::ColorField value=Signal::derive(move || (cval != 0).then_some(cval)) none=true default=None disabled=off label="colour"
+                set=Callback::new(move |c: Option<u32>| set(sid.get_value(), "color", json!(c.unwrap_or(0)))) /></div>
             <label class="row2"><input type="checkbox" class="sw" aria-label="show separately" prop:checked=h disabled=off on:change=move |e| set(sid.get_value(), "hoist", json!(event_target_checked(&e))) /><span>"Show members separately"</span></label>
             <label class="row2"><input type="checkbox" class="sw" aria-label="mentionable" prop:checked=m disabled=off on:change=move |e| set(sid.get_value(), "mentionable", json!(event_target_checked(&e))) /><span>"Anyone can mention it"</span></label>
             <div class="lbl">"What this role can do"</div>

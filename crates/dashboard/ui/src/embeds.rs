@@ -64,7 +64,7 @@ fn put(root: &mut Value, ptr: &str, v: String) {
 }
 
 fn blank() -> Value {
-    json!({"id": null, "name": "", "channel": null, "pings": "none", "webhook": null, "body": {"content": "", "embeds": [{"color": 0x0d9df8}], "components": []}})
+    json!({"id": null, "name": "", "channel": null, "pings": "none", "webhook": null, "body": {"content": "", "embeds": [{"color": EMBED_COLOUR}], "components": []}})
 }
 
 /// An embed with nothing but a colour is left out on save, so a text-only message stays text only.
@@ -1053,39 +1053,6 @@ fn slot_ptr(k: usize, s: usize) -> String {
     format!("/body/embeds/{k}{}", SLOTS[s].1)
 }
 
-const PRESETS: [u32; 9] = [
-    0xFFA36C, 0xFF6F91, 0x9B7BFF, 0x4FC3F7, 0x0d9df8, 0x00db5f, 0xff9900, 0xff2445, 0xa1a1a1,
-];
-
-/// Hue 0..360, saturation and value 0..1, as the colour square shows them.
-fn hsv_to_rgb(h: f64, s: f64, v: f64) -> u32 {
-    let f = |n: f64| {
-        let k = (n + h / 60.0) % 6.0;
-        (255.0 * (v - v * s * k.min(4.0 - k).clamp(0.0, 1.0))).round() as u32
-    };
-    (f(5.0) << 16) | (f(3.0) << 8) | f(1.0)
-}
-
-fn rgb_to_hsv(c: u32) -> (f64, f64, f64) {
-    let (r, g, b) = (
-        (c >> 16 & 255) as f64 / 255.0,
-        (c >> 8 & 255) as f64 / 255.0,
-        (c & 255) as f64 / 255.0,
-    );
-    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
-    let d = mx - mn;
-    let h = if d == 0.0 {
-        0.0
-    } else if mx == r {
-        ((g - b) / d).rem_euclid(6.0)
-    } else if mx == g {
-        (b - r) / d + 2.0
-    } else {
-        (r - g) / d + 4.0
-    };
-    (h * 60.0, if mx == 0.0 { 0.0 } else { d / mx }, mx)
-}
-
 /// Days in a month (1..=12), leap years included, as a calendar shows them.
 fn days_in(y: i32, m: u32) -> u32 {
     match m {
@@ -1146,12 +1113,14 @@ pub(crate) fn Cal(
     }
 }
 
+/// The colour of a new embed: Brim's blue, the Reset colour of the embed picker.
+pub const EMBED_COLOUR: u32 = 0x0d9df8;
+
 /// The popups' content. Each writes straight into the message.
 fn pop_body(
     cur: RwSignal<Value>,
     pop: RwSignal<Option<(Pop, f64, f64)>>,
     p: Pop,
-    recent: RwSignal<Vec<u32>>,
     parts: Parts,
 ) -> AnyView {
     let close = move || pop.set(None);
@@ -1337,7 +1306,7 @@ fn pop_body(
                 set(&|o| {
                     if let Some(a) = o.get_mut("answer").and_then(Value::as_object_mut) {
                         if on {
-                            a.insert("embeds".into(), json!([{"color": 0x0d9df8}]));
+                            a.insert("embeds".into(), json!([{"color": EMBED_COLOUR}]));
                         } else {
                             a.remove("embeds");
                         }
@@ -1369,74 +1338,21 @@ fn pop_body(
             }.into_any()
         }
         Pop::Color(k) => {
-            let now = move || {
-                cur.with(|c| {
-                    c.pointer(&format!("/body/embeds/{k}/color"))
-                        .and_then(Value::as_u64)
-                        .map(|x| x as u32)
-                })
-            };
-            let hsv = RwSignal::new(rgb_to_hsv(now().unwrap_or(0x0d9df8)));
-            let set = move |c: Option<u32>| {
+            let at = format!("/body/embeds/{k}/color");
+            let value = Signal::derive(move || cur.with(|c| c.pointer(&at).and_then(Value::as_u64).map(|x| x as u32)));
+            let set = Callback::new(move |c: Option<u32>| {
                 // The embed may be gone, or not an object in typed JSON.
                 cur.update(|v| {
-                    if let Some(o) = v
-                        .pointer_mut(&format!("/body/embeds/{k}"))
-                        .and_then(Value::as_object_mut)
-                    {
+                    if let Some(o) = v.pointer_mut(&format!("/body/embeds/{k}")).and_then(Value::as_object_mut) {
                         match c {
                             Some(c) => o.insert("color".into(), json!(c)),
                             None => o.remove("color"),
                         };
                     }
                 })
-            };
-            let remember = move || {
-                if let Some(c) = now() {
-                    recent.update(|r| {
-                        r.retain(|x| *x != c);
-                        r.insert(0, c);
-                        r.truncate(5);
-                    })
-                }
-            };
-            let from_sv = move |e: &ev::PointerEvent| {
-                let Some(t) = e
-                    .current_target()
-                    .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
-                else {
-                    return;
-                };
-                let r = t.get_bounding_client_rect();
-                let s = ((e.client_x() as f64 - r.left()) / r.width()).clamp(0.0, 1.0);
-                let v = 1.0 - ((e.client_y() as f64 - r.top()) / r.height()).clamp(0.0, 1.0);
-                hsv.update(|x| {
-                    x.1 = s;
-                    x.2 = v;
-                });
-                let (h, s, v) = hsv.get_untracked();
-                set(Some(hsv_to_rgb(h, s, v)));
-            };
-            let hex = move || now().map_or(String::new(), |c| format!("#{c:06X}"));
-            let swatch = move |c: Option<u32>| {
-                view! {
-                    <button class:none=c.is_none() title=c.map_or("No colour".to_string(), |c| format!("#{c:06X}")) aria-label=c.map_or("No colour".to_string(), |c| format!("#{c:06X}"))
-                        style=c.map(|c| format!("background:#{c:06x}")) on:click=move |_| { set(c); if let Some(c) = c { hsv.set(rgb_to_hsv(c)) } remember() }></button>
-                }
-            };
-            view! {
-                {head("palette", "Embed colour".into())}
-                <div class="sv" style=move || format!("--h:{}", hsv.get().0) on:pointerdown=move |e| { if let Some(t) = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) { let _ = t.set_pointer_capture(e.pointer_id()); } from_sv(&e) }
-                    on:pointermove=move |e| if e.buttons() & 1 == 1 { from_sv(&e) } on:pointerup=move |_| remember()>
-                    <i style=move || { let (_, s, v) = hsv.get(); format!("left:{}%;top:{}%", s * 100.0, (1.0 - v) * 100.0) }></i></div>
-                <input type="range" class="hue" min="0" max="359" aria-label="hue" prop:value=move || hsv.get().0.round().to_string()
-                    on:input=move |e| { let h = event_target_value(&e).parse().unwrap_or(0.0); hsv.update(|x| x.0 = h); let (h, s, v) = hsv.get_untracked(); set(Some(hsv_to_rgb(h, s, v))) } on:change=move |_| remember() />
-                <div class="sw10">{PRESETS.map(|c| swatch(Some(c))).collect_view()}{swatch(None)}</div>
-                <div class="hexrow"><i style=move || format!("background:{}", if hex().is_empty() { "#1e1f22".into() } else { hex() })></i>
-                    <input aria-label="hex colour" maxlength="7" placeholder="#0D9DF8" prop:value=hex
-                        on:change=move |e| { let v = event_target_value(&e); if let Ok(c) = u32::from_str_radix(v.trim().trim_start_matches('#'), 16) { if v.trim().trim_start_matches('#').len() == 6 { set(Some(c)); hsv.set(rgb_to_hsv(c)); remember() } } } /></div>
-                {move || (!recent.with(Vec::is_empty)).then(|| view! { <small>"Last used"</small><div class="sw10">{recent.get().into_iter().map(|c| swatch(Some(c))).collect_view()}</div> })}
-            }.into_any()
+            });
+            // No title and no close button: a click outside, or Escape, closes it.
+            view! { <crate::colorpick::ColorBody value set default=Some(EMBED_COLOUR) none=true /> }.into_any()
         }
         Pop::Time(k) => {
             let tptr = StoredValue::new(format!("/body/embeds/{k}/timestamp"));
@@ -1538,7 +1454,6 @@ pub(crate) fn valid_hm(s: &str) -> bool {
 pub(crate) struct Editor {
     pub cur: RwSignal<Value>,
     pub pop: RwSignal<Option<(Pop, f64, f64)>>,
-    recent: RwSignal<Vec<u32>>,
     pub json_view: RwSignal<bool>,
     jtext: RwSignal<String>,
     pub jerr: RwSignal<Option<String>>,
@@ -1556,7 +1471,6 @@ pub(crate) struct Editor {
 impl Editor {
     pub fn new(cur: RwSignal<Value>, g: StoredValue<String>, plain: bool) -> Self {
         let pop = RwSignal::new(None::<(Pop, f64, f64)>);
-        let recent = RwSignal::new(Vec::<u32>::new());
         let (json_view, jtext, jerr) = (
             RwSignal::new(false),
             RwSignal::new(String::new()),
@@ -1603,7 +1517,6 @@ impl Editor {
         let ed = Editor {
             cur,
             pop,
-            recent,
             json_view,
             jtext,
             jerr,
@@ -1701,7 +1614,6 @@ impl Editor {
         let Editor {
             cur,
             pop,
-            recent,
             json_view,
             jtext,
             jerr,
@@ -1938,7 +1850,7 @@ impl Editor {
                     </div>
                 </div>
                 <div class="addembed">
-                    <AddButton label="Add embed" attr:disabled={ne >= 10} on:click=move |_| cur.update(|c| match c["body"]["embeds"].as_array_mut() { Some(a) => a.push(json!({"color": 0x0d9df8})), None => c["body"]["embeds"] = json!([{"color": 0x0d9df8}]) }) />
+                    <AddButton label="Add embed" attr:disabled={ne >= 10} on:click=move |_| cur.update(|c| match c["body"]["embeds"].as_array_mut() { Some(a) => a.push(json!({"color": EMBED_COLOUR})), None => c["body"]["embeds"] = json!([{"color": EMBED_COLOUR}]) }) />
                     {(!plain).then(|| view! {
                     <AddButton label="Add button row" attr:disabled={nr >= 5} on:click=move |_| cur.update(|c| { let r = json!({"type": 1, "components": [{"type": 2, "style": 5, "label": "", "url": ""}]}); match c["body"]["components"].as_array_mut() { Some(a) => a.push(r), None => c["body"]["components"] = json!([r]) } }) />
                     <AddButton label="Add menu" attr:disabled={nr >= 5} on:click=move |_| cur.update(|c| { let r = json!({"type": 1, "components": [{"type": 3, "options": [{"label": "", "answer": ""}]}]}); match c["body"]["components"].as_array_mut() { Some(a) => a.push(r), None => c["body"]["components"] = json!([r]) } }) />
@@ -2044,7 +1956,7 @@ impl Editor {
                 <Portal>
                     <div class="popbg" on:click=move |_| pop.set(None)></div>
                     <div node_ref=el class=cls role="dialog" style=format!("left:{left}px;top:{top}px")>
-                        {pop_body(cur, pop, p, recent, parts)}
+                        {pop_body(cur, pop, p, parts)}
                     </div>
                 </Portal>
             }
@@ -2968,8 +2880,8 @@ mod tests {
     #[test]
     fn colours_and_calendar() {
         for c in [0x0d9df8, 0xff2445, 0x000000, 0xffffff, 0x9b7bff] {
-            let (h, s, v) = rgb_to_hsv(c);
-            assert_eq!(hsv_to_rgb(h, s, v), c, "{c:06x}");
+            let (h, s, v) = crate::colorpick::rgb_to_hsv(c);
+            assert_eq!(crate::colorpick::hsv_to_rgb(h, s, v), c, "{c:06x}");
         }
         assert_eq!(days_in(2026, 2), 28);
         assert_eq!(days_in(2028, 2), 29);

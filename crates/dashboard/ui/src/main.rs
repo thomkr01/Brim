@@ -10,6 +10,7 @@ mod botmsgs;
 mod channels;
 mod chart;
 mod commands;
+mod colorpick;
 mod common;
 mod datareq;
 mod discord;
