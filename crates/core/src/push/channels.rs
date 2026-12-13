@@ -458,11 +458,16 @@ fn limit(ows: &mut Vec<OverwriteImg>, limits: u64, ctx: &Ctx) {
     if limits == 0 {
         return;
     }
+    // A quarantined member keeps only the quarantine role and their managed roles (the bot's
+    // `quarantine_roles`), and a role allow beats the quarantine role's deny: so a managed staff
+    // role never gets one. Brim's own roles are held by the bot only.
+    let managed = |r: &u64| ctx.roles.iter().any(|x| x.id == *r && x.managed);
     let keepers: Vec<u64> = ctx
         .staff
         .iter()
         .chain(&ctx.levels)
         .chain(&ctx.staff_role)
+        .filter(|r| !managed(r))
         .chain(&ctx.setup.bot_roles)
         .copied()
         .collect();
@@ -1761,6 +1766,14 @@ pub(crate) mod tests {
             .cloned()
             .unwrap();
         assert_eq!(e.deny & THREADS, THREADS);
+        // A managed staff role stays with a quarantined member: it gets no allow.
+        let mut m = ctx();
+        m.roles.iter_mut().find(|r| r.id == STAFF).unwrap().managed = true;
+        let n = desired(&live(), &draft(json!({"13": {"limits": FILES}})), &m);
+        let ows = &node(&n, "13").img.overwrites;
+        assert!(!ows
+            .iter()
+            .any(|o| o.target == STAFF && o.allow & FILES != 0));
         // A lock's denies stay when a switch goes back on.
         let mut c = ctx();
         c.locked = true;
