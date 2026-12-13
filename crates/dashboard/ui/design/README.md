@@ -148,15 +148,6 @@ A module's setup is simple: one on/off switch, a few clear fields, and defaults 
 - No motion jumps (owner rule, 2026-11-25): no animation shows two states through each other, slides or snaps a part out of place, or shifts the layout. A tab click keeps its tab row and header and changes only the part under it (main.rs router); the underline slides from the old tab. A row, note or field that comes or goes under a switch eases open and closed with `Grow` (a list with `eased`) in `common.rs`, never a bare `Show`.
 - Nothing is called by another bot's name in the repo (code, comments, docs, UI, commit text); describe the behaviour.
 
-## Process for visual work
-
-1. Look at the reference in a real browser first (a saved copy of the page; the reference is never named in the repo) and write down what it does: how many pieces, how big, what moves.
-2. Show one block, side by side with the reference, before you do all of them. Fix what the owner says on that one, then do the rest.
-3. Look at your own result in a browser at desktop and phone width before you report it. A script that finds no star over text is not enough: look at the picture.
-4. A change that alters the page flow updates `tests/e2e/dashboard.js` in the same change.
-5. This file, `PITFALLS.md` and `MAP.md` change in the same commit as the page.
-6. Review checklist: a page that has a draft (text the member can lose) calls the leave guard, `guard::guard`.
-
 ## Brim poses (2026-11-21)
 
 Twelve poses of Brim, `assets/mascot/poses/<name>.webp` (384 px on the long side, about 20 KB each; originals in the private data repo), shown with `Pose` and the `Brim` enum in `common.rs`. Each pose means one thing and is used only there, beside text that says the same; it is decoration (`alt=""`). The list with each rule is on the style page `#/ui` (`Brim::rule`). Sizes are set by `--pose` in `style.css`: 80 px beside a page title (hidden at 1200 px and below), 104 to 112 px in an empty or error card, 88 px in a dialog, 40 to 56 px in a toast, search list, button row or the menu.
