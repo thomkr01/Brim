@@ -13,6 +13,7 @@ const REMOVED: [&str; 2] = ["channel_profiles", "ban_sync"];
 pub fn RollbackBox(
     guild: String,
     version: RwSignal<i64>,
+    rows: ReadSignal<Vec<serde_json::Value>>,
     open: RwSignal<Option<i64>>,
     done: Callback<()>,
 ) -> impl IntoView {
@@ -81,7 +82,7 @@ pub fn RollbackBox(
                 }.into_any(),
             };
             view! { <crate::common::Modal label="Roll back" close=Callback::new(move |_| { open.set(None) })><div class="card rb">
-                <b>{format!("Roll back to v{v}")}</b>
+                <b>{format!("Roll back to {}", rows.with(|r| version_name(r, v)))}</b>
                 {body}
                 <div class="row"><button class="ghost" on:click=move |_| open.set(None)>"Cancel"</button><button disabled=move || chosen.with(Vec::is_empty) || busy.get() on:click=move |_| go(v)>{busy_label(move || busy.get(), "Roll back")}</button></div>
             </div></crate::common::Modal> }

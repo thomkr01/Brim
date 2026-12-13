@@ -523,6 +523,14 @@ pub(crate) async fn log_change(
     if let Err(e) = stored {
         tracing::warn!(guild, by, "dashboard change line not stored: {e:#}");
     }
+    // The log line names the version by its time, as the History page does.
+    let text = match version {
+        Some(v) => match version_name(&st.db, guild, v).await {
+            Some(name) => format!("{text} -> config {name}"),
+            None => text,
+        },
+        None => text,
+    };
     for ch in change_log_channels(&st.db, guild, config, version).await {
         let text = text.clone();
         let d = st.discord.clone();
@@ -546,8 +554,29 @@ pub(crate) async fn log_change(
     }
 }
 
-/// [`log_change`] for a change `s` made: "Name (<@id>) {what}", and " -> config v{version}" when
-/// the change saved a config version.
+/// The name of a settings version: its time to the second (UTC), for example `2026-12-13 15:19:42`.
+/// A version that shares its second with an earlier version of the server adds the microseconds
+/// (`2026-12-13 15:19:42.123456`), so no two versions of a server have one name. The version number
+/// stays in the database and in the routes. SQL over `guild_config c`; History and the log line use it.
+const VERSION_NAME: &str = "to_char(c.created_at at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS') ||
+    case when exists (select 1 from guild_config o where o.guild_id = c.guild_id and o.version < c.version
+                        and date_trunc('second', o.created_at) = date_trunc('second', c.created_at))
+         then to_char(c.created_at at time zone 'UTC', '.US') else '' end";
+
+/// The name of version `v` of `guild` (see [`VERSION_NAME`]); `None` when it is not stored.
+async fn version_name(db: &sqlx::PgPool, guild: i64, v: i32) -> Option<String> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select {VERSION_NAME} from guild_config c where c.guild_id = $1 and c.version = $2"
+    )))
+    .bind(guild)
+    .bind(v)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+}
+
+/// [`log_change`] for a change `s` made: "Name (<@id>) {what}". [`log_change`] adds the version.
 pub(crate) async fn log_by(
     st: &AppState,
     s: &Sess,
@@ -556,20 +585,11 @@ pub(crate) async fn log_by(
     version: Option<i32>,
     what: &str,
 ) {
-    log_change(
-        st,
-        guild,
-        s.user_id,
-        config,
-        version,
-        by_line(s, version, what),
-    )
-    .await
+    log_change(st, guild, s.user_id, config, version, by_line(s, what)).await
 }
 
-fn by_line(s: &Sess, version: Option<i32>, what: &str) -> String {
-    let v = version.map_or(String::new(), |v| format!(" -> config v{v}"));
-    format!("{} (<@{}>) {what}{v}", s.username, s.user_id)
+fn by_line(s: &Sess, what: &str) -> String {
+    format!("{} (<@{}>) {what}", s.username, s.user_id)
 }
 
 /// The first id `new` adds that is not one of the guild's channels or roles.
@@ -1088,24 +1108,33 @@ pub async fn history(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>
     let level = require(&st, &s, guild, Level::Viewer, false).await?;
     // Viewers do not see who on the staff changed what (the ids of Owners, Extra Owners and TAs).
     let hide = level <= Level::Viewer;
-    // The change lines of each version. The row shows who and the version, so the Discord markup of the note is cut: the author mention, " -> config vN", backticks, bold, and channel, role and member mentions (named by kind).
-    let rows: Vec<(i32, i64, chrono::DateTime<chrono::Utc>, Option<String>)> = sqlx::query_as(
+    // The change lines of each version. The row shows who and the version, so the Discord markup of the note is cut: the author mention, " -> config vN" (older rows), backticks, bold, and channel, role and member mentions (named by kind).
+    type Row = (
+        i32,
+        i64,
+        chrono::DateTime<chrono::Utc>,
+        Option<String>,
+        String,
+    );
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select c.version, coalesce(c.changed_by, 0), c.created_at,
                     (select regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(
                               string_agg(a.text, '; ' order by a.id),
                               ' \\(<@[0-9]+>\\)', '', 'g'), ' -> config v[0-9]+', '', 'g'),
                               '<#[0-9]+>', '#channel', 'g'), '<@&[0-9]+>', '@role', 'g'),
                               '<@[0-9]+>', '@member', 'g'), '`|\\*\\*', '', 'g') from dashboard_audit a
-                      where a.guild_id = c.guild_id and a.config_version = c.version)
+                      where a.guild_id = c.guild_id and a.config_version = c.version),
+                    {VERSION_NAME}
                from guild_config c where c.guild_id = $1 order by c.version desc limit 200",
-    )
+    )))
     .bind(guild)
     .fetch_all(&st.db)
     .await?;
     Ok(Json(json!(rows
         .iter()
-        .map(|(v, by, at, lines)| json!({
+        .map(|(v, by, at, lines, name)| json!({
             "version": v,
+            "name": name,
             "changed_by": if hide { "0".into() } else { by.to_string() },
             "at": at,
             "lines": if hide { None } else { lines.as_deref() },
@@ -2238,11 +2267,7 @@ mod logging_validate_tests {
             step_up_guild: None,
             csrf: String::new(),
         };
-        assert_eq!(by_line(&s, None, "ran x"), "owner (<@7>) ran x");
-        assert_eq!(
-            by_line(&s, Some(4), "ran x"),
-            "owner (<@7>) ran x -> config v4"
-        );
+        assert_eq!(by_line(&s, "ran x"), "owner (<@7>) ran x");
     }
 
     /// S-h3 6: a section the bot cannot read is named, so Overview and the page show it.
@@ -2939,6 +2964,42 @@ pub(crate) mod g3_handler_tests {
             v[0]["lines"],
             "owner set a in #channel and @role for @member now"
         );
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
+    }
+
+    /// A version is named by its time to the second; a second version in the same second adds
+    /// the microseconds, so the names of a server stay different.
+    #[tokio::test]
+    async fn versions_are_named_by_their_time() {
+        let Some((st, _s, g)) = setup(9_879_520_000).await else {
+            return;
+        };
+        for (v, at) in [
+            (1, "2026-12-13 15:19:42.5"),
+            (2, "2026-12-13 15:19:42.7"),
+            (3, "2026-12-13 15:19:43"),
+        ] {
+            sqlx::query("insert into guild_config (guild_id, version, config, created_at) values ($1, $2, '{}', $3::timestamptz)")
+                .bind(g)
+                .bind(v)
+                .bind(format!("{at}+00"))
+                .execute(&st.db)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            version_name(&st.db, g, 1).await.unwrap(),
+            "2026-12-13 15:19:42"
+        );
+        assert_eq!(
+            version_name(&st.db, g, 2).await.unwrap(),
+            "2026-12-13 15:19:42.700000"
+        );
+        assert_eq!(
+            version_name(&st.db, g, 3).await.unwrap(),
+            "2026-12-13 15:19:43"
+        );
+        assert_eq!(version_name(&st.db, g, 4).await, None);
         brim_core::db::purge_guild(&st.db, g).await.unwrap();
     }
 

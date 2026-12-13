@@ -2325,3 +2325,12 @@ pub fn sentence(w: &str) -> String {
 pub fn CloseButton(#[prop(into)] label: String, #[prop(optional, into)] disabled: Signal<bool>, #[prop(optional)] class: &'static str) -> impl IntoView {
     view! { <button class=format!("close {class}") title=label.clone() aria-label=label disabled=move || disabled.get()>{crate::icons::icon("close")}</button> }
 }
+
+/// The name of settings version `v` in the History rows: its time to the second, for example
+/// `2026-12-13 15:19:42`. The server writes it (`name` of each row); the number is for the routes.
+pub(crate) fn version_name(rows: &[Value], v: i64) -> String {
+    rows.iter()
+        .find(|r| r["version"].as_i64() == Some(v))
+        .and_then(|r| r["name"].as_str())
+        .map_or_else(|| format!("v{v}"), String::from)
+}

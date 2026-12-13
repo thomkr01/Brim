@@ -585,6 +585,7 @@ fs.mkdirSync(out, { recursive: true });
   await page.goto(`${base}/#/${gid}/history`);
   await page.waitForSelector('button:text-is("Roll back")', { timeout: 8000 }).catch(() => failed.push('history: no Roll back button'));
   const history = await page.locator('button:text-is("Roll back")').count();
+  if (history && !/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d/.test(await page.locator('.caselist .card b').first().innerText())) failed.push('history: a version is not named by its time');
   if (history) {
     await page.locator('button:text-is("Roll back")').last().click();
     await page.waitForSelector('[role="dialog"][aria-label="Roll back"]', { timeout: 5000 }).catch(() => failed.push('history: Roll back opened no box'));
