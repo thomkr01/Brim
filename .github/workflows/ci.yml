@@ -121,6 +121,9 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
         run: |
+          # A join branch is compared with main, so its last push carries its own e2e result when the
+          # join touches the dashboard; any other branch is compared with the previous push.
+          case "$GITHUB_REF" in refs/heads/join/*) BEFORE=$(git merge-base origin/main "$GITHUB_SHA") ;; esac
           if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             echo dashboard=true >> "$GITHUB_OUTPUT"
           elif git diff --name-only "$BEFORE" "$GITHUB_SHA" | grep -Eq '^(crates/dashboard/|tests/e2e/|\.github/workflows/ci\.yml$)'; then
@@ -170,7 +173,7 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.target }}
 
   # Slow, so it runs once when all work is done: for a release tag, on request, and on a push to a
-  # join/* branch (the finished work joined in one line) that changed the dashboard, its web app or
+  # join/* branch (the finished work joined in one line) that, compared with main, changed the dashboard, its web app or
   # the browser test. Work branches and main skip it, and a skipped job counts as passed. The Images
   # workflow builds a release only when this job passed on its tag.
   e2e:
