@@ -6,16 +6,15 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/thomkr01/Brim/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/thomkr01/Brim?label=release&labelColor=232326&color=ff6a1a"></a>
-  <a href="https://github.com/thomkr01/Brim/actions/workflows/ci.yml"><img alt="Checks" src="https://img.shields.io/github/actions/workflow/status/thomkr01/Brim/ci.yml?branch=main&label=checks&labelColor=232326"></a>
-  <a href="LICENSE"><img alt="Apache License 2.0" src="https://img.shields.io/badge/license-Apache_2.0-3d3d44?labelColor=232326"></a>
-  <img alt="Written in Rust" src="https://img.shields.io/badge/written_in-Rust-3d3d44?labelColor=232326">
-  <img alt="Self-hosted with Docker" src="https://img.shields.io/badge/self--hosted-Docker-3d3d44?labelColor=232326">
-  <img alt="Free, every feature" src="https://img.shields.io/badge/free-every_feature-3d3d44?labelColor=232326">
+  <a href="https://github.com/thomkr01/Brim/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/thomkr01/Brim?label=release&labelColor=232326&color=f07f22"></a>
+  <a href="LICENSE"><img alt="Apache License 2.0" src="https://img.shields.io/badge/license-Apache_2.0-f07f22?labelColor=232326"></a>
+  <img alt="Written in Rust" src="https://img.shields.io/badge/written_in-Rust-f07f22?labelColor=232326">
+  <img alt="Self-hosted with Docker" src="https://img.shields.io/badge/self--hosted-Docker-f07f22?labelColor=232326">
+  <img alt="Free, every feature" src="https://img.shields.io/badge/free-every_feature-f07f22?labelColor=232326">
 </p>
 
 <p align="center">
-  <a href="docs/install.md"><img alt="Install Brim" src="https://img.shields.io/badge/INSTALL_BRIM-FF6A1A?style=for-the-badge"></a>
+  <a href="docs/install.md"><img alt="Install Brim" src="https://img.shields.io/badge/INSTALL_BRIM-F07F22?style=for-the-badge"></a>
   <a href="DEPLOY.md"><img alt="Run Brim on a server" src="https://img.shields.io/badge/RUN_ON_A_SERVER-232326?style=for-the-badge"></a>
   <br>
   <a href="https://brim.thomkr.com"><img alt="Brim website" src="https://img.shields.io/badge/brim.thomkr.com-232326?style=flat-square"></a>
