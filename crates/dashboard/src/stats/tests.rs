@@ -600,3 +600,34 @@ async fn layout_batch_and_cause_filter() {
     );
     brim_core::db::purge_guild(&st.db, other).await.unwrap();
 }
+
+#[test]
+fn the_servers_badge_holds_only_the_number() {
+    assert_eq!(
+        badge("servers", Some(42)),
+        json!({
+            "schemaVersion": 1,
+            "label": "servers",
+            "message": "42",
+            "color": "f07f22",
+            "labelColor": "232326",
+        })
+    );
+    assert_eq!(badge("servers", None)["message"], "unknown");
+}
+
+#[tokio::test]
+async fn the_servers_badge_shows_the_last_server_count() {
+    let Some((st, _, _)) = crate::api::g3_handler_tests::setup(20_400_000_100).await else {
+        return;
+    };
+    let want: Option<i64> = sqlx::query_scalar(
+        "SELECT n FROM stat_daily_all WHERE kind = 'servers_total'
+           AND day <= (now() AT TIME ZONE 'UTC')::date ORDER BY day DESC LIMIT 1",
+    )
+    .fetch_optional(&st.db)
+    .await
+    .unwrap();
+    let v = servers_badge(State(st)).await.unwrap().0;
+    assert_eq!(v, badge("servers", want));
+}

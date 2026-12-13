@@ -42,6 +42,7 @@ pub fn routes() -> Router<AppState> {
             "/api/guilds/{guild}/stats/layout",
             get(layout).put(save_layout).delete(reset_layout),
         )
+        .route("/api/badge/servers", get(servers_badge))
         .route("/api/stats", get(owner))
         .route("/api/stats/batch", post(owner_batch))
         .route(
@@ -247,6 +248,34 @@ async fn recent(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> 
             "at": at, "kind": kind, "feature": feature, "n": n, "case_no": case_no,
         }))
         .collect::<Vec<_>>())))
+}
+
+/// The number of servers Brim is in, for a README badge: shields.io endpoint JSON, no login.
+/// Only the number goes out. It is the last `servers_total` of the hourly fold, and the answer is
+/// kept for a minute, so a visitor never makes a Discord call and makes at most one small read.
+async fn servers_badge(State(st): State<AppState>) -> Res {
+    let v = cached("badge:servers".into(), async {
+        let n: Option<i64> = sqlx::query_scalar(
+            "SELECT n FROM stat_daily_all WHERE kind = 'servers_total'
+               AND day <= (now() AT TIME ZONE 'UTC')::date ORDER BY day DESC LIMIT 1",
+        )
+        .fetch_optional(&st.db)
+        .await?;
+        Ok(badge("servers", n))
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+/// A shields.io endpoint badge in the README colours: a dark label, the value in the Brim orange.
+fn badge(label: &str, n: Option<i64>) -> serde_json::Value {
+    json!({
+        "schemaVersion": 1,
+        "label": label,
+        "message": n.map_or_else(|| "unknown".to_string(), |n| n.to_string()),
+        "color": "f07f22",
+        "labelColor": "232326",
+    })
 }
 
 /// All servers over a range is a big read: the same answer is kept for a minute, whoever asks
