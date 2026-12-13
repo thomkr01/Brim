@@ -139,3 +139,6 @@ A test build ran with `CARGO_TARGET_DIR` set to a folder inside the repo (`targe
 
 **A schedule test failed about one run in six: another test's tick claimed its rule.**
 `msgrun::schedule::tick` takes the oldest due rule in the whole database. Two tests tick with a due rule at the same time, so one test's `tick` could claim the other's rule and send it through its own mock, where the guild and channel do not exist. The claim stores the next run before the send, so the waiting test saw its rule move, then counted 0 sends (`a_due_run_sends_one_copy_and_moves_on`, left 0, right 1). Root cause: tests that share one database also shared one global work queue. It was not a minute boundary. *Avoid:* a test that calls `tick` holds `TICKING` from its first insert to its last check. A new test that ticks takes the same lock.
+
+**Two tests with the same number met in one database.**
+The test number picks a test's guild and channel ids. The panel test used 951, which the invites test used too, so both made a ticket with the same channel id and the second failed with `tickets_channel_id_key` in CI (it passed locally by luck). *Avoid:* a new test takes a number no other test uses (`grep -rhoE "(T::new|with_limiter)\([0-9]+" crates | grep -oE "[0-9]+$" | sort -un` lists the used ones; 907 to 939 were free on 2026-12-13).

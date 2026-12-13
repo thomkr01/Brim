@@ -1038,7 +1038,7 @@ mod tests {
     /// channel is made in the ticket category, never at the top level (under Text Channels).
     #[tokio::test]
     async fn a_panel_with_a_deleted_category_opens_in_the_ticket_category() {
-        let Some(t) = crate::test_support::T::new(951).await else {
+        let Some(t) = crate::test_support::T::new(907).await else {
             return;
         };
         const CAT: u64 = 600;
