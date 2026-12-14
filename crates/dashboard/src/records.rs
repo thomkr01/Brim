@@ -16,11 +16,12 @@ use serde_json::{json, Value};
 
 type Res = Result<Json<Value>, ApiError>;
 type At = chrono::DateTime<chrono::Utc>;
-/// Number, kind, member, moderator, reason, proofs, points, open, created.
+/// Number, kind, member, moderator, reason, proofs, points, open, created. The member is
+/// `cases::TARGET`, which is NULL for a case without one (a purge or slowmode case).
 type CaseRow = (
     i32,
     String,
-    String,
+    Option<String>,
     String,
     Option<String>,
     i64,
@@ -1439,6 +1440,40 @@ mod tests {
         let r = edit(31, 1, true).await;
         assert!(matches!(r, Err(ApiError::Forbidden(_))), "reopen: {r:?}");
         assert!(matches!(edit(32, 3, true).await, Err(ApiError::NotFound)));
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
+    }
+
+    /// A case without a member (a purge) is listed with no member, next to a member's case.
+    #[tokio::test]
+    async fn the_case_list_shows_a_case_without_a_member() {
+        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(9_895_600_000).await else {
+            return;
+        };
+        brim_core::db::purge_guild(&st.db, g).await.unwrap();
+        sqlx::query(
+            "insert into cases (guild_id, case_no, kind, user_id, mod_id, reason)
+             values ($1, 1, 'warn', 5, 6, 'spam'), ($1, 2, 'purge', 0, 6, '2 messages')",
+        )
+        .bind(g)
+        .execute(&st.db)
+        .await
+        .unwrap();
+        let none = || CaseFilter {
+            q: None,
+            page: 0,
+            kind: None,
+            state: None,
+        };
+        let Json(list) = cases(State(st.clone()), s.clone(), Path(g), Query(none()))
+            .await
+            .unwrap();
+        let members: Vec<&Value> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| &r["user_id"])
+            .collect();
+        assert_eq!(members, [&Value::Null, &json!("5")]);
         brim_core::db::purge_guild(&st.db, g).await.unwrap();
     }
 
