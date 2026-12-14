@@ -1302,7 +1302,7 @@ pub async fn panic_cmd(
         // As the dashboard (question 4): during an anti-nuke case only the Owner and Extra Owners.
         let owner = matches!(actor, permits::Level::Owner | permits::Level::ExtraOwner);
         if !owner && brim_core::protect::nuke_case_open(&app.pool, g).await? {
-            return Ok("Cannot: an anti-nuke case is open, so only the Owner and Extra Owners can end panic mode early now".into());
+            return Ok("Cannot: an anti-nuke incident is open, so only the Owner and Extra Owners can end panic mode early now".into());
         }
         if !brim_core::jobs::end_panic_now(&app.pool, g, actor_id.get()).await? {
             return Ok("Panic mode is not running.".into());

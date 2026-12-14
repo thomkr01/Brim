@@ -248,7 +248,7 @@ async fn panic_end(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) 
     let level = require(&st, &s, guild, Level::Admin, true).await?;
     if level < Level::Owner && brim_core::protect::nuke_case_open(&st.db, guild).await? {
         return Err(ApiError::Forbidden(
-            "an anti-nuke case is open: only the Owner and Extra Owners can end panic mode early now",
+            "an anti-nuke incident is open: only the Owner and Extra Owners can end panic mode early now",
         ));
     }
     // Who ended it goes into the panic log: a Trusted Admin may end it, not change it. The bot

@@ -349,7 +349,7 @@ pub fn triggers(
             {move || match embed.get() {
                 None => view! { <p class="muted">"Save the message first, then add a trigger."</p> }.into_any(),
                 Some(_) => view! {
-                    <p class="muted small">"Answer members who write a word or phrase in a channel, with this message. Member variables work here. Answers never ping, and pause while panic mode, a lockdown or an anti-nuke case is on."</p>
+                    <p class="muted small">"Answer members who write a word or phrase in a channel, with this message. Member variables work here. Answers never ping, and pause while panic mode, a lockdown or an anti-nuke incident is on."</p>
                     {move || {
                         let list = rules.get();
                         (!list.is_empty()).then(|| view! { <ul>{list.into_iter().map(card).collect_view()}</ul> })

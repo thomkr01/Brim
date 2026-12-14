@@ -28,7 +28,7 @@ impl Why {
             Why::Raid => "a raid is on",
             Why::Panic => "panic mode is on",
             Why::Lock => "a lockdown is on",
-            Why::NukeCase => "an anti-nuke case is open",
+            Why::NukeCase => "an anti-nuke incident is open",
             Why::NukeRevert => "a nuke revert is running",
             Why::BackupLoad => "a backup is loading",
         }

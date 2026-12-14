@@ -160,7 +160,7 @@ pub fn sticky_tab(
             {move || match embed.get() {
                 None => view! { <p class="muted">"Save the message first, then make it sticky."</p> }.into_any(),
                 Some(_) => view! {
-                    <p class="muted small">"Keep this message as the last message in a channel. After new messages, Brim waits until the channel is quiet for 3 seconds, then posts it again and deletes its old copy. Reposts pause while panic mode, a lockdown or an anti-nuke case is on."</p>
+                    <p class="muted small">"Keep this message as the last message in a channel. After new messages, Brim waits until the channel is quiet for 3 seconds, then posts it again and deletes its old copy. Reposts pause while panic mode, a lockdown or an anti-nuke incident is on."</p>
                     {move || {
                         let list = rows.get();
                         (!list.is_empty()).then(|| view! { <ul>{list.into_iter().map(card).collect_view()}</ul> })

@@ -78,7 +78,7 @@ pub fn tag_tab(
             {move || match embed.get() {
                 None => view! { <p class="muted">"Save the message first, then give it a tag."</p> }.into_any(),
                 Some(_) => view! {
-                    <p class="muted small">"Staff with the Post Tags permit post this message with /tag in the channel where they type it, if they can write there. It posts as Brim, never pings, and pauses while panic mode, a lockdown or an anti-nuke case is on."</p>
+                    <p class="muted small">"Staff with the Post Tags permit post this message with /tag in the channel where they type it, if they can write there. It posts as Brim, never pings, and pauses while panic mode, a lockdown or an anti-nuke incident is on."</p>
                     <div class="row"><label for="mbtag">"Tag"</label>
                         <input id="mbtag" maxlength="32" placeholder="e.g. rules" prop:value=move || text.get() disabled=locked
                             on:input=move |e| text.set(event_target_value(&e)) />

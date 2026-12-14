@@ -1814,7 +1814,7 @@ pub fn Tickets(guild: String, #[prop(into)] tab: Signal<String>) -> impl IntoVie
     let tabs: [(&str, &str); 4] = [
         ("settings", "Settings"),
         ("publish", "Panels"),
-        ("cases", "Cases"),
+        ("cases", "All tickets"),
         ("stats", "Stats"),
     ];
     let g4 = guild.clone();

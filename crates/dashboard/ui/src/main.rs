@@ -133,7 +133,7 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
         &[
             ("tickets", "Settings"),
             ("tickets/publish", "Panels"),
-            ("tickets/cases", "Cases"),
+            ("tickets/cases", "All tickets"),
             ("tickets/stats", "Stats"),
         ],
     ),

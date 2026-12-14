@@ -1470,8 +1470,8 @@ const FACT_VARS: &[(&str, &str, &str)] = &[
     ("made", "What Brim did about the channel", "Brim made a new one: #verify."),
     (
         "quarantined",
-        "The panic case and who was quarantined (empty without a case)",
-        "▸ **CASE:** `a1b2`\n{e:quarantine_role} **Members Quarantined:** 1 {e:success} | 0 {e:error}",
+        "The nuke incident and who was quarantined (empty without one)",
+        "▸ **INCIDENT:** `a1b2`\n{e:quarantine_role} **Members Quarantined:** 1 {e:success} | 0 {e:error}",
     ),
     (
         "backup_result",

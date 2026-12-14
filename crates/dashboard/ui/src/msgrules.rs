@@ -466,7 +466,7 @@ pub fn automate_tab(
             {move || match embed.get() {
                 None => view! { <p class="muted">"Save the message first, then add a schedule."</p> }.into_any(),
                 Some(_) => view! {
-                    <p class="muted small">"Send this message by itself, on a date, on repeat or after a number of member messages. It pauses while panic mode, a lockdown or an anti-nuke case is on."</p>
+                    <p class="muted small">"Send this message by itself, on a date, on repeat or after a number of member messages. It pauses while panic mode, a lockdown or an anti-nuke incident is on."</p>
                     {move || {
                         let list = rules.get();
                         (!list.is_empty()).then(|| view! { <ul>{list.into_iter().map(card).collect_view()}</ul> })

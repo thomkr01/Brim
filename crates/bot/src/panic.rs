@@ -698,7 +698,7 @@ pub(crate) fn report(case: Option<&(String, Value)>, b: &Backup) -> Log {
                 .collect()
         };
         let (who, failed) = (ids("quarantined"), ids("failed"));
-        quarantined.push(format!("{ARROW} **CASE:** `{id}`"));
+        quarantined.push(format!("{ARROW} **INCIDENT:** `{id}`"));
         quarantined.push(format!(
             "{QUARANTINED} **Members Quarantined:** {} {YES} | {} {NO}",
             who.len(),
@@ -1366,7 +1366,7 @@ mod tests {
             json!({"quarantined": [11], "failed": [22], "fragments": {"11": 8, "22": 1}}),
         );
         let t = text(report(Some(&case), &Backup::Disabled));
-        assert!(t.contains("**CASE:** `9g5udu`"), "{t}");
+        assert!(t.contains("**INCIDENT:** `9g5udu`"), "{t}");
         assert!(
             t.contains(&format!("**Members Quarantined:** 1 {YES} | 1 {NO}")),
             "{t}"
@@ -1379,7 +1379,7 @@ mod tests {
         assert!(text(report(Some(&case), &Backup::None)).contains("There is no backup to load."));
         let failed = text(report(None, &Backup::Failed("boom".into())));
         assert!(failed.contains("failed to load") && failed.contains("boom"));
-        assert!(!failed.contains("CASE"));
+        assert!(!failed.contains("INCIDENT"));
         let loaded = text(report(
             Some(&case),
             &Backup::Loaded(backup::Summary::default()),

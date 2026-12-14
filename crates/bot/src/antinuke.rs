@@ -4242,9 +4242,11 @@ fn cause(why: &str) -> String {
 /// The case part of a nuke log and DM: the case, or why there is none.
 fn case_line(case: Option<i32>, nuke: &str, done: Contained) -> String {
     match (case, done.applied) {
-        (Some(c), _) => format!("`{c}` (nuke `{nuke}`)"),
-        (None, Applied::Failed(UNREAD)) => format!("none, nobody was quarantined (nuke `{nuke}`)"),
-        (None, _) => format!("not saved (nuke `{nuke}`)"),
+        (Some(c), _) => format!("`{c}` (nuke incident `{nuke}`)"),
+        (None, Applied::Failed(UNREAD)) => {
+            format!("none, nobody was quarantined (nuke incident `{nuke}`)")
+        }
+        (None, _) => format!("not saved (nuke incident `{nuke}`)"),
     }
 }
 
@@ -5487,7 +5489,7 @@ mod tests {
         let calm = nuke_dm((Some(7), "abc123"), 42, quarantined, &sum, None);
         assert!(calm.contains("**Undone:** 3 of 3 steps"), "{calm}");
         assert!(calm.contains("Quarantined") && calm.contains("<@42>"));
-        assert!(calm.contains("Case `7` (nuke `abc123`)"));
+        assert!(calm.contains("Case `7` (nuke incident `abc123`)"));
         for gone in [
             "Recreated",
             "Could not undo",

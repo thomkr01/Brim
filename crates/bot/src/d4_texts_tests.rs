@@ -439,7 +439,7 @@ fn the_nuke_report_reads_as_before() {
             format!("{YES} **Quarantined**")
         };
         let mut old = Log::new("Anti Nuke Report:", ALERT)
-            .line("CASE", "`7` (nuke `abc`)")
+            .line("CASE", "`7` (nuke incident `abc`)")
             .user("Responsible", 5)
             .text(&action)
             .line("Reason", "why")
@@ -484,7 +484,7 @@ fn old_panic_report(case: Option<&(String, Value)>, b: &panic::Backup) -> Log {
         };
         let (who, failed) = (ids("quarantined"), ids("failed"));
         log = log
-            .text(&format!("{ARROW} **CASE:** `{id}`"))
+            .text(&format!("{ARROW} **INCIDENT:** `{id}`"))
             .text(&format!(
                 "{QUARANTINED} **Members Quarantined:** {} {YES} | {} {NO}",
                 who.len(),

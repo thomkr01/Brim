@@ -472,7 +472,7 @@ const CMDS: &[Cmd] = &[
         &[],
         "cases",
         "ncases [ID]",
-        "Anti-nuke cases",
+        "Nuke incidents",
         "ncases n7Kd2x",
     ),
     (
@@ -740,7 +740,7 @@ const ARGS: &[(&str, &str)] = &[
     ("MODERATOR", "A staff member: @mention or user id"),
     ("USERS", "One or more users: @mentions or user ids; inside a ticket, empty means its member"),
     ("IDS", "One or more user ids, also of people who are not in the server"),
-    ("ID", "An id: the user for info, the anti-nuke case for ncases, the backup for backups"),
+    ("ID", "An id: the user for info, the nuke incident for ncases, the backup for backups"),
     ("GIVEAWAY", "The number of a giveaway, for example 12. `giveaway list` shows it"),
     ("WINNERS", "How many winners a giveaway has: 1 to 100"),
     ("PRIZE", "What the winners get: free text, up to 200 characters"),
@@ -1104,9 +1104,9 @@ async fn ncases(app: &App, gid: Id<GuildMarker>, id: Option<&str>) -> Result<Emb
     .bind(id)
     .fetch_all(&app.pool)
     .await?;
-    let mut e = Log::new("Nuke Cases:", BLUE);
+    let mut e = Log::new("Nuke Incidents:", BLUE);
     if rows.is_empty() {
-        return Ok(e.text("No nuke cases").build());
+        return Ok(e.text("No nuke incidents").build());
     }
     for (case, data, at) in rows {
         let quarantined = data["quarantined"].as_array().map_or(0, Vec::len);
