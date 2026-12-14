@@ -74,6 +74,9 @@ pub fn routes() -> Router<AppState> {
 }
 
 fn user_id(raw: &str) -> Result<i64, ApiError> {
+    if raw.trim().is_empty() {
+        return Err(ApiError::BadRequest("Pick a member first.".into()));
+    }
     raw.trim()
         .parse()
         .map_err(|_| ApiError::BadRequest("user ID must be a number".into()))

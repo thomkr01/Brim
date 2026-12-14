@@ -246,7 +246,7 @@ fn words(r: &Value) -> (String, String, String) {
         ),
         (crate::voice::FIX, _) => w(
             "Take the deleted or full picks off the Voice list",
-            "The voice settings do not use them now. Pick new ones on the Voice page.",
+            "The voice settings do not use them now. Pick new ones on the Temporary channels page.",
         ),
         (crate::forms::CHANNEL_FIX, _) => w(
             "Make the deleted form channels again",

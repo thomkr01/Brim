@@ -1,5 +1,5 @@
 //! Overview rows of Temporary voice channels and their Fix (it removes a bad pick; the settings
-//! are on the Voice page).
+//! are on the Temporary channels page).
 
 use crate::{auth::Sess, store, ApiError};
 use axum::Json;
@@ -29,7 +29,7 @@ pub(crate) fn overview_check(config: &Value, chans: &[ChannelImg]) -> Vec<Check>
             id: "voice_create_gone".into(),
             severity: Severity::Warn,
             title: "A voice create channel was deleted",
-            detail: "Members cannot join it to get a channel of their own. The Fix takes it off the list; pick another create channel on the Voice page.".into(),
+            detail: "Members cannot join it to get a channel of their own. The Fix takes it off the list; pick another create channel on the Temporary channels page.".into(),
             fix: Some(fix()),
             steps: vec![],
         });
@@ -53,9 +53,9 @@ pub(crate) fn overview_check(config: &Value, chans: &[ChannelImg]) -> Vec<Check>
             severity: Severity::Warn,
             title: "A voice category is full",
             detail: if picked {
-                "Discord allows 50 channels in a category. Brim makes no new temporary channel there. The Fix takes the category off the list; pick another one on the Voice page."
+                "Discord allows 50 channels in a category. Brim makes no new temporary channel there. The Fix takes the category off the list; pick another one on the Temporary channels page."
             } else {
-                "Discord allows 50 channels in a category, and a create channel's category has no room. Brim makes no new temporary channel there. Move channels out of it, or pick another category for it on the Voice page."
+                "Discord allows 50 channels in a category, and a create channel's category has no room. Brim makes no new temporary channel there. Move channels out of it, or pick another category for it on the Temporary channels page."
             }
             .into(),
             fix: picked.then(fix),
@@ -73,7 +73,7 @@ pub(crate) fn overview_check(config: &Value, chans: &[ChannelImg]) -> Vec<Check>
             id: "voice_no_create".into(),
             severity: Severity::Warn,
             title: "Temporary voice has no create channel",
-            detail: "Temporary voice channels are on, but no create channel is set, so members cannot get a channel. Pick one on the Voice page.".into(),
+            detail: "Temporary voice channels are on, but no create channel is set, so members cannot get a channel. Pick one on the Temporary channels page.".into(),
             fix: None,
             steps: vec![],
         });

@@ -1129,6 +1129,7 @@ pub fn Revert(guild: String) -> impl IntoView {
         RwSignal::new("24".to_string()),
     );
     let rows = RwSignal::new(Vec::<Value>::new());
+    let loaded = RwSignal::new(false);
     let picked = RwSignal::new(Vec::<i64>::new());
     let report = RwSignal::new(String::new());
     let (msg, need) = (Msg::default(), step_up());
@@ -1156,7 +1157,8 @@ pub fn Revert(guild: String) -> impl IntoView {
                 Ok(v) => {
                     msg.clear();
                     picked.set(vec![]);
-                    rows.set(v.as_array().cloned().unwrap_or_default())
+                    rows.set(v.as_array().cloned().unwrap_or_default());
+                    loaded.set(true)
                 }
                 Err(e) => msg.err(e),
             }
@@ -1225,12 +1227,16 @@ pub fn Revert(guild: String) -> impl IntoView {
         )
     };
     view! {
+        <p class="muted">"Undo what one member did to the server in the last hours: deleted channels and roles, changed permissions, bans and kicks. Pick the member, load their actions, select the ones to undo."</p>
         <div class="row">
             {crate::form::one_member(actor)}
             <input placeholder="Hours" aria-label="hours back" prop:value=hours on:input=move |e| hours.set(event_target_value(&e)) />
             <button on:click=load>"Load"</button>
         </div>
         <Toast msg />
+        <Show when=move || loaded.get() && rows.with(Vec::is_empty)>
+            <p class="muted">"No actions by this member in this time."</p>
+        </Show>
         <For each=move || rows.get() key=|r| s(&r["id"]) let:r>
             {
                 let id = r["id"].as_i64().unwrap_or(0);
@@ -1354,8 +1360,9 @@ pub fn Rescue(guild: String) -> impl IntoView {
         </Show>
         <div class="card">
             <p class="muted">{move || if let Some(at) = opens.get() { format!("This server changed owner. The rescue key made before that keeps working until {at}, then it stops working. Nobody can make a new key before then.") } else if no_code.get() { "The rescue key stopped working: it was made before rescue keys needed an authenticator code. Make a new one.".into() } else if expired.get() { "The rescue key stopped working: it was made before this server changed owner, more than 7 days ago. Make a new one.".into() } else if has_key.get() { "A rescue key exists. Regenerating invalidates the old one.".into() } else { "No rescue key yet.".into() }}</p>
+            <p class="muted">"Use the key on the "<a href="#/">"Servers page"</a>", under \"Lost control over Brim in a server?\""</p>
             <p class="warn">"If this server changes owner, this rescue key keeps working for 7 days after the change, so whoever holds it can still take Brim's Owner level in that time. Then it stops working, and the new owner makes a new key."</p>
-            <button class="warn" disabled=move || busy.get() on:click=regen>{busy_label(move || busy.get(), "Regenerate")}</button>
+            <button class="warn" disabled=move || busy.get() on:click=regen>{busy_label(move || busy.get(), if has_key.get() { "Regenerate" } else { "Make rescue key" })}</button>
             <Show when=move || !key.get().is_empty()>
                 <p><b>"Rescue Key (shown once, store it somewhere safe):"</b></p>
                 <div class="row"><pre class:blur=move || !shown.get()>{move || key.get()}</pre>
@@ -1689,7 +1696,7 @@ pub fn Catch(guild: String) -> impl IntoView {
     let g = guild.clone();
     let busy = RwSignal::new(false);
     let setup = move |_| {
-        let sure = "This creates #golden-channel at the top of the server and turns the golden channel on: anyone without a permit who writes there gets the action below. Continue?";
+        let sure = "This creates #golden-channel at the top of the server and turns the golden channel on: anyone who writes there gets the action below, except the Owner, Extra Owners, Trusted Admins, whitelisted members and bots. Continue?";
         if !web_sys::window()
             .unwrap()
             .confirm_with_message(sure)

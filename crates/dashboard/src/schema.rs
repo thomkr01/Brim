@@ -1521,11 +1521,11 @@ fn build() -> Vec<Value> {
         ),
         ti(
             dv(fg("Auto warn actions", "warn_base_points", "int"), 5),
-            "Base points",
+            "Points per warn",
         ),
         ti(
             fg("Auto warn actions", "warn_actions", "warn_actions"),
-            "Custom actions",
+            "Actions at warn points",
         ),
         hp(
             ti(
@@ -2124,7 +2124,7 @@ fn build() -> Vec<Value> {
                 ),
                 hp(
                     ti(dv(banner("New giveaways", "banner"), "a"), "Banner"),
-                    "The picture at the bottom of the giveaway message. To use your own picture, change the image in the Message Builder.",
+                    "The picture at the bottom of the giveaway message. To use your own picture, change the image on the Messages tab of this page.",
                 ),
                 ti(dv(fg("Limits", "max_running", "int"), 25), "Running giveaways at once"),
             ],

@@ -49,8 +49,8 @@
 | [Protection](docs/protection.md) | Anti-nuke, panic mode, join gate, join raid, golden channel, lockdown, verification, protected log channels |
 | [Moderation](docs/moderation.md) | Ban, kick, timeout, warn and quarantine, cases, notes, appeals, reports, tickets |
 | [Automod](docs/automod.md) | A heat score, strikes, QR code reading, Discord AutoMod rules |
-| [Messages](docs/messages.md) | Bot messages with live preview, buttons, schedules, sticky messages, feeds |
-| [Community](docs/community.md) | Greetings, giveaways, forms, reaction roles, sticky roles, temporary voice channels, invite tracking, logging |
+| [Messages](docs/messages.md) | Custom messages with live preview, buttons, schedules, sticky messages; default messages; webhook feeds; temporary channels |
+| [Community](docs/community.md) | Greetings, giveaways, forms, reaction roles, sticky roles, invite tracking; logging |
 | [Dashboard](docs/dashboard.md) | Setup wizard, Overview with Fix and Fix all, Auto Setup, Channel Setup, Edit in Discord, Layout Guard, permits, two-factor login |
 | [Commands](docs/commands.md) | Slash commands and the `t!` prefix, and what you can change for each command |
 | [AI connector (MCP)](docs/mcp.md) | Optional. The bot owner asks an AI client about cases, settings and logs |

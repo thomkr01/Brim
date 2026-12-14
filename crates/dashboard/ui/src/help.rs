@@ -33,7 +33,7 @@ pub fn steps(page: &str) -> Option<&'static [&'static str]> {
             "Members press Enter and get a private answer. Brim checks the entry rules at the press and again for each winner at the draw. Quarantined members, Raider List entries and members the Join Gate caught never enter or win.",
             "At the end time Brim draws the winners, posts them and sends each one a DM. Reroll draws all winners again, Redraw replaces one; a past winner never wins the same giveaway again.",
             "Duplicate copies a giveaway into the Start form, and Save as template keeps its settings under a name. A plan starts a giveaway for you on a date or on repeat, and can wait until the last one has ended. Neither keeps an entry code.",
-            "Change the look of each message in the Message Builder with the buttons under Messages. Members whose permit has the Manage Giveaways permit perm, and Trusted Admins and up, run giveaways here and with the giveaway command.",
+            "Change the look of each message on the Messages tab. Members whose permit has the Manage Giveaways permit perm, and Trusted Admins and up, run giveaways here and with the giveaway command.",
         ],
         "forms" => &[
             "A form asks members questions. Press New form, pick Application (staff accept or deny each response), Form (Brim only collects the answers) or a ready form, then change the questions and press Save.",
@@ -47,7 +47,7 @@ pub fn steps(page: &str) -> Option<&'static [&'static str]> {
             "Change the message with Edit message. A feed that fails 5 checks in a row stops and shows a warning on Overview: fix the cause, then click Send latest in its menu.",
         ],
         "lockdown" => &[
-            "Lock one channel, a category or the whole server, on a timer if you like.",
+            "Lock one channel or the whole server, on a timer if you like.",
             "Brim takes the chat permissions away from your main roles (set them under Settings).",
             "Unlock gives back exactly what was locked, and nothing else.",
         ],

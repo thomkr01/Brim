@@ -376,7 +376,7 @@ pub fn Security(guild: String) -> impl IntoView {
             </div>
         </div>
         <Fade when=Signal::derive(dirty)>
-            <div class="bar"><b>"Changes detected!"</b><button class="ghost" on:click=move |_| { val.set(orig.get_untracked()); set_discord.set(false) }>"Cancel"</button><button disabled=move || saving.get() || failed.get() on:click={ let save = save.clone(); move |_| save(()) }>{busy_label(move || saving.get(), "Save")}</button></div>
+            <div class="bar"><b>"Unsaved changes"</b><button class="ghost" on:click=move |_| { val.set(orig.get_untracked()); set_discord.set(false) }>"Cancel"</button><button disabled=move || saving.get() || failed.get() on:click={ let save = save.clone(); move |_| save(()) }>{busy_label(move || saving.get(), "Save")}</button></div>
         </Fade>
         <Toast msg />
     }
