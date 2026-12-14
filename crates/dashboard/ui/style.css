@@ -914,7 +914,7 @@ dl.facts { display:grid; grid-template-columns:max-content 1fr; gap:var(--space-
 .proofs, .edits { list-style:none; margin:var(--space-12) 0; padding:0; display:flex; flex-direction:column; gap:var(--space-12); } .proofs li { display:flex; gap:var(--space-12); align-items:flex-start; } .proofs .chip { flex:none; } .proofs .body { flex:1; min-width:0; display:flex; flex-direction:column; gap:var(--space-4); } .proofs button { flex:none; }
 .proofs .said, .proofs a, .edits li { overflow-wrap:anywhere; white-space:pre-wrap; }
 
-.checks ul.builds { margin:var(--space-4) 0 var(--space-8); } .checks ul.builds li::before { content:none; }
+.notes h2, .notes h3 { font-size:var(--fs-ui); margin:var(--space-12) 0 var(--space-4); } .notes p { margin:var(--space-4) 0; } .notes ul { margin:0; list-style:disc; } .notes li::before { content:none; } /* a release text on the Update page: its headings stay below the card title */ .checks ul.builds { margin:var(--space-4) 0 var(--space-8); } .checks ul.builds li::before { content:none; }
 /* An author display rule (.cs-grid is a grid) beats the browser's [hidden]; without this the Channels grid stayed under the Roles and Server tabs. */
 [hidden] { display:none !important; }
 /* Brim's poses (design system "Brim poses"; common::Pose). Decoration beside the state it names, never on its own. --pose is the height; the width follows the picture. */

@@ -173,6 +173,44 @@ async fn builds(st: &AppState) -> Vec<Value> {
     v
 }
 
+/// The longest release text sent to the page.
+const MAX_NOTES: usize = 20_000;
+
+/// The text of each GitHub release (its notes, markdown), by tag, cached for 10 minutes. On a failure
+/// the last good list stays and is tried again after a minute.
+async fn release_notes(st: &AppState) -> std::collections::HashMap<String, String> {
+    type Notes = std::collections::HashMap<String, String>;
+    static CACHE: Mutex<Option<(Instant, Notes, bool)>> = Mutex::new(None);
+    let old = CACHE.lock().unwrap().clone();
+    if let Some((at, n, failed)) = &old {
+        if at.elapsed() < Duration::from_secs(if *failed { 60 } else { 600 }) {
+            return n.clone();
+        }
+    }
+    let Some(r) = get_json(st, &api("releases?per_page=30")).await else {
+        let n = old.map(|(_, n, _)| n).unwrap_or_default();
+        *CACHE.lock().unwrap() = Some((Instant::now(), n.clone(), true));
+        return n;
+    };
+    let n = notes_by_tag(&r);
+    *CACHE.lock().unwrap() = Some((Instant::now(), n.clone(), false));
+    n
+}
+
+/// The text of each published release by its tag, capped (drafts have no tag yet and are left out).
+fn notes_by_tag(r: &Value) -> std::collections::HashMap<String, String> {
+    r.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|rel| rel["draft"] != true)
+        .filter_map(|rel| {
+            let tag = rel["tag_name"].as_str().filter(|t| is_version(t))?;
+            let body = rel["body"].as_str().filter(|b| !b.trim().is_empty())?;
+            Some((tag.to_string(), body.chars().take(MAX_NOTES).collect()))
+        })
+        .collect()
+}
+
 /// Each successful run's release once (a re-run publishes the same release again), highest version
 /// first (a re-run of an older release is not the newest), at most `KEPT`. Builds of main from
 /// before releases ("Images for <sha>") are not listed.
@@ -616,7 +654,17 @@ async fn status(State(st): State<AppState>, s: Sess) -> Res {
             .fetch_one(&st.db)
             .await?;
     let current = std::env::var("BRIM_SHA").ok().filter(|v| v.len() == 40);
-    let builds = with_changes(&st, builds(&st).await).await;
+    let notes = release_notes(&st).await;
+    let builds: Vec<Value> = with_changes(&st, builds(&st).await)
+        .await
+        .into_iter()
+        .map(|mut b| {
+            if let Some(n) = b["version"].as_str().and_then(|v| notes.get(v)) {
+                b["notes"] = json!(n);
+            }
+            b
+        })
+        .collect();
     let latest = builds.first().cloned();
     let (online, updater_sha) = updater(&st).await?;
     let behind = match (
@@ -648,7 +696,8 @@ async fn status(State(st): State<AppState>, s: Sess) -> Res {
         "updater_sha": updater_sha,
         // The files only the command on the server updates that changed since the updater's commit.
         "behind": behind,
-        // The published releases to install, newest first: {sha, version, at}.
+        // The published releases to install, newest first: {sha, version, at, changes, notes (the
+        // release text, markdown, when it has one)}.
         "builds": builds,
         // Why GitHub could not be asked, when the last call failed.
         "error": WHY.lock().unwrap().clone(),
@@ -732,6 +781,21 @@ async fn queue(st: &AppState, user: i64, sha: &str, digests: &Value) -> Res {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_notes_are_kept_by_tag_without_drafts_or_empty_texts() {
+        let r = json!([
+            {"tag_name": "v2.0.4", "body": "## Brim v2.0.4"},
+            {"tag_name": "v2.0.3", "body": " "},
+            {"tag_name": "v2.0.5", "body": "draft", "draft": true},
+            {"tag_name": "nightly", "body": "x"},
+            {"tag_name": "v1.0.0", "body": "a".repeat(MAX_NOTES + 5)}
+        ]);
+        let n = notes_by_tag(&r);
+        assert_eq!(n.len(), 2);
+        assert_eq!(n["v2.0.4"], "## Brim v2.0.4");
+        assert_eq!(n["v1.0.0"].len(), MAX_NOTES);
+    }
 
     #[test]
     fn the_published_release_comes_from_the_run_title() {

@@ -668,7 +668,7 @@ fs.mkdirSync(out, { recursive: true });
   const a = 'a'.repeat(40), b = 'b'.repeat(40);
   await page.route('**/api/update', (r) => r.fulfill({ json: { current: a, latest: { sha: b, title: 'Merge pull request #244 from x/y' }, newer: true, updater: true, updater_sha: 'a'.repeat(40), run: null, estimate: [2, 60, 10, 10, 20],
     changes: [{ pr: 244, what: 'Message Builder phase 8: drop the old embed column' }, { pr: 243, what: '<b>Setup wizard</b> redesign' }, { pr: 242, what: '' }], more: 2,
-    builds: [{ sha: b, version: 'v1.1.0', at: '2026-11-21T18:00:00Z' }, { sha: a, version: 'v1.0.0', at: '2026-11-20T18:00:00Z', changes: Array.from({ length: 12 }, (_, i) => ({ what: `Running change ${i + 1}` })) }, { sha: 'c'.repeat(40), version: 'v0.9.0', at: '2026-11-19T18:00:00Z' }] } }));
+    builds: [{ sha: b, version: 'v1.1.0', at: '2026-11-21T18:00:00Z' }, { sha: a, version: 'v1.0.0', at: '2026-11-20T18:00:00Z', changes: Array.from({ length: 12 }, (_, i) => ({ what: `Running change ${i + 1}` })) }, { sha: 'c'.repeat(40), version: 'v0.9.0', at: '2026-11-19T18:00:00Z', notes: '## Brim v0.9.0\n\n### Feeds\n- **New:** A feed for *Releases*. <img src=x onerror=alert(1)> (#9)' }] } }));
   await page.reload();
   // Releases show by version: the update box names v1.1.0 with its button on the right, the Running box v1.0.0.
   await page.waitForSelector('.card:has(h3:text-is("New update available")) code:text-is("v1.1.0")', { timeout: 5000 }).catch(() => failed.push('update: the update box does not name the release'));
@@ -678,6 +678,10 @@ fs.mkdirSync(out, { recursive: true });
   if (!(await page.locator('.card:has(h3:text-is("New update available")) a code:text-is("v1.1.0")').count())) failed.push('update: the new version is not a link');
   if ((await page.locator('.card:has(h3:text-is("Running")) li', { hasText: /^Running change/ }).count()) !== 10) failed.push('update: Running does not show 10 change lines of the running release');
   if (!(await page.locator('.card:has(h3:text-is("Running")) li', { hasText: 'and 2 more' }).count())) failed.push('update: Running has no "and N more"');
+  // A release with notes shows them, folded in Older releases, as escaped text: never raw HTML.
+  const notes = page.locator('.card:has(h3:text-is("Older releases")) details.more:has(summary:text-is("Release notes")) .notes');
+  if (!(await notes.locator('h3:text-is("Feeds")').count()) || !(await notes.locator('li b:text-is("New:")').count())) failed.push('update: the release notes of an older release are not drawn');
+  if (await page.locator('.notes img').count()) failed.push('update: release notes drew raw HTML');
   if ((await page.locator('main .card').first().locator('h3').first().innerText()) !== 'New update available') failed.push('update: the update box is not the first card');
   const upBox = await page.evaluate(() => { const c = document.querySelector('main .card'); const h = c.querySelector('h3').getBoundingClientRect(), b = c.querySelector('button.go').getBoundingClientRect(), k = c.getBoundingClientRect(); return { right: b.right > k.left + k.width / 2, level: b.top < h.bottom && b.bottom > h.top }; });
   if (!upBox.right || !upBox.level) failed.push('update: Update now is not on the right, level with the title');

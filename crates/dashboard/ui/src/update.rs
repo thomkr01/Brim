@@ -36,6 +36,26 @@ fn build_changes(d: &Value, sha: &str) -> Vec<Value> {
     d["builds"].as_array().into_iter().flatten().find(|b| b["sha"].as_str() == Some(sha)).and_then(|b| b["changes"].as_array()).cloned().unwrap_or_default()
 }
 
+/// The release text (markdown from GitHub) of build `sha`, when it has one.
+fn notes_of(d: &Value, sha: &str) -> Option<String> {
+    d["builds"].as_array().into_iter().flatten().find(|b| b["sha"].as_str() == Some(sha)).and_then(|b| b["notes"].as_str()).map(String::from)
+}
+
+/// A release text drawn by the shared document part (escaped, then headings, lists and inline marks).
+/// Its first line ("## Brim v1.2.3") only repeats the version shown above it.
+fn notes_view(text: &str) -> AnyView {
+    let body = match text.split_once('\n') {
+        Some((first, rest)) if first.trim_start().starts_with("## ") => rest,
+        _ => text,
+    };
+    view! { <div class="notes" inner_html=crate::legal::html(body)></div> }.into_any()
+}
+
+/// What a release brought: its release text when it has one, else its change lines.
+fn what_came(d: &Value, sha: &str, lines: Option<AnyView>) -> Option<AnyView> {
+    notes_of(d, sha).map(|t| notes_view(&t)).or(lines)
+}
+
 /// A build's version (or short commit), linked to its commit on GitHub; plain when the commit is not known.
 fn version_link(d: &Value, sha: &Value) -> AnyView {
     let label = view! { <code>{name(d, sha)}</code> };
@@ -340,8 +360,12 @@ pub fn Update() -> impl IntoView {
         // What the update brings: one line per change, newest first (plain text).
         let news_lines = (offer && d["changes"].as_array().is_some_and(|a| !a.is_empty()))
             .then(|| changes(d["changes"].as_array().map_or(&[][..], Vec::as_slice), d["more"].as_u64().unwrap_or(0)));
+        let news_lines = if offer { what_came(&d, d["latest"]["sha"].as_str().unwrap_or(""), news_lines) } else { news_lines };
         // What the running build brought (the oldest listed build has none).
-        let running_lines = d["current"].as_str().map(|c| build_changes(&d, c)).filter(|l| !l.is_empty()).map(|l| changes(&l, 0));
+        let running_lines = d["current"].as_str().and_then(|c| {
+            let lines = Some(build_changes(&d, c)).filter(|l| !l.is_empty()).map(|l| changes(&l, 0));
+            what_came(&d, c, lines)
+        });
         let push = (d["push_running"] == true).then(|| view! { <p class="muted">"A Channel Setup push is running. It goes on after the update."</p> });
         let latest_sha = d["latest"]["sha"].as_str().unwrap_or("").to_string();
         // Up to date but on another commit: what runs is newer than the list, so it is the newest.
@@ -440,7 +464,11 @@ pub fn Update() -> impl IntoView {
             let sha = b["sha"].as_str().unwrap_or("").to_string();
             let at = b["at"].as_str().unwrap_or("").replace('T', " ").chars().take(16).collect::<String>();
             let (pick, mine) = (sha.clone(), sha.clone());
-            let lines = changes(b["changes"].as_array().map_or(&[][..], Vec::as_slice), 0);
+            // An older release folds its text: ten of them open would make a long page.
+            let lines = match notes_of(&d, &sha) {
+                Some(t) => view! { <details class="more"><summary>"Release notes"</summary>{notes_view(&t)}</details> }.into_any(),
+                None => changes(b["changes"].as_array().map_or(&[][..], Vec::as_slice), 0),
+            };
             let named = b["version"].as_str().map_or_else(|| short(&b["sha"]), String::from);
             view! { <li>{version_link(&d, &b["sha"])}" "<span class="muted">{at}" UTC"</span>" "
                 {can.then(|| view! { <button class="ghost" disabled=move || !busy.with(String::is_empty) on:click={ let (p, label) = (pick.clone(), named.clone()); move |_| {
