@@ -18,13 +18,13 @@ fn change(c: &Value) -> AnyView {
 /// The most change lines a list shows; the rest are counted in "and N more".
 const MAX_LINES: usize = 10;
 
-/// A list of changes, newest first: at most `MAX_LINES`, then "and N more" for the rest and the
-/// `more` the server did not send.
-fn changes(list: &[Value], more: u64) -> AnyView {
-    let more = more + list.len().saturating_sub(MAX_LINES) as u64;
+/// The list of changes under a version: at most `MAX_LINES` lines, then "and N more" for the rest
+/// and the `more` the server did not send.
+fn changes(lines: Vec<AnyView>, more: u64) -> AnyView {
+    let more = more + lines.len().saturating_sub(MAX_LINES) as u64;
     view! {
-        <ul class="small builds">
-            {list.iter().take(MAX_LINES).map(change).collect_view()}
+        <ul class="small">
+            {lines.into_iter().take(MAX_LINES).collect_view()}
             {(more > 0).then(|| view! { <li class="muted">{format!("and {more} more")}</li> })}
         </ul>
     }
@@ -41,19 +41,19 @@ fn notes_of(d: &Value, sha: &str) -> Option<String> {
     d["builds"].as_array().into_iter().flatten().find(|b| b["sha"].as_str() == Some(sha)).and_then(|b| b["notes"].as_str()).map(String::from)
 }
 
-/// A release text drawn by the shared document part (escaped, then headings, lists and inline marks).
-/// Its first line ("## Brim v1.2.3") only repeats the version shown above it.
-fn notes_view(text: &str) -> AnyView {
-    let body = match text.split_once('\n') {
-        Some((first, rest)) if first.trim_start().starts_with("## ") => rest,
-        _ => text,
-    };
-    view! { <div class="notes" inner_html=crate::legal::html(body)></div> }.into_any()
+/// The bullets of a release text, one change line each: escaped, then its inline marks (bold kind
+/// word, italics, code). Headings and other lines are left out.
+fn note_lines(text: &str) -> Vec<AnyView> {
+    text.lines()
+        .filter_map(|l| l.trim().strip_prefix("- "))
+        .map(|item| view! { <li inner_html=crate::md::inline(&crate::md::esc(item))></li> }.into_any())
+        .collect()
 }
 
-/// What a release brought: its release text when it has one, else its change lines.
+/// What a release brought, as the list of changes: the bullets of its release text when it has
+/// one, else `lines` (its commits).
 fn what_came(d: &Value, sha: &str, lines: Option<AnyView>) -> Option<AnyView> {
-    notes_of(d, sha).map(|t| notes_view(&t)).or(lines)
+    notes_of(d, sha).map(|t| note_lines(&t)).filter(|l| !l.is_empty()).map(|l| changes(l, 0)).or(lines)
 }
 
 /// A build's version (or short commit), linked to its commit on GitHub; plain when the commit is not known.
@@ -359,11 +359,11 @@ pub fn Update() -> impl IntoView {
         let news = cur.zip(new).filter(|_| offer).map(|(c, n)| view! { " " <a href=format!("{GH}/compare/{c}...{n}") target="_blank" rel="noopener">"See what's new"</a> });
         // What the update brings: one line per change, newest first (plain text).
         let news_lines = (offer && d["changes"].as_array().is_some_and(|a| !a.is_empty()))
-            .then(|| changes(d["changes"].as_array().map_or(&[][..], Vec::as_slice), d["more"].as_u64().unwrap_or(0)));
+            .then(|| changes(d["changes"].as_array().into_iter().flatten().map(change).collect(), d["more"].as_u64().unwrap_or(0)));
         let news_lines = if offer { what_came(&d, d["latest"]["sha"].as_str().unwrap_or(""), news_lines) } else { news_lines };
         // What the running build brought (the oldest listed build has none).
         let running_lines = d["current"].as_str().and_then(|c| {
-            let lines = Some(build_changes(&d, c)).filter(|l| !l.is_empty()).map(|l| changes(&l, 0));
+            let lines = Some(build_changes(&d, c)).filter(|l| !l.is_empty()).map(|l| changes(l.iter().map(change).collect(), 0));
             what_came(&d, c, lines)
         });
         let push = (d["push_running"] == true).then(|| view! { <p class="muted">"A Channel Setup push is running. It goes on after the update."</p> });
@@ -464,13 +464,9 @@ pub fn Update() -> impl IntoView {
             let sha = b["sha"].as_str().unwrap_or("").to_string();
             let at = b["at"].as_str().unwrap_or("").replace('T', " ").chars().take(16).collect::<String>();
             let (pick, mine) = (sha.clone(), sha.clone());
-            // An older release folds its text: ten of them open would make a long page.
-            let lines = match notes_of(&d, &sha) {
-                Some(t) => view! { <details class="more"><summary>"Release notes"</summary>{notes_view(&t)}</details> }.into_any(),
-                None => changes(b["changes"].as_array().map_or(&[][..], Vec::as_slice), 0),
-            };
             let named = b["version"].as_str().map_or_else(|| short(&b["sha"]), String::from);
-            view! { <li>{version_link(&d, &b["sha"])}" "<span class="muted">{at}" UTC"</span>" "
+            // One row: version and date on the left (they wrap inside), Install on the right, at every width.
+            view! { <li class="row"><div class="grow">{version_link(&d, &b["sha"])}" "<span class="muted">{at}" UTC"</span></div>
                 {can.then(|| view! { <button class="ghost" disabled=move || !busy.with(String::is_empty) on:click={ let (p, label) = (pick.clone(), named.clone()); move |_| {
                     let p = p.clone();
                     // Going back is allowed, but it takes out every fix made since: say so and ask once more.
@@ -480,8 +476,7 @@ pub fn Update() -> impl IntoView {
                     } else {
                         start(p)
                     }
-                } }>{busy_label(move || busy.get() == mine, "Install")}</button> })}
-                {lines}</li> }
+                } }>{busy_label(move || busy.get() == mine, "Install")}</button> })}</li> }
         }).collect_view();
         view! {
             <div class="card">

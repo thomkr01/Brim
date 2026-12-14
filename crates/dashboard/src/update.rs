@@ -658,8 +658,15 @@ async fn status(State(st): State<AppState>, s: Sess) -> Res {
     let builds: Vec<Value> = with_changes(&st, builds(&st).await)
         .await
         .into_iter()
-        .map(|mut b| {
-            if let Some(n) = b["version"].as_str().and_then(|v| notes.get(v)) {
+        .enumerate()
+        .map(|(i, mut b)| {
+            // Only the newest and the running release show their text.
+            let shown = i == 0 || b["sha"].as_str() == current.as_deref();
+            if let Some(n) = b["version"]
+                .as_str()
+                .and_then(|v| notes.get(v))
+                .filter(|_| shown)
+            {
                 b["notes"] = json!(n);
             }
             b
@@ -697,7 +704,7 @@ async fn status(State(st): State<AppState>, s: Sess) -> Res {
         // The files only the command on the server updates that changed since the updater's commit.
         "behind": behind,
         // The published releases to install, newest first: {sha, version, at, changes, notes (the
-        // release text, markdown, when it has one)}.
+        // release text, markdown, for the newest and the running release when it has one)}.
         "builds": builds,
         // Why GitHub could not be asked, when the last call failed.
         "error": WHY.lock().unwrap().clone(),

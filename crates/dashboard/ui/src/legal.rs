@@ -4,9 +4,8 @@ use crate::common::*;
 use crate::md::{esc, inline};
 use leptos::{prelude::*, task::spawn_local};
 
-/// The markdown of TERMS.md, PRIVACY.md and the release texts on the Update page as HTML: headings,
-/// paragraphs, lists and tables with the inline marks of [`inline`], all text escaped first. A `# `
-/// heading is the page title, shown by `Head`.
+/// The markdown of TERMS.md and PRIVACY.md as HTML: headings, paragraphs, lists and tables with the
+/// inline marks of [`inline`]. The first `# ` heading is the page title, shown by `Head`.
 pub fn html(text: &str) -> String {
     let mut out = String::new();
     let mut table: Vec<Vec<String>> = vec![];

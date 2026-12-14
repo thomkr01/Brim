@@ -668,7 +668,7 @@ fs.mkdirSync(out, { recursive: true });
   const a = 'a'.repeat(40), b = 'b'.repeat(40);
   await page.route('**/api/update', (r) => r.fulfill({ json: { current: a, latest: { sha: b, title: 'Merge pull request #244 from x/y' }, newer: true, updater: true, updater_sha: 'a'.repeat(40), run: null, estimate: [2, 60, 10, 10, 20],
     changes: [{ pr: 244, what: 'Message Builder phase 8: drop the old embed column' }, { pr: 243, what: '<b>Setup wizard</b> redesign' }, { pr: 242, what: '' }], more: 2,
-    builds: [{ sha: b, version: 'v1.1.0', at: '2026-11-21T18:00:00Z' }, { sha: a, version: 'v1.0.0', at: '2026-11-20T18:00:00Z', changes: Array.from({ length: 12 }, (_, i) => ({ what: `Running change ${i + 1}` })) }, { sha: 'c'.repeat(40), version: 'v0.9.0', at: '2026-11-19T18:00:00Z', notes: '## Brim v0.9.0\n\n### Feeds\n- **New:** A feed for *Releases*. <img src=x onerror=alert(1)> (#9)' }] } }));
+    builds: [{ sha: b, version: 'v1.1.0', at: '2026-11-21T18:00:00Z' }, { sha: a, version: 'v1.0.0', at: '2026-11-20T18:00:00Z', changes: Array.from({ length: 12 }, (_, i) => ({ what: `Running change ${i + 1}` })) }, { sha: 'c'.repeat(40), version: 'v0.9.0', at: '2026-11-19T18:00:00Z', changes: [{ what: 'Older change' }], notes: '## Brim v0.9.0\n\n### Feeds\n- **New:** An older note.' }] } }));
   await page.reload();
   // Releases show by version: the update box names v1.1.0 with its button on the right, the Running box v1.0.0.
   await page.waitForSelector('.card:has(h3:text-is("New update available")) code:text-is("v1.1.0")', { timeout: 5000 }).catch(() => failed.push('update: the update box does not name the release'));
@@ -678,10 +678,8 @@ fs.mkdirSync(out, { recursive: true });
   if (!(await page.locator('.card:has(h3:text-is("New update available")) a code:text-is("v1.1.0")').count())) failed.push('update: the new version is not a link');
   if ((await page.locator('.card:has(h3:text-is("Running")) li', { hasText: /^Running change/ }).count()) !== 10) failed.push('update: Running does not show 10 change lines of the running release');
   if (!(await page.locator('.card:has(h3:text-is("Running")) li', { hasText: 'and 2 more' }).count())) failed.push('update: Running has no "and N more"');
-  // A release with notes shows them, folded in Older releases, as escaped text: never raw HTML.
-  const notes = page.locator('.card:has(h3:text-is("Older releases")) details.more:has(summary:text-is("Release notes")) .notes');
-  if (!(await notes.locator('h3:text-is("Feeds")').count()) || !(await notes.locator('li b:text-is("New:")').count())) failed.push('update: the release notes of an older release are not drawn');
-  if (await page.locator('.notes img').count()) failed.push('update: release notes drew raw HTML');
+  // Older releases list no changes: only the new update and the running version do.
+  if (await page.locator('.card:has(h3:text-is("Older releases")) li', { hasText: /Older change|An older note/ }).count()) failed.push('update: an older release shows its changes');
   if ((await page.locator('main .card').first().locator('h3').first().innerText()) !== 'New update available') failed.push('update: the update box is not the first card');
   const upBox = await page.evaluate(() => { const c = document.querySelector('main .card'); const h = c.querySelector('h3').getBoundingClientRect(), b = c.querySelector('button.go').getBoundingClientRect(), k = c.getBoundingClientRect(); return { right: b.right > k.left + k.width / 2, level: b.top < h.bottom && b.bottom > h.top }; });
   if (!upBox.right || !upBox.level) failed.push('update: Update now is not on the right, level with the title');
@@ -697,7 +695,7 @@ fs.mkdirSync(out, { recursive: true });
   await page.setViewportSize({ width: 1280, height: 900 });
   // A run: queued and running show in the update box (it says Updating), a finished one under Running; the first card never moves.
   const topOf = () => page.evaluate(() => { const c = document.querySelector('main .card'); return { text: c.innerText, top: Math.round(c.getBoundingClientRect().top), cards: document.querySelectorAll('main .card').length }; });
-  const base1 = { current: a, latest: { sha: b }, newer: true, updater: true, updater_sha: 'a'.repeat(40), estimate: [2, 60, 10, 10, 20], changes: [], more: 0, builds: [{ sha: b, version: 'v1.1.0', at: '2026-11-21T18:00:00Z' }, { sha: a, version: 'v1.0.0', at: '2026-11-20T18:00:00Z' }] };
+  const base1 = { current: a, latest: { sha: b }, newer: true, updater: true, updater_sha: 'a'.repeat(40), estimate: [2, 60, 10, 10, 20], changes: [], more: 0, builds: [{ sha: b, version: 'v1.1.0', at: '2026-11-21T18:00:00Z', notes: '## Brim v1.1.0\n\nIntro.\n\n### Feeds\n- **New:** A feed for *Releases*. <img src=x onerror=alert(1)> (#9)' }, { sha: a, version: 'v1.0.0', at: '2026-11-20T18:00:00Z' }] };
   let beforeTop = null;
   for (const run of [{ status: 'queued', step: 0 }, { status: 'running', step: 1, step_elapsed: 3, step_times: [2] }, { status: 'done', step: 4, to_sha: b, step_times: [2, 5, 5, 5, 5] }]) {
     await page.route('**/api/update', (r) => r.fulfill({ json: { ...base1, current: run.status === 'done' ? b : a, newer: run.status !== 'done', run } }));
@@ -713,6 +711,11 @@ fs.mkdirSync(out, { recursive: true });
     if (run.status === 'running' && !(await page.locator('main .card .wizprog').count())) failed.push('update: no progress bar while running');
     if (run.status !== 'done' && c.text.includes('up to date')) failed.push('update: shows up to date before the update is done');
     if (run.status === 'done' && c.text.includes('Updated to')) failed.push('update: an Updated to line is shown');
+    // A release text shows as the list of changes: its bullets only (no headings), escaped, with the kind word in bold.
+    const box = page.locator(run.status === 'done' ? '.card:has(h3:text-is("Running"))' : 'main .card >> nth=0');
+    if (!(await box.locator('ul.small li b:text-is("New:")').count())) failed.push(`update: the release text is not the list of changes in the ${run.status} state`);
+    if (await box.locator('h3:text-is("Feeds")').count() || (await box.innerText()).includes('Intro.')) failed.push(`update: the release text shows more than its bullets in the ${run.status} state`);
+    if (await page.locator('main li img').count()) failed.push('update: a release text drew raw HTML');
     await page.unroute('**/api/update');
   }
   // Channel Setup tabs switch: the Channels grid is gone under Roles and Server, and back again.
