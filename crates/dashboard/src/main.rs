@@ -36,6 +36,7 @@ mod ops;
 mod otp;
 mod overview;
 mod overview_on;
+mod packed;
 mod profile;
 mod push_queue;
 mod raiders;
@@ -288,6 +289,7 @@ pub fn router(st: AppState, dist: &str) -> Router {
         .expect("hashes and keywords are header-safe");
     let page = html.map(axum::response::Html);
     let secure = st.secure;
+    let files = packed::table(dist);
     let root = Router::new();
     // Without a built UI the fallback below answers / with its "not built" message.
     let root = match page {
@@ -376,6 +378,7 @@ pub fn router(st: AppState, dist: &str) -> Router {
         .fallback_service(
             tower::ServiceBuilder::new()
                 .layer(middleware::from_fn(cache_hashed))
+                .layer(middleware::from_fn(move |q, n| packed::serve(files.clone(), q, n)))
                 .service(ServeDir::new(dist).not_found_service(axum::routing::any(|| async {
                     (StatusCode::NOT_FOUND, "Not found. If this is the dashboard root, the web UI was not built into the image. Build it as DEPLOY.md in the Brim repository on GitHub says, section 5 \"Updating\", paragraph \"To build on the server instead of pulling\".")
                 }))),
