@@ -178,8 +178,18 @@ pub(crate) fn discord_order(raw: &mut [Value]) {
 async fn discord_route(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     api::require(&st, &s, guild, Level::Viewer, false).await?;
     let list = |v: Value| v.as_array().cloned().unwrap_or_default();
-    // The last read: every page lists channels and roles, so a page load never waits for Discord.
-    let (r, _) = crate::ops::reads_cached(&st, guild, false).await?;
+    // The three reads go out at once. The last read: every page lists channels and roles, so a
+    // page load never waits for Discord. The member count and the bot's own roles (the wizard's
+    // score checks them) never fail the page.
+    let count_path = format!("/guilds/{guild}?with_counts=true");
+    let bot_id = st.discord.client_id.clone();
+    let (read, info, bot_roles) = tokio::join!(
+        crate::ops::reads_cached(&st, guild, false),
+        st.discord.call(Method::GET, &count_path, None),
+        st.discord.member_roles(guild, &bot_id),
+    );
+    let (r, _) = read?;
+    let (info, bot_roles) = (info.unwrap_or_default(), bot_roles.unwrap_or_default());
     let mut raw = list(r.channels);
     discord_order(&mut raw);
     let channels = raw
@@ -202,22 +212,6 @@ async fn discord_route(State(st): State<AppState>, s: Sess, Path(guild): Path<i6
     let roles = raw_roles.into_iter()
         .map(|r| json!({"id": r["id"], "name": r["name"], "managed": r["managed"], "position": r["position"], "permissions": r["permissions"], "color": r["color"]}))
         .collect::<Vec<_>>();
-    // Only the member count: the lists above do not wait for it.
-    let info = st
-        .discord
-        .call(
-            Method::GET,
-            &format!("/guilds/{guild}?with_counts=true"),
-            None,
-        )
-        .await
-        .unwrap_or_default();
-    // The wizard's score checks the bot's own roles.
-    let bot_roles = st
-        .discord
-        .member_roles(guild, &st.discord.client_id)
-        .await
-        .unwrap_or_default();
     Ok(Json(
         json!({"channels": channels, "roles": roles, "members": info["approximate_member_count"], "bot_roles": bot_roles,
                "system_channel": r.g["system_channel_id"]}),

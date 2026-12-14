@@ -140,14 +140,19 @@ pub(crate) use brim_core::push::live::{live_from, log_channel_ids, overwrite_bod
 
 async fn read(st: &AppState, guild: i64) -> Result<Reads, ApiError> {
     let get = |path: String| async move { st.discord.call(Method::GET, &path, None).await };
-    let (g, roles, channels, me) = tokio::try_join!(
+    // The bot's own id never changes, so it comes from the memo; with its member read (memo too)
+    // it runs beside the three server reads.
+    let mine = async {
+        let me = st.discord.bot_user().await?.to_string();
+        let mine = st.discord.member_roles(guild, &me).await?;
+        anyhow::Ok((me, mine))
+    };
+    let (g, roles, channels, (me, mine)) = tokio::try_join!(
         get(format!("/guilds/{guild}")),
         get(format!("/guilds/{guild}/roles")),
         get(format!("/guilds/{guild}/channels")),
-        get("/users/@me".into()),
+        mine,
     )?;
-    let me = me["id"].as_str().unwrap_or_default().to_string();
-    let mine = st.discord.member_roles(guild, &me).await?;
     Ok(Reads {
         g,
         roles,
