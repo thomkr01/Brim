@@ -685,7 +685,13 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
     let may_turn_on = kind == "bool" && tail == "enabled";
     let locked = move || {
         weaker().is_some()
-            && !(may_turn_on && saved.is_none_or(|s| s.0.with(|v| get_path(v, &p.get_value()) != json!(true))))
+            && !(may_turn_on && saved.is_none_or(|s| {
+                s.0.with(|v| {
+                    // An empty saved value is its default: a switch on by default is on.
+                    let at = get_path(v, &p.get_value());
+                    (if at.is_null() { default.get_value() } else { at }) != json!(true)
+                })
+            }))
     };
     let lock_tip = move || {
         weaker().filter(|_| locked()).map(|w| {

@@ -2327,6 +2327,57 @@ fn bool_help(sec: &str, path: &str, card: &str) -> Option<String> {
     }.into())
 }
 
+/// `before` with each value that is empty there and set to its schema default in `after` filled
+/// in. A settings page saves the whole section with its defaults filled, so a value that goes from
+/// empty to its default is no change, and the bar of the save (`bars::change`) must not count it.
+pub fn defaults_kept(section: &str, before: &Value, after: &Value) -> Value {
+    if !after.is_object() {
+        return before.clone();
+    }
+    let mut out = if before.is_null() {
+        json!({})
+    } else {
+        before.clone()
+    };
+    if !out.is_object() {
+        return before.clone();
+    }
+    // Nothing filled: `before` as it is, so an empty section that is not there stays not there.
+    let mut any = false;
+    for sec in schema() {
+        for fd in sec["fields"].as_array().into_iter().flatten() {
+            if fd["section"].as_str().or(sec["name"].as_str()) != Some(section) {
+                continue;
+            }
+            let (Some(path), Some(default)) = (fd["path"].as_str(), fd.get("default")) else {
+                continue;
+            };
+            if default.is_null() {
+                continue;
+            }
+            let keys: Vec<&str> = path.split('.').collect();
+            let at = |v: &Value| keys.iter().fold(v.clone(), |v, k| v[*k].clone());
+            if !at(&out).is_null() || at(after) != *default {
+                continue;
+            }
+            let mut v = &mut out;
+            for k in &keys[..keys.len() - 1] {
+                if !v[*k].is_object() {
+                    v[*k] = json!({});
+                }
+                v = &mut v[*k];
+            }
+            v[keys[keys.len() - 1]] = default.clone();
+            any = true;
+        }
+    }
+    if any {
+        out
+    } else {
+        before.clone()
+    }
+}
+
 /// Puts every value of the section `doc` that the form could not have made at its default: a number
 /// out of range or not a number, a switch that is no switch, a choice that is not one of the options.
 /// Returns what it did, one short line per value. The limits are the form's own (`schema()`); a field
@@ -2522,6 +2573,68 @@ pub fn ids(section: &str, v: &Value) -> (Vec<String>, Vec<String>) {
 
 #[cfg(test)]
 mod tests {
+
+    /// A section as a settings page saves it: every default filled in, then `enabled` set.
+    fn page_save(section: &str, stored: &Value, on: bool) -> Value {
+        let mut out = stored.clone();
+        for sec in schema() {
+            for fd in sec["fields"].as_array().into_iter().flatten() {
+                if fd["section"].as_str().or(sec["name"].as_str()) != Some(section) {
+                    continue;
+                }
+                let (Some(path), Some(d)) = (fd["path"].as_str(), fd.get("default")) else {
+                    continue;
+                };
+                let keys: Vec<&str> = path.split('.').collect();
+                let mut v = &mut out;
+                for k in &keys[..keys.len() - 1] {
+                    if !v[*k].is_object() {
+                        v[*k] = json!({});
+                    }
+                    v = &mut v[*k];
+                }
+                if v[keys[keys.len() - 1]].is_null() && !d.is_null() {
+                    v[keys[keys.len() - 1]] = d.clone();
+                }
+            }
+        }
+        out["enabled"] = json!(on);
+        out
+    }
+
+    #[test]
+    fn a_turn_on_from_the_page_keeps_the_editor_bar() {
+        use brim_core::bars::{change, Bar};
+        let stored = json!({"enabled": false});
+        let after = page_save("automod", &stored, true);
+        // Without the defaults kept, the filled defaults count as changes.
+        assert_eq!(change("automod", &stored, &after), Bar::ADMIN_2FA);
+        let before = defaults_kept("automod", &stored, &after);
+        assert_eq!(change("automod", &before, &after), Bar::EDITOR);
+        // A section never saved: the same.
+        let after = page_save("automod", &Value::Null, true);
+        let before = defaults_kept("automod", &Value::Null, &after);
+        assert_eq!(change("automod", &before, &after), Bar::EDITOR);
+        // A value that is not its default is still a change, and so is turning it off.
+        let mut weaker = page_save("automod", &stored, true);
+        weaker["heat"]["max"] = json!(1000.0);
+        let before = defaults_kept("automod", &stored, &weaker);
+        assert_eq!(change("automod", &before, &weaker), Bar::ADMIN_2FA);
+        let on = page_save("automod", &json!({"enabled": true}), true);
+        let off = page_save("automod", &json!({"enabled": true}), false);
+        let before = defaults_kept("automod", &on, &off);
+        assert_eq!(change("automod", &before, &off), Bar::ADMIN_2FA);
+        // A stored value is never replaced by the default.
+        let set = json!({"enabled": false, "heat": {"max": 50.0}});
+        let back = page_save(
+            "automod",
+            &json!({"enabled": false, "heat": {"max": 100.0}}),
+            true,
+        );
+        let before = defaults_kept("automod", &set, &back);
+        assert_eq!(before["heat"]["max"], 50.0);
+        assert_eq!(change("automod", &before, &back), Bar::ADMIN_2FA);
+    }
     /// The form is built once: the Overview reads it once for each setting it lists, and building
     /// it each time cost about 240 ms of CPU per Overview load.
     #[test]

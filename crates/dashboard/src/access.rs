@@ -37,12 +37,26 @@ pub fn change_bar(
     after: &serde_json::Value,
     config: &serde_json::Value,
 ) -> (Level, bool) {
-    level_of_bar(brim_core::bars::change_in(section, before, after, config))
+    // A value that goes from empty to its default is no change: a page saves its defaults filled in.
+    let before = crate::schema::defaults_kept(section, before, after);
+    level_of_bar(brim_core::bars::change_in(section, &before, after, config))
 }
 
 /// Level and step-up changing a whole config needs (the permits apart); Editor when nothing changes.
+/// Every writer of a whole config (Overview Fix, rollback, import) asks this, so the same rule as
+/// [`change_bar`] holds: a value that goes from empty to its default is no change.
 pub fn config_bar(before: &serde_json::Value, after: &serde_json::Value) -> (Level, bool) {
-    brim_core::bars::config(before, after).map_or((Level::Editor, false), level_of_bar)
+    let mut kept = before.clone();
+    if let (Some(k), Some(a)) = (kept.as_object_mut(), after.as_object()) {
+        for (name, v) in a {
+            let b = k.get(name).cloned().unwrap_or_default();
+            let filled = crate::schema::defaults_kept(name, &b, v);
+            if filled != b {
+                k.insert(name.clone(), filled);
+            }
+        }
+    }
+    brim_core::bars::config(&kept, after).map_or((Level::Editor, false), level_of_bar)
 }
 
 pub const SECTIONS: &[&str] = &[
@@ -365,6 +379,29 @@ mod tests {
             let l = need(p);
             assert_eq!(page(p, l, &[]), PageAccess::Full, "{p}");
         }
+    }
+
+    /// The Overview Fix, a rollback and an import write a whole config: a value that goes from
+    /// empty to its default is no change there either, and every real change keeps its bar.
+    #[test]
+    fn a_whole_config_write_keeps_the_editor_bar_for_defaults() {
+        use serde_json::json;
+        let now = json!({"automod": {"enabled": false}});
+        let on = json!({"automod": {"enabled": true, "heat": {"max": 100.0}}});
+        assert_eq!(config_bar(&now, &on), (Level::Editor, false));
+        assert_eq!(
+            change_bar("automod", &now["automod"], &on["automod"], &now),
+            (Level::Editor, false)
+        );
+        let weaker = json!({"automod": {"enabled": true, "heat": {"max": 1000.0}}});
+        assert_eq!(config_bar(&now, &weaker), (Level::Admin, true));
+        let off = json!({"automod": {"enabled": false, "heat": {"max": 100.0}}});
+        assert_eq!(config_bar(&on, &off), (Level::Admin, true));
+        // A section that is not there before or after stays no change.
+        assert_eq!(
+            config_bar(&json!({}), &json!({"automod": null})),
+            (Level::Editor, false)
+        );
     }
 
     #[test]
