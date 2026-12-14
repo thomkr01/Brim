@@ -3,6 +3,56 @@
 /// The steps for a sidebar page key, if that page has help.
 pub fn steps(page: &str) -> Option<&'static [&'static str]> {
     Some(match page {
+        "embeds" => &[
+            "Build a message with text, embeds and buttons, and save it under a name.",
+            "Post it now, on a schedule, or let staff post it with its tag.",
+            "The texts Brim sends by itself are on the Default messages page.",
+        ],
+        "reaction_roles" => &[
+            "Make a post and add its menus: up to 5 button or drop-down menus, or one reaction menu. Pick the roles of each menu.",
+            "Members press a button, pick from a menu or react to get or lose a role.",
+            "Quarantined and timed-out members cannot pick roles. A member who has to verify picks roles after verifying.",
+        ],
+        "greetings" => &[
+            "Turn greetings on and pick a channel. Empty posts in Discord's System Messages channel.",
+            "Change the hello and the goodbye on the Messages tab. Goodbyes have their own switch and are off by default.",
+            "A member who has to verify is greeted after verifying. When many members join at once, Brim greets them in one message.",
+        ],
+        "voice" => &[
+            "Pick a channel to join. A member who joins it gets their own voice channel and is moved into it.",
+            "The owner of the channel changes it with the control panel in the channel.",
+            "Brim removes the channel when it is empty. When the owner leaves, another member can claim it.",
+        ],
+        "sticky_roles" => &[
+            "When a member leaves, Brim keeps a list of their roles.",
+            "When they rejoin, Brim gives the roles back. A member who has to verify gets them after verifying.",
+            "Roles with dangerous permissions, permit roles, bot roles and roles above Brim are never given back. Add more roles to \"Roles never given back\".",
+        ],
+        "automod" => &[
+            "Turn on the filters you want. Brim checks each message against them.",
+            "A message that breaks a filter gets the action of that filter, and heat and strikes add up per member.",
+            "Members, roles and channels on the Allow lists are left alone, and so are permits with Automod Immunity.",
+        ],
+        "whitelist" => &[
+            "An allow list names members, roles, channels or webhooks that one feature leaves alone.",
+            "Each list belongs to one feature. Add only what you trust.",
+            "Immunity for staff is set per permit on the Permits page.",
+        ],
+        "joinraid" => &[
+            "Brim counts the accounts that join in a short time. Set how many, and in how much time.",
+            "When the count is reached, joiners get the raid action until the raid ends. With \"Suspicious accounts only\", only suspicious accounts count.",
+            "Voice Raid on this page has its own switch. It looks for many members who join voice channels at once.",
+        ],
+        "catch" => &[
+            "The golden channel is a channel that nobody should write in. Hacked accounts and spam bots often write in every channel.",
+            "Anyone who writes there gets the action you pick, except the Owner, Extra Owners, Trusted Admins, members on its allow list and bots.",
+            "It has its own switch, and it runs also when Moderation is off.",
+        ],
+        "revert" => &[
+            "Pick a member, type how many hours back, and press Load. Brim lists what they did, such as bans, kicks and deleted channels and roles.",
+            "Tick what to undo, then press Revert selected.",
+            "To undo a settings change, use History. To bring back the whole server, use Backups.",
+        ],
         "joingate" => &[
             "When someone joins, Brim checks them against every filter you turned on: account age, no avatar, username, advertising name, suspicious account, suspected spammer and bots.",
             "One matching filter is enough to stop them, unless \"Act only when every enabled filter matches\" is on.",

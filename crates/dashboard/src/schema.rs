@@ -511,7 +511,13 @@ pub fn schema() -> &'static [Value] {
 
 fn build() -> Vec<Value> {
     let mut log = vec![
-        ti(pg(f("fallback", "channel"), "brim_essential"), "Brim logs"),
+        ti(
+            hp(
+                pg(f("fallback", "channel"), "brim_essential"),
+                "Every log that has no channel of its own goes here, except mod logs, voice logs and event sign-ups. A log type or event that has its own channel goes there instead. Ticket logs are set on the Tickets page, and appeals on the Appeals page.",
+            ),
+            "Brim logs",
+        ),
         ti(
             pg(
                 fg("Channels", "routes.mod_command", "channel"),
@@ -529,12 +535,30 @@ fn build() -> Vec<Value> {
             ),
             "Config changes",
         ),
-        pg(
-            fg("Ignored", "ignored_channels", "channels"),
-            "brim_customize",
+        ti(
+            hp(
+                pg(
+                    fg("Ignored", "ignored_channels", "channels"),
+                    "brim_customize",
+                ),
+                "Discord event logs (messages, threads and the other server events) from these channels and their threads are not posted. Security and moderation logs still post.",
+            ),
+            "Ignored channels",
         ),
-        pg(fg("Ignored", "ignored_roles", "roles"), "brim_customize"),
-        pg(fg("Ignored", "ignored_users", "users"), "brim_customize"),
+        ti(
+            hp(
+                pg(fg("Ignored", "ignored_roles", "roles"), "brim_customize"),
+                "Discord event logs of changes made by members with these roles are not posted. Security and moderation logs still post.",
+            ),
+            "Ignored roles",
+        ),
+        ti(
+            hp(
+                pg(fg("Ignored", "ignored_users", "users"), "brim_customize"),
+                "Discord event logs of changes made by these members are not posted. Security and moderation logs still post.",
+            ),
+            "Ignored members",
+        ),
         ti(
             hp(
                 pg(fg("Ignored", "ignore_embeds", "bool"), "brim_customize"),

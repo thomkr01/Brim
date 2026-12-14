@@ -138,7 +138,7 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
         "Tickets",
         &[
             ("tickets", "Settings"),
-            ("tickets/publish", "Panels"),
+            ("tickets/publish", "Publish"),
             ("tickets/cases", "All tickets"),
             ("tickets/stats", "Stats"),
         ],
@@ -417,7 +417,7 @@ fn module_of(
     visible: impl Fn(&str) -> bool,
 ) -> Option<((String, String), String)> {
     let key = nav_key(p);
-    // A hub's part (Tickets > Panels) is a key like "tickets/publish".
+    // A hub's part (Tickets > Publish) is a key like "tickets/publish".
     let own = part.map(|s| format!("{key}/{s}"));
     NAV.iter().find_map(|(grp, items)| {
         let (_, name) = items

@@ -160,25 +160,12 @@ async fn wait(pool: &sqlx::PgPool, key: (u64, u64, &str), secs: u32) -> Option<i
     }
 }
 
-/// Moderation commands that stay on with the Moderation module off: the safety commands
-/// (`cmdcfg::SAFETY`), the ones that lift a punishment of Anti Nuke or Auto Mod, and those of other
-/// modules (Backups, the Raider List, manual verification).
-const KEPT: &[&str] = &[
-    "backups",
-    "raider",
-    "verify",
-    "unban",
-    "untimeout",
-    "unwarn",
-    "closecase",
-    "revert",
-];
-
-/// Whether the Moderation module switch stops command `name`.
+/// Whether the Moderation module switch stops command `name`. The commands of
+/// `cmdcfg::SAFETY` and `cmdcfg::MODERATION_KEPT` stay on.
 pub fn module_off(cfg: &crate::app::GuildCfg, name: &str) -> bool {
     !cfg.modules.moderation
         && general::moderation_commands().contains(&name)
-        && !KEPT.contains(&name)
+        && !cmdcfg::MODERATION_KEPT.contains(&name)
         && !cmdcfg::SAFETY.contains(&name)
 }
 

@@ -18,6 +18,20 @@ const MAX_ENTRIES: usize = 300;
 /// or slowed, so a wrong setting cannot lock the staff out during an attack.
 pub const SAFETY: &[&str] = &["lock", "unlock", "unquarantine", "anpanic"];
 
+/// Moderation commands that stay on with the Moderation module off, besides [`SAFETY`]: the ones
+/// that lift a punishment of Anti Nuke or Auto Mod, and those of other modules (Backups, the Raider
+/// List, manual verification). The dashboard's off text names each of them (a dashboard test).
+pub const MODERATION_KEPT: &[&str] = &[
+    "unban",
+    "untimeout",
+    "unwarn",
+    "closecase",
+    "backups",
+    "raider",
+    "verify",
+    "revert",
+];
+
 const FIELDS: &[&str] = &[
     "prefix",
     "slash",

@@ -1360,6 +1360,25 @@ async fn blacklist_remove(
 mod tests {
     use super::*;
 
+    /// The question of the Moderation switch names every command that stays on when it is off.
+    #[test]
+    fn the_moderation_off_text_names_the_kept_commands() {
+        let ui = include_str!("../ui/src/modules.rs");
+        let line = ui
+            .lines()
+            .find(|l| l.trim_start().starts_with("\"moderation\" => \"Staff lose"))
+            .expect("the moderation off text");
+        for c in brim_core::cmdcfg::SAFETY
+            .iter()
+            .chain(brim_core::cmdcfg::MODERATION_KEPT)
+        {
+            let named = [",", " ", "."]
+                .iter()
+                .any(|end| line.contains(&format!(" {c}{end}")));
+            assert!(named, "{c}");
+        }
+    }
+
     /// The dashboard's case type filter is the one list of case types.
     #[test]
     fn the_case_filter_lists_every_case_type() {
