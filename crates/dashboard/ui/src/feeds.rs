@@ -65,9 +65,10 @@ fn hooked(f: &Value) -> bool {
     repo(f) && f["webhook"] != false
 }
 
-/// Whether a new feed from the dialog uses a webhook: GitHub only when picked, GitLab always.
+/// Whether the dialog's feed uses a webhook: a new GitHub feed only when picked, GitLab always. A
+/// saved GitHub feed is stored as "github" and says it in `webhook`.
 fn webhook_of(v: &Value) -> bool {
-    v["kind"] == "github_hook" || kind_of(v) == "gitlab"
+    v["kind"] == "github_hook" || kind_of(v) == "gitlab" || v["webhook"] == true && repo(v)
 }
 
 /// What a pasted link is: the source a new feed gets when the owner picks none. `None` while empty.
@@ -934,6 +935,13 @@ mod tests {
         assert_eq!(kind_of(&json!({"kind": "auto", "target": repo})), "github");
         assert!(!webhook_of(&json!({"kind": "auto", "target": repo})));
         assert!(webhook_of(&json!({"kind": "github_hook", "target": repo})));
+        // A saved feed: "github" with its `webhook` flag.
+        assert!(webhook_of(
+            &json!({"kind": "github", "webhook": true, "target": repo})
+        ));
+        assert!(!webhook_of(
+            &json!({"kind": "github", "webhook": false, "target": repo})
+        ));
         assert!(!webhook_of(
             &json!({"kind": "auto", "target": "https://gitlab.com/a/b"})
         ));

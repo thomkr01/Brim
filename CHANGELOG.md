@@ -5,6 +5,7 @@ All notable changes to Brim (called by its earlier name before 2026-11-20) are l
 ## [Unreleased]
 
 ### Fixed
+- Webhooks: the "Change" dialog of a GitHub webhook feed did not show Advanced, so "Only the main branch" and the channel per event could not be changed. It now shows them as the "Add new feed" dialog does.
 - Logs: one server edit made three identical Guild Update logs, because Discord can send the same audit log change more than once. Brim now logs each audit log change once.
 - Dashboard: a popup ran off the bottom of the window when its content grew, and colour swatches were rounded squares on a narrow screen. A popup now moves up when its size changes, and every swatch is round.
 - Dashboard: a settings save, for example Temporary voice channels with a new create channel, failed with "Discord is limiting requests" when Discord held back a read of the server's channels. Checks and lists now use the channels and roles Brim already read, so the save goes through at once.

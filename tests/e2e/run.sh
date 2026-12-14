@@ -61,6 +61,8 @@ psql "$DATABASE_URL" -q -c "insert into bot_previews (id, messages) values (true
 psql "$DATABASE_URL" -q -c "delete from message_sends; delete from message_rules; delete from sticky_msgs; delete from scheduled_jobs where kind = 'case_log'"
 # dashboard.js finds its message by the name "e2e"; a message left by an earlier run has the same name.
 psql "$DATABASE_URL" -q -c "delete from embeds where guild_id in (100000000000000001, 100000000000000002)"
+# dashboard.js adds a GitHub webhook feed each run; the server keeps a limited number of feeds.
+psql "$DATABASE_URL" -q -c "delete from feeds where source_name = 'e2e/webhook-feed'"
 # The server list reads where the bot is from the bot's own table; the mock has no bot, so seed both mock servers.
 psql "$DATABASE_URL" -q -c "insert into guild_owners (guild_id, owner_id) values (100000000000000001, 200000000000000001), (100000000000000002, 200000000000000001) on conflict (guild_id) do update set owner_id = excluded.owner_id"
 # The bot's start test marks every server it does not hold as left, so on a database the unit tests

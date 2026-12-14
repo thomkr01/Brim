@@ -882,6 +882,20 @@ fs.mkdirSync(out, { recursive: true });
   if (!(await page.locator('#feed-main').isChecked())) failed.push('feeds: "Only the main branch" is not on for a new webhook feed');
   await page.selectOption('#feed-source', 'rss');
   if (await page.locator('.modal details.more summary', { hasText: 'Advanced' }).count()) failed.push('feeds: an RSS feed shows the Advanced event channels');
+  // A saved GitHub webhook feed: its Change dialog has the Advanced part with "Only the main branch".
+  await page.selectOption('#feed-source', 'github_hook');
+  await page.fill('#feed-target', 'https://github.com/e2e/webhook-feed');
+  await page.locator('.modal .lp input').first().click();
+  await page.locator('.lpl li[role=option]').nth(1).click({ timeout: 5000 }).catch(() => failed.push('feeds: no channel to pick'));
+  await page.locator('.modal button', { hasText: 'Add feed' }).click();
+  await page.locator('.modal button', { hasText: 'Done' }).click({ timeout: 10000 }).catch(() => failed.push('feeds: no setup window after a GitHub webhook feed was added'));
+  await page.locator('button[aria-label^="edit "][aria-label*="webhook-feed"]').first().click({ timeout: 5000 }).catch(() => failed.push('feeds: no Edit button on the new webhook feed'));
+  if (!(await page.locator('.modal details.more summary', { hasText: 'Advanced' }).count())) failed.push('feeds: the Change dialog of a saved GitHub webhook feed has no Advanced part');
+  else {
+    await page.locator('.modal details.more summary', { hasText: 'Advanced' }).click();
+    if (!(await page.locator('#feed-main').count())) failed.push('feeds: the Change dialog of a saved GitHub webhook feed has no "Only the main branch" switch');
+  }
+  await page.keyboard.press('Escape');
   // Bot messages: the grouped list, a message opens in the editor, Revert asks first.
   await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1bot_messages')}`);
   // Six main areas, all closed at first; an area opens to its sub-groups, a sub-group to its messages.
