@@ -833,6 +833,17 @@ pub fn ReportList(guild: String) -> impl IntoView {
         load()
     };
     load();
+    let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
+    Effect::new(move || {
+        learn_names(
+            g.get_value(),
+            rows.get()
+                .iter()
+                .flat_map(|r| [s(&r["reporter_id"]), s(&r["target_id"]), s(&r["handled_by"])])
+                .collect(),
+            names,
+        )
+    });
     let set_open = move |id: i64, open: bool| {
         spawn_local(async move {
             match api(
@@ -851,7 +862,7 @@ pub fn ReportList(guild: String) -> impl IntoView {
         <div class="card row">
             {chips(state, &[("open", "Open"), ("dismissed", "Dismissed"), ("actioned", "Actioned"), ("", "All")], first)}
             <span class="muted">"Warn, timeout, kick and ban are done with the buttons on the report in Discord."</span>
-            {export_csv(list, "reports", &["id", "reporter_id", "target_id", "channel_id", "message_id", "content", "status", "action", "handled_by", "at"], msg)}
+            {export_csv(list, "reports", &["id", "reporter_id", "target_id", "channel_id", "message_id", "content", "reason", "status", "action", "handled_by", "at"], msg)}
             <Toast msg />
         </div>
         <Show when=move || loaded.get() && rows.get().is_empty()><p class="card empty muted">"No reports."</p></Show>
@@ -862,14 +873,16 @@ pub fn ReportList(guild: String) -> impl IntoView {
                 let g_id = g.get_value();
                 let jump = format!("https://discord.com/channels/{g_id}/{}/{}", s(&r["channel_id"]), s(&r["message_id"]));
                 let handled = match r["handled_by"].as_str() {
-                    Some(by) => format!("{} by {by}", r["action"].as_str().unwrap_or(r["status"].as_str().unwrap_or(""))),
-                    None => s(&r["status"]),
+                    Some(by) => view! { {format!("{} by ", r["action"].as_str().unwrap_or(r["status"].as_str().unwrap_or("")))}{who(names, by.to_string())} }.into_any(),
+                    None => s(&r["status"]).into_any(),
                 };
+                let reason = s(&r["reason"]);
                 view! { <div class="card">
                     <div class="row"><b>{format!("Report #{id}")}</b><span class="muted">{handled}</span>
-                        <span>"reporter "<code>{s(&r["reporter_id"])}</code></span><span>"target "<code>{s(&r["target_id"])}</code></span>
+                        <span>"Reported by "{who(names, s(&r["reporter_id"]))}</span><span>"Member "{who(names, s(&r["target_id"]))}</span>
                         <a href=jump target="_blank" rel="noopener">"Jump to message"</a></div>
                     <p>{s(&r["content"])}</p>
+                    {(!reason.is_empty()).then(|| view! { <p class="muted">"Reason: "{reason}</p> })}
                     <div class="row"><button class="ghost" on:click=move |_| set_open(id, !open)>{if open { "Dismiss" } else { "Reopen" }}</button></div>
                 </div> }
             }

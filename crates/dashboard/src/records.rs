@@ -1087,8 +1087,8 @@ async fn reports(
 ) -> Res {
     api::staff(&st, &s, guild, &["reports"]).await?;
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(i64, String, String, String, String, String, String, Option<String>, Option<String>, At)> = sqlx::query_as(
-        "select id, reporter_id::text, target_id::text, channel_id::text, message_id::text, content, status,
+    let rows: Vec<(i64, String, String, String, String, String, String, String, Option<String>, Option<String>, At)> = sqlx::query_as(
+        "select id, reporter_id::text, target_id::text, channel_id::text, message_id::text, content, reason, status,
                 action, handled_by::text, created_at
          from reports where guild_id = $1 and ($2 = '' or status = $2)
          order by (status = 'open') desc, id desc limit 50 offset $3",
@@ -1101,9 +1101,9 @@ async fn reports(
     Ok(Json(json!(rows
         .into_iter()
         .map(
-            |(id, reporter, target, channel, message, content, status, action, by, at)| json!({
+            |(id, reporter, target, channel, message, content, reason, status, action, by, at)| json!({
                 "id": id, "reporter_id": reporter, "target_id": target, "channel_id": channel,
-                "message_id": message, "content": content, "status": status, "action": action,
+                "message_id": message, "content": content, "reason": reason, "status": status, "action": action,
                 "handled_by": by, "at": at
             })
         )
