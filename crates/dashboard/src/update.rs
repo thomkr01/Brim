@@ -425,8 +425,35 @@ fn commit_change(c: &Value) -> Option<Value> {
     Some(json!({"sha": c["sha"], "pr": pr, "what": what.chars().take(200).collect::<String>()}))
 }
 
-/// What each commit in a compare did, newest first. GitHub lists at most 250
-/// commits, oldest first: a cut list would miss the newest, so none then.
+/// The most compare pages read: 1000 commits. A longer range lists no changes.
+const COMPARE_PAGES: u64 = 4;
+
+/// GitHub's compare of `base` to `head` with all its commits. One page holds at most 250 commits,
+/// so a range of more takes one call per page, oldest first.
+async fn compare(st: &AppState, base: &str, head: &str) -> Option<Value> {
+    let url = |page: u64| api(&format!("compare/{base}...{head}?per_page=250&page={page}"));
+    let mut r = get_json(st, &url(1)).await?;
+    let total = r["total_commits"].as_u64().unwrap_or(0);
+    for page in 2..=COMPARE_PAGES {
+        let have = r["commits"].as_array().map_or(0, Vec::len) as u64;
+        if have >= total {
+            break;
+        }
+        // A failed page keeps the pages read so far: the status stays right, a cut list gives no lines.
+        let Some(more) = get_json(st, &url(page)).await else {
+            break;
+        };
+        let more = more["commits"].as_array().cloned().unwrap_or_default();
+        if more.is_empty() {
+            break;
+        }
+        r["commits"].as_array_mut()?.extend(more);
+    }
+    Some(r)
+}
+
+/// What each commit in a compare did, newest first. A list still cut short (more than `compare`
+/// reads) would miss the newest, so none then.
 fn changes(compare: &Value) -> Vec<Value> {
     let commits = compare["commits"].as_array().map_or(0, Vec::len) as u64;
     if compare["total_commits"].as_u64().unwrap_or(0) > commits {
@@ -484,7 +511,7 @@ async fn with_changes(st: &AppState, builds: Vec<Value>) -> Vec<Value> {
     let per = match cached {
         Some((_, _, m)) => m,
         None => {
-            let Some(r) = get_json(st, &api(&format!("compare/{old}...{new}"))).await else {
+            let Some(r) = compare(st, old, new).await else {
                 return builds;
             };
             let m = changes_per_build(&r, &shas);
@@ -523,7 +550,7 @@ async fn newer(st: &AppState, current: &str, latest: &str) -> Option<(bool, Vec<
             return Some((n, ch));
         }
     }
-    let r = get_json(st, &api(&format!("compare/{current}...{latest}"))).await?;
+    let r = compare(st, current, latest).await?;
     let n = matches!(r["status"].as_str()?, "ahead" | "diverged");
     let mut ch = if n { changes(&r) } else { vec![] };
     // A merge made without its title in the message: ask GitHub for the pull request's title

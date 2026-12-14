@@ -15,6 +15,36 @@ fn change(c: &Value) -> AnyView {
     view! { <li>{pr}{if what.is_empty() { view! { <span class="muted">"No description"</span> }.into_any() } else { what.into_any() }}</li> }.into_any()
 }
 
+/// The most change lines a list shows; the rest are counted in "and N more".
+const MAX_LINES: usize = 10;
+
+/// A list of changes, newest first: at most `MAX_LINES`, then "and N more" for the rest and the
+/// `more` the server did not send.
+fn changes(list: &[Value], more: u64) -> AnyView {
+    let more = more + list.len().saturating_sub(MAX_LINES) as u64;
+    view! {
+        <ul class="small builds">
+            {list.iter().take(MAX_LINES).map(change).collect_view()}
+            {(more > 0).then(|| view! { <li class="muted">{format!("and {more} more")}</li> })}
+        </ul>
+    }
+    .into_any()
+}
+
+/// The changes a published build brought, from the build list (none for the oldest listed build).
+fn build_changes(d: &Value, sha: &str) -> Vec<Value> {
+    d["builds"].as_array().into_iter().flatten().find(|b| b["sha"].as_str() == Some(sha)).and_then(|b| b["changes"].as_array()).cloned().unwrap_or_default()
+}
+
+/// A build's version (or short commit), linked to its commit on GitHub; plain when the commit is not known.
+fn version_link(d: &Value, sha: &Value) -> AnyView {
+    let label = view! { <code>{name(d, sha)}</code> };
+    match sha.as_str().filter(|s| !s.is_empty()) {
+        Some(sha) => view! { <a href=format!("{GH}/commit/{sha}") target="_blank" rel="noopener">{label}</a> }.into_any(),
+        None => label.into_any(),
+    }
+}
+
 /// Where the owner finds the server steps. The page shows no command: a changed page could swap it for a harmful one.
 const SERVER_HELP: &str = "Follow the steps in DEPLOY.md in the Brim repository on GitHub, section 5 \"Updating\", paragraph \"When the script is missing or old\".";
 
@@ -285,15 +315,9 @@ pub fn Update() -> impl IntoView {
                 }.into_any()
             }
             "done" => {
-                // What came in with the installed build, from the build list (one line per change).
-                let to = r["to_sha"].as_str().unwrap_or("");
-                let found = d["builds"].as_array().into_iter().flatten().find(|b| b["sha"].as_str() == Some(to)).and_then(|b| b["changes"].as_array()).cloned().unwrap_or_default();
-                let lines = found.iter().map(change).collect_view();
+                // The changes of the installed build show under Running, as for any build that runs.
                 let reload = loaded_sha.get_value().is_some_and(|s| s != d["current"]);
-                view! {
-                    <ul class="small">{lines}</ul>
-                    {reload.then(|| view! { <button on:click=|_| { web_sys::window().unwrap().location().reload().ok(); }>"Reload the dashboard"</button> })}
-                }.into_any()
+                reload.then(|| view! { <button on:click=|_| { web_sys::window().unwrap().location().reload().ok(); }>"Reload the dashboard"</button> }).into_any()
             }
             _ => view! { <p class="err">{r["error"].as_str().unwrap_or("The update failed.").to_string()}</p> }.into_any(),
         };
@@ -314,13 +338,10 @@ pub fn Update() -> impl IntoView {
         let fresh = cur.is_some() && new.is_some() && !offer;
         let news = cur.zip(new).filter(|_| offer).map(|(c, n)| view! { " " <a href=format!("{GH}/compare/{c}...{n}") target="_blank" rel="noopener">"See what's new"</a> });
         // What the update brings: one line per change, newest first (plain text).
-        let more = d["more"].as_u64().unwrap_or(0);
-        let changes = (offer && d["changes"].as_array().is_some_and(|a| !a.is_empty())).then(|| view! {
-            <ul class="small">
-                {d["changes"].as_array().cloned().unwrap_or_default().iter().map(change).collect_view()}
-                {(more > 0).then(|| view! { <li class="muted">{format!("and {more} more")}</li> })}
-            </ul>
-        });
+        let news_lines = (offer && d["changes"].as_array().is_some_and(|a| !a.is_empty()))
+            .then(|| changes(d["changes"].as_array().map_or(&[][..], Vec::as_slice), d["more"].as_u64().unwrap_or(0)));
+        // What the running build brought (the oldest listed build has none).
+        let running_lines = d["current"].as_str().map(|c| build_changes(&d, c)).filter(|l| !l.is_empty()).map(|l| changes(&l, 0));
         let push = (d["push_running"] == true).then(|| view! { <p class="muted">"A Channel Setup push is running. It goes on after the update."</p> });
         let latest_sha = d["latest"]["sha"].as_str().unwrap_or("").to_string();
         // Up to date but on another commit: what runs is newer than the list, so it is the newest.
@@ -365,8 +386,8 @@ pub fn Update() -> impl IntoView {
         let can_start = offer && !updating && !blocked;
         // The version the box is about: the newest on offer, else the build a run installs (an older release
         // picked with Install), else none.
-        let target = if offer { Some(name(&d, newest)) } else { d["run"]["to_sha"].as_str().map(|t| name(&d, &Value::from(t))) };
-        let newest_view = target.map(|t| view! { <p><code>{t}</code>" "{news}</p> });
+        let target = if offer { Some(newest.clone()) } else { d["run"]["to_sha"].as_str().map(Value::from) };
+        let newest_view = target.map(|t| view! { <p>{version_link(&d, &t)}" "{news}</p> });
         view! {
             {top.then(|| view! {
                 <div class="card upd">
@@ -381,19 +402,20 @@ pub fn Update() -> impl IntoView {
                         </div>
                         {can_start.then(|| view! { <div class="row"><button class="go" disabled=move || !busy.with(String::is_empty) on:click={ let s = latest_sha.clone(); move |_| start(s.clone()) }>{busy_label(move || !busy.with(String::is_empty), "Update now")}</button></div> })}
                     </div>
-                    {changes}
+                    {news_lines}
                     {notes_top}
                     {run_top}
                 </div>
             })}
             <div class="card">
                 <h3>"Running"</h3>
-                <p><code>{name(&d, &d["current"])}</code></p>
+                <p>{version_link(&d, &d["current"])}</p>
                 {d["latest"].is_null().then(|| view! { <p class="muted">{format!("Could not ask GitHub: {}.", d["error"].as_str().unwrap_or("no answer"))}</p> })}
                 {d["error"].as_str().filter(|_| !d["latest"].is_null()).map(|e| view! { <p class="warn">{format!("GitHub could not be asked just now ({e}); the list may be out of date.")}</p> })}
                 {notes_now}
                 {(fresh && !updating).then(|| view! { <p class="ok">"Brim is up to date."</p> })}
                 {run_now}
+                {running_lines}
             </div>
         }
     };
@@ -418,10 +440,9 @@ pub fn Update() -> impl IntoView {
             let sha = b["sha"].as_str().unwrap_or("").to_string();
             let at = b["at"].as_str().unwrap_or("").replace('T', " ").chars().take(16).collect::<String>();
             let (pick, mine) = (sha.clone(), sha.clone());
-            let lines = b["changes"].as_array().cloned().unwrap_or_default().iter().map(change).collect_view();
-            let label = b["version"].as_str().map_or_else(|| short(&b["sha"]), String::from);
-            let named = label.clone();
-            view! { <li><a href=format!("{GH}/commit/{sha}") target="_blank" rel="noopener"><code>{label}</code></a>" "<span class="muted">{at}" UTC"</span>" "
+            let lines = changes(b["changes"].as_array().map_or(&[][..], Vec::as_slice), 0);
+            let named = b["version"].as_str().map_or_else(|| short(&b["sha"]), String::from);
+            view! { <li>{version_link(&d, &b["sha"])}" "<span class="muted">{at}" UTC"</span>" "
                 {can.then(|| view! { <button class="ghost" disabled=move || !busy.with(String::is_empty) on:click={ let (p, label) = (pick.clone(), named.clone()); move |_| {
                     let p = p.clone();
                     // Going back is allowed, but it takes out every fix made since: say so and ask once more.
@@ -432,7 +453,7 @@ pub fn Update() -> impl IntoView {
                         start(p)
                     }
                 } }>{busy_label(move || busy.get() == mine, "Install")}</button> })}
-                <ul class="small builds">{lines}</ul></li> }
+                {lines}</li> }
         }).collect_view();
         view! {
             <div class="card">
