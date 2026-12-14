@@ -1131,6 +1131,7 @@ pub(crate) fn Stat(
 
 #[component]
 pub fn Revert(guild: String) -> impl IntoView {
+    let links_guild = guild.clone();
     let (actor, hours) = (
         RwSignal::new(String::new()),
         RwSignal::new("24".to_string()),
@@ -1235,6 +1236,7 @@ pub fn Revert(guild: String) -> impl IntoView {
     };
     view! {
         <p class="muted">"Undo what one member did to the server in the last hours: deleted channels and roles, changed permissions, bans and kicks. Pick the member, load their actions, select the ones to undo."</p>
+        <crate::recovery::RecoveryLinks guild=links_guild here="revert" />
         <div class="row">
             {crate::form::one_member(actor)}
             <input placeholder="Hours" aria-label="hours back" prop:value=hours on:input=move |e| hours.set(event_target_value(&e)) />

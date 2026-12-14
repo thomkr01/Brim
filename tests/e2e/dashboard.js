@@ -642,6 +642,7 @@ fs.mkdirSync(out, { recursive: true });
   // Cancel closes it and changes nothing.
   await page.goto(`${base}/#/${gid}/history`);
   await page.waitForSelector('button:text-is("Roll back")', { timeout: 8000 }).catch(() => failed.push('history: no Roll back button'));
+  if (await page.locator('main button:text-is("Export settings")').count()) failed.push('history: the settings export is still here, not on Backups');
   const history = await page.locator('button:text-is("Roll back")').count();
   if (history && !/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d/.test(await page.locator('.caselist .card b').first().innerText())) failed.push('history: a version is not named by its time');
   if (history) {
@@ -657,6 +658,9 @@ fs.mkdirSync(out, { recursive: true });
   // ("Backups › Backup #code"), no "Go back" button. An unknown code shows the list and says so.
   await page.goto(`${base}/#/${gid}/backups`);
   await page.waitForSelector('#grp-general', { timeout: 8000 }).catch(() => failed.push('backups: no settings cards'));
+  // Recovery: the settings export and import sit on Backups, and each Recovery page links the other two.
+  if (!(await page.locator('main button:text-is("Export settings")').count())) failed.push('backups: no settings export');
+  if ((await page.locator('main p.muted:has-text("Other ways back") a').count()) !== 2) failed.push('backups: the line to History and Revert Center is missing');
   const frame = await page.evaluate(() => [...document.querySelectorAll('main fieldset')].map((f) => getComputedStyle(f).borderTopStyle).filter((b) => b !== 'none'));
   if (frame.length) failed.push(`backups: fieldset frame ${frame}`);
   await page.goto(`${base}/#/${gid}/backups/zzzzzz`);

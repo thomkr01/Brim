@@ -22,7 +22,7 @@ You log in to the dashboard with Discord. Two-factor login protects the settings
 
 ## Recovery
 
-- **Backups.** Browse a backup as a channel tree and load it.
+- **Backups.** Browse a backup as a channel tree and load it. Export the settings to a file, or import them from one.
 - **Revert Center.** Revert the actions of a member.
 - **History.** Who changed which setting, and when.
 

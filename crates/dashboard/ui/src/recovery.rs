@@ -196,8 +196,22 @@ pub fn Backups(guild: String, open: String) -> impl IntoView {
             },
         )
     });
+    // The settings export and import work on the saved version, which the one config signal holds.
+    let cfg = expect_context::<crate::modules::Cfg>().0;
+    let version = RwSignal::new(0i64);
+    Effect::new(move |_| version.set(cfg.with(|c| c["version"].as_i64().unwrap_or(0))));
+    let g3 = guild.clone();
+    let imported = Callback::new(move |_| {
+        let g = g3.clone();
+        spawn_local(async move {
+            if let Ok(c) = api("GET", &format!("/api/guilds/{g}/config"), None).await {
+                _ = cfg.try_set(c);
+            }
+        })
+    });
     view! {
         <div class:hide=move || detail.with(Option::is_some)>
+        <RecoveryLinks guild=guild.clone() here="backups" />
         // Saving Backups settings needs the owner level (write_bar); below it they are only shown.
         {move || (access.rank() < 4).then(|| view! { <p class="card info" role="note">"Only the owner and Extra Owners can change these settings or create or delete backups."</p> })}
         <fieldset class:ro=move || access.rank() < 4 disabled=move || access.rank() < 4><Section guild=guild.clone() name="backups".to_string() /></fieldset>
@@ -213,7 +227,7 @@ pub fn Backups(guild: String, open: String) -> impl IntoView {
                             <span class="muted bktext">{format!("{} · {} · {} roles · {} channels", if r["by"].is_null() { "Brim".to_string() } else { format!("user {}", r["by"]) }, when(r["at"].as_i64().unwrap_or(0)), r["roles"], r["channels"])}</span>
                             <span class="bkbtns">
                             <button class="ghost" on:click={let (c, v) = (r["code"].as_str().unwrap_or_default().to_string(), view_it.clone()); move |_| v(c.clone())}>"View"</button>
-                            <button class="ghost" on:click=move |_| show.run(id)>"Preview & load"</button>
+                            <button class="ghost" on:click=move |_| show.run(id)>"Load backup"</button>
                             <button class="ghost" disabled=move || access.rank() < 4 title=move || (access.rank() < 4).then_some("Needs the owner or an Extra Owner") on:click=move |_| remove.run(id)>"Delete"</button>
                             </span>
                         </div>
@@ -222,6 +236,7 @@ pub fn Backups(guild: String, open: String) -> impl IntoView {
             </For>
             <Show when=move || loaded.get() && rows.get().is_empty()><p class="muted">"No backups yet."</p></Show>
         </div>
+        <crate::settings_import::ImportPanel guild=guild.clone() version done=imported />
         </div>
         {move || detail.get().map(|(id, v)| view! { <BackupView id v load=show remove /> })}
         {move || preview.get().map(|(id, lines, messages)| view! {
@@ -478,5 +493,19 @@ pub fn Panic(guild: String) -> impl IntoView {
             <Toast msg />
         </div>
         <Section guild=guild.clone() name="panic".to_string() />
+    }
+}
+
+/// One line on each Recovery page that names the other ways back: settings and layout roll back on
+/// History, a whole server loads from Backups, and what one member did is reverted in the Revert Center.
+#[component]
+pub fn RecoveryLinks(guild: String, here: &'static str) -> impl IntoView {
+    let pages = [
+        ("history", "History", "rolls back settings and the channel layout"),
+        ("backups", "Backups", "load a whole server"),
+        ("revert", "Revert Center", "reverts what one member did"),
+    ];
+    view! {
+        <p class="muted">"Other ways back: "{pages.into_iter().filter(|(k, ..)| *k != here).enumerate().map(|(i, (k, name, does))| view! { {(i > 0).then_some("; ")}<a href=format!("#/{guild}/{k}")>{name}</a>" "{does} }).collect_view()}"."</p>
     }
 }

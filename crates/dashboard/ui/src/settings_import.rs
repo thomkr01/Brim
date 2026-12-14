@@ -1,4 +1,4 @@
-//! Export and import of settings: the whole server (History page, one switch per module) or one
+//! Export and import of settings: the whole server (Backups page, one switch per module) or one
 //! module page (under its "Advanced" part). One preview and one server route for both.
 use crate::common::*;
 use leptos::{prelude::*, task::spawn_local};
@@ -23,7 +23,7 @@ pub fn ImportPanel(
     let guild = StoredValue::new(guild);
     // The file's settings, its modules (name, title) and the ones switched on.
     let file = RwSignal::new(Value::Null);
-    // The file's saved messages, and the export switch for them (the History page only).
+    // The file's saved messages, and the export switch for them (the Backups page only).
     let messages = RwSignal::new(Value::Null);
     let with_messages = RwSignal::new(false);
     let mods = RwSignal::new(Vec::<(String, String)>::new());

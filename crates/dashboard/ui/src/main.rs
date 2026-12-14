@@ -579,7 +579,7 @@ fn History(guild: String) -> impl IntoView {
     }
     let (g1, layout_guild) = (guild.clone(), guild);
     view! {
-        <settings_import::ImportPanel guild=layout_guild.clone() version done=Callback::new({ let load = load.clone(); move |_| load() }) />
+        <recovery::RecoveryLinks guild=layout_guild.clone() here="history" />
         <rollback::RollbackBox guild=layout_guild.clone() version rows open=roll done=Callback::new({ let load = load.clone(); move |_| load() }) />
         <div class="stack caselist"><For each=move || rows.get() key=|r| r["version"].as_i64() let:r>
             {
