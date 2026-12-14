@@ -17,6 +17,14 @@ fn by(id: &Value, ai: &Value) -> String {
     }
 }
 
+/// [`by`] with the member's name, as the case pages show it.
+fn by_name(names: RwSignal<std::collections::HashMap<String, String>>, id: &Value, ai: &Value) -> AnyView {
+    match ai.as_str() {
+        Some(_) => by(id, ai).into_any(),
+        None => who(names, s(id)).into_any(),
+    }
+}
+
 /// Filter chips writing into `sig`; every change reloads through `load`.
 fn chips(
     sig: RwSignal<String>,
@@ -776,6 +784,18 @@ pub fn NoteList(guild: String) -> impl IntoView {
         Msg::default(),
     );
     let g = StoredValue::new(guild);
+    let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
+    Effect::new(move || {
+        let ids = rows.with(|rows| {
+            rows.iter()
+                .flat_map(|r| {
+                    let edits = r["edits"].as_array().into_iter().flatten().map(|e| s(&e["by"]));
+                    [s(&r["user_id"]), s(&r["author_id"])].into_iter().chain(edits)
+                })
+                .collect()
+        });
+        learn_names(g.get_value(), ids, names)
+    });
     let page = RwSignal::new(0i64);
     let list = move || {
         format!(
@@ -845,9 +865,9 @@ pub fn NoteList(guild: String) -> impl IntoView {
                 let body = RwSignal::new(s(&r["text"]));
                 let edits = r["edits"].as_array().cloned().unwrap_or_default();
                 view! { <div class="card">
-                    <div class="row"><b>{id.clone()}</b><code>{s(&r["user_id"])}</code><span class="muted">{format!("Created {} by {}", s(&r["at"]), by(&r["author_id"], &r["ai_client"]))}</span></div>
+                    <div class="row"><b>{id.clone()}</b>{who(names, s(&r["user_id"]))}<span class="muted">{format!("Created {} by ", s(&r["at"]))}{by_name(names, &r["author_id"], &r["ai_client"])}</span></div>
                     {(!edits.is_empty()).then(|| view! { <details><summary>{format!("History ({})", edits.len())}</summary><ul>
-                        {edits.iter().map(|e| view! { <li><span class="muted">{format!("{} by {}: ", s(&e["at"]), by(&e["by"], &e["ai_client"]))}</span>{s(&e["old"])}" → "{s(&e["new"])}</li> }).collect_view()}
+                        {edits.iter().map(|e| view! { <li><span class="muted">{format!("{} by ", s(&e["at"]))}{by_name(names, &e["by"], &e["ai_client"])}": "</span>{s(&e["old"])}" → "{s(&e["new"])}</li> }).collect_view()}
                     </ul></details> })}
                     <div class="row"><input maxlength="500" aria-label="note text" prop:value=body on:input=move |e| body.set(event_target_value(&e)) />
                         <button on:click=move |_| post(format!("/{id}"), json!({"text": body.get_untracked()}))>"Save"</button>

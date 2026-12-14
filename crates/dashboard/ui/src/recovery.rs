@@ -196,6 +196,14 @@ pub fn Backups(guild: String, open: String) -> impl IntoView {
             },
         )
     });
+    // Who made each backup, by name, as the case pages show it.
+    let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
+    let by_id = |r: &Value| r["by"].as_i64().map(|i| i.to_string()).or_else(|| r["by"].as_str().map(String::from));
+    let g4 = guild.clone();
+    Effect::new(move || {
+        let ids = rows.with(|rows| rows.iter().filter_map(by_id).collect());
+        crate::records::learn_names(g4.clone(), ids, names)
+    });
     // The settings export and import work on the saved version, which the one config signal holds.
     let cfg = expect_context::<crate::modules::Cfg>().0;
     let version = RwSignal::new(0i64);
@@ -224,7 +232,7 @@ pub fn Backups(guild: String, open: String) -> impl IntoView {
                     view! {
                         <div class="row">
                             <b>{format!("#{}", r["code"].as_str().unwrap_or_default())}</b>
-                            <span class="muted bktext">{format!("{} · {} · {} roles · {} channels", if r["by"].is_null() { "Brim".to_string() } else { format!("user {}", r["by"]) }, when(r["at"].as_i64().unwrap_or(0)), r["roles"], r["channels"])}</span>
+                            <span class="muted bktext">{match by_id(&r) { Some(id) => crate::records::who(names, id).into_any(), None => "Brim".into_any() }}{format!(" · {} · {} roles · {} channels", when(r["at"].as_i64().unwrap_or(0)), r["roles"], r["channels"])}</span>
                             <span class="bkbtns">
                             <button class="ghost" on:click={let (c, v) = (r["code"].as_str().unwrap_or_default().to_string(), view_it.clone()); move |_| v(c.clone())}>"View"</button>
                             <button class="ghost" on:click=move |_| show.run(id)>"Load backup"</button>

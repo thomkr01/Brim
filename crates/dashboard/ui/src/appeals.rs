@@ -156,6 +156,11 @@ pub fn Blacklist(
     let loaded = RwSignal::new(false);
     let page = RwSignal::new(0i64);
     let g = StoredValue::new(guild);
+    let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
+    Effect::new(move || {
+        let ids = rows.with(|rows| rows.iter().map(|r| s(&r["user_id"])).collect());
+        crate::records::learn_names(g.get_value(), ids, names)
+    });
     let load = move || {
         if g.is_disposed() {
             return;
@@ -209,7 +214,7 @@ pub fn Blacklist(
             {
                 let id = s(&r["user_id"]);
                 view! { <div class="card row bl">
-                    <div class="grow"><code>{id.clone()}</code><div class="muted small">{crate::datareq::when(&r["at"])}</div></div>
+                    <div class="grow">{crate::records::who(names, id.clone())}<div class="muted small">{crate::datareq::when(&r["at"])}</div></div>
                     <button class="ghost" disabled=move || busy.get() on:click=move |_| post(format!("/{id}/remove"), None)>"Remove"</button>
                 </div> }
             }
