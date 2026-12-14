@@ -480,6 +480,7 @@ async fn main() -> anyhow::Result<()> {
         }
     });
     tokio::spawn(feedfollow::run(st.clone()));
+    tokio::spawn(auth::prune_sessions_hourly(st.db.clone()));
     // Feed secrets stored before sealing (migration of existing rows; a no-op after the first start).
     match feedhooks::seal_old(&st).await {
         Ok(0) => {}

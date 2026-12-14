@@ -236,7 +236,7 @@ fn counts_of(data: &Value) -> Value {
 }
 
 /// Deletes in one transaction and returns {table.column: rows deleted}.
-async fn erase(pool: &sqlx::PgPool, user: i64) -> Result<Value> {
+pub(crate) async fn erase(pool: &sqlx::PgPool, user: i64) -> Result<Value> {
     let mut tx = pool.begin().await?;
     let mut out = Map::new();
     for p in PLACES {

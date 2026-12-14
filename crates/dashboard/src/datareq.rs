@@ -1,6 +1,7 @@
 //! The bot owner's list of people's own data requests (`/mydata` in a DM, security review). An
 //! approve or deny only records the decision and queues a `data_request` job: the bot deletes or
-//! collects the data and DMs the person, so nothing here touches their rows.
+//! collects the data and DMs the person. Only an approved delete also ends the person's dashboard
+//! logins here, because the bot's role may not delete them.
 use crate::{api::Res, auth::Sess, ApiError, AppState};
 use axum::{
     extract::{Path, State},
@@ -103,20 +104,28 @@ async fn decide(
         _ => return Err(ApiError::NotFound),
     };
     let mut tx = st.db.begin().await?;
-    let done = sqlx::query(
+    let done: Option<(i64, String)> = sqlx::query_as(
         "UPDATE data_requests SET status = $2, decided_by = $3, decided_at = now()
-         WHERE id = $1 AND status = 'pending'",
+         WHERE id = $1 AND status = 'pending' RETURNING user_id, kind",
     )
     .bind(id)
     .bind(status)
     .bind(s.user_id)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if done == 0 {
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((user, kind)) = done else {
         return Err(ApiError::BadRequest(
             "this request was already answered".into(),
         ));
+    };
+    // The person's dashboard logins go here: the bot's role may not delete them, so the bot's
+    // delete job leaves them out (`persondata::PLACES`). A login made after this approval is the
+    // person's new choice and stays.
+    if status == "approved" && kind == "delete" {
+        sqlx::query("DELETE FROM dash_session WHERE user_id = $1")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
     }
     let p = json!({"id": id, "by": s.user_id.to_string()});
     jobs::enqueue(
@@ -129,4 +138,62 @@ async fn decide(
     .await?;
     tx.commit().await?;
     Ok(Json(json!({"ok": true})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An approved delete ends the person's dashboard logins at once; a show request keeps them.
+    #[tokio::test]
+    async fn an_approved_delete_ends_the_dashboard_logins() {
+        let Some((st, s, _)) = crate::api::g3_handler_tests::setup(9_481_000_000).await else {
+            return;
+        };
+        st.discord.memo.lock().unwrap().insert(
+            "/applications/@me".into(),
+            (
+                std::time::Instant::now() + std::time::Duration::from_secs(60),
+                Some(json!({"owner": {"id": s.user_id.to_string()}})),
+            ),
+        );
+        let user = 9_482_000_000 + std::process::id() as i64;
+        let logins = || async {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM dash_session WHERE user_id = $1")
+                .bind(user)
+                .fetch_one(&st.db)
+                .await
+                .unwrap()
+        };
+        sqlx::query("INSERT INTO dash_session (id, user_id, username, access_token, csrf, expires_at) VALUES ('dr-' || $1::text, $1, 'm', 'x', 'x', now() + interval '1 day')")
+            .bind(user)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        let mut ids = vec![];
+        for kind in ["show", "delete"] {
+            let id: i64 = sqlx::query_scalar("INSERT INTO data_requests (user_id, username, kind) VALUES ($1, 'm', $2) RETURNING id")
+                .bind(user)
+                .bind(kind)
+                .fetch_one(&st.db)
+                .await
+                .unwrap();
+            let Json(answer) = decide(State(st.clone()), s.clone(), Path((id, "approve".into())))
+                .await
+                .unwrap();
+            assert_eq!(answer["ok"], true);
+            ids.push(id);
+            assert_eq!(logins().await, i64::from(kind == "show"), "{kind}");
+        }
+        sqlx::query("DELETE FROM scheduled_jobs WHERE kind = 'data_request' AND (payload->>'id')::bigint = ANY($1)")
+            .bind(&ids)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM data_requests WHERE user_id = $1")
+            .bind(user)
+            .execute(&st.db)
+            .await
+            .unwrap();
+    }
 }

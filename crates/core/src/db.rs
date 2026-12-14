@@ -590,6 +590,8 @@ mod tests {
             "DELETE FROM mcp_logout",
             "UPDATE db_backup_status SET problem = 'none'",
             "DELETE FROM db_backup_status",
+            // Logins belong to the dashboard, which also prunes them.
+            "DELETE FROM dash_session WHERE false",
         ] {
             let e = sqlx::query(refused).execute(&bot).await.unwrap_err();
             assert!(

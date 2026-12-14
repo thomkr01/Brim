@@ -139,9 +139,11 @@ pub const PLACES: &[Place] = &[
     kept("giveaway_plans", "sponsor_id", &["created_by", "host_id"]),
     // The last seen name and avatar, kept for the avatar and name change logs (migration 4044).
     p("profile_snapshot", "user_id", &[]),
+    // Their dashboard logins. The bot's role may not delete them: the dashboard deletes them when
+    // the bot owner approves the delete (`dashboard::datareq::decide`).
     Place {
         show: false,
-        ..p("dash_session", "user_id", &[])
+        ..kept("dash_session", "user_id", &[])
     },
     // Recent wrong 2FA codes and rescue claim tries (an hour at most): deleting them lifts a lockout.
     Place {

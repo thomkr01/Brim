@@ -443,6 +443,30 @@ pub async fn logout_all(
     Ok((drop_sid(jar, st.secure), Json(json!({"ended": ended}))))
 }
 
+/// Deletes the logins that ended: expired, or unused for `IDLE_HOURS`. They still hold the
+/// Discord access token. The dashboard owns the login tables, so it prunes them; the bot's role
+/// may only read them.
+pub(crate) async fn prune_sessions(db: &sqlx::PgPool) -> sqlx::Result<u64> {
+    Ok(sqlx::query(
+        "delete from dash_session where expires_at < now() or last_seen_at < now() - make_interval(hours => $1)",
+    )
+    .bind(IDLE_HOURS)
+    .execute(db)
+    .await?
+    .rows_affected())
+}
+
+/// Hourly: [`prune_sessions`].
+pub(crate) async fn prune_sessions_hourly(db: sqlx::PgPool) {
+    let mut tick = tokio::time::interval(StdDuration::from_secs(3600));
+    loop {
+        tick.tick().await;
+        if let Err(e) = prune_sessions(&db).await {
+            tracing::warn!(?e, "pruning ended dashboard logins failed");
+        }
+    }
+}
+
 pub async fn me(State(st): State<AppState>, s: Sess) -> Result<Json<serde_json::Value>, ApiError> {
     let csrf = sqlx::query_scalar::<_, String>("select csrf from dash_session where id = $1")
         .bind(&s.id)
@@ -1131,6 +1155,36 @@ mod tests {
         sqlx::query("delete from dash_fails where user_id = $1")
             .bind(user)
             .execute(&db)
+            .await
+            .unwrap();
+    }
+
+    /// The hourly prune deletes expired and idle logins and keeps a live one.
+    #[tokio::test]
+    async fn ended_logins_are_pruned() {
+        let Some((st, _, _)) = crate::api::g3_handler_tests::setup(9_497_000_000).await else {
+            return;
+        };
+        let user = 9_498_000_000 + std::process::id() as i64;
+        for (sid, ends, seen) in [
+            ("expired", "-1 minute", "0 minutes"),
+            ("idle", "1 day", "25 hours"),
+            ("live", "1 day", "10 minutes"),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!("insert into dash_session (id, user_id, username, access_token, csrf, expires_at, last_seen_at) values ($1 || $2::text, $2, 't', 'x', 'c', now() + interval '{ends}', now() - interval '{seen}')")))
+                .bind(sid).bind(user).execute(&st.db).await.unwrap();
+        }
+        prune_sessions(&st.db).await.unwrap();
+        let left: Vec<String> =
+            sqlx::query_scalar("select id from dash_session where user_id = $1")
+                .bind(user)
+                .fetch_all(&st.db)
+                .await
+                .unwrap();
+        assert_eq!(left, [format!("live{user}")]);
+        sqlx::query("delete from dash_session where user_id = $1")
+            .bind(user)
+            .execute(&st.db)
             .await
             .unwrap();
     }

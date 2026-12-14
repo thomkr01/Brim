@@ -57,141 +57,141 @@ pub async fn purge_left(app: std::sync::Arc<App>) {
         if let Err(e) = purge_removed(&app).await {
             tracing::warn!(?e, "purging removed servers failed");
         }
-        // Given-up work shows on the Overview for 7 days.
-        if let Err(e) =
-            sqlx::query("DELETE FROM jobs_given_up WHERE at < now() - interval '7 days'")
-                .execute(&app.pool)
-                .await
-        {
-            tracing::warn!(?e, "pruning given-up jobs failed");
-        }
-        // The insert trigger only prunes servers whose Join Gate still acts.
-        let old = sqlx::query(
-            "DELETE FROM joingate_actions WHERE created_at < now() - interval '30 days'",
-        )
-        .execute(&app.pool)
-        .await;
-        if let Err(e) = old {
-            tracing::warn!(?e, "pruning old join gate records failed");
-        }
-        // Giveaway entries keep 30 days after the end, the giveaway 90 days (giveaways plan).
-        // In batches: one giveaway can hold 100,000 entries.
-        let old = prune_batched(
-            &app.pool,
-            "DELETE FROM giveaway_entries WHERE ctid IN (SELECT e.ctid FROM giveaway_entries e
-               JOIN giveaways g ON g.id = e.giveaway_id WHERE g.status <> 'running'
-               AND g.ended_at < now() - interval '30 days' LIMIT 10000)",
-        )
-        .await;
-        if let Err(e) = old {
-            tracing::warn!(?e, "pruning old giveaway entries failed");
-        }
-        // Wrong entry codes only matter while a giveaway runs.
-        let old = sqlx::query(
-            "DELETE FROM giveaway_code_tries t USING giveaways g
-             WHERE g.id = t.giveaway_id AND g.status <> 'running'",
-        )
-        .execute(&app.pool)
-        .await;
-        if let Err(e) = old {
-            tracing::warn!(?e, "pruning old giveaway code tries failed");
-        }
-        let old = sqlx::query(
-            "DELETE FROM giveaways WHERE status <> 'running' AND ended_at < now() - interval '90 days'",
-        )
-        .execute(&app.pool)
-        .await;
-        if let Err(e) = old {
-            tracing::warn!(?e, "pruning old giveaways failed");
-        }
-        // Form drafts after their 30 minutes, and the response cap per form.
-        if let Err(e) = brim_core::forms::prune(&app.pool).await {
-            tracing::warn!(?e, "pruning form drafts and responses failed");
-        }
-        // Moderator stats keep one year (owner decision 2026-11-11).
-        let old = prune_batched(
-            &app.pool,
-            "DELETE FROM mod_actions WHERE id IN (SELECT id FROM mod_actions
-               WHERE created_at < now() - interval '365 days' LIMIT 10000)",
-        )
-        .await;
-        if let Err(e) = old {
-            tracing::warn!(?e, "pruning old mod stats failed");
-        }
-        // Counted anti-nuke actions keep 90 days (owner decision 2026-11-17).
-        // Not Brim's own quarantine rows while the quarantine lasts: the rejoin check reads them.
-        let old = prune_batched(
-            &app.pool,
-            "DELETE FROM action_log WHERE id IN (SELECT id FROM action_log
-               WHERE created_at < now() - interval '90 days'
-               AND NOT (action = 'quarantine' AND EXISTS (SELECT 1 FROM quarantines q
-                 WHERE q.guild_id = action_log.guild_id AND q.user_id = action_log.target_id))
-               LIMIT 10000)",
-        )
-        .await;
-        if let Err(e) = old {
-            tracing::warn!(?e, "pruning the old anti-nuke action log failed");
-        }
-        // Each server's own limits for cases, notes, reports, appeals, tickets, config history, and the 90 days of stored names.
         if let Err(e) = crate::deadroles::sweep(&app).await {
             tracing::warn!(?e, "dropping permit roles that were deleted failed");
         }
-        if let Err(e) = crate::retention::sweep(&app.pool, None).await {
-            tracing::warn!(?e, "the retention sweep failed");
-        }
-        if let Err(e) = brim_core::invites::prune(&app.pool).await {
-            tracing::warn!(?e, "pruning the invite join journal failed");
-        }
-        // Only the detail rows: the counts are kept for good (owner decision 2026-11-25).
-        if let Err(e) = brim_core::stats::prune(&app.pool).await {
-            tracing::warn!(?e, "pruning old stats events failed");
-        }
-        if let Err(e) = brim_core::stats::fold(&app.pool).await {
-            tracing::warn!(
-                ?e,
-                "adding the finished days to the stats of all servers failed"
-            );
-        }
-        for q in [
-            // Expired and idle logins still hold the Discord access token (idle: 24 hours).
-            "DELETE FROM dash_session WHERE expires_at < now() OR last_seen_at < now() - interval '24 hours'",
-            // Raid page links and their rows last 30 days (owner decision, security review).
-            "DELETE FROM raid_log WHERE created_at < now() - interval '30 days'",
-            // Also pruned on each web verification, but not when no server uses it. The alt check
-            // reads one day back, so nothing older is kept (security review s04:trt-iphash).
-            "DELETE FROM verify_ips WHERE at < now() - interval '1 day'",
-            // Also pruned on the next write for the same server, which a quiet server never makes.
-            "DELETE FROM verify_timeouts WHERE at < now() - interval '1 day'",
-            // Restart copies of the hour-long windows (N3).
-            "DELETE FROM command_uses WHERE at < now() - interval '1 hour'",
-            "DELETE FROM command_cooldowns WHERE until < now()",
-            // A catch-up only reads past the saved id, which trails the handled entries by seconds.
-            "DELETE FROM audit_handled WHERE at < now() - interval '1 day'",
-            "DELETE FROM heat_panic WHERE until < extract(epoch FROM now())",
-            // The longest panic window is a day (B6).
-            "DELETE FROM panic_hits WHERE at < now() - interval '1 day'",
-            // The History page's AI read log keeps 90 days (migration 4021).
-            "DELETE FROM mcp_reads WHERE at < now() - interval '90 days'",
-            // Dashboard change lines keep 90 days (migration 4031, owner decision 2026-11-18).
-            "DELETE FROM dashboard_audit WHERE at < now() - interval '90 days'",
-            // A record of each person's own data request, kept a year after it ended (PRIVACY.md).
-            "DELETE FROM data_requests WHERE status NOT IN ('pending', 'approved') AND created_at < now() - interval '365 days'",
-            // MCP change bodies, also when MCP is unused (`mcp::service` runs the same on each call).
-            "UPDATE mcp_writes SET status = 'expired', body = NULL WHERE status = 'pending' AND expires_at < now()",
-            "UPDATE mcp_writes SET status = 'unknown', body = NULL WHERE status = 'running' AND decided_at < now() - interval '15 minutes'",
-        ] {
-            if let Err(e) = sqlx::query(q).execute(&app.pool).await {
-                tracing::warn!(?e, q, "pruning old rows failed");
-            }
-        }
-        if let Err(e) = prune_catch_hits(&app.pool).await {
-            tracing::warn!(?e, "folding old golden channel hits into the total failed");
-        }
+        prune_rows(&app.pool).await;
         crate::raiders::sweep(&app).await;
         // Last: a very large server's member list takes many requests.
         if let Err(e) = crate::profile_log::sweep(&app, None).await {
             tracing::warn!(?e, "reading member lists for the name logs failed");
         }
+    }
+}
+
+/// The hourly prunes that need only the database. A failed step is logged and the next one still
+/// runs. Returns what failed, so the role test can run them all as the bot's role.
+pub(crate) async fn prune_rows(pool: &sqlx::PgPool) -> Vec<&'static str> {
+    let mut failed = vec![];
+    for (what, q) in [
+        // Given-up work shows on the Overview for 7 days.
+        (
+            "pruning given-up jobs",
+            "DELETE FROM jobs_given_up WHERE at < now() - interval '7 days'",
+        ),
+        // The insert trigger only prunes servers whose Join Gate still acts.
+        (
+            "pruning old join gate records",
+            "DELETE FROM joingate_actions WHERE created_at < now() - interval '30 days'",
+        ),
+        // Wrong entry codes only matter while a giveaway runs.
+        (
+            "pruning old giveaway code tries",
+            "DELETE FROM giveaway_code_tries t USING giveaways g
+             WHERE g.id = t.giveaway_id AND g.status <> 'running'",
+        ),
+    ] {
+        note(&mut failed, what, sqlx::query(q).execute(pool).await);
+    }
+    // Giveaway entries keep 30 days after the end, the giveaway 90 days (giveaways plan).
+    // In batches: one giveaway can hold 100,000 entries.
+    let old = prune_batched(
+        pool,
+        "DELETE FROM giveaway_entries WHERE ctid IN (SELECT e.ctid FROM giveaway_entries e
+           JOIN giveaways g ON g.id = e.giveaway_id WHERE g.status <> 'running'
+           AND g.ended_at < now() - interval '30 days' LIMIT 10000)",
+    )
+    .await;
+    note(&mut failed, "pruning old giveaway entries", old);
+    let old = sqlx::query(
+        "DELETE FROM giveaways WHERE status <> 'running' AND ended_at < now() - interval '90 days'",
+    )
+    .execute(pool)
+    .await;
+    note(&mut failed, "pruning old giveaways", old);
+    // Form drafts after their 30 minutes, and the response cap per form.
+    let r = brim_core::forms::prune(pool).await;
+    note(&mut failed, "pruning form drafts and responses", r);
+    // Moderator stats keep one year (owner decision 2026-11-11).
+    let old = prune_batched(
+        pool,
+        "DELETE FROM mod_actions WHERE id IN (SELECT id FROM mod_actions
+           WHERE created_at < now() - interval '365 days' LIMIT 10000)",
+    )
+    .await;
+    note(&mut failed, "pruning old mod stats", old);
+    // Counted anti-nuke actions keep 90 days (owner decision 2026-11-17).
+    // Not Brim's own quarantine rows while the quarantine lasts: the rejoin check reads them.
+    let old = prune_batched(
+        pool,
+        "DELETE FROM action_log WHERE id IN (SELECT id FROM action_log
+           WHERE created_at < now() - interval '90 days'
+           AND NOT (action = 'quarantine' AND EXISTS (SELECT 1 FROM quarantines q
+             WHERE q.guild_id = action_log.guild_id AND q.user_id = action_log.target_id))
+           LIMIT 10000)",
+    )
+    .await;
+    note(&mut failed, "pruning the old anti-nuke action log", old);
+    // Each server's own limits for cases, notes, reports, appeals, tickets, config history, and the 90 days of stored names.
+    let r = crate::retention::sweep(pool, None).await;
+    note(&mut failed, "the retention sweep", r);
+    let r = brim_core::invites::prune(pool).await;
+    note(&mut failed, "pruning the invite join journal", r);
+    // Only the detail rows: the counts are kept for good (owner decision 2026-11-25).
+    let r = brim_core::stats::prune(pool).await;
+    note(&mut failed, "pruning old stats events", r);
+    let r = brim_core::stats::fold(pool).await;
+    note(
+        &mut failed,
+        "adding the finished days to the stats of all servers",
+        r,
+    );
+    for q in [
+        // Raid page links and their rows last 30 days (owner decision, security review).
+        "DELETE FROM raid_log WHERE created_at < now() - interval '30 days'",
+        // Also pruned on each web verification, but not when no server uses it. The alt check
+        // reads one day back, so nothing older is kept (security review s04:trt-iphash).
+        "DELETE FROM verify_ips WHERE at < now() - interval '1 day'",
+        // Also pruned on the next write for the same server, which a quiet server never makes.
+        "DELETE FROM verify_timeouts WHERE at < now() - interval '1 day'",
+        // Restart copies of the hour-long windows (N3).
+        "DELETE FROM command_uses WHERE at < now() - interval '1 hour'",
+        "DELETE FROM command_cooldowns WHERE until < now()",
+        // A catch-up only reads past the saved id, which trails the handled entries by seconds.
+        "DELETE FROM audit_handled WHERE at < now() - interval '1 day'",
+        "DELETE FROM heat_panic WHERE until < extract(epoch FROM now())",
+        // The longest panic window is a day (B6).
+        "DELETE FROM panic_hits WHERE at < now() - interval '1 day'",
+        // The History page's AI read log keeps 90 days (migration 4021).
+        "DELETE FROM mcp_reads WHERE at < now() - interval '90 days'",
+        // Dashboard change lines keep 90 days (migration 4031, owner decision 2026-11-18).
+        "DELETE FROM dashboard_audit WHERE at < now() - interval '90 days'",
+        // A record of each person's own data request, kept a year after it ended (PRIVACY.md).
+        "DELETE FROM data_requests WHERE status NOT IN ('pending', 'approved') AND created_at < now() - interval '365 days'",
+        // MCP change bodies, also when MCP is unused (`mcp::service` runs the same on each call).
+        "UPDATE mcp_writes SET status = 'expired', body = NULL WHERE status = 'pending' AND expires_at < now()",
+        "UPDATE mcp_writes SET status = 'unknown', body = NULL WHERE status = 'running' AND decided_at < now() - interval '15 minutes'",
+    ] {
+        note(&mut failed, q, sqlx::query(q).execute(pool).await);
+    }
+    let r = prune_catch_hits(pool).await;
+    note(
+        &mut failed,
+        "folding old golden channel hits into the total",
+        r,
+    );
+    failed
+}
+
+/// Logs a failed prune step and keeps its name.
+fn note<T, E: std::fmt::Debug>(
+    failed: &mut Vec<&'static str>,
+    what: &'static str,
+    r: Result<T, E>,
+) {
+    if let Err(e) = r {
+        tracing::warn!(?e, step = what, "an hourly prune failed");
+        failed.push(what);
     }
 }
 
@@ -255,4 +255,64 @@ pub(crate) async fn clear_left(app: &App, g: i64, joined_at: Option<i64>) -> Res
     }
     tx.commit().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// The bot logs in as `brim_bot`, which has fewer rights than the owner the other DB tests use.
+    /// The hourly prunes and a person's data delete run here as that role, so a statement on a
+    /// table the role may not change fails this test, not the server. The prunes cover every
+    /// server, so they run in a database of their own and never touch another test's rows.
+    #[tokio::test]
+    async fn the_prunes_and_a_data_delete_run_as_the_bot_role() {
+        let Ok(url) = brim_core::db::test_url() else {
+            return;
+        };
+        let admin = brim_core::db::connect(&url).await.unwrap();
+        let name = format!("brim_role_{}_test", std::process::id());
+        let create = format!("DROP DATABASE IF EXISTS {name}; CREATE DATABASE {name}");
+        for q in create.split("; ") {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(q.to_string()))
+                .execute(&admin)
+                .await
+                .expect("the DB tests need a login that may create a database");
+        }
+        let (base, _) = url.split('?').next().unwrap().rsplit_once('/').unwrap();
+        let owner = brim_core::db::connect(&format!("{base}/{name}"))
+            .await
+            .unwrap();
+        // The password of the role test in brim-core; cargo runs the test binaries one at a time.
+        brim_core::db::set_bot_role(&owner, "bottest1")
+            .await
+            .unwrap();
+        let (_, host) = base.split_once('@').expect("the test URL names a user");
+        let bot = brim_core::db::connect(&format!(
+            "postgres://{}:bottest1@{host}/{name}",
+            brim_core::db::BOT_ROLE
+        ))
+        .await
+        .unwrap();
+        let failed = super::prune_rows(&bot).await;
+        assert!(failed.is_empty(), "refused for the bot's role: {failed:?}");
+        let user = 9_246_000_001_i64;
+        sqlx::query("INSERT INTO cases (guild_id, case_no, kind, user_id, mod_id, reason) VALUES (1, 1, 'warn', $1, 1, 'r'), (1, 2, 'warn', 1, 1, 'r')")
+            .bind(user)
+            .execute(&owner)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO dash_session (id, user_id, username, access_token, csrf, expires_at) VALUES ('s', $1, 'm', 'x', 'x', now() + interval '1 day')")
+            .bind(user)
+            .execute(&owner)
+            .await
+            .unwrap();
+        crate::datareq::erase(&bot, user).await.unwrap();
+        bot.close().await;
+        owner.close().await;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE {name} WITH (FORCE)"
+        )))
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
 }
