@@ -279,6 +279,7 @@ pub fn blurb(p: &str) -> &'static str {
         "stats" => "Graphs of what Brim and your staff did.",
         "notes" => "Notes about members.",
         "report_list" => "Reports members sent about others.",
+        "appeal_list" => "Punished members ask for the punishment to be lifted, and staff decide.",
         "tickets" => "Members DM Brim, and staff answer in a private ticket channel.",
         "catch" => "A channel that punishes anyone who writes in it, for hacked accounts.",
         "raider_list" => "Accounts caught raiding many servers, checked by the bot owner.",

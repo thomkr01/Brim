@@ -515,7 +515,7 @@ pub(crate) const SYSTEMS: [(&str, &str, &str, bool); 5] = [
 const MODULE_CARDS: [(&str, &str); 5] = [
     (
         "Moderation",
-        "Cases, notes, reports, mod stats and the golden channel.",
+        "Cases, notes, reports, appeals, mod stats and the golden channel.",
     ),
     (
         "Tickets",

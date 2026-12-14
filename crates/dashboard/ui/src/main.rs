@@ -99,7 +99,6 @@ const TOP: &[(&str, &str)] = &[
     ("backups", "Backups"),
     ("channel_setup", "Channel Setup"),
     ("lockdown", "Lockdown"),
-    ("appeal_list", "Appeals"),
 ];
 const NAV: &[(&str, &[(&str, &str)])] = &[
     (
@@ -153,6 +152,7 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
             ("mod_stats", "Mod Stats"),
             ("notes", "Notes"),
             ("report_list", "Reports"),
+            ("appeal_list", "Appeals"),
             ("tickets", "Tickets"),
             ("catch", "Golden Channel"),
         ],
