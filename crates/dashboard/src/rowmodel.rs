@@ -42,6 +42,7 @@ fn kind(setting: &str, id: &str) -> Kind {
     }
     match setting {
         crate::overview_on::RESTORE_ON => Choice,
+        crate::overview_on::REPORT_LOG => Own,
         STAFF_HOIST | BOT_HOIST | TICKET_LOG_PLACE | LOOSE_CHANNELS | GOLDEN_NAME | CATCH_FILES
         | STANDARD_ACCESS | STAFF_ACCESS | AUTOMOD_WHITELIST | "notifications" => Choice,
         // Who loses access, roles or immunity is counted or listed first; the recommended setup
@@ -122,6 +123,7 @@ fn words(r: &Value) -> (String, String, String) {
         ),
         (MOD_LOG, _) => w("Make a private #mod-logs channel", "Brim made the #mod-logs channel."),
         (LOG_FALLBACK, _) => w("Make a private #brim-logs channel", "Brim made the #brim-logs channel."),
+        (crate::overview_on::REPORT_LOG, _) => w("Make a private #reports channel for reports of members", "Brim made the #reports channel."),
         (QUARANTINE_CHANNELS, _) => w(
             "Deny the quarantine role in every channel",
             "Quarantined members cannot see the channels now.",

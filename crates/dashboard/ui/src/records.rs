@@ -858,6 +858,7 @@ pub fn NoteList(guild: String) -> impl IntoView {
 
 #[component]
 pub fn ReportList(guild: String) -> impl IntoView {
+    let cfg = expect_context::<crate::modules::Cfg>().0;
     let (rows, set_rows) = signal(Vec::<Value>::new());
     let loaded = RwSignal::new(false);
     let (state, msg) = (RwSignal::new("open".to_string()), Msg::default());
@@ -918,7 +919,7 @@ pub fn ReportList(guild: String) -> impl IntoView {
             {export_csv(list, "reports", &["id", "reporter_id", "target_id", "channel_id", "message_id", "content", "reason", "status", "action", "handled_by", "at"], msg)}
             <Toast msg />
         </div>
-        <Show when=move || loaded.get() && rows.get().is_empty()><p class="card empty muted">"No reports."</p></Show>
+        <Show when=move || loaded.get() && rows.get().is_empty()><p class="card empty muted">"No reports."{move || (!reports_have_channel(&cfg.get())).then(|| view! { " Members cannot report messages yet: no channel is set for reports. " <a href=format!("#/{}/logging", g.get_value())>"Pick one on the Logging page"</a> ", or use Make one on the Overview." })}</p></Show>
         <For each=move || rows.get() key=|r| (r["id"].as_i64(), r["status"].as_str().map(String::from)) let:r>
             {
                 let id = r["id"].as_i64().unwrap_or(0);
@@ -1219,4 +1220,12 @@ pub fn QuarantineList(guild: String) -> impl IntoView {
         </For>
         </div>
     }
+}
+
+/// The bot's rule (`reports.rs`): a report goes to the Report log route, else to the fallback log
+/// channel. A config that has not loaded counts as set, so the note never flashes.
+fn reports_have_channel(v: &Value) -> bool {
+    let l = &v["config"]["logging"];
+    let set = |x: &Value| !(x.is_null() || x == "");
+    v["config"].is_null() || set(&l["routes"]["report"]) || set(&l["fallback"])
 }

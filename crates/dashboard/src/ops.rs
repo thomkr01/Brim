@@ -1745,9 +1745,10 @@ async fn setup_fix(
             let version = save_fix(st, s, guild, cur, &config, &what).await?;
             done(json!({"ok": true, "version": version}))
         }
-        MOD_LOG | LOG_FALLBACK => {
+        MOD_LOG | LOG_FALLBACK | crate::overview_on::REPORT_LOG => {
             let path: &[&str] = match setting {
                 MOD_LOG => &["logging", "routes", "mod_command"],
+                crate::overview_on::REPORT_LOG => &["logging", "routes", "report"],
                 _ => &["logging", "fallback"],
             };
             let made = crate::sections::log_channel(st, guild, &mut config, path).await?;

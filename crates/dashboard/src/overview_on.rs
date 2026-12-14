@@ -10,6 +10,8 @@ pub(crate) const RESTORE_ON: &str = "restore_on";
 pub(crate) const BACKUP_NOW: &str = "backup_now";
 /// Queues the permit sync, which moves the permit role holders to user ids first.
 pub(crate) const PERMITS_MOVE: &str = "permits_move";
+/// Makes the #reports log channel, so members can report messages.
+pub(crate) const REPORT_LOG: &str = "report_log_channel";
 
 use crate::schema::RESTORE;
 
@@ -127,6 +129,22 @@ fn config_rows(config: &Value, has_backup: bool, has_key: bool, vpn_lists: bool)
         }
     }
     let unset = |v: &Value| v.is_null() || v == "";
+    // The bot's own rule (`reports.rs`): a report goes to the Report route, else to the fallback.
+    let l = &config["logging"];
+    if config["modules"]["moderation"] != false
+        && unset(&l["routes"]["report"])
+        && unset(&l["fallback"])
+    {
+        out.push(check(
+            "reports_no_channel",
+            Severity::Warn,
+            "Members cannot report messages",
+            "Moderation is on, but no channel is set for reports, so members who report a message are told that reports are not set up.".into(),
+            Some(("Make one", REPORT_LOG)),
+            vec![],
+            Some(("logging", "Logging")),
+        ));
+    }
     if crate::overview::on(config, "appeals") && unset(&config["appeals"]["channel"]) {
         out.push(check(
             "appeals_no_channel",
@@ -581,6 +599,7 @@ mod tests {
             "antinuke": {"enabled": true},
             "backups": {"enabled": true, "auto": false, "delete_webhooks": false},
             "appeals": {"enabled": true},
+            "logging": {"fallback": "1"},
         });
         let r = config_rows(&on, false, true, true);
         let ids: Vec<&str> = r.iter().filter_map(|x| x["id"].as_str()).collect();
@@ -590,8 +609,21 @@ mod tests {
             .unwrap()
             .contains("Delete created webhooks is off"));
         // A backup taken, a rescue key, nothing off: no rows.
-        let fine = json!({"antinuke": {"enabled": true}, "backups": {"enabled": true}});
+        let fine = json!({"antinuke": {"enabled": true}, "backups": {"enabled": true}, "logging": {"fallback": "1"}});
         assert!(config_rows(&fine, true, true, true).is_empty());
+        // Reports need a channel: the Report route, else the fallback; none while Moderation is off.
+        let ids = |c: Value| {
+            config_rows(&c, true, true, true)
+                .iter()
+                .map(|x| x["id"].as_str().unwrap_or("").to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(json!({"logging": {"fallback": ""}})),
+            ["reports_no_channel"]
+        );
+        assert!(ids(json!({"logging": {"routes": {"report": "2"}}})).is_empty());
+        assert!(ids(json!({"modules": {"moderation": false}})).is_empty());
         // Restore off with Anti Nuke and panic off is a choice that hurts nothing.
         let quiet = json!({"antinuke": {"enabled": false}, "panic": {"load_backup": false}, "backups": {"enabled": true, "restore": false}});
         assert!(restore_off(&quiet).is_empty());
