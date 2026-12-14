@@ -334,7 +334,7 @@ async fn run(app: &Arc<App>, j: &Job) -> Result<Done> {
     let (gid, g) = (j.gid, j.gid.get() as i64);
     let cfg = app.cfg(gid.get()).await?;
     if !cfg.reaction_roles.enabled {
-        return Ok(Done::Said("rr.out_of_date"));
+        return Ok(Done::Said("rr.off"));
     }
     let Some(post) = store::post(&app.pool, g, j.post).await? else {
         return Ok(Done::Said("rr.out_of_date"));
@@ -593,7 +593,7 @@ async fn press(
     }
     let cfg = app.cfg(gid.get()).await?;
     if !cfg.reaction_roles.enabled {
-        return Ok(said(app, gid, "rr.out_of_date").await);
+        return Ok(said(app, gid, "rr.off").await);
     }
     let Some(post) = store::at_message(&app.pool, gid.get() as i64, message as i64).await? else {
         return Ok(said(app, gid, "rr.out_of_date").await);

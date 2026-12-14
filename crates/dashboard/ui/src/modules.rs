@@ -139,7 +139,7 @@ pub fn module_on(cfg: &Value, group: &str) -> Option<bool> {
 }
 
 /// What turning the module off stops, for the confirm question (same words as the General page's help line).
-fn off_effect(section: &str) -> &'static str {
+pub(crate) fn off_effect(section: &str) -> &'static str {
     match section {
         "server_joins" => "New members are not checked: Verification, Join Gate, Join Raid and the Raider List stop. Their settings are kept.",
         "moderation" => "Staff lose the moderation commands: ban, kick, timeout, warn, purge, slowmode, cases, notes and the others. Members cannot report messages. Lock, unlock, unquarantine, unban, untimeout, unwarn and closecase still work, and Anti Nuke and Auto Mod still punish and record cases. Their settings are kept.",
@@ -153,7 +153,7 @@ fn off_effect(section: &str) -> &'static str {
         "automod" => "Auto Mod checks no messages on this server.",
         "tickets" => "Members can no longer open new tickets.",
         "joingate" => "New members are no longer checked against your join filters.",
-        "joinraid" => "Brim no longer looks for many accounts joining in a short time.",
+        "joinraid" => "Brim no longer looks for many accounts joining in a short time. Voice Raid has its own switch and keeps running.",
         "verification" => "New members no longer pass a check before they get access.",
         "catch" => "Brim no longer punishes anyone who writes in the golden channel.",
         "raider_list" => "New members are no longer checked against the Raider List.",
@@ -315,13 +315,35 @@ pub fn blurb(p: &str) -> &'static str {
     }
 }
 
+/// What stops while a module is off, from the same words as its switch's confirm question
+/// (`off_effect`), so the module page, the page banner and the switch say one thing.
+fn stops(group: &str) -> &'static str {
+    switch_of(group).map_or("", |(sec, key)| {
+        off_effect(if sec == "modules" { key } else { sec })
+    })
+}
+
+/// A banner on each page of an off module: what does not run, with a link to the module.
+#[component]
+pub fn OffBanner(guild: String, page: String) -> impl IntoView {
+    let cfg = expect_context::<Cfg>().0;
+    let group = group_of(&page).filter(|g| switch_of(g).is_some());
+    move || {
+        let g = group?;
+        (module_on(&cfg.get(), g) == Some(false)).then(|| {
+            view! { <p class="note setup-first" role="note"><b>{format!("{g} is off.")}</b><span class="muted">{stops(g)}</span><a href=format!("#/{guild}/module/{}", slug(g))>{format!("Open {g}")}</a></p> }
+        })
+    }
+}
+
 /// The module's On/Off line under its title (nothing while the config loads). Both texts take their place, so the
 /// line keeps its height when the module is switched and the cards below do not move.
 #[component]
 pub fn ModState(group: String) -> impl IntoView {
     let cfg = expect_context::<Cfg>().0;
     move || {
-        module_on(&cfg.get(), &group).map(|on| view! { <p class="mod-state"><span class="chip" class:green=on>{if on { "On" } else { "Off" }}</span><span class="muted ms-text"><span class:hid=!on>"Turn it on or off with the switch in the menu."</span><span class:hid=on>"Nothing below runs until you turn it on with the switch in the menu. The settings are kept."</span></span></p> })
+        let off = format!("{} Turn it on with the switch in the menu.", stops(&group));
+        module_on(&cfg.get(), &group).map(|on| view! { <p class="mod-state"><span class="chip" class:green=on>{if on { "On" } else { "Off" }}</span><span class="muted ms-text"><span class:hid=!on>"Turn it on or off with the switch in the menu."</span><span class:hid=on>{off}</span></span></p> })
     }
 }
 

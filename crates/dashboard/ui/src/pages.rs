@@ -569,8 +569,13 @@ fn SystemToggle(
             busy.set(false);
         }
     });
-    let change = move |e| {
-        let x = event_target_checked(&e);
+    // Turning a protection off asks first, with the same words as the menu's switch.
+    let change = move |e: leptos::ev::MouseEvent| {
+        e.prevent_default();
+        if busy.get_untracked() || locked.get_untracked() {
+            return;
+        }
+        let x = !on.get_untracked();
         let cur = all.get_untracked().unwrap_or_default();
         let mut value = if cur["config"][section].is_object() {
             cur["config"][section].clone()
@@ -583,41 +588,54 @@ fn SystemToggle(
             cur["version"].as_i64().unwrap_or(0),
             value.clone(),
         );
-        on.set(x);
-        busy.set(true);
-        run_act(
-            async move {
-                let r = api(
-                    "PUT",
-                    &format!("/api/guilds/{g}/config/{section}"),
-                    Some(json!({"expected_version": v, "value": value})),
-                )
-                .await;
-                if r.is_err() {
-                    on.set(!x);
-                }
-                busy.set(false);
-                r
-            },
-            msg,
-            need,
-            move |r| {
-                msg.ok(format!("{title} turned {}", if x { "on" } else { "off" }));
-                all.update(|a| {
-                    if let Some(a) = a {
-                        a["version"] = r["version"].clone();
-                        a["config"][section] = stored.clone();
+        let go = move |_: String| {
+            on.set(x);
+            busy.set(true);
+            run_act(
+                async move {
+                    let r = api(
+                        "PUT",
+                        &format!("/api/guilds/{g}/config/{section}"),
+                        Some(json!({"expected_version": v, "value": value})),
+                    )
+                    .await;
+                    if r.is_err() {
+                        on.set(!x);
                     }
-                });
-                if let Some(side) = side {
-                    side.saved(r["version"].as_i64().unwrap_or(0), section, &stored);
-                }
-                saved.run(())
-            },
-        );
+                    busy.set(false);
+                    r
+                },
+                msg,
+                need,
+                move |r| {
+                    msg.ok(format!("{title} turned {}", if x { "on" } else { "off" }));
+                    all.update(|a| {
+                        if let Some(a) = a {
+                            a["version"] = r["version"].clone();
+                            a["config"][section] = stored.clone();
+                        }
+                    });
+                    if let Some(side) = side {
+                        side.saved(r["version"].as_i64().unwrap_or(0), section, &stored);
+                    }
+                    saved.run(())
+                },
+            );
+        };
+        if x {
+            go(String::new())
+        } else {
+            ask(
+                Ask::new(format!("Turn {title} off?"))
+                    .text(modules::off_effect(section))
+                    .yes("Turn off")
+                    .danger(),
+                go,
+            )
+        }
     };
     view! { <input type="checkbox" class="sw" aria-label=format!("Enable {title}") aria-busy=move || busy.get().to_string() prop:disabled=move || busy.get() || locked.get() || access.of(section) != "full" || (on.get() && access.weaker(section).is_some())
-        title=move || access.only(section).or_else(|| on.get().then(|| access.weaker(section)).flatten().map(|w| format!("Only {w} can turn this off."))) prop:checked=move || on.get() on:change=change /><Toast msg /> }
+        title=move || access.only(section).or_else(|| on.get().then(|| access.weaker(section)).flatten().map(|w| format!("Only {w} can turn this off."))) prop:checked=move || on.get() on:click=change /><Toast msg /> }
 }
 
 /// What a fix that answered ok still could not do, in plain words: Discord refused some

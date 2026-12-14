@@ -512,7 +512,7 @@ pub fn Commands() -> impl IntoView {
                 <p class="muted">{format!("On {} only. The command's permit still decides who may use it.", server())}</p>
                 {safety.then(|| view! { <p class="muted"><b>"Safety command. "</b>"Staff need it to end a lock or a quarantine, so it can not be turned off, narrowed or given a cooldown."</p> })}
                 {tog("prefix", "Prefix command", format!("Off: {pfx}{name} does not run on this server."), safety)}
-                {has_slash.then(|| tog("slash", "Slash command", format!("Off: /{name} and its right-click entry do not run on this server."), safety))}
+                {has_slash.then(|| tog("slash", "Slash command", format!("Off: /{name} and its right-click entry do not run on this server, for anyone. \"Use slash commands\" on the Bot settings page turns off all slash commands for everyone but the Owner and Extra Owners."), safety))}
                 <div class="row">
                     <label>"Aliases"</label>
                     <span class="muted fullrow">{format!("Extra words for the prefix form on this server, like {pfx}hammer. Lower-case letters, digits, - and _.")}</span>

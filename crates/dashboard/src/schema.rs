@@ -1821,7 +1821,7 @@ fn build() -> Vec<Value> {
     let tickets = vec![
         ti(
             fg("General", "enabled", "bool"),
-            "Members can DM Brim to open a ticket",
+            "Tickets on",
         ),
         hp(
             ti(fg("General", "category", "category"), "Ticket category"),
@@ -1892,7 +1892,7 @@ fn build() -> Vec<Value> {
             fg("Replies", "command_only", "bool"),
             "Only the reply command reaches the member",
         ),
-        ti(fg("New tickets", "paused", "bool"), "Turn off new tickets"),
+        ti(fg("New tickets", "paused", "bool"), "Pause new tickets"),
         ti(
             dv(fg("New tickets", "pause_reason", "text"), ""),
             "Reason shown to members",
@@ -2062,7 +2062,7 @@ fn build() -> Vec<Value> {
             "Reaction roles",
             vec![hp(
                 dv(ti(fg("General", "enabled", "bool"), "Use reaction roles"), false),
-                "Off: the menus stop giving roles. Brim then holds roles from Discord's join questions until a member verifies.",
+                "Off: the menus stop giving roles, and a member who uses one is told that reaction roles are off. Brim then holds roles from Discord's join questions until a member verifies.",
             )],
         ),
         (
@@ -2257,8 +2257,8 @@ fn bool_help(sec: &str, path: &str, card: &str) -> Option<String> {
         ("joingate", "dm_punished") => "DMs the member before a warn, timeout, kick or ban. The reason shows only if \"Display the reason\" (Moderation > Settings) is on.",
         ("joingate", "expose_min_age") => "Off: the DM does not say how old an account must be.",
         ("joingate", "username_post_join") => "Also checks a member's name again when they change their name or nickname.",
-        ("joinraid", "enabled") => "Off: Brim does not look for join raids.",
-        ("joinraid", "suspicious_only") => "Only suspicious accounts count towards the minimum trigger.",
+        ("joinraid", "enabled") => "Off: Brim does not look for join raids. Voice Raid has its own switch and keeps running.",
+        ("joinraid", "suspicious_only") => "Only suspicious accounts count towards the minimum trigger: no profile picture, an account younger than the Join Gate minimum age, a name that matches a Join Gate name filter, or a known spammer.",
         ("joinraid", "flag_no_avatar") => "During a raid, joiners without a profile picture get the raid action.",
         ("lockdown", "channels") => "A server lock takes the chat permissions from your main roles in every channel.",
         ("lockdown", "roles") => "A server lock takes dangerous permissions, such as Ban Members and Manage Channels, from every role below Brim. Staff can still write.",
@@ -2287,13 +2287,13 @@ fn bool_help(sec: &str, path: &str, card: &str) -> Option<String> {
         ("verification", "captcha.trace") => "Harder for scripts to read, and easy for people to follow.",
         ("verification", "captcha.mixed") => "Harder for scripts to read.",
         ("verification", "captcha.spread") => "Decoy characters that people ignore and scripts read.",
-        ("tickets", "enabled") => "Members DM Brim, and staff answer in a private ticket channel.",
+        ("tickets", "enabled") => "Members DM Brim, and staff answer in a private ticket channel. Off: Brim opens no tickets on this server. To stop new tickets for a time and tell members why, use Pause new tickets.",
         ("tickets", "full_log") => "The close log has the whole conversation as a file.",
         ("tickets", "ping_here") => "Pings @here: online members who can see the ticket channel.",
         ("tickets", "anonymous") => "Staff replies do not show the staff member's name, unless they choose to.",
         ("tickets", "command_only") => "Only the reply command reaches the member. Other messages in the ticket stay staff talk.",
-        ("tickets", "paused") => "No new tickets open. Members see the reason you give.",
-        ("misc", "use_slash") => "Off: only the Owner and Extra Owners can use Brim's slash commands.",
+        ("tickets", "paused") => "No new tickets open, and members see the reason you give. Open tickets go on as before.",
+        ("misc", "use_slash") => "Off: only the Owner and Extra Owners can use Brim's slash commands. To turn one command off for everyone, use its Slash command switch on the Commands page (menu at the top).",
         ("misc", "delete_invocation") => "Deletes the staff member's prefix command message after it runs.",
         ("misc", "hide_staff_in_dms") => "The DM to the punished member does not name the staff member.",
         ("misc", "remove_main_roles_on_timeout") => "Takes the main roles away while the member is timed out.",

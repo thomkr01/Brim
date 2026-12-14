@@ -1347,7 +1347,8 @@ fn page_top(g: &String, p: &String, rest: &[String], acc: &str, access: Access) 
         // Above the page, so a read-only Channel Setup keeps it working (Trusted Admin, the permit).
         let edit =
             (p == "channel_setup").then(|| view! { <discord_edit::DiscordEdit guild=g.clone() /> });
-        view! { {head}{how}{note}{weaker}{edit} }.into_any()
+        let off = view! { <modules::OffBanner guild=g.clone() page=p.clone() /> };
+        view! { {head}{off}{how}{note}{weaker}{edit} }.into_any()
     }
 }
 

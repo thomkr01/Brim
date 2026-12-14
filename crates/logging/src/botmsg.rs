@@ -4986,6 +4986,7 @@ fn reaction_roles(out: &mut Vec<Def>) {
         ("rr.list", "The private list", &[], "{e:autorole} Tick the roles you want, then close the list."),
         ("rr.verify_first", "Not verified yet", &[], "Verify first, then pick your roles."),
         ("rr.paused", "Paused during an attack", &[], "Role picking is paused right now."),
+        ("rr.off", "Reaction roles are off", &[], "Reaction roles are off on this server."),
         ("rr.not_now", "Quarantined or timed out", &[], "You cannot pick roles right now."),
         ("rr.limit", "Too many roles picked", &["limit"], "You can pick at most {limit} roles from this menu."),
         ("rr.out_of_date", "Menu out of date", &[], "This menu is out of date."),
