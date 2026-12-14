@@ -559,7 +559,7 @@ pub(crate) fn dropped(kind: &str, by: Option<u64>, why: &str) -> Log {
     let mut log = Log::new("Scheduled Action Dropped", RED).line("Action", &format!("`{kind}`"));
     let mut asked = String::new();
     if let Some(by) = by {
-        asked = format!("<@{by}>");
+        asked = brim_core::people::person(by);
         log = log.line("Asked by", &asked);
     }
     log.text(why)

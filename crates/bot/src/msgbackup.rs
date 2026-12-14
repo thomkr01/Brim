@@ -272,7 +272,8 @@ pub async fn load(app: &App, gid: Id<GuildMarker>, copy: &Value, by: u64) -> Res
             .bind(g)
             .bind(by as i64)
             .bind(format!(
-                "<@{by}> {}",
+                "{} {}",
+                brim_core::people::person(by),
                 botmsg::change_line(d, "loaded a backup that replaced", old, new)
             ))
             .execute(&mut *tx)
@@ -436,7 +437,7 @@ mod tests {
         assert!(
             lines[0]
                 .1
-                .starts_with("<@42> loaded a backup that replaced the security text"),
+                .starts_with("<@42> (42) loaded a backup that replaced the security text"),
             "{}",
             lines[0].1
         );

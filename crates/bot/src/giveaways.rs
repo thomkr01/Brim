@@ -2430,7 +2430,7 @@ pub(crate) async fn redraw(
     );
     let mut log = Log::new("Giveaway Rerolled", ORANGE)
         .line("Giveaway", &format!("`#{}` {}", g.id, reply::md(&g.prize)))
-        .line("By", &format!("<@{by}>"))
+        .line("By", &brim_core::people::person(by))
         .line("Replaced", &staff_list(&replace))
         .line("New winners", &staff_list(&new))
         .line("Skipped", &skipped.to_string());
@@ -2460,7 +2460,7 @@ pub(crate) async fn cancel(
         }
         let log = Log::new("Giveaway Cancelled", ORANGE)
             .line("Giveaway", &format!("`#{}` {}", g.id, reply::md(&g.prize)))
-            .line("By", &format!("<@{by}>"));
+            .line("By", &brim_core::people::person(by));
         if let Err(e) = send_log(app, gid.get(), LogKind::Giveaway, log).await {
             tracing::warn!(?e, "the giveaway cancel log failed");
         }
@@ -2514,9 +2514,9 @@ pub(crate) async fn started_log(app: &App, g: &Giveaway) {
         .line("Channel", &format!("<#{}>", g.channel_id))
         .line("Ends", &when(g.ends_at))
         .line("Winners", &g.winners.to_string())
-        .line("Made by", &format!("<@{}>", g.created_by));
+        .line("Made by", &brim_core::people::person(g.created_by));
     if let Some(s) = g.sponsor_id {
-        log = log.line("Sponsor", &format!("<@{s}>"));
+        log = log.line("Sponsor", &brim_core::people::person(s));
     }
     if let Err(e) = send_log(app, g.guild_id as u64, LogKind::Giveaway, log).await {
         tracing::warn!(?e, "the giveaway start log failed");
@@ -2527,7 +2527,7 @@ pub(crate) async fn started_log(app: &App, g: &Giveaway) {
 pub(crate) async fn edited_log(app: &App, g: &Giveaway, by: Id<UserMarker>, what: &str) {
     let log = Log::new("Giveaway Edited", ORANGE)
         .line("Giveaway", &format!("`#{}` {}", g.id, reply::md(&g.prize)))
-        .line("By", &format!("<@{by}>"))
+        .line("By", &brim_core::people::person(by))
         .text(what);
     if let Err(e) = send_log(app, g.guild_id as u64, LogKind::Giveaway, log).await {
         tracing::warn!(?e, "the giveaway edit log failed");

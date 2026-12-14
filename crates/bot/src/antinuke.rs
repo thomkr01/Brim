@@ -1397,7 +1397,8 @@ async fn guard_rank(
         done.push(reinvite(app, cfg, gid, target, what).await.into());
     }
     let why = format!(
-        "{what} <@{target}>, who holds the same or a higher level; only a higher level may ({})",
+        "{what} {}, who holds the same or a higher level; only a higher level may ({})",
+        brim_core::people::person(target),
         done.join("; ")
     );
     let immune = mine.immune();
@@ -1415,7 +1416,10 @@ async fn guard_rank(
         app,
         gid,
         "dm.security",
-        &format!("**{name}**: <@{actor}> {why}: {tail}."),
+        &format!(
+            "**{name}**: {} {why}: {tail}.",
+            brim_core::people::person(actor)
+        ),
     )
     .await;
     let head = format!("{what} a member of the same or a higher level");
@@ -1695,9 +1699,10 @@ async fn guard_permit_roles(
         && owner_dm_due(&mut OWNER_DMS.lock().unwrap(), (gid.get(), actor.get()))
     {
         let name = crate::reply::md(&crate::verify::guild_name(app, gid).await);
-        let fix = format!("If <@{actor}> should give these roles, make them an Extra Owner or Trusted Admin; else keep the permit on a staff role that only staff hand out. A bot (a reaction-role or level bot, say) cannot give permit roles: move the permit off the roles it hands out.");
+        let fix = format!("If {} should give these roles, make them an Extra Owner or Trusted Admin; else keep the permit on a staff role that only staff hand out. A bot (a reaction-role or level bot, say) cannot give permit roles: move the permit off the roles it hands out.", brim_core::people::person(actor));
         let text = format!(
-            "**{name}**: <@{actor}> keeps giving out roles with a staff permit (last: {}). Brim took them back {OWNER_DM_AFTER} times: {rule}. {fix}",
+            "**{name}**: {} keeps giving out roles with a staff permit (last: {}). Brim took them back {OWNER_DM_AFTER} times: {rule}. {fix}",
+            brim_core::people::person(actor),
             names.join(", ")
         );
         crate::reply::dm_owner(app, gid, "dm.security", &text).await;
@@ -1903,7 +1908,7 @@ async fn fight_stopped(
     let key = (gid.get(), actor.get(), target.get());
     let (n, due) = fight_count(&mut FIGHTS.lock().unwrap(), key, Instant::now());
     if n == FIGHT_MAX + 1 {
-        let what = format!("<@{actor}> changed the permit roles of <@{target}> {FIGHT_MAX} times in 10 minutes, and Brim set them back each time. Another bot or user keeps changing this member's permit roles and should be stopped; for 10 minutes Brim sets them back at most once a minute.");
+        let what = format!("{actor_p} changed the permit roles of {target_p} {FIGHT_MAX} times in 10 minutes, and Brim set them back each time. Another bot or user keeps changing this member's permit roles and should be stopped; for 10 minutes Brim sets them back at most once a minute.", actor_p = brim_core::people::person(actor), target_p = brim_core::people::person(target));
         let log = security_log(
             "Anti Nuke",
             "log.anti_nuke.permit_roles_slowed",

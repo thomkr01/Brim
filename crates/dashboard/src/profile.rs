@@ -456,9 +456,8 @@ async fn apply(
             if let Ok((_, config)) = crate::store::current(&st.db, guild).await {
                 let did = if op == "reset" { "reset" } else { "changed" };
                 let text = format!(
-                    "{} (<@{}>) {did} the bot's {} in this server",
-                    s.username,
-                    s.user_id,
+                    "{} {did} the bot's {} in this server",
+                    api::who(s),
                     f.name()
                 );
                 api::log_change(st, guild, s.user_id, &config, None, text).await;

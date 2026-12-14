@@ -613,7 +613,7 @@ async fn decide(
         _ if b.blacklist => "Denied and blacklisted",
         _ => "Denied",
     };
-    let mut decision = format!("{word} by <@{}>", s.user_id);
+    let mut decision = format!("{word} by {}", crate::api::who(&s));
     if !reply.is_empty() {
         decision.push_str(&format!("\n{reply}"));
     }

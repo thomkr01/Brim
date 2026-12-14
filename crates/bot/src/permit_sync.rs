@@ -651,7 +651,8 @@ async fn forget(app: &App, gid: Id<GuildMarker>, users: &[i64]) -> Result<bool> 
         let held = permits::forget_member(&mut tx, gid.get() as i64, u).await?;
         if !held.is_empty() {
             lines.push(format!(
-                "<@{u}> left the server: removed {}",
+                "{} left the server: removed {}",
+                brim_core::people::person(u),
                 held.join(", ")
             ));
         }

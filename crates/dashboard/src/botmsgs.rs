@@ -344,8 +344,8 @@ async fn bot_wide_notice(st: &AppState, s: &Sess, key: &str) {
     }
     let name = botmsg::find(key).map_or(key.to_string(), |d| d.name.clone());
     let text = format!(
-        "{} (<@{}>) changed the bot message “{name}” on the dashboard. It goes to members of every server. If this was not you, open Secure my account on the dashboard now.",
-        s.username, s.user_id
+        "{} changed the bot message “{name}” on the dashboard. It goes to members of every server. If this was not you, open Secure my account on the dashboard now.",
+        crate::api::who(s)
     );
     if let Err(e) = st
         .discord

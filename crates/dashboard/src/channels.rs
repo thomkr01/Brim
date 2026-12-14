@@ -264,7 +264,7 @@ pub(crate) async fn queue_staff_role(
             user,
             &w.config,
             None,
-            format!("<@{user}> {line}"),
+            format!("{} {line}", brim_core::people::person(user)),
         )
         .await;
     }

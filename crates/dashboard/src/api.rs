@@ -576,7 +576,7 @@ async fn version_name(db: &sqlx::PgPool, guild: i64, v: i32) -> Option<String> {
     .flatten()
 }
 
-/// [`log_change`] for a change `s` made: "Name (<@id>) {what}". [`log_change`] adds the version.
+/// [`log_change`] for a change `s` made: "<@id> {what}". [`log_change`] adds the version.
 pub(crate) async fn log_by(
     st: &AppState,
     s: &Sess,
@@ -588,8 +588,16 @@ pub(crate) async fn log_by(
     log_change(st, guild, s.user_id, config, version, by_line(s, what)).await
 }
 
-fn by_line(s: &Sess, what: &str) -> String {
-    format!("{} (<@{}>) {what}", s.username, s.user_id)
+/// The one way a log or notice text names the person who acted: `<@id> (id)`
+/// (`brim_core::people::person`). Never a name in front of it. The person is logged in, so Brim
+/// knows them; a plain name is for a person who is gone (`people::gone`).
+pub(crate) fn who(s: &Sess) -> String {
+    brim_core::people::person(s.user_id)
+}
+
+/// "<@id> {what}": the start of a change line.
+pub(crate) fn by_line(s: &Sess, what: &str) -> String {
+    format!("{} {what}", who(s))
 }
 
 /// The first id `new` adds that is not one of the guild's channels or roles.
@@ -1118,8 +1126,9 @@ pub async fn history(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>
     );
     let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select c.version, coalesce(c.changed_by, 0), c.created_at,
-                    (select regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(
+                    (select regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(
                               string_agg(a.text, '; ' order by a.id),
+                              '(^|; )<@[0-9]+>( \\([0-9]+\\))? ', '\\1', 'g'),
                               ' \\(<@[0-9]+>\\)', '', 'g'), ' -> config v[0-9]+', '', 'g'),
                               '<#[0-9]+>', '#channel', 'g'), '<@&[0-9]+>', '@role', 'g'),
                               '<@[0-9]+>', '@member', 'g'), '`|\\*\\*', '', 'g') from dashboard_audit a
@@ -1390,9 +1399,8 @@ pub async fn rollback(
         &old,
         Some(version),
         format!(
-            "{} (<@{}>) rolled config back to v{v} -> v{version}{}{}",
-            s.username,
-            s.user_id,
+            "{} rolled config back to v{v} -> v{version}{}{}",
+            who(&s),
             match clamped.is_empty() {
                 true => String::new(),
                 false => format!(", moved into range: {}", clamped.join(", ")),
@@ -2255,7 +2263,7 @@ mod logging_validate_tests {
     use super::*;
     use serde_json::json;
 
-    /// The change line reads as the routes wrote it by hand: name, mention, change, version.
+    /// The change line names the person by the mention alone, never a name in front of it.
     #[test]
     fn change_line_names_who_and_the_version() {
         let s = Sess {
@@ -2267,7 +2275,7 @@ mod logging_validate_tests {
             step_up_guild: None,
             csrf: String::new(),
         };
-        assert_eq!(by_line(&s, "ran x"), "owner (<@7>) ran x");
+        assert_eq!(by_line(&s, "ran x"), "<@7> (7) ran x");
     }
 
     /// S-h3 6: a section the bot cannot read is named, so Overview and the page show it.
@@ -2960,10 +2968,7 @@ pub(crate) mod g3_handler_tests {
         )
         .await;
         let Json(v) = history(State(st.clone()), s, Path(g)).await.unwrap();
-        assert_eq!(
-            v[0]["lines"],
-            "owner set a in #channel and @role for @member now"
-        );
+        assert_eq!(v[0]["lines"], "set a in #channel and @role for @member now");
         brim_core::db::purge_guild(&st.db, g).await.unwrap();
     }
 

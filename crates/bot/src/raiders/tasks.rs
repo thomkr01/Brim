@@ -106,8 +106,10 @@ pub async fn fan_out(app: &App, job: &jobs::Job) -> Result<()> {
             tracing::warn!(id = job.id, kind = %job.kind, by, "dropped a Raider List job: its asker is not the bot owner");
             // No server log for a list-wide job: the bot owner is told, as for other list notices.
             let text = format!(
-                "Raider List: the `{}` for <@{user}> ({user}) asked by <@{by}> was not run, because <@{by}> is no longer the bot owner. Do it again on the dashboard if it is still wanted.",
-                job.kind
+                "Raider List: the `{}` for {} asked by {by_p} was not run, because {by_p} is no longer the bot owner. Do it again on the dashboard if it is still wanted.",
+                job.kind,
+                brim_core::people::person(user),
+                by_p = brim_core::people::person(by)
             );
             let p = json!({"user": owner.get().to_string(), "text": text});
             jobs::enqueue(&app.pool, 0, "raider_notify", p, now_secs()).await?;

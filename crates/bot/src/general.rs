@@ -1235,7 +1235,7 @@ async fn tshoot_lockdown(app: &App, gid: Id<GuildMarker>, by: Id<UserMarker>) ->
     // The old values in the log, so each change can be put back by hand.
     if !changed.is_empty() {
         let log = Log::new("Lockdown Check Fixed", BLUE)
-            .line("By", &format!("<@{by}>"))
+            .line("By", &brim_core::people::person(by))
             .text(&changed.join("\n"));
         if let Err(e) =
             crate::events::send_log(app, gid.get(), brim_logging::LogKind::Server, log).await

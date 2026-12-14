@@ -387,8 +387,8 @@ pub(crate) async fn staff_setup(
     tx.commit().await?;
     if let Some(v) = version {
         let text = format!(
-            "{} (<@{user}>) set the staff roles and permits with Auto Setup",
-            s.username
+            "{} set the staff roles and permits with Auto Setup",
+            api::who(s)
         );
         api::log_change(st, guild, user, &config, Some(v), text).await;
     }
@@ -985,10 +985,7 @@ async fn wizard_done(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>
     api::require(&st, &s, guild, Level::Admin, false).await?;
     mark_setup_done(&st.db, guild, s.user_id).await?;
     let (_, config) = store::current(&st.db, guild).await?;
-    let text = format!(
-        "{} (<@{}>) finished the setup wizard",
-        s.username, s.user_id
-    );
+    let text = format!("{} finished the setup wizard", api::who(&s));
     api::log_change(&st, guild, s.user_id, &config, None, text).await;
     Ok(Json(json!({"ok": true})))
 }
@@ -1018,9 +1015,8 @@ async fn discord_settings(
         )
         .await?;
     let text = format!(
-        "{} (<@{}>) set Discord's {} from the setup wizard",
-        s.username,
-        s.user_id,
+        "{} set Discord's {} from the setup wizard",
+        api::who(&s),
         keys.join(", ")
     );
     api::log_change(&st, guild, s.user_id, &config, None, text).await;

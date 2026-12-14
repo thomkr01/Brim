@@ -80,9 +80,8 @@ pub async fn command(app: &App, i: &Interaction, data: &CommandData) -> Result<S
             tracing::info!(user = user.id.get(), kind, "data request received");
             if let Some(owner) = app.bot_owner {
                 let text = format!(
-                    "{} (<@{}>) asked with /mydata to {} what Brim stores about them. Approve or deny it on the dashboard.",
-                    user.name,
-                    user.id,
+                    "{} asked with /mydata to {} what Brim stores about them. Approve or deny it on the dashboard.",
+                    brim_core::people::gone(&user.name, user.id),
                     if kind == "show" { "see" } else { "delete" }
                 );
                 crate::reply::dm_msg(app, None, owner, "dm.security", &[("text", &text)], &[])

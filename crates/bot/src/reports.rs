@@ -316,7 +316,8 @@ pub async fn post_job(app: &App, gid: Id<GuildMarker>, payload: &serde_json::Val
     let open = status == "open";
     let what = if open { "reopened" } else { "dismissed" };
     let line = format!(
-        "- **Report was {what} by** <@{by}> on the dashboard <t:{}:R>",
+        "- **Report was {what} by** {} on the dashboard <t:{}:R>",
+        brim_core::people::person(by),
         crate::app::now_secs()
     );
     add_line(&mut embed, line, Some(if open { ORANGE } else { HANDLED }));
@@ -577,7 +578,8 @@ async fn act(
                 text: reply::say(app, gid, "reply.report.dismissed", &[]).await,
                 line: Some((
                     format!(
-                        "- **Report was dismissed by** <@{actor_id}> <t:{}:R>",
+                        "- **Report was dismissed by** {} <t:{}:R>",
+                        brim_core::people::person(actor_id),
                         crate::app::now_secs()
                     ),
                     true,
@@ -626,7 +628,8 @@ async fn act(
                     text: reply::say(app, gid, "reply.report.deleted", &[]).await,
                     line: Some((
                         format!(
-                            "- Message reported has been deleted by <@{actor_id}> <t:{}:R>",
+                            "- Message reported has been deleted by {} <t:{}:R>",
+                            brim_core::people::person(actor_id),
                             crate::app::now_secs()
                         ),
                         true,
@@ -661,7 +664,8 @@ async fn act(
     let attempted = |text: Said| Outcome {
         line: Some((
             format!(
-                "- <@{actor_id}> attempted to **{name}** <t:{}:R>",
+                "- {} attempted to **{name}** <t:{}:R>",
+                brim_core::people::person(actor_id),
                 crate::app::now_secs()
             ),
             false,
@@ -702,7 +706,8 @@ async fn act(
         text: done.text.into(),
         line: Some((
             format!(
-                "- <@{actor_id}> issued a **{name}** <t:{}:R>",
+                "- {} issued a **{name}** <t:{}:R>",
+                brim_core::people::person(actor_id),
                 crate::app::now_secs()
             ),
             true,

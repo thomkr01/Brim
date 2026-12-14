@@ -164,7 +164,10 @@ async fn report(app: &App, gid: Id<GuildMarker>, by: Id<UserMarker>, r: &Report)
         sqlx::query("INSERT INTO dashboard_audit (guild_id, user_id, text) VALUES ($1, $2, $3)")
             .bind(gid.get() as i64)
             .bind(by.get() as i64)
-            .bind(format!("Brim reverted for <@{by}>: {text}"))
+            .bind(format!(
+                "Brim reverted for {}: {text}",
+                brim_core::people::person(by)
+            ))
             .execute(&app.pool)
             .await;
     if let Err(e) = line {
@@ -178,7 +181,7 @@ async fn report(app: &App, gid: Id<GuildMarker>, by: Id<UserMarker>, r: &Report)
             "log.server.actions_partly_reverted",
         ),
     };
-    let asked = format!("<@{by}>");
+    let asked = brim_core::people::person(by);
     let log = Log::new(title, color)
         .entry(key)
         .line("Asked by", &asked)

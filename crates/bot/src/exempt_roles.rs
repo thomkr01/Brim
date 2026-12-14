@@ -266,7 +266,7 @@ pub async fn run(app: &App, gid: Id<GuildMarker>, payload: &Value) -> Result<()>
                 "alert",
                 "**Auto Mod exemptions moved from roles to members**",
             ),
-            ("by", &format!("<@{by}>")),
+            ("by", &brim_core::people::person(by)),
             (
                 "to_permit",
                 &named(&p.to_permit, &format!("added to {PERMIT}")),

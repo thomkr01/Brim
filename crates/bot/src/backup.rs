@@ -349,7 +349,7 @@ fn info_text(
     img: &Image,
     messages: Option<&serde_json::Value>,
 ) -> String {
-    let by = by.map_or("Brim".into(), |u| format!("<@{u}>"));
+    let by = by.map_or("Brim".into(), brim_core::people::person);
     let cats = img.channels.iter().filter(|c| c.kind == CATEGORY).count();
     let mark = |b: bool| if b { YES } else { NO };
     let saved = messages.map_or(String::new(), |m| {

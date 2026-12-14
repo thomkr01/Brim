@@ -386,11 +386,14 @@ async fn history_of(
         .into_iter()
         .rev()
         .map(|(actor, action, d, at)| {
-            let who = actor.map_or("Brim".into(), |a| format!("<@{a}>"));
+            let who = actor.map_or("Brim".into(), brim_core::people::person);
             let what = match action.as_str() {
                 "claimed" => "claimed it".into(),
-                "unclaimed" => format!("removed the claim of <@{}>", s(&d["from"])),
-                "reassigned" => format!("gave it to <@{}>", s(&d["to"])),
+                "unclaimed" => format!(
+                    "removed the claim of {}",
+                    brim_core::people::person(s(&d["from"]))
+                ),
+                "reassigned" => format!("gave it to {}", brim_core::people::person(s(&d["to"]))),
                 _ => match d["from"].as_str() {
                     Some(f) => format!("changed the type from {f} to {}", s(&d["to"])),
                     None => format!("set the type to {}", s(&d["to"])),

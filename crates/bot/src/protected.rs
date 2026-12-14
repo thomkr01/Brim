@@ -84,7 +84,7 @@ pub async fn report(app: &App, c: &Channel, what: &str, made: &Remade, dm: bool)
         return Ok(());
     }
     let by = who.map_or("someone Brim could not see in the audit log".into(), |u| {
-        format!("<@{u}>")
+        brim_core::people::person(u)
     });
     let name = c.name.as_deref().unwrap_or("unknown");
     let vars = [
@@ -207,14 +207,14 @@ pub async fn on_channel_update(app: &Arc<App>, c: &Channel) -> Result<()> {
         ];
         // Skips the bot's own entries: its relock is newer than the change it undid.
         let by = match who(&app, gid, &kinds, id, true, Some(60)).await {
-            Some(u) => format!("<@{u}>"),
+            Some(u) => brim_core::people::person(u),
             // A Channel Setup push writes the lock in steps: while one sends its steps, an update with no
             // person behind it is the push's own and gives no alert.
             None if pushing(&app, gid).await => {
                 // The audit entry may come late: look once more before staying silent.
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 match who(&app, gid, &kinds, id, true, Some(60)).await {
-                    Some(u) => format!("<@{u}>"),
+                    Some(u) => brim_core::people::person(u),
                     None => return,
                 }
             }
@@ -286,7 +286,7 @@ fn title(what: &str) -> String {
 /// gets a DM and the anti-nuke log a line (owner decision 2026-12-09).
 pub async fn owner_notice(app: &App, gid: Id<GuildMarker>, p: &serde_json::Value) -> Result<()> {
     let s = |k: &str| p[k].as_str().unwrap_or_default().to_string();
-    let by = format!("<@{}>", s("by"));
+    let by = brim_core::people::person(s("by"));
     let log = brim_logging::overlay::security_log(
         "Anti Nuke",
         "log.anti_nuke.owner_notice",
@@ -510,7 +510,7 @@ pub async fn on_audit(app: &App, e: &AuditLogEntry) -> Result<()> {
         .as_ref()
         .and_then(|o| o.count.clone())
         .unwrap_or_else(|| "1".into());
-    let (by, channel) = (format!("<@{actor}>"), format!("<#{ch}>"));
+    let (by, channel) = (brim_core::people::person(actor), format!("<#{ch}>"));
     let log = security_log(
         "Log Messages Deleted",
         "log.anti_nuke.log_messages_deleted",

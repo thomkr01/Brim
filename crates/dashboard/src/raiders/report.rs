@@ -81,8 +81,10 @@ pub(super) async fn report(
     raiders::report(&st.db, &r).await?.map_err(bad)?;
     let (_, config) = store::current(&st.db, guild).await?;
     let text = format!(
-        "{} (<@{}>) reported <@{user}> (case #{no}) to the Raider List as {}",
-        s.username, s.user_id, b.category
+        "{} reported {} (case #{no}) to the Raider List as {}",
+        crate::api::who(&s),
+        brim_core::people::person(user),
+        b.category
     );
     log_change(&st, guild, s.user_id, &config, None, text).await;
     Ok(Json(json!({"ok": true})))

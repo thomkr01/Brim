@@ -857,7 +857,7 @@ async fn decided_here(
             },
             if accept { GREEN } else { RED },
         )
-        .line("Staff", &format!("<@{}>", who.user.id))
+        .line("Staff", &brim_core::people::person(who.user.id))
         .line("Form", &format!("{} #{}", escape(&r.name), r.number))
         .line("Reason", &escape(reason));
         if let Err(e) = send_log(app, gid.get(), LogKind::Role, log).await {
@@ -1204,7 +1204,7 @@ pub(crate) async fn roles_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Res
         .await?;
         if tries + 1 == WAITS {
             let log = Log::new("Form Roles Waiting", ORANGE)
-                .line("Member", &format!("<@{user}>"))
+                .line("Member", &brim_core::people::person(user))
                 .line("Form", &format!("{} #{}", escape(&r.name), r.number))
                 .line(
                     "Why",
@@ -1254,7 +1254,7 @@ pub(crate) async fn roles_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Res
     }
     if !given.is_empty() {
         let log = Log::new("Form Roles Given", GREEN)
-            .line("Member", &format!("<@{user}>"))
+            .line("Member", &brim_core::people::person(user))
             .line("Form", &format!("{} #{}", escape(&r.name), r.number))
             .line("Roles", &given.join(" "));
         if let Err(e) = send_log(app, gid.get(), LogKind::Role, log).await {
@@ -1432,7 +1432,7 @@ async fn open_ticket_button(
     let told = match ticket_of(app, gid, &r).await {
         Ok(Ok((_, ch))) => {
             let log = Log::new("Form Ticket Opened", GREEN)
-                .line("Staff", &format!("<@{}>", who.user.id))
+                .line("Staff", &brim_core::people::person(who.user.id))
                 .line("Form", &format!("{} #{}", escape(&r.name), r.number));
             if let Err(e) = send_log(app, gid.get(), LogKind::Role, log).await {
                 tracing::warn!(?e, "logging a form ticket failed");

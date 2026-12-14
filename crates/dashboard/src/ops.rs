@@ -1525,9 +1525,8 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
         }
     }
     let mut text = format!(
-        "{} (<@{}>) stripped {} permissions from {}, {}",
-        s.username,
-        s.user_id,
+        "{} stripped {} permissions from {}, {}",
+        crate::api::who(&s),
         if expressions {
             "emoji, sticker, soundboard and event"
         } else {
@@ -1844,9 +1843,8 @@ async fn setup_fix(
                 }
             }
             let mut text = format!(
-                "{} (<@{}>) moved the permissions of @everyone to the main roles from the security score, {}. Changed: {}",
-                s.username,
-                s.user_id,
+                "{} moved the permissions of @everyone to the main roles from the security score, {}. Changed: {}",
+                crate::api::who(s),
                 crate::recovery::backup_named(backup),
                 if changed.is_empty() { "nothing".into() } else { changed.join(", ") }
             );
@@ -2334,8 +2332,9 @@ async fn rescue_give_back(State(st): State<AppState>, s: Sess, Path(guild): Path
     tx.commit().await?;
     let (_, config) = crate::store::current(&st.db, guild).await?;
     let text = format!(
-        "{} (<@{}>) gave Brim's Owner level back to the server owner account <@{owner}>",
-        s.username, s.user_id
+        "{} gave Brim's Owner level back to the server owner account {}",
+        crate::api::who(&s),
+        brim_core::people::person(owner)
     );
     log_change(&st, guild, s.user_id, &config, None, text).await;
     Ok(Json(json!({"ok": true})))
@@ -2540,10 +2539,10 @@ async fn rescue_claim(State(st): State<AppState>, s: Sess, Json(b): Json<Claim>)
         ),
     )
     .await;
-    let who = format!("{} (<@{}>)", s.username, s.user_id);
+    let who = crate::api::who(&s);
     let text = match &r {
-        Ok(()) if s.user_id == discord_owner => Some(format!("{who}, the server owner, used the rescue key and holds Brim's Owner level again")),
-        Ok(()) => Some(format!("{who} used the rescue key and now holds Brim's Owner level in this server. The server owner account <@{discord_owner}> has no Brim control until it is given back.")),
+        Ok(()) if s.user_id == discord_owner => Some(format!("{who} used the rescue key as the server owner and holds Brim's Owner level again")),
+        Ok(()) => Some(format!("{who} used the rescue key and now holds Brim's Owner level in this server. The server owner account {} has no Brim control until it is given back.", brim_core::people::person(discord_owner))),
         Err(ApiError::Internal(_)) => None,
         Err(_) => {
             tracing::warn!(guild, user = s.user_id, "failed rescue claim");

@@ -453,7 +453,10 @@ pub(crate) fn handed_log(
     actor: Id<UserMarker>,
     member: Id<UserMarker>,
 ) -> Log {
-    let (by, m) = (format!("<@{actor}>"), format!("<@{member}>"));
+    let (by, m) = (
+        brim_core::people::person(actor),
+        brim_core::people::person(member),
+    );
     let text = match slug {
         "unclaimed" => format!("{by} removed the claim of {m}."),
         _ => format!("{by} gave this ticket to {m}."),

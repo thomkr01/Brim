@@ -178,7 +178,7 @@ async fn start(
         brim_core::jobs::enqueue(&mut *tx, guild, "backup_create", p, now).await?;
     }
     if level < Level::Owner {
-        let alert = format!("**Edit in Discord started** by <@{}>", s.user_id);
+        let alert = format!("**Edit in Discord started** by {}", crate::api::who(&s));
         let action = format!(
             "They can make, rename and move channels in Discord for {} minutes.{}",
             b.minutes,
@@ -361,7 +361,7 @@ pub(crate) async fn run(
     let done: Vec<i64> = m.touched.clone();
     mode::finish(&mut tx, guild, did, &done).await?;
     if level < Level::Owner {
-        let alert = format!("**Edit in Discord {did}** by <@{}>", s.user_id);
+        let alert = format!("**Edit in Discord {did}** by {}", crate::api::who(s));
         let action = match picks {
             Some(_) => "Brim set its own permissions on the new channels and saved them in the server layout.",
             None => "Brim puts the saved server layout back on the changed channels.",

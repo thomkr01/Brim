@@ -187,7 +187,8 @@ async fn saver_may_run(app: &App, guild: i64, rule: i64, what: &str) -> Result<b
     .rows_affected();
     if paused > 0 {
         let line = format!(
-            "Brim paused the Message Builder {what} #{rule}: <@{by}>, who last saved it, is no longer an Owner, Extra Owner or Trusted Admin. It runs again once one of them saves it."
+            "Brim paused the Message Builder {what} #{rule}: {}, who last saved it, is no longer an Owner, Extra Owner or Trusted Admin. It runs again once one of them saves it.",
+            brim_core::people::person(by)
         );
         // 0: Brim itself made the change.
         crate::channel_push::history(app, guild, 0, &line).await;

@@ -26,6 +26,7 @@ pub mod msgsend;
 pub mod msgtrig;
 pub mod msgvars;
 pub mod notes;
+pub mod people;
 pub mod permits;
 pub mod persondata;
 pub mod post_here;

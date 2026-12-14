@@ -115,9 +115,8 @@ pub(crate) async fn publish(
         &config,
         None,
         format!(
-            "{} (<@{}>) published the ticket panels {} in <#{channel}>",
-            s.username,
-            s.user_id,
+            "{} published the ticket panels {} in <#{channel}>",
+            crate::api::who(&s),
             ids.join(", ")
         ),
     )
@@ -244,8 +243,8 @@ pub(crate) async fn unpost(
         &config,
         None,
         format!(
-            "{} (<@{}>) deleted a ticket panel message in <#{channel}>",
-            s.username, s.user_id
+            "{} deleted a ticket panel message in <#{channel}>",
+            crate::api::who(&s)
         ),
     )
     .await;

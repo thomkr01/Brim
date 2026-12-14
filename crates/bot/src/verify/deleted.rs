@@ -262,8 +262,11 @@ pub async fn on_audit(app: &App, e: &AuditLogEntry) -> Result<()> {
         Remade::Pending => "Brim is making a new one.".into(),
         Remade::Not => "Brim did not make a new one.".into(),
     };
-    let deleted = format!("The verification channel #{name} was deleted by <@{actor}>. {made}");
-    let by = format!("<@{actor}>");
+    let deleted = format!(
+        "The verification channel #{name} was deleted by {}. {made}",
+        brim_core::people::person(actor)
+    );
+    let by = brim_core::people::person(actor);
     let vars = [
         ("channel.name", name.as_str()),
         ("by", by.as_str()),
@@ -286,7 +289,7 @@ pub async fn on_audit(app: &App, e: &AuditLogEntry) -> Result<()> {
                     } else {
                         "was quarantined"
                     };
-                    let text = format!("{deleted} <@{actor}> {what}.");
+                    let text = format!("{deleted} {} {what}.", brim_core::people::person(actor));
                     crate::reply::dm_owner(app, gid, "dm.security", &text).await
                 }
                 Err(e) => {

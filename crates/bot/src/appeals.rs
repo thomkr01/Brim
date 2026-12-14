@@ -285,7 +285,7 @@ async fn decide(
         "blacklist" => ("Denied and blacklisted", RED),
         _ => ("Denied", RED),
     };
-    let mut line = format!("{word} by <@{actor_id}>");
+    let mut line = format!("{word} by {}", brim_core::people::person(actor_id));
     if !reply.is_empty() {
         line.push_str(&format!("\n{reply}"));
     }
@@ -446,7 +446,7 @@ pub async fn accept_job(app: &App, gid: Id<GuildMarker>, p: &serde_json::Value) 
 }
 
 pub(crate) fn not_accepted_log(id: i64, by: u64, why: &str) -> brim_logging::Log {
-    let staff = format!("<@{by}>");
+    let staff = brim_core::people::person(by);
     brim_logging::Log::new("Appeal Not Accepted", RED)
         .line("Appeal", &format!("#{id}"))
         .line("Staff", &staff)

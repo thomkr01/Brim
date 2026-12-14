@@ -1012,7 +1012,7 @@ pub(crate) fn gate_log(
     if d.is_bot {
         let by = d
             .adder
-            .map_or("an unknown member".into(), |a| format!("<@{a}>"));
+            .map_or("an unknown member".into(), brim_core::people::person);
         bot = format!("Yes, added by {by}");
         log = log.line("Bot", &bot);
     }
