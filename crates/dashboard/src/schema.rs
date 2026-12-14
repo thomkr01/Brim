@@ -492,7 +492,14 @@ const TIPS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-pub fn schema() -> Vec<Value> {
+/// The settings form of every section. Built once, because it never changes while the dashboard
+/// runs and the Overview reads it once for each setting it lists.
+pub fn schema() -> &'static [Value] {
+    static SCHEMA: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
+    SCHEMA.get_or_init(build)
+}
+
+fn build() -> Vec<Value> {
     let mut log = vec![
         ti(pg(f("fallback", "channel"), "brim_essential"), "Brim logs"),
         ti(
@@ -2327,11 +2334,10 @@ fn bool_help(sec: &str, path: &str, card: &str) -> Option<String> {
 /// then uses its own default). A value equal to the stored one (`old`) stays: it was saved before the
 /// limits and the bot reads it inside them.
 pub fn fix_values(section: &str, doc: &mut Value, old: &Value) -> Vec<String> {
-    static SCHEMA: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
     let mut done = vec![];
     // Twice: a heat weight is held to the max heat of the same file, which the first pass may reset.
     for _ in 0..2 {
-        for sec in SCHEMA.get_or_init(schema) {
+        for sec in schema() {
             for fd in sec["fields"].as_array().into_iter().flatten() {
                 if fd["section"].as_str().or(sec["name"].as_str()) != Some(section) {
                     continue;
@@ -2443,7 +2449,7 @@ pub enum Ref {
 /// Every channel, category and role id the schema's fields of `section` hold in `v`, with the
 /// field's path and title and what it must be.
 pub fn refs(section: &str, v: &Value) -> Vec<(String, String, Ref, String)> {
-    refs_in(&schema(), section, v)
+    refs_in(schema(), section, v)
 }
 
 /// [`refs`] with the schema read once by the caller.
@@ -2516,6 +2522,13 @@ pub fn ids(section: &str, v: &Value) -> (Vec<String>, Vec<String>) {
 
 #[cfg(test)]
 mod tests {
+    /// The form is built once: the Overview reads it once for each setting it lists, and building
+    /// it each time cost about 240 ms of CPU per Overview load.
+    #[test]
+    fn the_form_is_built_once() {
+        assert!(std::ptr::eq(super::schema(), super::schema()));
+    }
+
     /// Channel Setup names the section that uses a channel or role by its page title.
     #[test]
     fn a_section_is_named_by_its_page_title() {
@@ -2580,10 +2593,7 @@ mod tests {
     /// settings has them off (`GiveawaysCfg::default`), so the page must not show the switch on.
     #[test]
     fn the_giveaways_switch_shows_the_real_default() {
-        let g = schema()
-            .into_iter()
-            .find(|s| s["name"] == "giveaways")
-            .unwrap();
+        let g = schema().iter().find(|s| s["name"] == "giveaways").unwrap();
         let f = g["fields"]
             .as_array()
             .unwrap()
@@ -2598,10 +2608,7 @@ mod tests {
 
     #[test]
     fn gate_actions_show_defaults() {
-        let gate = schema()
-            .into_iter()
-            .find(|s| s["name"] == "joingate")
-            .unwrap();
+        let gate = schema().iter().find(|s| s["name"] == "joingate").unwrap();
         let default = |p: &str| {
             gate["fields"]
                 .as_array()

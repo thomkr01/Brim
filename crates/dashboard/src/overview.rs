@@ -129,7 +129,7 @@ fn runs(schema: &[Value], config: &Value, k: &str) -> bool {
 
 /// Whether a section runs now (its switch on and its module not off): one rule for every row.
 pub(crate) fn on(config: &Value, k: &str) -> bool {
-    runs(&crate::schema::schema(), config, k)
+    runs(crate::schema::schema(), config, k)
 }
 
 /// A channel, category or role a running section points at: (section, field title, what it must
@@ -141,10 +141,10 @@ fn picks(config: &Value) -> Vec<Pick> {
     let schema = crate::schema::schema();
     let mut out: Vec<Pick> = vec![];
     for &k in crate::access::SECTIONS {
-        if !runs(&schema, config, k) {
+        if !runs(schema, config, k) {
             continue;
         }
-        for (path, title, kind, id) in crate::schema::refs_in(&schema, k, &config[k]) {
+        for (path, title, kind, id) in crate::schema::refs_in(schema, k, &config[k]) {
             let Ok(id) = id.parse::<u64>() else { continue };
             // Matched with the section, so a list named `never` elsewhere is not left out.
             let full = format!("{k}.{path}");
@@ -455,7 +455,7 @@ async fn given(
     };
     let mut uses: Vec<(&'static str, &'static str, Vec<u64>, For)> = vec![];
     let schema = crate::schema::schema();
-    if runs(&schema, config, "verification") {
+    if runs(schema, config, "verification") {
         uses.push((
             "Verification",
             "verification",

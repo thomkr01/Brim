@@ -27,7 +27,7 @@ pub use brim_core::push::channels::*;
 /// The page title of a config section, for the texts that name one.
 pub(crate) fn section_title(key: &str) -> Option<String> {
     crate::schema::schema()
-        .into_iter()
+        .iter()
         .find(|s| s["name"] == key)
         .and_then(|s| s["title"].as_str().map(String::from))
 }
