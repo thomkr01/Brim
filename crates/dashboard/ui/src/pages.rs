@@ -413,7 +413,7 @@ fn Community(guild: String) -> impl IntoView {
                 view! {
                     <div class="row note sec-row part-row">
                         <div class="sec-text"><b>{name}</b><br/><span class="muted">{what}</span>
-                            {move || (access.of(key) != "full").then(|| view! { <br/><span class="muted">{if key == "sticky_roles" { "Only the Owner and Extra Owners can change this." } else { "Only Trusted Admins and up can change this." }}</span> })}
+                            {move || access.only(key).map(|t| view! { <br/><span class="muted">{t}</span> })}
                         </div>
                         {move || {
                             let page = format!("#/{g}/{key}");
@@ -609,7 +609,8 @@ fn SystemToggle(
             },
         );
     };
-    view! { <input type="checkbox" class="sw" aria-label=format!("Enable {title}") aria-busy=move || busy.get().to_string() prop:disabled=move || busy.get() || locked.get() || access.of(section) != "full" prop:checked=move || on.get() on:change=change /><Toast msg /> }
+    view! { <input type="checkbox" class="sw" aria-label=format!("Enable {title}") aria-busy=move || busy.get().to_string() prop:disabled=move || busy.get() || locked.get() || access.of(section) != "full" || (on.get() && access.weaker(section).is_some())
+        title=move || access.only(section).or_else(|| on.get().then(|| access.weaker(section)).flatten().map(|w| format!("Only {w} can turn this off."))) prop:checked=move || on.get() on:change=change /><Toast msg /> }
 }
 
 /// What a fix that answered ok still could not do, in plain words: Discord refused some
@@ -933,8 +934,8 @@ pub fn Score(guild: String) -> impl IntoView {
             let id = me.clone();
             // The level the server says this Fix needs; the route checks the same.
             let bar = body["need"].as_u64().unwrap_or(3) as u8;
-            let why = if bar >= 4 { "Needs the owner or an Extra Owner" } else { "Needs a Trusted Admin or the owner" };
-            view! { <button disabled=move || access.rank() < bar || busy.get().is_some() title=move || (access.rank() < bar).then_some(why) on:click=move |_| {
+            let why = format!("Only {} can do this.", level_name(&bar.to_string()));
+            view! { <button disabled=move || access.rank() < bar || busy.get().is_some() title=move || (access.rank() < bar).then(|| why.clone()) on:click=move |_| {
                 let (g, body, load, l, id, title) = (g.clone(), body.clone(), load.clone(), l.clone(), id.clone(), title.clone());
                 let enforce = (body["setting"] == "enforce_permits").then(|| (g.clone(), id.clone()));
                 let done = format!("Done. {}", said(&body, "done"));
@@ -1085,7 +1086,7 @@ pub fn Score(guild: String) -> impl IntoView {
         } else {
             let n = todo().len();
             let fix_all = fix_all.clone();
-            (n > 0).then(|| view! { <div class="fixall"><button class="go" disabled=move || access.rank() < 3 || busy.get().is_some() on:click=fix_all>{move || if busy.get().as_deref() == Some("*") { view! { <Working /> }.into_any() } else { format!("Fix all ({n})").into_any() }}</button><span class="muted">"Runs every fix below that needs no choice from you, one by one."</span></div> }).into_any()
+            (n > 0).then(|| view! { <div class="fixall"><button class="go" disabled=move || access.rank() < 3 || busy.get().is_some() title=move || (access.rank() < 3).then(|| format!("Only {} can do this.", level_name("admin"))) on:click=fix_all>{move || if busy.get().as_deref() == Some("*") { view! { <Working /> }.into_any() } else { format!("Fix all ({n})").into_any() }}</button><span class="muted">"Runs every fix below that needs no choice from you, one by one."</span></div> }).into_any()
         }}
         // A fixed check eases out and a new one eases in, so the cards below do not jump.
         <For each=move || shown.get() key=|(r, ..)| s(&r["id"]) children={ let row = row.clone(); move |(r, open, appear)| { let row = row.clone(); let cur = now(rows, r); view! { <Grow when=open appear>{ let row = row.clone(); move || row(cur.get()) }</Grow> } } } />

@@ -186,11 +186,52 @@ pub fn page(page: &str, l: Level, perms: &[String]) -> PageAccess {
         "permits" | "revert" | "bot_messages" | "feeds" | "reaction_roles" => need(Level::Admin),
         "antinuke" | "antinuke_filters" => need(write_bar("antinuke").0),
         "automod_panic" | "antinuke_panic" => need(write_bar("panic").0),
-        "lockdown_settings" => need(write_bar("lockdown").0),
         "appeals" => need(write_bar("appeals").0),
+        // A protection with no on switch: every change weakens it, so below its bar it is read-only.
+        "lockdown_settings" => need(protection_bar("lockdown")),
+        "logging" => need(protection_bar("logging")),
         s if SECTIONS.contains(&s) => need(write_bar(s).0),
         _ => need(Level::Editor),
     }
+}
+
+/// The lowest level that may change `page` with no extra permit: what a read-only page names as
+/// the level that may change it. From [`page`] itself, so the two never disagree.
+pub fn need(page_key: &str) -> Level {
+    [Level::Viewer, Level::Editor, Level::Admin]
+        .into_iter()
+        .find(|l| page(page_key, *l, &[]) == PageAccess::Full)
+        .unwrap_or(Level::Owner)
+}
+
+/// The protections with no on switch (no `enabled` field at any depth): below their off bar a
+/// user may change nothing there (`brim_core::bars::only_turns_on`), so their pages are read-only.
+/// The others may still be turned on.
+pub const NO_ON_SWITCH: &[&str] = &["logging", "lockdown"];
+
+/// The level that may change a protection without an on switch at all (any change weakens it).
+fn protection_bar(section: &str) -> Level {
+    let (bar, _) = level_of_bar(brim_core::bars::change(
+        section,
+        &serde_json::json!({}),
+        &serde_json::json!({"changed": true}),
+    ));
+    bar.max(write_bar(section).0)
+}
+
+/// For a protection section this user may change: the level that may turn it off or make it
+/// weaker, when the user is below it (`brim_core::bars::change`). Such a user may only turn it on.
+pub fn weaker(section: &str, l: Level) -> Option<Level> {
+    if !brim_core::bars::PROTECTIONS.contains(&section)
+        || NO_ON_SWITCH.contains(&section)
+        || l < write_bar(section).0
+    {
+        return None;
+    }
+    let on = serde_json::json!({"enabled": true});
+    let off = serde_json::json!({"enabled": false});
+    let (bar, _) = level_of_bar(brim_core::bars::change(section, &on, &off));
+    (l < bar).then_some(bar)
 }
 
 /// Moderator stats show what colleagues did: owners, and roles an owner gave View Mod Stats (owner decision 2026-11-11).
@@ -310,6 +351,63 @@ mod tests {
         assert!(PAGES
             .iter()
             .all(|s| page(s, Level::None, &[]) == PageAccess::Hidden));
+    }
+
+    #[test]
+    fn need_names_the_level_that_may_change_a_page() {
+        assert_eq!(need("automod"), Level::Editor);
+        assert_eq!(need("permits"), Level::Admin);
+        assert_eq!(need("antinuke"), Level::Owner);
+        assert_eq!(need("channel_setup"), Level::Owner);
+        assert_eq!(need("stats"), Level::Viewer);
+        // The level it names really changes the page, and the one below it does not.
+        for p in PAGES {
+            let l = need(p);
+            assert_eq!(page(p, l, &[]), PageAccess::Full, "{p}");
+        }
+    }
+
+    #[test]
+    fn below_the_off_bar_a_protection_only_turns_on() {
+        assert_eq!(weaker("automod", Level::Editor), Some(Level::Admin));
+        assert_eq!(weaker("automod", Level::Admin), None);
+        assert_eq!(weaker("automod", Level::Viewer), None);
+        assert_eq!(weaker("tickets", Level::Editor), None);
+        // No on switch: read-only below the bar, and no "may turn it on" note.
+        assert_eq!(weaker("logging", Level::Editor), None);
+        assert_eq!(page("logging", Level::Editor, &[]), PageAccess::Read);
+        assert_eq!(
+            page("lockdown_settings", Level::Editor, &[]),
+            PageAccess::Read
+        );
+        assert_eq!(
+            page("lockdown_settings", Level::Admin, &[]),
+            PageAccess::Full
+        );
+        // The Automatic list only reads: open to every level.
+        assert_eq!(page("automatic", Level::Viewer, &[]), PageAccess::Full);
+    }
+
+    #[test]
+    fn no_on_switch_lists_the_protections_without_an_enabled_field() {
+        for s in crate::schema::schema() {
+            let Some(sec) = s["name"]
+                .as_str()
+                .filter(|n| brim_core::bars::PROTECTIONS.contains(n))
+            else {
+                continue;
+            };
+            let fields = s["fields"].as_array().cloned().unwrap_or_default();
+            if fields.is_empty() {
+                continue;
+            }
+            let has = fields.iter().any(|f| {
+                f["path"]
+                    .as_str()
+                    .is_some_and(|p| p == "enabled" || p.ends_with(".enabled"))
+            });
+            assert_eq!(has, !NO_ON_SWITCH.contains(&sec), "{sec}");
+        }
     }
 
     #[test]

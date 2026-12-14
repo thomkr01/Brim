@@ -430,7 +430,6 @@ fn Tabs(
     guild: String,
     items: &'static [(&'static str, &'static str)],
     #[prop(into)] active: Signal<String>,
-    #[prop(into)] read: Signal<bool>,
 ) -> impl IntoView {
     let access = expect_context::<Access>();
     // A memo: the access is fetched again on every page change, and an unchanged answer must not build the row again.
@@ -438,12 +437,12 @@ fn Tabs(
         items
             .iter()
             .filter(|(p, _)| access.of(p.split('/').next().unwrap_or(p)) != "hidden")
-            .copied()
+            .map(|(p, t)| (*p, *t, access.only(p)))
             .collect::<Vec<_>>()
     });
     view! { {move || {
-        let tabs = shown.get().into_iter().map(|(p, t)| Tab::link(p, t, format!("#/{guild}/{p}"))).collect();
-        view! { <PageTabs tabs active dim=read /> }
+        let tabs = shown.get().into_iter().map(|(p, t, only)| Tab::link(p, t, format!("#/{guild}/{p}")).read_only(only)).collect();
+        view! { <PageTabs tabs active /> }
     }} }
 }
 
@@ -1002,7 +1001,7 @@ fn App() -> impl IntoView {
                             let open = if page == "module" { route.get().get(2).and_then(|s| modules::group_by_slug(s)) } else if modules::MODULE_ORDER.contains(&nav_key(&page)) { None } else { modules::group_of(&page).filter(|g| modules::is_module(g)) };
                             // Every module row with a single on/off shows its switch, open or not (owner decision 2026-11-21).
                             let switch = |entry: &str| modules::switch_of(entry).and_then(|(sec, key)| modules::switch_on(&cfg.0.get(), sec, key).map(|on| view! { <modules::ModuleSwitch guild=g.clone() section=sec key group=modules::label(entry) on msg=switch_msg need=two_fa busy=switch_busy /> }));
-                            let link = |p: &str, t: &str| { if access.of(p) == "hidden" { return ().into_any(); } let n: usize = hits.iter().filter(|(k, _)| *k == p || k.starts_with(&format!("{p}/"))).map(|(_, n)| n).sum(); let on = nav_key(&page) == p; view! { <a class:on=on href=format!("#/{g}/{p}")>{icons::icon(page_icon(p))}<span>{t.to_string()}</span>{switch(p)}{(n > 0).then(|| view! { <span class="chip hits">{n}</span> })}</a> }.into_any() };
+                            let link = |p: &str, t: &str| { if access.of(p) == "hidden" { return ().into_any(); } let n: usize = hits.iter().filter(|(k, _)| *k == p || k.starts_with(&format!("{p}/"))).map(|(_, n)| n).sum(); let on = nav_key(&page) == p; let only = access.only(p); view! { <a class:on=on class:ro=only.is_some() title=only href=format!("#/{g}/{p}")>{icons::icon(page_icon(p))}<span>{t.to_string()}</span>{switch(p)}{(n > 0).then(|| view! { <span class="chip hits">{n}</span> })}</a> }.into_any() };
                             view! {
                                 {srv_row(g.clone())}
                                 <a class:on=page.is_empty() href=format!("#/{g}")>{icons::icon("dashboard")}<span>"Home"</span></a>
@@ -1107,7 +1106,7 @@ fn App() -> impl IntoView {
                             let read = Signal::derive(move || page_access.get() == "read");
                             let tabs = tab_group(p, route.with_untracked(|r| r.get(2).cloned()).as_deref()).map(|items| {
                                 let active = Signal::derive(move || route.with(|r| tab_key(r.get(1).map_or("", String::as_str), r.get(2).map(String::as_str))));
-                                view! { <Tabs guild=g.clone() items active read /> }
+                                view! { <Tabs guild=g.clone() items active /> }
                             });
                             let g2 = g.clone();
                             let top = move || top_key.with(|(p, rest)| if p.is_empty() { ().into_any() } else { page_top(&g2, p, rest, &page_access.get(), access) });
@@ -1319,13 +1318,20 @@ fn page_top(g: &String, p: &String, rest: &[String], acc: &str, access: Access) 
                 view! { <Head guild=g.clone() page=page_name module up help pose /> }.into_any()
             }
         };
-        let note = (acc == "read").then(|| view! { <p class="card info" role="note">"You can view this page, but your permit does not let you change it."</p> });
+        let note = (acc == "read").then(|| {
+            let only = untrack(|| access.only(p)).unwrap_or_else(|| "Your permit does not let you change it.".into());
+            view! { <p class="card info" role="note">"You can view this page. "{only}</p> }
+        });
+        // A protection this user may only turn on (an Editor on Auto Mod): say so before a save is refused.
+        let weaker = (acc == "full").then(|| untrack(|| access.weaker(p))).flatten().map(|w| view! {
+            <p class="card info" role="note">{format!("Only {w} can turn this off or change its other settings.")}</p>
+        });
         // Hard pages open with a folded "How it works" box (the same steps as the header's "?").
         let how = help.map(|steps| view! { <details class="card how"><summary>"How it works"</summary><ol>{steps.iter().map(|s| view! { <li>{*s}</li> }).collect_view()}</ol></details> });
         // Above the page, so a read-only Channel Setup keeps it working (Trusted Admin, the permit).
         let edit =
             (p == "channel_setup").then(|| view! { <discord_edit::DiscordEdit guild=g.clone() /> });
-        view! { {head}{how}{note}{edit} }.into_any()
+        view! { {head}{how}{note}{weaker}{edit} }.into_any()
     }
 }
 

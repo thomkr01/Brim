@@ -736,6 +736,8 @@ pub struct Tab {
     pub label: &'static str,
     pub href: Option<String>,
     pub icon: Option<&'static str>,
+    /// Set on a page this user may only read: greyed, with this tip ([`Access::only`]).
+    pub read_only: Option<String>,
 }
 
 impl Tab {
@@ -745,6 +747,7 @@ impl Tab {
             label,
             href: None,
             icon: None,
+            read_only: None,
         }
     }
     pub fn link(key: &'static str, label: &'static str, href: String) -> Self {
@@ -753,10 +756,15 @@ impl Tab {
             label,
             href: Some(href),
             icon: None,
+            read_only: None,
         }
     }
     pub fn icon(mut self, icon: &'static str) -> Self {
         self.icon = Some(icon);
+        self
+    }
+    pub fn read_only(mut self, tip: Option<String>) -> Self {
+        self.read_only = tip;
         self
     }
 }
@@ -770,9 +778,6 @@ pub fn PageTabs(
     tabs: Vec<Tab>,
     #[prop(into)] active: Signal<String>,
     #[prop(optional, into)] on_pick: Option<Callback<&'static str>>,
-    /// Dimmed like the page below it (read only).
-    #[prop(optional, into)]
-    dim: MaybeProp<bool>,
 ) -> impl IntoView {
     let row = NodeRef::<leptos::html::Div>::new();
     // The orange underline slides to the open tab and the content below fades in (transform and opacity only, style.css `.tabs`).
@@ -861,12 +866,13 @@ pub fn PageTabs(
         on_cleanup(move || keep.with_value(|(ro, _)| ro.disconnect()));
     });
     view! {
-        <div class="tabs" class:ro=move || dim.get().unwrap_or(false) node_ref=row>
+        <div class="tabs" node_ref=row>
             {tabs.into_iter().map(|t| {
                 let (key, ico) = (t.key, t.icon.map(crate::icons::icon));
                 let on = move || active.get() == key;
+                let ro = t.read_only.is_some();
                 match t.href {
-                    Some(h) => view! { <a class:on=on aria-current=move || on().then_some("page") href=h>{ico}{t.label}</a> }.into_any(),
+                    Some(h) => view! { <a class:on=on class:ro=ro title=t.read_only aria-current=move || on().then_some("page") href=h>{ico}{t.label}</a> }.into_any(),
                     None => view! { <button class:on=on aria-pressed=move || on().to_string() on:click=move |_| if let Some(f) = on_pick { f.run(key) }>{ico}{t.label}</button> }.into_any(),
                 }
             }).collect_view()}
@@ -1268,6 +1274,23 @@ impl Access {
             .to_string()
         })
     }
+    /// For a page this user may only read: who may change it ("Trusted Admins and up"), from the
+    /// server's `needs` (`access::need`, the same rule that greys the page).
+    pub fn need(&self, page: &str) -> Option<&'static str> {
+        let key = page.split('/').next().unwrap_or(page);
+        self.pages
+            .with(|p| p["needs"][key].as_str().map(level_name))
+    }
+    /// For a protection section this user may only turn on: who may turn it off or make it weaker,
+    /// from the server's `weaker` (`access::weaker`, the bar the save checks).
+    pub fn weaker(&self, section: &str) -> Option<&'static str> {
+        self.pages
+            .with(|p| p["weaker"][section].as_str().map(level_name))
+    }
+    /// "Only Trusted Admins and up can change this.", for a greyed link, tab, switch or note.
+    pub fn only(&self, page: &str) -> Option<String> {
+        self.need(page).map(|w| format!("Only {w} can change this."))
+    }
     /// The user's level as a rank (viewer 1 .. owner 4) for buttons on pages everyone may open.
     /// Unknown counts as owner; the server still refuses.
     pub fn rank(&self) -> u8 {
@@ -1279,6 +1302,16 @@ impl Access {
             Some("admin") => 3,
             _ => 4,
         })
+    }
+}
+
+/// Who a level is, as a greyed control names it. `level` is the server's level name or a rank
+/// ("editor" or 2, "admin" or 3, "owner" or 4).
+pub fn level_name(level: &str) -> &'static str {
+    match level {
+        "editor" | "2" => "staff with the Dashboard Edit permit and up",
+        "admin" | "3" => "Trusted Admins and up",
+        _ => "the Owner and Extra Owners",
     }
 }
 

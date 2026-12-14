@@ -642,6 +642,10 @@ fn RoutePick(
     </div> }
 }
 
+/// The section values as last saved, for a [`Field`] that must know the saved state.
+#[derive(Clone, Copy)]
+pub struct Saved(pub RwSignal<Value>);
+
 #[component]
 pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoView {
     let path = f["path"].as_str().unwrap_or("").to_string();
@@ -688,7 +692,17 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
         "bool" => {
             // `confirm_off` (schema): turning the switch off asks first; Cancel leaves it on.
             let confirm = f["confirm_off"].as_str().map(String::from);
-            view! { <input type="checkbox" class="sw" prop:checked=move || get().as_bool().unwrap_or(false) on:change=move |e| {
+            // A protection's own switch: a user below its off bar may only turn it on.
+            let section = StoredValue::new(path.strip_suffix(".enabled").filter(|s| !s.contains('.')).map(String::from));
+            let access = expect_context::<Access>();
+            let weaker = move || section.with_value(|s| s.as_deref().and_then(|s| access.weaker(s)));
+            // Held only while the SAVED value is on: undoing an unsaved turn-on is no change.
+            let saved = use_context::<Saved>();
+            let held = move || {
+                weaker().is_some()
+                    && saved.is_some_and(|s| s.0.with(|v| get_path(v, &p.get_value()) == json!(true)))
+            };
+            view! { <input type="checkbox" class="sw" prop:disabled=held title=move || weaker().map(|w| format!("Only {w} can turn this off.")) prop:checked=move || get().as_bool().unwrap_or(false) on:change=move |e| {
                 let on = event_target_checked(&e);
                 match (&confirm, on) {
                     (Some(text), false) => {
@@ -1341,6 +1355,7 @@ pub fn Section(
     // The default of the section's `enabled` field, from the whole schema: a page may not show the switch.
     let switch_default = RwSignal::new(None::<bool>);
     let orig = RwSignal::new(json!({}));
+    provide_context(Saved(orig));
     let failed = RwSignal::new(false);
     if let Some(d) = dirty {
         Effect::new(move |_| d.set(val.with(|v| orig.with(|o| v != o))));

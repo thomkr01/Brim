@@ -365,6 +365,18 @@ pub async fn page_access(State(st): State<AppState>, s: Sess, Path(guild): Path<
         .iter()
         .map(|p| (p.to_string(), json!(access::page(p, level, &perms))))
         .collect();
+    // For each page this user may only read: the level that may change it, for the greyed
+    // sidebar link, tab and note.
+    let needs: serde_json::Map<String, Value> = pages
+        .iter()
+        .filter(|(_, a)| *a == &json!(access::PageAccess::Read))
+        .map(|(p, _)| (p.clone(), json!(access::need(p))))
+        .collect();
+    // Protections this user may only turn on: the level that may turn them off or weaken them.
+    let weaker: serde_json::Map<String, Value> = brim_core::bars::PROTECTIONS
+        .iter()
+        .filter_map(|sec| access::weaker(sec, level).map(|l| (sec.to_string(), json!(l))))
+        .collect();
     let physical = level == Level::Owner && is_discord_owner(&st, &s, guild).await?;
     if level == Level::Owner && !physical {
         pages.insert("rescue".into(), json!(access::PageAccess::Hidden));
@@ -386,7 +398,7 @@ pub async fn page_access(State(st): State<AppState>, s: Sess, Path(guild): Path<
         .filter_map(|c| c["name"].as_str())
         .collect();
     Ok(Json(
-        json!({"guild": guild.to_string(), "level": level, "pages": pages, "commands_denied": denied, "rescue_prompt": rescue_prompt}),
+        json!({"guild": guild.to_string(), "level": level, "pages": pages, "needs": needs, "weaker": weaker, "commands_denied": denied, "rescue_prompt": rescue_prompt}),
     ))
 }
 

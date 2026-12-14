@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-You log in to the dashboard with Discord. Two-factor login protects the settings that matter most. Each staff member sees only the pages that their permits allow.
+You log in to the dashboard with Discord. Two-factor login protects the settings that matter most. Each staff member sees only the pages that their permits allow. A page they may only read has a grey link and tab, and its note names who may change it. A protection they may turn on but not turn off says so on its page.
 
 ## Set up a server
 
