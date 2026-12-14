@@ -307,3 +307,28 @@ fn note_length_entry_names_the_limits() {
         "the case and proof limit replies say 1,000"
     );
 }
+
+/// A dashboard Unban runs the `unban` command for the staff member who pressed it: the owner's
+/// unban lifts the ban and makes the case; a member with no permit lifts nothing.
+#[tokio::test]
+async fn a_dashboard_unban_runs_the_command_as_the_staff_member() {
+    let Some(t) = crate::test_support::T::new(130).await else {
+        return;
+    };
+    t.server_config(0, t.owner(), serde_json::json!({})).await;
+    let user = t.base + 5;
+    t.ban(0, user, "spam");
+    let job =
+        |by: u64| json!({"by": by, "user": user, "what": "unban", "reason": "appeal by mail"});
+    lift_job(&t.app, t.g(0), &job(t.base + 7)).await.unwrap();
+    assert!(t.banned(0, user).is_some(), "no permit, no unban");
+    lift_job(&t.app, t.g(0), &job(t.owner())).await.unwrap();
+    assert!(t.banned(0, user).is_none());
+    let cases = t
+        .count("SELECT count(*) FROM cases WHERE guild_id = $1 AND kind = 'unban'")
+        .await;
+    assert_eq!(cases, 1);
+    let bad = json!({"by": t.owner(), "user": user, "what": "ban"});
+    assert!(lift_job(&t.app, t.g(0), &bad).await.is_err());
+    t.cleanup().await;
+}

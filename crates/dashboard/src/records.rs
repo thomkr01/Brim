@@ -71,6 +71,124 @@ pub fn routes() -> Router<AppState> {
             &format!("{g}/reports/blacklist/{{user}}/remove"),
             post(blacklist_remove),
         )
+        .route(&format!("{g}/quarantined"), get(quarantined))
+        .route(&format!("{g}/members/{{user}}/standing"), get(standing))
+        .route(&format!("{g}/members/{{user}}/lift"), post(lift))
+}
+
+/// The job that runs a dashboard Unban or Release in the bot (`modcmds::lift_job`).
+const LIFT_JOB: &str = "staff_lift";
+
+/// Member, since, by verification on join, last quarantine case, its reason.
+type Quarantined = (String, At, bool, Option<i32>, Option<String>);
+
+/// The members in quarantine now, newest first, with the reason of their last quarantine case.
+async fn quarantined(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+    api::staff(&st, &s, guild, &["quarantine"]).await?;
+    let rows: Vec<Quarantined> = sqlx::query_as(
+        "select q.user_id::text, q.created_at, q.on_join, c.case_no, c.reason
+         from quarantines q
+         left join lateral (select case_no, reason from cases
+             where cases.guild_id = q.guild_id and cases.user_id = q.user_id
+               and cases.kind = 'quarantine'
+             order by case_no desc limit 1) c on true
+         where q.guild_id = $1
+         order by q.created_at desc limit 200",
+    )
+    .bind(guild)
+    .fetch_all(&st.db)
+    .await?;
+    let queued = lifts_waiting(&st, guild).await?;
+    Ok(Json(json!(rows
+        .into_iter()
+        .map(|(user, at, on_join, case, reason)| json!({
+            "user_id": user, "since": at, "on_join": on_join, "case_no": case,
+            "reason": reason, "releasing": queued.contains(&user),
+        }))
+        .collect::<Vec<_>>())))
+}
+
+/// The members whose Unban or Release waits for the bot.
+async fn lifts_waiting(st: &AppState, guild: i64) -> Result<Vec<String>, ApiError> {
+    Ok(sqlx::query_scalar(
+        "select payload->>'user' from scheduled_jobs where guild_id = $1 and kind = $2",
+    )
+    .bind(guild)
+    .bind(LIFT_JOB)
+    .fetch_all(&st.db)
+    .await?)
+}
+
+/// A member's Auto Mod strikes that still count, and their active warn points.
+async fn standing(
+    State(st): State<AppState>,
+    s: Sess,
+    Path((guild, user)): Path<(i64, String)>,
+) -> Res {
+    api::staff(&st, &s, guild, &["cases"]).await?;
+    let user = user_id(&user)?;
+    let row: Option<(i32, i64, i64, i64)> = sqlx::query_as(
+        "select strikes, last_strike_ms, last_cap_duration_ms, cap_end_ms from automod_strikes
+         where guild_id = $1 and user_id = $2",
+    )
+    .bind(guild)
+    .bind(user)
+    .fetch_optional(&st.db)
+    .await?;
+    let (_, cfg) = crate::store::current(&st.db, guild).await?;
+    let strike_cfg: brim_automod::strike::StrikeCfg =
+        serde_json::from_value(cfg["automod"]["strike"].clone()).unwrap_or_default();
+    let strikes = row.map_or(0, |(n, last, cap, end)| {
+        let state = brim_automod::strike::StrikeState {
+            strikes: n.max(0) as u32,
+            last_strike_ms: last,
+            last_cap_duration_ms: cap,
+            cap_end_ms: end,
+        };
+        brim_automod::strike::active(&state, &strike_cfg, chrono::Utc::now().timestamp_millis())
+    });
+    let points = cases::warn_points(&st.db, guild, user).await?;
+    Ok(Json(json!({"strikes": strikes, "warn_points": points})))
+}
+
+#[derive(Deserialize)]
+struct LiftBody {
+    what: String,
+    #[serde(default)]
+    reason: String,
+}
+
+/// Unban or Release from quarantine, from a case or the Quarantined list. The bot does it with
+/// the same `unban` or `unquarantine` as the command, so the permit, the command settings, the
+/// case, the DM and the mod log are the same; the checks here only answer early.
+async fn lift(
+    State(st): State<AppState>,
+    s: Sess,
+    Path((guild, user)): Path<(i64, String)>,
+    Json(b): Json<LiftBody>,
+) -> Res {
+    let perm = match b.what.as_str() {
+        "unban" => "ban",
+        "unquarantine" => "quarantine",
+        _ => return Err(ApiError::BadRequest("unknown action".into())),
+    };
+    let level = api::staff(&st, &s, guild, &[perm]).await?;
+    // Lifting a punishment from the web is new power: a fresh 2FA step, as for other risky actions.
+    if !s.stepped_up_for(guild) {
+        return Err(ApiError::StepUp);
+    }
+    let user = user_id(&user)?;
+    subject_guard(&st, &s, level, guild, Some(user)).await?;
+    unlocked(&st, &s, guild).await?;
+    if lifts_waiting(&st, guild).await?.contains(&user.to_string()) {
+        return Err(ApiError::BadRequest(
+            "Brim is already doing this for that member.".into(),
+        ));
+    }
+    let reason: String = b.reason.trim().chars().take(CASE_TEXT_MAX).collect();
+    let p = json!({"by": s.user_id, "user": user, "what": b.what, "reason": reason});
+    jobs::enqueue(&st.db, guild, LIFT_JOB, p, chrono::Utc::now().timestamp()).await?;
+    ok()
 }
 
 fn user_id(raw: &str) -> Result<i64, ApiError> {

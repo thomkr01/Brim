@@ -120,6 +120,7 @@ pub const PAGES: &[&str] = &[
     "antinuke",
     "antinuke_filters",
     "antinuke_panic",
+    "quarantine",
     "joingate",
     "joingate_log",
     "verification_log",
@@ -178,8 +179,11 @@ pub fn page(page: &str, l: Level, perms: &[String]) -> PageAccess {
         "giveaways" if has(&["giveaways"]) => Full,
         // The list and every action need Manage Forms (`forms::staff`).
         "forms" if has(&["forms"]) => Full,
+        // The list needs Quarantine; Release asks the bot, which checks the permit again.
+        "quarantine" if has(&["quarantine"]) => Full,
         "cases" | "raid_log" | "joingate_log" | "verification_log" | "notes" | "report_list"
-        | "report_blacklist" | "appeal_list" | "appeal_blacklist" | "giveaways" | "forms" => Hidden,
+        | "report_blacklist" | "appeal_list" | "appeal_blacklist" | "giveaways" | "forms"
+        | "quarantine" => Hidden,
         "rescue" if l < Level::Owner => Hidden,
         // Owners and Extra Owners (`profile::guard`).
         "bot_profile" if l < Level::Owner => Hidden,

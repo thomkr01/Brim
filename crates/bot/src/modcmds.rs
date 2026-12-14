@@ -1606,3 +1606,82 @@ async fn stat(app: &App, g: i64, by: u64, kind: &str, target: Option<i64>, case_
         tracing::warn!(?e, kind, "recording a case change for mod stats failed");
     }
 }
+
+/// The job a dashboard Unban or Release queues (`staff_lift`).
+pub const LIFT_JOB: &str = "staff_lift";
+
+/// Job [`LIFT_JOB`]: an Unban or Release pressed in the dashboard. It runs the same `unban` or
+/// `unquarantine` as the command, with the staff member's permit, the command settings, the panic
+/// lock and the rate limit, so the case, the DM and the mod log are the same. A refusal goes to
+/// the mod log, because nobody waits for an answer in a channel.
+pub async fn lift_job(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()> {
+    use anyhow::Context;
+    let by = p["by"]
+        .as_u64()
+        .filter(|b| *b > 0)
+        .context("job payload has no by")?;
+    let user = p["user"]
+        .as_u64()
+        .filter(|u| *u > 0)
+        .context("job payload has no user")?;
+    let reason = p["reason"].as_str().filter(|r| !r.is_empty());
+    let (what, cmd) = match p["what"].as_str() {
+        Some("unban") => ("unban", ModCmd::Unban { user }),
+        Some("unquarantine") => ("unquarantine", ModCmd::Unquarantine { user }),
+        other => anyhow::bail!("job payload has an unknown action {other:?}"),
+    };
+    let owner = app.guild_info(gid).await?.owner;
+    let actor = app.level(gid, owner, Id::new(by)).await?;
+    let cfg = app.cfg(gid.get()).await?;
+    // The command settings count, as when staff type the command (narrowed, or turned off).
+    let why = match brim_core::cmdcfg::of(&cfg.commands, what) {
+        Some(c) if (!c.prefix && !c.slash) || !c.only.allows(&actor) => Some(format!(
+            "This runs `{what}`, and this server's command settings do not let you use it"
+        )),
+        _ => None,
+    };
+    let why = match why {
+        Some(w) => w,
+        None => {
+            // The channel matters only to a purge or a slowmode: the server's id stands in.
+            let done = run(
+                app,
+                gid,
+                owner,
+                (Id::new(by), &actor),
+                Id::new(gid.get()),
+                cmd,
+                (reason, None),
+                false,
+            )
+            .await?;
+            if done.case.is_some() {
+                return Ok(());
+            }
+            done.text
+        }
+    };
+    let log = lift_refused_log(what, user, by, &why);
+    crate::events::send_log(app, gid.get(), brim_logging::LogKind::ModCommand, log).await
+}
+
+/// The mod log of a dashboard Unban or Release that Brim did not do, with the reason.
+pub(crate) fn lift_refused_log(what: &str, user: u64, by: u64, why: &str) -> Log {
+    let action = match what {
+        "unban" => "Unban",
+        _ => "Release from quarantine",
+    };
+    let (member, staff) = (
+        brim_core::people::person(user),
+        brim_core::people::person(by),
+    );
+    Log::new("Dashboard Action Not Done", brim_logging::embed::RED)
+        .line("Action", action)
+        .line("Member", &member)
+        .line("Staff", &staff)
+        .text(why)
+        .var("action", action)
+        .var("member", &member)
+        .var("by", &staff)
+        .var("error", why)
+}

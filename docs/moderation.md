@@ -8,9 +8,11 @@ Ban, kick, timeout, warn and quarantine work by mention, name, tag or ID. A raw 
 
 `clearstrikes` makes Brim forget the Auto Mod strikes of a member.
 
+On the dashboard, an open ban case has an Unban button and an open quarantine case has a Release button. The Quarantined page lists every member in quarantine now, each with Release. Both ask for your 2FA code and do the same as the `unban` and `unquarantine` commands: the same permit, case, DM and mod log. If Brim cannot do it, the mod log says why.
+
 ## Cases and notes
 
-- Every punishment is a case. You can search the case history.
+- Every punishment is a case. You can search the case history. A search for a member also shows their Auto Mod strikes and their warn points.
 - A case can hold several proofs. A proof can be a link, a short text or a file.
 - Staff notes keep their full edit history. A sweep of a whole server always asks first.
 

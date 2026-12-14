@@ -122,6 +122,10 @@ fn every_moderation_log_default_reads_as_the_code_builds_it() {
         };
         same("log.mod_command.case_deleted", case_delete_log(&c), true);
     }
+    for what in ["unban", "unquarantine"] {
+        let log = crate::modcmds::lift_refused_log(what, 6, 5, "Cannot unban <@6>: no permit");
+        same("log.mod_command.dashboard_action_not_done", log, true);
+    }
     same(
         "log.mod_command.old_cases_removed",
         old_cases_log(5, 30),

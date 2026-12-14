@@ -655,6 +655,7 @@ pub const FACTS: &[&str] = &[
     "log.mod_command.note_modified",
     "log.mod_command.note_removed",
     "log.mod_command.notes_swept",
+    "log.mod_command.dashboard_action_not_done",
     "reply.mod.result",
     "reply.mod.total",
     "reply.mod.case",
@@ -1718,6 +1719,27 @@ fn mod_entries(out: &mut Vec<Def>) {
                 "reason",
             ],
             "the case that was deleted and who deleted it",
+        ),
+    );
+    let lift = lines(&[
+        fact_line("Action", "{action}"),
+        fact_line("Member", "{member}"),
+        fact_line("Staff", "{by}"),
+        "{error}".into(),
+        "{when}".into(),
+    ]);
+    set(
+        out,
+        (
+            "log.mod_command.dashboard_action_not_done",
+            "Dashboard Action Not Done",
+            group,
+        ),
+        json!({"content": "", "embeds": [{"title": "{title}", "color": RED, "description": lift}]}),
+        (
+            &["title", "text", "action", "member", "by", "error", "when"],
+            &["action", "member", "by", "error"],
+            "the action, the member, the staff member and why Brim did not do it",
         ),
     );
     let swept = lines(&[
@@ -6524,6 +6546,7 @@ pub const LOG_TYPES: &[(&str, &[&str])] = &[
             "Note Modified",
             "Note Removed",
             "Notes Swept",
+            "Dashboard Action Not Done",
         ],
     ),
     ("appeal", &["Appeal Not Accepted"]),

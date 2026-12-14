@@ -233,6 +233,19 @@ pub fn CaseList(guild: String) -> impl IntoView {
             names,
         )
     });
+    // A picked member: their Auto Mod strikes that still count and their active warn points.
+    let standing = RwSignal::new(None::<Value>);
+    Effect::new(move || {
+        let id = q.get().trim().to_string();
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+            standing.set(None);
+            return;
+        }
+        let url = format!("/api/guilds/{}/members/{id}/standing", g.get_value());
+        spawn_local(async move {
+            standing.try_set(api("GET", &url, None).await.ok());
+        });
+    });
     view! {
         <div class="card row">
             {chips(state, &[("", "All"), ("open", "Open"), ("closed", "Closed")], first)}
@@ -244,6 +257,7 @@ pub fn CaseList(guild: String) -> impl IntoView {
             {export_csv(list, "cases", &["case_no", "kind", "user_id", "mod_id", "reason", "proofs", "points", "active", "at"], msg)}
             <Toast msg />
         </div>
+        {move || standing.get().map(|v| view! { <p class="card muted">{format!("Strikes: {} · Warn points: {}", v["strikes"], v["warn_points"])}</p> })}
         <Show when=move || loaded.get() && rows.get().is_empty()><p class="card empty muted">"No cases found."</p></Show>
         <div class="stack caselist">
         <For each=move || rows.get() key=|r| r.to_string() let:r>
@@ -391,6 +405,7 @@ pub fn CasePage(guild: String, no: String) -> impl IntoView {
                     <div class="row"><h2>{format!("#{case_no} {kind}")}</h2><span class="chip" class:ok=active>{if active { "open" } else { "closed" }}</span><span class="sp"></span>
                         <span class="caseacts">
                         <button on:click=move |_| { reason.set(start.clone()); open.set(active); editing.set(true) }>"Edit"</button>
+                        {lift_button(g.get_value(), &kind, active, s(&c["user_id"]), busy, msg, need)}
                         {(rank >= 3 && !matches!(kind.as_str(), "purge" | "slowmode")).then(|| view! { <button class="ghost" disabled=move || busy.get() on:click=move |_| { ask(Ask::new("Reset this member's strikes?").text("The strike count of this member goes back to none. Their cases stay.").yes("Reset"), move |_| post("/strikes/clear".into(), json!({}), |_, _| ())) }>"Reset strikes"</button> })}
                         {(rank >= 3).then(|| view! { <button class="ghost" disabled=move || busy.get() on:click=move |_| { ask(Ask::new("Delete this case for good?").text("Its proofs and its history go with it.").yes("Delete").danger(), move |_| { let (url, to) = (format!("{}/delete", base.get_value()), back.get_value()); run_act(guard(busy, async move { api("POST", &url, Some(json!({}))).await }), msg, need, move |_| { let _ = window().location().set_hash(&to); }) }) }>"Delete"</button> })}
                         </span>
@@ -464,6 +479,44 @@ pub fn CasePage(guild: String, no: String) -> impl IntoView {
         })}
         </div>
     }
+}
+
+/// Unban on an open ban case, Release on an open quarantine case. The bot does it with the same
+/// `unban` or `unquarantine` as the command; a refusal goes to the mod log.
+pub(crate) fn lift_button(
+    guild: String,
+    kind: &str,
+    active: bool,
+    user: String,
+    busy: RwSignal<bool>,
+    msg: Msg,
+    need: RwSignal<bool>,
+) -> Option<impl IntoView> {
+    let (what, label, question) = match kind {
+        "ban" => ("unban", "Unban", "Unban this member?"),
+        "quarantine" => ("unquarantine", "Release", "Release this member from quarantine?"),
+        _ => return None,
+    };
+    (active && !user.is_empty()).then(|| {
+        let click = move |_| {
+            let (g, u) = (guild.clone(), user.clone());
+            ask(
+                Ask::new(question)
+                    .text("Brim does this as the command does: the same permit, case and mod log. It asks for your 2FA code. If Brim cannot do it, the mod log says why.")
+                    .yes(label),
+                move |_| {
+                    let url = format!("/api/guilds/{g}/members/{u}/lift");
+                    run_act(
+                        guard(busy, async move { api("POST", &url, Some(json!({"what": what}))).await }),
+                        msg,
+                        need,
+                        move |_| msg.ok("Brim is doing it now. The case list and the mod log show the result."),
+                    )
+                },
+            )
+        };
+        view! { <button class="ghost" disabled=move || busy.get() on:click=click>{label}</button> }
+    })
 }
 
 /// "3 days ago" for an age in seconds.
@@ -1109,5 +1162,61 @@ mod tests {
             to_csv(&["a", "b", "c"], &rows),
             "a,b,c\r\n\"say \"\"hi\"\"\",\"3\",\"\"\r\n\"'=HYPERLINK(1)\",\"true\",\"\"\r\n"
         );
+    }
+}
+
+/// The members in quarantine now, with Release for each. Release runs the same `unquarantine`
+/// as the command.
+#[component]
+pub fn QuarantineList(guild: String) -> impl IntoView {
+    let (rows, set_rows) = signal(Vec::<Value>::new());
+    let loaded = RwSignal::new(false);
+    let (msg, need, busy) = (Msg::default(), step_up(), RwSignal::new(false));
+    let g = StoredValue::new(guild);
+    let load = move || {
+        fetch(
+            format!("/api/guilds/{}/quarantined", g.get_value()),
+            set_rows,
+            msg,
+            loaded,
+        )
+    };
+    load();
+    let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
+    Effect::new(move || {
+        learn_names(
+            g.get_value(),
+            rows.get().iter().map(|r| s(&r["user_id"])).collect(),
+            names,
+        )
+    });
+    view! {
+        <Toast msg />
+        <Show when=move || loaded.get() && rows.get().is_empty()><p class="card empty muted">"Nobody is in quarantine."</p></Show>
+        <div class="stack">
+        <For each=move || rows.get() key=|r| r.to_string() let:r>
+            {
+                let user = s(&r["user_id"]);
+                let case = r["case_no"].as_i64();
+                let why = match (r["on_join"].as_bool().unwrap_or(false), s(&r["reason"])) {
+                    (true, _) => "Waits for verification".to_string(),
+                    (_, reason) if !reason.is_empty() => reason,
+                    _ => "No reason given".to_string(),
+                };
+                let releasing = r["releasing"].as_bool().unwrap_or(false);
+                view! { <div class="card row">
+                    {who(names, user.clone())}
+                    <span class="muted">{why}" · "{crate::datareq::when(&r["since"])}</span>
+                    {case.map(|n| view! { <a href=format!("#/{}/cases/{n}", g.get_value())>{format!("Case #{n}")}</a> })}
+                    <span class="sp"></span>
+                    {if releasing {
+                        view! { <span class="muted">"Releasing…"</span> }.into_any()
+                    } else {
+                        lift_button(g.get_value(), "quarantine", true, user, busy, msg, need).into_any()
+                    }}
+                </div> }
+            }
+        </For>
+        </div>
     }
 }

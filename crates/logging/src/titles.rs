@@ -243,6 +243,11 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("mod_command", "Note Modified", "Note modified"),
     ("mod_command", "Note Removed", "Note removed"),
     ("mod_command", "Notes Swept", "Notes swept"),
+    (
+        "mod_command",
+        "Dashboard Action Not Done",
+        "Dashboard action not done",
+    ),
     ("mod_command", "Server Locked", "Server locked"),
     ("mod_command", "Server Unlocked", "Server unlocked"),
     ("appeal", "Appeal Not Accepted", "Not accepted"),

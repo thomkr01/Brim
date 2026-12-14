@@ -119,6 +119,7 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
             ("antinuke", "General"),
             ("antinuke_filters", "Filters"),
             ("antinuke_panic", "Panic Mode"),
+            ("quarantine", "Quarantined"),
         ],
     ),
     (
@@ -210,6 +211,7 @@ fn page_icon(p: &str) -> &'static str {
         "discord_automod" => "discord",
         "whitelist" => "tag",
         "automod_panic" | "antinuke_panic" => "alarm",
+        "quarantine" => "lock",
         "Anti Nuke" => "hand",
         "Server Joins" => "member_join",
         "joingate" => "glasses",
@@ -1242,6 +1244,7 @@ fn page_body(
         ("stats", _) => view! { <stats_page::Stats guild=g.clone() /> }.into_any(),
         ("notes", _) => view! { <NoteList guild=g.clone() /> }.into_any(),
         ("report_list", _) => view! { <ReportList guild=g.clone() /> }.into_any(),
+        ("quarantine", _) => view! { <crate::records::QuarantineList guild=g.clone() /> }.into_any(),
         ("report_blacklist", _) => view! { <Blacklist guild=g.clone() base="reports" /> }.into_any(),
         ("appeals", _) => view! { {sec("appeals", "")} }.into_any(),
         ("filters", None) => view! { <div class="stack">{FILTER_PAGES.iter().map(|(sub, t, d)| view! { <a class="card link" href=format!("#/{g}/filters/{sub}")><span class="ico">{icons::icon(page_icon(sub))}</span><span><h3>{*t}</h3><span class="muted">{*d}</span></span><span class="sp"></span>{icons::icon("chevron_right")}</a> }).collect_view()}</div> }.into_any(),

@@ -240,13 +240,14 @@ const JOB_HOURS: i32 = 24;
 /// the dashboard from the session (never from the request). Not here: work that turns protection on
 /// (lock, panic start, raid jobs, backups) and log and alert jobs, which are the trace. A dashboard
 /// "end panic now" moves the bot's own `panic_end` to now (`ended_by`, no `by`), so it has run already.
-const UNDO: [&str; 7] = [
+const UNDO: [&str; 8] = [
     "revert_rows",
     "backup_load",
     "rr_strip",
     "staff_role_off",
     brim_core::giveaways::ACTION_JOB,
     "appeal_accept",
+    "staff_lift",
     "unlock",
 ];
 
