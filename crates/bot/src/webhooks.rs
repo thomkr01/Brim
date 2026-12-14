@@ -101,7 +101,7 @@ pub(crate) async fn delete_new_webhooks(app: &App, gid: Id<GuildMarker>) -> Resu
     let ours = crate::msghooks::ours(app, gid).await.unwrap_or_else(|e| {
         tracing::warn!(
             ?e,
-            "webhook cleanup: reading Message Builder webhooks failed"
+            "webhook cleanup: reading Custom messages webhooks failed"
         );
         vec![]
     });

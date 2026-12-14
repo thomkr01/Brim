@@ -114,7 +114,7 @@ pub(crate) async fn user_info(
     let wl = &cfg.whitelist;
     let on = |l: &brim_core::sections::WhitelistList| l.users.contains(&uid);
     let whitelists = format!(
-        "{} Spam\n{} Ping\n{} Advertising\n{} @everyone\n{} Quarantine",
+        "{} Spam\n{} Mentions\n{} Invite Links\n{} @everyone\n{} Quarantine",
         yes(on(&wl.spam)),
         yes(on(&wl.mentions)),
         yes(on(&wl.invites)),

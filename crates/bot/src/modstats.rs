@@ -29,7 +29,7 @@ fn kind(e: &AuditLogEntry) -> Option<&'static str> {
     })
 }
 
-/// Roles added in a member role update that hold View Mod Stats.
+/// Roles added in a member role update that hold View Staff Activity.
 fn stats_roles_added(e: &AuditLogEntry, holders: &[i64]) -> Vec<u64> {
     e.changes
         .iter()
@@ -43,7 +43,7 @@ fn stats_roles_added(e: &AuditLogEntry, holders: &[i64]) -> Vec<u64> {
         .collect()
 }
 
-/// Only owners choose who sees moderator stats (owner decision 2026-11-11): a View Mod Stats role given in
+/// Only owners choose who sees moderator stats (owner decision 2026-11-11): a View Staff Activity role given in
 /// the Discord app by anyone else is taken back and logged.
 async fn guard_stats_role(app: &App, e: &AuditLogEntry) -> Result<()> {
     let (Some(gid), Some(actor), Some(target)) = (e.guild_id, e.user_id, e.target_id) else {
@@ -77,11 +77,11 @@ async fn guard_stats_role(app: &App, e: &AuditLogEntry) -> Result<()> {
     for &r in &added {
         app.http
             .remove_guild_member_role(gid, target.cast(), Id::new(r))
-            .reason("Only owners can give View Mod Stats")
+            .reason("Only owners can give View Staff Activity")
             .await?;
     }
     let names: Vec<String> = added.iter().map(|r| format!("<@&{r}>")).collect();
-    let alert = format!("{YES} **View Mod Stats role removed**");
+    let alert = format!("{YES} **View Staff Activity role removed**");
     let log = brim_logging::overlay::security_log(
         "Anti Nuke",
         "log.anti_nuke.mod_stats_role_removed",
@@ -97,7 +97,7 @@ async fn guard_stats_role(app: &App, e: &AuditLogEntry) -> Result<()> {
 
 pub async fn on_audit(app: &App, e: &AuditLogEntry) -> Result<()> {
     if let Err(err) = guard_stats_role(app, e).await {
-        tracing::warn!(?err, "View Mod Stats role check failed");
+        tracing::warn!(?err, "View Staff Activity role check failed");
     }
     let (Some(gid), Some(actor), Some(kind)) = (e.guild_id, e.user_id, kind(e)) else {
         return Ok(());

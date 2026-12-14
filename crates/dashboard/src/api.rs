@@ -355,7 +355,7 @@ pub async fn guilds(State(st): State<AppState>, s: Sess) -> Res {
 /// The user's access per dashboard page, fetched again on every page change so permit edits show at once.
 pub async fn page_access(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     let level = level_of(&st, &s, guild).await?;
-    // Trusted admins too: View Mod Stats is the one permit their level does not imply.
+    // Trusted admins too: View Staff Activity is the one permit their level does not imply.
     let perms = if level == Level::Owner {
         vec![]
     } else {
@@ -1087,7 +1087,7 @@ fn antinuke_exempt(p: &Value) -> Vec<Value> {
             let flags = sorted(&c["whitelist"], &|f| {
                 f == "all" || f == "antinuke" || f == "quarantine" || f.starts_with("wl_")
             });
-            // View Mod Stats shows what colleagues did, so trusted admins may not grant it either.
+            // View Staff Activity shows what colleagues did, so trusted admins may not grant it either.
             let stats = sorted(&c["perms"], &|p| p == "mod_stats");
             (!flags.is_empty() || !stats.is_empty()).then(|| {
                 json!([
@@ -1105,7 +1105,7 @@ fn antinuke_exempt(p: &Value) -> Vec<Value> {
 }
 
 /// Anti-nuke is Owner-only (write_bar), so below Owner the permits that exempt roles from it, or that
-/// hold View Mod Stats, must stay as they were: no new flag, and no role or member added to or removed from them.
+/// hold View Staff Activity, must stay as they were: no new flag, and no role or member added to or removed from them.
 async fn keep_exemptions(
     tx: &mut sqlx::PgConnection,
     guild: i64,
@@ -1118,7 +1118,7 @@ async fn keep_exemptions(
     let after = store::read_permits(tx, guild).await?;
     if antinuke_exempt(before) != antinuke_exempt(&after) {
         return Err(ApiError::Forbidden(
-            "only the server owner and Extra Owners can change the anti-nuke and quarantine whitelist flags, View Mod Stats, or the roles or members of permits that have them",
+            "only the server owner and Extra Owners can change the anti-nuke and quarantine whitelist flags, View Staff Activity, or the roles or members of permits that have them",
         ));
     }
     Ok(())
@@ -2008,7 +2008,7 @@ async fn apply_messages(
         match crate::embeds::import_list(st, s, guild, list, true).await {
             Ok(v) => v,
             Err(_) => {
-                json!({"new": 0, "same": 0, "skipped": ["the saved messages could not be added"]})
+                json!({"new": 0, "same": 0, "skipped": ["the custom messages could not be added"]})
             }
         },
     )

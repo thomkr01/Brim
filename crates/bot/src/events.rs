@@ -1557,7 +1557,7 @@ pub(crate) async fn on_audit_entry(
         );
     }
     if let Err(err) = crate::msghooks::on_audit(app, e).await {
-        tracing::warn!(?err, "recording a deleted Message Builder webhook failed");
+        tracing::warn!(?err, "recording a deleted Custom messages webhook failed");
     }
     crate::greetings::on_audit(app, e);
     // Stats are a side effect: their failure never stops protection.

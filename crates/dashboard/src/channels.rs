@@ -704,7 +704,7 @@ async fn create_locked(
         .await?;
         if hour >= 5 || day >= 25 {
             return Err(ApiError::BadRequest(format!(
-                "this server made {} channels from the Message Builder in the last {}: the limit is {}. Make it in Channel Setup, or wait",
+                "this server made {} channels from Custom messages in the last {}: the limit is {}. Make it in Channel Setup, or wait",
                 if hour >= 5 { hour } else { day },
                 if hour >= 5 { "hour" } else { "day" },
                 if hour >= 5 { 5 } else { 25 }
@@ -775,7 +775,7 @@ async fn create_locked(
             .get("new-0")
             .cloned()
             .ok_or_else(|| ApiError::from(anyhow::anyhow!("the channel was not created")))?;
-        let note = format!("Message Builder: new channel #{name}");
+        let note = format!("Custom messages: new channel #{name}");
         let at = crate::layout::Push {
             w: &w,
             l: &l,
@@ -798,7 +798,7 @@ async fn create_locked(
             &w.config,
             None,
             &format!(
-                "made the channel <#{id}> from the Message Builder ({}){}",
+                "made the channel <#{id}> from Custom messages ({}){}",
                 if staff_only { "only staff" } else { "everyone" },
                 layout.log_text()
             ),

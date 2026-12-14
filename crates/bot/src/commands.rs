@@ -884,7 +884,7 @@ pub(crate) async fn send_case_log(
             "The proof file could not be copied to the mod log, {SHORT}."
         )),
         Ok(None) => Some(format!(
-            "No Mod Logs channel is set, {SHORT}. Set one to keep proof files."
+            "No Mod logs channel is set, {SHORT}. Set one to keep proof files."
         )),
         Err(e) => {
             tracing::warn!(?e, "mod log failed");

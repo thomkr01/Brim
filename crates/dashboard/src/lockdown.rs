@@ -302,7 +302,7 @@ async fn send_update(
         .as_str()
         .map(String::from)
         .ok_or_else(|| {
-            ApiError::BadRequest("no lock channel or Mod Logs channel to post in".into())
+            ApiError::BadRequest("no lock channel or Mod logs channel to post in".into())
         })?;
     let log = brim_logging::Log::new("Lockdown Update", brim_logging::embed::ALERT).text(text);
     // The server's frame of its Moderation logs applies, as it does to the bot's own.

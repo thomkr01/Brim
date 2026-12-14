@@ -1006,14 +1006,14 @@ mod tests {
         let _ = handle(&t.app, &press(t.g(0).get(), post, "tk2:open:help")).await;
         assert_eq!(t.calls("tk2:form:help:"), 1);
         // A button per type works only while the switch is on and the type is listed.
-        let typed = format!("tk2:open:help:{}", type_hash("Report"));
+        let typed = format!("tk2:open:help:{}", type_hash("Report a member"));
         let _ = handle(&t.app, &press(t.g(0).get(), post, &typed)).await;
         assert_eq!(t.calls("form was changed"), 1);
         let on = json!({"tickets": {"enabled": true, "panels": panels, "button_per_type": true}});
         t.server_config(3, t.owner(), on).await;
         t.exec("INSERT INTO ticket_panel_posts (message_id, guild_id, channel_id, panels, posted_by) VALUES ($1 + 3, $1 + 3, 1, '{help}', 1)").await;
         let _ = handle(&t.app, &press(t.g(3).get(), post + 3, &typed)).await;
-        assert_eq!(t.calls(&format!(":{}\"", type_hash("Report"))), 1);
+        assert_eq!(t.calls(&format!(":{}\"", type_hash("Report a member"))), 1);
         let gone = format!("tk2:open:help:{}", type_hash("Nope"));
         let _ = handle(&t.app, &press(t.g(3).get(), post + 3, &gone)).await;
         assert_eq!(t.calls("form was changed"), 2);

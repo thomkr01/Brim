@@ -1070,7 +1070,7 @@ impl Default for TicketsCfg {
             snippets: vec![],
             panels: vec![],
             auto_close_hours: 0,
-            types: ["Report", "Appeal", "Question", "Other"]
+            types: ["Report a member", "Ban appeal", "Question", "Other"]
                 .map(String::from)
                 .to_vec(),
             public_channel: true,

@@ -1,5 +1,5 @@
 //! The settings command answers: every settings panel (the security ones of `antinuke`, `ancaps`,
-//! `anpanic`, `antinukerestore` and `joinraid`, and `statics`, `heat`, `hfilters`, `joingate`,
+//! `anpanic`, `antinukerestore` and `joinraid`, and `keyroles`, `heat`, `hfilters`, `joingate`,
 //! `verification`, `misc` and `raiderlist`), the whitelist menu and result and the reply after a
 //! setting changed, read exactly as the code built them until a server edits the entry, and an
 //! edit keeps every value and row number.
@@ -169,7 +169,7 @@ fn whitelist_answers_read_as_the_code_built_them() {
         &[("target", target.clone())],
     );
     assert_eq!(json_of(&got), json_of(&old_prompt(&target)));
-    let lists = format!("{YES} Spam Whitelist\n{NO} Ping Whitelist");
+    let lists = format!("{YES} Spam allow list\n{NO} Mentions allow list");
     let vars = [
         ("lists", lists),
         ("moderator", embed::user(4)),
@@ -177,7 +177,7 @@ fn whitelist_answers_read_as_the_code_built_them() {
     ];
     let got = answer_from("reply.whitelist.saved", None, &vars);
     let old = old_saved(
-        &[(true, "Spam Whitelist"), (false, "Ping Whitelist")],
+        &[(true, "Spam allow list"), (false, "Mentions allow list")],
         4,
         &target,
     );
@@ -202,7 +202,7 @@ fn keys() -> Vec<&'static str> {
 
 fn settings_keys() -> Vec<&'static str> {
     let panels = [
-        "reply.panel.statics",
+        "reply.panel.keyroles",
         "reply.panel.heat",
         "reply.panel.hfilters",
         "reply.panel.joingate",
@@ -333,7 +333,7 @@ fn a_security_or_owner_only_change_answers_in_the_security_copy() {
     };
     assert_eq!(key("joinraid", "1"), "reply.settings.changed_security");
     assert_eq!(key("misc", "8"), "reply.settings.changed_security");
-    assert_eq!(key("statics", "5"), "reply.settings.changed_security");
+    assert_eq!(key("keyroles", "5"), "reply.settings.changed_security");
     assert_eq!(key("heat", "1"), "reply.settings.changed");
     assert_eq!(key("verification", "1"), "reply.settings.changed");
 }

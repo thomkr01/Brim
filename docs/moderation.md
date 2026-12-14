@@ -29,7 +29,7 @@ A member sends a DM to Brim to open a ticket with any server they share with Bri
 
 - Purge recent messages by user, type, role or text.
 - Invite tracking shows who invited whom. `/invites` shows a leaderboard and your own invite links.
-- Moderator statistics are on the dashboard.
+- The Staff activity page shows what each staff member did.
 
 The moderation settings are on the Settings page of the Moderation module: how moderation commands work and DM members, the default timeout, warn points and their actions, invites and the ban appeal message.
 

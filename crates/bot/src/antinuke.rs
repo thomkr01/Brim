@@ -1622,7 +1622,7 @@ async fn guard_permit_roles(
         }
     };
     // A Trusted Admin is never punished, but only an Owner or Extra Owner hands out a permit
-    // with the anti-nuke or quarantine whitelist or View Mod Stats (as the dashboard's keep_exemptions).
+    // with the anti-nuke or quarantine whitelist or View Staff Activity (as the dashboard's keep_exemptions).
     let mut trusted = false;
     let unsure = match level {
         Ok(permits::Level::Owner | permits::Level::ExtraOwner) => return Ok(()),
@@ -1662,7 +1662,7 @@ async fn guard_permit_roles(
     let rule = if listed {
         "Brim gives a permit's roles only to the members listed in the permit"
     } else if trusted {
-        "only an Owner or Extra Owner gives roles of a permit with the anti-nuke or quarantine whitelist or View Mod Stats"
+        "only an Owner or Extra Owner gives roles of a permit with the anti-nuke or quarantine whitelist or View Staff Activity"
     } else {
         "only an Owner, Extra Owner or Trusted Admin gives permit roles"
     };
@@ -2053,7 +2053,7 @@ async fn permit_roles_in(pool: &PgPool, guild: i64, roles: &[i64]) -> Result<Vec
 }
 
 /// The roles among `roles` whose permit has a flag only an Owner or Extra Owner may hand out: the
-/// anti-nuke or quarantine whitelist (`all`, `antinuke`, `quarantine`, `wl_*`) or View Mod Stats.
+/// anti-nuke or quarantine whitelist (`all`, `antinuke`, `quarantine`, `wl_*`) or View Staff Activity.
 async fn owner_only_roles(pool: &PgPool, guild: i64, roles: &[(i64, bool)]) -> Result<Vec<i64>> {
     let ids: Vec<i64> = roles.iter().map(|r| r.0).collect();
     Ok(sqlx::query_scalar(

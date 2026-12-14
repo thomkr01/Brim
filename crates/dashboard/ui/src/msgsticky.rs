@@ -45,9 +45,9 @@ pub fn sticky_tab(
                     cur.update(|c| c["version"] = v["version"].clone());
                     editing.set(None);
                     msg.ok(if r["enabled"] == true {
-                        "Sticky saved. Brim posts it now."
+                        "Sticky message saved. Brim posts it now."
                     } else {
-                        "Sticky saved, off."
+                        "Sticky message saved, off."
                     });
                     load()
                 }
@@ -67,7 +67,7 @@ pub fn sticky_tab(
                 spawn_local(async move {
                     match api("POST", &format!("{u}/{id}/delete"), Some(json!({}))).await {
                         Ok(_) => {
-                            msg.ok("Sticky removed.");
+                            msg.ok("Sticky message removed.");
                             load()
                         }
                         Err(e) => msg.err(e),
@@ -156,7 +156,7 @@ pub fn sticky_tab(
     };
     view! {
         <div class="card sentlog rules">
-            <h2>"Sticky"</h2>
+            <h2>"Sticky messages"</h2>
             {move || match embed.get() {
                 None => view! { <p class="muted">"Save the message first, then make it sticky."</p> }.into_any(),
                 Some(_) => view! {

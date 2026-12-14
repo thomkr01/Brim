@@ -54,7 +54,7 @@ pub fn When(d: RwSignal<Value>, url: String) -> impl IntoView {
         <div class="row"><label for="gw-wait">"Wait for the last giveaway"</label>
             <input id="gw-wait" type="checkbox" class="sw" role="switch" prop:checked=move || d.with(|v| v["wait_for_end"] == true)
                 on:change=move |e| { let c = event_target_checked(&e); d.update(|v| v["wait_for_end"] = json!(c)) } /></div>
-        <p class="muted small hint">"On: a run starts only after the giveaway this plan started before has ended. Off: it starts on time. A run that is over the limit of running giveaways is skipped."</p>
+        <p class="muted small hint">"On: a new giveaway starts only after the one this plan started before has ended. Off: it starts on time. A giveaway that would go over the limit of running giveaways is skipped."</p>
         <div class="row"><label for="gw-on">"Plan on"</label>
             <input id="gw-on" type="checkbox" class="sw" role="switch" prop:checked=move || d.with(|v| v["enabled"] == true)
                 on:change=move |e| { let c = event_target_checked(&e); d.update(|v| v["enabled"] = json!(c)) } /></div>
@@ -121,7 +121,7 @@ pub fn Lists(
         on_edit=Callback::new(move |_| on_edit.run(t2.clone())) on_delete=Callback::new(move |_| on_delete.run(t3.clone())) /> }
     };
     view! {
-        <div class="row"><h2>"Planned"</h2><span class="sp"></span>
+        <div class="row"><h2>"Planned giveaways"</h2><span class="sp"></span>
             <AddButton label="New plan" attr:disabled=move || busy.get() on:click=move |_| on_new.run(()) /></div>
         <p class="muted small">"A plan starts a giveaway for you: on a date, or again and again. It stops when the member who saved it can no longer manage giveaways."</p>
         {move || { let l = list("plans"); if l.is_empty() { view! { <p class="muted">"No plans yet."</p> }.into_any() } else { view! { <ul class="stack">{l.into_iter().map(plan_row).collect_view()}</ul> }.into_any() } }}

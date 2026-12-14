@@ -94,7 +94,7 @@ use update::Update;
 
 /// Sidebar with only with the pages Brim has.
 const TOP: &[(&str, &str)] = &[
-    ("wizard", "Wizard"),
+    ("wizard", "Setup wizard"),
     ("overview", "Overview"),
     ("permits", "Permits"),
     ("channel_setup", "Channel Setup"),
@@ -106,14 +106,14 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
             ("automod", "General"),
             ("filters", "Filters"),
             ("discord_automod", "Discord"),
-            ("whitelist", "Whitelist"),
+            ("whitelist", "Allow lists"),
         ],
     ),
     (
         "Anti Nuke",
         &[
             ("antinuke", "General"),
-            ("antinuke_filters", "Filters"),
+            ("antinuke_filters", "Limits"),
         ],
     ),
     (
@@ -158,7 +158,7 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
             ("report_list", "Reports"),
             ("notes", "Notes"),
             ("stats", "Statistics"),
-            ("mod_stats", "Mod Stats"),
+            ("mod_stats", "Staff activity"),
             ("mod_settings", "Settings"),
         ],
     ),
@@ -324,19 +324,19 @@ const FILTER_PAGES: &[(&str, &str, &str)] = &[
 fn title(p: &str) -> (String, Option<String>) {
     let two = |a: &str, b: &str| (a.to_string(), Some(b.to_string()));
     match p {
-        "permits" => two("Permits", "Customize your permissions."),
+        "permits" => two("Permits", "Who may do what with Brim"),
         "stats" => two("Statistics", "What Brim and your staff did."),
-        "logging" => ("Custom Logging".into(), None),
+        "logging" => ("Logging".into(), None),
         _ if p.starts_with("lockdown") => two("Lockdown", "Manage your lockdown modes"),
         _ if p.starts_with("appeal") => ("Appeals".into(), None),
         _ if p.starts_with("report") => ("Reports".into(), None),
-        "wizard" => ("Wizard".into(), Some(String::new())),
+        "wizard" => ("Setup wizard".into(), Some(String::new())),
         "discord_automod" => ("Discord built-in AutoMod".into(), None),
         "automod" => two("Auto Mod", "General Settings"),
         "filters" => two("Auto Mod", "Filters"),
-        "whitelist" => two("Auto Mod", "Whitelist"),
+        "whitelist" => two("Auto Mod", "Allow lists"),
         "antinuke" => two("Anti Nuke", "General Settings"),
-        "antinuke_filters" => two("Anti Nuke", "Filters"),
+        "antinuke_filters" => two("Anti Nuke", "Limits"),
         "joingate" => two("Join Gate", "General Settings"),
         "joingate_log" => ("Join Gate".into(), None),
         "embeds" | "automation" => ("Custom messages".into(), None),
@@ -1265,7 +1265,7 @@ fn page_body(
                                                 view! { <h3 class="center">{match sub.as_str() { "spam_text" => "Text Message Filters", "spam_mentions" => "Mention Filters", "spam_attach" => "Attachment Filters", _ => "" }}</h3>{sec("automod", sub)} }.into_any()
         }
         ("whitelist", sub) => {
-            view! { {sec("whitelist", sub.map_or("general", String::as_str))} }.into_any()
+            view! { <p class="muted">"The Owner, Extra Owners, Trusted Admins and every permit with Automod Immunity are always allowed. You give that on the "<a href=format!("#/{g}/permits")>"Permits"</a>" page."</p>{sec("whitelist", sub.map_or("general", String::as_str))} }.into_any()
         }
         ("automod", _) => sec("automod", "general"),
         ("antinuke", _) => view! { {sec("antinuke", "general")}<NukeCoverage guild=g.clone() /> }.into_any(),

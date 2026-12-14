@@ -334,7 +334,7 @@ fn user_ids(v: &str) -> Vec<i64> {
         .collect()
 }
 
-/// `statics 10 ?add/?remove USER`: writes the `trusted_admins` table the dashboard permits page uses.
+/// `keyroles 10 ?add/?remove USER`: writes the `trusted_admins` table the dashboard permits page uses.
 pub(crate) async fn edit_trusted_admins(
     app: &App,
     gid: Id<GuildMarker>,
@@ -966,7 +966,7 @@ pub(crate) async fn send(
 }
 
 /// A short reply entry (see [`crate::reply::say`]): an edited version as it is, the default
-/// through the command's frame. A Security copy never goes through a frame: `cmd.statics` is
+/// through the command's frame. A Security copy never goes through a frame: `cmd.keyroles` is
 /// not a security text, so a Trusted Admin could put the facts in a spoiler there.
 async fn send_said(app: &App, msg: &MessageCreate, said: Said, security: bool) -> Result<()> {
     let frame = !said.edited && !security;

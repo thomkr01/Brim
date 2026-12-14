@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-Auto Mod is a module with four parts: General, Filters, Discord and Whitelist.
+Auto Mod is a module with four parts: General, Filters, Discord and Allow lists.
 
 ## Heat
 
@@ -20,9 +20,9 @@ Spam, invite links, malicious links, NSFW links, and your own word and link blac
 
 You can control the rules of Discord's own AutoMod from the same page.
 
-## Whitelist
+## Allow lists
 
-The Whitelist lists what Auto Mod leaves alone. A permit can carry an Automod Immunity flag.
+The Allow lists name the members, channels, categories and webhooks that Auto Mod leaves alone. Staff get the Automod Immunity flag on a permit instead.
 
 ## Panic mode
 

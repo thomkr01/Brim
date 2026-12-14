@@ -77,25 +77,25 @@ fn later(ms: i32, f: impl Fn() + 'static) {
 type Covers = fn(&Value) -> bool;
 const LOCKS: [(&str, &str, &str, Covers); 4] = [
     (
-        "Server Channels",
+        "Server channels",
         "Members can no longer send messages in any channel.",
         "server",
         |l| l["channels"] == true,
     ),
     (
-        "Server Roles",
+        "Server roles",
         "Every role below the bot loses its dangerous permissions.",
         "role",
         |l| l["roles"] == true,
     ),
     (
-        "Kick New Members",
+        "Kick new members",
         "New members are kicked on join and invites are paused.",
         "kick",
         |l| l["join"] == "Kick",
     ),
     (
-        "Ban New Members",
+        "Ban new members",
         "New members are banned on join.",
         "ban",
         |l| l["join"] == "Ban",
@@ -480,14 +480,14 @@ fn RuleEditor(
                 <crate::common::Grow when=move || val.get()["bot_actions"].as_array().is_some_and(|l| l.contains(&json!("lock")))>
                     <label>"Lock mode"</label>
                     <select on:change=move |e| val.update(|v| v["lock"] = json!(event_target_value(&e)))>
-                        {[("", "Server lockdown settings"), ("channel", "Channel"), ("server", "All Public Channels"), ("kick", "Kick New Members"), ("ban", "Ban New Members"), ("invites", "Pause Invites + DMs")].into_iter().map(|(k, t)| view! { <option value=k prop:selected=move || s(&val.get()["lock"]) == k>{t}</option> }).collect_view()}
+                        {[("", "Server lockdown settings"), ("channel", "One channel"), ("server", "Server channels"), ("kick", "Kick new members"), ("ban", "Ban new members"), ("invites", "Pause invites and DMs")].into_iter().map(|(k, t)| view! { <option value=k prop:selected=move || s(&val.get()["lock"]) == k>{t}</option> }).collect_view()}
                     </select></crate::common::Grow></div></crate::common::Grow>
             <h3>"3 Allowed Keywords"</h3>
             <crate::common::Grow when=move || matches!(trigger().as_str(), "keyword" | "preset")>{fld("allow", "list", "Add Keyword")}</crate::common::Grow>
-            {fld("exempt_roles", "roles", "Whitelisted Roles")}
+            {fld("exempt_roles", "roles", "Allowed roles")}
             // Discord takes categories in the same exempt list as channels.
-            {fld("exempt_channels", "categories", "Whitelisted Categories")}
-            {fld("exempt_channels", "channels", "Whitelisted Channels")}
+            {fld("exempt_channels", "categories", "Allowed categories")}
+            {fld("exempt_channels", "channels", "Allowed channels")}
             <div class="row"><button on:click=save>{if creating { "Create" } else { "Save" }}</button><button class="ghost" on:click=move |_| rule.set(None)>"Cancel"</button><Toast msg /></div>
         </div>
     }

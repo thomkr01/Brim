@@ -1991,10 +1991,7 @@ async fn setup_fix(
             if let Some(e) = brim_automod::join::web_mode_error(&config) {
                 return Err(ApiError::BadRequest(e.into()));
             }
-            let what = format!(
-                "used the recommended security setup ({} settings)",
-                keys.len()
-            );
+            let what = format!("used the Setup wizard values ({} settings)", keys.len());
             let version = save_fix(st, s, guild, cur, &config, &what).await?;
             done(json!({"ok": true, "version": version, "changed": keys}))
         }

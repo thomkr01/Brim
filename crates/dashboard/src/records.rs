@@ -828,7 +828,7 @@ async fn case_strikes_clear(
     ok()
 }
 
-/// Owners, and roles an owner gave View Mod Stats; checked before anything in the request is read.
+/// Owners, and roles an owner gave View Staff Activity; checked before anything in the request is read.
 async fn stats_access(st: &AppState, s: &Sess, guild: i64) -> Result<(), ApiError> {
     let l = api::require(st, s, guild, crate::access::Level::Viewer, false).await?;
     let perms = if l == crate::access::Level::Owner {
@@ -839,7 +839,7 @@ async fn stats_access(st: &AppState, s: &Sess, guild: i64) -> Result<(), ApiErro
     if crate::access::mod_stats(l, &perms) {
         Ok(())
     } else {
-        Err(ApiError::Forbidden("needs the View Mod Stats permit"))
+        Err(ApiError::Forbidden("needs the View Staff Activity permit"))
     }
 }
 

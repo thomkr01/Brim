@@ -101,14 +101,14 @@ pub const MISC: &[Card] = &[
     }),
     Card {
         notes: &["If you want Brim to make the log channel for you, leave it empty and run Auto Setup."],
-        ..card("Logging channel", "Where do you want Brim to log its actions?", &[("logging.fallback", "Logs channel")], |c, dc| {
+        ..card("Logging channel", "Where do you want Brim to log its actions?", &[("logging.fallback", "Brim logs channel")], |c, dc| {
             let ch = name_of(dc, "channels", c["logging"]["fallback"].as_str().unwrap_or(""));
             view! { <p class="muted">{format!("Logs go to {}", if ch.is_empty() { "nowhere yet".into() } else { ch })}</p>{show("automod_warn")} }.into_any()
         })
     },
     Card {
         notes: &["If you want Brim to make the modlog channel for you, leave it empty and run Auto Setup."],
-        ..card("Moderation logs channel", "Where do you want Brim to log moderation actions made by your staff members?", &[("logging.routes.mod_command", "Modlogs channel")], |_, _| {
+        ..card("Moderation logs channel", "Where do you want Brim to log moderation actions made by your staff members?", &[("logging.routes.mod_command", "Mod logs channel")], |_, _| {
             show("mod_log")
         })
     },
@@ -132,7 +132,7 @@ pub const MISC: &[Card] = &[
     },
 ];
 
-const AUTO_WL: &str = "The Owner, Extra Owners, Trusted Admins and every permit with Automod Immunity (Admins and Moderators by default) are whitelisted automatically.";
+const AUTO_WL: &str = "The Owner, Extra Owners, Trusted Admins and every permit with Automod Immunity (Admins and Moderators by default) are allowed automatically.";
 
 macro_rules! wl {
     ($p:literal) => {
@@ -147,37 +147,37 @@ macro_rules! wl {
 
 pub const WHITELIST: &[Card] = &[
     Card {
-        notes: &[AUTO_WL, "This whitelist targets these filters: Regular Spam, Similar Spam, Characters/Walls Of Text, Emoji Spam, Zalgo Spam, New Lines."],
-        ..card("Spam whitelist", "Pick the members, channels, categories and webhooks you want to whitelist when it comes to spam.", wl!(""), |_, _| {
+        notes: &[AUTO_WL, "This allow list targets these filters: Regular Spam, Similar Spam, Characters/Walls Of Text, Emoji Spam, Zalgo Spam, New Lines."],
+        ..card("Spam allow list", "Pick the members, channels, categories and webhooks you want to allow when it comes to spam.", wl!(""), |_, _| {
             view! { {chat("member", text("Spam spam spam spam"))}{chat("member", text("Spam spam spam spam"))} }.into_any()
         })
     },
     Card {
-        notes: &[AUTO_WL, "Your own server's invite links are automatically whitelisted."],
-        ..card("Invite link whitelist", "Pick the members, channels, categories and webhooks you want to whitelist when it comes to posting invite links.", wl!("invites."), |_, _| chat("member", text("Join my server everyone discord.gg/example")))
+        notes: &[AUTO_WL, "Your own server's invite links are always allowed."],
+        ..card("Invite Links allow list", "Pick the members, channels, categories and webhooks you want to allow when it comes to posting invite links.", wl!("invites."), |_, _| chat("member", text("Join my server everyone discord.gg/example")))
     },
     Card {
-        notes: &[AUTO_WL, "This whitelist is related to @user and @role mentions only."],
-        ..card("@ping whitelist", "Pick the members, channels, categories and webhooks you want to whitelist when it comes to spamming @user and @role mentions.", wl!("mentions."), |_, _| chat("member", text("@member1 @member2 @member3 @member4 stop it!")))
+        notes: &[AUTO_WL, "This allow list is related to @user and @role mentions only."],
+        ..card("Mentions allow list", "Pick the members, channels, categories and webhooks you want to allow when it comes to spamming @user and @role mentions.", wl!("mentions."), |_, _| chat("member", text("@member1 @member2 @member3 @member4 stop it!")))
     },
     Card {
-        notes: &[AUTO_WL, "This whitelist is related to @everyone and main role mentions only."],
-        ..card("@everyone whitelist", "Pick the members, channels, categories and webhooks you want to whitelist when it comes to sending @everyone mentions (or main roles).", wl!("everyone."), |_, _| chat("member", text("@everyone look at this!")))
+        notes: &[AUTO_WL, "This allow list is related to @everyone and main role mentions only."],
+        ..card("@everyone allow list", "Pick the members, channels, categories and webhooks you want to allow when it comes to sending @everyone mentions (or main roles).", wl!("everyone."), |_, _| chat("member", text("@everyone look at this!")))
     },
     Card {
-        notes: &["You do not need this step if you use Brim's own tickets: they are always exempt.", "If you use another ticket bot, you should set this whitelist, or its new ticket channels count towards the antinuke limits."],
-        ..card("Channel creation whitelist (other ticket bots)", "Using another ticket bot? Pick the categories it opens ticket channels in, so antinuke leaves them alone.", &[("antinuke.ticket_categories", "Categories")], |c, dc| {
+        notes: &["You do not need this step if you use Brim's own tickets: they are always exempt.", "If you use another ticket bot, you should set this allow list, or its new ticket channels count towards the antinuke limits."],
+        ..card("Channel creation allow list (other ticket bots)", "Using another ticket bot? Pick the categories it opens ticket channels in, so antinuke leaves them alone.", &[("antinuke.ticket_categories", "Categories")], |c, dc| {
             let cats: Vec<String> = strs(&c["antinuke"]["ticket_categories"]).iter().map(|id| name_of(dc, "categories", id)).collect();
             text(&if cats.is_empty() { "Every channel creation counts towards the antinuke limits.".to_string() } else { format!("Channels made or deleted under {} never count.", cats.join(", ")) })
         })
     },
     Card {
         notes: &[
-            "The Owner, Extra Owners, Trusted Admins and every permit with Hold Whitelist are whitelisted automatically.",
-            "This whitelist lets a member or bot edit the roles of someone in Quarantine. It does not stop them getting quarantined, that is Immunity in Permits.",
+            "The Owner, Extra Owners, Trusted Admins and every permit with Hold Immunity are allowed automatically.",
+            "This allow list lets a member or bot edit the roles of someone in Quarantine. It does not stop them getting quarantined, that is Immunity in Permits.",
             "Autorole bots can be added here.",
         ],
-        ..card("Quarantine whitelist", "Pick the users that can touch quarantined members and bots.", &[("antinuke.quarantine_whitelist", "Users")], |_, _| {
+        ..card("Quarantine allow list", "Pick the users that can touch quarantined members and bots.", &[("antinuke.quarantine_whitelist", "Users")], |_, _| {
             text("Timeout, kick, ban and role changes on a quarantined member are blocked for everyone else.")
         })
     },
@@ -195,7 +195,7 @@ mod legacy {
         "Automod status",
         "Do you want Brim to monitor messages?",
         &[
-            ("automod.enabled", "Enable Automod"),
+            ("automod.enabled", "Use Auto Mod"),
             (
                 "automod.filters.invites.enabled",
                 "Moderate invite links posted",
@@ -290,7 +290,7 @@ mod legacy {
     Card {
         notes: &["Leave the role empty and Auto Setup makes @Quarantine for you (old Quarantine roles are deleted). Pick a role and Auto Setup removes all of its permissions and denies it in every channel and category."],
         ..boxed(card("Quarantine", "Do you want the quarantine system that keeps your server safe from being destroyed?", &[
-        ("antinuke.auto_quarantine", "Use the auto quarantine module"),
+        ("antinuke.auto_quarantine", "Use auto quarantine"),
         ("antinuke.monitor_public_roles", "Only the owner and Extra Owners change the main roles (dangerous permissions are always guarded)"),
         ("antinuke.vanity_guard", "Guard the server's vanity url"),
         ("antinuke.quarantine_role", "Quarantine role"),

@@ -367,7 +367,7 @@ fn every_anti_nuke_log_reads_as_before() {
         &an("roles_not_taken_back"),
         &[("member", &member), ("alert", &alert), ("error", "boom")],
     );
-    let alert = format!("{YES} **View Mod Stats role removed**");
+    let alert = format!("{YES} **View Staff Activity role removed**");
     sec(
         Log::new("Anti Nuke", ALERT)
             .user("Member", 6)

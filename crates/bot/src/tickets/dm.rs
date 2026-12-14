@@ -787,7 +787,7 @@ mod tests {
         assert_eq!(said("words or links that server does not allow"), 2);
         let raid = brim_automod::join::RaidDetector::restored(0, i64::MAX, String::new());
         t.app.raids.lock().unwrap().insert(gid.get(), raid);
-        send_mail(&t.app, &dm("help"), gid, Some("Report"))
+        send_mail(&t.app, &dm("help"), gid, Some("Report a member"))
             .await
             .unwrap();
         assert_eq!(said("does not take new tickets right now"), 1);
@@ -801,7 +801,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        send_mail(&t.app, &dm("help"), gid, Some("Report"))
+        send_mail(&t.app, &dm("help"), gid, Some("Report a member"))
             .await
             .unwrap();
         assert_eq!(said("too many tickets in that server"), 1);
@@ -864,9 +864,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(said(&format!("tk:kind:{gid}:5")), 2);
-        send_mail(&t.app, &dm("why am I quarantined?"), gid, Some("Report"))
-            .await
-            .unwrap();
+        send_mail(
+            &t.app,
+            &dm("why am I quarantined?"),
+            gid,
+            Some("Report a member"),
+        )
+        .await
+        .unwrap();
         assert_eq!(said("-report-"), 1, "the type is in the channel name");
         assert_eq!(
             said(&format!("POST /guilds/{gid}/channels")),
@@ -899,7 +904,7 @@ mod tests {
             .execute(&t.app.pool)
             .await
             .unwrap();
-        send_mail(&t.app, &dm("help"), gid, Some("Report"))
+        send_mail(&t.app, &dm("help"), gid, Some("Report a member"))
             .await
             .unwrap();
         assert_eq!(said("too many new tickets right now"), 1);

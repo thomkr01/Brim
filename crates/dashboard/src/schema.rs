@@ -611,7 +611,7 @@ fn build() -> Vec<Value> {
         .collect::<Vec<_>>());
     log.push(pg(custom, "discord_customize"));
     let mut nuke = vec![
-        ti(fg("Status", "enabled", "bool"), "Use the antinuke module"),
+        ti(fg("Status", "enabled", "bool"), "Use Anti Nuke"),
         ti(
             fg("Status", "prune", "bool"),
             "Detect and react to member prunes",
@@ -626,7 +626,7 @@ fn build() -> Vec<Value> {
         ),
         ti(
             dv(fg("Auto quarantine", "auto_quarantine", "bool"), true),
-            "Use the auto quarantine module",
+            "Use auto quarantine",
         ),
         hp(
             ti(
@@ -669,7 +669,7 @@ fn build() -> Vec<Value> {
         hp(
             ti(
                 fg("Auto quarantine", "quarantine_whitelist", "users"),
-                "Quarantine whitelist",
+                "Quarantine allow list",
             ),
             "Members that may change the roles of quarantined members.",
         ),
@@ -721,7 +721,7 @@ fn build() -> Vec<Value> {
         ));
     }
     let mut auto = vec![
-        ti(fg("Status", "enabled", "bool"), "Use the automod module"),
+        ti(fg("Status", "enabled", "bool"), "Use Auto Mod"),
         ti(
             dv(fg("Status", "anti_spam", "bool"), true),
             "Use the anti spam",
@@ -795,7 +795,7 @@ fn build() -> Vec<Value> {
         ),
         ti(
             fg("Auto lockdown", "auto_lockdown.enabled", "bool"),
-            "Use the auto lockdown module",
+            "Use auto lockdown",
         ),
         ti(
             dv(
@@ -1082,7 +1082,7 @@ fn build() -> Vec<Value> {
         ),
     ]);
     let mut gate = vec![
-        ti(fg("General", "enabled", "bool"), "Use the joingate module"),
+        ti(fg("General", "enabled", "bool"), "Use Join Gate"),
         ti(
             fg("General", "dm_punished", "bool"),
             "DM members when punished",
@@ -1213,7 +1213,7 @@ fn build() -> Vec<Value> {
         ),
     ]);
     let raid = vec![
-        ti(fg("General", "enabled", "bool"), "Use the join raid module"),
+        ti(fg("General", "enabled", "bool"), "Use Join Raid"),
         ti(dv(f("count", "int"), 10), "Minimum trigger (accounts)"),
         ti(dv(f("span_ms", "int"), 3 * 3_600_000), "Join history"),
         ti(f("suspicious_only", "bool"), "Suspicious accounts only"),
@@ -1280,7 +1280,7 @@ fn build() -> Vec<Value> {
             ),
             "joinraid.lock_on",
         ),
-        fg("Response", "warned_roles", "roles"),
+        ti(fg("Response", "warned_roles", "roles"), "Roles to warn"),
         hp(
             ti(fg("Voice Raid", "voice.enabled", "bool"), "Use the voice raid trigger"),
             "Once it triggers, everyone who joins voice is disconnected until the trigger duration ends. Accounts younger than the Join Gate's minimum age also get the action below. Staff with any permit, bots and members on the Auto Mod spam whitelist are never flagged.",
@@ -1348,8 +1348,11 @@ fn build() -> Vec<Value> {
             dv(fg("Response", "load_backup", "bool"), true),
             "Load the latest backup when Panic mode starts",
         ),
-        fg("Response", "warned_roles", "roles"),
-        fg("Response", "whitelisted_categories", "categories"),
+        ti(fg("Response", "warned_roles", "roles"), "Roles to warn"),
+        ti(
+            fg("Response", "whitelisted_categories", "categories"),
+            "Allowed categories",
+        ),
     ];
     let mut backups = vec![
         ti(
@@ -1526,7 +1529,7 @@ fn build() -> Vec<Value> {
                 dv(fg("Message buttons", "answers_per_minute", "int"), 600),
                 "Private answers a minute",
             ),
-            "How many private answers the buttons and menus of your saved messages give in a minute in this server. A member still gets one answer from a button every 3 seconds. 30 to 600.",
+            "How many private answers the buttons and menus of your custom messages give in a minute in this server. A member still gets one answer from a button every 3 seconds. 30 to 600.",
         ),
         hp(
             ti(
@@ -1556,7 +1559,7 @@ fn build() -> Vec<Value> {
                 ),
                 "Info a button can show",
             ),
-            "The kinds of info a button of a saved message can show to the member who presses it. An unticked kind answers that it is not shown here.",
+            "The kinds of info a button of a custom message can show to the member who presses it. An unticked kind answers that it is not shown here.",
         ),
         hp(
             ti(
@@ -1664,7 +1667,7 @@ fn build() -> Vec<Value> {
     let verification = vec![
         ti(
             fg("General", "enabled", "bool"),
-            "Use the verification module",
+            "Use Verification",
         ),
         hp(
             ti(
@@ -1918,7 +1921,7 @@ fn build() -> Vec<Value> {
             ti(
                 dv(
                     fg("General", "types", "list"),
-                    json!(["Report", "Appeal", "Question", "Other"]),
+                    json!(["Report a member", "Ban appeal", "Question", "Other"]),
                 ),
                 "Ticket types",
             ),
@@ -1967,24 +1970,24 @@ fn build() -> Vec<Value> {
             vec![
                 f("main_roles", "roles"),
                 ti(
-                    dv(fg("Lock scope", "channels", "bool"), true),
-                    "Lock server channels",
+                    dv(fg("Automatic lock", "channels", "bool"), true),
+                    "Server channels",
                 ),
                 ti(
-                    dv(fg("Lock scope", "roles", "bool"), false),
-                    "Lock staff roles",
+                    dv(fg("Automatic lock", "roles", "bool"), false),
+                    "Server roles",
                 ),
                 ti(
-                    dv(fg("Lock scope", "joins", "bool"), false),
-                    "Lock server joins",
+                    dv(fg("Automatic lock", "joins", "bool"), false),
+                    "Kick new members",
                 ),
                 ti(
-                    dv(fg("Lock scope", "pause_invites", "bool"), true),
-                    "Pause invites and member DMs when kicking new members",
+                    dv(fg("Automatic lock", "pause_invites", "bool"), true),
+                    "Pause invites and DMs",
                 ),
                 ti(
-                    fg("Lock scope", "voice", "bool"),
-                    "Lock voice too (connect, speak, soundboard, stream)",
+                    fg("Automatic lock", "voice", "bool"),
+                    "Voice channels too",
                 ),
             ],
         ),
@@ -1992,10 +1995,10 @@ fn build() -> Vec<Value> {
             "catch",
             "Golden channel",
             vec![
-                ti(fg("General", "enabled", "bool"), "Use the golden channel"),
+                ti(fg("General", "enabled", "bool"), "Use the Golden Channel"),
                 hp(
                     ti(fg("General", "channel", "channel"), "Golden channel"),
-                    "Anyone who writes here is punished, except the Owner, Extra Owners, Trusted Admins, whitelisted members and bots. Hacked accounts spam every channel, so they land here first.",
+                    "Anyone who writes here is punished, except the Owner, Extra Owners, Trusted Admins, members on its allow list and bots. Hacked accounts spam every channel, so they land here first.",
                 ),
                 hp(
                     dv(
@@ -2009,7 +2012,7 @@ fn build() -> Vec<Value> {
                 ),
                 ti(fg("General", "dm", "bool"), "DM the member first, with the appeal link"),
                 ti(fg("General", "keep_top", "bool"), "Keep the channel in place (top of the server, or the bottom of Information)"),
-                ti(fg("Whitelist", "users", "users"), "Whitelisted members"),
+                ti(fg("Allow list", "users", "users"), "Allowed members"),
             ],
         ),
         (
@@ -2108,7 +2111,7 @@ fn build() -> Vec<Value> {
             "Temporary voice channels",
             vec![
                 hp(
-                    dv(ti(fg("General", "enabled", "bool"), "Use temporary voice channels"), false),
+                    dv(ti(fg("General", "enabled", "bool"), "Use Temporary channels"), false),
                     "A member joins a create channel and gets a private voice channel of their own, with a panel to rename, lock, hide and invite. The channel goes when it is empty. Turning this on makes a Voice category and one create channel.",
                 ),
                 fg("General", "creators", "creators"),
@@ -2262,7 +2265,7 @@ fn bool_help(sec: &str, path: &str, card: &str) -> Option<String> {
         ("lockdown", "joins") => "A server lock bans members who join while it is on.",
         ("lockdown", "pause_invites") => "While a lock kicks new members, Discord invites and member DMs are paused too.",
         ("lockdown", "voice") => "Main roles also cannot join, speak, use the soundboard or stream in voice channels.",
-        ("catch", "enabled") => "Hacked accounts post in every channel. Anyone who writes in the golden channel is punished, except the Owner, Extra Owners, Trusted Admins, whitelisted members and bots.",
+        ("catch", "enabled") => "Hacked accounts post in every channel. Anyone who writes in the golden channel is punished, except the Owner, Extra Owners, Trusted Admins, members on its allow list and bots.",
         ("catch", "dm") => "The member gets a DM before the punishment, with the appeal link for bans and timeouts.",
         ("catch", "keep_top") => "Moves the channel back when someone drags it somewhere else.",
         ("panic", "heat_algorithm") => "Panic Mode also starts on heat: Auto Mod heat and Anti Nuke heat per action.",
@@ -2277,7 +2280,7 @@ fn bool_help(sec: &str, path: &str, card: &str) -> Option<String> {
         ("backups", "delete_roles") => "Deletes roles made since the backup.",
         ("backups", "restore_channels") => "Makes the channels the attacker deleted again.",
         ("backups", "delete_channels") => "Deletes channels made since the backup.",
-        ("backups", "delete_webhooks") => "Deletes webhooks made since the backup. Message Builder webhooks stay.",
+        ("backups", "delete_webhooks") => "Deletes webhooks made since the backup. Webhooks of custom messages stay.",
         ("appeals", "enabled") => "Punished members can ask for the punishment to be lifted, with the link in their DM.",
         ("verification", "enabled") => "Off: new members get full access without a check.",
         ("verification", "show_notes") => "Adds short tips to the Help answer of the panel: type the traced characters, ignore the decoys, case does not matter.",

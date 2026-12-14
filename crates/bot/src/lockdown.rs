@@ -1294,20 +1294,21 @@ fn updates_text(updates: &[(i64, String)]) -> String {
 
 pub(crate) fn lock_name(k: &LockKind) -> String {
     match k {
-        LockKind::Server => "channels".into(),
-        LockKind::Blind => "channels (blind)".into(),
+        LockKind::Server => "server channels".into(),
+        LockKind::Blind => "hidden server channels".into(),
         LockKind::Channel(c) => format!("<#{c}>"),
-        LockKind::Role => "roles".into(),
-        LockKind::Join(j) => format!("joins ({j:?})").to_lowercase(),
+        LockKind::Role => "server roles".into(),
+        LockKind::Join(JoinLock::Kick) => "kick new members".into(),
+        LockKind::Join(JoinLock::Ban) => "ban new members".into(),
         LockKind::All => "everything".into(),
         LockKind::Mixed {
             channels,
             roles,
             joins,
         } => [
-            (*channels, "channels"),
-            (*roles, "roles"),
-            (*joins, "joins"),
+            (*channels, "server channels"),
+            (*roles, "server roles"),
+            (*joins, "kick new members"),
         ]
         .iter()
         .filter(|(on, _)| *on)
@@ -1405,7 +1406,7 @@ pub(crate) fn loading_embed(kind: Option<&LockKind>, lift: bool) -> (Embed, Entr
     (embed, (key, vec![("lock_type", name)]))
 }
 
-/// `channels (blind)` -> `Channels (blind)`, as the Type line shows it.
+/// `server channels` -> `Server channels`, as the Type line shows it.
 fn type_name(k: &LockKind) -> String {
     let n = lock_name(k);
     let mut c = n.chars();
@@ -1752,7 +1753,7 @@ mod tests {
 
     #[test]
     fn lock_replies_read_like_the_panels() {
-        assert_eq!(type_name(&LockKind::Server), "Channels");
+        assert_eq!(type_name(&LockKind::Server), "Server channels");
         let r = finished(
             Some(&LockKind::Channel(5)),
             String::new(),

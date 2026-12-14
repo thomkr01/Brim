@@ -356,7 +356,7 @@ pub fn Security(guild: String) -> impl IntoView {
                 }}</span></div>
                 {move || match crate::form::get_path(&val.get(), "catch.channel").as_str() {
                     Some(_) => view! {
-                        <input type="checkbox" class="sw" aria-label="Use the golden channel" prop:disabled=move || failed.get() || !may("catch") prop:checked=move || on(&val.get(), "catch.enabled")
+                        <input type="checkbox" class="sw" aria-label="Use the Golden Channel" prop:disabled=move || failed.get() || !may("catch") prop:checked=move || on(&val.get(), "catch.enabled")
                             on:change=move |e| { let on = event_target_checked(&e); val.update(|c| set_path(c, "catch.enabled", json!(on))) } />
                     }.into_any(),
                     None => view! { <a class="btn ghost" href=format!("#/{g2}/catch")>"Open"</a> }.into_any(),

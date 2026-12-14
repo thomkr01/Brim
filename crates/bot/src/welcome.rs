@@ -240,7 +240,7 @@ pub async fn on_guild_create(app: &App, ev: &GuildCreate) -> Result<()> {
         .filter(|u| !u.is_empty());
     let mut links = vec![];
     if let Some(url) = &dashboard {
-        links.push(link("Setup Wizard", wizard_url(url, g.id)));
+        links.push(link("Setup wizard", wizard_url(url, g.id)));
     }
     if let Some(url) = std::env::var("SUPPORT_URL").ok().filter(|u| !u.is_empty()) {
         links.push(link("Support", url));

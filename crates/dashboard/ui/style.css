@@ -413,7 +413,7 @@ nav a.on .i [fill^="url"] { fill:currentColor; } nav a.on .i [stroke^="url"] { s
 .bk .role.on { outline:2px solid var(--primary); }
 .bk .ttlrow { display:flex; align-items:center; gap:8px; margin:0 0 8px; } .bk .ttlrow .ttl { flex:1; margin:0; } .bk .compact-btn { padding:var(--space-4) var(--space-12); font-size:var(--fs-caption); } .bk .tree.compact .tr { padding:0; line-height:1.25; font-size:var(--fs-caption); } .bk .tree.compact .tr .i { display:none; } .bk .tree.compact .tr.cat { margin-top:4px; font-size:var(--fs-caption); } .bk .tree.compact .tr.child, .bk .tree.compact .perms.child { padding-left:var(--space-12); }
 /* Anti Nuke rule coverage: read-only, so the last column is text, not buttons. */
-/* Mod Stats: the table scrolls inside its card on narrow screens; quiet staff are dimmed. */
+/* Staff activity: the table scrolls inside its card on narrow screens; quiet staff are dimmed. */
 .card.scroll { overflow-x:auto; } table.stats td, table.stats th { white-space:nowrap; }
 table.stats tr.click { cursor:pointer; } table.stats tr.click:hover { background:color-mix(in srgb, var(--b3) 50%, transparent); } table.stats tr.quiet { opacity:.55; }
 table.stats tr.detail ul { margin:0; padding-left:var(--space-20); white-space:normal; } svg.bars { width:96px; height:20px; display:block; fill:var(--primary); }

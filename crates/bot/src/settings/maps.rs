@@ -123,8 +123,8 @@ fn raid(c: &GuildCfg) -> RaidCfg {
 }
 
 pub(super) static STATICS: Module = Module {
-    names: &["statics", "s"],
-    title: "Statics Panel:",
+    names: &["keyroles"],
+    title: "Key Roles Panel:",
     per_page: 0,
     footer: "",
     rows: &[
@@ -375,7 +375,7 @@ pub(super) static VERIFICATION: Module = Module {
 
 pub(super) static MISC: Module = Module {
     names: &["misc"],
-    title: "Miscellaneous Panel:",
+    title: "Bot Settings Panel:",
     per_page: 0,
     footer: "",
     rows: &[
@@ -384,7 +384,7 @@ pub(super) static MISC: Module = Module {
         r!("2a", "Confirm Actions", "misc.confirm", Kind::Bool, |c| on(c.misc.confirm)),
         r!("2b", "Days Purged On Bans", "misc.ban_purge_days", Kind::Int(BAN_PURGE_DAYS.0, BAN_PURGE_DAYS.1), |c| c.misc.ban_purge_days.to_string()),
         r!("2c", "Default Timeout Duration", "misc.default_timeout_secs", Kind::Secs, |c| embed::duration(c.misc.timeout_secs() as i64)),
-        r!("2d", "Anonymous Mod", "misc.hide_staff_in_dms", Kind::Bool, |c| on(c.misc.hide_staff_in_dms)),
+        r!("2d", "Hide Staff In DMs", "misc.hide_staff_in_dms", Kind::Bool, |c| on(c.misc.hide_staff_in_dms)),
         r!("2e", "DM Targets", "misc.always_dm", Kind::Bool, |c| on(c.misc.always_dm)),
         r!("2f", "Display Reason On Auto Timeout", "misc.show_reason_on_auto", Kind::Bool, |c| on(c.misc.show_reason_on_auto)),
         r!("2g", "Purge On Auto Timeout", "misc.purge_last_100", Kind::Bool, |c| on(c.misc.purge_last_100)),
@@ -398,8 +398,8 @@ pub(super) static MISC: Module = Module {
         r!("4", "Compact Outputs", "misc.compact_replies", Kind::Bool, |c| on(c.misc.compact_replies)),
         r!("5", "Informing Messages", "misc.delete_replies_secs", Kind::Switch("5", "null"), |c| on(c.misc.delete_replies_secs.is_some())),
         r!("6", "Enforce Quarantine Perms", "misc.enforce_quarantine_perms", Kind::Bool, |c| on(c.misc.enforce_quarantine_perms)),
-        r!("7", "Ignore Permit 1 Commands", "misc.ignore_no_permit", Kind::Bool, |c| on(c.misc.ignore_no_permit)),
-        r!("8", "Enforce Permits", "misc.enforce_permits", Kind::Bool, |c| on(c.misc.enforce_permits)),
+        r!("7", "Ignore Members Without Permit", "misc.ignore_no_permit", Kind::Bool, |c| on(c.misc.ignore_no_permit)),
+        r!("8", "Remove Dangerous Roles", "misc.enforce_permits", Kind::Bool, |c| on(c.misc.enforce_permits)),
         r!("9", "Ban Appeal Message", "misc.ban_appeal_message", Kind::Text, |c| Some(c.misc.ban_appeal_message.clone()).filter(|m| !m.is_empty()).unwrap_or_else(|| NO.into())),
         // Sticky roles are a Community part now; the panel keeps its rows.
         r!("10", "Sticky Roles", "sticky_roles.enabled", Kind::Bool, |c| on(c.sticky_roles.enabled)),

@@ -32,7 +32,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
         "Auto Setup",
         "Commands",
         "Security",
-        "Whitelist",
+        "Allow lists",
         "Tickets",
         "Voice",
         "Community",
@@ -276,7 +276,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     <a class="btn ghost" href=support target="_blank" rel="noopener">"Support"</a>
                 </div>
             </div>
-            <div class="brand"><Ring pct=pct label="Auto Setup" /></div>
+            <div class="brand"><Ring pct=pct label="Setup wizard" /></div>
         </div>
         <div class="wizprog" style=move || format!("--s:{}", step.get() * 100 / last)>
             <div class="line" role="progressbar" aria-valuemin="1" aria-valuemax=STEPS.len() aria-valuenow=move || step.get() + 1 aria-valuetext=move || format!("Step {} of {}: {}", step.get() + 1, STEPS.len(), STEPS[step.get()]) aria-label="wizard progress"><i></i></div>
@@ -1089,7 +1089,7 @@ pub fn Score(guild: String) -> impl IntoView {
         </div>
         <div class="card"><div class="row"><h2>"Security score"</h2>{move || if loaded.get() { view! { <Ring pct small=true /> }.into_any() } else { view! { <span class="loading"><Working /></span> }.into_any() }}</div>
         {move || if !setup_done.get() {
-            view! { <div class="note setup-first"><b>"Run the setup wizard first"</b><span class="muted">"Most fixes here build on the roles and log channels the wizard sets up."</span><a class="btn go" href=format!("#/{g3}/wizard")>"Open the wizard"</a></div> }.into_any()
+            view! { <div class="note setup-first"><b>"Run the Setup wizard first"</b><span class="muted">"Most fixes here build on the roles and log channels the wizard sets up."</span><a class="btn go" href=format!("#/{g3}/wizard")>"Open Setup wizard"</a></div> }.into_any()
         } else {
             let n = todo().len();
             let fix_all = fix_all.clone();

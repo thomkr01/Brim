@@ -536,7 +536,7 @@ async fn run(
             })
             .await
         }
-        "logging" | "logs" => {
+        "ticketlog" => {
             let given = match ids(args) {
                 Ok(v) => v.first().copied(),
                 Err(()) => return said("reply.ticket.log_channel_not_found").await,
@@ -592,10 +592,8 @@ async fn run(
             let done = if now { on } else { off };
             save(app, m, gid, done.into(), |tk| tk[key] = json!(now)).await
         }
-        "greetingmessage" | "welcomemessage" | "greetmessage" | "closingmessage"
-        | "goodbyemessage" | "closemessage" => {
-            let (key, done) = if matches!(w, "greetingmessage" | "welcomemessage" | "greetmessage")
-            {
+        "ticketgreeting" | "ticketclosing" => {
+            let (key, done) = if w == "ticketgreeting" {
                 ("greeting", "reply.ticket.greeting_set")
             } else {
                 ("closing", "reply.ticket.closing_set")
@@ -818,7 +816,8 @@ mod tests {
             ("whitelist", Some(false)),
             ("block", Some(false)),
             ("ticketsetup", Some(true)),
-            ("logs", Some(true)),
+            ("ticketlog", Some(true)),
+            ("logs", None),
             ("enable", Some(true)),
             ("viewconfig", Some(true)),
             ("ban", None),
@@ -826,7 +825,7 @@ mod tests {
         ] {
             assert_eq!(super::ticket_word(w), admin, "{w}");
         }
-        assert_eq!(crate::tickets::words().count(), 57);
+        assert_eq!(crate::tickets::words().count(), 52);
     }
     use super::*;
 

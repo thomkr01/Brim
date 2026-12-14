@@ -134,7 +134,7 @@ const CMDS: &[Cmd] = &[
         &[],
         "",
         "tag",
-        "Post a saved message by its tag (slash command)",
+        "Post a custom message by its tag (slash command)",
         "",
     ),
     // Security facts: the dashboard's Overview bar, Dashboard Access (view or edit).
@@ -148,12 +148,12 @@ const CMDS: &[Cmd] = &[
     ),
     ("config", &[], "dashboard_view", "config", "Config overview", ""),
     (
-        "statics",
-        &["s"],
+        "keyroles",
+        &[],
         "*",
-        "statics [VALUE ?set N | OBJ ?add N]",
+        "keyroles [VALUE ?set N | OBJ ?add N]",
         "Quarantine role, main roles, log channels",
-        "statics @Muted ?set 1",
+        "keyroles @Muted ?set 1",
     ),
     (
         "heat",
@@ -240,7 +240,7 @@ const CMDS: &[Cmd] = &[
         &[],
         "*",
         "misc [N ?on | VALUE ?set N]",
-        "Miscellaneous panel",
+        "Bot settings panel",
         "misc t! ?set 1",
     ),
     (
@@ -248,7 +248,7 @@ const CMDS: &[Cmd] = &[
         &[],
         "*",
         "whitelist TARGET",
-        "Interactive whitelist",
+        "Edit the allow lists of a member",
         "whitelist @member",
     ),
     (
@@ -668,12 +668,12 @@ const CMDS: &[Cmd] = &[
         "pingrole @Support",
     ),
     (
-        "logging",
-        &["logs"],
+        "ticketlog",
+        &[],
         "immune",
-        "logging [CHANNEL]",
+        "ticketlog [CHANNEL]",
         "Ticket log on or off",
-        "logging #ticket-log",
+        "ticketlog #ticket-log",
     ),
     (
         "loggingplus",
@@ -700,20 +700,20 @@ const CMDS: &[Cmd] = &[
         "",
     ),
     (
-        "greetingmessage",
-        &["welcomemessage", "greetmessage"],
+        "ticketgreeting",
+        &[],
         "immune",
-        "greetingmessage [TEXT]",
+        "ticketgreeting [TEXT]",
         "Sent when a ticket opens",
-        "greetingmessage Hi {member.username}, staff will answer soon.",
+        "ticketgreeting Hi {member.username}, staff will answer soon.",
     ),
     (
-        "closingmessage",
-        &["goodbyemessage", "closemessage"],
+        "ticketclosing",
+        &[],
         "immune",
-        "closingmessage [TEXT]",
+        "ticketclosing [TEXT]",
         "Sent when a ticket closes",
-        "closingmessage Thanks {member.username}, this ticket is closed.",
+        "ticketclosing Thanks {member.username}, this ticket is closed.",
     ),
     (
         "toggle",
@@ -1791,7 +1791,7 @@ mod tests {
                 && h.contains("**Category:** `moderation`"),
             "{h}"
         );
-        let g = help_embed(lookup("greetingmessage").unwrap(), "t!", "Tom");
+        let g = help_embed(lookup("ticketgreeting").unwrap(), "t!", "Tom");
         assert!(g.description.unwrap().contains("Message variables"));
     }
 

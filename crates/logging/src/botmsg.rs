@@ -1216,8 +1216,8 @@ const FACT_VARS: &[(&str, &str, &str)] = &[
     ),
     (
         "whitelist",
-        "Which Brim whitelists hold the member or role",
-        "{e:success} Spam\n{e:error} Ping\n{e:error} Advertising\n{e:error} @everyone",
+        "Which Brim allow lists hold the member or role",
+        "{e:success} Spam\n{e:error} Mentions\n{e:error} Invite Links\n{e:error} @everyone",
     ),
     ("warn_points", "Their warn points (code style)", "`3`"),
     ("last_case", "The reason of their last case", "Spam"),
@@ -1325,7 +1325,7 @@ const FACT_VARS: &[(&str, &str, &str)] = &[
     (
         "lists",
         "Each whitelist marked yes (on it) or no (not on it), one per line",
-        "{e:success} Spam Whitelist\n{e:error} Ping Whitelist",
+        "{e:success} Spam allow list\n{e:error} Mentions allow list",
     ),
     ("prefix", "The server's command prefix", "t!"),
     (
@@ -2876,7 +2876,7 @@ pub const SECURITY_LOGS: &[(&str, &str, u32, &[&str], &[(&str, &str, bool)])] = 
     ("log.anti_nuke.overwrite_not_taken_back", "Anti-nuke: channel access of a quarantined member not taken back", ALERT, &["Responsible|{by}", "Member|{member}", "{alert}", "Channel|{channel}", "Error|{error}", "Effect|The member may have access to this channel. Check its overwrites."], &[]),
     ("log.anti_nuke.change_undone", "Anti-nuke: guarded change undone", ALERT, &["Responsible|{by}", "Member|{member}", "{alert}", "Action|{action}"], &[]),
     ("log.anti_nuke.roles_not_taken_back", "Anti-nuke: roles of a quarantined member not taken back", ALERT, &["Member|{member}", "{alert}", "Error|{error}", "Effect|The member may hold roles again. Check them and quarantine again if needed."], &[]),
-    ("log.anti_nuke.mod_stats_role_removed", "Anti-nuke: View Mod Stats role removed", ALERT, &["Member|{member}", "Given by|{by}", "{alert}", "Roles|{roles}", "Reason|only owners can give roles that see moderator stats"], &[]),
+    ("log.anti_nuke.mod_stats_role_removed", "Anti-nuke: View Staff Activity role removed", ALERT, &["Member|{member}", "Given by|{by}", "{alert}", "Roles|{roles}", "Reason|only owners can give roles that see moderator stats"], &[]),
     ("log.anti_nuke.permit_on_handed_out_role", "Anti-nuke: permit on a role Discord hands out", ALERT, &["{alert}", "Roles|{roles}", "Effect|the permit is ignored for these roles: Discord gives them through Onboarding, a linked role or a server subscription, so anyone could get the permit. It counts again once the role is no longer handed out that way; else put the permit on a staff role that only staff hand out."], &[]),
     ("log.anti_nuke.audit_gap", "Anti-nuke: audit log not all checked", ALERT, &["**{reason}.** Actions made while it was away were not all checked by anti-nuke. Check the audit log."], &[]),
     ("log.anti_nuke.permit_roles_taken", "Permits: roles taken from members not listed", ALERT, &["{alert}", "Taken|{taken}", "Action|a role alone gives no permit, so nobody was punished. To give someone a permit, add them to it on the dashboard"], &[]),
@@ -3425,16 +3425,16 @@ pub const PANELS: &[(&str, &str, &str, &str, &[PanelRow])] = &[
     ),
 ];
 
-/// The other settings panels (`t!statics`, `t!heat`, `t!hfilters`, `t!joingate`,
+/// The other settings panels (`t!keyroles`, `t!heat`, `t!hfilters`, `t!joingate`,
 /// `t!verification`, `t!misc`, `t!raiderlist`), as [`PANELS`] but in group Settings panels: a
 /// Trusted Admin with Dashboard Edit may edit them. `t!hfilters` keeps its pages: the bot cuts the
 /// filled entry into pages of 4 cards.
 #[allow(clippy::type_complexity)]
 pub const SETTINGS_PANELS: &[(&str, &str, &str, &str, &[PanelRow])] = &[
     (
-        "reply.panel.statics",
-        "statics",
-        "Statics Panel:",
+        "reply.panel.keyroles",
+        "keyroles",
+        "Key Roles Panel:",
         "",
         &[
             ("2", "Quarantine Role", "quarantine_role", "raw"),
@@ -3652,7 +3652,7 @@ pub const SETTINGS_PANELS: &[(&str, &str, &str, &str, &[PanelRow])] = &[
     (
         "reply.panel.misc",
         "misc",
-        "Miscellaneous Panel:",
+        "Bot Settings Panel:",
         "",
         &[
             ("1", "Prefix", "prefix", ""),
@@ -3670,7 +3670,7 @@ pub const SETTINGS_PANELS: &[(&str, &str, &str, &str, &[PanelRow])] = &[
                 "moderation.default_timeout_duration",
                 "",
             ),
-            ("2d", "Anonymous Mod", "moderation.anonymous_mod", ""),
+            ("2d", "Hide Staff In DMs", "moderation.anonymous_mod", ""),
             ("2e", "DM Targets", "moderation.dm_targets", ""),
             (
                 "2f",
@@ -3710,11 +3710,11 @@ pub const SETTINGS_PANELS: &[(&str, &str, &str, &str, &[PanelRow])] = &[
             ),
             (
                 "7",
-                "Ignore Permit 1 Commands",
+                "Ignore Members Without Permit",
                 "ignore_permit_1_commands",
                 "",
             ),
-            ("8", "Enforce Permits", "enforce_permits", ""),
+            ("8", "Remove Dangerous Roles", "enforce_permits", ""),
             ("9", "Ban Appeal Message", "ban_appeal_message", ""),
             ("10", "Sticky Roles", "sticky_roles", ""),
             ("11", "Never Sticky Roles", "never_sticky_roles", "raw"),
@@ -4931,8 +4931,8 @@ fn giveaways(out: &mut Vec<Def>) {
         ("reply.giveaway.time", "end time moved", &["id", "ends"], "Giveaway `#{id}` now ends {ends}."),
         ("reply.giveaway.off", "giveaways are off", &[], "Giveaways are off on this server."),
         ("reply.giveaway.gone", "giveaway does not exist", &[], "This giveaway does not exist any more."),
-        ("reply.giveaway.plan_next", "no round running", &["ends"], "No round of this giveaway runs now. The next one starts {ends}."),
-        ("reply.giveaway.plan_over", "series ended", &[], "This giveaway series has ended."),
+        ("reply.giveaway.plan_next", "none running now", &["ends"], "No giveaway of this plan runs now. The next one starts {ends}."),
+        ("reply.giveaway.plan_over", "plan ended", &[], "This planned giveaway has ended. No new one starts."),
         ("reply.giveaway.confirm", "confirm question", &["action", "id", "prize"], "{action} giveaway `#{id}` (**{prize}**)? Press Yes to go on."),
         ("reply.giveaway.stale", "question out of date", &[], "This question is out of date: the giveaway changed since. Run the command again."),
         ("reply.giveaway.paused", "paused during an attack", &["id"], "Giveaway `#{id}` is paused while the server is under attack. End it when the attack is over."),
@@ -6666,7 +6666,7 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
         "Settings commands",
         &[
             "config",
-            "statics",
+            "keyroles",
             "heat",
             "hfilters",
             "antinuke",
@@ -6741,12 +6741,12 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
             "ticketsetup",
             "category",
             "pingrole",
-            "logging",
+            "ticketlog",
             "loggingplus",
             "commandonly",
             "anonymous",
-            "greetingmessage",
-            "closingmessage",
+            "ticketgreeting",
+            "ticketclosing",
             "toggle",
             "viewconfig",
         ],
@@ -8098,7 +8098,7 @@ pub fn fits(key: &str, msg: &Value, brim_rows: usize) -> Vec<String> {
                 .is_some_and(|b| b.iter().all(link))
     };
     if !rows.iter().all(only_links) {
-        why.push("here your own buttons must be link buttons: menus and ready-made buttons work only on a message the Message Builder posts".into());
+        why.push("here your own buttons must be link buttons: menus and ready-made buttons work only on a message Brim posts from Custom messages".into());
     }
     let text = msg["content"]
         .as_str()

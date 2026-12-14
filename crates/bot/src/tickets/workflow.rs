@@ -523,7 +523,7 @@ mod tests {
         );
         let ch = Id::new(t.base * 10 + 9);
         assert!(
-            set_kind(&t.app, gid, ch, other, "Report", false)
+            set_kind(&t.app, gid, ch, other, "Report a member", false)
                 .await
                 .unwrap()
                 .is_err(),
@@ -536,27 +536,27 @@ mod tests {
                 .is_err(),
             "unknown type"
         );
-        assert!(set_kind(&t.app, gid, ch, member, "Report", false)
+        assert!(set_kind(&t.app, gid, ch, member, "Report a member", false)
             .await
             .unwrap()
             .is_ok());
         assert!(
-            set_kind(&t.app, gid, ch, member, "Appeal", false)
+            set_kind(&t.app, gid, ch, member, "Ban appeal", false)
                 .await
                 .unwrap()
                 .is_err(),
             "the member picks once"
         );
-        assert!(set_kind(&t.app, gid, ch, mod_, "Appeal", true)
+        assert!(set_kind(&t.app, gid, ch, mod_, "Ban appeal", true)
             .await
             .unwrap()
             .is_ok());
         assert_eq!(
             kind_of(&t.app, gid, ch).await.unwrap().as_deref(),
-            Some("Appeal")
+            Some("Ban appeal")
         );
         assert_eq!(
-            t.count("SELECT count(*) FROM ticket_events WHERE guild_id = $1 AND action = 'type' AND details = '{\"from\": \"Report\", \"to\": \"Appeal\"}'").await,
+            t.count("SELECT count(*) FROM ticket_events WHERE guild_id = $1 AND action = 'type' AND details = '{\"from\": \"Report a member\", \"to\": \"Ban appeal\"}'").await,
             1
         );
     }

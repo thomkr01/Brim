@@ -270,8 +270,8 @@ fn words(r: &Value) -> (String, String, String) {
                 .collect();
             (
                 format!("{detail}\n{}", m.join("\n")),
-                "Use the recommended security setup".into(),
-                "Brim uses the recommended security setup now.".into(),
+                "Use the Setup wizard values".into(),
+                "Brim uses the Setup wizard values now.".into(),
             )
         }
         ("verification_level", _) => w(

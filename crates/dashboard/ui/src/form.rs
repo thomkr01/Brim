@@ -168,8 +168,13 @@ pub(crate) fn opt_label(v: &str) -> String {
         "Button" => "Instant Access".into(),
         "Captcha" => "Brim Captcha (Channel)".into(),
         "SimpleCaptcha" => "Simple Captcha (Channel)".into(),
-        "JoinKick" => "New Joins: Kick".into(),
-        "JoinBan" => "New Joins: Ban".into(),
+        // One list of lock names: the Lockdown page, Join Raid, the Discord rules and the bot's logs.
+        "Server" => "Server channels".into(),
+        "Blind" => "Hidden server channels".into(),
+        "Role" => "Server roles".into(),
+        "All" => "Everything".into(),
+        "JoinKick" => "Kick new members".into(),
+        "JoinBan" => "Ban new members".into(),
         _ => v.chars().next().map_or(String::new(), |c| {
             c.to_uppercase().chain(v.chars().skip(1)).collect()
         }),

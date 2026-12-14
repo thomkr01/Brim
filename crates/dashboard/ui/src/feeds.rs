@@ -429,7 +429,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
                 .as_array()
                 .and_then(|l| l.iter().find(|r| r["key"] == key).cloned())
             else {
-                return msg.err("This feed's entry was not found on the Bot messages page.");
+                return msg.err("This feed's entry was not found on the Default messages page.");
             };
             let vars: Vec<(String, String, String)> = row["vars"]
                 .as_array()
@@ -749,7 +749,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
                     </select>
                     <Tip text="Each event has its own message. Save or cancel your changes before you pick another event." icon="info" /></div>
             } })}
-            <p class="muted small">"Only this feed sends this version. The entry on the Bot messages page is the version for every other feed of this kind. Edits apply to posts sent after the save."</p>
+            <p class="muted small">"Only this feed sends this version. The entry on the Default messages page is the version for every other feed of this kind. Edits apply to posts sent after the save."</p>
             {move || gone().then(|| view! { <p class="err">"{feed_link} is missing: keep {feed_link} in the message text or the first embed, or this cannot be saved."</p> })}
             {crate::embeds::split(ed.edit, message_tab, preview_tab)}
             {pop_view}

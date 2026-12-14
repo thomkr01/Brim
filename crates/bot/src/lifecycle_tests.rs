@@ -1457,7 +1457,7 @@ async fn a_proof_that_cannot_be_kept_is_told() {
     };
     let done = ban(0, 7361).await.unwrap();
     assert!(
-        done.text.contains("No Mod Logs channel is set"),
+        done.text.contains("No Mod logs channel is set"),
         "{}",
         done.text
     );

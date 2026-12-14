@@ -1116,7 +1116,7 @@ fs.mkdirSync(out, { recursive: true });
   // Voice: the page opens from the sidebar, a create channel row is added and removed, and the
   // wizard has its question.
   await page.goto(`${base}/#/${gid}/voice`);
-  await page.waitForSelector('text=Use temporary voice channels', { timeout: 8000 }).catch(() => failed.push('voice: no page'));
+  await page.waitForSelector('text=Use Temporary channels', { timeout: 8000 }).catch(() => failed.push('voice: no page'));
   await page.locator('button.add:has-text("Create a voice channel")').click({ timeout: 5000 }).catch(() => failed.push('voice: no Create a voice channel button'));
   if ((await page.locator('input[aria-label="member limit"]').count()) < 1) failed.push('voice: the new create channel row is not shown');
   await page.screenshot({ path: `${out}/voice_page.png` });

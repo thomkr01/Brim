@@ -253,7 +253,7 @@ pub fn weaker(section: &str, l: Level) -> Option<Level> {
     (l < bar).then_some(bar)
 }
 
-/// Moderator stats show what colleagues did: owners, and roles an owner gave View Mod Stats (owner decision 2026-11-11).
+/// Moderator stats show what colleagues did: owners, and roles an owner gave View Staff Activity (owner decision 2026-11-11).
 pub fn mod_stats(l: Level, perms: &[String]) -> bool {
     l == Level::Owner || (l > Level::None && perms.iter().any(|p| p == "mod_stats"))
 }

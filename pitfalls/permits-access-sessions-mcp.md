@@ -32,7 +32,7 @@ Each MCP refresh gave a new 30-day refresh token, so a stolen one could be renew
 **One dashboard 2FA step-up unlocked the 2FA-gated actions in every server.**
 `dash_session.step_up_until` had no server, so `require(.., true)` and the bot's `fresh_2fa` (whitelist save, adding a Trusted Admin, main roles, backup clear, delete and load) took a step-up done anywhere. *Avoid:* the step-up stores its server (`step_up_guild`, migration 4012). The prompt sends the server of the page it opened on. `Sess::stepped_up_for(guild)` and `fresh_2fa(app, user, gid)` accept it there only. `/api/me` returns `step_up_guild` for pages that check first (`stepped_up_here`). Account pages (profile, update, MCP tokens, Raider List review) keep `stepped_up`. An MCP confirm's code counts for the change's server. Test fixtures that set `step_up_until` also set `step_up_guild`.
 
-**A Trusted Admin could hand a permit role with the anti-nuke or quarantine whitelist (or View Mod Stats) to an alt in Discord.**
+**A Trusted Admin could hand a permit role with the anti-nuke or quarantine whitelist (or View Staff Activity) to an alt in Discord.**
 In a server whose permits are not listed by member, `guard_permit_roles` let every immune actor through, while the dashboard's `keep_exemptions` kept those permits Owner/EO only. *Avoid:* the bot twin asks the actor's level. Owner and Extra Owner pass. A Trusted Admin's grant of such a role (`owner_only_roles`) is taken back and logged, nobody punished. This includes roles with dangerous permissions, which `guard_perms` spares for a Trusted Admin. A bot path is never weaker than its dashboard twin.
 
 **A Trusted Admin could give the quarantine role itself dangerous permissions or a channel override.**

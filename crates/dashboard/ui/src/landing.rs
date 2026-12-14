@@ -36,16 +36,16 @@ use Item::{B, C, D, E, K, L, M, P, T};
 type Scene = (&'static str, &'static str, &'static [Item]);
 /// Feature sections: title and clickable lines; each line shows its own scene of overlapping windows.
 const SECTIONS: [(&str, &[Scene]); 9] = [
-    ("Setup Wizard.", &[
-        ("Answer a few questions", "stk", &[P("Logging channel", &["?Where do you want Brim to log its actions?", "Logs channel|#brim-logs ▾", ">Next step"]), P("Moderation logs channel", &["?Where do you want Brim to log moderation actions made by your staff members?", "Modlogs channel|#mod-logs ▾", ">Next step"]), P("Main roles", &["?What is the role your members need to access the server, something like @Member or @Verified? Select it.", "Main roles|@Member", ">Next step"])]),
-        ("Switch on the protection you want", "stk", &[P("Automod status", &["?Do you want Brim to monitor messages?", "Enable Automod", "Moderate invite links posted", "Filter out NSFW links", ">Next step"]), P("Antinuke status", &["?Do you want Brim to monitor moderation actions made by your staff members?", "Enable Antinuke"]), P("Quarantine", &["?Do you want the quarantine system that keeps your server safe from being destroyed?", "Use the auto quarantine module", "Guard the server's vanity url", "Quarantine role|@Quarantine"])]),
+    ("Setup wizard.", &[
+        ("Answer a few questions", "stk", &[P("Logging channel", &["?Where do you want Brim to log its actions?", "Brim logs channel|#brim-logs ▾", ">Next step"]), P("Moderation logs channel", &["?Where do you want Brim to log moderation actions made by your staff members?", "Mod logs channel|#mod-logs ▾", ">Next step"]), P("Main roles", &["?What is the role your members need to access the server, something like @Member or @Verified? Select it.", "Main roles|@Member", ">Next step"])]),
+        ("Switch on the protection you want", "stk", &[P("Automod status", &["?Do you want Brim to monitor messages?", "Use Auto Mod", "Moderate invite links posted", "Filter out NSFW links", ">Next step"]), P("Antinuke status", &["?Do you want Brim to monitor moderation actions made by your staff members?", "Enable Antinuke"]), P("Quarantine", &["?Do you want the quarantine system that keeps your server safe from being destroyed?", "Use auto quarantine", "Guard the server's vanity url", "Quarantine role|@Quarantine"])]),
         ("Set up verification in one step", "basec", &[P("Verification status", &["?Do you want to filter in only genuine members? Use the verification and fend off bots!", "Enable Verification", "Verification mode|Captcha ▾", ">Next step"]), E("verify_panel"), P("Join Gate status", &["Enable Join Gate"])])]),
     ("Verification.", &[
         ("Members solve a captcha before they talk", "base", &[T("Join log", &[("Mika joined", "new"), ("Mika solved the captcha", "verified"), ("bot-4821 failed the captcha", "kicked")]), E("verify_captcha"), C("Captcha")]),
         ("Make the panel your own", "builder", &[B]),
         ("Set up in the dashboard", "dash", &[D("Server Joins", "Verification", "General Settings", &[
             ("General", &[
-                r#"{"path":"verification.enabled","kind":"bool","title":"Use the verification module","tip":"Off: new members get full access without a check."}"#,
+                r#"{"path":"verification.enabled","kind":"bool","title":"Use Verification","tip":"Off: new members get full access without a check."}"#,
                 r#"{"path":"verification.target","kind":"choice","title":"Verification targets","options":["Everyone","SuspiciousOnly"],"default":"Everyone"}"#,
                 r#"{"path":"verification.on_fail","kind":"choice","title":"Fail action","options":["Nothing","Kick","Ban","Quarantine"],"default":"Kick","tip":"Kick, Ban and Quarantine run when the verification duration ends after the join."}"#,
                 r#"{"path":"verification.mode","kind":"choice","title":"Verification mode","options":["Captcha","Web","Dm","SimpleCaptcha","Button"],"default":"Captcha"}"#,

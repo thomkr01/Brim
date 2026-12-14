@@ -277,14 +277,14 @@ pub(crate) fn rows(config: &Value, kept: &[(String, String)]) -> Vec<Value> {
         let mut row = json!(Check {
             id: "security_profile".into(),
             severity: Severity::Warn,
-            title: "Security setup differs from the recommended one",
+            title: "Security setup differs from the Setup wizard",
             detail: format!(
-                "{} from the recommended setup. Brim changes only {}; everything else stays as you set it. The wizard shows the same values.",
+                "{} from the Setup wizard values. Brim changes only {}; everything else stays as you set it.",
                 if list.len() == 1 { "1 setting differs".to_string() } else { format!("{} settings differ", list.len()) },
                 if list.len() == 1 { "this one" } else { "these" },
             ),
             fix: Some(Fix {
-                label: "Use the recommended setup",
+                label: "Use Setup wizard values",
                 role_id: None,
                 channel_id: None,
                 setting: Some(FIX),
@@ -332,7 +332,7 @@ pub(crate) fn apply(
     for s in &sections {
         if level < crate::access::write_bar(s).0 {
             return Err(ApiError::Forbidden(
-                "only the owner or an Extra Owner can use the recommended setup",
+                "only the owner or an Extra Owner can use the Setup wizard values",
             ));
         }
     }

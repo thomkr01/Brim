@@ -579,10 +579,7 @@ fn ticket_alias(w: &str) -> Option<&'static str> {
         "viewsnippets" | "snippetlist" | "vs" => "viewsnippet",
         "tnote" => "ticketnote",
         "mentionrole" => "pingrole",
-        "logs" => "logging",
         "commandrequired" => "commandonly",
-        "welcomemessage" | "greetmessage" => "greetingmessage",
-        "goodbyemessage" | "closemessage" => "closingmessage",
         "advancedlogging" | "advancedlogs" => "loggingplus",
         _ => return None,
     })

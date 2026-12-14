@@ -129,7 +129,7 @@ async function matrix(browser) {
     ['POST', `${g}/cases/999999/proofs`, () => ({ text: 'e2e matrix' }), 'viewer', false, ['cases']],
     ['POST', `${g}/cases/999999/proofs/1/delete`, () => ({}), 'viewer', false, ['cases']],
     ['POST', `${g}/cases/999999/delete`, () => ({}), 'admin', true],
-    // Mod stats: owners only here, since no fixture user holds View Mod Stats (trusted admins are refused)
+    // Mod stats: owners only here, since no fixture user holds View Staff Activity (trusted admins are refused)
     ['GET', `${g}/mod_stats?days=30`, () => undefined, 'owner', false],
     ['GET', `${g}/mod_stats/42`, () => undefined, 'owner', false],
     // Statistics: every staff member reads, Trusted Admins and above change the graph cards

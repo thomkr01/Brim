@@ -227,7 +227,7 @@ pub const CATALOG: &[PermSection] = &[
             flag(
                 "all",
                 "Full Immunity",
-                "Entirely immune, can't change settings, total whitelist",
+                "Entirely immune, can't change settings",
             ),
             flag(
                 "automod",
@@ -258,7 +258,7 @@ pub const CATALOG: &[PermSection] = &[
             perm("cases", "Manage Cases", "View and edit cases"),
             perm(
                 "mod_stats",
-                "View Mod Stats",
+                "View Staff Activity",
                 "See how many actions each staff member took. Only owners can change who has this",
             ),
             perm(
@@ -342,12 +342,12 @@ pub const CATALOG: &[PermSection] = &[
             ),
             perm(
                 "lock_staff_roles",
-                "Lock Staff Roles",
+                "Lock Server Roles",
                 "Lock/Unlock all dangerous roles",
             ),
             perm(
                 "lock_joins",
-                "Lock Server Joins",
+                "Lock New Members",
                 "Kick/Ban new members joining",
             ),
             perm(
@@ -359,45 +359,45 @@ pub const CATALOG: &[PermSection] = &[
     },
     PermSection {
         id: "whitelist",
-        title: "Whitelist",
+        title: "Action Immunity",
         items: &[
             flag(
                 "wl_kick_ban",
-                "Kick/Ban Whitelist",
+                "Kick/Ban Immunity",
                 "Anyone with this can kick and ban without limitations",
             ),
             flag(
                 "wl_channel_create",
-                "Channel Creations Whitelist",
+                "Channel Creations Immunity",
                 "Anyone with this can create channels without limitations",
             ),
             flag(
                 "wl_channel_delete",
-                "Channel Deletions Whitelist",
+                "Channel Deletions Immunity",
                 "Anyone with this can delete channels without limitations",
             ),
             flag(
                 "wl_role_create",
-                "Role Creations Whitelist",
+                "Role Creations Immunity",
                 "Anyone with this can create roles without limitations",
             ),
             flag(
                 "wl_role_delete",
-                "Role Deletions Whitelist",
+                "Role Deletions Immunity",
                 "Anyone with this can delete roles without limitations",
             ),
             flag(
                 "wl_webhook_create",
-                "Webhook Creations Whitelist",
+                "Webhook Creations Immunity",
                 "Anyone with this can create webhooks without limitations",
             ),
             flag(
                 "quarantine",
-                "Hold Whitelist",
+                "Hold Immunity",
                 "Never quarantined by the quarantine hold",
             ),
-            flag("words", "Profanity Whitelist", "Bypass the words blacklist"),
-            flag("links", "Link Whitelist", "Bypass the links blacklist"),
+            flag("words", "Profanity Immunity", "Bypass the words blacklist"),
+            flag("links", "Link Immunity", "Bypass the links blacklist"),
         ],
     },
 ];

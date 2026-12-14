@@ -965,7 +965,7 @@ async fn restore_in(
                 Err(e) => {
                     tracing::warn!(
                         ?e,
-                        "restore: reading Message Builder webhooks failed, no webhook deleted"
+                        "restore: reading Custom messages webhooks failed, no webhook deleted"
                     );
                     false
                 }

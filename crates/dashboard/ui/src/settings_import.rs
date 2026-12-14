@@ -121,7 +121,7 @@ pub fn ImportPanel(
             messages.set(if has { msgs } else { Value::Null });
             if has {
                 names.push("messages".into());
-                m.push(("messages".into(), "Saved messages".into()));
+                m.push(("messages".into(), "Custom messages".into()));
             }
             chosen.set(names);
             mods.set(m);
@@ -156,7 +156,7 @@ pub fn ImportPanel(
             let fixed = v["fixed"].as_array().map_or(0, Vec::len);
             let mut text = if cleared.is_empty() { "Imported!".to_string() } else { format!("Imported! Set these again, they had no value of yours to keep: {cleared}") };
             if let Some(n) = v["messages"]["new"].as_u64().filter(|n| *n > 0) {
-                text.push_str(&format!(" {n} saved messages added."));
+                text.push_str(&format!(" {n} custom messages added."));
             }
             if fixed > 0 {
                 text.push_str(&format!(" {fixed} values were not allowed and are set to their default."));
@@ -173,10 +173,10 @@ pub fn ImportPanel(
             <input type="file" accept=".json,application/json" hidden=true node_ref=picker on:change=read />
         </div>
         {only.get_value().is_none().then(|| view! {
-            <div class="row tog"><label>"Export saved messages too"</label>
-                <input type="checkbox" class="sw" aria-label="Export saved messages too" prop:checked=move || with_messages.get() on:change=move |e| with_messages.set(event_target_checked(&e)) /></div>
+            <div class="row tog"><label>"Export custom messages too"</label>
+                <input type="checkbox" class="sw" aria-label="Export custom messages too" prop:checked=move || with_messages.get() on:change=move |e| with_messages.set(event_target_checked(&e)) /></div>
         })}
-        <p class="muted">{if only.get_value().is_none() { "A file holds the settings of every module, and saved messages when the switch is on. It leaves out buttons and menus, message rules, forms, panels, giveaway templates, feeds and reaction roles. An import keeps this server's own channels, roles and people." } else { "A file holds this page's settings only. An import keeps this server's own channels, roles and people." }}</p>
+        <p class="muted">{if only.get_value().is_none() { "A file holds the settings of every module, and custom messages when the switch is on. It leaves out buttons and menus, message rules, forms, panels, giveaway templates, feeds and reaction roles. An import keeps this server's own channels, roles and people." } else { "A file holds this page's settings only. An import keeps this server's own channels, roles and people." }}</p>
         <Fade when=Signal::derive(move || preview.get().is_some())>{move || shown.get().map(|p| {
             let changes = p["diff"].as_array().cloned().unwrap_or_default();
             let cleared = csv(&p["cleared"]);
@@ -200,8 +200,8 @@ pub fn ImportPanel(
                 <b>"Import settings"</b>
                 {list}
                 {if none_chosen { view! { <p class="muted">"Nothing is chosen."</p> }.into_any() } else if empty { view! { <p class="muted">"This file changes nothing on this server."</p> }.into_any() } else { view! { <p>{if changes.len() == 1 { "1 change:".to_string() } else { format!("{} changes:", changes.len()) }}</p><pre>{lines}</pre> }.into_any() }}
-                {(new_msgs > 0 || same_msgs > 0 || !skipped.is_empty()).then(|| view! { <p>{format!("Saved messages: {new_msgs} to add, {same_msgs} already here.")}</p> })}
-                {(!skipped.is_empty()).then(|| view! { <p class="info">{format!("These saved messages are left out: {skipped}")}</p> })}
+                {(new_msgs > 0 || same_msgs > 0 || !skipped.is_empty()).then(|| view! { <p>{format!("Custom messages: {new_msgs} to add, {same_msgs} already here.")}</p> })}
+                {(!skipped.is_empty()).then(|| view! { <p class="info">{format!("These custom messages are left out: {skipped}")}</p> })}
                 {(!fixed.is_empty()).then(|| view! { <p class="info">"These values are not allowed, so they are set to their default:"</p>{fixed.into_iter().map(|l| view! { <p class="wrapline">{l}</p> }).collect_view()} })}
                 {(!cleared.is_empty()).then(|| view! { <p class="info">{format!("Ids from the other server are cleared where this server has no value to keep; set these after the import: {cleared}")}</p> })}
                 <div class="row"><button class="ghost" on:click=move |_| abort()>"Cancel"</button><button disabled=move || empty || wait.get() on:click=apply>"Import"</button></div>

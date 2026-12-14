@@ -32,27 +32,27 @@ use crate::{
 const TYPES: [(&str, &str, &str); 5] = [
     (
         "spam",
-        "Spam Whitelist",
+        "Spam allow list",
         "Spam messages anywhere except for mention spam.",
     ),
     (
         "ping",
-        "Ping Whitelist",
+        "Mentions allow list",
         "Spam mention members and roles anywhere.",
     ),
     (
         "ads",
-        "Advertising Whitelist",
+        "Invite Links allow list",
         "Post invites to other Discord servers.",
     ),
     (
         "quarantine",
-        "Quarantine Whitelist",
+        "Quarantine allow list",
         "Edit roles of other quarantined members.",
     ),
     (
         "everyone",
-        "@everyone Ping Whitelist",
+        "@everyone allow list",
         "Mention @everyone or spam mention it.",
     ),
 ];

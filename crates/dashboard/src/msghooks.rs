@@ -350,7 +350,7 @@ pub(crate) async fn overview_check(
         out.push(Check {
             id: format!("message_webhook_gone_{id}"),
             severity: Severity::Warn,
-            title: "Message Builder webhook deleted",
+            title: "Custom message webhook deleted",
             detail,
             fix: None,
             steps: steps("message_webhook_gone"),

@@ -306,14 +306,14 @@ fn chain_ok(steps: &Value) -> Result<(), String> {
         }
         if answer.is_some() && from.is_some() {
             return Err(format!(
-                "step {n}: an answer is typed or taken from a saved message, not both"
+                "step {n}: an answer is typed or taken from a custom message, not both"
             ));
         }
         if let Some(a) = answer {
             answer_ok(a).map_err(|e| format!("step {n}: the answer: {e}"))?;
         }
         if from.is_some_and(|f| f.as_i64().is_none_or(|f| f < 1)) {
-            return Err(format!("step {n}: answer_from must be a saved message id"));
+            return Err(format!("step {n}: answer_from must be a custom message id"));
         }
     }
     Ok(())
@@ -442,7 +442,7 @@ fn components_ok(m: &Value) -> Result<(), String> {
                 }
                 if answer.is_some() && from.is_some() {
                     return Err(format!(
-                        "button row {n}: an answer is typed or taken from a saved message, not both"
+                        "button row {n}: an answer is typed or taken from a custom message, not both"
                     ));
                 }
                 if let Some(a) = answer {
@@ -450,7 +450,7 @@ fn components_ok(m: &Value) -> Result<(), String> {
                 }
                 if from.is_some_and(|f| f.as_i64().is_none_or(|f| f < 1)) {
                     return Err(format!(
-                        "button row {n}: answer_from must be a saved message id"
+                        "button row {n}: answer_from must be a custom message id"
                     ));
                 }
             } else if o.contains_key("answer") || o.contains_key("answer_from") {
@@ -519,7 +519,7 @@ pub(crate) fn limits(m: &Value) -> Result<(), String> {
         .keys()
         .find(|k| !["content", "embeds", "components"].contains(&k.as_str()))
     {
-        return Err(format!("{k} is not allowed in a saved message"));
+        return Err(format!("{k} is not allowed in a custom message"));
     }
     if let Some(at) = control_char(m, "") {
         return Err(format!(
@@ -808,7 +808,7 @@ async fn new_channel(
         &st,
         &s,
         guild,
-        format!("made the channel <#{id}> from the Message Builder"),
+        format!("made the channel <#{id}> from Custom messages"),
     )
     .await?;
     Ok(Json(json!({"id": id})))

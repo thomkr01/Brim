@@ -852,7 +852,7 @@ fn gone_text(action: &str) -> Option<&'static str> {
     match action.split_once(':')?.0 {
         "form" => Some("This form does not exist."),
         "giveaway" => Some("This giveaway is not running or does not exist."),
-        "giveaway_plan" => Some("This repeating giveaway does not exist."),
+        "giveaway_plan" => Some("This planned giveaway does not exist."),
         _ => None,
     }
 }
@@ -1018,7 +1018,7 @@ fn shown_answer(c: &Value, r: usize, b: usize) -> Option<Value> {
         if b["answer_copy"].is_object() {
             return Some(json!({"content": b["answer_copy"]["content"], "embeds": b["answer_copy"]["embeds"]}));
         }
-        return Some(json!({"content": "The answer is a copy of a saved message, taken when you save this message."}));
+        return Some(json!({"content": "The answer is a copy of a custom message, taken when you save this message."}));
     }
     Some(b["answer"].clone())
 }
@@ -1258,7 +1258,7 @@ fn pop_body(
                     "chain" => "A click runs the steps in order and gives one private reply with what each step said. It stops at a step that is refused, and says why. A step that fails for a reason that passes by itself is tried again, up to 3 times. A form, a ticket and the rules button open a pop-up or answer on their own, so they are not steps. It does not work in a DM copy.",
                     a if a.starts_with("info:") => "A click shows this info to the member who pressed, in a reply only they can see. It shows only that member's own data. You set which kinds are on, and the period, under Advanced on the Bot settings page. It does not work in a DM copy.",
                     a if a.starts_with("form:") => "A click opens the form, with the same checks as the form's own panel. It does not work in a DM copy.",
-                    a if a.starts_with("giveaway_plan:") => "A click enters the round of this repeating giveaway that runs now, with the same entry rules. With no round running, the member is told when the next one starts. It does not work in a DM copy.",
+                    a if a.starts_with("giveaway_plan:") => "A click enters the giveaway of this plan that runs now, with the same entry rules. When none runs, the member is told when the next one starts. It does not work in a DM copy.",
                     a if a.starts_with("giveaway:") => "A click enters this giveaway, with the same entry rules, also from another channel. It does not work in a DM copy.",
                     _ => "A click opens a ticket of this type, with the same checks as the ticket panel. It does not work in a DM copy.",
                 }}</p>
@@ -1319,12 +1319,12 @@ fn pop_body(
                 <div class="row"><label>"Take it from"</label><select aria-label="where the answer comes from" on:change=move |e| source(event_target_value(&e))>
                     <option value="" prop:selected=move || from().is_none()>"Typed here"</option>
                     {move || { let now = from().map(|f| f.to_string()); let mut list = parts.saved.get();
-                        if let Some(n) = now.as_ref().filter(|n| !list.iter().any(|(k, _)| k == *n)) { list.push((n.clone(), "The saved message (not found)".into())) }
+                        if let Some(n) = now.as_ref().filter(|n| !list.iter().any(|(k, _)| k == *n)) { list.push((n.clone(), "The custom message (not found)".into())) }
                         list.into_iter().map(|(k, n)| { let sel = now.as_ref() == Some(&k); view! { <option value=k selected=sel>{format!("A copy of {n}")}</option> } }).collect_view() }}
                 </select></div>
                 <Show when=move || from().is_none() fallback=move || view! { <p class="muted small">{move || match cur.with(|c| c.pointer(&at("answer_copy/at")).and_then(Value::as_i64)) {
-                    Some(t) => format!("Taken from that saved message on {}. Save this message again to take its new text.", crate::discord::time(t, "D")),
-                    None => "Brim takes the text and embeds of that saved message when you save this message. Later changes to it count only after you save this message again.".to_string(),
+                    Some(t) => format!("Taken from that custom message on {}. Save this message again to take its new text.", crate::discord::time(t, "D")),
+                    None => "Brim takes the text and embeds of that custom message when you save this message. Later changes to it count only after you save this message again.".to_string(),
                 }}</p> }>
                     <div class="tools">{crate::msgparts::tool_buttons(parts)}</div>
                     <div class="live ansbox md" on:keydown=on_key><Ed cur ptr=at("answer/content") ph="Answer" max=2000 multi=true md=true answer=true /></div>
@@ -2110,7 +2110,7 @@ pub fn Embeds(
         for (k, kind, label) in [
             ("forms", "form", "Open a form"),
             ("giveaways", "giveaway", "Enter a giveaway"),
-            ("plans", "giveaway_plan", "Enter a repeating giveaway"),
+            ("plans", "giveaway_plan", "Enter a planned giveaway"),
         ] {
             list.extend(
                 names(k)
@@ -2360,7 +2360,7 @@ pub fn Embeds(
                 {uses("scheduled").then(|| view! { <Tip text="Scheduled: a schedule on the Automation tab posts it." icon="clock" /> })}
                 {uses("answers").then(|| view! { <Tip text="Answers members: a trigger on the Automation tab answers members with it." icon="message" /> })}
                 {uses("dms").then(|| view! { <Tip text="Sends DMs: a trigger answers members with it by DM." icon="mail" /> })}
-                {uses("sticky").then(|| view! { <Tip text="Sticky: it stays the last message in a channel. The Automation tab shows where." icon="pin" /> })}
+                {uses("sticky").then(|| view! { <Tip text="Sticky message: it stays the last message in a channel. The Automation tab shows where." icon="pin" /> })}
                 {uses("issue").then(|| view! { <span class="dot need" aria-hidden="true"></span><Tip text="Needs a look: a schedule, trigger or sticky has a problem. Open Automation to see it." icon="warning" /> })}
                 {missing.map(|w| view! { <span class="chip need">"Not ready"</span><Tip text=w icon="warning" /> })}
             </span>

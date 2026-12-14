@@ -1,4 +1,4 @@
-//! The server's start page (`#/<server>`): Setup Wizard and Overview as the two main cards, then the task
+//! The server's start page (`#/<server>`): Setup wizard and Overview as the two main cards, then the task
 //! cards with one button each (review), all in the shared cards grid (universal layout step 6).
 use crate::{common::*, modules::blurb, pages::Ring};
 use leptos::{prelude::*, task::spawn_local};
@@ -7,7 +7,7 @@ use serde_json::Value;
 /// (page, card title, button) for the task cards; a card is hidden when the viewer has no access to its page.
 const CARDS: &[(&str, &str, &str)] = &[
     ("cases", "Cases", "View cases"),
-    ("embeds", "Message Builder", "Build a message"),
+    ("embeds", "Custom messages", "Build a message"),
     ("backups", "Backups", "Open backups"),
     ("report_list", "Reports", "Open reports"),
     ("permits", "Permits", "Open permits"),
@@ -75,10 +75,10 @@ pub fn Home(guild: String) -> impl IntoView {
     let (g1, g2) = (guild.clone(), guild.clone());
     let wizard = view! {
         <div class="card">
-            <h2>"Setup Wizard"</h2>
+            <h2>"Setup wizard"</h2>
             <p class="muted">"Roles, log channels and the main protections, set up step by step."</p>
             {move || (score.get().is_some_and(|v| v["setup_done"] == false)).then(|| view! { <p class="chip orange">"Not finished yet"</p> })}
-            <a class="btn" href=format!("#/{g1}/wizard")>"Open the wizard"</a>
+            <a class="btn" href=format!("#/{g1}/wizard")>"Open Setup wizard"</a>
         </div>
     }.into_any();
     let overview = view! {
