@@ -2876,6 +2876,48 @@ pub(crate) mod g3_handler_tests {
     use serde_json::json;
     use std::time::Instant;
 
+    /// Tests run as threads of one process, and the server id is `base` plus the process id, so two
+    /// tests with the same `base` share one server: a test that cleans up its rows deletes the
+    /// other test's rows in the middle of its run. Each call needs a base of its own.
+    #[test]
+    fn every_test_server_has_its_own_base() {
+        fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    files(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut all = Vec::new();
+        files(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut all,
+        );
+        let needle = ["setup", "(9_"].concat();
+        let mut seen = std::collections::HashMap::<String, String>::new();
+        let mut twice = Vec::new();
+        for f in all {
+            let text = std::fs::read_to_string(&f).unwrap();
+            for part in text.split(needle.as_str()).skip(1) {
+                let base = part.split(')').next().unwrap_or("").to_string();
+                if !base.chars().all(|c| c.is_ascii_digit() || c == '_') {
+                    continue;
+                }
+                let here = f.display().to_string();
+                if let Some(first) = seen.insert(base.clone(), here.clone()) {
+                    twice.push(format!("9_{base} in {first} and {here}"));
+                }
+            }
+        }
+        assert!(
+            twice.is_empty(),
+            "the same test server base is used twice: {twice:?}"
+        );
+    }
+
     pub(crate) async fn setup(base: i64) -> Option<(AppState, Sess, i64)> {
         let url = brim_core::db::test_url().ok()?;
         let db = brim_core::db::connect(&url).await.unwrap();

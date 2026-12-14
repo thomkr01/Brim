@@ -1166,7 +1166,7 @@ mod tests {
     /// Limits and the broken-feed warning, on a real database.
     #[tokio::test]
     async fn limits_and_broken_feeds() {
-        let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_495_000_000).await else {
+        let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_495_100_000).await else {
             return;
         };
         let add = |ch: i64, state: &'static str| {

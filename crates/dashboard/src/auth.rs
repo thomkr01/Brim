@@ -1162,7 +1162,7 @@ mod tests {
     /// The hourly prune deletes expired and idle logins and keeps a live one.
     #[tokio::test]
     async fn ended_logins_are_pruned() {
-        let Some((st, _, _)) = crate::api::g3_handler_tests::setup(9_497_000_000).await else {
+        let Some((st, _, _)) = crate::api::g3_handler_tests::setup(9_497_100_000).await else {
             return;
         };
         let user = 9_498_000_000 + std::process::id() as i64;
@@ -1335,7 +1335,7 @@ mod tests {
     /// dashboard restart keeps them (security review 2026-11-22).
     #[tokio::test]
     async fn totp_locks_after_five_misses_and_refuses_replay() {
-        let Some((st, _, _)) = crate::api::g3_handler_tests::setup(9_497_000_000).await else {
+        let Some((st, _, _)) = crate::api::g3_handler_tests::setup(9_497_200_000).await else {
             return;
         };
         let u = 9_498_000_000 + std::process::id() as i64;

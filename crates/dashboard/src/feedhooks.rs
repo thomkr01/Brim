@@ -1660,7 +1660,7 @@ mod tests {
     /// branch is not, a pull request always is, and with the switch off every push is.
     #[tokio::test]
     async fn main_only_drops_pushes_to_other_branches() {
-        let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_497_000_000).await else {
+        let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_497_300_000).await else {
             return;
         };
         let secret = new_secret();
@@ -1727,7 +1727,7 @@ mod tests {
     /// another branch is not, and with the switch off both are.
     #[tokio::test]
     async fn main_only_drops_gitlab_pushes_to_other_branches() {
-        let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_498_000_000).await else {
+        let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_498_100_000).await else {
             return;
         };
         let secret = new_secret();
