@@ -488,6 +488,117 @@ mod tests {
         }
     }
 
+    /// The whole path of an approved delete: the bot owner's approved request runs as the job,
+    /// the file lists every row first, and after the job none of the member's rows is left. What
+    /// they did in their own ticket goes with them, also from the newest ticket, which stays.
+    #[tokio::test]
+    async fn an_approved_delete_leaves_nothing_of_the_member() {
+        let _turn = SWEEP.lock().await;
+        let Some(t) = crate::test_support::T::new(980).await else {
+            return;
+        };
+        let (g, pool) = (t.g(0).get() as i64, &t.app.pool);
+        let (me, other) = (t.base as i64 + 5, t.base as i64 + 6);
+        let run = |sql: &'static str| sqlx::query(sql).bind(g).bind(me).bind(other).execute(pool);
+        for sql in [
+            "INSERT INTO verify_ips (guild_id, ip_hash, user_id) VALUES ($1, '\\x01', $2), ($1, '\\x01', $3)",
+            "INSERT INTO verify_timeouts (guild_id, user_id) VALUES ($1, $2)",
+            "INSERT INTO member_roles (guild_id, user_id, roles, joined_at) VALUES ($1, $2, '{1}', now())",
+            "INSERT INTO automod_strikes (guild_id, user_id, strikes, last_strike_ms, last_cap_duration_ms, cap_end_ms) VALUES ($1, $2, 1, 1, 1, 1)",
+            "INSERT INTO profile_snapshot (guild_id, user_id, username) VALUES ($1, $2, 'me')",
+            // Ticket 1: the other member's, open, claimed by me as staff. Ticket 2: mine, closed, the newest.
+            "INSERT INTO tickets (guild_id, number, user_id, channel_id) VALUES ($1, 1, $3, $1 + 1)",
+            "INSERT INTO tickets (guild_id, number, user_id, channel_id, closed_at) VALUES ($1, 2, $2, $1 + 2, now())",
+            "INSERT INTO ticket_events (guild_id, number, actor_id, action) VALUES ($1, 1, $2, 'claimed'), ($1, 2, $2, 'opened'), ($1, 2, $2, 'closed')",
+        ] {
+            run(sql).await.unwrap();
+        }
+        let file = collect(pool, me).await.unwrap();
+        for key in [
+            "verify_ips.user_id",
+            "verify_timeouts.user_id",
+            "member_roles.user_id",
+            "automod_strikes.user_id",
+            "profile_snapshot.user_id",
+            "tickets.user_id",
+        ] {
+            assert_eq!(
+                file[key].as_array().map(Vec::len),
+                Some(1),
+                "{key} in the file"
+            );
+        }
+        assert_eq!(
+            file["ticket_events.actor_id"].as_array().map(Vec::len),
+            Some(2),
+            "only the events of their own ticket are theirs"
+        );
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO data_requests (user_id, username, kind, status, decided_by, decided_at)
+             VALUES ($1, 'me', 'delete', 'approved', $2, now()) RETURNING id",
+        )
+        .bind(me)
+        .bind(crate::test_support::BOT_OWNER as i64)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let by = crate::test_support::BOT_OWNER.to_string();
+        run_job(&t.app, &json!({"id": id, "by": by})).await.unwrap();
+        let status: String = sqlx::query_scalar("SELECT status FROM data_requests WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(status, "done");
+        assert_eq!(
+            collect(pool, me).await.unwrap(),
+            json!({}),
+            "nothing of them is left"
+        );
+        let staff: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM ticket_events WHERE guild_id = $1 AND actor_id = $2",
+        )
+        .bind(g)
+        .bind(me)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(staff, 1, "their staff action in another ticket stays");
+        let newest: i64 =
+            sqlx::query_scalar("SELECT user_id FROM tickets WHERE guild_id = $1 AND number = 2")
+                .bind(g)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(newest, 0, "the newest ticket stays without them");
+        // The rule also holds for a deletion that runs only the anonymize step (the done-request
+        // sweep, or an older image): the trigger takes the member's events, not staff's.
+        run("INSERT INTO tickets (guild_id, number, user_id, channel_id, closed_at) VALUES ($1, 3, $3, $1 + 3, now())").await.unwrap();
+        run("INSERT INTO ticket_events (guild_id, number, actor_id, action) VALUES ($1, 3, $3, 'opened'), ($1, 3, $2, 'claimed')").await.unwrap();
+        run("UPDATE tickets SET user_id = 0 WHERE guild_id = $1 AND number = 3")
+            .await
+            .unwrap();
+        let left: Vec<i64> = sqlx::query_scalar(
+            "SELECT actor_id FROM ticket_events WHERE guild_id = $1 AND number = 3",
+        )
+        .bind(g)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            left,
+            [me],
+            "the ticket's member's own events go, staff's stay"
+        );
+        for sql in [
+            "DELETE FROM tickets WHERE guild_id = $1",
+            "DELETE FROM verify_ips WHERE guild_id = $1",
+            "DELETE FROM data_requests WHERE user_id = $2",
+        ] {
+            run(sql).await.unwrap();
+        }
+    }
+
     /// A dropped job puts the request back to pending; a done one stays done.
     #[tokio::test]
     async fn gave_up_reopens() {

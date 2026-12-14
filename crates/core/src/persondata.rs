@@ -15,6 +15,9 @@ pub struct Place {
     pub hide: &'static [&'static str],
     /// Extra SQL condition for the delete, e.g. open tickets stay.
     pub keep: Option<&'static str>,
+    /// Extra SQL condition for the count, the file and the delete: which rows of `col` are the
+    /// person's own (a column that also holds staff actions).
+    pub only: Option<&'static str>,
     pub delete: bool,
     pub show: bool,
     /// `col` is a list of user ids (`$1 = ANY(col)`), not one.
@@ -27,6 +30,7 @@ const fn p(table: &'static str, col: &'static str, hide: &'static [&'static str]
         col,
         hide,
         keep: None,
+        only: None,
         delete: true,
         show: true,
         any: false,
@@ -48,6 +52,14 @@ const fn kept(table: &'static str, col: &'static str, hide: &'static [&'static s
         ..p(table, col, hide)
     }
 }
+
+/// A `ticket_events` row of the ticket's own member.
+const OWN_TICKET: &str = "EXISTS (SELECT 1 FROM tickets k WHERE k.guild_id = t.guild_id
+            AND k.number = t.number AND k.user_id = t.actor_id)";
+
+/// An event of a closed ticket: an open ticket keeps its history until it is closed.
+const TICKET_CLOSED: &str = "EXISTS (SELECT 1 FROM tickets k WHERE k.guild_id = t.guild_id
+            AND k.number = t.number AND k.closed_at IS NOT NULL)";
 
 /// The delete condition of `cases`, shared by a request and by [`sweep_kept`].
 const CASE_KEEP: &str = "case_no < (SELECT max(case_no) FROM cases m WHERE m.guild_id = t.guild_id)
@@ -88,6 +100,15 @@ pub const PLACES: &[Place] = &[
         // An open ticket still has its channel; it goes once closed. The newest stays, like cases.
         keep: Some("closed_at IS NOT NULL AND number < (SELECT max(number) FROM tickets m WHERE m.guild_id = t.guild_id)"),
         ..p("tickets", "user_id", &["closed_by", "claimed_by"])
+    },
+    Place {
+        // What they did in their own tickets (opened, closed). A staff member's actions in other
+        // members' tickets are staff actions. A deleted ticket takes its events with it, and the
+        // newest ticket, which stays without the person, loses theirs by trigger
+        // `ticket_forget_person` (migration 4320).
+        only: Some(OWN_TICKET),
+        keep: Some(TICKET_CLOSED),
+        ..p("ticket_events", "actor_id", &[])
     },
     p("ticket_users", "user_id", &[]),
     p("automod_strikes", "user_id", &[]),
@@ -276,43 +297,172 @@ pub const NOT_ASKED: &[(&str, &str, &str)] = &[
         "who changed settings on the dashboard, a staff action",
     ),
     ("role_give_runs", "raiders", "a count, not a user id"),
+    (
+        "member_reads",
+        "after",
+        "the last member a member list read reached, cleared when the read ends",
+    ),
+    (
+        "role_give_runs",
+        "after",
+        "the last member a role give run reached, a staff action",
+    ),
+    (
+        "owner_handovers",
+        "extra_owners",
+        "a server's ownership change: the staff it removed",
+    ),
+    (
+        "owner_handovers",
+        "trusted_admins",
+        "a server's ownership change: the staff it removed",
+    ),
+    (
+        "owner_handovers",
+        "quarantine_whitelist",
+        "a server's ownership change: the staff it removed",
+    ),
+    (
+        "command_uses",
+        "actor_id",
+        "a staff member's command count, an hour long",
+    ),
+    (
+        "bot_profile_ops",
+        "actor_id",
+        "an owner's change of the bot's profile, a staff action",
+    ),
+    (
+        "ban_sync_links",
+        "actor_id",
+        "who banned on the first server, a staff action",
+    ),
+    (
+        "action_log",
+        "actor_id",
+        "who did a counted anti-nuke action, kept 90 days so a revert finds it",
+    ),
 ];
 
-/// Names of columns that hold a member's user id.
-pub const MEMBER_COLUMNS: &[&str] = &[
-    "user_id",
-    "member_id",
-    "target_id",
-    "reporter_id",
-    "owner_id",
-    "creator_id",
-    "host_id",
-    "sponsor_id",
-    "winner_ids",
-    "past_winners",
-    "same_network",
-    "inviter_id",
-    "adder_id",
-    "dm_user",
-    "new_owner",
-    "old_owner",
-    "discord_owner",
-    "source_owner",
-    "raiders",
+/// Names of number columns that never hold a person: ids of servers, channels, messages, roles and
+/// Brim's own rows, counts and times. Every other number column of the schema must be in
+/// [`PLACES`], [`STAFF_COLUMNS`] or [`NOT_ASKED`] (test `every_person_column_is_listed`).
+pub const NOT_A_PERSON: &[&str] = &[
+    "id",
+    "guild_id",
+    "channel_id",
+    "message_id",
+    "role_id",
+    "category_id",
+    "parent_id",
+    "thread_id",
+    "webhook_id",
+    "audit_id",
+    "entry_id",
+    "last_id",
+    "case_no",
+    "number",
+    "version",
+    "execution_time",
+    "after_guild",
+    "source_guild",
+    "server_id",
+    "last_guild",
+    "step_up_guild",
+    "allow",
+    "deny",
+    "roles",
+    "saved_roles",
+    "with_role",
+    "ping_role",
+    "channel_panel",
+    "message_channel",
+    "log_channel",
+    "log_channel_id",
+    "log_message",
+    "log_message_id",
+    "review_channel",
+    "review_msg",
+    "panel_msg",
+    "post_id",
+    "posted_id",
+    "embed_id",
+    "send_id",
+    "rule_id",
+    "feed_id",
+    "form_id",
+    "forms",
+    "forms_upto",
+    "responses_upto",
+    "giveaway_id",
+    "plan_id",
+    "permit_id",
+    "note_id",
+    "token_id",
+    "nonce",
+    "run",
+    "made",
+    "touched",
+    "n",
+    "no",
+    "total",
+    "seen",
+    "given",
+    "had",
+    "quarantined",
+    "refused",
+    "members",
+    "until",
+    "raid_ms",
+    "duration_s",
+    "cap_end_ms",
+    "last_cap_duration_ms",
+    "last_strike_ms",
+    "last_step",
+];
+
+/// Names of columns that hold the staff member who did something. What a person did as staff is
+/// neither shown nor deleted by a data request (see the top of this file).
+pub const STAFF_COLUMNS: &[&str] = &[
+    "mod_id",
+    "actor",
+    "added_by",
+    "approved_by",
+    "author_id",
+    "by",
+    "changed_by",
+    "claimed_by",
+    "closed_by",
+    "created_by",
+    "decided_by",
+    "done_by",
+    "editor_id",
+    "feedback_by",
+    "handled_by",
+    "hook_gone_by",
+    "made_by",
+    "posted_by",
+    "pushing_by",
+    "requested_by",
+    "reviewed_by",
+    "sent_by",
+    "started_by",
+    "updated_by",
 ];
 
 /// The condition that finds the person's rows; $1 the user id.
 fn is_them(p: &Place) -> String {
+    let only = p.only.map(|o| format!(" AND {o}")).unwrap_or_default();
     if p.any {
-        format!("$1 = ANY({})", p.col)
+        format!("$1 = ANY({}){only}", p.col)
     } else {
-        format!("{} = $1", p.col)
+        format!("{} = $1{only}", p.col)
     }
 }
 
 /// `SELECT count(*)` of the rows a request would touch; $1 the user id.
 pub fn count_sql(p: &Place) -> String {
-    format!("SELECT count(*) FROM {} WHERE {}", p.table, is_them(p))
+    format!("SELECT count(*) FROM {} t WHERE {}", p.table, is_them(p))
 }
 
 /// The person's rows as JSON without the hidden columns; $1 the user id. At most 5,000 per table.
@@ -340,6 +490,8 @@ pub const ANONYMIZE: &[&str] = &[
     // Not a warn that still counts: without the person its points would be gone at once.
     "UPDATE cases SET user_id = 0, reason = NULL, proof = NULL WHERE user_id = $1
      AND NOT COALESCE(active AND expires_at > now(), false)",
+    // `user_id = 0` means "deleted by request": trigger `ticket_forget_person` then deletes the
+    // member's own events of the ticket. Only this line and `sweep_kept` may set it.
     "UPDATE tickets SET user_id = 0 WHERE user_id = $1 AND closed_at IS NOT NULL",
     // A "Not NSFW" row stays as the server's allow for that image.
     "UPDATE nsfw_scans SET user_id = NULL WHERE user_id = $1",
@@ -435,10 +587,11 @@ mod tests {
         assert!(count_sql(w).ends_with("WHERE $1 = ANY(winner_ids)"));
     }
 
-    /// Every column of the migrated schema that holds a member's user id is in a data request
-    /// (`PLACES`) or named in `NOT_ASKED` with a reason, so a new table cannot be left out unseen.
+    /// Every number column of the migrated schema is a person in a data request (`PLACES`), a staff
+    /// column, named in `NOT_ASKED` with a reason, or a known non-person name, so a new table or
+    /// column with a person in it cannot be left out of the delete and the file unseen.
     #[tokio::test]
-    async fn every_member_column_is_listed() {
+    async fn every_person_column_is_listed() {
         let Ok(url) = crate::db::test_url() else {
             return;
         };
@@ -447,24 +600,31 @@ mod tests {
             "SELECT c.table_name::text, c.column_name::text FROM information_schema.columns c
              JOIN information_schema.tables t USING (table_schema, table_name)
              WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE'
-               AND c.udt_name IN ('int8', '_int8') AND c.column_name = ANY($1)",
+               AND c.udt_name IN ('int8', '_int8') AND c.table_name <> '_sqlx_migrations'",
         )
-        .bind(MEMBER_COLUMNS)
         .fetch_all(&pool)
         .await
         .unwrap();
-        assert!(cols.len() > 40, "{cols:?}");
+        assert!(cols.len() > 200, "{}", cols.len());
         let missing: Vec<_> = cols
             .iter()
             .filter(|(t, c)| {
-                !PLACES.iter().any(|p| p.table == t && p.col == c)
+                !NOT_A_PERSON.contains(&c.as_str())
+                    && !STAFF_COLUMNS.contains(&c.as_str())
+                    && !PLACES.iter().any(|p| p.table == t && p.col == c)
                     && !NOT_ASKED.iter().any(|n| n.0 == t && n.1 == c)
             })
             .collect();
         assert!(
             missing.is_empty(),
-            "add these to persondata PLACES (and PRIVACY.md), or to NOT_ASKED with a reason: {missing:?}"
+            "add these to persondata PLACES (and PRIVACY.md), to NOT_ASKED with a reason, or, for a column that is never a person, to NOT_A_PERSON: {missing:?}"
         );
+        for (t, c) in NOT_ASKED.iter().map(|n| (n.0, n.1)) {
+            assert!(
+                cols.iter().any(|(a, b)| a == t && b == c),
+                "NOT_ASKED names {t}.{c}, which is gone"
+            );
+        }
         // And no stale entry: each named column exists.
         for p in PLACES {
             sqlx::query(sqlx::AssertSqlSafe(count_sql(p)))
