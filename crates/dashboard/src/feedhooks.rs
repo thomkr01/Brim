@@ -1722,4 +1722,62 @@ mod tests {
             .await
             .unwrap();
     }
+
+    /// The same switch for a GitLab feed: a push to the default branch is queued, a push to
+    /// another branch is not, and with the switch off both are.
+    #[tokio::test]
+    async fn main_only_drops_gitlab_pushes_to_other_branches() {
+        let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_498_000_000).await else {
+            return;
+        };
+        let secret = new_secret();
+        let id: i64 = sqlx::query_scalar(
+            "insert into feeds (guild_id, channel_id, kind, target, created_by, secret, events, primed)
+             values ($1, 1, 'gitlab', '', 7, $2, '{push}', true) returning id",
+        )
+        .bind(g)
+        .bind(&secret)
+        .fetch_one(&st.db)
+        .await
+        .unwrap();
+        seal_old(&st).await.unwrap();
+        let queued = || async {
+            sqlx::query_scalar::<_, i64>(
+                "select count(*) from feed_events where feed_id = $1 and event = 'push'",
+            )
+            .bind(id)
+            .fetch_one(&st.db)
+            .await
+            .unwrap()
+        };
+        let push = |r: &str, n: u32| {
+            serde_json::to_vec(&json!({"ref": r, "user_username": "jo", "total_commits_count": 1,
+                "project": {"path_with_namespace": "g/app", "web_url": "https://gitlab.example/g/app", "default_branch": "main"},
+                "commits": [{"id": format!("{n:040}"), "message": "m", "url": "https://gitlab.example/g/app/-/commit/1", "author": {"name": "jo"}}]}))
+            .unwrap()
+        };
+        let send = |body: Vec<u8>, d: &'static str| {
+            let mut h = HeaderMap::new();
+            h.insert("x-gitlab-token", secret.parse().unwrap());
+            h.insert("x-gitlab-event", "Push Hook".parse().unwrap());
+            h.insert("x-gitlab-event-uuid", d.parse().unwrap());
+            let st = st.clone();
+            async move { take(&st, id, &h, &body).await.is_ok() }
+        };
+        assert!(send(push("refs/heads/main", 1), "g1").await);
+        assert!(send(push("refs/heads/work", 2), "g2").await);
+        assert_eq!(queued().await, 1);
+        sqlx::query("update feeds set main_only = false where id = $1")
+            .bind(id)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        assert!(send(push("refs/heads/work", 3), "g3").await);
+        assert_eq!(queued().await, 2);
+        sqlx::query("delete from feeds where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+    }
 }

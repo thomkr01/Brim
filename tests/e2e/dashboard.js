@@ -918,6 +918,23 @@ fs.mkdirSync(out, { recursive: true });
     if (!(await page.locator('#feed-main').count())) failed.push('feeds: the Change dialog of a saved GitHub webhook feed has no "Only the main branch" switch');
   }
   await page.keyboard.press('Escape');
+  // A saved GitLab webhook feed has the same Advanced part: the main-branch switch (on) and a channel box per event.
+  await page.click('button:has-text("Add new feed")', { timeout: 5000 }).catch(() => failed.push('feeds: no Add new feed button for GitLab'));
+  await page.locator('.modal details.more summary', { hasText: 'More options' }).click();
+  await page.selectOption('#feed-source', 'gitlab');
+  await page.fill('#feed-target', 'https://gitlab.com/e2e/gitlab-feed');
+  await page.locator('.modal .lp input').first().click();
+  await page.locator('.lpl li[role=option]').nth(2).click({ timeout: 5000 }).catch(() => failed.push('feeds: no channel to pick for GitLab'));
+  await page.locator('.modal button', { hasText: 'Add feed' }).click();
+  await page.locator('.modal button', { hasText: 'Done' }).click({ timeout: 10000 }).catch(() => failed.push('feeds: no setup window after a GitLab webhook feed was added'));
+  await page.locator('button[aria-label^="edit "][aria-label*="gitlab-feed"]').first().click({ timeout: 5000 }).catch(() => failed.push('feeds: no Edit button on the new GitLab feed'));
+  if (!(await page.locator('.modal details.more summary', { hasText: 'Advanced' }).count())) failed.push('feeds: the Change dialog of a saved GitLab webhook feed has no Advanced part');
+  else {
+    await page.locator('.modal details.more summary', { hasText: 'Advanced' }).click();
+    if (!(await page.locator('#feed-main').isChecked().catch(() => false))) failed.push('feeds: the Change dialog of a saved GitLab webhook feed has no "Only the main branch" switch, or it is off');
+    if ((await page.locator('.modal .lp input[placeholder="Feed channel"]').count()) < 4) failed.push('feeds: the Change dialog of a saved GitLab webhook feed shows no "Feed channel" box for each event');
+  }
+  await page.keyboard.press('Escape');
   // Discord logs: "Set channel for all types" opens a dialog whose first field is a picker.
   await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1logging/discord')}`);
   await page.locator('button', { hasText: 'Set channel for all types' }).first().click({ timeout: 5000 }).catch(() => failed.push('discord logs: no Set channel for all types button'));
