@@ -928,7 +928,7 @@ fs.mkdirSync(out, { recursive: true });
   await page.selectOption('#feed-source', 'gitlab');
   await page.fill('#feed-target', 'https://gitlab.com/e2e/gitlab-feed');
   await page.locator('.modal .lp input').first().click();
-  await page.locator('.lpl li[role=option]').nth(2).click({ timeout: 5000 }).catch(() => failed.push('feeds: no channel to pick for GitLab'));
+  await page.locator('.lpl li[role=option]').nth(1).click({ timeout: 5000 }).catch(() => failed.push('feeds: no channel to pick for GitLab'));
   await page.locator('.modal button', { hasText: 'Add feed' }).click();
   await page.locator('.modal button', { hasText: 'Done' }).click({ timeout: 10000 }).catch(() => failed.push('feeds: no setup window after a GitLab webhook feed was added'));
   await page.locator('button[aria-label^="edit "][aria-label*="gitlab-feed"]').first().click({ timeout: 5000 }).catch(() => failed.push('feeds: no Edit button on the new GitLab feed'));
