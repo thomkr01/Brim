@@ -674,7 +674,8 @@ fs.mkdirSync(out, { recursive: true });
   await page.waitForSelector('.card:has(h3:text-is("New update available")) code:text-is("v1.1.0")', { timeout: 5000 }).catch(() => failed.push('update: the update box does not name the release'));
   if (!(await page.locator('.card:has(h3:text-is("Running")) code:text-is("v1.0.0")').count())) failed.push('update: Running does not name the release');
   // The running version is a link like the versions in the lists, with the changes it brought under it (10, then "and N more").
-  if (!(await page.locator(`.card:has(h3:text-is("Running")) a[href$="/commit/${a}"] code:text-is("v1.0.0")`).count())) failed.push('update: the running version is not a link');
+  if (!(await page.locator(`.card:has(h3:text-is("Running")) a[href$="/releases/tag/v1.0.0"] code:text-is("v1.0.0")`).count())) failed.push('update: the running version does not link to its release');
+  if (await page.locator('main a[href*="/commit/"]:has(code)').count()) failed.push('update: a version links to a commit, not its release');
   if (!(await page.locator('.card:has(h3:text-is("New update available")) a code:text-is("v1.1.0")').count())) failed.push('update: the new version is not a link');
   if ((await page.locator('.card:has(h3:text-is("Running")) li', { hasText: /^Running change/ }).count()) !== 10) failed.push('update: Running does not show 10 change lines of the running release');
   if (!(await page.locator('.card:has(h3:text-is("Running")) li', { hasText: 'and 2 more' }).count())) failed.push('update: Running has no "and N more"');

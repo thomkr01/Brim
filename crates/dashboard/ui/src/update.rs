@@ -56,11 +56,22 @@ fn what_came(d: &Value, sha: &str, lines: Option<AnyView>) -> Option<AnyView> {
     notes_of(d, sha).map(|t| note_lines(&t)).filter(|l| !l.is_empty()).map(|l| changes(l, 0)).or(lines)
 }
 
-/// A build's version (or short commit), linked to its commit on GitHub; plain when the commit is not known.
+/// Where a build's version links to: the GitHub release of its tag, else (a build that is no
+/// listed release) its commit; none when the commit is not known.
+fn version_url(d: &Value, sha: &Value) -> Option<String> {
+    let sha = sha.as_str().filter(|s| !s.is_empty())?;
+    let release = d["builds"].as_array().into_iter().flatten().find(|b| b["sha"] == sha).and_then(|b| b["version"].as_str());
+    Some(match release {
+        Some(v) => format!("{GH}/releases/tag/{v}"),
+        None => format!("{GH}/commit/{sha}"),
+    })
+}
+
+/// A build's version (or short commit), linked by `version_url`; plain when the commit is not known.
 fn version_link(d: &Value, sha: &Value) -> AnyView {
     let label = view! { <code>{name(d, sha)}</code> };
-    match sha.as_str().filter(|s| !s.is_empty()) {
-        Some(sha) => view! { <a href=format!("{GH}/commit/{sha}") target="_blank" rel="noopener">{label}</a> }.into_any(),
+    match version_url(d, sha) {
+        Some(url) => view! { <a href=url target="_blank" rel="noopener">{label}</a> }.into_any(),
         None => label.into_any(),
     }
 }
@@ -508,6 +519,15 @@ mod tests {
         assert_eq!(name(&d, &serde_json::json!("a".repeat(40))), "v1.2.0");
         assert_eq!(name(&d, &serde_json::json!("b".repeat(40))), "bbbbbbb");
         assert_eq!(name(&d, &Value::Null), "unknown");
+    }
+
+    #[test]
+    fn a_release_links_to_its_release_page_and_other_builds_to_their_commit() {
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let d = serde_json::json!({"builds": [{"sha": a, "version": "v1.2.0"}]});
+        assert_eq!(version_url(&d, &Value::from(a)).as_deref(), Some("https://github.com/thomkr01/Brim/releases/tag/v1.2.0"));
+        assert_eq!(version_url(&d, &Value::from(b.clone())), Some(format!("https://github.com/thomkr01/Brim/commit/{b}")));
+        assert_eq!(version_url(&d, &Value::Null), None);
     }
 
     #[test]
