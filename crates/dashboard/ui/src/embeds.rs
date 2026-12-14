@@ -1973,9 +1973,12 @@ impl Editor {
 #[component]
 pub fn Embeds(
     guild: String,
-    /// A message id from the link (Overview links here): opened on its Send tab once the list loads.
+    /// A message id from the link (Overview and the Automatic tab link here): opened once the list loads.
     #[prop(optional)]
     open_id: String,
+    /// The tab to open that message on: "automate" (from the Automatic tab), else Send.
+    #[prop(optional)]
+    open_tab: String,
 ) -> impl IntoView {
     let g = StoredValue::new(guild);
     let pending = StoredValue::new(open_id);
@@ -2177,7 +2180,7 @@ pub fn Embeds(
         if let Some(m) = found {
             pending.set_value(String::new());
             show(m);
-            tab.set("send");
+            tab.set(if open_tab == "automate" { "automate" } else { "send" });
         }
     });
     // Saves the draft; then `Some(0)` sends a new copy and `Some(send)` puts it into that copy from the Sent log.

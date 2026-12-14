@@ -314,6 +314,8 @@ header .search .results a { display:flex; flex-direction:column; padding:var(--s
 /* UI cleanup: link styled as a button (no <button> inside <a>), tab buttons, warn button, menu text */
 a.btn { display:inline-block; background:var(--primary); color:var(--on-primary); transition:transform 180ms var(--spring), background-color var(--dur) var(--ease); border:1px solid var(--primary); border-radius:var(--radius-button); padding:var(--space-8) var(--space-12); font-weight:600; text-decoration:none; }
 a.btn.go { background:var(--ok); border-color:var(--ok); color:#000; }
+/* A ghost link button looks like a ghost button: orange is only for the main button of a view. */
+a.btn.ghost { background:none; color:var(--fg); border-color:var(--line); }
 
 button.link { background:none; border:0; padding:0; color:inherit; text-transform:none; font-weight:400; }
 button.warn { background:var(--warn); border-color:var(--warn); color:#000; }

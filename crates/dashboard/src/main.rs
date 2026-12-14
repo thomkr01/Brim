@@ -25,6 +25,7 @@ mod greetings;
 mod layout;
 mod lockdown;
 mod mcp;
+mod msgauto;
 mod msgcats;
 mod msgdead;
 mod msghooks;
@@ -351,6 +352,7 @@ pub fn router(st: AppState, dist: &str) -> Router {
         .merge(embeds::routes())
         .merge(msghooks::routes())
         .merge(msgrules::routes())
+        .merge(msgauto::routes())
         .merge(msgtrig::routes())
         .merge(msgsticky::routes())
         .merge(feeds::routes())

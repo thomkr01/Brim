@@ -38,6 +38,7 @@ mod lockdown;
 mod mcp;
 mod md;
 mod modules;
+mod msgauto;
 mod msgcats;
 mod msgparts;
 mod msgrules;
@@ -252,6 +253,7 @@ const APPEAL_TABS: &[(&str, &str)] = &[
     ("appeals", "Settings"),
     ("appeal_blacklist", "Blacklist"),
 ];
+const MSG_TABS: &[(&str, &str)] = &[("embeds", "Messages"), ("automatic", "Automatic")];
 const RAID_TABS: &[(&str, &str)] = &[("joinraid", "Settings"), ("raid_log", "Raid Log")];
 const RAIDER_TABS: &[(&str, &str)] = &[("raider_list", "Settings"), ("raider_matches", "Matches")];
 const GATE_TABS: &[(&str, &str)] = &[("joingate", "Settings"), ("joingate_log", "Join Gate Log")];
@@ -320,6 +322,7 @@ fn title(p: &str) -> (String, Option<String>) {
         "antinuke_filters" => two("Anti Nuke", "Filters"),
         "joingate" => two("Join Gate", "General Settings"),
         "joingate_log" => ("Join Gate".into(), None),
+        "embeds" | "automatic" => ("Custom messages".into(), None),
         "joinraid" | "raid_log" => ("Join Raid".into(), None),
         "raider_list" | "raider_matches" => ("Raider List".into(), None),
         "verification" => two("Verification", "General Settings"),
@@ -368,6 +371,7 @@ pub(crate) fn section_name(section: &str) -> Option<String> {
 fn nav_key(p: &str) -> &str {
     match p {
         "raid_log" => "joinraid",
+        "automatic" => "embeds",
         "joingate_log" => "joingate",
         "raider_matches" => "raider_list",
         "lockdown_settings" => "lockdown",
@@ -1129,6 +1133,7 @@ fn tab_group(p: &str, part: Option<&str>) -> Option<&'static [(&'static str, &'s
     let key = tab_key(p, part);
     [
         LOCK_TABS,
+        MSG_TABS,
         APPEAL_TABS,
         RAID_TABS,
         RAIDER_TABS,
@@ -1189,7 +1194,8 @@ fn page_body(
         ("module", Some(slug)) => match modules::group_by_slug(slug) { Some(grp) => view! { <modules::ModulePage guild=g.clone() group=grp /> }.into_any(), None => view! { <div class="card empty"><Pose pose=Brim::Shrug class="pose-top" /><h2>"No such module"</h2></div> }.into_any() },
         ("permits", _) => view! { <Permits guild=g.clone() /> }.into_any(),
         ("logging", _) => view! { <Logging guild=g.clone() tab sub /> }.into_any(),
-        ("embeds", _) => view! { <Embeds guild=g.clone() open_id=rest.first().cloned().unwrap_or_default() /> }.into_any(),
+        ("embeds", _) => view! { <Embeds guild=g.clone() open_id=rest.first().cloned().unwrap_or_default() open_tab=rest.get(1).cloned().unwrap_or_default() /> }.into_any(),
+        ("automatic", _) => view! { <msgauto::Automatic guild=g.clone() /> }.into_any(),
         ("bot_messages", _) => view! { <botmsgs::BotMessages guild=g.clone() open_key=rest.first().cloned().unwrap_or_default() from_tickets=rest.get(1).is_some_and(|r| r == "from-tickets") /> }.into_any(),
         ("feeds", _) => view! { <feeds::Feeds guild=g.clone() /> }.into_any(),
         ("giveaways", _) => view! { <giveaways::Giveaways guild=g.clone() /> }.into_any(),
