@@ -882,7 +882,15 @@ fs.mkdirSync(out, { recursive: true });
   if (!(await page.locator('#feed-main').isChecked())) failed.push('feeds: "Only the main branch" is not on for a new webhook feed');
   await page.selectOption('#feed-source', 'rss');
   if (await page.locator('.modal details.more summary', { hasText: 'Advanced' }).count()) failed.push('feeds: an RSS feed shows the Advanced event channels');
-  // A saved GitHub webhook feed: its Change dialog has the Advanced part with "Only the main branch".
+  // A dialog puts focus on its first field, and a picker there stays closed until a click or a key (ui PITFALLS
+  // "Lists open by themselves"). `listShut` fails when a list is open, or when focus is not in the picker (then the step proves nothing).
+  const listShut = async (what) => {
+    await page.waitForTimeout(300);
+    const r = await page.evaluate(() => ({ list: !!document.querySelector('.lpl'), focus: !!document.activeElement?.closest('.modal .lp') }));
+    if (!r.focus) failed.push(`${what}: focus is not in the picker when the dialog opens`);
+    if (r.list) failed.push(`${what}: a picker list is open before any click`);
+  };
+  // A saved GitHub webhook feed: Change opens with the channel list closed and has the Advanced part with "Only the main branch".
   await page.selectOption('#feed-source', 'github_hook');
   await page.fill('#feed-target', 'https://github.com/e2e/webhook-feed');
   await page.locator('.modal .lp input').first().click();
@@ -890,11 +898,25 @@ fs.mkdirSync(out, { recursive: true });
   await page.locator('.modal button', { hasText: 'Add feed' }).click();
   await page.locator('.modal button', { hasText: 'Done' }).click({ timeout: 10000 }).catch(() => failed.push('feeds: no setup window after a GitHub webhook feed was added'));
   await page.locator('button[aria-label^="edit "][aria-label*="webhook-feed"]').first().click({ timeout: 5000 }).catch(() => failed.push('feeds: no Edit button on the new webhook feed'));
+  for (const [w, h] of [[1400, 900], [390, 700]]) {
+    if (w !== 1400) { await page.keyboard.press('Escape'); await page.setViewportSize({ width: w, height: h }); await page.locator('button[aria-label^="edit "][aria-label*="webhook-feed"]').first().click(); }
+    await listShut(`feeds: Change dialog at ${w}`);
+  }
+  await page.setViewportSize({ width: 1400, height: 900 });
+  // Keyboard: a key in the closed picker opens its list.
+  await page.keyboard.press('Backspace');
+  if (!(await page.locator('.lpl').count())) failed.push('feeds: a key in the closed picker does not open its list');
+  await page.keyboard.press('Escape');
   if (!(await page.locator('.modal details.more summary', { hasText: 'Advanced' }).count())) failed.push('feeds: the Change dialog of a saved GitHub webhook feed has no Advanced part');
   else {
     await page.locator('.modal details.more summary', { hasText: 'Advanced' }).click();
     if (!(await page.locator('#feed-main').count())) failed.push('feeds: the Change dialog of a saved GitHub webhook feed has no "Only the main branch" switch');
   }
+  await page.keyboard.press('Escape');
+  // Discord logs: "Set channel for all types" opens a dialog whose first field is a picker.
+  await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1logging/discord')}`);
+  await page.locator('button', { hasText: 'Set channel for all types' }).first().click({ timeout: 5000 }).catch(() => failed.push('discord logs: no Set channel for all types button'));
+  await listShut('discord logs: Pick a channel dialog');
   await page.keyboard.press('Escape');
   // Bot messages: the grouped list, a message opens in the editor, Revert asks first.
   await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1bot_messages')}`);

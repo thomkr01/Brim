@@ -237,8 +237,10 @@ const NUKE_WORDS: [(&str, &str, &str, &str); 17] = [
 /// Labels of an empty channel field that means a default channel (schema `none_label`).
 const NONE_LABELS: [&str; 2] = ["System Messages channel", "Greetings channel"];
 
-/// Pick one of (id, label): a box that opens the whole list on focus and filters it as you type
-/// (not a native datalist: Firefox shows none on focus). `none` is the label of "nothing" (id "").
+/// Pick one of (id, label): a box that opens the whole list on a click, an arrow key or a typed key, and
+/// filters it as you type (not a native datalist: Firefox shows none on focus). Focus alone never
+/// opens it, so a dialog that puts focus on its first field shows the list closed (ui PITFALLS "Lists
+/// open by themselves"). `none` is the label of "nothing" (id "").
 /// The one picker for every channel, role and category field (ui PITFALLS "One picker").
 #[component]
 pub fn ListPick(
@@ -345,15 +347,21 @@ pub fn ListPick(
         <div class="lp">
             <input node_ref=field role="combobox" aria-expanded=move || open.get().to_string() aria-label=label autocomplete="off" prop:disabled=disabled class:need=need class:empty=move || !plain && get.get().is_empty()
                 placeholder=move || Some(name(&get.get())).filter(|n| !n.is_empty()).unwrap_or_else(|| "Search".into()) prop:value=move || if open.get() { q.get() } else { name(&get.get()) }
-                on:focus=move |_| { q.set(String::new()); hi.set(0); open.set(true) }
+                on:focus=move |_| { q.set(String::new()); hi.set(0) }
                 on:click=move |_| open.set(true)
                 on:blur=move |_| open.set(false)
-                on:input=move |e| { q.set(event_target_value(&e)); hi.set(0); open.set(true) }
+                // Closed, the box shows the chosen name: text typed in another way starts the search after it.
+                on:input=move |e| { let v = event_target_value(&e); let n = name(&get.get_untracked()); q.set(if open.get_untracked() { v } else { v.strip_prefix(n.as_str()).map(str::to_string).unwrap_or(v) }); hi.set(0); open.set(true) }
                 on:keydown=move |e| match e.key().as_str() {
-                    "ArrowDown" => { e.prevent_default(); open.set(true); hi.update(|h| *h = (*h + 1).min(rows.with(Vec::len).saturating_sub(1))) }
+                    "ArrowDown" if !open.get_untracked() => { e.prevent_default(); open.set(true) }
+                    "ArrowDown" => { e.prevent_default(); hi.update(|h| *h = (*h + 1).min(rows.with(Vec::len).saturating_sub(1))) }
                     "ArrowUp" => { e.prevent_default(); hi.update(|h| *h = h.saturating_sub(1)) }
                     "Enter" => { e.prevent_default(); if let Some((id, _)) = rows.with(|r| r.get(hi.get_untracked()).cloned()).filter(|_| open.get_untracked()) { choose(id); let _ = input(&e.into()).blur(); } }
                     "Escape" => { if open.get_untracked() { e.stop_propagation() } open.set(false); let _ = input(&e.into()).blur(); }
+                    // A typed key, Backspace or a paste on the closed box opens the list with an empty search.
+                    k if !open.get_untracked() && !e.alt_key() && (k.chars().count() == 1 && !e.ctrl_key() && !e.meta_key() || matches!(k, "Backspace" | "Delete") || k == "v" && (e.ctrl_key() || e.meta_key())) => {
+                        input(&e.into()).set_value(""); open.set(true)
+                    }
                     _ => {}
                 } />
             <Show when=move || open.get()>

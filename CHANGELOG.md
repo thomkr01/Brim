@@ -5,6 +5,7 @@ All notable changes to Brim (called by its earlier name before 2026-11-20) are l
 ## [Unreleased]
 
 ### Fixed
+- Dashboard: a dialog whose first field is a channel or role box, for example a feed's "Change" dialog, opened with the list of that box already open. The list now opens only on a click or a key in the box.
 - Webhooks: the "Change" dialog of a GitHub webhook feed did not show Advanced, so "Only the main branch" and the channel per event could not be changed. It now shows them as the "Add new feed" dialog does.
 - Logs: one server edit made three identical Guild Update logs, because Discord can send the same audit log change more than once. Brim now logs each audit log change once.
 - Dashboard: a popup ran off the bottom of the window when its content grew, and colour swatches were rounded squares on a narrow screen. A popup now moves up when its size changes, and every swatch is round.
