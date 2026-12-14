@@ -402,7 +402,7 @@ fs.mkdirSync(out, { recursive: true });
   await page.screenshot({ path: `${out}/sent_delete_done_phone.png`, fullPage: true });
   await page.setViewportSize({ width: 1280, height: 900 });
   // Schedules: a weekly time, shown with its next runs, saved with its next run (the bot runs it).
-  await page.click('.tabs button:has-text("Automate")');
+  await page.click('.tabs button:has-text("Automation")');
   await page.click('button.add:has-text("Add new schedule")');
   if (!(await page.locator('.rule button:text-is("Save schedule")').isDisabled())) failed.push('schedules: a schedule without a channel can be saved');
   await page.click('.rule .chbtn');
@@ -453,7 +453,7 @@ fs.mkdirSync(out, { recursive: true });
   await page.click('.modal button:text-is("Delete")');
   await page.waitForSelector('text=Trigger deleted.', { timeout: 5000 }).catch(() => failed.push('triggers: delete failed'));
   // Sticky: made in #general; the save queues the first post for the bot.
-  await page.click('.tabs button:has-text("Automate")');
+  await page.click('.tabs button:has-text("Automation")');
   await page.click('button.add:has-text("Add channel")');
   if (!(await page.locator('button:text-is("Save sticky")').isDisabled())) failed.push('sticky: a sticky without a channel can be saved');
   await page.click('.rule .chbtn');
@@ -471,7 +471,7 @@ fs.mkdirSync(out, { recursive: true });
   // Its webhook deleted in Discord: the card says so (it clears at the next repost).
   psql("with s as (insert into message_sends (embed_id, guild_id, channel_id, posted_id, body, sent_by, detail, source, hook_gone_at) select embed_id, guild_id, channel_id, 1, '{}', 0, '', 'sticky', now() from sticky_msgs returning id, channel_id) update sticky_msgs k set send_id = s.id, posted_id = 1 from s where k.channel_id = s.channel_id");
   await page.click('.tabs button:has-text("Send")');
-  await page.click('.tabs button:has-text("Automate")');
+  await page.click('.tabs button:has-text("Automation")');
   await page.waitForSelector('.rcard .err:has-text("webhook for this copy was deleted")', { timeout: 5000 }).catch(() => failed.push('sticky: no notice for a deleted webhook'));
   await page.screenshot({ path: `${out}/sticky_hook_gone.png` });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -480,7 +480,7 @@ fs.mkdirSync(out, { recursive: true });
   await page.click('.rcard button[aria-label="remove sticky"]');
   await page.click('.modal button:text-is("Remove")');
   await page.waitForSelector('text=Sticky removed.', { timeout: 5000 }).catch(() => failed.push('sticky: remove failed'));
-  // Tag: set in the Automate tab (the bot posts it on /tag).
+  // Tag: set in the Automation tab (the bot posts it on /tag).
   await page.fill('#mbtag', 'Rules');
   await page.click('button:text-is("Save tag")');
   await page.waitForSelector('text=Tag saved.', { timeout: 5000 }).catch(() => failed.push('tag: save failed'));

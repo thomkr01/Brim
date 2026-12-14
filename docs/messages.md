@@ -18,7 +18,7 @@ A custom message has text, up to 10 embeds and buttons. You type straight into t
 - **Buttons** can do things: open a form, enter a giveaway, or answer in private.
 - `/tag` posts a saved message.
 
-The **Automatic** tab lists every schedule, trigger, sticky message and tag of the server in one place. Open a row to change it on the Automate tab of its message.
+The **Automation** tab lists every schedule, trigger, sticky message and tag of the server in one place. Open a row to change it on the Automation tab of its message.
 
 ## Commands
 

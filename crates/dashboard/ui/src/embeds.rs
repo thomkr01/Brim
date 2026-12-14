@@ -1973,10 +1973,10 @@ impl Editor {
 #[component]
 pub fn Embeds(
     guild: String,
-    /// A message id from the link (Overview and the Automatic tab link here): opened once the list loads.
+    /// A message id from the link (Overview and the Automation tab link here): opened once the list loads.
     #[prop(optional)]
     open_id: String,
-    /// The tab to open that message on: "automate" (from the Automatic tab), else Send.
+    /// The tab to open that message on: "automate" (from the Automation tab), else Send.
     #[prop(optional)]
     open_tab: String,
 ) -> impl IntoView {
@@ -2357,11 +2357,11 @@ pub fn Embeds(
         view! {
             <span class="states">
                 {sent.then(|| view! { <Tip text="Sent: Brim has posted this message. The Send tab shows where." icon="send" /> })}
-                {uses("scheduled").then(|| view! { <Tip text="Scheduled: a schedule on the Automate tab posts it." icon="clock" /> })}
-                {uses("answers").then(|| view! { <Tip text="Answers members: a trigger on the Automate tab answers members with it." icon="message" /> })}
+                {uses("scheduled").then(|| view! { <Tip text="Scheduled: a schedule on the Automation tab posts it." icon="clock" /> })}
+                {uses("answers").then(|| view! { <Tip text="Answers members: a trigger on the Automation tab answers members with it." icon="message" /> })}
                 {uses("dms").then(|| view! { <Tip text="Sends DMs: a trigger answers members with it by DM." icon="mail" /> })}
-                {uses("sticky").then(|| view! { <Tip text="Sticky: it stays the last message in a channel. The Automate tab shows where." icon="pin" /> })}
-                {uses("issue").then(|| view! { <span class="dot need" aria-hidden="true"></span><Tip text="Needs a look: a schedule, trigger or sticky has a problem. Open Automate to see it." icon="warning" /> })}
+                {uses("sticky").then(|| view! { <Tip text="Sticky: it stays the last message in a channel. The Automation tab shows where." icon="pin" /> })}
+                {uses("issue").then(|| view! { <span class="dot need" aria-hidden="true"></span><Tip text="Needs a look: a schedule, trigger or sticky has a problem. Open Automation to see it." icon="warning" /> })}
                 {missing.map(|w| view! { <span class="chip need">"Not ready"</span><Tip text=w icon="warning" /> })}
             </span>
         }
@@ -2566,7 +2566,7 @@ pub fn Embeds(
                     <button class="ghost ib" title="Delete" aria-label="Delete" on:click=move |_| { let c = cur.get_untracked(); remove(c["id"].as_i64().unwrap_or(0), c["name"].as_str().unwrap_or("").to_string()) }>{crate::icons::icon("trash")}</button>
                 </Show>
             </div>
-            <PageTabs tabs=vec![Tab::state("message", "Message").icon("edit"), Tab::state("automate", "Automate").icon("clock"), Tab::state("send", "Send").icon("send")]
+            <PageTabs tabs=vec![Tab::state("message", "Message").icon("edit"), Tab::state("automate", "Automation").icon("clock"), Tab::state("send", "Send").icon("send")]
                 active=Signal::derive(move || tab.get().to_string())
                 on_pick=Callback::new(move |k| { pop.set(None); parts.sub.set(None); answer.set(None); tab.set(k) }) />
             {move || match tab.get() {

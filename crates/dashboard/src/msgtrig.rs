@@ -1,4 +1,4 @@
-//! Message Builder phase 6: trigger rules ("Automate" tab, "When members write"). Owner, Extra
+//! Message Builder phase 6: trigger rules ("Automation" tab, "When members write"). Owner, Extra
 //! Owners and Trusted Admins make them. The bot finds a trigger in a member's message, queues an
 //! answer (`message_runs`, with a NOTIFY) and sends it (`crates/bot/src/msgrun/trigger.rs`).
 use crate::{

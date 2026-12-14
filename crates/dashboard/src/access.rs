@@ -139,7 +139,7 @@ pub const PAGES: &[&str] = &[
     "revert",
     "history",
     "embeds",
-    "automatic",
+    "automation",
     "bot_messages",
     "feeds",
     "bot_profile",
@@ -167,8 +167,8 @@ pub fn page(page: &str, l: Level, perms: &[String]) -> PageAccess {
         // Every staff member sees the graphs, not greyed out; the page hides the buttons that change
         // them below Trusted Admin, and the routes (`stats.rs`) check it again.
         "stats" => Full,
-        // The Automatic list of Custom messages only reads; its rows link to the editor.
-        "automatic" => Full,
+        // The Automation list of Custom messages only reads; its rows link to the editor.
+        "automation" => Full,
         "cases" | "raid_log" | "joingate_log" | "verification_log" if has(&["cases"]) => Full,
         "notes" if has(&["notes_manage"]) => Full,
         "notes" if has(&["notes_view"]) => Read,

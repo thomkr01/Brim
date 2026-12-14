@@ -1,4 +1,4 @@
-//! Message Builder phase 7: the sticky card in the Automate tab. One card per channel where the message stays the last
+//! Message Builder phase 7: the sticky card in the Automation tab. One card per channel where the message stays the last
 //! message: its order (with more than one sticky in a channel) and "Also after other bots".
 use crate::common::*;
 use crate::msgparts::RuleList;

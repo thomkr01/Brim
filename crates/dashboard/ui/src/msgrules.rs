@@ -1,4 +1,4 @@
-//! Message Builder "Automate" tab, phase 5: schedule rules. Owner, Extra Owners and Trusted Admins
+//! Message Builder "Automation" tab, phase 5: schedule rules. Owner, Extra Owners and Trusted Admins
 //! make them; everyone with access sees them. The next runs come from the server, worked out on the
 //! real calendar in the rule's time zone.
 use crate::common::*;
@@ -286,7 +286,7 @@ pub(crate) fn line_view(
     }
 }
 
-/// The Automate tab. `embed`: the open message's id (None until it is saved). `picker`: opens the
+/// The Automation tab. `embed`: the open message's id (None until it is saved). `picker`: opens the
 /// shared channel picker for a draft rule (it writes the draft's "channel").
 pub fn automate_tab(
     base: String,

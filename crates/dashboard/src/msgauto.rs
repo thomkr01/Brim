@@ -1,6 +1,6 @@
-//! The "Automatic" tab of Custom messages: one list of everything that posts a saved message by
+//! The "Automation" tab of Custom messages: one list of everything that posts a saved message by
 //! itself (schedules, triggers, sticky messages and tags), each with the message it posts. The
-//! rows are made and changed on the message's own Automate tab.
+//! rows are made and changed on the message's own Automation tab.
 use crate::{
     access::Level,
     api::{self, Res},
@@ -17,7 +17,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/api/guilds/{guild}/embeds/automatic", get(list))
+    Router::new().route("/api/guilds/{guild}/embeds/automation", get(list))
 }
 
 /// What a schedule does, one line each ("every day at 09:00").

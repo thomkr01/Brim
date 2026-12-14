@@ -254,7 +254,7 @@ const APPEAL_TABS: &[(&str, &str)] = &[
     ("appeals", "Settings"),
     ("appeal_blacklist", "Blacklist"),
 ];
-const MSG_TABS: &[(&str, &str)] = &[("embeds", "Messages"), ("automatic", "Automatic")];
+const MSG_TABS: &[(&str, &str)] = &[("embeds", "Messages"), ("automation", "Automation")];
 const RAID_TABS: &[(&str, &str)] = &[("joinraid", "Settings"), ("raid_log", "Raid Log")];
 const RAIDER_TABS: &[(&str, &str)] = &[("raider_list", "Settings"), ("raider_matches", "Matches")];
 const VERIFY_TABS: &[(&str, &str)] =
@@ -325,7 +325,7 @@ fn title(p: &str) -> (String, Option<String>) {
         "antinuke_filters" => two("Anti Nuke", "Filters"),
         "joingate" => two("Join Gate", "General Settings"),
         "joingate_log" => ("Join Gate".into(), None),
-        "embeds" | "automatic" => ("Custom messages".into(), None),
+        "embeds" | "automation" => ("Custom messages".into(), None),
         "joinraid" | "raid_log" => ("Join Raid".into(), None),
         "raider_list" | "raider_matches" => ("Raider List".into(), None),
         "verification" => two("Verification", "General Settings"),
@@ -377,7 +377,7 @@ pub(crate) fn section_name(section: &str) -> Option<String> {
 fn nav_key(p: &str) -> &str {
     match p {
         "raid_log" => "joinraid",
-        "automatic" => "embeds",
+        "automation" => "embeds",
         "joingate_log" => "joingate",
         "verification_log" => "verification",
         "raider_matches" => "raider_list",
@@ -1202,7 +1202,7 @@ fn page_body(
         ("permits", _) => view! { <Permits guild=g.clone() /> }.into_any(),
         ("logging", _) => view! { <Logging guild=g.clone() tab sub /> }.into_any(),
         ("embeds", _) => view! { <Embeds guild=g.clone() open_id=rest.first().cloned().unwrap_or_default() open_tab=rest.get(1).cloned().unwrap_or_default() /> }.into_any(),
-        ("automatic", _) => view! { <msgauto::Automatic guild=g.clone() /> }.into_any(),
+        ("automation", _) => view! { <msgauto::Automation guild=g.clone() /> }.into_any(),
         ("bot_messages", _) => view! { <botmsgs::BotMessages guild=g.clone() open_key=rest.first().cloned().unwrap_or_default() from_tickets=rest.get(1).is_some_and(|r| r == "from-tickets") /> }.into_any(),
         ("feeds", _) => view! { <feeds::Feeds guild=g.clone() /> }.into_any(),
         ("giveaways", _) => view! { <giveaways::Giveaways guild=g.clone() /> }.into_any(),

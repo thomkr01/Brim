@@ -1,4 +1,4 @@
-//! Message Builder phase 5: schedule rules ("Automate" tab). Owner, Extra Owners and Trusted Admins
+//! Message Builder phase 5: schedule rules ("Automation" tab). Owner, Extra Owners and Trusted Admins
 //! make them here; the bot runs them (`crates/bot/src/msgrun/schedule.rs`) and marks "every N
 //! messages" as due.
 use crate::{

@@ -604,7 +604,7 @@ input.hue::-webkit-slider-thumb { appearance:none; width:16px; height:16px; bord
 @media (max-width:600px) { .chbtn { min-width:0; flex:1; } .sentlog li > div:first-child { flex-basis:100%; } }
 .send .seg button:disabled { opacity:.45; cursor:not-allowed; }
 .send .seg { flex-wrap:wrap; max-width:100%; } @media (max-width:600px) { .send .seg[aria-label="pings"] { flex-direction:column; width:100%; } }
-/* Message Builder 5: Automate tab (schedules). */
+/* Message Builder 5: Automation tab (schedules). */
 .rlines { display:flex; flex-direction:column; gap:12px; } .rline { display:flex; flex-direction:column; gap:8px; padding:var(--space-12) var(--space-12); border:1px solid var(--line); border-radius:var(--radius-row); }
 .rline .row { flex-wrap:wrap; gap:8px; } .rline input[type=number] { width:90px; } .nexts { margin:4px 0 0; }
 .chipset { display:flex; flex-wrap:wrap; gap:8px; } .chipset .chip { text-transform:none; background:none; border:1px solid var(--line); color:var(--muted); border-radius:var(--radius-button); padding:var(--space-4) var(--space-12); font-weight:600; }
@@ -614,7 +614,7 @@ input.hue::-webkit-slider-thumb { appearance:none; width:16px; height:16px; bord
 .mcal .day { padding:var(--space-8) 0; min-width:0; text-transform:none; background:none; border:1px solid var(--line); color:inherit; border-radius:var(--radius-row); font-weight:600; }
 .rules ul { list-style:none; margin:0; padding:0; } .rcard { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:var(--space-8) 0; border-top:1px solid var(--line); } .rcard:first-child { border-top:0; } .rcard.off { opacity:.6; }
 @media (max-width:600px) { .rcard > div:first-child { flex-basis:100%; } .mcal { max-width:100%; } }
-/* Message Builder 6: Automate tab (triggers). */
+/* Message Builder 6: Automation tab (triggers). */
 .tchip { display:inline-flex; align-items:center; border:1px solid var(--line); border-radius:var(--radius-button); overflow:hidden; }
 .tchip > span { padding:var(--space-4) var(--space-4) var(--space-4) var(--space-12); } .tchip button { text-transform:none; border:0; border-radius:0; padding:var(--space-4) var(--space-12); font-weight:600; background:none; }
 .tchip .x { padding:var(--space-4) var(--space-12) var(--space-4) var(--space-4); color:var(--muted); } .tchip.off { opacity:.5; } .tchip.off button:first-child { text-decoration:line-through; }

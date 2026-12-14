@@ -1,4 +1,4 @@
-//! Message Builder phase 6: the Automate tab's trigger rules ("When members write"): watched
+//! Message Builder phase 6: the Automation tab's trigger rules ("When members write"): watched
 //! channels, words and patterns with their own on/off, a "Try a message" box, the answer (channel
 //! or DM, reply), cooldown, delete after, DM on cooldown, and member roles.
 use crate::common::*;

@@ -1,5 +1,5 @@
 //! Message Builder tags: a short name staff use with `/tag` to post a saved message in the channel
-//! where they type it. Owner, Extra Owners and Trusted Admins set the tag (in the Automate tab);
+//! where they type it. Owner, Extra Owners and Trusted Admins set the tag (in the Automation tab);
 //! the bot checks the `tags` permit, the pause and the rate limits and queues a run
 //! (`message_tag_runs`, with a NOTIFY on `message_runs`). The bot's message runner posts it as
 //! Brim with no pings and writes the result back, which the bot shows to the member.

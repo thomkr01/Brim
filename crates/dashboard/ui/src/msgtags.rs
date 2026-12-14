@@ -1,4 +1,4 @@
-//! Message Builder tags: the tag card in the Automate tab. Staff with the tags permit post the
+//! Message Builder tags: the tag card in the Automation tab. Staff with the tags permit post the
 //! message by its tag with `/tag` in the channel where they type it.
 use crate::common::*;
 use leptos::{prelude::*, task::spawn_local};

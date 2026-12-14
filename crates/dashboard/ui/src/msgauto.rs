@@ -1,6 +1,6 @@
-//! The "Automatic" tab of Custom messages: every schedule, trigger, sticky message and tag of the
+//! The "Automation" tab of Custom messages: every schedule, trigger, sticky message and tag of the
 //! server in one list, so an owner sees all that Brim posts by itself. Each row opens its message
-//! on the Automate tab, where it is changed.
+//! on the Automation tab, where it is changed.
 use crate::common::*;
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::Value;
@@ -14,14 +14,14 @@ const KINDS: &[(&str, &str, &str, &str)] = &[
 ];
 
 #[component]
-pub fn Automatic(guild: String) -> impl IntoView {
+pub fn Automation(guild: String) -> impl IntoView {
     let rows = RwSignal::new(Vec::<Value>::new());
     let loaded = RwSignal::new(false);
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
     let msg = Msg::default();
     let g = StoredValue::new(guild);
     spawn_local(async move {
-        match api("GET", &format!("/api/guilds/{}/embeds/automatic", g.get_value()), None).await {
+        match api("GET", &format!("/api/guilds/{}/embeds/automation", g.get_value()), None).await {
             Ok(v) if !rows.is_disposed() => {
                 rows.set(v.as_array().cloned().unwrap_or_default());
                 loaded.set(true)
@@ -66,9 +66,9 @@ pub fn Automatic(guild: String) -> impl IntoView {
     };
     let any = move || rows.with(|r| !r.is_empty());
     view! {
-        <div class="intro"><p>"Everything Brim posts by itself. Open a message to change its schedules, triggers, sticky places or tag on its Automate tab."</p></div>
+        <div class="intro"><p>"Everything Brim posts by itself. Open a message to change its schedules, triggers, sticky places or tag on its Automation tab."</p></div>
         <Show when=move || loaded.get() && !any()>
-            <Empty title="Nothing posts by itself yet" hint="Open a message, then add a schedule, trigger, sticky place or tag on its Automate tab." label="Open messages"
+            <Empty title="Nothing posts by itself yet" hint="Open a message, then add a schedule, trigger, sticky place or tag on its Automation tab." label="Open messages"
                 add=move |_| { let _ = web_sys::window().unwrap().location().set_hash(&format!("#/{}/embeds", g.get_value())); } />
         </Show>
         {move || any().then(|| KINDS.iter().map(|(kind, title, icon, what)| {
