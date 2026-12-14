@@ -8,7 +8,7 @@ Ban, kick, timeout, warn and quarantine work by mention, name, tag or ID. A raw 
 
 `clearstrikes` makes Brim forget the Auto Mod strikes of a member.
 
-On the dashboard, an open ban case has an Unban button and an open quarantine case has a Release button. The Quarantined page lists every member in quarantine now, each with Release. Both ask for your 2FA code and do the same as the `unban` and `unquarantine` commands: the same permit, case, DM and mod log. If Brim cannot do it, the mod log says why.
+On the dashboard, an open ban case has an Unban button and an open quarantine case has a Release button. The Quarantined page under Protection lists every member in quarantine now, each with Release. Both ask for your 2FA code and do the same as the `unban` and `unquarantine` commands: the same permit, case, DM and mod log. If Brim cannot do it, the mod log says why.
 
 ## Cases and notes
 
@@ -30,6 +30,8 @@ A member sends a DM to Brim to open a ticket with any server they share with Bri
 - Purge recent messages by user, type, role or text.
 - Invite tracking shows who invited whom. `/invites` shows a leaderboard and your own invite links.
 - Moderator statistics are on the dashboard.
+
+The moderation settings are on the Settings page of the Moderation module: how moderation commands work and DM members, the default timeout, warn points and their actions, invites and the ban appeal message.
 
 ## Who may do what
 

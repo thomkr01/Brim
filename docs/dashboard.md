@@ -20,11 +20,15 @@ You log in to the dashboard with Discord. Two-factor login protects the settings
 - **Permits.** Owner, Extra Owner and Trusted Admin are the top levels. You add your own permits for staff groups and give them to Discord user IDs. A permit higher in the list outranks the ones below it.
 - **Staff role.** An optional role that Brim gives to all staff.
 
-## Records and tools
+## Recovery
 
-- **History.** Who changed which setting, and when.
 - **Backups.** Browse a backup as a channel tree and load it.
 - **Revert Center.** Revert the actions of a member.
+- **History.** Who changed which setting, and when.
+
+## Tools
+
+- **Bot settings.** The command prefix, slash commands, Brim's replies, message buttons and how long Brim keeps data.
 - **Bot Profile.** The server owner and the Extra Owners give Brim its own nickname, bio, avatar and banner in that server. The bot owner sets the global status and activity.
 - **Commands.** See [Commands](commands.md).
 - **Update.** The bot owner installs a new release here. The steps for the server are in [DEPLOY.md](../DEPLOY.md).

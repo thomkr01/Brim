@@ -1108,7 +1108,7 @@ impl Default for AppealsCfg {
     }
 }
 
-/// Miscellaneous page.
+/// Bot settings and Moderation > Settings pages (section `misc`).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
 pub struct MiscCfg {
@@ -1425,12 +1425,12 @@ impl CatchAction {
 pub struct ModulesCfg {
     /// Join Gate, Join Raid (with voice raids), Verification and the Raider List.
     pub server_joins: bool,
-    /// The moderation commands (not lock, unlock and unquarantine), member reports and the catch
-    /// channel. Anti Nuke and Auto Mod still punish and record cases.
+    /// The moderation commands (not lock, unlock and unquarantine) and member reports. Anti Nuke
+    /// and Auto Mod still punish and record cases.
     pub moderation: bool,
     /// Triggers, sticky messages, "every N messages" and clock schedules, tags and feeds.
     pub messages: bool,
-    /// Greetings, giveaways, forms, reaction roles and sticky roles.
+    /// Greetings, giveaways, forms, reaction roles, sticky roles and temporary channels.
     pub community: bool,
     /// Event logs. Security and moderation logs still post (`LogKind::ignorable`).
     pub logging: bool,
@@ -1452,8 +1452,9 @@ impl Default for ModulesCfg {
 pub fn module_of(section: &str) -> Option<&'static str> {
     match section {
         "joingate" | "joinraid" | "verification" | "raider_list" => Some("server_joins"),
-        "catch" => Some("moderation"),
-        "giveaways" | "reaction_roles" | "sticky_roles" | "greetings" => Some("community"),
+        "giveaways" | "reaction_roles" | "sticky_roles" | "greetings" | "voice" => {
+            Some("community")
+        }
         _ => None,
     }
 }
@@ -1913,10 +1914,13 @@ mod tests {
             None
         );
         assert_eq!(module_to_turn_on("automod", &no, &yes, &off), None);
+        // The golden channel has its own switch; Moderation off does not stop it.
         let mod_off = serde_json::json!({"moderation": false});
+        assert_eq!(module_to_turn_on("catch", &no, &yes, &mod_off), None);
+        let community_off = serde_json::json!({"community": false});
         assert_eq!(
-            module_to_turn_on("catch", &no, &yes, &mod_off),
-            Some("moderation")
+            module_to_turn_on("voice", &no, &yes, &community_off),
+            Some("community")
         );
         assert_eq!(module_to_turn_on("raider_list", &no, &no, &off), None);
     }

@@ -350,21 +350,21 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
         config["catch"]["channel"]
             .as_str()
             .and_then(|x| x.parse().ok()),
-        config["catch"]["enabled"] == true && config["modules"]["moderation"] != false,
+        config["catch"]["enabled"] == true,
     ));
     rows.extend(brim_antinuke::security::golden_name_check(
         &l.image.channels,
         config["catch"]["channel"]
             .as_str()
             .and_then(|x| x.parse().ok()),
-        config["catch"]["enabled"] == true && config["modules"]["moderation"] != false,
+        config["catch"]["enabled"] == true,
     ));
     rows.extend(brim_antinuke::security::catch_files_check(
         &l.image.channels,
         config["catch"]["channel"]
             .as_str()
             .and_then(|x| x.parse().ok()),
-        config["catch"]["enabled"] == true && config["modules"]["moderation"] != false,
+        config["catch"]["enabled"] == true,
     ));
     // Only while Tickets runs (B52).
     if crate::overview::on(&config, "tickets") {
@@ -1902,11 +1902,11 @@ async fn setup_fix(
         }
         ENFORCE_PERMITS => {
             if level < crate::access::write_bar("misc").0 {
-                return Err(ApiError::Forbidden("you cannot change Miscellaneous"));
+                return Err(ApiError::Forbidden("you cannot change the Bot settings"));
             }
             if config.get("misc").is_some_and(|m| !m.is_object()) {
                 return Err(ApiError::BadRequest(
-                    "the Miscellaneous settings could not be read".into(),
+                    "the Bot settings could not be read".into(),
                 ));
             }
             config["misc"]["enforce_permits"] = json!(true);

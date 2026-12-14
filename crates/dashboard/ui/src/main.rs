@@ -96,11 +96,8 @@ use update::Update;
 const TOP: &[(&str, &str)] = &[
     ("wizard", "Wizard"),
     ("overview", "Overview"),
-    ("misc", "Miscellaneous"),
     ("permits", "Permits"),
-    ("backups", "Backups"),
     ("channel_setup", "Channel Setup"),
-    ("lockdown", "Lockdown"),
 ];
 const NAV: &[(&str, &[(&str, &str)])] = &[
     (
@@ -110,7 +107,6 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
             ("filters", "Filters"),
             ("discord_automod", "Discord"),
             ("whitelist", "Whitelist"),
-            ("automod_panic", "Panic Mode"),
         ],
     ),
     (
@@ -118,7 +114,14 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
         &[
             ("antinuke", "General"),
             ("antinuke_filters", "Filters"),
-            ("antinuke_panic", "Panic Mode"),
+        ],
+    ),
+    (
+        "Protection",
+        &[
+            ("lockdown", "Lockdown"),
+            ("panic", "Panic Mode"),
+            ("catch", "Golden Channel"),
             ("quarantine", "Quarantined"),
         ],
     ),
@@ -151,13 +154,12 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
         "Moderation",
         &[
             ("cases", "Cases"),
+            ("appeal_list", "Appeals"),
+            ("report_list", "Reports"),
+            ("notes", "Notes"),
             ("stats", "Statistics"),
             ("mod_stats", "Mod Stats"),
-            ("notes", "Notes"),
-            ("report_list", "Reports"),
-            ("appeal_list", "Appeals"),
-            ("tickets", "Tickets"),
-            ("catch", "Golden Channel"),
+            ("mod_settings", "Settings"),
         ],
     ),
     (
@@ -166,7 +168,6 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
             ("embeds", "Custom messages"),
             ("bot_messages", "Default messages"),
             ("feeds", "Webhooks"),
-            ("voice", "Temporary channels"),
         ],
     ),
     (
@@ -177,13 +178,21 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
             ("forms", "Forms"),
             ("reaction_roles", "Reaction roles"),
             ("sticky_roles", "Sticky roles"),
+            ("voice", "Temporary channels"),
+        ],
+    ),
+    (
+        "Recovery",
+        &[
+            ("backups", "Backups"),
+            ("revert", "Revert Center"),
+            ("history", "History"),
         ],
     ),
     (
         "Tools",
         &[
-            ("revert", "Revert Center"),
-            ("history", "History"),
+            ("misc", "Bot settings"),
             ("bot_profile", "Bot Profile"),
             ("rescue", "Rescue Key"),
         ],
@@ -210,7 +219,10 @@ fn page_icon(p: &str) -> &'static str {
         "filters" | "antinuke_filters" => "sliders",
         "discord_automod" => "discord",
         "whitelist" => "tag",
-        "automod_panic" | "antinuke_panic" => "alarm",
+        "panic" => "alarm",
+        "Protection" => "shield",
+        "Recovery" => "restore",
+        "mod_settings" => "settings",
         "quarantine" => "lock",
         "Anti Nuke" => "hand",
         "Server Joins" => "member_join",
@@ -332,8 +344,6 @@ fn title(p: &str) -> (String, Option<String>) {
         "raider_list" | "raider_matches" => ("Raider List".into(), None),
         "verification" => two("Verification", "General Settings"),
         "verification_log" => ("Verification".into(), None),
-        "automod_panic" => ("Auto Mod Panic Mode".into(), None),
-        "antinuke_panic" => ("Anti Nuke Panic Mode".into(), None),
         _ => (
             NAV.iter()
                 .flat_map(|(_, i)| i.iter())
@@ -349,7 +359,7 @@ fn title(p: &str) -> (String, Option<String>) {
 /// dashboard log, holding the key on Rescue Key (design system "Brim poses").
 fn page_pose(p: &str) -> Option<Brim> {
     match p {
-        "antinuke" | "antinuke_filters" | "antinuke_panic" | "automod_panic" => Some(Brim::OnGuard),
+        "antinuke" | "antinuke_filters" | "panic" => Some(Brim::OnGuard),
         "history" | "logging" | "raid_log" | "joingate_log" | "verification_log" => {
             Some(Brim::LookingCloser)
         }
@@ -1004,21 +1014,24 @@ fn App() -> impl IntoView {
                             // Every module row with a single on/off shows its switch, open or not (owner decision 2026-11-21).
                             let switch = |entry: &str| modules::switch_of(entry).and_then(|(sec, key)| modules::switch_on(&cfg.0.get(), sec, key).map(|on| view! { <modules::ModuleSwitch guild=g.clone() section=sec key group=modules::label(entry) on msg=switch_msg need=two_fa busy=switch_busy /> }));
                             let link = |p: &str, t: &str| { if access.of(p) == "hidden" { return ().into_any(); } let n: usize = hits.iter().filter(|(k, _)| *k == p || k.starts_with(&format!("{p}/"))).map(|(_, n)| n).sum(); let on = nav_key(&page) == p; let only = access.only(p); view! { <a class:on=on class:ro=only.is_some() title=only href=format!("#/{g}/{p}")>{icons::icon(page_icon(p))}<span>{t.to_string()}</span>{switch(p)}{(n > 0).then(|| view! { <span class="chip hits">{n}</span> })}</a> }.into_any() };
+                            // A sidebar group opens its own page with a row per part.
+                            let group = |entry: &str| match NAV.iter().find(|(grp, _)| *grp == entry) {
+                                None => link(entry, &modules::label(entry)),
+                                Some((grp, items)) => {
+                                    if items.iter().all(|(p, _)| access.of(p) == "hidden") { return ().into_any(); }
+                                    let n: usize = hits.iter().filter(|(k, _)| items.iter().any(|(p, _)| k == p || k.starts_with(&format!("{p}/")))).map(|(_, n)| n).sum();
+                                    let is_open = open == Some(*grp);
+                                    view! { <a class:on=is_open href=format!("#/{g}/module/{}", modules::slug(grp))>{icons::icon(page_icon(grp))}<span>{*grp}</span>{switch(grp)}{(n > 0).then(|| view! { <span class="chip hits">{n}</span> })}</a> }.into_any()
+                                }
+                            };
                             view! {
                                 {srv_row(g.clone())}
                                 <a class:on=page.is_empty() href=format!("#/{g}")>{icons::icon("dashboard")}<span>"Home"</span></a>
                                 {TOP.iter().filter(|(p, _)| !modules::MODULE_ORDER.contains(p)).map(|(p, t)| link(p, t)).collect_view()}
                                 <p class="nav-label">"Modules"</p>
-                                {modules::MODULE_ORDER.iter().map(|entry| match NAV.iter().find(|(grp, _)| grp == entry) {
-                                    None => link(entry, &modules::label(entry)),
-                                    Some((grp, items)) => {
-                                        if items.iter().all(|(p, _)| access.of(p) == "hidden") { return ().into_any(); }
-                                        let n: usize = hits.iter().filter(|(k, _)| items.iter().any(|(p, _)| k == p || k.starts_with(&format!("{p}/")))).map(|(_, n)| n).sum();
-                                        let is_open = open == Some(*grp);
-                                        view! { <a class:on=is_open href=format!("#/{g}/module/{}", modules::slug(grp))>{icons::icon(page_icon(grp))}<span>{*grp}</span>{switch(grp)}{(n > 0).then(|| view! { <span class="chip hits">{n}</span> })}</a> }.into_any()
-                                    }
-                                }).collect_view()}
+                                {modules::MODULE_ORDER.iter().map(|entry| group(entry)).collect_view()}
                                 <p class="nav-label">"Tools"</p>
+                                {modules::TOOL_GROUPS.iter().map(|entry| group(entry)).collect_view()}
                                 {NAV.iter().filter(|(grp, _)| modules::GENERAL_GROUPS.contains(grp)).flat_map(|(_, items)| items.iter()).map(|(p, t)| link(p, t)).collect_view()}
                             }.into_any()
                         }
@@ -1218,13 +1231,13 @@ fn page_body(
         ("revert", _) => view! { <Revert guild=g.clone() /> }.into_any(),
         ("backups", _) => view! { <Backups guild=g.clone() open=rest.first().cloned().unwrap_or_default() /> }.into_any(),
         ("channel_setup", _) => view! { <ChannelSetup guild=g.clone() /> }.into_any(),
-        ("automod_panic", _) => view! { <Panic guild=g.clone() part="heat,general" /> }.into_any(),
-        ("antinuke_panic", _) => view! { <Panic guild=g.clone() part="nuke,general" /> }.into_any(),
+        ("panic", _) => view! { <Panic guild=g.clone() /> }.into_any(),
         ("tickets", Some(l)) if l == "log" && rest.len() == 3 => view! { <TicketLog guild=g.clone() channel=rest[1].clone() message=rest[2].clone() /> }.into_any(),
         ("tickets", _) => view! { <Tickets guild=g.clone() tab /> }.into_any(),
         ("rescue", _) => view! { <Rescue guild=g.clone() /> }.into_any(),
         ("bot_profile", _) => view! { <profile::BotProfile guild=g.clone() /> }.into_any(),
-        ("misc", _) => sec("misc", "").into_any(),
+        ("misc", _) => sec("misc", "general").into_any(),
+        ("mod_settings", _) => sec("misc", "moderation").into_any(),
         ("lockdown", _) => view! { <LockdownManage guild=g.clone() /> }.into_any(),
         ("lockdown_settings", _) => view! { <LockdownSettings guild=g.clone() /> }.into_any(),
         ("discord_automod", _) => view! { <DiscordRules guild=g.clone() /> }.into_any(),

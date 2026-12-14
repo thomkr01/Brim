@@ -27,6 +27,7 @@ pub const MODULE_ORDER: &[&str] = &[
     "Auto Mod",
     "Anti Nuke",
     "Server Joins",
+    "Protection",
     "Moderation",
     "Tickets",
     "Messages",
@@ -37,12 +38,15 @@ pub const MODULE_ORDER: &[&str] = &[
 /// NAV groups that are no module: their pages are general sidebar links.
 pub const GENERAL_GROUPS: &[&str] = &["Tools"];
 
+/// NAV groups under "Tools" that open a page with a row per part, like a module.
+pub const TOOL_GROUPS: &[&str] = &["Recovery"];
+
 pub fn slug(group: &str) -> String {
     group.to_lowercase().replace(' ', "_")
 }
 
 pub fn is_module(group: &str) -> bool {
-    MODULE_ORDER.contains(&group)
+    MODULE_ORDER.contains(&group) || TOOL_GROUPS.contains(&group)
 }
 
 /// The module (NAV group) a page belongs to.
@@ -78,8 +82,9 @@ fn flag(page: &str) -> Option<&'static str> {
 fn module_key(part: &str) -> Option<&'static str> {
     match part {
         "joingate" | "joinraid" | "verification" | "raider_list" => Some("server_joins"),
-        "catch" => Some("moderation"),
-        "giveaways" | "reaction_roles" | "sticky_roles" | "greetings" => Some("community"),
+        "giveaways" | "reaction_roles" | "sticky_roles" | "greetings" | "voice" => {
+            Some("community")
+        }
         _ => None,
     }
 }
@@ -137,9 +142,9 @@ pub fn module_on(cfg: &Value, group: &str) -> Option<bool> {
 fn off_effect(section: &str) -> &'static str {
     match section {
         "server_joins" => "New members are not checked: Verification, Join Gate, Join Raid and the Raider List stop. Their settings are kept.",
-        "moderation" => "Staff lose the moderation commands: ban, kick, timeout, warn, purge, slowmode, cases, notes and the others. Members cannot report messages and the golden channel stops. Lock, unlock, unquarantine, unban, untimeout, unwarn and closecase still work, and Anti Nuke and Auto Mod still punish and record cases. Their settings are kept.",
+        "moderation" => "Staff lose the moderation commands: ban, kick, timeout, warn, purge, slowmode, cases, notes and the others. Members cannot report messages. Lock, unlock, unquarantine, unban, untimeout, unwarn and closecase still work, and Anti Nuke and Auto Mod still punish and record cases. Their settings are kept.",
         "messages" => "Triggers, sticky messages, schedules, tags and automatic feed posts stop. Their settings are kept.",
-        "community" => "Greetings, giveaways, forms, reaction roles and sticky roles stop. Running giveaways still end and draw their winners. Members do not get their roles back when they rejoin. Their settings are kept.",
+        "community" => "Greetings, giveaways, forms, reaction roles, sticky roles and temporary channels stop. Running giveaways still end and draw their winners. Members do not get their roles back when they rejoin. Open temporary channels stay until they are empty. Their settings are kept.",
         "reaction_roles" => "The menus stop giving roles. Brim then holds roles from Discord's join questions until a member verifies.",
         "sticky_roles" => "Members do not get their roles back when they rejoin.",
         "greetings" => "Brim no longer says hi or bye to members.",
@@ -267,10 +272,14 @@ pub fn blurb(p: &str) -> &'static str {
         "filters" => "Spam, invite links, malicious and NSFW links, word and link blacklists.",
         "discord_automod" => "Rules for Discord's built-in AutoMod.",
         "whitelist" => "What Auto Mod leaves alone.",
-        "automod_panic" => "What happens when many members are punished in a short time.",
         "antinuke" => "Limits for dangerous actions and what happens when one is passed.",
         "antinuke_filters" => "Which dangerous actions are counted, and their limits.",
-        "antinuke_panic" => "What happens when many accounts are quarantined in a short time.",
+        "panic" => "Locks the server when many accounts are quarantined or punished in a short time.",
+        "lockdown" => "Lock channels or the whole server, by hand or on a timer.",
+        "quarantine" => "Who is quarantined now, why, and Release.",
+        "mod_settings" => "Moderation commands, DMs, timeouts, warn points and invites.",
+        "revert" => "Undo what one member did: bans, kicks, deleted channels and roles.",
+        "history" => "Every settings change, and Roll back to an earlier version.",
         "joingate" => "Checks new members against your filters when they join.",
         "joinraid" => "Looks for many accounts joining in a short time.",
         "verification" => "New members pass a check before they get access.",
@@ -384,5 +393,9 @@ mod tests {
         let c = json!({"config": {"modules": {"community": false}, "sticky_roles": {"enabled": true}}});
         assert_eq!(module_off(&c, "sticky_roles"), Some("community"));
         assert_eq!(module_on(&c, "Community"), Some(false));
+        // Temporary channels follow Community; the golden channel has only its own switch.
+        let c = json!({"config": {"modules": {"community": false, "moderation": false}, "voice": {"enabled": true}, "catch": {"enabled": true}}});
+        assert_eq!(module_off(&c, "voice"), Some("community"));
+        assert_eq!(part_on(&c, "catch"), Some(true));
     }
 }

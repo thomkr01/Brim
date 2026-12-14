@@ -1365,6 +1365,8 @@ pub fn Section(
     #[prop(optional)]
     dirty: Option<RwSignal<bool>>,
 ) -> impl IntoView {
+    // The danger card belongs to the page with the section's fields that have no page of their own.
+    let general = part.is_empty() || part.split(',').any(|p| p == "general");
     // The whole config, so fields of other sections share one form and one save.
     let val = RwSignal::new(json!({}));
     let version = RwSignal::new(0i64);
@@ -1876,8 +1878,8 @@ pub fn Section(
                     let (cards, adv): (Vec<_>, Vec<_>) = cards.into_iter().partition(|c| !c.2);
                     let cards: Vec<(usize, AnyView)> = cards.into_iter().map(|(w, c, _)| (w, c)).collect();
                     let mut adv: Vec<AnyView> = adv.into_iter().map(|(_, c, _)| c).collect();
-                    // The danger card is the last thing on the Misc page, inside the fold.
-                    if sec == "misc" {
+                    // The danger card is the last thing on the Bot settings page, inside the fold.
+                    if sec == "misc" && general {
                         adv.push(view! { <crate::pages::PurgeData guild=gs.get_value() /> }.into_any());
                     }
                     // Temporary voice channels: General on top over the full width, the create channels side by side as boxes of their own, then a small centered box to add one.

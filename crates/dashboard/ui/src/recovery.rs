@@ -435,7 +435,7 @@ fn BackupView(id: i64, v: Value, load: Callback<i64>, remove: Callback<i64>) -> 
 
 /// Live state of panic mode with a manual start and end; `part` picks the settings the page shows.
 #[component]
-pub fn Panic(guild: String, part: &'static str) -> impl IntoView {
+pub fn Panic(guild: String) -> impl IntoView {
     let status = RwSignal::new(json!({}));
     let (msg, need) = (Msg::default(), step_up());
     let busy = RwSignal::new(false);
@@ -477,6 +477,6 @@ pub fn Panic(guild: String, part: &'static str) -> impl IntoView {
             <div class="row"><button disabled=move || busy.get() on:click=toggle>{move || if busy.get() { view! { <Working /> }.into_any() } else { (if active() { "End panic mode now" } else { "Start panic mode now" }).into_any() }}</button></div>
             <Toast msg />
         </div>
-        <Section guild=guild.clone() name="panic".to_string() part=part />
+        <Section guild=guild.clone() name="panic".to_string() />
     }
 }

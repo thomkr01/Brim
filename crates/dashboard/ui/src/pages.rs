@@ -30,7 +30,7 @@ const OPTIONAL_LOGS: [(&str, &str); 10] = [
 pub fn Wizard(guild: String) -> impl IntoView {
     const STEPS: [&str; 9] = [
         "Auto Setup",
-        "Misc",
+        "Commands",
         "Security",
         "Whitelist",
         "Tickets",
@@ -512,10 +512,14 @@ pub(crate) const SYSTEMS: [(&str, &str, &str, bool); 5] = [
 ];
 
 /// (module, description) of the modules shown after the systems. Their switches are the sidebar's (`modules::switch_of`).
-const MODULE_CARDS: [(&str, &str); 5] = [
+const MODULE_CARDS: [(&str, &str); 6] = [
+    (
+        "Protection",
+        "Lockdown, Panic Mode, the golden channel and who is quarantined now.",
+    ),
     (
         "Moderation",
-        "Cases, notes, reports, appeals, mod stats and the golden channel.",
+        "Cases, appeals, reports, notes, statistics and moderation settings.",
     ),
     (
         "Tickets",
@@ -526,7 +530,10 @@ const MODULE_CARDS: [(&str, &str); 5] = [
         "Your own messages, the messages Brim sends by itself, and webhooks.",
     ),
     ("Logging", "Choose where Brim logs what happens."),
-    ("Community", "Greetings, giveaways, forms, reaction roles and sticky roles."),
+    (
+        "Community",
+        "Greetings, giveaways, forms, reaction roles, sticky roles and temporary channels.",
+    ),
 ];
 
 /// Master switch of a system: reads and writes its `enabled` key.

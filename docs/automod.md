@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-Auto Mod is a module with five parts: General, Filters, Discord, Whitelist and Panic Mode.
+Auto Mod is a module with four parts: General, Filters, Discord and Whitelist.
 
 ## Heat
 
@@ -26,6 +26,6 @@ The Whitelist lists what Auto Mod leaves alone. A permit can carry an Automod Im
 
 ## Panic mode
 
-When many members get a punishment in a short time, Brim reacts as you set. See [Protection](protection.md).
+When many members get a punishment in a short time, Panic Mode can start. You set it on the Panic Mode page under Protection. See [Protection](protection.md).
 
 Next: [Messages](messages.md)

@@ -78,6 +78,16 @@ fn ti(mut v: Value, title: &str) -> Value {
     v
 }
 
+/// The cards of the misc section on Moderation > Settings (page "moderation").
+const MOD_SETTINGS: &[&str] = &[
+    "Moderation commands",
+    "Auto moderation",
+    "Auto warn actions",
+    "Members",
+    "Appeals",
+    "Invites",
+];
+
 const RETENTION_HELP: &str = "Older records are deleted from Brim's database within an hour; logs already posted in Discord stay. 0 keeps them until staff delete them; otherwise at least 30 days. The newest case and ticket and the current config always stay. Changing this needs the owner or an Extra Owner and 2FA.";
 
 const SPAM_FLAG_HELP: &str = "Discord sets this flag on accounts it thinks are spammers. Discord does not document it, can change it without notice, and it can be wrong.";
@@ -625,6 +635,33 @@ fn build() -> Vec<Value> {
             ),
             "Leave it empty and Auto Setup makes @Quarantine for you, deleting old Quarantine roles. Pick a role and Auto Setup removes all of its permissions and denies it in every channel.",
         ),
+        hp(
+            ti(
+                fg("Auto quarantine", "quarantine_channel", "channel"),
+                "Quarantine channel",
+            ),
+            "Optional. Pick a channel only staff can see. Quarantined members can then read and send plain text there, with a 2 minute slowmode, to talk to staff. No files, links, pings, reactions or threads. It is read only during a lockdown, panic mode or a raid. Leave it empty for no channel.",
+        ),
+        sx(
+            "misc",
+            hp(
+                ti(
+                    dv(fg("Auto quarantine", "enforce_quarantine_perms", "bool"), true),
+                    "Always enforce Quarantine role permissions",
+                ),
+                "Brim keeps the right Quarantine role permissions in every channel. Turn it off only to set them by hand: Brim then leaves them, except in channels made while it protects the server.",
+            ),
+        ),
+        sx(
+            "misc",
+            hp(
+                ti(
+                    fg("Dangerous roles", "enforce_permits", "bool"),
+                    "Remove dangerous roles from members without permits",
+                ),
+                "Roles with dangerous permissions are taken from members who have no permit.",
+            ),
+        ),
         ti(
             fg("Auto quarantine", "monitor_public_roles", "bool"),
             "Monitor public roles",
@@ -870,7 +907,7 @@ fn build() -> Vec<Value> {
                         ),
                         page,
                     ),
-                    "Empty uses the default timeout from Miscellaneous.",
+                    "Empty uses the default timeout from Moderation > Settings.",
                 ),
                 "only",
                 &format!("automod.filters.{k}.action"),
@@ -1271,27 +1308,26 @@ fn build() -> Vec<Value> {
             "A timeout here lasts 10 minutes.",
         ),
     ];
-    // "heat" is the Auto Mod page, "nuke" the Anti Nuke page; the fields without a page are shared.
     let panic = vec![
         ti(
-            pg(dv(fg("Trigger", "executors", "int"), 0), "nuke"),
+            dv(fg("Trigger", "executors", "int"), 0),
             // D70: 0 switches anti-nuke's Panic Mode trigger off on purpose; say so on the field.
             "Quarantined accounts to trip (0 = off)",
         ),
+        ti(fg("Trigger", "heat_algorithm", "bool"), "Panic on heat"),
         ti(
-            pg(fg("Trigger", "heat_algorithm", "bool"), "heat"),
-            "Panic on heat",
-        ),
-        ti(
-            pg(dv(fg("Trigger", "heat_executors", "int"), 3), "heat"),
+            dv(fg("Trigger", "heat_executors", "int"), 3),
             "Punished accounts to trip",
         ),
         ti(
             // "pct" like Auto Mod's decay: a float field steps by 1, and its range is 0.001-0.99.
-            pg(dv(fg("Trigger", "heat_decay", "pct"), 0.01), "nuke"),
+            dv(fg("Trigger", "heat_decay", "pct"), 0.01),
             "Heat degradation (every second)",
         ),
-        dv(fg("Trigger", "window_secs", "int"), 600),
+        ti(
+            dv(fg("Trigger", "window_secs", "int"), 600),
+            "Counting window (seconds)",
+        ),
         ti(
             dv(fg("Response", "duration_secs", "int"), 60),
             "How long Panic mode lasts",
@@ -1344,6 +1380,10 @@ fn build() -> Vec<Value> {
             whitelist.push(if tab.is_empty() { v } else { pg(v, tab) });
         }
     }
+    whitelist.push(ti(
+        fg("Partnering channels", "partner_channels", "channels"),
+        "Partnering channels",
+    ));
     // The wizard's whitelist step also holds these anti-nuke lists; page "wizard" keeps them off the whitelist tabs.
     for (path, kind, title) in [
         ("ticket_categories", "categories", "Categories"),
@@ -1377,7 +1417,7 @@ fn build() -> Vec<Value> {
         ),
         hp(
             ti(
-                dv(fg("Replies", "ban_appeal_message", "text"), ""),
+                dv(fg("Appeals", "ban_appeal_message", "text"), ""),
                 "Ban appeal message",
             ),
             "Shown to banned members with the appeal link.",
@@ -1388,80 +1428,6 @@ fn build() -> Vec<Value> {
                 "Remove symbols from the start of names",
             ),
             "Done on join and on every name change. Only the owner and extra owners are skipped.",
-        ),
-        hp(
-            ti(
-                fg("Members", "enforce_permits", "bool"),
-                "Remove dangerous roles from members without permits",
-            ),
-            "Roles with dangerous permissions are taken from members who have no permit.",
-        ),
-        hp(
-            ti(
-                dv(fg("Members", "enforce_quarantine_perms", "bool"), true),
-                "Always enforce Quarantine role permissions",
-            ),
-            "Brim keeps the right Quarantine role permissions in every channel. Turn it off only to set them by hand: Brim then leaves them, except in channels made while it protects the server.",
-        ),
-        sx(
-            "logging",
-            hp(
-                ti(
-                    fg("Key roles and channels", "fallback", "channel"),
-                    "Logs channel",
-                ),
-                "All logs that have no channel of their own go here.",
-            ),
-        ),
-        sx(
-            "logging",
-            hp(
-                ti(
-                    fg("Key roles and channels", "routes.mod_command", "channel"),
-                    "Modlogs channel",
-                ),
-                "Moderation actions done by staff with the bot go here as cases.",
-            ),
-        ),
-        sx(
-            "antinuke",
-            hp(
-                ti(
-                    fg("Key roles and channels", "quarantine_role", "role"),
-                    "Quarantine role",
-                ),
-                "Quarantined members are moved to this role.",
-            ),
-        ),
-        sx(
-            "antinuke",
-            hp(
-                ti(
-                    fg("Key roles and channels", "quarantine_channel", "channel"),
-                    "Quarantine channel",
-                ),
-                "Optional. Pick a channel only staff can see. Quarantined members can then read and send plain text there, with a 2 minute slowmode, to talk to staff. No files, links, pings, reactions or threads. It is read only during a lockdown, panic mode or a raid. Leave it empty for no channel.",
-            ),
-        ),
-        sx(
-            "lockdown",
-            hp(
-                ti(
-                    fg("Key roles and channels", "main_roles", "roles"),
-                    "Main roles",
-                ),
-                "The roles your members have; lockdown and verification use them.",
-            ),
-        ),
-        sx(
-            "whitelist",
-            hp(
-                ti(
-                    fg("Key roles and channels", "partner_channels", "channels"),
-                    "Partnering channels",
-                ),
-                "Spam, @everyone pings and invites are allowed here.",
-            ),
         ),
         hp(
             ti(
@@ -1687,6 +1653,14 @@ fn build() -> Vec<Value> {
             ),
         ),
     ];
+    // Moderation > Settings shows these cards of the section; the rest stays on Bot settings.
+    let misc: Vec<Value> = misc
+        .into_iter()
+        .map(|v| match v["group"].as_str() {
+            Some(g) if MOD_SETTINGS.contains(&g) => pg(v, "moderation"),
+            _ => v,
+        })
+        .collect();
     let verification = vec![
         ti(
             fg("General", "enabled", "bool"),
@@ -2147,7 +2121,7 @@ fn build() -> Vec<Value> {
         ("verification", "Verification", verification),
         ("tickets", "Tickets", tickets),
         ("whitelist", "Whitelist", whitelist),
-        ("misc", "Miscellaneous", misc),
+        ("misc", "Bot settings", misc),
         (
             "raider_list",
             "Raider List",
@@ -2277,7 +2251,7 @@ fn bool_help(sec: &str, path: &str, card: &str) -> Option<String> {
         ("automod", "filters.nsfw_crawl_shorteners") => "Follows short links, like bit.ly, before checking. Already done when NSFW links, Invite links, Bad websites, Scam links or the Link blacklist is on.",
         ("automod", "filters.words.use_discord_automod") => "Keeps the words in a Discord AutoMod rule, so Discord blocks the message before anyone sees it.",
         ("joingate", "enabled") => "Off: new members are not checked when they join.",
-        ("joingate", "dm_punished") => "DMs the member before a warn, timeout, kick or ban. The reason shows only if \"Display the reason\" (Miscellaneous) is on.",
+        ("joingate", "dm_punished") => "DMs the member before a warn, timeout, kick or ban. The reason shows only if \"Display the reason\" (Moderation > Settings) is on.",
         ("joingate", "expose_min_age") => "Off: the DM does not say how old an account must be.",
         ("joingate", "username_post_join") => "Also checks a member's name again when they change their name or nickname.",
         ("joinraid", "enabled") => "Off: Brim does not look for join raids.",

@@ -252,11 +252,10 @@ impl GuildCfg {
             c.reaction_roles.enabled = false;
             c.sticky_roles.enabled = false;
             c.greetings.enabled = false;
+            c.voice.enabled = false;
         }
-        // Moderation off: its commands are refused by the command gates (`cmdcfg::module_off`).
-        if !c.modules.moderation {
-            c.catch.enabled = false;
-        }
+        // Moderation off refuses its commands at the command gates (`cmdcfg::module_off`). The
+        // golden channel is a protection with its own switch, so Moderation off does not stop it.
         c
     }
 }
@@ -923,22 +922,29 @@ mod tests {
         assert!(c.logging.off && !c.modules.messages);
         // Messages off no longer stops the Community parts; Community off does.
         let mut parts = on.clone();
-        for k in ["giveaways", "reaction_roles", "sticky_roles", "greetings"] {
+        for k in [
+            "giveaways",
+            "reaction_roles",
+            "sticky_roles",
+            "greetings",
+            "voice",
+        ] {
             parts[k] = json!({"enabled": true});
         }
         // A Messages off saved after the update has no Community key: Community stays on.
         parts["modules"] = json!({"messages": false});
         let c = GuildCfg::parse(&parts);
         assert!(c.giveaways.enabled && c.reaction_roles.enabled && c.sticky_roles.enabled);
-        assert!(c.greetings.enabled);
+        assert!(c.greetings.enabled && c.voice.enabled);
         parts["modules"] = json!({"community": false});
         let c = GuildCfg::parse(&parts);
         assert!(!c.giveaways.enabled && !c.reaction_roles.enabled && !c.sticky_roles.enabled);
-        assert!(!c.greetings.enabled);
+        assert!(!c.greetings.enabled && !c.voice.enabled);
         // An old shape reads as the new one.
         let c = GuildCfg::parse(&json!({"misc": {"sticky_roles": true, "sticky_never": ["7"]}}));
         assert!(c.sticky_roles.enabled && c.sticky_roles.never.len() == 1);
-        // Moderation off: its commands are off, the safety commands and Backups are not.
+        // Moderation off: its commands are off; the safety commands, Backups and the golden
+        // channel (its own switch) are not.
         let mut m = on.clone();
         m["catch"] = json!({"enabled": true});
         let c = GuildCfg::parse(&m);
@@ -946,7 +952,7 @@ mod tests {
         m["modules"] = json!({"moderation": false});
         let c = GuildCfg::parse(&m);
         let off = |n| crate::cmdcfg::module_off(&c, n);
-        assert!(!c.catch.enabled && off("ban") && off("purge"));
+        assert!(c.catch.enabled && off("ban") && off("purge"));
         assert!(
             !off("lock")
                 && !off("unban")

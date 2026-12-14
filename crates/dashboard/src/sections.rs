@@ -1067,19 +1067,13 @@ const CATCH_TOPIC: &str =
     "Do not write here: Brim acts on anyone who writes. Account hacked? Change your password.";
 
 /// Makes the golden channel (`config`'s one is reused while it exists) and turns it on; the bot
-/// then posts and pins the warning. Refused while Moderation is off (owner decision 2026-12-09,
-/// question 16). Also used by Auto Setup and the Overview fix for a deleted golden channel. The
+/// then posts and pins the warning. Also used by Auto Setup and the Overview fix for a deleted golden channel. The
 /// caller holds [`catch_lock`] until its commit.
 pub(crate) async fn make_catch(
     st: &AppState,
     guild: i64,
     config: &mut Value,
 ) -> Result<(), ApiError> {
-    if config["modules"]["moderation"] == false {
-        return Err(ApiError::BadRequest(
-            "turn on Moderation first, the golden channel runs only with it".into(),
-        ));
-    }
     let existing = own(&config["catch"]["channel"]);
     let fresh = existing.is_none();
     // At the bottom of Information when Auto Setup made it: only verified members see it there.

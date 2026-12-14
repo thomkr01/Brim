@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-This page lists what Brim does to keep a server safe. You change every setting in the dashboard.
+This page lists what Brim does to keep a server safe. You change every setting in the dashboard. The Protection group in the dashboard menu holds Lockdown, Panic Mode, the Golden Channel and the Quarantined list.
 
 ## Anti-nuke
 
@@ -15,7 +15,7 @@ A nuke is a mass ban, a mass kick, or many changes to channels, roles or webhook
 
 ## Panic mode
 
-Panic mode locks the server for a short time. At the end, Brim sends one report. It tells you who it contained and what it restored.
+Panic mode starts when many accounts go into quarantine, or when Auto Mod punishes many members, in a short time. It locks the server for a short time. At the end, Brim sends one report. It tells you who it contained and what it restored. One page holds both triggers and the response.
 
 ## Join gate and join raid
 
@@ -23,7 +23,7 @@ The join gate checks new accounts and bots. Brim logs each punishment with the r
 
 ## Golden channel
 
-The golden channel is a trap. A hacked account writes in every channel. Whoever writes in the golden channel gets a punishment. The notice in the channel shows how many members it caught. Brim edits the notice after catches, at most once every 30 seconds.
+The golden channel is a trap. A hacked account writes in every channel. Whoever writes in the golden channel gets a punishment. The notice in the channel shows how many members it caught. Brim edits the notice after catches, at most once every 30 seconds. The golden channel has its own switch, so it also runs when the Moderation module is off.
 
 ## Lockdown
 
@@ -44,6 +44,6 @@ Members solve a captcha in Discord or on the web. The time limit stops while a m
 
 ## Undo
 
-Brim can keep backups every 3 hours. You can browse a backup as a channel tree with its roles. Brim logs every action it takes.
+Brim can keep backups every 3 hours. You can browse a backup as a channel tree with its roles. Brim logs every action it takes. The Recovery group in the dashboard menu holds Backups, the Revert Center and History.
 
 Next: [Moderation](moderation.md)

@@ -4,7 +4,7 @@
 
 Brim answers slash commands. Type `/` in Discord to see them. Brim also answers the same commands with a prefix. The default prefix is `t!`. Example: `t!ban @member spam` or `t!help`.
 
-You change the prefix under Miscellaneous on the dashboard.
+You change the prefix on the Bot settings page of the dashboard, under Tools.
 
 `COMMAND -h` shows the help of a command. Settings pages also have prefix panels, for example `t!antinuke`.
 

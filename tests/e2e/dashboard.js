@@ -534,10 +534,14 @@ fs.mkdirSync(out, { recursive: true });
   await page.goto(`${base}/#/${gid}/module/server_joins`);
   const partSw = await page.waitForFunction(() => document.querySelectorAll('main a.card.link input.sw').length === 4, null, { timeout: 8000 }).then(() => true).catch(() => false);
   if (!partSw) failed.push('part switch: Server Joins does not show 4 part switches');
-  // Community: Greetings, Giveaways, Reaction roles and Sticky roles have a switch, Forms only an arrow.
+  // Community: Greetings, Giveaways, Reaction roles, Sticky roles and Temporary channels have a switch, Forms only an arrow.
   await page.goto(`${base}/#/${gid}/module/community`);
-  const commSw = await page.waitForFunction(() => document.querySelectorAll('main a.card.link').length >= 5 && document.querySelectorAll('main a.card.link input.sw').length === 4, null, { timeout: 8000 }).then(() => true).catch(() => false);
-  if (!commSw) failed.push('part switch: Community does not show its cards with 4 part switches');
+  const commSw = await page.waitForFunction(() => document.querySelectorAll('main a.card.link').length >= 6 && document.querySelectorAll('main a.card.link input.sw').length === 5, null, { timeout: 8000 }).then(() => true).catch(() => false);
+  if (!commSw) failed.push('part switch: Community does not show its cards with 5 part switches');
+  // Protection: the Golden Channel has its own switch, with no module switch above it.
+  await page.goto(`${base}/#/${gid}/module/protection`);
+  const protSw = await page.waitForFunction(() => document.querySelectorAll('main a.card.link').length >= 4 && document.querySelectorAll('main a.card.link input.sw').length === 1, null, { timeout: 8000 }).then(() => true).catch(() => false);
+  if (!protSw) failed.push('part switch: Protection does not show its 4 cards with the Golden Channel switch');
   await page.goto(`${base}/#/${gid}/module/anti_nuke`);
   const sw = page.locator(SW);
   await sw.waitFor({ timeout: 8000 }).catch(() => failed.push('module switch: none in the sidebar'));

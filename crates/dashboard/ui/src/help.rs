@@ -13,7 +13,7 @@ pub fn steps(page: &str) -> Option<&'static [&'static str]> {
             "An account that goes past a limit is stopped: Brim quarantines it and undoes what it can (the Undone column in Rule coverage shows what).",
             "When several accounts are stopped in a short time, Panic Mode starts. Members with an exempt permit are not counted.",
         ],
-        "automod_panic" | "antinuke_panic" => &[
+        "panic" => &[
             "When several accounts are quarantined (Anti Nuke) or punished by Auto Mod in a short time, Brim treats it as an attack.",
             "Panic Mode starts. If \"Lock the server on trigger\" is on, the server is locked for a short time while the attack is contained. A count of 0 turns that trigger off.",
             "Afterwards Brim sends one report of who was contained and what was restored.",

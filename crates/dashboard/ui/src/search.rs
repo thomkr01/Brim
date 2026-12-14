@@ -16,11 +16,10 @@ fn route(section: &str, page: Option<&str>) -> String {
     match (section, page) {
         ("automod", Some(p)) => format!("filters/{p}"),
         ("antinuke", Some(_)) => "antinuke_filters".into(),
-        ("panic", Some("heat")) => "automod_panic".into(),
-        ("panic", _) => "antinuke_panic".into(),
         ("logging", Some(p)) => format!("logging/{}", p.replacen('_', "/", 1)),
         ("whitelist", Some(p)) => format!("whitelist/{p}"),
         ("lockdown", _) => "lockdown_settings".into(),
+        ("misc", Some("moderation")) => "mod_settings".into(),
         (s, _) => s.into(),
     }
 }
@@ -238,6 +237,7 @@ mod tests {
         );
         assert_eq!(route("automod", Some("spam_text")), "filters/spam_text");
         assert_eq!(route("automod", None), "automod");
-        assert_eq!(route("panic", None), "antinuke_panic");
+        assert_eq!(route("panic", None), "panic");
+        assert_eq!(route("misc", Some("moderation")), "mod_settings");
     }
 }
