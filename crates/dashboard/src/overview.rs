@@ -961,6 +961,7 @@ fn job_name(kind: &str) -> String {
         "permit_sync" => "giving the permit roles",
         "staff_role_off" => "taking the Staff role off",
         "exempt_roles_move" => "moving exempt roles to members",
+        "ticket_type_rename" => "giving the posted ticket panels the new type names",
         "verify_sweep" | "verify_grant_all" | "verify_catch_up" => "giving the verification roles",
         "missed_joins" => "checking joins made while Brim was offline",
         "temp_voice_disconnect" => "disconnecting temporary voice channels",

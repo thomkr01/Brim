@@ -22,6 +22,8 @@ pub(crate) static GUILD_LEFT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const
 #[derive(Default)]
 pub(crate) struct Mock {
     pub(crate) bans: HashMap<(u64, u64), String>,
+    /// Messages a read answers in full, by message id (else only the id and channel).
+    pub(crate) messages: HashMap<String, Value>,
     /// Members who joined a moment ago (the member reply says so).
     pub(crate) just_joined: Vec<u64>,
     pub(crate) owners: HashMap<u64, u64>,
@@ -537,9 +539,10 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
             (200, "{}".into())
         }
         // A member's message is still there, and a copy Brim posted goes.
-        ("GET", ["channels", c, "messages", id]) => {
-            (200, json!({"id": id, "channel_id": c}).to_string())
-        }
+        ("GET", ["channels", c, "messages", id]) => match m.messages.get(*id) {
+            Some(v) => (200, v.to_string()),
+            None => (200, json!({"id": id, "channel_id": c}).to_string()),
+        },
         ("GET", ["channels", _, "messages"]) => (200, json!(m.recent).to_string()),
         ("PUT", ["channels", _, "pins", _]) => (204, String::new()),
         ("PATCH", ["channels", c, "messages", id]) => {

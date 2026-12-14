@@ -5,7 +5,7 @@ use super::staff_roles;
 use crate::{app::App, http_err, settings};
 use anyhow::Result;
 use brim_core::sections::{
-    default_panels, panel_message, TicketPanel, TicketsCfg, VerificationCfg,
+    default_panels, panel_message, type_hash, TicketPanel, TicketsCfg, VerificationCfg,
 };
 use serde_json::{json, Value};
 use twilight_model::{
@@ -493,9 +493,238 @@ async fn post(
     Ok(())
 }
 
+/// The one-time job of migration `4306_ticket_type_names.sql`: every panel message Brim posted on
+/// this server shows and sends the new names of renamed ticket types (payload `names`: old to new).
+pub(crate) const RENAME_JOB: &str = "ticket_type_rename";
+
+/// Runs [`RENAME_JOB`]: edits each posted panel message, then keeps the public channel's post.
+pub(crate) async fn rename_job(app: &App, gid: Id<GuildMarker>, payload: &Value) -> Result<()> {
+    let names: Vec<(String, String)> = payload["names"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(old, new)| Some((old.clone(), new.as_str()?.to_string())))
+        .collect();
+    let posts: Vec<(i64, i64)> =
+        sqlx::query_as("select message_id, channel_id from ticket_panel_posts where guild_id = $1")
+            .bind(gid.get() as i64)
+            .fetch_all(&app.pool)
+            .await?;
+    for (m, c) in posts {
+        let (ch, msg) = (Id::<ChannelMarker>::new(c as u64), Id::new(m as u64));
+        // Read as JSON: only the components change, and they go back as they came.
+        let fetched = async { anyhow::Ok(app.http.message(ch, msg).await?.bytes().await?) };
+        let message: Value = match fetched.await {
+            Ok(b) => serde_json::from_slice(&b)?,
+            // Deleted message or channel: the panel code drops such a post itself.
+            Err(e) if matches!(http_err::code(&e), Some(10003 | 10008)) => continue,
+            Err(e) => return Err(e),
+        };
+        let mut rows = message["components"].clone();
+        if !rows.is_array() || !renamed(&mut rows, &names) {
+            continue;
+        }
+        let rows: Vec<Component> = serde_json::from_value(rows)?;
+        let edit = app
+            .http
+            .update_message(ch, msg)
+            .components(Some(&rows))
+            .await;
+        match edit.map_err(anyhow::Error::from) {
+            Ok(_) => {}
+            Err(e) if matches!(http_err::code(&e), Some(10003 | 10008)) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    ensure(app, gid).await?;
+    Ok(())
+}
+
+/// Puts the new type names in a panel message's components: a button or menu label that is an old
+/// name, and the type hash at the end of a button id or menu value. Returns whether it changed.
+fn renamed(v: &mut Value, names: &[(String, String)]) -> bool {
+    let mut changed = false;
+    match v {
+        Value::Array(a) => {
+            for x in a {
+                changed |= renamed(x, names);
+            }
+        }
+        Value::Object(o) => {
+            for (old, new) in names {
+                if o.get("label").and_then(Value::as_str) == Some(old.as_str()) {
+                    o.insert("label".into(), json!(new));
+                    changed = true;
+                }
+                let (from, to) = (
+                    format!(":{}", type_hash(old)),
+                    format!(":{}", type_hash(new)),
+                );
+                for key in ["custom_id", "value"] {
+                    if let Some(id) = o.get(key).and_then(Value::as_str) {
+                        if let Some(head) = id.strip_suffix(from.as_str()) {
+                            o.insert(key.into(), json!(format!("{head}{to}")));
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            for x in o.values_mut() {
+                changed |= renamed(x, names);
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn per_type_buttons(names: &[&str]) -> Value {
+        let b: Vec<Value> = names
+            .iter()
+            .map(|n| json!({"type": 2, "style": 1, "label": n, "custom_id": format!("tk2:open:help:{}", type_hash(n))}))
+            .collect();
+        json!([{"type": 1, "components": b}])
+    }
+
+    #[test]
+    fn renamed_types_change_labels_and_ids_and_nothing_else() {
+        let names = [("Report".to_string(), "Report a member".to_string())];
+        let mut rows = per_type_buttons(&["Report", "Question"]);
+        assert!(renamed(&mut rows, &names));
+        assert_eq!(rows, per_type_buttons(&["Report a member", "Question"]));
+        assert!(!renamed(&mut rows, &names));
+        // A menu: the option label and its value.
+        let mut menu = json!([{"type": 1, "components": [{"type": 3, "custom_id": "tk2:menu", "options": [
+            {"label": "Report", "value": format!("help:{}", type_hash("Report"))},
+            {"label": "Help", "value": "other"}]}]}]);
+        assert!(renamed(&mut menu, &names));
+        let o = &menu[0]["components"][0]["options"];
+        assert_eq!(
+            o[0],
+            json!({"label": "Report a member", "value": format!("help:{}", type_hash("Report a member"))})
+        );
+        assert_eq!(o[1], json!({"label": "Help", "value": "other"}));
+    }
+
+    /// A server with both old default types, a panel that presets one, an open ticket, a form and a
+    /// posted panel: the migration renames them all, and the job edits the posted buttons.
+    #[tokio::test]
+    async fn old_default_ticket_types_get_their_new_names() {
+        let Some(t) = crate::test_support::T::new(625).await else {
+            return;
+        };
+        let g = t.g(0).get() as i64;
+        let cfg = json!({"tickets": {"enabled": false, "types": ["Report", "Appeal", "Question", "Other"],
+            "panels": [{"id": "help", "name": "Help", "kind": "Report"}]}});
+        t.server_config(0, t.owner(), cfg).await;
+        // A type the owner named himself stays.
+        let own = json!({"tickets": {"types": ["Report", "Report a member"]}});
+        t.server_config(1, t.owner(), own).await;
+        let mut tx = t.app.pool.begin().await.unwrap();
+        for q in [
+            "INSERT INTO tickets (guild_id, number, user_id, kind) VALUES ($1, 1, 5, 'Report')",
+            "INSERT INTO tickets (guild_id, number, user_id, kind) VALUES ($1, 2, 6, 'Question')",
+            "INSERT INTO forms (guild_id, kind, name, body, created_by) VALUES ($1, 'form', 'F', '{\"ticket_type\": \"Appeal\"}', 1)",
+        ] {
+            sqlx::query(q).bind(g).execute(&mut *tx).await.unwrap();
+        }
+        sqlx::raw_sql(include_str!(
+            "../../../core/migrations/4306_ticket_type_names.sql"
+        ))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let config = |guild: i64| {
+            sqlx::query_scalar::<_, Value>(
+                "SELECT config->'tickets' FROM guild_config WHERE guild_id = $1",
+            )
+            .bind(guild)
+        };
+        let tk = config(g).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(
+            tk["types"],
+            json!(["Report a member", "Ban appeal", "Question", "Other"])
+        );
+        assert_eq!(tk["panels"][0]["kind"], "Report a member");
+        let own = config(g + 1).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(own["types"], json!(["Report", "Report a member"]));
+        let kinds: Vec<String> =
+            sqlx::query_scalar("SELECT kind FROM tickets WHERE guild_id = $1 ORDER BY number")
+                .bind(g)
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap();
+        assert_eq!(kinds, ["Report a member", "Question"]);
+        let form: String =
+            sqlx::query_scalar("SELECT body->>'ticket_type' FROM forms WHERE guild_id = $1")
+                .bind(g)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        assert_eq!(form, "Ban appeal");
+        let jobs: Vec<(i64, Value)> = sqlx::query_as(
+            "SELECT guild_id, payload FROM scheduled_jobs WHERE kind = $1 AND guild_id BETWEEN $2 AND $2 + 9",
+        )
+        .bind(RENAME_JOB)
+        .bind(g)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(jobs.len(), 1, "{jobs:?}");
+        assert_eq!(jobs[0].0, g);
+        let payload = jobs[0].1.clone();
+        assert_eq!(
+            payload,
+            json!({"names": {"Report": "Report a member", "Appeal": "Ban appeal"}})
+        );
+        // Undo it all: the test database is shared.
+        tx.rollback().await.unwrap();
+        // The job: the posted panel's buttons show and send the new names.
+        let post = t.base + 70;
+        sqlx::query("INSERT INTO ticket_panel_posts (message_id, guild_id, channel_id, panels, posted_by) VALUES ($1, $2, 1, '{help}', 1)")
+            .bind(post as i64)
+            .bind(g)
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+        let body = json!({"id": post.to_string(), "channel_id": "1",
+            "components": per_type_buttons(&["Report", "Appeal", "Question"])});
+        t.set(|m| {
+            m.messages.insert(post.to_string(), body);
+        });
+        rename_job(&t.app, t.g(0), &payload).await.unwrap();
+        let patch = format!("PATCH /channels/1/messages/{post}");
+        assert_eq!(t.calls(&patch), 1);
+        let sent = t
+            .mock
+            .lock()
+            .unwrap()
+            .log
+            .iter()
+            .find(|l| l.starts_with(&patch))
+            .cloned()
+            .unwrap();
+        for n in ["Report a member", "Ban appeal", "Question"] {
+            assert!(
+                sent.contains(&format!("\"{n}\"")) && sent.contains(&type_hash(n)),
+                "{n}: {sent}"
+            );
+        }
+        assert!(
+            !sent.contains("\"Report\"") && !sent.contains(&type_hash("Appeal")),
+            "{sent}"
+        );
+        sqlx::query("DELETE FROM ticket_panel_posts WHERE guild_id = $1")
+            .bind(g)
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+        t.cleanup().await;
+    }
 
     #[test]
     fn members_only_look_and_everyone_sees_it_only_without_verification() {

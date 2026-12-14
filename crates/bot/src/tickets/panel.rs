@@ -3,7 +3,7 @@
 //! The staff buttons on the ticket's first message (Claim and Close; after a claim Change
 //! Priority, Add Note and Close Ticket) are handled here too.
 use super::*;
-use brim_core::sections::{button_types, type_hash, TicketPanel};
+use brim_core::sections::{button_types, type_of_hash, TicketPanel};
 use twilight_model::{
     application::interaction::modal::{ModalInteractionComponent, ModalInteractionData},
     channel::message::{
@@ -195,10 +195,8 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
     // was posted), else the panel's preset one.
     let types = &cfg.tickets.types;
     let kind = match &th {
-        Some(h) => match types.iter().find(|t| &type_hash(t) == h) {
-            Some(t) if button_types(&panel, types, cfg.tickets.button_per_type).len() > 1 => {
-                t.as_str()
-            }
+        Some(h) => match type_of_hash(types, h) {
+            Some(t) if button_types(&panel, types, cfg.tickets.button_per_type).len() > 1 => t,
             _ => {
                 let r = reply(said("reply.ticket.form_changed", &[]).await);
                 client.create_response(i.id, &i.token, &r).await?;
@@ -227,8 +225,10 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
             client.create_response(i.id, &i.token, &r).await?;
             return Ok(true);
         }
+        // The form carries the hash of the type found, so a renamed type's form names the new one.
+        let hash = th.as_ref().map(|_| brim_core::sections::type_hash(kind));
         client
-            .create_response(i.id, &i.token, &modal(&panel, msg, th.as_deref()))
+            .create_response(i.id, &i.token, &modal(&panel, msg, hash.as_deref()))
             .await?;
         return Ok(true);
     }
@@ -847,6 +847,7 @@ async fn staff_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brim_core::sections::type_hash;
 
     #[test]
     fn a_changed_form_has_another_hash() {
@@ -1017,6 +1018,11 @@ mod tests {
         let gone = format!("tk2:open:help:{}", type_hash("Nope"));
         let _ = handle(&t.app, &press(t.g(3).get(), post + 3, &gone)).await;
         assert_eq!(t.calls("form was changed"), 2);
+        // A button posted before the default types were renamed still opens the renamed type.
+        let old = format!("tk2:open:help:{}", type_hash("Report"));
+        let _ = handle(&t.app, &press(t.g(3).get(), post + 3, &old)).await;
+        assert_eq!(t.calls(&format!(":{}\"", type_hash("Report a member"))), 2);
+        assert_eq!(t.calls("form was changed"), 2);
         // A saved message's "Open a ticket" button: only on a copy recorded for this server whose
         // button names that panel.
         t.exec("WITH e AS (INSERT INTO embeds (guild_id, name, message, updated_by) VALUES ($1, 'Rules', '{}', 1) RETURNING id)
@@ -1027,7 +1033,7 @@ mod tests {
         let _ = handle(&t.app, &press(t.g(1).get(), post + 50, "tk2:open:help")).await;
         assert_eq!(t.calls("no longer in use"), before + 2);
         let _ = handle(&t.app, &press(t.g(0).get(), post + 50, "tk2:open:help")).await;
-        assert_eq!(t.calls("tk2:form:help:"), 3);
+        assert_eq!(t.calls("tk2:form:help:"), 4);
         t.exec("DELETE FROM embeds WHERE guild_id = $1").await;
         t.exec("DELETE FROM ticket_panel_posts WHERE guild_id = $1")
             .await;

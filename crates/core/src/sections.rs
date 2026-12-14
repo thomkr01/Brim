@@ -834,6 +834,26 @@ pub fn type_hash(kind: &str) -> String {
     format!("{h:08x}")
 }
 
+/// Default ticket types that were renamed (migration `4306_ticket_type_names.sql`): (old, new).
+pub const RENAMED_TYPES: [(&str, &str); 2] =
+    [("Report", "Report a member"), ("Appeal", "Ban appeal")];
+
+/// The type a button's hash names: one of `types`, or the new name of a renamed default type whose
+/// old hash a button posted before the rename still carries.
+pub fn type_of_hash<'a>(types: &'a [String], hash: &str) -> Option<&'a str> {
+    let named = |n: &str| types.iter().find(|t| t.as_str() == n).map(String::as_str);
+    types
+        .iter()
+        .find(|t| type_hash(t) == hash)
+        .map(String::as_str)
+        .or_else(|| {
+            RENAMED_TYPES
+                .iter()
+                .filter(|(old, _)| type_hash(old) == hash)
+                .find_map(|(_, new)| named(new))
+        })
+}
+
 /// The buttons `p` shows: one per type when `per_type` is on, the panel has no preset type and
 /// the server lists two or more types; else one with no type (`""`).
 pub fn button_types<'a>(p: &TicketPanel, types: &'a [String], per_type: bool) -> Vec<&'a str> {
@@ -1895,6 +1915,22 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn an_old_button_hash_finds_the_renamed_default_type() {
+        let types: Vec<String> = ["Report a member", "Question"].map(String::from).to_vec();
+        assert_eq!(
+            type_of_hash(&types, &type_hash("Question")),
+            Some("Question")
+        );
+        assert_eq!(
+            type_of_hash(&types, &type_hash("Report")),
+            Some("Report a member")
+        );
+        // Only while the new name is a type of the server.
+        assert_eq!(type_of_hash(&types, &type_hash("Appeal")), None);
+        assert_eq!(type_of_hash(&types, &type_hash("Nope")), None);
+    }
 
     #[test]
     fn a_part_turned_on_names_its_off_module() {

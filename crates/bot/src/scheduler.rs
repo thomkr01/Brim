@@ -253,6 +253,9 @@ async fn dispatch_b(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
         "permit_sync" => crate::permit_sync::sync(app, gid).await?,
         crate::settings::RANGES_JOB => crate::settings::fix_ranges(app, gid).await?,
         crate::exempt_roles::KIND => crate::exempt_roles::run(app, gid, &job.payload).await?,
+        crate::tickets::public::RENAME_JOB => {
+            crate::tickets::public::rename_job(app, gid, &job.payload).await?
+        }
         crate::antinuke::ENFORCE_SWEEP => {
             crate::antinuke::enforce_sweep(app, gid, &Walk::of(job)).await?
         }
