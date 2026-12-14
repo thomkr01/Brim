@@ -19,7 +19,7 @@ use twilight_model::{
 };
 
 use crate::{
-    app::App,
+    app::{now_secs, App},
     commands::{apply_dm, ModKind},
     events::send_log,
     prefix::Flags,
@@ -232,6 +232,13 @@ async fn count(app: &App, gid: u64, action: CatchAction) {
     if let Err(e) = done {
         tracing::warn!(?e, "catch count failed");
     }
+    // One pending job covers a burst of catches; the ban never waits for it.
+    if let Err(e) =
+        brim_core::jobs::enqueue_once(&app.pool, gid as i64, NOTICE_JOB, now_secs() + NOTICE_DELAY)
+            .await
+    {
+        tracing::warn!(?e, "queueing the golden channel notice failed");
+    }
 }
 
 pub(crate) fn test_log(uid: u64) -> Log {
@@ -268,7 +275,25 @@ fn punishment(a: CatchAction) -> &'static str {
     }
 }
 
-/// Posts the warning in the golden channel once: skipped when the bot's warning is already there.
+/// The job that brings the notice's count up to date after catches (kind `catch_notice`).
+pub const NOTICE_JOB: &str = "catch_notice";
+/// Seconds the job waits after the first catch: a raid of spam bots is one edit, not one per ban.
+const NOTICE_DELAY: i64 = 30;
+
+/// Whether the posted message already shows what `said` holds.
+fn shows(m: &twilight_model::channel::Message, said: &crate::reply::Said) -> bool {
+    m.content == said.text
+        && m.embeds.len() == said.embeds.len()
+        && m.embeds.iter().zip(&said.embeds).all(|(a, b)| {
+            a.title == b.title
+                && a.description == b.description
+                && a.color == b.color
+                && a.fields.len() == b.fields.len()
+        })
+}
+
+/// Posts the warning in the golden channel once; when the bot's warning is already there, it is
+/// edited to the current text and count.
 pub async fn post_notice(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     let cfg = app.cfg(gid.get()).await?;
     let c = &cfg.catch;
@@ -293,7 +318,10 @@ pub async fn post_notice(app: &App, gid: Id<GuildMarker>) -> Result<()> {
         .await?
         .models()
         .await?;
-    let vars = [("punishment", punishment(c.action))];
+    let caught = brim_core::stats::caught_total(&app.pool, gid.get() as i64)
+        .await?
+        .to_string();
+    let vars = [("punishment", punishment(c.action)), ("caught", &caught)];
     let said = crate::reply::say(app, gid, "reply.catch.warning", &vars).await;
     // The default's title, or the edited version's title or text: a warning posted before an
     // edit still counts, so a save does not post a second one.
@@ -306,10 +334,19 @@ pub async fn post_notice(app: &App, gid: Id<GuildMarker>) -> Result<()> {
         let same_text = !said.text.is_empty() && m.content == said.text;
         m.author.id == app.me && (m.embeds.iter().any(titled) || same_text)
     };
-    // Pinned, so it stays on top; a pin that failed before is tried again at the next save.
+    // Pinned, so it stays on top; a pin that failed before is tried again at the next save. The
+    // notice is edited in place to today's text and count, an older one (title "Catch channel")
+    // included, so no second notice is posted.
     if let Some(m) = recent.iter().find(|m| mine(m)) {
         if !m.pinned {
             app.http.create_pin(ch, m.id).await?;
+        }
+        if !shows(m, &said) {
+            app.http
+                .update_message(ch, m.id)
+                .content(Some(&said.text))
+                .embeds(Some(&said.embeds))
+                .await?;
         }
         return Ok(());
     }
@@ -417,13 +454,16 @@ mod tests {
 
     #[test]
     fn warning_default_is_the_old_text() {
-        let vars = [("punishment", punishment(CatchAction::Softban))];
+        let vars = [
+            ("punishment", punishment(CatchAction::Softban)),
+            ("caught", "12"),
+        ];
         let m = brim_logging::botmsg::render("reply.catch.warning", None, &vars);
         assert_eq!(m["embeds"][0]["title"], NOTICE);
         assert_eq!(m["embeds"][0]["color"], RED);
         assert_eq!(
             m["embeds"][0]["description"],
-            "This channel is to catch bots which automatically spam each channel with scams before they are able to post to the rest of the server.\n\n**Sending a message in this channel will get you automatically banned.**"
+            "This channel is to catch bots which automatically spam each channel with scams before they are able to post to the rest of the server.\n\nCaught: `12`\n\n**Sending a message in this channel will get you automatically banned.**"
         );
         assert_eq!(punishment(CatchAction::Log), "be logged for the staff team");
     }

@@ -5687,8 +5687,8 @@ fn report_case_replies(out: &mut Vec<Def>) {
         "Golden channel warning",
         "Golden channel",
         false,
-        &["punishment"],
-        embed("Golden channel", RED, &["This channel is to catch bots which automatically spam each channel with scams before they are able to post to the rest of the server.\n\n**Sending a message in this channel will {punishment}.**".into()]),
+        &["punishment", "caught"],
+        embed("Golden channel", RED, &["This channel is to catch bots which automatically spam each channel with scams before they are able to post to the rest of the server.\n\nCaught: `{caught}`\n\n**Sending a message in this channel will {punishment}.**".into()]),
     ));
     type Reply = (
         &'static str,
@@ -7125,6 +7125,7 @@ const VAR_INFO: &[(&str, &str, &str)] = &[
         "What writing in the golden channel does",
         "get you automatically banned",
     ),
+    ("caught", "Members the golden channel caught", "12"),
     ("case", "Case number", "12"),
     ("type", "Ticket type", "Billing"),
     ("old_type", "Earlier ticket type", "General"),

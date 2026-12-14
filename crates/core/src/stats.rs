@@ -270,3 +270,15 @@ pub async fn fold(pool: &PgPool) -> sqlx::Result<()> {
 #[cfg(test)]
 #[path = "stats/tests.rs"]
 mod tests;
+
+/// Members the golden channel caught in a server: the rows still kept plus the total of the
+/// pruned ones. The one count the dashboard's "Caught" and the channel's notice both show.
+pub async fn caught_total<'e>(db: impl sqlx::PgExecutor<'e>, guild: i64) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM catch_hits WHERE guild_id = $1)
+              + coalesce((SELECT n FROM catch_total WHERE guild_id = $1), 0)",
+    )
+    .bind(guild)
+    .fetch_one(db)
+    .await
+}

@@ -57,7 +57,8 @@ pub(crate) async fn forget_jobs(
 /// Jobs that change the server but are no protection: they wait while Brim protects it.
 /// Staff role off and the permit sync take access away, so they never wait. The giveaway DM job
 /// gives the winner role; the reaction role strip takes a role.
-const WAIT_FOR_PROTECTION: [&str; 5] = [
+const WAIT_FOR_PROTECTION: [&str; 6] = [
+    crate::catch::NOTICE_JOB,
     "form_channel",
     "restore_main_roles",
     "giveaway_repost",
@@ -233,6 +234,7 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
         }
         "appeal_accept" => crate::appeals::accept_job(app, gid, &job.payload).await?,
         brim_core::appeal_log::JOB => crate::appeals::log_job(app, gid, &job.payload).await?,
+        crate::catch::NOTICE_JOB => crate::catch::post_notice(app, gid).await?,
         crate::reports::POST_JOB => crate::reports::post_job(app, gid, &job.payload).await?,
         crate::channel_push::KIND => Box::pin(crate::channel_push::job(app, gid, job)).await?,
         "owner_check" => crate::owner::owner_check_job(app, gid).await?,

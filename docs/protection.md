@@ -23,7 +23,7 @@ The join gate checks new accounts and bots. Brim logs each punishment with the r
 
 ## Golden channel
 
-The golden channel is a trap. A hacked account writes in every channel. Whoever writes in the golden channel gets a punishment.
+The golden channel is a trap. A hacked account writes in every channel. Whoever writes in the golden channel gets a punishment. The notice in the channel shows how many members it caught. Brim edits the notice after catches, at most once every 30 seconds.
 
 ## Lockdown
 
