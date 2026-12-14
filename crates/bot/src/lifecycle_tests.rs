@@ -1759,6 +1759,10 @@ async fn the_catch_channel_catches_once_skips_system_messages_and_sees_slash_com
             .await
             .unwrap();
     assert_eq!(who, [spam as i64, slash as i64]);
+    // Two catches queue one notice job, a little later, so a raid is one edit.
+    let jobs = t.take(crate::catch::NOTICE_JOB).await;
+    assert_eq!(jobs.len(), 1);
+    assert!((20..=30).contains(&jobs[0].2), "{}", jobs[0].2);
     t.exec("DELETE FROM catch_hits WHERE guild_id BETWEEN $1 AND $1 + 9")
         .await;
     t.cleanup().await;
@@ -1972,4 +1976,36 @@ fn old_catch_hits_move_into_the_total() {
         sqlx::query("DELETE FROM catch_total WHERE guild_id = $1").bind(g).execute(&t.app.pool).await.unwrap();
         t.cleanup().await;
     });
+}
+
+/// The golden channel notice is edited in place to today's text with the caught count: an old
+/// notice (title "Catch channel") included, and a second run changes nothing.
+#[tokio::test]
+async fn the_golden_channel_notice_is_edited_to_show_the_caught_count() {
+    let Some(t) = T::new(5).await else { return };
+    let gid = t.g(0);
+    let cfg = json!({"catch": {"enabled": true, "channel": "7"}});
+    t.server_config(0, t.owner(), cfg).await;
+    sqlx::query(
+        "INSERT INTO catch_hits (guild_id, action) SELECT $1, 'ban' FROM generate_series(1, 12)",
+    )
+    .bind(gid.get() as i64)
+    .execute(&t.app.pool)
+    .await
+    .unwrap();
+    t.set(|m| {
+        m.text_channels.insert(7, (gid.get(), true));
+        m.recent = vec![json!({"id": "55", "channel_id": "7", "author": {"id": "1", "username": "b", "discriminator": "0", "avatar": null},
+            "content": "", "timestamp": "2026-01-01T00:00:00.000000+00:00", "edited_timestamp": null, "tts": false,
+            "mention_everyone": false, "mentions": [], "mention_roles": [], "attachments": [], "components": [],
+            "pinned": true, "type": 0,
+            "embeds": [{"type": "rich", "title": "Catch channel", "description": "old text"}]})];
+    });
+    crate::catch::post_notice(&t.app, gid).await.unwrap();
+    assert_eq!(t.calls("PATCH /channels/7/messages/55"), 1);
+    assert_eq!(t.calls("Caught: `12`"), 1);
+    assert_eq!(t.calls("POST /channels/7/messages"), 0, "no second notice");
+    t.exec("DELETE FROM catch_hits WHERE guild_id BETWEEN $1 AND $1 + 9")
+        .await;
+    t.cleanup().await;
 }

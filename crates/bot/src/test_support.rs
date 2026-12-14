@@ -81,6 +81,8 @@ pub(crate) struct Mock {
     pub(crate) parents: HashMap<u64, u64>,
     /// Channels the mock can GET: id -> (guild, whether @everyone may view it).
     pub(crate) text_channels: HashMap<u64, (u64, bool)>,
+    /// The messages a channel list answers (newest first), whatever the channel.
+    pub(crate) recent: Vec<Value>,
     /// Member role-list edits fail with 500.
     pub(crate) fail_member_edit: bool,
     /// Channels by guild, as Discord's JSON array; `[]` when not set.
@@ -536,6 +538,11 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
         }
         // A member's message is still there, and a copy Brim posted goes.
         ("GET", ["channels", c, "messages", id]) => {
+            (200, json!({"id": id, "channel_id": c}).to_string())
+        }
+        ("GET", ["channels", _, "messages"]) => (200, json!(m.recent).to_string()),
+        ("PUT", ["channels", _, "pins", _]) => (204, String::new()),
+        ("PATCH", ["channels", c, "messages", id]) => {
             (200, json!({"id": id, "channel_id": c}).to_string())
         }
         ("DELETE", ["channels", _, "messages", _]) => (204, String::new()),
