@@ -74,6 +74,7 @@ use lockdown::{DiscordRules, LockdownManage, LockdownSettings};
 use permits::Permits;
 use records::{
     CaseList, CasePage, JoinGateLog, ModStats, NoteList, RaidLog, ReportList, TicketLog,
+    VerificationLog,
 };
 /// The server list's empty state; its text is the marker that shows the help card.
 const NO_SERVERS: &str = "No servers";
@@ -256,6 +257,8 @@ const APPEAL_TABS: &[(&str, &str)] = &[
 const MSG_TABS: &[(&str, &str)] = &[("embeds", "Messages"), ("automatic", "Automatic")];
 const RAID_TABS: &[(&str, &str)] = &[("joinraid", "Settings"), ("raid_log", "Raid Log")];
 const RAIDER_TABS: &[(&str, &str)] = &[("raider_list", "Settings"), ("raider_matches", "Matches")];
+const VERIFY_TABS: &[(&str, &str)] =
+    &[("verification", "Settings"), ("verification_log", "Verification Log")];
 const GATE_TABS: &[(&str, &str)] = &[("joingate", "Settings"), ("joingate_log", "Join Gate Log")];
 const REPORT_TABS: &[(&str, &str)] = &[("report_list", "List"), ("report_blacklist", "Blacklist")];
 const WL_TABS: &[(&str, &str)] = &[
@@ -326,6 +329,7 @@ fn title(p: &str) -> (String, Option<String>) {
         "joinraid" | "raid_log" => ("Join Raid".into(), None),
         "raider_list" | "raider_matches" => ("Raider List".into(), None),
         "verification" => two("Verification", "General Settings"),
+        "verification_log" => ("Verification".into(), None),
         "automod_panic" => ("Auto Mod Panic Mode".into(), None),
         "antinuke_panic" => ("Anti Nuke Panic Mode".into(), None),
         _ => (
@@ -344,7 +348,9 @@ fn title(p: &str) -> (String, Option<String>) {
 fn page_pose(p: &str) -> Option<Brim> {
     match p {
         "antinuke" | "antinuke_filters" | "antinuke_panic" | "automod_panic" => Some(Brim::OnGuard),
-        "history" | "logging" | "raid_log" | "joingate_log" => Some(Brim::LookingCloser),
+        "history" | "logging" | "raid_log" | "joingate_log" | "verification_log" => {
+            Some(Brim::LookingCloser)
+        }
         "rescue" => Some(Brim::HoldingAKey),
         _ => None,
     }
@@ -373,6 +379,7 @@ fn nav_key(p: &str) -> &str {
         "raid_log" => "joinraid",
         "automatic" => "embeds",
         "joingate_log" => "joingate",
+        "verification_log" => "verification",
         "raider_matches" => "raider_list",
         "lockdown_settings" => "lockdown",
         _ if p.starts_with("appeal") => "appeal_list",
@@ -1138,6 +1145,7 @@ fn tab_group(p: &str, part: Option<&str>) -> Option<&'static [(&'static str, &'s
         RAID_TABS,
         RAIDER_TABS,
         GATE_TABS,
+        VERIFY_TABS,
         REPORT_TABS,
         WL_TABS,
         SPAM_TABS,
@@ -1227,6 +1235,7 @@ fn page_body(
         ("raider_matches", _) => view! { <RaiderMatches guild=g.clone() /> }.into_any(),
         ("joingate", _) => view! { {sec("joingate", "")} }.into_any(),
         ("joingate_log", _) => view! { <JoinGateLog guild=g.clone() /> }.into_any(),
+        ("verification_log", _) => view! { <VerificationLog guild=g.clone() /> }.into_any(),
         ("catch", _) => view! { <Catch guild=g.clone() /> }.into_any(),
         ("cases", Some(no)) => view! { <CasePage guild=g.clone() no=no.clone() /> }.into_any(),
         ("cases", _) => view! { <CaseList guild=g.clone() /> }.into_any(),

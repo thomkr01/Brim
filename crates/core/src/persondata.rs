@@ -95,6 +95,8 @@ pub const PLACES: &[Place] = &[
     p("invite_joins", "user_id", &["inviter_id"]),
     p("invite_members", "user_id", &["inviter_id"]),
     p("joingate_actions", "user_id", &["adder_id"]),
+    // `detail` of an alt row names the other members on the same network: never sent to this one.
+    p("verify_actions", "user_id", &["detail"]),
     p("raid_log", "user_id", &[]),
     p("giveaway_entries", "user_id", &[]),
     p("giveaway_claims", "user_id", &[]),

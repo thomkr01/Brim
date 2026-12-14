@@ -31,7 +31,7 @@ Lock one channel, one category or the whole server. You can set a timer. Unlock 
 
 ## Verification
 
-Members solve a captcha in Discord or on the web. The time limit stops while a member is timed out. Brim makes a deleted verification channel again.
+Members solve a captcha in Discord or on the web. The time limit stops while a member is timed out. Brim makes a deleted verification channel again. The Verification Log tab shows each result for 30 days: who passed, who did not verify in time, who was blocked at web verification, possible alt accounts, and members whose roles could not be given.
 
 ## More
 

@@ -108,6 +108,7 @@ pub const PAGES: &[&str] = &[
     "antinuke_panic",
     "joingate",
     "joingate_log",
+    "verification_log",
     "joinraid",
     "raid_log",
     "verification",
@@ -154,7 +155,7 @@ pub fn page(page: &str, l: Level, perms: &[String]) -> PageAccess {
         "stats" => Full,
         // The Automatic list of Custom messages only reads; its rows link to the editor.
         "automatic" => Full,
-        "cases" | "raid_log" | "joingate_log" if has(&["cases"]) => Full,
+        "cases" | "raid_log" | "joingate_log" | "verification_log" if has(&["cases"]) => Full,
         "notes" if has(&["notes_manage"]) => Full,
         "notes" if has(&["notes_view"]) => Read,
         "report_list" | "report_blacklist" if has(&["reports"]) => Full,
@@ -163,8 +164,8 @@ pub fn page(page: &str, l: Level, perms: &[String]) -> PageAccess {
         "giveaways" if has(&["giveaways"]) => Full,
         // The list and every action need Manage Forms (`forms::staff`).
         "forms" if has(&["forms"]) => Full,
-        "cases" | "raid_log" | "joingate_log" | "notes" | "report_list" | "report_blacklist"
-        | "appeal_list" | "appeal_blacklist" | "giveaways" | "forms" => Hidden,
+        "cases" | "raid_log" | "joingate_log" | "verification_log" | "notes" | "report_list"
+        | "report_blacklist" | "appeal_list" | "appeal_blacklist" | "giveaways" | "forms" => Hidden,
         "rescue" if l < Level::Owner => Hidden,
         // Owners and Extra Owners (`profile::guard`).
         "bot_profile" if l < Level::Owner => Hidden,

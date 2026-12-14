@@ -54,6 +54,7 @@ pub fn routes() -> Router<AppState> {
         .route(&format!("{g}/mod_stats/{{user}}"), get(mod_actions))
         .route(&format!("{g}/raid_log"), get(raid_log))
         .route(&format!("{g}/joingate_log"), get(joingate_log))
+        .route(&format!("{g}/verification_log"), get(verification_log))
         .route(&format!("{g}/raider_matches"), get(raider_matches))
         .route(&format!("{g}/notes"), get(notes).post(note_add))
         .route(&format!("{g}/notes/sweep"), post(note_sweep))
@@ -151,6 +152,31 @@ async fn joingate_log(
         .map(|(user, bot, adder, filters, reason, action, ok, error, at)| json!({
             "user_id": user, "is_bot": bot, "adder_id": adder, "filters": filters, "reason": reason,
             "action": action, "ok": ok, "error": error, "at": at
+        }))
+        .collect::<Vec<_>>())))
+}
+
+/// The Verification log: the outcomes the bot also posted to the Verification log channel, newest
+/// first, 50 a page (`verify_actions`, written by the bot's `verify::keep`).
+async fn verification_log(
+    State(st): State<AppState>,
+    s: Sess,
+    Path(guild): Path<i64>,
+    Query(p): Query<Page>,
+) -> Res {
+    api::staff(&st, &s, guild, &["cases"]).await?;
+    let rows: Vec<(String, String, String, At)> = sqlx::query_as(
+        "select user_id::text, outcome, detail, created_at
+         from verify_actions where guild_id = $1 order by id desc limit 50 offset $2",
+    )
+    .bind(guild)
+    .bind(offset(p.page))
+    .fetch_all(&st.db)
+    .await?;
+    Ok(Json(json!(rows
+        .into_iter()
+        .map(|(user, outcome, detail, at)| json!({
+            "user_id": user, "outcome": outcome, "detail": detail, "at": at
         }))
         .collect::<Vec<_>>())))
 }

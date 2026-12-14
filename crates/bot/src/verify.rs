@@ -511,7 +511,13 @@ pub async fn web_grant(
             tracing::warn!(?e, "alt log failed");
         }
     }
-    self_grant(app, gid, user, v).await
+    self_grant(app, gid, user, v).await?;
+    // Kept once the grant is done: a retried job must not keep the same row again.
+    if !same_ip.is_empty() {
+        let ids = same_ip.iter().map(u64::to_string).collect::<Vec<_>>();
+        keep(app, gid, user.get(), "alt", &ids.join(", ")).await;
+    }
+    Ok(())
 }
 
 pub(crate) fn alt_log(user: u64, same_ip: &str) -> Log {
@@ -536,6 +542,7 @@ pub async fn web_blocked(
         _ => "VPN or proxy",
     };
     count(app, gid, "verify_failed", why, 1);
+    keep(app, gid, user.get(), "blocked", why).await;
     let log = Log::new("Verification Blocked", ALERT)
         .user("Member", user.get())
         .line("Reason", why)
@@ -596,6 +603,23 @@ async fn first_pass(
 fn count(app: &App, gid: Id<GuildMarker>, kind: &'static str, how: &str, n: i64) {
     let how = brim_core::stats::slug(how);
     brim_core::stats::spawn(&app.pool, gid.get() as i64, kind, how, n, None);
+}
+
+/// Keeps an outcome of the Verification log channel for the dashboard's Verification log
+/// (migration `4300_verify_actions.sql`). A failed write only warns: the action is done.
+async fn keep(app: &App, gid: Id<GuildMarker>, user: u64, outcome: &str, detail: &str) {
+    let r = sqlx::query(
+        "INSERT INTO verify_actions (guild_id, user_id, outcome, detail) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(gid.get() as i64)
+    .bind(user as i64)
+    .bind(outcome)
+    .bind(detail)
+    .execute(&app.pool)
+    .await;
+    if let Err(e) = r {
+        tracing::warn!(?e, "keeping a verification record failed");
+    }
 }
 
 /// [`self_grant`] refuses a member held by a quarantine that is not verification's.
@@ -1083,6 +1107,14 @@ pub async fn deadline(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> 
     } else {
         ""
     };
+    keep(
+        app,
+        gid,
+        user.get(),
+        "not_verified",
+        &format!("{outcome}{dm_note}"),
+    )
+    .await;
     let log = not_verified_log(&member.user, &outcome, dm_note);
     // The punishment is done: a failed log must not fail the job, which would punish again.
     if let Err(e) = send_log(app, gid.get(), LogKind::Verification, log).await {
@@ -1322,6 +1354,7 @@ pub(crate) async fn grant(
     // Nothing safe to give: refused before any change, or "replace roles" and a join quarantine
     // would take every role and give none back.
     if roles.is_empty() {
+        keep(app, gid, user.get(), "refused", NO_ROLE_WHY).await;
         let log = Log::new("Verification Refused", ALERT)
             .user("Member", user.get())
             .line("Reason", NO_ROLE_WHY)
@@ -1375,6 +1408,7 @@ pub(crate) async fn grant(
             "giving back the join question roles after verification failed"
         );
     }
+    keep(app, gid, user.get(), "passed", "").await;
     if let Ok(u) = async { anyhow::Ok(app.http.user(user).await?.model().await?) }.await {
         let log = passed_log(&u);
         if let Err(e) = send_log(app, gid.get(), LogKind::Verification, log).await {

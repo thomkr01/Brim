@@ -945,6 +945,75 @@ pub fn JoinGateLog(guild: String) -> impl IntoView {
     }
 }
 
+/// The shown name of a Verification log outcome (`verify_actions.outcome`).
+fn outcome_name(o: &str) -> &'static str {
+    match o {
+        "passed" => "Passed",
+        "not_verified" => "Not verified in time",
+        "blocked" => "Blocked",
+        "alt" => "Possible alt account",
+        "refused" => "Roles not given",
+        _ => "Other",
+    }
+}
+
+/// Every verification outcome the bot posted to the Verification log channel, kept 30 days.
+#[component]
+pub fn VerificationLog(guild: String) -> impl IntoView {
+    let (rows, set_rows) = signal(Vec::<Value>::new());
+    let (msg, loaded, page) = (Msg::default(), RwSignal::new(false), RwSignal::new(0i64));
+    let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
+    let g = guild.clone();
+    let load = move || {
+        fetch(
+            format!(
+                "/api/guilds/{guild}/verification_log?page={}",
+                page.get_untracked()
+            ),
+            set_rows,
+            msg,
+            loaded,
+        )
+    };
+    let load = StoredValue::new(load);
+    load.get_value()();
+    let reload = move || load.get_value()();
+    // Names for the members and for the other members of an alt account row.
+    Effect::new(move |_| {
+        let ids = rows.with(|r| {
+            r.iter()
+                .flat_map(|x| {
+                    let mut l = vec![s(&x["user_id"])];
+                    if x["outcome"] == "alt" {
+                        l.extend(s(&x["detail"]).split(", ").map(String::from));
+                    }
+                    l
+                })
+                .collect()
+        });
+        learn_names(g.clone(), ids, names);
+    });
+    view! {
+        <Toast msg />
+        <Show when=move || loaded.get() && rows.get().is_empty()><p class="card empty muted">"No verification results yet. Brim keeps them 30 days."</p></Show>
+        {move || rows.get().into_iter().map(|r| {
+            let outcome = s(&r["outcome"]);
+            let detail = s(&r["detail"]);
+            let detail = if outcome == "alt" {
+                let ids: Vec<String> = detail.split(", ").map(String::from).collect();
+                view! { <p>"Same network as "{ids.into_iter().map(|i| who(names, i)).collect_view()}</p> }.into_any()
+            } else {
+                (!detail.is_empty()).then(|| view! { <p>{detail}</p> }).into_any()
+            };
+            view! { <div class="card">
+                <div class="row"><b>{outcome_name(&outcome)}</b>{who(names, s(&r["user_id"]))}<span class="muted">{crate::datareq::when(&r["at"])}</span></div>
+                {detail}
+            </div> }
+        }).collect_view()}
+        {pager(page, move || rows.get().len(), reload)}
+    }
+}
+
 /// One transcript line, `[time] Name (Role): text`, as (time, name, role, text).
 fn log_line(l: &str) -> (&str, &str, &str, &str) {
     let Some((time, rest)) = l.strip_prefix('[').and_then(|r| r.split_once("] ")) else {

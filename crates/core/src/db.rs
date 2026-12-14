@@ -218,7 +218,7 @@ pub async fn set_dashboard_role(pool: &PgPool, pw: &str) -> Result<()> {
         "GRANT UPDATE (status, handled_by, handled_at) ON reports TO brim_dashboard",
         // The bot's own records of what happened: read only (and deleted with their server). The
         // case counter too: only the bot makes cases, and a lower counter would give a number again.
-        "REVOKE INSERT, UPDATE ON raid_log, joingate_actions, nuke_incidents, catch_hits, catch_total FROM brim_dashboard",
+        "REVOKE INSERT, UPDATE ON raid_log, joingate_actions, verify_actions, nuke_incidents, catch_hits, catch_total FROM brim_dashboard",
         "REVOKE INSERT, UPDATE, DELETE ON case_counters FROM brim_dashboard",
         // The stats counts (migration 4100): read only. Its staff actions count through the
         // `mod_actions` trigger, its server purge through `purge_guild`, both as the owner.
@@ -690,6 +690,8 @@ mod tests {
             "UPDATE nuke_incidents SET guild_id = 1 WHERE false",
             "INSERT INTO raid_log SELECT * FROM raid_log WHERE false",
             "INSERT INTO joingate_actions SELECT * FROM joingate_actions WHERE false",
+            "INSERT INTO verify_actions SELECT * FROM verify_actions WHERE false",
+            "UPDATE verify_actions SET guild_id = 1 WHERE false",
             "INSERT INTO nuke_incidents SELECT * FROM nuke_incidents WHERE false",
             "INSERT INTO profile_snapshot SELECT * FROM profile_snapshot WHERE false",
             "UPDATE profile_snapshot SET username = 'x' WHERE false",
@@ -777,6 +779,7 @@ mod tests {
             "INSERT INTO reports (guild_id, reporter_id, target_id, channel_id, message_id, content) VALUES ($1, 7, 9, 1, 1, 'r')",
             "INSERT INTO raid_log (guild_id, raid_ms, user_id, name) VALUES ($1, 1, 7, 'n')",
             "INSERT INTO joingate_actions (guild_id, user_id, reason, action, ok) VALUES ($1, 7, 'r', 'kick', true)",
+            "INSERT INTO verify_actions (guild_id, user_id, outcome) VALUES ($1, 7, 'passed')",
             "INSERT INTO nuke_incidents (guild_id, case_id, data) VALUES ($1, 'c', '{}')",
             "INSERT INTO profile_snapshot (guild_id, user_id, username) VALUES ($1, 7, 'n')",
             "WITH n AS (INSERT INTO notes (guild_id, user_id, author_id, text) VALUES ($1, 7, 8, 'a') RETURNING id)
@@ -812,6 +815,8 @@ mod tests {
             "UPDATE reports SET message_id = 2 WHERE guild_id = $1",
             "UPDATE raid_log SET name = 'x' WHERE guild_id = $1",
             "UPDATE joingate_actions SET reason = 'x' WHERE guild_id = $1",
+            "UPDATE verify_actions SET detail = 'x' WHERE guild_id = $1",
+            "INSERT INTO verify_actions (guild_id, user_id, outcome) VALUES ($1, 8, 'passed')",
             "UPDATE nuke_incidents SET data = '{\"a\":1}' WHERE guild_id = $1",
             "INSERT INTO raid_log (guild_id, raid_ms, user_id, name) VALUES ($1, 2, 7, 'n')",
             "INSERT INTO joingate_actions (guild_id, user_id, reason, action, ok) VALUES ($1, 7, 'r', 'kick', true)",
