@@ -165,8 +165,8 @@ async fn verification_log(
     Query(p): Query<Page>,
 ) -> Res {
     api::staff(&st, &s, guild, &["cases"]).await?;
-    let rows: Vec<(String, String, String, At)> = sqlx::query_as(
-        "select user_id::text, outcome, detail, created_at
+    let rows: Vec<(String, String, String, Vec<String>, At)> = sqlx::query_as(
+        "select user_id::text, outcome, detail, same_network::text[], created_at
          from verify_actions where guild_id = $1 order by id desc limit 50 offset $2",
     )
     .bind(guild)
@@ -175,8 +175,9 @@ async fn verification_log(
     .await?;
     Ok(Json(json!(rows
         .into_iter()
-        .map(|(user, outcome, detail, at)| json!({
-            "user_id": user, "outcome": outcome, "detail": detail, "at": at
+        .map(|(user, outcome, detail, same_network, at)| json!({
+            "user_id": user, "outcome": outcome, "detail": detail,
+            "same_network": same_network, "at": at
         }))
         .collect::<Vec<_>>())))
 }

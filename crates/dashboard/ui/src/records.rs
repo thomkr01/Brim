@@ -984,9 +984,7 @@ pub fn VerificationLog(guild: String) -> impl IntoView {
             r.iter()
                 .flat_map(|x| {
                     let mut l = vec![s(&x["user_id"])];
-                    if x["outcome"] == "alt" {
-                        l.extend(s(&x["detail"]).split(", ").map(String::from));
-                    }
+                    l.extend(x["same_network"].as_array().into_iter().flatten().map(s));
                     l
                 })
                 .collect()
@@ -999,8 +997,8 @@ pub fn VerificationLog(guild: String) -> impl IntoView {
         {move || rows.get().into_iter().map(|r| {
             let outcome = s(&r["outcome"]);
             let detail = s(&r["detail"]);
-            let detail = if outcome == "alt" {
-                let ids: Vec<String> = detail.split(", ").map(String::from).collect();
+            let ids: Vec<String> = r["same_network"].as_array().into_iter().flatten().map(s).collect();
+            let detail = if outcome == "alt" && !ids.is_empty() {
                 view! { <p>"Same network as "{ids.into_iter().map(|i| who(names, i)).collect_view()}</p> }.into_any()
             } else {
                 (!detail.is_empty()).then(|| view! { <p>{detail}</p> }).into_any()

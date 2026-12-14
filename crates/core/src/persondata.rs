@@ -95,8 +95,10 @@ pub const PLACES: &[Place] = &[
     p("invite_joins", "user_id", &["inviter_id"]),
     p("invite_members", "user_id", &["inviter_id"]),
     p("joingate_actions", "user_id", &["adder_id"]),
-    // `detail` of an alt row names the other members on the same network: never sent to this one.
-    p("verify_actions", "user_id", &["detail"]),
+    // An alt row names the other members on the same network: never sent to this one.
+    p("verify_actions", "user_id", &["same_network"]),
+    // The row of another member that names this one: kept for that member, this one taken out.
+    listed("verify_actions", "same_network", &["user_id", "same_network"]),
     p("raid_log", "user_id", &[]),
     p("giveaway_entries", "user_id", &[]),
     p("giveaway_claims", "user_id", &[]),
@@ -288,6 +290,7 @@ pub const MEMBER_COLUMNS: &[&str] = &[
     "sponsor_id",
     "winner_ids",
     "past_winners",
+    "same_network",
     "inviter_id",
     "adder_id",
     "dm_user",
@@ -348,6 +351,7 @@ pub const ANONYMIZE: &[&str] = &[
     "UPDATE giveaways SET winner_ids = array_remove(winner_ids, $1) WHERE $1 = ANY(winner_ids)",
     "UPDATE giveaways SET past_winners = array_remove(past_winners, $1) WHERE $1 = ANY(past_winners)",
     "UPDATE message_sends SET dm_user = NULL WHERE dm_user = $1",
+    "UPDATE verify_actions SET same_network = array_remove(same_network, $1) WHERE $1 = ANY(same_network)",
 ];
 
 /// Older config versions name the person (a removed staff member, a blocked ticket user): their id

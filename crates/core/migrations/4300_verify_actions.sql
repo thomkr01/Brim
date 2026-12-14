@@ -2,12 +2,15 @@
 -- dashboard's Verification log: passed, not verified in time, blocked at web verification, a
 -- possible alt account, and roles that could not be given. Kept 30 days, at most 1000 rows per
 -- server. `outcome`: passed, not_verified, blocked, alt, refused. `detail`: what the log says.
+-- `same_network`: for an alt row, the members who verified from the same network. Ids are kept in
+-- their own column, never in `detail`, so a data deletion finds and removes them.
 CREATE TABLE verify_actions (
     id         BIGSERIAL PRIMARY KEY,
     guild_id   BIGINT NOT NULL,
     user_id    BIGINT NOT NULL,
     outcome    TEXT NOT NULL,
     detail     TEXT NOT NULL DEFAULT '',
+    same_network BIGINT[] NOT NULL DEFAULT '{}',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX verify_actions_guild ON verify_actions (guild_id, id DESC);

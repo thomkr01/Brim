@@ -514,8 +514,7 @@ pub async fn web_grant(
     self_grant(app, gid, user, v).await?;
     // Kept once the grant is done: a retried job must not keep the same row again.
     if !same_ip.is_empty() {
-        let ids = same_ip.iter().map(u64::to_string).collect::<Vec<_>>();
-        keep(app, gid, user.get(), "alt", &ids.join(", ")).await;
+        keep_alt(app, gid, user.get(), same_ip).await;
     }
     Ok(())
 }
@@ -608,13 +607,32 @@ fn count(app: &App, gid: Id<GuildMarker>, kind: &'static str, how: &str, n: i64)
 /// Keeps an outcome of the Verification log channel for the dashboard's Verification log
 /// (migration `4300_verify_actions.sql`). A failed write only warns: the action is done.
 async fn keep(app: &App, gid: Id<GuildMarker>, user: u64, outcome: &str, detail: &str) {
+    insert(app, gid, user, outcome, detail, &[]).await;
+}
+
+/// A possible alt account: the other members go in `same_network`, so a data deletion finds them.
+async fn keep_alt(app: &App, gid: Id<GuildMarker>, user: u64, same_network: &[u64]) {
+    insert(app, gid, user, "alt", "", same_network).await;
+}
+
+async fn insert(
+    app: &App,
+    gid: Id<GuildMarker>,
+    user: u64,
+    outcome: &str,
+    detail: &str,
+    same_network: &[u64],
+) {
+    let ids: Vec<i64> = same_network.iter().map(|&i| i as i64).collect();
     let r = sqlx::query(
-        "INSERT INTO verify_actions (guild_id, user_id, outcome, detail) VALUES ($1, $2, $3, $4)",
+        "INSERT INTO verify_actions (guild_id, user_id, outcome, detail, same_network)
+         VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(gid.get() as i64)
     .bind(user as i64)
     .bind(outcome)
     .bind(detail)
+    .bind(&ids)
     .execute(&app.pool)
     .await;
     if let Err(e) = r {
