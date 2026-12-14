@@ -172,18 +172,8 @@ pub fn definitions() -> Vec<Command> {
                     .option(UserBuilder::new("user", "Member"))
                     .option(UserBuilder::new("mod", "Moderator who made the cases"))
                     .option(
-                        StringBuilder::new("type", "Case type").choices(
-                            [
-                                "ban",
-                                "unban",
-                                "kick",
-                                "timeout",
-                                "warn",
-                                "quarantine",
-                                "unquarantine",
-                            ]
-                            .map(|k| (k, k)),
-                        ),
+                        StringBuilder::new("type", "Case type")
+                            .choices(brim_core::cases::KINDS.map(|k| (k, k))),
                     ),
             )
             .option(

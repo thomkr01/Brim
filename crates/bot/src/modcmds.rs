@@ -95,7 +95,7 @@ pub enum ModCmd {
         case: i32,
         text: String,
     },
-    /// `closecase` / `opencase`: switch a case off or back on.
+    /// `closecase` / `opencase`: close a case, or make it active again.
     CaseSet {
         case: i32,
         active: bool,

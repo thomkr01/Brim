@@ -1,6 +1,7 @@
 //! Read-only helpers of the `modcmds` commands: case and note listings and nickname cleanup.
 use anyhow::Result;
 
+use brim_core::cases::KINDS;
 use brim_core::notes::{ai_label, NoteAction, NoteLog};
 use brim_logging::{
     embed::{self, Log, BLUE, GREEN, ORANGE, RED},
@@ -82,22 +83,22 @@ pub(crate) async fn send_note_log(app: &App, gid: u64, n: &NoteLog) -> Result<()
     crate::events::send_log(app, gid, LogKind::ModCommand, note_log(n)).await
 }
 
-/// `?t` codes (B, UB, K, TIMEOUT, WA, Q, UQ) and plain kind names, singular or plural.
+/// A case type: its name from [`KINDS`], singular or plural, or a short code (b, ub, k, to, wa,
+/// q, uq).
 pub(crate) fn case_kind(t: Option<&str>) -> Result<Option<String>, String> {
     let Some(t) = t else { return Ok(None) };
-    let kind = match t.trim_end_matches('s') {
-        "b" | "ban" => "ban",
-        "ub" | "unban" => "unban",
-        "k" | "kick" => "kick",
-        "t" | "to" | "timeout" | "mute" => "timeout",
-        "wa" | "warn" => "warn",
-        "q" | "quarantine" => "quarantine",
-        "uq" | "unquarantine" => "unquarantine",
-        _ => {
-            return Err(format!(
-                "Unknown case type `{t}`: use b, ub, k, timeout, wa, q or uq"
-            ))
-        }
+    let kind = match t.to_lowercase().trim_end_matches('s') {
+        "b" => "ban",
+        "ub" => "unban",
+        "k" => "kick",
+        "t" | "to" | "mute" => "timeout",
+        "wa" => "warn",
+        "q" => "quarantine",
+        "uq" => "unquarantine",
+        k => KINDS
+            .into_iter()
+            .find(|n| *n == k)
+            .ok_or_else(|| format!("Unknown case type `{t}`: use {}", KINDS.join(", ")))?,
     };
     Ok(Some(kind.into()))
 }
@@ -292,6 +293,18 @@ pub(crate) async fn view_notes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn case_kind_takes_every_case_type_and_the_short_codes() {
+        for k in KINDS {
+            assert_eq!(case_kind(Some(k)), Ok(Some(k.to_string())));
+            assert_eq!(case_kind(Some(&format!("{k}s"))), Ok(Some(k.to_string())));
+        }
+        assert_eq!(case_kind(Some("UB")), Ok(Some("unban".into())));
+        assert_eq!(case_kind(Some("mutes")), Ok(Some("timeout".into())));
+        let e = case_kind(Some("x")).unwrap_err();
+        assert!(KINDS.iter().all(|k| e.contains(k)), "{e}");
+    }
 
     #[test]
     fn sanitizes_names() {

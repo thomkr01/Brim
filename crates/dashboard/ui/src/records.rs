@@ -2,6 +2,9 @@ use crate::common::*;
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
 
+/// The case types of the filter: the same list as `brim_core::cases::KINDS` (a dashboard test checks it).
+pub(crate) const CASE_KINDS: [&str; 14] = ["ban", "softban", "unban", "kick", "timeout", "untimeout", "warn", "unwarn", "quarantine", "unquarantine", "sanitize", "purge", "slowmode", "verify"];
+
 fn s(v: &Value) -> String {
     v.as_str().unwrap_or("").to_string()
 }
@@ -248,10 +251,10 @@ pub fn CaseList(guild: String) -> impl IntoView {
     });
     view! {
         <div class="card row">
-            {chips(state, &[("", "All"), ("open", "Open"), ("closed", "Closed")], first)}
+            {chips(state, &[("", "All"), ("open", "Active"), ("closed", "Closed")], first)}
             <select aria-label="case type" on:change=move |e| { kind.set(event_target_value(&e)); first() }>
                 <option value="">"Any type"</option>
-                {["ban", "softban", "unban", "kick", "timeout", "untimeout", "warn", "unwarn", "quarantine", "unquarantine", "sanitize", "purge", "slowmode", "verify"].map(|k| view! { <option value=k>{crate::common::sentence(k)}</option> }).to_vec()}
+                {CASE_KINDS.map(|k| view! { <option value=k>{crate::common::sentence(k)}</option> }).to_vec()}
             </select>
             {crate::form::one_member(q)}
             {export_csv(list, "cases", &["case_no", "kind", "user_id", "mod_id", "reason", "proofs", "points", "active", "at"], msg)}
@@ -266,7 +269,7 @@ pub fn CaseList(guild: String) -> impl IntoView {
                 let active = r["active"].as_bool().unwrap_or(true);
                 view! { <a class="card link" href=format!("#/{}/cases/{no}", g.get_value())>
                     <b class="no">{format!("#{no}")}</b>
-                    <span class="what"><span><b>{s(&r["kind"])}</b>" "<span class="chip" class:ok=active>{if active { "open" } else { "closed" }}</span></span>
+                    <span class="what"><span><b>{s(&r["kind"])}</b>" "<span class="chip" class:ok=active>{if active { "Active" } else { "Closed" }}</span></span>
                         <span class="muted">{target(names, &r["user_id"])}" by "{who(names, s(&r["mod_id"]))}" · "{crate::datareq::when(&r["at"])}</span></span>
                     <span class="sp"></span>{crate::icons::icon("chevron_right")}
                 </a> }
@@ -402,7 +405,7 @@ pub fn CasePage(guild: String, no: String) -> impl IntoView {
             let case_no = c["case_no"].as_i64().unwrap_or(0);
             view! {
                 <div class="card">
-                    <div class="row"><h2>{format!("#{case_no} {kind}")}</h2><span class="chip" class:ok=active>{if active { "open" } else { "closed" }}</span><span class="sp"></span>
+                    <div class="row"><h2>{format!("#{case_no} {kind}")}</h2><span class="chip" class:ok=active>{if active { "Active" } else { "Closed" }}</span><span class="sp"></span>
                         <span class="caseacts">
                         <button on:click=move |_| { reason.set(start.clone()); open.set(active); editing.set(true) }>"Edit"</button>
                         {lift_button(g.get_value(), &kind, active, s(&c["user_id"]), busy, msg, need)}
@@ -422,7 +425,7 @@ pub fn CasePage(guild: String, no: String) -> impl IntoView {
                         <div class="row">
                             <input placeholder="Reason" aria-label="reason" maxlength="1000" prop:value=reason on:input=move |e| reason.set(event_target_value(&e)) />
                             <select aria-label="case state" on:change=move |e| open.set(event_target_value(&e) == "open")>
-                                <option value="open" prop:selected=move || open.get()>"Open"</option>
+                                <option value="open" prop:selected=move || open.get()>"Active"</option>
                                 <option value="closed" prop:selected=move || !open.get()>"Closed"</option>
                             </select>
                             <button on:click=move |_| post(String::new(), json!({"reason": reason.get_untracked(), "active": open.get_untracked()}), |editing, _| editing.set(false))>"Save"</button>

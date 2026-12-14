@@ -456,7 +456,7 @@ const CMDS: &[Cmd] = &[
         &["caseoff", "opencase", "caseon"],
         "cases",
         "closecase CASE",
-        "Switch a case off or on",
+        "Close a case, or make it active again",
         "closecase 4151",
     ),
     (
@@ -760,7 +760,7 @@ const ARGS: &[(&str, &str)] = &[
     ("?vc", "Kick only the members in a voice channel"),
     ("?p", "Short one-line reply instead of the result embed"),
     ("?t", "Starts the type, see TYPE"),
-    ("TYPE", "lock/unlock: server (sc), blind, role (r), channel (c), kick (k), ban (b) or all (s); cases: b, ub, k, timeout, wa, q or uq"),
+    ("TYPE", "lock/unlock: server (sc), blind, role (r), channel (c), kick (k), ban (b) or all (s); cases: ban, softban, unban, kick, timeout, untimeout, warn, unwarn, quarantine, unquarantine, sanitize, purge, slowmode or verify"),
     ("CASE", "A case number, e.g. 4151"),
     ("PROOF", "A link or a short text. Or attach one file to the message: it is kept on the mod log"),
     ("CATEGORY", "Raider List category: nuke, raid, scam or spam"),

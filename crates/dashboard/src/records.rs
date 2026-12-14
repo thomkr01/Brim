@@ -564,7 +564,7 @@ async fn case_edit(
     .await?;
     if !may_warn && warn_open.is_some_and(|open| open != b.active) {
         return Err(ApiError::Forbidden(
-            "closing or reopening a warn case needs the Warn permit",
+            "closing a warn case or making it active again needs the Warn permit",
         ));
     }
     let by = (s.user_id, Via::of(&via));
@@ -1359,6 +1359,18 @@ async fn blacklist_remove(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The dashboard's case type filter is the one list of case types.
+    #[test]
+    fn the_case_filter_lists_every_case_type() {
+        let ui = include_str!("../ui/src/records.rs");
+        let line = format!(
+            "pub(crate) const CASE_KINDS: [&str; {}] = {:?};",
+            brim_core::cases::KINDS.len(),
+            brim_core::cases::KINDS
+        );
+        assert!(ui.contains(&line), "ui/src/records.rs must hold: {line}");
+    }
 
     /// Runs only when DATABASE_URL points at a scratch Postgres.
     #[tokio::test]

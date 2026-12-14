@@ -5,6 +5,25 @@ use sqlx::PgPool;
 
 use crate::models::{GuildId, UserId};
 
+/// Every case type, in the order lists show them. The `cases` command, its slash choices and the
+/// dashboard filter (`ui/src/records.rs`, checked by a dashboard test) all use this list.
+pub const KINDS: [&str; 14] = [
+    "ban",
+    "softban",
+    "unban",
+    "kick",
+    "timeout",
+    "untimeout",
+    "warn",
+    "unwarn",
+    "quarantine",
+    "unquarantine",
+    "sanitize",
+    "purge",
+    "slowmode",
+    "verify",
+];
+
 /// Kinds that act on a channel, not a member: a purge without a member, a slowmode.
 pub const CHANNEL_KINDS: [&str; 2] = ["purge", "slowmode"];
 
