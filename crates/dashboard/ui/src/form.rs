@@ -673,6 +673,29 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
         val.update(|v| set_path(v, &p.get_value(), x))
     };
     let tail = path.rsplit('.').next().unwrap_or("").to_string();
+    // A protection's settings for a user below its off bar: only a switch named `enabled` that is
+    // off as saved may move, since any other change can make the protection weaker (`bars::change`).
+    // The rule is here, in the one field component, so every field on every protection page follows it.
+    let weaker = {
+        let access = expect_context::<Access>();
+        let sec = StoredValue::new(path.split('.').next().unwrap_or("").to_string());
+        move || sec.with_value(|s| access.weaker(s))
+    };
+    let saved = use_context::<Saved>();
+    let may_turn_on = kind == "bool" && tail == "enabled";
+    let locked = move || {
+        weaker().is_some()
+            && !(may_turn_on && saved.is_none_or(|s| s.0.with(|v| get_path(v, &p.get_value()) != json!(true))))
+    };
+    let lock_tip = move || {
+        weaker().filter(|_| locked()).map(|w| {
+            if may_turn_on {
+                format!("Only {w} can turn this off.")
+            } else {
+                format!("Only {w} can change this.")
+            }
+        })
+    };
     let dur = kind == "int" && (tail.ends_with("_secs") || tail.ends_with("_ms"));
     // Typed values outside the range stay (with a note, and the server refuses to save them); +/- stop at the bounds.
     let (lo, fixed_hi) = range(&f);
@@ -692,17 +715,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
         "bool" => {
             // `confirm_off` (schema): turning the switch off asks first; Cancel leaves it on.
             let confirm = f["confirm_off"].as_str().map(String::from);
-            // A protection's own switch: a user below its off bar may only turn it on.
-            let section = StoredValue::new(path.strip_suffix(".enabled").filter(|s| !s.contains('.')).map(String::from));
-            let access = expect_context::<Access>();
-            let weaker = move || section.with_value(|s| s.as_deref().and_then(|s| access.weaker(s)));
-            // Held only while the SAVED value is on: undoing an unsaved turn-on is no change.
-            let saved = use_context::<Saved>();
-            let held = move || {
-                weaker().is_some()
-                    && saved.is_some_and(|s| s.0.with(|v| get_path(v, &p.get_value()) == json!(true)))
-            };
-            view! { <input type="checkbox" class="sw" prop:disabled=held title=move || weaker().map(|w| format!("Only {w} can turn this off.")) prop:checked=move || get().as_bool().unwrap_or(false) on:change=move |e| {
+            view! { <input type="checkbox" class="sw" prop:checked=move || get().as_bool().unwrap_or(false) on:change=move |e| {
                 let on = event_target_checked(&e);
                 match (&confirm, on) {
                     (Some(text), false) => {
@@ -1135,7 +1148,8 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
         .as_str()
         .map_or_else(|| tail.replace('_', " "), String::from);
     // The group's name labels the control inside, whatever kind it is.
-    view! { <div class="row" class:tog=kind == "bool" role="group" aria-label=label.clone()><label>{crate::common::tied(label.clone(), tip)}</label>{input}{f["warn"].as_str().map(|w| view! { <span class="warn wline">{w.to_string()}</span> })}</div> }
+    // A locked field is greyed and disabled as a whole: its inputs, its + and - and its list buttons.
+    view! { <fieldset class="lock" prop:disabled=locked><div class="row" class:tog=kind == "bool" class:ro=locked title=lock_tip role="group" aria-label=label.clone()><label>{crate::common::tied(label.clone(), tip)}</label>{input}{f["warn"].as_str().map(|w| view! { <span class="warn wline">{w.to_string()}</span> })}</div></fieldset> }
 }
 
 /// Raw JSON of one section of the config in `val`.
