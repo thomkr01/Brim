@@ -149,3 +149,6 @@ The unban row's undo (ban again) ran first, then the ban row's undo was skipped 
 
 **A refused detail failed the whole restore step.**
 A bitrate above the boost level made the channel step fail after the channel was already made, and the channel lost its position. *Avoid:* the details (`set_more`) run last, each as its own counted step, and only the allowed keys are sent.
+
+**A layout file load said a channel still differed when its topic named a channel or role.**
+The check after the load compared the file's topic, with the file's ids, to the topic on the server, with the new ids. *Avoid:* the check compares against the file with its topics moved to the new ids (`layout_file::topic_mapped`). The test `a_file_from_one_server_loads_whole_onto_another` runs a whole load, Add and then Match, against a mock server that makes, changes and deletes roles and channels as Discord does (`test_support::Live`), and reads the check.

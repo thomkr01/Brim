@@ -88,7 +88,18 @@ pub async fn run(app: &App, gid: Id<GuildMarker>, by: u64) -> Result<String> {
     if let (true, Some(part)) = (settings, &file.settings) {
         moved = put_settings(app, gid, part, &map, by).await?;
     }
-    let left = check(app, gid, image, &keep, add_only).await?;
+    // The file's topics name its own ids; the server now has them under its ids.
+    let mut want = image.clone();
+    for c in &mut want.channels {
+        if let Some(t) = c
+            .topic
+            .as_deref()
+            .and_then(|t| layout_file::topic_mapped(t, &map))
+        {
+            c.topic = Some(t);
+        }
+    }
+    let left = check(app, gid, &want, &keep, add_only).await?;
     let report = json!({
         "backup": backup,
         "changes": sum.total(),
@@ -318,5 +329,157 @@ mod tests {
             done,
             "the server counts as set up, so the Overview does not ask for the wizard"
         );
+    }
+
+    /// The whole load against a mock server that makes, changes and deletes like Discord: a file
+    /// made from one server goes onto another, first adding (Add), then deleting what the file does
+    /// not have (Match). The check read fresh after each load finds nothing that differs.
+    #[tokio::test]
+    async fn a_file_from_one_server_loads_whole_onto_another() {
+        use crate::test_support::Live;
+        let Some(t) = T::new(9).await else { return };
+        let (from, to) = (t.g(0), t.g(1));
+        let id = |k: u64| t.base * 100 + k;
+        let (mod_role, helper, brim, info, rules, help, lounge) =
+            (id(1), id(2), id(3), id(11), id(12), id(13), id(14));
+        let mut a = Live::new(from.get(), t.owner(), 1024 | 2048);
+        a.role(mod_role, json!({"name": "Mod", "permissions": "2", "color": 0xff0000,
+                "colors": {"primary_color": 0xff0000, "secondary_color": 0x00ff00, "tertiary_color": null},
+                "hoist": true, "mentionable": true}))
+            .role(helper, json!({"name": "Helper", "permissions": "0", "unicode_emoji": "🔥"}))
+            .role(brim, json!({"name": "Brim", "managed": true, "permissions": "8",
+                "tags": {"bot_id": "1"}}))
+            .channel(info, json!({"name": "Info", "type": 4}))
+            .channel(rules, json!({"name": "rules", "parent_id": info.to_string(),
+                "topic": format!("Read <#{rules}> and ask <@&{mod_role}>"),
+                "permission_overwrites": [
+                    {"id": from.to_string(), "type": 0, "allow": "0", "deny": "1024"},
+                    {"id": mod_role.to_string(), "type": 0, "allow": "1024", "deny": "0"}]}))
+            .channel(help, json!({"name": "help", "type": 15, "flags": 16}))
+            .channel(lounge, json!({"name": "Lounge", "type": 2, "bitrate": 64000,
+                "user_limit": 5, "rtc_region": "rotterdam"}));
+        let (members, general) = (id(21), id(22));
+        let mut b = Live::new(to.get(), t.owner(), 0);
+        b.role(members, json!({"name": "Members"}))
+            .channel(general, json!({"name": "general"}));
+        t.set(|m| {
+            m.live.insert(from.get(), a);
+            m.live.insert(to.get(), b);
+        });
+        t.server_config(0, t.owner(), json!({})).await;
+        t.server_config(1, t.owner(), json!({})).await;
+
+        let image = backup::snapshot(&t.app.http, from).await.unwrap();
+        let file = layout_file::shape(image, &Default::default(), false);
+        assert_eq!(file.left_out.managed_roles, 1, "Brim's own role stays out");
+        let load = |mode: &'static str| {
+            let file = serde_json::to_value(&file).unwrap();
+            let pool = t.app.pool.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO layout_imports (guild_id, file, mode, parts, state)
+                     VALUES ($1, $2, $3, '{}', 'queued')
+                     ON CONFLICT (guild_id) DO UPDATE SET file = $2, mode = $3, state = 'queued',
+                       backup_id = NULL, report = NULL",
+                )
+                .bind(to.get() as i64)
+                .bind(file)
+                .bind(mode)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+        let report = || async {
+            sqlx::query_scalar::<_, Value>("SELECT report FROM layout_imports WHERE guild_id = $1")
+                .bind(to.get() as i64)
+                .fetch_one(&t.app.pool)
+                .await
+                .unwrap()
+        };
+
+        // Add: everything of the file is made; the server's own role and channel stay.
+        load("add").await;
+        let text = run(&t.app, to, t.owner()).await.unwrap();
+        let r = report().await;
+        assert!(
+            text.contains("the server matches the file"),
+            "{text}\n{r:#}"
+        );
+        assert_eq!(
+            (r["failed"].as_u64(), r["differs"].clone()),
+            (Some(0), json!([])),
+            "{r:#}"
+        );
+        let live = t.mock.lock().unwrap().live[&to.get()].clone();
+        assert!(live.named("Members").is_some() && live.named("general").is_some());
+        assert!(live.named("Brim").is_none(), "no bot role is made");
+        let m = live.named("Mod").unwrap();
+        assert_eq!(
+            (
+                &m["permissions"],
+                m["hoist"].as_bool(),
+                &m["colors"]["secondary_color"]
+            ),
+            (&json!("2"), Some(true), &json!(0x00ff00)),
+            "permissions, hoist and the gradient: {m}"
+        );
+        assert_eq!(live.named("Helper").unwrap()["unicode_emoji"], "🔥");
+        let new_mod = m["id"].as_str().unwrap().to_string();
+        let r_ch = live.named("rules").unwrap();
+        let new_rules = r_ch["id"].as_str().unwrap();
+        assert_eq!(r_ch["parent_id"], live.named("Info").unwrap()["id"]);
+        assert_eq!(
+            r_ch["topic"],
+            json!(format!("Read <#{new_rules}> and ask <@&{new_mod}>")),
+            "the topic names this server's channel and role"
+        );
+        let ows = r_ch["permission_overwrites"].as_array().unwrap();
+        assert!(
+            ows.iter()
+                .any(|o| o["id"] == new_mod.as_str() && o["allow"] == "1024"),
+            "the role's channel permission moves to the new role: {ows:?}"
+        );
+        assert!(
+            ows.iter()
+                .any(|o| o["id"] == to.to_string() && o["deny"] == "1024"),
+            "@everyone's channel permission moves to this server: {ows:?}"
+        );
+        assert_eq!(live.named("help").unwrap()["flags"], 16);
+        let v = live.named("Lounge").unwrap();
+        assert_eq!(
+            (&v["user_limit"], &v["rtc_region"]),
+            (&json!(5), &json!("rotterdam"))
+        );
+        assert_eq!(
+            live.roles[0]["permissions"], "3072",
+            "@everyone's permissions"
+        );
+        let order: Vec<&str> = {
+            let mut rs: Vec<&Value> = live.roles.iter().collect();
+            rs.sort_by_key(|r| r["position"].as_u64());
+            rs.iter().filter_map(|r| r["name"].as_str()).collect()
+        };
+        let pos = |n: &str| order.iter().position(|x| *x == n).unwrap();
+        assert!(
+            pos("Helper") > pos("Mod"),
+            "the file's role order: {order:?}"
+        );
+        let backup: i64 = r["backup"].as_i64().unwrap();
+        assert!(backup > 0, "a backup is made first, as the undo");
+
+        // Match: what the file does not have goes.
+        load("match").await;
+        let text = run(&t.app, to, t.owner()).await.unwrap();
+        let r = report().await;
+        assert!(
+            text.contains("the server matches the file"),
+            "{text}\n{r:#}"
+        );
+        assert_eq!(r["differs"], json!([]), "{r:#}");
+        let live = t.mock.lock().unwrap().live[&to.get()].clone();
+        assert!(live.named("Members").is_none() && live.named("general").is_none());
+        assert_eq!(live.roles.len(), 3, "@everyone, Mod and Helper");
+        assert_eq!(live.channels.len(), 4);
     }
 }

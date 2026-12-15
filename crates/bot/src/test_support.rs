@@ -123,6 +123,200 @@ pub(crate) struct Mock {
     pub(crate) post_limit: Option<HashMap<u64, (std::time::Instant, u32)>>,
     /// Answers with 429.
     pub(crate) too_many: usize,
+    /// Whole servers for load tests, by guild: their roles and channels are made, changed and
+    /// deleted by the calls, as on Discord. A server here answers before every route below.
+    pub(crate) live: HashMap<u64, Live>,
+}
+
+/// One whole server of the mock: the guild, its roles and its channels as Discord's JSON.
+#[derive(Default, Clone)]
+pub(crate) struct Live {
+    pub(crate) guild: Value,
+    pub(crate) roles: Vec<Value>,
+    pub(crate) channels: Vec<Value>,
+}
+
+impl Live {
+    /// A server with only @everyone (`perms`) and no channels.
+    pub(crate) fn new(id: u64, owner: u64, perms: u64) -> Live {
+        let mut everyone = new_role(id);
+        everyone["name"] = json!("@everyone");
+        everyone["permissions"] = json!(perms.to_string());
+        everyone["position"] = json!(0);
+        Live {
+            guild: guild(&id.to_string(), owner, 2),
+            roles: vec![everyone],
+            channels: vec![],
+        }
+    }
+
+    /// Adds a role of this JSON over the defaults; its position is the next one up.
+    pub(crate) fn role(&mut self, id: u64, fields: Value) -> &mut Self {
+        let mut r = new_role(id);
+        r["position"] = json!(self.roles.len());
+        merge(&mut r, &fields);
+        self.roles.push(r);
+        self
+    }
+
+    /// Adds a channel of this JSON over the defaults; its position is the next one.
+    pub(crate) fn channel(&mut self, id: u64, fields: Value) -> &mut Self {
+        let gid = self.guild["id"].clone();
+        let mut c = new_channel(id, &gid, self.channels.len());
+        merge(&mut c, &fields);
+        self.channels.push(c);
+        self
+    }
+
+    pub(crate) fn named(&self, name: &str) -> Option<&Value> {
+        self.roles
+            .iter()
+            .chain(&self.channels)
+            .find(|x| x["name"] == name)
+    }
+}
+
+fn new_role(id: u64) -> Value {
+    json!({"id": id.to_string(), "name": "new role", "color": 0,
+        "colors": {"primary_color": 0, "secondary_color": null, "tertiary_color": null},
+        "hoist": false, "managed": false, "mentionable": false, "permissions": "0", "position": 1,
+        "flags": 0, "icon": null, "unicode_emoji": null})
+}
+
+fn new_channel(id: u64, guild: &Value, position: usize) -> Value {
+    json!({"id": id.to_string(), "type": 0, "guild_id": guild, "name": "new", "position": position,
+        "permission_overwrites": [], "parent_id": null, "nsfw": false, "topic": null})
+}
+
+/// Sets each key of `body` on `x`, as a Discord PATCH does.
+fn merge(x: &mut Value, body: &Value) {
+    for (k, v) in body.as_object().into_iter().flatten() {
+        x[k] = v.clone();
+    }
+}
+
+/// The routes of a server in `Mock::live`; `None` for a call about something else.
+fn live_route(m: &mut Mock, method: &str, parts: &[&str], body: &str) -> Option<(u16, String)> {
+    let n = |s: &str| s.parse::<u64>().ok();
+    let b: Value = serde_json::from_str(body).unwrap_or_default();
+    let ok = |v: &Value| (200, v.to_string());
+    let gid = match parts {
+        ["guilds", g, ..] => n(g).filter(|g| m.live.contains_key(g))?,
+        ["channels", c, ..] => {
+            *m.live
+                .iter()
+                .find(|(_, l)| l.channels.iter().any(|x| x["id"] == *c))?
+                .0
+        }
+        _ => return None,
+    };
+    let fresh = if matches!(
+        (method, parts),
+        ("POST", ["guilds", _, "roles" | "channels"])
+    ) {
+        m.next_channel += 1;
+        m.next_channel - 1
+    } else {
+        0
+    };
+    let l = m.live.get_mut(&gid)?;
+    let at = |all: &[Value], id: &str| all.iter().position(|x| x["id"] == id);
+    let gone = |code: u64| (404, json!({"code": code, "message": "x"}).to_string());
+    Some(match (method, parts) {
+        ("GET", ["guilds", _]) => {
+            let mut g = l.guild.clone();
+            g["roles"] = json!(l.roles);
+            ok(&g)
+        }
+        ("PATCH", ["guilds", _]) => {
+            merge(&mut l.guild, &b);
+            let mut g = l.guild.clone();
+            g["roles"] = json!(l.roles);
+            ok(&g)
+        }
+        ("GET", ["guilds", _, "webhooks"]) => ok(&json!([])),
+        ("GET", ["guilds", _, "roles"]) => ok(&json!(l.roles)),
+        ("POST", ["guilds", _, "roles"]) => {
+            let mut r = new_role(fresh);
+            merge(&mut r, &b);
+            if let Some(c) = b["color"].as_u64() {
+                r["colors"]["primary_color"] = json!(c);
+            }
+            // Discord puts a new role just above @everyone.
+            for x in l
+                .roles
+                .iter_mut()
+                .filter(|x| x["position"].as_u64() > Some(0))
+            {
+                x["position"] = json!(x["position"].as_u64().unwrap_or(0) + 1);
+            }
+            l.roles.push(r.clone());
+            ok(&r)
+        }
+        ("PATCH", ["guilds", _, "roles"]) => {
+            for p in b.as_array().into_iter().flatten() {
+                if let Some(i) = p["id"].as_str().and_then(|id| at(&l.roles, id)) {
+                    l.roles[i]["position"] = p["position"].clone();
+                }
+            }
+            ok(&json!(l.roles))
+        }
+        ("PATCH", ["guilds", _, "roles", r]) => match at(&l.roles, r) {
+            Some(i) => {
+                merge(&mut l.roles[i], &b);
+                if let Some(c) = b["color"].as_u64() {
+                    l.roles[i]["colors"]["primary_color"] = json!(c);
+                }
+                ok(&l.roles[i])
+            }
+            None => gone(10011),
+        },
+        ("DELETE", ["guilds", _, "roles", r]) => match at(&l.roles, r) {
+            Some(i) => {
+                l.roles.remove(i);
+                (204, String::new())
+            }
+            None => gone(10011),
+        },
+        ("GET", ["guilds", _, "channels"]) => ok(&json!(l.channels)),
+        ("POST", ["guilds", g, "channels"]) => {
+            let mut c = new_channel(fresh, &json!(g), l.channels.len());
+            merge(&mut c, &b);
+            l.channels.push(c.clone());
+            ok(&c)
+        }
+        ("PATCH", ["guilds", _, "channels"]) => {
+            for p in b.as_array().into_iter().flatten() {
+                if let Some(i) = p["id"].as_str().and_then(|id| at(&l.channels, id)) {
+                    merge(&mut l.channels[i], p);
+                }
+            }
+            (204, String::new())
+        }
+        ("GET", ["channels", c]) => ok(&l.channels[at(&l.channels, c)?]),
+        ("PATCH", ["channels", c]) => {
+            let i = at(&l.channels, c)?;
+            merge(&mut l.channels[i], &b);
+            ok(&l.channels[i])
+        }
+        ("DELETE", ["channels", c]) => ok(&l.channels.remove(at(&l.channels, c)?)),
+        ("PUT", ["channels", c, "permissions", t]) => {
+            let i = at(&l.channels, c)?;
+            let ows = l.channels[i]["permission_overwrites"].as_array_mut()?;
+            ows.retain(|o| o["id"] != *t);
+            let mut o = b.clone();
+            o["id"] = json!(t);
+            ows.push(o);
+            (204, String::new())
+        }
+        ("DELETE", ["channels", c, "permissions", t]) => {
+            let i = at(&l.channels, c)?;
+            let ows = l.channels[i]["permission_overwrites"].as_array_mut()?;
+            ows.retain(|o| o["id"] != *t);
+            (204, String::new())
+        }
+        _ => return None,
+    })
 }
 
 fn decode(s: &str) -> String {
@@ -188,6 +382,9 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
             .and_then(|v| v.parse::<u64>().ok())
     };
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    if let Some(answer) = live_route(m, method, &parts, body) {
+        return answer;
+    }
     let user = |id: &str| json!({"id": id, "username": "u", "discriminator": "0", "avatar": null});
     let err = |s: u16, code: u64| (s, json!({"code": code, "message": "x"}).to_string());
     let n = |s: &str| s.parse::<u64>().unwrap();
