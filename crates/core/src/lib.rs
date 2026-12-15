@@ -41,6 +41,7 @@ pub mod push;
 pub mod raiders;
 pub mod ratelimit;
 pub mod reaction_roles;
+pub mod release;
 pub mod roles;
 pub mod seal;
 pub mod sections;

@@ -161,6 +161,7 @@ async fn read_only_role_and_tools() {
             base: "http://127.0.0.1:1".into(),
             http: reqwest::Client::new(),
         }),
+        github: "http://127.0.0.1:1/".into(),
     };
     let (_, list) = rpc(
         &st,

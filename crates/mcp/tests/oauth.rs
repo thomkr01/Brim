@@ -146,6 +146,7 @@ async fn owner_gets_a_token_others_do_not() {
             base: "http://127.0.0.1:1".into(),
             http: reqwest::Client::new(),
         }),
+        github: "http://127.0.0.1:1/".into(),
     });
 
     // 401 points the client at the metadata.
