@@ -3,7 +3,8 @@
 // its slide or fade, and a fixed wait is too short on a slow runner. `settle` waits until the page
 // stands still: the fonts are loaded, two frames are drawn, and every animation and transition that
 // has an end has ended. An animation with no end (a spinner, a loop) is not waited for.
-// tools/e2e-lint.mjs fails a test that reads the page after such a step without `settle` first.
+// tools/e2e-lint.mjs fails a test that reads the page after such a step without `settle` first, and a
+// check of whether a part is there with no wait for it (`shows`, `gone`, `until` below).
 
 // Runs in the page. Waits at most `max` ms, then gives the names of the parts that still move.
 const settleInPage = (max = 5000) => {
@@ -27,4 +28,19 @@ const settleInPage = (max = 5000) => {
 // Waits until `page` stands still. Returns the parts that still moved after `max` ms (empty when all stopped).
 const settle = (page, max = 5000) => page.evaluate(settleInPage, max);
 
-module.exports = { settle, settleInPage };
+// A check right after a step waits for the step's answer, with a time limit, never a fixed wait: a
+// one-time count() or isVisible() can run before the answer arrived, and a slow runner only takes longer.
+// shows: the part is there (true), or not after `ms`. gone: the part is not there (true), or still there.
+// until: reads again every 100 ms until `ok` says yes or `ms` passed, and gives the last value.
+const shows = (locator, ms = 5000) => locator.first().waitFor({ state: 'attached', timeout: ms }).then(() => true, () => false);
+const gone = (locator, ms = 5000) => locator.first().waitFor({ state: 'detached', timeout: ms }).then(() => true, () => false);
+const until = async (read, ok, ms = 5000) => {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await read();
+    if (ok(v) || Date.now() > end) return v;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+};
+
+module.exports = { settle, settleInPage, shows, gone, until };

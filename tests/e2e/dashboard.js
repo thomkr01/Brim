@@ -9,7 +9,7 @@ const path = require('path');
 // The jump detector, run through the browser's debugger so the page's script policy does not block it.
 const jumps = fs.readFileSync(path.join(__dirname, 'jumps.js'), 'utf8');
 // The one wait before a read of a place, a size or a style (tools/e2e-lint.mjs checks it).
-const { settle } = require('./settle');
+const { settle, shows, gone, until } = require('./settle');
 fs.mkdirSync(out, { recursive: true });
 // A load that failed because the runner's own network changed (net::ERR_NETWORK_CHANGED) is not a fault of
 // the page: it is noted and not counted. A page that then shows nothing is still caught by the blank-page check.
@@ -260,7 +260,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
       }
       await page.setViewportSize(wide);
       await page.keyboard.press('Escape');
-      if (await pop.count()) failed.push('colour picker: Escape did not close it');
+      if (!(await gone(pop))) failed.push('colour picker: Escape did not close it');
     }
   });
   await part('Message Builder', async () => {
@@ -288,8 +288,8 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     // that part, and a word with underscores is not italic. A `/` is typed into the box, not the search.
     mid = page.locator('.live .ed[aria-label="Description"]');
     await page.keyboard.type(' snake_case_word https://e.com/a');
-    if (!(await mid.locator('b', { hasText: 'server' }).count())) failed.push('embeds: **server** is not drawn bold');
-    if (await mid.locator('i', { hasText: 'case' }).count()) failed.push('embeds: snake_case_word drawn italic');
+    if (!(await shows(mid.locator('b', { hasText: 'server' })))) failed.push('embeds: **server** is not drawn bold');
+    if (!(await gone(mid.locator('i', { hasText: 'case' })))) failed.push('embeds: snake_case_word drawn italic');
     if (!(await mid.evaluate((e) => e.textContent.endsWith('https://e.com/a')))) failed.push('embeds: a typed / did not stay in the box');
     await settle(page);
     markW = await mid.locator('.mk').first().evaluate((e) => e.getBoundingClientRect().width);
@@ -357,17 +357,17 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.keyboard.press('Control+End');
     await page.keyboard.type(' {');
     await page.click('.subpop .vitem:has-text("Server Name")');
-    if (!(await desc.locator('.vchip[data-tok="{guild.name}"]').count())) failed.push('embeds: typing { did not add a variable');
+    if (!(await shows(desc.locator('.vchip[data-tok="{guild.name}"]')))) failed.push('embeds: typing { did not add a variable');
     await desc.click();
     await page.keyboard.press('Control+End');
     await page.locator('.mcard .tools button[aria-label="Time"]').dispatchEvent('mousedown');
     await page.click('.subpop .vitem:has-text("Relative")');
-    if (!(await desc.locator('.vchip.ts').count())) failed.push('embeds: Time did not add a time tag');
+    if (!(await shows(desc.locator('.vchip.ts')))) failed.push('embeds: Time did not add a time tag');
     await desc.click();
     await page.keyboard.press('Control+End');
     await page.locator('.mcard .tools button[aria-label="Emoji"]').dispatchEvent('mousedown');
     await page.click('.subpop .ecell[title="tb_wave"]');
-    if (!(await desc.locator('img.emo').count())) failed.push('embeds: server emoji not added');
+    if (!(await shows(desc.locator('img.emo')))) failed.push('embeds: server emoji not added');
     // A select menu: one option, its private answer.
     await page.click('button.add:has-text("Add menu")');
     await page.locator('.live .ed[aria-label="Option name"]').click();
@@ -376,23 +376,23 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.locator('.ansbox .ed').click();
     await page.keyboard.type('Thanks for picking, {');
     mention = page.locator('.subpop .vitem:has-text("Mention")').first();
-    if (await mention.isDisabled()) failed.push('embeds: member variables are off in a menu answer');
+    if (await until(() => mention.isDisabled(), (v) => !v)) failed.push('embeds: member variables are off in a menu answer');
     await mention.click();
     await page.click('.pop button:has-text("Done")');
     await page.locator('.mside .mcard').screenshot({ path: `${out}/embed_editor.png` });
     await page.click('.mcard .seg button:has-text("JSON")');
     if (!(await page.locator('textarea.json').inputValue()).includes('"components"')) failed.push('embeds: JSON view has no buttons');
     await page.click('.mcard .seg button:has-text("Visual")');
-    if (!(await page.locator('.dmsg .embed b', { hasText: 'Hello' }).count())) failed.push('embeds: preview did not render bold');
-    if ((await page.locator('.pvwrap .embed .fields > div').count()) !== 2) failed.push('embeds: preview fields missing');
+    if (!(await shows(page.locator('.dmsg .embed b', { hasText: 'Hello' })))) failed.push('embeds: preview did not render bold');
+    if ((await until(() => page.locator('.pvwrap .embed .fields > div').count(), (n) => n === 2)) !== 2) failed.push('embeds: preview fields missing');
     await page.click('.pvwrap .spoiler');
-    if (!(await page.locator('.pvwrap .spoiler.rev').count())) failed.push('embeds: spoiler did not open');
+    if (!(await shows(page.locator('.pvwrap .spoiler.rev')))) failed.push('embeds: spoiler did not open');
     // A link in the text asks before it opens; a click on any other part edits that part.
     await desc.click();
     await page.keyboard.press('Control+End');
     await page.keyboard.insertText(' [site](https://example.com/a)');
     await page.locator('.pvwrap .embed a[href]').first().click();
-    if (!(await page.locator('text=Open this link?').count())) failed.push('embeds: link did not ask before opening');
+    if (!(await shows(page.locator('text=Open this link?')))) failed.push('embeds: link did not ask before opening');
     await page.keyboard.press('Escape');
     await page.locator('.pvwrap .dbtn[data-b]').first().click();
     if ((await page.locator('input[aria-label="button label"]').inputValue()) !== 'Rules') failed.push('embeds: a click on the preview button did not open its settings');
@@ -401,16 +401,16 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.waitForFunction(() => document.activeElement?.getAttribute('data-ptr')?.endsWith('/title'), null, { timeout: 3000 }).catch(() => failed.push('embeds: a click on the preview title did not focus the title'));
     await page.click('.pvwrap .dmenu .dsel');
     await page.click('.pvwrap .dopt');
-    if (!(await page.locator('.pvwrap', { hasText: 'Thanks for picking' }).locator('.eph').count())) failed.push('embeds: menu pick shows no private answer');
-    if (!(await page.locator('.pvwrap', { hasText: 'My Server' }).count())) failed.push('embeds: preview shows no example for {guild.name}');
-    if (!(await page.locator('.pvwrap .eph', { hasText: 'Dismiss' }).count()) || !(await page.locator('.pvwrap', { hasText: 'Thanks for picking, @Alex' }).count())) failed.push('embeds: answer has no example member');
+    if (!(await shows(page.locator('.pvwrap', { hasText: 'Thanks for picking' }).locator('.eph')))) failed.push('embeds: menu pick shows no private answer');
+    if (!(await shows(page.locator('.pvwrap', { hasText: 'My Server' })))) failed.push('embeds: preview shows no example for {guild.name}');
+    if (!(await shows(page.locator('.pvwrap .eph', { hasText: 'Dismiss' }))) || !(await shows(page.locator('.pvwrap', { hasText: 'Thanks for picking, @Alex' })))) failed.push('embeds: answer has no example member');
     // A button that gives a private answer (Trusted Admin and up; the mock's owner is one): the
     // answer is typed in its popup and the preview shows it as only the presser sees it.
     await page.locator('.live .drow button.add:not(.ghost)').first().click();
     await page.locator('.live .dbtn.link-b').nth(1).click();
     await page.waitForFunction(() => [...document.querySelectorAll('select[aria-label="what the button does"] option')].some((o) => o.value === 'answer'), null, { timeout: 8000 }).catch(() => failed.push('embeds: the Does list has no private answer'));
     await page.selectOption('select[aria-label="what the button does"]', 'answer');
-    if (!(await page.locator('.dbtn.need').count())) failed.push('embeds: an answer button with no answer is not marked red');
+    if (!(await shows(page.locator('.dbtn.need')))) failed.push('embeds: an answer button with no answer is not marked red');
     await page.check('input[aria-label="count who pressed this button"]');
     await page.click('.pop button:has-text("Edit the answer")');
     await page.locator('.pop .ansbox .ed').first().click();
@@ -418,22 +418,22 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.click('.pop button:has-text("Add an embed")');
     await page.locator('.pop .ed[aria-label="Embed title"]').click();
     await page.keyboard.type('Rules in short');
-    if (!(await page.locator('.pvwrap', { hasText: 'Read the pinned rules' }).locator('.eph').count()) || !(await page.locator('.pvwrap', { hasText: 'Rules in short' }).count())) failed.push('embeds: the preview shows no private answer of the button');
+    if (!(await shows(page.locator('.pvwrap', { hasText: 'Read the pinned rules' }).locator('.eph'))) || !(await shows(page.locator('.pvwrap', { hasText: 'Rules in short' })))) failed.push('embeds: the preview shows no private answer of the button');
     await page.click('.pop button:has-text("Done")');
-    if (await page.locator('.dbtn.need').count()) failed.push('embeds: an answer button with an answer is still marked red');
+    if (!(await gone(page.locator('.dbtn.need')))) failed.push('embeds: an answer button with an answer is still marked red');
     // Several steps: a chain starts with two steps, takes more, and keeps at least two.
     await page.locator('.live .drow button.add:not(.ghost)').first().click();
     await page.locator('.live .dbtn.link-b').nth(2).click();
     await page.selectOption('select[aria-label="what the button does"]', 'chain');
-    if ((await page.locator('.pop .opts .fo').count()) !== 2) failed.push('embeds: a chain does not start with two steps');
-    if (!(await page.locator('.pop button[aria-label="remove this step"]').first().isDisabled())) failed.push('embeds: a chain of two steps can lose a step');
+    if ((await until(() => page.locator('.pop .opts .fo').count(), (n) => n === 2)) !== 2) failed.push('embeds: a chain does not start with two steps');
+    if (!(await until(() => page.locator('.pop button[aria-label="remove this step"]').first().isDisabled(), Boolean))) failed.push('embeds: a chain of two steps can lose a step');
     await page.click('.pop button:has-text("Add a step")');
-    if ((await page.locator('.pop .opts .fo').count()) !== 3) failed.push('embeds: Add a step adds no step');
+    if ((await until(() => page.locator('.pop .opts .fo').count(), (n) => n === 3)) !== 3) failed.push('embeds: Add a step adds no step');
     await page.click('.pop button:has-text("Done")');
     await page.locator('.mside .mcard').screenshot({ path: `${out}/embed_builder.png` });
     await page.click('.tabs button:has-text("Send")');
-    if (!(await page.locator('.chbtn.need').count())) failed.push('embeds: no channel is not marked red');
-    if (!(await page.locator('.card.send button:text-is("Send")').isDisabled())) failed.push('embeds: Send works without a channel');
+    if (!(await shows(page.locator('.chbtn.need')))) failed.push('embeds: no channel is not marked red');
+    if (!(await until(() => page.locator('.card.send button:text-is("Send")').isDisabled(), Boolean))) failed.push('embeds: Send works without a channel');
     await page.click('.chbtn');
     await page.fill('input[aria-label="search channels"]', 'gen');
     await page.click('.chrow:has-text("general")');
@@ -446,7 +446,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.waitForSelector('text=That copy now shows this version.', { timeout: 5000 }).catch(() => failed.push('embeds: edit failed'));
     // Send as a webhook: a name and an uploaded picture; the token never reaches the page.
     await page.click('.send .seg[aria-label="send as"] button:has-text("Webhook")');
-    if (!(await page.locator('.card.send button:text-is("Send")').isDisabled())) failed.push('embeds: webhook without a name can be sent');
+    if (!(await until(() => page.locator('.card.send button:text-is("Send")').isDisabled(), Boolean))) failed.push('embeds: webhook without a name can be sent');
     await page.fill('input[aria-label="webhook name"]', 'News Desk');
     png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
     await page.setInputFiles('input[aria-label="webhook picture file"]', { name: 'a.png', mimeType: 'image/png', buffer: png });
@@ -491,7 +491,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     // Schedules: a weekly time, shown with its next runs, saved with its next run (the bot runs it).
     await page.click('.tabs button:has-text("Automation")');
     await page.click('button.add:has-text("Add new schedule")');
-    if (!(await page.locator('.rule button:text-is("Save schedule")').isDisabled())) failed.push('schedules: a schedule without a channel can be saved');
+    if (!(await until(() => page.locator('.rule button:text-is("Save schedule")').isDisabled(), Boolean))) failed.push('schedules: a schedule without a channel can be saved');
     await page.click('.rule .chbtn');
     await page.fill('input[aria-label="search channels"]', 'gen');
     await page.click('.chrow:has-text("general")');
@@ -518,7 +518,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     // Triggers: a word in #general, tried, saved; a queued answer goes out as a reply that never
     // pings, then deletes itself.
     await page.click('button.add:has-text("Add new trigger")');
-    if (!(await page.locator('.trig button:text-is("Save trigger")').isDisabled())) failed.push('triggers: a trigger without a channel can be saved');
+    if (!(await until(() => page.locator('.trig button:text-is("Save trigger")').isDisabled(), Boolean))) failed.push('triggers: a trigger without a channel can be saved');
     await page.click('.trig .chbtn');
     await page.fill('input[aria-label="search channels"]', 'gen');
     await page.click('.chrow:has-text("general")');
@@ -545,7 +545,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     // Sticky: made in #general; the save queues the first post for the bot.
     await page.click('.tabs button:has-text("Automation")');
     await page.click('button.add:has-text("Add channel")');
-    if (!(await page.locator('button:text-is("Save sticky")').isDisabled())) failed.push('sticky: a sticky without a channel can be saved');
+    if (!(await until(() => page.locator('button:text-is("Save sticky")').isDisabled(), Boolean))) failed.push('sticky: a sticky without a channel can be saved');
     await page.click('.rule .chbtn');
     await page.fill('input[aria-label="search channels"]', 'gen');
     await page.click('.chrow:has-text("general")');
@@ -584,7 +584,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.click('button:text-is("Remove tag")');
     await page.waitForSelector('text=Tag removed.', { timeout: 5000 }).catch(() => failed.push('tag: remove failed'));
     await page.click('button.back:has-text("Custom messages")');
-    if (!(await page.locator('.mrow', { hasText: 'e2e' }).locator('.states .tip').count())) failed.push('embeds: list shows no Sent icon');
+    if (!(await shows(page.locator('.mrow', { hasText: 'e2e' }).locator('.states .tip')))) failed.push('embeds: list shows no Sent icon');
     sent = await (await fetch(`${mock}/sent`)).json();
     if (!sent.some((m) => /\/messages\/1$/.test(m.path) && m.body.includes('Hello'))) failed.push('embeds: no edit reached Discord');
     post = sent.find((m) => /\/messages$/.test(m.path) && m.body.includes('Hello'));
@@ -611,7 +611,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await card.locator('input[aria-label="note text"]').fill(`edited note ${tag}`);
     await card.locator('button', { hasText: 'Save' }).click();
     await card.locator('summary', { hasText: 'History (1)' }).click({ timeout: 5000 }).catch(() => failed.push('notes: no history after edit'));
-    if (!(await card.locator('li', { hasText: `first note ${tag} → edited note ${tag}` }).count())) failed.push('notes: history misses the change');
+    if (!(await shows(card.locator('li', { hasText: `first note ${tag} → edited note ${tag}` })))) failed.push('notes: history misses the change');
     await page.screenshot({ path: `${out}/notes_history.png` });
   });
   await part('Log setup', async () => {
@@ -698,7 +698,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
       await page.click('button.add:has-text("Add new permit")');
       await page.fill('.modal input[aria-label="permit name"]', nm);
       await page.press('.modal input[aria-label="permit name"]', 'Tab');
-      if (nm === 'P1' && !(await page.locator('.modal button.danger:has-text("Delete")').count())) failed.push('permits: no Delete in the Edit dialog');
+      if (nm === 'P1' && !(await shows(page.locator('.modal button.danger:has-text("Delete")')))) failed.push('permits: no Delete in the Edit dialog');
       await page.click('.modal button:has-text("Apply")');
       await page.waitForSelector('.modal', { state: 'detached' }).catch(() => {});
     }
@@ -750,7 +750,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.waitForSelector('.modal[aria-label="Use this role as the Staff role?"]', { timeout: 8000 }).catch(() => failed.push('permits: no confirm before using a picked role'));
     if (!(await page.locator('.modal', { hasText: '1 member holds @Viewers now and is not staff' }).count())) failed.push('permits: the pick confirm does not count who loses the role');
     await page.locator('.modal button:has-text("Cancel")').click().catch(() => {});
-    if (await staffSw.isChecked().catch(() => true)) failed.push('permits: Cancel still turned the Staff role on');
+    if (await until(() => staffSw.isChecked().catch(() => true), (v) => !v)) failed.push('permits: Cancel still turned the Staff role on');
     await page.goto(`${base}/#/${gid}/wizard`);
     await page.waitForSelector('#wizstep .card.staffrole input[role="switch"]', { timeout: 8000 }).catch(() => failed.push('wizard: no Staff role switch in the first step'));
   });
@@ -857,10 +857,10 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.waitForSelector('.cs-tabs button', { timeout: 5000 }).catch(() => failed.push('channel setup: no tabs'));
     for (const t of ['Roles', 'Server']) {
       await page.locator('.cs-tabs button', { hasText: t }).click();
-      if (await page.locator('.cs-grid:has(select.addch)').isVisible()) failed.push(`channel setup: Channels still shows under ${t}`);
+      if (await until(() => page.locator('.cs-grid:has(select.addch)').isVisible(), (v) => !v)) failed.push(`channel setup: Channels still shows under ${t}`);
     }
     await page.locator('.cs-tabs button', { hasText: 'Channels' }).click();
-    if (!(await page.locator('.cs-grid:has(select.addch)').isVisible())) failed.push('channel setup: Channels did not come back');
+    if (!(await until(() => page.locator('.cs-grid:has(select.addch)').isVisible(), Boolean))) failed.push('channel setup: Channels did not come back');
     // The right panel asks who can see and who can write; an Advanced switch turned off sets the channel's limits in the draft.
     {
       const sql = (q) => require('child_process').execFileSync('psql', [process.env.DATABASE_URL, '-q', '-A', '-t', '-c', q]).toString().trim();
@@ -911,12 +911,12 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
       await page.click('.cs-bar button:text-is("Stop")');
       await page.click('.modal button:text-is("Stop")');
       await bar('Push stopped');
-      if (await page.locator('.cs-bar button:text-is("Push")').isDisabled()) failed.push('queued push: Push is off after Stop');
+      if (await until(() => page.locator('.cs-bar button:text-is("Push")').isDisabled(), (v) => !v)) failed.push('queued push: Push is off after Stop');
       // A push waits: Cancel takes it back and the changes stay.
       sql(`update channel_drafts set push_state = '{}'::jsonb where guild_id = ${gid}; insert into scheduled_jobs (guild_id, kind, payload, run_at) values (${gid}, 'channel_push', '{"by": "${uid}", "also": [], "twofa_at": 0}', now())`);
       await comeBack();
       await bar('Waiting to push.');
-      if (!(await page.locator('.cs-bar button:text-is("Push")').isDisabled())) failed.push('queued push: Push is on while the same person already waits');
+      if (!(await until(() => page.locator('.cs-bar button:text-is("Push")').isDisabled(), Boolean))) failed.push('queued push: Push is on while the same person already waits');
       await page.click('.cs-bar button:text-is("Cancel")');
       await page.waitForSelector('.cs-bar b:text-is("1 change")', { timeout: 6000 }).catch(() => failed.push('queued push: Cancel did not bring the changes back'));
       if (sql(`select count(*) from scheduled_jobs where kind = 'channel_push' and guild_id = ${gid}`).trim() !== '0') failed.push('queued push: Cancel left the job');
@@ -996,11 +996,11 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.click('summary:text-is("More buttons and forms")', { timeout: 5000 }).catch(() => failed.push('tickets: no More buttons and forms section'));
     await page.click('button.add:has-text("Add panel")', { timeout: 5000 }).catch(() => failed.push('tickets: no Add panel button'));
     // The first panel Add makes is the #open-a-ticket button: a label members understand, not "New panel".
-    if (!(await page.locator('details summary', { hasText: 'Create ticket' }).count())) failed.push('tickets: Add panel made no panel');
+    if (!(await shows(page.locator('details summary', { hasText: 'Create ticket' })))) failed.push('tickets: Add panel made no panel');
     // The message keeps the look of the ticket.panel entry (Default messages), so it is never a bare title.
-    if (!(await page.locator('.dmsg', { hasText: 'Need a hand from the staff' }).count())) failed.push('tickets: Add panel left the message without text');
-    if (!(await page.locator('.msgprev button', { hasText: 'Edit this message' }).count())) failed.push('tickets: no Edit this message button to Default messages');
-    for (const t of ['Publish panels', 'Last 30 days']) if (!(await page.locator('h2', { hasText: t }).count())) failed.push(`tickets: no ${t} card`);
+    if (!(await shows(page.locator('.dmsg', { hasText: 'Need a hand from the staff' })))) failed.push('tickets: Add panel left the message without text');
+    if (!(await shows(page.locator('.msgprev button', { hasText: 'Edit this message' })))) failed.push('tickets: no Edit this message button to Default messages');
+    for (const t of ['Publish panels', 'Last 30 days']) if (!(await shows(page.locator('h2', { hasText: t })))) failed.push(`tickets: no ${t} card`);
     await page.click('.bar >> text=Cancel', { timeout: 5000 }).catch(() => failed.push('tickets: no Unsaved changes bar after Add panel'));
     // Publish panels: the channel box opens the list of channels on click and filters as you type (the shared picker).
     await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1tickets/publish')}`);
@@ -1038,12 +1038,12 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     // A webhook feed: each event type may have its own channel under Advanced; an empty one says it uses the feed's channel.
     await page.locator('.modal details.more summary', { hasText: 'More options' }).click();
     await page.selectOption('#feed-source', 'gitlab');
-    if (!(await page.locator('.modal details.more summary', { hasText: 'Advanced' }).count())) failed.push('feeds: a webhook feed has no Advanced part');
+    if (!(await shows(page.locator('.modal details.more summary', { hasText: 'Advanced' })))) failed.push('feeds: a webhook feed has no Advanced part');
     await page.locator('.modal details.more summary', { hasText: 'Advanced' }).click();
-    if ((await page.locator('.modal .lp input[placeholder="Feed channel"]').count()) < 4) failed.push('feeds: Advanced shows no "Feed channel" box for each switched-on event');
-    if (!(await page.locator('#feed-main').isChecked())) failed.push('feeds: "Only the main branch" is not on for a new webhook feed');
+    if ((await until(() => page.locator('.modal .lp input[placeholder="Feed channel"]').count(), (n) => n >= 4)) < 4) failed.push('feeds: Advanced shows no "Feed channel" box for each switched-on event');
+    if (!(await until(() => page.locator('#feed-main').isChecked(), Boolean))) failed.push('feeds: "Only the main branch" is not on for a new webhook feed');
     await page.selectOption('#feed-source', 'rss');
-    if (await page.locator('.modal details.more summary', { hasText: 'Advanced' }).count()) failed.push('feeds: an RSS feed shows the Advanced event channels');
+    if (!(await gone(page.locator('.modal details.more summary', { hasText: 'Advanced' })))) failed.push('feeds: an RSS feed shows the Advanced event channels');
     // A saved GitHub webhook feed: Change opens with the channel list closed and has the Advanced part with "Only the main branch".
     await page.selectOption('#feed-source', 'github_hook');
     await page.fill('#feed-target', 'https://github.com/e2e/webhook-feed');
@@ -1059,12 +1059,12 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.setViewportSize({ width: 1400, height: 900 });
     // Keyboard: a key in the closed picker opens its list.
     await page.keyboard.press('Backspace');
-    if (!(await page.locator('.lpl').count())) failed.push('feeds: a key in the closed picker does not open its list');
+    if (!(await shows(page.locator('.lpl')))) failed.push('feeds: a key in the closed picker does not open its list');
     await page.keyboard.press('Escape');
-    if (!(await page.locator('.modal details.more summary', { hasText: 'Advanced' }).count())) failed.push('feeds: the Change dialog of a saved GitHub webhook feed has no Advanced part');
+    if (!(await shows(page.locator('.modal details.more summary', { hasText: 'Advanced' })))) failed.push('feeds: the Change dialog of a saved GitHub webhook feed has no Advanced part');
     else {
       await page.locator('.modal details.more summary', { hasText: 'Advanced' }).click();
-      if (!(await page.locator('#feed-main').count())) failed.push('feeds: the Change dialog of a saved GitHub webhook feed has no "Only the main branch" switch');
+      if (!(await shows(page.locator('#feed-main')))) failed.push('feeds: the Change dialog of a saved GitHub webhook feed has no "Only the main branch" switch');
     }
     await page.keyboard.press('Escape');
     // A saved GitLab webhook feed has the same Advanced part: the main-branch switch (on) and a channel box per event.
@@ -1077,11 +1077,11 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.locator('.modal button', { hasText: 'Add feed' }).click();
     await page.locator('.modal button', { hasText: 'Done' }).click({ timeout: 10000 }).catch(() => failed.push('feeds: no setup window after a GitLab webhook feed was added'));
     await page.locator('button[aria-label^="edit "][aria-label*="gitlab-feed"]').first().click({ timeout: 5000 }).catch(() => failed.push('feeds: no Edit button on the new GitLab feed'));
-    if (!(await page.locator('.modal details.more summary', { hasText: 'Advanced' }).count())) failed.push('feeds: the Change dialog of a saved GitLab webhook feed has no Advanced part');
+    if (!(await shows(page.locator('.modal details.more summary', { hasText: 'Advanced' })))) failed.push('feeds: the Change dialog of a saved GitLab webhook feed has no Advanced part');
     else {
       await page.locator('.modal details.more summary', { hasText: 'Advanced' }).click();
-      if (!(await page.locator('#feed-main').isChecked().catch(() => false))) failed.push('feeds: the Change dialog of a saved GitLab webhook feed has no "Only the main branch" switch, or it is off');
-      if ((await page.locator('.modal .lp input[placeholder="Feed channel"]').count()) < 4) failed.push('feeds: the Change dialog of a saved GitLab webhook feed shows no "Feed channel" box for each event');
+      if (!(await until(() => page.locator('#feed-main').isChecked().catch(() => false), Boolean))) failed.push('feeds: the Change dialog of a saved GitLab webhook feed has no "Only the main branch" switch, or it is off');
+      if ((await until(() => page.locator('.modal .lp input[placeholder="Feed channel"]').count(), (n) => n >= 4)) < 4) failed.push('feeds: the Change dialog of a saved GitLab webhook feed shows no "Feed channel" box for each event');
     }
     await page.keyboard.press('Escape');
   });
@@ -1112,11 +1112,11 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     };
     await noCut('closed');
     // The recovery texts are never listed (nobody may change them).
-    for (const t of ['Dashboard 2FA setup code', 'Rescue key expired']) { await page.locator('input[aria-label="search messages"]').fill(t); if (await page.locator('.mrow', { hasText: t }).count()) failed.push(`bot messages: ${t} is listed`); }
+    for (const t of ['Dashboard 2FA setup code', 'Rescue key expired']) { await page.locator('input[aria-label="search messages"]').fill(t); if (!(await gone(page.locator('.mrow', { hasText: t })))) failed.push(`bot messages: ${t} is listed`); }
     await page.locator('input[aria-label="search messages"]').fill('');
     await page.click('button.card.hub:not(.sub):has-text("Security")');
     await page.click('button.card.hub.sub:has-text("Anti-nuke")');
-    if (!(await page.locator('.chip', { hasText: 'Security' }).count())) failed.push('bot messages: no security text chip');
+    if (!(await shows(page.locator('.chip', { hasText: 'Security' })))) failed.push('bot messages: no security text chip');
     await noCut('Security open');
     await page.click('button.card.hub:not(.sub):has-text("Security")');
     await page.click('button.card.hub:not(.sub):has-text("Moderation")');
@@ -1135,12 +1135,12 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     if ((await page.locator('.added-note').count()) !== 1) failed.push('bot messages: the notice for added buttons is not shown once');
     here = page.url();
     await page.locator('.mview .dbtn.added').first().click();
-    if (page.url() !== here || (await page.locator('[role="dialog"]').count())) failed.push('bot messages: pressing the drawn Enter button did something');
+    if (page.url() !== here || (!(await gone(page.locator('[role="dialog"]'))))) failed.push('bot messages: pressing the drawn Enter button did something');
     await page.locator('.ed[aria-label="Description"]').first().click({ position: { x: 5, y: 5 } });
     await page.keyboard.press('Escape');
     await page.keyboard.type(' ZZtyped');
-    if (!(await page.locator('.mview .embed', { hasText: 'ZZtyped' }).count())) failed.push('bot messages: the preview does not follow typing');
-    if ((await page.locator('.added-note').count()) !== 1) failed.push('bot messages: the notice shows twice while editing');
+    if (!(await shows(page.locator('.mview .embed', { hasText: 'ZZtyped' })))) failed.push('bot messages: the preview does not follow typing');
+    if ((await until(() => page.locator('.added-note').count(), (n) => n === 1)) !== 1) failed.push('bot messages: the notice shows twice while editing');
     await page.click('button.back:has-text("Default messages")', { timeout: 5000 }).catch(() => failed.push('bot messages: no way back from the running giveaway'));
     await page.locator('[role="dialog"] button:text-is("Discard changes")').click({ timeout: 1000 }).catch(() => {});
     // Search finds a message by name or text; a group folds shut and a search opens it again.
@@ -1263,7 +1263,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.goto(`${base}/#/${gid}/voice`);
     await page.waitForSelector('text=Use Temporary channels', { timeout: 8000 }).catch(() => failed.push('voice: no page'));
     await page.locator('button.add:has-text("Create a voice channel")').click({ timeout: 5000 }).catch(() => failed.push('voice: no Create a voice channel button'));
-    if ((await page.locator('input[aria-label="member limit"]').count()) < 1) failed.push('voice: the new create channel row is not shown');
+    if ((await until(() => page.locator('input[aria-label="member limit"]').count(), (n) => n >= 1)) < 1) failed.push('voice: the new create channel row is not shown');
     await page.screenshot({ path: `${out}/voice_page.png` });
     await page.locator('.card.fq button.ghost:has-text("Remove")').first().click({ timeout: 5000 }).catch(() => failed.push('voice: no Remove button'));
     await page.goto(`${base}/#/${gid}/wizard`);
@@ -1300,7 +1300,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
       await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2);
       await page.mouse.down();
       await page.mouse.move(g.x + 10, t2.y + t2.height / 2, { steps: 20 });
-      if ((await page.locator('.fq.moving').count()) !== 1) failed.push('forms: the dragged question is not lifted');
+      if ((await until(() => page.locator('.fq.moving').count(), (n) => n === 1)) !== 1) failed.push('forms: the dragged question is not lifted');
       await page.mouse.up();
       await settle(page);
     };
@@ -1347,7 +1347,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     if (!(await page.locator('.fview .chip:has-text("Page 2")').count())) failed.push('forms: six questions should make two pop-up pages');
     // The switch under the chips turns the picked way off and on.
     await page.locator('#fm-way').uncheck();
-    if (await page.locator('#fm-way').isChecked()) failed.push('forms: the way switch did not turn off');
+    if (await until(() => page.locator('#fm-way').isChecked(), (v) => !v)) failed.push('forms: the way switch did not turn off');
     await page.locator('#fm-way').check();
     // Website: a second way on shows "Button opens" and the switch for banned and quarantined people.
     await page.locator('.chipset button:text-is("Website")').click({ timeout: 3000 }).catch(() => failed.push('forms: no Website chip'));
@@ -1355,7 +1355,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.locator('#fm-opens').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: two ways on show no Button opens'));
     if (!(await page.locator('#fm-outcasts').count())) failed.push('forms: no switch for banned and quarantined people');
     await page.locator('#fm-way').uncheck();
-    if (await page.locator('#fm-opens').count()) failed.push('forms: one way on still shows Button opens');
+    if (!(await gone(page.locator('#fm-opens')))) failed.push('forms: one way on still shows Button opens');
     await page.locator('.chipset button:text-is("DM")').click({ timeout: 3000 }).catch(() => failed.push('forms: no DM chip'));
     await page.locator('.chipset button:text-is("Pop-up")').click({ timeout: 3000 });
     // The new question opens by itself.
@@ -1371,9 +1371,9 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     // The channel for a planned form: none by default, a picker for a picked channel, and a plain note for one Brim makes.
     await page.locator('h2:text-is("Channel for this form")').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: no Channel for this form card'));
     await page.locator('button.chip:text-is("Pick a channel")').click({ timeout: 3000 }).catch(() => failed.push('forms: no Pick a channel choice'));
-    if (!(await page.locator('[aria-label="channel for this form"] ~ .row label:text-is("Channel")').count())) failed.push('forms: no channel picker for a picked channel');
+    if (!(await shows(page.locator('[aria-label="channel for this form"] ~ .row label:text-is("Channel")')))) failed.push('forms: no channel picker for a picked channel');
     await page.locator('button.chip:text-is("Brim makes one")').click({ timeout: 3000 }).catch(() => failed.push('forms: no Brim makes one choice'));
-    if (!(await page.locator('p.hint:has-text("is removed when the form closes")').count())) failed.push('forms: the made channel note is missing');
+    if (!(await shows(page.locator('p.hint:has-text("is removed when the form closes")')))) failed.push('forms: the made channel note is missing');
     await page.screenshot({ path: `${out}/forms_channel.png` });
     await page.locator('button.chip:text-is("None")').first().click({ timeout: 3000 }).catch(() => {});
     await page.locator('h2:text-is("Messages Brim sends")').waitFor({ timeout: 3000 }).catch(() => failed.push('forms: no Messages Brim sends card on Advanced'));
@@ -1381,7 +1381,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.locator('.dmsg .dbtn:text-is("Accept"), .dmsg button:has-text("Accept")').first().waitFor({ timeout: 5000 }).catch(() => failed.push('forms: the review post preview does not draw Accept'));
     await page.screenshot({ path: `${out}/forms_advanced.png` });
     await page.click('.tabs button:text-is("Review")');
-    if (await page.locator('h2:text-is("Messages Brim sends")').count()) failed.push('forms: the message previews belong on Advanced, not Review');
+    if (!(await gone(page.locator('h2:text-is("Messages Brim sends")')))) failed.push('forms: the message previews belong on Advanced, not Review');
     await page.screenshot({ path: `${out}/forms_review.png` });
     await page.locator('button:text-is("Save")').first().click();
     await page.waitForSelector('text=Saved.', { timeout: 5000 }).catch(() => failed.push('forms: the save was refused'));

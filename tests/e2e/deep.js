@@ -5,7 +5,7 @@ const { chromium } = require('playwright');
 const { execSync } = require('child_process');
 const fs = require('fs');
 // The one wait before a read of a place, a size or a style (tools/e2e-lint.mjs checks it).
-const { settle } = require('./settle');
+const { settle, shows, gone, until } = require('./settle');
 const base = process.env.DASHBOARD_URL || 'http://127.0.0.1:8080';
 const mock = process.env.DISCORD_API_BASE || 'http://127.0.0.1:9100';
 const out = process.env.E2E_OUT || '/tmp/e2e-deep';
@@ -402,7 +402,7 @@ async function owner(browser) {
       const was = await t.isChecked();
       await t.click({ force: true });
       const bar = page.locator('.bar', { hasText: 'Unsaved changes' });
-      if (!(await bar.isVisible().catch(() => false))) { fail('owner', `${p}: toggle gave no "Unsaved changes" bar`); }
+      if (!(await until(() => bar.isVisible().catch(() => false), Boolean))) { fail('owner', `${p}: toggle gave no "Unsaved changes" bar`); }
       else {
         await bar.locator('button', { hasText: 'Save' }).click();
         await page.waitForTimeout(1200);
@@ -429,12 +429,12 @@ async function owner(browser) {
         await page.waitForTimeout(700); // the bar slides out
         const back = await sw.evaluateAll((es) => es.map((e) => e.checked));
         if (JSON.stringify(back) !== JSON.stringify(all)) fail('owner', `${p}: Cancel did not restore the toggles`);
-        if (await bar2.isVisible().catch(() => false)) fail('owner', `${p}: save bar2 still up after Cancel`);
+        if (await until(() => bar2.isVisible().catch(() => false), (v) => !v)) fail('owner', `${p}: save bar2 still up after Cancel`);
       }
     }
     await page.waitForTimeout(700);
     // Leftover bar with no change = dirty check broken.
-    if (await page.locator('.bar', { hasText: 'Unsaved changes' }).isVisible().catch(() => false)) fail('owner', `${p}: "Unsaved changes" with nothing changed`);
+    if (await until(() => page.locator('.bar', { hasText: 'Unsaved changes' }).isVisible().catch(() => false), (v) => !v)) fail('owner', `${p}: "Unsaved changes" with nothing changed`);
     if (page.errs.length) fail('owner', `${p}: ${[...new Set(page.errs)].slice(0, 3).join(' | ')}`);
   }
   stepUp(uid, false);
@@ -538,7 +538,7 @@ async function extras(browser) {
     await page.goto(`${base}/#/${G}/wizard`);
     await page.waitForTimeout(1200);
     const as = page.locator('main button', { hasText: /^\s*Auto Setup\s*$/i }).first();
-    if (!(await as.count())) fail('auto setup', 'no Auto Setup button on the wizard');
+    if (!(await shows(as))) fail('auto setup', 'no Auto Setup button on the wizard');
     else {
       // Cancel in the "Create channels?" warning runs nothing.
       const before = (await (await fetch(`${mock}/sent`)).json()).length;
@@ -565,7 +565,7 @@ async function extras(browser) {
       if (toast) {
         await page.locator('.toast').click();
         await page.waitForTimeout(900);
-        if (await page.locator('.toast:not(.out)').isVisible().catch(() => false)) fail('toast', 'click did not close the toast');
+        if (await until(() => page.locator('.toast:not(.out)').isVisible().catch(() => false), (v) => !v)) fail('toast', 'click did not close the toast');
       }
     }
     // Error toast stays until clicked (PITFALLS 6).
@@ -575,10 +575,10 @@ async function extras(browser) {
     await page.fill('input[aria-label="new note"]', 'x');
     await page.click('text=Add note');
     await page.waitForTimeout(6500);
-    if (!(await page.locator('.toast.bad').isVisible().catch(() => false))) note('toast', 'an error toast for a note with no member was gone after 6.5 s (or never shown)');
+    if (!(await until(() => page.locator('.toast.bad').isVisible().catch(() => false), Boolean))) note('toast', 'an error toast for a note with no member was gone after 6.5 s (or never shown)');
     await page.screenshot({ path: `${out}/toast_error.png` });
     // Dark slate only (owner decision 2026-11-18): no theme toggle in the top bar.
-    if (await page.locator('button[aria-label="toggle light and dark theme"]').count()) fail('theme', 'the removed light/dark toggle is back');
+    if (!(await gone(page.locator('button[aria-label="toggle light and dark theme"]')))) fail('theme', 'the removed light/dark toggle is back');
     await ctx.close();
   }
   // Mobile: no sideways scroll on any page, the menu button opens and closes the menu.
@@ -602,11 +602,11 @@ async function extras(browser) {
     await page.waitForTimeout(800);
     await page.click('button.menu-btn');
     await page.waitForTimeout(300);
-    if (!(await page.locator('nav.open').count())) fail('mobile', 'menu button did not open the menu');
+    if (!(await shows(page.locator('nav.open')))) fail('mobile', 'menu button did not open the menu');
     await page.screenshot({ path: `${out}/mobile_menu.png` });
     await page.locator('nav.open a[href$="/module/anti_nuke"]').click().catch(() => {});
     await page.waitForTimeout(500);
-    if (await page.locator('nav.open').count()) fail('mobile', 'menu stayed open after picking a page');
+    if (!(await gone(page.locator('nav.open')))) fail('mobile', 'menu stayed open after picking a page');
     if (!page.url().endsWith('/module/anti_nuke')) fail('mobile', 'menu link did not open the module page');
     await ctx.close();
   }

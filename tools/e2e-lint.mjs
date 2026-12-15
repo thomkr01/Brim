@@ -18,8 +18,14 @@ const files = process.argv.length > 2 ? process.argv.slice(2) : fs.readdirSync(d
 const MOVES = /\.setViewportSize\(|\.goto\(|\.reload\(|\.goBack\(|\.click\(|\.dblclick\(|\.tap\(|\.dragTo\(|\bmouse\.(up|down|move|wheel)\(|\bkeyboard\.(press|type|down|up)\(|\.press\(|\.check\(|\.uncheck\(|\.setChecked\(|\.selectOption\(|\.hover\(|location\.hash\s*=/;
 // A read of where a part is, how big it is or how it looks.
 const READS = /getBoundingClientRect|\.boundingBox\(|getComputedStyle|\.(offset|client|scroll)(Width|Height|Top|Left)\b/;
+// A one-time read of whether a part is there, shown, on or off. It does not wait, so right after a step
+// it can see the page before the step's answer arrived.
+const PRESENCE = /\.(count|isVisible|isHidden|isChecked|isDisabled|isEnabled|isEditable)\(\)/;
 // The waits that end when the page stands still, or that read again until a condition holds.
 const WAITS = /\bsettle\(|\bsettleInPage\b|\.waitForFunction\(/;
+// The waits that end when a part is there (or gone): enough before a presence read, not before a read of
+// a place or size, because the part can still move.
+const SHOWN = /\.waitForSelector\(|\.waitFor\(|\.waitForURL\(|\.waitForResponse\(|\bshows\(|\bgone\(|\buntil\(|\.waitForFunction\(/;
 // Only these files may record frames: the shared recorder, the shared wait and the jump detector.
 const FRAMES_OK = new Set(['motion.js', 'settle.js', 'jumps.js']);
 
@@ -40,11 +46,12 @@ for (const file of files) {
   }
   const reads = readers.length ? new RegExp(`${READS.source}|[(,]\\s*(${readers.join('|')})\\b`) : READS;
   let moved = null; // the line of the last step that moved the page, while no wait came after it
+  let unseen = null; // the same, while no wait for a part came after it
   lines.forEach((text, i) => {
     const code = text.replace(/^\s*\/\/.*$/, '');
     if (!code.trim() || /e2e-lint:/.test(text)) return;
     // A new top-level function or value starts fresh: the steps of the one before do not run into it.
-    if (/^(const|let|function|async function)\b/.test(code)) moved = null;
+    if (/^(const|let|function|async function)\b/.test(code)) moved = unseen = null;
     if (!FRAMES_OK.has(name) && /requestAnimationFrame/.test(code)) {
       faults.push(`${name}:${i + 1}: records frames itself; use tests/e2e/motion.js (speeds per second, end states)`);
     }
@@ -54,8 +61,17 @@ for (const file of files) {
     if (read >= 0 && moved !== null && !(wait >= 0 && wait < read)) {
       faults.push(`${name}:${i + 1}: reads the page after the step on line ${moved} with no settle() between`);
     }
+    const shown = at(SHOWN), here = at(PRESENCE);
+    // Only a check counts: a line that records a fail from the read. A read that picks the next step
+    // (how many rows to walk, whether a dialog is open to close) is not a check.
+    const check = /\bfailed\.push\(|\bfail\(|\bnote\(/.test(code);
+    if (check && here >= 0 && unseen !== null && !(shown >= 0 && shown < here)) {
+      faults.push(`${name}:${i + 1}: checks if a part is there right after the step on line ${unseen}, with no wait for it; use shows() or waitFor() with a time limit`);
+    }
     if (move >= 0) moved = wait > move ? null : i + 1;
     else if (wait >= 0) moved = null;
+    if (move >= 0) unseen = shown > move ? null : i + 1;
+    else if (shown >= 0) unseen = null;
   });
 }
 if (faults.length) {
