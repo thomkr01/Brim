@@ -7,8 +7,14 @@ on:
   # read-only token. A pull request from a branch of this repository adds no run of its own: the push
   # of the same commit already ran the checks, and the pull request shows them.
   workflow_call:
-  # Runs every job, e2e too, on request: Actions > CI > Run workflow.
+  # Runs every job, e2e too, on request: Actions > CI > Run workflow. With deep, e2e runs every page
+  # as every access level (tests/e2e/deep.js in full).
   workflow_dispatch:
+    inputs:
+      deep:
+        description: Run the full deep sweep in e2e
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -305,6 +311,8 @@ jobs:
           key: playwright-1.64.1-chromium
       - run: mkdir -p "$E2E_OUT" && npm i --no-save playwright@1.64.1 && npx playwright install --with-deps chromium
       - name: Dashboard browser sweep
+        env:
+          DEEP: ${{ inputs.deep && '1' || '' }}
         run: tests/e2e/run.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()

@@ -5,7 +5,7 @@ const { chromium } = require('playwright');
 const { execSync } = require('child_process');
 const fs = require('fs');
 // The one wait before a read of a place, a size or a style (tools/e2e-lint.mjs checks it).
-const { settle, shows, gone, until } = require('./settle');
+const { context, settle, shows, gone, until } = require('./settle');
 const base = process.env.DASHBOARD_URL || 'http://127.0.0.1:8080';
 const mock = process.env.DISCORD_API_BASE || 'http://127.0.0.1:9100';
 const out = process.env.E2E_OUT || '/tmp/e2e-deep';
@@ -32,7 +32,7 @@ const note = (area, msg) => { notes.push(`${area}: ${msg}`); console.log(`NOTE $
 const stepUp = (uid, on) => sql(`update dash_session set step_up_until = ${on ? "now() + interval '1 hour'" : 'null'}, step_up_guild = ${G} where user_id = ${uid}`);
 
 async function login(browser, code, opts = {}) {
-  const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 }, ...opts });
+  const ctx = await context(browser, { viewport: { width: 1400, height: 900 }, ...opts });
   await ctx.addCookies([{ name: 'oauth_state', value: 's', url: base }]);
   const page = await ctx.newPage();
   page.errs = [];

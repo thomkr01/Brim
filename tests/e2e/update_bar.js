@@ -11,10 +11,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Frames are noted by the shared recorder; the checks use speeds per second and end states, so a slow
 // runner with long frames gives the same result as a fast one.
 const { record, mark, frames, steps, pace } = require('./motion');
+const { context } = require('./settle');
 
 (async () => {
   const browser = await chromium.launch();
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const ctx = await context(browser, { viewport: { width: 1280, height: 900 } });
   await ctx.addCookies([{ name: 'oauth_state', value: 's', url: base }]);
   const page = await ctx.newPage();
   const failed = [];

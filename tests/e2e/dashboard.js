@@ -9,7 +9,7 @@ const path = require('path');
 // The jump detector, run through the browser's debugger so the page's script policy does not block it.
 const jumps = fs.readFileSync(path.join(__dirname, 'jumps.js'), 'utf8');
 // The one wait before a read of a place, a size or a style (tools/e2e-lint.mjs checks it).
-const { settle, shows, gone, until } = require('./settle');
+const { context, settle, shows, gone, until } = require('./settle');
 fs.mkdirSync(out, { recursive: true });
 // A load that failed because the runner's own network changed (net::ERR_NETWORK_CHANGED) is not a fault of
 // the page: it is noted and not counted. A page that then shows nothing is still caught by the blank-page check.
@@ -19,7 +19,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
   const browser = await chromium.launch();
   // A logged-in window with its own session: its errors list, and a goto that keeps to the request limit.
   const openPage = async () => {
-    const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    const ctx = await context(browser, { viewport: { width: 1400, height: 900 } });
     await ctx.addCookies([{ name: 'oauth_state', value: 's', url: base }]);
     const page = await ctx.newPage();
     const errors = [];
@@ -1009,9 +1009,9 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.locator('.lpl li[role=option]').nth(1).waitFor({ timeout: 5000 }).catch(() => failed.push('tickets: Publish panels channel box lists no channels'));
     all = await page.locator('.lpl li[role=option]').count();
     await pub.fill('zzzz-no-such');
-    if (!(await page.locator('.lpl li', { hasText: 'No match' }).count())) failed.push('tickets: Publish panels channel box does not filter');
+    if (!(await shows(page.locator('.lpl li', { hasText: 'No match' })))) failed.push('tickets: Publish panels channel box does not filter');
     await pub.fill('');
-    if ((await page.locator('.lpl li[role=option]').count()) !== all) failed.push('tickets: Publish panels channel box lost its list after clearing the search');
+    if ((await until(() => page.locator('.lpl li[role=option]').count(), (n) => n === all)) !== all) failed.push('tickets: Publish panels channel box lost its list after clearing the search');
     await page.keyboard.press('Escape');
   });
   await part('Picker in a dialog', async () => {
@@ -1148,13 +1148,13 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await find.fill('zzqqxx');
     await page.locator('text=No messages found.').waitFor({ timeout: 5000 }).catch(() => failed.push('bot messages: no empty state for a search with no hits'));
     await find.fill('ban');
-    if (!(await page.locator('.mrow .nm b:text-is("Ban")').count())) failed.push('bot messages: search does not find Ban');
+    if (!(await shows(page.locator('.mrow .nm b:text-is("Ban")')))) failed.push('bot messages: search does not find Ban');
     await find.fill('');
     await page.click('button.card.hub.sub:has-text("Punishment DMs")');
     // The group eases shut, then its rows go.
     await page.locator('.mrow .nm b:text-is("Ban")').first().waitFor({ state: 'detached', timeout: 3000 }).catch(() => failed.push('bot messages: a folded group still shows its messages'));
     await find.fill('ban');
-    if (!(await page.locator('.mrow .nm b:text-is("Ban")').count())) failed.push('bot messages: a search does not open a folded group');
+    if (!(await shows(page.locator('.mrow .nm b:text-is("Ban")')))) failed.push('bot messages: a search does not open a folded group');
     await find.fill('');
     // An entry with {text} says it must keep it; removing it turns the notice red and offers Insert Bot text.
     await find.fill('Message: Edited');

@@ -2,9 +2,36 @@
 // A read right after a window size change, a click or a navigation can see a part in the middle of
 // its slide or fade, and a fixed wait is too short on a slow runner. `settle` waits until the page
 // stands still: the fonts are loaded, two frames are drawn, and every animation and transition that
-// has an end has ended. An animation with no end (a spinner, a loop) is not waited for.
+// has an end has ended, and no request of the page is still open. An animation with no end (a
+// spinner, a loop) is not waited for. Requests are counted only in a window made by `context` below.
 // tools/e2e-lint.mjs fails a test that reads the page after such a step without `settle` first, and a
 // check of whether a part is there with no wait for it (`shows`, `gone`, `until` below).
+
+// Runs in the page before its own scripts: counts the fetch and XMLHttpRequest calls that have no
+// answer yet. Data that arrives after a check read the page made a check see the old page.
+const countCalls = () => {
+  let open = 0;
+  const fetch = window.fetch;
+  window.fetch = function (...args) {
+    open += 1;
+    return fetch.apply(this, args).finally(() => { open -= 1; });
+  };
+  const send = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function (...args) {
+    open += 1;
+    this.addEventListener('loadend', () => { open -= 1; }, { once: true });
+    return send.apply(this, args);
+  };
+  Object.defineProperty(window, '__e2eOpenCalls', { get: () => open });
+};
+
+// The one way a test makes a browser window: tools/e2e-lint.mjs fails a newContext() elsewhere, so
+// every window counts its requests for `settle`.
+const context = async (browser, opts = {}) => {
+  const ctx = await browser.newContext(opts);
+  await ctx.addInitScript(countCalls);
+  return ctx;
+};
 
 // Runs in the page. Waits at most `max` ms, then gives the names of the parts that still move.
 const settleInPage = (max = 5000) => {
@@ -15,10 +42,13 @@ const settleInPage = (max = 5000) => {
     await frame();
     await frame();
     const now = moving();
-    if (!now.length) return [];
-    if (performance.now() > end) return now.map((a) => a.transitionProperty || a.animationName || 'animation');
+    const calls = window.__e2eOpenCalls || 0;
+    if (!now.length && !calls) return [];
+    if (performance.now() > end) return [...now.map((a) => a.transitionProperty || a.animationName || 'animation'), ...(calls ? [`${calls} open requests`] : [])];
     const left = end - performance.now();
-    await Promise.race([Promise.all(now.map((a) => a.finished.catch(() => {}))), new Promise((r) => setTimeout(r, left))]);
+    // An open request is looked at again every 50 ms; its answer can start a new animation.
+    const step = calls ? Math.min(left, 50) : left;
+    await Promise.race([Promise.all(now.map((a) => a.finished.catch(() => {}))), new Promise((r) => setTimeout(r, step))]);
     // A part that ends can start the next one (a fade after a slide): look again.
     return round();
   };
@@ -43,4 +73,4 @@ const until = async (read, ok, ms = 5000) => {
   }
 };
 
-module.exports = { settle, settleInPage, shows, gone, until };
+module.exports = { context, settle, settleInPage, shows, gone, until };

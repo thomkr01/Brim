@@ -1,9 +1,14 @@
-// Checks the browser tests in tests/e2e for two faults that made them fail on a slow runner:
+// Checks the browser tests in tests/e2e for faults that made them fail on a slow runner:
 //  1. A read of a place, a size or a style after a step that moves the page (a window size change,
 //     a click, a key, a navigation) with no `settle` (tests/e2e/settle.js) in between. A fixed wait
 //     (`waitForTimeout`) does not count: it is too short on a slow runner. `waitForFunction` counts,
 //     because it reads again until its condition holds.
-//  2. A frame-by-frame recorder outside tests/e2e/motion.js. A check of one frame depends on the
+//     Every awaited call that is not known to only read or wait (QUIET) counts as such a step, so a
+//     new kind of step is covered without a change here.
+//  2. A check of whether a part is there (count(), isVisible() and the like) right after a step,
+//     with no wait for the part (`shows`, `gone`, `until` in settle.js, or a waitFor).
+//  3. A window made with newContext() outside settle.js: `context()` counts its requests for settle.
+//  4. A frame-by-frame recorder outside tests/e2e/motion.js. A check of one frame depends on the
 //     speed of the runner; motion.js gives speeds per second and end states only.
 // A line can carry `e2e-lint: <reason>` when a read must see the page as it moves.
 // Usage: node tools/e2e-lint.mjs [files...]   (default: every .js file in tests/e2e)
@@ -15,7 +20,45 @@ const dir = path.join(root, 'tests/e2e');
 const files = process.argv.length > 2 ? process.argv.slice(2) : fs.readdirSync(dir).filter((f) => f.endsWith('.js')).map((f) => path.join(dir, f));
 
 // The page moves after these steps.
-const MOVES = /\.setViewportSize\(|\.goto\(|\.reload\(|\.goBack\(|\.click\(|\.dblclick\(|\.tap\(|\.dragTo\(|\bmouse\.(up|down|move|wheel)\(|\bkeyboard\.(press|type|down|up)\(|\.press\(|\.check\(|\.uncheck\(|\.setChecked\(|\.selectOption\(|\.hover\(|location\.hash\s*=/;
+const MOVES = /\.setViewportSize\(|\.goto\(|\.reload\(|\.goBack\(|\.click\(|\.dblclick\(|\.tap\(|\.dragTo\(|\bmouse\.(up|down|move|wheel)\(|\bkeyboard\.(press|type|down|up|insertText)\(|\.press\(|\.check\(|\.uncheck\(|\.setChecked\(|\.selectOption\(|\.hover\(|\.fill\(|\.type\(|\.focus\(|\.blur\(|\.dispatchEvent\(|\.scrollIntoView(IfNeeded)?\(|\.scroll(To|By)\(|\.setInputFiles\(|location\.(hash|href)\s*=|history\.(back|go|pushState)\(/;
+// Every other awaited call is a step too, unless it is known to only read or wait (below): a new kind
+// of step (a database seed, a helper that clicks) is then covered without a change here.
+const QUIET = new Set(['count', 'isVisible', 'isHidden', 'isChecked', 'isDisabled', 'isEnabled', 'isEditable',
+  'innerText', 'textContent', 'innerHTML', 'inputValue', 'getAttribute', 'allInnerTexts', 'allTextContents',
+  'evaluate', 'evaluateAll', '$eval', '$$eval', 'boundingBox', 'screenshot', 'title', 'url', 'content',
+  'waitFor', 'waitForSelector', 'waitForFunction', 'waitForURL', 'waitForResponse', 'waitForRequest',
+  'waitForLoadState', 'waitForEvent', 'waitForTimeout', 'settle', 'shows', 'gone', 'until', 'part',
+  'locator', 'first', 'last', 'nth', 'filter', 'getByRole', 'getByText', 'getByLabel', 'getByTitle',
+  'getByPlaceholder', 'getByTestId', 'all', 'then', 'catch', 'finally', 'resolve', 'all', 'race',
+  'allSettled', 'map', 'filter', 'push', 'join', 'slice', 'includes', 'trim', 'split', 'toLowerCase',
+  'stringify', 'parse', 'log', 'record', 'frames', 'steps', 'pace', 'mark', 'context', 'newPage',
+  'close', 'on', 'off', 'text', 'json', 'ok', 'status', 'sleep', 'r', 'setTimeout', 'Number', 'String',
+  'Boolean', 'from', 'keys', 'values', 'entries', 'replace', 'match', 'test', 'exec', 'some', 'every',
+  'find', 'findIndex', 'reduce', 'sort', 'concat', 'abs', 'max', 'min', 'round', 'floor', 'ceil', 'now']);
+// The calls of an awaited chain, left to right; calls inside an argument (an in-page function) are
+// not steps of the test. Selectors and texts are blanked first, so `text-is(` is not a call.
+const chain = (code) => {
+  code = code.replace(/(['"`])(?:\\.|(?!\1)[^\\])*\1/g, (m) => ' '.repeat(m.length));
+  const i = code.indexOf('await ');
+  if (i < 0) return [];
+  const calls = [];
+  let depth = 0;
+  for (let j = i + 6; j < code.length; j++) {
+    const c = code[j];
+    if (c === '(' || c === '[' || c === '{') {
+      if (depth === 0 && c === '(') {
+        const m = /([A-Za-z_$][\w$]*)\s*$/.exec(code.slice(i + 6, j));
+        if (m) calls.push({ name: m[1], at: j - m[0].length });
+      }
+      depth += 1;
+    } else if (c === ')' || c === ']' || c === '}') {
+      if (depth === 0) break;
+      depth -= 1;
+    } else if (depth === 0 && /[;,]/.test(c)) break;
+  }
+  return calls;
+};
+const KEYWORD = /^(if|for|while|switch|function|return|typeof|await|async|new)$/;
 // A read of where a part is, how big it is or how it looks.
 const READS = /getBoundingClientRect|\.boundingBox\(|getComputedStyle|\.(offset|client|scroll)(Width|Height|Top|Left)\b/;
 // A one-time read of whether a part is there, shown, on or off. It does not wait, so right after a step
@@ -44,6 +87,17 @@ for (const file of files) {
     else if (/^\S/.test(text)) top = null;
     if (top && READS.test(text) && !readers.includes(top)) readers.push(top);
   }
+  // A helper whose body starts with settle() is a wait; one whose body starts with a read only reads.
+  const settlers = [], quiet = new Set(QUIET);
+  for (const text of lines) {
+    const m = /\b([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\([^)]*\)\s*=>\s*(.*)$/.exec(text);
+    if (!m) continue;
+    const first = chain(`await ${m[2]}`)[0];
+    if (/^settle\(/.test(m[2].trim())) { settlers.push(m[1]); quiet.add(m[1]); }
+    else if (first && !/^(await|async)\b/.test(m[2].trim()) && QUIET.has(first.name)) quiet.add(m[1]);
+  }
+  const waits = settlers.length ? new RegExp(`${WAITS.source}|\\b(${settlers.join('|')})\\(`) : WAITS;
+  const stepAt = (code) => { const c = chain(code).find((x) => !quiet.has(x.name) && !KEYWORD.test(x.name)); return c ? c.at : -1; };
   const reads = readers.length ? new RegExp(`${READS.source}|[(,]\\s*(${readers.join('|')})\\b`) : READS;
   let moved = null; // the line of the last step that moved the page, while no wait came after it
   let unseen = null; // the same, while no wait for a part came after it
@@ -52,16 +106,20 @@ for (const file of files) {
     if (!code.trim() || /e2e-lint:/.test(text)) return;
     // A new top-level function or value starts fresh: the steps of the one before do not run into it.
     if (/^(const|let|function|async function)\b/.test(code)) moved = unseen = null;
+    if (/\.newContext\(/.test(code)) {
+      faults.push(`${name}:${i + 1}: makes a window with newContext(); use context() from tests/e2e/settle.js, which counts its requests for settle()`);
+    }
     if (!FRAMES_OK.has(name) && /requestAnimationFrame/.test(code)) {
       faults.push(`${name}:${i + 1}: records frames itself; use tests/e2e/motion.js (speeds per second, end states)`);
     }
     // In one line, the order counts: a read before the step that moves is not after it.
     const at = (re) => { const m = re.exec(code); return m ? m.index : -1; };
-    const read = at(reads), move = at(MOVES), wait = at(WAITS);
+    const known = at(MOVES), other = stepAt(code);
+    const read = at(reads), move = known >= 0 ? known : other, wait = at(waits);
     if (read >= 0 && moved !== null && !(wait >= 0 && wait < read)) {
       faults.push(`${name}:${i + 1}: reads the page after the step on line ${moved} with no settle() between`);
     }
-    const shown = at(SHOWN), here = at(PRESENCE);
+    const shown = Math.max(at(SHOWN), at(waits) >= 0 && at(SHOWN) < 0 ? at(waits) : -1), here = at(PRESENCE);
     // Only a check counts: a line that records a fail from the read. A read that picks the next step
     // (how many rows to walk, whether a dialog is open to close) is not a check.
     const check = /\bfailed\.push\(|\bfail\(|\bnote\(/.test(code);
