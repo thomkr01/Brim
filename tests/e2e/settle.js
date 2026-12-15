@@ -38,6 +38,8 @@ const countCalls = () => {
     later.add(id);
     return id;
   };
+  // settle() waits with the timer that is not counted, or it would wait for its own wait.
+  Object.defineProperty(window, '__e2eRawTimeout', { value: setT.bind(window) });
   window.clearTimeout = function (id) {
     if (later.delete(id)) timers -= 1;
     return clearT.call(this, id);
@@ -56,6 +58,7 @@ const context = async (browser, opts = {}) => {
 // Runs in the page. Waits at most `max` ms, then gives the names of the parts that still move.
 const settleInPage = (max = 5000) => {
   const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+  const later = window.__e2eRawTimeout || setTimeout;
   const end = performance.now() + max;
   const moving = () => document.getAnimations().filter((a) => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime));
   const round = async () => {
@@ -68,7 +71,7 @@ const settleInPage = (max = 5000) => {
     const left = end - performance.now();
     // An open request is looked at again every 50 ms; its answer can start a new animation.
     const step = calls ? Math.min(left, 50) : left;
-    await Promise.race([Promise.all(now.map((a) => a.finished.catch(() => {}))), new Promise((r) => setTimeout(r, step))]);
+    await Promise.race([Promise.all(now.map((a) => a.finished.catch(() => {}))), new Promise((r) => later(r, step))]);
     // A part that ends can start the next one (a fade after a slide): look again.
     return round();
   };
