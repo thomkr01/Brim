@@ -587,7 +587,7 @@ fs.mkdirSync(out, { recursive: true });
   // Every module shows its master switch, open or not.
   await page.waitForSelector(SW, { timeout: 8000 }).catch(() => {});
   const navSw = await page.$$eval('nav input.sw', (l) => l.map((e) => e.getAttribute('aria-label')).sort().join());
-  if (navSw !== 'Anti Nuke on or off,Auto Mod on or off,Community on or off,Logging on or off,Messages on or off,Moderation on or off,Server Joins on or off,Tickets on or off') failed.push(`module switch: sidebar shows ${navSw}`);
+  if (navSw !== 'Anti Nuke on or off,Auto Mod on or off,Community on or off,Logging on or off,Messages on or off,Moderation on or off,Protection on or off,Server Joins on or off,Tickets on or off') failed.push(`module switch: sidebar shows ${navSw}`);
   // A part with its own on/off shows its switch on the module page.
   await page.goto(`${base}/#/${gid}/module/server_joins`);
   const partSw = await page.waitForFunction(() => document.querySelectorAll('main a.card.link input.sw').length === 4, null, { timeout: 8000 }).then(() => true).catch(() => false);
@@ -1133,12 +1133,12 @@ fs.mkdirSync(out, { recursive: true });
   // to start a giveaway, and the giveaway is duplicated; a plan with a schedule is saved.
   psql(`update guild_config set config = config || jsonb_build_object('giveaways', jsonb_build_object('enabled', true)) where guild_id = ${gid} and version = (select max(version) from guild_config where guild_id = ${gid})`);
   await page.goto(`${base}/#/${gid}/giveaways`);
-  // The Giveaways page shows the message as members see it, with the Enter button Brim adds, and an editor beside it (a button goes to the full editor).
+  // The Giveaways page shows the message as members see it, with the Enter button Brim adds, and the shared Edit this message button under it.
   await page.click('.tabs button:has-text("Messages")', { timeout: 5000 }).catch(() => failed.push('giveaways: no Messages tab'));
   await page.locator('.msgswitch .dmsg .dbtn.added', { hasText: 'Enter' }).waitFor({ timeout: 8000 }).catch(() => failed.push('giveaways: no live preview with the Enter button'));
   await page.click('.tabs button:has-text("Winners post")', { timeout: 3000 }).catch(() => failed.push('giveaways: no Winners post switch'));
   await page.locator('.msgswitch .dbtn.added', { hasText: 'Claim' }).waitFor({ timeout: 8000 }).catch(() => failed.push('giveaways: the Winners post preview has no Claim button'));
-  if (!(await page.locator('.msgswitch .live .ed').count()) || !(await page.locator('.msgswitch button', { hasText: 'Edit with more tools' }).count())) failed.push('giveaways: no editor or more-tools button beside the preview');
+  if (!(await page.locator('.msgswitch .msgprev button', { hasText: 'Edit this message' }).count())) failed.push('giveaways: no Edit this message button under the preview');
   // The open tab stays in the address, so after a reload the Messages tab is still open.
   await page.reload();
   await page.click('.tabs button:has-text("Giveaways")', { timeout: 5000 }).catch(() => failed.push('giveaways: no Giveaways tab'));

@@ -748,6 +748,9 @@ The orange line under the open tab (`PageTabs`, `.tabs::after`) took the whole t
 ## The tab line check read the line while it moved
 The card placement check sets the window to 390, 1400 and 2560 px on each settings page and then reads the tab line. A size change makes the line slide to its new place for 0.25 s (`.tabs::after` has a transition on `left`). The check read the line during the slide, so it found the line 265 to 300 px from its text on six pages, while the line was right. *Avoid:* a test that reads a moving part waits two frames and then for the part's own animations to end (`document.getAnimations()`), never a fixed wait. `lineOff` in `tests/e2e/dashboard.js` does this for every caller.
 
+## A page change left the browser test on the old page
+Two changes in one landing changed what a page shows: Protection got its own switch in the sidebar, and the Giveaways messages lost the editor beside the preview for the shared Edit this message button. The browser test still had the old switch list and looked for the old editor, so the sweep failed only at the join. *Avoid:* when a change adds, removes or renames a thing on a page, search `tests/e2e` for the old thing in the same change, and run the sweep before the branch is called ready.
+
 ## The update bar moved in steps
 The Update page built its card again on every poll answer, so the bar was a new element each time and started at its new width: no glide. *Avoid:* the card is built again only when something but the step's clock changed (`still` in `update.rs`). It uses the wizard's bar (`.wizprog .line`). It is never full while the update runs.
 
