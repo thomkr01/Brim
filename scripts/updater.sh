@@ -18,6 +18,8 @@ GIT_URL=${GIT_URL:-https://github.com/${BRIM_REPO:-thomkr01/Brim}.git}
 G="git -C /project -c safe.directory=/project"
 # The commit the folder was on before this run, when the run moved it (for the rollback).
 MOVED=
+# The other services the run started on the new files (the rollback starts them on the old ones).
+CHANGED=
 
 # Starts step $1, recording how long the previous one took.
 step() {
@@ -45,7 +47,7 @@ rollback() {
   if [ -n "$MOVED" ]; then
     if $G checkout -q --detach "$MOVED" > /dev/null 2>&1; then
       own_files
-      $DC up -d --no-deps --no-build --pull never $(others) > /dev/null 2>&1
+      [ -z "$CHANGED" ] || $DC up -d --no-deps --no-build --pull never $CHANGED > /dev/null 2>&1
     else
       own_files
       set -- "$1 The Brim folder could not go back to its commit: run scripts/verify-release.sh on the server."
@@ -101,9 +103,20 @@ rev() { docker image inspect -f '{{index .Config.Labels "org.opencontainers.imag
 
 . "${ENV_KEYS_LIB:-/usr/local/lib/env-keys.sh}"
 
-# The services of the compose file the update does not install itself (Postgres, the tunnel): compose
-# recreates one only when its part of the file changed.
+# The services of the compose file the update does not install itself (Postgres, the tunnel).
 others() { $DC config --services 2> /dev/null | grep -vxE 'bot|dashboard|mcp|updater|migrate'; }
+# "service hash" of each service, from the files and .env as they are now.
+hashes() { $DC config --hash '*' 2> /dev/null; }
+# The other services whose part of the compose file or .env changed from hashes $1. Compared by the
+# files, not by the containers: compose v5 recreates a container that compose v2 made (the image
+# label differs), so an `up` of all of them restarted Postgres in the middle of the update.
+changed() {
+  now=$(hashes)
+  for s in $(others); do
+    line=$(printf '%s\n' "$now" | grep "^$s ")
+    printf '%s\n' "$1" | grep -qxF "$line" || echo "$s"
+  done
+}
 
 # Gives the tracked files, their folders and .git back to the folder's owner: git runs as root here,
 # and the owner must keep using git and the scripts on the server.
@@ -183,6 +196,7 @@ swap_updater() {
 run() {
   step 0
   MOVED=
+  CHANGED=
   # The build the owner approved: its commit, and the digest of each image (resolved and checked
   # against GitHub's signed build record by the dashboard). Nothing else is ever pulled.
   target=$(q -v id="$RUN" <<'SQL'
@@ -316,6 +330,7 @@ SQL
   # The compose file and scripts of the release: the folder moves to the commit the signed images
   # name, and only then. Keys the new files need are made here; other images they pin come by digest.
   # Not in $( ): move_files sets MOVED, which the rollback needs.
+  before=$(hashes)
   move_files "$target" > /tmp/moved 2>&1 || { finish failed "The server files were not updated: $(cat /tmp/moved). Nothing was changed."; return; }
   made=$(new_keys /project) || { rollback "A new key could not be written to .env."; return; }
   [ -z "$made" ] || echo "made the new keys in .env: $(echo $made)"
@@ -341,8 +356,9 @@ SQL
     docker image inspect "$ref" > /dev/null 2>&1 && continue
     out=$(timeout 900 docker pull -q "$ref" 2>&1) || { rollback "Downloading $ref failed: $(echo "$out" | tail -c 300)"; return; }
   done
-  if [ -n "$MOVED" ] && [ -n "$(others)" ]; then
-    out=$(timeout 300 $DC up -d --no-deps --no-build --pull never --wait $(others) 2>&1) || { rollback "Starting the other services on the new compose file failed: $(echo "$out" | tail -c 300)"; return; }
+  CHANGED=$(changed "$before")
+  if [ -n "$CHANGED" ]; then
+    out=$(timeout 300 $DC up -d --no-deps --no-build --pull never --wait $CHANGED 2>&1) || { rollback "Starting the other services on the new compose file failed: $(echo "$out" | tail -c 300)"; return; }
   fi
   while read -r svc ref digest; do
     docker tag "${ref%:*}@$digest" "$ref" || { rollback "Could not tag the new $svc image."; return; }

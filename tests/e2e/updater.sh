@@ -234,8 +234,11 @@ echo "ok: old release refused"
 push bot "$(sha b)" 'exec sleep 3600'
 push mcp "$(sha b)" 'exec sleep 3600'
 push dashboard "$(sha b)" "$serve"
+pg=$(dc ps -q postgres)
 r=$(update "$(sha b)")
 [ "$r" = "done|$(sha b)|5" ] || fail "good update: $r"
+# The compose file did not change for Postgres, so it keeps running (also when another compose version made it).
+[ "$(dc ps -q postgres)" = "$pg" ] || fail "Postgres was recreated by an update that did not change it"
 [ "$(label)" = "$(sha b)" ] || fail "dashboard not on the new image"
 [ "$(label mcp)" = "$(sha b)" ] || fail "mcp not on the new image"
 # The dump is encrypted to the backup key, and no plain copy is left.
