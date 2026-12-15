@@ -1,4 +1,8 @@
 //! Shared config, database access and models. Feature crates depend on this.
+
+/// Brim's support server. Every Support button links here and shows this name.
+pub const SUPPORT_INVITE: &str = "https://discord.gg/tWnpKSZxPA";
+pub const SUPPORT_NAME: &str = "Brim Support";
 pub mod appeal_log;
 pub mod backups;
 pub mod bars;

@@ -21,7 +21,6 @@ Settings are environment variables in the file `.env`. `.env.example` lists all 
 | Variable | Purpose |
 |---|---|
 | `DASHBOARD_PORT` | The host port of the dashboard in Docker. Default 8080. |
-| `SUPPORT_URL` | The link behind the Support buttons |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Web verification with a Cloudflare Turnstile check |
 | `NSFW_THREADS` | CPU threads for the NSFW image scan, 1 to 8 |
 | `RUST_LOG` | How much the bot logs. Default `info`. |

@@ -182,7 +182,7 @@ details.adv { margin:var(--space-24) 0; } details.adv[open] > summary { margin-b
 /* Wizard (owner decision 2026-11-16): calm header with the score ring, a progress line with depth, step pills, slides that come in from the side they were picked. */
 .wizhead { display:flex; align-items:center; justify-content:space-between; gap:24px; flex-wrap:wrap; }
 .wizhead .wiztitle { flex:1; min-width:220px; } .wizhead h2 { margin:0 0 4px; font-size:var(--fs-figure); } .wizhead p { margin:0 0 16px; }
-.wizhead .acts { display:flex; gap:8px; flex-wrap:wrap; } .wizhead button.go { padding:var(--space-12) var(--space-24); font-size:var(--fs-ui); } .wizhead a.btn.ghost { background:none; color:var(--fg); border-color:var(--line); padding:var(--space-12) var(--space-20); }
+.wizhead .acts { display:flex; gap:8px; flex-wrap:wrap; } .wizhead button.go { padding:var(--space-12) var(--space-24); font-size:var(--fs-ui); } .wizhead a.btn { padding:var(--space-12) var(--space-20); } .wizhead a.btn.ghost { background:none; color:var(--fg); border-color:var(--line); }
 .wizprog { display:flex; align-items:center; gap:12px; margin:20px 4px 16px; } .wizprog span { font-size:var(--fs-caption); color:var(--muted); white-space:nowrap; font-variant-numeric:tabular-nums; }
 .wizprog .line { position:relative; flex:1; height:12px; border-radius:var(--radius-button); background:var(--b3); box-shadow:inset 0 2px 4px #0008, 0 1px 0 #ffffff10; }
 .wizprog .line i { position:absolute; inset:0 auto 0 0; width:max(12px, calc(var(--s) * 1%)); border-radius:inherit; background:var(--bar); box-shadow:inset 0 1px 0 #ffffff55, 0 0 5px #9B7BFF88; transition:width 700ms var(--quint); }
@@ -312,8 +312,9 @@ header .search .results a { display:flex; flex-direction:column; padding:var(--s
 .md div { white-space:pre-wrap; } .md .h1 { font-size:1.5em; font-weight:700; } .md .h2 { font-size:1.25em; font-weight:700; } .md .h3 { font-size:1.1em; font-weight:700; } .md .sub { font-size:.8em; color:#949ba4; } .md .q { border-left:4px solid #4e5058; padding-left:var(--space-12); } .md .li::before { content:"• "; }
 .embed code { background:#1e1f22; border-radius:var(--radius-row); padding:0 var(--space-4); font-size:.9em; } .embed pre { margin:4px 0; background:#1e1f22; border-color:#1e1f22; } .embed a { color:#00a8fc; } .spoiler { background:#1e1f22; color:transparent; border-radius:var(--radius-row); } .spoiler:hover { color:inherit; background:#404249; }
 /* UI cleanup: link styled as a button (no <button> inside <a>), tab buttons, warn button, menu text */
-a.btn { display:inline-block; background:var(--primary); color:var(--on-primary); transition:transform 180ms var(--spring), background-color var(--dur) var(--ease); border:1px solid var(--primary); border-radius:var(--radius-button); padding:var(--space-8) var(--space-12); font-weight:600; text-decoration:none; }
+a.btn { display:inline-flex; align-items:center; justify-content:center; gap:var(--space-8); background:var(--primary); color:var(--on-primary); transition:transform 180ms var(--spring), background-color var(--dur) var(--ease); border:1px solid var(--primary); border-radius:var(--radius-button); padding:var(--space-8) var(--space-12); font-weight:600; text-decoration:none; }
 a.btn.go { background:var(--ok); border-color:var(--ok); color:#000; }
+a.btn.discord { background:#5865f2; border-color:#5865f2; color:#fff; } /* Discord's own blue (white text 4.6:1): a link into Discord */
 /* A ghost link button looks like a ghost button: orange is only for the main button of a view. */
 a.btn.ghost { background:none; color:var(--fg); border-color:var(--line); }
 

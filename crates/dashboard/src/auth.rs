@@ -481,7 +481,7 @@ pub async fn me(State(st): State<AppState>, s: Sess) -> Result<Json<serde_json::
         json!({"user_id": s.user_id.to_string(), "username": s.username, "csrf": csrf, "totp_enrolled": enrolled, "stepped_up": s.stepped_up,
             "step_up_guild": s.step_up_guild.filter(|_| s.stepped_up).map(|g| g.to_string()),
             "bot_owner": crate::update::is_bot_owner(&st, &s).await,
-            "support_url": std::env::var("SUPPORT_URL").ok().filter(|u| !u.is_empty())}),
+            "support_url": brim_core::SUPPORT_INVITE, "support_name": brim_core::SUPPORT_NAME}),
     ))
 }
 

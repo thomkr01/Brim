@@ -829,3 +829,6 @@ Two colour boxes used the system dialog and the embed editor had its own popup, 
 
 ## A popup placed once, before its content is complete
 A popup was moved into the window only when it opened. A list that loaded later made it taller and it ran off the bottom. `msgparts::fit` now checks again each time the popup changes size, so every popup that calls it stays inside the window. The e2e colour picker step fails if the popup leaves the window at a desktop, a phone and a low window size. Swatches take their shape from one rule (a circle), not from the row radius, so a size change cannot turn dots into squares.
+
+## A shared rule inside `:where()` loses to a plain rule
+The icon and text rule for buttons is in `:where(...)`, which has no specificity. `a.btn { display:inline-block }` beat it, so a link button with an icon had no gap between the icon and the text. The base rule of a shared part sets its own centring (`a.btn` is an inline flex box, centred, with the 8 px gap). `tools/ui-centring.mjs` fails when `a.btn` is not a centred flex box.

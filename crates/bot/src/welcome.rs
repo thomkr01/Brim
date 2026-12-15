@@ -24,6 +24,11 @@ fn wizard_url(base: &str, guild: impl std::fmt::Display) -> String {
     format!("{}/#/{guild}/wizard", base.trim_end_matches('/'))
 }
 
+/// The link button to Brim's support server.
+pub(crate) fn support() -> Component {
+    link(brim_core::SUPPORT_NAME, brim_core::SUPPORT_INVITE.into())
+}
+
 pub(crate) fn link(label: &str, url: String) -> Component {
     Component::Button(brim_logging::emoji::LINK.on(Button {
         id: None,
@@ -242,9 +247,7 @@ pub async fn on_guild_create(app: &App, ev: &GuildCreate) -> Result<()> {
     if let Some(url) = &dashboard {
         links.push(link("Setup wizard", wizard_url(url, g.id)));
     }
-    if let Some(url) = std::env::var("SUPPORT_URL").ok().filter(|u| !u.is_empty()) {
-        links.push(link("Support", url));
-    }
+    links.push(support());
     let wizard = match &dashboard {
         Some(url) => format!(
             "You can set the bot up in the [dashboard]({}).",

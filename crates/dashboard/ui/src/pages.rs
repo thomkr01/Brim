@@ -240,10 +240,10 @@ pub fn Wizard(guild: String) -> impl IntoView {
     let g_id = guild.clone();
     let g = guild.clone();
     let me = expect_context::<ReadSignal<Option<Value>>>();
-    let support = move || {
+    let support = move |key: &str| {
         me.get()
-            .and_then(|m| m["support_url"].as_str().map(String::from))
-            .unwrap_or_else(|| "https://github.com/thomkr01/Brim".into())
+            .and_then(|m| m[key].as_str().map(String::from))
+            .unwrap_or_default()
     };
     // A step change asks first when the step has unsaved changes (the one leave guard).
     let to = move |i: usize| crate::guard::leave(move || step.set(i));
@@ -273,7 +273,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 <p class="muted">"Go step by step, or pick any step. The whole setup takes about 3 minutes."</p>
                 <div class="acts">
                     <button class="go" on:click=move |_| { to((step.get_untracked() + 1).min(last)); scroll_to("wizstep") }>{move || if step.get() == 0 { "Start wizard" } else { "Next step" }}</button>
-                    <a class="btn ghost" href=support target="_blank" rel="noopener">"Support"</a>
+                    <a class="btn discord" href=move || support("support_url") target="_blank" rel="noopener">{crate::icons::discord_logo()}{move || support("support_name")}</a>
                 </div>
             </div>
             <div class="brand"><Ring pct=pct label="Setup wizard" /></div>

@@ -335,8 +335,8 @@ fn added_buttons() -> Value {
         "log.auto_mod.nsfw_image_found": [crate::nsfw::row(1)],
         "log.report.discord_automod_report": crate::reports::rows(1, jump(), false),
         "reply.report.user_cases": [crate::reports::pager(1, 0, 3)],
-        "welcome.added": [links(&["Setup wizard", "Support"])],
-        "reply.help.invite": [links(&["Add Brim", "Dashboard", "Support"])],
+        "welcome.added": [links(&["Setup wizard", brim_core::SUPPORT_NAME])],
+        "reply.help.invite": [links(&["Add Brim", "Dashboard", brim_core::SUPPORT_NAME])],
         // Forms: the buttons under the answers to a member (`forms.rs`, `forms_dm.rs`).
         "form.page_saved": [brim_core::forms::page_buttons(1, 1, "a1b2")],
         "form.sent": [brim_core::forms::withdraw_button(1)],

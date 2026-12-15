@@ -1079,9 +1079,7 @@ fn links(app: &App) -> Vec<Component> {
     if let Some(d) = dashboard() {
         b.push(welcome::link("Dashboard", d));
     }
-    if let Some(s) = std::env::var("SUPPORT_URL").ok().filter(|u| !u.is_empty()) {
-        b.push(welcome::link("Support", s));
-    }
+    b.push(welcome::support());
     link_row(b)
 }
 

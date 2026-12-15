@@ -143,6 +143,7 @@ const REQUIRED = [
   [/^button\.close$/, 'close control', ['flex', 'center', 'center']],
   [/^input\[type=checkbox\]\.sw$/, 'switch track', ['flex', 'center', null]],
   [/^nav a:not\(\.srv\):has\(> \.i\)/, 'sidebar row', ['flex', 'center', null]],
+  [/^a\.btn$/, 'link button', ['flex', 'center', 'center']],
 ];
 for (const [re, name, [disp, ai, jc]] of REQUIRED) {
   const hit = rules.filter((r) => r.sel.split(/,(?![^()]*\))/).some((s) => re.test(s.trim())));
