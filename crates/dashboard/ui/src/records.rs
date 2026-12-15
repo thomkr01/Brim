@@ -149,35 +149,58 @@ pub(crate) fn learn_names(
 ) {
     ids.sort();
     ids.dedup();
-    ids.retain(|i| !i.is_empty() && !i.starts_with('-') && !names.with_untracked(|n| n.contains_key(i)));
+    ids.retain(|i| asked(i) && !names.with_untracked(|n| n.contains_key(i)));
     for chunk in ids.chunks(25) {
+        let chunk = chunk.to_vec();
         let path = format!("/api/guilds/{guild}/members?ids={}", chunk.join(","));
         spawn_local(async move {
-            if let Ok(v) = api("GET", &path, None).await {
-                names.update(|n| {
-                    n.extend(
-                        v.as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|m| (s(&m["id"]), s(&m["name"]))),
-                    )
-                });
-            }
+            let found = api("GET", &path, None).await.unwrap_or_default();
+            // A member who is not found (left, or the lookup failed) is stored as "" and shows the ID.
+            let _ = names.try_update(|n| {
+                n.extend(chunk.into_iter().map(|i| (i, String::new())));
+                n.extend(
+                    found
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|m| (s(&m["id"]), s(&m["name"]))),
+                )
+            });
         });
     }
+}
+
+/// An ID the lookup asks for: not empty and not the code of a deleted member.
+fn asked(id: &str) -> bool {
+    !id.is_empty() && !id.starts_with('-')
+}
+
+/// The member's name for a text (a CSV cell), or "" when it is not known.
+pub(crate) fn name_of(names: RwSignal<std::collections::HashMap<String, String>>, id: &str) -> String {
+    names.with(|n| n.get(id).cloned()).unwrap_or_default()
 }
 
 fn enc(v: &str) -> String {
     js_sys::encode_uri_component(v).into()
 }
 
-/// Name with the ID on hover; the bare ID until the name arrives or when the member left.
+/// A member as every list shows them: name (ID). The ID is there from the first paint; until the
+/// lookup answers, a pulse holds the name's place in front of it. A member who is not found shows
+/// the ID alone.
 pub(crate) fn who(
     names: RwSignal<std::collections::HashMap<String, String>>,
     id: String,
 ) -> impl IntoView {
-    let tip = id.clone();
-    view! { <b title=tip>{move || names.with(|n| n.get(&id).cloned()).unwrap_or_else(|| crate::common::shown_id(&id))}</b> }
+    if !asked(&id) {
+        return view! { <b>{crate::common::shown_id(&id)}</b> }.into_any();
+    }
+    let tail = format!(" ({id})");
+    (move || match names.with(|n| n.get(&id).cloned()) {
+        None => view! { <span><span class="skel who" aria-label="loading the name"></span>{tail.clone()}</span> }.into_any(),
+        Some(n) if n.is_empty() => view! { <span>{id.clone()}</span> }.into_any(),
+        Some(n) => view! { <span><b>{n}</b>{tail.clone()}</span> }.into_any(),
+    })
+    .into_any()
 }
 
 /// A case's member, or `None` for a case without one (a purge of a channel, a slowmode).
@@ -620,11 +643,6 @@ pub fn ModStats(guild: String) -> impl IntoView {
         });
         learn_names(g.get_value(), ids, names)
     });
-    let name = move |id: &str| {
-        names
-            .with(|n| n.get(id).cloned())
-            .unwrap_or_else(|| id.to_string())
-    };
     let show = move |id: String| {
         if open.get_untracked().as_deref() == Some(&id) {
             return open.set(None);
@@ -675,7 +693,7 @@ pub fn ModStats(guild: String) -> impl IntoView {
         data.with_untracked(|d| {
             for m in d["mods"].as_array().into_iter().flatten() {
                 let id = s(&m["mod_id"]);
-                let mut row = vec![json!(id), json!(name(&id))];
+                let mut row = vec![json!(id), json!(name_of(names, &id))];
                 row.extend(ks.iter().map(|k| m["by_kind"][k].clone()));
                 row.extend([
                     m["total"].clone(),
@@ -705,12 +723,12 @@ pub fn ModStats(guild: String) -> impl IntoView {
             let total = m["total"].as_i64().unwrap_or(0);
             let (change, cls) = trend(total, m["prev_total"].as_i64().unwrap_or(0));
             let series: Vec<i64> = m["series"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
-            let (tip, key, who) = (id.clone(), id.clone(), id.clone());
+            let (key, man) = (id.clone(), id.clone());
             let cells = ks.iter().map(|k| view! { <td data-label=k.clone()>{m["by_kind"][k].as_i64().unwrap_or(0)}</td> }).collect_view();
             let span = (ks.len() + 5).to_string();
             view! {
                 <tr class="click" class:quiet=total == 0 on:click=move |_| show(key.clone())>
-                    <td><b title=tip>{move || name(&who)}</b></td>{cells}<td data-label="Total"><b>{total}</b></td>
+                    <td>{who(names, man)}</td>{cells}<td data-label="Total"><b>{total}</b></td>
                     <td data-label="Change" class=cls>{change}</td><td data-label="Last action" class="muted">{age(&m)}</td><td data-label="Over time">{bars(&series)}</td>
                 </tr>
                 <Show when={ let id = id.clone(); move || open.get().as_deref() == Some(&id) }>
@@ -720,7 +738,7 @@ pub fn ModStats(guild: String) -> impl IntoView {
                                 let t = s(&r["target_id"]);
                                 let case = r["case_no"].as_i64().map(|n| format!(" (case #{n})")).unwrap_or_default();
                                 let at = s(&r["at"]).chars().take(16).collect::<String>().replace('T', " ");
-                                view! { <li><span class="muted">{at}</span>" "<b>{s(&r["kind"])}</b>" "{move || name(&t)}{case}<span class="muted">{format!(" · {}", s(&r["source"]))}</span></li> }
+                                view! { <li><span class="muted">{at}</span>" "<b>{s(&r["kind"])}</b>" "{who(names, t)}{case}<span class="muted">{format!(" · {}", s(&r["source"]))}</span></li> }
                             }).collect_view()}</ul>
                         </Show>
                     </td></tr>

@@ -29,6 +29,7 @@
 .fade-wrap { display:contents; } .easebox { display:contents; } .easebox.shut > * { height:0 !important; padding-top:0 !important; padding-bottom:0 !important; margin-top:0 !important; margin-bottom:0 !important; border-top-width:0 !important; border-bottom-width:0 !important; opacity:0 !important; overflow:hidden !important; }
 .out > * { animation:fade-out var(--dur) var(--ease) forwards; pointer-events:none; } .out > .bar { animation-name:bar-out; }
 .skel { height:28px; margin:12px 0; border-radius:var(--radius-row); background:var(--line); }
+.skel.who { display:inline-block; width:6em; height:1em; margin:0; vertical-align:middle; }
 * { box-sizing:border-box; }
 body { margin:0; background:var(--b1); color:var(--fg); font:var(--fs-ui)/1.5 Poppins, system-ui, sans-serif; }
 /* Room for the scrollbar on every page, so the header does not shift between short and long pages. */

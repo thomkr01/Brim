@@ -1,7 +1,7 @@
 //! The Tickets page's cards under the settings: Publish, the ticket list and the 30-day stats.
 use crate::common::*;
 use crate::form::{items, name_of};
-use crate::records::{learn_names, pager};
+use crate::records::{learn_names, pager, who};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
 
@@ -211,7 +211,6 @@ pub fn Cases(
             o
         });
     }
-    let name = move |id: String| names.with(|n| n.get(&id).cloned()).unwrap_or(id);
     let pick = move |k: &'static str| {
         status.set(k);
         page.set(0);
@@ -228,14 +227,14 @@ pub fn Cases(
                 <thead><tr><th>"#"</th><th>"Member"</th><th>"Panel"</th><th>"Claimed by"</th><th>"Priority"</th><th>"Last activity"</th>{move || (status.get() == "closed").then(|| view! { <th>"Transcript"</th> })}</tr></thead>
                 <tbody>{move || rows.get().into_iter().map(|r| {
                     let (chip, prio) = match r["priority"].as_i64() { Some(0) => ("", "low"), Some(2) => ("chip orange", "high"), Some(3) => ("chip bad", "urgent"), _ => ("", "normal") };
-                    let claimed = r["claimed_by"].as_str().map(|c| name(c.to_string())).unwrap_or_else(|| "-".into());
+                    let claimed = r["claimed_by"].as_str().map_or_else(|| "-".into_any(), |c| who(names, c.to_string()).into_any());
                     let log = (status.get_untracked() == "closed").then(|| {
                         let t = &r["transcript"];
                         view! { <td data-label="Transcript">{t.is_object().then(|| view! { <a href=format!("#/{}/tickets/log/{}/{}", g.get_value(), s(&t["channel"]), s(&t["message"]))>"View"</a> })}</td> }
                     });
                     view! { <tr>
                         <td>{r["number"].as_i64().unwrap_or(0)}</td>
-                        <td data-label="Member">{name(s(&r["user"]))}</td>
+                        <td data-label="Member">{who(names, s(&r["user"]))}</td>
                         <td data-label="Panel">{r["panel"].as_str().map_or_else(|| "DM".to_string(), String::from)}</td>
                         <td data-label="Claimed by">{claimed}</td>
                         <td data-label="Priority"><span class=chip>{prio}</span></td>
