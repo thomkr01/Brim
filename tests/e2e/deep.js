@@ -39,7 +39,7 @@ async function login(browser, code, opts = {}) {
   page.writes = [];
   page.on('pageerror', (e) => page.errs.push(`pageerror: ${e.message}`));
   // A refused request logs "Failed to load resource ... 403"; the write log below judges those.
-  page.on('console', (m) => m.type() === 'error' && !/status of 4\d\d/.test(m.text()) && page.errs.push(`console: ${m.text()}`));
+  page.on('console', (m) => m.type() === 'error' && !/status of 4\d\d|net::ERR_NETWORK_CHANGED/.test(m.text()) && page.errs.push(`console: ${m.text()}`));
   page.on('crash', () => console.log(`page crashed at ${page.url()}`));
   page.on('close', () => console.log(`page closed at ${page.url()}`));
   page.on('dialog', (d) => d.accept().catch(() => {}));

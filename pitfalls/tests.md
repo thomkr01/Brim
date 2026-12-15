@@ -168,5 +168,9 @@ The browser sweep (`e2e`) ran only on a `join/*` branch and a tag. Builders ran 
 
 **A rename or a changed feature left the old name or list in the test.** The test waited for "Edit message" after the button got a new name (join launch-rework). It also kept a fixed module list with no Protection and looked for the old inline Giveaways editor (join v2.0.8). The feature was right; the test was old. *Avoid:* a rename of a label, button or route is searched in `tests/e2e` in the same change. A test that checks a list the dashboard draws reads the list from the page or from the same source as the dashboard, never a copy. *Check:* the work-branch sweep fails on the branch that made the change.
 
+**One stuck step hid every check after it.** A step that timed out ended `dashboard.js`, so the first run of the v2.0.8 join showed one fail and the next run showed two more. *Avoid:* the checks after the page sweep run as parts (`part(name, fn)` in `dashboard.js`); a step that throws is listed as a fail of its part and the sweep goes on, so one run lists every fail. A new check goes into a part.
+
+**The runner's network changed during a page load.** One sweep (join channel-setup-panel) failed on `net::ERR_NETWORK_CHANGED`, a fault of the runner, not of the page. *Avoid:* the console checks of `dashboard.js` and `deep.js` note that error and do not count it; a page that then stays empty is still caught by the blank-page check.
+
 **The layout shift check of the jump detector never ran.** In `jumps.js` the line that set the shift distance `d` was inside the comment of the line before, so every layout shift threw in the observer and no shift was ever reported. *Avoid:* a comment ends its line; code goes on the next line. *Check:* the route tab and switch row checks of `dashboard.js` run the detector.
 
