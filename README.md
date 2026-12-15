@@ -34,7 +34,7 @@
 
 <p align="center"><img src="docs/images/statistics.png" alt="Statistics page" width="100%"><br><b>Statistics.</b> Graphs of what Brim and your staff did.</p>
 
-<p align="center"><img src="docs/images/messages.png" alt="Message builder" width="100%"><br><b>Message builder.</b> Edit on the left. See the Discord message on the right.</p>
+<p align="center"><img src="docs/images/messages.png" alt="Custom messages editor" width="100%"><br><b>Custom messages.</b> Edit on the left. See the Discord message on the right.</p>
 
 <p align="center"><img src="docs/images/tickets.png" alt="Tickets settings page" width="100%"><br><b>Tickets.</b> Members open private ticket channels. See the ticket panel as members see it.</p>
 
@@ -46,11 +46,11 @@
 
 | Area | What it holds |
 |---|---|
-| [Protection](docs/protection.md) | Anti-nuke, panic mode, join gate, join raid, golden channel, lockdown, verification, protected log channels |
-| [Moderation](docs/moderation.md) | Ban, kick, timeout, warn and quarantine, cases, notes, appeals, reports, tickets |
+| [Protection](docs/protection.md) | Anti-nuke, panic mode, lockdown, golden channel, the quarantine list, join gate, join raid, verification, Raider List, protected log channels, backups and revert |
+| [Moderation](docs/moderation.md) | Ban, kick, timeout, warn and quarantine, cases, notes, appeals, reports, tickets, invite tracking, staff activity |
 | [Automod](docs/automod.md) | A heat score, strikes, QR code reading, Discord AutoMod rules |
-| [Messages](docs/messages.md) | Custom messages with live preview, buttons, schedules, sticky messages; default messages; webhook feeds; temporary channels |
-| [Community](docs/community.md) | Greetings, giveaways, forms, reaction roles, sticky roles, invite tracking; logging |
+| [Messages](docs/messages.md) | Custom messages with live preview, buttons, schedules, triggers and sticky messages; default messages; webhook feeds |
+| [Community](docs/community.md) | Greetings, giveaways, forms, reaction roles, sticky roles, temporary channels; logging |
 | [Dashboard](docs/dashboard.md) | Setup wizard, Overview with Fix and Fix all, Auto Setup, Channel Setup, Edit in Discord, Layout Guard, permits, two-factor login |
 | [Commands](docs/commands.md) | Slash commands and the `t!` prefix, and what you can change for each command |
 | [AI connector (MCP)](docs/mcp.md) | Optional. The bot owner asks an AI client about cases, settings and logs |

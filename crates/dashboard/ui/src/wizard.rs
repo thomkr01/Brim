@@ -78,7 +78,7 @@ fn on(c: &Value, path: &str, default: bool) -> bool {
 
 /// The values the Misc save also fills when the server has none yet (from `profile.json`): said
 /// on the step, so "Unsaved changes" on a new server is no surprise. A test keeps it true.
-pub const MISC_DEFAULTS: &str = "Saving also sets Brim's recommended values you have not set yet: a default timeout of 1 day, 1 day of messages deleted on a ban, the warn steps (15 points: 1 hour timeout, 25 points: 1 day timeout), and the Quarantine role permissions kept in every channel. Change them later on the Miscellaneous page.";
+pub const MISC_DEFAULTS: &str = "Saving also sets Brim's recommended values you have not set yet: a default timeout of 1 day, 1 day of messages deleted on a ban, the warn steps (15 points: 1 hour timeout, 25 points: 1 day timeout), and the Quarantine role permissions kept in every channel. Change the moderation values later on Moderation > Settings, and the Quarantine role permissions on the Bot settings page.";
 
 pub const MISC: &[Card] = &[
     Card { notes: &[MISC_DEFAULTS], ..card("Prefix", "Choose a prefix that your staff can remember easily. The default is t!.", &[("misc.prefix", "Prefix")], |c, _| {

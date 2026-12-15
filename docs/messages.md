@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-<p align="center"><img src="images/messages.png" alt="The message builder with a live preview" width="100%"></p>
+<p align="center"><img src="images/messages.png" alt="A custom message with a live preview" width="100%"></p>
 
 ## Default messages
 
