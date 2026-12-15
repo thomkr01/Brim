@@ -168,8 +168,10 @@ services:
       BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      # The compose file and .env, so it recreates the containers exactly as configured.
-      - .:/project:ro
+      # The Brim folder: the compose file and .env, so it recreates the containers exactly as configured.
+      # Not read-only: an update moves the folder to the release's commit and adds missing random keys
+      # to .env (scripts/updater.sh). The Docker socket gives this container the host anyway.
+      - .:/project
       # A database dump before each update (the newest three, at most 30 days), see DEPLOY.md "Restoring for real".
       - ./pre-update:/backups
     networks: [out, private]

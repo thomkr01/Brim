@@ -105,9 +105,11 @@ FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb910
 RUN CGO_ENABLED=0 GOFLAGS=-trimpath GOBIN=/out go install filippo.io/age/cmd/age@v1.3.2
 
 # Carries out updates started from the dashboard; see scripts/updater.sh.
-# psql from the Postgres image, the Docker CLI and compose plugin from Docker's: no package installs.
+# psql from the Postgres image, the Docker CLI and compose plugin from Docker's. git is the one package,
+# from Alpine's signed repository at build time (the updater moves the server folder to a release).
 # Same Alpine release as the Postgres image, so the copied libraries match the C library.
 FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS updater
+RUN apk add --no-cache 'git~2.54'
 COPY --from=pgclient /usr/local/bin/psql /usr/local/bin/psql
 COPY --from=pgclient /usr/local/lib/libpq.so.5* /usr/local/lib/
 COPY --from=pgclient /usr/lib/libedit.so.0* /usr/lib/libncursesw.so.6* /usr/lib/libgssapi_krb5.so.2* \
@@ -118,7 +120,9 @@ COPY --from=dockercli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/
 COPY --from=ghcli /gh /usr/local/bin/gh
 COPY --from=agebuild /out/age /usr/local/bin/age
 COPY scripts/attest.sh /usr/local/lib/attest.sh
+COPY scripts/env-keys.sh /usr/local/lib/env-keys.sh
 COPY scripts/updater.sh /usr/local/bin/updater
+COPY scripts/updater-swap.sh /usr/local/bin/updater-swap
 # Reported in its heartbeat: the dashboard warns when the updater is older than the newest build.
 ARG GIT_SHA=dev
 LABEL org.opencontainers.image.revision=$GIT_SHA

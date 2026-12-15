@@ -1,0 +1,3 @@
+# Docker volumes that an older release used and this one does not. The updater removes each one after
+# a healthy update, only when no service of the compose file mounts it and no container uses it.
+brim_logs

@@ -28,9 +28,10 @@ const LATEST_PATH: &str = "actions/workflows/images.yml/runs?event=workflow_run&
 const KEPT: usize = 10;
 /// The only repository a build record may name.
 const REPO: &str = "https://github.com/thomkr01/Brim";
-/// The images the updater installs (mcp only where it runs).
-const IMAGES: [&str; 3] = ["bot", "dashboard", "mcp"];
-/// Files that reach the server only with the command there, not with the Update button.
+/// The images the updater installs (mcp only where it runs; the new updater last, in its own place).
+const IMAGES: [&str; 4] = ["bot", "dashboard", "mcp", "updater"];
+/// Files that reach the server only with the command there, with an updater that cannot move the
+/// server folder itself (see `moves_files`).
 const SIDE: [&str; 2] = ["scripts/updater.sh", "docker-compose.yml"];
 const UA: &str = "Brim-dashboard";
 /// Seconds per step until an update has finished once: check, download, database backup and restart
@@ -281,6 +282,32 @@ async fn behind(st: &AppState, updater: &str, latest: &str) -> Option<Vec<&'stat
     let f = side_changes(&r)?;
     *LAST.lock().unwrap() = Some((updater.into(), latest.into(), f.clone()));
     Some(f)
+}
+
+/// Whether the updater of commit `updater` moves the server folder to the release and puts the new
+/// updater in its own place (it has `scripts/updater-swap.sh`): then the Update button brings the
+/// `SIDE` files too. False when GitHub cannot say.
+async fn moves_files(st: &AppState, updater: &str) -> bool {
+    static KNOWN: Mutex<Option<(String, bool)>> = Mutex::new(None);
+    if !is_sha(updater) {
+        return false;
+    }
+    if let Some((u, m)) = KNOWN.lock().unwrap().clone() {
+        if u == updater {
+            return m;
+        }
+    }
+    // Not `get_json`: a 404 here is an answer (an older updater), not a GitHub fault for the page.
+    let url = api(&format!("contents/scripts/updater-swap.sh?ref={updater}"));
+    // Only a yes is kept: a no may be a fault, and a later ask can still say yes.
+    let m = with_token(st.discord.http.get(&url).header("User-Agent", UA), &url)
+        .send()
+        .await
+        .is_ok_and(|r| r.status().is_success());
+    if m {
+        *KNOWN.lock().unwrap() = Some((updater.into(), true));
+    }
+    m
 }
 
 /// The `SIDE` files a compare touches. An updater newer than `latest` lags behind nothing; a file
@@ -691,6 +718,7 @@ async fn status(State(st): State<AppState>, s: Sess) -> Res {
         &updater_sha,
         latest.as_ref().and_then(|l| l["sha"].as_str()),
     ) {
+        (Some(u), _) if moves_files(&st, u).await => Some(vec![]),
         (Some(u), Some(l)) => behind(&st, u, l).await,
         _ => None,
     };
@@ -714,7 +742,8 @@ async fn status(State(st): State<AppState>, s: Sess) -> Res {
         "updater": online,
         // None: an updater from before it reported its commit (it must be replaced on the server).
         "updater_sha": updater_sha,
-        // The files only the command on the server updates that changed since the updater's commit.
+        // The files only the command on the server updates that changed since the updater's commit;
+        // none with an updater that moves the server folder itself.
         "behind": behind,
         // The published releases to install, newest first: {sha, version, at, changes, notes (the
         // release text, markdown, for the newest and the running release when it has one)}.

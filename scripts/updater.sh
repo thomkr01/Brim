@@ -1,8 +1,10 @@
 #!/bin/sh
 # Runs in the updater container. Waits for an update request from the dashboard (a queued row in
 # update_runs), pulls exactly the release the bot owner approved there (by image digest) for bot,
-# dashboard and the MCP server when it runs, recreates them, checks they stay up, and rolls back to the
-# previous images if anything fails. Progress goes to the same row for the dashboard.
+# dashboard and the MCP server when it runs, moves the server folder (compose file, scripts) to the
+# commit of that release, recreates the services, checks they stay up, and rolls back to the previous
+# folder and images if anything fails. Then it puts the new updater in its own place
+# (scripts/updater-swap.sh). Progress goes to the same row for the dashboard.
 set -u
 DC="docker compose --project-directory /project -f /project/docker-compose.yml"
 OLD=/tmp/old-images
@@ -11,6 +13,11 @@ q() { psql "$DATABASE_URL" -Atq -v ON_ERROR_STOP=1 "$@"; }
 # The role and database from DATABASE_URL (postgres://user:pass@host:port/db), not fixed names.
 DB_USER=${DATABASE_URL#*://}; DB_USER=${DB_USER%%[:@]*}
 DB_NAME=${DATABASE_URL##*/}; DB_NAME=${DB_NAME%%\?*}
+# Where the release's files come from. Only the commit named by the signed images is ever checked out.
+GIT_URL=${GIT_URL:-https://github.com/${BRIM_REPO:-thomkr01/Brim}.git}
+G="git -C /project -c safe.directory=/project"
+# The commit the folder was on before this run, when the run moved it (for the rollback).
+MOVED=
 
 # Starts step $1, recording how long the previous one took.
 step() {
@@ -34,6 +41,16 @@ SQL
 # is checked like the new one: it can crash too, for example on a migration it does not know.
 rollback() {
   while read -r svc ref digest; do docker tag "${ref%:*}:rollback" "$ref"; done < "$OLD"
+  # The folder back to its commit, and the other services back to its compose file.
+  if [ -n "$MOVED" ]; then
+    if $G checkout -q --detach "$MOVED" > /dev/null 2>&1; then
+      own_files
+      $DC up -d --no-deps --no-build --pull never $(others) > /dev/null 2>&1
+    else
+      own_files
+      set -- "$1 The Brim folder could not go back to its commit: run scripts/verify-release.sh on the server."
+    fi
+  fi
   if ! $DC up -d --no-deps --no-build --force-recreate $SVCS > /dev/null 2>&1; then
     finish failed "$1 Rolling back failed too: run 'docker compose up -d' on the server."
   elif settled; then
@@ -82,8 +99,90 @@ attested() {
 
 rev() { docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$1" 2> /dev/null; }
 
+. "${ENV_KEYS_LIB:-/usr/local/lib/env-keys.sh}"
+
+# The services of the compose file the update does not install itself (Postgres, the tunnel): compose
+# recreates one only when its part of the file changed.
+others() { $DC config --services 2> /dev/null | grep -vxE 'bot|dashboard|mcp|updater|migrate'; }
+
+# Gives the tracked files, their folders and .git back to the folder's owner: git runs as root here,
+# and the owner must keep using git and the scripts on the server.
+own_files() {
+  who=$(stat -c '%u:%g' /project/.git) || return 0
+  chown -R "$who" /project/.git
+  $G ls-files -z | (cd /project && xargs -0 -r chown -h "$who" 2> /dev/null)
+  $G ls-tree -r -d -z --name-only HEAD | (cd /project && xargs -0 -r chown -h "$who" 2> /dev/null)
+  return 0
+}
+
+# move_files COMMIT: the folder to COMMIT (the commit the signed images name), as
+# scripts/verify-release.sh does. Prints why when it cannot; then the folder is as it was. git runs as
+# root here, so the owner gets the files back on every way out.
+move_files() {
+  [ -d /project/.git ] || { echo "the Brim folder on the server is not a git clone"; return 1; }
+  move_to "$1"; r=$?
+  own_files
+  return $r
+}
+move_to() {
+  [ -z "$($G status --porcelain --untracked-files=no 2> /dev/null)" ] || { echo "a file in the Brim folder on the server was changed by hand (see git status there)"; return 1; }
+  here=$($G rev-parse -q --verify HEAD) || { echo "git cannot read the Brim folder"; return 1; }
+  [ "$here" = "$1" ] && return 0
+  HOME=/tmp timeout 300 $G fetch -q --force --tags "$GIT_URL" > /dev/null 2>&1 || true
+  if ! $G cat-file -e "$1^{commit}" 2> /dev/null; then
+    HOME=/tmp timeout 300 $G fetch -q "$GIT_URL" "$1" > /dev/null 2>&1 || true
+  fi
+  [ "$($G rev-parse -q --verify "$1^{commit}" 2> /dev/null)" = "$1" ] || { echo "GitHub did not give the commit $(echo "$1" | cut -c1-7) of the release"; return 1; }
+  $G checkout -q --detach "$1" 2> /dev/null || { $G checkout -q --detach "$here" > /dev/null 2>&1; echo "git could not move the Brim folder"; return 1; }
+  MOVED=$here
+  return 0
+}
+
+# Removes the volumes scripts/old-volumes.txt names, each only when no service of the compose file
+# mounts it and no container uses it. Nothing else is deleted.
+old_volumes() {
+  [ -f /project/scripts/old-volumes.txt ] || return 0
+  project=$($DC config 2> /dev/null | sed -n 's/^name: *\([a-z0-9_-]*\)$/\1/p' | head -n 1)
+  [ -n "$project" ] || return 0
+  # Every profile: a volume only a stopped optional service mounts is in use too. No list, no delete.
+  used=$($DC --profile '*' config --volumes 2> /dev/null) || return 0
+  [ -n "$used" ] || return 0
+  used=$(printf '%s\n' "$used" | sed "s/^/${project}_/")
+  grep -Ev '^(#|$)' /project/scripts/old-volumes.txt | while read -r v; do
+    printf '%s\n' "$v" | grep -Eqx '[a-z0-9][a-z0-9_.-]*' || continue
+    printf '%s\n' "$used" | grep -qxF "$v" && continue
+    docker volume inspect "$v" > /dev/null 2>&1 || continue
+    [ -z "$(docker ps -aq --filter "volume=$v")" ] || continue
+    docker volume rm "$v" > /dev/null 2>&1 && echo "removed the old volume $v"
+  done
+}
+
+# swap_updater REF DIGEST SHA: after a healthy update, the checked new updater image (tag next) takes
+# the place of this one through scripts/updater-swap.sh, run from this updater's own image.
+swap_updater() {
+  me=$(hostname)
+  old=$(docker inspect -f '{{.Image}}' "$me") || return 0
+  next="${1%:*}:next"
+  [ "$(docker image inspect -f '{{.Id}}' "$next" 2> /dev/null)" = "$old" ] && return 0
+  # A name for the running image, which loses its tag below.
+  docker tag "$old" "${1%:*}:rollback" > /dev/null 2>&1
+  host=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/project"}}{{.Source}}{{end}}{{end}}' "$me")
+  [ -n "$host" ] || { echo "no project folder mount: the updater is not replaced"; return 0; }
+  # The network that reaches Postgres: Brim's private one, else the first.
+  nets=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$me")
+  net=$(printf '%s\n' $nets | grep '_private$' | head -n 1)
+  [ -n "$net" ] || net=$(printf '%s\n' $nets | head -n 1)
+  docker tag "$next" "$1" || return 0
+  docker rm -f brim-updater-swap > /dev/null 2>&1
+  docker run -d --name brim-updater-swap --network "$net" -e DATABASE_URL -e SWAP_SECS \
+    -v /var/run/docker.sock:/var/run/docker.sock -v "$host:$host" \
+    --entrypoint /usr/local/bin/updater-swap "$old" "$host" "$3" "$old" "$1" > /dev/null \
+    || { docker tag "$old" "$1"; echo "the swap of the updater did not start: the old updater stays"; }
+}
+
 run() {
   step 0
+  MOVED=
   # The build the owner approved: its commit, and the digest of each image (resolved and checked
   # against GitHub's signed build record by the dashboard). Nothing else is ever pulled.
   target=$(q -v id="$RUN" <<'SQL'
@@ -152,6 +251,24 @@ SQL
       return
     fi
   done < "$OLD"
+  # The new updater, checked like the others. A run from a dashboard that does not name it installs
+  # the rest, and this updater stays.
+  uref=$(docker inspect -f '{{.Config.Image}}' "$(hostname)" 2> /dev/null)
+  udigest=$(q -v id="$RUN" <<'SQL'
+select coalesce(digests ->> 'updater', '') from update_runs where id = :id and digests ->> 'updater' ~ '^sha256:[0-9a-f]{64}$';
+SQL
+)
+  if [ -n "$udigest" ] && [ -n "$uref" ]; then
+    case $uref in *:latest) ;; *) finish failed "BRIM_TAG is set in .env on the server, so the updater runs a pinned version. Remove that line and run docker compose up -d, then update again. Nothing was changed."; return ;; esac
+    why=$(attested "${uref%:*}" "$udigest") || { finish failed "The updater image of the approved build is not installed: $why. Nothing was changed."; return; }
+    img="${uref%:*}@$udigest"
+    out=$(timeout 900 docker pull -q "$img" 2>&1) || { finish failed "Downloading the updater image of the approved build failed, nothing was changed: $(echo "$out" | tail -c 300)"; return; }
+    [ "$(rev "$img")" = "$target" ] || { finish failed "The updater image of the approved build says it is version $(rev "$img"), not $(echo "$target" | cut -c1-7). Nothing was changed."; return; }
+    # A tag of its own, so the clean-up after the update does not remove it before the swap.
+    docker tag "$img" "${uref%:*}:next" || { finish failed "Could not keep the new updater image. Nothing was changed."; return; }
+  else
+    udigest=
+  fi
   # psql only fills :'vars' in stdin, never in -c.
   q -v id="$RUN" -v sha="$target" <<'SQL'
 update update_runs set to_sha = :'sha' where id = :id;
@@ -196,6 +313,37 @@ SQL
   fi
   # Keep the newest three; prune_dumps also removes any older than 30 days.
   ls -1t /backups/pre-update-*.sql.gz* | tail -n +4 | xargs -r rm -f
+  # The compose file and scripts of the release: the folder moves to the commit the signed images
+  # name, and only then. Keys the new files need are made here; other images they pin come by digest.
+  # Not in $( ): move_files sets MOVED, which the rollback needs.
+  move_files "$target" > /tmp/moved 2>&1 || { finish failed "The server files were not updated: $(cat /tmp/moved). Nothing was changed."; return; }
+  made=$(new_keys /project) || { rollback "A new key could not be written to .env."; return; }
+  [ -z "$made" ] || echo "made the new keys in .env: $(echo $made)"
+  # Nothing unsigned runs: the services this run installs use the checked Brim images, and every other
+  # service (in any profile) names its image by digest.
+  checked=$(awk '{ print $2 }' "$OLD"; echo "${uref:-}")
+  rest=$($DC --profile '*' config --services 2> /dev/null) || { rollback "The compose file of the release cannot be read with this .env."; return; }
+  rest=$(printf '%s\n' "$rest" | grep -vxE 'bot|dashboard|mcp|updater|migrate')
+  mine=$($DC config --images $SVCS migrate 2> /dev/null) || { rollback "The compose file of the release cannot be read with this .env."; return; }
+  imgs=
+  [ -z "$rest" ] || imgs=$($DC --profile '*' config --images $rest 2> /dev/null) || { rollback "The compose file of the release cannot be read with this .env."; return; }
+  for ref in $mine; do
+    printf '%s\n' "$checked" | grep -qxF "$ref" && continue
+    rollback "The compose file of the release runs the image $ref, which is neither checked nor pinned by its digest."
+    return
+  done
+  for ref in $imgs; do
+    printf '%s\n' "$ref" | grep -Eq '@sha256:[0-9a-f]{64}$' && continue
+    rollback "The compose file of the release names the image $ref, which is neither checked nor pinned by its digest."
+    return
+  done
+  for ref in $(printf '%s\n' "$imgs" | grep '@sha256:'); do
+    docker image inspect "$ref" > /dev/null 2>&1 && continue
+    out=$(timeout 900 docker pull -q "$ref" 2>&1) || { rollback "Downloading $ref failed: $(echo "$out" | tail -c 300)"; return; }
+  done
+  if [ -n "$MOVED" ] && [ -n "$(others)" ]; then
+    out=$(timeout 300 $DC up -d --no-deps --no-build --pull never --wait $(others) 2>&1) || { rollback "Starting the other services on the new compose file failed: $(echo "$out" | tail -c 300)"; return; }
+  fi
   while read -r svc ref digest; do
     docker tag "${ref%:*}@$digest" "$ref" || { rollback "Could not tag the new $svc image."; return; }
   done < "$OLD"
@@ -219,12 +367,15 @@ SQL
   step 4
   settled || { rollback "The new version did not start properly."; return; }
   finish done ""
+  old_volumes
   # Old images no longer named by a tag (the one before the rollback image, failed pulls) fill the disk.
   # Only images with Brim's revision label; the rollback image keeps its tag.
   docker image prune -f --filter label=org.opencontainers.image.revision > /dev/null 2>&1 || true
   # An image pulled by its digest keeps its name with the tag <none>, which prune does not count as unused.
   docker image ls --filter 'reference=ghcr.io/thomkr01/brim-*' --format '{{.Tag}} {{.ID}}' 2> /dev/null \
     | awk '$1 == "<none>" {print $2}' | sort -u | xargs docker rmi > /dev/null 2>&1 || true
+  # Last: this container is made new, so nothing may follow.
+  [ -z "$udigest" ] || swap_updater "$uref" "$udigest" "$target"
 }
 
 # Dumps from before an update are kept 30 days at most (PRIVACY.md).

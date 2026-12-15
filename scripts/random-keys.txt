@@ -1,0 +1,5 @@
+# The keys in .env that Brim invents for itself: long random strings that no person types or knows.
+# scripts/env-keys.sh adds each one that is missing or empty, and never changes one that has a value.
+BOT_DB_PASSWORD
+DASHBOARD_DB_PASSWORD
+FORMS_KEY

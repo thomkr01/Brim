@@ -160,3 +160,10 @@ One commit got three CI runs: the work branch push, the join push and a `pull_re
 
 **A flaky repeat on the tag could stop a release.**
 The tag run tested the commit again, though the join had already passed every job on that same commit. A fail of the repeat alone (a slow runner, for example) stopped the images. *Avoid:* the `proved` job runs on a push to `main` and on a tag. It lists the jobs that already passed on the commit, and those jobs do not run again. The `images.yml` gate takes a skipped `e2e` or `e2e-updater` as passed only when a run of that job passed on the same commit before. *Check:* the gate reads the check runs of the commit and stops the release when neither the tag run nor an earlier run passed.
+
+**A compose or updater change needed the server command after every such release.**
+The updater mounted the Brim folder read-only and never replaced itself, so a release that changed `docker-compose.yml`, `scripts/updater.sh` or the updater image reached the server only by hand. *Avoid:* the updater moves the folder to the commit the signed images name, makes missing random keys, and puts the new updater in its own place with a fallback to the old one. *Check:* `tests/e2e/updater.sh` (folder move and rollback, hand change refused, keys, old volume, swap and swap back).
+
+**A shell function called in `$( )` lost the state it set.** `why=$(move_files ...)` ran the function in a subshell, so `MOVED` was empty and the rollback left the folder on the new commit. *Avoid:* call a function that sets state directly and send its message to a file. *Check:* the rollback case of `tests/e2e/updater.sh` reads the folder's commit and `release.txt`.
+
+**A clean-up step in an EXIT trap failed the test.** With `set -e`, a `docker volume rm` of a volume that was already gone ended the trap with status 1, after the test printed PASS. *Avoid:* every clean-up step in a trap ends in `|| true`.

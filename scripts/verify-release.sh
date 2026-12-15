@@ -107,6 +107,12 @@ main() {
     docker tag "$PKG/brim-$img@$digest" "$PKG/brim-$img:latest"
   done < "$tmp/digests"
   git checkout -q --detach "$commit" || fail "git could not move to $tag. A file you changed may be in the way: look at 'git status'."
+  # The random keys the release needs and .env lacks (scripts/random-keys.txt), as the updater makes them.
+  if [ -f scripts/env-keys.sh ]; then
+    . scripts/env-keys.sh
+    made=$(new_keys .) || { echo "Stopped: a new key could not be written to .env. Run this script again." >&2; exit 1; }
+    [ -z "$made" ] || echo "Made the new keys in .env: $(echo $made)"
+  fi
   # The images of others (Postgres, the tunnel) are pinned by digest in the compose file of the release:
   # fetch a new one by that digest, since `up --pull never` would stop on it.
   imgs=$(docker compose config --images) || { echo "Stopped: docker compose cannot read the compose file of $tag with this .env (see the line above). Fix .env, then run this script again." >&2; exit 1; }
