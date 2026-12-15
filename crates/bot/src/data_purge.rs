@@ -153,9 +153,13 @@ pub(crate) async fn prune_rows(pool: &sqlx::PgPool) -> Vec<&'static str> {
     for q in [
         // Raid page links and their rows last 30 days (owner decision, security review).
         "DELETE FROM raid_log WHERE created_at < now() - interval '30 days'",
-        // Also pruned on each web verification, but not when no server uses it. The alt check
-        // reads one day back, so nothing older is kept (security review s04:trt-iphash).
-        "DELETE FROM verify_ips WHERE at < now() - interval '1 day'",
+        // A member who left (and was not banned) an hour ago: the hour lets a ban that follows the
+        // leave arrive first (`verify::on_leave`, `on_ban`).
+        "DELETE FROM verify_ips WHERE left_at < now() - interval '1 hour' AND NOT banned",
+        // A server that turned the alt account finder off keeps none of its hashes.
+        "DELETE FROM verify_ips v WHERE NOT EXISTS (SELECT 1 FROM guild_config c
+           WHERE c.guild_id = v.guild_id AND c.config -> 'verification' ->> 'alt_finder' = 'true'
+             AND c.version = (SELECT max(version) FROM guild_config m WHERE m.guild_id = v.guild_id))",
         // Also pruned on the next write for the same server, which a quiet server never makes.
         "DELETE FROM verify_timeouts WHERE at < now() - interval '1 day'",
         // Restart copies of the hour-long windows (N3).
@@ -296,8 +300,32 @@ mod tests {
         ))
         .await
         .unwrap();
+        // Server 1 has the alt account finder on, server 2 turned it off: only 1 keeps its hashes.
+        sqlx::raw_sql(
+            "INSERT INTO guild_config (guild_id, version, config) VALUES
+               (1, 1, '{\"verification\": {\"alt_finder\": true}}'), (2, 1, '{\"verification\": {\"alt_finder\": true}}'),
+               (2, 2, '{\"verification\": {\"alt_finder\": false}}');
+             INSERT INTO verify_ips (guild_id, ip_hash, user_id, left_at, banned) VALUES
+               (1, '\\x01', 5, NULL, false), (2, '\\x01', 5, NULL, false),
+               (1, '\\x02', 6, now() - interval '2 hours', false),
+               (1, '\\x03', 7, now() - interval '2 hours', true),
+               (1, '\\x04', 8, now() - interval '1 minute', false)",
+        )
+        .execute(&owner)
+        .await
+        .unwrap();
         let failed = super::prune_rows(&bot).await;
         assert!(failed.is_empty(), "refused for the bot's role: {failed:?}");
+        let kept: Vec<(i64, i64)> =
+            sqlx::query_as("SELECT guild_id, user_id FROM verify_ips ORDER BY user_id")
+                .fetch_all(&owner)
+                .await
+                .unwrap();
+        assert_eq!(
+            kept,
+            [(1, 5), (1, 7), (1, 8)],
+            "finder off or left over an hour ago without a ban: gone"
+        );
         let user = 9_246_000_001_i64;
         sqlx::query("INSERT INTO cases (guild_id, case_no, kind, user_id, mod_id, reason) VALUES (1, 1, 'warn', $1, 1, 'r'), (1, 2, 'warn', 1, 1, 'r')")
             .bind(user)

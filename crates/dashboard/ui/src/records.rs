@@ -1051,17 +1051,55 @@ fn outcome_name(o: &str) -> &'static str {
     }
 }
 
+/// Newest or oldest first, for a list with a date.
+const SORT: &[(&str, &str)] = &[("", "Newest first"), ("old", "Oldest first")];
+
+/// A member filter and a date sort; the list reloads from its first page on each change.
+fn search_bar(
+    q: RwSignal<String>,
+    sort: RwSignal<String>,
+    page: RwSignal<i64>,
+    load: impl Fn() + Copy + Send + Sync + 'static,
+    msg: Msg,
+) -> impl IntoView {
+    let first = move || {
+        page.set(0);
+        load()
+    };
+    Effect::new(move |prev: Option<()>| {
+        q.track();
+        if prev.is_some() {
+            first()
+        }
+    });
+    view! {
+        <div class="card row searchbar">
+            {crate::form::one_member(q)}
+            {chips(sort, SORT, first)}
+            <Toast msg />
+        </div>
+    }
+}
+
 /// Every verification outcome the bot posted to the Verification log channel, kept 30 days.
+/// A possible alt account row has a "Not an alt" button: the pair never matches again.
 #[component]
 pub fn VerificationLog(guild: String) -> impl IntoView {
     let (rows, set_rows) = signal(Vec::<Value>::new());
     let (msg, loaded, page) = (Msg::default(), RwSignal::new(false), RwSignal::new(0i64));
+    let (q, sort) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
-    let g = guild.clone();
+    let g = StoredValue::new(guild);
     let load = move || {
+        if page.is_disposed() {
+            return;
+        }
         fetch(
             format!(
-                "/api/guilds/{guild}/verification_log?page={}",
+                "/api/guilds/{}/verification_log?q={}&sort={}&page={}",
+                g.get_value(),
+                enc(&q.get_untracked()),
+                sort.get_untracked(),
                 page.get_untracked()
             ),
             set_rows,
@@ -1069,9 +1107,7 @@ pub fn VerificationLog(guild: String) -> impl IntoView {
             loaded,
         )
     };
-    let load = StoredValue::new(load);
-    load.get_value()();
-    let reload = move || load.get_value()();
+    load();
     // Names for the members and for the other members of an alt account row.
     Effect::new(move |_| {
         let ids = rows.with(|r| {
@@ -1083,26 +1119,122 @@ pub fn VerificationLog(guild: String) -> impl IntoView {
                 })
                 .collect()
         });
-        learn_names(g.clone(), ids, names);
+        learn_names(g.get_value(), ids, names);
     });
+    let busy = RwSignal::new(false);
+    let not_alt = move |user: String, others: Vec<String>| {
+        let url = format!("/api/guilds/{}/not_alt", g.get_value());
+        let body = json!({"user_id": user, "others": others});
+        let call = crate::common::guard(busy, async move { api("POST", &url, Some(body)).await });
+        spawn_local(async move {
+            match call.await {
+                Ok(_) => {
+                    msg.ok("Marked as not an alt. They do not match again.");
+                    load()
+                }
+                Err(e) => msg.err(e),
+            }
+        });
+    };
     view! {
-        <Toast msg />
+        {search_bar(q, sort, page, load, msg)}
         <Show when=move || loaded.get() && rows.get().is_empty()><p class="card empty muted">"No verification results yet. Brim keeps them 30 days."</p></Show>
         {move || rows.get().into_iter().map(|r| {
             let outcome = s(&r["outcome"]);
             let detail = s(&r["detail"]);
+            let user = s(&r["user_id"]);
             let ids: Vec<String> = r["same_network"].as_array().into_iter().flatten().map(s).collect();
+            let mark = (outcome == "alt" && !ids.is_empty()).then(|| {
+                if r["not_alt"].as_bool().unwrap_or(false) {
+                    view! { <span class="chip ok">"Marked not an alt"</span> }.into_any()
+                } else {
+                    let (user, ids) = (user.clone(), ids.clone());
+                    view! { <button class="ghost" disabled=move || busy.get() on:click=move |_| not_alt(user.clone(), ids.clone())>"Not an alt"</button> }.into_any()
+                }
+            });
             let detail = if outcome == "alt" && !ids.is_empty() {
-                view! { <p>"Same network as "{ids.into_iter().map(|i| who(names, i)).collect_view()}</p> }.into_any()
+                // Rows from before the browser match say nothing: they matched by network.
+                let how = if detail.is_empty() { "Same network".to_string() } else { detail };
+                view! { <p>{how}" as "{ids.into_iter().map(|i| who(names, i)).collect_view()}</p> }.into_any()
             } else {
                 (!detail.is_empty()).then(|| view! { <p>{detail}</p> }).into_any()
             };
             view! { <div class="card">
-                <div class="row"><b>{outcome_name(&outcome)}</b>{who(names, s(&r["user_id"]))}<span class="muted">{crate::datareq::when(&r["at"])}</span></div>
+                <div class="row"><b>{outcome_name(&outcome)}</b>{who(names, user)}<span class="muted">{crate::datareq::when(&r["at"])}</span><span class="sp"></span>{mark}</div>
                 {detail}
             </div> }
         }).collect_view()}
-        {pager(page, move || rows.get().len(), reload)}
+        {pager(page, move || rows.get().len(), load)}
+    }
+}
+
+/// Pairs staff marked "Not an alt" on the Verification Log or with /notalt. Remove lets the alt
+/// account finder match them again.
+#[component]
+pub fn NotAltList(guild: String) -> impl IntoView {
+    let (rows, set_rows) = signal(Vec::<Value>::new());
+    let (msg, loaded, page) = (Msg::default(), RwSignal::new(false), RwSignal::new(0i64));
+    let (q, sort) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
+    let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
+    let g = StoredValue::new(guild);
+    let load = move || {
+        if page.is_disposed() {
+            return;
+        }
+        fetch(
+            format!(
+                "/api/guilds/{}/not_alt?q={}&sort={}&page={}",
+                g.get_value(),
+                enc(&q.get_untracked()),
+                sort.get_untracked(),
+                page.get_untracked()
+            ),
+            set_rows,
+            msg,
+            loaded,
+        )
+    };
+    load();
+    Effect::new(move |_| {
+        let ids = rows.with(|r| {
+            r.iter()
+                .flat_map(|x| [s(&x["user_id"]), s(&x["other_id"]), s(&x["by"])])
+                .collect()
+        });
+        learn_names(g.get_value(), ids, names);
+    });
+    let busy = RwSignal::new(false);
+    let remove = move |a: String, b: String| {
+        let url = format!("/api/guilds/{}/not_alt/{a}/{b}/remove", g.get_value());
+        let call = crate::common::guard(busy, async move { api("POST", &url, None).await });
+        spawn_local(async move {
+            match call.await {
+                Ok(_) => {
+                    msg.clear();
+                    // The last row of a later page is gone: show the page before it.
+                    if rows.get_untracked().len() == 1 && page.get_untracked() > 0 {
+                        page.update(|p| *p -= 1);
+                    }
+                    load()
+                }
+                Err(e) => msg.err(e),
+            }
+        });
+    };
+    view! {
+        {search_bar(q, sort, page, load, msg)}
+        <Show when=move || loaded.get() && rows.get().is_empty()><p class="card empty muted">"No pairs yet. Press Not an alt on a match in the Verification Log, or use /notalt."</p></Show>
+        <div class="stack caselist"><For each=move || rows.get() key=|r| r.to_string() let:r>
+            {
+                let (a, b) = (s(&r["user_id"]), s(&r["other_id"]));
+                let (a2, b2) = (a.clone(), b.clone());
+                view! { <div class="card row bl">
+                    <div class="grow">{who(names, a)}" and "{who(names, b)}<div class="muted small">{crate::datareq::when(&r["at"])}" by "{who(names, s(&r["by"]))}</div></div>
+                    <button class="ghost" disabled=move || busy.get() on:click=move |_| remove(a2.clone(), b2.clone())>"Remove"</button>
+                </div> }
+            }
+        </For></div>
+        {pager(page, move || rows.get().len(), load)}
     }
 }
 

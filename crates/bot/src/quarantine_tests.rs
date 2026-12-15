@@ -188,7 +188,7 @@ async fn a_raider_list_quarantine_of_a_roleless_joiner_cannot_be_verified_out() 
         .await
         .unwrap();
     assert_eq!(roles(&t, 0, u), Some(vec![Q]), "the list quarantined them");
-    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[]).await;
+    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[], &[]).await;
     assert!(r.is_err(), "verifying must be refused");
     assert_eq!(roles(&t, 0, u), Some(vec![Q]), "still quarantined");
     assert!(saved(&t, 0, u).await.is_some());
@@ -214,7 +214,7 @@ async fn a_join_quarantine_with_an_autorole_still_lifts_on_verify() {
     });
     crate::verify::on_join(&t.app, t.g(0), Id::new(u), false, false, None, None).await;
     assert_eq!(roles(&t, 0, u), Some(vec![Q]), "join quarantine");
-    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[]).await;
+    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[], &[]).await;
     assert!(r.is_ok(), "{r:?}");
     assert_eq!(roles(&t, 0, u), Some(vec![VERIFIED]));
     assert_eq!(saved(&t, 0, u).await, None, "the join quarantine is over");
@@ -234,7 +234,7 @@ async fn quarantine_on_join_keeps_the_roles_of_a_member_not_held() {
     t.set(|m| {
         m.members.insert((t.g(0).get(), u), vec![AUTOROLE]);
     });
-    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[]).await;
+    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[], &[]).await;
     assert!(r.is_ok(), "{r:?}");
     assert_eq!(roles(&t, 0, u), Some(vec![AUTOROLE, VERIFIED]));
     t.cleanup().await;
@@ -334,7 +334,7 @@ async fn turning_quarantine_on_join_off_does_not_strand_a_verifying_member() {
         .await
         .unwrap();
     t.app.forget_cfg(t.g(0).get());
-    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[]).await;
+    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[], &[]).await;
     assert!(r.is_ok(), "{r:?}");
     assert_eq!(roles(&t, 0, u), Some(vec![VERIFIED]), "out of quarantine");
     assert_eq!(saved(&t, 0, u).await, None);
@@ -821,7 +821,7 @@ async fn a_join_quarantine_rejoin_keeps_sticky_roles_for_verification() {
         Some(vec![Q]),
         "back in the join quarantine"
     );
-    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[]).await;
+    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[], &[]).await;
     assert!(r.is_ok(), "{r:?}");
     let mut got = roles(&t, 0, u).unwrap();
     got.sort();
@@ -4443,5 +4443,63 @@ async fn a_rejoin_on_a_big_server_is_read_by_id() {
     );
     assert_eq!(reads(format!("GET /guilds/{g}/members/{gone}")), 1);
     t.exec("DELETE FROM stat_members WHERE guild_id = $1").await;
+    t.cleanup().await;
+}
+
+/// The alt account finder's hold: a member who matches gets no roles when the server holds
+/// matches, and their roles as before when it only logs. A match with a banned member is held too.
+#[tokio::test]
+async fn an_alt_match_does_what_the_server_set() {
+    let Some(t) = T::new(914).await else { return };
+    let (new, other, banned) = (t.base * 10 + 1, t.base * 10 + 2, t.base * 10 + 3);
+    // One server per setting: `i` is the server, `set` its alt settings.
+    let case = |i: u64, set: Value, matched: u64| {
+        let t = &t;
+        async move {
+            let mut v = web_verification();
+            for (k, x) in set.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            server(t, i, json!({ "verification": v })).await;
+            t.set(|m| {
+                m.members.insert((t.g(i).get(), new), vec![]);
+                m.members.insert((t.g(i).get(), other), vec![]);
+            });
+            crate::verify::web_grant(&t.app, t.g(i), Id::new(new), &[matched], &[])
+                .await
+                .unwrap();
+        }
+    };
+
+    // The default only logs: the member gets their roles.
+    case(0, json!({}), other).await;
+    assert_eq!(
+        roles(&t, 0, new),
+        Some(vec![VERIFIED]),
+        "log only: roles given"
+    );
+
+    // Hold: no roles.
+    case(1, json!({"alt_action": "Hold"}), other).await;
+    assert_eq!(roles(&t, 1, new), Some(vec![]), "held: no roles");
+
+    // Kick on both accounts.
+    case(2, json!({"alt_action": "Kick", "alt_both": true}), other).await;
+    assert_eq!(roles(&t, 2, new), None, "the new account is kicked");
+    assert_eq!(roles(&t, 2, other), None, "the other account is kicked too");
+
+    // A match with a banned member uses its own action, on the new account only.
+    t.ban(3, banned, "raider");
+    let set = json!({"alt_action": "Log", "alt_both": true, "alt_ban_action": "Ban"});
+    case(3, set, banned).await;
+    assert!(
+        t.banned(3, new).is_some(),
+        "ban evasion: the new account is banned"
+    );
+    assert_eq!(
+        roles(&t, 3, other),
+        Some(vec![]),
+        "a member who did not match stays"
+    );
     t.cleanup().await;
 }

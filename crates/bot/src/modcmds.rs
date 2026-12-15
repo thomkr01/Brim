@@ -110,6 +110,12 @@ pub enum ModCmd {
     Verify {
         user: u64,
     },
+    /// `notalt`: two members the alt account finder matched are two real people; they never
+    /// match again in this server.
+    NotAlt {
+        user: u64,
+        other: u64,
+    },
     Sanitize {
         user: u64,
     },
@@ -177,7 +183,7 @@ impl ModCmd {
             | Self::CasesEdit { .. }
             | Self::CaseSet { .. }
             | Self::ProofAdd { .. } => "cases",
-            Self::Verify { .. } => "verify",
+            Self::Verify { .. } | Self::NotAlt { .. } => "verify",
             Self::Sanitize { .. } => "sanitize",
         }
     }
@@ -379,6 +385,13 @@ pub fn from_prefix(p: &Parsed, resolved: Option<u64>) -> Result<ModCmd, String> 
         "quarantine" => ModCmd::Quarantine { user: need_user()? },
         "unquarantine" => ModCmd::Unquarantine { user: need_user()? },
         "verify" => ModCmd::Verify { user: need_user()? },
+        "notalt" => {
+            let mut two = p.targets.iter().copied().filter(|t| *t >= SMALL);
+            match (two.next(), two.next()) {
+                (Some(user), Some(other)) if user != other => ModCmd::NotAlt { user, other },
+                _ => return Err("Give the two members, as mentions or IDs".into()),
+            }
+        }
         "sanitize" | "dehoist" => ModCmd::Sanitize { user: need_user()? },
         "purge" | "clear" => ModCmd::Purge {
             count: small
@@ -1156,6 +1169,24 @@ pub async fn run(
                 )
                 .await;
                 return plain(format!("Cleared the warns of <@{user}>"));
+            }
+            ModCmd::NotAlt { user, other } => {
+                sqlx::query(
+                    "INSERT INTO alt_allowed (guild_id, user_id, other_id, added_by)
+                     VALUES ($1, least($2::bigint, $3::bigint), greatest($2::bigint, $3::bigint), $4)
+                     ON CONFLICT DO NOTHING",
+                )
+                .bind(g)
+                .bind(user as i64)
+                .bind(other as i64)
+                .bind(actor_id.get() as i64)
+                .execute(&app.pool)
+                .await?;
+                let (a, b) = (
+                    brim_core::people::person(user),
+                    brim_core::people::person(other),
+                );
+                return plain(format!("Marked {a} and {b} as not an alt: they do not match again. Remove the pair on the dashboard's Not an Alt tab."));
             }
             ModCmd::ClearStrikes { user } => {
                 brim_automod::store::clear_strikes(&app.pool, gid.get(), user).await?;

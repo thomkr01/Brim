@@ -6,7 +6,7 @@ pub mod given;
 
 use anyhow::Result;
 use brim_automod::join::{
-    account_created_ms, effective_mode, must_verify, FailAction, VerifyCfg, VerifyMode,
+    account_created_ms, effective_mode, must_verify, AltAction, FailAction, VerifyCfg, VerifyMode,
 };
 use brim_core::jobs;
 use brim_core::permits::{self, Level};
@@ -481,12 +481,15 @@ async fn save_channel(app: &App, gid: Id<GuildMarker>, ch: Id<ChannelMarker>) ->
 }
 
 /// The dashboard page passed Turnstile and sign-in: hand out the roles if the server still asks for web verification.
-/// `same_ip`: members who verified from the same IP in the last day (alt accounts, or a shared network).
+/// `net` and `browser`: members the alt account finder matched by network or by browser (alt
+/// accounts, or a shared network or computer). Empty when the finder is off. What happens on a
+/// match is the server's `alt_action` (`alt_ban_action` for a match with a banned member).
 pub async fn web_grant(
     app: &App,
     gid: Id<GuildMarker>,
     user: Id<UserMarker>,
-    same_ip: &[u64],
+    net: &[u64],
+    browser: &[u64],
 ) -> Result<()> {
     let cfg = app.cfg(gid.get()).await?;
     let v = &cfg.verification;
@@ -500,31 +503,194 @@ pub async fn web_grant(
     if member.roles.iter().any(|r| v.roles.contains(r)) {
         return Ok(());
     }
-    if !same_ip.is_empty() {
-        // Only logged: families, schools and mobile networks share addresses too.
-        let others = same_ip
-            .iter()
-            .map(|u| format!("<@{u}>"))
-            .collect::<Vec<_>>();
-        let log = alt_log(user.get(), &others.join(", "));
+    // A match with a member this server banned is the strongest sign: likely ban evasion. A failed
+    // lookup counts as not banned, so the log still goes out.
+    let mut banned = vec![];
+    for id in net.iter().chain(browser) {
+        if banned.contains(id) {
+            continue;
+        }
+        if let Ok(Some(_)) = crate::http_err::ban(&app.http, gid, Id::new(*id)).await {
+            banned.push(*id);
+        }
+    }
+    // A member who left while Brim was offline is no match: their hashes are marked as left now.
+    // Bots are never acted on.
+    let (mut gone, mut bots) = (vec![], vec![]);
+    for id in net.iter().chain(browser) {
+        if banned.contains(id) || gone.contains(id) || bots.contains(id) {
+            continue;
+        }
+        match crate::http_err::member(&app.http, gid, Id::new(*id)).await {
+            Ok(None) => {
+                on_leave(app, gid.get(), *id).await;
+                gone.push(*id);
+            }
+            Ok(Some(m)) if m.user.bot => bots.push(*id),
+            _ => {}
+        }
+    }
+    let net: Vec<u64> = net.iter().filter(|i| !gone.contains(i)).copied().collect();
+    let browser: Vec<u64> = browser
+        .iter()
+        .filter(|i| !gone.contains(i))
+        .copied()
+        .collect();
+    let found = how(&net, &browser);
+    let evasion = !banned.is_empty();
+    let action = match (found, evasion) {
+        (None, _) => AltAction::Log,
+        (Some(_), true) => v.verify.alt_ban_action.unwrap_or(v.verify.alt_action),
+        (Some(_), false) => v.verify.alt_action,
+    };
+    let punish = action.punish();
+    if let Some(found) = found {
+        let log = alt_log(gid.get(), user.get(), found, evasion, action);
         if let Err(e) = send_log(app, gid.get(), LogKind::Verification, log).await {
             tracing::warn!(?e, "alt log failed");
         }
     }
-    self_grant(app, gid, user, v).await?;
+    // Roles only for a member who stays: not on a hold, a kick or a ban.
+    if !matches!(action, AltAction::Hold | AltAction::Kick | AltAction::Ban) {
+        self_grant(app, gid, user, v).await?;
+    }
     // Kept once the grant is done: a retried job must not keep the same row again.
-    if !same_ip.is_empty() {
-        keep_alt(app, gid, user.get(), same_ip).await;
+    if let Some(found) = found {
+        let mut all: Vec<u64> = net.iter().chain(&browser).copied().collect();
+        all.sort_unstable();
+        all.dedup();
+        insert(app, gid, user.get(), "alt", found, &all).await;
+    }
+    if let Some(act) = punish {
+        // The new account; with `alt_both`, also the members it matched, unless they are banned
+        // already (a ban-evasion action is for the new account only). Owners, Extra Owners,
+        // Trusted Admins and bots are never acted on.
+        let mut who = vec![user.get()];
+        if v.verify.alt_both && !evasion {
+            who.extend(net.iter().chain(&browser).filter(|i| !bots.contains(i)));
+            who.sort_unstable();
+            who.dedup();
+        }
+        let cfg = app.cfg(gid.get()).await?;
+        for id in who {
+            if app.is_immune(gid, Id::new(id)).await? {
+                continue;
+            }
+            crate::joingate::punish_or_retry(
+                app,
+                &cfg,
+                gid,
+                id,
+                act,
+                "Possible alt account",
+                Default::default(),
+            )
+            .await;
+        }
     }
     Ok(())
 }
 
-pub(crate) fn alt_log(user: u64, same_ip: &str) -> Log {
+/// The alt account finder keeps a member's hashes while they are in the server: a leave marks them,
+/// and the hourly prune deletes them an hour later unless a ban came (`data_purge`). A "Not an
+/// alt" pair goes at once.
+pub(crate) async fn on_leave(app: &App, guild: u64, user: u64) {
+    alt_rows(
+        app,
+        "update verify_ips set left_at = now() where guild_id = $1 and user_id = $2",
+        guild,
+        user,
+    )
+    .await;
+    alt_rows(
+        app,
+        "delete from alt_allowed where guild_id = $1 and (user_id = $2 or other_id = $2)",
+        guild,
+        user,
+    )
+    .await;
+}
+
+/// A banned member's hashes stay while the ban stands, for the ban evasion mark.
+pub(crate) async fn on_ban(app: &App, guild: u64, user: u64) {
+    alt_rows(
+        app,
+        "update verify_ips set banned = true where guild_id = $1 and user_id = $2",
+        guild,
+        user,
+    )
+    .await;
+}
+
+/// A lifted ban: the hashes of a member who is not in the server go.
+pub(crate) async fn on_unban(app: &App, guild: u64, user: u64) {
+    alt_rows(
+        app,
+        "delete from verify_ips where guild_id = $1 and user_id = $2 and left_at is not null",
+        guild,
+        user,
+    )
+    .await;
+    alt_rows(
+        app,
+        "update verify_ips set banned = false where guild_id = $1 and user_id = $2",
+        guild,
+        user,
+    )
+    .await;
+}
+
+async fn alt_rows(app: &App, sql: &'static str, guild: u64, user: u64) {
+    if let Err(e) = sqlx::query(sql)
+        .bind(guild as i64)
+        .bind(user as i64)
+        .execute(&app.pool)
+        .await
+    {
+        tracing::warn!(?e, "updating the alt account finder's hashes failed");
+    }
+}
+
+/// How the new member matched: by network, by browser or both; None is no match.
+pub(crate) fn how(net: &[u64], browser: &[u64]) -> Option<&'static str> {
+    match (net.is_empty(), browser.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some("Same network"),
+        (true, false) => Some("Same browser"),
+        (false, false) => Some("Same network and browser"),
+    }
+}
+
+/// The Verification log line of a match. It names only the new member: the other may be a family
+/// member on the same network, so staff see who it matched on the dashboard's Verification Log.
+pub(crate) fn alt_log(guild: u64, user: u64, found: &str, evasion: bool, action: AltAction) -> Log {
+    let found = if evasion {
+        format!("{found} as a member this server banned (likely ban evasion)")
+    } else {
+        found.to_string()
+    };
+    let action = match action {
+        AltAction::Log => "Logged only",
+        AltAction::Hold => "Held: no roles until staff let them in with /verify",
+        AltAction::Timeout => "Timed out",
+        AltAction::Kick => "Kicked",
+        AltAction::Ban => "Banned",
+    };
+    let base = std::env::var("DASHBOARD_URL").unwrap_or_default();
+    let link = if base.is_empty() {
+        "the dashboard's Verification Log".to_string()
+    } else {
+        format!("{}/#/{guild}/verification_log", base.trim_end_matches('/'))
+    };
     Log::new("Possible Alt Account", ALERT)
         .user("Member", user)
-        .line("Same IP as", same_ip)
+        .line("Match", &found)
+        .line("Action", action)
+        .line("Who it matched", &link)
         .var("member", &brim_logging::embed::user(user))
-        .var("same_ip", same_ip)
+        .var("match", &found)
+        .var("action", action)
+        .var("verification_log", &link)
 }
 
 /// The web page refused a member on a VPN, proxy or hosting network (logged at most every 10 minutes per
@@ -610,11 +776,8 @@ async fn keep(app: &App, gid: Id<GuildMarker>, user: u64, outcome: &str, detail:
     insert(app, gid, user, outcome, detail, &[]).await;
 }
 
-/// A possible alt account: the other members go in `same_network`, so a data deletion finds them.
-async fn keep_alt(app: &App, gid: Id<GuildMarker>, user: u64, same_network: &[u64]) {
-    insert(app, gid, user, "alt", "", same_network).await;
-}
-
+/// A possible alt account: the matched members go in `same_network` (by network or by browser, as
+/// `detail` says), so a data deletion finds them.
 async fn insert(
     app: &App,
     gid: Id<GuildMarker>,
@@ -1881,6 +2044,14 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_match_says_how_it_matched() {
+        assert_eq!(super::how(&[3], &[]), Some("Same network"));
+        assert_eq!(super::how(&[], &[2]), Some("Same browser"));
+        assert_eq!(super::how(&[3], &[2]), Some("Same network and browser"));
+        assert_eq!(super::how(&[], &[]), None);
+    }
+
     use super::*;
     use brim_automod::join::{CaptchaCfg, VerifyTarget};
 

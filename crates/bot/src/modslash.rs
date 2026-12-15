@@ -69,6 +69,13 @@ pub fn definitions() -> Vec<Command> {
             .option(user("Member"))
             .option(reason())
             .build(),
+        chat(
+            "notalt",
+            "Two members the alt account finder matched are not alts",
+        )
+        .option(user("Member"))
+        .option(UserBuilder::new("other", "The member they matched").required(true))
+        .build(),
         chat("sanitize", "Clean up a member's hoisted or unreadable name")
             .option(user("Member"))
             .option(reason())
@@ -202,6 +209,12 @@ pub fn from_slash(name: &str, o: &[CommandDataOption]) -> Result<(ModCmd, Option
         "quarantine" => ModCmd::Quarantine { user: u()? },
         "unquarantine" => ModCmd::Unquarantine { user: u()? },
         "verify" => ModCmd::Verify { user: u()? },
+        "notalt" => ModCmd::NotAlt {
+            user: u()?,
+            other: user_opt(o, "other")
+                .map(|u| u.get())
+                .ok_or("missing other")?,
+        },
         "sanitize" => ModCmd::Sanitize { user: u()? },
         "purge" => ModCmd::Purge {
             count: int(o, "number")

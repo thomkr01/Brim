@@ -1395,9 +1395,14 @@ const FACT_VARS: &[(&str, &str, &str)] = &[
         "Missing Permissions",
     ),
     (
-        "same_ip",
-        "Members who verified from the same IP",
-        "@alex, @sam",
+        "match",
+        "How the new member matched others: same network, same browser or both",
+        "Same network",
+    ),
+    (
+        "verification_log",
+        "Link to the dashboard's Verification Log, which shows who the member matched",
+        "https://example.com/#/1/verification_log",
     ),
     ("outcome", "What happened to the member", "Kick"),
     (
@@ -2233,11 +2238,16 @@ fn d3_entries(out: &mut Vec<Def>) {
             group: ver,
             title: "Possible Alt Account".into(),
             color: crate::embed::ALERT,
-            lines: vec![l("Member", "{member}"), l("Same IP as", "{same_ip}")],
+            lines: vec![
+                l("Member", "{member}"),
+                l("Match", "{match}"),
+                l("Action", "{action}"),
+                l("Who it matched", "{verification_log}"),
+            ],
             fields: vec![],
-            vars: &["member", "same_ip"],
-            required: &["member", "same_ip"],
-            what: "the member and the members with the same IP",
+            vars: &["member", "match", "action", "verification_log"],
+            required: &["member", "match"],
+            what: "the member and the members with the same network or browser",
         },
     );
     d3(
@@ -6725,6 +6735,7 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
             "unlock",
             "sanitize",
             "verify",
+            "notalt",
             "cases",
             "modcases",
             "editc",

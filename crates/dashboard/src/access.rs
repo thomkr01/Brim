@@ -123,6 +123,7 @@ pub const PAGES: &[&str] = &[
     "joingate",
     "joingate_log",
     "verification_log",
+    "not_alt",
     "joinraid",
     "raid_log",
     "verification",
@@ -170,7 +171,11 @@ pub fn page(page: &str, l: Level, perms: &[String]) -> PageAccess {
         "stats" => Full,
         // The Automation list of Custom messages only reads; its rows link to the editor.
         "automation" => Full,
-        "cases" | "raid_log" | "joingate_log" | "verification_log" if has(&["cases"]) => Full,
+        "cases" | "raid_log" | "joingate_log" | "verification_log" | "not_alt"
+            if has(&["cases"]) =>
+        {
+            Full
+        }
         "notes" if has(&["notes_manage"]) => Full,
         "notes" if has(&["notes_view"]) => Read,
         "report_list" | "report_blacklist" if has(&["reports"]) => Full,
@@ -181,9 +186,9 @@ pub fn page(page: &str, l: Level, perms: &[String]) -> PageAccess {
         "forms" if has(&["forms"]) => Full,
         // The list needs Quarantine; Release asks the bot, which checks the permit again.
         "quarantine" if has(&["quarantine"]) => Full,
-        "cases" | "raid_log" | "joingate_log" | "verification_log" | "notes" | "report_list"
-        | "report_blacklist" | "appeal_list" | "appeal_blacklist" | "giveaways" | "forms"
-        | "quarantine" => Hidden,
+        "cases" | "raid_log" | "joingate_log" | "verification_log" | "not_alt" | "notes"
+        | "report_list" | "report_blacklist" | "appeal_list" | "appeal_blacklist" | "giveaways"
+        | "forms" | "quarantine" => Hidden,
         "rescue" if l < Level::Owner => Hidden,
         // Owners and Extra Owners (`profile::guard`).
         "bot_profile" if l < Level::Owner => Hidden,

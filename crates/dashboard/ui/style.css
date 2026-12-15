@@ -825,6 +825,8 @@ input.hue::-webkit-slider-thumb { appearance:none; width:16px; height:16px; bord
 /* One member picker: the picked chip and the search field stay on one line, so a bar with it stays level. */
 /* Once a member is picked the chip stands in for the field (remove it to pick another). */
 .one.picked .pick { flex:0 1 auto; max-width:100%; } .one.picked .pick input { display:none; } .one.picked .pick .chip { max-width:100%; }
+/* A list's search bar: the member field fills the line, and the sort chips go below it when the line is too narrow. */
+.searchbar .one .pick { flex:1 1 240px; min-width:0; }
 .one { display:contents; } .one .pick { flex-wrap:nowrap; align-items:center; } .one .pick .chip { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .pick.col { max-height:calc(50 * var(--vh)); flex-direction:column; flex-wrap:nowrap; }
 .vstack { display:grid; gap:var(--space-8); width:100%; } .vstack.tight { gap:var(--space-4); }

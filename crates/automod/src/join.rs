@@ -859,6 +859,54 @@ pub struct VerifyCfg {
     pub block_vpn: bool,
     /// With `block_vpn`, hosting/datacenter networks are refused too (`v 16`).
     pub block_hosting: bool,
+    /// What the alt account finder does on a match (Log only by default).
+    pub alt_action: AltAction,
+    /// The action also hits the matched member, not only the new account.
+    pub alt_both: bool,
+    /// On a match with a member this server banned (likely ban evasion); unset is `alt_action`.
+    #[serde(deserialize_with = "unset_or")]
+    pub alt_ban_action: Option<AltAction>,
+}
+
+/// A choice the dashboard left empty ("" or null) is unset; anything else must be a valid choice.
+fn unset_or<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let v = serde_json::Value::deserialize(d)?;
+    if v.is_null() || v == "" {
+        return Ok(None);
+    }
+    serde_json::from_value(v)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
+/// The alt account finder's action on a match. Timeout uses the Join Gate's timeout length.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AltAction {
+    #[default]
+    Log,
+    /// No roles until staff let the member in with /verify (the new account only).
+    Hold,
+    Timeout,
+    Kick,
+    Ban,
+}
+
+impl AltAction {
+    pub const NAMES: [&str; 5] = ["Log", "Hold", "Timeout", "Kick", "Ban"];
+
+    /// The Join Gate action that carries it out; None for Log and Hold, which punish no one.
+    pub fn punish(self) -> Option<Action> {
+        match self {
+            Self::Log | Self::Hold => None,
+            Self::Timeout => Some(Action::Timeout(0)),
+            Self::Kick => Some(Action::Kick),
+            Self::Ban => Some(Action::Ban),
+        }
+    }
 }
 
 /// Web verification only works with action Nothing and at least one verified/main role (roles fall back to
@@ -985,6 +1033,9 @@ impl Default for VerifyCfg {
             audit_reason: true,
             block_vpn: false,
             block_hosting: true,
+            alt_action: AltAction::Log,
+            alt_both: false,
+            alt_ban_action: None,
         }
     }
 }
@@ -1005,6 +1056,35 @@ pub fn must_verify(cfg: &VerifyCfg, suspicious: bool, has_main_role: bool) -> bo
 
 #[cfg(test)]
 mod tests {
+
+    /// The alt finder's settings: Log only by default, an empty ban-evasion choice is unset, and
+    /// an unknown choice does not pass silently.
+    #[test]
+    fn alt_actions_read_from_the_dashboard() {
+        let v: VerifyCfg = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(
+            (v.alt_action, v.alt_both, v.alt_ban_action),
+            (AltAction::Log, false, None)
+        );
+        let v: VerifyCfg = serde_json::from_value(
+            serde_json::json!({"alt_action": "Kick", "alt_both": true, "alt_ban_action": ""}),
+        )
+        .unwrap();
+        assert_eq!(
+            (v.alt_action, v.alt_both, v.alt_ban_action),
+            (AltAction::Kick, true, None)
+        );
+        let v: VerifyCfg =
+            serde_json::from_value(serde_json::json!({"alt_ban_action": "Ban"})).unwrap();
+        assert_eq!(v.alt_ban_action, Some(AltAction::Ban));
+        assert!(
+            serde_json::from_value::<VerifyCfg>(serde_json::json!({"alt_ban_action": "Nope"}))
+                .is_err()
+        );
+        assert_eq!(AltAction::Timeout.punish(), Some(Action::Timeout(0)));
+        assert_eq!(AltAction::Hold.punish(), None);
+    }
+
     use super::*;
 
     const NOW: i64 = 1_800_000_000_000;

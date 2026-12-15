@@ -563,6 +563,7 @@ pub(crate) const KNOWN: &[&str] = &[
     "cases",
     "case",
     "verify",
+    "notalt",
     "sanitize",
     "note",
     "notes",
@@ -703,9 +704,11 @@ pub async fn run(app: &App, msg: &MessageCreate, mut p: Parsed) -> Result<()> {
             };
         }
         "unban" | "untimeout" | "unwarn" | "quarantine" | "unquarantine" | "purge" | "slowmode"
-        | "cases" | "case" | "verify" | "sanitize" | "note" | "notes" | "editc" | "editreason"
-        | "proof" | "closecase" | "caseoff" | "opencase" | "caseon" | "clearwarns"
-        | "clearstrikes" | "warns" | "modcases" => return modcmds::run_prefix(app, msg, p).await,
+        | "cases" | "case" | "verify" | "notalt" | "sanitize" | "note" | "notes" | "editc"
+        | "editreason" | "proof" | "closecase" | "caseoff" | "opencase" | "caseon"
+        | "clearwarns" | "clearstrikes" | "warns" | "modcases" => {
+            return modcmds::run_prefix(app, msg, p).await
+        }
         "backups" => return backup_prefix(app, msg, gid, &p).await,
         _ => return Ok(()),
     };

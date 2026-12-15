@@ -29,6 +29,7 @@ pub const MODERATION_KEPT: &[&str] = &[
     "backups",
     "raider",
     "verify",
+    "notalt",
     "revert",
 ];
 

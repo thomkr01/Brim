@@ -259,7 +259,7 @@ pub fn parse(
             return Ok(Cmd::Ext(cmd, None));
         }
         "unban" | "hackban" | "untimeout" | "unwarn" | "quarantine" | "unquarantine" | "purge"
-        | "slowmode" | "cases" | "verify" | "sanitize" | "notes" => {
+        | "slowmode" | "cases" | "verify" | "notalt" | "sanitize" | "notes" => {
             return crate::modslash::from_slash(name, o).map(|(c, r)| Cmd::Ext(c, r));
         }
         "revert" => {

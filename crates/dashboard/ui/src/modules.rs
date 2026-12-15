@@ -169,7 +169,7 @@ pub fn module_on(cfg: &Value, group: &str) -> Option<bool> {
 pub(crate) fn off_effect(section: &str) -> &'static str {
     match section {
         "server_joins" => "New members are not checked: Verification, Join Gate, Join Raid and the Raider List stop. Their settings are kept.",
-        "moderation" => "Staff lose the moderation commands: ban, kick, timeout, warn, purge, slowmode, cases, notes and the others. Members cannot report messages. These still work: lock, unlock, unquarantine, anpanic, unban, untimeout, unwarn, closecase, backups, raider, verify and revert. Anti Nuke and Auto Mod still punish and record cases. Their settings are kept.",
+        "moderation" => "Staff lose the moderation commands: ban, kick, timeout, warn, purge, slowmode, cases, notes and the others. Members cannot report messages. These still work: lock, unlock, unquarantine, anpanic, unban, untimeout, unwarn, closecase, backups, raider, verify, notalt and revert. Anti Nuke and Auto Mod still punish and record cases. Their settings are kept.",
         "messages" => "Triggers, sticky messages, schedules, tags and automatic feed posts stop. Their settings are kept.",
         "community" => "Greetings, giveaways, forms, reaction roles, sticky roles and temporary channels stop. Running giveaways still end and draw their winners. Members do not get their roles back when they rejoin. Open temporary channels stay until they are empty. Their settings are kept.",
         "reaction_roles" => "The menus stop giving roles. Brim then holds roles from Discord's join questions until a member verifies.",

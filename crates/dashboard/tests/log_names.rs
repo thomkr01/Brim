@@ -102,7 +102,7 @@ const HAND_WRITTEN: &[(&str, usize)] = &[
     ("bot/src/tickets/workflow.rs", 6),
     ("bot/src/undo.rs", 2),
     ("bot/src/users_only.rs", 4),
-    ("bot/src/verify.rs", 3),
+    ("bot/src/verify.rs", 2),
     ("core/src/msgsend.rs", 2),
     ("dashboard/src/api.rs", 3),
     ("dashboard/src/discord_edit.rs", 2),

@@ -56,6 +56,11 @@ pub fn routes() -> Router<AppState> {
         .route(&format!("{g}/raid_log"), get(raid_log))
         .route(&format!("{g}/joingate_log"), get(joingate_log))
         .route(&format!("{g}/verification_log"), get(verification_log))
+        .route(&format!("{g}/not_alt"), get(not_alt).post(not_alt_add))
+        .route(
+            &format!("{g}/not_alt/{{user}}/{{other}}/remove"),
+            post(not_alt_remove),
+        )
         .route(&format!("{g}/raider_matches"), get(raider_matches))
         .route(&format!("{g}/notes"), get(notes).post(note_add))
         .route(&format!("{g}/notes/sweep"), post(note_sweep))
@@ -278,30 +283,155 @@ async fn joingate_log(
         .collect::<Vec<_>>())))
 }
 
-/// The Verification log: the outcomes the bot also posted to the Verification log channel, newest
-/// first, 50 a page (`verify_actions`, written by the bot's `verify::keep`).
+/// A list page with a member filter and a date sort.
+#[derive(Deserialize)]
+pub(crate) struct Search {
+    #[serde(default)]
+    page: i64,
+    /// A user ID; anything else lists everyone.
+    #[serde(default)]
+    q: String,
+    /// "old": oldest first; else newest first.
+    #[serde(default)]
+    sort: String,
+}
+
+impl Search {
+    /// The member filter: 0 when there is none.
+    fn user(&self) -> i64 {
+        self.q.trim().parse().unwrap_or(0)
+    }
+    fn order(&self) -> &'static str {
+        if self.sort == "old" {
+            "asc"
+        } else {
+            "desc"
+        }
+    }
+}
+
+/// The Verification log: the outcomes the bot also posted to the Verification log channel, 50 a
+/// page (`verify_actions`, written by the bot's `verify::keep`). A member filter also finds the
+/// alt rows that matched them. An alt row says whether staff marked all its pairs "Not an alt".
 async fn verification_log(
     State(st): State<AppState>,
     s: Sess,
     Path(guild): Path<i64>,
-    Query(p): Query<Page>,
+    Query(p): Query<Search>,
 ) -> Res {
     api::staff(&st, &s, guild, &["cases"]).await?;
-    let rows: Vec<(String, String, String, Vec<String>, At)> = sqlx::query_as(
-        "select user_id::text, outcome, detail, same_network::text[], created_at
-         from verify_actions where guild_id = $1 order by id desc limit 50 offset $2",
-    )
-    .bind(guild)
-    .bind(offset(p.page))
-    .fetch_all(&st.db)
-    .await?;
+    let sql = format!(
+        "select v.user_id::text, v.outcome, v.detail, v.same_network::text[], v.created_at,
+                cardinality(v.same_network) > 0 and not exists (
+                    select 1 from unnest(v.same_network) o where not exists (
+                        select 1 from alt_allowed a where a.guild_id = v.guild_id
+                          and a.user_id = least(o, v.user_id) and a.other_id = greatest(o, v.user_id)))
+         from verify_actions v where v.guild_id = $1
+           and ($3 = 0 or v.user_id = $3 or $3 = any(v.same_network))
+         order by v.id {} limit 50 offset $2",
+        p.order()
+    );
+    let rows: Vec<(String, String, String, Vec<String>, At, bool)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(guild)
+            .bind(offset(p.page))
+            .bind(p.user())
+            .fetch_all(&st.db)
+            .await?;
     Ok(Json(json!(rows
         .into_iter()
-        .map(|(user, outcome, detail, same_network, at)| json!({
+        .map(|(user, outcome, detail, same_network, at, allowed)| json!({
             "user_id": user, "outcome": outcome, "detail": detail,
-            "same_network": same_network, "at": at
+            "same_network": same_network, "at": at, "not_alt": allowed
         }))
         .collect::<Vec<_>>())))
+}
+
+/// "Not an alt": pairs staff marked as two real people. The alt account finder never matches them
+/// again in this server. Same permit as the Verification Log, where staff mark them.
+async fn not_alt(
+    State(st): State<AppState>,
+    s: Sess,
+    Path(guild): Path<i64>,
+    Query(p): Query<Search>,
+) -> Res {
+    api::staff(&st, &s, guild, &["cases"]).await?;
+    let sql = format!(
+        "select user_id::text, other_id::text, added_by::text, created_at from alt_allowed
+         where guild_id = $1 and ($3 = 0 or user_id = $3 or other_id = $3)
+         order by created_at {0}, user_id, other_id limit 50 offset $2",
+        p.order()
+    );
+    let rows: Vec<(String, String, String, At)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(guild)
+        .bind(offset(p.page))
+        .bind(p.user())
+        .fetch_all(&st.db)
+        .await?;
+    Ok(Json(json!(rows
+        .into_iter()
+        .map(|(user, other, by, at)| json!({
+            "user_id": user, "other_id": other, "by": by, "at": at
+        }))
+        .collect::<Vec<_>>())))
+}
+
+#[derive(Deserialize)]
+struct NotAltBody {
+    user_id: String,
+    others: Vec<String>,
+}
+
+async fn not_alt_add(
+    State(st): State<AppState>,
+    s: Sess,
+    Path(guild): Path<i64>,
+    Json(b): Json<NotAltBody>,
+) -> Res {
+    api::staff(&st, &s, guild, &["cases"]).await?;
+    let user = user_id(&b.user_id)?;
+    let mut others = vec![];
+    for o in b.others.iter().take(25) {
+        let o = user_id(o)?;
+        if o != user {
+            others.push(o);
+        }
+    }
+    if others.is_empty() {
+        return Err(ApiError::BadRequest("Pick the other member too.".into()));
+    }
+    for o in others {
+        sqlx::query(
+            "insert into alt_allowed (guild_id, user_id, other_id, added_by)
+             values ($1, least($2::bigint, $3::bigint), greatest($2::bigint, $3::bigint), $4)
+             on conflict do nothing",
+        )
+        .bind(guild)
+        .bind(user)
+        .bind(o)
+        .bind(s.user_id)
+        .execute(&st.db)
+        .await?;
+    }
+    ok()
+}
+
+async fn not_alt_remove(
+    State(st): State<AppState>,
+    s: Sess,
+    Path((guild, user, other)): Path<(i64, i64, i64)>,
+) -> Res {
+    api::staff(&st, &s, guild, &["cases"]).await?;
+    sqlx::query(
+        "delete from alt_allowed where guild_id = $1
+           and user_id = least($2::bigint, $3::bigint) and other_id = greatest($2::bigint, $3::bigint)",
+    )
+    .bind(guild)
+    .bind(user)
+    .bind(other)
+    .execute(&st.db)
+    .await?;
+    ok()
 }
 
 /// What the Raider List did in this server, newest first. Only the entry's category and public note

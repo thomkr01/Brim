@@ -1445,10 +1445,13 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             if let Err(e) = crate::reaction_roles::on_leave(app, m.guild_id, m.user.id).await {
                 tracing::warn!(?e, "removing a leaver's reaction role picks failed");
             }
+            verify::on_leave(app, m.guild_id.get(), m.user.id.get()).await;
             crate::greetings::on_leave(app, m.guild_id, &m.user).await;
             crate::sticky::on_leave(app, m.guild_id, m.user.id).await?
         }
+        Event::BanRemove(b) => verify::on_unban(app, b.guild_id.get(), b.user.id.get()).await,
         Event::BanAdd(b) => {
+            verify::on_ban(app, b.guild_id.get(), b.user.id.get()).await;
             crate::invite_cmds::revoke_links(app, b.guild_id, b.user.id).await;
             crate::sticky::on_ban(app, b.guild_id, b.user.id).await?
         }

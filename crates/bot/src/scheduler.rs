@@ -293,13 +293,16 @@ async fn dispatch_b(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
             verify::web_blocked(app, gid, user(&job.payload)?, list).await?
         }
         "verify_grant" => {
-            let same_ip: Vec<u64> = job.payload["same_ip"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|v| v.as_str()?.parse().ok())
-                .collect();
-            verify::web_grant(app, gid, user(&job.payload)?, &same_ip).await?
+            let ids = |key: &str| -> Vec<u64> {
+                job.payload[key]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str()?.parse().ok())
+                    .collect()
+            };
+            let (net, browser) = (ids("same_ip"), ids("same_browser"));
+            verify::web_grant(app, gid, user(&job.payload)?, &net, &browser).await?
         }
         "raid_end" => {
             let caught: i64 = sqlx::query_scalar(

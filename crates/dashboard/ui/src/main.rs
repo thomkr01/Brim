@@ -75,7 +75,7 @@ use lockdown::{DiscordRules, LockdownManage, LockdownSettings};
 use permits::Permits;
 use records::{
     CaseList, CasePage, JoinGateLog, ModStats, NoteList, RaidLog, ReportList, TicketLog,
-    VerificationLog,
+    VerificationLog, NotAltList,
 };
 /// The server list's empty state; its text is the marker that shows the help card.
 const NO_SERVERS: &str = "No servers";
@@ -272,8 +272,11 @@ const APPEAL_TABS: &[(&str, &str)] = &[
 const MSG_TABS: &[(&str, &str)] = &[("embeds", "Messages"), ("automation", "Automation")];
 const RAID_TABS: &[(&str, &str)] = &[("joinraid", "Settings"), ("raid_log", "Raid Log")];
 const RAIDER_TABS: &[(&str, &str)] = &[("raider_list", "Settings"), ("raider_matches", "Matches")];
-const VERIFY_TABS: &[(&str, &str)] =
-    &[("verification", "Settings"), ("verification_log", "Verification Log")];
+const VERIFY_TABS: &[(&str, &str)] = &[
+    ("verification", "Settings"),
+    ("verification_log", "Verification Log"),
+    ("not_alt", "Not an Alt"),
+];
 const GATE_TABS: &[(&str, &str)] = &[("joingate", "Settings"), ("joingate_log", "Join Gate Log")];
 const REPORT_TABS: &[(&str, &str)] = &[("report_list", "List"), ("report_blacklist", "Blacklist")];
 const WL_TABS: &[(&str, &str)] = &[
@@ -344,7 +347,7 @@ fn title(p: &str) -> (String, Option<String>) {
         "joinraid" | "raid_log" => ("Join Raid".into(), None),
         "raider_list" | "raider_matches" => ("Raider List".into(), None),
         "verification" => two("Verification", "General Settings"),
-        "verification_log" => ("Verification".into(), None),
+        "verification_log" | "not_alt" => ("Verification".into(), None),
         _ => (
             NAV.iter()
                 .flat_map(|(_, i)| i.iter())
@@ -392,7 +395,7 @@ fn nav_key(p: &str) -> &str {
         "raid_log" => "joinraid",
         "automation" => "embeds",
         "joingate_log" => "joingate",
-        "verification_log" => "verification",
+        "verification_log" | "not_alt" => "verification",
         "raider_matches" => "raider_list",
         "lockdown_settings" => "lockdown",
         _ if p.starts_with("appeal") => "appeal_list",
@@ -1251,6 +1254,7 @@ fn page_body(
         ("joingate", _) => view! { {sec("joingate", "")} }.into_any(),
         ("joingate_log", _) => view! { <JoinGateLog guild=g.clone() /> }.into_any(),
         ("verification_log", _) => view! { <VerificationLog guild=g.clone() /> }.into_any(),
+        ("not_alt", _) => view! { <NotAltList guild=g.clone() /> }.into_any(),
         ("catch", _) => view! { <Catch guild=g.clone() /> }.into_any(),
         ("cases", Some(no)) => view! { <CasePage guild=g.clone() no=no.clone() /> }.into_any(),
         ("cases", _) => view! { <CaseList guild=g.clone() /> }.into_any(),

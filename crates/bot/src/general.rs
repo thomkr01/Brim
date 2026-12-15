@@ -420,6 +420,14 @@ const CMDS: &[Cmd] = &[
         "verify @member",
     ),
     (
+        "notalt",
+        &[],
+        "notalt",
+        "notalt MEMBER MEMBER",
+        "Mark two members the alt account finder matched as not alts",
+        "notalt @member @other",
+    ),
+    (
         "cases",
         &["case"],
         "cases",

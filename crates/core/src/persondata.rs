@@ -122,6 +122,9 @@ pub const PLACES: &[Place] = &[
     p("rr_given", "user_id", &[]),
     p("rr_held_roles", "user_id", &[]),
     p("verify_ips", "user_id", &["ip_hash"]),
+    // A "Not an alt" pair: the other member is never sent to this one.
+    p("alt_allowed", "user_id", &["other_id", "added_by"]),
+    p("alt_allowed", "other_id", &["user_id", "added_by"]),
     p("verify_timeouts", "user_id", &[]),
     Place {
         // A "Not NSFW" row is the server's allow for that image (PITFALLS: user decisions stay).

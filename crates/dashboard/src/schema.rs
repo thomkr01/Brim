@@ -2,7 +2,7 @@
 use brim_antinuke::Action as NukeAction;
 use brim_automod::{
     heat::HeatCfg,
-    join::{Action as GateAction, Charset, Filter as GateFilter, GateCfg},
+    join::{Action as GateAction, AltAction, Charset, Filter as GateFilter, GateCfg},
     strike::StrikeCfg,
 };
 use brim_core::{limits, sections::FILTERS_OFF_BY_DEFAULT};
@@ -1803,6 +1803,68 @@ fn build() -> Vec<Value> {
                 "Cloud and server providers (AWS, Google Cloud, Hetzner, OVH and others). Most VPNs and proxies run there. Someone on a work VPN may be refused until they turn it off.",
             ),
             "verification.block_vpn",
+        ),
+        unless(
+            hp(
+                ti(
+                    dv(fg("Alt account finder", "alt_finder", "bool"), false),
+                    "Find possible alt accounts",
+                ),
+                "When a member verifies on the web page, Brim compares their network with the members who verified in this server in the last days, and logs a match in the Verification log. It stores only a keyed hash, never the address, and never compares with other servers. A match is only logged: families, schools and phone networks share addresses.",
+            ),
+            "only",
+            "verification.mode",
+            &["Web"],
+        ),
+        only_when_on(
+            hp(
+                ti(
+                    dv(fg("Alt account finder", "alt_browser", "bool"), false),
+                    "Also compare browsers",
+                ),
+                "The verify page keeps a random id in the member's browser for the days below. A second account verified from the same browser is logged too, also on another network. Brim stores only a keyed hash of the id.",
+            ),
+            "verification.alt_finder",
+        ),
+        only_when_on(
+            hp(
+                dv(
+                    ti(
+                        choice("Alt account finder", "alt_action", &AltAction::NAMES),
+                        "On a match",
+                    ),
+                    "Log",
+                ),
+                "Log: only the log. Hold: no roles until staff let the member in with /verify. Timeout uses the Join Gate's timeout length. Families, schools and phone networks share addresses, so start with Log.",
+            ),
+            "verification.alt_finder",
+        ),
+        only_when_on(
+            hp(
+                ti(
+                    dv(fg("Alt account finder", "alt_both", "bool"), false),
+                    "Also act on the other account",
+                ),
+                "Off: only the new account. Hold applies to the new account only. Owners, Extra Owners, Trusted Admins and bots are never acted on.",
+            ),
+            "verification.alt_finder",
+        ),
+        only_when_on(
+            hp(
+                none_label(
+                    ti(
+                        choice(
+                            "Alt account finder",
+                            "alt_ban_action",
+                            &[&[""], &AltAction::NAMES[..]].concat(),
+                        ),
+                        "On a match with a banned member",
+                    ),
+                    "Same as on a match",
+                ),
+                "A match with a member this server banned is likely ban evasion. It is always marked in the log. This action is for the new account only.",
+            ),
+            "verification.alt_finder",
         ),
         em(
             ti(fg("General", "regen_ms", "int"), "New captcha image every"),

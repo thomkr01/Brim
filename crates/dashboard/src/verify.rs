@@ -7,6 +7,7 @@ use axum::{
     routing::get,
     Json, Router,
 };
+use axum_extra::extract::cookie::{Cookie, CookieJar};
 use brim_automod::iplist::IpLists;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -78,7 +79,7 @@ async fn page(
 const t=document.querySelector('[name=cf-turnstile-response]');
 let r;try{{r=await fetch(location.pathname,{{method:'POST',headers:{{'content-type':'application/json','x-csrf-token':'{}'}},body:JSON.stringify({{token:t?t.value:''}})}})}}catch(e){{msg.textContent='Could not reach the server. Check your connection and try again.';go.disabled=false;return}}
 const j=await r.json().catch(()=>({{}}));
-if(r.ok){{document.querySelector('main').innerHTML='<div class="ok">&#10003;</div><h1>VERIFIED!</h1><p class="sub">Your roles arrive in a few seconds.</p><button id="close">Close</button>';document.getElementById('close').onclick=()=>window.close()}}
+if(r.ok){{document.querySelector('main').innerHTML=j.held?'<h1>THANK YOU</h1><p class="sub">The server staff check new accounts first. They let you in soon.</p><button id="close">Close</button>':'<div class="ok">&#10003;</div><h1>VERIFIED!</h1><p class="sub">Your roles arrive in a few seconds.</p><button id="close">Close</button>';document.getElementById('close').onclick=()=>window.close()}}
 else if(r.status===401){{location.href='/auth/login?next='+location.pathname}}else{{msg.textContent=j.error||'Something went wrong.';go.disabled=false;window.turnstile&&turnstile.reset()}}}}</script>"#,
         s.username.replace('&', "&amp;").replace('<', "&lt;"),
         s.csrf
@@ -136,9 +137,10 @@ async fn submit(
     State(st): State<AppState>,
     Path(guild): Path<i64>,
     headers: axum::http::HeaderMap,
+    jar: CookieJar,
     s: Sess,
     Json(b): Json<Body>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<(CookieJar, Json<Value>), ApiError> {
     let (_, cfg) = store::current(&st.db, guild).await?;
     let keys = keys();
     let captcha = gate(&cfg, keys.is_some()).map_err(|m| ApiError::BadRequest(m.into()))?;
@@ -174,15 +176,39 @@ async fn submit(
                 .into(),
         ));
     }
-    let same_ip = match ip {
-        Some(ip) => same_ip(&st, guild, s.user_id, ip).await?,
-        None => vec![],
+    let finder = Finder::of(&cfg);
+    // The browser id: the one this browser already holds, else a new one. Only set when the
+    // finder looks at browsers, and it lasts only the window.
+    let browser = finder.browser.then(|| {
+        jar.get(BROWSER_COOKIE)
+            .map(|c| c.value().to_string())
+            .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+            .unwrap_or_else(|| {
+                let b: [u8; 32] = rand::random();
+                b.iter().map(|b| format!("{b:02x}")).collect()
+            })
+    });
+    let (same_ip, same_browser) = match finder.on {
+        true => (
+            match ip {
+                Some(ip) => {
+                    let net = network(ip);
+                    matches(&st, guild, s.user_id, Signal::Net, &net).await?
+                }
+                None => vec![],
+            },
+            match &browser {
+                Some(id) => matches(&st, guild, s.user_id, Signal::Browser, id).await?,
+                None => vec![],
+            },
+        ),
+        false => (vec![], vec![]),
     };
     brim_core::jobs::enqueue(
         &st.db,
         guild,
         "verify_grant",
-        json!({ "user": s.user_id, "same_ip": same_ip }),
+        json!({ "user": s.user_id, "same_ip": same_ip, "same_browser": same_browser }),
         0,
     )
     .await?;
@@ -191,7 +217,81 @@ async fn submit(
         .bind(&s.id)
         .execute(&st.db)
         .await?;
-    Ok(Json(json!({"ok": true})))
+    let jar = match (finder.on, browser) {
+        (true, Some(id)) => jar.add(browser_cookie(id, st.secure)),
+        _ => jar,
+    };
+    let held = finder.acts && !(same_ip.is_empty() && same_browser.is_empty());
+    Ok((jar, Json(json!({"ok": true, "held": held}))))
+}
+
+/// The cookie that keeps the verify page's random browser id. Only for the verify pages, and never
+/// read for anything else. It lasts 400 days (the most a browser keeps a cookie); its hash in the
+/// database goes when the member leaves the server.
+const BROWSER_COOKIE: &str = "brim_verify_browser";
+const BROWSER_COOKIE_DAYS: i64 = 400;
+
+fn browser_cookie(id: String, secure: bool) -> Cookie<'static> {
+    let secure = if secure { "; Secure" } else { "" };
+    let text = format!(
+        "{BROWSER_COOKIE}={id}; Max-Age={}; Path=/verify; HttpOnly; SameSite=Strict{secure}",
+        BROWSER_COOKIE_DAYS * 86_400
+    );
+    Cookie::parse(text).expect("the cookie text is built here")
+}
+
+/// The server's alt account finder settings (`verification.alt_finder`, `alt_browser`). Off by
+/// default: then nothing is stored and nothing is compared.
+struct Finder {
+    on: bool,
+    browser: bool,
+    /// A match does more than a log line. The page then says staff check new accounts first,
+    /// and never what the finder found.
+    acts: bool,
+}
+
+impl Finder {
+    fn of(cfg: &Value) -> Self {
+        let v = &cfg["verification"];
+        let on = v["alt_finder"] == true;
+        Self {
+            on,
+            browser: on && v["alt_browser"] == true,
+            acts: on && !matches!(v["alt_action"].as_str(), None | Some("" | "Log")),
+        }
+    }
+}
+
+/// The network an address belongs to: an IPv4 address as it is, an IPv6 address as its first half
+/// (`/64`). One home or phone gets one /64, and the rest of the address changes often.
+fn network(ip: &str) -> String {
+    match ip.trim().parse::<IpAddr>() {
+        Ok(IpAddr::V6(v6)) if v6.to_ipv4_mapped().is_none() => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }
+        Ok(IpAddr::V6(v6)) => v6
+            .to_ipv4_mapped()
+            .map_or_else(String::new, |v4| v4.to_string()),
+        Ok(IpAddr::V4(v4)) => v4.to_string(),
+        Err(_) => ip.trim().to_string(),
+    }
+}
+
+/// What a row of `verify_ips` hashes.
+#[derive(Clone, Copy)]
+enum Signal {
+    Net,
+    Browser,
+}
+
+impl Signal {
+    fn kind(self) -> &'static str {
+        match self {
+            Signal::Net => "net",
+            Signal::Browser => "browser",
+        }
+    }
 }
 
 /// The list that refuses this visitor when the VPN block is on. Err when it is on and the address is missing
@@ -236,40 +336,60 @@ fn first_in_10_min(st: &AppState, guild: i64, user: i64) -> bool {
     }
 }
 
-/// Keyed per server, so the hash says nothing outside it and no raw IP is stored. The key is made on
-/// the first use after start and held only in this process's memory (security review s02:t-pv-iphash-reversal): no secret in
-/// .env, a dump or another container can turn a row back into an address. A restart forgets the last
-/// day's matches; the alt check needs no more than that day.
-fn ip_hash(guild: i64, ip: &str) -> Vec<u8> {
+/// Keyed per server, so the hash says nothing outside it and no raw IP or browser id is stored. The key
+/// comes from `FORMS_KEY` (`forms::derived_key`): it is never in the database, so a dump or a database
+/// role cannot turn a row back into an address, and it stays the same after an update, so a member
+/// who comes back later still matches. Only someone with both `.env` and the database could try
+/// every address. Without `FORMS_KEY`, a key held only in this process's memory is used, and a
+/// restart starts the matches over.
+fn signal_hash(guild: i64, signal: Signal, value: &str) -> Vec<u8> {
     use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
     static KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
-    let key = KEY.get_or_init(rand::random);
+    let key = KEY
+        .get_or_init(|| brim_core::forms::derived_key("alt-finder").unwrap_or_else(rand::random));
     let mut m = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes any key length");
-    m.update(format!("{guild}:{ip}").as_bytes());
+    // The address keeps its old input, so a check right after an update still finds the day's rows.
+    match signal {
+        Signal::Net => m.update(format!("{guild}:{value}").as_bytes()),
+        Signal::Browser => m.update(format!("{guild}:browser:{value}").as_bytes()),
+    }
     m.finalize().into_bytes().to_vec()
 }
 
-/// Other members who verified from the same IP in the last 24 hours; records this visit.
-async fn same_ip(st: &AppState, guild: i64, user: i64, ip: &str) -> Result<Vec<String>, ApiError> {
-    let hash = ip_hash(guild, ip);
-    sqlx::query("delete from verify_ips where at < now() - interval '1 day'")
-        .execute(&st.db)
-        .await?;
+/// Other members of this server who verified with the same signal (and banned members, for the ban
+/// evasion mark); records this visit. A row stays while its member is in the server or banned from
+/// it (`verify::on_leave` in the bot).
+async fn matches(
+    st: &AppState,
+    guild: i64,
+    user: i64,
+    signal: Signal,
+    value: &str,
+) -> Result<Vec<String>, ApiError> {
+    let hash = signal_hash(guild, signal, value);
     let others: Vec<i64> = sqlx::query_scalar(
-        "select user_id from verify_ips where guild_id = $1 and ip_hash = $2 and user_id <> $3 and at > now() - interval '1 day'",
+        "select user_id from verify_ips v where guild_id = $1 and ip_hash = $2 and kind = $3
+           and user_id <> $4 and (left_at is null or banned)
+           and not exists (select 1 from alt_allowed a where a.guild_id = $1
+                           and a.user_id = least(v.user_id, $4) and a.other_id = greatest(v.user_id, $4))",
+    )
+    .bind(guild)
+    .bind(&hash)
+    .bind(signal.kind())
+    .bind(user)
+    .fetch_all(&st.db)
+    .await?;
+    sqlx::query(
+        "insert into verify_ips (guild_id, ip_hash, user_id, kind) values ($1, $2, $3, $4)
+         on conflict (guild_id, ip_hash, user_id) do update set at = now(), left_at = null",
     )
     .bind(guild)
     .bind(&hash)
     .bind(user)
-    .fetch_all(&st.db)
+    .bind(signal.kind())
+    .execute(&st.db)
     .await?;
-    sqlx::query("insert into verify_ips (guild_id, ip_hash, user_id) values ($1, $2, $3) on conflict (guild_id, ip_hash, user_id) do update set at = now()")
-        .bind(guild)
-        .bind(&hash)
-        .bind(user)
-        .execute(&st.db)
-        .await?;
     Ok(others.iter().map(i64::to_string).collect())
 }
 
@@ -356,9 +476,108 @@ mod tests {
     }
 
     #[test]
-    fn ip_hash_is_per_server() {
-        assert_eq!(ip_hash(1, "1.2.3.4"), ip_hash(1, "1.2.3.4"));
-        assert_ne!(ip_hash(1, "1.2.3.4"), ip_hash(2, "1.2.3.4"));
-        assert_ne!(ip_hash(1, "1.2.3.4"), ip_hash(1, "1.2.3.5"));
+    fn signal_hash_is_per_server_and_kind() {
+        let h = |g, s, v| signal_hash(g, s, v);
+        assert_eq!(h(1, Signal::Net, "1.2.3.4"), h(1, Signal::Net, "1.2.3.4"));
+        assert_ne!(h(1, Signal::Net, "1.2.3.4"), h(2, Signal::Net, "1.2.3.4"));
+        assert_ne!(h(1, Signal::Net, "1.2.3.4"), h(1, Signal::Net, "1.2.3.5"));
+        assert_ne!(h(1, Signal::Net, "x"), h(1, Signal::Browser, "x"));
+    }
+
+    /// A match needs the same server, the same kind of signal and a row inside the window; this
+    /// visit is kept until its window ends.
+    /// A match is the same signal in the same server only, with no time limit while both are members.
+    #[tokio::test]
+    async fn matches_stay_in_one_server_and_signal() {
+        let Some((st, _, g)) = crate::api::g3_handler_tests::setup(9_731_000_000).await else {
+            return;
+        };
+        let (a, b) = (g * 10 + 1, g * 10 + 2);
+        let net = |u| matches(&st, g, u, Signal::Net, "203.0.113.7");
+        assert!(net(a).await.unwrap().is_empty());
+        // Weeks later: still a match.
+        sqlx::query("update verify_ips set at = now() - interval '60 days' where guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        assert_eq!(net(b).await.unwrap(), [a.to_string()]);
+        assert!(
+            matches(&st, g, b, Signal::Browser, "203.0.113.7")
+                .await
+                .unwrap()
+                .is_empty(),
+            "a browser id never matches a network"
+        );
+        assert!(
+            matches(&st, g + 1, b, Signal::Net, "203.0.113.7")
+                .await
+                .unwrap()
+                .is_empty(),
+            "another server never matches"
+        );
+        // Marked "Not an alt": the pair never matches again, either way round.
+        sqlx::query("insert into alt_allowed (guild_id, user_id, other_id, added_by) values ($1, $2, $3, 1)")
+            .bind(g)
+            .bind(a)
+            .bind(b)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        assert!(
+            net(b).await.unwrap().is_empty(),
+            "a marked pair does not match"
+        );
+        let c = g * 10 + 3;
+        assert_eq!(
+            net(c).await.unwrap().len(),
+            2,
+            "a third member still matches both"
+        );
+        for t in ["verify_ips", "alt_allowed"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "delete from {t} where guild_id in ($1, $2)"
+            )))
+            .bind(g)
+            .bind(g + 1)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn the_browser_cookie_is_only_for_the_verify_pages() {
+        let c = browser_cookie("ab".repeat(32), true);
+        assert_eq!(c.path(), Some("/verify"));
+        assert_eq!(c.http_only(), Some(true));
+        assert_eq!(c.secure(), Some(true));
+        assert_eq!(c.max_age().map(|d| d.whole_days()), Some(400));
+    }
+
+    #[test]
+    fn an_ipv6_address_counts_by_its_first_half() {
+        assert_eq!(
+            network("2001:db8:1:2:aaaa::1"),
+            network("2001:db8:1:2:bbbb::9")
+        );
+        assert_ne!(network("2001:db8:1:2::1"), network("2001:db8:1:3::1"));
+        assert_eq!(network(" 203.0.113.7 "), "203.0.113.7");
+        assert_eq!(network("::ffff:203.0.113.7"), "203.0.113.7");
+    }
+
+    #[test]
+    fn the_finder_is_off_by_default() {
+        let f = Finder::of(&json!({"verification": {"mode": "Web"}}));
+        assert!(!f.on && !f.browser);
+        let f = Finder::of(&json!({"verification": {"alt_browser": true}}));
+        assert!(!f.browser, "the browser signal needs the finder on");
+        let f = Finder::of(&json!({"verification": {"alt_finder": true}}));
+        assert!(
+            f.on && !f.browser && !f.acts,
+            "a match only logs by default"
+        );
+        let f = Finder::of(&json!({"verification": {"alt_finder": true, "alt_action": "Kick"}}));
+        assert!(f.acts);
     }
 }

@@ -143,6 +143,7 @@ const FIXED: [(&str, &str, (i64, i64)); 52] = [
     ("misc", "default_timeout_secs", (0, TIMEOUT_MAX_MS / 1_000)),
     ("misc", "delete_replies_secs", (1, 86_400)),
     ("verification", "regen_ms", (5_000, 3_600_000)),
+    // The alt account finder's window: hashes are kept this many days.
     // The captcha drawing's own limits (`captcha::new_captcha`).
     ("verification", "captcha.width", (150, 300)),
     ("verification", "captcha.height", (60, 200)),

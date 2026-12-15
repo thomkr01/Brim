@@ -1,6 +1,6 @@
 //! D3: the automod, Discord AutoMod rule, Join Gate and verification logs read exactly as the code
 //! builds them until a server edits the entry, and an edit keeps their facts.
-use brim_automod::join::Action;
+use brim_automod::join::{Action, AltAction};
 use brim_core::sections::FilterAction;
 use brim_logging::{botmsg, embed::Log};
 use serde_json::json;
@@ -101,7 +101,16 @@ fn every_d3_log_default_reads_as_the_code_builds_it() {
         ),
         false,
     );
-    check("verification", verify::alt_log(6, "<@8>, <@9>"), true);
+    check(
+        "verification",
+        verify::alt_log(5, 6, "Same network", false, AltAction::Log),
+        true,
+    );
+    check(
+        "verification",
+        verify::alt_log(5, 6, "Same browser", true, AltAction::Ban),
+        true,
+    );
     let u = user(6, "alex");
     check("verification", verify::passed_log(&u), true);
     check(
