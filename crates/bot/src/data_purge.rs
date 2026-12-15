@@ -156,11 +156,11 @@ pub(crate) async fn prune_rows(pool: &sqlx::PgPool) -> Vec<&'static str> {
         // A member who left (and was not banned) an hour ago: the hour lets a ban that follows the
         // leave arrive first (`verify::on_leave`, `on_ban`).
         "DELETE FROM verify_ips WHERE left_at < now() - interval '1 hour' AND NOT banned",
-        // A server that turned the alt account finder off keeps none of its hashes. Unset is on,
+        // A server that turned the alt account finder off keeps none of its hashes. Unset is off,
         // the default of `VerifyCfg::alt_finder` (test `the_prune_reads_the_finder_default`).
         "DELETE FROM verify_ips v WHERE NOT EXISTS (SELECT 1 FROM guild_config c
            WHERE c.guild_id = v.guild_id
-             AND (c.config -> 'verification' ->> 'alt_finder') IS DISTINCT FROM 'false'
+             AND c.config -> 'verification' ->> 'alt_finder' = 'true'
              AND c.version = (SELECT max(version) FROM guild_config m WHERE m.guild_id = v.guild_id))",
         // Also pruned on the next write for the same server, which a quiet server never makes.
         "DELETE FROM verify_timeouts WHERE at < now() - interval '1 day'",
@@ -269,10 +269,10 @@ pub(crate) async fn clear_left(app: &App, g: i64, joined_at: Option<i64>) -> Res
 
 #[cfg(test)]
 mod tests {
-    /// The prune's SQL reads an unset switch as on: that must stay the bot's default.
+    /// The prune's SQL reads an unset switch as off: that must stay the bot's default.
     #[test]
     fn the_prune_reads_the_finder_default() {
-        assert!(brim_automod::join::VerifyCfg::default().alt_finder);
+        assert!(!brim_automod::join::VerifyCfg::default().alt_finder);
     }
 
     /// The bot logs in as `brim_bot`, which has fewer rights than the owner the other DB tests use.
@@ -308,11 +308,10 @@ mod tests {
         ))
         .await
         .unwrap();
-        // Server 1 never set the alt account finder (on by default), server 2 turned it off: only
-        // 1 keeps its hashes.
+        // Server 1 has the alt account finder on, server 2 turned it off: only 1 keeps its hashes.
         sqlx::raw_sql(
             "INSERT INTO guild_config (guild_id, version, config) VALUES
-               (1, 1, '{\"verification\": {}}'), (2, 1, '{\"verification\": {\"alt_finder\": true}}'),
+               (1, 1, '{\"verification\": {\"alt_finder\": true}}'), (2, 1, '{\"verification\": {\"alt_finder\": true}}'),
                (2, 2, '{\"verification\": {\"alt_finder\": false}}');
              INSERT INTO verify_ips (guild_id, ip_hash, user_id, left_at, banned) VALUES
                (1, '\\x01', 5, NULL, false), (2, '\\x01', 5, NULL, false),

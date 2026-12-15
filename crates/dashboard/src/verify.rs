@@ -247,7 +247,7 @@ fn browser_cookie(id: String, secure: bool) -> Cookie<'static> {
 }
 
 /// The server's alt account finder settings (`verification.alt_finder`, `alt_browser`). The finder
-/// is on by default (`VerifyCfg::alt_finder`); turned off, nothing is stored and nothing is compared.
+/// is off by default (`VerifyCfg::alt_finder`); turned off, nothing is stored and nothing is compared.
 struct Finder {
     on: bool,
     browser: bool,
@@ -576,14 +576,14 @@ mod tests {
     }
 
     #[test]
-    fn the_finder_is_on_by_default() {
+    fn the_finder_is_off_by_default() {
         let f = Finder::of(&json!({"verification": {"mode": "Web"}}));
+        assert!(!f.on && !f.browser, "off, so no browser id either");
+        let f = Finder::of(&json!({"verification": {"alt_finder": true}}));
         assert!(
             f.on && f.browser && !f.acts,
-            "on, browsers on, a match only logs"
+            "turned on: browsers on, a match only logs"
         );
-        let f = Finder::of(&json!({"verification": {"alt_finder": false}}));
-        assert!(!f.on);
         let f = Finder::of(&json!({"verification": {"alt_finder": false, "alt_browser": true}}));
         assert!(!f.browser, "the browser signal needs the finder on");
         let f = Finder::of(&json!({"verification": {"alt_finder": true, "alt_browser": false}}));

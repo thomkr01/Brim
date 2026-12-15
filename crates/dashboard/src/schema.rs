@@ -1813,7 +1813,7 @@ fn build() -> Vec<Value> {
                     ),
                     "Find possible alt accounts",
                 ),
-                "On by default. When a member verifies on the web page, Brim compares their network with the members of this server and logs a match in the Verification log. It stores only a keyed hash, never the address, while the member is in the server, and never compares with other servers.",
+                "When a member verifies on the web page, Brim compares their network with the members of this server and logs a match in the Verification log. It stores only a keyed hash, never the address, while the member is in the server, and never compares with other servers.",
             ),
             "only",
             "verification.mode",
