@@ -209,10 +209,13 @@ pub fn LayoutCard(guild: String) -> impl IntoView {
     };
     view! {
         <div class="card">
-            <div class="row"><h2>"Server layout"</h2><span class="sp"></span>
+            <div class="row"><h2>"Server layout"</h2><span class="sp"></span><span class="acts">
+                <button class="ghost" disabled=move || locked() || busy.get() title=move || locked().then_some("Needs the owner or an Extra Owner") on:click=move |_| { if let Some(i) = picker.get() { i.click() } }>"Load layout file"</button>
+                <input type="file" accept=".json,application/json" hidden=true node_ref=picker on:change=read />
                 <button class="ghost" disabled=move || locked() || busy.get() title=move || locked().then_some("Needs the owner or an Extra Owner") on:click=export>{busy_label(move || busy.get(), "Export layout")}</button>
-            </div>
+            </span></div>
             <p class="muted">"A layout file holds every role, channel and category of this server with all their settings and permissions, the server settings and the pictures. Use it to make another server the same."</p>
+            <p class="muted">"A load makes this server like the file. Brim shows every change first and makes a backup before it starts, so you can load that backup to undo it."</p>
             <div class="row tog"><label>"Brim settings and messages too"</label>
                 <input type="checkbox" class="sw" aria-label="Brim settings and messages too" prop:checked=move || with_settings.get() on:change=move |e| with_settings.set(event_target_checked(&e)) /></div>
             {extras.into_iter().map(|(_, label, on)| view! {
@@ -222,11 +225,6 @@ pub fn LayoutCard(guild: String) -> impl IntoView {
             <Show when=move || !skipped.with(Vec::is_empty)>
                 <p class="info" role="note">{move || format!("Not in the file: {}.", skipped.get().join(", "))}</p>
             </Show>
-            <div class="row">
-                <button class="ghost" disabled=move || locked() || busy.get() title=move || locked().then_some("Needs the owner or an Extra Owner") on:click=move |_| { if let Some(i) = picker.get() { i.click() } }>"Load layout file"</button>
-                <input type="file" accept=".json,application/json" hidden=true node_ref=picker on:change=read />
-            </div>
-            <p class="muted">"A load makes this server like the file. Brim shows every change first and makes a backup before it starts, so you can load that backup to undo it."</p>
             {move || report(&last.get())}
         </div>
         {move || preview.get().map(|p| {
