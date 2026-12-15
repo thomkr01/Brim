@@ -76,6 +76,11 @@ pub async fn run(app: &App, gid: Id<GuildMarker>, by: u64) -> Result<String> {
             }
         },
     };
+    // The Backups list names a backup by its code, so the undo does too.
+    let code: Option<String> = sqlx::query_scalar("SELECT code FROM backups WHERE id = $1")
+        .bind(backup)
+        .fetch_optional(&app.pool)
+        .await?;
     let add_only = mode != "match";
     let image = &file.image;
     let keep = backup::keep_set(app, gid).await?;
@@ -101,7 +106,7 @@ pub async fn run(app: &App, gid: Id<GuildMarker>, by: u64) -> Result<String> {
     }
     let left = check(app, gid, &want, &keep, add_only).await?;
     let report = json!({
-        "backup": backup,
+        "backup": code,
         "changes": sum.total(),
         "failed": sum.failed,
         "first_error": sum.first_error,
@@ -465,8 +470,18 @@ mod tests {
             pos("Helper") > pos("Mod"),
             "the file's role order: {order:?}"
         );
-        let backup: i64 = r["backup"].as_i64().unwrap();
-        assert!(backup > 0, "a backup is made first, as the undo");
+        let code = r["backup"].as_str().unwrap();
+        let listed: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM backups WHERE guild_id = $1 AND code = $2")
+                .bind(to.get() as i64)
+                .bind(code)
+                .fetch_one(&t.app.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            listed, 1,
+            "the undo names a backup by its code, as the Backups list does"
+        );
 
         // Match: what the file does not have goes.
         load("match").await;

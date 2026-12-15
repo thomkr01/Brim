@@ -59,7 +59,7 @@ fn report(v: &Value) -> Option<AnyView> {
                 "The last load made {} changes{}. Undo: load backup #{} above.",
                 r["changes"].as_u64().unwrap_or(0),
                 if failed > 0 { format!(", {failed} steps failed ({})", r["first_error"].as_str().unwrap_or("")) } else { String::new() },
-                r["backup"]
+                r["backup"].as_str().unwrap_or("")
             );
             view! {
                 <p class="muted">{head}</p>

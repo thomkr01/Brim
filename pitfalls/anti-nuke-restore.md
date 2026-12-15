@@ -152,3 +152,6 @@ A bitrate above the boost level made the channel step fail after the channel was
 
 **A layout file load said a channel still differed when its topic named a channel or role.**
 The check after the load compared the file's topic, with the file's ids, to the topic on the server, with the new ids. *Avoid:* the check compares against the file with its topics moved to the new ids (`layout_file::topic_mapped`). The test `a_file_from_one_server_loads_whole_onto_another` runs a whole load, Add and then Match, against a mock server that makes, changes and deletes roles and channels as Discord does (`test_support::Live`), and reads the check.
+
+**The layout load named its undo backup by a number the Backups list does not show.**
+The report kept the row id of the backup, and the Backups list shows each backup by its code. *Avoid:* a text that points to a backup uses its code. The full load test checks that the report's backup code is in the list.
