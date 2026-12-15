@@ -31,6 +31,7 @@ jobs:
     permissions:
       contents: read
       actions: write
+      checks: read
     steps:
       - name: A release on main
         env: &release_env
@@ -58,10 +59,17 @@ jobs:
           # Only the owner makes releases: write access alone could tag an old commit as the highest.
           [ "$ACTOR" = "$OWNER" ] || stop "The tag was pushed by $ACTOR, not by $OWNER."
           printf '%s\n' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+' || stop "$TAG is not a release tag (v1.2.3)."
-          # e2e and e2e-updater always run for a tag (elsewhere only when the dashboard changed), and a skipped job counts as passed: so ask.
+          # A skipped job counts as passed, so ask. e2e and e2e-updater passed in the tag's CI run, or the
+          # tag's run skipped them because they already passed on this same commit in an earlier push run
+          # of this repository (job proved in ci.yml): then that earlier result is the proof.
           for job in e2e e2e-updater; do
             e2e=$(gh api "repos/$GH_REPO/actions/runs/$CI_RUN/jobs?per_page=100" --jq "[.jobs[] | select(.name == \"$job\")][0].conclusion") \
               || { echo "Could not read the jobs of CI run $CI_RUN."; exit 1; }
+            if [ "$e2e" = skipped ]; then
+              before=$(gh api "repos/$GH_REPO/commits/$SHA/check-runs?check_name=$job&per_page=100" --jq '[.check_runs[] | select(.app.slug == "github-actions") | .conclusion] | if index("success") then "success" else "missing" end') \
+                || { echo "Could not read the checks of $SHA."; exit 1; }
+              [ "$before" = success ] && { echo "$job passed on $SHA before the tag."; continue; }
+            fi
             [ "$e2e" = success ] || stop "The $job job of CI run $CI_RUN is ${e2e:-missing}, not passed."
           done
           tags=$(git ls-remote --tags "https://github.com/$GH_REPO") || { echo "Could not read the tags."; exit 1; }
@@ -174,6 +182,7 @@ jobs:
       contents: read
       packages: write
       actions: write
+      checks: read
     concurrency:
       group: images-latest
       cancel-in-progress: false

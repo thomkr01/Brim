@@ -23,17 +23,18 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  # A push to main moves main to a commit that a join push already tested. When check, clippy,
-  # supply-chain and dashboard-ui already passed on this commit, they do not run again: main keeps only
-  # the jobs that write its caches (image-build, e2e-cache). Any other push, or a commit with no such
-  # green runs, runs them all.
+  # A push to main or a release tag names a commit that a join push already tested. A job that already
+  # passed on this same commit does not run again (main keeps image-build and e2e-cache, which write
+  # its caches). Only a job with no green run on the commit runs, so a release is never held back by a
+  # repeat of a test that passed. images.yml takes e2e and e2e-updater from that earlier run. Any other
+  # push runs every job.
   proved:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
     runs-on: ubuntu-latest
     permissions:
       checks: read
     outputs:
-      done: ${{ steps.find.outputs.done }}
+      green: ${{ steps.find.outputs.green }}
     steps:
       - id: find
         env:
@@ -41,16 +42,17 @@ jobs:
           GH_REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
-          ok=$(gh api "repos/$GH_REPO/commits/$SHA/check-runs?per_page=100" --jq '[.check_runs[] | select(.conclusion == "success") | .name] | unique | join(" ")')
-          for job in check clippy supply-chain dashboard-ui; do
-            case " $ok " in *" $job "*) ;; *) echo "$job has no green run on $SHA: every job runs."; exit 0 ;; esac
+          ok=$(gh api "repos/$GH_REPO/commits/$SHA/check-runs?per_page=100" --jq '[.check_runs[] | select(.conclusion == "success" and .app.slug == "github-actions") | .name] | unique | join(" ")') \
+            || { echo "Could not read the checks of $SHA: every job runs."; ok=""; }
+          green=" "
+          for job in check clippy supply-chain dashboard-ui e2e e2e-updater image-build; do
+            case " $ok " in *" $job "*) green="$green$job " ; echo "$job: passed on $SHA in an earlier run, not run again." ;; *) echo "$job: no green run on $SHA, it runs." ;; esac
           done
-          echo "check, clippy, supply-chain and dashboard-ui passed on $SHA in an earlier run."
-          echo done=true >> "$GITHUB_OUTPUT"
+          echo "green=$green" >> "$GITHUB_OUTPUT"
 
   check:
     needs: proved
-    if: ${{ !cancelled() && needs.proved.outputs.done != 'true' }}
+    if: ${{ !cancelled() && !contains(needs.proved.outputs.green, ' check ') }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -78,7 +80,7 @@ jobs:
   # minutes, and the tests do not wait for clippy.
   clippy:
     needs: proved
-    if: ${{ !cancelled() && needs.proved.outputs.done != 'true' }}
+    if: ${{ !cancelled() && !contains(needs.proved.outputs.green, ' clippy ') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -97,7 +99,7 @@ jobs:
   # vendored crate that is not its upstream release plus the recorded patch, out of the images.
   supply-chain:
     needs: proved
-    if: ${{ !cancelled() && needs.proved.outputs.done != 'true' }}
+    if: ${{ !cancelled() && !contains(needs.proved.outputs.green, ' supply-chain ') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -118,7 +120,7 @@ jobs:
 
   dashboard-ui:
     needs: proved
-    if: ${{ !cancelled() && needs.proved.outputs.done != 'true' }}
+    if: ${{ !cancelled() && !contains(needs.proved.outputs.green, ' dashboard-ui ') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -184,7 +186,8 @@ jobs:
   # Rust images, and the dashboard image builds the web app stage. A push to main writes the build cache
   # the releases and the next joins read (main's scope; branches and pull requests only read it).
   image-build:
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/join/') || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    needs: proved
+    if: ${{ !cancelled() && (((github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/join/')) && !contains(needs.proved.outputs.green, ' image-build ')) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-24.04-arm
     env:
       WRITE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -235,8 +238,8 @@ jobs:
   # each such commit has a green sweep. The Images workflow builds a release only when this job passed
   # on its tag.
   e2e:
-    needs: changes
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref != 'refs/heads/main' && needs.changes.outputs.dashboard == 'true')
+    needs: [changes, proved]
+    if: ${{ !cancelled() && !contains(needs.proved.outputs.green, ' e2e ') && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref != 'refs/heads/main' && needs.changes.outputs.dashboard == 'true')) }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -261,9 +264,10 @@ jobs:
           toolchain: stable
           targets: wasm32-unknown-unknown
       # A branch or main run builds the dashboard server and the web app light: a low optimisation
-      # level, no fat LTO. A release tag run keeps the profile that ships, so the run that decides if a
-      # release gets images tests the shipping build. This step comes before the cache step: the cache
-      # key follows these variables.
+      # level, no fat LTO. A release tag whose commit has no green e2e yet keeps the profile that ships.
+      # A tag on a commit that passed on its join takes that result (job proved): the images build the
+      # shipping profile again in images.yml. This step comes before the cache step: the cache key
+      # follows these variables.
       - name: Light build profile (not for a tag)
         if: github.ref_type != 'tag'
         run: |
@@ -309,10 +313,11 @@ jobs:
           path: e2e-out
 
   # The updater against Docker, where e2e runs, as its own job: it needs only Docker, so it runs at the
-  # same time as the browser sweep. The Images workflow builds a release only when it passed on its tag.
+  # same time as the browser sweep. The Images workflow builds a release only when it passed on its tag
+  # or, before that, on the same commit.
   e2e-updater:
-    needs: changes
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || (startsWith(github.ref, 'refs/heads/join/') && needs.changes.outputs.dashboard == 'true')
+    needs: [changes, proved]
+    if: ${{ !cancelled() && !contains(needs.proved.outputs.green, ' e2e-updater ') && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || (startsWith(github.ref, 'refs/heads/join/') && needs.changes.outputs.dashboard == 'true')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
