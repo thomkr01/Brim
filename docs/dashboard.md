@@ -31,6 +31,7 @@ You log in to the dashboard with Discord. Two-factor login protects the settings
 - **Bot settings.** The command prefix, slash commands, Brim's replies, message buttons and how long Brim keeps data.
 - **Bot Profile.** The server owner and the Extra Owners give Brim its own nickname, bio, avatar and banner in that server. The bot owner sets the global status and activity.
 - **Commands.** See [Commands](commands.md).
+- **Motion.** In the account menu, each person sets the motion of the dashboard to On, Off or Follow system. Follow system is the start value: the dashboard moves less when the device asks for less motion. The choice is kept in the browser.
 - **Update.** The bot owner installs a new release here. The steps for the server are in [DEPLOY.md](../DEPLOY.md).
 - **Servers badge.** `https://<your dashboard>/api/badge/servers` gives the number of servers your Brim is in, for a [shields.io](https://shields.io/badges/endpoint-badge) badge: `https://img.shields.io/endpoint?url=https://<your dashboard>/api/badge/servers`. It needs no login and holds only the number. The number changes once an hour.
 

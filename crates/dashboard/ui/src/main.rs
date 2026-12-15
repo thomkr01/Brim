@@ -2,6 +2,7 @@ use leptos::{prelude::*, task::spawn_local};
 use serde_json::Value;
 
 mod discord_edit;
+mod motion;
 #[path = "../../../core/src/push/merge.rs"]
 mod draft_merge;
 mod appeals;
@@ -797,6 +798,33 @@ fn App() -> impl IntoView {
     // server's answer must not show while this one's is still on its way.
     // What the router builds, from the address: a tab click changes only the parts it must (see the page arm below).
     let frame_key = Memo::new(move |_| route.with(|r| frame_of(r)));
+    // A page opened from the side menu comes in from the side of its menu item: from below for an
+    // item below the one open before, from above for one above (`motion::enter`). A first page, a
+    // page of another server and a tab change do not move.
+    let main_ref = NodeRef::<leptos::html::Main>::new();
+    let last_item = StoredValue::new(None::<(String, usize)>);
+    Effect::new(move |_| {
+        frame_key.track();
+        let g = guild.get_untracked();
+        request_animation_frame(move || {
+            let now = g.zip(motion::open_item());
+            let Some(before) = last_item.try_update_value(|l| std::mem::replace(l, now.clone())) else {
+                return;
+            };
+            let side = motion::menu_side(
+                before.as_ref().map(|(g, i)| (g.as_str(), *i)),
+                now.as_ref().map(|(g, i)| (g.as_str(), *i)),
+            );
+            if let (Some(side), Some(Some(m))) = (side, main_ref.try_get_untracked()) {
+                let kids = m.children();
+                for i in 0..kids.length() {
+                    if let Some(el) = kids.item(i) {
+                        motion::enter(&el, side);
+                    }
+                }
+            }
+        });
+    });
     let body_key = Memo::new(move |_| route.with(|r| body_of(r)));
     let top_key = Memo::new(move |_| {
         route.with(|r| {
@@ -997,7 +1025,7 @@ fn App() -> impl IntoView {
                 <Bell route />
                 <details>
                     <summary aria-label="account menu">{move || me.get().and_then(|m| m["username"].as_str().and_then(|u| u.chars().next()).map(|c| c.to_uppercase().to_string())).unwrap_or_default()}</summary>
-                    <div><a href="#/">"Servers"</a><a class="m-only" href="#/commands">"Commands"</a><Show when=move || me.get().is_some_and(|m| m["bot_owner"] == true)><a class="m-only" href="#/update">"Update"</a><a href="#/mcp-tokens">"MCP tokens"</a><a href="#/bot-stats">"Bot statistics"</a><a href="#/raiders">"Raider List review"</a><a href="#/data-requests">"Data requests"</a><a href="#/secure-account">"Secure my account"</a></Show><a href="#/raider-appeal">"Raider List status"</a><a href="#/my-forms">"Forms while banned"</a><button title="Lets you make protected changes in Discord for 10 minutes" on:click=move |_| two_fa.set(true)>"Confirm 2FA"</button><button on:click=move |_| spawn_local(async { let _ = api("POST", "/auth/logout", None).await; signed_out(); web_sys::window().unwrap().location().reload().ok(); })>"Logout"</button><button on:click=move |_| ask(Ask::new("Log out everywhere?").text("This ends your Brim logins on every device, this one too.").yes("Log out everywhere"), |_| spawn_local(async { let _ = api("POST", "/auth/logout-all", None).await; signed_out(); web_sys::window().unwrap().location().reload().ok(); }))>"Log out everywhere"</button></div>
+                    <div><a href="#/">"Servers"</a><a class="m-only" href="#/commands">"Commands"</a><Show when=move || me.get().is_some_and(|m| m["bot_owner"] == true)><a class="m-only" href="#/update">"Update"</a><a href="#/mcp-tokens">"MCP tokens"</a><a href="#/bot-stats">"Bot statistics"</a><a href="#/raiders">"Raider List review"</a><a href="#/data-requests">"Data requests"</a><a href="#/secure-account">"Secure my account"</a></Show><a href="#/raider-appeal">"Raider List status"</a><a href="#/my-forms">"Forms while banned"</a><button title="Lets you make protected changes in Discord for 10 minutes" on:click=move |_| two_fa.set(true)>"Confirm 2FA"</button><motion::MotionPick /><button on:click=move |_| spawn_local(async { let _ = api("POST", "/auth/logout", None).await; signed_out(); web_sys::window().unwrap().location().reload().ok(); })>"Logout"</button><button on:click=move |_| ask(Ask::new("Log out everywhere?").text("This ends your Brim logins on every device, this one too.").yes("Log out everywhere"), |_| spawn_local(async { let _ = api("POST", "/auth/logout-all", None).await; signed_out(); web_sys::window().unwrap().location().reload().ok(); }))>"Log out everywhere"</button></div>
                 </details>
             </header>
             <Toast msg=switch_msg /><StepUp enrolled /><Dialog /><RescuePrompt guild page=Signal::derive(move || route.get().get(1).cloned()) />
@@ -1041,7 +1069,7 @@ fn App() -> impl IntoView {
                     }}
                     <Show when=move || !route.get().is_empty()><Pose pose=Brim::Peeking class="peek" /></Show>
                 </nav>
-                <main>
+                <main node_ref=main_ref>
                     {move || { page_tick.track(); match frame_key.get().as_slice() {
                         [] => view! {
                             <Head guild=String::new() page="Brim".into() big="Servers".into() />
@@ -1368,6 +1396,8 @@ fn main() {
     }));
     // The app gets its own box: the screen scale (`zoom`) sits there, not on the page root, so a
     // password manager's button added to the page is not scaled twice (style.css, --z).
+    // The Motion setting is on the page before the first frame.
+    motion::apply();
     let app = web_sys::window()
         .and_then(|w| w.document())
         .and_then(|d| d.get_element_by_id("app"))

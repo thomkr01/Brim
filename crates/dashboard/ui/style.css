@@ -842,7 +842,18 @@ nav a:active, .tabs a:active, a.btn:active, a.ghost:active, label.ghost:active {
 .card.link:active, .gcard:active { transform:scale(.98); }
 @media (hover:hover) { .card.link:hover, .gcard:hover, label.ghost:hover { box-shadow:var(--ol-hover); } }
 
-@media (prefers-reduced-motion:reduce) { :is(button, nav a, .tabs a, a.btn, a.ghost, label.ghost, .card.link, .gcard):is(:hover, :active) { transform:none; } }
+/* Motion (the person's Motion setting in the account menu, `motion.rs`): the one switch for all motion.
+   Off, or Follow system on a device that asks for less motion, ends every animation and transition at once
+   and stops the hover and press lift; On always moves. No other rule decides on motion (UI test
+   `all_motion_goes_through_the_one_switch`). `.mv-a`/`.mv-b` is the one way a part moves in (`motion::enter`):
+   a fade, from --mv-y (24 px below or above for a side menu page, 0 for a tab's content). */
+header details .seg.motion { display:flex; margin:0 var(--space-12) var(--space-8); } header details .seg.motion button { width:auto; flex:1 0 auto; text-align:center; white-space:nowrap; }
+.mv-a { animation:mv-a var(--dur) var(--ease) backwards; } .mv-b { animation:mv-b var(--dur) var(--ease) backwards; }
+@keyframes mv-a { from { opacity:0; transform:translateY(var(--mv-y, 0px)); } } @keyframes mv-b { from { opacity:0; transform:translateY(var(--mv-y, 0px)); } }
+:root[data-motion=off] *, :root[data-motion=off] *::before, :root[data-motion=off] *::after { animation-duration:1ms !important; animation-delay:0s !important; animation-iteration-count:1 !important; transition-duration:1ms !important; transition-delay:0s !important; scroll-behavior:auto !important; }
+:root[data-motion=off] :is(button, nav a, .tabs a, a.btn, a.ghost, label.ghost, .card.link, .gcard, .tb-btn, .tb-pebble, .tb-link, .tb-act, .tb-tab, .tb-chip-btn, .tb-nav-link, .tb-seg button):is(:hover, :active) { transform:none; }
+@media (prefers-reduced-motion:reduce) { :root[data-motion=system] *, :root[data-motion=system] *::before, :root[data-motion=system] *::after { animation-duration:1ms !important; animation-delay:0s !important; animation-iteration-count:1 !important; transition-duration:1ms !important; transition-delay:0s !important; scroll-behavior:auto !important; } :root[data-motion=system] :is(button, nav a, .tabs a, a.btn, a.ghost, label.ghost, .card.link, .gcard, .tb-btn, .tb-pebble, .tb-link, .tb-act, .tb-tab, .tb-chip-btn, .tb-nav-link, .tb-seg button):is(:hover, :active) { transform:none; } }
+
 /* Style page (#/ui): one line per text size token. */
 .sg-size { display:flex; align-items:baseline; gap:var(--space-16); padding:var(--space-4) 0; border-top:1px solid var(--line); } .sg-size code { flex:0 0 190px; color:var(--muted); font-size:var(--fs-caption); }
 .sg-fs-page-title { font-size:var(--fs-page-title); font-weight:700; line-height:1.2; } .sg-fs-figure { font-size:var(--fs-figure); font-weight:700; }
@@ -1015,12 +1026,10 @@ button.card.hub.sub:not(.ib) { padding:var(--space-12) var(--space-16); margin:0
 .pvboth { display:flex; gap:var(--space-16); align-items:flex-start; } .pvboth > .pvwrap { flex:1 1 0; min-width:0; } .pvboth > .pvside { flex:none; width:380px; }
 .pics { display:grid; grid-template-columns:repeat(auto-fit,minmax(96px,1fr)); gap:var(--space-8); } .pics .pic { padding:var(--space-4); min-width:0; color:var(--fg); background:var(--b2); border:2px solid var(--line); border-radius:var(--radius-row); text-transform:none; font-weight:400; } .pics .pic img { display:block; width:100%; height:auto; border-radius:var(--radius-field); } .pics .pic.on { border-color:var(--primary); } .pics .pic span { display:flex; align-items:center; justify-content:center; aspect-ratio:16/9; }
 
-/* Tab row: the orange underline is one bar that slides (its left and width, no stretched box: a 1 px box scaled up is pixel-snapped first and comes out wrong on some screens); the content below fades in (opacity only). Without the script the open tab keeps its own border. */
+/* Tab row: the orange underline is one bar that slides (its left and width, no stretched box: a 1 px box scaled up is pixel-snapped first and comes out wrong on some screens); the content below fades in (`motion::enter`, opacity only). Without the script the open tab keeps its own border. */
 .tabs { position:relative; }
 .tabs::after { content:""; position:absolute; bottom:0; left:var(--tx, 0px); width:calc(var(--tw, 0) * 1px); height:0; border-top:2px solid var(--primary); transition:left .25s ease-out, width .25s ease-out; pointer-events:none; }
 .tabs[data-slide] :is(a, button).on { border-bottom-color:transparent; } .tabs[data-still]::after { transition:none; }
-.tf-a { animation:tab-fade-a .22s ease-out; } .tf-b { animation:tab-fade-b .22s ease-out; }
-@keyframes tab-fade-a { from { opacity:0; } } @keyframes tab-fade-b { from { opacity:0; } }
 
 /* Front page: the big buttons do not lift and show no line, colour or highlight on hover or when pressed (owner decision). Footer links only change colour. Keyboard focus keeps its own ring (bundle.css). */
 .land .tb-btn:hover, .land .tb-link:hover { transform:none; }

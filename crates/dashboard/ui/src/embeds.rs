@@ -945,7 +945,7 @@ fn preview_edit(e: &ev::MouseEvent, ed: Editor) -> bool {
             return;
         };
         let o = web_sys::ScrollIntoViewOptions::new();
-        o.set_behavior(web_sys::ScrollBehavior::Smooth);
+        o.set_behavior(crate::motion::scroll_behavior());
         o.set_block(web_sys::ScrollLogicalPosition::Center);
         el.scroll_into_view_with_scroll_into_view_options(&o);
         match el.dyn_into::<web_sys::HtmlElement>() {

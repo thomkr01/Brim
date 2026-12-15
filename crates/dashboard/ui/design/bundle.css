@@ -238,10 +238,7 @@
   .tb-mascot { display: none; }
 }
 
-/* No lift on hover or tap when the system asks for less motion. Animations always play (owner decision). */
-@media (prefers-reduced-motion: reduce) {
-  .tb-btn:hover, .tb-pebble:hover, .tb-link:hover, .tb-btn:active, .tb-pebble:active, .tb-link:active { transform: none; }
-}
+/* Motion: the person's Motion setting rules all motion here too, from the Motion block of style.css. */
 
 /* ================= Dashboard =================
    Dense screens: 14px base, smaller steps, same colours, corners and spring.
@@ -505,7 +502,3 @@ textarea.tb-input { width: 100%; min-height: 96px; }
   .tb-sidebar { width: 100%; }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .tb-act:hover, .tb-act:active, .tb-tab:hover, .tb-tab:active, .tb-chip-btn:hover, .tb-chip-btn:active, .tb-nav-link:active, .tb-seg button:active { transform: none; }
-  .tb-dots i { animation: tb-pulse 1.6s ease-in-out infinite !important; }
-}

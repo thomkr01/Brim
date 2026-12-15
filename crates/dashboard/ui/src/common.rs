@@ -775,8 +775,6 @@ impl Tab {
     }
 }
 
-thread_local! { static TAB_FADE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-
 /// `active` is the open tab's key. A state tab calls `on_pick` with its key; a route tab is a plain link.
 /// `row`: a name for a second tab row on the same page, so each row slides from its own last place.
 #[component]
@@ -838,12 +836,8 @@ pub fn PageTabs(
         }
         if fade && !first && from != Some((x, w)) {
             let mut next = row.next_element_sibling();
-            let flip = TAB_FADE.with(|f| f.replace(!f.get()));
             while let Some(el) = next {
-                let c = el.class_list();
-                let _ = c.remove_2("tf-a", "tf-b");
-                let _ = row.offset_width();
-                let _ = c.add_1(if flip { "tf-a" } else { "tf-b" });
+                crate::motion::enter(&el, crate::motion::From::Here);
                 next = el.next_element_sibling();
             }
         }
@@ -1216,7 +1210,7 @@ pub fn dialog_keys(e: &leptos::ev::KeyboardEvent, close: impl FnOnce()) {
     let _ = to.focus();
 }
 
-/// Scrolls the element with `id` into view, smoothly.
+/// Scrolls the element with `id` into view, smoothly when the Motion setting allows it.
 pub fn scroll_to(id: &str) {
     let id = id.to_string();
     request_animation_frame(move || {
@@ -1225,7 +1219,7 @@ pub fn scroll_to(id: &str) {
             .and_then(|d| d.get_element_by_id(&id))
         {
             let o = web_sys::ScrollIntoViewOptions::new();
-            o.set_behavior(web_sys::ScrollBehavior::Smooth);
+            o.set_behavior(crate::motion::scroll_behavior());
             el.scroll_into_view_with_scroll_into_view_options(&o);
         }
     });
