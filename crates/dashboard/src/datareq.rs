@@ -118,17 +118,10 @@ async fn decide(
             "this request was already answered".into(),
         ));
     };
-    // The person's dashboard logins go here: the bot's role may not delete them, so the bot's
-    // delete job leaves them out (`persondata::PLACES`). A login made after this approval is the
-    // person's new choice and stays.
+    // The person's dashboard logins and 2FA end at once, not only when the bot's job runs
+    // (`forget_logins`, migration 4324). The bot owner's own 2FA stays.
     if status == "approved" && kind == "delete" {
-        sqlx::query("DELETE FROM dash_session WHERE user_id = $1")
-            .bind(user)
-            .execute(&mut *tx)
-            .await?;
-        // Their dashboard 2FA goes too: the delete also takes their staff roles, so it guards
-        // nothing. Not the bot owner's own, who answers this page.
-        sqlx::query("DELETE FROM dash_totp WHERE user_id = $1 AND user_id <> $2")
+        sqlx::query("SELECT forget_logins($1, $2, NULL)")
             .bind(user)
             .bind(s.user_id)
             .execute(&mut *tx)

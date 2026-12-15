@@ -111,6 +111,7 @@ pub fn Legal(doc: &'static str) -> impl IntoView {
     let title = if doc == "privacy" { "Privacy" } else { "Terms" };
     view! {
         <Head guild=String::new() page="Brim".into() big=title.into() />
+        <Show when=move || doc == "privacy"><p class="card row">"Want Brim to delete what it stores about you? "<a href="/my-data">"Delete my data"</a></p></Show>
         {move || match body.get() {
             None => view! { <p><Working /></p> }.into_any(),
             Some(Err(_)) => view! { <p class="err">"The text could not be loaded. Reload the page to try again."</p> }.into_any(),

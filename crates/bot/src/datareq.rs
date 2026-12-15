@@ -47,51 +47,21 @@ pub async fn command(app: &App, i: &Interaction, data: &CommandData) -> Result<S
         Some("delete") => "delete",
         _ => return Ok("Pick show or delete.".into()),
     };
-    let recent: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM data_requests WHERE user_id = $1 AND kind = $2
-           AND (status IN ('pending', 'approved') OR created_at > now() - interval '1 day'))",
-    )
-    .bind(user.id.get() as i64)
-    .bind(kind)
-    .fetch_one(&app.pool)
-    .await?;
-    if recent {
-        return Ok("You already asked for this in the last day. The bot owner answers it on the dashboard, and you get a DM when it is done.".into());
+    use brim_core::datareq::{ask, owner_notice, Asked, ALREADY};
+    if ask(&app.pool, user.id.get() as i64, &user.name, kind, None).await? == Asked::Already {
+        return Ok(format!("{ALREADY} You get a DM when it is done."));
     }
-    let r = sqlx::query("INSERT INTO data_requests (user_id, username, kind) VALUES ($1, $2, $3)")
-        .bind(user.id.get() as i64)
-        .bind(&user.name)
-        .bind(kind)
-        .execute(&app.pool)
-        .await;
-    // Two presses at once: the open-request index takes one.
-    match r {
-        Err(e)
-            if !e
-                .as_database_error()
-                .is_some_and(|d| d.is_unique_violation()) =>
-        {
-            return Err(e.into());
-        }
-        Err(_) => {}
-        // A new request: the bot owner hears of it at once (owner decision 2026-12-09). It belongs
-        // to no server, so the DM is the notice; the line goes to the bot's own log.
-        Ok(_) => {
-            tracing::info!(user = user.id.get(), kind, "data request received");
-            if let Some(owner) = app.bot_owner {
-                let text = format!(
-                    "{} asked with /mydata to {} what Brim stores about them. Approve or deny it on the dashboard.",
-                    brim_core::people::gone(&user.name, user.id),
-                    if kind == "show" { "see" } else { "delete" }
-                );
-                crate::reply::dm_msg(app, None, owner, "dm.security", &[("text", &text)], &[])
-                    .await;
-            }
-        }
+    // A new request: the bot owner hears of it at once. It belongs to no server, so the DM is the
+    // notice; the line goes to the bot's own log.
+    tracing::info!(user = user.id.get(), kind, "data request received");
+    if let Some(owner) = app.bot_owner {
+        let who = brim_core::people::gone(&user.name, user.id);
+        let text = owner_notice(&who, kind, "with /mydata");
+        crate::reply::dm_msg(app, None, owner, "dm.security", &[("text", &text)], &[]).await;
     }
     Ok(match kind {
-        "show" => "Request sent. The bot owner checks it, then Brim DMs you a file with what it stores about you.",
-        _ => "Request sent. The bot owner checks it, then Brim deletes what it stores about you as a member and DMs you what was deleted and what is kept.",
+        "show" => "Brim DMs you a file with what it stores about you now.",
+        _ => "Brim deletes what it stores about you as a member now, and DMs you what was deleted and what is kept.",
     }
     .into())
 }
@@ -109,9 +79,11 @@ pub async fn run_job(app: &App, p: &Value) -> Result<()> {
     let Some((user, kind, status)) = row else {
         return Ok(()); // done already (a retried job)
     };
-    // An unknown bot owner (the startup lookup failed) never becomes known in this run: an
-    // error would only retry until the job is dropped, so the request goes back to pending.
-    if by.is_none() || app.bot_owner.map(|o| o.get()) != by {
+    // A request is the person's own decision (`by` is the person). An older request answered on
+    // the dashboard needs the bot owner: an unknown bot owner (the startup lookup failed) never becomes known in this run, and
+    // an error would only retry until the job is dropped, so the request goes back to pending.
+    let own = by == Some(user as u64);
+    if !own && (by.is_none() || app.bot_owner.map(|o| o.get()) != by) {
         tracing::warn!(
             id,
             ?by,
@@ -141,8 +113,17 @@ pub async fn run_job(app: &App, p: &Value) -> Result<()> {
         }
         _ => {
             let counts = erase(&app.pool, user).await?;
+            // Their dashboard logins and 2FA go too, but not the 2FA of a bot owner who approved
+            // it for someone else, and not the web page's login until it has shown the result.
+            let keep = by.filter(|b| *b != user as u64).map(|b| b as i64);
+            sqlx::query("SELECT forget_logins($1, $2, $3)")
+                .bind(user)
+                .bind(keep)
+                .bind(p["sid"].as_str())
+                .execute(&app.pool)
+                .await?;
             (
-                "Brim deleted what it stores about you as a member: cases, notes, reports and appeals (also open ones), tickets, strikes, invites, verification and join records, your stored name and avatar (a server you are still in stores them again within a day while its avatar and name logs are on), staff roles Brim gave you (Extra Owner, Trusted Admin, permits), and your dashboard login and 2FA. Your id is also removed from older config versions. A server's newest case and an open ticket stay without your name. Kept, because they keep you blocked: Raider List entries (they have their own appeal), appeal and report blacklists and Ban Sync bans. They are kept under a code made from your Discord ID, not the ID itself, and when you come back to a server where they block you, Brim puts your ID back on them. Kept with your ID until they end: a warning that still counts, a running quarantine, and for 90 days what anti-nuke did to you, so it can be undone. Copies in servers' Discord log channels are the servers' own, and database backups expire within 30 days.".into(),
+                format!("{} {}", brim_core::datareq::DELETED, brim_core::datareq::STILL_A_MEMBER),
                 None,
                 counts,
             )
@@ -182,10 +163,15 @@ pub async fn run_job(app: &App, p: &Value) -> Result<()> {
     Ok(())
 }
 
-/// Back to pending, so the bot owner can answer it again: an approved or denied request without a
-/// job blocks a new `/mydata` and the dashboard only answers pending ones.
+/// An approved or denied request without a job blocks a new `/mydata`. The person's own request
+/// ends as failed, so they can ask again at once; an older one the bot owner answered goes back
+/// to pending, so the bot owner can answer it again.
 async fn reopen(pool: &sqlx::PgPool, id: i64) -> Result<()> {
-    sqlx::query("UPDATE data_requests SET status = 'pending', decided_by = NULL, decided_at = NULL WHERE id = $1 AND status IN ('approved', 'denied') AND done_at IS NULL")
+    sqlx::query("UPDATE data_requests SET status = CASE WHEN decided_by = user_id THEN 'failed' ELSE 'pending' END,
+                    done_at = CASE WHEN decided_by = user_id THEN now() END,
+                    decided_by = CASE WHEN decided_by = user_id THEN decided_by END,
+                    decided_at = CASE WHEN decided_by = user_id THEN decided_at END
+                  WHERE id = $1 AND status IN ('approved', 'denied') AND done_at IS NULL")
         .bind(id)
         .execute(pool)
         .await?;
@@ -206,33 +192,7 @@ pub async fn gave_up(app: &App, job: &brim_core::jobs::Job) {
     }
 }
 
-/// {table.column: [rows]} of every place shown to the person.
-async fn collect(pool: &sqlx::PgPool, user: i64) -> Result<Value> {
-    let mut out = Map::new();
-    for p in PLACES.iter().filter(|p| p.show) {
-        let rows: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(persondata::show_sql(p)))
-            .bind(user)
-            .fetch_one(pool)
-            .await?;
-        if rows.as_array().is_some_and(|a| a.len() >= 5000) {
-            out.insert(
-                format!("{}.{} (first 5000 rows only)", p.table, p.col),
-                rows,
-            );
-        } else if rows.as_array().is_some_and(|a| !a.is_empty()) {
-            out.insert(format!("{}.{}", p.table, p.col), rows);
-        }
-    }
-    Ok(Value::Object(out))
-}
-
-fn counts_of(data: &Value) -> Value {
-    let m = data.as_object().into_iter().flatten();
-    Value::Object(
-        m.map(|(k, v)| (k.clone(), json!(v.as_array().map_or(0, Vec::len))))
-            .collect(),
-    )
-}
+use brim_core::datareq::{collect, counts_of};
 
 /// Deletes in one transaction and returns {table.column: rows deleted}.
 pub(crate) async fn erase(pool: &sqlx::PgPool, user: i64) -> Result<Value> {
@@ -591,6 +551,83 @@ mod tests {
             "DELETE FROM tickets WHERE guild_id = $1",
             "DELETE FROM verify_ips WHERE guild_id = $1",
             "DELETE FROM data_requests WHERE user_id = $2",
+        ] {
+            run(sql).await.unwrap();
+        }
+    }
+
+    /// A person's own requests run without the bot owner: the file, then the delete, which ends
+    /// their logins and 2FA except the web page's login that asked. A job that names someone who
+    /// is neither the person nor the bot owner is dropped, and the person can ask again at once.
+    #[tokio::test]
+    async fn own_requests_run_at_once() {
+        let _turn = SWEEP.lock().await;
+        let Some(t) = crate::test_support::T::new(7).await else {
+            return;
+        };
+        let pool = &t.app.pool;
+        let me = t.base as i64 + 5;
+        let run = |sql: &'static str| sqlx::query(sql).bind(me).execute(pool);
+        for sql in [
+            "INSERT INTO dash_session (id, user_id, username, access_token, csrf, expires_at) VALUES ('own-page-' || $1::text, $1, 'm', 'x', 'x', now() + interval '1 hour'), ('own-other-' || $1::text, $1, 'm', 'x', 'x', now() + interval '1 day')",
+            "INSERT INTO dash_totp (user_id, secret) VALUES ($1, 'S')",
+        ] {
+            run(sql).await.unwrap();
+        }
+        let page = format!("own-page-{me}");
+        let ask = |kind| brim_core::datareq::ask(pool, me, "me", kind, Some(&page));
+        let job = |kind: &'static str| async move {
+            let p: Value = sqlx::query_scalar("SELECT j.payload FROM scheduled_jobs j JOIN data_requests r ON r.id = (j.payload ->> 'id')::bigint WHERE j.kind = 'data_request' AND r.user_id = $1 AND r.kind = $2")
+                .bind(me)
+                .bind(kind)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+            p
+        };
+        let state = || async {
+            sqlx::query_as::<_, (String, i64, i64)>(
+                "SELECT (SELECT string_agg(status, ',' ORDER BY kind, id) FROM data_requests WHERE user_id = $1),
+                        (SELECT count(*) FROM dash_session WHERE user_id = $1 AND id = 'own-page-' || $1::text),
+                        (SELECT count(*) FROM dash_session WHERE user_id = $1) + (SELECT count(*) FROM dash_totp WHERE user_id = $1)",
+            )
+            .bind(me)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(ask("show").await.unwrap(), brim_core::datareq::Asked::New);
+        run_job(&t.app, &job("show").await).await.unwrap();
+        assert_eq!(
+            state().await,
+            ("done".into(), 1, 3),
+            "the file changes nothing"
+        );
+        assert_eq!(ask("delete").await.unwrap(), brim_core::datareq::Asked::New);
+        run_job(&t.app, &job("delete").await).await.unwrap();
+        assert_eq!(
+            state().await,
+            ("done,done".into(), 1, 1),
+            "only the page's login is left"
+        );
+        // Someone else's name on the job: dropped, and the person's own request ends as failed.
+        run("DELETE FROM data_requests WHERE user_id = $1 AND kind = 'show'")
+            .await
+            .unwrap();
+        assert_eq!(ask("show").await.unwrap(), brim_core::datareq::Asked::New);
+        let mut p = job("show").await;
+        p["by"] = json!("1");
+        run_job(&t.app, &p).await.unwrap();
+        assert_eq!(state().await.0, "done,failed");
+        assert_eq!(
+            ask("show").await.unwrap(),
+            brim_core::datareq::Asked::New,
+            "a failed one does not count"
+        );
+        for sql in [
+            "DELETE FROM scheduled_jobs WHERE kind = 'data_request' AND payload ->> 'by' = $1::text",
+            "DELETE FROM dash_session WHERE user_id = $1",
+            "DELETE FROM data_requests WHERE user_id = $1",
         ] {
             run(sql).await.unwrap();
         }

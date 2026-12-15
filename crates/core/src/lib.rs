@@ -10,6 +10,7 @@ pub mod bot_noted;
 pub mod cases;
 pub mod cmdcfg;
 pub mod config;
+pub mod datareq;
 pub mod db;
 pub mod discord_edit;
 pub mod duration;

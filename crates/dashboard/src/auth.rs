@@ -240,7 +240,7 @@ impl FromRequestParts<AppState> for Sess {
         let (user_id, username, access_token, csrf, step_up, step_up_guild, stale, verify_only) =
             row;
         // A login for web verification opens the verification page and nothing else.
-        if verify_only && !parts.uri.path().starts_with("/verify/") {
+        if verify_only && !one_page_path(parts.uri.path()) {
             return Err(ApiError::Unauthorized);
         }
         // At most one write per 5 minutes per session, not one per request.
@@ -284,6 +284,11 @@ pub struct Login {
     next: Option<String>,
 }
 
+/// The pages a short login opens and nothing else: web verification and the person's own data page.
+fn one_page_path(p: &str) -> bool {
+    p.starts_with("/verify/") || p == crate::mydata::PATH || p == crate::mydata::FILE
+}
+
 pub async fn login(
     State(st): State<AppState>,
     jar: CookieJar,
@@ -294,7 +299,7 @@ pub async fn login(
     let mut jar = jar.add(cookie("oauth_state", state, st.secure));
     if let Some(n) = q
         .next
-        .filter(|n| (n.starts_with("/verify/") || n.starts_with("/#/")) && !n.contains("//"))
+        .filter(|n| (one_page_path(n) || n.starts_with("/#/")) && !n.contains("//"))
     {
         jar = jar.add(cookie("login_next", n, st.secure));
     }
@@ -381,7 +386,7 @@ pub async fn callback(
         .map_or("/".into(), |c| c.value().to_string());
     // A login for web verification gets a short session for that page only: every member of a big
     // server verifies, and none of them needs a dashboard login (or their Discord token kept) for days.
-    let verify_only = next.starts_with("/verify/");
+    let verify_only = one_page_path(&next);
     let life = if verify_only {
         Duration::hours(1)
     } else {
@@ -912,7 +917,9 @@ mod tests {
             async move { Sess::from_request_parts(&mut parts, &st).await }
         };
         assert!(at("/verify/5").await.is_ok());
-        for path in ["/api/me", "/api/guilds/5/config", "/"] {
+        assert!(at("/my-data").await.is_ok());
+        assert!(at("/my-data/file").await.is_ok());
+        for path in ["/api/me", "/api/guilds/5/config", "/", "/my-data/x"] {
             assert!(
                 matches!(at(path).await, Err(ApiError::Unauthorized)),
                 "{path}"

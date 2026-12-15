@@ -538,6 +538,7 @@ pub fn Landing(
                 <button class="tb-link tb-link-strong" type="button" on:click=move |_| { if let Some(d) = sheet.get() { let _ = d.show_modal(); } }>"Appeal a ban"</button>
                 <a class="tb-link" href="#/terms">"Terms"</a>
                 <a class="tb-link" href="#/privacy">"Privacy"</a>
+                <a class="tb-link" href="/my-data">"Delete my data"</a>
                 <a class="tb-link tb-link-rust" href="https://www.rust-lang.org/">"Made in Rust "<span aria-hidden="true" inner_html=crate::icons::tag_html("crab").unwrap_or_default()></span></a>
             </footer>
             <dialog class="tb-sheet" aria-labelledby="tb-appeal-title" node_ref=sheet

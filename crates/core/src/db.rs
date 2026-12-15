@@ -244,6 +244,8 @@ pub async fn set_dashboard_role(pool: &PgPool, pw: &str) -> Result<()> {
         "GRANT INSERT (user_id, source_guild, source_owner, kind, ref, detail, reporter_id, note) ON raider_evidence TO brim_dashboard",
         // Its server purge (SECURITY DEFINER, closed to PUBLIC by migration 4035).
         "GRANT EXECUTE ON FUNCTION purge_guild(BIGINT) TO brim_dashboard",
+        // A data deletion ends the person's logins (migration 4324).
+        "GRANT EXECUTE ON FUNCTION forget_logins(BIGINT, BIGINT, TEXT) TO brim_dashboard",
     ] {
         sqlx::query(sql).execute(&mut *tx).await?;
     }
@@ -288,6 +290,8 @@ pub async fn set_bot_role(pool: &PgPool, pw: &str) -> Result<()> {
         // The functions closed to PUBLIC that the bot calls: a server purge and a stats count.
         "GRANT EXECUTE ON FUNCTION purge_guild(BIGINT) TO brim_bot",
         "GRANT EXECUTE ON FUNCTION stat_add(BIGINT, TEXT, TEXT, BIGINT, INT) TO brim_bot",
+        // A data deletion ends the person's logins (migration 4324).
+        "GRANT EXECUTE ON FUNCTION forget_logins(BIGINT, BIGINT, TEXT) TO brim_bot",
     ] {
         sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&mut *tx).await?;
     }

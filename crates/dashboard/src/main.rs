@@ -33,6 +33,7 @@ mod msgrules;
 mod msgsticky;
 mod msgtags;
 mod msgtrig;
+mod mydata;
 mod ops;
 mod otp;
 mod overview;
@@ -349,6 +350,7 @@ pub fn router(st: AppState, dist: &str) -> Router {
         .merge(raiders::routes())
         .merge(datareq::routes())
         .merge(verify::routes())
+        .merge(mydata::routes())
         .merge(embeds::routes())
         .merge(msghooks::routes())
         .merge(msgrules::routes())
