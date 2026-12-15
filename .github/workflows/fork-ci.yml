@@ -1,0 +1,17 @@
+name: Fork CI
+
+# A pull request from a fork runs the fast checks of CI (ci.yml), with no secrets and a read-only token.
+# A pull request from a branch of this repository stops here: the push of the same commit already ran
+# CI, and the pull request shows those checks. images.yml and image-cache.yml publish only a push of the
+# owner, so a pull request never builds an image.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  checks: read
+
+jobs:
+  ci:
+    if: github.event.pull_request.head.repo.full_name != github.repository
+    uses: ./.github/workflows/ci.yml

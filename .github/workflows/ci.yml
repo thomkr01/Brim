@@ -1,15 +1,12 @@
 name: CI
 
 on:
-  # Every push: commits go straight to main and are checked there. A tag
-  # push runs CI too: that run decides if a release gets images (images.yml).
+  # Every push. A tag push runs CI too: that run decides if a release gets images (images.yml).
   push:
-  # A pull request from a fork gets the same fast checks. This is plain `pull_request`: the jobs
-  # have no secrets and a read-only token there. images.yml and image-cache.yml publish only a push
-  # of the owner, so a pull request never builds an image. A pull request from a branch of this
-  # repository skips the jobs (each job's `if`): the push of the same commit already runs
-  # them, and the pull request shows those checks.
-  pull_request:
+  # A pull request from a fork runs the same fast checks through fork-ci.yml, with no secrets and a
+  # read-only token. A pull request from a branch of this repository adds no run of its own: the push
+  # of the same commit already ran the checks, and the pull request shows them.
+  workflow_call:
   # Runs every job, e2e too, on request: Actions > CI > Run workflow.
   workflow_dispatch:
 
@@ -26,8 +23,34 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
+  # A push to main moves main to a commit that a join push already tested. When check, clippy,
+  # supply-chain and dashboard-ui already passed on this commit, they do not run again: main keeps only
+  # the jobs that write its caches (image-build, e2e-cache). Any other push, or a commit with no such
+  # green runs, runs them all.
+  proved:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      checks: read
+    outputs:
+      done: ${{ steps.find.outputs.done }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          ok=$(gh api "repos/$GH_REPO/commits/$SHA/check-runs?per_page=100" --jq '[.check_runs[] | select(.conclusion == "success") | .name] | unique | join(" ")')
+          for job in check clippy supply-chain dashboard-ui; do
+            case " $ok " in *" $job "*) ;; *) echo "$job has no green run on $SHA: every job runs."; exit 0 ;; esac
+          done
+          echo "check, clippy, supply-chain and dashboard-ui passed on $SHA in an earlier run."
+          echo done=true >> "$GITHUB_OUTPUT"
+
   check:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    needs: proved
+    if: ${{ !cancelled() && needs.proved.outputs.done != 'true' }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -54,7 +77,8 @@ jobs:
   # Format and lints in their own job, at the same time as the tests: a lint fail shows in about two
   # minutes, and the tests do not wait for clippy.
   clippy:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    needs: proved
+    if: ${{ !cancelled() && needs.proved.outputs.done != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -72,7 +96,8 @@ jobs:
   # Images publish only after CI passed, so this also keeps a crate with a known advisory, or a
   # vendored crate that is not its upstream release plus the recorded patch, out of the images.
   supply-chain:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    needs: proved
+    if: ${{ !cancelled() && needs.proved.outputs.done != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -92,7 +117,8 @@ jobs:
         run: cargo audit -f vendor/twilight-model.lock
 
   dashboard-ui:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    needs: proved
+    if: ${{ !cancelled() && needs.proved.outputs.done != 'true' }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -129,7 +155,7 @@ jobs:
   # the sweep result of all its work; main is compared with the previous push. A push whose range cannot
   # be read counts as changed. SWEEP_PATHS is the one list of what the sweep tests.
   changes:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    if: github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       dashboard: ${{ steps.diff.outputs.dashboard }}
