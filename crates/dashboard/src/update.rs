@@ -624,13 +624,26 @@ fn estimate(done: &[Vec<i32>]) -> Vec<i32> {
         .collect()
 }
 
-/// Whether the updater sent a heartbeat lately, and the commit it was built from (None for an
-/// updater from before it reported one, which cannot install an approved build).
+/// Whether the updater is running, and the commit it was built from (None for an updater from
+/// before it reported one, which cannot install an approved build).
+///
+/// The updater sends no heartbeat while it runs an update, and its first heartbeat after the run
+/// can come 30 seconds later. So a run it works on also counts: a run it holds (a step started
+/// within the longest step time) and a run it ended within the last 90 seconds. Only the updater
+/// sets `step_started_at`. The commit counts when the updater wrote it with the last heartbeat (an
+/// older updater sets only `at`).
 async fn updater(st: &AppState) -> Result<(bool, Option<String>), ApiError> {
-    let r: Option<(bool, Option<String>)> =
-        sqlx::query_as("select at > now() - interval '90 seconds', case when sha_at > now() - interval '90 seconds' then sha end from updater_seen")
-            .fetch_optional(&st.db)
-            .await?;
+    let r: Option<(bool, Option<String>)> = sqlx::query_as(
+        "select coalesce(s.at > now() - interval '90 seconds'
+            or (r.status = 'running' and r.step_started_at > now() - interval '20 minutes')
+            or r.finished_at > now() - interval '90 seconds', false),
+            case when s.sha_at > s.at - interval '90 seconds' then s.sha end
+         from updater_seen s
+         left join lateral (select status, step_started_at, finished_at from update_runs
+            where step_started_at is not null order by id desc limit 1) r on true",
+    )
+    .fetch_optional(&st.db)
+    .await?;
     Ok(r.unwrap_or((false, None)))
 }
 
@@ -952,6 +965,55 @@ mod tests {
         .unwrap();
         assert_eq!(fixed, "update");
         assert!(bad(queue(&st, me, &sha, &d).await, "already running"));
+        sqlx::query("delete from update_runs where requested_by = $1")
+            .bind(me)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        // The updater sends no heartbeat while it runs an update. Just after an update its last
+        // heartbeat is minutes old, and it is still running, with its commit.
+        sqlx::query("update updater_seen set at = now() - interval '5 minutes', sha_at = now() - interval '5 minutes'")
+            .execute(&st.db)
+            .await
+            .unwrap();
+        // `ended`: how long ago the run ended (None: not ended).
+        let ran = |status: &'static str, ended: Option<&'static str>| {
+            let st = st.clone();
+            async move {
+                sqlx::query("delete from update_runs where requested_by = $1")
+                    .bind(me)
+                    .execute(&st.db)
+                    .await
+                    .unwrap();
+                sqlx::query(
+                    "insert into update_runs (requested_by, status, step, step_started_at, finished_at)
+                     values ($1, $2, 4, now() - interval '6 minutes', now() - $3::interval)",
+                )
+                .bind(me)
+                .bind(status)
+                .bind(ended)
+                .execute(&st.db)
+                .await
+                .unwrap();
+                updater(&st).await.unwrap()
+            }
+        };
+        let with_sha = Some("cd".repeat(20));
+        assert_eq!(
+            ran("done", Some("10 seconds")).await,
+            (true, with_sha.clone())
+        );
+        assert_eq!(ran("running", None).await, (true, with_sha.clone()));
+        // An updater that is really gone: an old heartbeat and no recent run.
+        assert!(!ran("done", Some("10 minutes")).await.0);
+        // A run left running by an updater that never came back: only for the longest step time.
+        ran("running", None).await;
+        sqlx::query("update update_runs set step_started_at = now() - interval '1 hour' where requested_by = $1")
+            .bind(me)
+            .execute(&st.db)
+            .await
+            .unwrap();
+        assert!(!updater(&st).await.unwrap().0);
         sqlx::query("delete from update_runs where requested_by = $1")
             .bind(me)
             .execute(&st.db)
