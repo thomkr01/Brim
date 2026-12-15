@@ -215,7 +215,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     if (typeof cap1 === 'string') {
       await page.locator('.card:has(.capprev) button:text-is("+")').first().click();
       await settle(page);
-      if ((await capSrc()) === cap1) failed.push('verification: captcha preview not redrawn after a change');
+      if ((await until(() => capSrc(), (v) => v !== cap1)) === cap1) failed.push('verification: captcha preview not redrawn after a change');
     }
   });
   await part('Colour picker', async () => {
@@ -240,10 +240,10 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
       if (!(await box.innerText()).includes('10, 20, 30')) failed.push('colour picker: a typed RGB colour was not taken');
       await pop.locator('button:text-is("Save")').click();
       await settle(page);
-      if (!(await saved()).includes(0x0a141e)) failed.push('colour picker: Save did not keep the colour on the server');
+      if (!(await until(() => saved(), (v) => v.includes(0x0a141e))).includes(0x0a141e)) failed.push('colour picker: Save did not keep the colour on the server');
       await pop.locator('button:text-is("Remove")').click();
       await settle(page);
-      if ((await saved()).includes(0x0a141e)) failed.push('colour picker: Remove did not take the colour off the server');
+      if ((await until(() => saved(), (v) => !v.includes(0x0a141e))).includes(0x0a141e)) failed.push('colour picker: Remove did not take the colour off the server');
       await pop.locator('button:text-is("Reset")').click();
       await pop.locator('button:text-is("Hex")').click();
       await settle(page);
@@ -904,7 +904,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
       await page.locator('.cs-panel input[aria-label="Attach Files"]').click({ timeout: 5000 }).catch(() => failed.push('channel setup: no Attach Files switch under Advanced'));
       await page.waitForFunction(() => document.querySelector('.cs-panel input[aria-label="Attach Files"]') && !document.querySelector('.cs-panel input[aria-label="Attach Files"]').checked, null, { timeout: 5000 }).catch(() => failed.push('channel setup: the Attach Files switch did not turn off at once'));
       await settle(page);
-      if (!sql(`select draft::text from channel_drafts where guild_id = ${gid}`).includes('"limits": 32768')) failed.push('channel setup: the switch did not save limits in the draft');
+      if (!(await until(() => sql(`select draft::text from channel_drafts where guild_id = ${gid}`), (v) => v.includes('"limits": 32768'))).includes('"limits": 32768')) failed.push('channel setup: the switch did not save limits in the draft');
       sql(`delete from channel_drafts where guild_id = ${gid}`);
     }
   });
@@ -1462,7 +1462,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.screenshot({ path: `${out}/forms_list.png` });
     await page.locator('li.card:has-text("Staff application") input.sw').click();
     await settle(page);
-    if (psql(`select open from forms where guild_id = ${gid}`) !== 'f') failed.push('forms: the Accepting switch did not turn the form off');
+    if ((await until(() => psql(`select open from forms where guild_id = ${gid}`), (v) => v === 'f')) !== 'f') failed.push('forms: the Accepting switch did not turn the form off');
     await page.click('.tabs button:text-is("Templates")');
     await page.waitForSelector('li.card:has-text("Staff application") button:text-is("Use")', { timeout: 3000 }).catch(() => failed.push('forms: the template is not listed'));
     await page.click('.tabs button:text-is("Panels")');

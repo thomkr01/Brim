@@ -56,8 +56,21 @@ const settleInPage = (max = 5000) => {
 };
 
 // Waits until `page` stands still. Returns the parts that still moved after `max` ms (empty when all stopped).
-const settle = (page, max = 5000) => page.evaluate(settleInPage, max);
+// A step that loads a new page (a log out, a link) ends the old page while settle reads it: then settle
+// waits for the new page to load and starts again.
+const settle = async (page, max = 5000) => {
+  for (let i = 0; ; i++) {
+    try {
+      return await page.evaluate(settleInPage, max);
+    } catch (e) {
+      if (i >= 2 || !/Execution context was destroyed|navigat/i.test(e.message)) throw e;
+      await page.waitForLoadState('load').catch(() => {});
+    }
+  }
+};
 
+// settle() does not wait for a timer of the page (a delayed redraw or save): a check of such a result
+// reads again with until().
 // A check right after a step waits for the step's answer, with a time limit, never a fixed wait: a
 // one-time count() or isVisible() can run before the answer arrived, and a slow runner only takes longer.
 // shows: the part is there (true), or not after `ms`. gone: the part is not there (true), or still there.
