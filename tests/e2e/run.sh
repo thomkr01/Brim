@@ -24,6 +24,8 @@ if ! pg_isready -q -h localhost; then
   su postgres -c "psql -qc \"alter user postgres password 'postgres'\""
 fi
 
+# The browser tests wait before they read and record frames only through motion.js (seconds, not a build).
+node tools/e2e-lint.mjs
 [ -n "${SKIP_UNIT:-}" ] || cargo test --workspace
 # The web app builds while the dashboard server builds below, so the two builds overlap.
 ui=

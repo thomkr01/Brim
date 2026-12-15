@@ -8,6 +8,8 @@ const fs = require('fs');
 const path = require('path');
 // The jump detector, run through the browser's debugger so the page's script policy does not block it.
 const jumps = fs.readFileSync(path.join(__dirname, 'jumps.js'), 'utf8');
+// The one wait before a read of a place, a size or a style (tools/e2e-lint.mjs checks it).
+const { settle } = require('./settle');
 fs.mkdirSync(out, { recursive: true });
 
 (async () => {
@@ -57,10 +59,7 @@ fs.mkdirSync(out, { recursive: true });
 
   // The orange line is as wide as the open tab's text and starts where it starts, within 1 px. The bar's own left and width are read (not the numbers the script set), so a wrong drawing shows too (ui/PITFALLS.md, "The tab line was wider than the text").
   // It reads the line after it stops: a window size change makes the line slide for 0.25 s, and a read during the slide is wrong.
-  const lineOff = (p = page) => p.evaluate(() => document.fonts.ready
-    .then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
-    .then(() => Promise.all(document.getAnimations().filter((a) => a.effect?.pseudoElement === '::after' && a.effect.target.matches('.tabs')).map((a) => a.finished.catch(() => {}))))
-    .then(() => {
+  const lineOff = (p = page) => settle(p).then(() => p.evaluate(() => {
     for (const row of document.querySelectorAll('main .tabs[data-slide]')) {
       const on = row.querySelector(':scope > .on');
       if (!on) continue;
@@ -84,6 +83,7 @@ fs.mkdirSync(out, { recursive: true });
     await page.goto(`${base}/${m}`);
     await page.waitForSelector('main a.card.link', { timeout: 8000 }).catch(() => failed.push(`${m}: module page shows no rows`));
     // The On/Off line has one height on every module page: a text that only one module has must not size it.
+    await settle(page);
     const state = await page.$eval('main .mod-state', (e) => e.getBoundingClientRect().height).catch(() => null);
     if (state !== null) stateHeights.push([m, state]);
     for (const h of await pageLinks()) if (!links.includes(h)) links.push(h);
@@ -122,7 +122,7 @@ fs.mkdirSync(out, { recursive: true });
     if (await page.locator('main .cards[data-placed]').count()) {
       for (const width of [390, 1400, 2560]) {
         await page.setViewportSize({ width, height: 900 });
-        await page.waitForTimeout(300);
+        await settle(page);
         const bad = await page.evaluate(() => {
           for (const root of document.querySelectorAll('main .cards[data-placed]')) { if (!root.getBoundingClientRect().width) continue;
             const n = parseInt(getComputedStyle(root).getPropertyValue('--cols'), 10) || 1;
@@ -212,7 +212,7 @@ fs.mkdirSync(out, { recursive: true });
     await val.press('Enter');
     if ((await box.innerText()).trim() !== first) failed.push('colour picker: a cleared box did not bring back the default');
     // The popup lies inside the window at a desktop size and at a phone size.
-    const inside = () => page.evaluate(() => { const r = document.querySelector('.cpop')?.getBoundingClientRect(); return !!r && r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth; });
+    const inside = () => settle(page).then(() => page.evaluate(() => { const r = document.querySelector('.cpop')?.getBoundingClientRect(); return !!r && r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth; }));
     const wide = page.viewportSize();
     for (const size of [wide, { width: 390, height: 844 }, { width: 1400, height: 700 }]) {
       await page.keyboard.press('Escape');
@@ -220,7 +220,6 @@ fs.mkdirSync(out, { recursive: true });
       await box.scrollIntoViewIfNeeded();
       await box.click();
       await pop.waitFor({ timeout: 3000 });
-      await page.waitForTimeout(400);
       if (!(await inside())) failed.push(`colour picker: the popup runs outside the window at ${size.width}x${size.height}`);
     }
     await page.setViewportSize(wide);
@@ -254,6 +253,7 @@ fs.mkdirSync(out, { recursive: true });
   if (!(await mid.locator('b', { hasText: 'server' }).count())) failed.push('embeds: **server** is not drawn bold');
   if (await mid.locator('i', { hasText: 'case' }).count()) failed.push('embeds: snake_case_word drawn italic');
   if (!(await mid.evaluate((e) => e.textContent.endsWith('https://e.com/a')))) failed.push('embeds: a typed / did not stay in the box');
+  await settle(page);
   const markW = await mid.locator('.mk').first().evaluate((e) => e.getBoundingClientRect().width);
   if (markW !== 0) failed.push(`embeds: a mark is not collapsed away from the caret (${markW}px)`);
   // Typed into the middle of a bold word, the text and the caret stay where they are.
@@ -651,7 +651,7 @@ fs.mkdirSync(out, { recursive: true });
   const rowNames = () => page.$$eval('.slist .srow:not(.fixed) .sname b', (b) => b.map((x) => x.textContent));
   await page.focus('.slist .srow[data-i="0"]');
   await page.keyboard.press('ArrowDown');
-  await page.waitForTimeout(300);
+  await settle(page);
   const permitOrder = await rowNames();
   if (permitOrder.join() !== 'P2,P1') failed.push(`permits: ArrowDown did not move the row (${permitOrder})`);
   const focused = await page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
@@ -660,13 +660,14 @@ fs.mkdirSync(out, { recursive: true });
   if (rowBtns.length) failed.push(`permits: row buttons other than Edit: ${rowBtns}`);
   // A mouse drags the row from its grip (the shared drag); Delete is in Edit and asks first.
   {
+    await settle(page);
     const g = await page.locator('.slist .srow[data-i="1"] .grip').boundingBox(), t = await page.locator('.slist .srow[data-i="0"]').boundingBox();
     await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2);
     await page.mouse.down();
     await page.mouse.move(g.x + 10, t.y + 4, { steps: 20 });
     await page.mouse.up();
   }
-  await page.waitForTimeout(500);
+  await settle(page);
   if ((await rowNames()).join() !== 'P1,P2') failed.push(`permits: drag did not move the row (${await rowNames()})`);
   await page.click('.slist .srow[data-i="0"] button:has-text("Edit")');
   await page.click('.modal button.danger:has-text("Delete")');
@@ -719,6 +720,7 @@ fs.mkdirSync(out, { recursive: true });
   // Recovery: the settings export and import sit on Backups, and each Recovery page links the other two.
   if (!(await page.locator('main button:text-is("Export settings")').count())) failed.push('backups: no settings export');
   if ((await page.locator('main p.muted:has-text("Other ways back") a').count()) !== 2) failed.push('backups: the line to History and Revert Center is missing');
+  await settle(page);
   const frame = await page.evaluate(() => [...document.querySelectorAll('main fieldset')].map((f) => getComputedStyle(f).borderTopStyle).filter((b) => b !== 'none'));
   if (frame.length) failed.push(`backups: fieldset frame ${frame}`);
   await page.goto(`${base}/#/${gid}/backups/zzzzzz`);
@@ -748,6 +750,7 @@ fs.mkdirSync(out, { recursive: true });
   // Older releases list no changes: only the new update and the running version do.
   if (await page.locator('.card:has(h3:text-is("Older releases")) li', { hasText: /Older change|An older note/ }).count()) failed.push('update: an older release shows its changes');
   if ((await page.locator('main .card').first().locator('h3').first().innerText()) !== 'New update available') failed.push('update: the update box is not the first card');
+  await settle(page);
   const upBox = await page.evaluate(() => { const c = document.querySelector('main .card'); const h = c.querySelector('h3').getBoundingClientRect(), b = c.querySelector('button.go').getBoundingClientRect(), k = c.getBoundingClientRect(); return { right: b.right > k.left + k.width / 2, level: b.top < h.bottom && b.bottom > h.top }; });
   if (!upBox.right || !upBox.level) failed.push('update: Update now is not on the right, level with the title');
   await page.waitForSelector('li:has-text("Message Builder phase 8")', { timeout: 5000 }).catch(() => failed.push('update: no change lines'));
@@ -761,7 +764,7 @@ fs.mkdirSync(out, { recursive: true });
   await page.screenshot({ path: `${out}/update_phone.png`, fullPage: true });
   await page.setViewportSize({ width: 1280, height: 900 });
   // A run: queued and running show in the update box (it says Updating), a finished one under Running; the first card never moves.
-  const topOf = () => page.evaluate(() => { const c = document.querySelector('main .card'); return { text: c.innerText, top: Math.round(c.getBoundingClientRect().top), cards: document.querySelectorAll('main .card').length }; });
+  const topOf = () => settle(page).then(() => page.evaluate(() => { const c = document.querySelector('main .card'); return { text: c.innerText, top: Math.round(c.getBoundingClientRect().top), cards: document.querySelectorAll('main .card').length }; }));
   const base1 = { current: a, latest: { sha: b }, newer: true, updater: true, updater_sha: 'a'.repeat(40), estimate: [2, 60, 10, 10, 20], changes: [], more: 0, builds: [{ sha: b, version: 'v1.1.0', at: '2026-11-21T18:00:00Z', notes: '## Brim v1.1.0\n\nIntro.\n\n### Feeds\n- **New:** A feed for *Releases*. <img src=x onerror=alert(1)> (#9)' }, { sha: a, version: 'v1.0.0', at: '2026-11-20T18:00:00Z' }] };
   let beforeTop = null;
   for (const run of [{ status: 'queued', step: 0 }, { status: 'running', step: 1, step_elapsed: 3, step_times: [2] }, { status: 'done', step: 4, to_sha: b, step_times: [2, 5, 5, 5, 5] }]) {
@@ -828,9 +831,9 @@ fs.mkdirSync(out, { recursive: true });
     await page.waitForSelector('.cs-grid .chip:text-is("Pushing")', { timeout: 6000 }).catch(() => failed.push('queued push: no "Pushing" chip on the row being sent'));
     if (!(await page.locator('.cs-bar .wizprog .line[role=progressbar]').count())) failed.push('queued push: no progress bar while a push runs');
     if (!(await page.locator('.cs-bar button:text-is("Push")').isDisabled())) failed.push('queued push: Push is on while nothing is beyond the running push');
-    // The bar moves each frame and never back.
+    // The bar moves forward and never back, over 1.5 s.
     const seen = [];
-    for (let i = 0; i < 6; i++) { seen.push(await page.$eval('.cs-bar .wizprog', (e) => parseFloat(getComputedStyle(e).getPropertyValue('--s')))); await page.waitForTimeout(250); }
+    for (let i = 0; i < 6; i++) { seen.push(await page.$eval('.cs-bar .wizprog', (e) => parseFloat(getComputedStyle(e).getPropertyValue('--s')))); await page.waitForTimeout(250); } // e2e-lint: reads the bar while it moves, on purpose
     if (seen.some((v, i) => i && v < seen[i - 1]) || seen[5] <= seen[0]) failed.push(`queued push: the bar did not move forward only (${seen.join(', ')})`);
     // Discord asks Brim to wait.
     sql(`update channel_drafts set push_state = push_state || jsonb_build_object('phase', 'wait', 'until', extract(epoch from now())::bigint + 120) where guild_id = ${gid}`);
@@ -941,7 +944,7 @@ fs.mkdirSync(out, { recursive: true });
     await page.setViewportSize({ width: w, height: h });
     await page.locator('.modal .lp input').first().click();
     await page.locator('.lpl li[role=option]').first().waitFor({ timeout: 5000 }).catch(() => failed.push(`picker in dialog: no list at ${w}`));
-    await page.waitForTimeout(150);
+    await settle(page);
     const r = await page.evaluate(() => {
       const l = document.querySelector('.lpl'); if (!l) return null;
       const b = l.getBoundingClientRect(), f = document.querySelector('.modal .lp input').getBoundingClientRect();
@@ -1025,6 +1028,7 @@ fs.mkdirSync(out, { recursive: true });
   const noCut = async (when) => {
     for (const w of [390, 1400]) {
       await page.setViewportSize({ width: w, height: 900 });
+      await settle(page);
       const cut = await page.evaluate(() => [...document.querySelectorAll('main *')].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && e.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && (r.left < -0.5 || r.right > innerWidth + 0.5); }).length + (document.documentElement.scrollWidth > innerWidth ? 1 : 0));
       if (cut) failed.push(`bot messages: ${cut} parts cut off at ${w} px (${when})`);
     }
@@ -1104,6 +1108,7 @@ fs.mkdirSync(out, { recursive: true });
   await page.screenshot({ path: `${out}/case_page.png`, fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: `${out}/case_page_phone.png`, fullPage: true });
+  await settle(page);
   if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) failed.push('cases: the case page is wider than a phone');
   await page.goto(`${base}/#/${cg}/cases`);
   await page.waitForSelector('.caselist a.card', { timeout: 5000 }).catch(() => failed.push('cases: no rows on a phone'));
@@ -1204,13 +1209,14 @@ fs.mkdirSync(out, { recursive: true });
   const firstQ = (await page.locator('.fq .fqt').first().innerText()).trim();
   const dragQ = async (from, to) => {
     await page.locator('.fq .grip').nth(from).scrollIntoViewIfNeeded();
+    await settle(page);
     const g = await page.locator('.fq .grip').nth(from).boundingBox(), t2 = await page.locator('.fq').nth(to).boundingBox();
     await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2);
     await page.mouse.down();
     await page.mouse.move(g.x + 10, t2.y + t2.height / 2, { steps: 20 });
     if ((await page.locator('.fq.moving').count()) !== 1) failed.push('forms: the dragged question is not lifted');
     await page.mouse.up();
-    await page.waitForTimeout(400);
+    await settle(page);
   };
   await dragQ(0, 1);
   if ((await page.locator('.fq .fqt').nth(1).innerText().catch(() => '')).trim() !== firstQ) failed.push('forms: dragging a question did not move it');
@@ -1222,6 +1228,7 @@ fs.mkdirSync(out, { recursive: true });
   {
     const grabAndHold = async (idx, y, ms) => {
       await page.locator('.fq .grip').nth(idx).scrollIntoViewIfNeeded();
+      await settle(page);
       const g = await page.locator('.fq .grip').nth(idx).boundingBox();
       await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2);
       await page.mouse.down();
@@ -1231,7 +1238,7 @@ fs.mkdirSync(out, { recursive: true });
       await page.waitForTimeout(ms);
       const s1 = await page.evaluate(() => window.scrollY);
       await page.mouse.up();
-      await page.waitForTimeout(400);
+      await settle(page);
       return [s0, s1];
     };
     await page.evaluate(() => window.scrollTo(0, 0));

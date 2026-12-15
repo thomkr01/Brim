@@ -117,6 +117,8 @@ jobs:
         run: node ../../../tools/ui-sizes.mjs
       - name: Content is centred by layout
         run: node ../../../tools/ui-centring.mjs
+      - name: Browser tests wait before they read
+        run: node ../../../tools/e2e-lint.mjs
       - name: Clippy
         run: cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
       - name: Test

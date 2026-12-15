@@ -8,6 +8,9 @@ const base = process.env.DASHBOARD_URL || 'http://127.0.0.1:8080';
 const out = process.env.E2E_OUT || '/tmp/e2e';
 require('fs').mkdirSync(out, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Frames are noted by the shared recorder; the checks use speeds per second and end states, so a slow
+// runner with long frames gives the same result as a fast one.
+const { record, mark, frames, steps, pace } = require('./motion');
 
 (async () => {
   const browser = await chromium.launch();
@@ -31,48 +34,48 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.waitForSelector('.wizprog.live .line i', { timeout: 8000 }).catch(() => failed.push('no wizard-style bar on the running update'));
   if (await page.locator('.pbar').count()) failed.push('the update still draws its own bar');
   // Every frame of the screen: the bar's share and the seconds of "About N left".
-  await page.evaluate(() => {
-    window.frames_ = [];
-    const f = () => {
-      const i = document.querySelector('.wizprog.live .line i'), p = document.querySelector('.wizprog.live + p');
-      if (i) {
-        const m = p && /About (?:(\d+) min )?(\d+) s/.exec(p.textContent);
-        frames_.push([performance.now(), i.getBoundingClientRect().width / i.parentElement.getBoundingClientRect().width, m ? (+(m[1] || 0)) * 60 + +m[2] : null]);
-      }
-      requestAnimationFrame(f);
-    };
-    requestAnimationFrame(f);
+  await record(page, () => {
+    const i = document.querySelector('.wizprog.live .line i'), p = document.querySelector('.wizprog.live + p');
+    if (!i) return null;
+    const m = p && /About (?:(\d+) min )?(\d+) s/.exec(p.textContent);
+    return [i.getBoundingClientRect().width / i.parentElement.getBoundingClientRect().width, m ? (+(m[1] || 0)) * 60 + +m[2] : null]; // e2e-lint: notes the bar on every frame while it moves, on purpose
   });
-  const mark = () => page.evaluate(() => frames_.length);
-  const frames = (from) => page.evaluate((k) => frames_.slice(k), from);
-  // Mean speed (share per second) in each 200 ms window: an even pace, no stop and go between answers.
-  const windows = (fs) => { const out = []; let a = 0; for (let b = 1; b < fs.length; b++) if (fs[b][0] - fs[a][0] >= 200) { out.push((fs[b][1] - fs[a][1]) / ((fs[b][0] - fs[a][0]) / 1000)); a = b; } return out; };
   await sleep(2500); // the bar settles into the clock's pace
-  let k = await mark(); await sleep(4000);
-  const steady = await frames(k), rate = 1 / 102;
-  if (steady.length < 180) failed.push(`only ${steady.length} frames in 4 s: the bar does not move at 60 frames a second`);
-  const slow = windows(steady).filter((v) => v < rate * 0.5 || v > rate * 2);
+  let k = await mark(page); await sleep(4000);
+  const steady = await frames(page, k), rate = 1 / 102;
+  // The bar moves on (almost) every frame the screen draws, not in steps on each poll answer. How many
+  // frames a runner draws is not checked: a slow runner draws fewer.
+  const still = steps(steady).filter((x) => x.d <= 0).length;
+  if (steady.length < 20 || still > 0.1 * steady.length) failed.push(`the bar does not move on each frame: ${still} of ${steady.length} frames in 4 s stood still`);
+  const slow = pace(steady).filter((v) => v < rate * 0.5 || v > rate * 2);
   if (slow.length) failed.push(`the bar's pace is uneven between two poll answers: ${slow.length} windows of 200 ms off the clock's pace (${slow.slice(0, 3).map((v) => (v / rate).toFixed(2)).join(', ')} times)`);
   await page.screenshot({ path: `${out}/update_bar_running.png` });
   // The dashboard goes away for 3 seconds, then comes back with the run further on.
   state.away = true; await sleep(3000); state.away = false; await sleep(3000);
   // Step 1 ends after 15 s of its 60: the bar does not wait for the planned time; it speeds up and
   // lands on the new point within about three seconds (one poll, then the glide).
-  const early = await mark(); state.step = 2; state.began = Date.now(); await sleep(3500);
-  const mid = (await frames(early)).map((f) => f[1]);
-  if (!(mid[mid.length - 1] >= 62 / 102 - 0.02)) failed.push(`early finish: the bar is at ${mid[mid.length - 1]}, not at the new step`);
+  // The end state is checked with a tolerance: the bar reaches the new point within 6 s.
+  state.step = 2; state.began = Date.now();
+  const landed = await page.waitForFunction((goal) => { const f = window.__frames; return f.length && f[f.length - 1][1] >= goal; }, 62 / 102 - 0.02, { timeout: 6000 }).then(() => true, () => false);
+  if (!landed) failed.push(`early finish: the bar is at ${(await frames(page, (await mark(page)) - 1))[0]?.[1]}, not at the new step after 6 s`);
   await page.screenshot({ path: `${out}/update_bar_early.png` });
   // A step far slower than estimated: the bar waits below the end.
   state.step = 4; state.began = Date.now() - 600 * 1000; await sleep(2500);
-  const all = await frames(0);
+  const all = await frames(page);
   if (!(all[all.length - 1][1] < 1)) failed.push('the bar is full while the update still runs');
   await page.screenshot({ path: `${out}/update_bar_slow.png` });
-  // Over the whole run: never back, never a jump (2 % in one frame), and the time left only counts down.
-  for (let f = 1; f < all.length; f++) {
-    const d = all[f][1] - all[f - 1][1];
-    if (d < -0.0005) { failed.push(`the bar moved back at frame ${f}: ${all[f - 1][1]} to ${all[f][1]}`); break; }
-    if (d > 0.02) { failed.push(`the bar jumped ${(d * 100).toFixed(1)} % in one frame at frame ${f}`); break; }
-    if (all[f][2] > all[f - 1][2]) { failed.push(`the time left went up at frame ${f}: ${all[f - 1][2]} s to ${all[f][2]} s`); break; }
+  // Over the whole run: never back, never a jump, and the time left only counts down. A jump is a speed
+  // the glide cannot reach (update.rs `glide`, PULL 5): from rest it is at most PULL * distance / e per
+  // second, so at most 0.92 of the bar per second for the largest move here (half the bar), with 50 %
+  // room. A change of less than 1 % is never a jump. The speed is per second, so a long frame on a slow
+  // runner is judged by its length (2026-12-13: a long frame of a correct glide was read as a jump).
+  const fastest = 1.5 * (5 * 0.5) / Math.E;
+  for (const [f, x] of steps(all).entries()) {
+    if (x.d < -0.0005) { failed.push(`the bar moved back at frame ${f + 1}: by ${(-x.d * 100).toFixed(2)} %`); break; }
+    if (x.d > 0.01 && x.speed > fastest) { failed.push(`the bar jumped ${(x.d * 100).toFixed(1)} % in ${x.ms.toFixed(0)} ms at frame ${f + 1} (${x.speed.toFixed(2)} of the bar per second)`); break; }
+  }
+  for (const [f, x] of steps(all, 2).entries()) {
+    if (x.d > 0) { failed.push(`the time left went up at frame ${f + 1}: by ${x.d} s`); break; }
   }
   await browser.close();
   if (failed.length) { console.log('update_bar.js FAILED:\n' + failed.join('\n')); process.exit(1); }

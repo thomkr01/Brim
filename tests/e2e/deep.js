@@ -4,6 +4,8 @@
 const { chromium } = require('playwright');
 const { execSync } = require('child_process');
 const fs = require('fs');
+// The one wait before a read of a place, a size or a style (tools/e2e-lint.mjs checks it).
+const { settle } = require('./settle');
 const base = process.env.DASHBOARD_URL || 'http://127.0.0.1:8080';
 const mock = process.env.DISCORD_API_BASE || 'http://127.0.0.1:9100';
 const out = process.env.E2E_OUT || '/tmp/e2e-deep';
@@ -474,7 +476,7 @@ async function hoverContrast(page, where) {
     const label = (await e.innerText().catch(() => '')).trim().split('\n')[0].slice(0, 30);
     const rest = await e.evaluate(contrastOf).catch(() => null);
     await e.hover({ timeout: 500 }).catch(() => {});
-    await page.waitForTimeout(220); // transitions
+    await settle(page); // the hover colour fades in
     const hov = await e.evaluate(contrastOf).catch(() => null);
     if (rest !== null && rest < 3) bad.add(`"${label}" ${rest}:1`);
     if (hov !== null && hov < 3) bad.add(`"${label}" on hover ${hov}:1`);
@@ -587,6 +589,7 @@ async function extras(browser) {
     for (const p of PAGES) {
       await page.goto(`${base}/#/${G}/${p}`);
       await page.waitForTimeout(700);
+      await settle(page);
       const [sw, w] = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
       if (sw > w + 1) {
         const culprit = await page.evaluate(() => { const w = window.innerWidth; const e = [...document.querySelectorAll('main *')].find((x) => x.getBoundingClientRect().right > w + 1); return e ? `${e.tagName.toLowerCase()}.${e.className}`.slice(0, 60) : '?'; });
@@ -703,7 +706,7 @@ async function overflow(browser) {
       await page.waitForTimeout(800);
       // open collapsed parts so their text is measured too
       await page.evaluate(() => document.querySelectorAll('main details:not(.ico):not(header details)').forEach((d) => (d.open = true)));
-      await page.waitForTimeout(150);
+      await settle(page);
       const bad = await page.evaluate(findOverflow);
       // Every info card opens on focus and stays inside the page area and the screen.
       const tips = page.locator('main .tip');
@@ -711,7 +714,7 @@ async function overflow(browser) {
         const t = tips.nth(i);
         if (!(await t.isVisible().catch(() => false))) continue;
         await t.focus();
-        await page.waitForTimeout(260);
+        await settle(page);
         const r = await t.evaluate((e) => { const b = e.querySelector('.bubble').getBoundingClientRect(), m = e.closest('main').getBoundingClientRect(); return { ok: +getComputedStyle(e.querySelector('.bubble')).opacity > 0.9 && b.left >= m.left - 1 && b.right <= Math.min(m.right, innerWidth) + 1 && b.top >= 0, text: e.textContent.trim().slice(0, 30) }; });
         if (!r.ok) bad.push(`info card off the page or not shown: "${r.text}"`);
       }
