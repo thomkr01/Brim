@@ -282,6 +282,9 @@ pub struct App {
     pub me: Id<UserMarker>,
     /// The bot application's owner (the team owner for a team app); the Raider List never acts on them.
     pub bot_owner: Option<Id<UserMarker>>,
+    /// The key that seals Brim's webhook tokens in the database (`feeds::hook`): the bot token,
+    /// which is not in the database, so a copy of the database alone cannot post as Brim.
+    pub seal_key: String,
     cfgs: RwLock<CfgCache>,
     pub logger: Mutex<Logger>,
     /// Logs waiting for their channel's post under way (`events::post_gathered`).
@@ -447,6 +450,7 @@ impl App {
             api,
             me,
             bot_owner: None,
+            seal_key: String::new(),
             cfgs: Default::default(),
             logger: Mutex::new(Logger::new(me)),
             log_posts: Default::default(),

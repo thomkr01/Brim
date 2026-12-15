@@ -63,6 +63,10 @@ impl send::Rest for AppState {
         &self.db
     }
 
+    fn seal_key(&self) -> &[u8] {
+        self.discord.bot_token.as_bytes()
+    }
+
     async fn app_id(&self) -> Option<String> {
         Some(self.discord.client_id.clone())
     }

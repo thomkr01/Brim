@@ -529,6 +529,18 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
             (200, json!([hook("71", "424242"), hook("72", "1")]).to_string())
         }
         ("DELETE", ["webhooks", _]) => (204, String::new()),
+        // A feed's new webhook, with the token Discord gives only to its maker.
+        ("POST", ["channels", c, "webhooks"]) => (
+            200,
+            json!({"id": "91", "type": 1, "channel_id": c, "name": "h", "avatar": null, "token": "new-tok"})
+                .to_string(),
+        ),
+        // A webhook Brim made: Discord gives its maker the token again.
+        ("GET", ["webhooks", "83"]) => (
+            200,
+            json!({"id": "83", "type": 1, "channel_id": "1000", "name": "h", "avatar": null, "token": "re-tok"})
+                .to_string(),
+        ),
         ("GET", ["webhooks", id]) => (
             200,
             json!({"id": id, "type": 1, "channel_id": "1000", "guild_id": "1", "name": "h", "avatar": null,

@@ -10,7 +10,6 @@ use axum::{
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use chrono::{DateTime, Duration, Utc};
-use hmac::{Hmac, KeyInit, Mac};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::Sha256;
@@ -534,7 +533,7 @@ pub async fn totp_enroll(
         })?;
     // The check above ran before the slow DM: a confirm in between must not get its secret replaced.
     let wrote = sqlx::query("insert into dash_totp (user_id, secret, dm_code) values ($1,$2,$3) on conflict (user_id) do update set secret = $2, dm_code = $3 where not dash_totp.confirmed")
-        .bind(s.user_id).bind(seal(&st, &totp_purpose(s.user_id), &secret)).bind(&dm_code).execute(&st.db).await?.rows_affected();
+        .bind(s.user_id).bind(seal(&st, &totp_purpose(s.user_id), &secret)).bind(dm_hash(&st, s.user_id, &dm_code)).execute(&st.db).await?.rows_affected();
     if wrote == 0 {
         return Err(ApiError::Forbidden(ALREADY_SET_UP));
     }
@@ -590,7 +589,8 @@ pub async fn totp_verify(
         })?;
     let step = crate::otp::step(&secret, &c.code)?;
     // A wrong DM code counts as a miss, so it shares the TOTP lockout.
-    let step = step.filter(|_| confirmed || dm_code.as_deref() == Some(c.dm_code.as_str()));
+    let step = step
+        .filter(|_| confirmed || dm_code_matches(&st, s.user_id, dm_code.as_deref(), &c.dm_code));
     attempt(&st, s.user_id, step, false).await?;
     // Only the secret just checked: a new enrollment that landed meanwhile must not be confirmed by this code.
     // A secret stored before sealing is sealed here.
@@ -663,19 +663,7 @@ fn xor_stream(st: &AppState, sid: &str, data: &[u8]) -> Vec<u8> {
 
 /// `data` XOR a key stream from the app's client secret and `context`, which must never repeat.
 fn key_stream(st: &AppState, context: &str, data: &[u8]) -> Vec<u8> {
-    let block = |n: usize| {
-        let mut m = Hmac::<Sha256>::new_from_slice(st.discord.client_secret.as_bytes())
-            .expect("HMAC takes any key length");
-        m.update(format!("{context}:{n}").as_bytes());
-        m.finalize().into_bytes()
-    };
-    data.chunks(32)
-        .enumerate()
-        .flat_map(|(n, c)| {
-            let k = block(n);
-            c.iter().zip(k).map(|(a, b)| a ^ b).collect::<Vec<_>>()
-        })
-        .collect()
+    brim_core::seal::key_stream(st.discord.client_secret.as_bytes(), context, data)
 }
 
 /// The row id of a session: a hash of the cookie, so a copy of the session table logs nobody in.
@@ -685,6 +673,24 @@ pub(crate) fn sid_hash(sid: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// The 2FA setup code as stored: a keyed hash, so a copy of the database alone does not give it.
+fn dm_hash(st: &AppState, user: i64, code: &str) -> String {
+    brim_core::seal::keyed_hash(
+        st.discord.client_secret.as_bytes(),
+        &format!("totp-dm:{user}"),
+        code,
+    )
+}
+
+/// The code typed matches the stored one. A row from before hashing holds the 6 digits as they are.
+fn dm_code_matches(st: &AppState, user: i64, stored: Option<&str>, typed: &str) -> bool {
+    match stored {
+        Some(s) if s.len() == 6 => s == typed,
+        Some(s) => s == dm_hash(st, user, typed),
+        None => false,
+    }
 }
 
 /// What a dashboard 2FA secret is sealed for: one user's row.
@@ -698,33 +704,13 @@ fn totp_purpose(user: i64) -> String {
 pub(crate) fn seal(st: &AppState, purpose: &str, plain: &str) -> String {
     let mut nonce = [0u8; 16];
     rand::fill(&mut nonce);
-    let nonce = hex(&nonce);
-    let data = hex(&key_stream(
-        st,
-        &format!("seal:{purpose}:{nonce}"),
-        plain.as_bytes(),
-    ));
-    let tag = seal_tag(st, purpose, &nonce, &data);
-    format!("s1:{nonce}:{data}:{tag}")
+    brim_core::seal::seal(st.discord.client_secret.as_bytes(), purpose, nonce, plain)
 }
 
 /// The secret from [`seal`]; a value stored before sealing as it is. None when the tag does not
 /// match: the client secret changed (or the row was copied from another user).
 pub(crate) fn open(st: &AppState, purpose: &str, stored: &str) -> Option<String> {
-    let Some(rest) = stored.strip_prefix("s1:") else {
-        return Some(stored.to_string());
-    };
-    let mut parts = rest.split(':');
-    let (nonce, data, tag) = (parts.next()?, parts.next()?, parts.next()?);
-    let good = seal_tag(st, purpose, nonce, data);
-    // In constant time: the time taken says nothing about how much of a forged tag was right.
-    if parts.next().is_some() || !subtle_eq(good.as_bytes(), tag.as_bytes()) {
-        return None;
-    }
-    let bytes: Vec<u8> = (0..data.len() / 2)
-        .map(|i| u8::from_str_radix(data.get(2 * i..2 * i + 2)?, 16).ok())
-        .collect::<Option<_>>()?;
-    String::from_utf8(key_stream(st, &format!("seal:{purpose}:{nonce}"), &bytes)).ok()
+    brim_core::seal::open(st.discord.client_secret.as_bytes(), purpose, stored)
 }
 
 /// `stored` sealed, when it was still plain; else `stored` as it is.
@@ -734,21 +720,6 @@ fn resealed(st: &AppState, purpose: &str, stored: &str, plain: &str) -> String {
     } else {
         seal(st, purpose, plain)
     }
-}
-
-fn seal_tag(st: &AppState, purpose: &str, nonce: &str, data: &str) -> String {
-    let mut m = Hmac::<Sha256>::new_from_slice(st.discord.client_secret.as_bytes())
-        .expect("HMAC takes any key length");
-    m.update(format!("seal-tag:{purpose}:{nonce}:{data}").as_bytes());
-    hex(&m.finalize().into_bytes()[..16])
-}
-
-fn subtle_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Counts a try of `kind` by `user` in the database, so a dashboard restart keeps it, and says how

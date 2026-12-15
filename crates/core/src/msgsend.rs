@@ -23,6 +23,9 @@ pub enum Verb {
 /// The database and one Discord client of a process. The client shares that process's rate limits.
 pub trait Rest: Sync {
     fn db(&self) -> &PgPool;
+    /// The key that seals Brim's webhook tokens in the database: the bot token, which both
+    /// processes have and the database does not.
+    fn seal_key(&self) -> &[u8];
     /// Brim's application id, for Brim's own emojis; None when it cannot be read.
     fn app_id(&self) -> impl Future<Output = Option<String>> + Send;
     /// One REST call as the bot: Discord's status and its JSON answer (Null when empty). A GET may

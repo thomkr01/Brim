@@ -30,8 +30,6 @@ use twilight_model::{
     id::{marker::WebhookMarker, Id},
 };
 
-/// The name of Brim's webhook in a channel; the dashboard's Message Builder uses the same one.
-pub const HOOK_NAME: &str = "Brim messages";
 /// Posts per feed per check; newer items past this are counted, not posted.
 const MAX_POSTS: usize = 3;
 /// Failed checks in a row before a feed is broken.
@@ -665,7 +663,12 @@ async fn post_to(
                         && crate::http_err::api_code(&e) == Some(UNKNOWN_WEBHOOK) =>
                 {
                     // Deleted in Discord (the audit log tells the bot too): made again once.
-                    forget_hook(app, r.guild_id, id.get() as i64).await;
+                    if let Err(e) =
+                        brim_core::msgsend::msghook::mark_gone(app, r.guild_id, id.get() as i64)
+                            .await
+                    {
+                        tracing::warn!(%e, "forgetting a deleted feed webhook failed");
+                    }
                     stale = Some(id.get() as i64);
                 }
                 Err(e) => return Err(skip(e)),
@@ -721,83 +724,15 @@ async fn held(app: &App, guild: i64) -> bool {
     }
 }
 
-/// Brim's webhook in the feed's channel: the stored one, or a new one. `stale`: the one
-/// Discord said is gone. The dashboard's Message Builder takes the same per-channel lock, so two
-/// first posts never make two webhooks.
+/// Brim's webhook in the feed's channel: the stored one, or a new one (`msghook::hook`, the one
+/// copy the Message Builder uses too). `stale`: the one Discord said is gone.
 async fn hook(app: &App, r: &Row, stale: Option<i64>) -> Result<(Id<WebhookMarker>, String), Fail> {
-    let db = |e: sqlx::Error| Fail::Check(format!("database: {e}"));
-    let mut tx = app.pool.begin().await.map_err(db)?;
-    sqlx::query("select pg_advisory_xact_lock(hashtext('message_webhook'), $1::int)")
-        .bind((r.channel_id % i64::from(i32::MAX)) as i32)
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
-    let row: Option<(i64, String)> = sqlx::query_as(
-        "select webhook_id, token from message_webhooks where channel_id = $1 and guild_id = $2",
-    )
-    .bind(r.channel_id)
-    .bind(r.guild_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(db)?;
-    if let Some((id, token)) = row.filter(|h| Some(h.0) != stale) {
-        return Ok((Id::new(id.max(1) as u64), token));
-    }
-    let made = app
-        .http
-        .create_webhook(Id::new(r.channel_id as u64), HOOK_NAME)
-        .await
-        .map_err(|e| match crate::http_err::status(&e) {
-            Some(403) => {
-                Fail::Post("Brim needs Manage Webhooks in that channel to post as the feed".into())
-            }
-            Some(404) => Fail::Post("the channel was deleted".into()),
-            _ => Fail::Post(format!("Discord did not make the webhook: {e}")),
-        })?;
-    let w = made
-        .model()
-        .await
-        .map_err(|e| Fail::Post(format!("Discord's webhook answer could not be read: {e}")))?;
-    let Some(token) = w.token else {
-        return Err(Fail::Post("Discord made a webhook without a token".into()));
-    };
-    sqlx::query(
-        "insert into message_webhooks (channel_id, guild_id, webhook_id, token) values ($1, $2, $3, $4)
-         on conflict (channel_id) do update set guild_id = $2, webhook_id = $3, token = $4, last_used = now()",
-    )
-    .bind(r.channel_id)
-    .bind(r.guild_id)
-    .bind(w.id.get() as i64)
-    .bind(&token)
-    .execute(&mut *tx)
-    .await
-    .map_err(db)?;
-    tx.commit().await.map_err(db)?;
-    Ok((w.id, token))
-}
-
-/// A webhook found gone: its row goes (and its Message Builder copies are marked, as the
-/// dashboard does), so the next post makes a new one.
-async fn forget_hook(app: &App, guild: i64, webhook: i64) {
-    let r = async {
-        let mut tx = app.pool.begin().await?;
-        sqlx::query(
-            "update message_sends set hook_gone_at = now() where webhook_id = $1 and guild_id = $2
-             and posted_id is not null and hook_gone_at is null",
-        )
-        .bind(webhook)
-        .bind(guild)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query("delete from message_webhooks where webhook_id = $1 and guild_id = $2")
-            .bind(webhook)
-            .bind(guild)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await
-    };
-    if let Err(e) = r.await {
-        tracing::warn!(?e, "forgetting a deleted feed webhook failed");
+    use brim_core::msgsend::Fail as Send;
+    match brim_core::msgsend::msghook::hook(app, r.guild_id, r.channel_id, stale).await {
+        Ok((id, token)) => Ok((Id::new(id.max(1) as u64), token)),
+        Err(Send::Refused(e)) => Err(Fail::Post(e)),
+        Err(Send::NotFound) => Err(Fail::Post("the channel was deleted".into())),
+        Err(Send::Other(e)) => Err(Fail::Check(format!("{e}"))),
     }
 }
 
@@ -1093,6 +1028,89 @@ mod tests {
             "**News** (`https://x.example/feed`)"
         );
         assert_eq!(label_of(None, "", "a`b"), "**Feed** (`ab`)");
+    }
+
+    /// Webhook tokens: a new one is stored plain and sealed by the next pass; one sealed under an
+    /// older bot token is read from Discord again, or replaced when Discord does not give it; all
+    /// are unsealed before an older install and sealed again once no update is queued or running.
+    #[tokio::test]
+    async fn webhook_tokens_are_sealed_and_can_go_back() {
+        use brim_core::{msgsend::msghook, seal};
+        let Some(t) = crate::test_support::T::new(6).await else {
+            return;
+        };
+        let (g, pool) = (t.g(0).get() as i64, &t.app.pool);
+        let key = t.app.seal_key.as_bytes();
+        let r = |channel: i64| Row {
+            guild_id: g,
+            channel_id: channel,
+            ..row()
+        };
+        let stored = |channel: i64| async move {
+            sqlx::query_scalar::<_, String>(
+                "select token from message_webhooks where channel_id = $1",
+            )
+            .bind(channel)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        };
+        let (plain, lost, again, new) = (g + 1, g + 2, g + 3, g + 4);
+        let old_key = |hook: i64, tok: &str| msghook::seal_token(b"older bot token", hook, tok);
+        sqlx::query(
+            "insert into message_webhooks (channel_id, guild_id, webhook_id, token)
+             values ($1, $5, 81, 'plain-tok'), ($2, $5, 82, $3), ($6, $5, 83, $4)",
+        )
+        .bind(plain)
+        .bind(lost)
+        .bind(old_key(82, "old-tok"))
+        .bind(old_key(83, "re-tok"))
+        .bind(g)
+        .bind(again)
+        .execute(pool)
+        .await
+        .unwrap();
+        let app = &t.app;
+        let got = |channel: i64| async move {
+            let (id, token) = hook(app, &r(channel), None).await.ok().unwrap();
+            (id.get(), token)
+        };
+        assert_eq!(got(plain).await, (81, "plain-tok".into()));
+        assert_eq!(got(again).await, (83, "re-tok".into()));
+        assert_eq!(got(lost).await, (91, "new-tok".into()));
+        assert_eq!(got(new).await, (91, "new-tok".into()));
+        assert_eq!(stored(new).await, "new-tok", "plain until the sealing pass");
+        let sealed = |channel: i64| async move { seal::is_sealed(&stored(channel).await) };
+        msghook::seal_stored(pool, key).await.unwrap();
+        for channel in [plain, again, lost, new] {
+            assert!(sealed(channel).await);
+        }
+        assert_eq!(got(plain).await, (81, "plain-tok".into()));
+        // An older install: all plain, and no pass seals them while the run is queued.
+        sqlx::query("insert into update_runs (requested_by) values ($1)")
+            .bind(g)
+            .execute(pool)
+            .await
+            .unwrap();
+        assert!(msghook::unseal_all(pool, key).await.unwrap() >= 4);
+        assert_eq!(stored(plain).await, "plain-tok");
+        assert_eq!(msghook::seal_stored(pool, key).await.unwrap(), 0);
+        assert!(!sealed(plain).await);
+        // The install failed (or was cancelled): the next pass seals them again.
+        sqlx::query("update update_runs set status = 'failed' where requested_by = $1")
+            .bind(g)
+            .execute(pool)
+            .await
+            .unwrap();
+        msghook::seal_stored(pool, key).await.unwrap();
+        for channel in [plain, again, lost, new] {
+            assert!(sealed(channel).await);
+        }
+        sqlx::query("delete from update_runs where requested_by = $1")
+            .bind(g)
+            .execute(pool)
+            .await
+            .unwrap();
     }
 
     fn row() -> Row {

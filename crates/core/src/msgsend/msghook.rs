@@ -1,5 +1,8 @@
 //! Brim's webhook in a channel ("Brim messages"), made on first use; each saved message gives
-//! its own name and picture per send. The token stays in `message_webhooks`.
+//! its own name and picture per send. The token stays in `message_webhooks`. The bot seals it with
+//! the bot token ([`seal_stored`]) a few minutes after it is made, so a copy of the database alone
+//! cannot post as Brim, and unseals all of them before an older version is installed
+//! ([`unseal_all`]), so that version can still post.
 use super::{Fail, Rest, Verb};
 use serde_json::{json, Value};
 
@@ -9,10 +12,107 @@ pub const HOOK_NAME: &str = "Brim messages";
 /// Discord's error code for "Unknown Webhook".
 const UNKNOWN_WEBHOOK: u64 = 10015;
 
+/// A webhook token as stored: sealed with the bot token for this one webhook. A webhook keeps
+/// its token for life, so a fixed nonce never seals two different tokens under one key stream.
+pub fn seal_token(key: &[u8], webhook: i64, token: &str) -> String {
+    crate::seal::seal(key, &format!("hook:{webhook}"), [0; 16], token)
+}
+
+/// The token of a stored row. A row from before sealing holds it as it is. A row sealed under an
+/// older bot token is read from Discord again (the bot that made a webhook may read its token)
+/// and sealed under the new one; None when Discord does not give it.
+async fn open_token<R: Rest>(
+    st: &R,
+    guild: i64,
+    webhook: i64,
+    stored: &str,
+) -> Result<Option<String>, Fail> {
+    if let Some(t) = crate::seal::open(st.seal_key(), &format!("hook:{webhook}"), stored) {
+        return Ok(Some(t));
+    }
+    let (status, v) = st
+        .call(Verb::Get, &format!("/webhooks/{webhook}"), None)
+        .await?;
+    let Some(t) = v["token"].as_str().filter(|_| (200..300).contains(&status)) else {
+        return Ok(None);
+    };
+    // Stored plain like a new token; the next sealing pass seals it under the new key.
+    sqlx::query("update message_webhooks set token = $3 where webhook_id = $1 and guild_id = $2")
+        .bind(webhook)
+        .bind(guild)
+        .bind(t)
+        .execute(st.db())
+        .await?;
+    Ok(Some(t.to_string()))
+}
+
+/// Seals the webhook tokens that are stored plain: new ones, and all of them after an older version
+/// ran. The bot runs it some minutes after its start, so the updater's automatic rollback to the
+/// older version still finds plain tokens, and then at a fixed interval. Does nothing while an
+/// update is queued or running. A row that changed meanwhile is left for the next pass.
+pub async fn seal_stored(db: &sqlx::PgPool, key: &[u8]) -> sqlx::Result<u64> {
+    let plain: Vec<(i64, i64, String)> = sqlx::query_as(
+        "select channel_id, webhook_id, token from message_webhooks where token not like 's1:%'
+         and not exists (select 1 from update_runs where status in ('queued', 'running'))",
+    )
+    .fetch_all(db)
+    .await?;
+    let mut done = 0;
+    for (channel, webhook, token) in plain {
+        done += set_token(
+            db,
+            channel,
+            webhook,
+            &token,
+            &seal_token(key, webhook, &token),
+        )
+        .await?;
+    }
+    Ok(done)
+}
+
+/// Turns every sealed webhook token back to plain, so an older version (which does not know the
+/// seal) can post through them. Run before an older version is installed. A token sealed under
+/// another key stays as it is: the new version reads it from Discord again.
+pub async fn unseal_all(db: &sqlx::PgPool, key: &[u8]) -> sqlx::Result<u64> {
+    let sealed: Vec<(i64, i64, String)> = sqlx::query_as(
+        "select channel_id, webhook_id, token from message_webhooks where token like 's1:%'",
+    )
+    .fetch_all(db)
+    .await?;
+    let mut done = 0;
+    for (channel, webhook, stored) in sealed {
+        if let Some(t) = crate::seal::open(key, &format!("hook:{webhook}"), &stored) {
+            done += set_token(db, channel, webhook, &stored, &t).await?;
+        }
+    }
+    Ok(done)
+}
+
+/// Replaces `from` with `to` in one row, only when the row still holds `from`.
+async fn set_token(
+    db: &sqlx::PgPool,
+    channel: i64,
+    webhook: i64,
+    from: &str,
+    to: &str,
+) -> sqlx::Result<u64> {
+    Ok(sqlx::query(
+        "update message_webhooks set token = $4 where channel_id = $1 and webhook_id = $2 and token = $3",
+    )
+    .bind(channel)
+    .bind(webhook)
+    .bind(from)
+    .bind(to)
+    .execute(db)
+    .await?
+    .rows_affected())
+}
+
 /// Brim's webhook in `channel`, made on first use: (webhook id, token). `stale`: a webhook
 /// Discord says is gone, so a new one is made in its place. A per-channel lock stops two first
-/// sends at the same time from making two webhooks.
-async fn hook<R: Rest>(
+/// sends at the same time from making two webhooks. Feeds post through the same webhook.
+pub async fn hook<R: Rest>(
     st: &R,
     guild: i64,
     channel: i64,
@@ -30,8 +130,11 @@ async fn hook<R: Rest>(
     .bind(guild)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some(r) = row.filter(|r| Some(r.0) != stale) {
-        return Ok(r);
+    if let Some((id, stored)) = row.filter(|r| Some(r.0) != stale) {
+        if let Some(t) = open_token(st, guild, id, &stored).await? {
+            return Ok((id, t));
+        }
+        mark_gone(st, guild, id).await?;
     }
     let (status, v) = st
         .call(
@@ -76,13 +179,17 @@ async fn hook<R: Rest>(
 
 /// The token of a webhook this server's copies went through.
 async fn token<R: Rest>(st: &R, guild: i64, webhook: i64) -> Result<Option<String>, Fail> {
-    Ok(sqlx::query_scalar(
+    let stored: Option<String> = sqlx::query_scalar(
         "select token from message_webhooks where webhook_id = $1 and guild_id = $2",
     )
     .bind(webhook)
     .bind(guild)
     .fetch_optional(st.db())
-    .await?)
+    .await?;
+    match stored {
+        Some(s) => open_token(st, guild, webhook, &s).await,
+        None => Ok(None),
+    }
 }
 
 /// Discord's answer with readable errors; `None` for 404 (the webhook or the message is gone).

@@ -31,6 +31,10 @@ impl Rest for App {
         &self.pool
     }
 
+    fn seal_key(&self) -> &[u8] {
+        self.seal_key.as_bytes()
+    }
+
     async fn app_id(&self) -> Option<String> {
         static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         if let Some(id) = ID.get() {

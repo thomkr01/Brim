@@ -168,6 +168,9 @@ async fn save_owner(
     }
 }
 
+/// How long after the start, and then how often, the bot seals plain webhook tokens.
+const SEAL_EVERY: std::time::Duration = std::time::Duration::from_secs(600);
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let _log = brim_core::log::init("bot", tracing_subscriber::EnvFilter::from_default_env());
@@ -181,6 +184,17 @@ async fn main() -> Result<()> {
 
     let cfg = Config::from_env()?;
     let pool = db::connect(&cfg.database_url).await?;
+    // `brim unseal-webhooks`: before an older version is installed by hand (DEPLOY.md "Rolling
+    // back"), with the bot stopped, so that version can post through the stored webhooks.
+    if std::env::args().nth(1).as_deref() == Some("unseal-webhooks") {
+        let n =
+            brim_core::msgsend::msghook::unseal_all(&pool, cfg.discord_token.as_bytes()).await?;
+        tracing::info!(
+            n,
+            "the webhook tokens are plain; install the older version now"
+        );
+        return Ok(());
+    }
     // One rate limiter for every client: Discord counts the token's requests together.
     let limiter = twilight_http_ratelimiting::RateLimiter::default();
     let client = || {
@@ -221,7 +235,26 @@ async fn main() -> Result<()> {
         me,
     );
     app.bot_owner = bot_owner;
+    app.seal_key = cfg.discord_token.clone();
     let app = Arc::new(app);
+    // Webhook tokens are sealed some minutes after the start, not at once: the updater's automatic
+    // rollback to an older version (within about a minute) still finds them plain.
+    tokio::spawn({
+        let app = app.clone();
+        async move {
+            loop {
+                tokio::time::sleep(SEAL_EVERY).await;
+                let key = app.seal_key.as_bytes();
+                match brim_core::msgsend::msghook::seal_stored(&app.pool, key).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(n, "sealed the webhook tokens"),
+                    Err(e) => {
+                        tracing::warn!(?e, "sealing the webhook tokens failed; tried again later")
+                    }
+                }
+            }
+        }
+    });
     tokio::spawn({
         let app = app.clone();
         async move {

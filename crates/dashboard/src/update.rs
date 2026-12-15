@@ -758,7 +758,30 @@ async fn start(State(st): State<AppState>, s: Sess, Json(b): Json<Start>) -> Res
         ));
     };
     let digests = approved(&st, version).await.map_err(ApiError::BadRequest)?;
-    queue(&st, s.user_id, &b.sha, &digests).await
+    let back = older(&builds, std::env::var("BRIM_SHA").ok().as_deref(), &b.sha);
+    let res = queue(&st, s.user_id, &b.sha, &digests).await?;
+    if back {
+        // An older version does not know sealed webhook tokens. The bot seals none while the run
+        // is queued or running, and seals them again after it when this version stays.
+        let key = st.discord.bot_token.as_bytes();
+        if let Err(e) = brim_core::msgsend::msghook::unseal_all(&st.db, key).await {
+            tracing::warn!(
+                ?e,
+                "unsealing the webhook tokens before an older install failed"
+            );
+        }
+    }
+    Ok(res)
+}
+
+/// True when `target` is older than the running build: later in `builds` (newest first), or the
+/// running build is not listed (then unsealing does no harm: the bot seals again later).
+fn older(builds: &[Value], running: Option<&str>, target: &str) -> bool {
+    let at = |sha: &str| builds.iter().position(|x| x["sha"] == sha);
+    match (running.and_then(at), at(target)) {
+        (Some(r), Some(t)) => t > r,
+        _ => true,
+    }
 }
 
 /// Queues the run for the updater; at most one queued or running (a unique index).
@@ -788,6 +811,19 @@ async fn queue(st: &AppState, user: i64, sha: &str, digests: &Value) -> Res {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_install_is_older_when_it_comes_after_the_running_build() {
+        let b = vec![
+            json!({"sha": "c"}),
+            json!({"sha": "b"}),
+            json!({"sha": "a"}),
+        ];
+        assert!(older(&b, Some("b"), "a"));
+        assert!(!older(&b, Some("b"), "c"));
+        assert!(older(&b, None, "c"));
+        assert!(older(&b, Some("x"), "c"));
+    }
 
     #[test]
     fn release_notes_are_kept_by_tag_without_drafts_or_empty_texts() {
