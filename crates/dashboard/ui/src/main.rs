@@ -211,7 +211,7 @@ fn page_icon(p: &str) -> &'static str {
         "tickets/stats" => "analytics",
         "backups" => "tray",
         "channel_setup" => "channel_text",
-        "lockdown" => "lock",
+        "lockdown" => "lockdown",
         "appeal_list" => "appeal",
         "Auto Mod" => "ban",
         "automod" => "anti_spam",

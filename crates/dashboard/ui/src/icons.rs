@@ -52,6 +52,7 @@ icons!(
     "tray",
     "channel_text",
     "lock",
+    "lockdown",
     "page",
     "ban",
     "globe",
