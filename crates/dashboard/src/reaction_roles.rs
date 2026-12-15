@@ -110,13 +110,14 @@ async fn preview(
     Json(b): Json<In>,
 ) -> Res {
     staff(&st, &s, guild).await?;
-    if let Some(m) = &b.message {
+    let blank = b.message.as_ref().is_some_and(crate::botmsgs::blank);
+    if let Some(m) = b.message.as_ref().filter(|_| !blank) {
         if let Some(why) = crate::botmsgs::problem("rr.post", m) {
             return Err(bad(why));
         }
     }
     Ok(Json(
-        json!({"message": body(&st, guild, b.message.as_ref(), &b.menus).await?}),
+        json!({"message": body(&st, guild, b.message.as_ref().filter(|_| !blank), &b.menus).await?}),
     ))
 }
 
@@ -208,6 +209,8 @@ async fn save(
     let guild = path.0[0];
     let id = path.0.get(1).copied();
     writer(&st, &s, guild).await?;
+    // Blank means default: an emptied post text is Brim's default text.
+    b.message = b.message.filter(|m| !crate::botmsgs::blank(m));
     if let Some(m) = &b.message {
         if let Some(why) = crate::botmsgs::problem("rr.post", m) {
             return Err(bad(why));

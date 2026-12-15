@@ -6,7 +6,7 @@
 
 ## Default messages
 
-The Default messages page edits every text that Brim sends. You see a live preview of the Discord message while you type.
+The Default messages page edits every text that Brim sends. You see a live preview of the Discord message while you type. Empty a message and save it to get Brim's default text back. This also works for feed messages and the reaction role post.
 
 ## Custom messages
 

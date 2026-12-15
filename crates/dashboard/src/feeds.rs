@@ -736,7 +736,8 @@ async fn message(
     } else {
         None
     };
-    let m = if b.message.is_null() {
+    // Blank means default: an emptied message is no message of the feed's own.
+    let m = if b.message.is_null() || crate::botmsgs::blank(&b.message) {
         Value::Null
     } else {
         let key = match event {

@@ -333,6 +333,15 @@ pub fn BotMessages(
         let body = cur.with_untracked(|c| c["body"].clone());
         let make = send(key, json!({"message": body.clone()}), "save".into());
         run_resumable(make, msg, need, move |v| {
+            // An emptied message: the server saved nothing and has Brim's default back.
+            if v["reverted"] == true {
+                let d = open.with_untracked(|o| o.as_ref().map(|o| o["default"].clone())).unwrap_or_default();
+                orig.set(d.clone());
+                cur.update(|c| c["body"] = d);
+                ed.reset();
+                msg.done("Empty, so Brim's default is back.");
+                return load();
+            }
             orig.set(body);
             let gone: Vec<String> = v["dropped"]
                 .as_array()

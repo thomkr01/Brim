@@ -385,6 +385,16 @@ fn editable(key: &str) -> Result<&'static botmsg::Def, ApiError> {
     Ok(d)
 }
 
+/// A message with no text: no content and no embed that holds more than a colour.
+pub(crate) fn blank(m: &Value) -> bool {
+    m["content"].as_str().is_none_or(|c| c.trim().is_empty())
+        && m["embeds"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .all(|e| e.as_object().is_none_or(|o| o.keys().all(|k| k == "color")))
+}
+
 /// Why `m` cannot be a copy of `key`, or `None`. The Message Builder limits, then what a built-in
 /// message cannot hold: buttons (code adds them), builder-only times and unknown variables.
 pub(crate) fn problem(key: &str, m: &Value) -> Option<String> {
@@ -404,11 +414,7 @@ pub(crate) fn problem(key: &str, m: &Value) -> Option<String> {
     if m.to_string().contains("<t:+") {
         return Some("a time counted from sending cannot be used here: use a fixed time".into());
     }
-    let empty = m["content"].as_str().is_none_or(|c| c.trim().is_empty())
-        && embeds
-            .iter()
-            .all(|e| e.as_object().is_none_or(|o| o.keys().all(|k| k == "color")));
-    if empty {
+    if blank(m) {
         return Some("the message is empty: write something, or use Revert to default".into());
     }
     if let Some(why) = botmsg::missing_text(key, m) {
@@ -439,6 +445,11 @@ async fn save(
 ) -> Res {
     may_edit(&st, &s, guild, &key).await?;
     let d = editable(&key)?;
+    // Blank means default: an emptied message gives the server Brim's default back, as Revert.
+    if blank(&b.message) {
+        to_default(&st, &s, guild, &key, d).await?;
+        return Ok(Json(json!({"reverted": true})));
+    }
     if let Some(why) = problem(&key, &b.message) {
         return Err(ApiError::BadRequest(why));
     }
@@ -517,24 +528,39 @@ async fn revert(
 ) -> Res {
     may_edit(&st, &s, guild, &key).await?;
     let d = editable(&key)?;
-    let scope = botmsg::copy_guild(&key, guild);
-    let old = stored(&st.db, scope, &key).await?;
-    if move_to_undo(&st, scope, Some(&key), &[]).await? == 0 {
+    if !to_default(&st, &s, guild, &key, d).await? {
         return Err(ApiError::BadRequest(
             "this message already is the default".into(),
         ));
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Gives the server Brim's default of `key` back (the copy goes to Undo for 24 hours), with its
+/// audit line. False when the server already had the default.
+async fn to_default(
+    st: &AppState,
+    s: &Sess,
+    guild: i64,
+    key: &str,
+    d: &botmsg::Def,
+) -> Result<bool, ApiError> {
+    let scope = botmsg::copy_guild(key, guild);
+    let old = stored(&st.db, scope, key).await?;
+    if move_to_undo(st, scope, Some(key), &[]).await? == 0 {
+        return Ok(false);
     }
     let line = if d.strict() {
         change_line(d, "reverted", old.as_ref(), None)
     } else {
         format!("reverted the bot message “{}” to the default", d.name)
     };
-    audit(&st, &s, guild, line).await?;
-    bot_wide_notice(&st, &s, &key).await;
+    audit(st, s, guild, line).await?;
+    bot_wide_notice(st, s, key).await;
     if key == PANEL {
-        ticket_panel_changed(&st, guild).await;
+        ticket_panel_changed(st, guild).await;
     }
-    Ok(Json(json!({"ok": true})))
+    Ok(true)
 }
 
 /// Reverts every edited entry but the security texts: those go one by one, each with its audit
@@ -908,6 +934,14 @@ async fn test(
 mod tests {
 
     /// A test send fills the tags in the text above the embeds too, not only in the embeds.
+    #[test]
+    fn a_message_without_text_is_blank() {
+        assert!(blank(&json!({})));
+        assert!(blank(&json!({"content": "  ", "embeds": [{"color": 5}]})));
+        assert!(!blank(&json!({"content": "hi"})));
+        assert!(!blank(&json!({"embeds": [{"description": "hi"}]})));
+    }
+
     #[test]
     fn a_test_send_fills_emoji_tags_in_every_text() {
         let mut m = json!({"content": "{e:trophy} {e:congrats_1}\nHi", "embeds": [{"title": "{e:star} T", "fields": [{"name": "{e:clock} N", "value": "v"}]}]});
