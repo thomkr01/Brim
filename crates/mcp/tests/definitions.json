@@ -8,7 +8,7 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "Running version and the last update run.",
+      "description": "Running version, the last update run, and the newest release with where its images are (images_ready, or checks, building, failed).",
       "inputSchema": {
         "properties": {},
         "required": [],

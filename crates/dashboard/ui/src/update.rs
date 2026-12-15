@@ -105,6 +105,18 @@ fn name(d: &Value, sha: &Value) -> String {
         .map_or_else(|| short(sha), String::from)
 }
 
+/// Where the images of the newest release are while it cannot be installed yet (none once they are out).
+fn release_line(d: &Value) -> Option<impl IntoView> {
+    let v = d["release"]["version"].as_str()?;
+    let (class, text) = match d["release"]["images"].as_str()? {
+        "checks" => ("muted", format!("{v} is out. GitHub checks it first, then builds its images. The update shows here when they are ready.")),
+        "building" => ("muted", format!("The images of {v} are being built. The update shows here when they are ready.")),
+        "failed" => ("warn", format!("The images of {v} could not be built, so it cannot be installed yet.")),
+        _ => return None,
+    };
+    Some(view! { <p class=class>{text}</p> })
+}
+
 /// The updater is down only when the server said so: before the first answer nothing is known.
 fn updater_down(d: &Value) -> bool {
     !d.is_null() && !d["updater"].as_bool().unwrap_or(false)
@@ -454,6 +466,7 @@ pub fn Update() -> impl IntoView {
                 {d["error"].as_str().filter(|_| !d["latest"].is_null()).map(|e| view! { <p class="warn">{format!("GitHub could not be asked just now ({e}); the list may be out of date.")}</p> })}
                 {notes_now}
                 {(fresh && !updating).then(|| view! { <p class="ok">"Brim is up to date."</p> })}
+                {release_line(&d)}
                 {run_now}
                 {running_lines}
             </div>

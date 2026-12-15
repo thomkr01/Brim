@@ -900,6 +900,16 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
       if (await page.locator('main li img').count()) failed.push('update: a release text drew raw HTML');
       await page.unroute('**/api/update');
     }
+    // A new release whose images are not out yet: Running says where they are, and no update is offered.
+    for (const [images, text, cls] of [['checks', 'v1.2.0 is out.', 'muted'], ['building', 'The images of v1.2.0 are being built.', 'muted'], ['failed', 'The images of v1.2.0 could not be built', 'warn']]) {
+      await page.route('**/api/update', (r) => r.fulfill({ json: { ...base1, current: b, newer: false, run: null, release: { version: 'v1.2.0', images } } }));
+      await page.reload();
+      await page.waitForSelector(`.card:has(h3:text-is("Running")) p.${cls}:has-text("${text}")`, { timeout: 5000 }).catch(() => failed.push(`update: no ${images} line for the new release`));
+      await settle(page);
+      if (await page.locator('h3:text-is("New update available")').count()) failed.push(`update: an update is offered while the images are ${images}`);
+      if (images === 'building') await page.screenshot({ path: `${out}/update_release.png` });
+      await page.unroute('**/api/update');
+    }
   });
   await part('Channel Setup', async () => {
     // Channel Setup tabs switch: the Channels grid is gone under Roles and Server, and back again.

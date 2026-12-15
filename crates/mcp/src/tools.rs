@@ -24,7 +24,7 @@ pub fn list() -> Value {
     json!([
         tool(
             "status",
-            "Running version and the last update run.",
+            "Running version, the last update run, and the newest release with where its images are (images_ready, or checks, building, failed).",
             json!({}),
             &[]
         ),
@@ -236,7 +236,7 @@ pub async fn call(st: &State, name: &str, a: &Value) -> Result<Value> {
                 }
                 r
             });
-            json!({"version": std::env::var("BRIM_SHA").ok(), "last_update": run})
+            json!({"version": std::env::var("BRIM_SHA").ok(), "last_update": run, "newest_release": newest_release(&st.github).await})
         }
         "logs_tail" => {
             let svc = a["service"].as_str().unwrap_or_default();
@@ -453,6 +453,47 @@ fn read_end(f: &std::path::Path, max: u64) -> (String, bool) {
         buf.drain(..first);
     }
     (String::from_utf8_lossy(&buf).into_owned(), start > 0)
+}
+
+/// The newest release on GitHub (`github`: the repository's API, ending in `/`) and where its images
+/// are, cached for 5 minutes: GitHub allows 60 calls an hour without a token, and the dashboard asks
+/// from the same address. {"error"} when GitHub could not be asked, cached for a minute.
+async fn newest_release(github: &str) -> Value {
+    use brim_core::release::{image_runs, newest, release_tags, Images, IMAGES_RUNS, RELEASES};
+    static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .user_agent("Brim-mcp")
+            .build()
+            .unwrap_or_default()
+    });
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, Value)>> =
+        std::sync::Mutex::new(None);
+    if let Some((at, v)) = CACHE.lock().unwrap().clone() {
+        let keep = if v.get("error").is_some() { 60 } else { 300 };
+        if at.elapsed() < std::time::Duration::from_secs(keep) {
+            return v;
+        }
+    }
+    let get = |path: &'static str| async move {
+        HTTP.get(format!("{github}{path}"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await
+    };
+    let v = match tokio::join!(get(RELEASES), get(IMAGES_RUNS)) {
+        (Ok(rel), Ok(runs)) => newest(&release_tags(&rel), &image_runs(&runs)).map_or(
+            Value::Null,
+            |(version, images)| {
+                json!({"version": version, "images": images, "images_ready": images == Images::Ready})
+            },
+        ),
+        (Err(e), _) | (_, Err(e)) => json!({"error": format!("GitHub could not be asked: {}", e.without_url())}),
+    };
+    *CACHE.lock().unwrap() = Some((std::time::Instant::now(), v.clone()));
+    v
 }
 
 static SECRETS: LazyLock<Regex> = LazyLock::new(|| {

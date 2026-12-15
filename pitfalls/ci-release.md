@@ -178,3 +178,6 @@ After the folder move, the updater ran `docker compose up` on every service it d
 
 **Two new pitfalls entries stopped a join.**
 Two branches each added an entry at the end of `pitfalls/ci-release.md`. The second pick conflicted, although both entries had to stay, and the only fix was to rebuild one branch on the other. *Avoid:* `.gitattributes` merges the pitfalls files with the union driver, so both added entries stay and the commits go into the join word for word. Union also keeps both versions of a line that two branches change, with no conflict. *Check:* `join-overlap.sh` reports two branches that change or remove the same existing lines of a pitfalls file, before the first pick.
+
+**A new release could not be seen until its images were out.**
+The Update page listed only releases whose Images run had passed. From the release until its images were out (half an hour or more), the page showed "Brim is up to date", and the only way to know when to press Update was to watch GitHub by hand. *Avoid:* the page and the MCP `status` read the newest release from the releases and the Images runs through the one copy `crates/core/src/release.rs` (`newest`), and say where its images are. *Check:* the unit test `the_newest_release_says_where_its_images_are` and the Update page part of the browser sweep.

@@ -26,6 +26,9 @@ pub struct State {
     pub oauth: Option<oauth::OAuth>,
     /// Off when no dashboard is set: then the server only reads.
     pub writes: Option<writes::Writes>,
+    /// The GitHub API of the repository, ending in `/` (`brim_core::release::api("")`); tests point
+    /// it at a closed port so they never call GitHub.
+    pub github: String,
 }
 
 /// Who called. An OAuth login only reads (owner decision 2026-11-17); a token made on the dashboard's

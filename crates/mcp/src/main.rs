@@ -16,6 +16,7 @@ async fn main() -> anyhow::Result<()> {
         log_dir: std::env::var("LOG_READ_DIR").unwrap_or_else(|_| "/logs".into()),
         oauth: oauth_from_env()?,
         writes: writes_from_env()?,
+        github: brim_core::release::api(""),
     };
     let bind = std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0:8090".into());
     let listener = tokio::net::TcpListener::bind(&bind).await?;

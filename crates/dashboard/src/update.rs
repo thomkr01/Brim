@@ -3,6 +3,7 @@
 //! `update_runs`. The dashboard never touches Docker itself.
 use crate::{api::Res, auth::Sess, ApiError, AppState};
 use axum::{extract::State, routing::get, Json, Router};
+use brim_core::release::{api, is_sha, is_version, version_key, ImageRun, IMAGES_RUNS, RELEASES};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -10,20 +11,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The GitHub API of the repository whose builds this server installs.
-fn api(path: &str) -> String {
-    format!("https://api.github.com/repos/thomkr01/Brim/{path}")
-}
-
 /// The package of image `img`.
 fn package(img: &str) -> String {
     format!("thomkr01/brim-{img}")
 }
 
-/// The Images runs, newest first. Only `workflow_run` runs: those run images.yml as it is on main,
-/// whatever branch or tag started them. Not `status=success`: GitHub's filtered list left out a
-/// finished run for over 15 minutes, so the page showed an older build as the newest (PITFALLS).
-const LATEST_PATH: &str = "actions/workflows/images.yml/runs?event=workflow_run&per_page=100";
 /// GHCR keeps the 10 most recent versions of each image, one per release.
 const KEPT: usize = 10;
 /// The only repository a build record may name.
@@ -154,8 +146,13 @@ async fn get_json(st: &AppState, url: &str) -> Option<Value> {
 /// hour without a token). On a failure the last good list stays (a failed refresh is not tried again
 /// for 30 s, so the page does not use up the hourly limit); empty when there never was one.
 async fn builds(st: &AppState) -> Vec<Value> {
-    type Cache = Option<(Instant, Vec<Value>, Option<Instant>)>;
-    static CACHE: Mutex<Cache> = Mutex::new(None);
+    image_runs(st).await.0
+}
+
+/// The published releases (as `builds`) and all Images runs of releases, from one cached answer.
+async fn image_runs(st: &AppState) -> (Vec<Value>, Vec<ImageRun>) {
+    type Runs = (Vec<Value>, Vec<ImageRun>);
+    static CACHE: Mutex<Option<(Instant, Runs, Option<Instant>)>> = Mutex::new(None);
     let old = CACHE.lock().unwrap().clone();
     if let Some((at, v, failed)) = &old {
         let fresh = failed.unwrap_or(*at).elapsed()
@@ -164,12 +161,12 @@ async fn builds(st: &AppState) -> Vec<Value> {
             return v.clone();
         }
     }
-    let Some(r) = get_json(st, &api(LATEST_PATH)).await else {
-        let (at, v) = old.map_or((Instant::now(), vec![]), |(a, v, _)| (a, v));
+    let Some(r) = get_json(st, &api(IMAGES_RUNS)).await else {
+        let (at, v) = old.map_or((Instant::now(), Default::default()), |(a, v, _)| (a, v));
         *CACHE.lock().unwrap() = Some((at, v.clone(), Some(Instant::now())));
         return v;
     };
-    let v = runs_to_builds(&r);
+    let v = (runs_to_builds(&r), brim_core::release::image_runs(&r));
     *CACHE.lock().unwrap() = Some((Instant::now(), v.clone(), None));
     v
 }
@@ -177,10 +174,11 @@ async fn builds(st: &AppState) -> Vec<Value> {
 /// The longest release text sent to the page.
 const MAX_NOTES: usize = 20_000;
 
-/// The text of each GitHub release (its notes, markdown), by tag, cached for 10 minutes. On a failure
-/// the last good list stays and is tried again after a minute.
-async fn release_notes(st: &AppState) -> std::collections::HashMap<String, String> {
-    type Notes = std::collections::HashMap<String, String>;
+/// The text of each GitHub release (its notes, markdown), by tag, and the tags of all published
+/// releases, cached for 10 minutes. On a failure the last good list stays and is tried again after a
+/// minute.
+async fn release_notes(st: &AppState) -> (std::collections::HashMap<String, String>, Vec<String>) {
+    type Notes = (std::collections::HashMap<String, String>, Vec<String>);
     static CACHE: Mutex<Option<(Instant, Notes, bool)>> = Mutex::new(None);
     let old = CACHE.lock().unwrap().clone();
     if let Some((at, n, failed)) = &old {
@@ -188,12 +186,12 @@ async fn release_notes(st: &AppState) -> std::collections::HashMap<String, Strin
             return n.clone();
         }
     }
-    let Some(r) = get_json(st, &api("releases?per_page=30")).await else {
+    let Some(r) = get_json(st, &api(RELEASES)).await else {
         let n = old.map(|(_, n, _)| n).unwrap_or_default();
         *CACHE.lock().unwrap() = Some((Instant::now(), n.clone(), true));
         return n;
     };
-    let n = notes_by_tag(&r);
+    let n = (notes_by_tag(&r), brim_core::release::release_tags(&r));
     *CACHE.lock().unwrap() = Some((Instant::now(), n.clone(), false));
     n
 }
@@ -217,50 +215,20 @@ fn notes_by_tag(r: &Value) -> std::collections::HashMap<String, String> {
 /// before releases ("Images for <sha>") are not listed.
 fn runs_to_builds(r: &Value) -> Vec<Value> {
     let mut seen = std::collections::HashSet::new();
-    let mut v: Vec<(Vec<u64>, Value)> = r["workflow_runs"]
-        .as_array()
+    let mut v: Vec<(Vec<u64>, Value)> = brim_core::release::image_runs(r)
         .into_iter()
-        .flatten()
-        .filter(|run| run["conclusion"] == "success")
+        .filter(|run| run.ok == Some(true))
         .filter_map(|run| {
-            let (version, sha) = published(run["display_title"].as_str()?)?;
-            let key = version[1..]
-                .split('.')
-                .map(|n| n.parse().unwrap_or(u64::MAX))
-                .collect();
-            seen.insert(sha).then(|| {
+            seen.insert(run.sha.clone()).then(|| {
                 (
-                    key,
-                    json!({"sha": sha, "version": version, "at": run["created_at"]}),
+                    version_key(&run.version),
+                    json!({"sha": run.sha, "version": run.version, "at": run.at}),
                 )
             })
         })
         .collect();
     v.sort_by(|a, b| b.0.cmp(&a.0));
     v.into_iter().take(KEPT).map(|(_, b)| b).collect()
-}
-
-/// The release and commit an Images run published, from its title ("Release v1.2.3 at <sha>").
-/// Not the run's head_sha: for a run started by CI finishing, that is main's tip when it was
-/// queued, so an older commit whose CI finished last showed as the newest (PITFALLS: update loop).
-fn published(title: &str) -> Option<(&str, &str)> {
-    let (version, sha) = title.strip_prefix("Release ")?.split_once(" at ")?;
-    (is_version(version) && is_sha(sha)).then_some((version, sha))
-}
-
-/// A release tag: v, then three numbers (v1.2.3).
-fn is_version(v: &str) -> bool {
-    v.strip_prefix('v').is_some_and(|n| {
-        let parts: Vec<&str> = n.split('.').collect();
-        parts.len() == 3
-            && parts
-                .iter()
-                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-    })
-}
-
-fn is_sha(s: &str) -> bool {
-    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Which of the `SIDE` files changed from the updater's commit to `latest`; None when GitHub cannot
@@ -694,8 +662,13 @@ async fn status(State(st): State<AppState>, s: Sess) -> Res {
             .fetch_one(&st.db)
             .await?;
     let current = std::env::var("BRIM_SHA").ok().filter(|v| v.len() == 40);
-    let notes = release_notes(&st).await;
-    let builds: Vec<Value> = with_changes(&st, builds(&st).await)
+    let (notes, tags) = release_notes(&st).await;
+    let (builds, runs) = image_runs(&st).await;
+    // The newest release while its images are not out yet: the page says where they are.
+    let release = brim_core::release::newest(&tags, &runs)
+        .filter(|(_, images)| *images != brim_core::release::Images::Ready)
+        .map(|(version, images)| json!({"version": version, "images": images}));
+    let builds: Vec<Value> = with_changes(&st, builds)
         .await
         .into_iter()
         .enumerate()
@@ -748,6 +721,9 @@ async fn status(State(st): State<AppState>, s: Sess) -> Res {
         // The published releases to install, newest first: {sha, version, at, changes, notes (the
         // release text, markdown, for the newest and the running release when it has one)}.
         "builds": builds,
+        // The newest release while its images are not out yet: {version, images: checks | building |
+        // failed}; None when they are out (the release is in `builds`).
+        "release": release,
         // Why GitHub could not be asked, when the last call failed.
         "error": WHY.lock().unwrap().clone(),
         "run": run,
@@ -880,31 +856,6 @@ mod tests {
         assert_eq!(n.len(), 2);
         assert_eq!(n["v2.0.4"], "## Brim v2.0.4");
         assert_eq!(n["v1.0.0"].len(), MAX_NOTES);
-    }
-
-    #[test]
-    fn the_published_release_comes_from_the_run_title() {
-        let sha = "0d89861a4e8d47d58ee773cc5ea1e4fff8fc3810";
-        assert_eq!(
-            published(&format!("Release v1.20.3 at {sha}")),
-            Some(("v1.20.3", sha))
-        );
-        // Builds of main from before releases, other tags and anything else give no release.
-        assert_eq!(published(&format!("Images for {sha}")), None);
-        assert_eq!(published("Images"), None);
-        assert_eq!(published("Release v1.0.0 at 0d89861"), None);
-        assert_eq!(published(&format!("Release v1.0.0 at {sha}x")), None);
-        for v in [
-            "v1.0",
-            "1.0.0",
-            "v1.0.0-rc1",
-            "v1..0",
-            "va.b.c",
-            "v1.0.0.0",
-            "feature-x",
-        ] {
-            assert_eq!(published(&format!("Release {v} at {sha}")), None, "{v}");
-        }
     }
 
     /// Runs only on a scratch Postgres. `POST /api/update` makes the host pull and start new code:
