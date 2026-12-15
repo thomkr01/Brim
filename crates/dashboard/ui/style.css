@@ -818,7 +818,7 @@ input.hue::-webkit-slider-thumb { appearance:none; width:16px; height:16px; bord
 .land .land-err { min-height:1.4em; margin:var(--space-8) 0 0; color:var(--bad); font-size:var(--fs-ui); }
 .land .land-help { margin:var(--space-4) 0 0; color:var(--text-secondary); font-size:var(--fs-caption); line-height:1.5; }
 /* Layout helpers that replace one-off inline styles (CI refuses a fixed style="..." in a page). */
-.grow { flex:1; } .fullrow { flex:1 1 100%; } .center { text-align:center; } .keepws { white-space:pre-wrap; }
+.grow { flex:1; } .fullrow { flex:1 1 100%; } .fullrow > input { width:100%; } .center { text-align:center; } .keepws { white-space:pre-wrap; }
 /* One member picker: the picked chip and the search field stay on one line, so a bar with it stays level. */
 /* Once a member is picked the chip stands in for the field (remove it to pick another). */
 .one.picked .pick { flex:0 1 auto; max-width:100%; } .one.picked .pick input { display:none; } .one.picked .pick .chip { max-width:100%; }
