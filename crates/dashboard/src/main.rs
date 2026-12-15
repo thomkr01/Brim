@@ -431,6 +431,34 @@ pub fn router(st: AppState, dist: &str) -> Router {
         .with_state(st)
 }
 
+/// Loads the emoji ids again each time the bot uploads new or changed emojis (`NOTIFY
+/// app_emojis`, the bot's `app_emojis.rs`), so the dashboard needs no restart for them.
+async fn emojis_reload(st: AppState) {
+    async fn heard(st: &AppState) -> sqlx::Result<()> {
+        let mut l = sqlx::postgres::PgListener::connect_with(&st.db).await?;
+        l.listen(brim_core::bot_noted::EMOJIS_CHANGED).await?;
+        loop {
+            l.recv().await?;
+            for wait in [0, 5, 30] {
+                tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                match st.discord.load_emojis().await {
+                    Ok(()) => break,
+                    Err(e) => tracing::warn!(?e, "loading the new emoji ids failed"),
+                }
+            }
+        }
+    }
+    loop {
+        if let Err(e) = heard(&st).await {
+            tracing::warn!(
+                ?e,
+                "the emoji listener stopped; it starts again in a minute"
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let _log = brim_core::log::init(
@@ -502,6 +530,7 @@ async fn main() -> anyhow::Result<()> {
     if let Err(e) = st.discord.load_emojis().await {
         tracing::warn!(?e, "custom emojis not loaded, using Unicode fallbacks");
     }
+    tokio::spawn(emojis_reload(st.clone()));
     let dist =
         std::env::var("DASHBOARD_DIST").unwrap_or_else(|_| "crates/dashboard/ui/dist".into());
     if !std::path::Path::new(&dist).join("index.html").is_file() {

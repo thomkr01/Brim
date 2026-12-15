@@ -294,6 +294,10 @@ pub(crate) async fn rows(
     let a = &config["automod"]["filters"];
     let automod = crate::overview::on(config, "automod");
     for (what, detail) in brim_core::bot_noted::all(db).await? {
+        if what == brim_core::bot_noted::EMOJIS {
+            out.push(emojis_out_of_date(&detail));
+            continue;
+        }
         let lists: Vec<&str> = detail.split(',').collect();
         let hit = match what.as_str() {
             brim_core::bot_noted::SITE_LISTS => {
@@ -337,6 +341,31 @@ pub(crate) async fn rows(
     out.extend(permit_roles(st, guild, l).await?);
     out.extend(picks_gone(st, guild, config, l).await?);
     Ok(out)
+}
+
+/// Brim's emojis that did not upload after an update: Brim's messages show the old picture of a
+/// changed emoji, or a plain emoji in place of a new one, until an upload works.
+fn emojis_out_of_date(detail: &str) -> Value {
+    let names: Vec<String> = detail.split(", ").map(|n| format!("`{n}`")).collect();
+    let which = match names.len() {
+        _ if detail == "all" => {
+            "Brim could not bring its emojis up to date after the last update".to_string()
+        }
+        1..=5 => format!(
+            "{} did not upload after the last update",
+            crate::overview::and_list(&names)
+        ),
+        n => format!("{n} of Brim's emojis did not upload after the last update"),
+    };
+    check(
+        "bot_noted_emojis",
+        Severity::Warn,
+        "Brim's emojis are not up to date",
+        format!("{which}, so Brim's messages show an older or a plain emoji in their place. Brim tries again every hour by itself."),
+        None,
+        vec![],
+        None,
+    )
 }
 
 /// Permit roles Brim cannot give or take (deleted, above Brim, managed): the permit sync skips
@@ -630,6 +659,39 @@ mod tests {
         assert_eq!(
             config_rows(&fine, true, false, true)[0]["id"],
             "rescue_none"
+        );
+    }
+}
+
+#[cfg(test)]
+mod emoji_row_tests {
+    use super::emojis_out_of_date;
+
+    #[test]
+    fn the_emoji_row_names_a_few_and_counts_many() {
+        let few = emojis_out_of_date("join_gate, lock");
+        assert!(
+            few["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with("`join_gate` and `lock` did not upload"),
+            "{few}"
+        );
+        let many = emojis_out_of_date("a, b, c, d, e, f");
+        assert!(
+            many["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with("6 of Brim's emojis"),
+            "{many}"
+        );
+        let all = emojis_out_of_date("all");
+        assert!(
+            all["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with("Brim could not"),
+            "{all}"
         );
     }
 }

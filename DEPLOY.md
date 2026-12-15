@@ -207,15 +207,7 @@ docker compose ps
 
 ### Emojis
 
-The icons in `assets/icons` are the bot's custom emojis. After a change to them, upload them as application emojis (they get new ids, so restart the bot right after: the Update button does it). The upload needs `DISCORD_TOKEN` and `DISCORD_CLIENT_ID` in `.env`. It draws the PNGs with Playwright's own Docker image (Node and Chromium inside). The image stays on the server, so a later upload downloads nothing. On the server, from `~/brim`:
-
-```
-cd ~/brim && scripts/verify-release.sh && docker run --rm --env-file .env -v "$PWD":/app -v brim-emoji-npm:/root/.npm -w /app mcr.microsoft.com/playwright:v1.64.1-noble sh -c 'npm install --no-save --prefer-offline playwright@1.64.1 && node tools/emojis.mjs "$@"; rm -rf node_modules' sh upload --replace
-```
-
-For one emoji, replace the last words with its name: `sh upload mailbox`. The image is about 3.6 GB on disk. To remove it and the npm cache: `docker image rm mcr.microsoft.com/playwright:v1.64.1-noble && docker volume rm brim-emoji-npm`. The next upload pulls the image again.
-
-The tool retries a Discord 429, 502, 503, 504 or network error and ends with the counts (replaced, created, failed). If some failed, it prints the one command that does only those; run it again after a short wait. An old emoji is deleted only after its new PNG is drawn, but a delete followed by a failed create leaves that emoji missing until the rerun.
+The icons in `assets/icons` are the bot's custom emojis. The bot uploads them as application emojis by itself. At each start it compares the pictures in its image with the application's emojis: it uploads a missing one and replaces a changed one, then the bot and the dashboard use the new ids at once. A start with no change in the pictures does no work. When an upload fails, the old emoji (or a plain one) stays, the Overview shows the row "Brim's emojis are not up to date", and the bot tries again every hour. Two Brim versions with other pictures on one Discord application replace each other's emojis at each start.
 
 ### Terms and Privacy
 

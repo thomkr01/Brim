@@ -1,8 +1,9 @@
-// Emoji tooling. SVGs in assets/icons are the source; PNGs are only made in memory.
+// Emoji tooling. SVGs in assets/icons are the source.
 //   node tools/emojis.mjs check [names...] [--sheet out.png]  validate SVGs, report ink bbox/weight, draw a contact sheet
-//   node tools/emojis.mjs upload [--replace] [names...]       upload missing icons as application emojis; --replace makes every (or the named) icon new
-// Needs Playwright with Chromium (preinstalled in the cloud env). upload needs DISCORD_TOKEN and DISCORD_CLIENT_ID.
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+//   node tools/emojis.mjs png [names...]                      draw the PNGs the bot uploads (all, or the named ones) and write all SVG hashes
+// Needs Playwright with Chromium.
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -14,7 +15,6 @@ const ENDS = ['#3BA55D', '#ED4245', '#FFD23F'];
 const args = process.argv.slice(2);
 const cmd = args.shift();
 const sheetAt = args.includes('--sheet') ? args.splice(args.indexOf('--sheet'), 2)[1] : null;
-const replace = args.includes('--replace');
 const only = args.filter(a => !a.startsWith('--'));
 const names = readdirSync(DIR).filter(f => f.endsWith('.svg')).map(f => f.slice(0, -4))
   .filter(n => !only.length || only.includes(n)).sort();
@@ -98,50 +98,24 @@ async function sheet(page) {
   console.log(`sheet: ${sheetAt}`);
 }
 
-async function upload() {
-  const { DISCORD_TOKEN: token, DISCORD_CLIENT_ID: app } = process.env;
-  if (!token || !app) throw new Error('DISCORD_TOKEN and DISCORD_CLIENT_ID must be set');
-  const sleep = s => new Promise(f => setTimeout(f, s * 1000));
-  // Retries a 429 (after its retry_after), a 502/503/504 and a network error, up to 5 times.
-  const api = async (method, path, body) => {
-    for (let t = 1; ; t++) {
-      let r, text = '';
-      try {
-        r = await fetch(`https://discord.com/api/v10/applications/${app}/emojis${path}`, {
-          method, headers: { authorization: `Bot ${token}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body),
-        });
-        text = await r.text();
-      } catch (e) { r = null; text = String(e.cause?.code ?? e.message); }
-      if (r?.ok) return r.status === 204 ? null : JSON.parse(text);
-      const short = text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
-      const retry = !r || r.status === 429 || [502, 503, 504].includes(r.status);
-      if (!retry || t >= 5) throw new Error(`${method} ${path || '/'}: ${r?.status ?? 'network'} ${short}`);
-      let wait = 2 ** t;
-      if (r?.status === 429) try { wait = JSON.parse(text).retry_after ?? 1; } catch { wait = +r.headers.get('retry-after') || 1; }
-      console.log(`retry ${t} ${method} ${path || '/'} in ${wait}s (${r?.status ?? 'network'})`);
-      await sleep(wait);
-    }
-  };
-  const have = new Map((await api('GET', '')).items.map(e => [e.name, e.id]));
-  const done = { replaced: 0, created: 0 }, failed = [];
+// Draws every icon to assets/emoji-png/<name>.png and writes the SVG hashes to hashes.txt. The bot
+// carries these PNGs and uploads a new or changed one as an application emoji at start.
+async function png() {
+  const out = new URL('../assets/emoji-png/', import.meta.url);
+  mkdirSync(out, { recursive: true });
+  const all = readdirSync(DIR).filter(f => f.endsWith('.svg')).map(f => f.slice(0, -4)).sort();
+  for (const f of readdirSync(out)) if (f.endsWith('.png') && !all.includes(f.slice(0, -4))) rmSync(new URL(f, out));
+  const lines = [];
   await withPage(async page => {
-    for (const n of names) {
-      if (have.has(n) && !replace) continue;
-      try {
-        // The new PNG is ready before the old emoji is deleted.
-        const { png } = await raster(page, src(n));
-        if (have.has(n)) await api('DELETE', `/${have.get(n)}`);
-        const e = await api('POST', '', { name: n, image: `data:image/png;base64,${png}` });
-        done[have.has(n) ? 'replaced' : 'created']++;
-        console.log(`${have.has(n) ? 'replaced' : 'created'} ${n} ${e.id}`);
-      } catch (e) { failed.push(n); console.log(`FAILED ${n}: ${e.message}`); }
+    for (const n of all) {
+      const s = src(n);
+      lines.push(`${n} ${createHash('sha256').update(s).digest('hex')}`);
+      if (only.length && !only.includes(n)) continue;
+      writeFileSync(new URL(`${n}.png`, out), Buffer.from((await raster(page, s)).png, 'base64'));
     }
   });
-  console.log(`replaced ${done.replaced}, created ${done.created}, failed ${failed.length}`);
-  if (failed.length) {
-    console.log(`rerun for the failed ones only (a deleted one is created again): node tools/emojis.mjs upload --replace ${failed.join(' ')}`);
-    process.exitCode = 1;
-  } else console.log('done; restart the bot so it loads the new ids');
+  writeFileSync(new URL('hashes.txt', out), lines.join('\n') + '\n');
+  console.log(`${only.length || all.length} PNGs drawn, ${all.length} hashes`);
 }
 
-await ({ check, upload }[cmd] ?? (() => { console.error('usage: node tools/emojis.mjs check|upload'); process.exit(2); }))();
+await ({ check, png }[cmd] ?? (() => { console.error('usage: node tools/emojis.mjs check|png'); process.exit(2); }))();

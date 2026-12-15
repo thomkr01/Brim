@@ -1,18 +1,23 @@
 //! Brim's custom emojis, the one place that maps them to ids. The SVG sources are in
-//! `assets/icons`; `node tools/emojis.mjs upload` uploads them as application emojis and the bot
-//! calls [`load`] with their ids at startup. An emoji that was not uploaded shows its Unicode
-//! fallback, so a fresh or self-hosted bot still works.
-use std::{collections::HashMap, fmt, sync::OnceLock};
+//! `assets/icons`; the bot uploads them as application emojis at start (`app_emojis.rs`) and
+//! calls [`load`] with their ids. An emoji that was not uploaded shows its Unicode fallback, so a
+//! fresh or self-hosted bot still works.
+use std::{
+    collections::HashMap,
+    fmt,
+    sync::{LazyLock, RwLock},
+};
 use twilight_model::{
     channel::message::{component::Button, EmojiReactionType},
     id::Id,
 };
 
-static IDS: OnceLock<HashMap<String, u64>> = OnceLock::new();
+static IDS: LazyLock<RwLock<HashMap<String, u64>>> = LazyLock::new(Default::default);
 
-/// Stores the application's emojis as (name, id). Only the first call counts.
+/// Stores the application's emojis as (name, id), in place of the list before.
 pub fn load(ids: impl IntoIterator<Item = (String, u64)>) {
-    let _ = IDS.set(ids.into_iter().collect());
+    let ids = ids.into_iter().collect();
+    *IDS.write().unwrap_or_else(|e| e.into_inner()) = ids;
 }
 
 #[derive(Clone, Copy)]
@@ -24,7 +29,7 @@ pub struct Emoji {
 
 impl Emoji {
     fn id(self) -> Option<u64> {
-        IDS.get()?.get(self.name).copied()
+        id_of(self.name)
     }
 
     /// Puts the emoji on a button and drops the fallback from its label. Without the uploaded
@@ -63,7 +68,10 @@ impl From<Emoji> for String {
 
 /// The id of the uploaded Brim emoji `name`.
 pub fn id_of(name: &str) -> Option<u64> {
-    IDS.get()?.get(name).copied()
+    IDS.read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(name)
+        .copied()
 }
 
 /// The `name` of a `{e:name}` tag, the way server owners write Brim emojis in their own text.

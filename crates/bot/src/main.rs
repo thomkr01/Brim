@@ -3,6 +3,7 @@ mod activity;
 mod answer_texts_tests;
 mod antinuke;
 mod app;
+mod app_emojis;
 mod appeals;
 mod audit_catchup;
 mod automod;
@@ -128,7 +129,8 @@ use twilight_gateway::{
 };
 use twilight_model::gateway::event::GatewayEventDeserializer;
 
-/// Loads the ids of the application emojis that `tools/emojis.mjs upload` uploaded.
+/// Loads the ids of the application emojis as they are at start; `app_emojis::sync` brings them up
+/// to date after.
 async fn load_emojis(http: &twilight_http::Client) -> Result<()> {
     let app = http.current_user_application().await?.model().await?.id;
     let list = http.get_application_emojis(app).await?.model().await?;
@@ -211,6 +213,10 @@ async fn main() -> Result<()> {
     if let Err(e) = load_emojis(&http).await {
         tracing::warn!(?e, "custom emojis not loaded, using Unicode fallbacks");
     }
+    tokio::spawn({
+        let (http, pool) = (client(), pool.clone());
+        async move { app_emojis::sync(&http, &pool).await }
+    });
     if let Err(e) = previews::publish(&pool).await {
         tracing::warn!(?e, "saving the dashboard previews failed");
     }
