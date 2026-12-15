@@ -724,7 +724,7 @@ pub fn ModStats(guild: String) -> impl IntoView {
             let (change, cls) = trend(total, m["prev_total"].as_i64().unwrap_or(0));
             let series: Vec<i64> = m["series"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
             let (key, man) = (id.clone(), id.clone());
-            let cells = ks.iter().map(|k| view! { <td data-label=k.clone()>{m["by_kind"][k].as_i64().unwrap_or(0)}</td> }).collect_view();
+            let cells = ks.iter().map(|k| view! { <td data-label=crate::common::plural(k)>{m["by_kind"][k].as_i64().unwrap_or(0)}</td> }).collect_view();
             let span = (ks.len() + 5).to_string();
             view! {
                 <tr class="click" class:quiet=total == 0 on:click=move |_| show(key.clone())>
@@ -738,7 +738,7 @@ pub fn ModStats(guild: String) -> impl IntoView {
                                 let t = s(&r["target_id"]);
                                 let case = r["case_no"].as_i64().map(|n| format!(" (case #{n})")).unwrap_or_default();
                                 let at = s(&r["at"]).chars().take(16).collect::<String>().replace('T', " ");
-                                view! { <li><span class="muted">{at}</span>" "<b>{s(&r["kind"])}</b>" "{who(names, t)}{case}<span class="muted">{format!(" · {}", s(&r["source"]))}</span></li> }
+                                view! { <li><span class="muted">{at}</span>" "<b>{sentence(&s(&r["kind"]))}</b>" "{who(names, t)}{case}<span class="muted">{format!(" · {}", s(&r["source"]))}</span></li> }
                             }).collect_view()}</ul>
                         </Show>
                     </td></tr>
@@ -756,7 +756,7 @@ pub fn ModStats(guild: String) -> impl IntoView {
         <p class="muted">"Actions per staff member in the period, against the period before. Bans, kicks and timeouts done in the Discord app count too. Staff with nothing in the period are dimmed. Click a row for their last 50 actions."</p>
         <Show when=empty fallback=move || view! {
             <div class="card scroll"><table class="data stats">
-                <thead><tr><th>"Staff"</th>{move || kinds().into_iter().map(|k| view! { <th>{k}</th> }).collect_view()}<th>"Total"</th><th>"Change"</th><th>"Last action"</th><th>"Over time"</th></tr></thead>
+                <thead><tr><th>"Staff"</th>{move || kinds().into_iter().map(|k| view! { <th>{crate::common::plural(&k)}</th> }).collect_view()}<th>"Total"</th><th>"Change"</th><th>"Last action"</th><th>"Over time"</th></tr></thead>
                 <tbody>{rows}</tbody>
             </table></div>
         }><p class="card empty muted">"No staff actions recorded yet."</p></Show>

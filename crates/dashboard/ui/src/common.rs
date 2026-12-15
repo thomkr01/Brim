@@ -2196,6 +2196,11 @@ pub fn Empty(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plural_count_headings() {
+        let got: Vec<String> = ["case_edit", "kick", "purge", "verify", "sanitize", "unquarantine"].iter().map(|w| super::plural(w)).collect();
+        assert_eq!(got, ["Case edits", "Kicks", "Purges", "Verifies", "Sanitizes", "Unquarantines"]);
+    }
     use super::split_at;
 
     #[test]
@@ -2357,6 +2362,20 @@ pub fn sentence(w: &str) -> String {
     let w = w.replace('_', " ");
     let mut c = w.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+}
+
+/// A stored word as a count heading: `sentence`, then the plural ("case_edit" is "Case edits",
+/// "verify" is "Verifies").
+pub fn plural(w: &str) -> String {
+    let w = sentence(w);
+    let consonant_y = w.ends_with('y') && !w[..w.len() - 1].ends_with(['a', 'e', 'i', 'o', 'u']);
+    if consonant_y {
+        format!("{}ies", &w[..w.len() - 1])
+    } else if w.ends_with(['s', 'x']) || w.ends_with("ch") || w.ends_with("sh") {
+        format!("{w}es")
+    } else {
+        format!("{w}s")
+    }
 }
 
 /// The one close or remove cross. It is a flex box that centres the icon on both axes (class `button.close`, see style.css), so it cannot turn into an oval or sit low. Every close and remove button in the dashboard uses it.
