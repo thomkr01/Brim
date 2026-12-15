@@ -14,7 +14,7 @@ use twilight_model::id::{
 
 /// Unknown keys are ignored: saved configs and exports still hold the removed `strict_mode`,
 /// `strict_member_roles` and `monitor_channel_perms` (11-15), so no `deny_unknown_fields`.
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct AntinukeCfg {
     /// Master switch; off until a saved config turns it on.
@@ -132,7 +132,7 @@ impl AntinukeCfg {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct AutomodCfg {
     pub enabled: bool,
@@ -1128,6 +1128,12 @@ impl Default for AppealsCfg {
     }
 }
 
+/// The line before the appeal link in a ban or timeout DM when `ban_appeal_message` is empty.
+pub const APPEAL_NOTE: &str = "You can appeal this on the dashboard:";
+
+/// The reason members see when new tickets are off and `pause_reason` is empty.
+pub const NO_PAUSE_REASON: &str = "No reason was provided.";
+
 /// Bot settings and Moderation > Settings pages (section `misc`).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
@@ -1240,7 +1246,7 @@ impl MiscCfg {
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct LockdownCfg {
     /// Roles that lose Send Messages in a server lock; empty means @everyone.
@@ -1248,7 +1254,7 @@ pub struct LockdownCfg {
 }
 
 /// The whole `verification` section as the bot reads it; the dashboard validates saves with it too.
-#[derive(Default, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct VerificationCfg {
     pub enabled: bool,
@@ -1261,7 +1267,7 @@ pub struct VerificationCfg {
 }
 
 /// Panic mode: trips when `executors` distinct accounts are quarantined within `window_secs`.
-#[derive(Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct PanicCfg {
     /// 0 turns panic mode off.
@@ -1310,7 +1316,7 @@ pub use brim_antinuke::{
 
 /// Server backups: off until a guild turns on `enabled`; then the 3-hour auto backup runs. The rest are the
 /// restore filters (`anr`), used by anti-nuke reverts and panic mode, never by `/backup load`.
-#[derive(Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct BackupsCfg {
     /// Allows taking backups at all, manual and automatic.
@@ -1540,7 +1546,7 @@ pub fn module_to_turn_on(
 }
 
 /// Honeypot channel: hacked accounts spam every channel, so anyone writing here is punished.
-#[derive(Default, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct CatchCfg {
     pub enabled: bool,
@@ -1652,7 +1658,7 @@ pub fn bottom_position(
 }
 
 /// Raider List: acts on confirmed raider accounts when they join. Off until saved on.
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct RaiderListCfg {
     pub enabled: bool,

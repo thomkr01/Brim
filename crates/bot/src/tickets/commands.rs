@@ -721,7 +721,7 @@ fn view_config(
         ping.push("@here".into());
     }
     let reason = if t.pause_reason.is_empty() {
-        "No reason was provided."
+        brim_core::sections::NO_PAUSE_REASON
     } else {
         &t.pause_reason
     };

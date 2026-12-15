@@ -28,7 +28,7 @@ pub fn note(cfg: &AppealsCfg, message: &str, guild: Id<GuildMarker>) -> Option<S
         .ok()
         .filter(|u| cfg.enabled && !u.is_empty())?;
     let message = if message.is_empty() {
-        "You can appeal this on the dashboard:"
+        brim_core::sections::APPEAL_NOTE
     } else {
         message
     };

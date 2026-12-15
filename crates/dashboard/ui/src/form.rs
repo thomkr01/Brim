@@ -669,8 +669,11 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
     // and the save was refused with "invalid type: null".
     let numeric = matches!(kind.as_str(), "int" | "float" | "pct");
     let text = kind == "text";
+    // A list emptied goes back to its default too, when Brim has one (the appeal question).
     let set = move |x: Value| {
-        let x = if (numeric || text) && x.is_null() {
+        let emptied_list = x.as_array().is_some_and(Vec::is_empty)
+            && default.with_value(|d| d.as_array().is_some_and(|d| !d.is_empty()));
+        let x = if (numeric || text) && x.is_null() || emptied_list {
             default.get_value()
         } else {
             x
@@ -678,6 +681,8 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
         val.update(|v| set_path(v, &p.get_value(), x))
     };
     let tail = path.rsplit('.').next().unwrap_or("").to_string();
+    // The grey hint inside an empty text or number field: what Brim does then (schema `empty`).
+    let hint = f["empty"].as_str().map(str::to_string);
     // A protection's settings for a user below its off bar: only a switch named `enabled` that is
     // off as saved may move, since any other change can make the protection weaker (`bars::change`).
     // The rule is here, in the one field component, so every field on every protection page follows it.
@@ -749,12 +754,12 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
             };
             let bad = RwSignal::new(false);
             view! { <div class="step"><button class="ghost" aria-label="less" disabled=move || num() <= lo && !at_floor() on:click=move |_| if at_floor() { set(Value::Null) } else { set_n(secs() / UNITS[unit()].1 - 1.0, true) }>"-"</button>
-                <input prop:value=move || format!("{}", secs() / UNITS[unit()].1) on:change=move |e| { let t = event_target_value(&e); let x = t.trim().parse::<f64>(); bad.set(x.is_err() && !t.trim().is_empty()); if let Ok(x) = x { set_n(x, false) } } />
+                <input placeholder=hint.clone() prop:value=move || if get().is_null() { String::new() } else { format!("{}", secs() / UNITS[unit()].1) } on:change=move |e| { let t = event_target_value(&e); if t.trim().is_empty() { bad.set(false); return set(Value::Null) } let x = t.trim().parse::<f64>(); bad.set(x.is_err()); if let Ok(x) = x { set_n(x, false) } } />
                 <button class="ghost" aria-label="more" disabled=move || hi() <= num() on:click=move |_| set_n(secs() / UNITS[unit()].1 + 1.0, true)>"+"</button>
                 <select aria-label="unit" on:change=move |e| chosen.set(UNITS.iter().position(|(u, _)| *u == event_target_value(&e)))>
                     {UNITS.iter().map(|(u, _)| view! { <option value=*u prop:selected=move || UNITS[unit()].0 == *u>{*u}</option> }).collect_view()}
                 </select>
-                <span class="chip">{move || { let s = secs(); let u = best_unit(s); let n = s / UNITS[u].1; format!("{n} {}{}", UNITS[u].0, if n == 1.0 { "" } else { "s" }) }}</span></div>
+                <span class="chip">{move || { if get().is_null() { if let Some(h) = &hint { return h.clone() } } let s = secs(); let u = best_unit(s); let n = s / UNITS[u].1; format!("{n} {}{}", UNITS[u].0, if n == 1.0 { "" } else { "s" }) }}</span></div>
                 {not_a_number(bad)}
                 {move || (!get().is_null()).then(|| range_error((lo, hi()), num(), Some(per))).flatten().map(|e| view! { <span class="err">{e}</span> })} }.into_any()
         }
@@ -775,7 +780,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
             let unit = match path.rsplit('.').next().unwrap_or("") { n if n.ends_with("_secs") => "seconds", n if n.ends_with("_ms") => "ms", n if n.ends_with("_days") => "days", n if n.ends_with("points") => "Points", n if n.ends_with("_pct") || n == "heat" || kind == "pct" => "%", "per_minute" | "per_min" => "/min", "per_hour" => "/hour", "width" | "height" | "font_size" => "Pixels", "length" => "Characters", _ => "" };
             let bad = RwSignal::new(false);
             view! { <div class="step"><button class="ghost" aria-label="less" disabled=move || num() <= lo && !at_floor() on:click=move |_| if at_floor() { set(Value::Null) } else { step(-1.0) }>"-"</button>
-                <input prop:value=shown on:change=move |e| {
+                <input placeholder=hint prop:value=shown on:change=move |e| {
                     let s = event_target_value(&e);
                     let s = s.trim();
                     bad.set(false);
@@ -1076,7 +1081,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
                     set=Callback::new(move |id: String| { let mut cur = strs(&get()); if !id.is_empty() && !cur.contains(&id) { cur.push(id); set(json!(cur)) } }) />
             </div> }.into_any()
         }
-        _ => view! { <input prop:value=move || show(&get()) on:change=move |e| { let s = event_target_value(&e); set(if s.is_empty() { Value::Null } else { json!(s) }) } /> }.into_any(),
+        _ => view! { <input placeholder=hint prop:value=move || show(&get()) on:change=move |e| { let s = event_target_value(&e); set(if s.is_empty() { Value::Null } else { json!(s) }) } /> }.into_any(),
     };
     // Tip and help both go behind the info icon (tip first), with the live texts below.
     let fixed = [f["tip"].as_str(), f["help"].as_str()]

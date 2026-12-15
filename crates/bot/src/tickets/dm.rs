@@ -253,7 +253,7 @@ async fn send_mail(app: &App, m: &Message, gid: Id<GuildMarker>, kind: Option<&s
         }
         if t.paused {
             let reason = if t.pause_reason.is_empty() {
-                "No reason was provided."
+                brim_core::sections::NO_PAUSE_REASON
             } else {
                 &t.pause_reason
             };

@@ -66,6 +66,13 @@ fn dv(mut v: Value, default: impl Into<Value>) -> Value {
     v
 }
 
+/// The short grey hint inside an empty field: what Brim does when the field is left empty. Every
+/// text and number field that may be empty has one (test `every_empty_field_has_a_hint`).
+fn em(mut v: Value, hint: &str) -> Value {
+    v["empty"] = json!(hint);
+    v
+}
+
 /// Puts a field on a dashboard page of its section (no page: the General page).
 fn pg(mut v: Value, page: &str) -> Value {
     v["page"] = json!(page);
@@ -849,12 +856,15 @@ fn build() -> Vec<Value> {
             ),
             "Trigger count history",
         ),
-        hp(
-            ti(
-                fg("Strikes lockdown", "auto_lockdown.strikes", "int"),
-                "Lock at this strike number",
+        em(
+            hp(
+                ti(
+                    fg("Strikes lockdown", "auto_lockdown.strikes", "int"),
+                    "Lock at this strike number",
+                ),
+                "Empty: off.",
             ),
-            "Empty: off.",
+            "Off",
         ),
         hp(
             ti(
@@ -923,15 +933,18 @@ fn build() -> Vec<Value> {
             // Only a Timeout has a length (owner decision Q33: no duration for Ban, Kick, Warn,
             // Delete; the strike system has its own).
             unless(
-                hp(
-                    pg(
-                        ti(
-                            fg(title, &format!("filters.{k}.duration_secs"), "int"),
-                            "Action duration",
+                em(
+                    hp(
+                        pg(
+                            ti(
+                                fg(title, &format!("filters.{k}.duration_secs"), "int"),
+                                "Action duration",
+                            ),
+                            page,
                         ),
-                        page,
+                        "Empty uses the default timeout from Moderation > Settings.",
                     ),
-                    "Empty uses the default timeout from Moderation > Settings.",
+                    "Default timeout",
                 ),
                 "only",
                 &format!("automod.filters.{k}.action"),
@@ -1243,9 +1256,12 @@ fn build() -> Vec<Value> {
         ti(f("suspicious_only", "bool"), "Suspicious accounts only"),
         ti(dv(f("active_ms", "int"), 1_800_000), "Trigger duration"),
         ti(f("string_patterns", "list"), "Flag names matching"),
-        ti(
-            f("flag_younger_than_ms", "int"),
-            "Flag accounts younger than",
+        em(
+            ti(
+                f("flag_younger_than_ms", "int"),
+                "Flag accounts younger than",
+            ),
+            "Off",
         ),
         ti(
             f("flag_no_avatar", "bool"),
@@ -1258,9 +1274,9 @@ fn build() -> Vec<Value> {
             ),
             SPAM_FLAG_HELP,
         ),
-        ti(
-            fg("ID flag", "id_flag_min", "int"),
-            "Minimum matches (empty turns it off)",
+        em(
+            ti(fg("ID flag", "id_flag_min", "int"), "Minimum matches"),
+            "Off",
         ),
         ti(
             dv(
@@ -1437,14 +1453,17 @@ fn build() -> Vec<Value> {
         ),
         hp(
             ti(
-                fg("Replies", "delete_replies_secs", "int"),
+                em(fg("Replies", "delete_replies_secs", "int"), "Never"),
                 "Delete auto messages after",
             ),
             "Brim's automatic messages are deleted after this time.",
         ),
         hp(
             ti(
-                dv(fg("Appeals", "ban_appeal_message", "text"), ""),
+                em(
+                    dv(fg("Appeals", "ban_appeal_message", "text"), ""),
+                    brim_core::sections::APPEAL_NOTE,
+                ),
                 "Ban appeal message",
             ),
             "Shown to banned members with the appeal link.",
@@ -1777,9 +1796,9 @@ fn build() -> Vec<Value> {
             ),
             "verification.block_vpn",
         ),
-        ti(
-            fg("General", "regen_ms", "int"),
-            "New captcha image every (milliseconds, empty is off)",
+        em(
+            ti(fg("General", "regen_ms", "int"), "New captcha image every"),
+            "Off",
         ),
         hp(
             dv(
@@ -1907,7 +1926,10 @@ fn build() -> Vec<Value> {
             ),
             "Sent to the member when a ticket opens, also in a panel ticket whose panel has no greeting of its own. Empty sends none. Tags: {member.username} {member.id} {member} {tk_type}",
         ),
-        ti(dv(fg("Messages", "closing", "text"), ""), "Closing message"),
+        em(
+            ti(dv(fg("Messages", "closing", "text"), ""), "Closing message"),
+            "None",
+        ),
         ti(
             fg("Replies", "anonymous", "bool"),
             "Anonymous replies by default",
@@ -1917,9 +1939,12 @@ fn build() -> Vec<Value> {
             "Only the reply command reaches the member",
         ),
         ti(fg("New tickets", "paused", "bool"), "Pause new tickets"),
-        ti(
-            dv(fg("New tickets", "pause_reason", "text"), ""),
-            "Reason shown to members",
+        em(
+            ti(
+                dv(fg("New tickets", "pause_reason", "text"), ""),
+                "Reason shown to members",
+            ),
+            brim_core::sections::NO_PAUSE_REASON,
         ),
         {
             let mut v = ti(
@@ -1980,7 +2005,15 @@ fn build() -> Vec<Value> {
     let appeals = vec![
         ti(fg("General", "enabled", "bool"), "Appeals System Status"),
         ti(fg("General", "channel", "channel"), "Appeals channel"),
-        fg("Appeal Form", "fields", "form"),
+        // The bot's own default question, so an emptied form goes back to it.
+        dv(
+            fg("Appeal Form", "fields", "form"),
+            brim_core::sections::AppealsCfg::default()
+                .fields
+                .iter()
+                .map(|f| json!({"label": f.label, "long": f.long, "required": f.required, "options": f.options, "multi": f.multi, "min": f.min, "max": f.max}))
+                .collect::<Vec<_>>(),
+        ),
     ];
     [
         ("logging", "Logging", log),
@@ -2987,5 +3020,75 @@ mod tests {
                 });
             assert!(found, "tip for {sec}.{path} matches no field");
         }
+    }
+
+    /// Owner rule (2026-12-13): an empty field shows a grey hint that says what Brim does then.
+    /// Every text and number field that the form can leave empty has one.
+    #[test]
+    fn every_empty_field_has_a_hint() {
+        let mut bare = vec![];
+        for sec in schema() {
+            for fd in sec["fields"].as_array().unwrap() {
+                let may_be_empty =
+                    matches!(fd["kind"].as_str(), Some("int" | "float" | "pct" | "text"))
+                        && (fd["default"].is_null() || fd["default"] == "");
+                if may_be_empty && fd["empty"].as_str().is_none_or(str::is_empty) {
+                    let name = fd["section"].as_str().or(sec["name"].as_str()).unwrap();
+                    bare.push(format!("{name}.{}", fd["path"].as_str().unwrap()));
+                }
+            }
+        }
+        assert!(bare.is_empty(), "empty fields without a hint: {bare:#?}");
+    }
+
+    /// Owner rule (2026-12-13): blank means Brim's default, from one source. A field the form
+    /// shows empty (no default: an unticked switch, an empty list, an empty box) is read by the bot
+    /// exactly as if nothing was saved, so the page never shows less than the bot does.
+    #[test]
+    fn an_empty_field_is_what_the_bot_runs_with_nothing_saved() {
+        let mut wrong = vec![];
+        for sec in schema() {
+            for fd in sec["fields"].as_array().unwrap() {
+                // Empty turns the ID flag off, while a raid card saved before the ID flag existed
+                // reads 4 (`RaidCfg`). A word blacklist card saved without an action uses the
+                // strike system, while a card never saved warns (`WordsCfg`).
+                if !fd["default"].is_null()
+                    || matches!(
+                        fd["path"].as_str(),
+                        Some("id_flag_min" | "filters.words.filter.duration_secs")
+                    )
+                {
+                    continue;
+                }
+                let empty = match fd["kind"].as_str().unwrap() {
+                    "bool" => json!(false),
+                    "int" | "float" | "pct" | "text" | "color" | "choice" | "channel" | "role"
+                    | "category" | "route_pick" => Value::Null,
+                    _ => json!([]),
+                };
+                let name = fd["section"].as_str().or(sec["name"].as_str()).unwrap();
+                let path = fd["path"].as_str().unwrap();
+                let mut doc = json!({});
+                let parts: Vec<_> = path.split('.').collect();
+                let mut cur = &mut doc;
+                for p in &parts[..parts.len() - 1] {
+                    cur = &mut cur[*p];
+                }
+                cur[parts[parts.len() - 1]] = empty;
+                let (Ok(with), Ok(none)) = (
+                    api::as_bot_reads(name, doc),
+                    api::as_bot_reads(name, json!({})),
+                ) else {
+                    continue;
+                };
+                if with != none {
+                    wrong.push(format!("{name}.{path}"));
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "fields shown empty that the bot fills: {wrong:#?}"
+        );
     }
 }

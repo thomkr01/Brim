@@ -2189,46 +2189,55 @@ pub(crate) fn validate(section: &str, v: &Value, old: &Value) -> Result<(), ApiE
 
 /// Whether the bot's type for `section` reads `v`; one that fails runs on its defaults.
 fn reads(section: &str, v: Value) -> Result<(), serde_json::Error> {
+    as_bot_reads(section, v).map(drop)
+}
+
+/// `v` as the bot reads it for `section`, written out (`Debug`), so two documents compare by what
+/// the bot does with them. A section without a type gives an empty text.
+pub(crate) fn as_bot_reads(section: &str, v: Value) -> Result<String, serde_json::Error> {
+    fn dbg<T: std::fmt::Debug>(t: T) -> String {
+        format!("{t:?}")
+    }
     use brim_core::sections::{
         AntinukeCfg, AppealsCfg, AutomodCfg, BackupsCfg, CatchCfg, LockdownCfg, MiscCfg, PanicCfg,
         RaiderListCfg, TicketsCfg, WhitelistCfg,
     };
     match section {
-        "logging" => serde_json::from_value::<brim_logging::LogConfig>(v).map(drop),
-        "antinuke" => serde_json::from_value::<AntinukeCfg>(v).map(drop),
-        "automod" => serde_json::from_value::<AutomodCfg>(v).map(drop),
-        "joingate" => serde_json::from_value::<brim_automod::join::GateCfg>(v).map(drop),
+        "logging" => serde_json::from_value::<brim_logging::LogConfig>(v).map(dbg),
+        "antinuke" => serde_json::from_value::<AntinukeCfg>(v).map(dbg),
+        "automod" => serde_json::from_value::<AutomodCfg>(v).map(dbg),
+        "joingate" => serde_json::from_value::<brim_automod::join::GateCfg>(v).map(dbg),
         "verification" => {
-            serde_json::from_value::<brim_core::sections::VerificationCfg>(v).map(drop)
+            serde_json::from_value::<brim_core::sections::VerificationCfg>(v).map(dbg)
         }
-        "joinraid" => serde_json::from_value::<brim_automod::join::RaidCfg>(v).map(drop),
-        "backups" => serde_json::from_value::<BackupsCfg>(v).map(drop),
-        "panic" => serde_json::from_value::<PanicCfg>(v).map(drop),
+        "joinraid" => serde_json::from_value::<brim_automod::join::RaidCfg>(v).map(dbg),
+        "backups" => serde_json::from_value::<BackupsCfg>(v).map(dbg),
+        "panic" => serde_json::from_value::<PanicCfg>(v).map(dbg),
         "lockdown" => serde_json::from_value::<LockdownCfg>(v.clone())
-            .and_then(|_| serde_json::from_value::<brim_automod::lockdown::LockdownPrefs>(v))
-            .map(drop),
+            .and_then(|a| {
+                serde_json::from_value::<brim_automod::lockdown::LockdownPrefs>(v).map(|b| (a, b))
+            })
+            .map(dbg),
         "discord_automod" => {
-            serde_json::from_value::<brim_automod::discord_api::DiscordAutomodCfg>(v).map(drop)
+            serde_json::from_value::<brim_automod::discord_api::DiscordAutomodCfg>(v).map(dbg)
         }
-        "misc" => serde_json::from_value::<MiscCfg>(v).map(drop),
-        "appeals" => serde_json::from_value::<AppealsCfg>(v).map(drop),
-        "tickets" => serde_json::from_value::<TicketsCfg>(v).map(drop),
-        "whitelist" => serde_json::from_value::<WhitelistCfg>(v).map(drop),
-        "catch" => serde_json::from_value::<CatchCfg>(v).map(drop),
-        "raider_list" => serde_json::from_value::<RaiderListCfg>(v).map(drop),
-        "giveaways" => serde_json::from_value::<brim_core::sections::GiveawaysCfg>(v).map(drop),
+        "misc" => serde_json::from_value::<MiscCfg>(v).map(dbg),
+        "appeals" => serde_json::from_value::<AppealsCfg>(v).map(dbg),
+        "tickets" => serde_json::from_value::<TicketsCfg>(v).map(dbg),
+        "whitelist" => serde_json::from_value::<WhitelistCfg>(v).map(dbg),
+        "catch" => serde_json::from_value::<CatchCfg>(v).map(dbg),
+        "raider_list" => serde_json::from_value::<RaiderListCfg>(v).map(dbg),
+        "giveaways" => serde_json::from_value::<brim_core::sections::GiveawaysCfg>(v).map(dbg),
         "reaction_roles" => {
-            serde_json::from_value::<brim_core::sections::ReactionRolesCfg>(v).map(drop)
+            serde_json::from_value::<brim_core::sections::ReactionRolesCfg>(v).map(dbg)
         }
-        "retention" => serde_json::from_value::<brim_core::sections::RetentionCfg>(v).map(drop),
-        "sticky_roles" => {
-            serde_json::from_value::<brim_core::sections::StickyRolesCfg>(v).map(drop)
-        }
-        "greetings" => serde_json::from_value::<brim_core::sections::GreetingsCfg>(v).map(drop),
-        "commands" => serde_json::from_value::<brim_core::cmdcfg::CommandsCfg>(v).map(drop),
-        "modules" => serde_json::from_value::<brim_core::sections::ModulesCfg>(v).map(drop),
-        "voice" => serde_json::from_value::<brim_core::temp_voice::VoiceCfg>(v).map(drop),
-        _ => Ok(()),
+        "retention" => serde_json::from_value::<brim_core::sections::RetentionCfg>(v).map(dbg),
+        "sticky_roles" => serde_json::from_value::<brim_core::sections::StickyRolesCfg>(v).map(dbg),
+        "greetings" => serde_json::from_value::<brim_core::sections::GreetingsCfg>(v).map(dbg),
+        "commands" => serde_json::from_value::<brim_core::cmdcfg::CommandsCfg>(v).map(dbg),
+        "modules" => serde_json::from_value::<brim_core::sections::ModulesCfg>(v).map(dbg),
+        "voice" => serde_json::from_value::<brim_core::temp_voice::VoiceCfg>(v).map(dbg),
+        _ => Ok(String::new()),
     }
 }
 
