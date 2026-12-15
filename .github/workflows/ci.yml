@@ -122,8 +122,10 @@ jobs:
       - name: Test
         run: cargo test --locked
 
-  # Says if a push changed the dashboard, its web app or the browser test. A push whose range cannot
-  # be read counts as changed.
+  # Says if a push changed what the browser sweep tests: the dashboard, the crates it is built from, its
+  # web app or the browser test. Every branch is compared with main, so each push of a branch carries
+  # the sweep result of all its work; main is compared with the previous push. A push whose range cannot
+  # be read counts as changed. SWEEP_PATHS is the one list of what the sweep tests.
   changes:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
@@ -136,13 +138,12 @@ jobs:
       - id: diff
         env:
           BEFORE: ${{ github.event.before }}
+          SWEEP_PATHS: '^(crates/(dashboard|core|antinuke|automod|logging)/|tests/e2e/|tools/e2e-lint\.mjs$|assets/|vendor/|Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$)'
         run: |
-          # A join branch is compared with main, so its last push carries its own e2e result when the
-          # join touches the dashboard; any other branch is compared with the previous push.
-          case "$GITHUB_REF" in refs/heads/join/*) BEFORE=$(git merge-base origin/main "$GITHUB_SHA") ;; esac
+          case "$GITHUB_REF" in refs/heads/main) ;; refs/heads/*) BEFORE=$(git merge-base origin/main "$GITHUB_SHA") ;; esac
           if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             echo dashboard=true >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "$BEFORE" "$GITHUB_SHA" | grep -Eq '^(crates/dashboard/|tests/e2e/|\.github/workflows/ci\.yml$)'; then
+          elif git diff --name-only "$BEFORE" "$GITHUB_SHA" | grep -Eq "$SWEEP_PATHS"; then
             echo dashboard=true >> "$GITHUB_OUTPUT"
           else
             echo dashboard=false >> "$GITHUB_OUTPUT"
@@ -199,13 +200,15 @@ jobs:
           cache-from: type=gha,scope=updater
           cache-to: ${{ env.WRITE == 'true' && 'type=gha,scope=updater,mode=max' || '' }}
 
-  # Slow, so it runs once when all work is done: for a release tag, on request, and on a push to a
-  # join/* branch (the finished work joined in one line) that, compared with main, changed the dashboard, its web app or
-  # the browser test. Work branches and main skip it, and a skipped job counts as passed. The Images
-  # workflow builds a release only when this job passed on its tag.
+  # The browser sweep. It runs on a release tag, on request, and on each push of a branch that, compared
+  # with main, changed what the sweep tests: a work branch gets its own sweep before it is joined, and the
+  # join gets one for all work together. It runs beside the other jobs. Main skips it (its commits were
+  # tested on the join), and a skipped job counts as passed. A join lands only when the work branch of
+  # each such commit has a green sweep. The Images workflow builds a release only when this job passed
+  # on its tag.
   e2e:
     needs: changes
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || (startsWith(github.ref, 'refs/heads/join/') && needs.changes.outputs.dashboard == 'true')
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref != 'refs/heads/main' && needs.changes.outputs.dashboard == 'true')
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -239,10 +242,12 @@ jobs:
           echo CARGO_PROFILE_RELEASE_OPT_LEVEL=1 >> "$GITHUB_ENV"
           echo CARGO_PROFILE_RELEASE_LTO=false >> "$GITHUB_ENV"
           echo CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 >> "$GITHUB_ENV"
-      # One key with e2e-cache below, which a push to main runs: a join branch reads main's cache.
+      # One key with e2e-cache below, which a push to main runs: every branch reads main's cache. Only a
+      # join or a tag writes it, so the many work branch runs do not push main's cache out.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: e2e
+          save-if: ${{ github.ref_type == 'tag' || startsWith(github.ref, 'refs/heads/join/') }}
           workspaces: |
             .
             crates/dashboard/ui
