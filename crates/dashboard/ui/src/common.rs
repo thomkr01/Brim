@@ -2148,31 +2148,128 @@ pub fn Grip(sorter: Sorter) -> impl IntoView {
     {crate::icons::icon("menu")}</span> }
 }
 
-/// Where the settings cards grid splits: the first `k` cards make the left column, the rest the right one,
-/// so the columns are as close to equal height as the order allows (weights are rows per card).
-/// Ties keep the left column fuller, so a single card sits on the left.
-pub fn split_at(weights: &[usize]) -> usize {
-    let total: usize = weights.iter().sum();
-    let (mut left, mut best) = (0, (usize::MAX, 0));
-    for k in 0..=weights.len() {
-        let d = left.max(total - left);
-        if d <= best.0 {
-            best = (d, k)
+/// Which column each card goes to (design rule "Cards grid"). First each card, in list order, goes to the column that
+/// is shortest so far (ties: the left one), so the most used cards stand on top. Then, while moving one card to
+/// another column or swapping two cards between columns makes the tallest column shorter, that is done; the first
+/// card of each column (the first cards of the list) stays. The page is
+/// as short as these steps can make it; inside a column the cards keep the list order. `heights` include the gap
+/// under each card.
+pub fn place(heights: &[f64], cols: usize) -> Vec<usize> {
+    let n = cols.max(1);
+    let mut sums = vec![0.0; n];
+    let mut at: Vec<usize> = heights
+        .iter()
+        .map(|h| {
+            let c = (0..n).fold(0, |b, i| if sums[i] < sums[b] - 0.5 { i } else { b });
+            sums[c] += h;
+            c
+        })
+        .collect();
+    let top = |s: &[f64]| s.iter().cloned().fold(0.0, f64::max);
+    // Each step makes the tallest column at least 1 px shorter, so this ends.
+    'better: loop {
+        let now = top(&sums);
+        // The first card of each column stays where the list order put it, so the most used cards head the columns.
+        for i in n..heights.len() {
+            for c in 0..n {
+                if c == at[i] {
+                    continue;
+                }
+                let mut s = sums.clone();
+                s[at[i]] -= heights[i];
+                s[c] += heights[i];
+                if top(&s) < now - 1.0 {
+                    (sums, at[i]) = (s, c);
+                    continue 'better;
+                }
+                for j in n..heights.len() {
+                    if at[j] != c {
+                        continue;
+                    }
+                    let mut s = sums.clone();
+                    s[at[i]] += heights[j] - heights[i];
+                    s[c] += heights[i] - heights[j];
+                    if top(&s) < now - 1.0 {
+                        (at[j], at[i], sums) = (at[i], c, s);
+                        continue 'better;
+                    }
+                }
+            }
         }
-        left += weights.get(k).copied().unwrap_or(0);
+        return at;
     }
-    best.1
 }
 
-/// The settings cards grid (design rule "Cards grid"): two fixed columns from 900 px, one below. Each card sits
-/// right under the card above it, so there are no holes; the order stays the list order (left column, then right).
-/// `cards` are (weight, card): the weight is about the card's rows, used to balance the columns.
+/// The settings cards grid (design rule "Cards grid"). The style sheet says how many columns the window has
+/// (`--cols` on `.cards`: 1 on a phone, 2 from 900 px, 3 and 4 on very wide screens). The cards start in list order
+/// in the first column, then go to their columns by `place`, from the heights they really have. They are placed
+/// again when the grid's width changes and while their content loads; after the person starts to use the cards,
+/// a card that grows stays in its column, so nothing jumps under the pointer. One column keeps the list order.
 #[component]
-pub fn Cards(cards: Vec<(usize, AnyView)>) -> impl IntoView {
-    let k = split_at(&cards.iter().map(|(w, _)| *w).collect::<Vec<_>>());
-    let mut left: Vec<AnyView> = cards.into_iter().map(|(_, c)| c).collect();
-    let right = left.split_off(k);
-    view! { <div class="cards"><div class="col">{left}</div><div class="col">{right}</div></div> }
+pub fn Cards(cards: Vec<AnyView>) -> impl IntoView {
+    use wasm_bindgen::JsCast;
+    let root = NodeRef::<leptos::html::Div>::new();
+    let touched = StoredValue::new(false);
+    let width = StoredValue::new(0.0f64);
+    let lay = move || {
+        let Some(Some(root)) = root.try_get_untracked() else { return };
+        // A grid on a tab that is not open has no size; it is placed when it shows (its width changes then).
+        if root.get_bounding_client_rect().width() < 1.0 {
+            return;
+        }
+        let Some(win) = web_sys::window() else { return };
+        let cols: Vec<web_sys::Element> = (0..root.children().length()).filter_map(|i| root.children().item(i)).collect();
+        let Some(first) = cols.first() else { return };
+        let mut cards: Vec<web_sys::HtmlElement> = cols
+            .iter()
+            .flat_map(|c| (0..c.children().length()).filter_map(|i| c.children().item(i)).collect::<Vec<_>>())
+            .filter_map(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+            .collect();
+        for (i, c) in cards.iter().enumerate() {
+            if c.get_attribute("data-i").is_none() {
+                let _ = c.set_attribute("data-i", &i.to_string());
+            }
+        }
+        cards.sort_by_key(|c| c.get_attribute("data-i").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0));
+        let style = |e: &web_sys::Element, k: &str| win.get_computed_style(e).ok().flatten().and_then(|s| s.get_property_value(k).ok()).unwrap_or_default();
+        let n = style(&root, "--cols").trim().parse::<usize>().unwrap_or(1).clamp(1, cols.len());
+        let gap = style(first, "row-gap").trim_end_matches("px").parse::<f64>().unwrap_or(0.0);
+        let heights: Vec<f64> = cards.iter().map(|c| c.get_bounding_client_rect().height() + gap).collect();
+        let at = place(&heights, n);
+        for (c, &k) in cards.iter().zip(&at) {
+            let _ = cols[k].append_child(c);
+        }
+        let _ = root.set_attribute("data-placed", "");
+        let _ = root.remove_attribute("data-wait");
+    };
+    Effect::new(move |_| {
+        use wasm_bindgen::closure::Closure;
+        let Some(el) = root.get() else { return };
+        request_animation_frame(lay);
+        let cb = Closure::<dyn Fn()>::new(move || {
+            let Some(Some(r)) = root.try_get_untracked() else { return };
+            let w = r.get_bounding_client_rect().width();
+            if (w - width.get_value()).abs() > 0.5 {
+                width.set_value(w);
+                touched.set_value(false);
+            } else if touched.get_value() {
+                return;
+            }
+            lay();
+        });
+        let Ok(ro) = web_sys::ResizeObserver::new(cb.as_ref().unchecked_ref()) else { return };
+        ro.observe(&el);
+        if let Some(col) = el.first_element_child() {
+            for i in 0..col.children().length() {
+                if let Some(c) = col.children().item(i) {
+                    ro.observe(&c);
+                }
+            }
+        }
+        let keep = StoredValue::new_local((ro, cb));
+        on_cleanup(move || keep.with_value(|(ro, _)| ro.disconnect()));
+    });
+    view! { <div class="cards" data-wait="" node_ref=root on:pointerdown=move |_| touched.set_value(true) on:keydown=move |_| touched.set_value(true) on:input=move |_| touched.set_value(true)><div class="col">{cards}</div><div class="col"></div><div class="col"></div><div class="col"></div></div> }
 }
 
 /// An empty "+" list: what to do first, and the add button that makes the first item.
@@ -2201,16 +2298,29 @@ mod tests {
         let got: Vec<String> = ["case_edit", "kick", "purge", "verify", "sanitize", "unquarantine"].iter().map(|w| super::plural(w)).collect();
         assert_eq!(got, ["Case edits", "Kicks", "Purges", "Verifies", "Sanitizes", "Unquarantines"]);
     }
-    use super::split_at;
+    use super::place;
+
+
+    fn tallest(h: &[f64], at: &[usize], n: usize) -> f64 {
+        (0..n).map(|c| h.iter().zip(at).filter(|(_, &k)| k == c).map(|(x, _)| x).sum::<f64>()).fold(0.0, f64::max)
+    }
 
     #[test]
-    fn cards_split_into_two_even_columns_in_order() {
-        assert_eq!(split_at(&[]), 0);
-        assert_eq!(split_at(&[5]), 1); // one card: left column
-        assert_eq!(split_at(&[3, 3]), 1);
-        assert_eq!(split_at(&[10, 2, 2, 2]), 1); // a tall card alone on the left
-        assert_eq!(split_at(&[2, 2, 2, 10]), 3);
-        assert_eq!(split_at(&[4, 4, 4]), 2); // ties keep the left fuller
+    fn cards_make_the_page_as_short_as_they_can() {
+        assert_eq!(place(&[], 2), Vec::<usize>::new());
+        assert_eq!(place(&[5.0], 2), vec![0]); // one card: left column
+        assert_eq!(place(&[3.0, 3.0, 3.0], 1), vec![0, 0, 0]); // one column keeps the list order
+        assert_eq!(place(&[3.0, 3.0], 2), vec![0, 1]);
+        // A tall card on the right: the next cards fill the left column under the first one (the Tickets page).
+        assert_eq!(place(&[2.0, 10.0, 2.0, 2.0], 2), vec![0, 1, 0, 0]);
+        assert_eq!(place(&[4.0, 4.0, 4.0], 3), vec![0, 1, 2]);
+        // Ties keep the left column.
+        assert_eq!(place(&[2.0, 2.0, 1.0], 2), vec![0, 1, 0]);
+        // A tall last card: in list order alone the left column gets 70; a swap makes it 60 (the Auto Mod page).
+        let h = [10.0, 30.0, 30.0, 10.0, 30.0];
+        assert_eq!(tallest(&h, &place(&h, 2), 2), 60.0);
+        // The first card stays on top of the left column even when a swap with it would make the page shorter.
+        assert_eq!(place(&[30.0, 10.0, 10.0, 40.0], 2)[0], 0);
     }
 }
 

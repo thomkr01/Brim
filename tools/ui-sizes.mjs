@@ -10,7 +10,8 @@
 // - src/*.rs: no fixed style="..." attribute; a page uses a class. A computed style (a colour, a position) is fine.
 // - src/*.rs: no button whose text starts with "+" and no `label="+..."` outside common.rs (AddButton is the one add button; the number steppers' "+" with aria-label="more" are controls, not add buttons); no dashed wide button.
 // - src/*.rs: every <table> has class "data" (the table card: one header style, labelled rows on a phone; owner decision 2026-11-20).
-// - style.css: `.cards` is the two-column flow (Cards in common.rs), never a CSS grid again (owner decision 2026-11-20 "no empty spaces").
+// - style.css: `.cards` is the column flow (Cards in common.rs), never a CSS grid or CSS columns (owner decisions 2026-11-20 "no empty spaces",
+//   2026-12-15 "as short as possible"); Cards takes no hand weights.
 // - src/*.rs: no `type="color"` input outside colorpick.rs: ColorField is the one colour box (design README, "Colour picker").
 // - src/*.rs: no <datalist> or list= input, and no <select> for a channel, role or category: ListPick in form.rs is the one picker (ui PITFALLS "One picker"; only the time zone box in msgrules.rs may keep its list).
 import { readFileSync, readdirSync } from 'node:fs';
@@ -63,7 +64,11 @@ for (const m of css.matchAll(/--z\s*:\s*([\d.]+)/g)) if (+m[1] > 1.25) bad.push(
 // Every rule (inside media queries too) whose selector's last part is .cards itself, not something inside it.
 for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
   if (m[1].split(',').some((sel) => /\.cards(?![\w-])[^\s>+~]*$/.test(sel.trim())) && /display:\s*grid|grid-template/.test(m[2])) bad.push(`style.css: "${m[1].trim()}" makes .cards a grid; it is the two-column flow (Cards in common.rs), so cards move up with no holes`);
+  // The window's column count is --cols and Cards places the cards; CSS columns would place them by themselves.
+  if (/\.cards\b/.test(m[1]) && /column-count|columns\s*:/.test(m[2])) bad.push(`style.css: "${m[1].trim()}" makes .cards CSS columns; set --cols and let Cards (common.rs) place the cards`);
 }
+// Cards places each card by its real height (common.rs `place`): no page gives a card a hand weight or a hand split.
+if (!/pub fn Cards\(cards: Vec<AnyView>\)/.test(readFileSync(new URL('src/common.rs', UI), 'utf8'))) bad.push('src/common.rs: Cards takes the cards only (Vec<AnyView>); the column of a card comes from its real height, never from a hand weight');
 const tabRules = css.split('\n').flatMap((l) => [...l.matchAll(/(\.tabs[^{}]*)\{([^}]*)\}/g)]);
 if (!tabRules.some((m) => /\.tabs [^{]*\.on\b/.test(m[1]) && /border-bottom-color:\s*var\(--primary\)/.test(m[2]))) bad.push('style.css: the open .tabs tab lost its orange underline (border-bottom-color:var(--primary)); tabs are fixed by the owner');
 for (const m of tabRules) if (/background:\s*var\(--(primary|b2)\)/.test(m[2]) || /radius-card/.test(m[2])) bad.push(`style.css: .tabs rule "${m[1].trim()}" has a filled or boxed look; tabs are an underline row`);

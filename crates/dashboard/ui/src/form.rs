@@ -1859,8 +1859,6 @@ pub fn Section(
                     let note = format!("Your whole {sec} is disabled, the settings of this card have no effect.");
                     let id = |g: &str| format!("grp-{}", g.to_lowercase().replace(' ', "-"));
                     let cards = groups.into_iter().map(|(g, fs)| {
-                        // Rows of the card (title and padding count as two, the captcha preview as six), to balance the columns.
-                        let weight = fs.len() + 2 + if sec == "verification" && g == "Captcha" { 6 } else if sec == "tickets" && g == "Messages" { 5 } else { 0 };
                         let gid = id(&g);
                         let plain = fs.iter().any(|f| f["path"] == switch.as_str());
                         // A card whose `used` condition fails (e.g. captcha look in website mode) rings red too.
@@ -1873,12 +1871,12 @@ pub fn Section(
                         let captcha = (sec == "verification" && g == "Captcha").then(|| view! { <CaptchaPreview guild=gs.get_value() val /> });
                         let look = (sec == "tickets" && g == "Messages").then(|| view! { <TicketPreview guild=gs.get_value() val greeting=true edit=format!("#/{}/bot_messages/ticket.greeting/from-tickets", gs.get_value()) /> });
                         let adv = g == "Advanced" || (sec == "misc" && matches!(g.as_str(), "Data kept" | "Invites" | "Message buttons"));
-                        (weight, view! { <div class="card" id=gid class:off=ring><h2>{g}</h2>{fields}{captcha}{look}<crate::common::Grow when=ring><p class="offnote"><crate::common::Tip text=Signal::derive(text.clone()) />"Not in use right now"</p></crate::common::Grow></div> }.into_any(), adv)
+                        (view! { <div class="card" id=gid class:off=ring><h2>{g}</h2>{fields}{captcha}{look}<crate::common::Grow when=ring><p class="offnote"><crate::common::Tip text=Signal::derive(text.clone()) />"Not in use right now"</p></crate::common::Grow></div> }.into_any(), adv)
                     }).collect::<Vec<_>>();
                     // Long optional settings sit in the folded "Advanced" part at the page bottom.
-                    let (cards, adv): (Vec<_>, Vec<_>) = cards.into_iter().partition(|c| !c.2);
-                    let cards: Vec<(usize, AnyView)> = cards.into_iter().map(|(w, c, _)| (w, c)).collect();
-                    let mut adv: Vec<AnyView> = adv.into_iter().map(|(_, c, _)| c).collect();
+                    let (cards, adv): (Vec<_>, Vec<_>) = cards.into_iter().partition(|c| !c.1);
+                    let cards: Vec<AnyView> = cards.into_iter().map(|(c, _)| c).collect();
+                    let mut adv: Vec<AnyView> = adv.into_iter().map(|(c, _)| c).collect();
                     // The danger card is the last thing on the Bot settings page, inside the fold.
                     if sec == "misc" && general {
                         adv.push(view! { <crate::pages::PurgeData guild=gs.get_value() /> }.into_any());
@@ -1886,7 +1884,7 @@ pub fn Section(
                     // Temporary voice channels: General on top over the full width, the create channels side by side as boxes of their own, then a small centered box to add one.
                     if sec == "voice" {
                         let n = creator_count.get();
-                        let top = cards.into_iter().map(|(_, c)| c).collect_view();
+                        let top = cards.into_iter().collect_view();
                         return view! { <div class="voicepage">
                             {top}
                             {(n > 0).then(|| view! { <div class="vgrid">{(0..n).map(|i| view! { <CreatorBox i val dc /> }).collect_view()}</div> })}

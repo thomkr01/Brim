@@ -113,6 +113,44 @@ fs.mkdirSync(out, { recursive: true });
       return '';
     });
     if (badTab) failed.push(`${h}: ${badTab}`);
+    // Shortest page (design README, Cards grid): at a phone, a laptop and a wide window, each settings card stands in the
+    // column that makes the page as short as one move or swap can tell (common.rs `place`), in list order inside a column.
+    if (await page.locator('main .cards[data-placed]').count()) {
+      for (const width of [390, 1400, 2560]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.waitForTimeout(300);
+        const bad = await page.evaluate(() => {
+          for (const root of document.querySelectorAll('main .cards[data-placed]')) { if (!root.getBoundingClientRect().width) continue;
+            const n = parseInt(getComputedStyle(root).getPropertyValue('--cols'), 10) || 1;
+            const cols = [...root.children];
+            const gap = parseFloat(getComputedStyle(cols[0]).rowGap) || 0;
+            const cards = cols.flatMap((c, k) => [...c.children].map((e) => ({ i: +e.dataset.i, k, h: e.getBoundingClientRect().height + gap }))).sort((a, b) => a.i - b.i);
+            const sums = Array(n).fill(0);
+            for (const c of cards) sums[c.k] += c.h;
+            const top = Math.max(...sums);
+            // No card stands outside the window's columns, and no move of one card or swap of two makes the page shorter.
+            for (const c of cards) {
+              if (c.i < n) continue; // the first card of each column stays
+              if (c.k >= n) return `card ${c.i + 1} is in column ${c.k + 1}, the window has ${n}`;
+              for (let k = 0; k < n; k++) {
+                if (k === c.k) continue;
+                const s = [...sums]; s[c.k] -= c.h; s[k] += c.h;
+                if (Math.max(...s) < top - 1) return `card ${c.i + 1} in column ${k + 1} makes the page ${Math.round(top - Math.max(...s))} px shorter`;
+                for (const d of cards.filter((x) => x.k === k && x.i >= n)) {
+                  const t = [...sums]; t[c.k] += d.h - c.h; t[k] += c.h - d.h;
+                  if (Math.max(...t) < top - 1) return `swapping cards ${c.i + 1} and ${d.i + 1} makes the page ${Math.round(top - Math.max(...t))} px shorter`;
+                }
+              }
+            }
+            // Inside a column the cards keep the list order.
+            for (const col of cols) { const ids = [...col.children].map((e) => +e.dataset.i); if (ids.some((v, x) => x && v < ids[x - 1])) return 'a column is out of list order'; }
+          }
+          return '';
+        });
+        if (bad) failed.push(`${h} at ${width} px: ${bad}`);
+      }
+      await page.setViewportSize({ width: 1400, height: 900 });
+    }
     const offTab = await lineOff(page);
     if (offTab) failed.push(`${h}: ${offTab}`);
     if (errors.length || text.length < 40) failed.push(`${h}: ${errors.join(' | ') || 'blank page'}`);
