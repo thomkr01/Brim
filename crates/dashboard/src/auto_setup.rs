@@ -311,6 +311,7 @@ impl Run<'_> {
         }
         let (_, mut config) = store::current(&st.db, guild).await?;
         let start = config.clone();
+        protect(&mut config);
         let role = sections::quarantine_role(st, guild, &config).await?;
         config["antinuke"]["quarantine_role"] = json!(role);
         let staff = sections::staff_setup(st, guild, self.s).await?;
@@ -590,8 +591,31 @@ impl Run<'_> {
 const MANAGE: &str =
     "Discord refused or was limiting requests. Wait a minute, then run Auto Setup again.";
 
+/// Auto Setup sets Brim up to protect the server: the Protection module goes on, also where it
+/// was turned off. Its start asks the bar of the module switch (Trusted Admin with 2FA).
+fn protect(config: &mut Value) {
+    if config["modules"]["protection"] == false {
+        config["modules"]["protection"] = json!(true);
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn auto_setup_turns_protection_on() {
+        use serde_json::json;
+        let mut off = json!({"modules": {"protection": false, "community": false}});
+        super::protect(&mut off);
+        assert_eq!(
+            off["modules"],
+            json!({"protection": true, "community": false})
+        );
+        // Missing is on already: nothing is written.
+        let mut fresh = json!({});
+        super::protect(&mut fresh);
+        assert_eq!(fresh, json!({}));
+    }
+
     use super::*;
 
     /// A channel outside a category makes the run ask first; a run going on blocks a second one; a

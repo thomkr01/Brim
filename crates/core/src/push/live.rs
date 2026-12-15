@@ -82,7 +82,13 @@ pub async fn live_from(
                         crate::sections::module_of(k).is_none_or(|m| config["modules"][m] != false);
                     (name, config[k]["enabled"] == true && module)
                 })
-                .to_vec(),
+                .into_iter()
+                // Not set is on, as `ModulesCfg::protection`.
+                .chain([(
+                    brim_antinuke::security::PROTECTION.0,
+                    config["modules"]["protection"] != false,
+                )])
+                .collect(),
             main_roles: config["lockdown"]["main_roles"]
                 .as_array()
                 .into_iter()

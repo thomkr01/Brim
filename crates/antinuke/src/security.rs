@@ -159,6 +159,10 @@ pub const MODULES: [(&str, &str, &str); 4] = [
     ("Verification", "verification", "enable_verification"),
 ];
 
+/// The module switch of Panic Mode and the golden channel (`modules.protection`): its row's name
+/// and the [`Fix::setting`] that switches it on.
+pub const PROTECTION: (&str, &str) = ("Protection", "enable_protection");
+
 /// The [`Fix::setting`] that takes [`EXPRESSION_PERMS`] from every role [`expression_targets`] picks.
 pub const EXPRESSIONS: &str = "expression_perms";
 
@@ -749,8 +753,10 @@ pub fn checks(
         }
         let f = MODULES
             .iter()
+            .map(|m| (m.0, m.2))
+            .chain([PROTECTION])
             .find(|m| m.0 == *name && !on)
-            .and_then(|m| act("Turn on", m.2));
+            .and_then(|m| act("Turn on", m.1));
         row(
             &format!("module_{}", name.to_lowercase().replace(' ', "_")),
             sev,
@@ -2192,7 +2198,11 @@ mod tests {
             unwhitelisted_staff: vec!["Admins".into(), "Moderators".into()],
             mod_log: false,
             main_roles: vec![],
-            modules: vec![("Anti-nuke", false), ("Join gate", false)],
+            modules: vec![
+                ("Anti-nuke", false),
+                ("Join gate", false),
+                (PROTECTION.0, false),
+            ],
             ..good
         };
         let rows = checks(&SAFE, &roles, &[], 5, &bad);
@@ -2203,6 +2213,7 @@ mod tests {
             "mod_log",
             "main_roles",
             "module_join_gate",
+            "module_protection",
         ] {
             assert_eq!(sev(&rows, id).unwrap().severity, Severity::Warn, "{id}");
         }
@@ -2267,6 +2278,10 @@ mod tests {
         assert_eq!(
             setting("module_anti-nuke"),
             Some(("Turn on", Some("enable_antinuke")))
+        );
+        assert_eq!(
+            setting("module_protection"),
+            Some(("Turn on", Some(PROTECTION.1)))
         );
         let r = sev(&rows, "bot_admin_only").unwrap();
         assert!(r.fix.is_none() && !r.steps.is_empty());

@@ -1471,6 +1471,9 @@ pub struct ModulesCfg {
     pub community: bool,
     /// Event logs. Security and moderation logs still post (`LogKind::ignorable`).
     pub logging: bool,
+    /// Panic Mode and the golden channel. Lockdown, the lock commands and the Quarantined list
+    /// still work: they are tools staff use by hand.
+    pub protection: bool,
 }
 
 impl Default for ModulesCfg {
@@ -1481,6 +1484,7 @@ impl Default for ModulesCfg {
             messages: true,
             community: true,
             logging: true,
+            protection: true,
         }
     }
 }
@@ -1492,7 +1496,25 @@ pub fn module_of(section: &str) -> Option<&'static str> {
         "giveaways" | "reaction_roles" | "sticky_roles" | "greetings" | "voice" => {
             Some("community")
         }
+        "catch" | "panic" => Some("protection"),
         _ => None,
+    }
+}
+
+/// Whether a part's own settings `v` have it on. Panic Mode has no switch: a trigger count above
+/// 0 or the heat trigger turns it on.
+pub fn part_on(section: &str, v: &Value) -> bool {
+    match section {
+        "panic" => v["executors"].as_u64().unwrap_or(0) > 0 || v["heat_algorithm"] == true,
+        _ => v["enabled"] == true,
+    }
+}
+
+/// The keys of a part that turn it on (see [`part_on`]).
+pub fn switch_keys(section: &str) -> &'static [&'static str] {
+    match section {
+        "panic" => &["executors", "heat_algorithm"],
+        _ => &["enabled"],
     }
 }
 
@@ -1553,7 +1575,7 @@ pub fn module_to_turn_on(
     modules: &Value,
 ) -> Option<&'static str> {
     module_of(section)
-        .filter(|m| before["enabled"] != true && after["enabled"] == true && modules[*m] == false)
+        .filter(|m| !part_on(section, before) && part_on(section, after) && modules[*m] == false)
 }
 
 /// Honeypot channel: hacked accounts spam every channel, so anyone writing here is punished.
@@ -1976,6 +1998,27 @@ mod tests {
             Some("community")
         );
         assert_eq!(module_to_turn_on("raider_list", &no, &no, &off), None);
+        // Protection off: the golden channel and Panic Mode turned on turn it on. Panic Mode is on
+        // by its trigger count or its heat trigger.
+        let protection_off = serde_json::json!({"protection": false});
+        assert_eq!(
+            module_to_turn_on("catch", &no, &yes, &protection_off),
+            Some("protection")
+        );
+        let panic_off = serde_json::json!({"executors": 0});
+        for on in [
+            serde_json::json!({"executors": 3}),
+            serde_json::json!({"executors": 0, "heat_algorithm": true}),
+        ] {
+            assert_eq!(
+                module_to_turn_on("panic", &panic_off, &on, &protection_off),
+                Some("protection")
+            );
+        }
+        assert_eq!(
+            module_to_turn_on("panic", &panic_off, &panic_off, &protection_off),
+            None
+        );
     }
 
     #[test]

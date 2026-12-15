@@ -112,6 +112,7 @@ fn module_key(part: &str) -> Option<&'static str> {
         "giveaways" | "reaction_roles" | "sticky_roles" | "greetings" | "voice" => {
             Some("community")
         }
+        "catch" | "panic" => Some("protection"),
         _ => None,
     }
 }
@@ -140,6 +141,7 @@ pub fn switch_of(group: &str) -> Option<(&'static str, &'static str)> {
         "Anti Nuke" => Some(("antinuke", "enabled")),
         "tickets" | "Tickets" => Some(("tickets", "enabled")),
         "Server Joins" => Some(("modules", "server_joins")),
+        "Protection" => Some(("modules", "protection")),
         "Moderation" => Some(("modules", "moderation")),
         "Messages" => Some(("modules", "messages")),
         "Community" => Some(("modules", "community")),
@@ -175,6 +177,7 @@ pub(crate) fn off_effect(section: &str) -> &'static str {
         "reaction_roles" => "The menus stop giving roles. Brim then holds roles from Discord's join questions until a member verifies.",
         "sticky_roles" => "Members do not get their roles back when they rejoin.",
         "greetings" => "Brim no longer says hi or bye to members.",
+        "protection" => "Panic Mode does not start and the golden channel punishes nobody. Lockdown, the lock and unlock commands and the Quarantined list still work. Their settings are kept.",
         "logging" => "Event logs (messages, members, channels, roles and more) stop. Security and moderation logs still post.",
         "antinuke" => "Nobody is counted or punished for dangerous actions. Changes only permit holders may make (dangerous permissions, the vanity URL) are still undone.",
         "automod" => "Auto Mod checks no messages on this server.",
@@ -446,9 +449,14 @@ mod tests {
         let c = json!({"config": {"modules": {"community": false}, "sticky_roles": {"enabled": true}}});
         assert_eq!(module_off(&c, "sticky_roles"), Some("community"));
         assert_eq!(module_on(&c, "Community"), Some(false));
-        // Temporary channels follow Community; the golden channel has only its own switch.
+        // Temporary channels follow Community; the golden channel follows Protection, not Moderation.
         let c = json!({"config": {"modules": {"community": false, "moderation": false}, "voice": {"enabled": true}, "catch": {"enabled": true}}});
         assert_eq!(module_off(&c, "voice"), Some("community"));
         assert_eq!(part_on(&c, "catch"), Some(true));
+        assert_eq!(module_on(&c, "Protection"), Some(true));
+        let c = json!({"config": {"modules": {"protection": false}, "catch": {"enabled": true}}});
+        assert_eq!(module_off(&c, "catch"), Some("protection"));
+        assert_eq!(part_on(&c, "catch"), Some(false));
+        assert_eq!(module_on(&c, "Protection"), Some(false));
     }
 }

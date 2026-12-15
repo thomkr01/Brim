@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-This page lists what Brim does to keep a server safe. You change every setting in the dashboard. The Protection group in the dashboard menu holds Lockdown, Panic Mode, the Golden Channel and the Quarantined list.
+This page lists what Brim does to keep a server safe. You change every setting in the dashboard. The Protection group in the dashboard menu holds Lockdown, Panic Mode, the Golden Channel and the Quarantined list. Its switch is on by default. When you turn it off, Panic Mode does not start and the golden channel punishes nobody. Lockdown, the lock and unlock commands and the Quarantined list still work. Auto Setup and the Overview fix turn it on again.
 
 ## Anti-nuke
 
@@ -23,7 +23,7 @@ The join gate checks new accounts and bots. Brim logs each punishment with the r
 
 ## Golden channel
 
-The golden channel is a trap. A hacked account writes in every channel. Whoever writes in the golden channel gets a punishment. The notice in the channel shows how many members it caught. Brim edits the notice after catches, at most once every 30 seconds. The golden channel has its own switch, so it also runs when the Moderation module is off.
+The golden channel is a trap. A hacked account writes in every channel. Whoever writes in the golden channel gets a punishment. The notice in the channel shows how many members it caught. Brim edits the notice after catches, at most once every 30 seconds. The golden channel has its own switch, and it runs while the Protection switch is on. The Moderation switch does not stop it.
 
 ## Lockdown
 

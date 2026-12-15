@@ -137,17 +137,19 @@ pub fn change(section_name: &str, before: &Value, after: &Value) -> Bar {
     base
 }
 
-/// The bar of a change to `section` in a server whose config is `cfg`: [`change`], and, when the
-/// Community switch moves while sticky roles are on, the sticky roles bar too. Community off stops
-/// sticky roles, and a move into a module never lowers a bar.
+/// The bar of a change to `section` in a server whose config is `cfg`: [`change`], and, when a
+/// module switch moves while a part with a higher bar is on, that part's bar too. Community off
+/// stops sticky roles and Protection off stops Panic Mode; a move into a module never lowers a bar.
 pub fn change_in(section_name: &str, before: &Value, after: &Value, cfg: &Value) -> Bar {
-    let bar = change(section_name, before, after);
-    let on = |v: &Value| v["community"] != false;
-    if section_name == "modules"
-        && on(before) != on(after)
-        && cfg["sticky_roles"]["enabled"] == true
-    {
-        return bar.max(section("sticky_roles"));
+    let mut bar = change(section_name, before, after);
+    if section_name != "modules" {
+        return bar;
+    }
+    for (module, part) in [("community", "sticky_roles"), ("protection", "panic")] {
+        let on = |v: &Value| v[module] != false;
+        if on(before) != on(after) && crate::sections::part_on(part, &cfg[part]) {
+            bar = bar.max(section(part));
+        }
     }
     bar
 }
@@ -236,6 +238,11 @@ pub fn turned_off(before: &Value, after: &Value) -> Vec<&'static str> {
     let was = |v: &Value, path: &[&str]| path.iter().fold(v, |v, k| &v[*k]).clone();
     let on = |v: &Value| v == &Value::Bool(true);
     let mut out = vec![];
+    // Not set is on: the default of `ModulesCfg::protection` is true.
+    let protecting = |v: &Value| was(v, &["modules", "protection"]) != Value::Bool(false);
+    if protecting(before) && !protecting(after) {
+        out.push("Protection");
+    }
     if on(&was(before, &["antinuke", "enabled"])) && !on(&was(after, &["antinuke", "enabled"])) {
         out.push("Anti-nuke");
     }
@@ -427,5 +434,24 @@ mod tests {
         let a = json!({"sticky_roles": {"enabled": true}, "modules": {}});
         let b = json!({"sticky_roles": {"enabled": true}, "modules": {"community": false}});
         assert_eq!(config(&a, &b), Some(Bar::OWNER_2FA));
+    }
+
+    /// Protection off stops Panic Mode: while it is on, the switch asks the panic bar too.
+    #[test]
+    fn the_protection_switch_asks_the_panic_bar() {
+        let (on, off) = (json!({}), json!({"protection": false}));
+        for panic in [json!({"executors": 3}), json!({"heat_algorithm": true})] {
+            let cfg = json!({ "panic": panic });
+            assert_eq!(change_in("modules", &on, &off, &cfg), Bar::OWNER_2FA);
+        }
+        let quiet = json!({"panic": {"executors": 0}});
+        assert_eq!(change_in("modules", &on, &off, &quiet), Bar::ADMIN_2FA);
+        // Missing is on: turning it off is a protection turned off, turning it on is not.
+        let (a, b) = (
+            json!({"modules": {}}),
+            json!({"modules": {"protection": false}}),
+        );
+        assert_eq!(turned_off(&a, &b), vec!["Protection"]);
+        assert!(turned_off(&b, &a).is_empty());
     }
 }

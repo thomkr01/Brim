@@ -350,21 +350,21 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
         config["catch"]["channel"]
             .as_str()
             .and_then(|x| x.parse().ok()),
-        config["catch"]["enabled"] == true,
+        crate::overview::on(&config, "catch"),
     ));
     rows.extend(brim_antinuke::security::golden_name_check(
         &l.image.channels,
         config["catch"]["channel"]
             .as_str()
             .and_then(|x| x.parse().ok()),
-        config["catch"]["enabled"] == true,
+        crate::overview::on(&config, "catch"),
     ));
     rows.extend(brim_antinuke::security::catch_files_check(
         &l.image.channels,
         config["catch"]["channel"]
             .as_str()
             .and_then(|x| x.parse().ok()),
-        config["catch"]["enabled"] == true,
+        crate::overview::on(&config, "catch"),
     ));
     // Only while Tickets runs (B52).
     if crate::overview::on(&config, "tickets") {
@@ -1995,6 +1995,16 @@ async fn setup_fix(
             let what = format!("used the Setup wizard values ({} settings)", keys.len());
             let version = save_fix(st, s, guild, cur, &config, &what).await?;
             done(json!({"ok": true, "version": version, "changed": keys}))
+        }
+        x if x == brim_antinuke::security::PROTECTION.1 => {
+            if level < crate::access::write_bar("modules").0 {
+                return Err(ApiError::Forbidden(
+                    "only owners and trusted admins can turn this on",
+                ));
+            }
+            config["modules"]["protection"] = json!(true);
+            let version = save_fix(st, s, guild, cur, &config, "turned on Protection").await?;
+            done(json!({"ok": true, "version": version}))
         }
         _ => {
             let Some((name, section, _)) = MODULES.iter().find(|m| m.2 == setting) else {

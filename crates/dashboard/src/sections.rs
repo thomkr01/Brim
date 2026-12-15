@@ -1095,6 +1095,10 @@ pub(crate) async fn make_catch(
     let channel = create(st, guild, existing, "channels", body).await?;
     config["catch"]["channel"] = json!(channel);
     config["catch"]["enabled"] = json!(true);
+    // A golden channel made to run: its module goes on too (the callers ask the module bar).
+    if config["modules"]["protection"] == false {
+        config["modules"]["protection"] = json!(true);
+    }
     if fresh {
         config["catch"]["keep_top"] = json!(true);
     }

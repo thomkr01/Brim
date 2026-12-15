@@ -351,8 +351,12 @@ pub(crate) fn apply(
         }
         *cur = c.wanted.clone();
         done.push(c.key);
-        if c.key == format!("{}.enabled", section_of(c.key)) && c.wanted == &json!(true) {
-            if let Some(m) = brim_core::sections::module_of(section_of(c.key)) {
+        let sec = section_of(c.key);
+        let switch = brim_core::sections::switch_keys(sec)
+            .iter()
+            .any(|k| c.key == format!("{sec}.{k}"));
+        if switch && brim_core::sections::part_on(sec, &config[sec]) {
+            if let Some(m) = brim_core::sections::module_of(sec) {
                 if config["modules"][m] == false {
                     if level < crate::access::write_bar("modules").0 {
                         return Err(ApiError::Forbidden(
@@ -465,6 +469,10 @@ mod tests {
         let mut n = json!({"modules": {"server_joins": false}, "joingate": {"enabled": true}, "joinraid": {"enabled": true}, "verification": {"enabled": true}, "raider_list": {"enabled": true}});
         apply(&mut n, Level::Owner, None, &[]).unwrap();
         assert_eq!(n["modules"]["server_joins"], json!(false));
+        // Panic Mode has no switch: the values that turn it on bring Protection on.
+        let mut p = json!({"modules": {"protection": false}, "panic": {"executors": 0}});
+        apply(&mut p, Level::Owner, None, &[]).unwrap();
+        assert_eq!(p["modules"]["protection"], json!(true));
     }
 
     #[test]

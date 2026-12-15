@@ -367,6 +367,10 @@ pub async fn security_page(app: &App, gid: Id<GuildMarker>) -> Result<Embed> {
                 cfg.joinraid.as_ref().is_some_and(|r| r.enabled),
             ),
             ("Verification", cfg.verification.enabled),
+            (
+                brim_antinuke::security::PROTECTION.0,
+                cfg.modules.protection,
+            ),
         ],
         trusted: extra
             .into_iter()

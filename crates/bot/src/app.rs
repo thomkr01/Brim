@@ -254,6 +254,13 @@ impl GuildCfg {
             c.greetings.enabled = false;
             c.voice.enabled = false;
         }
+        // Protection off: Panic Mode does not start and the golden channel punishes nobody.
+        // Lockdown and the Quarantined list are tools staff use by hand, so they still work.
+        if !c.modules.protection {
+            c.catch.enabled = false;
+            c.panic.executors = 0;
+            c.panic.heat_algorithm = false;
+        }
         // Moderation off refuses its commands at the command gates (`cmdcfg::module_off`). The
         // golden channel is a protection with its own switch, so Moderation off does not stop it.
         c
@@ -957,6 +964,14 @@ mod tests {
         let c = GuildCfg::parse(&m);
         let off = |n| crate::cmdcfg::module_off(&c, n);
         assert!(c.catch.enabled && off("ban") && off("purge"));
+        // Protection off: the golden channel and Panic Mode stop; their settings are kept.
+        let mut p = on.clone();
+        p["catch"] = json!({"enabled": true});
+        p["panic"] = json!({"executors": 3, "heat_algorithm": true, "heat_executors": 2});
+        p["modules"] = json!({"protection": false});
+        let c = GuildCfg::parse(&p);
+        assert!(!c.catch.enabled && c.panic.executors == 0 && !c.panic.heat_algorithm);
+        assert_eq!(c.panic.heat_executors, 2);
         assert!(
             !off("lock")
                 && !off("unban")

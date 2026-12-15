@@ -1179,8 +1179,11 @@ pub async fn try_run(app: &App, msg: &MessageCreate, rest: &str) -> Result<bool>
         }
     }
     // Turning a part on while its module is off turns the module on too (as the dashboard does).
-    let module = brim_core::sections::module_of(section)
-        .filter(|_| row.path == format!("{section}.enabled") && !matches!(op, Op::Remove(..)));
+    let switch = brim_core::sections::switch_keys(section)
+        .iter()
+        .any(|k| row.path == format!("{section}.{k}"));
+    let module =
+        brim_core::sections::module_of(section).filter(|_| switch && !matches!(op, Op::Remove(..)));
     // The dashboard's bar of the change itself (`brim_core::bars::config`): turning a protection
     // off or making it weaker, and turning a module on, need a Trusted Admin with a fresh 2FA.
     let fresh = fresh_2fa(app, msg.author.id.get(), gid.get()).await?;
