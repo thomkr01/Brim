@@ -361,6 +361,17 @@ fn off_filter<'de, D: serde::Deserializer<'de>>(d: D) -> Result<FilterCfg, D::Er
     serde_json::from_value(v).map_err(serde::de::Error::custom)
 }
 
+/// The word blacklist card: off and Warn when the saved card leaves them out, as in
+/// `WordsCfg::default`. A saved `null` action is the strike system.
+fn off_words_filter<'de, D: serde::Deserializer<'de>>(d: D) -> Result<FilterCfg, D::Error> {
+    let mut v = serde_json::Value::deserialize(d)?;
+    if let Some(o) = v.as_object_mut() {
+        o.entry("enabled").or_insert(false.into());
+        o.entry("action").or_insert("warn".into());
+    }
+    serde_json::from_value(v).map_err(serde::de::Error::custom)
+}
+
 /// The filters `FiltersCfg::default` starts off (config keys, `words.filter` for the word blacklist),
 /// for the dashboard's defaults. A test keeps the two in step.
 pub const FILTERS_OFF_BY_DEFAULT: &[&str] = &[
@@ -383,7 +394,7 @@ pub const FILTERS_OFF_BY_DEFAULT: &[&str] = &[
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
 pub struct WordsCfg {
-    #[serde(deserialize_with = "off_filter")]
+    #[serde(deserialize_with = "off_words_filter")]
     pub filter: FilterCfg,
     /// Matched as whole words.
     pub strict: Vec<String>,
@@ -2268,6 +2279,22 @@ mod tests {
         assert!(!off.enabled);
         let on: AntinukeCfg = serde_json::from_value(json!({"enabled": true})).unwrap();
         assert!(on.enabled);
+    }
+
+    #[test]
+    fn a_word_blacklist_card_without_an_action_warns() {
+        let w = |v: Value| serde_json::from_value::<WordsCfg>(v).unwrap().filter;
+        let part = w(json!({"filter": {"enabled": true}}));
+        assert_eq!(
+            (part.enabled, part.action),
+            (true, Some(FilterAction::Warn))
+        );
+        // A saved empty action is the strike system, as the page shows it.
+        assert_eq!(w(json!({"filter": {"action": null}})).action, None);
+        assert_eq!(
+            w(json!({"filter": {"action": "ban"}})).action,
+            Some(FilterAction::Ban)
+        );
     }
 
     #[test]

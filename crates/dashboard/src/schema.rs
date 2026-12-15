@@ -3050,14 +3050,8 @@ mod tests {
         for sec in schema() {
             for fd in sec["fields"].as_array().unwrap() {
                 // Empty turns the ID flag off, while a raid card saved before the ID flag existed
-                // reads 4 (`RaidCfg`). A word blacklist card saved without an action uses the
-                // strike system, while a card never saved warns (`WordsCfg`).
-                if !fd["default"].is_null()
-                    || matches!(
-                        fd["path"].as_str(),
-                        Some("id_flag_min" | "filters.words.filter.duration_secs")
-                    )
-                {
+                // reads 4 (`RaidCfg`). Kept until the ID flag has its own switch.
+                if !fd["default"].is_null() || fd["path"] == "id_flag_min" {
                     continue;
                 }
                 let empty = match fd["kind"].as_str().unwrap() {

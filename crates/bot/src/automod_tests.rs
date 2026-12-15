@@ -374,7 +374,7 @@ async fn a_button_reply_is_deleted_but_punishes_nobody() {
     let Some(t) = T::new(88).await else { return };
     let gid = t.g(0);
     let cfg = json!({"automod": {"enabled": true,
-        "filters": {"words": {"filter": {"enabled": true}, "strict": ["scam"]}}}});
+        "filters": {"words": {"filter": {"enabled": true, "action": null}, "strict": ["scam"]}}}});
     t.server_config(0, t.owner(), cfg).await;
     let reply = |id: &str, kind: u8, user: u64| {
         let m = msg(
@@ -783,7 +783,7 @@ async fn a_scam_ban_skips_the_permit_and_the_grace_window() {
     let gid = t.g(0);
     let cfg = json!({"automod": {"enabled": true, "filters": {
         "scam_links": {"enabled": true, "action": "ban"},
-        "words": {"filter": {"enabled": true}, "strict": ["darn"]}}}});
+        "words": {"filter": {"enabled": true, "action": null}, "strict": ["darn"]}}}});
     t.server_config(0, t.owner(), cfg).await;
     t.exec("INSERT INTO permits (id, guild_id, name, perms, whitelist) VALUES ($1, $1, 'Staff', '{}', '{automod}')")
         .await;
