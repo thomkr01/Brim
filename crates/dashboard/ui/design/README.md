@@ -134,6 +134,7 @@ Every progress bar (the Update page, the Setup Wizard, and any new one) is the w
 - It moves on every frame of the screen (60 fps), not once per server answer. A bar with a CSS transition on its width (`.wizprog.live` has none) restarts the glide at each answer and changes speed.
 - The page keeps its own clock. It sets the start of a step once and never sets the clock back from a later answer, so a slow or late answer cannot make the bar stop and catch up.
 - The bar takes the full width of its card and the time left stands below it on its own line. The bar never goes back, and it is never full while the work runs. When the work is done, the bar runs to its full end and turns green (`--ok`); it is green only then (owner decision, 2026-12-02). The time left ("About N left") only counts down.
+- Its colours lie over the whole track and stay in place: the fill only uncovers them up to its end, so the green end shows only when the bar is full (owner decision, 2026-12-15).
 - It eases into each new pace with a spring that has no bounce (`every_frame`, `glide` in `update.rs`). It may speed up when a step ends early: it does not have to fill the time that was planned.
 - A bar that is built again for a new step first draws where the old one was.
 - `tests/e2e/update_bar.js` records every frame and fails on an uneven pace, a move back, a jump of 2 % in one frame, and a time left that goes up. A new bar gets the same kind of test.
