@@ -334,7 +334,7 @@ pub fn blurb(p: &str) -> &'static str {
         "logging/discord" => {
             "Where messages, members, channels, roles and other Discord events are logged."
         }
-        "tickets/publish" => "Post the ticket panels members press to open a ticket.",
+        "tickets/publish" => "Post the ticket panels in a channel. Members press one to open a ticket.",
         "tickets/cases" => "Open and closed tickets.",
         "tickets/stats" => "How many tickets, and how fast staff answer.",
         "logging" => "Choose where Brim logs what happens.",

@@ -1,4 +1,4 @@
-//! The Tickets page's cards under the settings: Publish, the ticket list and the 30-day stats.
+//! The Tickets page's cards under the settings: Panels, the ticket list and the 30-day stats.
 use crate::common::*;
 use crate::form::{items, name_of};
 use crate::records::{learn_names, pager, who};

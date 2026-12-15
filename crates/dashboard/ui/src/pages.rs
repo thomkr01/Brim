@@ -1801,7 +1801,7 @@ pub fn Tickets(guild: String, #[prop(into)] tab: Signal<String>) -> impl IntoVie
     // A setup rebuilds the form from the server: edits not saved yet would be lost.
     let dirty = RwSignal::new(false);
     let fresh = RwSignal::new(0u32);
-    // Bumped after a save, so Publish lists the saved panels.
+    // Bumped after a save, so Panels lists the saved panels.
     let saved = RwSignal::new(0u32);
     let (g, g2) = (guild.clone(), guild.clone());
     let busy = RwSignal::new(false);
@@ -1860,7 +1860,7 @@ pub fn Tickets(guild: String, #[prop(into)] tab: Signal<String>) -> impl IntoVie
     });
     let tabs: [(&str, &str); 4] = [
         ("settings", "Settings"),
-        ("publish", "Publish"),
+        ("publish", "Panels"),
         ("cases", "All tickets"),
         ("stats", "Stats"),
     ];

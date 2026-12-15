@@ -876,7 +876,7 @@ fs.mkdirSync(out, { recursive: true });
     sql(`delete from scheduled_jobs where kind = 'discord_edit_end' and guild_id = ${gid}`);
   }
   // A route tab click keeps its tab row: the page is not built again, so nothing blanks, fades twice or jumps (ui/PITFALLS.md, "A route tab built the whole page again").
-  for (const [from, tab] of [['tickets', 'Publish'], ['logging/brim/essential', 'discord'], ['lockdown', 'Settings']]) {
+  for (const [from, tab] of [['tickets', 'Panels'], ['logging/brim/essential', 'discord'], ['lockdown', 'Settings']]) {
     await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, `$1${from}`)}`);
     await page.locator('main .tabs > .on').first().waitFor({ timeout: 5000 }).catch(() => failed.push(`route tabs: no open tab on ${from}`));
     await page.evaluate(() => document.querySelectorAll('main .tabs').forEach((e) => { e.dataset.kept = '1'; }));
@@ -905,7 +905,7 @@ fs.mkdirSync(out, { recursive: true });
   await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1automod')}`);
   await page.waitForSelector('.step input', { timeout: 5000 }).catch(() => failed.push('automod: no number field'));
   if (/num\(\)/i.test(await page.innerText('body'))) failed.push('automod: number field shows source code');
-  // Tickets: the button card shows a preview, the panel editor adds a panel, and the Publish, list and stats cards show.
+  // Tickets: the button card shows a preview, the panel editor adds a panel, and the Publish panels, list and stats cards show.
   await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1tickets')}`);
   // Waits: count right after goto ran before the page had loaded.
   await page.locator('h3', { hasText: 'The ticket button' }).waitFor({ timeout: 5000 }).catch(() => failed.push('tickets: no ticket button card'));

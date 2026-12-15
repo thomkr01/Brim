@@ -2076,7 +2076,7 @@ fn build() -> Vec<Value> {
             v["panel_default"] = brim_core::sections::default_panels();
             hp(
                 v,
-                "Each panel is a button that opens a private ticket channel for the member and staff. The first one is the button in #open-a-ticket. To post the panels in another channel too, save, then use Publish.",
+                "Each panel is a button that opens a private ticket channel for the member and staff. The first one is the button in #open-a-ticket. To post the panels in another channel too, save, then post them on the Panels page.",
             )
         },
         hp(
