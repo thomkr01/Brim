@@ -127,6 +127,9 @@ pub async fn snapshot(http: &Client, gid: Id<GuildMarker>) -> Result<Image> {
             None
         }
     };
+    let more = serde_json::to_value(&g)
+        .map(|v| brim_antinuke::more_of(&v, brim_antinuke::SETTINGS_MORE))
+        .unwrap_or_default();
     Ok(Image {
         guild: gid.get(),
         webhooks,
@@ -140,6 +143,7 @@ pub async fn snapshot(http: &Client, gid: Id<GuildMarker>) -> Result<Image> {
             system_channel: g.system_channel_id.map(|c| c.get()),
             locale: g.preferred_locale,
             icon: g.icon.map(|h| h.to_string()),
+            more,
         }),
         name: g.name,
         roles: roles.into_iter().map(role_img).collect(),
@@ -1229,6 +1233,23 @@ async fn execute(
             .preferred_locale(Some(&w.locale))
             .await;
         done.settings = done.count(r.map(drop).map_err(Into::into), "server settings");
+        let empty = brim_antinuke::More::new();
+        let now = live.settings.as_ref().map_or(&empty, |s| &s.more);
+        let body = brim_antinuke::settings_more_body(&w.more, now, &id_map);
+        if body.as_object().is_some_and(|b| !b.is_empty()) {
+            let r = async {
+                let req = twilight_http::request::RequestBuilder::raw(
+                    twilight_http::request::Method::Patch,
+                    format!("guilds/{gid}"),
+                )
+                .json(&body)
+                .build()?;
+                http.request::<()>(req).await?;
+                anyhow::Ok(())
+            }
+            .await;
+            done.count(r, "server details");
+        }
     }
 
     let positions = role_positions(image, live, &id_map, made_only);
@@ -1556,6 +1577,43 @@ mod tests {
         assert_eq!(more["rate_limit_per_user"], 30);
         assert_eq!(more["default_sort_order"], 1);
         assert_eq!(more["available_tags"][0]["id"], "4");
+        // A forum's "require a tag" flag comes through the model too.
+        let c: Channel = serde_json::from_value(serde_json::json!({
+            "id": "9", "type": 15, "guild_id": "1", "name": "help", "position": 0, "flags": 16
+        }))
+        .unwrap();
+        assert_eq!(channel_img(c).more["flags"], 16);
+        let c: Channel = serde_json::from_value(serde_json::json!({
+            "id": "8", "type": 2, "guild_id": "1", "name": "talk", "position": 0,
+            "rtc_region": "rotterdam", "video_quality_mode": 2
+        }))
+        .unwrap();
+        let more = channel_img(c).more;
+        assert_eq!(
+            (&more["rtc_region"], &more["video_quality_mode"]),
+            (&serde_json::json!("rotterdam"), &serde_json::json!(2))
+        );
+    }
+
+    #[test]
+    fn the_server_details_read_the_same_through_the_model_as_from_discord() {
+        let raw = serde_json::json!({
+            "id": "1", "name": "S", "owner_id": "2", "afk_timeout": 300,
+            "default_message_notifications": 0, "emojis": [], "explicit_content_filter": 0,
+            "features": ["COMMUNITY"], "large": false, "mfa_level": 0, "nsfw_level": 0,
+            "preferred_locale": "en-US", "premium_progress_bar_enabled": true, "roles": [],
+            "stickers": [], "stage_instances": [], "system_channel_flags": 5,
+            "verification_level": 1, "description": "Hi", "rules_channel_id": "20",
+            "public_updates_channel_id": "21", "safety_alerts_channel_id": "22"
+        });
+        let g: twilight_model::guild::Guild = serde_json::from_value(raw.clone()).unwrap();
+        let through = brim_antinuke::more_of(
+            &serde_json::to_value(&g).unwrap(),
+            brim_antinuke::SETTINGS_MORE,
+        );
+        let direct = brim_antinuke::more_of(&raw, brim_antinuke::SETTINGS_MORE);
+        assert_eq!(through, direct);
+        assert_eq!(direct.len(), brim_antinuke::SETTINGS_MORE.len());
     }
 
     #[test]

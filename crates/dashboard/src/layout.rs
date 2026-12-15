@@ -16,7 +16,8 @@ use axum::{
     Json, Router,
 };
 use brim_antinuke::{
-    map_overwrites, plan, same_overwrites, ChannelImg, Image, RoleImg, CATEGORY, DANGEROUS_PERMS,
+    map_more_ids, map_overwrites, more_differs, plan, same_overwrites, ChannelImg, Image, RoleImg,
+    CATEGORY, DANGEROUS_PERMS, SETTINGS_MORE,
 };
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -287,6 +288,10 @@ pub fn differences(saved: &Image, live: &Image) -> Vec<Difference> {
                 "system messages channel",
             ),
             (s.locale != l.locale, "language"),
+            (
+                more_differs(&map_more_ids(&s.more, &map), &l.more),
+                "server details",
+            ),
         ]
         .into_iter()
         .filter_map(|(d, name)| d.then_some(name))
@@ -644,6 +649,14 @@ pub(crate) fn take_in(saved: &Image, live: &Image, t: &crate::discord::Touched) 
                 "verification_level" => s.verification = l.verification,
                 "explicit_content_filter" => s.content_filter = l.content_filter,
                 "default_message_notifications" => s.notifications = l.notifications,
+                k if SETTINGS_MORE.contains(&k) => match l.more.get(k) {
+                    Some(v) => {
+                        s.more.insert(k.into(), v.clone());
+                    }
+                    None => {
+                        s.more.remove(k);
+                    }
+                },
                 _ => {}
             }
         }
@@ -1113,6 +1126,15 @@ mod tests {
                 "T".into(),
                 "Changed in Discord: server name, verification level".into()
             )]
+        );
+        // A saved server detail that Discord no longer has shows by its own name.
+        let mut saved = server();
+        saved.settings.as_mut().unwrap().name = "T".into();
+        saved.settings.as_mut().unwrap().verification = 2;
+        saved.settings.as_mut().unwrap().more = [("description".to_string(), json!("Hi"))].into();
+        assert_eq!(
+            changes(&saved, &live),
+            vec![("T".into(), "Changed in Discord: server details".into())]
         );
     }
 

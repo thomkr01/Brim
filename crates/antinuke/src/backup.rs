@@ -43,6 +43,31 @@ pub const CHANNEL_MORE: &[&str] = &[
     "default_forum_layout",
     "available_tags",
     "default_reaction_emoji",
+    "rtc_region",
+    "video_quality_mode",
+    "flags",
+];
+
+/// The channel flags a bot may set: "require a tag" (forum and media) and "hide media download
+/// options" (media). Discord sends other flags too (pinned, hidden from the bot), which are never
+/// saved or sent.
+pub const CHANNEL_FLAGS: u64 = 1 << 4 | 1 << 15;
+
+/// Server settings saved as Discord names and sends them, next to the fixed [`Settings`] fields.
+pub const SETTINGS_MORE: &[&str] = &[
+    "description",
+    "system_channel_flags",
+    "premium_progress_bar_enabled",
+    "rules_channel_id",
+    "public_updates_channel_id",
+    "safety_alerts_channel_id",
+];
+
+/// The [`SETTINGS_MORE`] parts that hold a channel id, mapped like the AFK channel.
+pub const SETTINGS_CHANNELS: &[&str] = &[
+    "rules_channel_id",
+    "public_updates_channel_id",
+    "safety_alerts_channel_id",
 ];
 
 /// The `keys` of a role or channel as Discord sends it. Colours count only as a gradient.
@@ -52,6 +77,12 @@ pub fn more_of(obj: &serde_json::Value, keys: &[&str]) -> More {
             let v = obj.get(*k).filter(|v| !v.is_null())?;
             if *k == "colors" && v.get("secondary_color").is_none_or(|c| c.is_null()) {
                 return None;
+            }
+            // Flags are kept only where a bot can set one: forum (15) and media (16) channels.
+            if *k == "flags" {
+                let kind = obj.get("type").and_then(|t| t.as_u64());
+                let flags = v.as_u64().filter(|_| matches!(kind, Some(15 | 16)))?;
+                return Some((k.to_string(), (flags & CHANNEL_FLAGS).into()));
             }
             Some((k.to_string(), no_nulls(v)))
         })
@@ -88,6 +119,35 @@ fn tags_only(v: &serde_json::Value) -> serde_json::Value {
             .collect(),
         None => v.clone(),
     }
+}
+
+/// `more` with the channel ids in [`SETTINGS_CHANNELS`] mapped through `id_map` (Discord sends
+/// ids as strings). An id with no entry stays as it is.
+pub fn map_more_ids(more: &More, id_map: &HashMap<u64, u64>) -> More {
+    let mut out = more.clone();
+    for k in SETTINGS_CHANNELS {
+        let Some(v) = out.get_mut(*k) else { continue };
+        let id = v.as_str().and_then(|s| s.parse::<u64>().ok());
+        if let Some(new) = id.and_then(|i| id_map.get(&i)) {
+            *v = new.to_string().into();
+        }
+    }
+    out
+}
+
+/// The body that sets the saved server parts ([`SETTINGS_MORE`]) that differ from `live`, with
+/// channel ids mapped. Only differing parts are sent: a Community channel sent to a server
+/// without Community is refused, and an unchanged one must not fail the step.
+pub fn settings_more_body(
+    saved: &More,
+    live: &More,
+    id_map: &HashMap<u64, u64>,
+) -> serde_json::Value {
+    map_more_ids(saved, id_map)
+        .into_iter()
+        .filter(|(k, v)| SETTINGS_MORE.contains(&k.as_str()) && live.get(k) != Some(v))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 /// A saved part differs from the live one.
@@ -164,6 +224,9 @@ pub struct Settings {
     /// Icon hash; Brim keeps a copy (`guild_icons`). `None`: no icon, or a backup made before.
     #[serde(default)]
     pub icon: Option<String>,
+    /// [`SETTINGS_MORE`] parts.
+    #[serde(default, skip_serializing_if = "More::is_empty")]
+    pub more: More,
 }
 
 /// A webhook as it existed when the image was taken.
@@ -369,6 +432,11 @@ pub fn plan(image: &Image, live: &Image, keep: &HashSet<u64>, respect_lock: bool
             // A backup without an icon never removes the live one.
             if want.icon.is_none() {
                 want.icon.clone_from(&now.icon);
+            }
+            // Parts an older backup did not save are left alone, as for roles and channels.
+            let more = map_more_ids(&want.more, &p.id_map);
+            if !more_differs(&more, &now.more) {
+                want.more.clone_from(&now.more);
             }
             &want != now
         })
@@ -686,6 +754,84 @@ mod tests {
                 "+ channel general",
                 "- channel spam"
             ]
+        );
+    }
+
+    #[test]
+    fn channel_flags_are_kept_only_where_a_bot_can_set_them() {
+        use serde_json::json;
+        // A forum with "require a tag" and the read-only "pinned" bit: only the first is kept.
+        let forum = json!({"type": 15, "flags": (1 << 4) | (1 << 1), "rtc_region": null});
+        assert_eq!(more_of(&forum, CHANNEL_MORE)["flags"], json!(1 << 4));
+        // A forum with no flag keeps 0, so a flag added later by hand differs.
+        assert_eq!(
+            more_of(&json!({"type": 15, "flags": 0}), CHANNEL_MORE)["flags"],
+            json!(0)
+        );
+        // A text channel or a category never sends its flags back.
+        assert!(!more_of(&json!({"type": 0, "flags": 16}), CHANNEL_MORE).contains_key("flags"));
+        assert!(!more_of(&json!({"type": 4, "flags": 0}), CHANNEL_MORE).contains_key("flags"));
+        // Voice region and camera quality are saved as sent; an automatic region (null) is not.
+        let voice = json!({"type": 2, "rtc_region": "rotterdam", "video_quality_mode": 2});
+        let m = more_of(&voice, CHANNEL_MORE);
+        assert_eq!(
+            (m["rtc_region"].clone(), m["video_quality_mode"].clone()),
+            (json!("rotterdam"), json!(2))
+        );
+        assert!(
+            !more_of(&json!({"type": 2, "rtc_region": null}), CHANNEL_MORE)
+                .contains_key("rtc_region")
+        );
+    }
+
+    #[test]
+    fn server_details_compare_and_send_through_the_id_map() {
+        use serde_json::json;
+        let guild = json!({"description": "Hi", "system_channel_flags": 5,
+            "premium_progress_bar_enabled": true, "rules_channel_id": "20",
+            "public_updates_channel_id": null, "afk_channel_id": "20"});
+        let saved = more_of(&guild, SETTINGS_MORE);
+        assert_eq!(
+            saved.keys().collect::<Vec<_>>(),
+            [
+                "description",
+                "premium_progress_bar_enabled",
+                "rules_channel_id",
+                "system_channel_flags"
+            ]
+        );
+        let settings = |more: More| Settings {
+            name: "g".into(),
+            more,
+            ..Default::default()
+        };
+        // The rules channel was made again as 30: the live server is the same once mapped.
+        let mut live_more = saved.clone();
+        live_more.insert("rules_channel_id".into(), json!("30"));
+        let mut image = img(vec![], vec![chan(20, "rules", 0, None)]);
+        image.settings = Some(settings(saved.clone()));
+        let mut live = img(vec![], vec![chan(30, "rules", 0, None)]);
+        live.settings = Some(settings(live_more.clone()));
+        assert!(plan(&image, &live, &HashSet::new(), false)
+            .settings
+            .is_none());
+        // A changed description is planned, and only that part is sent, with the id mapped.
+        live_more.insert("description".into(), json!("Other"));
+        live.settings = Some(settings(live_more.clone()));
+        let p = plan(&image, &live, &HashSet::new(), false);
+        assert!(p.settings.is_some());
+        assert_eq!(
+            settings_more_body(&saved, &live_more, &p.id_map),
+            json!({"description": "Hi"})
+        );
+        // An older backup saved no details: nothing differs and nothing is sent.
+        image.settings = Some(settings(More::new()));
+        assert!(plan(&image, &live, &HashSet::new(), false)
+            .settings
+            .is_none());
+        assert_eq!(
+            settings_more_body(&More::new(), &live_more, &p.id_map),
+            json!({})
         );
     }
 }

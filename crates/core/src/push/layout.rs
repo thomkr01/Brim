@@ -31,6 +31,7 @@ pub fn settings_of(g: &Value) -> Settings {
         system_channel: id("system_channel_id"),
         locale: g["preferred_locale"].as_str().unwrap_or_default().into(),
         icon: g["icon"].as_str().map(String::from),
+        more: brim_antinuke::more_of(g, brim_antinuke::SETTINGS_MORE),
     }
 }
 
