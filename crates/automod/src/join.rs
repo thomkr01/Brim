@@ -859,6 +859,9 @@ pub struct VerifyCfg {
     pub block_vpn: bool,
     /// With `block_vpn`, hosting/datacenter networks are refused too (`v 16`).
     pub block_hosting: bool,
+    /// Web mode compares new members with the members of the server (the alt account finder). On
+    /// by default; the dashboard's verify page and the hourly prune read the same default.
+    pub alt_finder: bool,
     /// What the alt account finder does on a match (Log only by default).
     pub alt_action: AltAction,
     /// The action also hits the matched member, not only the new account.
@@ -1033,6 +1036,7 @@ impl Default for VerifyCfg {
             audit_reason: true,
             block_vpn: false,
             block_hosting: true,
+            alt_finder: true,
             alt_action: AltAction::Log,
             alt_both: false,
             alt_ban_action: None,

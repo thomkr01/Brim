@@ -2,7 +2,7 @@
 use brim_antinuke::Action as NukeAction;
 use brim_automod::{
     heat::HeatCfg,
-    join::{Action as GateAction, AltAction, Charset, Filter as GateFilter, GateCfg},
+    join::{Action as GateAction, AltAction, Charset, Filter as GateFilter, GateCfg, VerifyCfg},
     strike::StrikeCfg,
 };
 use brim_core::{limits, sections::FILTERS_OFF_BY_DEFAULT};
@@ -1807,10 +1807,13 @@ fn build() -> Vec<Value> {
         unless(
             hp(
                 ti(
-                    dv(fg("Alt account finder", "alt_finder", "bool"), false),
+                    dv(
+                        fg("Alt account finder", "alt_finder", "bool"),
+                        VerifyCfg::default().alt_finder,
+                    ),
                     "Find possible alt accounts",
                 ),
-                "When a member verifies on the web page, Brim compares their network with the members who verified in this server in the last days, and logs a match in the Verification log. It stores only a keyed hash, never the address, and never compares with other servers. A match is only logged: families, schools and phone networks share addresses.",
+                "On by default. When a member verifies on the web page, Brim compares their network with the members of this server and logs a match in the Verification log. It stores only a keyed hash, never the address, while the member is in the server, and never compares with other servers.",
             ),
             "only",
             "verification.mode",
@@ -1822,7 +1825,7 @@ fn build() -> Vec<Value> {
                     dv(fg("Alt account finder", "alt_browser", "bool"), false),
                     "Also compare browsers",
                 ),
-                "The verify page keeps a random id in the member's browser for the days below. A second account verified from the same browser is logged too, also on another network. Brim stores only a keyed hash of the id.",
+                "The verify page keeps a random id in the member's browser. A second account verified from the same browser is a match too, also on another network. Brim stores only a keyed hash of the id.",
             ),
             "verification.alt_finder",
         ),

@@ -178,7 +178,7 @@ async fn submit(
     }
     let finder = Finder::of(&cfg);
     // The browser id: the one this browser already holds, else a new one. Only set when the
-    // finder looks at browsers, and it lasts only the window.
+    // finder looks at browsers.
     let browser = finder.browser.then(|| {
         jar.get(BROWSER_COOKIE)
             .map(|c| c.value().to_string())
@@ -240,8 +240,8 @@ fn browser_cookie(id: String, secure: bool) -> Cookie<'static> {
     Cookie::parse(text).expect("the cookie text is built here")
 }
 
-/// The server's alt account finder settings (`verification.alt_finder`, `alt_browser`). Off by
-/// default: then nothing is stored and nothing is compared.
+/// The server's alt account finder settings (`verification.alt_finder`, `alt_browser`). The finder
+/// is on by default (`VerifyCfg::alt_finder`); turned off, nothing is stored and nothing is compared.
 struct Finder {
     on: bool,
     browser: bool,
@@ -253,7 +253,9 @@ struct Finder {
 impl Finder {
     fn of(cfg: &Value) -> Self {
         let v = &cfg["verification"];
-        let on = v["alt_finder"] == true;
+        let on = v["alt_finder"]
+            .as_bool()
+            .unwrap_or(brim_automod::join::VerifyCfg::default().alt_finder);
         Self {
             on,
             browser: on && v["alt_browser"] == true,
@@ -484,8 +486,6 @@ mod tests {
         assert_ne!(h(1, Signal::Net, "x"), h(1, Signal::Browser, "x"));
     }
 
-    /// A match needs the same server, the same kind of signal and a row inside the window; this
-    /// visit is kept until its window ends.
     /// A match is the same signal in the same server only, with no time limit while both are members.
     #[tokio::test]
     async fn matches_stay_in_one_server_and_signal() {
@@ -567,10 +567,15 @@ mod tests {
     }
 
     #[test]
-    fn the_finder_is_off_by_default() {
+    fn the_finder_is_on_by_default() {
         let f = Finder::of(&json!({"verification": {"mode": "Web"}}));
-        assert!(!f.on && !f.browser);
-        let f = Finder::of(&json!({"verification": {"alt_browser": true}}));
+        assert!(
+            f.on && !f.browser && !f.acts,
+            "on, browsers off, a match only logs"
+        );
+        let f = Finder::of(&json!({"verification": {"alt_finder": false}}));
+        assert!(!f.on);
+        let f = Finder::of(&json!({"verification": {"alt_finder": false, "alt_browser": true}}));
         assert!(!f.browser, "the browser signal needs the finder on");
         let f = Finder::of(&json!({"verification": {"alt_finder": true}}));
         assert!(
