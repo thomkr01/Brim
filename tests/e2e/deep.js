@@ -49,7 +49,7 @@ async function login(browser, code, opts = {}) {
     if (r.status() >= 500) page.errs.push(`${r.status()} ${q.method()} ${r.url().replace(base, '')}`);
   });
   await page.goto(`${base}/auth/callback?code=${code}&state=s`);
-  await page.waitForTimeout(1200);
+  await settle(page);
   return { ctx, page };
 }
 
@@ -294,6 +294,7 @@ async function pages(browser) {
     const acc = await getJson(page, `/api/guilds/${G}/access`);
     if (lvl === 'none') {
       // A member without a permit must not see the server at all.
+      await settle(page);
       const list = await page.innerText('body');
       if (/E2E Server/.test(list) && !/no access|not have access|permit/i.test(list)) note('pages', `none-user sees "E2E Server" in the server list`);
     }
@@ -301,7 +302,7 @@ async function pages(browser) {
       page.errs.length = 0;
       page.writes.length = 0;
       await page.goto(`${base}/#/${G}/${p}`);
-      await page.waitForTimeout(900);
+      await settle(page);
       const want = acc?.pages?.[p.split('/')[0]] || 'hidden'; // a Filters sub-page has the access of Filters
       const main = page.locator('.shell > main, main').last();
       const text = await page.innerText('body');
@@ -328,13 +329,13 @@ async function pages(browser) {
           const label = ((await c.innerText().catch(() => '')) || (await c.getAttribute('aria-label')) || (await c.getAttribute('placeholder')) || (await c.evaluate((e) => e.tagName))).trim().slice(0, 40);
           if (!HARMLESS.test(label)) live.push(`${label}${inRo ? '' : ' (outside greyed area)'}`);
           await c.click({ timeout: 800, trial: false }).catch(() => {});
-          await page.waitForTimeout(150);
+          await settle(page);
           // The dashboard asks in its own dialog: say yes, so the write is really tried.
           const yes = page.locator('.modal .card.ask .acts button:last-child');
-          if (await yes.isVisible().catch(() => false)) { await yes.click({ timeout: 800 }).catch(() => {}); await page.waitForTimeout(150); }
-          if (!page.url().includes(`/${p}`)) { await page.goto(`${base}/#/${G}/${p}`); await page.waitForTimeout(600); }
+          if (await yes.isVisible().catch(() => false)) { await yes.click({ timeout: 800 }).catch(() => {}); await settle(page); }
+          if (!page.url().includes(`/${p}`)) { await page.goto(`${base}/#/${G}/${p}`); await settle(page); }
         }
-        await page.waitForTimeout(500);
+        await settle(page);
         if (want === 'read' && live.length) note('pages', `${code} ${p}: still clickable on a read-only page: ${[...new Set(live)].slice(0, 8).join(', ')}`);
         const done = page.writes.filter((w) => w.s < 300);
         if (done.length) fail('pages', `${code} ${p}: a write succeeded from a ${want} page: ${done.map((w) => `${w.m} ${w.url} ${w.s}`).join(', ')}`);
@@ -357,7 +358,7 @@ async function owner(browser) {
   for (const p of PAGES) {
     page.errs.length = 0;
     await page.goto(`${base}/#/${G}/${p}`);
-    await page.waitForTimeout(1000);
+    await settle(page);
     const main = page.locator('main').last();
     // Number fields: + raises the value, - lowers it again.
     const steps = main.locator('.step');
@@ -371,20 +372,22 @@ async function owner(browser) {
       const minus = s.locator('button[aria-label="less"]');
       if (await plus.isEnabled().catch(() => false)) {
         await plus.click();
-        const up = await inp.inputValue();
+        const up = await until(() => inp.inputValue(), (v) => v !== before);
         if (up === before) fail('owner', `${p}: number field #${i} + did not change ${before}`);
+        await settle(page);
         if (await minus.isEnabled().catch(() => false)) {
           await minus.click();
           // A field without a default stored as 0 (empty means off) may come back empty.
-          const after = await inp.inputValue();
+          const after = await until(() => inp.inputValue(), (v) => v === before || (before === '0' && v === ''));
           if (after !== before && !(before === '0' && after === '')) fail('owner', `${p}: number field #${i} + then - gave ${after}, not ${before}`);
         } else fail('owner', `${p}: number field #${i} - disabled after +`);
       }
       // Typing out of range must be refused or clamped, never kept silently (first 3 fields per page).
+      await settle(page);
       if (i < 3 && await inp.isEditable().catch(() => false)) {
         await inp.fill('999999999');
         await inp.press('Tab');
-        await page.waitForTimeout(150);
+        await settle(page);
         const v = await inp.inputValue();
         const shown = await s.locator('xpath=following-sibling::span[contains(@class,"err")]').count();
         if (v === '999999999' && !shown) note('owner', `${p}: number field #${i} kept 999999999 without a message`);
@@ -394,6 +397,7 @@ async function owner(browser) {
     }
     // The values above are back to the start: a save bar left over means the form compares badly.
     // Toggles: flip one, see the save bar, save, reload, check it stayed.
+    await settle(page);
     const sw = main.locator('input.sw:enabled');
     const nsw = await sw.count();
     // Overview toggles save at once, without the save bar (by design).
@@ -405,34 +409,36 @@ async function owner(browser) {
       if (!(await until(() => bar.isVisible().catch(() => false), Boolean))) { fail('owner', `${p}: toggle gave no "Unsaved changes" bar`); }
       else {
         await bar.locator('button', { hasText: 'Save' }).click();
-        await page.waitForTimeout(1200);
+        await settle(page);
         const toast = await page.locator('.toast').innerText().catch(() => '');
         const bad = await page.locator('.toast.bad').count();
         if (bad) fail('owner', `${p}: saving one toggle was refused: ${toast}`);
         else {
           await page.reload();
-          await page.waitForTimeout(1200);
+          await settle(page);
           const now = await main.locator('input.sw:enabled').first().isChecked().catch(() => null);
           if (now === was) fail('owner', `${p}: toggle change was not kept after reload`);
           // put it back
           await main.locator('input.sw:enabled').first().click({ force: true });
+          await settle(page);
           const b2 = page.locator('.bar', { hasText: 'Unsaved changes' });
-          if (await b2.isVisible().catch(() => false)) { await b2.locator('button', { hasText: 'Save' }).click(); await page.waitForTimeout(1000); }
+          if (await b2.isVisible().catch(() => false)) { await b2.locator('button', { hasText: 'Save' }).click(); await settle(page); }
         }
       }
       // Cancel puts every toggle back.
       const all = await sw.evaluateAll((es) => es.map((e) => e.checked));
       for (let i = 0; i < Math.min(nsw, 6); i++) await sw.nth(i).click({ force: true }).catch(() => {});
+      await settle(page);
       const bar2 = page.locator('.bar', { hasText: 'Unsaved changes' });
       if (await bar2.isVisible().catch(() => false)) {
         await bar2.locator('button', { hasText: 'Cancel' }).click();
-        await page.waitForTimeout(700); // the bar slides out
+        await settle(page); // the bar slides out
         const back = await sw.evaluateAll((es) => es.map((e) => e.checked));
         if (JSON.stringify(back) !== JSON.stringify(all)) fail('owner', `${p}: Cancel did not restore the toggles`);
         if (await until(() => bar2.isVisible().catch(() => false), (v) => !v)) fail('owner', `${p}: save bar2 still up after Cancel`);
       }
     }
-    await page.waitForTimeout(700);
+    await settle(page);
     // Leftover bar with no change = dirty check broken.
     if (await until(() => page.locator('.bar', { hasText: 'Unsaved changes' }).isVisible().catch(() => false), (v) => !v)) fail('owner', `${p}: "Unsaved changes" with nothing changed`);
     if (page.errs.length) fail('owner', `${p}: ${[...new Set(page.errs)].slice(0, 3).join(' | ')}`);
@@ -492,15 +498,15 @@ async function extras(browser) {
     const { ctx, page } = await login(browser, 'x');
     // Server switcher: the server card in the menu leads to the list, and the second server opens.
     await page.goto(`${base}/#/${G}/automod`);
-    await page.waitForTimeout(1000);
+    await settle(page);
     await page.locator('nav a.srv').click();
-    await page.waitForTimeout(800);
+    await settle(page);
     if (!page.url().endsWith('#/')) fail('switcher', `server card did not open the server list (${page.url()})`);
     const cards = await page.locator('a.gcard', { hasText: 'Second Server' }).count();
     if (!cards) fail('switcher', 'second server missing from the list');
     else {
       await page.locator('a.gcard', { hasText: 'Second Server' }).first().click();
-      await page.waitForTimeout(1200);
+      await settle(page);
       if (!page.url().includes(G2)) fail('switcher', `clicking Second Server opened ${page.url()}`);
       const name = await page.locator('nav a.srv').innerText().catch(() => '');
       if (!/Second Server/.test(name)) fail('switcher', `menu still names "${name}" after switching`);
@@ -508,12 +514,12 @@ async function extras(browser) {
     }
     // The refresh button next to the server name stays on the page and loads the page's data again.
     await page.goto(`${base}/#/${G}/automod`);
-    await page.waitForTimeout(800);
+    await settle(page);
     const seen = [];
     const onReq = (q) => { if (q.url().includes('/api/')) seen.push(new URL(q.url()).pathname); };
     page.on('request', onReq);
     await page.locator('nav .srv-row button.refresh').click().catch(() => fail('switcher', 'no refresh button'));
-    await page.waitForTimeout(1000);
+    await settle(page);
     page.off('request', onReq);
     if (!page.url().includes('/automod')) fail('switcher', 'refresh server navigated away');
     if (!seen.some((u) => u !== '/api/guilds')) fail('switcher', `refresh loaded only ${seen.join(', ') || 'nothing'}, not the page's data`);
@@ -521,12 +527,12 @@ async function extras(browser) {
     // 2FA prompt: a sensitive save without step-up asks for the code.
     stepUp(uid, false);
     await page.goto(`${base}/#/${G}/antinuke`);
-    await page.waitForTimeout(1200);
+    await settle(page);
     const t = page.locator('main input.sw:enabled').first();
     if (await t.count()) {
       await t.click({ force: true });
       await page.locator('.bar button', { hasText: 'Save' }).click().catch(() => {});
-      await page.waitForTimeout(1000);
+      await settle(page);
       const dlg = await page.getByText("Confirm it's you").count();
       if (!dlg) fail('2fa', 'sensitive save without 2FA gave no code prompt');
       await page.screenshot({ path: `${out}/stepup_prompt.png` });
@@ -536,7 +542,7 @@ async function extras(browser) {
     // Auto Setup from the wizard, stepped up: it must finish with a success toast.
     stepUp(uid, true);
     await page.goto(`${base}/#/${G}/wizard`);
-    await page.waitForTimeout(1200);
+    await settle(page);
     const as = page.locator('main button', { hasText: /^\s*Auto Setup\s*$/i }).first();
     if (!(await shows(as))) fail('auto setup', 'no Auto Setup button on the wizard');
     else {
@@ -544,7 +550,7 @@ async function extras(browser) {
       const before = (await (await fetch(`${mock}/sent`)).json()).length;
       await as.click();
       await page.locator('.modal button', { hasText: 'Cancel' }).click();
-      await page.waitForTimeout(800);
+      await settle(page);
       const after = (await (await fetch(`${mock}/sent`)).json()).length;
       if (after !== before) fail('auto setup', `Cancel still sent ${after - before} Discord calls`);
       page.errs.length = 0;
@@ -564,18 +570,22 @@ async function extras(browser) {
       // Toast: click closes it.
       if (toast) {
         await page.locator('.toast').click();
-        await page.waitForTimeout(900);
+        await settle(page);
         if (await until(() => page.locator('.toast:not(.out)').isVisible().catch(() => false), (v) => !v)) fail('toast', 'click did not close the toast');
       }
     }
     // Error toast stays until clicked (PITFALLS 6).
     await page.goto(`${base}/#/${G}/notes`);
-    await page.waitForTimeout(800);
+    await settle(page);
     // No member picked: the server refuses the note.
     await page.fill('input[aria-label="new note"]', 'x');
     await page.click('text=Add note');
-    await page.waitForTimeout(6500);
-    if (!(await until(() => page.locator('.toast.bad').isVisible().catch(() => false), Boolean))) note('toast', 'an error toast for a note with no member was gone after 6.5 s (or never shown)');
+    if (!(await shows(page.locator('.toast.bad')))) note('toast', 'no error toast for a note with no member');
+    else {
+      await page.waitForTimeout(6500); // e2e-lint: an error toast must still show 6.5 s after it came
+      await settle(page);
+      if (!(await page.locator('.toast.bad').isVisible())) note('toast', 'an error toast for a note with no member was gone after 6.5 s');
+    }
     await page.screenshot({ path: `${out}/toast_error.png` });
     // Dark slate only (owner decision 2026-11-18): no theme toggle in the top bar.
     if (!(await gone(page.locator('button[aria-label="toggle light and dark theme"]')))) fail('theme', 'the removed light/dark toggle is back');
@@ -588,7 +598,7 @@ async function extras(browser) {
     const wide = [];
     for (const p of PAGES) {
       await page.goto(`${base}/#/${G}/${p}`);
-      await page.waitForTimeout(700);
+      await settle(page);
       await settle(page);
       const [sw, w] = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
       if (sw > w + 1) {
@@ -599,13 +609,13 @@ async function extras(browser) {
     }
     if (wide.length) fail('mobile', `sideways scroll at 390px: ${wide.join(', ')}`);
     await page.goto(`${base}/#/${G}/automod`);
-    await page.waitForTimeout(800);
+    await settle(page);
     await page.click('button.menu-btn');
-    await page.waitForTimeout(300);
+    await settle(page);
     if (!(await shows(page.locator('nav.open')))) fail('mobile', 'menu button did not open the menu');
     await page.screenshot({ path: `${out}/mobile_menu.png` });
     await page.locator('nav.open a[href$="/module/anti_nuke"]').click().catch(() => {});
-    await page.waitForTimeout(500);
+    await settle(page);
     if (!(await gone(page.locator('nav.open')))) fail('mobile', 'menu stayed open after picking a page');
     if (!page.url().endsWith('/module/anti_nuke')) fail('mobile', 'menu link did not open the module page');
     await ctx.close();
@@ -616,18 +626,18 @@ async function contrast(browser) {
   stepUp(USERS.x[0], true);
   const { ctx, page } = await login(browser, 'x');
   await page.goto(`${base}/#/${G}/overview`);
-  await page.waitForTimeout(800);
+  await settle(page);
     for (const th of ['dark']) {
       for (const h of ['#/update', '#/commands', '#/raiders', '#/raider-appeal', '#/']) {
         await page.goto(`${base}/${h}`);
-        await page.waitForTimeout(700);
+        await settle(page);
         await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), th);
         await hoverContrast(page, `${th} ${h}`);
       }
       await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), th);
       for (const p of PAGES) {
         await page.goto(`${base}/#/${G}/${p}`);
-        await page.waitForTimeout(700);
+        await settle(page);
         await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), th);
         await page.screenshot({ path: `${out}/theme_${th}_${p.replace('/', '_')}.png` });
         await hoverContrast(page, `${th} ${p}`);
@@ -703,7 +713,7 @@ async function overflow(browser) {
     const { ctx, page } = await login(browser, 'x', { viewport: { width: vw, height: vh } });
     for (const h of ['#/', '#/update', '#/commands', '#/raiders', '#/raider-appeal', ...PAGES.map((p) => `#/${G}/${p}`)]) {
       await page.goto(`${base}/${h}`);
-      await page.waitForTimeout(800);
+      await settle(page);
       // open collapsed parts so their text is measured too
       await page.evaluate(() => document.querySelectorAll('main details:not(.ico):not(header details)').forEach((d) => (d.open = true)));
       await settle(page);
@@ -763,6 +773,7 @@ async function fixall(browser) {
     await all.first().click();
     await page.locator('.card.ask button:text-is("Fix all")').click({ timeout: 5000 }).catch(() => fail('fixall', `${code}: no confirm for Fix all`));
     const said = await page.waitForSelector('text=/Done\\. \\d+ issues? ha(s|ve) been fixed/', { timeout: 60000 }).then((e) => e.textContent()).catch(() => '');
+    await settle(page);
     const body = await page.evaluate(() => document.body.innerText);
     if (!said) fail('fixall', `${code}: Fix all gave no "Done" message`);
     if (/These failed/.test(body)) fail('fixall', `${code}: ${body.match(/These failed[^\n]*/)[0]} [${page.writes.filter((w) => w.s >= 400).map((w) => `${w.s} ${w.url} ${w.body}`).join(' | ')}]`);

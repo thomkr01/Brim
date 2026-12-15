@@ -8,7 +8,9 @@
 //  2. A check of whether a part is there (count(), isVisible() and the like) right after a step,
 //     with no wait for the part (`shows`, `gone`, `until` in settle.js, or a waitFor).
 //  3. A window made with newContext() outside settle.js: `context()` counts its requests for settle.
-//  4. A frame-by-frame recorder outside tests/e2e/motion.js. A check of one frame depends on the
+//  4. In a strict file (STRICT): any read of the page with no settle() since the last step and not
+//     inside a wait that reads again, an absence check (gone) with no settle() first, and any fixed wait.
+//  5. A frame-by-frame recorder outside tests/e2e/motion.js. A check of one frame depends on the
 //     speed of the runner; motion.js gives speeds per second and end states only.
 // A line can carry `e2e-lint: <reason>` when a read must see the page as it moves.
 // Usage: node tools/e2e-lint.mjs [files...]   (default: every .js file in tests/e2e)
@@ -69,6 +71,15 @@ const WAITS = /\bsettle\(|\bsettleInPage\b|\.waitForFunction\(/;
 // The waits that end when a part is there (or gone): enough before a presence read, not before a read of
 // a place or size, because the part can still move.
 const SHOWN = /\.waitForSelector\(|\.waitFor\(|\.waitForURL\(|\.waitForResponse\(|\bshows\(|\bgone\(|\buntil\(|\.waitForFunction\(/;
+// Strict files: every read of the page, of any kind, comes after settle() since the last step or
+// inside a wait that reads again (until, waitForFunction); an absence check (gone) also comes after
+// settle(), so it cannot pass before the page is drawn; a fixed wait is a fault. A file is added here
+// when all its reads go through these waits.
+const STRICT = new Set(['deep.js']);
+// Every kind of read: place and size, presence, text, value, attribute, in-page code, address.
+const ANY_READ = new RegExp(`${READS.source}|${PRESENCE.source}|\\.(innerText|textContent|innerHTML|inputValue|getAttribute|allInnerTexts|allTextContents|evaluate|evaluateAll|\\$eval|\\$\\$eval|title|boundingBox)\\(|\\b(page|tab)\\.url\\(\\)`);
+// In-page code that changes the page is a step too (an attribute, a click, an open flag, a scroll).
+const CHANGES = /\.(setAttribute|removeAttribute|click|focus|blur|dispatchEvent|scroll\w*|remove|append\w*|prepend|replaceWith)\(|\.(open|checked|value|innerHTML|textContent|hash|href)\s*=[^=>]/;
 // Only these files may record frames: the shared recorder, the shared wait and the jump detector.
 const FRAMES_OK = new Set(['motion.js', 'settle.js', 'jumps.js']);
 
@@ -114,8 +125,26 @@ for (const file of files) {
     }
     // In one line, the order counts: a read before the step that moves is not after it.
     const at = (re) => { const m = re.exec(code); return m ? m.index : -1; };
-    const known = at(MOVES), other = stepAt(code);
-    const read = at(reads), move = known >= 0 ? known : other, wait = at(waits);
+    const wait = at(waits);
+    const strict = STRICT.has(name);
+    if (strict && /\.waitForTimeout\(/.test(code)) {
+      faults.push(`${name}:${i + 1}: waits a fixed time; use settle() or a wait that reads again (until, waitForFunction)`);
+    }
+    if (strict && !/\.on\(/.test(code)) {
+      // A read inside until() or waitForFunction() reads again; any other read needs settle() since the step.
+      // A read chained on a waitForSelector() reads the part that wait found.
+      const again = Math.min(...[at(/\buntil\(/), at(/\.waitForFunction\(/), at(/\.waitForSelector\(/)].filter((x) => x >= 0), Infinity);
+      // In-page code that changes the page is a step (below), not a read.
+      const raw = /\.evaluate(All)?\(/.test(code) && CHANGES.test(code) ? -1 : at(ANY_READ), absent = at(/\bgone\(/);
+      const settled = moved === null || (wait >= 0 && (raw < 0 || wait < raw));
+      if (raw >= 0 && !(again < raw) && !settled) {
+        faults.push(`${name}:${i + 1}: reads the page after the step on line ${moved} with no settle() between; settle() first, or read inside until()`);
+      } else if (absent >= 0 && !settled) {
+        faults.push(`${name}:${i + 1}: checks that a part is gone after the step on line ${moved} with no settle() between, so it can pass before the page is drawn`);
+      }
+    }
+    const known = at(MOVES) >= 0 ? at(MOVES) : (strict && /\.evaluate(All)?\(/.test(code) && CHANGES.test(code) ? at(/\.evaluate/) : -1), other = stepAt(code);
+    const read = at(reads), move = known >= 0 ? known : other;
     if (read >= 0 && moved !== null && !(wait >= 0 && wait < read)) {
       faults.push(`${name}:${i + 1}: reads the page after the step on line ${moved} with no settle() between`);
     }
