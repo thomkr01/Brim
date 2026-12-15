@@ -36,7 +36,7 @@
 
 <p align="center"><img src="docs/images/messages.png" alt="Custom messages editor" width="100%"><br><b>Custom messages.</b> Edit on the left. See the Discord message on the right.</p>
 
-<p align="center"><img src="docs/images/tickets.png" alt="Tickets settings page" width="100%"><br><b>Tickets.</b> Members open private ticket channels. See the ticket panel as members see it.</p>
+<p align="center"><img src="docs/images/tickets.png" alt="Tickets settings page" width="100%"><br><b>Tickets.</b> Members open private ticket channels. One page holds the category, the log and who gets pinged.</p>
 
 <p align="center"><img src="docs/images/forms.png" alt="Form editor" width="100%"><br><b>Forms.</b> Build a form. See it as members see it.</p>
 
@@ -46,12 +46,12 @@
 
 | Area | What it holds |
 |---|---|
-| [Protection](docs/protection.md) | Anti-nuke, panic mode, lockdown, golden channel, the quarantine list, join gate, join raid, verification, Raider List, protected log channels, backups and revert |
-| [Moderation](docs/moderation.md) | Ban, kick, timeout, warn and quarantine, cases, notes, appeals, reports, tickets, invite tracking, staff activity |
+| [Protection](docs/protection.md) | Anti-nuke, panic mode, lockdown, golden channel, the quarantine list with Release, join gate, join raid, verification with its log, Raider List, protected log channels, backups and revert |
+| [Moderation](docs/moderation.md) | Ban, kick, timeout, warn and quarantine, cases with Unban and Release, notes, appeals, reports, tickets, invite tracking, staff activity |
 | [Automod](docs/automod.md) | A heat score, strikes, QR code reading, Discord AutoMod rules |
-| [Messages](docs/messages.md) | Custom messages with live preview, buttons, schedules, triggers and sticky messages; default messages; webhook feeds |
+| [Messages](docs/messages.md) | Custom messages with live preview, buttons, schedules, triggers and sticky messages, and one Automation list of them all; default messages; webhook feeds |
 | [Community](docs/community.md) | Greetings, giveaways, forms, reaction roles, sticky roles, temporary channels; logging |
-| [Dashboard](docs/dashboard.md) | Setup wizard, Overview with Fix and Fix all, Auto Setup, Channel Setup, Edit in Discord, Layout Guard, permits, two-factor login |
+| [Dashboard](docs/dashboard.md) | Setup wizard, Overview with Fix and Fix all, Auto Setup, Channel Setup, Edit in Discord, Layout Guard, permits with a view per staff level, two-factor login |
 | [Commands](docs/commands.md) | Slash commands and the `t!` prefix, and what you can change for each command |
 | [AI connector (MCP)](docs/mcp.md) | Optional. The bot owner asks an AI client about cases, settings and logs |
 
