@@ -70,7 +70,7 @@ button, input, textarea, select { font:inherit; color:inherit; background:var(--
 input, textarea, select { border-color:var(--muted); }
 button { cursor:pointer; background:var(--primary); color:var(--on-primary); border-color:var(--primary); font-weight:600; border-radius:var(--radius-button); } button:active:not(:disabled) { transform:scale(.96); }
 /* Tap motion (design system): pressable things rise 2px on hover with the spring. Rows and text links do not. */
-@media (hover:hover) { button:not(:disabled):not(.link):not(.chrow):not(.vitem):not(.nm):not(.ecell):not(.day):not(:has(> .working)):not(.seg button):not(.tchip button):not(.cal button):not(header details div button):not(.rowmenu div button):not(.rowmenu summary):not(.dmenu .ans):hover, a.btn:hover, a.ghost:hover { box-shadow:var(--ol-hover); } }
+@media (hover:hover) { button:not(:disabled):not(.link):not(.nav-label):not(.chrow):not(.vitem):not(.nm):not(.ecell):not(.day):not(:has(> .working)):not(.seg button):not(.tchip button):not(.cal button):not(header details div button):not(.rowmenu div button):not(.rowmenu summary):not(.dmenu .ans):hover, a.btn:hover, a.ghost:hover { box-shadow:var(--ol-hover); } }
 /* A disabled button must look it (design system: half opacity). A button that shows the working sign, or a selected one that is locked for this viewer, stays clear. */
 button:disabled:not(:has(> .working)):not(.on):not([aria-pressed=true]) { opacity:.5; cursor:not-allowed; }
 button.ghost { background:none; color:var(--fg); border-color:var(--line); }
@@ -917,6 +917,10 @@ header details .seg.motion { display:flex; margin:0 var(--space-12) var(--space-
 /* "How it works" box on hard pages: folded by default, three numbered steps. */
 details.how { margin:0 0 var(--space-24); } details.how summary { cursor:pointer; font-weight:600; } details.how ol { margin:var(--space-8) 0 0; padding-left:var(--space-20); } details.how li { margin:var(--space-4) 0; }
 nav .nav-label { margin:var(--space-16) var(--space-16) var(--space-4); font-size:var(--fs-caption); text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
+/* A section title opens and closes its rows (main.rs `NavSection`, eased by `Grow`); the arrow turns like a hub row's. */
+nav button.nav-label { display:flex; align-items:center; justify-content:space-between; padding:0; background:none; border:0; border-radius:0; font-weight:400; text-align:left; cursor:pointer; } nav button.nav-label:hover { color:var(--fg); }
+nav .nav-label .chev .i { transition:transform var(--dur) var(--ease); } nav .nav-label[aria-expanded=true] .chev .i { transform:rotate(90deg); }
+nav .nav-sec { display:flex; flex-direction:column; gap:4px; }
 nav a .sw { margin:0; }
 .mod-state { display:flex; align-items:flex-start; gap:var(--space-8); margin:0 0 var(--space-16); } .ms-text { display:grid; line-height:var(--space-24); } .ms-text > span { grid-area:1/1; } .ms-text > .hid { visibility:hidden; } .mod-stops { margin:0; padding-bottom:var(--space-16); } /* The On/Off line holds only its two short texts, so its height and the distance to the first card are the same on every module page; what stops while a module is off is its own row under it. */
 .home { display:flex; flex-direction:column; gap:var(--space-24); } .home .card { margin:0; display:flex; flex-direction:column; gap:var(--space-8); align-items:flex-start; } .home .card > * { margin:0; } .home .row { align-self:stretch; justify-content:space-between; } .home .card .btn, .home .card a { margin-top:auto; } .home .home-score { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:var(--space-16); } .home .home-score-text { display:flex; flex-direction:column; align-items:flex-start; align-self:stretch; gap:var(--space-8); min-width:0; } .home .home-score-text > * { margin:0; }

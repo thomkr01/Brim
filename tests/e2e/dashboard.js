@@ -660,6 +660,17 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await settle(page);
     navSw = await page.$$eval('nav input.sw', (l) => l.map((e) => e.getAttribute('aria-label')).sort().join());
     if (navSw !== 'Anti Nuke on or off,Auto Mod on or off,Community on or off,Logging on or off,Messages on or off,Moderation on or off,Protection on or off,Server Joins on or off,Tickets on or off') failed.push(`module switch: sidebar shows ${navSw}`);
+    // The side menu sections: a title closes and opens its rows, a closed one stays closed after a reload, and a page inside it opens it.
+    const modTitle = () => page.locator('nav button.nav-label', { hasText: 'Modules' });
+    await modTitle().click();
+    const shut = await page.waitForFunction(() => document.querySelector('nav button.nav-label[aria-expanded=false]') && !document.querySelector('nav input.sw'), null, { timeout: 5000 }).then(() => true).catch(() => false);
+    if (!shut) failed.push('menu sections: Modules does not close');
+    await page.goto(`${base}/#/${gid}/permits`);
+    await page.reload();
+    await page.waitForSelector('nav button.nav-label', { timeout: 8000 }).catch(() => {});
+    if ((await modTitle().getAttribute('aria-expanded')) !== 'false') failed.push('menu sections: a closed section opens again after a reload');
+    await page.goto(`${base}/#/${gid}/module/anti_nuke`);
+    await page.waitForSelector(SW, { timeout: 8000 }).catch(() => failed.push('menu sections: a page inside a closed section does not open it'));
     // A part with its own on/off shows its switch on the module page.
     await page.goto(`${base}/#/${gid}/module/server_joins`);
     partSw = await page.waitForFunction(() => document.querySelectorAll('main a.card.link input.sw').length === 4, null, { timeout: 8000 }).then(() => true).catch(() => false);

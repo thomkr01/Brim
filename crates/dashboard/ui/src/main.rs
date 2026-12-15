@@ -1043,10 +1043,10 @@ fn App() -> impl IntoView {
                             let hits = search::counts(search);
                             let open = if page == "module" { route.get().get(2).and_then(|s| modules::group_by_slug(s)) } else if modules::MODULE_ORDER.contains(&nav_key(&page)) { None } else { modules::group_of(&page).filter(|g| modules::is_module(g)) };
                             // Every module row with a single on/off shows its switch, open or not (owner decision 2026-11-21).
-                            let switch = |entry: &str| modules::switch_of(entry).and_then(|(sec, key)| modules::switch_on(&cfg.0.get(), sec, key).map(|on| view! { <modules::ModuleSwitch guild=g.clone() section=sec key group=modules::label(entry) on msg=switch_msg need=two_fa busy=switch_busy /> }));
-                            let link = |p: &str, t: &str| { if access.of(p) == "hidden" { return ().into_any(); } let n: usize = hits.iter().filter(|(k, _)| *k == p || k.starts_with(&format!("{p}/"))).map(|(_, n)| n).sum(); let on = nav_key(&page) == p; let only = access.only(p); view! { <a class:on=on class:ro=only.is_some() title=only href=format!("#/{g}/{p}")>{icons::icon(page_icon(p))}<span>{t.to_string()}</span>{switch(p)}{(n > 0).then(|| view! { <span class="chip hits">{n}</span> })}</a> }.into_any() };
+                            let switch = { let g = g.clone(); std::sync::Arc::new(move |entry: &str| modules::switch_of(entry).and_then(|(sec, key)| modules::switch_on(&cfg.0.get(), sec, key).map(|on| view! { <modules::ModuleSwitch guild=g.clone() section=sec key group=modules::label(entry) on msg=switch_msg need=two_fa busy=switch_busy /> }))) };
+                            let link = { let (g, page, hits, switch) = (g.clone(), page.clone(), hits.clone(), switch.clone()); std::sync::Arc::new(move |p: &str, t: &str| { if access.of(p) == "hidden" { return ().into_any(); } let n: usize = hits.iter().filter(|(k, _)| *k == p || k.starts_with(&format!("{p}/"))).map(|(_, n)| n).sum(); let on = nav_key(&page) == p; let only = access.only(p); view! { <a class:on=on class:ro=only.is_some() title=only href=format!("#/{g}/{p}")>{icons::icon(page_icon(p))}<span>{t.to_string()}</span>{switch(p)}{(n > 0).then(|| view! { <span class="chip hits">{n}</span> })}</a> }.into_any() }) };
                             // A sidebar group opens its own page with a row per part.
-                            let group = |entry: &str| match NAV.iter().find(|(grp, _)| *grp == entry) {
+                            let group = { let (g, hits, link, switch) = (g.clone(), hits.clone(), link.clone(), switch.clone()); std::sync::Arc::new(move |entry: &str| match NAV.iter().find(|(grp, _)| *grp == entry) {
                                 None => link(entry, &modules::label(entry)),
                                 Some((grp, items)) => {
                                     if items.iter().all(|(p, _)| access.of(p) == "hidden") { return ().into_any(); }
@@ -1054,16 +1054,27 @@ fn App() -> impl IntoView {
                                     let is_open = open == Some(*grp);
                                     view! { <a class:on=is_open href=format!("#/{g}/module/{}", modules::slug(grp))>{icons::icon(page_icon(grp))}<span>{*grp}</span>{switch(grp)}{(n > 0).then(|| view! { <span class="chip hits">{n}</span> })}</a> }.into_any()
                                 }
+                            }) };
+                            let tools: Vec<(&str, &str)> = NAV.iter().filter(|(grp, _)| modules::GENERAL_GROUPS.contains(grp)).flat_map(|(_, items)| items.iter().copied()).collect();
+                            // The section that holds the open page opens (`NavSection`).
+                            let at = |e: &str| open == Some(e) || nav_key(&page) == e;
+                            let general_here = page.is_empty() || TOP.iter().any(|(p, _)| at(p));
+                            let modules_here = modules::MODULE_ORDER.iter().any(|e| at(e));
+                            let tools_here = modules::TOOL_GROUPS.iter().any(|e| at(e)) || tools.iter().any(|(p, _)| at(p));
+                            let general = { let (g, link) = (g.clone(), link.clone()); move || view! {
+                                <a class:on=page.is_empty() href=format!("#/{g}")>{icons::icon("dashboard")}<span>"Home"</span></a>
+                                {TOP.iter().filter(|(p, _)| !modules::MODULE_ORDER.contains(p)).map(|(p, t)| link(p, t)).collect_view()}
+                            } };
+                            let mods = { let group = group.clone(); move || modules::MODULE_ORDER.iter().map(|entry| group(entry)).collect_view() };
+                            let tool_rows = move || view! {
+                                {modules::TOOL_GROUPS.iter().map(|entry| group(entry)).collect_view()}
+                                {tools.iter().map(|(p, t)| link(p, t)).collect_view()}
                             };
                             view! {
                                 {srv_row(g.clone())}
-                                <a class:on=page.is_empty() href=format!("#/{g}")>{icons::icon("dashboard")}<span>"Home"</span></a>
-                                {TOP.iter().filter(|(p, _)| !modules::MODULE_ORDER.contains(p)).map(|(p, t)| link(p, t)).collect_view()}
-                                <p class="nav-label">"Modules"</p>
-                                {modules::MODULE_ORDER.iter().map(|entry| group(entry)).collect_view()}
-                                <p class="nav-label">"Tools"</p>
-                                {modules::TOOL_GROUPS.iter().map(|entry| group(entry)).collect_view()}
-                                {NAV.iter().filter(|(grp, _)| modules::GENERAL_GROUPS.contains(grp)).flat_map(|(_, items)| items.iter()).map(|(p, t)| link(p, t)).collect_view()}
+                                <NavSection name="General" here=general_here>{general.clone()}</NavSection>
+                                <NavSection name="Modules" here=modules_here>{mods.clone()}</NavSection>
+                                <NavSection name="Tools" here=tools_here>{tool_rows.clone()}</NavSection>
                             }.into_any()
                         }
                     }}
@@ -1409,5 +1420,50 @@ fn main() {
     // The start-up error catcher in index.html is off from here on.
     if let Some(b) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body()) {
         let _ = b.set_attribute("data-up", "1");
+    }
+}
+
+/// The side menu sections kept closed in this browser (`localStorage` key `nav_shut`, names split by commas), like the
+/// Motion setting.
+fn nav_shut() -> Vec<String> {
+    web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item("nav_shut").ok().flatten())
+        .map(|v| v.split(',').filter(|n| !n.is_empty()).map(String::from).collect())
+        .unwrap_or_default()
+}
+
+fn keep_nav_shut(name: &str, shut: bool) {
+    let mut all = nav_shut();
+    all.retain(|n| n != name);
+    if shut {
+        all.push(name.to_string());
+    }
+    if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = s.set_item("nav_shut", &all.join(","));
+    }
+}
+
+/// A side menu section: its title opens and closes the rows under it with the shared ease (`Grow`). Open by default;
+/// the section that holds the open page (`here`) opens, so the open page never hides.
+#[component]
+fn NavSection(name: &'static str, here: bool, children: ChildrenFn) -> impl IntoView {
+    if here {
+        keep_nav_shut(name, false);
+    }
+    let open = RwSignal::new(!nav_shut().iter().any(|n| n == name));
+    // The phone menu closes on a click inside it (a link opens its page); a title only opens or closes its rows.
+    let flip = move |ev: web_sys::MouseEvent| {
+        ev.stop_propagation();
+        let now = !open.get_untracked();
+        open.set(now);
+        keep_nav_shut(name, !now);
+    };
+    view! {
+        <button class="nav-label" aria-expanded=move || open.get().to_string() on:click=flip>
+            <span>{name}</span>
+            <span class="chev">{icons::icon("chevron_right")}</span>
+        </button>
+        <Grow when=open><div class="nav-sec">{children()}</div></Grow>
     }
 }
