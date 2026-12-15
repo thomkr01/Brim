@@ -227,7 +227,7 @@ fn page_icon(p: &str) -> &'static str {
         "quarantine" => "lock",
         "Anti Nuke" => "hand",
         "Server Joins" => "member_join",
-        "joingate" => "glasses",
+        "joingate" => "join_gate",
         "joinraid" => "rocket",
         "verification" => "qr_code",
         "Moderation" => "moderator",

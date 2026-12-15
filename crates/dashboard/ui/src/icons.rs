@@ -63,6 +63,7 @@ icons!(
     "hand",
     "member_join",
     "glasses",
+    "join_gate",
     "rocket",
     "qr_code",
     "moderator",
