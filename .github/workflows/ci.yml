@@ -169,6 +169,7 @@ jobs:
     outputs:
       dashboard: ${{ steps.diff.outputs.dashboard }}
       updater: ${{ steps.diff.outputs.updater }}
+      images: ${{ steps.diff.outputs.images }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -178,27 +179,30 @@ jobs:
           BEFORE: ${{ github.event.before }}
           SWEEP_PATHS: '^(crates/(dashboard|core|antinuke|automod|logging)/|tests/e2e/|tools/e2e-lint\.mjs$|assets/|vendor/|Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$)'
           UPDATER_PATHS: '^(scripts/(updater|attest|env-keys|updater-swap)\.sh$|scripts/(random-keys|old-volumes)\.txt$|scripts/verifier\.pin$|Dockerfile$|docker-compose\.yml$|tests/e2e/updater\.sh$|\.github/workflows/ci\.yml$)'
+          # What the images take that the Rust checks do not build: the Dockerfile and the files it copies.
+          IMAGE_PATHS: '^(Dockerfile|\.dockerignore|scripts/(updater\.sh|attest\.sh|verifier\.pin)|\.github/workflows/ci\.yml)$|^(vendor|assets)/'
         run: |
           case "$GITHUB_REF" in refs/heads/main) ;; refs/heads/*) BEFORE=$(git merge-base origin/main "$GITHUB_SHA") ;; esac
           if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            printf 'dashboard=true\nupdater=true\n' >> "$GITHUB_OUTPUT"
+            printf 'dashboard=true\nupdater=true\nimages=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           files=$(git diff --name-only "$BEFORE" "$GITHUB_SHA")
-          for kind in dashboard updater; do
-            [ $kind = dashboard ] && paths=$SWEEP_PATHS || paths=$UPDATER_PATHS
+          for kind in dashboard updater images; do
+            case $kind in dashboard) paths=$SWEEP_PATHS ;; updater) paths=$UPDATER_PATHS ;; images) paths=$IMAGE_PATHS ;; esac
             if printf '%s\n' "$files" | grep -Eq "$paths"; then echo "$kind=true"; else echo "$kind=false"; fi >> "$GITHUB_OUTPUT"
           done
 
   # Builds the four images of the Dockerfile (bot, dashboard, mcp, updater) without pushing, so a base
   # image or Dockerfile change, or a file a stage does not copy, fails here and not first on the release
-  # tag. Runs where e2e runs (a release tag, on request, a push to a join/* branch) and on each push to
+  # tag. Runs on a release tag, on request, on a push to a join/* branch, on a push of a branch that
+  # changes the Dockerfile or a file it copies (IMAGE_PATHS in the changes job), and on each push to
   # main. One job on the arm64 runners of the releases: the builder stage is built once for the three
   # Rust images, and the dashboard image builds the web app stage. A push to main writes the build cache
   # the releases and the next joins read (main's scope; branches and pull requests only read it).
   image-build:
-    needs: proved
-    if: ${{ !cancelled() && (((github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/join/')) && !contains(needs.proved.outputs.green, ' image-build ')) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+    needs: [changes, proved]
+    if: ${{ !cancelled() && (((github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/join/') || (github.event_name == 'push' && github.ref != 'refs/heads/main' && needs.changes.outputs.images == 'true')) && !contains(needs.proved.outputs.green, ' image-build ')) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-24.04-arm
     env:
       WRITE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
