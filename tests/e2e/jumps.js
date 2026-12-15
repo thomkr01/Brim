@@ -16,9 +16,16 @@
   const hasText = (el) => (el.innerText || '').trim().length > 3;
   const opac = (el) => { let o = 1; for (let e = el; e && e.nodeType === 1; e = e.parentElement) o *= +getComputedStyle(e).opacity; return o; };
   let on = false, frames = [], shifts = [], seen = new Map(), path = new Map(), ticks = [];
-  // The length of the frame that ended at `t` (ms), at least one frame of 1/60 s. A tick up to 8 ms before `t` is
-  // the same frame (a shift is timed a little after the frame's own tick).
-  const frameMs = (t) => { let prev = null; for (const x of ticks) { if (x >= t - 8) break; prev = x; } return prev === null ? 16.7 : Math.max(16.7, t - prev); };
+  // The length of the frame that ended at `t` (ms), at least one frame of 1/60 s. The frame starts at its own tick,
+  // the last one at or before `t`, and lasts at least until `t`: on a slow runner a shift is timed up to some hundred
+  // ms after its tick, so that time is part of the frame. A frame is also at least as long as the gap to the tick
+  // before.
+  const frameMs = (t) => {
+    let last = null, prev = null;
+    for (const x of ticks) { if (x > t) break; prev = last; last = x; }
+    if (last === null) return 16.7;
+    return Math.max(16.7, t - last, prev === null ? 0 : last - prev);
+  };
   const po = new PerformanceObserver((l) => { if (!on) return; for (const e of l.getEntries()) for (const s of e.sources || []) {
     const a = s.previousRect, b = s.currentRect; if (!a.width || !a.height || !b.width || !b.height) continue; // comes from or goes to nothing: an ease that opens or closes it
     const d = Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
