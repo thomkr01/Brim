@@ -378,7 +378,7 @@ fs.mkdirSync(out, { recursive: true });
   // "Send again here" (a normal send to the same channel with the same settings).
   require('child_process').execSync(`psql "${process.env.DATABASE_URL}" -qc "update message_sends set hook_gone_at = now() where webhook_id is not null"`);
   await page.goto(`${base}/${links[0].replace(/^(#\/\d+)\/.*/, '$1/overview')}`);
-  const goneRow = page.locator('.chk', { hasText: 'Message Builder webhook deleted' }).first();
+  const goneRow = page.locator('.chk', { hasText: 'Custom message webhook deleted' }).first();
   await goneRow.waitFor({ timeout: 8000 }).catch(() => failed.push('embeds: Overview has no deleted-webhook warning'));
   if (!(await goneRow.count()) || !(await goneRow.innerText()).includes('Send again here')) failed.push('embeds: deleted-webhook warning does not say how to resend');
   await page.screenshot({ path: `${out}/overview_webhook_gone.png` });
@@ -464,7 +464,7 @@ fs.mkdirSync(out, { recursive: true });
   await page.screenshot({ path: `${out}/sticky_edit_phone.png`, fullPage: true });
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.click('button:text-is("Save sticky")');
-  await page.waitForSelector('text=Sticky saved.', { timeout: 5000 }).catch(() => failed.push('sticky: save failed'));
+  await page.waitForSelector('text=Sticky message saved.', { timeout: 5000 }).catch(() => failed.push('sticky: save failed'));
   await page.waitForSelector('.rcard:has-text("#general")', { timeout: 5000 }).catch(() => failed.push('sticky: saved sticky not listed'));
   if (psql("select count(*) from sticky_runs") !== '1') failed.push('sticky: the save did not queue a post');
   await page.screenshot({ path: `${out}/sticky_list.png` });
@@ -479,7 +479,7 @@ fs.mkdirSync(out, { recursive: true });
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.click('.rcard button[aria-label="remove sticky"]');
   await page.click('.modal button:text-is("Remove")');
-  await page.waitForSelector('text=Sticky removed.', { timeout: 5000 }).catch(() => failed.push('sticky: remove failed'));
+  await page.waitForSelector('text=Sticky message removed.', { timeout: 5000 }).catch(() => failed.push('sticky: remove failed'));
   // Tag: set in the Automation tab (the bot posts it on /tag).
   await page.fill('#mbtag', 'Rules');
   await page.click('button:text-is("Save tag")');
