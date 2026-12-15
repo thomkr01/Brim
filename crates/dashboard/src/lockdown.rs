@@ -475,9 +475,7 @@ fn problems_of(
     }
     // The golden channel is checked against the layout Brim sets there, not skipped.
     let golden = num(&c["catch"]["channel"]);
-    let catching = c["catch"]["enabled"] == true
-        && c["modules"]["moderation"] != false
-        && list.iter().any(|c| num(&c["id"]) == golden);
+    let catching = crate::overview::on(c, "catch") && list.iter().any(|c| num(&c["id"]) == golden);
     let intended: Vec<(u64, u64)> = catching
         .then_some((golden, crate::channel_access::CATCH_ALLOW))
         .into_iter()
@@ -1504,6 +1502,20 @@ mod tests {
         assert_eq!(ids(CATCH_ALLOW & !(1 << 11)), ["intended_9_5"]);
         // More than the layout: the extra is a way around a lock.
         assert_eq!(ids(CATCH_ALLOW | (1 << 17)), ["overwrite_9_0_5"]);
+        // The Moderation switch does not stop the golden channel, so its layout still holds.
+        let with = |modules: Value| {
+            let mut c = c.clone();
+            c["modules"] = modules;
+            let ch = json!([{"id": "9", "name": "caught", "type": 0, "permission_overwrites": [
+                {"id": "5", "type": 0, "allow": CATCH_ALLOW.to_string(), "deny": "0"}]}]);
+            problems_of(1, &c, &[], &roles, &ch, 10, "2", &[])
+                .into_iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>()
+        };
+        assert!(with(json!({"moderation": false})).is_empty());
+        // The golden channel stopped by the Protection switch: its access is a way around a lock.
+        assert_eq!(with(json!({"protection": false})), ["overwrite_9_0_5"]);
     }
 
     #[test]
