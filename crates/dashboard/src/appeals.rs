@@ -143,6 +143,8 @@ async fn punishment(
 }
 
 async fn blacklisted(st: &AppState, guild: i64, user: i64) -> Result<bool, ApiError> {
+    // An appeal is the person acting again: a kept blacklist entry of theirs matches again.
+    brim_core::persondata::return_person(&st.db, user).await?;
     Ok(sqlx::query_scalar(
         "select exists(select 1 from appeal_blacklist where guild_id = $1 and user_id = $2)",
     )
@@ -779,6 +781,8 @@ async fn blacklist_add(
         .trim()
         .parse::<i64>()
         .map_err(|_| ApiError::BadRequest("user ID must be a number".into()))?;
+    // Staff typed or picked this ID: a kept entry of a deleted person matches it again.
+    brim_core::persondata::return_person(&st.db, user).await?;
     let mut c = st.db.acquire().await?;
     mod_lock_guard(&st, &s, guild, &mut c).await?;
     add_blacklist(&mut c, guild, user, s.user_id).await?;
@@ -791,6 +795,8 @@ async fn blacklist_remove(
     Path((guild, user)): Path<(i64, i64)>,
 ) -> Res {
     reviewer(&st, &s, guild).await?;
+    // Staff typed or picked this ID: a kept entry of a deleted person matches it again.
+    brim_core::persondata::return_person(&st.db, user).await?;
     let mut c = st.db.acquire().await?;
     mod_lock_guard(&st, &s, guild, &mut c).await?;
     sqlx::query("delete from appeal_blacklist where guild_id = $1 and user_id = $2")

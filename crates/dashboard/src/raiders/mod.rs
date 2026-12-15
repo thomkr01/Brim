@@ -384,6 +384,8 @@ async fn decide(
     Json(b): Json<Decision>,
 ) -> Res {
     bot_owner(&st, &s, true).await?;
+    // Staff typed or picked this ID: a kept entry of a deleted person matches it again.
+    brim_core::persondata::return_person(&st.db, user).await?;
     let mut tx = st.db.begin().await?;
     let cur: Option<(String, bool)> =
         sqlx::query_as("select status, verified from raiders where user_id = $1 for update")

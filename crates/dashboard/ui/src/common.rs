@@ -2373,3 +2373,13 @@ pub(crate) fn version_name(rows: &[Value], v: i64) -> String {
         .and_then(|r| r["name"].as_str())
         .map_or_else(|| format!("v{v}"), String::from)
 }
+
+/// How a list shows a person's ID. A negative ID is the code a kept entry holds after the
+/// person asked to delete their data: it names no one, so it shows as a deleted member.
+pub(crate) fn shown_id(id: &str) -> String {
+    if id.starts_with('-') {
+        "Deleted member (data deleted on request)".into()
+    } else {
+        id.into()
+    }
+}

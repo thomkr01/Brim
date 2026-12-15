@@ -142,7 +142,7 @@ pub async fn run_job(app: &App, p: &Value) -> Result<()> {
         _ => {
             let counts = erase(&app.pool, user).await?;
             (
-                "Brim deleted what it stores about you as a member: cases, notes, reports, appeals, closed tickets, strikes, invites, verification and join records, your stored name and avatar (a server you are still in stores them again within a day while its avatar and name logs are on), and your dashboard login. Your id is also removed from older config versions. A report or appeal staff have not handled yet, an open ticket and a warning that still counts stay until they end and are removed then. A server's newest case and ticket stay without your name, so their numbers are not reused. Kept: Raider List entries (they have their own appeal), appeal and report blacklists, staff lists, your dashboard 2FA and a running quarantine. Copies in servers' Discord log channels are the servers' own, and database backups expire within 30 days.".into(),
+                "Brim deleted what it stores about you as a member: cases, notes, reports and appeals (also open ones), tickets, strikes, invites, verification and join records, your stored name and avatar (a server you are still in stores them again within a day while its avatar and name logs are on), staff roles Brim gave you (Extra Owner, Trusted Admin, permits), and your dashboard login and 2FA. Your id is also removed from older config versions. A server's newest case and an open ticket stay without your name. Kept, because they keep you blocked: Raider List entries (they have their own appeal), appeal and report blacklists and Ban Sync bans. They are kept under a code made from your Discord ID, not the ID itself, and when you come back to a server where they block you, Brim puts your ID back on them. Kept with your ID until they end: a warning that still counts, a running quarantine, and for 90 days what anti-nuke did to you, so it can be undone. Copies in servers' Discord log channels are the servers' own, and database backups expire within 30 days.".into(),
                 None,
                 counts,
             )
@@ -253,6 +253,11 @@ pub(crate) async fn erase(pool: &sqlx::PgPool, user: i64) -> Result<Value> {
     }
     for q in persondata::ANONYMIZE {
         sqlx::query(*q).bind(user).execute(&mut *tx).await?;
+    }
+    // What blocks them stays, under a stand-in instead of their ID.
+    let n = persondata::hash_person(&mut tx, user).await?;
+    if n > 0 {
+        out.insert("kept as a code (blocks)".into(), json!(n));
     }
     let n = sqlx::query(persondata::SCRUB_CONFIG_HISTORY)
         .bind(format!("\"{user}\""))
@@ -433,9 +438,10 @@ mod tests {
             .unwrap();
     }
 
-    /// What a delete kept until it ended goes once it has ended; what came after the request stays.
+    /// A delete takes open reports and appeals at once and takes the member out of an open
+    /// ticket; a report made after the request is new data and stays.
     #[tokio::test]
-    async fn a_done_delete_takes_kept_items_once_handled() {
+    async fn a_delete_takes_open_items_at_once() {
         let _turn = SWEEP.lock().await;
         let Some(t) = crate::test_support::T::new(979).await else {
             return;
@@ -446,8 +452,9 @@ mod tests {
         let count = || async {
             let q = "SELECT (SELECT count(*) FROM reports WHERE guild_id = $1),
                             (SELECT count(*) FROM appeals WHERE guild_id = $1),
-                            (SELECT count(*) FROM tickets WHERE guild_id = $1 AND user_id = $2)";
-            let r: (i64, i64, i64) = sqlx::query_as(q)
+                            (SELECT count(*) FROM tickets WHERE guild_id = $1 AND user_id = $2),
+                            (SELECT count(*) FROM tickets WHERE guild_id = $1 AND user_id = 0)";
+            let r: (i64, i64, i64, i64) = sqlx::query_as(q)
                 .bind(g)
                 .bind(me)
                 .fetch_one(pool)
@@ -464,21 +471,11 @@ mod tests {
             run(sql).await.unwrap();
         }
         erase(pool, me).await.unwrap();
+        assert_eq!(count().await, (0, 0, 0, 1), "open items go at once");
         run("INSERT INTO data_requests (user_id, username, kind, status, done_at) VALUES ($2, 'm', 'delete', 'done', now())").await.unwrap();
-        let sweep = || brim_core::persondata::sweep_kept(pool);
-        sweep().await.unwrap();
-        assert_eq!(count().await, (2, 1, 1), "open items stay");
-        // Staff handle them; a report made after the request is new data and stays.
-        for sql in [
-            "UPDATE reports SET status = 'dismissed' WHERE guild_id = $1",
-            "UPDATE appeals SET status = 'denied' WHERE guild_id = $1",
-            "UPDATE tickets SET closed_at = now() WHERE guild_id = $1 AND user_id = $2",
-            "INSERT INTO reports (guild_id, reporter_id, target_id, channel_id, message_id, content, status) VALUES ($1, $3, $2, 1, 3, 'x', 'dismissed')",
-        ] {
-            run(sql).await.unwrap();
-        }
-        sweep().await.unwrap();
-        assert_eq!(count().await, (1, 0, 0));
+        run("INSERT INTO reports (guild_id, reporter_id, target_id, channel_id, message_id, content, status) VALUES ($1, $3, $2, 1, 3, 'x', 'dismissed')").await.unwrap();
+        brim_core::persondata::sweep_kept(pool).await.unwrap();
+        assert_eq!(count().await, (1, 0, 0, 1), "a report made later stays");
         for sql in [
             "DELETE FROM reports WHERE guild_id = $1",
             "DELETE FROM tickets WHERE guild_id = $1",

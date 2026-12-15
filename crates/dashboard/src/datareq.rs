@@ -126,6 +126,13 @@ async fn decide(
             .bind(user)
             .execute(&mut *tx)
             .await?;
+        // Their dashboard 2FA goes too: the delete also takes their staff roles, so it guards
+        // nothing. Not the bot owner's own, who answers this page.
+        sqlx::query("DELETE FROM dash_totp WHERE user_id = $1 AND user_id <> $2")
+            .bind(user)
+            .bind(s.user_id)
+            .execute(&mut *tx)
+            .await?;
     }
     let p = json!({"id": id, "by": s.user_id.to_string()});
     jobs::enqueue(

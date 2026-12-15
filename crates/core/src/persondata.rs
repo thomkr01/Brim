@@ -80,22 +80,12 @@ pub const PLACES: &[Place] = &[
     p("user_saved_colours", "user_id", &[]),
     // Note text is left out of the file until owner decision decides (staff write notes privately).
     p("notes", "user_id", &["author_id", "text"]),
-    Place {
-        // A report staff have not handled yet stays until they do.
-        keep: Some("status <> 'open'"),
-        // The reporter's reason can name them.
-        ..p("reports", "target_id", &["reporter_id", "handled_by", "reason"])
-    },
-    Place {
-        keep: Some("status <> 'open'"),
-        // What staff did to the other member is not the reporter's data.
-        ..p("reports", "reporter_id", &["handled_by", "action"])
-    },
-    Place {
-        // An appeal staff have not decided yet stays until they do.
-        keep: Some("status <> 'open'"),
-        ..p("appeals", "user_id", &["decided_by", "log_channel", "log_message"])
-    },
+    // Open ones too: a report or appeal does not block anyone.
+    // The reporter's reason can name them.
+    p("reports", "target_id", &["reporter_id", "handled_by", "reason"]),
+    // What staff did to the other member is not the reporter's data.
+    p("reports", "reporter_id", &["handled_by", "action"]),
+    p("appeals", "user_id", &["decided_by", "log_channel", "log_message"]),
     Place {
         // An open ticket still has its channel; it goes once closed. The newest stays, like cases.
         keep: Some("closed_at IS NOT NULL AND number < (SELECT max(number) FROM tickets m WHERE m.guild_id = t.guild_id)"),
@@ -188,9 +178,9 @@ pub const PLACES: &[Place] = &[
     kept("quarantine_overwrites", "user_id", &[]),
     // A ban that follows a ban on another server: a moderation record, like a case.
     kept("ban_sync_links", "user_id", &["actor_id", "mod_id"]),
-    kept("extra_owners", "user_id", &[]),
-    kept("trusted_admins", "user_id", &[]),
-    kept("permit_members", "user_id", &["added_by"]),
+    p("extra_owners", "user_id", &[]),
+    p("trusted_admins", "user_id", &[]),
+    p("permit_members", "user_id", &["added_by"]),
     kept("raiders", "user_id", &["reviewed_by"]),
     kept(
         "raider_evidence",
@@ -198,11 +188,11 @@ pub const PLACES: &[Place] = &[
         // Which servers reported them stays hidden, as on the Raider List status page.
         &["source_owner", "source_guild", "ref", "reporter_id", "note", "detail"],
     ),
-    kept("raider_appeals", "user_id", &["decided_by"]),
+    p("raider_appeals", "user_id", &["decided_by"]),
     kept("raider_actions", "user_id", &[]),
     // What anti-nuke and moderation did to them: kept, so a revert still finds the action.
     kept("action_log", "target_id", &["actor_id", "audit_id"]),
-    kept("raider_reviews", "user_id", &["actor", "note"]),
+    p("raider_reviews", "user_id", &["actor", "note"]),
     kept("raider_allow", "user_id", &["by"]),
 ];
 
@@ -225,6 +215,11 @@ pub const NOT_ASKED: &[(&str, &str, &str)] = &[
         "the owner of the Discord application",
     ),
     ("guild_owners", "owner_id", "server owners, as Discord says"),
+    (
+        "hashed_people",
+        "stand_in",
+        "a negative stand-in from a keyed hash, never a Discord ID",
+    ),
     ("rescue_owners", "user_id", "who holds a server's ownership"),
     (
         "rescue_owners",
@@ -492,7 +487,8 @@ pub const ANONYMIZE: &[&str] = &[
      AND NOT COALESCE(active AND expires_at > now(), false)",
     // `user_id = 0` means "deleted by request": trigger `ticket_forget_person` then deletes the
     // member's own events of the ticket. Only this line and `sweep_kept` may set it.
-    "UPDATE tickets SET user_id = 0 WHERE user_id = $1 AND closed_at IS NOT NULL",
+    // An open ticket keeps its channel until staff close it, so its row stays without them.
+    "UPDATE tickets SET user_id = 0 WHERE user_id = $1",
     // A "Not NSFW" row stays as the server's allow for that image.
     "UPDATE nsfw_scans SET user_id = NULL WHERE user_id = $1",
     // A repeating plan would copy the person into every new giveaway.
@@ -515,14 +511,8 @@ pub const SCRUB_CONFIG_HISTORY: &str =
        AND c.version < (SELECT max(version) FROM guild_config m WHERE m.guild_id = c.guild_id)";
 
 /// What a delete request keeps until it ends, with the column that says when the row was made:
-/// a warn that still counts, an open report or appeal, an open ticket.
-const KEPT_UNTIL_ENDED: &[(&str, &str, &str)] = &[
-    ("cases", "user_id", "created_at"),
-    ("reports", "target_id", "created_at"),
-    ("reports", "reporter_id", "created_at"),
-    ("appeals", "user_id", "created_at"),
-    ("tickets", "user_id", "opened_at"),
-];
+/// a warn that still counts.
+const KEPT_UNTIL_ENDED: &[(&str, &str, &str)] = &[("cases", "user_id", "created_at")];
 
 /// Finishes done delete requests (owner decision 2026-11-19): a row the request kept until it ended (see
 /// [`KEPT_UNTIL_ENDED`]) is deleted once it has ended, with the request's own keep condition, and
@@ -552,7 +542,7 @@ pub async fn sweep_kept(pool: &sqlx::PgPool) -> sqlx::Result<u64> {
         asked("user_id", "created_at")
     ));
     sql.push(format!(
-        "UPDATE tickets t SET user_id = 0 WHERE {} AND closed_at IS NOT NULL",
+        "UPDATE tickets t SET user_id = 0 WHERE {}",
         asked("user_id", "opened_at")
     ));
     let mut tx = pool.begin().await?;
@@ -567,9 +557,307 @@ pub async fn sweep_kept(pool: &sqlx::PgPool) -> sqlx::Result<u64> {
     Ok(n)
 }
 
+/// What a data deletion keeps because it blocks the person, under a keyed hash. The Discord ID
+/// becomes [`stand_in`], and the texts that can name them are emptied (`clear`). Everything a
+/// deletion keeps otherwise is in [`KEPT_WITH_ID`].
+pub const HASHED: &[(&str, &str, &str)] = &[
+    ("raiders", "user_id", ", public_note = ''"),
+    (
+        "raider_evidence",
+        "user_id",
+        ", note = NULL, detail = '{}'::jsonb",
+    ),
+    ("raider_actions", "user_id", ""),
+    ("raider_allow", "user_id", ""),
+    ("appeal_blacklist", "user_id", ""),
+    ("report_blacklist", "user_id", ""),
+    (
+        "ban_sync_links",
+        "user_id",
+        ", reason = '', over_reason = NULL, skip_reason = NULL",
+    ),
+];
+
+/// What a deletion keeps with the real ID, and why. Each ends on its own.
+pub const KEPT_WITH_ID: &[(&str, &str, &str)] = &[
+    (
+        "cases",
+        "user_id",
+        "a warning that still counts, until it ends",
+    ),
+    (
+        "quarantines",
+        "user_id",
+        "a running quarantine, until staff release it",
+    ),
+    (
+        "quarantine_overwrites",
+        "user_id",
+        "the channel access a running quarantine took, until the release",
+    ),
+    (
+        "action_log",
+        "target_id",
+        "what anti-nuke did to them, so a revert can undo it; 90 days",
+    ),
+    (
+        "dash_session",
+        "user_id",
+        "deleted by the dashboard when the delete is approved",
+    ),
+    ("dash_fails", "user_id", "wrong 2FA tries, at most an hour"),
+    (
+        "dash_totp",
+        "user_id",
+        "deleted by the dashboard when the delete is approved",
+    ),
+    (
+        "temp_voice_channels",
+        "owner_id",
+        "a temporary voice channel they own, until it ends",
+    ),
+    (
+        "temp_voice_channels",
+        "creator_id",
+        "a temporary voice channel they made, until it ends",
+    ),
+    ("giveaways", "host_id", "taken out by ANONYMIZE"),
+    ("giveaways", "sponsor_id", "taken out by ANONYMIZE"),
+    ("giveaways", "winner_ids", "taken out by ANONYMIZE"),
+    ("giveaways", "past_winners", "taken out by ANONYMIZE"),
+    ("giveaway_plans", "host_id", "taken out by ANONYMIZE"),
+    ("giveaway_plans", "sponsor_id", "taken out by ANONYMIZE"),
+    ("verify_actions", "same_network", "taken out by ANONYMIZE"),
+];
+
+/// The stand-in of `user` in a kept blocking row: a negative number from a keyed hash of the ID
+/// (key from `FORMS_KEY`, never in the database), so it never clashes with a real ID. None
+/// without the key: then the rows keep the plain ID.
+pub fn stand_in(user: i64) -> Option<i64> {
+    stand_in_with(&crate::forms::derived_key("kept-person")?, user)
+}
+
+fn stand_in_with(key: &[u8], user: i64) -> Option<i64> {
+    use hmac::{Hmac, KeyInit, Mac};
+    let mut m = Hmac::<sha2::Sha256>::new_from_slice(key).ok()?;
+    m.update(user.to_string().as_bytes());
+    let b = m.finalize().into_bytes();
+    let n = i64::from_be_bytes(b[..8].try_into().ok()?) & i64::MAX;
+    Some(-n - 1)
+}
+
+/// Replaces `user` with their stand-in in every [`HASHED`] row and empties the texts. Part of the
+/// deletion's transaction.
+pub async fn hash_person(tx: &mut sqlx::PgConnection, user: i64) -> sqlx::Result<u64> {
+    let Some(code) = stand_in(user) else {
+        return Ok(0);
+    };
+    hash_as(tx, user, code).await
+}
+
+async fn hash_as(tx: &mut sqlx::PgConnection, user: i64, code: i64) -> sqlx::Result<u64> {
+    let mut n = 0;
+    for (table, col, clear) in HASHED {
+        n += sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET {col} = $2{clear} WHERE {col} = $1"
+        )))
+        .bind(user)
+        .bind(code)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    }
+    if n > 0 {
+        sqlx::query("INSERT INTO hashed_people (stand_in) VALUES ($1) ON CONFLICT DO NOTHING")
+            .bind(code)
+            .execute(&mut *tx)
+            .await?;
+    }
+    Ok(n)
+}
+
+/// The person is back (they joined a server, were banned or unbanned, used Brim, signed in, or
+/// staff typed their ID): their ID goes back into the kept rows, so the block works as before. A
+/// row that clashes with a newer one of the same person goes. Cheap when nothing is hashed.
+pub async fn return_person(pool: &sqlx::PgPool, user: i64) -> sqlx::Result<u64> {
+    let Some(code) = stand_in(user) else {
+        return Ok(0);
+    };
+    return_as(pool, user, code).await
+}
+
+async fn return_as(pool: &sqlx::PgPool, user: i64, code: i64) -> sqlx::Result<u64> {
+    // The SQL function (migration 4323) knows each table's clash rule; keep it in step with
+    // [`HASHED`] (test `every_hashed_table_comes_back`).
+    let n: i64 = sqlx::query_scalar("SELECT return_person($1, $2)")
+        .bind(user)
+        .bind(code)
+        .fetch_one(pool)
+        .await?;
+    Ok(n as u64)
+}
+
+/// Hashes the kept rows of every done deletion that was not hashed yet: deletions from before this
+/// rule, and deletions done while `FORMS_KEY` was not set. Not a person who came back since.
+/// Runs with the hourly prune.
+pub async fn hash_done(pool: &sqlx::PgPool) -> sqlx::Result<u64> {
+    if stand_in(1).is_none() {
+        return Ok(0);
+    }
+    let users: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT user_id FROM data_requests
+         WHERE kind = 'delete' AND status = 'done' AND returned_at IS NULL",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut n = 0;
+    for user in users {
+        let mut tx = pool.begin().await?;
+        n += hash_person(&mut tx, user).await?;
+        tx.commit().await?;
+    }
+    Ok(n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A deletion keeps a row only as a hash ([`HASHED`]) or with a reason ([`KEPT_WITH_ID`]).
+    #[test]
+    fn every_kept_place_is_hashed_or_has_a_reason() {
+        let listed = |t: &str, c: &str| {
+            HASHED.iter().any(|h| h.0 == t && h.1 == c)
+                || KEPT_WITH_ID.iter().any(|k| k.0 == t && k.1 == c)
+        };
+        let missing: Vec<_> = PLACES
+            .iter()
+            .filter(|p| !p.delete && !listed(p.table, p.col))
+            .map(|p| (p.table, p.col))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "hash these (HASHED) or say why they stay (KEPT_WITH_ID): {missing:?}"
+        );
+        for (t, c, _) in HASHED {
+            assert!(
+                PLACES
+                    .iter()
+                    .any(|p| p.table == *t && p.col == *c && !p.delete),
+                "{t}.{c} is hashed, so it must be a kept place"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stand_in_is_negative_and_the_same_each_time() {
+        let a = stand_in_with(b"k", 123).unwrap();
+        assert!(a < 0);
+        assert_eq!(Some(a), stand_in_with(b"k", 123));
+        assert_ne!(Some(a), stand_in_with(b"k", 124));
+        assert_ne!(Some(a), stand_in_with(b"other", 123));
+    }
+
+    /// A deletion hashes every blocking row and empties its texts; the person's return puts the
+    /// ID back, also into the SQL function's list (it must cover every table of [`HASHED`]); the
+    /// hourly pass does not hash a returned person again.
+    #[tokio::test]
+    async fn every_hashed_table_comes_back() {
+        let Ok(url) = crate::db::test_url() else {
+            return;
+        };
+        let pool = crate::db::connect(&url).await.unwrap();
+        let (g, u) = (9_323_000_000_i64, 9_323_000_001_i64);
+        let code = stand_in(u).unwrap();
+        let clean = || async {
+            for (t, c, _) in HASHED {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "DELETE FROM {t} WHERE {c} IN ($1, $2)"
+                )))
+                .bind(u)
+                .bind(code)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+            sqlx::query("DELETE FROM data_requests WHERE user_id = $1")
+                .bind(u)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM hashed_people WHERE stand_in = $1")
+                .bind(code)
+                .execute(&pool)
+                .await
+                .unwrap();
+        };
+        clean().await;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO raiders (user_id, status, category, public_note) VALUES ({u}, 'confirmed', 'raid', 'named');
+             INSERT INTO raider_evidence (user_id, source_guild, source_owner, kind, ref, note) VALUES ({u}, {g}, 1, 'report', 'r', 'named');
+             INSERT INTO raider_actions (guild_id, user_id, action) VALUES ({g}, {u}, 'ban');
+             INSERT INTO raider_allow (guild_id, user_id, by) VALUES ({g}, {u}, 1);
+             INSERT INTO appeal_blacklist (guild_id, user_id, added_by) VALUES ({g}, {u}, 1);
+             INSERT INTO report_blacklist (guild_id, user_id, added_by) VALUES ({g}, {u}, 1);
+             INSERT INTO ban_sync_links (guild_id, user_id, source_guild, origin, state, reason) VALUES ({g}, {u}, 1, 'staff_cmd', 'banned', 'named');
+             INSERT INTO data_requests (user_id, username, kind, status, done_at) VALUES ({u}, 'm', 'delete', 'done', now());"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        assert_eq!(hash_person(&mut tx, u).await.unwrap(), HASHED.len() as u64);
+        tx.commit().await.unwrap();
+        let count = |id: i64| {
+            let pool = &pool;
+            async move {
+                let mut n = 0;
+                for (t, c, _) in HASHED {
+                    let k: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                        "SELECT count(*) FROM {t} WHERE {c} = $1"
+                    )))
+                    .bind(id)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+                    n += k;
+                }
+                n
+            }
+        };
+        assert_eq!(
+            (count(u).await, count(code).await),
+            (0, HASHED.len() as i64)
+        );
+        let named: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM raiders WHERE public_note = 'named')
+                  + (SELECT count(*) FROM raider_evidence WHERE note = 'named' AND user_id = $1)
+                  + (SELECT count(*) FROM ban_sync_links WHERE reason = 'named' AND user_id = $1)",
+        )
+        .bind(code)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(named, 0, "the texts that can name them are emptied");
+        // Back: every row has the ID again, and the hourly pass leaves them.
+        assert_eq!(return_person(&pool, u).await.unwrap(), HASHED.len() as u64);
+        assert_eq!(
+            (count(u).await, count(code).await),
+            (HASHED.len() as i64, 0)
+        );
+        hash_done(&pool).await.unwrap();
+        assert_eq!(
+            count(u).await,
+            HASHED.len() as i64,
+            "a returned person is not hashed again"
+        );
+        assert_eq!(
+            return_person(&pool, u).await.unwrap(),
+            0,
+            "nothing listed: nothing moves"
+        );
+        clean().await;
+    }
 
     #[test]
     fn sql_is_built_from_the_list_only() {
@@ -581,7 +869,7 @@ mod tests {
         assert!(show_sql(&PLACES[0]).contains("to_jsonb(t) - 'mod_id' - 'proof' AS r"));
         assert!(PLACES
             .iter()
-            .filter(|p| p.table.starts_with("raider") || p.table.ends_with("blacklist"))
+            .filter(|p| HASHED.iter().any(|h| h.0 == p.table))
             .all(|p| delete_sql(p).is_none()));
         let w = PLACES.iter().find(|p| p.col == "winner_ids").unwrap();
         assert!(count_sql(w).ends_with("WHERE $1 = ANY(winner_ids)"));

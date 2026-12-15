@@ -880,6 +880,15 @@ fn secret() -> Option<String> {
     key
 }
 
+/// A key of its own for `purpose`, made from `FORMS_KEY`: the same after every restart and update,
+/// never in the database, and a key of one purpose says nothing about another. None without the key.
+pub fn derived_key(purpose: &str) -> Option<[u8; 32]> {
+    use hmac::{Hmac, KeyInit, Mac};
+    let mut m = Hmac::<sha2::Sha256>::new_from_slice(secret()?.as_bytes()).ok()?;
+    m.update(format!("key:{purpose}").as_bytes());
+    Some(m.finalize().into_bytes().into())
+}
+
 /// Anonymous forms work only when the key is set.
 pub fn anonymous_ready() -> bool {
     secret().is_some()

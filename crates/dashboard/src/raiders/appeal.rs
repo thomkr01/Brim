@@ -80,6 +80,8 @@ pub(super) async fn decide(
 }
 
 pub(super) async fn my_entry(State(st): State<AppState>, s: Sess) -> Res {
+    // Looking up their own entry is the person coming back: a kept entry gets their ID again.
+    brim_core::persondata::return_person(&st.db, s.user_id).await?;
     type Entry = (String, String, String, Option<At>, Option<At>);
     let row: Option<Entry> = sqlx::query_as(
         "select status, category, public_note, appeal_after, expires_at from raiders where user_id = $1",
@@ -116,6 +118,7 @@ pub(super) struct Appeal {
 }
 
 pub(super) async fn my_appeal(State(st): State<AppState>, s: Sess, Json(b): Json<Appeal>) -> Res {
+    brim_core::persondata::return_person(&st.db, s.user_id).await?;
     let text = b.text.trim();
     let n = text.chars().count();
     if n == 0 || n > APPEAL_MAX {

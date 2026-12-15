@@ -1085,6 +1085,23 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             Err(e) => tracing::warn!(?e, "config read failed, the logs of this event are skipped"),
         }
     }
+    // Someone whose data was deleted is back: what blocks them gets their ID again before any
+    // check reads it (`persondata::return_person`).
+    let back = match ev {
+        Event::MemberAdd(m) => Some(m.user.id),
+        Event::BanAdd(b) => Some(b.user.id),
+        Event::BanRemove(b) => Some(b.user.id),
+        Event::InteractionCreate(i) => i.author_id(),
+        _ => None,
+    };
+    if let Some(u) = back {
+        if let Err(e) = brim_core::persondata::return_person(&app.pool, u.get() as i64).await {
+            tracing::warn!(
+                ?e,
+                "giving a returning person their kept entries back failed"
+            );
+        }
+    }
     match ev {
         // Webhook and app posts count as bots but still reach automod (never commands).
         Event::MessageCreate(m)

@@ -149,7 +149,7 @@ pub(crate) fn learn_names(
 ) {
     ids.sort();
     ids.dedup();
-    ids.retain(|i| !i.is_empty() && !names.with_untracked(|n| n.contains_key(i)));
+    ids.retain(|i| !i.is_empty() && !i.starts_with('-') && !names.with_untracked(|n| n.contains_key(i)));
     for chunk in ids.chunks(25) {
         let path = format!("/api/guilds/{guild}/members?ids={}", chunk.join(","));
         spawn_local(async move {
@@ -177,7 +177,7 @@ pub(crate) fn who(
     id: String,
 ) -> impl IntoView {
     let tip = id.clone();
-    view! { <b title=tip>{move || names.with(|n| n.get(&id).cloned()).unwrap_or_else(|| id.clone())}</b> }
+    view! { <b title=tip>{move || names.with(|n| n.get(&id).cloned()).unwrap_or_else(|| crate::common::shown_id(&id))}</b> }
 }
 
 /// A case's member, or `None` for a case without one (a purge of a channel, a slowmode).

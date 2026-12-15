@@ -1333,9 +1333,12 @@ async fn blacklist_add(
     Json(b): Json<NoteBody>,
 ) -> Res {
     api::staff(&st, &s, guild, &["reports"]).await?;
+    let user = user_id(&b.user_id)?;
+    // Staff typed or picked this ID: a kept entry of a deleted person matches it again.
+    brim_core::persondata::return_person(&st.db, user).await?;
     sqlx::query("insert into report_blacklist (guild_id, user_id, added_by) values ($1,$2,$3) on conflict do nothing")
         .bind(guild)
-        .bind(user_id(&b.user_id)?)
+        .bind(user)
         .bind(s.user_id)
         .execute(&st.db)
         .await?;
@@ -1348,6 +1351,8 @@ async fn blacklist_remove(
     Path((guild, user)): Path<(i64, i64)>,
 ) -> Res {
     api::staff(&st, &s, guild, &["reports"]).await?;
+    // Staff typed or picked this ID: a kept entry of a deleted person matches it again.
+    brim_core::persondata::return_person(&st.db, user).await?;
     sqlx::query("delete from report_blacklist where guild_id = $1 and user_id = $2")
         .bind(guild)
         .bind(user)

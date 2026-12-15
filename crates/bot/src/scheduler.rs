@@ -986,6 +986,10 @@ pub async fn run(app: Arc<App>) {
                 if let Err(e) = brim_core::persondata::sweep_kept(&app.pool).await {
                     tracing::warn!(?e, "finishing done data delete requests failed");
                 }
+                // Deletions from before the hash, or done while FORMS_KEY was not set.
+                if let Err(e) = brim_core::persondata::hash_done(&app.pool).await {
+                    tracing::warn!(?e, "hashing what done deletions kept failed");
+                }
             });
         }
         // Own task: with many servers the first round after a start reads each one's locks.

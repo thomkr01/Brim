@@ -47,7 +47,7 @@ pub fn RaiderMatches(guild: String) -> impl IntoView {
             let case = r["case_no"].as_i64().map(|n| format!("case #{n}"));
             let gone = (r["listed"] != true).then(|| view! { <span class="chip orange">"no longer listed"</span> });
             view! { <div class="card">
-                <div class="row"><code>{s(&r["user_id"])}</code><b>{s(&r["category"])}</b><span>{s(&r["action"])}</span>{gone}{case.map(|c| view! { <span class="muted">{c}</span> })}<span class="muted">{when(&r["at"])}</span></div>
+                <div class="row"><code>{crate::common::shown_id(&s(&r["user_id"]))}</code><b>{s(&r["category"])}</b><span>{s(&r["action"])}</span>{gone}{case.map(|c| view! { <span class="muted">{c}</span> })}<span class="muted">{when(&r["at"])}</span></div>
                 <p>{s(&r["public_note"])}</p>
             </div> }
         }).collect_view()}
@@ -68,7 +68,7 @@ fn who(e: &Value) -> impl IntoView {
     let bot = (e["bot"] == true).then(|| view! { <span class="chip">"bot"</span> });
     view! { <div class="row">
         {avatar.map(|src| view! { <img src=src alt="" width="32" height="32" /> })}
-        <b>{name}</b><code>{id}</code>{bot}
+        <b>{name}</b><code>{crate::common::shown_id(&id)}</code>{bot}
         <span class="muted">{format!("account made {}", when(&e["created_at"]))}</span>
         <span>{format!("{} different owners, {} evidence", e["owners"].as_i64().unwrap_or(0), e["evidence_total"].as_i64().unwrap_or(0))}</span>
     </div> }
@@ -220,11 +220,11 @@ fn Listed(msg: Msg, need: RwSignal<bool>) -> impl IntoView {
             let id = s(&r["user_id"]);
             let id2 = id.clone();
             let busy = RwSignal::new("");
-            let remove = move |_| { let id2 = id2.clone(); ask(Ask::new(format!("Take {id2} off the list?")).text("Bans the list made are lifted where the server allows it.").yes("Remove").danger(), move |_| decide((busy, "remove"), format!("/api/raiders/{id2}/remove"), json!({}), msg, need, "Removed.", load)) };
+            let remove = move |_| { let id2 = id2.clone(); ask(Ask::new(format!("Take {} off the list?", crate::common::shown_id(&id2))).text("Bans the list made are lifted where the server allows it.").yes("Remove").danger(), move |_| decide((busy, "remove"), format!("/api/raiders/{id2}/remove"), json!({}), msg, need, "Removed.", load)) };
             let unverified = (r["verified"] != true).then(|| view! { <span class="chip orange">"not verified"</span> });
             let ends = r["expires_at"].is_string().then(|| view! { <span class="muted">{format!("ends {}", when(&r["expires_at"]))}</span> });
             view! { <div class="card">
-                <div class="row"><code>{id}</code><b>{s(&r["category"])}</b>{unverified}
+                <div class="row"><code>{crate::common::shown_id(&id)}</code><b>{s(&r["category"])}</b>{unverified}
                     <span>{format!("{} different owners, {} evidence", r["owners"].as_i64().unwrap_or(0), r["evidence"].as_i64().unwrap_or(0))}</span>
                     <span class="muted">{when(&r["updated_at"])}</span>{ends}
                     <button class="danger" disabled=move || !busy.get().is_empty() on:click=remove>{busy_label(move || busy.get() != "", "Remove")}</button></div>
