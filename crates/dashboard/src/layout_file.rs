@@ -296,18 +296,18 @@ async fn plan_load(st: &AppState, guild: i64, b: &Load) -> Result<Value, ApiErro
         let have = layout_file::Have::of(&l.guild, &sounds);
         let tier = l.guild["premium_tier"].as_u64().unwrap_or(0);
         let e = layout_file::extras_plan(x, &have, tier);
-        for (n, what) in [
-            (e.emojis.len(), "emojis"),
-            (e.stickers.len(), "stickers"),
-            (e.sounds.len(), "soundboard sounds"),
+        for (n, one, many) in [
+            (e.emojis.len(), "emoji", "emojis"),
+            (e.stickers.len(), "sticker", "stickers"),
+            (e.sounds.len(), "soundboard sound", "soundboard sounds"),
         ] {
             if n > 0 {
-                lines.push(format!("+ {n} {what}"));
+                lines.push(format!("+ {n} {}", if n == 1 { one } else { many }));
             }
         }
         if e.same_name > 0 {
             lines.push(format!(
-                "= {} emojis, stickers or sounds already here with the same name",
+                "= {} already here with the same name (emojis, stickers or sounds)",
                 e.same_name
             ));
         }

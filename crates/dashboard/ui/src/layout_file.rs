@@ -26,7 +26,7 @@ fn left_out(f: &Value) -> Vec<String> {
     ]
     .into_iter()
     .filter(|(c, _)| *c > 0)
-    .map(|(c, what)| format!("{c} {what}"))
+    .map(|(c, what)| format!("{what} ({c})"))
     .collect();
     if l["may_miss_hidden"].as_bool() == Some(true) {
         out.push("channels Brim cannot see (Brim has no Administrator)".into());
