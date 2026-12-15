@@ -367,7 +367,7 @@ pub fn Update() -> impl IntoView {
             .as_bool()
             .unwrap_or_else(|| cur.is_some() && new.is_some() && cur != new);
         let fresh = cur.is_some() && new.is_some() && !offer;
-        let news = cur.zip(new).filter(|_| offer).map(|(c, n)| view! { " " <a href=format!("{GH}/compare/{c}...{n}") target="_blank" rel="noopener">"See what's new"</a> });
+        let compare = cur.zip(new).filter(|_| offer).map(|(c, n)| format!("{GH}/compare/{c}...{n}"));
         // What the update brings: one line per change, newest first (plain text).
         let news_lines = (offer && d["changes"].as_array().is_some_and(|a| !a.is_empty()))
             .then(|| changes(d["changes"].as_array().into_iter().flatten().map(change).collect(), d["more"].as_u64().unwrap_or(0)));
@@ -422,7 +422,12 @@ pub fn Update() -> impl IntoView {
         // The version the box is about: the newest on offer, else the build a run installs (an older release
         // picked with Install), else none.
         let target = if offer { Some(newest.clone()) } else { d["run"]["to_sha"].as_str().map(Value::from) };
-        let newest_view = target.map(|t| view! { <p>{version_link(&d, &t)}" "{news}</p> });
+        // "See what's new in v1.2.3", with a colon when the list of changes follows it.
+        let colon = if news_lines.is_some() { ":" } else { "" };
+        let newest_view = target.map(|t| match compare {
+            Some(url) => view! { <p><a href=url target="_blank" rel="noopener">"See what's new"</a>" in "{version_link(&d, &t)}{colon}</p> }.into_any(),
+            None => view! { <p>{version_link(&d, &t)}</p> }.into_any(),
+        });
         view! {
             {top.then(|| view! {
                 <div class="card upd">

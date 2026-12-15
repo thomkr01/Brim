@@ -839,6 +839,8 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     if (!(await page.locator(`.card:has(h3:text-is("Running")) a[href$="/releases/tag/v1.0.0"] code:text-is("v1.0.0")`).count())) failed.push('update: the running version does not link to its release');
     if (await page.locator('main a[href*="/commit/"]:has(code)').count()) failed.push('update: a version links to a commit, not its release');
     if (!(await page.locator('.card:has(h3:text-is("New update available")) a code:text-is("v1.1.0")').count())) failed.push('update: the new version is not a link');
+    // The line above the list of changes reads "See what's new in v1.1.0:", with a colon because the list follows.
+    await page.locator('.card:has(h3:text-is("New update available")) p', { hasText: /^See what's new in v1\.1\.0:$/ }).waitFor({ timeout: 5000 }).catch(() => failed.push('update: the update box does not say "See what\'s new in v1.1.0:"'));
     if ((await page.locator('.card:has(h3:text-is("Running")) li', { hasText: /^Running change/ }).count()) !== 10) failed.push('update: Running does not show 10 change lines of the running release');
     if (!(await page.locator('.card:has(h3:text-is("Running")) li', { hasText: 'and 2 more' }).count())) failed.push('update: Running has no "and N more"');
     // Older releases list no changes: only the new update and the running version do.
