@@ -494,7 +494,7 @@ mod tests {
     #[tokio::test]
     async fn an_approved_delete_leaves_nothing_of_the_member() {
         let _turn = SWEEP.lock().await;
-        let Some(t) = crate::test_support::T::new(980).await else {
+        let Some(t) = crate::test_support::T::new(915).await else {
             return;
         };
         let (g, pool) = (t.g(0).get() as i64, &t.app.pool);
