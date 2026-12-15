@@ -11,7 +11,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Frames are noted by the shared recorder; the checks use speeds per second and end states, so a slow
 // runner with long frames gives the same result as a fast one.
 const { record, mark, frames, steps, pace } = require('./motion');
-const { context } = require('./settle');
+const { context, settle } = require('./settle');
 
 (async () => {
   const browser = await chromium.launch();
@@ -33,6 +33,7 @@ const { context } = require('./settle');
   });
   await page.goto(`${base}/#/update`);
   await page.waitForSelector('.wizprog.live .line i', { timeout: 8000 }).catch(() => failed.push('no wizard-style bar on the running update'));
+  await settle(page);
   if (await page.locator('.pbar').count()) failed.push('the update still draws its own bar');
   // Every frame of the screen: the bar's share and the seconds of "About N left".
   await record(page, () => {
