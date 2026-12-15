@@ -363,14 +363,18 @@ pub fn OffBanner(guild: String, page: String) -> impl IntoView {
     }
 }
 
-/// The module's On/Off line under its title (nothing while the config loads). Both texts take their place, so the
-/// line keeps its height when the module is switched and the cards below do not move.
+/// The module's On/Off line under its title (nothing while the config loads). The line holds only its two short texts,
+/// on top of each other, so it has the same height on every module page and in both states. What stops while the
+/// module is off eases in under it (`Grow`), so the cards below slide instead of jumping.
 #[component]
 pub fn ModState(group: String) -> impl IntoView {
     let cfg = expect_context::<Cfg>().0;
-    move || {
-        let off = format!("{} Turn it on with the switch in the menu.", stops(&group));
-        module_on(&cfg.get(), &group).map(|on| view! { <p class="mod-state"><span class="chip" class:green=on>{if on { "On" } else { "Off" }}</span><span class="muted ms-text"><span class:hid=!on>"Turn it on or off with the switch in the menu."</span><span class:hid=on>{off}</span></span></p> })
+    let g = group.clone();
+    let off = Signal::derive(move || module_on(&cfg.get(), &g) == Some(false));
+    let stops = stops(&group);
+    view! {
+        {move || module_on(&cfg.get(), &group).map(|on| view! { <p class="mod-state"><span class="chip" class:green=on>{if on { "On" } else { "Off" }}</span><span class="muted ms-text"><span class:hid=!on>"Turn it on or off with the switch in the menu."</span><span class:hid=on>"Turn it on with the switch in the menu."</span></span></p> })}
+        <Grow when=off><p class="muted mod-stops">{stops}</p></Grow>
     }
 }
 

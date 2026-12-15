@@ -75,11 +75,16 @@ fs.mkdirSync(out, { recursive: true });
   const failed = [];
   const links = await pageLinks();
   // The sidebar lists modules; each module page lists its parts (rows with a link).
+  const stateHeights = [];
   for (const m of links.filter((h) => h.includes('/module/'))) {
     await page.goto(`${base}/${m}`);
     await page.waitForSelector('main a.card.link', { timeout: 8000 }).catch(() => failed.push(`${m}: module page shows no rows`));
+    // The On/Off line has one height on every module page: a text that only one module has must not size it.
+    const state = await page.$eval('main .mod-state', (e) => e.getBoundingClientRect().height).catch(() => null);
+    if (state !== null) stateHeights.push([m, state]);
     for (const h of await pageLinks()) if (!links.includes(h)) links.push(h);
   }
+  if (new Set(stateHeights.map(([, h]) => Math.round(h))).size > 1) failed.push(`module pages: the On/Off line differs in height: ${stateHeights.map(([m, h]) => `${m} ${h.toFixed(1)}`).join(', ')}`);
   // tabs that no sidebar link reaches
   links.push(links[0].replace(/^(#\/\d+\/).*/, '$1raid_log'));
   links.push(links[0].replace(/^(#\/\d+\/).*/, '$1raider_matches'));
