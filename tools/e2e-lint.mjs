@@ -75,7 +75,7 @@ const SHOWN = /\.waitForSelector\(|\.waitFor\(|\.waitForURL\(|\.waitForResponse\
 // inside a wait that reads again (until, waitForFunction); an absence check (gone) also comes after
 // settle(), so it cannot pass before the page is drawn; a fixed wait is a fault. A file is added here
 // when all its reads go through these waits.
-const STRICT = new Set(['deep.js']);
+const STRICT = new Set(['deep.js', 'dashboard.js']);
 // Every kind of read: place and size, presence, text, value, attribute, in-page code, address.
 const ANY_READ = new RegExp(`${READS.source}|${PRESENCE.source}|\\.(innerText|textContent|innerHTML|inputValue|getAttribute|allInnerTexts|allTextContents|evaluate|evaluateAll|\\$eval|\\$\\$eval|title|boundingBox)\\(|\\b(page|tab)\\.url\\(\\)`);
 // In-page code that changes the page is a step too (an attribute, a click, an open flag, a scroll).
