@@ -27,8 +27,9 @@
 @keyframes bar-out { to { opacity:0; transform:translate(-50%,12px); } }
 /* Fade's wrapper makes no box: it would be one more flex item and push its neighbours (a toggle jumped left while its toast showed). Its children are fixed overlays; an in-flow child would now sit in the parent's flex or grid. */
 /* Fold arrow (design system, common.rs `FoldArrow`): the one arrow of every part that folds open and shut. Down when
-   closed, up when open, turning with the shared ease. tools/ui-sizes.mjs fails a fold that draws its own arrow. */
-.fold { display:inline-flex; flex:none; margin-left:auto; } .fold .i { transition:transform var(--dur) var(--ease); } .fold.open .i, details[open] > summary > .fold .i { transform:rotate(180deg); }
+   closed, up when open, turning with the shared ease. It flips over its own line (rotateX), so its colours stay in the same
+   place both ways (a turn would mirror the gradient). tools/ui-sizes.mjs fails a fold that draws its own arrow. */
+.fold { display:inline-flex; flex:none; margin-left:auto; } .fold .i { transition:transform var(--dur) var(--ease); } .fold.open .i, details[open] > summary > .fold .i { transform:rotateX(180deg); }
 summary:has(> .fold) { list-style:none; display:flex; align-items:center; gap:var(--space-8); } summary:has(> .fold)::-webkit-details-marker { display:none; }
 .fade-wrap { display:contents; } .easebox { display:contents; } .easebox.shut > * { height:0 !important; padding-top:0 !important; padding-bottom:0 !important; margin-top:0 !important; margin-bottom:0 !important; border-top-width:0 !important; border-bottom-width:0 !important; opacity:0 !important; overflow:hidden !important; }
 .out > * { animation:fade-out var(--dur) var(--ease) forwards; pointer-events:none; } .out > .bar { animation-name:bar-out; }
