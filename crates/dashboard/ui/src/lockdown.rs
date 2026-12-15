@@ -9,7 +9,8 @@ fn s(v: &Value) -> String {
 }
 
 /// The check's role and member mentions (`<@&id>`, `<@id>`) as names, members from `dc["members"]`;
-/// a role missing from `dc` says so, a member missing keeps its id.
+/// a role missing from `dc` says so. A member reads as name (ID), as `records::who` shows one; a
+/// member missing shows the ID alone.
 /// The server names the channels itself, as Discord shows them.
 pub(crate) fn named(text: &str, dc: &Value) -> String {
     let find = |key: &str, id: &str| {
@@ -33,7 +34,7 @@ pub(crate) fn named(text: &str, dc: &Value) -> String {
                 .flatten()
                 .find(|m| m["id"].as_str() == Some(id))
                 .and_then(|m| m["name"].as_str())
-                .map_or_else(|| format!("a member ({id})"), |n| format!("@{n}"))
+                .map_or_else(|| id.to_string(), |n| format!("{n} ({id})"))
         } else {
             rest[i..=i + j].to_string()
         });
@@ -660,7 +661,7 @@ mod tests {
         );
         assert_eq!(
             named("<@&9> and <@7> and <@8> and <t:1>", &dc),
-            "an unknown role and a member (7) and @Kim and <t:1>"
+            "an unknown role and 7 and Kim (8) and <t:1>"
         );
         assert_eq!(named("a < b", &dc), "a < b");
         let p = json!([{"text": "#a lets <@&2> and <@7> and <@8> write"}, {"text": "#b lets <@7> write"}]);

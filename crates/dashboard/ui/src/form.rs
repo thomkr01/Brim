@@ -447,24 +447,16 @@ pub fn UserPick(
         names.update(|n| n.extend(l.clone()));
         l
     };
-    let ids = strs(&get.get_untracked());
-    if !ids.is_empty() && at.with_value(Option::is_none) {
-        spawn_local(async move {
-            if let Ok(v) = api(
-                "GET",
-                &format!(
-                    "/api/guilds/{}/members?ids={}",
-                    g.get_value(),
-                    ids.join(",")
-                ),
-                None,
-            )
-            .await
-            {
-                learn(&v);
-            }
-        });
-    }
+    // Every picked member shows as name (ID) (`records::who`). On a page outside the staff pages
+    // only a search names a member: a pasted ID shows the ID alone there.
+    Effect::new(move |_| {
+        let ids = strs(&get.get());
+        if at.with_value(Option::is_none) {
+            crate::records::learn_names(g.get_value(), ids, names)
+        } else {
+            names.update(|n| ids.into_iter().for_each(|i| { n.entry(i).or_default(); }))
+        }
+    });
     let add = move |id: String| {
         let mut cur = strs(&get.get_untracked());
         if !cur.contains(&id) {
@@ -506,11 +498,10 @@ pub fn UserPick(
     };
     view! { <div class="pick">
         {move || strs(&get.get()).into_iter().map(|id| {
-            let label = names.with(|n| n.get(&id).cloned()).unwrap_or_else(|| id.clone());
-            view! { <span class="chip">{label}" "<crate::common::CloseButton label="remove" on:click=move |_| { let mut cur = strs(&get.get_untracked()); cur.retain(|x| *x != id); set.run(json!(cur)) } /></span> }
+            view! { <span class="chip">{crate::records::who(names, id.clone())}" "<crate::common::CloseButton label="remove" on:click=move |_| { let mut cur = strs(&get.get_untracked()); cur.retain(|x| *x != id); set.run(json!(cur)) } /></span> }
         }).collect_view()}
         <input placeholder="Search a member or paste an ID" aria-label="search a member or paste an ID" prop:value=query on:input=move |e| query.set(event_target_value(&e)) on:change=move |e| search(event_target_value(&e)) />
-        {move || found.get().into_iter().map(|(id, name)| view! { <button class="ghost" on:click=move |_| add(id.clone())>{name}</button> }).collect_view()}
+        {move || found.get().into_iter().map(|(id, name)| { let label = format!("{name} ({id})"); view! { <button class="ghost" on:click=move |_| add(id.clone())>{label}</button> } }).collect_view()}
     </div> }
 }
 

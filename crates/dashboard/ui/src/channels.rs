@@ -1316,19 +1316,11 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
     let my_id = move || me.with_untracked(|m| m.as_ref().and_then(|m| m["user_id"].as_str().map(String::from)).unwrap_or_default());
     // The people whose changes a push holds, with their names for the dialog.
     let others = move || data.with_untracked(|v| crate::pushbar::others(&v["push"], &my_id()));
-    let learn_names = move || {
-        let want: Vec<String> = names.with_untracked(|n| others().into_iter().filter(|u| !n.contains_key(u)).collect());
-        if want.is_empty() {
-            return;
-        }
-        let url = format!("/api/guilds/{}/members?ids={}", g.get_value(), want.join(","));
-        leptos::task::spawn_local(async move {
-            if let Ok(v) = api("GET", &url, None).await {
-                let l: Vec<(String, String)> = arr(&v).iter().map(|m| (s(&m["id"]), s(&m["name"]))).collect();
-                names.try_update(|n| n.extend(l));
-            }
-        });
-    };
+    // Their names come with the data, before the dialog can open (records::who, name (ID)).
+    Effect::new(move |_| {
+        data.track();
+        crate::records::learn_names(g.get_value(), others(), names)
+    });
     let cancel_push = move || {
         let p = format!("{}/push/cancel", path());
         run_act(api_post(p), msg, need, move |_| refresh());
@@ -1417,10 +1409,12 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         });
         let sum = summary(&t, n);
         let busy = data.with_untracked(|v| crate::pushbar::active(&v["push"]));
-        learn_names();
         let also = move || {
-            let list: Vec<String> = others().into_iter().map(|u| names.with(|n| n.get(&u).cloned().unwrap_or_else(|| "someone".into()))).collect();
-            crate::pushbar::also_line(&list)
+            let list = others();
+            (!list.is_empty()).then(|| {
+                let people = list.into_iter().enumerate().map(|(i, u)| view! { {(i > 0).then_some(", ")}{crate::records::who(names, u)} }).collect_view();
+                view! { <p class="muted">"Also sends changes by "{people}"."</p> }
+            })
         };
         let body = if stopped {
             let fixable = issues.iter().any(|i| i["fix"].is_object());
@@ -1441,7 +1435,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
                 <h2>"Push to Discord?"</h2>
                 <p>{format!("This push makes {sum}.")}</p>
                 {busy.then(|| view! { <p class="muted">"It starts when the push before it ends."</p> })}
-                {move || also().map(|l| view! { <p class="muted">{l}</p> })}
+                {also}
                 {moves(&t)}
                 <p class="muted">"A backup is taken first, so Backups can undo it."</p>
                 <div class="row end"><button class="ghost" on:click=move |_| dialog.set(None)>"Cancel"</button><button class="go" on:click=move |_| push()>"Push"</button></div>

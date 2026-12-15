@@ -727,17 +727,8 @@ pub fn Score(guild: String) -> impl IntoView {
             Ok(v) => {
                 setup_done.set(v["setup_done"] != false);
                 let list = v["rows"].as_array().cloned().unwrap_or_default();
-                // The rows show at once; the members they name get their names after.
+                // The members the rows name come with the rows: a row never shows an ID that turns into a name.
                 let ids = crate::lockdown::members_in(&json!(list));
-                raw.set(list);
-                loaded.set(true);
-                // From Brim's last read: asked again, a few times, until Discord answers.
-                if v["fresh"] == false && asked_again.get_value() < 6 {
-                    asked_again.update_value(|n| *n += 1);
-                    stale.set(true);
-                } else if v["fresh"] != false {
-                    asked_again.set_value(0);
-                }
                 // Members a row names, by the member lookup the pickers use (25 a call).
                 let mut found = vec![];
                 for ids in ids.chunks(25) {
@@ -746,8 +737,20 @@ pub fn Score(guild: String) -> impl IntoView {
                         found.extend(m.as_array().cloned().unwrap_or_default());
                     }
                 }
-                if !dc.is_disposed() && !found.is_empty() {
+                if dc.is_disposed() {
+                    return;
+                }
+                if !found.is_empty() {
                     dc.update(|d| d["found"] = json!(found));
+                }
+                raw.set(list);
+                loaded.set(true);
+                // From Brim's last read: asked again, a few times, until Discord answers.
+                if v["fresh"] == false && asked_again.get_value() < 6 {
+                    asked_again.update_value(|n| *n += 1);
+                    stale.set(true);
+                } else if v["fresh"] != false {
+                    asked_again.set_value(0);
                 }
             }
             Err(e) => msg.err(e),
@@ -1161,6 +1164,8 @@ pub fn Revert(guild: String) -> impl IntoView {
     let (msg, need) = (Msg::default(), step_up());
     // Role and channel names for the targets; a deleted one keeps its ID.
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
+    // A target that is no role or channel is a member: name (ID) by the shared lookup.
+    let members = RwSignal::new(std::collections::HashMap::<String, String>::new());
     let g = guild.clone();
     spawn_local(async move {
         if let Ok(dc) = api("GET", &format!("/api/guilds/{g}/discord"), None).await {
@@ -1183,6 +1188,8 @@ pub fn Revert(guild: String) -> impl IntoView {
                 Ok(v) => {
                     msg.clear();
                     picked.set(vec![]);
+                    let ids = v.as_array().into_iter().flatten().map(|r| s(&r["target_id"])).filter(|t| !names.with_untracked(|n| n.contains_key(t))).collect();
+                    crate::records::learn_names(g.clone(), ids, members);
                     rows.set(v.as_array().cloned().unwrap_or_default());
                     loaded.set(true)
                 }
@@ -1270,7 +1277,12 @@ pub fn Revert(guild: String) -> impl IntoView {
                 view! { <div class="card row">
                     <input type="checkbox" aria-label=format!("select action {id}") disabled=r["reverted"].as_bool().unwrap_or(false) on:change=move |e| picked.update(|p| { p.retain(|x| *x != id); if event_target_checked(&e) { p.push(id) } }) />
                     <b>{match s(&r["action"]).as_str() { "bot_role_cleared" => "Restore bot role permissions".into(), a => crate::common::sentence(a) }}</b>
-                    <span class="muted">{format!("{} at {}{}", names.with(|n| n.get(&s(&r["target_id"])).cloned()).map_or_else(|| format!("Target ID {}", s(&r["target_id"])), |n| format!("Target {n}")), crate::datareq::when(&r["at"]), if r["reverted"].as_bool().unwrap_or(false) { " (reverted)" } else { "" })}</span>
+                    <span class="muted">{
+                        let tid = s(&r["target_id"]);
+                        let has = !tid.is_empty();
+                        let target = move || match names.with(|n| n.get(&tid).cloned()) { Some(n) => n.into_any(), None => crate::records::who(members, tid.clone()).into_any() };
+                        view! { {has.then_some("Target ")}{has.then(target)}{format!("{}at {}{}", if has { " " } else { "" }, crate::datareq::when(&r["at"]), if r["reverted"].as_bool().unwrap_or(false) { " (reverted)" } else { "" })} }
+                    }</span>
                 </div> }
             }
         </For>

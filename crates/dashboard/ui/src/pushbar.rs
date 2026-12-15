@@ -79,10 +79,6 @@ pub(crate) fn others(p: &Value, me: &str) -> Vec<String> {
 }
 
 /// The line of the dialog about other people's changes.
-pub(crate) fn also_line(names: &[String]) -> Option<String> {
-    (!names.is_empty()).then(|| format!("Also sends changes by {}.", names.join(", ")))
-}
-
 /// Whether a press of Push adds something: it does nothing when no change is left beyond the
 /// running push, or when the waiting push already holds this person's changes.
 pub(crate) fn can_push(p: &Value, me: &str, changes: u64) -> bool {
@@ -370,8 +366,6 @@ mod tests {
     fn the_dialog_names_the_others_once() {
         let p = json!({"waiting": {"by": ["2", "1"]}, "editors": ["3", "2", "1"]});
         assert_eq!(others(&p, "1"), vec!["2", "3"]);
-        assert_eq!(also_line(&["Sam".into(), "Kim".into()]).as_deref(), Some("Also sends changes by Sam, Kim."));
-        assert_eq!(also_line(&[]), None);
     }
 
     #[test]
