@@ -23,6 +23,7 @@ mod giveaway_plans;
 mod giveaways;
 mod greetings;
 mod layout;
+mod layout_file;
 mod lockdown;
 mod mcp;
 mod msgauto;
@@ -373,6 +374,7 @@ pub fn router(st: AppState, dist: &str) -> Router {
         .merge(mcp::routes())
         .merge(profile::routes())
         .merge(secure::routes())
+        .merge(layout_file::routes())
         // Only routes, not the static UI: one page load fetches many assets.
         .route_layer(middleware::from_fn_with_state(st.clone(), auth::rate_limit))
         // Outside the limiter, which keys on the address this leaves.

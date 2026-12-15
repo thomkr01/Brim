@@ -34,8 +34,18 @@ pub const ICON_MAX: usize = 10 * 1024 * 1024;
 /// A server icon from Discord's CDN as the `data:` URI that sets it again. Sends no token; the
 /// caller's client must have a timeout. Used by the bot and the dashboard revert.
 pub async fn icon_data_uri(http: &reqwest::Client, guild: u64, hash: &str) -> Result<String> {
-    let Some(url) = brim_antinuke::icon_url(guild, hash) else {
-        bail!("not a Discord icon hash: {hash:?}");
+    picture_data_uri(http, "icons", guild, hash).await
+}
+
+/// A picture of the CDN (`brim_antinuke::cdn_url`) as a `data:` URI.
+pub async fn picture_data_uri(
+    http: &reqwest::Client,
+    kind: &str,
+    id: u64,
+    hash: &str,
+) -> Result<String> {
+    let Some(url) = brim_antinuke::cdn_url(kind, id, hash) else {
+        bail!("not a Discord picture hash: {hash:?}");
     };
     let res = http.get(&url).send().await?;
     // A redirect must not take the download off the CDN.
@@ -960,7 +970,7 @@ mod tests {
         let e = icon_data_uri(&reqwest::Client::new(), 1, "../x")
             .await
             .unwrap_err();
-        assert!(e.to_string().contains("not a Discord icon hash"));
+        assert!(e.to_string().contains("not a Discord picture hash"));
     }
 
     #[test]

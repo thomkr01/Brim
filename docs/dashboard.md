@@ -22,7 +22,7 @@ You log in to the dashboard with Discord. Two-factor login protects the settings
 
 ## Recovery
 
-- **Backups.** Browse a backup as a channel tree and load it. Export the settings to a file, or import them from one.
+- **Backups.** Browse a backup as a channel tree and load it. Export the settings to a file, or import them from one. The Owner and Extra Owners can export the server layout to a file: every role, channel and category with all their settings and permissions, the server settings and the pictures. The file leaves out members, bot roles and ticket and temporary channels.
 - **Revert Center.** Revert the actions of a member.
 - **History.** Who changed which setting, and when.
 

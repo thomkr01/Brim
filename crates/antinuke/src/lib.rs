@@ -679,12 +679,21 @@ pub fn app_removal(id: u64, list: impl IntoIterator<Item = (u64, Option<u64>)>) 
 /// (`a_` for animated, then 32 lowercase hex). The only place an icon URL is built, so a stored
 /// value can never point a download at another host or path.
 pub fn icon_url(guild: u64, hash: &str) -> Option<String> {
+    cdn_url("icons", guild, hash)
+}
+
+/// A picture on Discord's CDN by its hash: `kind` is "icons", "banners", "splashes" (of a
+/// server) or "role-icons" (of a role, `id` the role's). `None` for anything but a hash.
+pub fn cdn_url(kind: &str, id: u64, hash: &str) -> Option<String> {
     let (hex, ext) = match hash.strip_prefix("a_") {
         Some(h) => (h, "gif"),
         None => (hash, "png"),
     };
-    (hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-        .then(|| format!("https://cdn.discordapp.com/icons/{guild}/{hash}.{ext}?size=1024"))
+    let kinds = ["icons", "banners", "splashes", "role-icons"];
+    (kinds.contains(&kind)
+        && hex.len() == 32
+        && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+    .then(|| format!("https://cdn.discordapp.com/{kind}/{id}/{hash}.{ext}?size=1024"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1218,6 +1227,16 @@ mod tests {
         ] {
             assert_eq!(icon_url(5, bad), None, "{bad}");
         }
+        // Role icons, banners and splashes use the same hash check; no other CDN folder is read.
+        assert_eq!(
+            cdn_url("role-icons", 7, h).unwrap(),
+            format!("https://cdn.discordapp.com/role-icons/7/{h}.png?size=1024")
+        );
+        assert!(cdn_url("banners", 5, &format!("a_{h}"))
+            .unwrap()
+            .ends_with(".gif?size=1024"));
+        assert_eq!(cdn_url("attachments", 5, h), None);
+        assert_eq!(cdn_url("../icons", 5, h), None);
     }
 
     #[test]

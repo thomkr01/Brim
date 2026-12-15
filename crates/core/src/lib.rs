@@ -22,6 +22,7 @@ pub mod giveaways;
 pub mod invites;
 pub mod jobs;
 pub mod keyed;
+pub mod layout_file;
 pub mod limits;
 pub mod log;
 pub mod models;

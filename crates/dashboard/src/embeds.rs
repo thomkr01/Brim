@@ -873,16 +873,21 @@ fn some_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D
 /// channel, "send as" and the pings.
 async fn export(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     api::require(&st, &s, guild, Level::Editor, false).await?;
+    Ok(Json(export_list(&st.db, guild).await?))
+}
+
+/// The list [`export`] sends, also the messages part of a layout file.
+pub(crate) async fn export_list(db: &sqlx::PgPool, guild: i64) -> Result<Value, ApiError> {
     let rows: Vec<(String, Value)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select name, {MSG} from embeds where guild_id = $1 order by position, lower(name), id"
     )))
     .bind(guild)
-    .fetch_all(&st.db)
+    .fetch_all(db)
     .await?;
-    Ok(Json(json!(rows
+    Ok(json!(rows
         .into_iter()
         .map(|(name, m)| json!({"name": name, "body": plain_body(&m)}))
-        .collect::<Vec<_>>())))
+        .collect::<Vec<_>>()))
 }
 
 /// The text and embeds of a saved message, nothing that points at a server.

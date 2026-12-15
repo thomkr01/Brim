@@ -245,6 +245,7 @@ pub fn Backups(guild: String, open: String) -> impl IntoView {
             <Show when=move || loaded.get() && rows.get().is_empty()><p class="muted">"No backups yet."</p></Show>
         </div>
         <crate::settings_import::ImportPanel guild=guild.clone() version done=imported />
+        <crate::layout_file::LayoutCard guild=guild.clone() />
         </div>
         {move || detail.get().map(|(id, v)| view! { <BackupView id v load=show remove /> })}
         {move || preview.get().map(|(id, lines, messages)| view! {

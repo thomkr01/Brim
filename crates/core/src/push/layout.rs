@@ -56,6 +56,13 @@ pub async fn own_channels(db: &sqlx::PgPool, guild: i64) -> sqlx::Result<HashSet
     Ok(temp(db, guild, None).await?.open)
 }
 
+/// Every channel Brim made for one case or one person and removes later: ticket channels (open
+/// or closed), the lock's `#server-locked`, form channels and temporary voice channels. The one
+/// list a layout file leaves out; fixed parts (the ticket category, panels, logs) are not in it.
+pub async fn short_lived(db: &sqlx::PgPool, guild: i64) -> sqlx::Result<HashSet<u64>> {
+    Ok(temp(db, guild, None).await?.all)
+}
+
 /// `ids` None = every channel of the server.
 async fn temp(db: &sqlx::PgPool, guild: i64, ids_i: Option<Vec<i64>>) -> sqlx::Result<Temp> {
     let ids = &ids_i;
