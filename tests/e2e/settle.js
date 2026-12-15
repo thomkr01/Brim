@@ -8,7 +8,8 @@
 // check of whether a part is there with no wait for it (`shows`, `gone`, `until` below).
 
 // Runs in the page before its own scripts: counts the fetch and XMLHttpRequest calls that have no
-// answer yet. Data that arrives after a check read the page made a check see the old page.
+// answer yet, and the timers of up to 1 s that have not run yet. Data that arrived after a check read
+// the page made the check see the old page.
 const countCalls = () => {
   let open = 0;
   const fetch = window.fetch;
@@ -22,7 +23,26 @@ const countCalls = () => {
     this.addEventListener('loadend', () => { open -= 1; }, { once: true });
     return send.apply(this, args);
   };
-  Object.defineProperty(window, '__e2eOpenCalls', { get: () => open });
+  // A short timer that has not run yet is work in flight too: the dashboard starts glides, redraws and
+  // delayed saves with them. Longer timers (polls every few seconds) are not counted.
+  let timers = 0;
+  const later = new Set();
+  const setT = window.setTimeout, clearT = window.clearTimeout;
+  window.setTimeout = function (fn, ms, ...args) {
+    if (!(Number(ms) <= 1000)) return setT.call(this, fn, ms, ...args);
+    timers += 1;
+    const id = setT.call(this, (...a) => {
+      if (later.delete(id)) timers -= 1;
+      return typeof fn === 'function' ? fn(...a) : undefined;
+    }, ms, ...args);
+    later.add(id);
+    return id;
+  };
+  window.clearTimeout = function (id) {
+    if (later.delete(id)) timers -= 1;
+    return clearT.call(this, id);
+  };
+  Object.defineProperty(window, '__e2eOpenCalls', { get: () => open + timers });
 };
 
 // The one way a test makes a browser window: tools/e2e-lint.mjs fails a newContext() elsewhere, so
@@ -69,8 +89,8 @@ const settle = async (page, max = 5000) => {
   }
 };
 
-// settle() does not wait for a timer of the page (a delayed redraw or save): a check of such a result
-// reads again with until().
+// settle() waits for timers of up to 1 s; a result that comes later, or from the server after the
+// answer, is read again with until().
 // A check right after a step waits for the step's answer, with a time limit, never a fixed wait: a
 // one-time count() or isVisible() can run before the answer arrived, and a slow runner only takes longer.
 // shows: the part is there (true), or not after `ms`. gone: the part is not there (true), or still there.
