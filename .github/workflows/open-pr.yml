@@ -217,6 +217,9 @@ jobs:
             perf/speed-and-scale f3a998885e412492f03c175476261079a4a2ddfe
             dependabot/cargo/cargo-69893a433e f466dab4ecbe19e47db1d71edf7a8c0176250ff9
             dependabot/github_actions/actions-940422bd60 390447c0b36e660dafed0bc494286d4e29065337
+            feature/front-verification-scenes-6 3ee5f0f3f046e751f2a84ff3db983a5f1acc962d
+            feature/front-verification-scenes-7 de16ee406e04ca0eb6192ea48dd93478fb661674
+            feature/front-verification-scenes-8 b4df93f4faf8e3e5376543e10b06e06fbd9c1f1f
         run: |
           set -euo pipefail
           [ -n "$PR_TOKEN" ] || { echo "::notice::The PR_TOKEN secret is not set. No old branch is deleted."; exit 0; }
