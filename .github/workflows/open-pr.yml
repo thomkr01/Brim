@@ -34,7 +34,9 @@ concurrency:
 jobs:
   # A push to a join branch: opens one pull request to main, if no pull request is open for the branch.
   # The title is the commit title when the branch has one commit, otherwise the branch name in words.
-  # The text is the commit titles and texts. A later push changes only the commits.
+  # The text has one block per commit, in order: the short commit hash (GitHub links it to the commit)
+  # and the commit title, then that commit's own text. A later push writes the text again, so it always
+  # lists every commit of the branch.
   open:
     if: >-
       github.event.workflow_run.event == 'push' &&
@@ -57,11 +59,6 @@ jobs:
             echo "::notice::The PR_TOKEN secret is not set. No pull request is opened."
             exit 0
           fi
-          open=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f head="$OWNER:$BRANCH" --jq 'length')
-          if [ "$open" != 0 ]; then
-            echo "A pull request is already open for this branch."
-            exit 0
-          fi
           gh api "repos/$REPO/compare/main...$HEAD_SHA" > "$RUNNER_TEMP/compare.json"
           cd "$RUNNER_TEMP"
           count=$(jq '.commits | length' compare.json)
@@ -77,13 +74,19 @@ jobs:
               ($b | split("/")) as $p
               | ({"feat": "Feature", "fix": "Fix", "docs": "Docs", "chore": "Chore", "join": "Join"}[$p[0]] // $p[0]) as $kind
               | "\($kind): \($p[1:] | join("/") | gsub("[-_]+"; " "))"')
-            body=$(jq -r '[.commits[].commit.message
-              | (split("\n")) as $l
-              | "- **\($l[0])**" + ($l[1:] | join("\n") | ltrimstr("\n") | rtrimstr("\n")
-                  | if . == "" then "" else "\n\n" + (split("\n") | map(if . == "" then "" else "  " + . end) | join("\n")) end)
-              ] | join("\n")' compare.json)
+            body=$(jq -r '[.commits[]
+              | (.commit.message | split("\n")) as $l
+              | ($l[1:] | join("\n") | ltrimstr("\n") | rtrimstr("\n")) as $text
+              | "### \(.sha[0:7]) \($l[0])" + (if $text == "" then "" else "\n\n" + $text end)
+              ] | join("\n\n")' compare.json)
           fi
           body=${body:0:60000}
+          open=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f head="$OWNER:$BRANCH" --jq '.[0].number // empty')
+          if [ -n "$open" ]; then
+            GH_TOKEN=$PR_TOKEN gh api -X PATCH "repos/$REPO/pulls/$open" -f body="$body" --silent
+            echo "Wrote the text of #$open again for $count commits."
+            exit 0
+          fi
           if out=$(GH_TOKEN=$PR_TOKEN gh api "repos/$REPO/pulls" -f title="$title" -f body="$body" \
               -f head="$BRANCH" -f base=main --jq '.html_url' 2>&1); then
             echo "Opened $out"
