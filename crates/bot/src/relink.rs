@@ -166,40 +166,9 @@ fn channels(map: &HashMap<u64, u64>, image: &Image) -> Vec<u64> {
         .collect()
 }
 
-/// Replaces every id in `map` (string or number value, or object key); returns how many.
+/// See [`brim_core::layout_file::swap_ids`].
 fn swap(v: &mut Value, map: &HashMap<u64, u64>) -> usize {
-    let hit = |s: &str| s.parse::<u64>().ok().and_then(|i| map.get(&i)).copied();
-    match v {
-        Value::String(s) => hit(s).map_or(0, |n| {
-            *s = n.to_string();
-            1
-        }),
-        Value::Number(x) => match x.as_u64().and_then(|i| map.get(&i)) {
-            Some(n) => {
-                *v = Value::from(*n);
-                1
-            }
-            None => 0,
-        },
-        Value::Array(a) => a.iter_mut().map(|x| swap(x, map)).sum(),
-        Value::Object(o) => {
-            let mut n = 0;
-            for (k, x) in std::mem::take(o) {
-                let k = match hit(&k) {
-                    Some(new) => {
-                        n += 1;
-                        new.to_string()
-                    }
-                    None => k,
-                };
-                let mut x = x;
-                n += swap(&mut x, map);
-                o.insert(k, x);
-            }
-            n
-        }
-        _ => 0,
-    }
+    brim_core::layout_file::swap_ids(v, map)
 }
 
 /// Puts back the log routes `before` sent to a recreated channel, where the slot is still free.

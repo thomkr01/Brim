@@ -356,6 +356,8 @@ pub const NOT_A_PERSON: &[&str] = &[
     "entry_id",
     "last_id",
     "case_no",
+    // The backup a layout file load made first (`layout_imports`).
+    "backup_id",
     "number",
     "version",
     "execution_time",

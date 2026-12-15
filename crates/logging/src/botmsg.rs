@@ -701,6 +701,8 @@ pub const FACTS: &[&str] = &[
     "log.server.backup_created",
     "log.server.backup_loaded",
     "log.server.backup_not_loaded",
+    "log.server.layout_loaded",
+    "log.server.layout_not_loaded",
     "log.server.actions_reverted",
     "log.server.actions_partly_reverted",
     "log.auto_mod.auto_slowmode_on",
@@ -2521,6 +2523,23 @@ fn d5_entries(out: &mut Vec<Def>) {
             &["backup", "result"],
             &["backup", "result"],
             "the backup ID and what the load did",
+        );
+    }
+    for (slug, title, color, mark) in [
+        ("layout_loaded", "Layout Loaded", DONE, YES),
+        ("layout_not_loaded", "Layout Not Loaded", RED, NO),
+    ] {
+        plain(
+            out,
+            &format!("server.{slug}"),
+            title,
+            srv,
+            title,
+            color,
+            vec![format!("{mark} **{{result}}**")],
+            &["result"],
+            &["result"],
+            "what the load of a layout file did",
         );
     }
     for (slug, title, color) in [

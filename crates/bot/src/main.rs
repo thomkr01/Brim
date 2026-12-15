@@ -47,6 +47,7 @@ mod invites;
 #[cfg(test)]
 mod job_line_tests;
 mod joingate;
+mod layout_import;
 #[cfg(test)]
 mod load_tests;
 mod lockdown;

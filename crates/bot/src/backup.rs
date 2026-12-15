@@ -211,8 +211,20 @@ pub async fn track_created(
 /// Takes a backup (`by` is None for automatic ones) and returns its 6-char code. Only automatic ones
 /// rotate out the oldest past Max Images: a person taking backups never deletes one (that is the delete bar).
 pub async fn save(app: &App, gid: Id<GuildMarker>, by: Option<u64>) -> Result<String> {
+    save_with(app, gid, by, false).await
+}
+
+/// [`save`]; `never_set` also saves when the server never set Backups at all (a new server that
+/// loads a layout file still gets its undo). A server that turned Backups off gets none.
+pub(crate) async fn save_with(
+    app: &App,
+    gid: Id<GuildMarker>,
+    by: Option<u64>,
+    never_set: bool,
+) -> Result<String> {
     let cfg = app.cfg(gid.get()).await?.backups.clone();
-    if !cfg.enabled {
+    let unset = never_set && config_now(app, gid).await?.get("backups").is_none();
+    if !cfg.enabled && !unset {
         anyhow::bail!("Backups are turned off for this server. Turn on Backups status on the dashboard first.");
     }
     let mut image = snapshot(&app.http, gid).await?;
@@ -288,7 +300,7 @@ async fn config_now(app: &App, gid: Id<GuildMarker>) -> Result<serde_json::Value
 }
 
 /// Live ids a restore must never delete (`sections::restore_keep`, N2).
-async fn keep_set(app: &App, gid: Id<GuildMarker>) -> Result<HashSet<u64>> {
+pub(crate) async fn keep_set(app: &App, gid: Id<GuildMarker>) -> Result<HashSet<u64>> {
     let cfg = config_now(app, gid).await?;
     Ok(brim_core::sections::restore_keep(&app.pool, gid.get() as i64, &cfg).await?)
 }
@@ -894,6 +906,40 @@ pub async fn restore(
     }
 }
 
+/// Loads a layout file's image: like a restore, but `add_only` keeps what the file does not have.
+/// Returns the counts and the map of file ids to this server's ids.
+pub(crate) async fn load_layout(
+    app: &App,
+    gid: Id<GuildMarker>,
+    image: &Image,
+    keep: &HashSet<u64>,
+    add_only: bool,
+) -> Result<(Summary, HashMap<u64, u64>)> {
+    let _one = rewrite_lock(gid).await;
+    let live = snapshot(&app.restore_http, gid).await?;
+    let mut p = plan(image, &live, keep, false);
+    if add_only {
+        p.roles.retain(|c| !matches!(c, Change::Delete(_)));
+        p.channels.retain(|c| !matches!(c, Change::Delete(_)));
+    }
+    let (sum, id_map) = execute(app, gid, (image, &live), p, (false, false)).await;
+    if sum.total() > 0 {
+        let names: HashMap<u64, String> = live
+            .channels
+            .iter()
+            .map(|c| (c.id, c.name.clone()))
+            .chain(live.roles.iter().map(|r| (r.id, r.name.clone())))
+            .collect();
+        if let Err(e) = crate::channel_push::after_load(app, gid, &names).await {
+            tracing::warn!(
+                ?e,
+                "cancelling the push changes a layout load put back failed"
+            );
+        }
+    }
+    Ok((sum, id_map))
+}
+
 /// The ids of the server's live channels and roles.
 async fn live_ids(app: &App, gid: Id<GuildMarker>) -> Result<HashSet<u64>> {
     let live = snapshot(&app.restore_http, gid).await?;
@@ -1383,7 +1429,7 @@ pub struct Summary {
 
 impl Summary {
     /// Logs and counts a failed step; true when it went through.
-    fn count(&mut self, r: Result<()>, what: &str) -> bool {
+    pub(crate) fn count(&mut self, r: Result<()>, what: &str) -> bool {
         let Err(e) = r else { return true };
         tracing::warn!(?e, what, "restore step failed");
         self.failed += 1;

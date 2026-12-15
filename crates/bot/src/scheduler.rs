@@ -221,6 +221,12 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
             let id = backup::save(app, gid, job.payload["by"].as_u64()).await?;
             send_log(app, gid.get(), LogKind::Server, created_log(&id)).await?;
         }
+        // A layout file is loaded as a backup load (the dashboard stores the file first).
+        "backup_load" if job.payload["layout"].as_bool() == Some(true) => {
+            let by = need(&job.payload, "by")?;
+            let text = crate::layout_import::run(app, gid, by).await?;
+            send_log(app, gid.get(), LogKind::Server, layout_log(&text)).await?;
+        }
         "backup_load" => {
             let id = job.payload["id"]
                 .as_i64()
@@ -548,6 +554,18 @@ pub(crate) fn created_log(id: impl std::fmt::Display) -> Log {
 }
 
 /// "Backup Loaded", or "Backup Not Loaded" with `load`'s refusal.
+/// The log of a layout file load.
+fn layout_log(text: &str) -> Log {
+    let (title, color, mark, key) = match text.starts_with("Loaded") {
+        true => ("Layout Loaded", DONE, YES, "log.server.layout_loaded"),
+        false => ("Layout Not Loaded", RED, NO, "log.server.layout_not_loaded"),
+    };
+    Log::new(title, color)
+        .entry(key)
+        .text(&format!("{mark} **{text}**"))
+        .var("result", text)
+}
+
 pub(crate) fn loaded_log(id: i64, text: &str) -> Log {
     let (title, color, mark, key) = match text.starts_with("Restored") {
         true => ("Backup Loaded", DONE, YES, "log.server.backup_loaded"),

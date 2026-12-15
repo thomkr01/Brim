@@ -8,18 +8,23 @@ use crate::{
 };
 use axum::{
     extract::{Path, Query, State},
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
+use brim_antinuke::{describe, plan, Change};
 use brim_core::{
     layout_file::{self, LayoutFile},
     push::{access::ADMINISTRATOR, channels::normalized, layout::settings_of},
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/api/guilds/{guild}/layout-file", get(export))
+    Router::new()
+        .route("/api/guilds/{guild}/layout-file", get(export))
+        .route("/api/guilds/{guild}/layout-file/preview", post(preview))
+        .route("/api/guilds/{guild}/layout-file/import", post(import))
+        .route("/api/guilds/{guild}/layout-file/state", get(state))
 }
 
 #[derive(Deserialize)]
@@ -116,6 +121,213 @@ async fn pictures(
         }
     }
     out
+}
+
+#[derive(Deserialize)]
+struct Load {
+    file: LayoutFile,
+    /// "add" (default) or "match".
+    #[serde(default)]
+    mode: String,
+    /// Brim's settings and saved messages of the file.
+    #[serde(default)]
+    settings: bool,
+}
+
+impl Load {
+    fn add_only(&self) -> bool {
+        self.mode != "match"
+    }
+}
+
+/// Plain names of the server features a file can need.
+fn feature_text(f: &str) -> &'static str {
+    match f {
+        "ENHANCED_ROLE_COLORS" => "gradient role colours (they become plain colours)",
+        "ROLE_ICONS" => "role icons and emojis (boost level 2)",
+        "COMMUNITY" => {
+            "Community (announcement and stage channels become text channels or are left out)"
+        }
+        "BANNER" => "a server banner (boost level 2)",
+        _ => "an invite background (boost level 1)",
+    }
+}
+
+/// What a load of `b` would do here, and what stops it or is lost. One read for the preview and
+/// the import, so the import never does more than the preview showed.
+async fn plan_load(st: &AppState, guild: i64, b: &Load) -> Result<Value, ApiError> {
+    layout_file::check(&b.file).map_err(ApiError::BadRequest)?;
+    let (_, config) = store::current(&st.db, guild).await?;
+    let l = ops::live(st, guild, &config).await?;
+    let short = brim_core::push::layout::short_lived(&st.db, guild).await?;
+    let mut live = l.image.clone();
+    live.channels.retain(|c| !short.contains(&c.id));
+    let keep = brim_core::sections::restore_keep(&st.db, guild, &config).await?;
+    let mut p = plan(&b.file.image, &live, &keep, false);
+    if b.add_only() {
+        p.roles.retain(|c| !matches!(c, Change::Delete(_)));
+        p.channels.retain(|c| !matches!(c, Change::Delete(_)));
+    }
+    let mut lines = describe(&p, &live);
+    let everyone = |i: &brim_antinuke::Image| {
+        i.roles
+            .iter()
+            .find(|r| r.id == i.guild)
+            .map(|r| r.permissions)
+    };
+    if everyone(&b.file.image) != everyone(&live) {
+        lines.push("~ role @everyone".into());
+    }
+    let pics = &b.file.pictures;
+    if !pics.roles.is_empty() {
+        lines.push(format!("~ {} role icons", pics.roles.len()));
+    }
+    if pics.icon.is_some() || pics.banner.is_some() || pics.splash.is_some() {
+        lines.push("~ server pictures".into());
+    }
+    let mut warnings = vec![];
+    if !brim_is_admin(&l.roles, guild, l.setup.bot) {
+        warnings.push("Brim has no Administrator here, so it cannot give every permission in the file. Give Brim's role Administrator first.".to_string());
+    }
+    let have: Vec<&str> = l.guild["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    for f in layout_file::needs(&b.file)
+        .into_iter()
+        .filter(|f| !have.contains(f))
+    {
+        warnings.push(format!("This server has no {}.", feature_text(f)));
+    }
+    fn count<T>(c: &[Change<T>]) -> (usize, usize) {
+        let n = |f: fn(&Change<T>) -> bool| c.iter().filter(|c| f(c)).count();
+        (
+            n(|c| matches!(c, Change::Create(_))),
+            n(|c| matches!(c, Change::Delete(_))),
+        )
+    }
+    let ((rm, rg), (cm, cg)) = (count(&p.roles), count(&p.channels));
+    let roles_after = live.roles.len() + rm - rg;
+    let chans_after = live.channels.len() + cm - cg;
+    let mut blocked = None;
+    if roles_after > layout_file::MAX_ROLES || chans_after > layout_file::MAX_CHANNELS {
+        blocked = Some(format!("After the load the server would have {roles_after} roles and {chans_after} channels; Discord allows {} and {}.", layout_file::MAX_ROLES, layout_file::MAX_CHANNELS));
+    }
+    if let Some(why) = brim_core::protect::why(&st.db, guild).await? {
+        blocked = Some(brim_core::protect::refusal(why));
+    }
+    // A server that never set Backups (a new one) still gets the undo backup; one that turned
+    // Backups off does not, so the load waits.
+    let off = config.get("backups").is_some_and(|v| {
+        serde_json::from_value::<brim_core::sections::BackupsCfg>(v.clone())
+            .is_ok_and(|c| !c.enabled)
+    });
+    if off {
+        blocked = Some(
+            "Turn on Backups first: Brim makes a backup before the load, so it can be undone."
+                .into(),
+        );
+    }
+    // Brim's settings: each section goes through the checks of a save.
+    let mut sections = 0;
+    if let (true, Some(part)) = (
+        b.settings,
+        b.file.settings.as_ref().and_then(Value::as_object),
+    ) {
+        for (sec, v) in part {
+            if !crate::access::SECTIONS.contains(&sec.as_str()) {
+                continue;
+            }
+            let mut v = v.clone();
+            if let Err(e) = crate::api::prepare_value(sec, &mut v, &config[sec]) {
+                blocked = Some(format!(
+                    "The file's Brim settings for {sec} are not valid: {e:?}"
+                ));
+            }
+            sections += 1;
+        }
+    }
+    Ok(json!({
+        "lines": lines,
+        "warnings": warnings,
+        "blocked": blocked,
+        "sections": sections,
+        "messages": b.file.messages.as_ref().filter(|_| b.settings).and_then(Value::as_array).map_or(0, Vec::len),
+        "left_out": b.file.left_out,
+    }))
+}
+
+async fn preview(
+    State(st): State<AppState>,
+    s: Sess,
+    Path(guild): Path<i64>,
+    Json(b): Json<Load>,
+) -> Res {
+    require(&st, &s, guild, Level::Owner, false).await?;
+    Ok(Json(plan_load(&st, guild, &b).await?))
+}
+
+/// Stores the file and queues the load. Owner or Extra Owner with a fresh 2FA, as a backup load.
+async fn import(
+    State(st): State<AppState>,
+    s: Sess,
+    Path(guild): Path<i64>,
+    Json(b): Json<Load>,
+) -> Res {
+    require(&st, &s, guild, Level::Owner, true).await?;
+    let p = plan_load(&st, guild, &b).await?;
+    if let Some(why) = p["blocked"].as_str() {
+        return Err(ApiError::BadRequest(why.into()));
+    }
+    let mut messages = Value::Null;
+    if let (true, Some(list)) = (b.settings, &b.file.messages) {
+        messages = crate::embeds::import_list(&st, &s, guild, list, true).await?;
+    }
+    let mut tx = st.db.begin().await?;
+    let stored = sqlx::query(
+        "INSERT INTO layout_imports (guild_id, file, mode, parts, state) VALUES ($1, $2, $3, $4, 'queued')
+         ON CONFLICT (guild_id) DO UPDATE SET file = $2, mode = $3, parts = $4, state = 'queued',
+           backup_id = NULL, report = NULL, created_at = now()
+         WHERE layout_imports.state NOT IN ('queued', 'running')",
+    )
+    .bind(guild)
+    .bind(sqlx::types::Json(&b.file))
+    .bind(if b.add_only() { "add" } else { "match" })
+    .bind(json!({"settings": b.settings}))
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if stored == 0 {
+        return Err(ApiError::Busy("A layout file is already loading"));
+    }
+    brim_core::jobs::enqueue(
+        &mut *tx,
+        guild,
+        "backup_load",
+        json!({"layout": true, "by": s.user_id}),
+        chrono::Utc::now().timestamp(),
+    )
+    .await?;
+    tx.commit().await?;
+    let (_, config) = store::current(&st.db, guild).await?;
+    log_by(&st, &s, guild, &config, None, "loaded a server layout file").await;
+    Ok(Json(json!({"queued": true, "messages": messages})))
+}
+
+/// The last load: queued, running, done or failed, and its report.
+async fn state(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+    require(&st, &s, guild, Level::Owner, false).await?;
+    let row: Option<(String, Option<Value>)> =
+        sqlx::query_as("SELECT state, report FROM layout_imports WHERE guild_id = $1")
+            .bind(guild)
+            .fetch_optional(&st.db)
+            .await?;
+    Ok(Json(match row {
+        Some((state, report)) => json!({"state": state, "report": report}),
+        None => json!({"state": null}),
+    }))
 }
 
 #[cfg(test)]

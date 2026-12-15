@@ -80,6 +80,8 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("server", "Backup Created", "Backup created"),
     ("server", "Backup Loaded", "Backup loaded"),
     ("server", "Backup Not Loaded", "Backup not loaded"),
+    ("server", "Layout Loaded", "Layout loaded"),
+    ("server", "Layout Not Loaded", "Layout not loaded"),
     ("server", "Actions Reverted", "Actions reverted"),
     (
         "server",
