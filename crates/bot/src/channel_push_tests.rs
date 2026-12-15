@@ -16,7 +16,7 @@ async fn server(n: u64) -> Option<(T, i64)> {
         m.roles.insert(g, vec![(g, false, 0, 0), (900, true, 8, 5)]);
         m.members.insert((g, ME), vec![900]);
         m.channels.insert(g, chans);
-        m.next_channel = 700;
+        m.next_channel = t.base + 700;
     });
     let item = |f: fn(&mut Item)| {
         let mut i = Item::default();
@@ -123,7 +123,7 @@ async fn a_push_goes_on_after_a_failure_and_never_makes_a_channel_twice() {
             json!([
                 {"id": "20", "name": "new", "type": 0, "position": 0, "permission_overwrites": []},
                 {"id": "21", "name": "bye", "type": 0, "position": 1, "permission_overwrites": []},
-                {"id": "700", "name": "news", "type": 0, "position": 2, "permission_overwrites": []},
+                {"id": (t.base + 700).to_string(), "name": "news", "type": 0, "position": 2, "permission_overwrites": []},
             ]),
         );
     });

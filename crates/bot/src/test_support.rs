@@ -1222,4 +1222,37 @@ mod number_tests {
             "test numbers used by more tests than before: {clashes:?}. Free numbers: {free:?}"
         );
     }
+
+    /// A channel the mock makes gets an id from the test's own base. A fixed id is the same in every
+    /// test, and `tickets.channel_id` is unique over all servers, so two tests that ran together saved
+    /// the same id and one failed by chance (pitfalls/tests.md, "Tickets tests failed with a duplicate channel id").
+    #[test]
+    fn a_made_channel_id_comes_from_the_test_base() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let src = std::fs::read_to_string(&p).unwrap();
+                    for (i, line) in src.lines().enumerate() {
+                        if let Some((_, rest)) = line.split_once(concat!("next_", "channel = ")) {
+                            if !rest.contains("base") {
+                                out.push(format!("{}:{}", p.display(), i + 1));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut fixed = Vec::new();
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut fixed,
+        );
+        assert!(
+            fixed.is_empty(),
+            "a fixed id for the channels the mock makes: {fixed:?}. Use t.base + n"
+        );
+    }
 }
