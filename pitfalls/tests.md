@@ -153,3 +153,6 @@ The mock gave every channel made with POST /guilds/{id}/channels the id 610, and
 
 
 - **A new send with buttons failed a test the filtered run did not touch.** `previews::every_send_with_buttons_is_known` scans the source for each message send with components and pins the count per file. A filtered test run of the changed module skips it. *Avoid:* a change that adds `.components(`, `components: Some(` or a send with buttons also runs `cargo test -p brim previews`, and pins the new count in `SENDS_WITH_BUTTONS` with a line that says what the send is.
+
+**A data request test failed now and then: it read one of two rows by chance.**
+`datareq::tests::one_open_request_of_each_kind` makes a delete job and a show job for one user, then read "the" job with `fetch_one` on the user alone, with no kind filter and no `ORDER BY`. Postgres returns either row, so the test passed or failed by chance (it stopped an image build). *Avoid:* a test that reads one row must name that row by a unique key (id, kind with its unique index) or sort with `ORDER BY`. `fetch_one` takes the first row of many and never fails on two. The other reads of the data request, data page and alt finder tests were checked: each names a unique row.

@@ -200,8 +200,10 @@ mod tests {
         let l = latest(&pool, user).await.unwrap();
         let states: Vec<_> = l.iter().map(|r| (r.0.as_str(), r.1.as_str())).collect();
         assert_eq!(states, [("delete", "approved"), ("show", "approved")]);
+        // Two jobs exist for this user: read the delete job by its request's kind.
         let job: serde_json::Value = sqlx::query_scalar(
-            "SELECT payload FROM scheduled_jobs WHERE kind = 'data_request' AND payload ->> 'by' = $1::text",
+            "SELECT j.payload FROM scheduled_jobs j JOIN data_requests r ON r.id = (j.payload ->> 'id')::bigint
+             WHERE j.kind = 'data_request' AND j.payload ->> 'by' = $1::text AND r.kind = 'delete'",
         )
         .bind(user)
         .fetch_one(&pool)
