@@ -73,20 +73,37 @@ async fn page(
         ),
         _ => String::new(),
     };
-    // The browser id: one line before the button that says what Verify compares.
-    let note = if Finder::of(&cfg).browser {
-        "<p>This server checks for alt accounts. Verify compares a random id this page keeps in your browser with the other members of this server. Brim keeps only hashes, and deletes them when you leave or ask.</p>"
+    // The browser id and the device check: one line before the button that says what Verify
+    // compares, and a way to verify without the device code.
+    let finder = Finder::of(&cfg);
+    let device = finder.device;
+    let note = match (finder.browser, device) {
+        (false, false) => String::new(),
+        (b, d) => format!(
+            "<p>This server checks for alt accounts. Verify compares {} with the other members of this server. Brim keeps only hashes, and deletes them when you leave or ask.</p>",
+            match (b, d) {
+                (true, true) => "a random id this page keeps in your browser and a code made from this device",
+                (true, false) => "a random id this page keeps in your browser",
+                _ => "a code made from this device",
+            }
+        ),
+    };
+    let skip = if device {
+        r#"<p class="small"><a href="" id="nodev">Verify without the device check</a></p>"#
     } else {
         ""
     };
     let page = shell(&format!(
-        r#"<span class="tag">Brim</span><h1>VERIFICATION</h1><p class="sub">You are required to pass the captcha to get access to the server.</p><p>Signed in as {}.</p>{widget}{note}<p><button id="go">&#10003; Verify</button></p><p id="msg" role="alert"></p><p class="small"><a href="/my-data">Delete my data</a></p>
-<script nonce="{nonce}">go.onclick=async()=>{{go.disabled=true;
+        r#"<span class="tag">Brim</span><h1>VERIFICATION</h1><p class="sub">You are required to pass the captcha to get access to the server.</p><p>Signed in as {}.</p>{widget}{note}<p><button id="go">&#10003; Verify</button></p>{skip}<p id="msg" role="alert"></p><p class="small"><a href="/my-data">Delete my data</a></p>
+<script nonce="{nonce}">{DEVICE_JS}
+const send=async(dev)=>{{go.disabled=true;
 const t=document.querySelector('[name=cf-turnstile-response]');
-let r;try{{r=await fetch(location.pathname,{{method:'POST',headers:{{'content-type':'application/json','x-csrf-token':'{}'}},body:JSON.stringify({{token:t?t.value:''}})}})}}catch(e){{msg.textContent='Could not reach the server. Check your connection and try again.';go.disabled=false;return}}
+const device={device}&&dev?await code().catch(()=>null):null;
+let r;try{{r=await fetch(location.pathname,{{method:'POST',headers:{{'content-type':'application/json','x-csrf-token':'{}'}},body:JSON.stringify({{token:t?t.value:'',device}})}})}}catch(e){{msg.textContent='Could not reach the server. Check your connection and try again.';go.disabled=false;return}}
 const j=await r.json().catch(()=>({{}}));
 if(r.ok){{document.querySelector('main').innerHTML=j.held?'<h1>THANK YOU</h1><p class="sub">The server staff check new accounts first. They let you in soon.</p><button id="close">Close</button>':'<div class="ok">&#10003;</div><h1>VERIFIED!</h1><p class="sub">Your roles arrive in a few seconds.</p><button id="close">Close</button>';document.getElementById('close').onclick=()=>window.close()}}
-else if(r.status===401){{location.href='/auth/login?next='+location.pathname}}else{{msg.textContent=j.error||'Something went wrong.';go.disabled=false;window.turnstile&&turnstile.reset()}}}}</script>"#,
+else if(r.status===401){{location.href='/auth/login?next='+location.pathname}}else{{msg.textContent=j.error||'Something went wrong.';go.disabled=false;window.turnstile&&turnstile.reset()}}}};
+go.onclick=()=>send(true);const nd=document.getElementById('nodev');if(nd)nd.onclick=e=>{{e.preventDefault();if(!go.disabled)send(false)}};</script>"#,
         s.username.replace('&', "&amp;").replace('<', "&lt;"),
         s.csrf
     ));
@@ -97,6 +114,24 @@ else if(r.status===401){{location.href='/auth/login?next='+location.pathname}}el
 #[derive(Deserialize)]
 struct Body {
     token: String,
+    /// The device code the page made (a SHA-256 in hex). None when the member chose to verify
+    /// without the device check, or the server does not use it.
+    #[serde(default)]
+    device: Option<String>,
+}
+
+/// The device code: a SHA-256, made in the browser, of traits that stay the same on one device
+/// (screen, pixel ratio, time zone, languages, platform, cores, memory, touch points, the graphics
+/// card's name and how it draws a short text). The server never sees the traits. Phones of one model
+/// often give the same code, so a device match alone is only a hint.
+const DEVICE_JS: &str = r#"const code=async()=>{const n=navigator,s=screen;let gl='';try{const c=document.createElement('canvas').getContext('webgl');const d=c&&c.getExtension('WEBGL_debug_renderer_info');gl=d?c.getParameter(d.UNMASKED_RENDERER_WEBGL):''}catch(e){}
+let px='';try{const c=document.createElement('canvas');c.width=220;c.height=30;const x=c.getContext('2d');x.textBaseline='top';x.font='16px Arial';x.fillStyle='#f60';x.fillRect(0,0,60,20);x.fillStyle='#069';x.fillText('Brim verify \u2713',2,2);px=c.toDataURL()}catch(e){}
+const t=[s.width,s.height,s.colorDepth,devicePixelRatio,Intl.DateTimeFormat().resolvedOptions().timeZone,(n.languages||[]).join(','),n.platform,n.hardwareConcurrency,n.deviceMemory,n.maxTouchPoints,gl,px].join('|');
+const h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t));return [...new Uint8Array(h)].map(b=>b.toString(16).padStart(2,'0')).join('')};"#;
+
+/// A device code as the page sends it: 64 hex digits. Anything else is left out.
+fn device_code(raw: Option<&str>) -> Option<&str> {
+    raw.filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Whether Cloudflare passed the captcha on this dashboard's own site. A token solved on another site
@@ -194,6 +229,10 @@ async fn submit(
                 b.iter().map(|b| format!("{b:02x}")).collect()
             })
     });
+    let same_device = match device_code(b.device.as_deref()).filter(|_| finder.device) {
+        Some(code) => matches(&st, guild, s.user_id, Signal::Device, code).await?,
+        None => vec![],
+    };
     let (same_ip, same_browser) = match finder.on {
         true => (
             match ip {
@@ -214,7 +253,8 @@ async fn submit(
         &st.db,
         guild,
         "verify_grant",
-        json!({ "user": s.user_id, "same_ip": same_ip, "same_browser": same_browser }),
+        json!({ "user": s.user_id, "same_ip": same_ip, "same_browser": same_browser,
+                "same_device": same_device }),
         0,
     )
     .await?;
@@ -246,11 +286,15 @@ fn browser_cookie(id: String, secure: bool) -> Cookie<'static> {
     Cookie::parse(text).expect("the cookie text is built here")
 }
 
-/// The server's alt account finder settings (`verification.alt_finder`, `alt_browser`). The finder
-/// is off by default (`VerifyCfg::alt_finder`); turned off, nothing is stored and nothing is compared.
+/// The server's alt account finder settings (`verification.alt_finder`, `alt_browser`,
+/// `alt_device`). The finder is off by default (`VerifyCfg::alt_finder`); turned off, nothing is
+/// stored and nothing is compared.
 struct Finder {
     on: bool,
     browser: bool,
+    /// The device check: the page makes a code from this device's screen, time zone, language and
+    /// graphics, hashed in the browser. The member can verify without it.
+    device: bool,
     /// A match does more than a log line. The page then says staff check new accounts first,
     /// and never what the finder found.
     acts: bool,
@@ -268,6 +312,7 @@ impl Finder {
                 && v["alt_browser"]
                     .as_bool()
                     .unwrap_or(brim_automod::join::VerifyCfg::default().alt_browser),
+            device: on && v["alt_device"] == true,
             acts: on && !matches!(v["alt_action"].as_str(), None | Some("" | "Log")),
         }
     }
@@ -294,6 +339,7 @@ fn network(ip: &str) -> String {
 enum Signal {
     Net,
     Browser,
+    Device,
 }
 
 impl Signal {
@@ -301,6 +347,7 @@ impl Signal {
         match self {
             Signal::Net => "net",
             Signal::Browser => "browser",
+            Signal::Device => "device",
         }
     }
 }
@@ -364,6 +411,7 @@ fn signal_hash(guild: i64, signal: Signal, value: &str) -> Vec<u8> {
     match signal {
         Signal::Net => m.update(format!("{guild}:{value}").as_bytes()),
         Signal::Browser => m.update(format!("{guild}:browser:{value}").as_bytes()),
+        Signal::Device => m.update(format!("{guild}:device:{value}").as_bytes()),
     }
     m.finalize().into_bytes().to_vec()
 }
@@ -553,6 +601,25 @@ mod tests {
             .await
             .unwrap();
         }
+    }
+
+    #[test]
+    fn a_device_code_is_64_hex_digits() {
+        let ok = "ab".repeat(32);
+        assert_eq!(device_code(Some(&ok)), Some(ok.as_str()));
+        assert_eq!(device_code(Some("abc")), None);
+        assert_eq!(device_code(Some(&"zz".repeat(32))), None);
+        assert_eq!(device_code(None), None);
+    }
+
+    #[test]
+    fn the_device_check_needs_its_switch() {
+        let f = Finder::of(&json!({"verification": {}}));
+        assert!(!f.device, "off by default");
+        let f = Finder::of(&json!({"verification": {"alt_finder": true, "alt_device": true}}));
+        assert!(f.device);
+        let f = Finder::of(&json!({"verification": {"alt_finder": false, "alt_device": true}}));
+        assert!(!f.device, "the device check needs the finder on");
     }
 
     #[test]

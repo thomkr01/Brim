@@ -1834,6 +1834,16 @@ fn build() -> Vec<Value> {
         ),
         only_when_on(
             hp(
+                ti(
+                    dv(fg("Alt account finder", "alt_device", "bool"), false),
+                    "Also compare devices",
+                ),
+                "The verify page makes a code from the member's device (screen, time zone, language and graphics) and says so above the Verify button. The member can verify without it. Phones of one model often give the same code, so a device match alone is only logged.",
+            ),
+            "verification.alt_finder",
+        ),
+        only_when_on(
+            hp(
                 dv(
                     ti(
                         choice("Alt account finder", "alt_action", &AltAction::NAMES),

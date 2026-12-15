@@ -302,7 +302,8 @@ async fn dispatch_b(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
                     .collect()
             };
             let (net, browser) = (ids("same_ip"), ids("same_browser"));
-            verify::web_grant(app, gid, user(&job.payload)?, &net, &browser).await?
+            let device = ids("same_device");
+            verify::web_grant(app, gid, user(&job.payload)?, &net, &browser, &device).await?
         }
         "raid_end" => {
             let caught: i64 = sqlx::query_scalar(

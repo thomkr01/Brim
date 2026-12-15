@@ -188,7 +188,7 @@ async fn a_raider_list_quarantine_of_a_roleless_joiner_cannot_be_verified_out() 
         .await
         .unwrap();
     assert_eq!(roles(&t, 0, u), Some(vec![Q]), "the list quarantined them");
-    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[], &[]).await;
+    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[], &[], &[]).await;
     assert!(r.is_err(), "verifying must be refused");
     assert_eq!(roles(&t, 0, u), Some(vec![Q]), "still quarantined");
     assert!(saved(&t, 0, u).await.is_some());
@@ -214,7 +214,7 @@ async fn a_join_quarantine_with_an_autorole_still_lifts_on_verify() {
     });
     crate::verify::on_join(&t.app, t.g(0), Id::new(u), false, false, None, None).await;
     assert_eq!(roles(&t, 0, u), Some(vec![Q]), "join quarantine");
-    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[], &[]).await;
+    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[], &[], &[]).await;
     assert!(r.is_ok(), "{r:?}");
     assert_eq!(roles(&t, 0, u), Some(vec![VERIFIED]));
     assert_eq!(saved(&t, 0, u).await, None, "the join quarantine is over");
@@ -234,7 +234,7 @@ async fn quarantine_on_join_keeps_the_roles_of_a_member_not_held() {
     t.set(|m| {
         m.members.insert((t.g(0).get(), u), vec![AUTOROLE]);
     });
-    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[], &[]).await;
+    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[], &[], &[]).await;
     assert!(r.is_ok(), "{r:?}");
     assert_eq!(roles(&t, 0, u), Some(vec![AUTOROLE, VERIFIED]));
     t.cleanup().await;
@@ -334,7 +334,7 @@ async fn turning_quarantine_on_join_off_does_not_strand_a_verifying_member() {
         .await
         .unwrap();
     t.app.forget_cfg(t.g(0).get());
-    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[], &[]).await;
+    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[], &[], &[]).await;
     assert!(r.is_ok(), "{r:?}");
     assert_eq!(roles(&t, 0, u), Some(vec![VERIFIED]), "out of quarantine");
     assert_eq!(saved(&t, 0, u).await, None);
@@ -821,7 +821,7 @@ async fn a_join_quarantine_rejoin_keeps_sticky_roles_for_verification() {
         Some(vec![Q]),
         "back in the join quarantine"
     );
-    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[], &[]).await;
+    let r = crate::verify::web_grant(&t.app, t.g(0), Id::new(u), &[], &[], &[]).await;
     assert!(r.is_ok(), "{r:?}");
     let mut got = roles(&t, 0, u).unwrap();
     got.sort();
@@ -4465,7 +4465,7 @@ async fn an_alt_match_does_what_the_server_set() {
                 m.members.insert((t.g(i).get(), new), vec![]);
                 m.members.insert((t.g(i).get(), other), vec![]);
             });
-            crate::verify::web_grant(&t.app, t.g(i), Id::new(new), &[matched], &[])
+            crate::verify::web_grant(&t.app, t.g(i), Id::new(new), &[matched], &[], &[])
                 .await
                 .unwrap();
         }
@@ -4500,6 +4500,23 @@ async fn an_alt_match_does_what_the_server_set() {
         roles(&t, 3, other),
         Some(vec![]),
         "a member who did not match stays"
+    );
+
+    // A device match alone is a hint: logged, never acted on.
+    let mut v = web_verification();
+    v["alt_action"] = json!("Kick");
+    server(&t, 4, json!({ "verification": v })).await;
+    t.set(|m| {
+        m.members.insert((t.g(4).get(), new), vec![]);
+        m.members.insert((t.g(4).get(), other), vec![]);
+    });
+    crate::verify::web_grant(&t.app, t.g(4), Id::new(new), &[], &[], &[other])
+        .await
+        .unwrap();
+    assert_eq!(
+        roles(&t, 4, new),
+        Some(vec![VERIFIED]),
+        "device only: roles given"
     );
     t.cleanup().await;
 }

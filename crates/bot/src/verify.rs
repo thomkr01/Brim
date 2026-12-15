@@ -481,15 +481,17 @@ async fn save_channel(app: &App, gid: Id<GuildMarker>, ch: Id<ChannelMarker>) ->
 }
 
 /// The dashboard page passed Turnstile and sign-in: hand out the roles if the server still asks for web verification.
-/// `net` and `browser`: members the alt account finder matched by network or by browser (alt
-/// accounts, or a shared network or computer). Empty when the finder is off. What happens on a
-/// match is the server's `alt_action` (`alt_ban_action` for a match with a banned member).
+/// `net`, `browser` and `device`: members the alt account finder matched by network, by browser or
+/// by device code (alt accounts, or a shared network or computer). Empty when the finder is off.
+/// What happens on a match is the server's `alt_action` (`alt_ban_action` for a match with a
+/// banned member). A device match alone is only logged: phones of one model share a code.
 pub async fn web_grant(
     app: &App,
     gid: Id<GuildMarker>,
     user: Id<UserMarker>,
     net: &[u64],
     browser: &[u64],
+    device: &[u64],
 ) -> Result<()> {
     let cfg = app.cfg(gid.get()).await?;
     let v = &cfg.verification;
@@ -506,7 +508,7 @@ pub async fn web_grant(
     // A match with a member this server banned is the strongest sign: likely ban evasion. A failed
     // lookup counts as not banned, so the log still goes out.
     let mut banned = vec![];
-    for id in net.iter().chain(browser) {
+    for id in net.iter().chain(browser).chain(device) {
         if banned.contains(id) {
             continue;
         }
@@ -517,7 +519,7 @@ pub async fn web_grant(
     // A member who left while Brim was offline is no match: their hashes are marked as left now.
     // Bots are never acted on.
     let (mut gone, mut bots) = (vec![], vec![]);
-    for id in net.iter().chain(browser) {
+    for id in net.iter().chain(browser).chain(device) {
         if banned.contains(id) || gone.contains(id) || bots.contains(id) {
             continue;
         }
@@ -530,21 +532,19 @@ pub async fn web_grant(
             _ => {}
         }
     }
-    let net: Vec<u64> = net.iter().filter(|i| !gone.contains(i)).copied().collect();
-    let browser: Vec<u64> = browser
-        .iter()
-        .filter(|i| !gone.contains(i))
-        .copied()
-        .collect();
-    let found = how(&net, &browser);
+    let kept =
+        |l: &[u64]| -> Vec<u64> { l.iter().filter(|i| !gone.contains(i)).copied().collect() };
+    let (net, browser, device) = (kept(net), kept(browser), kept(device));
+    let found = how(&net, &browser, &device);
     let evasion = !banned.is_empty();
-    let action = match (found, evasion) {
-        (None, _) => AltAction::Log,
-        (Some(_), true) => v.verify.alt_ban_action.unwrap_or(v.verify.alt_action),
-        (Some(_), false) => v.verify.alt_action,
+    let strong = !net.is_empty() || !browser.is_empty();
+    let action = match (strong, evasion) {
+        (false, _) => AltAction::Log,
+        (true, true) => v.verify.alt_ban_action.unwrap_or(v.verify.alt_action),
+        (true, false) => v.verify.alt_action,
     };
     let punish = action.punish();
-    if let Some(found) = found {
+    if let Some(found) = &found {
         let log = alt_log(gid.get(), user.get(), found, evasion, action);
         if let Err(e) = send_log(app, gid.get(), LogKind::Verification, log).await {
             tracing::warn!(?e, "alt log failed");
@@ -555,8 +555,8 @@ pub async fn web_grant(
         self_grant(app, gid, user, v).await?;
     }
     // Kept once the grant is done: a retried job must not keep the same row again.
-    if let Some(found) = found {
-        let mut all: Vec<u64> = net.iter().chain(&browser).copied().collect();
+    if let Some(found) = &found {
+        let mut all: Vec<u64> = net.iter().chain(&browser).chain(&device).copied().collect();
         all.sort_unstable();
         all.dedup();
         insert(app, gid, user.get(), "alt", found, &all).await;
@@ -567,7 +567,12 @@ pub async fn web_grant(
         // Trusted Admins and bots are never acted on.
         let mut who = vec![user.get()];
         if v.verify.alt_both && !evasion {
-            who.extend(net.iter().chain(&browser).filter(|i| !bots.contains(i)));
+            who.extend(
+                net.iter()
+                    .chain(&browser)
+                    .chain(&device)
+                    .filter(|i| !bots.contains(i)),
+            );
             who.sort_unstable();
             who.dedup();
         }
@@ -651,13 +656,17 @@ async fn alt_rows(app: &App, sql: &'static str, guild: u64, user: u64) {
     }
 }
 
-/// How the new member matched: by network, by browser or both; None is no match.
-pub(crate) fn how(net: &[u64], browser: &[u64]) -> Option<&'static str> {
-    match (net.is_empty(), browser.is_empty()) {
-        (true, true) => None,
-        (false, true) => Some("Same network"),
-        (true, false) => Some("Same browser"),
-        (false, false) => Some("Same network and browser"),
+/// How the new member matched: "Same network", "Same browser and device" ...; None is no match.
+pub(crate) fn how(net: &[u64], browser: &[u64], device: &[u64]) -> Option<String> {
+    let parts: Vec<&str> = [(net, "network"), (browser, "browser"), (device, "device")]
+        .iter()
+        .filter(|(l, _)| !l.is_empty())
+        .map(|(_, n)| *n)
+        .collect();
+    match parts.as_slice() {
+        [] => None,
+        [one] => Some(format!("Same {one}")),
+        [rest @ .., last] => Some(format!("Same {} and {last}", rest.join(", "))),
     }
 }
 
@@ -2046,10 +2055,22 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
 mod tests {
     #[test]
     fn a_match_says_how_it_matched() {
-        assert_eq!(super::how(&[3], &[]), Some("Same network"));
-        assert_eq!(super::how(&[], &[2]), Some("Same browser"));
-        assert_eq!(super::how(&[3], &[2]), Some("Same network and browser"));
-        assert_eq!(super::how(&[], &[]), None);
+        let how = |n: &[u64], b: &[u64], d: &[u64]| super::how(n, b, d);
+        assert_eq!(how(&[3], &[], &[]).as_deref(), Some("Same network"));
+        assert_eq!(how(&[], &[2], &[]).as_deref(), Some("Same browser"));
+        assert_eq!(
+            how(&[3], &[2], &[]).as_deref(),
+            Some("Same network and browser")
+        );
+        assert_eq!(
+            how(&[], &[2], &[4]).as_deref(),
+            Some("Same browser and device")
+        );
+        assert_eq!(
+            how(&[3], &[2], &[4]).as_deref(),
+            Some("Same network, browser and device")
+        );
+        assert_eq!(how(&[], &[], &[]), None);
     }
 
     use super::*;
