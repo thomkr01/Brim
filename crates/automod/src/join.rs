@@ -862,6 +862,8 @@ pub struct VerifyCfg {
     /// Web mode compares new members with the members of the server (the alt account finder). On
     /// by default; the dashboard's verify page and the hourly prune read the same default.
     pub alt_finder: bool,
+    /// The finder also compares a random id the verify page keeps in the browser. On by default.
+    pub alt_browser: bool,
     /// What the alt account finder does on a match (Log only by default).
     pub alt_action: AltAction,
     /// The action also hits the matched member, not only the new account.
@@ -1037,6 +1039,7 @@ impl Default for VerifyCfg {
             block_vpn: false,
             block_hosting: true,
             alt_finder: true,
+            alt_browser: true,
             alt_action: AltAction::Log,
             alt_both: false,
             alt_ban_action: None,

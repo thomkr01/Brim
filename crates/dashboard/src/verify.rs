@@ -73,8 +73,14 @@ async fn page(
         ),
         _ => String::new(),
     };
+    // The browser id: one line before the button that says what Verify compares.
+    let note = if Finder::of(&cfg).browser {
+        "<p>This server checks for alt accounts. Verify compares a random id this page keeps in your browser with the other members of this server. Brim keeps only hashes, and deletes them when you leave or ask.</p>"
+    } else {
+        ""
+    };
     let page = shell(&format!(
-        r#"<span class="tag">Brim</span><h1>VERIFICATION</h1><p class="sub">You are required to pass the captcha to get access to the server.</p><p>Signed in as {}.</p>{widget}<p><button id="go">&#10003; Verify</button></p><p id="msg" role="alert"></p><p class="small"><a href="/my-data">Delete my data</a></p>
+        r#"<span class="tag">Brim</span><h1>VERIFICATION</h1><p class="sub">You are required to pass the captcha to get access to the server.</p><p>Signed in as {}.</p>{widget}{note}<p><button id="go">&#10003; Verify</button></p><p id="msg" role="alert"></p><p class="small"><a href="/my-data">Delete my data</a></p>
 <script nonce="{nonce}">go.onclick=async()=>{{go.disabled=true;
 const t=document.querySelector('[name=cf-turnstile-response]');
 let r;try{{r=await fetch(location.pathname,{{method:'POST',headers:{{'content-type':'application/json','x-csrf-token':'{}'}},body:JSON.stringify({{token:t?t.value:''}})}})}}catch(e){{msg.textContent='Could not reach the server. Check your connection and try again.';go.disabled=false;return}}
@@ -258,7 +264,10 @@ impl Finder {
             .unwrap_or(brim_automod::join::VerifyCfg::default().alt_finder);
         Self {
             on,
-            browser: on && v["alt_browser"] == true,
+            browser: on
+                && v["alt_browser"]
+                    .as_bool()
+                    .unwrap_or(brim_automod::join::VerifyCfg::default().alt_browser),
             acts: on && !matches!(v["alt_action"].as_str(), None | Some("" | "Log")),
         }
     }
@@ -570,14 +579,14 @@ mod tests {
     fn the_finder_is_on_by_default() {
         let f = Finder::of(&json!({"verification": {"mode": "Web"}}));
         assert!(
-            f.on && !f.browser && !f.acts,
-            "on, browsers off, a match only logs"
+            f.on && f.browser && !f.acts,
+            "on, browsers on, a match only logs"
         );
         let f = Finder::of(&json!({"verification": {"alt_finder": false}}));
         assert!(!f.on);
         let f = Finder::of(&json!({"verification": {"alt_finder": false, "alt_browser": true}}));
         assert!(!f.browser, "the browser signal needs the finder on");
-        let f = Finder::of(&json!({"verification": {"alt_finder": true}}));
+        let f = Finder::of(&json!({"verification": {"alt_finder": true, "alt_browser": false}}));
         assert!(
             f.on && !f.browser && !f.acts,
             "a match only logs by default"

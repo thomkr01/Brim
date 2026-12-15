@@ -1822,10 +1822,13 @@ fn build() -> Vec<Value> {
         only_when_on(
             hp(
                 ti(
-                    dv(fg("Alt account finder", "alt_browser", "bool"), false),
+                    dv(
+                        fg("Alt account finder", "alt_browser", "bool"),
+                        VerifyCfg::default().alt_browser,
+                    ),
                     "Also compare browsers",
                 ),
-                "The verify page keeps a random id in the member's browser. A second account verified from the same browser is a match too, also on another network. Brim stores only a keyed hash of the id.",
+                "On by default. The verify page keeps a random id in the member's browser and says so above the Verify button. A second account verified from the same browser is a match too, also on another network. Brim stores only a keyed hash of the id.",
             ),
             "verification.alt_finder",
         ),
