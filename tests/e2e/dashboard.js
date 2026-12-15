@@ -72,7 +72,8 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
       const k = b.width / row.offsetWidth || 1; // the screen scale
       const left = (t.left - b.left) / k + row.scrollLeft - row.clientLeft, width = t.width / k;
       const bar = getComputedStyle(row, '::after');
-      const bl = parseFloat(bar.left), bw = parseFloat(bar.width);
+      // The bar stands at left 0 and moves with translateX (style.css `.tabs::after`).
+      const bl = parseFloat(bar.left) + (bar.transform === 'none' ? 0 : new DOMMatrixReadOnly(bar.transform).m41), bw = parseFloat(bar.width);
       if (Math.abs(bl - left) > 1 || Math.abs(bl + bw - (left + width)) > 1) return `tab line of "${on.textContent.trim()}" is ${bl.toFixed(1)}..${(bl + bw).toFixed(1)}, the text is ${left.toFixed(1)}..${(left + width).toFixed(1)}`;
     }
     return '';

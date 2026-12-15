@@ -784,7 +784,8 @@ pub fn PageTabs(
     #[prop(optional, into)] on_pick: Option<Callback<&'static str>>,
 ) -> impl IntoView {
     let row = NodeRef::<leptos::html::Div>::new();
-    // The orange underline slides to the open tab and the content below fades in (transform and opacity only, style.css `.tabs`).
+    // The orange underline slides to the open tab (translateX for its place, its real width for its length, style.css
+    // `.tabs::after`) and the content below fades in (opacity only).
     // The row stays while its tabs switch (main.rs router); a row built new puts its underline in place with no motion.
     let at = StoredValue::new(None::<(f64, f64)>);
     let go = move |fade: bool| {
