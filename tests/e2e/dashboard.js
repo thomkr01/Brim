@@ -671,6 +671,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.goto(`${base}/#/${gid}/permits`);
     await page.reload();
     await page.waitForSelector('nav button.nav-label', { timeout: 8000 }).catch(() => {});
+    await settle(page);
     if ((await modTitle().getAttribute('aria-expanded')) !== 'false') failed.push('menu sections: a closed section opens again after a reload');
     await page.goto(`${base}/#/${gid}/module/anti_nuke`);
     await page.waitForSelector(SW, { timeout: 8000 }).catch(() => failed.push('menu sections: a page inside a closed section does not open it'));
