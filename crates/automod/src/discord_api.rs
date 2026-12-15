@@ -123,6 +123,60 @@ pub async fn stored_icon(
 
 /// The body as a `data:` URI: an `image/*` type only, at most [`ICON_MAX`] bytes.
 async fn image_data_uri(res: reqwest::Response) -> Result<String> {
+    media_data_uri(res, "image", ICON_MAX, "the icon").await
+}
+
+/// What the server owns besides its layout, on Discord's CDN.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Item {
+    Emoji { animated: bool },
+    Sticker { gif: bool },
+    Sound,
+}
+
+impl Item {
+    /// The CDN address of item `id`.
+    pub fn url(self, id: u64) -> String {
+        match self {
+            Item::Emoji { animated } => format!(
+                "https://cdn.discordapp.com/emojis/{id}.{}",
+                if animated { "gif" } else { "png" }
+            ),
+            // Discord serves GIF stickers only from its media host.
+            Item::Sticker { gif: true } => {
+                format!("https://media.discordapp.net/stickers/{id}.gif")
+            }
+            Item::Sticker { gif: false } => format!("https://cdn.discordapp.com/stickers/{id}.png"),
+            Item::Sound => format!("https://cdn.discordapp.com/soundboard-sounds/{id}"),
+        }
+    }
+}
+
+/// An emoji, sticker or soundboard sound of the CDN as a `data:` URI, within Discord's own size
+/// for it. Sends no token.
+pub async fn item_data_uri(http: &reqwest::Client, item: Item, id: u64) -> Result<String> {
+    let res = http.get(item.url(id)).send().await?;
+    if !matches!(
+        res.url().host_str(),
+        Some("cdn.discordapp.com" | "media.discordapp.net")
+    ) {
+        bail!("the download left the Discord CDN");
+    }
+    let (top, max) = match item {
+        Item::Emoji { .. } => ("image", 256 * 1024),
+        Item::Sticker { .. } => ("image", 512 * 1024),
+        Item::Sound => ("audio", 512 * 1024),
+    };
+    media_data_uri(res, top, max, "the file").await
+}
+
+/// A download of type `top` (image or audio) of at most `max` bytes as a `data:` URI.
+async fn media_data_uri(
+    res: reqwest::Response,
+    top: &str,
+    max: usize,
+    what: &str,
+) -> Result<String> {
     use base64::Engine as _;
     let mut res = res.error_for_status()?;
     let kind = res
@@ -134,21 +188,33 @@ async fn image_data_uri(res: reqwest::Response) -> Result<String> {
         .trim()
         .to_ascii_lowercase();
     // Only token characters, so the type cannot reshape the data URI.
-    let sub = kind.strip_prefix("image/").unwrap_or("");
+    let sub = kind
+        .strip_prefix(top)
+        .and_then(|k| k.strip_prefix('/'))
+        .unwrap_or("");
     if sub.is_empty()
         || !sub
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
     {
-        bail!("the icon download is not an image ({kind:?})");
+        let noun = if top == "image" { "an image" } else { top };
+        bail!("{what} download is not {noun} ({kind:?})");
     }
-    if res.content_length().is_some_and(|n| n > ICON_MAX as u64) {
-        bail!("the icon is larger than 10 MB");
+    let big = || {
+        let mb = max / (1024 * 1024);
+        if mb > 0 {
+            format!("{what} is larger than {mb} MB")
+        } else {
+            format!("{what} is larger than {} KB", max / 1024)
+        }
+    };
+    if res.content_length().is_some_and(|n| n > max as u64) {
+        bail!(big());
     }
     let mut body = Vec::new();
     while let Some(chunk) = res.chunk().await? {
-        if body.len() + chunk.len() > ICON_MAX {
-            bail!("the icon is larger than 10 MB");
+        if body.len() + chunk.len() > max {
+            bail!(big());
         }
         body.extend_from_slice(&chunk);
     }
@@ -1163,5 +1229,25 @@ mod tests {
             c[k] = v;
             assert_ne!(rule_fingerprint(&a), rule_fingerprint(&c), "{k}");
         }
+    }
+
+    #[test]
+    fn emojis_stickers_and_sounds_come_from_discords_cdn() {
+        assert_eq!(
+            Item::Emoji { animated: true }.url(5),
+            "https://cdn.discordapp.com/emojis/5.gif"
+        );
+        assert_eq!(
+            Item::Sticker { gif: false }.url(6),
+            "https://cdn.discordapp.com/stickers/6.png"
+        );
+        assert_eq!(
+            Item::Sticker { gif: true }.url(6),
+            "https://media.discordapp.net/stickers/6.gif"
+        );
+        assert_eq!(
+            Item::Sound.url(7),
+            "https://cdn.discordapp.com/soundboard-sounds/7"
+        );
     }
 }

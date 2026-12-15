@@ -27,6 +27,219 @@ pub struct LayoutFile {
     pub messages: Option<Value>,
     #[serde(default)]
     pub left_out: LeftOut,
+    /// Emojis, stickers and soundboard sounds: each only when the export asked for it.
+    #[serde(default, skip_serializing_if = "Extras::is_empty")]
+    pub extras: Extras,
+}
+
+/// The server's own emojis, stickers and soundboard sounds, each with its file as a `data:` URI.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Extras {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emojis: Vec<EmojiItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stickers: Vec<StickerItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sounds: Vec<SoundItem>,
+}
+
+impl Extras {
+    pub fn is_empty(&self) -> bool {
+        self.emojis.is_empty() && self.stickers.is_empty() && self.sounds.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct EmojiItem {
+    /// The emoji's id on the old server: forum tags and sounds name it.
+    pub id: String,
+    pub name: String,
+    /// Only these roles may use it (ids of `image`); empty for everyone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
+    pub data: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct StickerItem {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// The emoji name Discord suggests the sticker for.
+    pub tags: String,
+    pub data: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SoundItem {
+    pub name: String,
+    #[serde(default = "full_volume")]
+    pub volume: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emoji_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emoji_name: Option<String>,
+    pub data: String,
+}
+
+fn full_volume() -> f64 {
+    1.0
+}
+
+/// Free places a server has by its boost level (0 to 3): emojis (static and animated each),
+/// stickers and soundboard sounds.
+pub fn slots(tier: u64) -> (usize, usize, usize) {
+    match tier {
+        0 => (50, 5, 8),
+        1 => (100, 15, 24),
+        2 => (150, 30, 36),
+        _ => (250, 60, 48),
+    }
+}
+
+/// What a server already has: emojis (id, name, animated), sticker names and sound names.
+#[derive(Clone, Debug, Default)]
+pub struct Have {
+    pub emojis: Vec<(u64, String, bool)>,
+    pub stickers: Vec<String>,
+    pub sounds: Vec<String>,
+}
+
+impl Have {
+    /// From Discord's JSON: the guild (its `emojis` and `stickers`) and the sound list.
+    pub fn of(guild: &Value, sounds: &Value) -> Have {
+        let all = |v: &Value| v.as_array().cloned().unwrap_or_default();
+        let name = |v: &Value| v["name"].as_str().unwrap_or_default().to_string();
+        Have {
+            emojis: all(&guild["emojis"])
+                .iter()
+                .filter_map(|e| {
+                    let id = e["id"].as_str()?.parse().ok()?;
+                    Some((id, name(e), e["animated"].as_bool() == Some(true)))
+                })
+                .collect(),
+            stickers: all(&guild["stickers"]).iter().map(name).collect(),
+            sounds: all(&sounds["items"]).iter().map(name).collect(),
+        }
+    }
+}
+
+/// What a load does with the extras of a file: the ones it adds (by their place in the file),
+/// emojis the server has under the same name (file index, the server's emoji id), and how many
+/// find no free place at the server's boost level.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExtrasPlan {
+    pub emojis: Vec<usize>,
+    pub stickers: Vec<usize>,
+    pub sounds: Vec<usize>,
+    pub same_emojis: Vec<(usize, u64)>,
+    pub same_name: usize,
+    pub no_room: usize,
+}
+
+/// An item whose name the server already has is not added again; the rest are added while the
+/// server has room.
+pub fn extras_plan(x: &Extras, have: &Have, tier: u64) -> ExtrasPlan {
+    let (emoji_room, sticker_room, sound_room) = slots(tier);
+    let mut p = ExtrasPlan::default();
+    let mut used = [false, true].map(|a| have.emojis.iter().filter(|e| e.2 == a).count());
+    for (i, e) in x.emojis.iter().enumerate() {
+        let a = usize::from(animated(&e.data));
+        if let Some(same) = have.emojis.iter().find(|h| h.1 == e.name) {
+            p.same_emojis.push((i, same.0));
+            p.same_name += 1;
+        } else if used[a] < emoji_room {
+            used[a] += 1;
+            p.emojis.push(i);
+        } else {
+            p.no_room += 1;
+        }
+    }
+    let mut pick = |names: Vec<&String>, had: &[String], room: usize, out: &mut Vec<usize>| {
+        let mut n = had.len();
+        for (i, name) in names.into_iter().enumerate() {
+            if had.contains(name) {
+                p.same_name += 1;
+            } else if n < room {
+                n += 1;
+                out.push(i);
+            } else {
+                p.no_room += 1;
+            }
+        }
+    };
+    let (mut st, mut so) = (vec![], vec![]);
+    pick(
+        x.stickers.iter().map(|s| &s.name).collect(),
+        &have.stickers,
+        sticker_room,
+        &mut st,
+    );
+    pick(
+        x.sounds.iter().map(|s| &s.name).collect(),
+        &have.sounds,
+        sound_room,
+        &mut so,
+    );
+    p.stickers = st;
+    p.sounds = so;
+    p
+}
+
+/// Discord's largest emoji, and largest sticker or sound.
+pub const EMOJI_MAX: usize = 256 * 1024;
+pub const STICKER_MAX: usize = 512 * 1024;
+
+/// An animated emoji is a GIF; Discord counts those apart from the still ones.
+pub fn animated(data: &str) -> bool {
+    data.starts_with("data:image/gif")
+}
+
+/// The decoded size of a base64 `data:` URI.
+fn data_len(uri: &str) -> usize {
+    uri.split_once(',').map_or(0, |(_, b)| b.len() * 3 / 4)
+}
+
+/// Custom emoji ids in the forum tags and default reactions of `image`: one in `map` becomes
+/// the new id, one in `known` (an emoji of the server) stays, and any other is taken out, since
+/// Discord refuses an emoji the server does not have.
+pub fn emojis_mapped(
+    image: &mut Image,
+    map: &std::collections::HashMap<u64, u64>,
+    known: &HashSet<u64>,
+) {
+    let fix = |v: &mut Value| {
+        let Some(id) = v.get("emoji_id").filter(|i| !i.is_null()) else {
+            return;
+        };
+        let old = id
+            .as_str()
+            .and_then(|s| s.parse::<u64>().ok())
+            .or(id.as_u64());
+        v["emoji_id"] =
+            match old.and_then(|o| map.get(&o).copied().or(known.contains(&o).then_some(o))) {
+                Some(n) => Value::String(n.to_string()),
+                None => Value::Null,
+            };
+    };
+    for c in &mut image.channels {
+        if let Some(tags) = c
+            .more
+            .get_mut("available_tags")
+            .and_then(Value::as_array_mut)
+        {
+            tags.iter_mut().for_each(fix);
+        }
+        if let Some(r) = c.more.get_mut("default_reaction_emoji") {
+            if r.is_object() {
+                fix(r);
+                // A reaction with neither an emoji id nor an emoji name is no reaction.
+                if r["emoji_id"].is_null() && r["emoji_name"].is_null() {
+                    *r = Value::Null;
+                }
+            }
+        }
+    }
 }
 
 /// Pictures as `data:` URIs: a backup has only Discord's hash, and the old server may be gone.
@@ -184,6 +397,43 @@ pub fn check(f: &LayoutFile) -> Result<(), String> {
     for uri in all {
         if !uri.starts_with("data:image/") || uri.len() > PICTURE_MAX * 4 / 3 + 64 {
             return Err("A picture in the file is not an image or is too large".into());
+        }
+    }
+    let x = &f.extras;
+    let (emojis, stickers, sounds) = slots(3);
+    if x.emojis.len() > 2 * emojis || x.stickers.len() > stickers || x.sounds.len() > sounds {
+        return Err("The file has more emojis, stickers or sounds than a server can have".into());
+    }
+    let emoji_name = |n: &str| {
+        (2..=32).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    for e in &x.emojis {
+        if !emoji_name(&e.name)
+            || !e.data.starts_with("data:image/")
+            || data_len(&e.data) > EMOJI_MAX
+        {
+            return Err(format!("The emoji {:.40} in the file is not valid", e.name));
+        }
+    }
+    for s in &x.stickers {
+        let ok = (2..=30).contains(&s.name.chars().count())
+            && s.description.chars().count() <= 100
+            && s.data.starts_with("data:image/")
+            && data_len(&s.data) <= STICKER_MAX;
+        if !ok {
+            return Err(format!(
+                "The sticker {:.40} in the file is not valid",
+                s.name
+            ));
+        }
+    }
+    for s in &x.sounds {
+        let ok = (2..=32).contains(&s.name.chars().count())
+            && (0.0..=1.0).contains(&s.volume)
+            && s.data.starts_with("data:audio/")
+            && data_len(&s.data) <= STICKER_MAX;
+        if !ok {
+            return Err(format!("The sound {:.40} in the file is not valid", s.name));
         }
     }
     Ok(())
@@ -608,5 +858,148 @@ mod tests {
         assert!(check(&f).is_err());
         f.kind = "other".into();
         assert_eq!(check(&f), Err("This is not a Brim layout file".into()));
+    }
+
+    #[test]
+    fn forum_emojis_move_to_the_new_ids_or_go() {
+        let (old, new, here, gone) = (G + 50, G + 60, G + 70, G + 80);
+        let mut c = chan(GENERAL, vec![]);
+        c.kind = 15;
+        c.more.insert(
+            "available_tags".into(),
+            json!([
+                {"name": "a", "emoji_id": old.to_string(), "emoji_name": null},
+                {"name": "b", "emoji_id": here.to_string(), "emoji_name": null},
+                {"name": "c", "emoji_id": gone.to_string(), "emoji_name": null},
+                {"name": "d", "emoji_id": null, "emoji_name": "🔥"}
+            ]),
+        );
+        c.more.insert(
+            "default_reaction_emoji".into(),
+            json!({"emoji_id": gone.to_string(), "emoji_name": null}),
+        );
+        let mut img = Image {
+            channels: vec![c],
+            ..Default::default()
+        };
+        let map = std::collections::HashMap::from([(old, new)]);
+        emojis_mapped(&mut img, &map, &HashSet::from([here]));
+        let tags = &img.channels[0].more["available_tags"];
+        let ids: Vec<&Value> = tags
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| &t["emoji_id"])
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                &json!(new.to_string()),
+                &json!(here.to_string()),
+                &Value::Null,
+                &Value::Null
+            ]
+        );
+        assert_eq!(tags[3]["emoji_name"], "🔥", "a plain emoji stays");
+        assert_eq!(img.channels[0].more["default_reaction_emoji"], Value::Null);
+    }
+
+    #[test]
+    fn emojis_stickers_and_sounds_are_checked() {
+        let base = || LayoutFile {
+            kind: KIND.into(),
+            format: FORMAT,
+            ..Default::default()
+        };
+        let png = "data:image/png;base64,AAAA".to_string();
+        let mut f = base();
+        f.extras.emojis.push(EmojiItem {
+            id: "1".into(),
+            name: "party_time".into(),
+            roles: vec![],
+            data: png.clone(),
+        });
+        f.extras.sounds.push(SoundItem {
+            name: "horn".into(),
+            volume: 0.5,
+            data: "data:audio/ogg;base64,AAAA".into(),
+            ..Default::default()
+        });
+        f.extras.stickers.push(StickerItem {
+            name: "wave".into(),
+            tags: "wave".into(),
+            data: png.clone(),
+            ..Default::default()
+        });
+        assert_eq!(check(&f), Ok(()));
+        let mut bad = f.clone();
+        bad.extras.emojis[0].name = "has space".into();
+        assert!(check(&bad).is_err());
+        let mut bad = f.clone();
+        bad.extras.sounds[0].data = png.clone();
+        assert!(check(&bad).is_err(), "a sound must be audio");
+        let mut bad = f.clone();
+        bad.extras.emojis[0].data = format!("data:image/png;base64,{}", "A".repeat(EMOJI_MAX * 2));
+        assert!(check(&bad).is_err(), "Discord's emoji size");
+        // A file with none of them has no extras part at all.
+        assert!(serde_json::to_value(base())
+            .unwrap()
+            .get("extras")
+            .is_none());
+        assert!(animated("data:image/gif;base64,AA") && !animated(&png));
+    }
+
+    #[test]
+    fn extras_skip_names_the_server_has_and_stop_when_it_is_full() {
+        let emoji = |n: &str, gif: bool| EmojiItem {
+            id: "1".into(),
+            name: n.into(),
+            data: if gif {
+                "data:image/gif;base64,AA"
+            } else {
+                "data:image/png;base64,AA"
+            }
+            .into(),
+            ..Default::default()
+        };
+        let x = Extras {
+            emojis: vec![
+                emoji("old", false),
+                emoji("new1", false),
+                emoji("new2", false),
+                emoji("spin", true),
+            ],
+            stickers: (0..6)
+                .map(|i| StickerItem {
+                    name: format!("s{i}"),
+                    ..Default::default()
+                })
+                .collect(),
+            sounds: vec![],
+        };
+        // 48 still emojis, one named "old" (id 9): room for one more still emoji at level 0.
+        let mut have = Have {
+            emojis: (0..48).map(|i| (i, format!("e{i}"), false)).collect(),
+            ..Default::default()
+        };
+        have.emojis.push((9, "old".into(), false));
+        let p = extras_plan(&x, &have, 0);
+        assert_eq!(
+            p.emojis,
+            vec![1, 3],
+            "one still place left, and animated ones count apart"
+        );
+        assert_eq!(p.same_emojis, vec![(0, 9)]);
+        assert_eq!(p.stickers, vec![0, 1, 2, 3, 4], "5 stickers at level 0");
+        assert_eq!((p.same_name, p.no_room), (1, 2));
+        let have = Have::of(
+            &json!({"emojis": [{"id": "9", "name": "old", "animated": false}], "stickers": [{"name": "s1"}]}),
+            &json!({"items": [{"name": "horn"}]}),
+        );
+        assert_eq!(have.emojis, vec![(9, "old".to_string(), false)]);
+        assert_eq!(
+            (have.stickers, have.sounds),
+            (vec!["s1".to_string()], vec!["horn".to_string()])
+        );
     }
 }

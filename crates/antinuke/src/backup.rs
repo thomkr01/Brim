@@ -104,7 +104,8 @@ fn no_nulls(v: &serde_json::Value) -> serde_json::Value {
     }
 }
 
-/// Tags without their ids: a remade channel's tags get new ids.
+/// Tags without their ids: a remade channel's tags get new ids. A part that is null is the same
+/// as a part that is not there (Discord sends one, a saved image may keep the other).
 fn tags_only(v: &serde_json::Value) -> serde_json::Value {
     match v.as_array() {
         Some(tags) => tags
@@ -113,6 +114,7 @@ fn tags_only(v: &serde_json::Value) -> serde_json::Value {
                 let mut t = t.clone();
                 if let Some(o) = t.as_object_mut() {
                     o.remove("id");
+                    o.retain(|_, v| !v.is_null());
                 }
                 t
             })
@@ -154,7 +156,7 @@ pub fn settings_more_body(
 pub fn more_differs(saved: &More, live: &More) -> bool {
     saved.iter().any(|(k, v)| match (k.as_str(), live.get(k)) {
         ("available_tags", Some(l)) => tags_only(v) != tags_only(l),
-        (_, l) => l != Some(v),
+        (_, l) => l.unwrap_or(&serde_json::Value::Null) != v,
     })
 }
 
@@ -490,6 +492,22 @@ mod tests {
             CHANNEL_MORE,
         );
         assert!(!more_differs(&saved, &renumbered));
+        // A null part is the same as no part, in a tag and in the channel.
+        let with_nulls: More = [
+            ("bitrate".to_string(), json!(96000)),
+            ("user_limit".to_string(), json!(5)),
+            (
+                "default_reaction_emoji".to_string(),
+                serde_json::Value::Null,
+            ),
+            (
+                "available_tags".to_string(),
+                json!([{"name": "bug", "moderated": false, "emoji_id": null}, {"name": "idea"}]),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        assert!(!more_differs(&with_nulls, &renumbered));
     }
 
     #[test]

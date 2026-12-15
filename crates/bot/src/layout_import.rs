@@ -11,15 +11,22 @@ use std::collections::HashMap;
 use twilight_model::id::{marker::GuildMarker, Id};
 
 use crate::{app::App, backup};
+use twilight_http::request::Method;
 
 /// One PATCH of Discord's REST API with a JSON body.
 async fn patch(app: &App, path: String, body: &Value) -> Result<()> {
-    let req =
-        twilight_http::request::RequestBuilder::raw(twilight_http::request::Method::Patch, path)
-            .json(body)
-            .build()?;
-    app.restore_http.request::<()>(req).await?;
-    Ok(())
+    call(app, Method::Patch, path, Some(body)).await.map(drop)
+}
+
+/// One call of Discord's REST API, with Discord's JSON answer (Null when empty).
+async fn call(app: &App, method: Method, path: String, body: Option<&Value>) -> Result<Value> {
+    let mut req = twilight_http::request::RequestBuilder::raw(method, path);
+    if let Some(b) = body {
+        req = req.json(b);
+    }
+    let res = app.restore_http.request::<Value>(req.build()?).await?;
+    let bytes = res.bytes().await?;
+    Ok(serde_json::from_slice(&bytes).unwrap_or(Value::Null))
 }
 
 /// Runs the waiting load. Answers a refusal (nothing waits, a lock or panic, no backup) as text.
@@ -82,9 +89,16 @@ pub async fn run(app: &App, gid: Id<GuildMarker>, by: u64) -> Result<String> {
         .fetch_optional(&app.pool)
         .await?;
     let add_only = mode != "match";
-    let image = &file.image;
+    // Emojis first: the forum tags of the channels name them.
+    let mut pre = backup::Summary::default();
+    let made = extras(app, gid, &file, &mut pre).await?;
+    let mut image = file.image.clone();
+    layout_file::emojis_mapped(&mut image, &made.emojis, &made.known);
+    let image = &image;
     let keep = backup::keep_set(app, gid).await?;
     let (mut sum, map) = backup::load_layout(app, gid, image, &keep, add_only).await?;
+    sum.add(pre);
+    emoji_roles(app, gid, &file, &made, &map, &mut sum).await;
     everyone(app, gid, image, &mut sum).await;
     pictures(app, gid, &file, &map, &mut sum).await;
     topics(app, image, &map, &mut sum).await;
@@ -111,11 +125,15 @@ pub async fn run(app: &App, gid: Id<GuildMarker>, by: u64) -> Result<String> {
         "failed": sum.failed,
         "first_error": sum.first_error,
         "settings": moved,
+        "extras": made.added,
         "differs": left,
         "left_out": file.left_out,
     });
     end(app, g, "done", report).await?;
-    let mut text = format!("Loaded the layout file ({} changes", sum.total());
+    let mut text = format!(
+        "Loaded the layout file ({} changes",
+        sum.total() + made.added
+    );
     if left.is_empty() {
         text.push_str("; the server matches the file");
     } else {
@@ -126,6 +144,173 @@ pub async fn run(app: &App, gid: Id<GuildMarker>, by: u64) -> Result<String> {
         text.push_str(&format!("\n{f}"));
     }
     Ok(text)
+}
+
+/// The emojis, stickers and sounds a load added, and the emoji ids it found.
+#[derive(Default)]
+struct Made {
+    /// The file's emoji id -> the emoji here: a new one, or one here with the same name.
+    emojis: HashMap<u64, u64>,
+    /// The new emojis (file index, new id), for their roles once the roles exist.
+    new_emojis: Vec<(usize, u64)>,
+    /// The emojis the server had before the load.
+    known: std::collections::HashSet<u64>,
+    added: usize,
+}
+
+/// Adds the file's emojis, stickers and soundboard sounds that the server does not have under the
+/// same name, while it has room at its boost level ([`layout_file::extras_plan`]). A load that
+/// runs again adds none twice.
+async fn extras(
+    app: &App,
+    gid: Id<GuildMarker>,
+    file: &LayoutFile,
+    sum: &mut backup::Summary,
+) -> Result<Made> {
+    let guild = call(app, Method::Get, format!("guilds/{gid}"), None).await?;
+    let mut made = Made {
+        known: layout_file::Have::of(&guild, &Value::Null)
+            .emojis
+            .iter()
+            .map(|e| e.0)
+            .collect(),
+        ..Default::default()
+    };
+    let x = &file.extras;
+    if x.is_empty() {
+        return Ok(made);
+    }
+    let sounds = if x.sounds.is_empty() {
+        Value::Null
+    } else {
+        call(
+            app,
+            Method::Get,
+            format!("guilds/{gid}/soundboard-sounds"),
+            None,
+        )
+        .await?
+    };
+    let have = layout_file::Have::of(&guild, &sounds);
+    let p = layout_file::extras_plan(x, &have, guild["premium_tier"].as_u64().unwrap_or(0));
+    for &(i, here) in &p.same_emojis {
+        if let Ok(old) = x.emojis[i].id.parse() {
+            made.emojis.insert(old, here);
+        }
+    }
+    for &i in &p.emojis {
+        let e = &x.emojis[i];
+        let body = json!({"name": e.name, "image": e.data});
+        let r = call(
+            app,
+            Method::Post,
+            format!("guilds/{gid}/emojis"),
+            Some(&body),
+        )
+        .await;
+        let r = r.and_then(|v| {
+            let new: u64 = v["id"]
+                .as_str()
+                .and_then(|i| i.parse().ok())
+                .ok_or_else(|| anyhow::anyhow!("no emoji id"))?;
+            if let Ok(old) = e.id.parse() {
+                made.emojis.insert(old, new);
+            }
+            made.new_emojis.push((i, new));
+            Ok(())
+        });
+        made.added += usize::from(sum.count(r, "emoji"));
+    }
+    for &i in &p.stickers {
+        let s = &x.stickers[i];
+        let r = sticker(app, gid, s).await;
+        made.added += usize::from(sum.count(r, "sticker"));
+    }
+    for &i in &p.sounds {
+        let s = &x.sounds[i];
+        // A custom emoji that is not here is dropped; a plain emoji stays.
+        let emoji = s
+            .emoji_id
+            .as_deref()
+            .and_then(|i| i.parse::<u64>().ok())
+            .map(|old| {
+                made.emojis
+                    .get(&old)
+                    .copied()
+                    .or(made.known.contains(&old).then_some(old))
+            });
+        let body = json!({
+            "name": s.name,
+            "sound": s.data,
+            "volume": s.volume,
+            "emoji_id": emoji.flatten().map(|i| i.to_string()),
+            "emoji_name": if emoji.is_some() { None } else { s.emoji_name.clone() },
+        });
+        let r = call(
+            app,
+            Method::Post,
+            format!("guilds/{gid}/soundboard-sounds"),
+            Some(&body),
+        )
+        .await;
+        made.added += usize::from(sum.count(r.map(drop), "soundboard sound"));
+    }
+    Ok(made)
+}
+
+/// One sticker: Discord takes its file as a form upload, not as a `data:` URI.
+async fn sticker(app: &App, gid: Id<GuildMarker>, s: &layout_file::StickerItem) -> Result<()> {
+    use base64::Engine as _;
+    let (head, data) = s
+        .data
+        .split_once(',')
+        .ok_or_else(|| anyhow::anyhow!("no sticker data"))?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data)?;
+    let name: &[u8] = if head.starts_with("data:image/gif") {
+        b"sticker.gif"
+    } else {
+        b"sticker.png"
+    };
+    let form = twilight_http::request::Form::new()
+        .part(b"name", s.name.as_bytes())
+        .part(b"description", s.description.as_bytes())
+        .part(b"tags", s.tags.as_bytes())
+        .file_part(b"file", name, &bytes);
+    let req =
+        twilight_http::request::RequestBuilder::raw(Method::Post, format!("guilds/{gid}/stickers"))
+            .form(form)
+            .build()?;
+    app.restore_http.request::<()>(req).await?;
+    Ok(())
+}
+
+/// The new emojis that only some roles may use get those roles, now that they exist here.
+async fn emoji_roles(
+    app: &App,
+    gid: Id<GuildMarker>,
+    file: &LayoutFile,
+    made: &Made,
+    roles: &HashMap<u64, u64>,
+    sum: &mut backup::Summary,
+) {
+    for &(i, new) in &made.new_emojis {
+        let want: Vec<String> = file.extras.emojis[i]
+            .roles
+            .iter()
+            .filter_map(|r| roles.get(&r.parse().ok()?))
+            .map(u64::to_string)
+            .collect();
+        if want.is_empty() {
+            continue;
+        }
+        let r = patch(
+            app,
+            format!("guilds/{gid}/emojis/{new}"),
+            &json!({"roles": want}),
+        )
+        .await;
+        sum.count(r, "emoji roles");
+    }
 }
 
 /// Writes the outcome and drops the file: it holds the whole layout and is not needed again.
@@ -496,5 +681,117 @@ mod tests {
         assert!(live.named("Members").is_none() && live.named("general").is_none());
         assert_eq!(live.roles.len(), 3, "@everyone, Mod and Helper");
         assert_eq!(live.channels.len(), 4);
+    }
+
+    /// Emojis, stickers and sounds of the file are added once, a forum tag and a sound name the
+    /// new emoji, and an emoji for one role gets this server's role.
+    #[tokio::test]
+    async fn emojis_stickers_and_sounds_load_with_the_new_ids() {
+        use crate::test_support::Live;
+        use layout_file::{EmojiItem, SoundItem, StickerItem};
+        let Some(t) = T::new(10).await else { return };
+        let to = t.g(0);
+        let id = |k: u64| t.base * 100 + k;
+        let (vip, help, party, gone) = (id(1), id(2), id(3), id(4));
+        let png = "data:image/png;base64,iVBORw0KGgo=".to_string();
+        let mut forum = brim_antinuke::ChannelImg {
+            id: help,
+            name: "help".into(),
+            kind: 15,
+            parent: None,
+            position: 0,
+            topic: None,
+            nsfw: false,
+            overwrites: vec![],
+            more: Default::default(),
+        };
+        forum.more.insert(
+            "available_tags".into(),
+            json!([{"name": "fun", "moderated": false, "emoji_id": party.to_string(), "emoji_name": null},
+                   {"name": "old", "moderated": false, "emoji_id": gone.to_string(), "emoji_name": null}]),
+        );
+        let vip_role = brim_antinuke::RoleImg {
+            id: vip,
+            name: "VIP".into(),
+            color: 0,
+            hoist: false,
+            mentionable: false,
+            permissions: 0,
+            position: 1,
+            managed: false,
+            bot: false,
+            more: Default::default(),
+        };
+        let file = LayoutFile {
+            kind: layout_file::KIND.into(),
+            format: layout_file::FORMAT,
+            image: brim_antinuke::Image {
+                guild: id(99),
+                name: "A".into(),
+                roles: vec![vip_role],
+                channels: vec![forum],
+                ..Default::default()
+            },
+            extras: layout_file::Extras {
+                emojis: vec![EmojiItem {
+                    id: party.to_string(),
+                    name: "party".into(),
+                    roles: vec![vip.to_string()],
+                    data: png.clone(),
+                }],
+                stickers: vec![StickerItem {
+                    name: "wave".into(),
+                    tags: "wave".into(),
+                    data: png.clone(),
+                    ..Default::default()
+                }],
+                sounds: vec![SoundItem {
+                    name: "horn".into(),
+                    volume: 0.5,
+                    emoji_id: Some(party.to_string()),
+                    emoji_name: None,
+                    data: "data:audio/ogg;base64,T2dnUw==".into(),
+                }],
+            },
+            ..Default::default()
+        };
+        t.set(|m| {
+            m.live.insert(to.get(), Live::new(to.get(), t.owner(), 0));
+        });
+        t.server_config(0, t.owner(), json!({})).await;
+        for _ in 0..2 {
+            sqlx::query(
+                "INSERT INTO layout_imports (guild_id, file, mode, parts, state)
+                 VALUES ($1, $2, 'add', '{}', 'queued')
+                 ON CONFLICT (guild_id) DO UPDATE SET file = $2, state = 'queued', backup_id = NULL",
+            )
+            .bind(to.get() as i64)
+            .bind(serde_json::to_value(&file).unwrap())
+            .execute(&t.app.pool)
+            .await
+            .unwrap();
+            let text = run(&t.app, to, t.owner()).await.unwrap();
+            assert!(text.contains("the server matches the file"), "{text}");
+        }
+        let live = t.mock.lock().unwrap().live[&to.get()].clone();
+        assert_eq!(
+            (live.emojis.len(), live.stickers.len(), live.sounds.len()),
+            (1, 1, 1),
+            "the second load adds none again"
+        );
+        let emoji = live.emojis[0]["id"].as_str().unwrap();
+        let new_vip = live.named("VIP").unwrap()["id"].as_str().unwrap();
+        assert_eq!(live.emojis[0]["roles"], json!([new_vip]));
+        assert_eq!(
+            (&live.stickers[0]["name"], &live.stickers[0]["file"]),
+            (&json!("wave"), &json!(true))
+        );
+        assert_eq!(live.sounds[0]["emoji_id"], emoji);
+        let tags = &live.named("help").unwrap()["available_tags"];
+        assert_eq!(
+            (&tags[0]["emoji_id"], &tags[1]["emoji_id"]),
+            (&json!(emoji), &Value::Null),
+            "the tag names the new emoji; one the server does not have is taken out"
+        );
     }
 }

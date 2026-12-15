@@ -75,6 +75,8 @@ pub fn LayoutCard(guild: String) -> impl IntoView {
     let access = expect_context::<Access>();
     let guild = StoredValue::new(guild);
     let with_settings = RwSignal::new(true);
+    // Emojis, stickers and soundboard sounds: off by default, as they make the file large.
+    let extras: [(&'static str, &'static str, RwSignal<bool>); 3] = [("emojis", "Emojis", RwSignal::new(false)), ("stickers", "Stickers", RwSignal::new(false)), ("sounds", "Soundboard sounds", RwSignal::new(false))];
     let busy = RwSignal::new(false);
     let skipped = RwSignal::new(Vec::<String>::new());
     let locked = move || access.rank() < 4;
@@ -182,11 +184,12 @@ pub fn LayoutCard(guild: String) -> impl IntoView {
     let export = move |_| {
         let g = guild.get_value();
         let settings = with_settings.get_untracked();
+        let more: String = extras.iter().map(|(k, _, on)| format!("&{k}={}", on.get_untracked())).collect();
         busy.set(true);
         spawn_local(async move {
             let got = api(
                 "GET",
-                &format!("/api/guilds/{g}/layout-file?settings={settings}"),
+                &format!("/api/guilds/{g}/layout-file?settings={settings}{more}"),
                 None,
             )
             .await;
@@ -212,6 +215,10 @@ pub fn LayoutCard(guild: String) -> impl IntoView {
             <p class="muted">"A layout file holds every role, channel and category of this server with all their settings and permissions, the server settings and the pictures. Use it to make another server the same."</p>
             <div class="row tog"><label>"Brim settings and messages too"</label>
                 <input type="checkbox" class="sw" aria-label="Brim settings and messages too" prop:checked=move || with_settings.get() on:change=move |e| with_settings.set(event_target_checked(&e)) /></div>
+            {extras.into_iter().map(|(_, label, on)| view! {
+                <div class="row tog"><label>{label}</label>
+                    <input type="checkbox" class="sw" aria-label=label prop:checked=move || on.get() on:change=move |e| on.set(event_target_checked(&e)) /></div>
+            }).collect_view()}
             <Show when=move || !skipped.with(Vec::is_empty)>
                 <p class="info" role="note">{move || format!("Not in the file: {}.", skipped.get().join(", "))}</p>
             </Show>

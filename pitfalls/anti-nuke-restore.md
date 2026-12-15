@@ -155,3 +155,6 @@ The check after the load compared the file's topic, with the file's ids, to the 
 
 **The layout load named its undo backup by a number the Backups list does not show.**
 The report kept the row id of the backup, and the Backups list shows each backup by its code. *Avoid:* a text that points to a backup uses its code. The full load test checks that the report's backup code is in the list.
+
+**A forum tag or channel part with a null value showed as a difference.**
+Brim's backup read drops null parts, and Discord and a layout file send them (`"emoji_id": null`). `more_differs` saw a missing part and a null part as different, so a load said the forum channel still differed. *Avoid:* `tags_only` drops null parts of a tag, and `more_differs` reads a missing part as null. The test `emojis_stickers_and_sounds_load_with_the_new_ids` loads a forum with such tags against the mock server and reads the check.

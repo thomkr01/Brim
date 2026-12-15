@@ -1454,7 +1454,7 @@ impl Summary {
     }
 
     /// Adds the counts of a later run of the same restore.
-    fn add(&mut self, o: Summary) {
+    pub(crate) fn add(&mut self, o: Summary) {
         for (a, b) in [
             (&mut self.roles, o.roles),
             (&mut self.channels, o.channels),

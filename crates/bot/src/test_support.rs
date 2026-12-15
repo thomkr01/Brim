@@ -134,6 +134,9 @@ pub(crate) struct Live {
     pub(crate) guild: Value,
     pub(crate) roles: Vec<Value>,
     pub(crate) channels: Vec<Value>,
+    pub(crate) emojis: Vec<Value>,
+    pub(crate) stickers: Vec<Value>,
+    pub(crate) sounds: Vec<Value>,
 }
 
 impl Live {
@@ -146,7 +149,7 @@ impl Live {
         Live {
             guild: guild(&id.to_string(), owner, 2),
             roles: vec![everyone],
-            channels: vec![],
+            ..Default::default()
         }
     }
 
@@ -212,7 +215,14 @@ fn live_route(m: &mut Mock, method: &str, parts: &[&str], body: &str) -> Option<
     };
     let fresh = if matches!(
         (method, parts),
-        ("POST", ["guilds", _, "roles" | "channels"])
+        (
+            "POST",
+            [
+                "guilds",
+                _,
+                "roles" | "channels" | "emojis" | "stickers" | "soundboard-sounds"
+            ]
+        )
     ) {
         m.next_channel += 1;
         m.next_channel - 1
@@ -222,17 +232,50 @@ fn live_route(m: &mut Mock, method: &str, parts: &[&str], body: &str) -> Option<
     let l = m.live.get_mut(&gid)?;
     let at = |all: &[Value], id: &str| all.iter().position(|x| x["id"] == id);
     let gone = |code: u64| (404, json!({"code": code, "message": "x"}).to_string());
+    let whole = |l: &Live| {
+        let mut g = l.guild.clone();
+        g["roles"] = json!(l.roles);
+        g["emojis"] = json!(l.emojis);
+        g["stickers"] = json!(l.stickers);
+        g
+    };
     Some(match (method, parts) {
-        ("GET", ["guilds", _]) => {
-            let mut g = l.guild.clone();
-            g["roles"] = json!(l.roles);
-            ok(&g)
-        }
+        ("GET", ["guilds", _]) => ok(&whole(l)),
         ("PATCH", ["guilds", _]) => {
             merge(&mut l.guild, &b);
-            let mut g = l.guild.clone();
-            g["roles"] = json!(l.roles);
-            ok(&g)
+            ok(&whole(l))
+        }
+        ("POST", ["guilds", _, "emojis"]) => {
+            let e = json!({"id": fresh.to_string(), "name": b["name"], "roles": [],
+                "animated": b["image"].as_str().is_some_and(|i| i.starts_with("data:image/gif")),
+                "available": true, "managed": false, "require_colons": true});
+            l.emojis.push(e.clone());
+            ok(&e)
+        }
+        ("PATCH", ["guilds", _, "emojis", e]) => {
+            let i = at(&l.emojis, e)?;
+            merge(&mut l.emojis[i], &b);
+            ok(&l.emojis[i])
+        }
+        // A form upload: the mock reads only the name part.
+        ("POST", ["guilds", g, "stickers"]) => {
+            let name = body
+                .split("name=\"name\"")
+                .nth(1)
+                .and_then(|r| r.trim_start_matches(['\r', '\n']).split("\r\n").next())
+                .unwrap_or_default();
+            let st = json!({"id": fresh.to_string(), "name": name, "description": "", "tags": "x",
+                "type": 2, "format_type": 1, "available": true, "guild_id": g,
+                "file": body.contains("filename=\"sticker.png\"")});
+            l.stickers.push(st.clone());
+            ok(&st)
+        }
+        ("GET", ["guilds", _, "soundboard-sounds"]) => ok(&json!({"items": l.sounds})),
+        ("POST", ["guilds", _, "soundboard-sounds"]) => {
+            let mut so = b.clone();
+            so["sound_id"] = json!(fresh.to_string());
+            l.sounds.push(so.clone());
+            ok(&so)
         }
         ("GET", ["guilds", _, "webhooks"]) => ok(&json!([])),
         ("GET", ["guilds", _, "roles"]) => ok(&json!(l.roles)),
@@ -297,6 +340,19 @@ fn live_route(m: &mut Mock, method: &str, parts: &[&str], body: &str) -> Option<
         ("PATCH", ["channels", c]) => {
             let i = at(&l.channels, c)?;
             merge(&mut l.channels[i], &b);
+            // Discord gives each new forum tag an id.
+            let base = c.parse::<u64>().ok()? * 10;
+            let tags = l.channels[i]["available_tags"].as_array_mut();
+            for (n, t) in tags.into_iter().flatten().enumerate() {
+                if t.get("id").is_none_or(Value::is_null) {
+                    t["id"] = json!((base + n as u64).to_string());
+                }
+                for k in ["emoji_id", "emoji_name"] {
+                    if t.get(k).is_none() {
+                        t[k] = Value::Null;
+                    }
+                }
+            }
             ok(&l.channels[i])
         }
         ("DELETE", ["channels", c]) => ok(&l.channels.remove(at(&l.channels, c)?)),

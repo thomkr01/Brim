@@ -32,6 +32,13 @@ struct Parts {
     /// Brim's settings and saved messages (on by default on the page).
     #[serde(default)]
     settings: bool,
+    /// The server's emojis, stickers and soundboard sounds (off by default on the page).
+    #[serde(default)]
+    emojis: bool,
+    #[serde(default)]
+    stickers: bool,
+    #[serde(default)]
+    sounds: bool,
 }
 
 async fn export(
@@ -56,6 +63,7 @@ async fn export(
     let short = brim_core::push::layout::short_lived(&st.db, guild).await?;
     let mut file = layout_file::shape(image, &short, !brim_is_admin(&l.roles, guild, l.setup.bot));
     file.pictures = pictures(&st, guild, &l.guild, &l.roles, &file).await;
+    file.extras = extras(&st, guild, &l.guild, &p, &layout_file::ids(&file.image)).await?;
     if p.settings {
         file.settings = Some(layout_file::settings_part(
             config.clone(),
@@ -123,6 +131,98 @@ async fn pictures(
     out
 }
 
+/// The emojis, stickers and sounds the export asked for. Ones Discord manages (from an
+/// integration) and ones whose file does not download are left out.
+async fn extras(
+    st: &AppState,
+    guild: i64,
+    g: &Value,
+    p: &Parts,
+    layout: &std::collections::HashSet<u64>,
+) -> Result<layout_file::Extras, ApiError> {
+    use brim_automod::discord_api::{item_data_uri, Item};
+    let http = &st.discord.http;
+    let get = |item: Item, id: &Value| {
+        let id: Option<u64> = id.as_str().and_then(|i| i.parse().ok());
+        async move {
+            let id = id?;
+            match item_data_uri(http, item, id).await {
+                Ok(uri) => Some(uri),
+                Err(e) => {
+                    tracing::warn!("layout file: {item:?} not read: {e:#}");
+                    None
+                }
+            }
+        }
+    };
+    let text = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
+    let mut out = layout_file::Extras::default();
+    if p.emojis {
+        for e in g["emojis"].as_array().into_iter().flatten() {
+            if e["managed"].as_bool() == Some(true) {
+                continue;
+            }
+            let animated = e["animated"].as_bool() == Some(true);
+            let Some(data) = get(Item::Emoji { animated }, &e["id"]).await else {
+                continue;
+            };
+            let roles = e["roles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|r| r.parse().is_ok_and(|r| layout.contains(&r)))
+                .map(String::from)
+                .collect();
+            out.emojis.push(layout_file::EmojiItem {
+                id: text(e, "id"),
+                name: text(e, "name"),
+                roles,
+                data,
+            });
+        }
+    }
+    if p.stickers {
+        for s in g["stickers"].as_array().into_iter().flatten() {
+            // 1 PNG, 2 APNG, 4 GIF; 3 (Lottie) is for Discord's own stickers only.
+            let gif = match s["format_type"].as_u64() {
+                Some(1 | 2) => false,
+                Some(4) => true,
+                _ => continue,
+            };
+            let Some(data) = get(Item::Sticker { gif }, &s["id"]).await else {
+                continue;
+            };
+            out.stickers.push(layout_file::StickerItem {
+                name: text(s, "name"),
+                description: text(s, "description"),
+                tags: text(s, "tags"),
+                data,
+            });
+        }
+    }
+    if p.sounds {
+        let all = st
+            .discord
+            .get_json(&format!("/guilds/{guild}/soundboard-sounds"))
+            .await?
+            .unwrap_or_default();
+        for s in all["items"].as_array().into_iter().flatten() {
+            let Some(data) = get(Item::Sound, &s["sound_id"]).await else {
+                continue;
+            };
+            out.sounds.push(layout_file::SoundItem {
+                name: text(s, "name"),
+                volume: s["volume"].as_f64().unwrap_or(1.0),
+                emoji_id: s["emoji_id"].as_str().map(String::from),
+                emoji_name: s["emoji_name"].as_str().map(String::from),
+                data,
+            });
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Deserialize)]
 struct Load {
     file: LayoutFile,
@@ -186,6 +286,38 @@ async fn plan_load(st: &AppState, guild: i64, b: &Load) -> Result<Value, ApiErro
         lines.push("~ server pictures".into());
     }
     let mut warnings = vec![];
+    let x = &b.file.extras;
+    if !x.is_empty() {
+        let sounds = st
+            .discord
+            .get_json(&format!("/guilds/{guild}/soundboard-sounds"))
+            .await?
+            .unwrap_or_default();
+        let have = layout_file::Have::of(&l.guild, &sounds);
+        let tier = l.guild["premium_tier"].as_u64().unwrap_or(0);
+        let e = layout_file::extras_plan(x, &have, tier);
+        for (n, what) in [
+            (e.emojis.len(), "emojis"),
+            (e.stickers.len(), "stickers"),
+            (e.sounds.len(), "soundboard sounds"),
+        ] {
+            if n > 0 {
+                lines.push(format!("+ {n} {what}"));
+            }
+        }
+        if e.same_name > 0 {
+            lines.push(format!(
+                "= {} emojis, stickers or sounds already here with the same name",
+                e.same_name
+            ));
+        }
+        if e.no_room > 0 {
+            warnings.push(format!(
+                "This server has no room for {} of the emojis, stickers or sounds at its boost level. They are left out.",
+                e.no_room
+            ));
+        }
+    }
     if !brim_is_admin(&l.roles, guild, l.setup.bot) {
         warnings.push("Brim has no Administrator here, so it cannot give every permission in the file. Give Brim's role Administrator first.".to_string());
     }
