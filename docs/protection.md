@@ -19,7 +19,7 @@ Panic mode starts when many accounts go into quarantine, or when Auto Mod punish
 
 ## Join gate and join raid
 
-The join gate checks new accounts and bots. Brim logs each punishment with the reason. For a bot, the log shows who added it. When a raid starts, Brim can also lock the server: turn on "Lock the server during a raid" on the Join Raid page. The two parts are on the Server Joins page.
+The join gate checks new accounts and bots. Brim logs each punishment with the reason. For a bot, the log shows who added it. When a raid starts, Brim can also lock the server: turn on "Lock the server during a raid" on the Join Raid page. The ID flag finds joiners whose accounts were made at about the same time; it has its own switch on the same page. The two parts are on the Server Joins page.
 
 ## Golden channel
 

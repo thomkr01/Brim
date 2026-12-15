@@ -446,7 +446,11 @@ pub struct RaidCfg {
     pub flag_no_avatar: bool,
     /// Flag accounts Discord marks as likely spammers.
     pub flag_spammer: bool,
-    /// Minimum accounts in one creation-time bucket to call it a bot farm; None disables.
+    /// The ID flag switch. None in a config saved before the switch: then `id_flag_min` saved
+    /// empty means off (see [`RaidCfg::id_min`]).
+    #[serde(default)]
+    pub id_flag: Option<bool>,
+    /// Minimum accounts in one creation-time bucket to call it a bot farm; empty is the default 4.
     #[serde(default = "default_id_min")]
     pub id_flag_min: Option<usize>,
     #[serde(default)]
@@ -524,6 +528,18 @@ fn default_raid_action() -> Action {
     Action::Ban
 }
 
+impl RaidCfg {
+    /// The minimum matches of the ID flag, None while it is off. With the switch saved, an empty
+    /// number is the default 4. Without it (a config saved before the switch) the number alone
+    /// decides: saved empty is off, left out is 4.
+    pub fn id_min(&self) -> Option<usize> {
+        match self.id_flag {
+            Some(on) => on.then(|| self.id_flag_min.or(default_id_min()).unwrap_or(4)),
+            None => self.id_flag_min,
+        }
+    }
+}
+
 impl Default for RaidCfg {
     fn default() -> Self {
         Self {
@@ -536,6 +552,7 @@ impl Default for RaidCfg {
             flag_younger_than_ms: None,
             flag_no_avatar: false,
             flag_spammer: false,
+            id_flag: None,
             id_flag_min: default_id_min(),
             id_granularity: IdGranularity::Adaptive,
             id_margin_ms: 60 * 60_000,
@@ -698,7 +715,7 @@ impl RaidDetector {
     /// Accounts in the window that any enabled algorithm flags.
     fn flagged(&self, cfg: &RaidCfg, now: i64) -> Vec<u64> {
         let farm = cfg
-            .id_flag_min
+            .id_min()
             .map(|min| self.farm_ids(min, cfg.id_granularity, cfg.id_margin_ms));
         self.joins
             .iter()
@@ -1352,6 +1369,20 @@ mod tests {
         assert!(string_flag("user_bot", &pats));
         assert!(string_flag("xraidx", &pats));
         assert!(!string_flag("safe raid", &pats));
+    }
+
+    #[test]
+    fn the_id_flag_switch_decides_and_old_configs_keep_their_state() {
+        use serde_json::{json, Value};
+        let r = |v: Value| serde_json::from_value::<RaidCfg>(v).unwrap().id_min();
+        // Never saved, or saved before the switch: as before (left out is 4, saved empty is off).
+        assert_eq!(r(json!({})), Some(4));
+        assert_eq!(r(json!({"id_flag_min": null})), None);
+        assert_eq!(r(json!({"id_flag_min": 6})), Some(6));
+        // With the switch: off is off whatever the number; on with an empty number is 4.
+        assert_eq!(r(json!({"id_flag": false, "id_flag_min": 6})), None);
+        assert_eq!(r(json!({"id_flag": true, "id_flag_min": null})), Some(4));
+        assert_eq!(r(json!({"id_flag": true, "id_flag_min": 7})), Some(7));
     }
 
     #[test]

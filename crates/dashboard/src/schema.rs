@@ -1274,9 +1274,17 @@ fn build() -> Vec<Value> {
             ),
             SPAM_FLAG_HELP,
         ),
-        em(
-            ti(fg("ID flag", "id_flag_min", "int"), "Minimum matches"),
-            "Off",
+        hp(
+            ti(dv(fg("ID flag", "id_flag", "bool"), true), "Use the ID flag"),
+            "Flags joiners whose accounts were made at about the same time, as raid bots often are.",
+        ),
+        // Empty is the bot's own default (`RaidCfg`).
+        ti(
+            dv(
+                fg("ID flag", "id_flag_min", "int"),
+                brim_automod::join::RaidCfg::default().id_flag_min,
+            ),
+            "Minimum matches",
         ),
         ti(
             dv(
@@ -3049,9 +3057,7 @@ mod tests {
         let mut wrong = vec![];
         for sec in schema() {
             for fd in sec["fields"].as_array().unwrap() {
-                // Empty turns the ID flag off, while a raid card saved before the ID flag existed
-                // reads 4 (`RaidCfg`). Kept until the ID flag has its own switch.
-                if !fd["default"].is_null() || fd["path"] == "id_flag_min" {
+                if !fd["default"].is_null() {
                     continue;
                 }
                 let empty = match fd["kind"].as_str().unwrap() {
