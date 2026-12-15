@@ -56,7 +56,11 @@ fs.mkdirSync(out, { recursive: true });
   await page.waitForFunction(() => [...document.querySelectorAll('a[href^="#/"]')].some((a) => /^#\/\d+\/module\//.test(a.getAttribute('href'))), null, { timeout: 15000 });
 
   // The orange line is as wide as the open tab's text and starts where it starts, within 1 px. The bar's own left and width are read (not the numbers the script set), so a wrong drawing shows too (ui/PITFALLS.md, "The tab line was wider than the text").
-  const lineOff = (p = page) => p.evaluate(() => document.fonts.ready.then(() => {
+  // It reads the line after it stops: a window size change makes the line slide for 0.25 s, and a read during the slide is wrong.
+  const lineOff = (p = page) => p.evaluate(() => document.fonts.ready
+    .then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+    .then(() => Promise.all(document.getAnimations().filter((a) => a.effect?.pseudoElement === '::after' && a.effect.target.matches('.tabs')).map((a) => a.finished.catch(() => {}))))
+    .then(() => {
     for (const row of document.querySelectorAll('main .tabs[data-slide]')) {
       const on = row.querySelector(':scope > .on');
       if (!on) continue;

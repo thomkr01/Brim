@@ -745,6 +745,9 @@ The editor draws bold, italic and the rest in the next frame after an input (`re
 ## The tab line was wider than the text and measured too early
 The orange line under the open tab (`PageTabs`, `.tabs::after`) took the whole tab box, padding included, so it ran past the text. It was measured once, one frame after the page opened and again after 400 ms, so a late font or a size change left it too long until the next tab click. The stretched box was the second cause: a 1 px box is pixel-snapped before `scaleX` stretches it, so a screen with zoom 1.1 and 2x pixels drew it 1.5 px wide and the line came out 1.5 times too long (a screen with zoom 1.05, 1 px, 6 % too short). *Avoid:* draw the bar with `left` and `width` in the row's own units, never a scaled tiny box; measure the line from the tab's content box (box minus its padding), and measure again whenever the row or a tab changes size (`ResizeObserver`), not on a timer.
 
+## The tab line check read the line while it moved
+The card placement check sets the window to 390, 1400 and 2560 px on each settings page and then reads the tab line. A size change makes the line slide to its new place for 0.25 s (`.tabs::after` has a transition on `left`). The check read the line during the slide, so it found the line 265 to 300 px from its text on six pages, while the line was right. *Avoid:* a test that reads a moving part waits two frames and then for the part's own animations to end (`document.getAnimations()`), never a fixed wait. `lineOff` in `tests/e2e/dashboard.js` does this for every caller.
+
 ## The update bar moved in steps
 The Update page built its card again on every poll answer, so the bar was a new element each time and started at its new width: no glide. *Avoid:* the card is built again only when something but the step's clock changed (`still` in `update.rs`). It uses the wizard's bar (`.wizprog .line`). It is never full while the update runs.
 
