@@ -426,8 +426,8 @@ mod tests {
             page("lockdown_settings", Level::Admin, &[]),
             PageAccess::Full
         );
-        // The Automatic list only reads: open to every level.
-        assert_eq!(page("automatic", Level::Viewer, &[]), PageAccess::Full);
+        // The Automation list only reads: open to every level.
+        assert_eq!(page("automation", Level::Viewer, &[]), PageAccess::Full);
     }
 
     #[test]
