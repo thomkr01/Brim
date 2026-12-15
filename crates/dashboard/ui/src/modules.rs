@@ -9,7 +9,34 @@ use serde_json::{json, Value};
 #[derive(Clone, Copy)]
 pub struct Cfg(pub RwSignal<Value>);
 
+thread_local! {
+    /// The one config signal of the page, for code that runs outside a component (`post_fresh`).
+    static SHARED: std::cell::Cell<Option<Cfg>> = const { std::cell::Cell::new(None) };
+}
+
 impl Cfg {
+    /// The one config signal; made once, at the app root.
+    pub fn new() -> Self {
+        let c = Cfg(RwSignal::new(Value::Null));
+        SHARED.with(|s| s.set(Some(c)));
+        c
+    }
+
+    /// The server changed the config by itself (a one-click setup): reads it again, so the sidebar,
+    /// the off banner and the module pages show the new state at once.
+    pub async fn reload(guild: &str) {
+        let Some(c) = SHARED.with(|s| s.get()) else {
+            return;
+        };
+        if let Ok(v) = crate::common::api("GET", &format!("/api/guilds/{guild}/config"), None).await {
+            c.0.try_update(|cur| {
+                let newer = v["version"].as_i64() >= cur["version"].as_i64();
+                if cur["config"].is_object() && v["config"].is_object() && newer {
+                    *cur = v;
+                }
+            });
+        }
+    }
     /// A save just stored `value` as `section` at `version`: every copy of the config (the sidebar, the module pages,
     /// the Overview, the open form) reads this one signal, so none of them is left on the old version.
     pub fn saved(&self, version: i64, section: &str, value: &Value) {

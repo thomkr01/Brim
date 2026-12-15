@@ -709,7 +709,7 @@ fn App() -> impl IntoView {
         tick: RwSignal::new(0),
     };
     provide_context(access);
-    let cfg = modules::Cfg(RwSignal::new(Value::Null));
+    let cfg = modules::Cfg::new();
     provide_context(cfg);
     // Newest config request and its server: an older answer or another server's must not show.
     let cfg_seq = std::rc::Rc::new(std::cell::Cell::new(0u32));
