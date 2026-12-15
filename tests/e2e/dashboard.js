@@ -1038,7 +1038,7 @@ fs.mkdirSync(out, { recursive: true });
   await page.selectOption('.casepage select[aria-label="case state"]', 'closed');
   await page.click('.casepage button:text-is("Save")');
   await page.waitForSelector('.edits >> text=Reason: spam → e2e reason', { timeout: 5000 }).catch(() => failed.push('cases: the edit is not in the history'));
-  if (!(await page.locator('.edits >> text=State: open → closed').count())) failed.push('cases: closing is not in the history');
+  if (!(await page.locator('.edits >> text=State: Active → Closed').count())) failed.push('cases: closing is not in the history');
   await page.fill('.casepage input[aria-label="new proof"]', 'https://example.com/proof.png');
   await page.click('.casepage button.add:has-text("Add proof")');
   await page.waitForSelector('.proofs a[href="https://example.com/proof.png"]', { timeout: 5000 }).catch(() => failed.push('cases: the new proof is not listed'));

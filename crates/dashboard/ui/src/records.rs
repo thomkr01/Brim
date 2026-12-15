@@ -310,7 +310,11 @@ fn edit_text(e: &Value) -> String {
     };
     match e["field"].as_str() {
         Some("reason") => format!("Reason: {} → {}", none(old), none(new)),
-        Some("active") => format!("State: {old} → {new}"),
+        Some("active") => {
+            // Stored as "open" or "closed"; the dashboard calls an open case Active.
+            let word = |t: String| if t == "open" { "Active".to_string() } else { sentence(&t) };
+            format!("State: {} → {}", word(old), word(new))
+        }
         _ => format!("Removed a proof ({old})"),
     }
 }
@@ -1174,6 +1178,12 @@ mod tests {
         assert_eq!(trend(4, 0).0, "new");
         assert_eq!(trend(14, 10), ("+40 %".into(), "warn"));
         assert_eq!(trend(5, 10).0, "-50 %");
+    }
+
+    #[test]
+    fn case_history_names_the_state_as_the_dashboard_does() {
+        let e = json!({"field": "active", "old": "open", "new": "closed"});
+        assert_eq!(edit_text(&e), "State: Active → Closed");
     }
 
     #[test]
