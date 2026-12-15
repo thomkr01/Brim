@@ -4,7 +4,7 @@
 //! shared role lists of the giveaway form edit; `to_setup` folds it back in.
 use crate::common::*;
 use crate::form::{items, ListPick};
-use crate::formmsg::FormMessage;
+use crate::discord::MessagePreview;
 use crate::giveaways::{fmt_duration, parse_duration, s, Roles};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
@@ -373,17 +373,17 @@ fn BotMessages(guild: String, d: RwSignal<Value>) -> impl IntoView {
             <h2>"Messages Brim sends"</h2>
             <p class="muted small hint">"Brim adds the buttons itself."</p>
             <h3>"After a member sends"</h3>
-            <FormMessage guild=g.get_value() key="form.sent" vars=sent />
+            <MessagePreview guild=g.get_value() key="form.sent" vars=sent />
             {move || (pages() > 1).then(|| view! {
                 <h3>"After each pop-up"</h3>
-                <FormMessage guild=g.get_value() key="form.page_saved" vars=paged /> })}
+                <MessagePreview guild=g.get_value() key="form.page_saved" vars=paged /> })}
             {move || is("application").then(|| view! {
                 <h3>"Post in the review channel"</h3>
-                <FormMessage guild=g.get_value() key="form.review" vars=all />
+                <MessagePreview guild=g.get_value() key="form.review" vars=all />
                 <h3>"Message to an accepted member"</h3>
-                <FormMessage guild=g.get_value() key="form.accepted" vars=result />
+                <MessagePreview guild=g.get_value() key="form.accepted" vars=result />
                 <h3>"Message to a denied member"</h3>
-                <FormMessage guild=g.get_value() key="form.denied" vars=result /> })}
+                <MessagePreview guild=g.get_value() key="form.denied" vars=result /> })}
         </div>
     }
 }
@@ -630,7 +630,7 @@ fn Questions(
                             <input id="fm-dmembed" type="checkbox" class="sw" role="switch" prop:checked=move || d.with(|v| v["body"]["dm_embed"] == true)
                                 on:change=move |e| { let on = event_target_checked(&e); d.update(|v| v["body"]["dm_embed"] = json!(on)) } /></div>
                             {move || d.with(|v| v["body"]["dm_embed"] == true).then(|| view! {
-                                <button class="ghost" on:click=move |_| { let to = format!("/{}/bot_messages/form.dm_question", gm.get_value()); crate::guard::leave(move || { let _ = web_sys::window().unwrap().location().set_hash(&to); }) }>"Edit message"</button> })}</div>
+                                <MessagePreview guild=gm.get_value() key="form.dm_question" /> })}</div>
                     })}
                     {move || (pv.get() == "web").then(|| view! {
                         <div class="row"><div class="tog"><label for="fm-outcasts">"Banned and quarantined people may answer"<crate::common::Tip text="Only on the website. They log in with Discord and pick the server. Such a form cannot give roles or open tickets." /></label>

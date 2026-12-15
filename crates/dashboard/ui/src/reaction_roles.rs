@@ -323,12 +323,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
             </div><div class="fview">
             <div class="card">
                 <h2>"The message"</h2>
-                {move || { let m = preview.get(); (!m.is_null()).then(|| view! {
-                    {crate::discord::bot(&m)}
-                    <p class="added-note">{crate::icons::icon("info")}<span><b>{note(&menus())}</b></span></p> }) }}
-                <div class="row"><button class="ghost" on:click=move |_| {
-                    let to = format!("/{}/bot_messages/rr.post", g.get_value());
-                    crate::guard::leave(move || { let _ = web_sys::window().unwrap().location().set_hash(&to); }) }>"Edit message"</button></div>
+                <crate::discord::MessagePreview guild=g.get_value() key="rr.post" message=preview note=Signal::derive(move || note(&menus())) />
             </div>
             </div></div>
         })

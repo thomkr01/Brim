@@ -1,5 +1,5 @@
 //! Feeds page: the RSS and YouTube feeds a server follows, one
-//! row each with its on switch and a menu, then an Edit button at the right end (Send latest, Edit message, Delete in the menu).
+//! row each with its on switch and a menu, then an Edit button at the right end (Send latest, Edit this message, Delete in the menu).
 //! Posts look as if the source posted them; "Send as Brim" is an option, off by default.
 //! Owner, Extra Owners and Trusted Admins change feeds; others only look.
 //! GitHub and GitLab feeds  get no address: GitHub or GitLab sends each event to Brim,
@@ -548,7 +548,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
                         {(hook && state == "broken").then(|| { let i = id.clone(); menu_btn("Turn on again", Box::new(move || act(format!("{i}/ask"), json!({"what": "check"}), format!("{i}:ask"), "Feed on again. New events post from now."))) })}
                         {hook.then(|| menu_btn("Show setup", Box::new(move || setup.set(Some(f5.clone())))))}
                         {hook.then(|| menu_btn("Make new secret", Box::new(move || new_secret(f6.clone()))))}
-                        {menu_btn("Edit message", Box::new(move || edit_message(f1.clone())))}
+                        {menu_btn("Edit this message", Box::new(move || edit_message(f1.clone())))}
                         {menu_btn("Delete", Box::new(move || remove(f3.clone())))}
                     </div></details>
                     <button class="ghost" disabled=move || busy.get() aria-label=format!("edit {}", name_of(&f2)) on:click={ let f = f2.clone(); move |_| open_dialog(f.clone()) }>{icon("edit")}" Edit"</button>

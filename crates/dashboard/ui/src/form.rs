@@ -882,7 +882,6 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
             // The default panels come from the schema (core `default_panels`).
             let fallback = StoredValue::new(f["panel_default"].clone());
             let guild = crate::hash().first().cloned().unwrap_or_default();
-            let entry = format!("#/{guild}/bot_messages/ticket.panel");
             // The default panels, less a ticket type the server removed (the save would refuse it).
             let types_path = StoredValue::new(match p.get_value().rsplit_once('.') {
                 Some((head, _)) => format!("{head}.types"),
@@ -924,7 +923,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
                             {first("style", "choice", "Button color", "", json!({"default": "primary", "options": ["primary", "secondary", "success", "danger"]}))}
                         }.into_any()
                     }}
-                    <TicketPreview guild=guild.clone() val greeting=false edit=entry.clone() />
+                    <TicketPreview guild=guild.clone() val greeting=false />
                 </div>
                 <details class="card"><summary>"More buttons and forms"</summary>
                 <p class="muted">"Each extra panel adds a button, with its own form, greeting, category and pings."</p>
@@ -1210,22 +1209,29 @@ fn CaptchaPreview(guild: String, val: RwSignal<Value>) -> impl IntoView {
     view! { <div class="capprev"><p class="muted">"Preview"</p><crate::discord::VerifyPreview mode captcha=png /></div> }
 }
 
+/// The main message a settings section sends that no card of it shows yet: the page shows it as a preview with
+/// Edit this message. Tickets and Verification show theirs in their own cards.
+fn main_message(sec: &str) -> Option<&'static str> {
+    match sec {
+        "joingate" => Some("dm.join_gate"),
+        "automod" => Some("dm.automod_timeout"),
+        "appeals" => Some("dm.appeal_approved"),
+        _ => None,
+    }
+}
+
 /// The ticket messages as members see them, drawn by the server from the settings on the page
 /// (saved or not; `POST .../tickets/preview` runs the code the bot posts with), asked 400 ms after
 /// the last change. `greeting`: the greeting of a new ticket, else the panel message.
 #[component]
-pub fn TicketPreview(
-    guild: String,
-    val: RwSignal<Value>,
-    greeting: bool,
-    #[prop(into)] edit: String,
-) -> impl IntoView {
+pub fn TicketPreview(guild: String, val: RwSignal<Value>, greeting: bool) -> impl IntoView {
     let shown = RwSignal::new(Value::Null);
     let seq = StoredValue::new(0u32);
+    let g = guild.clone();
     Effect::new(move |_| {
         let t = val.with(|v| v["tickets"].clone());
         seq.update_value(|n| *n += 1);
-        let (mine, guild) = (seq.get_value(), guild.clone());
+        let (mine, guild) = (seq.get_value(), g.clone());
         set_timeout(
             move || {
                 if seq.is_disposed() || seq.get_value() != mine {
@@ -1248,24 +1254,25 @@ pub fn TicketPreview(
             std::time::Duration::from_millis(400),
         );
     });
+    let message = Signal::derive(move || {
+        let v = shown.get();
+        match (greeting, v.is_null()) {
+            (_, true) => Value::Null,
+            (true, _) => json!({"embeds": [v["greeting"].clone()]}),
+            (false, _) => v["panel"].clone(),
+        }
+    });
+    let key = if greeting { "ticket.greeting" } else { "ticket.panel" };
     move || {
         let v = shown.get();
-        if v.is_null() {
-            return view! { <p class="loading"><Working /></p> }.into_any();
-        }
         if let Some(e) = v["error"].as_str() {
             return view! { <p class="err">{e.to_string()}</p> }.into_any();
         }
-        let m = if greeting {
-            json!({"embeds": [v["greeting"].clone()]})
-        } else {
-            v["panel"].clone()
-        };
-        if greeting && v["greeting"].is_null() {
+        if greeting && !v.is_null() && v["greeting"].is_null() {
             return view! { <p class="muted">"The greeting is empty: no message is sent."</p> }
                 .into_any();
         }
-        crate::discord::preview_box(&m, &edit)
+        view! { <crate::discord::MessagePreview guild=guild.clone() key message /> }.into_any()
     }
 }
 
@@ -1869,13 +1876,17 @@ pub fn Section(
                         let text = move || if !plain && off.get() { note.clone() } else { "Your current choices do not use this card, so its settings have no effect.".into() };
                         let fields = fs.into_iter().map(|f| { let only = f["only"].clone(); view! { <crate::common::Grow when=Signal::derive(move || val.with(|v| holds(v, &only)))><Field f=f.clone() val dc /></crate::common::Grow> } }).collect_view();
                         let captcha = (sec == "verification" && g == "Captcha").then(|| view! { <CaptchaPreview guild=gs.get_value() val /> });
-                        let look = (sec == "tickets" && g == "Messages").then(|| view! { <TicketPreview guild=gs.get_value() val greeting=true edit=format!("#/{}/bot_messages/ticket.greeting/from-tickets", gs.get_value()) /> });
+                        let look = (sec == "tickets" && g == "Messages").then(|| view! { <TicketPreview guild=gs.get_value() val greeting=true /> });
                         let adv = g == "Advanced" || (sec == "misc" && matches!(g.as_str(), "Data kept" | "Invites" | "Message buttons"));
                         (view! { <div class="card" id=gid class:off=ring><h2>{g}</h2>{fields}{captcha}{look}<crate::common::Grow when=ring><p class="offnote"><crate::common::Tip text=Signal::derive(text.clone()) />"Not in use right now"</p></crate::common::Grow></div> }.into_any(), adv)
                     }).collect::<Vec<_>>();
                     // Long optional settings sit in the folded "Advanced" part at the page bottom.
                     let (cards, adv): (Vec<_>, Vec<_>) = cards.into_iter().partition(|c| !c.1);
-                    let cards: Vec<AnyView> = cards.into_iter().map(|(c, _)| c).collect();
+                    let mut cards: Vec<AnyView> = cards.into_iter().map(|(c, _)| c).collect();
+                    // The main message the section sends, as members see it (design README, Messages on other pages).
+                    if let Some(key) = main_message(&sec) {
+                        cards.push(view! { <div class="card" id="grp-message"><h2>"Message"</h2><crate::discord::MessagePreview guild=gs.get_value() key /></div> }.into_any());
+                    }
                     let mut adv: Vec<AnyView> = adv.into_iter().map(|(c, _)| c).collect();
                     // The danger card is the last thing on the Bot settings page, inside the fold.
                     if sec == "misc" && general {

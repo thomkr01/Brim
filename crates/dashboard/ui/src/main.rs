@@ -18,7 +18,6 @@ mod embeds;
 mod feeds;
 mod form;
 mod formedit;
-mod formmsg;
 mod formpanels;
 mod formresp;
 mod forms;
@@ -1222,7 +1221,7 @@ fn page_body(
         ("logging", _) => view! { <Logging guild=g.clone() tab sub /> }.into_any(),
         ("embeds", _) => view! { <Embeds guild=g.clone() open_id=rest.first().cloned().unwrap_or_default() open_tab=rest.get(1).cloned().unwrap_or_default() /> }.into_any(),
         ("automation", _) => view! { <msgauto::Automation guild=g.clone() /> }.into_any(),
-        ("bot_messages", _) => view! { <botmsgs::BotMessages guild=g.clone() open_key=rest.first().cloned().unwrap_or_default() from_tickets=rest.get(1).is_some_and(|r| r == "from-tickets") /> }.into_any(),
+        ("bot_messages", _) => view! { <botmsgs::BotMessages guild=g.clone() open_key=rest.first().cloned().unwrap_or_default() from=(rest.get(1).map(String::as_str) == Some("from")).then(|| rest[2..].join("/")) /> }.into_any(),
         ("feeds", _) => view! { <feeds::Feeds guild=g.clone() /> }.into_any(),
         ("giveaways", _) => view! { <giveaways::Giveaways guild=g.clone() /> }.into_any(),
         ("forms", _) => view! { <forms::Forms guild=g.clone() /> }.into_any(),

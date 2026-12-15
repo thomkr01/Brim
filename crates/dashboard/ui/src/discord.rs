@@ -3,7 +3,7 @@
 //! them, so the previews match Discord.
 use crate::md::{esc, inline, md};
 use leptos::prelude::*;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 thread_local! {
     static SAMPLES: ArcRwSignal<Value> = {
@@ -298,9 +298,94 @@ fn embed(e: &Value) -> AnyView {
     }.into_any()
 }
 
-/// A message as members see it, with the button that opens its editor. `edit`: the editor's link.
-pub fn preview_box(m: &Value, edit: &str) -> AnyView {
-    view! { <p class="muted">"Preview:"</p>{bot(m)}<a class="btn ghost" href=edit.to_string()>"Edit message"</a> }.into_any()
+/// The one way a page outside the Messages module shows a message Brim sends (design README, "Messages on other
+/// pages"): the word Preview, the message as members see it, the notice for what Brim adds, and Edit this message, which
+/// opens that message on Default messages with a way back. `message`: the message as the page's unsaved settings
+/// make it; without it, the server's copy with example values (`vars` fill its variables). `note`: the page's own
+/// words for what Brim adds, else the shared notice. `children` stand under the message (a press demo).
+#[component]
+pub fn MessagePreview(
+    guild: String,
+    key: &'static str,
+    #[prop(optional, into)] message: Option<Signal<Value>>,
+    #[prop(optional, into)] vars: Option<Signal<Vec<(&'static str, String)>>>,
+    #[prop(optional, into)] note: Option<Signal<String>>,
+    #[prop(optional)] children: Option<Children>,
+) -> impl IntoView {
+    let copy = RwSignal::new(Value::Null);
+    if message.is_none() {
+        let g = guild.clone();
+        let turn = StoredValue::new(0u32);
+        Effect::new(move |_| {
+            let enc = |t: &str| js_sys::encode_uri_component(t).as_string().unwrap_or_default();
+            let q: Vec<String> = vars.map(|v| v.get()).unwrap_or_default().iter().map(|(k, v)| format!("{k}={}", enc(v))).collect();
+            let url = format!("/api/guilds/{g}/bot-messages/{key}/shown?{}", q.join("&"));
+            let me = turn.get_value() + 1;
+            turn.set_value(me);
+            leptos::task::spawn_local(async move {
+                if let Ok(v) = crate::common::api("GET", &url, None).await {
+                    if turn.try_get_value() == Some(me) {
+                        copy.try_set(v);
+                    }
+                }
+            });
+        });
+    }
+    let shown = move || match message {
+        Some(m) => {
+            let m = m.get();
+            let added = json!({"added": m["components"].clone()});
+            (m, added)
+        }
+        None => {
+            let c = copy.get();
+            (crate::embeds::with_added(&c, c["message"].clone()), c)
+        }
+    };
+    view! {
+        <div class="msgprev">
+            <p class="muted">"Preview"</p>
+            {move || {
+                let (m, added) = shown();
+                if m.is_null() {
+                    return view! { <p class="loading"><crate::common::Working /></p> }.into_any();
+                }
+                let said = note.map(|n| n.get()).filter(|n| !n.is_empty());
+                view! {
+                    {bot(&m)}
+                    {match said {
+                        Some(t) => Some(view! { <p class="added-note">{crate::icons::icon("info")}<span><b>{t}</b></span></p> }.into_any()),
+                        None => crate::embeds::added_notice(&added),
+                    }}
+                }.into_any()
+            }}
+            {children.map(|c| c())}
+            <EditMessage guild key />
+        </div>
+    }
+}
+
+/// The one Edit this message button: it opens `key` on Default messages, and the editor's Back returns to this page
+/// (the same tab: the page state after "?" goes along).
+#[component]
+pub fn EditMessage(guild: String, key: &'static str) -> impl IntoView {
+    let edit = move |_| {
+        let h = web_sys::window().unwrap().location().hash().unwrap_or_default();
+        let here = h.trim_start_matches('#').trim_start_matches('/');
+        let (path, state) = here.split_once('?').unwrap_or((here, ""));
+        let page = path.split_once('/').map_or("", |(_, p)| p);
+        let mut to = format!("/{guild}/bot_messages/{key}");
+        if !page.is_empty() {
+            to.push_str(&format!("/from/{page}"));
+        }
+        if !state.is_empty() {
+            to.push_str(&format!("?{state}"));
+        }
+        crate::guard::leave(move || {
+            let _ = web_sys::window().unwrap().location().set_hash(&to);
+        })
+    };
+    view! { <div class="row"><button class="ghost" on:click=edit>"Edit this message"</button></div> }
 }
 
 /// A message the bot sends: content, embeds, button rows; flag 64 marks it "only you can see this".
@@ -420,7 +505,7 @@ pub fn VerifyPreview(
             <div class="vprev" on:click=click>
                 {move || show_msg(panel())}
                 {crate::embeds::added_notice(&serde_json::json!({"added": sample("verify_panel")["components"]}))}
-                {guild.clone().map(|g| view! { <a class="btn ghost" href=format!("#/{g}/bot_messages/verify.panel")>"Edit message"</a> })}
+                {guild.clone().map(|g| view! { <EditMessage guild=g key="verify.panel" /> })}
                 <p class="muted">{move || if pressed.get().is_some() { "Press Verify or Help again to see the other answer." } else { "Press Verify or Help, as in Discord." }}</p>
                 {reply}
             </div>

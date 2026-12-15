@@ -197,12 +197,7 @@ pub fn Panels(
             </div>
             <div class="card">
                 <h2>"The message"</h2>
-                {move || { let m = preview.get(); (!m.is_null()).then(|| view! {
-                    {crate::discord::bot(&m)}
-                    <p class="added-note">{crate::icons::icon("info")}<span><b>"Brim adds the buttons itself."</b></span></p> }) }}
-                <div class="row"><button class="ghost" on:click=move |_| {
-                    let to = format!("/{}/bot_messages/form.panel", g.get_value());
-                    crate::guard::leave(move || { let _ = web_sys::window().unwrap().location().set_hash(&to); }) }>"Edit message"</button></div>
+                <crate::discord::MessagePreview guild=g.get_value() key="form.panel" message=preview note="Brim adds the buttons itself.".to_string() />
             </div>
             <div class="card">
                 <h2>"Post it"</h2>

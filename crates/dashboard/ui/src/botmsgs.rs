@@ -8,18 +8,16 @@ use crate::embeds::Editor;
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
 
-/// A few messages of one place, a tab row between them (the same row and height as the page's
-/// tabs), and the one shown editable in place (the same editor and save as the Messages page, with
-/// a button to the full editor for more tools). Only the shown one is open, so the variable list
-/// is its own; a tab change asks first when there are unsaved edits.
+/// A few messages of one place: a tab row between them (the same row and height as the page's tabs), and the shown
+/// one as `MessagePreview`, with Edit this message to its editor on Default messages.
 #[component]
 pub fn MessageSwitch(guild: String, keys: Vec<(&'static str, &'static str)>) -> impl IntoView {
     let pick = RwSignal::new(keys[0].0);
     let g = StoredValue::new(guild);
     let tabs = keys.into_iter().map(|(k, l)| Tab::state(k, l)).collect();
     view! {
-        <PageTabs tabs active=Signal::derive(move || pick.get().to_string()) on_pick=Callback::new(move |k| crate::guard::leave(move || pick.set(k))) />
-        <div class="msgswitch">{move || view! { <BotMessages guild=g.get_value() open_key=pick.get().to_string() embedded=true /> }}</div>
+        <PageTabs tabs active=Signal::derive(move || pick.get().to_string()) on_pick=Callback::new(move |k| pick.set(k)) />
+        <div class="msgswitch card">{move || view! { <crate::discord::MessagePreview guild=g.get_value() key=pick.get() /> }}</div>
     }
 }
 
@@ -193,13 +191,10 @@ pub fn BotMessages(
     /// An entry key from the link (the Tickets tab's Edit embed): opened once the list loads.
     #[prop(optional)]
     open_key: String,
-    /// Opened from the Tickets tab (`.../from-tickets` in the link): a Back button returns there.
-    #[prop(optional)]
-    from_tickets: bool,
-    /// On another page: only the message `open_key` names, editable in place, with a link to the
-    /// full editor on the Messages page for more tools.
-    #[prop(optional)]
-    embedded: bool,
+    /// Opened from another page's Edit this message (`.../from/<page>` in the link): a Back button returns there,
+    /// to the same tab (the page state after "?" goes along).
+    #[prop(default = None)]
+    from: Option<String>,
 ) -> impl IntoView {
     let g = StoredValue::new(guild);
     let pending = StoredValue::new(open_key);
@@ -673,7 +668,6 @@ pub fn BotMessages(
         let can_edit = !locked && may(&r);
         let (r1, r2) = (r.clone(), r.clone());
         let rkey = format!("{}/revert", r["key"].as_str().unwrap_or(""));
-        let rkey_link = r["key"].as_str().unwrap_or("").to_string();
         let warn = move || {
             let gone = cur.with(|c| dropped(&r1, &c["body"]));
             (can_edit && !gone.is_empty()).then(|| {
@@ -719,9 +713,20 @@ pub fn BotMessages(
         let edited = r["message"].is_object() && !locked;
         view! {
             <div class="mbhead">
-                {(!embedded).then(|| view! { <crate::common::Back label="Default messages" on_back=move |_| back(None) /> })}
-                {embedded.then(|| view! { <button on:click=move |_| { let to = format!("/{}/bot_messages/{}", g.get_value(), rkey_link); crate::guard::leave(move || { let _ = web_sys::window().unwrap().location().set_hash(&to); }) }>"Edit with more tools"</button> })}
-                {from_tickets.then(|| view! { <crate::common::Back label="Tickets" on_back=move |_| back(Some(format!("/{}/tickets", g.get_value()))) /> })}
+                <crate::common::Back label="Default messages" on_back=move |_| back(None) />
+                {from.clone().map(|page| {
+                    let first = page.split('/').next().unwrap_or("").to_string();
+                    // The page's name as its header crumb says it: the module, then the page.
+                    let label = match page.strip_prefix("module/").and_then(crate::modules::group_by_slug) {
+                        Some(grp) => grp.to_string(),
+                        None => {
+                            let name = crate::modules::label(&first);
+                            match crate::modules::group_of(&first) { Some(grp) if grp != name => format!("{grp} › {name}"), _ => name }
+                        }
+                    };
+                    let state = web_sys::window().unwrap().location().hash().unwrap_or_default().split_once('?').map(|(_, q)| format!("?{q}")).unwrap_or_default();
+                    let to = format!("/{}/{page}{state}", g.get_value());
+                    view! { <crate::common::Back label=label on_back=move |_| back(Some(to.clone())) /> } })}
                 <b class="name">{r["name"].as_str().unwrap_or("").to_string()}</b>
                 <span class="states">{badge(&r)}</span>
                 <span class="sp"></span>
@@ -743,7 +748,7 @@ pub fn BotMessages(
         }.into_any()
     };
     view! {
-        {move || if open.with(Option::is_some) { editor() } else if embedded { view! { <p class="loading"><Working /></p> }.into_any() } else { list() }}
+        {move || if open.with(Option::is_some) { editor() } else { list() }}
         <Toast msg />
     }
 }

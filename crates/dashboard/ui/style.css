@@ -1009,7 +1009,7 @@ button.card.hub.sub:not(.ib) { padding:var(--space-12) var(--space-16); margin:0
 .msplit.two:not(.builder *) .mcard > textarea.json { grid-row:3; } .msplit.two:not(.builder *) .mcard:not(.pvcard) > p:not(.pvnote) { grid-row:4; }
 .msplit.two:not(.builder *) .pvcard > .pvbody { grid-row:4; } .msplit.two:not(.builder *) .pvcard.jsonv > .pvbody { grid-row:3; }
 }
-.msgswitch .mbhead { margin-top:var(--space-12); }
+.msgswitch { margin-top:var(--space-12); }
 /* Preview: a click on a part edits it (the outline is on the part itself); wide enough, the phone preview sits beside the desktop one. */
 .pvwrap.can [data-p], .pvwrap.can [data-b] { cursor:pointer; outline:2px solid transparent; transition:outline-color var(--dur) var(--ease); } .pvwrap.can [data-p] { border-radius:var(--radius-row); padding:var(--space-4) var(--space-8); margin:calc(var(--space-4) * -1) calc(var(--space-8) * -1); } .pvwrap.can [data-p]:hover, .pvwrap.can [data-b]:hover { outline-color:var(--accent); }
 .pvboth { display:flex; gap:var(--space-16); align-items:flex-start; } .pvboth > .pvwrap { flex:1 1 0; min-width:0; } .pvboth > .pvside { flex:none; width:380px; }

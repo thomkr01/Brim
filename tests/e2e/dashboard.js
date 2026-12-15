@@ -566,6 +566,17 @@ fs.mkdirSync(out, { recursive: true });
   const gid = links[0].match(/^#\/(\d+)\//)[1];
   // Setup is a sensitive action; mark the session as stepped up instead of driving TOTP.
   require('child_process').execSync(`psql "${process.env.DATABASE_URL}" -qc "update dash_session set step_up_until = now() + interval '1 hour', step_up_guild = ${gid}"`);
+  // A message on another page: Edit this message opens that message on Default messages, and Back returns to the page.
+  for (const [pg, key] of [['tickets', 'ticket.greeting'], ['joingate', 'dm.join_gate']]) {
+    await page.goto(`${base}/#/${gid}/${pg}`);
+    const edit = page.locator('main .msgprev button', { hasText: 'Edit this message' }).first();
+    await edit.waitFor({ timeout: 8000 }).catch(() => failed.push(`${pg}: no message preview with Edit this message`));
+    if (!(await edit.count())) continue;
+    await edit.click();
+    await page.waitForFunction((k) => location.hash.includes(`/bot_messages/${k}/from/`), key, { timeout: 8000 }).catch(() => failed.push(`${pg}: Edit this message did not open ${key}`));
+    await page.locator('main button.back').last().click({ timeout: 8000 }).catch(() => failed.push(`${pg}: the message editor has no Back to the page`));
+    await page.waitForFunction((p) => location.hash.endsWith(`/${p}`), pg, { timeout: 8000 }).catch(() => failed.push(`${pg}: Back did not return to the page`));
+  }
   // The sidebar module switch: turning off asks first, turning on does not; both save through the section's PUT.
   await page.goto(`${base}/#/${gid}/module/anti_nuke`);
   const SW = 'nav input.sw[aria-label="Anti Nuke on or off"]';
@@ -905,7 +916,7 @@ fs.mkdirSync(out, { recursive: true });
   if (!(await page.locator('details summary', { hasText: 'Create ticket' }).count())) failed.push('tickets: Add panel made no panel');
   // The message keeps the look of the ticket.panel entry (Default messages), so it is never a bare title.
   if (!(await page.locator('.dmsg', { hasText: 'Need a hand from the staff' }).count())) failed.push('tickets: Add panel left the message without text');
-  if (!(await page.locator('a', { hasText: 'Edit message' }).count())) failed.push('tickets: no Edit message link to Default messages');
+  if (!(await page.locator('.msgprev button', { hasText: 'Edit this message' }).count())) failed.push('tickets: no Edit this message button to Default messages');
   for (const t of ['Publish panels', 'Last 30 days']) if (!(await page.locator('h2', { hasText: t }).count())) failed.push(`tickets: no ${t} card`);
   await page.click('.bar >> text=Cancel', { timeout: 5000 }).catch(() => failed.push('tickets: no Unsaved changes bar after Add panel'));
   // Publish panels: the channel box opens the list of channels on click and filters as you type (the shared picker).

@@ -72,8 +72,13 @@ if (!/pub fn Cards\(cards: Vec<AnyView>\)/.test(readFileSync(new URL('src/common
 const tabRules = css.split('\n').flatMap((l) => [...l.matchAll(/(\.tabs[^{}]*)\{([^}]*)\}/g)]);
 if (!tabRules.some((m) => /\.tabs [^{]*\.on\b/.test(m[1]) && /border-bottom-color:\s*var\(--primary\)/.test(m[2]))) bad.push('style.css: the open .tabs tab lost its orange underline (border-bottom-color:var(--primary)); tabs are fixed by the owner');
 for (const m of tabRules) if (/background:\s*var\(--(primary|b2)\)/.test(m[2]) || /radius-card/.test(m[2])) bad.push(`style.css: .tabs rule "${m[1].trim()}" has a filled or boxed look; tabs are an underline row`);
+// A page outside the Messages module shows a message only through MessagePreview (discord.rs), owner decision
+// 2026-12-15 "uniform all over". Allowed: the message editor itself and the form question pages (they show the
+// form, not a message Brim keeps).
+const OWN_PREVIEW_OK = new Set(['discord.rs', 'embeds.rs', 'botmsgs.rs', 'landing.rs', 'formedit.rs', 'styleguide.rs']);
 for (const f of readdirSync(new URL('src/', UI))) {
   if (!f.endsWith('.rs')) continue;
+  if (!OWN_PREVIEW_OK.has(f) && /discord::bot\(|\bpreview_box\(/.test(readFileSync(new URL(`src/${f}`, UI), 'utf8'))) bad.push(`src/${f}: draws a message preview itself; use MessagePreview from discord.rs`);
   readFileSync(new URL(`src/${f}`, UI), 'utf8').split('\n').forEach((line, i) => {
     if (f !== 'common.rs' && /class="(head|tabs)"/.test(line)) bad.push(`src/${f}:${i + 1}: use Head / PageTabs from common.rs, not a hand-written head or tab row`);
     if (/\bstyle=["']/.test(line)) bad.push(`src/${f}:${i + 1}: fixed style="..." attribute, use a class`);
