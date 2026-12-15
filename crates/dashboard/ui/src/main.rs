@@ -1023,7 +1023,7 @@ fn App() -> impl IntoView {
                 <a class="ghost" href="#/commands">"Commands"</a>
                 <Show when=move || me.get().is_some_and(|m| m["bot_owner"] == true)><a class="ghost" href="#/update">"Update"</a></Show>
                 <Bell route />
-                <details>
+                <details class="menu">
                     <summary aria-label="account menu">{move || me.get().and_then(|m| m["username"].as_str().and_then(|u| u.chars().next()).map(|c| c.to_uppercase().to_string())).unwrap_or_default()}</summary>
                     <div><a href="#/">"Servers"</a><a class="m-only" href="#/commands">"Commands"</a><Show when=move || me.get().is_some_and(|m| m["bot_owner"] == true)><a class="m-only" href="#/update">"Update"</a><a href="#/mcp-tokens">"MCP tokens"</a><a href="#/bot-stats">"Bot statistics"</a><a href="#/raiders">"Raider List review"</a><a href="#/data-requests">"Data requests"</a><a href="#/secure-account">"Secure my account"</a></Show><a href="#/raider-appeal">"Raider List status"</a><a href="#/my-forms">"Forms while banned"</a><button title="Lets you make protected changes in Discord for 10 minutes" on:click=move |_| two_fa.set(true)>"Confirm 2FA"</button><motion::MotionPick /><button on:click=move |_| spawn_local(async { let _ = api("POST", "/auth/logout", None).await; signed_out(); web_sys::window().unwrap().location().reload().ok(); })>"Logout"</button><button on:click=move |_| ask(Ask::new("Log out everywhere?").text("This ends your Brim logins on every device, this one too.").yes("Log out everywhere"), |_| spawn_local(async { let _ = api("POST", "/auth/logout-all", None).await; signed_out(); web_sys::window().unwrap().location().reload().ok(); }))>"Log out everywhere"</button></div>
                 </details>
@@ -1386,7 +1386,7 @@ fn page_top(g: &String, p: &String, rest: &[String], acc: &str, access: Access) 
             <p class="card info" role="note">{format!("Only {w} can turn this off or change its other settings.")}</p>
         });
         // Hard pages open with a folded "How it works" box (the same steps as the header's "?").
-        let how = help.map(|steps| view! { <details class="card how"><summary>"How it works"</summary><ol>{steps.iter().map(|s| view! { <li>{*s}</li> }).collect_view()}</ol></details> });
+        let how = help.map(|steps| view! { <details class="card how"><summary>"How it works"<crate::common::FoldArrow /></summary><ol>{steps.iter().map(|s| view! { <li>{*s}</li> }).collect_view()}</ol></details> });
         // Above the page, so a read-only Channel Setup keeps it working (Trusted Admin, the permit).
         let edit =
             (p == "channel_setup").then(|| view! { <discord_edit::DiscordEdit guild=g.clone() /> });
@@ -1462,7 +1462,7 @@ fn NavSection(name: &'static str, here: bool, children: ChildrenFn) -> impl Into
     view! {
         <button class="nav-label" aria-expanded=move || open.get().to_string() on:click=flip>
             <span>{name}</span>
-            <span class="chev">{icons::icon("chevron_right")}</span>
+            <FoldArrow open />
         </button>
         <Grow when=open><div class="nav-sec">{children()}</div></Grow>
     }

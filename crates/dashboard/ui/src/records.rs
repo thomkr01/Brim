@@ -888,7 +888,7 @@ pub fn NoteList(guild: String) -> impl IntoView {
                 let edits = r["edits"].as_array().cloned().unwrap_or_default();
                 view! { <div class="card">
                     <div class="row"><b>{id.clone()}</b>{who(names, s(&r["user_id"]))}<span class="muted">{format!("Created {} by ", s(&r["at"]))}{by_name(names, &r["author_id"], &r["ai_client"])}</span></div>
-                    {(!edits.is_empty()).then(|| view! { <details><summary>{format!("History ({})", edits.len())}</summary><ul>
+                    {(!edits.is_empty()).then(|| view! { <details><summary>{format!("History ({})", edits.len())}<crate::common::FoldArrow /></summary><ul>
                         {edits.iter().map(|e| view! { <li><span class="muted">{format!("{} by ", s(&e["at"]))}{by_name(names, &e["by"], &e["ai_client"])}": "</span>{s(&e["old"])}" → "{s(&e["new"])}</li> }).collect_view()}
                     </ul></details> })}
                     <div class="row"><input maxlength="500" aria-label="note text" prop:value=body on:input=move |e| body.set(event_target_value(&e)) />

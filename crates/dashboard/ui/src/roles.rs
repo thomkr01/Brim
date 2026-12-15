@@ -238,7 +238,7 @@ where
                     })
                 } /><span>{name}</span></label> }
         }).collect_view();
-        view! { <details class="perm" open=true><summary class="lbl">{title}</summary>{boxes}</details> }
+        view! { <details class="perm" open=true><summary class="lbl">{title}<crate::common::FoldArrow /></summary>{boxes}</details> }
     };
 
     let panel = move || {
@@ -295,7 +295,7 @@ where
             <div class="lbl">"What this role can do"</div>
             {group(id.clone(), perms, "Member basics", &BASICS, off)}
             {group(id.clone(), perms, "Helper tools", &HELPERS, off)}
-            <details class="perm"><summary class="lbl">{icon("lock")}"Dangerous"</summary>
+            <details class="perm"><summary class="lbl">{icon("lock")}"Dangerous"<crate::common::FoldArrow /></summary>
                 <p class="line muted">"Brim does this with permits instead."</p>
                 <p class="line muted">{format!("This role has: {danger}")}</p>
             </details>

@@ -413,7 +413,7 @@ fn BackupView(id: i64, v: Value, load: Callback<i64>, remove: Callback<i64>) -> 
                 <div class="card">
                     <div class="ttlrow">
                     <button class="ttl" aria-expanded=move || show_ch.get().to_string() on:click=move |_| show_ch.update(|o| *o = !*o)>
-                        {crate::icons::icon("channel_text")}" Channels"<span class="sp"></span><span class="chev" class:shut=move || !show_ch.get()>{crate::icons::icon("dropdown")}</span>
+                        {crate::icons::icon("channel_text")}" Channels"<span class="sp"></span><crate::common::FoldArrow open=Signal::derive(move || show_ch.get()) />
                     </button>
                         <button class="ghost compact-btn" class:on=move || compact.get() aria-pressed=move || compact.get().to_string() on:click=toggle_compact>"Compact"</button>
                     </div>
@@ -433,7 +433,7 @@ fn BackupView(id: i64, v: Value, load: Callback<i64>, remove: Callback<i64>) -> 
             </div>
             <div class="card">
                 <button class="ttl" aria-expanded=move || show_roles.get().to_string() on:click=move |_| show_roles.update(|o| *o = !*o)>
-                    {crate::icons::icon("role")}" Roles"<span class="sp"></span><span class="chev" class:shut=move || !show_roles.get()>{crate::icons::icon("dropdown")}</span>
+                    {crate::icons::icon("role")}" Roles"<span class="sp"></span><crate::common::FoldArrow open=Signal::derive(move || show_roles.get()) />
                 </button>
                 <div class:hide=move || !show_roles.get()>
                     <div class="chips">

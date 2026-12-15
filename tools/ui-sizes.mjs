@@ -13,6 +13,7 @@
 // - style.css: `.cards` is the column flow (Cards in common.rs), never a CSS grid or CSS columns (owner decisions 2026-11-20 "no empty spaces",
 //   2026-12-15 "as short as possible"); Cards takes no hand weights.
 // - src/*.rs: no `type="color"` input outside colorpick.rs: ColorField is the one colour box (design README, "Colour picker").
+// - src/*.rs and style.css: every folded part shows FoldArrow from common.rs; no other arrow turns (design README, "Fold arrow").
 // - src/*.rs: no <datalist> or list= input, and no <select> for a channel, role or category: ListPick in form.rs is the one picker (ui PITFALLS "One picker"; only the time zone box in msgrules.rs may keep its list).
 import { readFileSync, readdirSync } from 'node:fs';
 
@@ -90,6 +91,27 @@ for (const f of readdirSync(new URL('src/', UI))) {
     if (/class="[^"]*\bdashed\b/.test(line)) bad.push(`src/${f}:${i + 1}: dashed wide button, use AddButton from common.rs`);
   });
 }
+// Fold arrow (design system, owner 2026-12-15 "Build it into system design"): every part that folds open and shut shows
+// FoldArrow from common.rs (down closed, up open). A <details> that is not a menu (rowmenu, ico, menu) has it in its
+// summary; no other rule turns an arrow (`.chev`, a summary or aria-expanded arrow), and the down arrow icon is only drawn
+// by FoldArrow.
+for (const f of readdirSync(new URL('src/', UI))) {
+  if (!f.endsWith('.rs')) continue;
+  const src = readFileSync(new URL(`src/${f}`, UI), 'utf8');
+  for (const m of src.matchAll(/<details\b/g)) {
+    if (/^<details[^>]*class="(rowmenu|ico|menu)/.test(src.slice(m.index, m.index + 200))) continue;
+    if (/\/\/[^\n]*$/.test(src.slice(src.lastIndexOf('\n', m.index), m.index))) continue; // a comment names the tag
+    const end = src.indexOf('</summary>', m.index);
+    if (end < 0 || !src.slice(m.index, end).includes('FoldArrow')) bad.push(`src/${f}:${src.slice(0, m.index).split('\n').length}: a folded part without FoldArrow in its summary (common.rs, the one fold arrow)`);
+  }
+  if (f !== 'common.rs' && /icon\("dropdown"\)/.test(src)) bad.push(`src/${f}: draws the down arrow itself; use FoldArrow from common.rs`);
+}
+css.split('\n').forEach((line, i) => {
+  for (const rule of line.split('}')) {
+    const [sel = '', body = ''] = rule.split('{');
+    if (/rotate\(/.test(body) && /\.chev\b|summary|aria-expanded/.test(sel) && !/\.fold\b/.test(sel)) bad.push(`style.css:${i + 1}: ${sel.trim()} turns its own arrow; use FoldArrow (the .fold rule)`);
+  }
+});
 if (bad.length) {
   console.error(bad.join('\n'));
   console.error('Use the size tokens (design/tokens.css, the --fs-* line at the top of style.css) and classes.');

@@ -274,7 +274,7 @@ pub fn GiveRole(data: RwSignal<Value>, guild: String) -> impl IntoView {
 
     view! {
         <details class="adv" prop:open=move || open.get() on:toggle=move |e| open.set(event_target::<web_sys::HtmlElement>(&e).has_attribute("open"))>
-            <summary>"Advanced"</summary>
+            <summary>"Advanced"<crate::common::FoldArrow /></summary>
             <div class="card">
                 <h2>"Give a role to everyone"</h2>
                 <p class="muted">"Brim gives one role to many members at once, a few at a time. It waits while Brim protects the server."</p>

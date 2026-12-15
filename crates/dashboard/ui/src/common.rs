@@ -1638,6 +1638,14 @@ pub fn Back(#[prop(into)] label: String, #[prop(into)] on_back: Callback<()>) ->
     view! { <button class="ghost back" on:click=move |_| on_back.run(())>{crate::icons::icon("arrow_left")}{label}</button> }
 }
 
+/// The one arrow of a part that folds open and shut (design system, "Fold arrow"): down when closed, up when open, turning
+/// with the shared ease (it follows the Motion setting). Inside a summary it follows its details element by itself; a
+/// button that folds a part gives `open`. An arrow to the right is only for a row that opens a page.
+#[component]
+pub fn FoldArrow(#[prop(optional, into)] open: Option<Signal<bool>>) -> impl IntoView {
+    view! { <span class="fold" class:open=move || open.is_some_and(|o| o.get()) aria-hidden="true">{crate::icons::icon("dropdown")}</span> }
+}
+
 /// The row that opens and closes a group (Default messages areas, saved message categories): a card row with
 /// an optional icon and line, the count and the arrow. Other attributes (`on:keydown`, `attr:...`) go to the button.
 #[component]
@@ -1653,7 +1661,7 @@ pub fn HubRow(
         {ico.map(|i| view! { <span class="ico">{crate::icons::icon(i)}</span> })}
         <span class="txt"><b>{label}</b>{line.map(|l| view! { <span class="muted">{l}</span> })}</span>
         <span class="chip">{n.to_string()}</span>
-        <span class="chev">{crate::icons::icon("chevron_right")}</span>
+        <FoldArrow open />
     </button> }
 }
 

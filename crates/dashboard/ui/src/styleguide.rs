@@ -1,7 +1,7 @@
 //! `#/ui`: every shared building block once, with the size tokens, so the look is judged in one place.
 //! Not in the sidebar. Static sample content only: it reads no server data.
 use crate::chart::{Chart, ChartData};
-use crate::common::{AddButton, Brim, Head, PageTabs, Pose, Tab, Working};
+use crate::common::{AddButton, Brim, FoldArrow, Head, PageTabs, Pose, Tab, Working};
 use crate::stat_cards::Graph;
 use leptos::prelude::*;
 
@@ -113,6 +113,10 @@ pub fn StylePage() -> impl IntoView {
                 <p class="muted">"Orange only for the main button of a view."</p>
                 <div class="row"><button>"Main action"</button><button class="ghost">"Quiet"</button><button class="go">"Turn on"</button><button class="danger">"Delete"</button></div>
                 <div class="row"><button class="link">"Text link"</button><button disabled>"Disabled"</button><button class="ghost" aria-busy="true"><Working /></button></div>
+                <h2>"Fold arrow"</h2>
+                <p class="muted">"Every part that folds shows this arrow: down when closed, up when open."</p>
+                <details class="more"><summary>"Closed"<FoldArrow /></summary><p>"The arrow turns up when the part opens."</p></details>
+                <details class="more" open=true><summary>"Open"<FoldArrow /></summary><p>"Click to close it."</p></details>
                 <h2>"Chips"</h2>
                 <div class="row"><span class="chip">"Neutral"</span><span class="chip green">"On"</span><span class="chip blue">"Info"</span><span class="chip orange">"Warning"</span></div>
             </div>

@@ -505,7 +505,7 @@ fn Form(p: Page) -> impl IntoView {
                 </div>
             </div>
         </div>
-        <details class="card more"><summary>"Recent changes"</summary>{ops}</details>
+        <details class="card more"><summary>"Recent changes"<crate::common::FoldArrow /></summary>{ops}</details>
     }
 }
 

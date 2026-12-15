@@ -443,7 +443,7 @@ pub fn Commands() -> impl IntoView {
                             {move || (has_slash && entry2("slash") == false).then(|| view! { <span class="chip warn" title="The slash form is turned off on this server">"Slash off"</span> })}
                             <span class="chip">{s(&c["who"])}</span>{no.then(|| view! { <span class="chip warn" title="Your permit on this server does not include this command">"No access"</span> })}
                             {edit.then(|| view! { <button class="ghost kebab" aria-label=format!("settings for {n5}") title="Settings on this server" on:click=move |e| { e.prevent_default(); e.stop_propagation(); start(n3.clone(), safety, has_slash) }>"⋮"</button> })}
-                        </summary>
+                        <crate::common::FoldArrow /></summary>
                         <div class="cmd-body">
                         {(!s(&c["who"]).is_empty()).then(|| view! { <p><b>"Who may use it"</b>" "{s(&c["who"])}</p> })}
                         {let parts = usage_parts(&format!("{p}{}", s(&c["usage"]))); let keyed = parts.iter().any(|p| matches!(p.0, "sub" | "arg" | "flag"));
@@ -459,7 +459,7 @@ pub fn Commands() -> impl IntoView {
             }).collect_view();
             let (c1, c2) = (cat.clone(), cat.clone());
             let open = Memo::new(move |_| searching || !folded.with(|f| f.contains(&c1)));
-            view! { <h3><button class="grp" disabled=searching aria-expanded=move || open.get().to_string() on:click=move |_| folded.update(|f| if let Some(i) = f.iter().position(|x| *x == c2) { f.remove(i); } else { f.push(c2.clone()) })>{cat}</button></h3>
+            view! { <h3><button class="grp" disabled=searching aria-expanded=move || open.get().to_string() on:click=move |_| folded.update(|f| if let Some(i) = f.iter().position(|x| *x == c2) { f.remove(i); } else { f.push(c2.clone()) })>{cat}<crate::common::FoldArrow open=Signal::derive(move || open.get()) /></button></h3>
                 <div class="cond" class:open=move || open.get() prop:inert=move || !open.get()><div>{rows}</div></div> }
         }).collect_view().into_any()
     };

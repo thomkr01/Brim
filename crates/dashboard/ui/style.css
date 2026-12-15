@@ -26,6 +26,10 @@
 @keyframes fade-out { to { opacity:0; } }
 @keyframes bar-out { to { opacity:0; transform:translate(-50%,12px); } }
 /* Fade's wrapper makes no box: it would be one more flex item and push its neighbours (a toggle jumped left while its toast showed). Its children are fixed overlays; an in-flow child would now sit in the parent's flex or grid. */
+/* Fold arrow (design system, common.rs `FoldArrow`): the one arrow of every part that folds open and shut. Down when
+   closed, up when open, turning with the shared ease. tools/ui-sizes.mjs fails a fold that draws its own arrow. */
+.fold { display:inline-flex; flex:none; margin-left:auto; } .fold .i { transition:transform var(--dur) var(--ease); } .fold.open .i, details[open] > summary > .fold .i { transform:rotate(180deg); }
+summary:has(> .fold) { list-style:none; display:flex; align-items:center; gap:var(--space-8); } summary:has(> .fold)::-webkit-details-marker { display:none; }
 .fade-wrap { display:contents; } .easebox { display:contents; } .easebox.shut > * { height:0 !important; padding-top:0 !important; padding-bottom:0 !important; margin-top:0 !important; margin-bottom:0 !important; border-top-width:0 !important; border-bottom-width:0 !important; opacity:0 !important; overflow:hidden !important; }
 .out > * { animation:fade-out var(--dur) var(--ease) forwards; pointer-events:none; } .out > .bar { animation-name:bar-out; }
 .skel { height:28px; margin:12px 0; border-radius:var(--radius-row); background:var(--line); }
@@ -351,7 +355,7 @@ button.link.err { color:var(--bad); } button.link.err.on:not(.ib) { border:1px s
 
 .wizbody > .card { background:none; box-shadow:none; padding:0; margin:0; }
 .scrim { display:none; } @media (max-width:900px) { .scrim { display:block; position:fixed; inset:80px 0 0; z-index:19; background:var(--scrim); animation:fade var(--dur) var(--ease); } }
-.cmds { gap:8px; } .cmds > p { margin:0; } .cmds h3 { margin:12px 0 0; } .cmds h3 .grp { all:unset; box-sizing:border-box; display:flex; align-items:center; gap:var(--space-8); width:100%; cursor:pointer; font:inherit; color:inherit; } .cmds h3 .grp::after { content:""; width:var(--space-8); height:var(--space-8); border:solid var(--muted); border-width:0 2px 2px 0; transform:rotate(-45deg); transition:transform var(--dur) var(--ease); } .cmds h3 .grp[aria-expanded=true]::after { transform:rotate(45deg); } .cmds h3 .grp:focus-visible { outline:2px solid var(--focus); border-radius:var(--radius-row); } .cmds .cond { grid-template-columns:minmax(0, 1fr); } .cmds .cmd-body p > code.usage { white-space:pre; overflow-x:auto; } .cmds .cond.open > div { animation:unclip 0s var(--dur-slow) forwards; } @keyframes unclip { to { overflow:visible; } } .cmds .cond > div { display:flex; flex-direction:column; gap:8px; } .cmds .card { padding:var(--space-8) var(--space-12); } .cmds .card p, .cmds ul { margin:4px 0; } .cmds summary { cursor:pointer; display:flex; flex-wrap:wrap; gap:4px 12px; align-items:center; } .cmds summary .chip { margin-left:auto; text-transform:none; }
+.cmds { gap:8px; } .cmds > p { margin:0; } .cmds h3 { margin:12px 0 0; } .cmds h3 .grp { all:unset; box-sizing:border-box; display:flex; align-items:center; gap:var(--space-8); width:100%; cursor:pointer; font:inherit; color:inherit; } .cmds h3 .grp:focus-visible { outline:2px solid var(--focus); border-radius:var(--radius-row); } .cmds .cond { grid-template-columns:minmax(0, 1fr); } .cmds .cmd-body p > code.usage { white-space:pre; overflow-x:auto; } .cmds .cond.open > div { animation:unclip 0s var(--dur-slow) forwards; } @keyframes unclip { to { overflow:visible; } } .cmds .cond > div { display:flex; flex-direction:column; gap:8px; } .cmds .card { padding:var(--space-8) var(--space-12); } .cmds .card p, .cmds ul { margin:4px 0; } .cmds summary { cursor:pointer; display:flex; flex-wrap:wrap; gap:4px 12px; align-items:center; } .cmds summary .chip { margin-left:auto; text-transform:none; }
 /* A fieldset only groups (read-only pages, Backups settings): no browser frame. */
 fieldset { border:0; padding:0; margin:0; min-width:0; } fieldset.ro { opacity:.55; }
 /* One field of a protection the user may only turn on: no box of its own, so the layout stays as it was. */
@@ -411,7 +415,7 @@ nav a.on .i [fill^="url"] { fill:currentColor; } nav a.on .i [stroke^="url"] { s
 .bk .bh button { display:inline-flex; align-items:center; gap:8px; }
 .bk > .cards { margin-bottom:var(--space-24); }
 .bk .ttl { display:flex; align-items:center; gap:8px; width:100%; font-size:var(--fs-section-title); font-weight:700; margin:0 0 8px; padding:0; background:none; border:0; color:var(--fg); text-transform:none; text-align:left; } .bk .ttl .i { width:22px; height:22px; } .bk .ttl.mt { margin-top:16px; }
-.bk .chev .i { width:16px; height:16px; transition:transform var(--dur) var(--ease); } .bk .chev.shut .i { transform:rotate(-90deg); }
+
 .bk .tr { padding:var(--space-4) 0; } .bk .tr .i { opacity:.8; } .bk .tr.cat { font-size:var(--fs-caption); font-weight:600; text-transform:uppercase; color:var(--muted); margin-top:8px; } .bk .tr.child, .bk .perms.child { padding-left:var(--space-20); } .bk .tr.has { cursor:pointer; } .bk .tr.has:hover { color:var(--primary); }
 .bk .perms { font-size:var(--fs-caption); color:var(--muted); margin:4px 0 8px 20px; }
 .bk .set { margin:0 0 12px; } .bk .set b { display:flex; gap:8px; align-items:center; } .bk .set div { padding-left:var(--space-24); font-weight:600; } .bk .set small { color:var(--muted); font-weight:400; font-style:italic; margin-left:8px; }
@@ -917,14 +921,13 @@ header details .seg.motion { display:flex; margin:0 var(--space-12) var(--space-
 /* "How it works" box on hard pages: folded by default, three numbered steps. */
 details.how { margin:0 0 var(--space-24); } details.how summary { cursor:pointer; font-weight:600; } details.how ol { margin:var(--space-8) 0 0; padding-left:var(--space-20); } details.how li { margin:var(--space-4) 0; }
 nav .nav-label { margin:var(--space-16) var(--space-16) var(--space-4); font-size:var(--fs-caption); text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
-/* A section title opens and closes its rows (main.rs `NavSection`, eased by `Grow`); the arrow turns like a hub row's. */
+/* A section title opens and closes its rows (main.rs `NavSection`, eased by `Grow`), with the one fold arrow. */
 nav button.nav-label { display:flex; align-items:center; justify-content:space-between; padding:0; background:none; border:0; border-radius:0; font-weight:400; text-align:left; cursor:pointer; } nav button.nav-label:hover { color:var(--fg); }
-nav .nav-label .chev .i { transition:transform var(--dur) var(--ease); } nav .nav-label[aria-expanded=true] .chev .i { transform:rotate(90deg); }
 nav .nav-sec { display:flex; flex-direction:column; gap:4px; }
 nav a .sw { margin:0; }
 .mod-state { display:flex; align-items:flex-start; gap:var(--space-8); margin:0 0 var(--space-16); } .ms-text { display:grid; line-height:var(--space-24); } .ms-text > span { grid-area:1/1; } .ms-text > .hid { visibility:hidden; } .mod-stops { margin:0; padding-bottom:var(--space-16); } /* The On/Off line holds only its two short texts, so its height and the distance to the first card are the same on every module page; what stops while a module is off is its own row under it. */
 .home { display:flex; flex-direction:column; gap:var(--space-24); } .home .card { margin:0; display:flex; flex-direction:column; gap:var(--space-8); align-items:flex-start; } .home .card > * { margin:0; } .home .row { align-self:stretch; justify-content:space-between; } .home .card .btn, .home .card a { margin-top:auto; } .home .home-score { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:var(--space-16); } .home .home-score-text { display:flex; flex-direction:column; align-items:flex-start; align-self:stretch; gap:var(--space-8); min-width:0; } .home .home-score-text > * { margin:0; }
-.cmds details.card { padding:0; } .cmds summary { list-style:none; padding:var(--space-12) var(--space-16); } .cmds summary::-webkit-details-marker { display:none; } .cmds summary::after { content:""; width:var(--space-8); height:var(--space-8); border:solid var(--muted); border-width:0 2px 2px 0; transform:rotate(-45deg); transition:transform var(--dur) var(--ease); } .cmds details[open] summary::after { transform:rotate(45deg); } .cmds summary code { font-weight:700; } .cmds .cmd-body { padding:0 var(--space-16) var(--space-12); border-top:1px solid var(--line); }
+.cmds details.card { padding:0; } .cmds summary { list-style:none; padding:var(--space-12) var(--space-16); } .cmds summary::-webkit-details-marker { display:none; } .cmds summary code { font-weight:700; } .cmds .cmd-body { padding:0 var(--space-16) var(--space-12); border-top:1px solid var(--line); }
 .logcats { display:flex; flex-direction:column; gap:var(--space-12); } .logcat summary { display:flex; align-items:center; gap:var(--space-12); cursor:pointer; } .logcat .logrow { margin:var(--space-8) 0; } .logcat .logrow label { display:flex; align-items:center; gap:var(--space-8); }
 /* Commands page: per-command settings (design plan P6b). The tick box and the three-dots button sit in the row's summary. */
 .cmds summary > input[type=checkbox] { flex:none; margin:0; } .cmds summary .kebab { flex:none; padding:0 var(--space-12); font-size:var(--fs-section-title); line-height:1; border-color:transparent; }
@@ -968,7 +971,7 @@ nav .peek { --pose:56px; flex:none; margin:auto auto calc(-1 * var(--space-16));
 button.card.hub { display:flex; align-items:center; gap:var(--space-16); width:100%; margin:0; text-align:left; text-transform:none; font-weight:400; color:var(--fg); background:var(--b2); border:0; border-radius:var(--radius-card); }
 button.card.hub .ico { width:40px; height:40px; flex:none; } button.card.hub .ico .i { width:100%; height:100%; }
 button.card.hub .txt { flex:1; min-width:0; display:flex; flex-direction:column; gap:var(--space-4); overflow-wrap:anywhere; }
-button.card.hub .chev .i { width:24px; height:24px; transition:transform var(--dur) var(--ease); } button.card.hub.on .chev .i { transform:rotate(90deg); }
+
 button.card.hub.sub:not(.ib) { padding:var(--space-12) var(--space-16); margin:0 0 var(--space-8); }
 .hubsubs .mlist { margin:0 0 var(--space-12) var(--space-16); }
 /* Backup row: the text wraps, the three buttons stay on one line at the right. */

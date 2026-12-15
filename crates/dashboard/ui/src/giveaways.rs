@@ -399,7 +399,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                         <div class="row"><label>"Host"</label>{one_member(host)}</div>
                         <div class="row"><label>"Sponsor"<crate::common::Tip text="Both are optional. The host cannot enter. The sponsor is shown on the message and cannot enter; the winners' message names them." /></label>{one_member(sponsor)}</div>
                     })}
-                    <details class="more"><summary>"Who can enter"</summary>
+                    <details class="more"><summary>"Who can enter"<crate::common::FoldArrow /></summary>
                         <Roles dc d key="required" label="Needs one of these roles" />
                         <Roles dc d key="blocked" label="Never with these roles" />
                         <Roles dc d key="bypass" label="These roles skip age, time and needed roles" />
@@ -411,7 +411,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                             <input id="gw-raid" type="checkbox" class="sw" role="switch" prop:checked=move || d.with(|v| v["req"]["block_raid_joiners"] == true) on:change=move |e| { let c = event_target_checked(&e); d.update(|v| v["req"]["block_raid_joiners"] = json!(c)) } /></div>
                         <Extra dc d max=limits["extra"].as_i64().unwrap_or(50) />
                     </details>
-                    <details class="more"><summary>"Extras"</summary>
+                    <details class="more"><summary>"Extras"<crate::common::FoldArrow /></summary>
                         {full.then(|| view! {
                             <Roles dc d path="extras" max=5 key="ping_roles" label="Ping these roles" />
                             <p class="muted small hint">"At most 5. Brim pings them above the message once, when the giveaway opens. Not on edits or the end."</p>

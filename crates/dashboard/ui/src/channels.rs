@@ -1243,7 +1243,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             {write}
             {follow}
             <details class="adv" prop:open=move || adv_open.get() on:toggle=move |e| adv_open.set(event_target::<web_sys::HtmlElement>(&e).has_attribute("open"))>
-                <summary>"Advanced"</summary>
+                <summary>"Advanced"<crate::common::FoldArrow /></summary>
                 {switches}
                 {grid}
             </details>

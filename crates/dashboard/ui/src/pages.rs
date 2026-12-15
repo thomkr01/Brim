@@ -297,7 +297,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 arrows(view! { <div>
                     <h2>"Initial Setup"</h2>
                     <p>"Brim sets up roles, channels and permissions. What you already set is kept."</p>
-                    <details class="more"><summary>"What does it make?"</summary>
+                    <details class="more"><summary>"What does it make?"<crate::common::FoldArrow /></summary>
                         <ul class="plain">
                             <li><b>"Roles: "</b>"Quarantine, Member, and the staff roles Owner, Trusted Admin, Admins and Moderators."</li>
                             <li><b>"Logs: "</b>"#brim-logs and #mod-logs, for staff only."</li>
@@ -1119,7 +1119,7 @@ pub fn Score(guild: String) -> impl IntoView {
         // A fixed check eases out and a new one eases in, so the cards below do not jump.
         <For each=move || shown.get() key=|(r, ..)| s(&r["id"]) children={ let row = row.clone(); move |(r, open, appear)| { let row = row.clone(); let cur = now(rows, r); view! { <Grow when=open appear>{ let row = row.clone(); move || row(cur.get()) }</Grow> } } } />
         <Grow when=Signal::derive(move || passed.with(|p| !p.is_empty()))>
-            <details class="passed"><summary>{move || match passed.with(Vec::len) { 1 => "1 check passed".to_string(), n => format!("{n} checks passed") }}</summary>
+            <details class="passed"><summary>{move || match passed.with(Vec::len) { 1 => "1 check passed".to_string(), n => format!("{n} checks passed") }}<crate::common::FoldArrow /></summary>
             <For each=move || passed.get() key=|r| s(&r["id"]) children={ let row = row.clone(); move |r| { let row = row.clone(); let cur = now(rows, r); move || (row.clone())(cur.get()) } } /></details>
         </Grow></div>
         <h2 class="center">"Quick Systems Overview"</h2>
@@ -1717,7 +1717,7 @@ fn RouteNote(guild: String) -> impl IntoView {
         }
     });
     view! {
-        {move || moved.get().filter(|n| !n.is_empty()).map(|n| view! { <details class="card" open=true><summary class="info">"Note"</summary>
+        {move || moved.get().filter(|n| !n.is_empty()).map(|n| view! { <details class="card" open=true><summary class="info">"Note"<crate::common::FoldArrow /></summary>
             <p>"These log types have their own channel, so they skip the Brim logs channel:"</p>
             <div class="chips">{n.into_iter().map(|t| view! { <span class="chip blue">{t}</span> }).collect_view()}</div>
             <p class="muted">"Everything else, except mod logs, still lands in the Brim logs channel."</p></details> })}
@@ -1906,7 +1906,7 @@ fn fold(
             let now = event_target::<web_sys::HtmlElement>(&e).has_attribute("open");
             opened.update(|o| { if now { o.insert(key.clone()); } else { o.remove(&key); } });
         }>
-            <summary>{move || format!("{} {n} {kind}s", if open.get() { "Hide" } else { "Show" })}</summary>
+            <summary>{move || format!("{} {n} {kind}s", if open.get() { "Hide" } else { "Show" })}<crate::common::FoldArrow /></summary>
             {list}
         </details>
     }

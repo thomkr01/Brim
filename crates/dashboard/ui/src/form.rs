@@ -615,7 +615,7 @@ fn RoutePick(
             let total = keys_of(Some(g.clone())).len();
             view! { <details class="card logcat" open=!query.get_untracked().is_empty()>
                 <summary><b>{g.clone()}</b><span class="chip">{move || format!("{} / {total} set", set_count())}</span><span class="sp"></span>
-                    <button class="ghost" on:click=move |e| { e.prevent_default(); e.stop_propagation(); target.set(Some(keys_of(Some(g2.clone())))) }>"Set category channel"</button></summary>
+                    <button class="ghost" on:click=move |e| { e.prevent_default(); e.stop_propagation(); target.set(Some(keys_of(Some(g2.clone())))) }>"Set category channel"</button><crate::common::FoldArrow /></summary>
                 {rows.into_iter().map(|x| {
                     let k = show(&x["key"]);
                     let (k1, k2, k3, k4) = (k.clone(), k.clone(), k.clone(), k.clone());
@@ -863,7 +863,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
                     <label><input type="checkbox" prop:checked=move || get()[i]["required"].as_bool().unwrap_or(true) on:change=move |e| upd(i, "required", json!(event_target_checked(&e))) /> "required"</label>
                     <button class="ghost" on:click=move |_| { let mut cur = get(); if let Some(a) = cur.as_array_mut() { a.remove(i); } set(cur) }>"Remove"</button>
                 </div> }).collect_view()}
-                <details class="card"><summary>"Preview: what members see"</summary>
+                <details class="card"><summary>"Preview: what members see"<crate::common::FoldArrow /></summary>
                     {move || { let fs = get().as_array().cloned().unwrap_or_default(); let answers = RwSignal::new(vec![String::new(); fs.len()]); crate::appeals::questions(fs, answers) }}
                 </details>
             </div> }.into_any()
@@ -925,7 +925,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
                     }}
                     <TicketPreview guild=guild.clone() val greeting=false />
                 </div>
-                <details class="card"><summary>"More buttons and forms"</summary>
+                <details class="card"><summary>"More buttons and forms"<crate::common::FoldArrow /></summary>
                 <p class="muted">"Each extra panel adds a button, with its own form, greeting, category and pings."</p>
                 {move || (0..count.get()).map(|i| {
                     let at = format!("{}.{i}", p.get_value());
@@ -936,7 +936,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
                         view! { <Field f val dc /> }
                     };
                     view! { <details class="card">
-                        <summary>{move || { let p = get(); let off = if p[i]["enabled"] == false { " (off)" } else { "" }; format!("{} {}{off}", show(&p[i]["emoji"]), show(&p[i]["name"])).trim_start().to_string() }}</summary>
+                        <summary>{move || { let p = get(); let off = if p[i]["enabled"] == false { " (off)" } else { "" }; format!("{} {}{off}", show(&p[i]["emoji"]), show(&p[i]["name"])).trim_start().to_string() }}<crate::common::FoldArrow /></summary>
                         {sub("id", "text", "Panel ID", "1-32 characters: a-z, 0-9 and -. Unique per server. Posted buttons use it, so publish again after you change it.", json!({"default": ""}))}
                         {sub("name", "text", "Name", "The button or menu label, 1-80 characters.", json!({"default": ""}))}
                         {sub("enabled", "bool", "Members can open this panel", "", json!({"default": true}))}
@@ -1694,7 +1694,7 @@ pub fn Section(
     // The folded part at the page bottom: long optional cards, then import and the raw settings.
     let reload_adv = StoredValue::new_local(reload.clone());
     let advanced = move |extra: Vec<AnyView>| {
-        view! { <details class="adv"><summary>"Advanced"</summary>
+        view! { <details class="adv"><summary>"Advanced"<crate::common::FoldArrow /></summary>
             <div class="stack">{extra}</div>
             <crate::settings_import::ImportPanel guild=gs.get_value() version only=n.get_value() done=Callback::new(move |_| reload_adv.with_value(|r| r(0))) />
             <p class="muted">"Raw JSON"</p>

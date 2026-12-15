@@ -665,6 +665,9 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await modTitle().click();
     const shut = await page.waitForFunction(() => document.querySelector('nav button.nav-label[aria-expanded=false]') && !document.querySelector('nav input.sw'), null, { timeout: 5000 }).then(() => true).catch(() => false);
     if (!shut) failed.push('menu sections: Modules does not close');
+    // The one fold arrow (FoldArrow): up on an open section, down on a closed one.
+    const arrows = await page.$$eval('nav button.nav-label', (l) => l.map((b) => `${b.textContent.trim()}:${b.querySelector('.fold.open') ? 'up' : 'down'}`).join());
+    if (arrows !== 'General:up,Modules:down,Tools:up') failed.push(`menu sections: fold arrows are ${arrows}`);
     await page.goto(`${base}/#/${gid}/permits`);
     await page.reload();
     await page.waitForSelector('nav button.nav-label', { timeout: 8000 }).catch(() => {});

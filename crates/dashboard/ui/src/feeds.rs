@@ -644,7 +644,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
                         <crate::form::ListPick items=Signal::derive(move || items(&dc.get(), "channels")) get=Signal::derive(move || d.with(|v| s(&v["channel"]))) set=Callback::new(move |x: String| d.update(|v| v["channel"] = json!(x))) none="choose a channel" label="channel" /></div>
                     <div class="row"><label for="feed-role">"Ping role"<crate::common::Tip text="Only this role is pinged. A feed never pings @everyone, @here or members." /></label>
                         <crate::form::ListPick items=Signal::derive(move || { let gid = g.get_value(); items(&dc.get(), "roles").into_iter().filter(|(id, _)| *id != gid).collect() }) get=Signal::derive(move || d.with(|v| s(&v["ping_role"]))) set=Callback::new(move |x: String| d.update(|v| v["ping_role"] = if x.is_empty() { Value::Null } else { json!(x) })) none="no ping" label="ping role" /></div>
-                    <details class="more"><summary>"More options"</summary>
+                    <details class="more"><summary>"More options"<crate::common::FoldArrow /></summary>
                         {new.then(|| view! {
                             <div class="row"><label for="feed-source">"Source"</label>
                                 <select id="feed-source" on:change=text("kind")>
@@ -673,7 +673,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
                         </Show>
                     </details>
                     <Show when=webhook>
-                        <details class="more"><summary>"Advanced"</summary>
+                        <details class="more"><summary>"Advanced"<crate::common::FoldArrow /></summary>
                             <div class="row"><label for="feed-main">"Only the main branch"<crate::common::Tip text="On: a push is posted only when it goes to the repository's main branch. Pushes to other branches and new or deleted branches are skipped. Pull requests, issues and the other events are not affected." /></label>
                                 <input id="feed-main" type="checkbox" class="sw" role="switch" prop:checked=move || d.with(|v| v["main_only"] != false) on:change=move |e| { let c = event_target_checked(&e); d.update(|v| v["main_only"] = json!(c)) } /></div>
                             <p class="muted small">"Post an event type in another channel. The same address and secret are used."</p>

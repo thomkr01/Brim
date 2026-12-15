@@ -280,7 +280,7 @@ pub fn ReactionRoles(guild: String) -> impl IntoView {
                         <input type="number" min="0" max="25" aria-label="most roles" placeholder="no limit" prop:value=m["max"].as_u64().filter(|n| *n > 0).map(|n| n.to_string()).unwrap_or_default()
                             on:change=move |e| upd("max", json!(event_target_value(&e).parse::<u64>().unwrap_or(0).min(25))) />
                     })}</div>
-                {(pick != "one").then(|| { let mode = s(&m["mode"]); view! { <details class="more"><summary>"Advanced"</summary>
+                {(pick != "one").then(|| { let mode = s(&m["mode"]); view! { <details class="more"><summary>"Advanced"<crate::common::FoldArrow /></summary>
                     <div class="row"><label>"A pick may"</label>
                         <select aria-label="a pick may" on:change=move |e| upd("mode", json!(event_target_value(&e)))>
                             <option value="both" prop:selected=mode != "add" && mode != "remove">"Give and take roles"</option>

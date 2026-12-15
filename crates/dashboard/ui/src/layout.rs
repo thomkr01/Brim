@@ -133,7 +133,7 @@ pub fn LayoutGuard(
             } else if diffs().is_empty() {
                 view! { <p class="muted">"Discord matches the saved server layout."</p> }.into_any()
             } else {
-                view! { <details><summary>"What differs from the saved layout"</summary>{diffs().into_iter().map(row).collect_view()}<p class="muted">"Only shown: nothing is put back yet."</p></details> }.into_any()
+                view! { <details><summary>"What differs from the saved layout"<crate::common::FoldArrow /></summary>{diffs().into_iter().map(row).collect_view()}<p class="muted">"Only shown: nothing is put back yet."</p></details> }.into_any()
             }}
             {move || (!blocking.with(Vec::is_empty)).then(|| view! {
                 <div class="note chk bad"><div><b class="err">{icon("error")}" Fix these first"</b>" "<span class="muted">"A server with these problems is not saved as correct."</span>

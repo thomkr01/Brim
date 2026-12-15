@@ -456,7 +456,7 @@ fn RuleEditor(
                     {[("keyword", "Keywords"), ("spam", "Spam"), ("mention", "Mention spam"), ("preset", "Keyword preset")].into_iter().map(|(k, t)| view! { <option value=k prop:selected=move || trigger() == k>{t}</option> }).collect_view()}
                 </select></div>
             <crate::common::Grow when=move || trigger() == "keyword"><h3>"1 Words"</h3>{fld("keywords", "list", "Add Word")}
-                <details><summary>"Need help?"</summary>
+                <details><summary>"Need help?"<crate::common::FoldArrow /></summary>
                     <p><code>"world"</code>" matches the whole word, "<code>"*world*"</code>" anywhere inside a word, "<code>"*world"</code>" at the end of a word and "<code>"world*"</code>" at the start."</p>
                 </details></crate::common::Grow>
             <crate::common::Grow when=move || trigger() == "mention">{fld("mention_limit", "int", "mentions per message")}
