@@ -65,6 +65,7 @@ pub async fn fan_out(app: &App, job: &jobs::Job) -> Result<()> {
                 Some("update") => Some("Bot update"),
                 Some("mcp") => Some("MCP token"),
                 Some("secure") => Some("Account secured"),
+                Some("totp_reset") => Some("Dashboard 2FA reset"),
                 _ => None,
             };
             let embeds = match title {

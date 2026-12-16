@@ -5,13 +5,21 @@
 //! never used up; the code cannot be used again (`rescue_key.last_step`). It never removes 2FA: a
 //! thief holding the Discord account could then set it up first (PITFALLS, data delete 11-19).
 use crate::{api::Res, auth::Sess, ops, ApiError, AppState};
-use axum::{extract::State, response::IntoResponse, routing::get, Json, Router};
+use axum::{
+    extract::State,
+    response::IntoResponse,
+    routing::{get, post},
+    Json, Router,
+};
 use axum_extra::extract::cookie::CookieJar;
 use serde::Deserialize;
 use serde_json::json;
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/api/secure-account", get(status).post(press))
+    Router::new()
+        .route("/api/secure-account", get(status).post(press))
+        .route("/api/totp/reset", post(reset_start))
+        .route("/api/totp/reset/confirm", post(reset_confirm))
 }
 
 /// The checks before any key: bot owner (so nobody else can use up the owner's tries), then 2FA.
@@ -103,70 +111,7 @@ async fn press(
     }
     let key = b.key.as_deref().unwrap_or_default().trim();
     let code = b.code.as_deref().unwrap_or_default().trim();
-    // The key names its server; a wrong key touches no code counter.
-    let guild: Option<i64> =
-        sqlx::query_scalar("select guild_id from rescue_key where key_hash = $1")
-            .bind(ops::hash(key))
-            .fetch_optional(&st.db)
-            .await?;
-    let Some(guild) = guild else {
-        return Err(ApiError::Forbidden(BAD));
-    };
-    // Brim's Owner level there now, as the rescue claim moves it (#412): the Discord owner, or
-    // the account that claimed the key; never a previous or paused owner. Checked before the lock:
-    // no Discord call under it.
-    if !matches!(crate::api::is_discord_owner(&st, &s, guild).await, Ok(true)) {
-        return Err(ApiError::Forbidden(
-            "this rescue key is for a server where you do not hold Brim's Owner level",
-        ));
-    }
-    let mut tx = st.db.begin().await?;
-    // The config lock before the row, the order the claim and the bot's on_owner use.
-    crate::store::locked(&mut tx, guild).await?;
-    let row: Option<(Option<String>, bool, bool, Option<i64>)> =
-        sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "select totp_secret, {}, code_fails >= $3 and code_fails_since > now() - interval '1 hour', last_step
-             from rescue_key k where guild_id = $1 and key_hash = $2 for update",
-            usable_sql()
-        )))
-        .bind(guild)
-        .bind(ops::hash(key))
-        .bind(ops::MAX_CODE_FAILS)
-        .fetch_optional(&mut *tx)
-        .await?;
-    // Replaced or claimed between the lookup and the lock.
-    let Some((secret, usable, waiting, last_step)) = row else {
-        return Err(ApiError::Forbidden(BAD));
-    };
-    let Some(secret) = secret.filter(|_| usable) else {
-        return Err(ApiError::Forbidden(
-            "this rescue key cannot be used here: it has no authenticator, it expired, or it was made before the server's last change of owner. Make a new one in Auto Setup, or use the SSH steps in DEPLOY.md section 9",
-        ));
-    };
-    if waiting {
-        return Err(ApiError::TooMany(
-            "Too many wrong authenticator codes for this rescue key. Try again in an hour.".into(),
-        ));
-    }
-    let step = crate::otp::step(&ops::unseal(key, &secret)?, code)?;
-    // A code used before (by a press; a claim deletes the key) counts as wrong.
-    let Some(step) = step.filter(|n| last_step.is_none_or(|l| (*n as i64) > l)) else {
-        ops::count_code_fail(&mut tx, guild).await?;
-        tx.commit().await?;
-        return Err(ApiError::Forbidden(BAD));
-    };
-    // The precondition in the write: under the row lock, but kept for a reader who drops the lock.
-    let fresh = sqlx::query(
-        "update rescue_key set last_step = $2 where guild_id = $1 and (last_step is null or last_step < $2)",
-    )
-    .bind(guild)
-    .bind(step as i64)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if fresh == 0 {
-        return Err(ApiError::Forbidden(BAD));
-    }
+    let (guild, mut tx) = use_key(&st, &s, key, code).await?;
     let sessions = sqlx::query("delete from dash_session")
         .execute(&mut *tx)
         .await?
@@ -230,6 +175,265 @@ async fn press(
             "jobs_stopped": jobs.stopped}),
         ),
     ))
+}
+
+/// Uses a Rescue Key with a code of its own authenticator, for the account of `s`: the key of a server
+/// where the account holds Brim's Owner level now, usable (`usable_sql`), within its tries, and a code
+/// not used before, which is spent here. Returns the server and the open transaction, so the caller's
+/// change commits with the spent code. One check for Secure my account and the 2FA reset.
+pub(crate) async fn use_key(
+    st: &AppState,
+    s: &Sess,
+    key: &str,
+    code: &str,
+) -> Result<(i64, sqlx::Transaction<'static, sqlx::Postgres>), ApiError> {
+    // The key names its server; a wrong key touches no code counter.
+    let guild: Option<i64> =
+        sqlx::query_scalar("select guild_id from rescue_key where key_hash = $1")
+            .bind(ops::hash(key))
+            .fetch_optional(&st.db)
+            .await?;
+    let Some(guild) = guild else {
+        return Err(ApiError::Forbidden(BAD));
+    };
+    // Brim's Owner level there now, as the rescue claim moves it (#412): the Discord owner, or
+    // the account that claimed the key; never a previous or paused owner. Checked before the lock:
+    // no Discord call under it.
+    if !matches!(crate::api::is_discord_owner(st, s, guild).await, Ok(true)) {
+        return Err(ApiError::Forbidden(
+            "this rescue key is for a server where you do not hold Brim's Owner level",
+        ));
+    }
+    let mut tx = st.db.begin().await?;
+    // The config lock before the row, the order the claim and the bot's on_owner use.
+    crate::store::locked(&mut tx, guild).await?;
+    let row: Option<(Option<String>, bool, bool, Option<i64>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "select totp_secret, {}, code_fails >= $3 and code_fails_since > now() - interval '1 hour', last_step
+             from rescue_key k where guild_id = $1 and key_hash = $2 for update",
+            usable_sql()
+        )))
+        .bind(guild)
+        .bind(ops::hash(key))
+        .bind(ops::MAX_CODE_FAILS)
+        .fetch_optional(&mut *tx)
+        .await?;
+    // Replaced or claimed between the lookup and the lock.
+    let Some((secret, usable, waiting, last_step)) = row else {
+        return Err(ApiError::Forbidden(BAD));
+    };
+    let Some(secret) = secret.filter(|_| usable) else {
+        return Err(ApiError::Forbidden(
+            "this rescue key cannot be used here: it has no authenticator, it expired, or it was made before the server's last change of owner. Make a new one in Auto Setup, or use the SSH steps in DEPLOY.md section 9",
+        ));
+    };
+    if waiting {
+        return Err(ApiError::TooMany(
+            "Too many wrong authenticator codes for this rescue key. Try again in an hour.".into(),
+        ));
+    }
+    let step = crate::otp::step(&ops::unseal(key, &secret)?, code)?;
+    // A code used before (by a press; a claim deletes the key) counts as wrong.
+    let Some(step) = step.filter(|n| last_step.is_none_or(|l| (*n as i64) > l)) else {
+        ops::count_code_fail(&mut tx, guild).await?;
+        tx.commit().await?;
+        return Err(ApiError::Forbidden(BAD));
+    };
+    // The precondition in the write: under the row lock, but kept for a reader who drops the lock.
+    let fresh = sqlx::query(
+        "update rescue_key set last_step = $2 where guild_id = $1 and (last_step is null or last_step < $2)",
+    )
+    .bind(guild)
+    .bind(step as i64)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if fresh == 0 {
+        return Err(ApiError::Forbidden(BAD));
+    }
+    Ok((guild, tx))
+}
+
+/// Dashboard 2FA resets one account may finish in a day: a reset is for a lost authenticator.
+const RESETS_A_DAY: i32 = 3;
+/// How long the new authenticator of step 1 waits for its first code.
+const HOLD_MINUTES: i32 = 10;
+
+/// What the new authenticator secret of a reset is sealed for: one user's held row.
+fn reset_purpose(user: i64) -> String {
+    format!("totp-reset:{user}")
+}
+
+/// Step 1 of a dashboard 2FA reset (lost authenticator): the Rescue Key
+/// of a server where the account holds Brim's Owner level, with a code of the key's own authenticator
+/// (`use_key`). Gives a new authenticator secret, held for this session for `HOLD_MINUTES`; the old
+/// 2FA stays until step 2, so there is never a moment without 2FA (PITFALLS, data delete 11-19).
+async fn reset_start(State(st): State<AppState>, s: Sess, Json(b): Json<Press>) -> Res {
+    if !ops::within_limit(&st.db, "reset", s.user_id).await? {
+        return Err(ApiError::TooMany(
+            "Too many tries. Try again in 10 minutes.".into(),
+        ));
+    }
+    let done: i32 = sqlx::query_scalar(
+        "select coalesce((select resets from dash_totp_reset where user_id = $1 and day = current_date), 0)",
+    )
+    .bind(s.user_id)
+    .fetch_one(&st.db)
+    .await?;
+    if done >= RESETS_A_DAY {
+        return Err(ApiError::TooMany(format!(
+            "Your dashboard 2FA was reset {RESETS_A_DAY} times today. Try again tomorrow, or ask the bot owner for the SSH steps in DEPLOY.md section 9."
+        )));
+    }
+    let key = b.key.as_deref().unwrap_or_default().trim();
+    let code = b.code.as_deref().unwrap_or_default().trim();
+    // Any login can reach this route, so every key failure gives the same answer: it never tells
+    // whether a guessed key exists.
+    let (guild, mut tx) = use_key(&st, &s, key, code).await.map_err(|e| match e {
+        ApiError::Forbidden(_) => ApiError::Forbidden(BAD),
+        e => e,
+    })?;
+    let secret = crate::otp::new_secret();
+    // Before the commit: a failure here must not spend the rescue code.
+    let uri = crate::otp::uri(&secret, "Brim", &s.username)?;
+    sqlx::query(
+        "insert into dash_totp_reset (user_id, session_id, guild_id, secret, made_at) values ($1, $2, $3, $4, now())
+         on conflict (user_id) do update set session_id = $2, guild_id = $3, secret = $4, made_at = now(),
+           resets = case when dash_totp_reset.day = current_date then dash_totp_reset.resets else 0 end,
+           day = current_date",
+    )
+    .bind(s.user_id)
+    .bind(&s.id)
+    .bind(guild)
+    .bind(crate::auth::seal(&st, &reset_purpose(s.user_id), &secret))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"secret": secret, "uri": uri})))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct NewCode {
+    code: Option<String>,
+}
+
+const RESET_WRONG: &str =
+    "Wrong code. Enter the newest 6-digit code from the new Brim entry in your authenticator app.";
+
+/// Step 2: a code of the new authenticator, from the session of step 1 within `HOLD_MINUTES`. In one
+/// transaction the new authenticator replaces the old 2FA, the wrong-code lockouts end, and every
+/// other dashboard login of the account is logged out. The account gets a DM (and the bot owner, when
+/// it is someone else), and the server of the key a log line.
+async fn reset_confirm(State(st): State<AppState>, s: Sess, Json(b): Json<NewCode>) -> Res {
+    let held: Option<(String, i64)> = sqlx::query_as(
+        "select secret, guild_id from dash_totp_reset where user_id = $1 and session_id = $2
+           and secret is not null and made_at > now() - make_interval(mins => $3)",
+    )
+    .bind(s.user_id)
+    .bind(&s.id)
+    .bind(HOLD_MINUTES)
+    .fetch_optional(&st.db)
+    .await?;
+    let Some((stored, guild)) = held else {
+        sqlx::query("update dash_totp_reset set secret = null, session_id = null, made_at = null where user_id = $1 and made_at <= now() - make_interval(mins => $2)")
+            .bind(s.user_id)
+            .bind(HOLD_MINUTES)
+            .execute(&st.db)
+            .await?;
+        return Err(ApiError::Forbidden(
+            "This reset has ended: it waits 10 minutes and only in the tab where it started. Start again with the Rescue Key.",
+        ));
+    };
+    let secret = crate::auth::open(&st, &reset_purpose(s.user_id), &stored).ok_or(
+        ApiError::Forbidden("This reset can no longer be read. Start again with the Rescue Key."),
+    )?;
+    // Asked before the transaction: no Discord call while it holds rows.
+    let owner = st
+        .discord
+        .bot_owner()
+        .await
+        .ok()
+        .and_then(|o| o.parse::<i64>().ok());
+    let lock = ("totp", s.user_id);
+    let mut tx = st.db.begin().await?;
+    if crate::auth::tries(&mut tx, lock, crate::auth::TOTP_WINDOW_MINUTES, false).await?
+        >= crate::auth::TOTP_FAILS
+    {
+        return Err(ApiError::TooMany(format!(
+            "Too many wrong codes. You are locked out for up to {} minutes.",
+            crate::auth::TOTP_WINDOW_MINUTES
+        )));
+    }
+    let Some(step) = crate::otp::step(&secret, b.code.as_deref().unwrap_or_default().trim())?
+    else {
+        crate::auth::tries(&mut tx, lock, crate::auth::TOTP_WINDOW_MINUTES, true).await?;
+        tx.commit().await?;
+        return Err(ApiError::Forbidden(RESET_WRONG));
+    };
+    // Only the secret just checked: a new step 1 in between must not be confirmed by this code.
+    let taken = sqlx::query(
+        "update dash_totp_reset set secret = null, session_id = null, made_at = null,
+           resets = case when day = current_date then resets + 1 else 1 end, day = current_date
+         where user_id = $1 and secret = $2",
+    )
+    .bind(s.user_id)
+    .bind(&stored)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if taken == 0 {
+        return Err(ApiError::Busy(
+            "the reset was started again meanwhile; scan the new code and try again",
+        ));
+    }
+    sqlx::query(
+        "insert into dash_totp (user_id, secret, confirmed, last_step) values ($1, $2, true, $3)
+         on conflict (user_id) do update set secret = $2, confirmed = true, dm_code = null, last_step = $3",
+    )
+    .bind(s.user_id)
+    .bind(crate::auth::seal(&st, &crate::auth::totp_purpose(s.user_id), &secret))
+    .bind(step as i64)
+    .execute(&mut *tx)
+    .await?;
+    // The wrong-code lockouts of the 2FA only: the rate limits of the key routes stay.
+    sqlx::query("delete from dash_fails where user_id = $1 and kind in ('totp', 'totp-mcp')")
+        .bind(s.user_id)
+        .execute(&mut *tx)
+        .await?;
+    let others = sqlx::query("delete from dash_session where user_id = $1 and id <> $2")
+        .bind(s.user_id)
+        .bind(&s.id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    let who = crate::api::who(&s);
+    let what = format!(
+        "{} The dashboard 2FA of {who} was reset with the Rescue Key of server {guild}. A new authenticator replaced the old one, and {others} other dashboard logins of the account were logged out.",
+        brim_logging::emoji::SHIELD
+    );
+    crate::raiders::alert_owner(&mut *tx, s.user_id, "totp_reset", &what).await?;
+    if let Some(owner) = owner.filter(|o| *o != s.user_id) {
+        crate::raiders::alert_owner(&mut *tx, owner, "totp_reset", &what).await?;
+    }
+    tx.commit().await?;
+    tracing::warn!(
+        user = s.user_id,
+        guild,
+        others,
+        "dashboard 2FA reset with a rescue key"
+    );
+    if let Ok((_, config)) = crate::store::current(&st.db, guild).await {
+        crate::api::log_change(
+            &st,
+            guild,
+            s.user_id,
+            &config,
+            None,
+            format!("{who} reset their dashboard 2FA with this server's Rescue Key"),
+        )
+        .await;
+    }
+    Ok(Json(json!({"ok": true, "logged_out": others})))
 }
 
 /// How far back the press undoes the account's Discord work: the dashboard's idle logout, so all the
@@ -359,14 +563,21 @@ mod tests {
     /// the whole Postgres server, so two migration runs at once on two databases can both create the
     /// same role and one fails.
     async fn own_db() -> Option<sqlx::PgPool> {
+        db_named("secure_account_test").await
+    }
+
+    /// One database is made and migrated at a time, after the main one.
+    async fn db_named(name: &str) -> Option<sqlx::PgPool> {
+        static MIGRATING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _one = MIGRATING.lock().await;
         let url = brim_core::db::test_url().ok()?;
         let (base, _) = url.split('?').next().unwrap().rsplit_once('/').unwrap();
         let admin = brim_core::db::connect(&url).await.unwrap();
-        let _ = sqlx::query("create database secure_account_test")
+        let _ = sqlx::query(sqlx::AssertSqlSafe(format!("create database {name}")))
             .execute(&admin)
             .await;
         Some(
-            brim_core::db::connect(&format!("{base}/secure_account_test"))
+            brim_core::db::connect(&format!("{base}/{name}"))
                 .await
                 .unwrap(),
         )
@@ -639,5 +850,176 @@ mod tests {
                 .contains("last change of owner"),
             "{b}"
         );
+    }
+
+    /// A route's answer: (status, body).
+    async fn answer(r: Res) -> (u16, Value) {
+        let r = match r {
+            Ok(r) => r.into_response(),
+            Err(e) => e.into_response(),
+        };
+        let code = r.status().as_u16();
+        let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        (code, serde_json::from_slice(&b).unwrap_or(Value::Null))
+    }
+
+    /// A 2FA reset needs the Rescue Key and its code, keeps the old 2FA until a code of the new
+    /// authenticator comes from the same session within 10 minutes, then replaces it, logs the other
+    /// logins out and DMs the account; at most 3 a day.
+    #[tokio::test]
+    async fn a_reset_needs_the_key_and_a_new_code_and_never_leaves_no_2fa() {
+        let Some(db) = db_named("totp_reset_test").await else {
+            return;
+        };
+        let (user, g) = (88, 9_700_000_011_i64);
+        let st = state(db.clone(), user, g).await;
+        for sql in [
+            "delete from dash_session",
+            "delete from dash_totp",
+            "delete from dash_totp_reset",
+            "delete from dash_fails",
+            "delete from rescue_key",
+            "delete from owner_handovers",
+            "delete from scheduled_jobs",
+        ] {
+            sqlx::query(sql).execute(&db).await.unwrap();
+        }
+        let rescue = crate::otp::new_secret();
+        sqlx::query("insert into rescue_key (guild_id, key_hash, totp_secret) values ($1, $2, $3)")
+            .bind(g)
+            .bind(ops::hash("k"))
+            .bind(&rescue)
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("insert into dash_totp (user_id, secret, confirmed) values ($1, 'OLD', true)")
+            .bind(user)
+            .execute(&db)
+            .await
+            .unwrap();
+        for id in ["cur", "other", "tab2"] {
+            sqlx::query("insert into dash_session (id, user_id, username, access_token, csrf, expires_at) values ($1, $2, 't', 'x', 'x', now() + interval '1 day')")
+                .bind(id)
+                .bind(user)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        let me = |id: &str| Sess {
+            id: id.into(),
+            ..sess(user, false)
+        };
+        let start = |s: Sess, key: &str, code: &str| {
+            let b = Press {
+                key: Some(key.into()),
+                code: Some(code.into()),
+            };
+            answer_start(st.clone(), s, b)
+        };
+        let confirm = |s: Sess, code: &str| {
+            let b = NewCode {
+                code: Some(code.into()),
+            };
+            answer_confirm(st.clone(), s, b)
+        };
+        let old_kept = || async {
+            sqlx::query_scalar::<_, String>("select secret from dash_totp where user_id = $1")
+                .bind(user)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+                == "OLD"
+        };
+        let code = crate::otp::current(&rescue);
+        // A wrong key, a wrong code, or a server where the account is not the owner: nothing held.
+        assert_eq!(start(me("cur"), "x", &code).await.0, 403);
+        assert_eq!(start(me("cur"), "k", "000000").await.0, 403);
+        let stranger = Sess {
+            id: "cur".into(),
+            ..sess(user + 1, false)
+        };
+        assert_eq!(start(stranger, "k", &code).await.0, 403);
+        // Step 1: a new authenticator is held; the old 2FA stays.
+        let (status, body) = start(me("cur"), "k", &code).await;
+        assert_eq!(status, 200, "{body}");
+        let new = body["secret"].as_str().unwrap().to_string();
+        assert!(old_kept().await);
+        // The rescue code is spent: the same code again is refused.
+        assert_eq!(start(me("cur"), "k", &code).await.0, 403);
+        // Step 2 from another session, or with a wrong code: refused, the old 2FA stays.
+        let now = crate::otp::current(&new);
+        assert_eq!(confirm(me("tab2"), &now).await.0, 403);
+        assert_eq!(confirm(me("cur"), "000000").await.0, 403);
+        assert!(old_kept().await);
+        // The right code: the new authenticator is the 2FA, the other logins are out, a DM is queued.
+        let (status, body) = confirm(me("cur"), &now).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(!old_kept().await);
+        let stored: String =
+            sqlx::query_scalar("select secret from dash_totp where user_id = $1 and confirmed")
+                .bind(user)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(
+            crate::auth::open(&st, &crate::auth::totp_purpose(user), &stored).as_deref(),
+            Some(new.as_str())
+        );
+        let sessions: Vec<String> =
+            sqlx::query_scalar("select id from dash_session where user_id = $1")
+                .bind(user)
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(sessions, ["cur"]);
+        let dms: i64 = sqlx::query_scalar("select count(*) from scheduled_jobs where kind = 'raider_notify' and payload->>'fixed' = 'totp_reset'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(dms, 1);
+        // Done: the same step 2 again is refused.
+        assert_eq!(confirm(me("cur"), &now).await.0, 403);
+        // A held authenticator older than 10 minutes cannot be finished.
+        sqlx::query("update rescue_key set last_step = null where guild_id = $1")
+            .bind(g)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(start(me("cur"), "k", &code).await.0, 200);
+        sqlx::query(
+            "update dash_totp_reset set made_at = now() - interval '11 minutes' where user_id = $1",
+        )
+        .bind(user)
+        .execute(&db)
+        .await
+        .unwrap();
+        let held: String =
+            sqlx::query_scalar("select secret from dash_totp_reset where user_id = $1")
+                .bind(user)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let held = crate::auth::open(&st, &reset_purpose(user), &held).unwrap();
+        assert_eq!(confirm(me("cur"), &crate::otp::current(&held)).await.0, 403);
+        // At most 3 a day.
+        sqlx::query("update dash_totp_reset set resets = 3 where user_id = $1")
+            .bind(user)
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("update rescue_key set last_step = null where guild_id = $1")
+            .bind(g)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(start(me("cur"), "k", &code).await.0, 429);
+    }
+
+    async fn answer_start(st: AppState, s: Sess, b: Press) -> (u16, Value) {
+        answer(reset_start(State(st), s, Json(b)).await).await
+    }
+
+    async fn answer_confirm(st: AppState, s: Sess, b: NewCode) -> (u16, Value) {
+        answer(reset_confirm(State(st), s, Json(b)).await).await
     }
 }

@@ -284,7 +284,7 @@ pub async fn set_bot_role(pool: &PgPool, pw: &str) -> Result<()> {
         // Logins, 2FA, MCP tokens and updates belong to the dashboard and the updater: the bot only
         // reads them (a 2FA check before a backup load), so a bot bug cannot bring back a revoked
         // token or a logged-out AI login, or queue an update.
-        "REVOKE INSERT, UPDATE, DELETE ON dash_session, dash_totp, dash_fails, mcp_tokens, mcp_logout, update_runs FROM brim_bot",
+        "REVOKE INSERT, UPDATE, DELETE ON dash_session, dash_totp, dash_totp_reset, dash_fails, mcp_tokens, mcp_logout, update_runs FROM brim_bot",
         // The result of the host's database backup script (migration 4196), written only by that script.
         "REVOKE INSERT, UPDATE, DELETE ON db_backup_status FROM brim_bot",
         // The functions closed to PUBLIC that the bot calls: a server purge and a stats count.

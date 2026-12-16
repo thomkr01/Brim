@@ -93,6 +93,11 @@ pub const SECRET_COLUMNS: &[(&str, &str, &str)] = &[
         "secret",
         "sealed with the client secret (seal)",
     ),
+    (
+        "dash_totp_reset",
+        "secret",
+        "sealed with the client secret (seal), 10 minutes at most",
+    ),
     ("feeds", "secret", "sealed with the client secret (seal)"),
     (
         "message_webhooks",

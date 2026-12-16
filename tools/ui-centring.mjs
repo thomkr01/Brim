@@ -180,6 +180,28 @@ for (const f of readdirSync(SRC).filter((n) => n.endsWith('.rs'))) {
   }
 }
 
+// A dialog (`.card.ask`) centres its lines by text-align:center. `.link` alone is a block (the card link
+// rule), so a text link put straight into the dialog sat at its left edge (2FA reset link, 2026-12-16).
+// A text link in a dialog sits inside a sentence (`<p>`) with the class `info`, the inline link rule.
+{
+  const ask = rules.filter((r) => r.sel.split(/,(?![^()]*\))/).some((x) => x.trim() === '.modal .card.ask'));
+  if (!ask.some((r) => /center/.test(r.decls['text-align'] || ''))) fail('shared part not centred by layout', 'style.css', 'dialog (.modal .card.ask): needs text-align:center');
+  const inText = rules.filter((r) => r.sel.split(/,(?![^()]*\))/).some((x) => x.trim() === 'p > button.link.info'));
+  if (!inText.some((r) => r.decls.display === 'inline')) fail('shared part not centred by layout', 'style.css', 'text link (p > button.link.info): needs display:inline');
+  for (const f of readdirSync(SRC).filter((n) => n.endsWith('.rs'))) {
+    const lines = readFileSync(new URL(f, SRC), 'utf8').split('\n');
+    let inAsk = false;
+    lines.forEach((line, i) => {
+      if (/class="card ask"/.test(line)) inAsk = true;
+      else if (/class="acts"/.test(line)) inAsk = false;
+      if (!inAsk) return;
+      for (const m of line.matchAll(/<button class="link([^"]*)"/g)) {
+        if (!/\binfo\b/.test(m[1]) || !/<p\b[^>]*>(?:(?!<\/p>).)*$/.test(line.slice(0, m.index))) fail('text link outside its sentence', `src/${f}:${i + 1}`, 'put a dialog text link in its <p> with class "link info"');
+      }
+    });
+  }
+}
+
 if (bad.length) {
   console.error(bad.join('\n'));
   console.error(`\nui-centring: ${bad.length} places set by hand. By kind:`);

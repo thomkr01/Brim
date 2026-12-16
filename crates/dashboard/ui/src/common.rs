@@ -595,35 +595,100 @@ pub fn StepUp(enrolled: ReadSignal<bool>) -> impl IntoView {
     let (secret, set_secret) = signal(String::new());
     let (qr_shown, key_shown) = (RwSignal::new(false), RwSignal::new(false));
     let busy = RwSignal::new(false);
+    // Lost authenticator: 1 = Rescue Key step, 2 = the new authenticator step (`/api/totp/reset`).
+    let reset = RwSignal::new(0u8);
+    let (rkey, rcode) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
+    let note = RwSignal::new(String::new());
     let msg = Msg::default();
     // A resume must not run an earlier page's action on the page opened since.
     let _ = window_event_listener(leptos::ev::hashchange, |_| drop(RETRY.take()));
+    let show_qr = move |v: &Value| {
+        let svg = qrcode::QrCode::new(v["uri"].as_str().unwrap_or("")).map(|q| {
+            q.render::<qrcode::render::svg::Color>()
+                .min_dimensions(200, 200)
+                .build()
+        });
+        set_qr.set(svg.unwrap_or_default());
+        qr_shown.set(false);
+        key_shown.set(false);
+        set_secret.set(v["secret"].as_str().unwrap_or("").to_string());
+    };
     let enroll = move |_| {
         spawn_local(async move {
             match api("POST", "/api/totp/enroll", None).await {
+                Ok(v) => show_qr(&v),
+                Err(e) => set_err.set(e),
+            }
+        })
+    };
+    let leave_reset = move || {
+        reset.set(0);
+        rkey.set(String::new());
+        rcode.set(String::new());
+        set_qr.set(String::new());
+        set_secret.set(String::new());
+        set_dm_code.set(String::new());
+        set_err.set(String::new());
+        set_code.set(String::new());
+    };
+    let close = move || {
+        need.set(false);
+        leave_reset();
+        note.set(String::new());
+        RETRY.take();
+    };
+    let reset_start = move || {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        let body = json!({"key": rkey.get_untracked().trim(), "code": rcode.get_untracked().trim()});
+        spawn_local(async move {
+            let r = api("POST", "/api/totp/reset", Some(body)).await;
+            busy.set(false);
+            // Back or Close was pressed while the answer was on its way.
+            if !need.get_untracked() || reset.get_untracked() != 1 {
+                return;
+            }
+            match r {
                 Ok(v) => {
-                    let svg = qrcode::QrCode::new(v["uri"].as_str().unwrap_or("")).map(|q| {
-                        q.render::<qrcode::render::svg::Color>()
-                            .min_dimensions(200, 200)
-                            .build()
-                    });
-                    set_qr.set(svg.unwrap_or_default());
-                    qr_shown.set(false);
-                    key_shown.set(false);
-                    set_secret.set(v["secret"].as_str().unwrap_or("").to_string());
+                    show_qr(&v);
+                    set_err.set(String::new());
+                    set_code.set(String::new());
+                    reset.set(2);
                 }
                 Err(e) => set_err.set(e),
             }
         })
     };
-    let close = move || {
-        need.set(false);
-        set_err.set(String::new());
-        set_code.set(String::new());
-        RETRY.take();
+    let reset_confirm = move || {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        let body = json!({"code": code.get_untracked().trim()});
+        spawn_local(async move {
+            let r = api("POST", "/api/totp/reset/confirm", Some(body)).await;
+            busy.set(false);
+            if !need.get_untracked() || reset.get_untracked() != 2 {
+                return;
+            }
+            match r {
+                Ok(_) => {
+                    leave_reset();
+                    note.set("Your dashboard 2FA is reset. Enter the next code from the new Brim entry to continue.".into());
+                }
+                Err(e) => set_err.set(e),
+            }
+        })
     };
     let access = use_context::<Access>();
     let verify = move || {
+        match reset.get_untracked() {
+            1 => return reset_start(),
+            2 => return reset_confirm(),
+            _ => {}
+        }
         if busy.get_untracked() {
             return;
         }
@@ -655,7 +720,6 @@ pub fn StepUp(enrolled: ReadSignal<bool>) -> impl IntoView {
                 Ok(_) => {
                     let again = RETRY.take();
                     close();
-                    set_qr.set(String::new());
                     match again {
                         Some(f) => f(msg),
                         // Opened by hand (Confirm 2FA in the menu): nothing was waiting.
@@ -672,23 +736,41 @@ pub fn StepUp(enrolled: ReadSignal<bool>) -> impl IntoView {
             <div class="modal top" node_ref=r role="dialog" aria-modal="true" aria-label="Confirm it's you" on:keydown=move |e| dialog_keys(&e, close)>
                 <div class="card ask">
                     {move || if err.with(String::is_empty) { crate::icons::icon("fingerprint").into_any() } else { view! { <Pose pose=Brim::Stop /> }.into_any() }}
-                    <h2>"Confirm it's you"</h2>
-                    <p class="muted">"This needs the code from the Brim entry in your authenticator app, not from Brim Rescue."</p>
-                    <Show when=move || !enrolled.get()><button class="ghost" on:click=enroll>"Set up authenticator"</button></Show>
+                    <h2>{move || if reset.get() == 0 { "Confirm it's you" } else { "Reset your dashboard 2FA" }}</h2>
+                    {move || match reset.get() {
+                        0 => view! { <p class="muted">"This needs the code from the Brim entry in your authenticator app, not from Brim Rescue."</p> }.into_any(),
+                        1 => view! {
+                            <p class="muted">"Use the Rescue Key of a server where you hold the Owner level, with the code of its Brim Rescue entry. Your 2FA stays as it is until the new authenticator works."</p>
+                            <input type="password" placeholder="Rescue Key" aria-label="Rescue Key" autocomplete="off" spellcheck="false" prop:value=rkey on:input=move |e| rkey.set(event_target_value(&e)) />
+                            <input class="code" placeholder="123456" inputmode="numeric" aria-label="Brim Rescue code" autocomplete="one-time-code" prop:value=rcode on:input=move |e| rcode.set(event_target_value(&e)) on:keydown=move |e| if is_enter(&e) { e.prevent_default(); verify() } />
+                        }.into_any(),
+                        _ => ().into_any(),
+                    }}
+                    <Show when=move || reset.get() == 0 && !enrolled.get()><button class="ghost" on:click=enroll>"Set up authenticator"</button></Show>
                     <Show when=move || !qr.get().is_empty()>
-                        <p class="info">"Scan this QR code with your authenticator app, then enter a code below."</p>
+                        <p class="info">{move || if reset.get() == 2 { "Scan this QR code with your authenticator app, then enter a code from the new Brim entry below. The QR code is valid for 10 minutes." } else { "Scan this QR code with your authenticator app, then enter a code below." }}</p>
                         <div class="qr" class:blur=move || !qr_shown.get() inner_html=move || qr.get()></div>
                         <button class="ghost" on:click=move |_| qr_shown.update(|v| *v = !*v)>{move || if qr_shown.get() { "Hide QR code" } else { "Show QR code" }}</button>
                         <p class="muted">"Can't scan? Enter this key manually: " <code class:blur=move || !key_shown.get()>{move || secret.get()}</code>
                             " " <button class="ghost" on:click=move |_| key_shown.update(|v| *v = !*v)>{move || if key_shown.get() { "Hide key" } else { "Show key" }}</button></p>
-                        <p class="info">"Brim also sent you a code in Discord DMs. Enter it here to confirm the setup."</p>
-                        <input placeholder="Discord DM code" aria-label="code from Discord DM" autocomplete="off" prop:value=dm_code on:input=move |e| set_dm_code.set(event_target_value(&e)) />
+                        <Show when=move || reset.get() == 0>
+                            <p class="info">"Brim also sent you a code in Discord DMs. Enter it here to confirm the setup."</p>
+                            <input placeholder="Discord DM code" aria-label="code from Discord DM" autocomplete="off" prop:value=dm_code on:input=move |e| set_dm_code.set(event_target_value(&e)) />
+                        </Show>
                     </Show>
-                    <input class="code" placeholder="123456" inputmode="numeric" aria-label="authenticator code" autocomplete="one-time-code" prop:value=code on:input=move |e| set_code.set(event_target_value(&e)) on:keydown=move |e| if is_enter(&e) { e.prevent_default(); verify() } />
+                    <Show when=move || !note.with(String::is_empty)><p class="info">{move || note.get()}</p></Show>
+                    <Show when=move || reset.get() != 1><input class="code" placeholder="123456" inputmode="numeric" aria-label="authenticator code" autocomplete="one-time-code" prop:value=code on:input=move |e| set_code.set(event_target_value(&e)) on:keydown=move |e| if is_enter(&e) { e.prevent_default(); verify() } /></Show>
+                    <Show when=move || reset.get() == 0 && enrolled.get() && qr.with(String::is_empty)>
+                        <p class="muted">"Lost your authenticator? "<button class="link info" on:click=move |_| { set_err.set(String::new()); note.set(String::new()); reset.set(1) }>"Reset it with a Rescue Key"</button></p>
+                    </Show>
                     <p class="err">{move || err.get()}</p>
                     <div class="acts">
-                        <button class="ghost" on:click=move |_| close()>"Cancel"</button>
-                        <button prop:disabled=busy on:click=move |_| verify()>{move || if busy.get() { view! { <Working /> }.into_any() } else { "Verify and continue".into_any() }}</button>
+                        {move || if reset.get() == 0 {
+                            view! { <button class="ghost" on:click=move |_| close()>"Cancel"</button> }.into_any()
+                        } else {
+                            view! { <button class="ghost" on:click=move |_| leave_reset()>"Back"</button> }.into_any()
+                        }}
+                        <button prop:disabled=busy on:click=move |_| verify()>{move || if busy.get() { view! { <Working /> }.into_any() } else { match reset.get() { 1 => "Continue", 2 => "Reset 2FA", _ => "Verify and continue" }.into_any() }}</button>
                     </div>
                 </div>
             </div> } }}
