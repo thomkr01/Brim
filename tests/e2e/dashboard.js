@@ -944,6 +944,9 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.screenshot({ path: `${out}/totp_reset_key.png` });
     await dlg.locator('button', { hasText: 'Continue' }).click();
     await dlg.locator('.qr').waitFor({ timeout: 5000 }).catch(() => failed.push('2fa reset: no QR code after the key step'));
+    // The blurred QR code has its Show button in its middle: one grid cell (QrReveal).
+    await settle(page);
+    if (!(await shows(dlg.locator('.qrbox > button', { hasText: 'Show QR code' })))) failed.push('2fa reset: no Show QR code button on the QR code');
     await dlg.locator('input.code').fill('654321');
     await settle(page);
     if (await dlg.locator('input[placeholder="Discord DM code"]').count()) failed.push('2fa reset: the new authenticator step asks for a DM code');
@@ -956,6 +959,17 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     if (!(await shows(dlg.locator('p.info', { hasText: 'Your dashboard 2FA is reset.' })))) failed.push('2fa reset: no done line after the reset');
     if (!(await shows(dlg.locator('h2:text-is("Confirm it\'s you")')))) failed.push('2fa reset: the prompt did not go back to the code step');
     await dlg.locator('button', { hasText: 'Cancel' }).click();
+    // The same QR part on the Rescue Key page.
+    await page.route('**/rescue/regenerate', (r) => r.fulfill({ json: { key: 'e2e-rescue-key', uri: 'otpauth://totp/Brim%20Rescue:e2e?secret=JBSWY3DPEHPK3PXP&issuer=Brim%20Rescue' } }));
+    await page.goto(`${base}/#/${gid}/rescue`);
+    await page.locator('main button.warn').first().click({ timeout: 8000 });
+    await page.locator('[role="dialog"] .acts button:not(.ghost)').click({ timeout: 2000 }).catch(() => {});
+    if (!(await shows(page.locator('main .qrbox > button', { hasText: 'Show QR code' })))) failed.push('rescue key: no Show QR code button on the QR code');
+    await settle(page);
+    await page.locator('main .qrbox').scrollIntoViewIfNeeded();
+    await settle(page);
+    await page.screenshot({ path: `${out}/rescue_qr.png` });
+    await page.unroute('**/rescue/regenerate');
     await page.unroute('**/api/totp/reset/confirm');
     await page.unroute('**/api/totp/reset');
     await page.unroute('**/api/me');

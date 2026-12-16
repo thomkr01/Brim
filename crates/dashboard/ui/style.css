@@ -237,6 +237,10 @@ details.more { margin:0 0 12px; } details.more summary { cursor:pointer; color:v
 .gbanner { display:block; width:100%; aspect-ratio:16/9; object-fit:cover; background:var(--line); } .gbanner.gfill { transform:scale(2); filter:blur(var(--space-16)); }
 .gtop .gicon { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:64px; height:64px; border-radius:50%; border:4px solid var(--b2); background:var(--b3); display:grid; place-items:center; font-style:normal; font-weight:700; object-fit:cover; }
 .gbody { display:flex; align-items:center; justify-content:space-between; gap:var(--space-12); padding:0 var(--space-16) var(--space-16); } .gbody b { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .gbody a.ghost, .gbody .muted { flex:none; white-space:nowrap; }
+/* The QR part (QrReveal): the code and its Show button share one grid cell, so the button sits in its middle. */
+.qrbox { display:inline-grid; place-items:center; } .qrbox > * { grid-area:1 / 1; }
+/* The blur filter paints the code on its own layer, over plain boxes: the button takes the layer above it. */
+.qrbox > button { position:relative; z-index:1; } .qrbox > button.ghost { background:var(--b3); }
 .qr { background:#fff; display:inline-block; padding:var(--space-8); border-radius:var(--radius-row); } .qr svg { width:200px; height:200px; display:block; }
 @media (max-width:900px) { header .menu-btn { display:block; } nav { display:none; position:fixed; top:80px; z-index:20; } .m-srv { display:block; padding:0 var(--space-16); background:var(--b2); } .m-srv .srv-row { margin:0; padding:var(--space-8) 0; } nav .srv-row { display:none; } nav.open { display:flex; animation:fade var(--dur) var(--ease); } main { padding:var(--space-16) var(--space-16) calc(var(--space-56) + var(--space-40)); } .head h1 { font-size:var(--fs-page-title-phone); } }
 .stack { display:flex; flex-direction:column; gap:var(--space-24); list-style:none; margin:0; padding:0; } .stack .card { margin:0; }
@@ -445,7 +449,6 @@ table.stats tr.detail ul { margin:0; padding-left:var(--space-20); white-space:n
 .modal .card.ask p { margin:8px 0; }
 .modal .card.ask input { width:100%; margin:12px 0 4px; }
 .modal .card.ask input.code { font:600 var(--fs-figure)/1 Poppins, sans-serif; letter-spacing:.35em; text-align:center; max-width:240px; padding:var(--space-12); display:block; margin:12px auto 4px; }
-.modal .card.ask .qr { display:flex; justify-content:center; }
 .modal .card.ask .acts { display:flex; gap:8px; justify-content:center; margin-top:16px; flex-wrap:wrap; }
 /* Phone: three buttons stack one per row, full width, the main one last. */
 @media (max-width:600px) { .modal .card.ask .acts:has(> :nth-child(3)) { flex-direction:column; } }

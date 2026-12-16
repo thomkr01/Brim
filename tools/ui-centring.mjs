@@ -144,6 +144,7 @@ const REQUIRED = [
   [/^input\[type=checkbox\]\.sw$/, 'switch track', ['flex', 'center', null]],
   [/^nav a:not\(\.srv\):has\(> \.i\)/, 'sidebar row', ['flex', 'center', null]],
   [/^a\.btn$/, 'link button', ['flex', 'center', 'center']],
+  [/^\.qrbox$/, 'QR part (button in its middle)', ['grid', 'center', 'center']],
 ];
 for (const [re, name, [disp, ai, jc]] of REQUIRED) {
   const hit = rules.filter((r) => r.sel.split(/,(?![^()]*\))/).some((s) => re.test(s.trim())));
@@ -200,6 +201,13 @@ for (const f of readdirSync(SRC).filter((n) => n.endsWith('.rs'))) {
       }
     });
   }
+}
+
+// The QR code's blur filter paints it on its own layer, over plain boxes in the same grid cell, so its
+// Show button was there but hidden (2026-12-16). A browser hit test did not see it; this rule does.
+{
+  const lift = rules.filter((r) => r.sel.split(/,(?![^()]*\))/).some((x) => x.trim() === '.qrbox > button'));
+  if (!lift.some((r) => r.decls.position === 'relative' && /^[1-9]/.test(r.decls['z-index'] || ''))) fail('shared part not centred by layout', 'style.css', 'QR Show button (.qrbox > button): needs position:relative and a z-index over the blurred code');
 }
 
 if (bad.length) {

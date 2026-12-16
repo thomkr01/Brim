@@ -583,6 +583,23 @@ pub fn from_csv(s: &str) -> Value {
         .collect::<Vec<_>>())
 }
 
+/// A secret QR code, blurred until "Show QR code" (in its middle) is pressed; "Hide QR code" under it
+/// blurs it again. The one QR part of the 2FA setup and the Rescue Key.
+#[component]
+pub fn QrReveal(
+    svg: Signal<String>,
+    shown: RwSignal<bool>,
+    #[prop(optional)] danger: bool,
+) -> impl IntoView {
+    view! {
+        <div class="qrbox">
+            <div class="qr" class:blur=move || !shown.get() inner_html=move || svg.get()></div>
+            <Show when=move || !shown.get()><button class=if danger { "danger" } else { "ghost" } on:click=move |_| shown.set(true)>"Show QR code"</button></Show>
+        </div>
+        <Show when=move || shown.get()><button class="ghost" on:click=move |_| shown.set(false)>"Hide QR code"</button></Show>
+    }
+}
+
 /// Asks for a TOTP code (or enrollment) when a request was refused with `step_up_required`. One
 /// copy lives in `App`; after a good code the control that needed it is clicked again.
 #[component]
@@ -749,8 +766,7 @@ pub fn StepUp(enrolled: ReadSignal<bool>) -> impl IntoView {
                     <Show when=move || reset.get() == 0 && !enrolled.get()><button class="ghost" on:click=enroll>"Set up authenticator"</button></Show>
                     <Show when=move || !qr.get().is_empty()>
                         <p class="info">{move || if reset.get() == 2 { "Scan this QR code with your authenticator app, then enter a code from the new Brim entry below. The QR code is valid for 10 minutes." } else { "Scan this QR code with your authenticator app, then enter a code below." }}</p>
-                        <div class="qr" class:blur=move || !qr_shown.get() inner_html=move || qr.get()></div>
-                        <button class="ghost" on:click=move |_| qr_shown.update(|v| *v = !*v)>{move || if qr_shown.get() { "Hide QR code" } else { "Show QR code" }}</button>
+                        <QrReveal svg=qr.into() shown=qr_shown />
                         <p class="muted">"Can't scan? Enter this key manually: " <code class:blur=move || !key_shown.get()>{move || secret.get()}</code>
                             " " <button class="ghost" on:click=move |_| key_shown.update(|v| *v = !*v)>{move || if key_shown.get() { "Hide key" } else { "Show key" }}</button></p>
                         <Show when=move || reset.get() == 0>
