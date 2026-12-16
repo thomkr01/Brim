@@ -69,7 +69,7 @@ impl Row {
 
 /// The poller; never returns.
 pub async fn run(app: Arc<App>) {
-    tokio::spawn(events(app.clone()));
+    crate::stop::spawn_loop(|pause| events(app.clone(), pause));
     let client = feed::client();
     // Per address: the ETag and Last-Modified of the last full answer. Lost at a restart, which
     // only costs one full fetch.
@@ -872,13 +872,13 @@ fn unusable(res: &Result<(), Fail>) -> Option<&str> {
 /// Posts the GitHub and GitLab events the dashboard queued (`feed_events`), oldest first, every
 /// 5 s; never returns. Events of a paused or stopped feed wait (the dashboard takes no new ones
 /// meanwhile); queued rows are kept 7 days, so a repeated delivery id is still known.
-async fn events(app: Arc<App>) {
+async fn events(app: Arc<App>, mut pause: crate::stop::Pause) {
     let mut tick = tokio::time::interval(Duration::from_secs(5));
     let mut n: u32 = 0;
     // Feeds whose last post failed for now, and when: tried again a minute later.
     let mut wait: HashMap<i64, Instant> = HashMap::new();
-    loop {
-        tick.tick().await;
+    // A started round ends before the stop: an event is marked done before it is posted.
+    while pause.wait(tick.tick()).await.is_some() {
         if let Err(e) = events_round(&app, n.is_multiple_of(720), &mut wait).await {
             tracing::warn!(?e, "feed event round failed");
         }

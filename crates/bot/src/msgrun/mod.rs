@@ -68,7 +68,7 @@ impl Rest for App {
 }
 
 /// Runs the queued work, forever.
-pub async fn run(app: Arc<App>) {
+pub async fn run(app: Arc<App>, mut pause: crate::stop::Pause) {
     let mut listen = match sqlx::postgres::PgListener::connect_with(&app.pool).await {
         Ok(mut l) => l.listen("message_runs").await.ok().map(|_| l),
         Err(e) => {
@@ -93,18 +93,34 @@ pub async fn run(app: Arc<App>) {
                 Err(e) => tracing::warn!(%e, "message runner: a run failed"),
             }
         }
+        // A started run (a repost takes its row first) ends before the stop.
+        if pause.stopped() {
+            return;
+        }
         if more {
             continue;
         }
         let wait = Duration::from_secs(10);
         match listen.as_mut() {
-            Some(l) => {
-                if let Ok(Err(e)) = tokio::time::timeout(wait, l.recv()).await {
+            Some(l) => match pause.wait(tokio::time::timeout(wait, l.recv())).await {
+                None => return,
+                Some(Ok(Err(e))) => {
                     tracing::warn!(?e, "message runner: LISTEN dropped");
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    if pause
+                        .wait(tokio::time::sleep(Duration::from_secs(1)))
+                        .await
+                        .is_none()
+                    {
+                        return;
+                    }
+                }
+                Some(_) => {}
+            },
+            None => {
+                if pause.wait(tokio::time::sleep(wait)).await.is_none() {
+                    return;
                 }
             }
-            None => tokio::time::sleep(wait).await,
         }
     }
 }
