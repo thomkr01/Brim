@@ -656,6 +656,7 @@ const findOverflow = () => {
   };
   const name = (el) => `${el.tagName.toLowerCase()}${el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\s+/).join('.') : ''}`;
   const bad = [], seen = [], rects = [];
+  const pinned = (el) => { for (let e = el; e && e !== document.body; e = e.parentElement) if (/fixed|sticky/.test(getComputedStyle(e).position)) return e; return null; };
   const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let n; (n = w.nextNode());) {
     const t = n.textContent.trim();
@@ -701,6 +702,8 @@ const findOverflow = () => {
   for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++) {
     const a = rects[i], c = rects[j];
     if (a.el === c.el || a.el.contains(c.el) || c.el.contains(a.el)) continue;
+    // A fixed or sticky bar (the page header) lies over the page on purpose once the page scrolls.
+    if (pinned(a.el) !== pinned(c.el)) continue;
     const ox = Math.min(a.x.right, c.x.right) - Math.max(a.x.left, c.x.left), oy = Math.min(a.x.bottom, c.x.bottom) - Math.max(a.x.top, c.x.top);
     // line boxes include leading, so only count a real overlap of the glyphs
     if (ox > 3 && oy > 0.4 * Math.min(a.x.height, c.x.height)) bad.push(`overlaps: "${a.t.slice(0, 30)}" / "${c.t.slice(0, 30)}"`);
