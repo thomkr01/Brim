@@ -1,0 +1,5 @@
+# Tests run on threads with a 2 MiB stack. In a debug build the call frames of one antinuke
+# test (`quarantine_tests::the_rejoin_grace_covers_plain_roles_only`) are deeper than that on
+# some machines. 8 MiB is the size of a main thread.
+[env]
+RUST_MIN_STACK = "8388608"
