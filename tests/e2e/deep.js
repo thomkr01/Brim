@@ -423,10 +423,10 @@ async function owner(browser) {
         else {
           await page.reload();
           await settle(page);
-          const now = await main.locator('input.sw:enabled').first().isChecked().catch(() => null);
+          const now = await sw.first().isChecked().catch(() => null);
           if (now === was) fail('owner', `${p}: toggle change was not kept after reload`);
           // put it back
-          await main.locator('input.sw:enabled').first().click({ force: true });
+          await sw.first().click({ force: true });
           await settle(page);
           const b2 = page.locator('.bar', { hasText: 'Unsaved changes' });
           if (await b2.isVisible().catch(() => false)) { await b2.locator('button', { hasText: 'Save' }).click(); await settle(page); }
@@ -438,7 +438,13 @@ async function owner(browser) {
       await settle(page);
       const bar2 = page.locator('.bar', { hasText: 'Unsaved changes' });
       if (await bar2.isVisible().catch(() => false)) {
-        await bar2.locator('button', { hasText: 'Cancel' }).click();
+        // A Cancel that cannot be pressed is a fail of this page with its picture, not the end of the part.
+        const cancel = await bar2.locator('button', { hasText: 'Cancel' }).click({ timeout: 5000 }).then(() => true, (e) => e);
+        if (cancel !== true) {
+          fail('owner', `${p}: Cancel on the save bar could not be pressed: ${String(cancel.message).split('\n')[0]}`);
+          await page.screenshot({ path: `${out}/owner_cancel_${p.replace(/\W+/g, '_')}.png`, fullPage: true });
+          continue;
+        }
         await settle(page); // the bar slides out
         const back = await sw.evaluateAll((es) => es.map((e) => e.checked));
         if (JSON.stringify(back) !== JSON.stringify(all)) fail('owner', `${p}: Cancel did not restore the toggles`);
