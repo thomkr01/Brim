@@ -39,11 +39,16 @@ pub fn DiscordEdit(guild: String) -> impl IntoView {
     let state = RwSignal::new(Value::Null);
     let minutes = RwSignal::new(30_i64);
     let saving = RwSignal::new(false);
+    // The first answer came (or failed): until then the page below waits, as the card came after
+    // the page showed and moved it down.
+    let answered = RwSignal::new(false);
     // Channel id -> its answer, while the Save list is open.
     let picks = RwSignal::new(json!({}));
     let load = move || {
         leptos::task::spawn_local(async move {
-            if let Ok(v) = api("GET", &path(), None).await {
+            let r = api("GET", &path(), None).await;
+            let _ = answered.try_set(true);
+            if let Ok(v) = r {
                 if !state.is_disposed() && state.with_untracked(|o| *o != v) {
                     if state.with_untracked(Value::is_null) {
                         minutes.set(v["minutes"]["default"].as_i64().unwrap_or(30));
@@ -286,6 +291,7 @@ pub fn DiscordEdit(guild: String) -> impl IntoView {
     };
 
     view! {
+        {move || (!answered.get()).then(|| view! { <p class="loading wait-below"><Working /></p> })}
         <div class="card" hidden=move || state.with(Value::is_null)>
             <h2>"Edit in Discord"</h2>
             <p class="muted">"Make, rename and move channels and categories in Discord itself. Then come back here and press Save. Brim sets the permissions."</p>

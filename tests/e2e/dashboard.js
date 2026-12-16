@@ -1143,7 +1143,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     const fresh = await openPage();
     await fresh.page.waitForSelector('a.gcard', { timeout: 15000 });
     await fresh.ctx.addInitScript({ content: `${jumps};window.__mon.start();` });
-    for (const p of ['overview', 'tickets', 'module/auto_mod', 'logging/brim', 'mod_settings', 'backups']) {
+    for (const p of ['overview', 'tickets', 'module/auto_mod', 'logging/brim', 'mod_settings', 'backups', 'channel_setup']) {
       const h = links[0].replace(/^(#\/\d+\/).*/, `$1${p}`);
       await fresh.page.goto(`${base}/${h}`);
       await fresh.page.reload(); // a new document: an address that differs only after the # keeps the open one
