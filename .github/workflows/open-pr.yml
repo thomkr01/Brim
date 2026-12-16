@@ -220,6 +220,7 @@ jobs:
             feature/front-verification-scenes-6 3ee5f0f3f046e751f2a84ff3db983a5f1acc962d
             feature/front-verification-scenes-7 de16ee406e04ca0eb6192ea48dd93478fb661674
             feature/front-verification-scenes-8 b4df93f4faf8e3e5376543e10b06e06fbd9c1f1f
+            join/v2.0.10 f703b973f457ab9a002e2af80f1732022e982d32
         run: |
           set -euo pipefail
           [ -n "$PR_TOKEN" ] || { echo "::notice::The PR_TOKEN secret is not set. No old branch is deleted."; exit 0; }
