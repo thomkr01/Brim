@@ -160,8 +160,8 @@ fn config_rows(config: &Value, has_backup: bool, has_key: bool, vpn_lists: bool)
 }
 
 /// The off-site backup of the database is late after this many hours without a good copy. The
-/// backup runs from cron once a day (DEPLOY.md section 8), so a day that failed or never ran makes
-/// the gap about 48 hours at the next run: 36 hours warns one missed day, and not a late cron.
+/// backup runs once a day from the updater (DEPLOY.md section 8), so a day that failed or never ran makes
+/// the gap about 48 hours at the next run: 36 hours warns one missed day, and not a late run.
 const OFFSITE_LATE_HOURS: i64 = 36;
 
 /// The last run of `scripts/backup.sh`, as it noted itself (table `db_backup_status`).
@@ -187,7 +187,7 @@ pub(crate) fn offsite_row(s: Option<&DbBackup>, now: chrono::DateTime<chrono::Ut
         None => (
             Severity::Warn,
             "No database backup has reported",
-            "Brim has not heard from the database backup. It runs on the server (cron), outside Brim. Set it up as DEPLOY.md section 8 says.".into(),
+            "Brim has not heard from the database backup. The updater runs it once a day; the first run comes after the next update. DEPLOY.md section 8 says how it works.".into(),
         ),
         Some(s) => {
             let off = s.off_at.map_or("never".to_string(), utc);
@@ -195,7 +195,7 @@ pub(crate) fn offsite_row(s: Option<&DbBackup>, now: chrono::DateTime<chrono::Ut
                 "dump_failed" => (
                     Severity::Bad,
                     "The last database backup failed",
-                    format!("The dump of the database failed, so nothing was saved or sent off-site. The last off-site copy was: {off}. See the cron mail or log on the server, and DEPLOY.md section 8."),
+                    format!("The dump of the database failed, so nothing was saved or sent off-site. The last off-site copy was: {off}. See the updater's log on the server (docker compose logs updater), and DEPLOY.md section 8."),
                 ),
                 "not_encrypted" => (
                     Severity::Bad,
@@ -205,7 +205,7 @@ pub(crate) fn offsite_row(s: Option<&DbBackup>, now: chrono::DateTime<chrono::Ut
                 "upload_failed" => (
                     Severity::Bad,
                     "The last off-site backup failed",
-                    format!("The copy was saved on the server, but it did not reach the off-site storage. The last off-site copy was: {off}. See the cron mail or log on the server, and DEPLOY.md section 8."),
+                    format!("The copy was saved on the server, but it did not reach the off-site storage. The last off-site copy was: {off}. See the updater's log on the server (docker compose logs updater), and DEPLOY.md section 8."),
                 ),
                 "restore_test_failed" => (
                     Severity::Warn,
@@ -215,7 +215,7 @@ pub(crate) fn offsite_row(s: Option<&DbBackup>, now: chrono::DateTime<chrono::Ut
                 _ if now - s.ran_at > late => (
                     Severity::Warn,
                     "The database backup did not run",
-                    format!("The database backup has not reported for over {OFFSITE_LATE_HOURS} hours. Its last run was: {}. Check cron on the server, as DEPLOY.md section 8 says.", utc(s.ran_at)),
+                    format!("The database backup has not reported for over {OFFSITE_LATE_HOURS} hours. Its last run was: {}. Check that the updater runs (Update page) and its log on the server, as DEPLOY.md section 8 says.", utc(s.ran_at)),
                 ),
                 _ if !s.off_on => (
                     Severity::Warn,
@@ -582,7 +582,7 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("DEPLOY.md section 8"));
-        // The script itself stopped (cron): the last run is old.
+        // The script itself stopped (the updater stopped): the last run is old.
         let mut s = ok.clone();
         s.ran_at = now - Duration::hours(40);
         assert_eq!(

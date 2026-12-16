@@ -354,6 +354,8 @@ pub async fn set_mcp_password(pool: &PgPool, pw: &str) -> Result<()> {
         "GRANT SELECT ON mcp_guilds, mcp_guild_config, mcp_cases, mcp_raid_log, mcp_joingate_log, mcp_update_runs,
             mcp_action_log, mcp_nuke_incidents, mcp_quarantines, mcp_strikes, mcp_appeals, mcp_reports, mcp_notes,
             mcp_jobs, mcp_backups, mcp_raiders, mcp_mod_actions TO brim_mcp",
+        // The last daily database backup (migration 4328).
+        "GRANT SELECT ON mcp_db_backup TO brim_mcp",
         // Its read log lines and token check (migration 4021).
         "GRANT INSERT (guild_id, tool, via) ON mcp_reads TO brim_mcp",
         "GRANT USAGE ON SEQUENCE mcp_reads_id_seq TO brim_mcp",
