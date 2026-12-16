@@ -48,3 +48,44 @@ host_paths() {
   [ -f "$1/.env" ] && [ -n "$2" ] || return 0
   add_key "$1" BACKUP_DIR "$2/brim-backups" && add_key "$1" RCLONE_CONFIG_DIR "$2/.config/rclone"
 }
+
+# own_images COMPOSE...: prints "service image" for every service of the compose file, in any profile,
+# each with its own image only. `config --images SERVICE` is not used for this: it also prints the
+# images of the services SERVICE depends on (the bot depends on postgres through migrate). Returns 1
+# when the file cannot be read or a service has no image line.
+own_images() {
+  local cfg n out
+  cfg=$("$@" --profile '*' config) || return 1
+  n=$("$@" --profile '*' config --services | wc -l) || return 1
+  out=$(printf '%s\n' "$cfg" | awk '
+    /^[^ ]/ { s = ($0 == "services:") }
+    s && /^  [^ ]/ { svc = substr($0, 3); sub(/:.*/, "", svc) }
+    s && /^    image: / { print svc, substr($0, 12) }')
+  [ -n "$out" ] && [ "$(printf '%s\n' "$out" | wc -l)" -eq "$n" ] || return 1
+  printf '%s\n' "$out"
+}
+
+# images_ok "SERVICES" "CHECKED": reads the lines of own_images. Each of SERVICES must run an image of
+# CHECKED (one per line, the checked Brim images); each of them but migrate must be there. Each service
+# with another name, other than Brim's own, must name its image by digest. Prints why not and returns 1
+# at the first that does not.
+images_ok() {
+  local svc ref seen=" " want
+  while read -r svc ref; do
+    seen="$seen$svc "
+    case " $1 " in
+      *" $svc "*)
+        printf '%s\n' "$2" | grep -qxF "$ref" && continue
+        echo "The compose file of the release runs the image $ref, which is neither checked nor pinned by its digest."
+        return 1 ;;
+    esac
+    case $svc in bot | dashboard | mcp | updater | migrate) continue ;; esac
+    printf '%s\n' "$ref" | grep -Eq '@sha256:[0-9a-f]{64}$' && continue
+    echo "The compose file of the release names the image $ref, which is neither checked nor pinned by its digest."
+    return 1
+  done
+  for want in $1; do
+    [ "$want" = migrate ] && continue
+    case $seen in *" $want "*) ;; *) echo "The compose file of the release has no image for the service $want."; return 1 ;; esac
+  done
+}

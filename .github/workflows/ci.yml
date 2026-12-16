@@ -85,6 +85,9 @@ jobs:
           toolchain: stable
       - name: New pitfalls entries are files of their own
         run: node tools/pitfalls-check.mjs
+      # The updater's image check on this branch's compose file and the newest release's.
+      - name: Updater image check on the real compose files
+        run: tests/updater-images.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Test
         run: cargo test --workspace

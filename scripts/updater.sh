@@ -387,21 +387,9 @@ SQL
   # Nothing unsigned runs: the services this run installs use the checked Brim images, and every other
   # service (in any profile) names its image by digest.
   checked=$(awk '{ print $2 }' "$OLD"; echo "${uref:-}")
-  rest=$($DC --profile '*' config --services 2> /dev/null) || { rollback "The compose file of the release cannot be read with this .env."; return; }
-  rest=$(printf '%s\n' "$rest" | grep -vxE 'bot|dashboard|mcp|updater|migrate')
-  mine=$($DC config --images $SVCS migrate 2> /dev/null) || { rollback "The compose file of the release cannot be read with this .env."; return; }
-  imgs=
-  [ -z "$rest" ] || imgs=$($DC --profile '*' config --images $rest 2> /dev/null) || { rollback "The compose file of the release cannot be read with this .env."; return; }
-  for ref in $mine; do
-    printf '%s\n' "$checked" | grep -qxF "$ref" && continue
-    rollback "The compose file of the release runs the image $ref, which is neither checked nor pinned by its digest."
-    return
-  done
-  for ref in $imgs; do
-    printf '%s\n' "$ref" | grep -Eq '@sha256:[0-9a-f]{64}$' && continue
-    rollback "The compose file of the release names the image $ref, which is neither checked nor pinned by its digest."
-    return
-  done
+  map=$(own_images $DC 2> /dev/null) || { rollback "The compose file of the release cannot be read with this .env."; return; }
+  why=$(printf '%s\n' "$map" | images_ok "$SVCS migrate" "$checked") || { rollback "$why"; return; }
+  imgs=$(printf '%s\n' "$map" | awk '$1 !~ /^(bot|dashboard|mcp|updater|migrate)$/ { print $2 }')
   for ref in $(printf '%s\n' "$imgs" | grep '@sha256:'); do
     docker image inspect "$ref" > /dev/null 2>&1 && continue
     out=$(timeout 900 docker pull -q "$ref" 2>&1) || { rollback "Downloading $ref failed: $(echo "$out" | tail -c 300)"; return; }

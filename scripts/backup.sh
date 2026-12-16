@@ -86,11 +86,11 @@ if [ -n "${RCLONE_REMOTE:-}" ]; then
   # credential). No delete here: the remote's own lifecycle rule removes copies after 30 days,
   # and its object lock stops anyone, this key included, from deleting them earlier. rclone skips
   # copies the remote already has, so a copy a failed day could not send goes with the next one.
-  docker compose run --rm -T -v "${RCLONE_CONFIG_DIR:-$HOME/.config/rclone}:/config/rclone" -v "$dir:/data:ro" \
+  docker compose run --rm --no-deps -T -v "${RCLONE_CONFIG_DIR:-$HOME/.config/rclone}:/config/rclone" -v "$dir:/data:ro" \
     rclone copy /data "$RCLONE_REMOTE" --include '/*.sql.gz.age'
   # The copy's exit code is not enough: the time of the last off-site copy is noted only when the
   # remote lists today's file (rclone copy has already compared size and checksum).
-  docker compose run --rm -T -v "${RCLONE_CONFIG_DIR:-$HOME/.config/rclone}:/config/rclone" \
+  docker compose run --rm --no-deps -T -v "${RCLONE_CONFIG_DIR:-$HOME/.config/rclone}:/config/rclone" \
     rclone lsf "$RCLONE_REMOTE" --include '/*.sql.gz.age' | grep -qxF -- "$(basename "$file")" \
     || { echo "The remote does not list $(basename "$file") after the upload" >&2; exit 1; }
   off_ok=true problem=$kept

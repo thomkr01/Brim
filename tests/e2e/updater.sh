@@ -90,11 +90,13 @@ services:
     image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
     environment: { POSTGRES_PASSWORD: x }
     healthcheck: { test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"], interval: 1s, retries: 30 }
-  bot: { image: "$reg/bot:latest", restart: unless-stopped, volumes: ["keepvol:/k"] }
-  mcp: { image: "$reg/mcp:latest", restart: unless-stopped }
-  dashboard: { image: "$reg/dashboard:latest", restart: unless-stopped, volumes: ["$dir/m:/m"] }
+  # The dependencies of docker-compose.yml: bot, dashboard and mcp wait for migrate, which waits for
+  # Postgres. A check that reads a service's images with its dependencies then sees Postgres too.
+  bot: { image: "$reg/bot:latest", restart: unless-stopped, volumes: ["keepvol:/k"], depends_on: { migrate: { condition: service_completed_successfully } } }
+  mcp: { image: "$reg/mcp:latest", restart: unless-stopped, depends_on: { migrate: { condition: service_completed_successfully } } }
+  dashboard: { image: "$reg/dashboard:latest", restart: unless-stopped, volumes: ["$dir/m:/m"], depends_on: { migrate: { condition: service_completed_successfully } } }
   # The one-shot migration step, run by the updater before it restarts the bot: it notes each run.
-  migrate: { image: "$reg/bot:latest", command: ["sh", "-c", "echo ran >> /m/migrated"], restart: "no", volumes: ["$dir/m:/m"] }
+  migrate: { image: "$reg/bot:latest", command: ["sh", "-c", "echo ran >> /m/migrated"], restart: "no", volumes: ["$dir/m:/m"], depends_on: { postgres: { condition: service_healthy } } }
   # Stands in for GitHub's attestation API.
   attest: { image: "busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662", command: ["httpd", "-f", "-p", "8080", "-h", "/att"], volumes: ["$dir/att:/att:ro"] }
   updater:
@@ -150,6 +152,8 @@ push dashboard "$(sha a)" "$serve"
 push_updater "$(sha a)"
 # --pull always: a local tag left by an earlier run would start the wrong version.
 dc up -d --wait --pull always postgres bot dashboard mcp attest > /dev/null 2>&1
+# The first start ran migrate for the dependencies; the checks below count the updater's runs only.
+rm -f "$dir/m/migrated"
 # The updater starts before the migrations, as on a deploy where the bot migrates as it starts.
 dc up -d --pull always updater > /dev/null 2>&1
 sleep 5
