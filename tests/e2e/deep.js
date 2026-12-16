@@ -45,7 +45,7 @@ async function login(browser, code, opts = {}) {
   page.on('dialog', (d) => d.accept().catch(() => {}));
   page.on('response', (r) => {
     const q = r.request();
-    if (q.method() !== 'GET' && r.url().includes('/api/') && !r.url().includes('/api/appeal/notifications')) page.writes.push({ m: q.method(), url: r.url().replace(base, ''), s: r.status(), body: q.postData() });
+    if (q.method() !== 'GET' && r.url().includes('/api/') && !r.url().includes('/api/appeal/notifications') && !READ_POSTS.test(r.url().split('?')[0])) page.writes.push({ m: q.method(), url: r.url().replace(base, ''), s: r.status(), body: q.postData() });
     if (r.status() >= 500) page.errs.push(`${r.status()} ${q.method()} ${r.url().replace(base, '')}`);
   });
   await page.goto(`${base}/auth/callback?code=${code}&state=s`);
@@ -284,6 +284,9 @@ async function matrix(browser) {
 const ALL_PAGES = ['overview', 'wizard', 'misc', 'permits', 'logging', 'backups', 'channel_setup', 'lockdown', 'lockdown_settings', 'appeal_list', 'appeals', 'appeal_blacklist', 'automod', 'filters', ...['spam_text', 'spam_mentions', 'spam_attach', 'invites', 'malicious', 'nsfw', 'words', 'links'].map((f) => `filters/${f}`), 'discord_automod', 'whitelist', 'panic', 'antinuke', 'antinuke_filters', 'quarantine', 'joingate', 'joingate_log', 'verification_log', 'joinraid', 'raid_log', 'verification', 'cases', 'mod_stats', 'mod_settings', 'stats', 'raider_list', 'raider_matches', 'notes', 'report_list', 'report_blacklist', 'tickets', 'catch', 'revert', 'history', 'embeds', 'automation', 'bot_messages', 'feeds', 'giveaways', 'bot_profile', 'rescue'];
 const PAGES = process.env.DEEP_PAGES ? process.env.DEEP_PAGES.split(',') : ALL_PAGES;
 // Buttons that only read, switch view, open a dialog or copy.
+// Routes that read with POST (the body is too large for an address) at the Viewer level and store
+// nothing: a captcha or ticket panel preview, the stats cards of one page (sections.rs, tickets.rs, stats.rs).
+const READ_POSTS = /\/api\/guilds\/\d+\/(verification\/captcha-preview|tickets\/preview|stats\/batch)$/;
 const HARMLESS = /^(refresh|show|hide|view|preview|copy|next|back|previous|prev|close|cancel|export|download|search|filter|load more|more|less|details|open|test|check|reset view|history|\d+|‹|›|«|»|<|>|←|→)$/i;
 
 async function pages(browser) {
@@ -308,7 +311,9 @@ async function pages(browser) {
       const text = await page.innerText('body');
       const shot = `${out}/${code}_${p.replace('/', '_')}.png`;
       if (/move \||on:\w+=/i.test(text)) fail('pages', `${code} ${p}: source code shown as text`);
-      const info = await page.locator('p.info[role="note"]').count();
+      // The read-only box (main.rs: "You can view this page."), not any other note: a page in full
+      // can say who may change a part of it (Backups, a protection only an owner turns off, Bot profile).
+      const info = await page.locator('p.info[role="note"]', { hasText: 'You can view this page.' }).count();
       const ro = await page.locator('fieldset.ro[disabled]').count();
       const noAccess = /No access/i.test(text);
       if (want === 'read' && !(info && ro)) fail('pages', `${code} ${p}: read-only but no info box/greyed fieldset`);
@@ -398,7 +403,9 @@ async function owner(browser) {
     // The values above are back to the start: a save bar left over means the form compares badly.
     // Toggles: flip one, see the save bar, save, reload, check it stayed.
     await settle(page);
-    const sw = main.locator('input.sw:enabled');
+    // A switch of the settings form (each field sits in fieldset.lock). The Staff role switch (Setup
+    // wizard, Permits) and the Edit in Discord switch (Channel Setup) ask first and save at once, with no bar.
+    const sw = main.locator('fieldset.lock input.sw:enabled');
     const nsw = await sw.count();
     // Overview toggles save at once, without the save bar (by design).
     if (nsw && p !== 'overview') {
@@ -675,6 +682,9 @@ const findOverflow = () => {
     const out = rs.some((x) => x.left < b.left - 1 || x.right > b.right + 1 || x.top < b.top - 2 || x.bottom > b.bottom + 2);
     const scrolls = (e) => /auto|scroll/.test(getComputedStyle(e).overflowY + getComputedStyle(e).overflowX);
     if (out && box !== document.body && !scrolls(box)) bad.push(`out of ${name(box)}: "${t.slice(0, 40)}"`);
+    // A wide table scrolls inside its card (.card.scroll): text the box scrolls out of view is not cut off.
+    const hs = el.closest('.card.scroll');
+    if (hs && rs.some((x) => x.right > hs.getBoundingClientRect().right + 1)) continue;
     if (rs.some((x) => x.right > innerWidth + 1)) bad.push(`past screen edge: "${t.slice(0, 40)}"`);
     // cut off by an ancestor with overflow hidden (no ellipsis on purpose)
     for (let a = el; a && a !== document.body; a = a.parentElement) {
