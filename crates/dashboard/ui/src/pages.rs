@@ -1408,8 +1408,7 @@ pub fn Rescue(guild: String) -> impl IntoView {
                     <button class="danger" on:click=move |_| shown.update(|v| *v = !*v)>{move || if shown.get() { "Hide" } else { "Show" }}</button>
                     <button class="ghost" on:click=move |_| { let k = key.get_untracked(); spawn_local(async move { key_copied.set(Some(copy_text(&k).await)) }) }>{move || copy_label(key_copied.get())}</button></div>
                 <p><b>"Scan this with Google Authenticator or Authy too: a rescue needs the key and its 6-digit code. The app shows it as \"Brim Rescue\": never use that code to sign in."</b></p>
-                <div class="row"><div class="qr" class:blur=move || !qr_shown.get() inner_html=move || qr.get()></div>
-                    <button class="danger" on:click=move |_| qr_shown.update(|v| *v = !*v)>{move || if qr_shown.get() { "Hide QR code" } else { "Show QR code" }}</button></div>
+                <div class="row"><crate::common::QrReveal svg=qr.into() shown=qr_shown danger=true /></div>
                 <ul class="checks warn"><li>"View this rescue key alone!"</li><li>"Never share a screenshot of this QR code."</li><li>"Anyone with this rescue key can get dangerous Brim permissions."</li><li>"This rescue key is used ONLY when you lose physical owner account access."</li><li>"It grants Brim owner permissions, not Discord ownership."</li></ul>
             </Show>
         </div>
