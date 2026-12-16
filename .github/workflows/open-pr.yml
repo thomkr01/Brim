@@ -98,9 +98,10 @@ jobs:
           fi
 
   # A push to main. (1) Closes the open pull requests whose commits are now on main with a new hash (a
-  # join carries them over). A commit matches by its title, among the commits main got since the pull
-  # request branched, so a changed text or a new author time still matches. A pull request whose own
-  # head is on main is left alone: GitHub shows it as merged. (2) Deletes the branches of the owner
+  # join carries them over). A commit matches by its title, among the commits main got since the base
+  # of the pull request, so a changed text or a new author time still matches, and so does a commit
+  # that the pull request shares by hash with main. A pull request whose own head is on main is left
+  # alone: GitHub shows it as merged. (2) Deletes the branches of the owner
   # whose work is on main: a branch with no commit that main lacks, or whose every commit is on main
   # (same title, same files and same number of changed lines). A branch with other commits is kept and
   # named in the log. A pull request from a fork is never touched.
@@ -126,14 +127,13 @@ jobs:
           fi
           title='.commit.message | split("\n")[0]'
           gh api --paginate "repos/$REPO/pulls?state=open&base=main&per_page=100" \
-            --jq ".[] | select(.head.repo.full_name == \"$REPO\") | \"\(.number) \(.head.sha)\"" |
-          while read -r number head; do
+            --jq ".[] | select(.head.repo.full_name == \"$REPO\") | \"\(.number) \(.head.sha) \(.base.sha)\"" |
+          while read -r number head base; do
             compare=$(gh api "repos/$REPO/compare/$head...$MAIN_SHA")
             status=$(jq -r '.status' <<<"$compare")
             if [ "$status" = ahead ] || [ "$status" = identical ]; then
               continue
             fi
-            base=$(jq -r '.merge_base_commit.sha' <<<"$compare")
             gh api "repos/$REPO/compare/$base...$MAIN_SHA" --jq ".commits[] | {k: ($title), sha}" |
               jq -s 'map({(.k): .sha}) | add // {}' > main.json
             gh api --paginate "repos/$REPO/pulls/$number/commits?per_page=100" --jq ".[] | $title" > pr.txt
