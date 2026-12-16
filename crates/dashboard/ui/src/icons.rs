@@ -49,6 +49,7 @@ icons!(
     "sparkle",
     "fingerprint",
     "logs",
+    "brim",
     "tray",
     "channel_text",
     "lock",
