@@ -2205,23 +2205,40 @@ pub fn place(heights: &[f64], cols: usize) -> Vec<usize> {
 
 /// The settings cards grid (design rule "Cards grid"). The style sheet says how many columns the window has
 /// (`--cols` on `.cards`: 1 on a phone, 2 from 900 px, 3 and 4 on very wide screens). The cards start in list order
-/// in the first column, then go to their columns by `place`, from the heights they really have. They are placed
-/// again when the grid's width changes and while their content loads; after the person starts to use the cards,
-/// a card that grows stays in its column, so nothing jumps under the pointer. One column keeps the list order.
+/// in the first column, hidden, then go to their columns by `place`, from the heights they really have, once no card
+/// shows a loading sign (at most 2 s). They are placed again when the grid's width changes and when a card changes
+/// size; after the person starts to use the cards, a card that grows stays in its column, so nothing jumps under the
+/// pointer. One column keeps the list order.
 #[component]
 pub fn Cards(cards: Vec<AnyView>) -> impl IntoView {
     use wasm_bindgen::JsCast;
     let root = NodeRef::<leptos::html::Div>::new();
     let touched = StoredValue::new(false);
     let width = StoredValue::new(0.0f64);
+    // When the grid first had a size: it waits for its loading parts from then, at most WAIT_MS.
+    let since = StoredValue::new(None::<f64>);
+    const WAIT_MS: f64 = 2000.0;
     let lay = move || {
         let Some(Some(root)) = root.try_get_untracked() else { return };
         // A grid on a tab that is not open has no size; it is placed when it shows (its width changes then).
         if root.get_bounding_client_rect().width() < 1.0 {
             return;
         }
+        // A card that still loads (a message preview, a list) grows when its content comes, and the grid would then
+        // move whole cards to other columns. So the grid stays hidden until no card shows `Working` any more, at most
+        // WAIT_MS, and is placed once with the heights the cards keep. Its size change when the content comes
+        // places it (the observer below), and a timer places it at WAIT_MS.
+        if root.has_attribute("data-wait") {
+            let now = js_sys::Date::now();
+            let start = since.get_value().unwrap_or(now);
+            since.set_value(Some(start));
+            if now - start < WAIT_MS && root.query_selector(".col .working").ok().flatten().is_some() {
+                return;
+            }
+        }
         let Some(win) = web_sys::window() else { return };
-        let cols: Vec<web_sys::Element> = (0..root.children().length()).filter_map(|i| root.children().item(i)).collect();
+        let cols: Vec<web_sys::Element> =
+            (0..root.children().length()).filter_map(|i| root.children().item(i)).filter(|e| e.class_list().contains("col")).collect();
         let Some(first) = cols.first() else { return };
         let mut cards: Vec<web_sys::HtmlElement> = cols
             .iter()
@@ -2249,6 +2266,16 @@ pub fn Cards(cards: Vec<AnyView>) -> impl IntoView {
         use wasm_bindgen::closure::Closure;
         let Some(el) = root.get() else { return };
         request_animation_frame(lay);
+        // The end of the wait for loading parts. Only a grid that still waits is placed here: after that a card that
+        // grows stays in its column once the person uses the cards (the observer below).
+        set_timeout(
+            move || {
+                if matches!(root.try_get_untracked(), Some(Some(r)) if r.has_attribute("data-wait")) {
+                    lay();
+                }
+            },
+            Duration::from_millis(WAIT_MS as u64 + 50),
+        );
         let cb = Closure::<dyn Fn()>::new(move || {
             let Some(Some(r)) = root.try_get_untracked() else { return };
             let w = r.get_bounding_client_rect().width();
@@ -2272,7 +2299,7 @@ pub fn Cards(cards: Vec<AnyView>) -> impl IntoView {
         let keep = StoredValue::new_local((ro, cb));
         on_cleanup(move || keep.with_value(|(ro, _)| ro.disconnect()));
     });
-    view! { <div class="cards" data-wait="" node_ref=root on:pointerdown=move |_| touched.set_value(true) on:keydown=move |_| touched.set_value(true) on:input=move |_| touched.set_value(true)><div class="col">{cards}</div><div class="col"></div><div class="col"></div><div class="col"></div></div> }
+    view! { <div class="cards" data-wait="" node_ref=root on:pointerdown=move |_| touched.set_value(true) on:keydown=move |_| touched.set_value(true) on:input=move |_| touched.set_value(true)><div class="col">{cards}</div><div class="col"></div><div class="col"></div><div class="col"></div><p class="cards-wait"><Working /></p></div> }
 }
 
 /// An empty "+" list: what to do first, and the add button that makes the first item.
