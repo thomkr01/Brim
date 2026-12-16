@@ -174,6 +174,11 @@ pub const PLACES: &[Place] = &[
         show: false,
         ..kept("dash_totp", "user_id", &[])
     },
+    // A 2FA reset with a Rescue Key: the new authenticator for 10 minutes, and today's count.
+    Place {
+        show: false,
+        ..kept("dash_totp_reset", "user_id", &[])
+    },
     kept("appeal_blacklist", "user_id", &["added_by"]),
     kept("report_blacklist", "user_id", &["added_by"]),
     kept("quarantines", "user_id", &[]),
@@ -615,6 +620,11 @@ pub const KEPT_WITH_ID: &[(&str, &str, &str)] = &[
         "dash_totp",
         "user_id",
         "deleted by the dashboard when the delete is approved",
+    ),
+    (
+        "dash_totp_reset",
+        "user_id",
+        "a 2FA reset with a Rescue Key: 10 minutes, and the count of the day",
     ),
     (
         "temp_voice_channels",

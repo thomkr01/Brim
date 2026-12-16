@@ -21,8 +21,8 @@ pub(crate) const STEP_UP_MINUTES: i64 = 10;
 /// A session nobody used for this long has ended.
 const IDLE_HOURS: i32 = 24;
 /// Wrong TOTP codes allowed per user within `TOTP_WINDOW_MINUTES`.
-const TOTP_FAILS: i64 = 5;
-const TOTP_WINDOW_MINUTES: i32 = 10;
+pub(crate) const TOTP_FAILS: i64 = 5;
+pub(crate) const TOTP_WINDOW_MINUTES: i32 = 10;
 /// Requests a session may make at once, refilled at `RATE` per second. Two page loads in a row
 /// (the Tickets tab alone sends about 12) must fit, or the second page shows nothing.
 pub(crate) const BURST: f64 = 40.0;
@@ -699,7 +699,7 @@ fn dm_code_matches(st: &AppState, user: i64, stored: Option<&str>, typed: &str) 
 }
 
 /// What a dashboard 2FA secret is sealed for: one user's row.
-fn totp_purpose(user: i64) -> String {
+pub(crate) fn totp_purpose(user: i64) -> String {
     format!("totp:{user}")
 }
 

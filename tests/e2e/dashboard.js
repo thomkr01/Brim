@@ -911,6 +911,55 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
       await page.unroute('**/api/update');
     }
   });
+  await part('2FA reset with a Rescue Key', async () => {
+    // The 2FA prompt offers a reset with a Rescue Key to an account that has 2FA: the key step, then the new authenticator step.
+    // The server side has its own test (secure.rs); here the two answers come from routes.
+    await page.route('**/api/me', async (r) => { const res = await r.fetch(); r.fulfill({ response: res, json: { ...(await res.json()), totp_enrolled: true } }); });
+    await page.route('**/api/totp/reset', (r) => r.fulfill({ json: { secret: 'JBSWY3DPEHPK3PXP', uri: 'otpauth://totp/Brim:e2e?secret=JBSWY3DPEHPK3PXP&issuer=Brim' } }));
+    await page.route('**/api/totp/reset/confirm', (r) => r.fulfill({ json: { ok: true } }));
+    await page.goto(`${base}/#/`);
+    await page.reload();
+    await page.locator('details.menu summary').click();
+    await page.locator('details.menu button', { hasText: 'Confirm 2FA' }).click();
+    const dlg = page.locator('.modal[aria-label="Confirm it\'s you"]');
+    const link = dlg.locator('p:has-text("Lost your authenticator?") > button.link.info', { hasText: 'Reset it with a Rescue Key' });
+    await link.waitFor({ timeout: 5000 }).catch(() => failed.push('2fa reset: no reset link on the 2FA prompt'));
+    await settle(page);
+    await page.screenshot({ path: `${out}/totp_reset_link.png` });
+    await link.click();
+    await dlg.locator('input[aria-label="Rescue Key"]').waitFor({ timeout: 5000 }).catch(() => failed.push('2fa reset: no Rescue Key field'));
+    // Empty fields show their grey hint.
+    await settle(page);
+    if (await dlg.locator('input[aria-label="Rescue Key"]').getAttribute('placeholder') !== 'Rescue Key') failed.push('2fa reset: the empty Rescue Key field has no hint');
+    await settle(page);
+    await page.screenshot({ path: `${out}/totp_reset_key_empty.png` });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await settle(page);
+    await page.screenshot({ path: `${out}/totp_reset_key_phone.png` });
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await dlg.locator('input[aria-label="Rescue Key"]').fill('rescue-key-e2e');
+    await dlg.locator('input[aria-label="Brim Rescue code"]').fill('123456');
+    await settle(page);
+    if (!(await shows(dlg.locator('h2:text-is("Reset your dashboard 2FA")')))) failed.push('2fa reset: the key step has no title');
+    await page.screenshot({ path: `${out}/totp_reset_key.png` });
+    await dlg.locator('button', { hasText: 'Continue' }).click();
+    await dlg.locator('.qr').waitFor({ timeout: 5000 }).catch(() => failed.push('2fa reset: no QR code after the key step'));
+    await dlg.locator('input.code').fill('654321');
+    await settle(page);
+    if (await dlg.locator('input[placeholder="Discord DM code"]').count()) failed.push('2fa reset: the new authenticator step asks for a DM code');
+    await page.screenshot({ path: `${out}/totp_reset_new.png` });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await settle(page);
+    await page.screenshot({ path: `${out}/totp_reset_new_phone.png`, fullPage: true });
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await dlg.locator('button', { hasText: 'Reset 2FA' }).click();
+    if (!(await shows(dlg.locator('p.info', { hasText: 'Your dashboard 2FA is reset.' })))) failed.push('2fa reset: no done line after the reset');
+    if (!(await shows(dlg.locator('h2:text-is("Confirm it\'s you")')))) failed.push('2fa reset: the prompt did not go back to the code step');
+    await dlg.locator('button', { hasText: 'Cancel' }).click();
+    await page.unroute('**/api/totp/reset/confirm');
+    await page.unroute('**/api/totp/reset');
+    await page.unroute('**/api/me');
+  });
   await part('Channel Setup', async () => {
     // Channel Setup tabs switch: the Channels grid is gone under Roles and Server, and back again.
     await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1channel_setup')}`);
