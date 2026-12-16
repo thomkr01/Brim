@@ -1699,11 +1699,18 @@ thread_local! {
         {
             let s = s.clone();
             leptos::task::spawn_local(async move {
-                if let Ok(v) = api("GET", "/api/limits", None).await { s.set(v) }
+                // A failure sets "no limits" (not null), so a page that waits for them does not wait forever.
+                s.set(api("GET", "/api/limits", None).await.unwrap_or_else(|_| serde_json::json!({})))
             });
         }
         s
     };
+}
+
+/// The list limits have loaded (and start to load on the first call). A server page waits for them, so a counter
+/// ("3" and then "3 / 10") does not grow after the page shows.
+pub fn limits_loaded() -> bool {
+    LIMITS.with(|s| s.with(|v| !v.is_null()))
 }
 
 /// A "+" list's limit from the server (`/api/limits`): None until it has loaded.
@@ -2304,9 +2311,8 @@ pub fn place(heights: &[f64], cols: usize) -> Vec<usize> {
 /// The settings cards grid (design rule "Cards grid"). The style sheet says how many columns the window has
 /// (`--cols` on `.cards`: 1 on a phone, 2 from 900 px, 3 and 4 on very wide screens). The cards start in list order
 /// in the first column, hidden, then go to their columns by `place`, from the heights they really have, once no card
-/// shows a loading sign (at most 2 s). They are placed again when the grid's width changes and when a card changes
-/// size; after the person starts to use the cards, a card that grows stays in its column, so nothing jumps under the
-/// pointer. One column keeps the list order.
+/// shows a loading sign (at most 2 s). They are placed again only when the grid's width changes: once the grid
+/// shows, a card that grows stays in its column, so nothing jumps. One column keeps the list order.
 #[component]
 pub fn Cards(cards: Vec<AnyView>) -> impl IntoView {
     use wasm_bindgen::JsCast;
@@ -2358,6 +2364,11 @@ pub fn Cards(cards: Vec<AnyView>) -> impl IntoView {
             let _ = cols[k].append_child(c);
         }
         let _ = root.set_attribute("data-placed", "");
+        // Once the grid shows, a card that grows stays in its column (a preview image that came late moved cards
+        // after the page showed). Only a new window width places the cards again.
+        if root.has_attribute("data-wait") {
+            touched.set_value(true);
+        }
         let _ = root.remove_attribute("data-wait");
     };
     Effect::new(move |_| {

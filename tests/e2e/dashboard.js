@@ -1120,6 +1120,40 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     });
     if (moved) failed.push(`cards load: ${moved}`);
   });
+  await part('Page open', async () => {
+    // No page jumps when it opens (ui/PITFALLS.md, "Pages jumped when they opened"): a line, a counter or a font that came
+    // after the page showed pushed the page down or aside. Every page is opened from the page before by its address,
+    // as a menu click does, with the jump detector on; then six pages are opened fresh, as a reload or a shared link
+    // does, with the detector on from the first frame.
+    const all = [...links];
+    for (const m of links.filter((h) => h.includes('/module/'))) {
+      await page.goto(`${base}/${m}`);
+      await settle(page);
+      all.push(...(await page.$$eval('main a[href^="#/"]', (as) => as.map((a) => a.getAttribute('href')))));
+    }
+    const pages = [...new Set(all)].filter((h) => /^#\/\d+\//.test(h));
+    await page.evaluate(jumps);
+    for (const h of pages) {
+      await page.evaluate(() => window.__mon.start());
+      await page.evaluate((to) => { location.hash = to; }, h);
+      await settle(page);
+      const { faults } = await page.evaluate(() => window.__mon.stop(600));
+      if (faults.length) failed.push(`page open: ${h} jumped: ${JSON.stringify(faults)}`);
+    }
+    const fresh = await openPage();
+    await fresh.page.waitForSelector('a.gcard', { timeout: 15000 });
+    await fresh.ctx.addInitScript({ content: `${jumps};window.__mon.start();` });
+    for (const p of ['overview', 'tickets', 'module/auto_mod', 'logging/brim', 'mod_settings', 'backups']) {
+      const h = links[0].replace(/^(#\/\d+\/).*/, `$1${p}`);
+      await fresh.page.goto(`${base}/${h}`);
+      await fresh.page.reload(); // a new document: an address that differs only after the # keeps the open one
+      await fresh.page.locator('main .head').first().waitFor({ timeout: 8000 }).catch(() => failed.push(`page open: ${h} opened fresh shows no page head`));
+      await settle(fresh.page);
+      const { faults } = await fresh.page.evaluate(() => window.__mon.stop(600));
+      if (faults.length) failed.push(`page open: ${h} opened fresh jumped: ${JSON.stringify(faults)}`);
+    }
+    await fresh.ctx.close();
+  });
   await part('Switch rows', async () => {
     // A switch that turns a part off eases the cards' "Not in use right now" lines in and out: the cards below must not jump.
     await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1automod')}`);

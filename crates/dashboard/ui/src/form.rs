@@ -1665,7 +1665,7 @@ pub fn Section(
                         None => view! { <Field f val dc /> }.into_any(),
                     };
                     // Placeholder rows hold the card's height until the schema arrives.
-                    let fs = if all.is_empty() { view! { <p class="loading"><Working /></p> }.into_any() } else if c.boxed && fs.len() > 1 {
+                    let fs = if all.is_empty() { view! { <p class="loading wait-below"><Working /></p> }.into_any() } else if c.boxed && fs.len() > 1 {
                         let off = Memo::new(move |_| !is_on(c.fields[0].0).get());
                         let mut fs = fs.into_iter();
                         let first = fs.next().map(field);
@@ -1844,7 +1844,7 @@ pub fn Section(
     view! {
         <Show when=move || unread.get()><p class="card err" role="alert">"Brim could not read these saved settings, so it runs this section on its defaults (off for most systems) whatever this page shows. A newer Brim version saved them: update Brim again, or fix and save this page."</p></Show>
         {card_view}
-        <Show when=move || cards.is_none() && !fields.get().is_empty() fallback=move || cards.is_none().then(|| if loaded.get() { raw_editor(val, n.get_value(), msg).into_any() } else { view! { <p><Working /></p> }.into_any() })>
+        <Show when=move || cards.is_none() && !fields.get().is_empty() fallback=move || cards.is_none().then(|| if loaded.get() { raw_editor(val, n.get_value(), msg).into_any() } else { view! { <p class="wait-below"><Working /></p> }.into_any() })>
             <div>
                 {move || {
                     // One card per path prefix ("limits.ban" -> "limits ban"); unprefixed fields go under "General".

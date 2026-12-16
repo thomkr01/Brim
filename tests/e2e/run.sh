@@ -30,7 +30,7 @@ node tools/e2e-lint.mjs
 # The web app builds while the dashboard server builds below, so the two builds overlap.
 ui=
 # A built web app older than its sources is built again: a stale one hides the page changes under test.
-if [ ! -f $DASHBOARD_DIST/index.html ] || [ -n "$(find crates/dashboard/ui/src crates/dashboard/ui/index.html crates/dashboard/ui/Cargo.toml -newer $DASHBOARD_DIST/index.html -print -quit)" ]; then
+if [ ! -f $DASHBOARD_DIST/index.html ] || [ -n "$(find crates/dashboard/ui/src crates/dashboard/ui/index.html crates/dashboard/ui/Cargo.toml crates/dashboard/ui/style.css crates/dashboard/ui/design -name '*.md' -prune -o -newer $DASHBOARD_DIST/index.html -print -quit)" ]; then
   (cd crates/dashboard/ui && trunk build --release) & ui=$!
 fi
 

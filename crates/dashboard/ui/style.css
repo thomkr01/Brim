@@ -96,6 +96,7 @@ textarea { width:100%; min-height:320px; font-family:ui-monospace, monospace; fo
 .voicepage .card { margin-bottom:0; } .voicepage { display:grid; grid-template-columns:minmax(0, 1fr); gap:var(--space-24); } .voicepage > *, .vgrid > * { min-width:0; } .voicepage input:not([type=checkbox]) { min-width:0; } .vgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap:var(--space-24); align-items:start; } .vadd { display:flex; justify-content:center; } .vadd .card { display:flex; justify-content:center; }
 .cards { --cols:2; display:flex; gap:var(--space-24); align-items:flex-start; }
 .cards { position:relative; } .cards[data-wait] { visibility:hidden; } /* Until Cards has placed the cards: they first stand in one column, and wait for their loading parts (at most 2 s). */
+main :has(.wait-below, .cards[data-wait], .skel.who) ~ *, main :is(.wait-below, .cards[data-wait]) ~ *, main table:has(.skel.who) { visibility:hidden; } /* What follows a part that still loads (a settings form, Layout Guard, a list, a member name) waits with it: it showed first and then moved when the part came. A table waits whole for its names, because a name changes the width of its columns. */
 .cards > .cards-wait { display:none; } .cards[data-wait] > .cards-wait { display:block; visibility:visible; position:absolute; top:0; left:0; margin:0; animation:fade var(--dur) var(--ease) var(--dur-slow) both; } /* A wait longer than a moment shows the loading sign, not an empty area. */
 .cards > .col { flex:1 1 0; min-width:0; display:flex; flex-direction:column; gap:var(--space-24); } .cards > .col:nth-child(n+3) { display:none; }
 @media (max-width:900px) { .cards { --cols:1; flex-direction:column; align-items:stretch; } .cards > .col { flex:none; } .cards > .col:empty { display:none; } }
@@ -174,7 +175,7 @@ details.adv { margin:var(--space-24) 0; } details.adv[open] > summary { margin-b
 .ring.full .num { background:var(--brand); -webkit-background-clip:text; background-clip:text; color:transparent; }
 @keyframes ring-glow { to { filter:drop-shadow(0 0 16px #FF6F91aa); } }
 .brand .ring .arc { stroke:url(#ring-brand); filter:drop-shadow(0 0 6px #9B7BFF77); }
-.ring.small { width:64px; height:64px; } .ring.small .num { font-size:var(--fs-ui); }
+.ring.small { width:var(--ring-small); height:var(--ring-small); } :root { --ring-small:64px; } .ring-wait { min-height:var(--ring-small); display:flex; align-items:center; } /* the wait for a small ring has its height, so the row does not grow when the ring comes */ .ring.small .num { font-size:var(--fs-ui); }
 .ring.small .track, .ring.small .arc { stroke-width:14; }
 
 .split { display:flex; gap:24px; align-items:center; justify-content:space-between; flex-wrap:wrap; } .split > * { min-width:0; max-width:100%; } .wizbody .fullrow, .wizbody .io { min-width:0; max-width:100%; } .wizbody input:not(.sw):not([type=checkbox]) { max-width:100%; min-width:0; }

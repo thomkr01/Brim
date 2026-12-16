@@ -785,7 +785,8 @@ fn App() -> impl IntoView {
                 g2.clone(),
                 api("GET", &format!("/api/guilds/{g2}/config"), None)
                     .await
-                    .unwrap_or(Value::Null),
+                    // Not null: the page waits while the config is null, and a failure must not keep it waiting.
+                    .unwrap_or_else(|_| serde_json::json!({ "failed": true })),
             );
             if seq.get() == n && guild.try_get_untracked().flatten().as_deref() == Some(g.as_str())
             {
@@ -845,6 +846,11 @@ fn App() -> impl IntoView {
                 // "failed" apart from "hidden", so a retry that changes the kind rebuilds the card.
                 if access.pages.with(|a| a["failed"] == true) {
                     "failed".to_string()
+                } else if cfg.0.with(Value::is_null) || !limits_loaded() {
+                    // The page waits for the server config and the list limits too: a line that reads the config (the
+                    // On/Off line of a module, the "is off" banner) or a list counter came after the page showed and
+                    // pushed the page down or aside.
+                    "loading".to_string()
                 } else {
                     access.of(p)
                 }

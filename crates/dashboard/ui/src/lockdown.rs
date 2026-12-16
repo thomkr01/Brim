@@ -503,6 +503,7 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
         RwSignal::new(None::<Value>),
     );
     let (picking, loaded) = (RwSignal::new(false), RwSignal::new(false));
+    let failed = RwSignal::new(false);
     let g = StoredValue::new(guild);
     let load = move || {
         if g.is_disposed() {
@@ -520,8 +521,11 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
                     rules.set(v.as_array().cloned().unwrap_or_default());
                     msg.clear();
                 }
-                // A failed load is no empty list: only the error shows.
-                Err(e) => return msg.err(e),
+                // A failed load is no empty list: only the error shows, and the loading sign goes.
+                Err(e) => {
+                    failed.set(true);
+                    return msg.err(e);
+                }
             }
             loaded.set(true);
         })
@@ -596,9 +600,14 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
             <AddButton label="Add new rule" on:click=move |_| picking.set(true) />
             <Toast msg />
         </div>
-        <Show when=move || loaded.get() && rules.get().is_empty()>
-            <p class="card empty muted">"No Discord AutoMod rules found."</p>
-        </Show>
+        // The cards below wait for the list: they showed first and then moved down when it came.
+        {move || if !loaded.get() && !failed.get() {
+            view! { <p class="loading wait-below"><Working /></p> }.into_any()
+        } else if rules.with(Vec::is_empty) {
+            view! { <p class="card empty muted">"No Discord AutoMod rules found."</p> }.into_any()
+        } else {
+            ().into_any()
+        }}
         <Show when=move || picking.get()>
             <div class="card"><h2>"Create a rule"</h2>
                 {RULE_KINDS.map(|(name, trigger, tip)| view! { <div class="row">

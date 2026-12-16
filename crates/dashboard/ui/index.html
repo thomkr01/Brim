@@ -35,6 +35,12 @@
   <link data-trunk rel="copy-file" href="../../../assets/banner/giveaway-ended-b.png" />
   <link data-trunk rel="copy-file" href="../../../assets/banner/giveaway-ended-c.png" />
   <link data-trunk rel="copy-dir" href="../../../assets/fonts" />
+  <!-- The text fonts load with the page, not when the first text asks for them: a font that came later made the
+       text wider after the page showed, and the header buttons and lines moved (font-display:swap). -->
+  <link rel="preload" href="/fonts/poppins-400-latin.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/fonts/poppins-500-latin.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/fonts/poppins-600-latin.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/fonts/poppins-700-latin.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="icon" type="image/svg+xml" href="/logo.svg" />
 </head>
 <body>

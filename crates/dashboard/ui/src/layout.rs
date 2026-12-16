@@ -37,7 +37,11 @@ pub fn LayoutGuard(
             }
             match r {
                 Ok(v) => data.set(v),
-                Err(e) => msg.err(format!("Layout Guard could not be loaded: {e}")),
+                Err(e) => {
+                    // The loading sign goes, so the page below it shows (it waits for this card).
+                    data.set(serde_json::json!({ "failed": true }));
+                    msg.err(format!("Layout Guard could not be loaded: {e}"))
+                }
             }
         });
     };
@@ -124,8 +128,11 @@ pub fn LayoutGuard(
     view! {
         <div class="card lg">
             <div class="ttl"><h2>{icon("shield")}"Layout Guard"</h2><span class="sp"></span>{move || saved().then(status)}{button}</div>
+            // The page below waits with the card: it showed first and then moved down when the card came.
             {move || if data.with(Value::is_null) {
-                view! { <p class="loading"><Working /></p> }.into_any()
+                view! { <p class="loading wait-below"><Working /></p> }.into_any()
+            } else if data.with(|v| v["failed"] == true) {
+                view! { <p class="muted">"Could not be loaded. Reload the page to try again."</p> }.into_any()
             } else if data.with(|v| v["pushing"] == true) {
                 view! { <p class="muted">"Shown again when the push ends."</p> }.into_any()
             } else if !saved() {

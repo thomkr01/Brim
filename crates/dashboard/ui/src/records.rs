@@ -185,8 +185,9 @@ fn enc(v: &str) -> String {
 }
 
 /// A member as every list shows them: name (ID). The ID is there from the first paint; until the
-/// lookup answers, a pulse holds the name's place in front of it. A member who is not found shows
-/// the ID alone.
+/// lookup answers, a pulse holds the name's place in front of it, and what follows on the page
+/// waits hidden (`style.css`), so the name does not move it. A member who is not found shows the ID
+/// alone.
 pub(crate) fn who(
     names: RwSignal<std::collections::HashMap<String, String>>,
     id: String,

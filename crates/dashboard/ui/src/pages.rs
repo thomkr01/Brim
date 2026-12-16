@@ -725,7 +725,6 @@ pub fn Score(guild: String) -> impl IntoView {
     let score = move |g: String| async move {
         match api("GET", &format!("/api/guilds/{g}/score"), None).await {
             Ok(v) => {
-                setup_done.set(v["setup_done"] != false);
                 let list = v["rows"].as_array().cloned().unwrap_or_default();
                 // The members the rows name come with the rows: a row never shows an ID that turns into a name.
                 let ids = crate::lockdown::members_in(&json!(list));
@@ -743,6 +742,8 @@ pub fn Score(guild: String) -> impl IntoView {
                 if !found.is_empty() {
                     dc.update(|d| d["found"] = json!(found));
                 }
+                // With the rows, not before: the note showed while the score still loaded and moved the page down.
+                setup_done.set(v["setup_done"] != false);
                 raw.set(list);
                 loaded.set(true);
                 // From Brim's last read: asked again, a few times, until Discord answers.
@@ -1108,7 +1109,7 @@ pub fn Score(guild: String) -> impl IntoView {
                 })}
             {move || dc.with(|d| d["members"].clone()).as_u64().map(|n| view! { <Stat label="Members" value=n.to_string() copy=false /> })}
         </div>
-        <div class="card"><div class="row"><h2>"Security score"</h2>{move || if loaded.get() { view! { <Ring pct small=true /> }.into_any() } else { view! { <span class="loading"><Working /></span> }.into_any() }}</div>
+        <div class="card"><div class="row"><h2>"Security score"</h2>{move || if loaded.get() { view! { <Ring pct small=true /> }.into_any() } else { view! { <span class="loading ring-wait wait-below"><Working /></span> }.into_any() }}</div>
         {move || if !setup_done.get() {
             view! { <div class="note setup-first"><b>"Run the Setup wizard first"</b><span class="muted">"Most fixes here build on the roles and log channels the wizard sets up."</span><a class="btn go" href=format!("#/{g3}/wizard")>"Open Setup wizard"</a></div> }.into_any()
         } else {
@@ -1674,18 +1675,20 @@ pub fn Logging(
         );
     };
     // The button hides while every log type already has a channel: the setup would make nothing.
-    let todo = RwSignal::new(false);
+    // None: not known yet, and the page waits: the button came after the page showed and moved it down.
+    let todo = RwSignal::new(None::<bool>);
     let g3 = guild.clone();
     Effect::new(move |_| {
         fresh.track();
         let g = g3.clone();
         spawn_local(async move {
             let t = api("GET", &format!("/api/guilds/{g}/logging/setup"), None).await;
-            todo.try_set(t.is_ok_and(|t| t["todo"] == true));
+            todo.try_set(Some(t.is_ok_and(|t| t["todo"] == true)));
         });
     });
     view! {
-        <div class="row"><Show when=move || todo.get()><button disabled=move || dirty.get() || busy.get() on:click=setup.clone()>{busy_label(move || busy.get(), "Create a channel per log type")}</button><Show when=move || dirty.get()><span class="chip orange">"Save your changes first"</span></Show></Show><Toast msg /></div>
+        {move || todo.with(Option::is_none).then(|| view! { <p class="loading wait-below"><Working /></p> })}
+        <div class="row"><Show when=move || todo.get() == Some(true)><button disabled=move || dirty.get() || busy.get() on:click=setup.clone()>{busy_label(move || busy.get(), "Create a channel per log type")}</button><Show when=move || dirty.get()><span class="chip orange">"Save your changes first"</span></Show></Show><Toast msg /></div>
         // Each row's links keep the other row's tab, so a row is built again only when the other row switches.
         {let g = guild.clone(); move || { let sub = sub.get(); view! { <PageTabs tabs=vec![Tab::link("brim", "brim", format!("#/{g}/logging/brim/{sub}")), Tab::link("discord", "discord", format!("#/{g}/logging/discord/{sub}"))] active=Signal::derive(move || tab.get().to_string()) /> } }}
         {let g = guild.clone(); move || { let tab = tab.get(); view! { <PageTabs tabs=vec![Tab::link("essential", "essential", format!("#/{g}/logging/{tab}/essential")), Tab::link("customize", "customize", format!("#/{g}/logging/{tab}/customize"))] active=Signal::derive(move || sub.get().to_string()) /> } }}
@@ -1756,8 +1759,9 @@ pub fn Catch(guild: String) -> impl IntoView {
             },
         );
     };
-    // The setup button hides once the golden channel is set and still exists in Discord.
-    let set_up = RwSignal::new(true);
+    // The setup button hides once the golden channel is set and still exists in Discord. None: not
+    // known yet, and the page waits: the button came after the page showed and moved it down.
+    let set_up = RwSignal::new(None::<bool>);
     let g3 = guild.clone();
     Effect::new(move |_| {
         fresh.track();
@@ -1775,7 +1779,7 @@ pub fn Catch(guild: String) -> impl IntoView {
                 }),
                 _ => false,
             };
-            set_up.try_set(done);
+            set_up.try_set(Some(done));
         });
     });
     // Members caught in this server; a dash until it loads, so the row keeps its size.
@@ -1787,7 +1791,8 @@ pub fn Catch(guild: String) -> impl IntoView {
         }
     });
     view! {
-        <div class="row">{move || view! { <Stat label="Caught" value=caught.get() copy=false /> }}<Show when=move || !set_up.get()><button disabled=move || dirty.get() || busy.get() on:click=setup.clone()>{busy_label(move || busy.get(), "Set up channel")}</button><Show when=move || dirty.get()><span class="chip orange">"Save your changes first"</span></Show></Show><Toast msg /></div>
+        {move || set_up.with(Option::is_none).then(|| view! { <p class="loading wait-below"><Working /></p> })}
+        <div class="row">{move || view! { <Stat label="Caught" value=caught.get() copy=false /> }}<Show when=move || set_up.get() == Some(false)><button disabled=move || dirty.get() || busy.get() on:click=setup.clone()>{busy_label(move || busy.get(), "Set up channel")}</button><Show when=move || dirty.get()><span class="chip orange">"Save your changes first"</span></Show></Show><Toast msg /></div>
         {move || { fresh.track(); view! { <Section guild=guild.clone() name="catch".to_string() dirty /> } }}
     }
 }
@@ -1820,7 +1825,8 @@ pub fn Tickets(guild: String, #[prop(into)] tab: Signal<String>) -> impl IntoVie
         );
     };
     // The setup button hides once the ticket category and log channel are set and still exist in Discord.
-    let set_up = RwSignal::new(true);
+    // None: not known yet, and the page waits: the button came after the page showed and moved it down.
+    let set_up = RwSignal::new(None::<bool>);
     let g3 = guild.clone();
     Effect::new(move |_| {
         fresh.track();
@@ -1844,7 +1850,7 @@ pub fn Tickets(guild: String, #[prop(into)] tab: Signal<String>) -> impl IntoVie
                 }),
                 _ => false,
             };
-            set_up.try_set(done);
+            set_up.try_set(Some(done));
         });
     });
     // The parts stay mounted and are only hidden; the address picks the open one (the hub's cards link to them).
@@ -1868,7 +1874,8 @@ pub fn Tickets(guild: String, #[prop(into)] tab: Signal<String>) -> impl IntoVie
     view! {
         <PageTabs tabs=tabs.map(|(k, t)| Tab::link(k, t, if k == "settings" { format!("#/{g4}/tickets") } else { format!("#/{g4}/tickets/{k}") })).to_vec() active=tab />
         <div class:hide=not("settings")>
-        <div class="row"><Show when=move || !set_up.get()><button disabled=move || dirty.get() || busy.get() on:click=setup.clone()>{busy_label(move || busy.get(), "Set up the ticket category and log")}</button><Show when=move || dirty.get()><span class="chip orange">"Save your changes first"</span></Show></Show><Toast msg /></div>
+        {move || set_up.with(Option::is_none).then(|| view! { <p class="loading wait-below"><Working /></p> })}
+        <div class="row"><Show when=move || set_up.get() == Some(false)><button disabled=move || dirty.get() || busy.get() on:click=setup.clone()>{busy_label(move || busy.get(), "Set up the ticket category and log")}</button><Show when=move || dirty.get()><span class="chip orange">"Save your changes first"</span></Show></Show><Toast msg /></div>
         {move || { fresh.track(); view! { <Section guild=guild.clone() name="tickets".to_string() dirty on_save=Callback::new(move |_| saved.update(|n| *n += 1)) /> } }}
         </div>
         <div class:hide=not("publish")>
