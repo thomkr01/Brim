@@ -21,6 +21,8 @@ const names = readdirSync(DIR).filter(f => f.endsWith('.svg')).map(f => f.slice(
 const src = n => readFileSync(new URL(`${n}.svg`, DIR), 'utf8');
 
 // Banner words are one row of emojis cut between letters: their gradient runs over the whole row, and the letters may touch the edges.
+// The Brim mark keeps every line of the official logo (assets/logo/logo.svg), so it may be larger.
+const BIG = { brim: 8000 };
 const BANNER = /^(congrats|congratulations)_\d+$/;
 function lint(n, s) {
   const bad = [];
@@ -38,7 +40,7 @@ function lint(n, s) {
   if (/#(?!FFC27A|F07F22|D4581A|3BA55D|ED4245|FFD23F)[0-9a-f]{3,6}\b|fill="(?!none|url|#)|stroke="(?!none|url)|rgb\(/i.test(s.replace(/<mask[\s\S]*?<\/mask>/g, ''))) bad.push('color outside gradient');
   if (/\d\.\d{2,}/.test(s.replace(/(offset|opacity)="[\d.]+"/g, ''))) bad.push('>1 decimal');
   if (/stroke-width="([0-9.]+)"/.test(s) && [...s.matchAll(/stroke-width="([0-9.]+)"/g)].some(m => +m[1] < 10)) bad.push('stroke <10');
-  if (Buffer.byteLength(s) > 2600) bad.push(`${Buffer.byteLength(s)} bytes`);
+  if (Buffer.byteLength(s) > (BIG[n] ?? 2600)) bad.push(`${Buffer.byteLength(s)} bytes`);
   return bad;
 }
 
