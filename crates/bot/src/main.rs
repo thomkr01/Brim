@@ -103,6 +103,7 @@ mod slowmode;
 mod speed_tests;
 mod staff_hoist;
 mod sticky;
+mod stop;
 mod tags;
 mod targets;
 mod temp_voice;
@@ -213,7 +214,7 @@ async fn main() -> Result<()> {
     if let Err(e) = load_emojis(&http).await {
         tracing::warn!(?e, "custom emojis not loaded, using Unicode fallbacks");
     }
-    tokio::spawn({
+    stop::spawn({
         let (http, pool) = (client(), pool.clone());
         async move { app_emojis::sync(&http, &pool).await }
     });
@@ -225,7 +226,7 @@ async fn main() -> Result<()> {
     // Again every hour: a new application owner ends the old owner's MCP logins without a restart.
     {
         let (http, pool) = (client(), pool.clone());
-        tokio::spawn(async move {
+        stop::spawn(async move {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
             tick.tick().await;
             loop {
@@ -246,7 +247,7 @@ async fn main() -> Result<()> {
     let app = Arc::new(app);
     // Webhook tokens are sealed some minutes after the start, not at once: the updater's automatic
     // rollback to an older version (within about a minute) still finds them plain.
-    tokio::spawn({
+    stop::spawn({
         let app = app.clone();
         async move {
             loop {
@@ -262,16 +263,12 @@ async fn main() -> Result<()> {
             }
         }
     });
-    tokio::spawn({
+    stop::spawn({
         let app = app.clone();
         async move {
             // Without the listener, saved config only applies after a restart, so it never gives up.
             loop {
                 if let Err(e) = app.clone().listen_config().await {
-                    // The pool closes at shutdown; that ends the listener, it is not an error.
-                    if app.pool.is_closed() {
-                        break;
-                    }
                     tracing::error!(?e, "config listener stopped, retrying");
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
@@ -282,7 +279,10 @@ async fn main() -> Result<()> {
     if let Err(e) = audit_catchup::load_audit_seen(&app).await {
         tracing::warn!(?e, "loading the last audit entries failed");
     }
-    tokio::spawn(audit_catchup::flush_audit_loop(app.clone()));
+    stop::spawn_loop({
+        let app = app.clone();
+        |pause| audit_catchup::flush_audit_loop(app, pause)
+    });
     if let Err(e) = antinuke::seed_windows(&app).await {
         tracing::warn!(
             ?e,
@@ -298,7 +298,7 @@ async fn main() -> Result<()> {
     if let Err(e) = slowmode::restore(&app).await {
         tracing::warn!(?e, "loading the auto slowmode channels failed");
     }
-    tokio::spawn({
+    stop::spawn({
         let app = app.clone();
         async move {
             if let Err(e) = lockdown::resume(&app).await {
@@ -315,12 +315,12 @@ async fn main() -> Result<()> {
         tracing::warn!(?e, "clearing the image model note failed");
     }
     channel_push::end_lost(&app).await;
-    tokio::spawn(metrics::keep_seen(app.pool.clone()));
+    stop::spawn(metrics::keep_seen(app.pool.clone()));
     metrics::STARTED.store(app::now_secs() as u64, std::sync::atomic::Ordering::Relaxed);
-    tokio::spawn(scheduler::listen(app.pool.clone()));
-    tokio::spawn(scheduler::run(app.clone()));
-    tokio::spawn(metrics::heartbeat());
-    tokio::spawn({
+    stop::spawn(scheduler::listen(app.pool.clone()));
+    stop::spawn(scheduler::run(app.clone()));
+    stop::spawn(metrics::heartbeat());
+    stop::spawn({
         let app = app.clone();
         async move {
             let mut failures = 0;
@@ -340,10 +340,10 @@ async fn main() -> Result<()> {
             }
         }
     });
-    tokio::spawn(scheduler::run_restore(app.clone()));
-    tokio::spawn(scheduler::run_urgent(app.clone()));
+    stop::spawn(scheduler::run_restore(app.clone()));
+    stop::spawn(scheduler::run_urgent(app.clone()));
     if let Ok(addr) = std::env::var("METRICS_ADDR") {
-        tokio::spawn({
+        stop::spawn({
             let app = app.clone();
             async move {
                 if let Err(e) = metrics::serve(app, addr).await {
@@ -352,10 +352,13 @@ async fn main() -> Result<()> {
             }
         });
     }
-    tokio::spawn(events::flush_logs(app.clone()));
-    tokio::spawn(backup::auto_backup(app.clone()));
-    tokio::spawn(tickets::auto_close(app.clone()));
-    tokio::spawn(data_purge::purge_left(app.clone()));
+    stop::spawn_loop({
+        let app = app.clone();
+        |pause| events::flush_logs(app, pause)
+    });
+    stop::spawn(backup::auto_backup(app.clone()));
+    stop::spawn(tickets::auto_close(app.clone()));
+    stop::spawn(data_purge::purge_left(app.clone()));
     // CPU the image scan may use: one model run per worker at a time.
     let workers = std::env::var("NSFW_THREADS")
         .ok()
@@ -363,11 +366,14 @@ async fn main() -> Result<()> {
         .unwrap_or(1usize)
         .clamp(1, 8);
     for _ in 0..workers {
-        tokio::spawn(nsfw::run(app.clone()));
+        stop::spawn(nsfw::run(app.clone()));
     }
-    tokio::spawn(nsfw::sweep(app.clone()));
-    tokio::spawn(feeds::run(app.clone()));
-    tokio::spawn(msgrun::run(app.clone()));
+    stop::spawn(nsfw::sweep(app.clone()));
+    stop::spawn(feeds::run(app.clone()));
+    stop::spawn_loop({
+        let app = app.clone();
+        |pause| msgrun::run(app, pause)
+    });
 
     if let Err(e) = slash::register(&app).await {
         tracing::warn!(?e, "slash command registration failed");
@@ -398,14 +404,14 @@ async fn main() -> Result<()> {
         .map(|i| Shard::with_config(twilight_gateway::ShardId::new(i, total), config.clone()))
         .collect();
     tracing::info!(shards = shards.len(), "connecting");
-    tokio::spawn({
+    stop::spawn({
         let pool = app.pool.clone();
         let senders: Vec<_> = shards.iter().map(Shard::sender).collect();
         async move {
             // Like the config listener: a dashboard change must not wait for the next READY.
             loop {
                 if let Err(e) = presence::listen(pool.clone(), &senders).await {
-                    if pool.is_closed() || senders.iter().all(|s| s.is_closed()) {
+                    if senders.iter().all(|s| s.is_closed()) {
                         break;
                     }
                     tracing::error!(?e, "presence listener stopped, retrying");
@@ -435,6 +441,9 @@ async fn main() -> Result<()> {
     let _ = stop_tx.send(true);
     while runs.join_next().await.is_some() {}
     tracing::info!("shutting down");
+    // Every task of this process ends first: none runs on the closed pool, and the logs they
+    // queued go out with the held logs below.
+    stop::end_all().await;
     events::shutdown(&app).await;
     // After the give back and the held logs: both need the pool.
     app.pool.close().await;

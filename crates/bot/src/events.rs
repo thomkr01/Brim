@@ -838,10 +838,10 @@ async fn posts_deleted(app: &App, gid: Id<GuildMarker>, ids: &[i64]) -> Result<(
 
 /// Sends held delete logs once their wait is over. `handle` only flushes when an event arrives,
 /// so a quiet guild would otherwise never log its deletes.
-pub async fn flush_logs(app: Arc<App>) {
+pub async fn flush_logs(app: Arc<App>, mut pause: crate::stop::Pause) {
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
-    loop {
-        tick.tick().await;
+    // A taken batch is sent before the stop; what is left goes out in `shutdown`.
+    while pause.wait(tick.tick()).await.is_some() {
         let due = app.logger.lock().unwrap().flush(Instant::now());
         send_due(&app, due).await;
     }

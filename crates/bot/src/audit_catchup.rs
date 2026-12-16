@@ -126,10 +126,10 @@ pub async fn flush_audit(app: &App) {
 }
 
 /// Background: `flush_audit` every 2 s.
-pub async fn flush_audit_loop(app: std::sync::Arc<App>) {
+pub async fn flush_audit_loop(app: std::sync::Arc<App>, mut pause: crate::stop::Pause) {
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
-    loop {
-        tick.tick().await;
+    // A taken batch is saved before the stop: `flush_audit` empties the map before it writes.
+    while pause.wait(tick.tick()).await.is_some() {
         flush_audit(&app).await;
     }
 }

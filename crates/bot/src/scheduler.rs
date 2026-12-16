@@ -676,10 +676,6 @@ fn wake_of(lane: jobs::Lane) -> &'static tokio::sync::Notify {
 pub async fn listen(pool: sqlx::PgPool) {
     loop {
         if let Err(e) = listen_once(&pool).await {
-            // The pool closes at shutdown; that ends the signal, it is not an error.
-            if pool.is_closed() {
-                break;
-            }
             tracing::warn!(?e, "the job signal stopped, retrying");
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -783,7 +779,7 @@ async fn server_round(app: &Arc<App>, lane: jobs::Lane, busy: &Busy, parallel: u
         busy.lock().unwrap_or_else(|e| e.into_inner()).insert(guild);
         let ids = list.iter().map(|j| j.id).collect();
         let (app, free) = (app.clone(), Free(busy.clone(), guild, wake_of(lane), ids));
-        tokio::spawn(async move {
+        crate::stop::spawn(async move {
             let _free = free;
             for job in list {
                 run_one(&app, lane, job).await;
@@ -799,7 +795,7 @@ async fn urgent_round(app: &Arc<App>) {
         Ok(due) => {
             for job in due {
                 let app = app.clone();
-                tokio::spawn(async move { run_one(&app, jobs::Lane::Urgent, job).await });
+                crate::stop::spawn(async move { run_one(&app, jobs::Lane::Urgent, job).await });
             }
         }
         Err(e) => tracing::warn!(?e, "claiming jobs failed"),
@@ -825,7 +821,7 @@ async fn run_one(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
     // SIDE_TASKS run at once; each takes its own per-guild lock. The lease is renewed while one waits.
     if SPAWNED.contains(&job.kind.as_str()) {
         let app = app.clone();
-        tokio::spawn(async move {
+        crate::stop::spawn(async move {
             let _turn = SIDE.acquire().await;
             settle(&app, lane, job).await;
         });
@@ -921,7 +917,7 @@ async fn settle(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
 
 /// Wakes the lane's worker when a retry time is up, not at its next tick.
 fn wake_after(lane: jobs::Lane, secs: i32) {
-    tokio::spawn(async move {
+    crate::stop::spawn(async move {
         tokio::time::sleep(Duration::from_secs(secs as u64)).await;
         wake_of(lane).notify_one();
     });
@@ -991,7 +987,7 @@ pub async fn run(app: Arc<App>) {
         // slow write never delays the next claim.
         if n.is_multiple_of(jobs::RENEW_SECS as u32 / 5) {
             let pool = app.pool.clone();
-            tokio::spawn(async move {
+            crate::stop::spawn(async move {
                 if let Err(e) = jobs::renew(&pool).await {
                     tracing::warn!(?e, "renewing the job leases failed");
                 }
@@ -1001,7 +997,7 @@ pub async fn run(app: Arc<App>) {
         // Own task: its deletes must not hold up due jobs.
         if n % 720 == 12 {
             let app = app.clone();
-            tokio::spawn(async move {
+            crate::stop::spawn(async move {
                 if let Err(e) = crate::msghooks::sweep(&app).await {
                     tracing::warn!(?e, "removing unused message webhooks failed");
                 }
@@ -1017,7 +1013,7 @@ pub async fn run(app: Arc<App>) {
         // Own task: with many servers the first round after a start reads each one's locks.
         if n.is_multiple_of(3) {
             let app = app.clone();
-            tokio::spawn(async move {
+            crate::stop::spawn(async move {
                 if let Err(e) = crate::giveaways::sync_pauses(&app).await {
                     tracing::warn!(?e, "the giveaway pause check failed");
                 }
