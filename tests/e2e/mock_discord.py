@@ -133,6 +133,9 @@ class H(BaseHTTPRequestHandler):
                 if self.path.endswith("/roles") and json.loads(body or b"{}").get("name") == "Staff":
                     MADE.append({"id": rid, "name": "Staff", "position": 1, "permissions": "0", "color": 0x3498DB})
                 self.reply({"id": rid})
+            elif self.command == "POST" and (self.path.split("?")[0].endswith("/messages") or self.path.startswith("/webhooks/")):
+                # Each posted message its own id, as in Discord: a delete of one copy must not match a newer copy.
+                self.reply({"id": str(700000000000000000 + len(sent))})
             else:
                 self.reply({"id": "1"})
 

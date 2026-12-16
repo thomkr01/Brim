@@ -603,9 +603,9 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.click('button:text-is("Remove tag")');
     await page.waitForSelector('text=Tag removed.', { timeout: 5000 }).catch(() => failed.push('tag: remove failed'));
     await page.click('button.back:has-text("Custom messages")');
-    if (!(await shows(page.locator('.mrow', { hasText: 'e2e' }).locator('.states .tip')))) failed.push('embeds: list shows no Sent icon');
+    if (!(await shows(page.locator('.mrow', { hasText: 'e2e' }).locator('.states .tip[aria-label^="Sent:"]')))) failed.push('embeds: list shows no Sent icon');
     sent = await (await fetch(`${mock}/sent`)).json();
-    if (!sent.some((m) => /\/messages\/1$/.test(m.path) && m.body.includes('Hello'))) failed.push('embeds: no edit reached Discord');
+    if (!sent.some((m) => m.method === 'PATCH' && /\/messages\/\d+$/.test(m.path) && m.body.includes('Hello'))) failed.push('embeds: no edit reached Discord');
     post = sent.find((m) => /\/messages$/.test(m.path) && m.body.includes('Hello'));
     hooked = sent.find((m) => /^\/webhooks\/500000000000000001\/mock-webhook-token\?wait=true&with_components=true$/.test(m.path));
     if (!hooked || !hooked.body.includes('"username":"News Desk"') || !/"avatar_url":"http[^"]*\/media\/[A-Za-z0-9_-]{43}\.png"/.test(hooked.body)) failed.push(`embeds: webhook send is wrong: ${hooked && hooked.body}`);

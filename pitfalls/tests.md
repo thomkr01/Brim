@@ -184,3 +184,6 @@ The browser sweep (`e2e`) ran only on a `join/*` branch and a tag. Builders ran 
 
 **The layout shift check of the jump detector never ran.** In `jumps.js` the line that set the shift distance `d` was inside the comment of the line before, so every layout shift threw in the observer and no shift was ever reported. *Avoid:* a comment ends its line; code goes on the next line. *Check:* the route tab and switch row checks of `dashboard.js` run the detector.
 
+
+## The test Discord gave every posted message the same id
+`embeds: list shows no Sent icon` failed in every local sweep. The mock Discord (`tests/e2e/mock_discord.py`) answered each posted message with id 1. The Sent log delete clears the list's Sent mark when the deleted copy is the newest one, by its message id. So the delete of an old copy also cleared the mark of the newer copy. In Discord every message has its own id. *Avoid:* the mock gives each made thing (message, role, channel) an id of its own, as Discord does. A test that seeds a row by hand uses an id that the mock does not give. *Check:* the `embeds` part of `tests/e2e/dashboard.js` sends a copy again, deletes the old copy, and then reads the Sent icon in the list.
