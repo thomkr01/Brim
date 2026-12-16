@@ -216,4 +216,33 @@ mod tests {
             bad.join("\n")
         );
     }
+
+    /// Every part that folds opens and closes with the one shared ease: a `<details>` fold through
+    /// `common::ease_folds`, any other fold arrow through `Grow` (ui/pitfalls/ease-snap.md). A fold of its own
+    /// (a class that hides the part, a CSS grid that slides) opened hard or eased in another way.
+    #[test]
+    fn every_fold_uses_the_shared_ease() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files: Vec<_> = std::fs::read_dir(dir.join("src")).unwrap().flatten().map(|e| e.path()).collect();
+        files.sort();
+        let mut bad = vec![];
+        for f in files.iter().filter(|f| f.extension().is_some_and(|e| e == "rs") && !f.ends_with("common.rs")) {
+            let src = std::fs::read_to_string(f).unwrap();
+            let lines: Vec<&str> = src.lines().collect();
+            for (n, line) in lines.iter().enumerate() {
+                // A fold arrow that a signal turns (not a `<details>`): its part comes in a `Grow` within the next lines.
+                if line.contains("FoldArrow open=") && !lines[n..(n + 6).min(lines.len())].iter().any(|l| l.contains("Grow when=")) {
+                    bad.push(format!("{}:{}: {}", f.display(), n + 1, line.trim()));
+                }
+                if line.contains("class=\"cond\"") {
+                    bad.push(format!("{}:{}: {}", f.display(), n + 1, line.trim()));
+                }
+            }
+        }
+        let style = std::fs::read_to_string(dir.join("style.css")).unwrap();
+        if !style.contains(".easebox.shut > * { position:absolute !important;") {
+            bad.push("style.css: a closed Grow box must be out of the flow (a flex gap beside it moved the rows below)".into());
+        }
+        assert!(bad.is_empty(), "a fold outside the shared ease:\n{}", bad.join("\n"));
+    }
 }

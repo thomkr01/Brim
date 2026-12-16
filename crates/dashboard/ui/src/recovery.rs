@@ -417,7 +417,7 @@ fn BackupView(id: i64, v: Value, load: Callback<i64>, remove: Callback<i64>) -> 
                     </button>
                         <button class="ghost compact-btn" class:on=move || compact.get() aria-pressed=move || compact.get().to_string() on:click=toggle_compact>"Compact"</button>
                     </div>
-                    <div class="tree" class:compact=move || compact.get() class:hide=move || !show_ch.get()><ChannelTree channels /></div>
+                    <crate::common::Grow when=show_ch><div class="tree" class:compact=move || compact.get()><ChannelTree channels=channels.clone() /></div></crate::common::Grow>
                 </div>
                 </div>
                 <div class="col">
@@ -435,7 +435,7 @@ fn BackupView(id: i64, v: Value, load: Callback<i64>, remove: Callback<i64>) -> 
                 <button class="ttl" aria-expanded=move || show_roles.get().to_string() on:click=move |_| show_roles.update(|o| *o = !*o)>
                     {crate::icons::icon("role")}" Roles"<span class="sp"></span><crate::common::FoldArrow open=Signal::derive(move || show_roles.get()) />
                 </button>
-                <div class:hide=move || !show_roles.get()>
+                <crate::common::Grow when=show_roles>{ let (roles, role_perms) = (roles.clone(), role_perms.clone()); move || { let role_perms = role_perms.clone(); view! { <div>
                     <div class="chips">
                         {roles.iter().enumerate().map(|(i, r)| {
                             let c = r["color"].as_u64().unwrap_or(0);
@@ -451,7 +451,7 @@ fn BackupView(id: i64, v: Value, load: Callback<i64>, remove: Callback<i64>) -> 
                     {move || role_open.get().and_then(|i| role_perms.get(i)).map(|r| view! {
                         <p class="perms">{format!("{}: {}", r["name"].as_str().unwrap_or(""), r["perm_names"].as_str().filter(|p| !p.is_empty()).unwrap_or("no permissions"))}</p>
                     })}
-                </div>
+                </div> } } }</crate::common::Grow>
             </div>
         </div>
     }

@@ -1,7 +1,9 @@
 // The jump detector, injected in the page by dashboard.js: watches every running CSS animation and transition frame by frame,
 // and the layout shifts. window.__mon.start(); ... act ...; await window.__mon.stop() -> faults: "double" (two see-through
-// text layers over each other), "snap" (the last animated place is not the resting place), "shift" (the layout moved more
-// than 12 px in one frame of 1/60 s: an eased height moves less per frame; the front page stars, `.fx`, are left out).
+// text layers over each other, as far as they show: a part clipped by a box around it counts only where it shows),
+// "snap" (the last animated place is not the resting place), "shift" (the layout moved more than 12 px in one frame of
+// 1/60 s; the front page stars, `.fx`, are left out). A box above that eases its height (a fold, a card that grows,
+// `Grow`) moves what is below it faster than that: such a move is part of that ease, and its end is judged as a snap.
 // Both are judged by time, not by frames: a slow runner draws fewer, longer frames. A shift is measured against the
 // length of its frame, and a snap is not counted when the animation ended before the runner drew its next frame.
 (() => {
@@ -29,12 +31,45 @@
   const po = new PerformanceObserver((l) => { if (!on) return; for (const e of l.getEntries()) for (const s of e.sources || []) {
     const a = s.previousRect, b = s.currentRect; if (!a.width || !a.height || !b.width || !b.height) continue; // comes from or goes to nothing: an ease that opens or closes it
     const d = Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
-    const nd = s.node && (s.node.nodeType === 1 ? s.node : s.node.parentElement); if (nd && d > 12 * (frameMs(e.startTime) / 16.7) && opac(nd) > 0.05 && !nd.closest('.fx')) shifts.push({ el: name(s.node.nodeType === 1 ? s.node : s.node.parentElement), d: Math.round(d), dx: Math.round(b.x - a.x), dy: Math.round(b.y - a.y), dh: Math.round(b.height - a.height) }); } });
+    const nd = s.node && (s.node.nodeType === 1 ? s.node : s.node.parentElement); if (nd && d > 12 * (frameMs(e.startTime) / 16.7) && opac(nd) > 0.05 && !nd.closest('.fx')) shifts.push({ t: e.startTime, nd, el: name(nd), d: Math.round(d), dx: Math.round(b.x - a.x), dy: Math.round(b.y - a.y), dh: Math.round(b.height - a.height) }); } });
+  // The boxes that ease their height in each frame: [time, boxes].
+  let growing = [];
+  const BOX = /^(height|margin-(top|bottom)|padding-(top|bottom)|grid-template-rows)$/;
+  // Moved by an easing box: inside it (a part held at its bottom) or below it in the same box around both, moving only
+  // up or down, no more
+  // than the box's height changed in that frame, and the box itself eased in that frame: it changed less than half of
+  // its whole way (a box that snaps to its end in one frame excuses nothing).
+  const way = (g) => { const hs = growing.flatMap(([, els]) => els.filter(([e]) => e === g).map(([, h]) => h)); return Math.max(...hs) - Math.min(...hs); };
+  const eased = (x) => growing.some(([t, els], i) => i > 0 && t >= x.t - 50 && t <= x.t + 20 && x.dx === 0
+    && els.some(([g, h, box, top]) => {
+      // The box's change in that frame; in its first frame (no height before it) the change in the frame after it.
+      const before = growing[i - 1][1].find(([e]) => e === g), next = growing[i + 1] && growing[i + 1][1].find(([e]) => e === g);
+      const dh = before ? Math.abs(h - before[1]) : next ? Math.abs(next[1] - h) : 0;
+      const under = box && box.contains(x.nd) && top <= x.nd.getBoundingClientRect().top;
+      return g !== x.nd && (g.contains(x.nd) || under) && Math.abs(x.dy) <= dh + 2 && dh <= way(g) / 2;
+    }));
+  // The part of `el` that shows: its box cut by every box around it that clips what overflows.
+  const shown = (el) => {
+    const r = el.getBoundingClientRect();
+    let x0 = r.left, y0 = r.top, x1 = r.right, y1 = r.bottom;
+    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+      const cs = getComputedStyle(p);
+      if (cs.overflowX === 'visible' && cs.overflowY === 'visible') continue;
+      const q = p.getBoundingClientRect();
+      x0 = Math.max(x0, q.left); y0 = Math.max(y0, q.top); x1 = Math.min(x1, q.right); y1 = Math.min(y1, q.bottom);
+    }
+    return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) };
+  };
   try { po.observe({ type: 'layout-shift', buffered: false }); } catch (e) {}
   const tick = (t) => {
     if (!on) return;
     ticks.push(t);
     const f = [];
+    growing.push([t, document.getAnimations().filter((a) => BOX.test(a.transitionProperty || '')).map((a) => a.effect && a.effect.target).filter(Boolean).map((g) => {
+      let box = g.parentElement; while (box && getComputedStyle(box).display === 'contents') box = box.parentElement; // a wrapper with no box of its own (Grow)
+      const r = g.getBoundingClientRect();
+      return [g, r.height, box, r.top]; // noted now: a box that closed is gone from the page by the end
+    })]);
     for (const a of document.getAnimations()) {
       const el = a.effect && a.effect.target; if (!el || el.nodeType !== 1) continue;
       const r = el.getBoundingClientRect();
@@ -42,7 +77,7 @@
       const o = opac(el);
       // The time the animation has left (ms), to tell a snap from a frame the runner drew late.
       const tm = a.effect.getComputedTiming(), left = Number.isFinite(tm.endTime) ? Math.max(0, tm.endTime - (tm.localTime || 0)) : 0;
-      f.push({ el, r: { x: r.x, y: r.y, w: r.width, h: r.height }, o, left, p: a.transitionProperty || a.animationName || '' });
+      f.push({ el, r: { x: r.x, y: r.y, w: r.width, h: r.height }, s: shown(el), o, left, p: a.transitionProperty || a.animationName || '' });
       seen.set(el, true);
     }
     // Every element seen moving is followed in every frame, to tell an end that snaps from one that keeps easing (a parent's ease).
@@ -51,7 +86,7 @@
     requestAnimationFrame(tick);
   };
   window.__mon = {
-    start() { on = true; frames = []; shifts = []; seen = new Map(); path = new Map(); ticks = []; requestAnimationFrame(tick); },
+    start() { on = true; frames = []; shifts = []; seen = new Map(); path = new Map(); ticks = []; growing = []; requestAnimationFrame(tick); },
     async stop(settle = 700) {
       await new Promise((r) => setTimeout(r, settle));
       // Then until every animation with an end has ended (at most 5 s more), so a slow runner is not read mid-move.
@@ -66,8 +101,9 @@
         for (let i = 0; i < mid.length; i++) for (let j = i + 1; j < mid.length; j++) {
           const a = mid[i], b = mid[j];
           if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
-          const ox = Math.min(a.r.x + a.r.w, b.r.x + b.r.w) - Math.max(a.r.x, b.r.x), oy = Math.min(a.r.y + a.r.h, b.r.y + b.r.h) - Math.max(a.r.y, b.r.y);
-          if (ox > 0 && oy > 0 && ox * oy > 0.3 * Math.min(a.r.w * a.r.h, b.r.w * b.r.h)) faults.push({ kind: 'double', el: name(a.el) + ' + ' + name(b.el), o: [a.o.toFixed(2), b.o.toFixed(2)] });
+          const [p, q] = [a.s, b.s];
+          const ox = Math.min(p.x + p.w, q.x + q.w) - Math.max(p.x, q.x), oy = Math.min(p.y + p.h, q.y + q.h) - Math.max(p.y, q.y);
+          if (ox > 0 && oy > 0 && ox * oy > 0.3 * Math.min(p.w * p.h, q.w * q.h)) faults.push({ kind: 'double', el: name(a.el) + ' + ' + name(b.el), o: [a.o.toFixed(2), b.o.toFixed(2)] });
         }
       }
       // 2. Snap at the end: the last animated place differs from the resting place, and the element got there in one frame.
@@ -87,7 +123,7 @@
         if (d > 1.5 && !(next && gap(next, n) > 0.5 && gap(next, r) < d / 2)) faults.push({ kind: 'snap', el: name(el), d: +d.toFixed(1) });
       }
       // 3. Layout shifts.
-      for (const s of shifts) faults.push({ kind: 'shift', ...s });
+      for (const { t, nd, ...s } of shifts.filter((x) => !eased(x))) faults.push({ kind: 'shift', ...s });
       const uniq = new Map(); for (const x of faults) { const k = x.kind + x.el; if (!uniq.has(k)) uniq.set(k, x); }
       return { frames: frames.length, animated: [...seen.keys()].map(name).slice(0, 12), faults: [...uniq.values()].slice(0, 25) };
     },

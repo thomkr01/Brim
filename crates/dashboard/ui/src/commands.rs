@@ -421,7 +421,7 @@ pub fn Commands() -> impl IntoView {
             return view! { <p class="muted">"No command matches."</p> }.into_any();
         }
         cats.into_iter().map(|cat| {
-            let rows = cmds.iter().filter(|c| s(&c["category"]) == cat).map(|c| {
+            let rows = { let (cmds, cat, pfx, d) = (cmds.clone(), cat.clone(), pfx.clone(), d.clone()); move || cmds.iter().filter(|c| s(&c["category"]) == cat).map(|c| {
                 let p = pfx.clone();
                 let line = |label: &'static str, v: String| (!v.is_empty()).then(|| view! { <p><b>{label}</b>" "<code>{v}</code></p> });
                 let aliases = c["aliases"].as_array().map(|a| a.iter().map(s).collect::<Vec<_>>()).unwrap_or_default();
@@ -456,11 +456,11 @@ pub fn Commands() -> impl IntoView {
                         </div>
                     </details>
                 }
-            }).collect_view();
+            }).collect_view() };
             let (c1, c2) = (cat.clone(), cat.clone());
             let open = Memo::new(move |_| searching || !folded.with(|f| f.contains(&c1)));
             view! { <h3><button class="grp" disabled=searching aria-expanded=move || open.get().to_string() on:click=move |_| folded.update(|f| if let Some(i) = f.iter().position(|x| *x == c2) { f.remove(i); } else { f.push(c2.clone()) })>{cat}<crate::common::FoldArrow open=Signal::derive(move || open.get()) /></button></h3>
-                <div class="cond" class:open=move || open.get() prop:inert=move || !open.get()><div>{rows}</div></div> }
+                <crate::common::Grow when=open><div class="grprows">{rows.clone()}</div></crate::common::Grow> }
         }).collect_view().into_any()
     };
     let apps = move || {

@@ -1417,6 +1417,8 @@ fn main() {
     // password manager's button added to the page is not scaled twice (style.css, --z).
     // The Motion setting is on the page before the first frame.
     motion::apply();
+    common::ease_folds();
+    common::ease_loads();
     let app = web_sys::window()
         .and_then(|w| w.document())
         .and_then(|d| d.get_element_by_id("app"))

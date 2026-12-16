@@ -1660,9 +1660,9 @@ pub fn Section(
                     let fs: Vec<Value> = c.fields.iter().filter_map(|(p, l)| all.iter().find(|f| f["path"] == *p).map(|f| { let mut f = f.clone(); if !l.is_empty() { f["title"] = json!(l); } f })).collect();
                     let act = act.clone();
                     let is_on = move |p: &'static str| Memo::new(move |_| val.with(|v| get_path(v, p) == json!(true)));
-                    // A field tied to a switch slides open while it is on; `inert` keeps the closed one out of tab order.
+                    // A field tied to a switch eases open while it is on (`Grow`).
                     let field = move |f: Value| match c.when.iter().find(|(p, _)| f["path"] == *p) {
-                        Some(&(_, sw)) => { let open = is_on(sw); view! { <div class="cond" class:open=open prop:inert=move || !open.get()><div><div class="pan"><Field f val dc /></div></div></div> }.into_any() }
+                        Some(&(_, sw)) => { let open = is_on(sw); view! { <crate::common::Grow when=open>{ let f = f.clone(); move || view! { <div class="pan"><Field f=f.clone() val dc /></div> } }</crate::common::Grow> }.into_any() }
                         None => view! { <Field f val dc /> }.into_any(),
                     };
                     // Placeholder rows hold the card's height until the schema arrives.

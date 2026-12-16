@@ -10,6 +10,7 @@ const path = require('path');
 const jumps = fs.readFileSync(path.join(__dirname, 'jumps.js'), 'utf8');
 // The one wait before a read of a place, a size or a style (tools/e2e-lint.mjs checks it).
 const { context, settle, shows, gone, until } = require('./settle');
+const { record, mark, frames, steps } = require('./motion');
 fs.mkdirSync(out, { recursive: true });
 // A load that failed because the runner's own network changed (net::ERR_NETWORK_CHANGED) is not a fault of
 // the page: it is noted and not counted. A page that then shows nothing is still caught by the blank-page check.
@@ -1119,6 +1120,66 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
       return now === window.__cardCols ? '' : `cards moved after the page showed: ${window.__cardCols} -> ${now}`;
     });
     if (moved) failed.push(`cards load: ${moved}`);
+  });
+  await part('Folds and loads', async () => {
+    // Every part that opens or closes eases with the one shared ease, and what a page shows after it loads comes in
+    // smoothly (ui/pitfalls/ease-snap.md): no step at the start or the end, nothing below it jumps. The side menu is
+    // checked in a short window, where its rows do not fit and the menu scrolls: there it eased to the room that was
+    // left and snapped to its full length at the end.
+    const was = page.viewportSize();
+    await page.setViewportSize({ width: 1070, height: 700 });
+    await settle(page);
+    // `edge` reads, in the page, the place of what moves with the fold (the part under it, or its own bottom): it must
+    // glide to its new place over several frames, never step there.
+    // The browser does not report layout shifts in the half second after a click, so the jump detector alone misses this.
+    // One frame recorder per document: it reads whatever `window.__edge` reads now.
+    const follow = async (edge) => {
+      if (!(await page.evaluate(() => Array.isArray(window.__frames)))) await record(page, () => { const v = window.__edge && window.__edge(); return v === undefined || v === null ? null : [v]; });
+      await page.evaluate((e) => { window.__edge = new Function(`return ${e}`); }, edge);
+      return mark(page);
+    };
+    const watch = async (what, edge, act) => {
+      await page.evaluate(jumps);
+      const from = await follow(edge);
+      await settle(page);
+      await page.evaluate(() => window.__mon.start());
+      await act();
+      await settle(page);
+      const { faults } = await page.evaluate(() => window.__mon.stop(400));
+      if (faults.length) failed.push(`folds: ${what} jumped: ${JSON.stringify(faults)}`);
+      const fs = await frames(page, from);
+      const way = fs.length ? Math.abs(fs[fs.length - 1][1] - fs[0][1]) : 0;
+      if (way < 8) failed.push(`folds: ${what} did not move what is under it (${way.toFixed(1)} px)`);
+      const step = steps(fs).find((x) => Math.abs(x.d) > way / 2 && x.ms < 100);
+      if (step) failed.push(`folds: ${what}: ${edge} stepped ${Math.round(step.d)} of ${Math.round(way)} px in one frame of ${Math.round(step.ms)} ms`);
+    };
+    await page.goto(`${base}/#/${gid}/wizard`);
+    await page.waitForSelector('nav button.nav-label', { timeout: 8000 }).catch(() => {});
+    await settle(page);
+    const title = page.locator('nav button.nav-label', { hasText: 'Modules' });
+    const tools = "document.querySelector('nav > button.nav-label:last-of-type')?.getBoundingClientRect().top";
+    await watch('the side menu Modules, first click', tools, () => title.click());
+    await watch('the side menu Modules, second click', tools, () => title.click());
+    // A folded part with the fold arrow (Advanced on a settings page).
+    await page.goto(`${base}/#/${gid}/automod`);
+    const adv = page.locator('main details.adv > summary').first();
+    await adv.waitFor({ timeout: 8000 }).catch(() => failed.push('folds: automod shows no Advanced fold'));
+    await settle(page);
+    await adv.scrollIntoViewIfNeeded().catch(() => {});
+    await settle(page);
+    const under = "document.querySelector('main details.adv')?.getBoundingClientRect().bottom";
+    await watch('Advanced, open', under, () => adv.click());
+    await watch('Advanced, close', under, () => adv.click());
+    // The cards of a settings page fade in when they are placed: the first frame they show in is not at full strength.
+    await page.goto(`${base}/#/${gid}`);
+    await settle(page);
+    const from = await follow("(() => { const g = document.querySelector('main .cards'); return g && !g.hasAttribute('data-wait') ? +getComputedStyle(g).opacity : null; })()");
+    await page.evaluate((to) => { location.hash = to; }, `#/${gid}/tickets`);
+    await page.waitForSelector('main .cards[data-placed]', { timeout: 8000 }).catch(() => failed.push('loads: the tickets cards were not placed'));
+    await settle(page);
+    const fs1 = await frames(page, from);
+    if (!fs1.length || fs1[0][1] >= 0.99) failed.push(`loads: the tickets cards showed at once, not with a fade (first opacity ${fs1[0] && fs1[0][1]})`);
+    await page.setViewportSize(was);
   });
   await part('Page open', async () => {
     // No page jumps when it opens (ui/PITFALLS.md, "Pages jumped when they opened"): a line, a counter or a font that came

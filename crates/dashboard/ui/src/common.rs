@@ -27,6 +27,15 @@ const GROW_PROPS: [&str; 7] = [
     "border-top-width",
     "border-bottom-width",
 ];
+/// What the ease sets on the box only while it runs, and takes off at its end.
+const EASE_ONLY: [&str; 6] = [
+    "opacity",
+    "overflow",
+    "box-sizing",
+    "transition",
+    "flex-shrink",
+    "min-height",
+];
 
 /// Eases an element's box (height, padding, margin, border) and opacity from where it is now to its resting place (`open`) or to
 /// nothing, with the approved ease. The last frame is the resting frame: the values it eases to are read from the element itself.
@@ -55,10 +64,7 @@ fn ease_box(el: &web_sys::HtmlElement, open: bool, fresh: bool) {
         let _ = st.set_property("opacity", &o.to_string());
     };
     let now = if fresh { None } else { read(el) };
-    for p in GROW_PROPS
-        .iter()
-        .chain(&["opacity", "overflow", "box-sizing", "transition"])
-    {
+    for p in GROW_PROPS.iter().chain(&EASE_ONLY) {
         let _ = st.remove_property(p);
     }
     let Some((rest, rest_o)) = read(el) else {
@@ -66,26 +72,50 @@ fn ease_box(el: &web_sys::HtmlElement, open: bool, fresh: bool) {
     };
     let _ = st.set_property("transition", "none");
     let _ = st.set_property("box-sizing", "border-box");
-    let _ = st.set_property("overflow", "hidden");
-    // A closed box keeps its neighbours' margins apart (a flex or grid box does not let them collapse through it), so its
-    // bottom margin takes back the difference to no box at all: the closed state is laid out like the box is gone.
+    // `clip`, not `hidden`: a hidden box holds its children's margins in (they no longer collapse through it) and may shrink
+    // below its content in a flex column, so the box eased to another size than its resting one and snapped at the end
+    // (the side menu, in a column that scrolls, eased to the room that was left). The box keeps the size the ease gives it.
+    let _ = st.set_property("overflow", "clip");
+    let _ = st.set_property("flex-shrink", "0");
+    let _ = st.set_property("min-height", "0"); // a field's least height (a text box) would stop the ease above nothing
+                                                // A closed box keeps its neighbours' margins apart (a flex or grid box does not let them collapse through it, and a flex
+                                                // `gap` stays beside it), so its bottom margin takes back the difference to no box at all: the closed state is laid out
+                                                // like the box is gone. The difference is read where it shows: the top of the next box, else the height of the host
+                                                // (a host of fixed height, like a column that scrolls, does not change its height).
     let mut shut = vec![0.0; 7];
-    let mut host = el.parent_element();
-    while let Some(h) = host.clone().filter(|h| {
-        w.get_computed_style(h)
+    let contents = |e: &web_sys::Element| {
+        w.get_computed_style(e)
             .ok()
             .flatten()
             .and_then(|c| c.get_property_value("display").ok())
             .as_deref()
             == Some("contents")
-    }) {
+    };
+    let mut host = el.parent_element();
+    while let Some(h) = host.clone().filter(|h| contents(h)) {
         host = h.parent_element();
+    }
+    let mut next = None;
+    let mut at: web_sys::Element = el.clone().into();
+    loop {
+        if let Some(n) = at.next_element_sibling() {
+            next = Some(n).filter(|n| !contents(n));
+            break;
+        }
+        match at.parent_element().filter(|p| contents(p)) {
+            Some(p) => at = p,
+            None => break,
+        }
     }
     if let Some(cs) = host.and_then(|h| w.get_computed_style(&h).ok().flatten()) {
         set(&shut, 0.0);
-        let with = num(&cs, "height");
+        let place = || match &next {
+            Some(n) => n.get_bounding_client_rect().top() / screen_zoom(), // in CSS pixels, like the margin it sets
+            None => num(&cs, "height"),
+        };
+        let with = place();
         let _ = st.set_property("display", "none");
-        let without = num(&cs, "height");
+        let without = place();
         let _ = st.remove_property("display");
         shut[4] = without - with;
     }
@@ -112,6 +142,409 @@ fn ease_box(el: &web_sys::HtmlElement, open: bool, fresh: bool) {
     } else {
         set(&shut, 0.0)
     }
+}
+
+/// Takes off what `ease_box` set, once the box rests open.
+fn ease_end(el: &web_sys::HtmlElement) {
+    let st = el.style();
+    for p in GROW_PROPS.iter().chain(&EASE_ONLY) {
+        let _ = st.remove_property(p);
+    }
+    note_rest(el);
+}
+
+/// Notes a card's resting height at the end of an ease of its own (`ease_loads` skips a card while it eases, and a
+/// card whose size does not change at that end gets no new size report).
+fn note_rest(el: &web_sys::Element) {
+    use wasm_bindgen::JsCast;
+    if el.matches("main .card").unwrap_or(false) {
+        if let Some(h) = el.dyn_ref::<web_sys::HtmlElement>() {
+            let _ = el.set_attribute(REST, &css_height(h).to_string());
+        }
+    }
+}
+
+/// An element's border-box height in the page's own CSS pixels (the app box is zoomed, so its screen rectangle is not).
+fn css_height(el: &web_sys::HtmlElement) -> f64 {
+    web_sys::window()
+        .and_then(|w| w.get_computed_style(el).ok().flatten())
+        .map_or(0.0, |cs| {
+            let n = |p: &str| {
+                cs.get_property_value(p)
+                    .ok()
+                    .and_then(|v| v.trim_end_matches("px").parse::<f64>().ok())
+                    .unwrap_or(0.0)
+            };
+            let pad = n("padding-top")
+                + n("padding-bottom")
+                + n("border-top-width")
+                + n("border-bottom-width");
+            n("height")
+                + if cs.get_property_value("box-sizing").ok().as_deref() == Some("border-box") {
+                    0.0
+                } else {
+                    pad
+                }
+        })
+}
+
+/// Fades in what follows `el` in the page (its next boxes and those of each box around it, up to `main`): what
+/// style.css hides below a part that still loads (`.wait-below`, `.cards[data-wait]`) shows with a fade when it loads.
+fn fade_after(el: Option<web_sys::Element>, mut sib: Option<web_sys::Element>) {
+    let mut node = el;
+    loop {
+        while let Some(x) = sib {
+            sib = x.next_element_sibling();
+            crate::motion::enter(&x, crate::motion::From::Here);
+        }
+        match node.filter(|n| n.tag_name() != "MAIN" && n.closest("main").ok().flatten().is_some()) {
+            Some(n) => {
+                sib = n.next_element_sibling();
+                node = n.parent_element();
+            }
+            None => break,
+        }
+    }
+}
+
+/// Where a card notes its last resting height (`ease_loads`).
+const REST: &str = "data-rest-h";
+
+/// Eases a card from its last resting height to the height its new content gives it (`ease_loads`). A card that
+/// changes again while it eases goes on from where it is to its newest height, and rests only after the last change.
+fn ease_card(c: &web_sys::HtmlElement) {
+    let st = c.style();
+    let Some(was) = c.get_attribute(REST).and_then(|v| v.parse::<f64>().ok()) else {
+        return;
+    };
+    // A card that eases already (a fold or a row of its own, or this ease) is left alone: its end checks the height again.
+    if !c.is_connected() || !st.get_property_value("transition").unwrap_or_default().is_empty() {
+        return;
+    }
+    if c.closest(".cards[data-wait]").ok().flatten().is_some() {
+        return; // not shown yet: the grid is placed with its new height and fades in
+    }
+    let now = css_height(c); // its new height: the one its content gives it, read before the next frame is drawn
+    if (now - was).abs() < 2.0 {
+        return;
+    }
+    let _ = c.set_attribute("data-card-ease", "0");
+    let _ = st.set_property("box-sizing", "border-box");
+    let _ = st.set_property("overflow", "clip");
+    let _ = st.set_property("flex-shrink", "0");
+    let _ = st.set_property("min-height", "0");
+    let _ = st.set_property("height", &format!("{was}px"));
+    let _ = c.offset_width(); // the old height is drawn once, then the card eases to the new one
+    let _ = st.set_property("transition", &format!("height {}ms var(--ease)", GROW.as_millis()));
+    let _ = st.set_property("height", &format!("{now}px"));
+    card_rest_later(c);
+}
+
+/// Lets an eased card rest when its ease ends; a card whose content kept growing meanwhile (a row that eased in, a font)
+/// eases on to that height first, so the end is never a step.
+fn card_rest_later(c: &web_sys::HtmlElement) {
+    let n = c.get_attribute("data-card-ease").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) + 1;
+    let _ = c.set_attribute("data-card-ease", &n.to_string());
+    let c2 = c.clone();
+    set_timeout(
+        move || {
+            if c2.get_attribute("data-card-ease").as_deref() != Some(n.to_string().as_str()) {
+                return; // a later change eases it now
+            }
+            let st = c2.style();
+            let at = st.get_property_value("height").unwrap_or_default();
+            let shown = css_height(&c2);
+            let _ = st.remove_property("height");
+            let now = css_height(&c2);
+            if (now - shown).abs() > 1.0 && n < 20 {
+                let _ = st.set_property("height", &at);
+                let _ = c2.offset_width(); // a new start, then on to the new height
+                let _ = st.set_property("height", &format!("{now}px"));
+                return card_rest_later(&c2);
+            }
+            for p in ["height", "overflow", "box-sizing", "transition", "flex-shrink", "min-height"] {
+                let _ = st.remove_property(p);
+            }
+            let _ = c2.remove_attribute("data-card-ease");
+            let _ = c2.set_attribute(REST, &css_height(&c2).to_string());
+        },
+        GROW + Duration::from_millis(50),
+    );
+}
+
+/// What a page shows after it loads comes in as smoothly as the page itself, for every page at once (set up once at
+/// start, one observer on the page):
+/// - the parts that take the place of the loading line (`Working`) fade in (`motion::enter`), never show at once;
+/// - a card whose content changes (a preview or a text fills in, a list grows) eases from its last height to its new
+///   one with the shared ease, so the cards below slide instead of jumping. A card that already eases is left alone.
+pub fn ease_loads() {
+    use wasm_bindgen::{closure::Closure, JsCast};
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    // Each card's last resting height, noted after every layout that changed it.
+    let noted = Closure::<dyn Fn(js_sys::Array, web_sys::ResizeObserver)>::new(move |es: js_sys::Array, ro: web_sys::ResizeObserver| {
+        for e in es.iter() {
+            let Some(el) = e
+                .dyn_into::<web_sys::ResizeObserverEntry>()
+                .ok()
+                .and_then(|e| e.target().dyn_into::<web_sys::HtmlElement>().ok())
+            else {
+                continue;
+            };
+            if !el.is_connected() {
+                ro.unobserve(&el); // its page is gone
+                continue;
+            }
+            if el
+                .style()
+                .get_property_value("transition")
+                .unwrap_or_default()
+                .is_empty()
+            {
+                let _ = el.set_attribute(REST, &css_height(&el).to_string());
+            }
+        }
+    });
+    let Ok(ro) = web_sys::ResizeObserver::new(noted.as_ref().unchecked_ref()) else {
+        return;
+    };
+    noted.forget();
+    let watch = move |root: &web_sys::Element| {
+        if root.matches("main .card").unwrap_or(false) {
+            ro.observe(root);
+        }
+        if let Ok(l) = root.query_selector_all("main .card") {
+            for i in 0..l.length() {
+                if let Some(c) = l
+                    .item(i)
+                    .and_then(|n| n.dyn_into::<web_sys::Element>().ok())
+                {
+                    ro.observe(&c);
+                }
+            }
+        }
+    };
+    let changed = Closure::<dyn Fn(js_sys::Array)>::new(move |recs: js_sys::Array| {
+        let mut loaded = false;
+        // What waited below a loading part (style.css `.wait-below`: hidden until it loads) fades in when it goes.
+        let mut below: Vec<(Option<web_sys::Element>, Option<web_sys::Element>)> = vec![];
+        let mut added: Vec<web_sys::Element> = vec![];
+        let mut cards: Vec<web_sys::HtmlElement> = vec![];
+        for r in recs.iter() {
+            let Ok(r) = r.dyn_into::<web_sys::MutationRecord>() else {
+                continue;
+            };
+            let gone = r.removed_nodes();
+            for i in 0..gone.length() {
+                if let Some(e) = gone
+                    .item(i)
+                    .and_then(|n| n.dyn_into::<web_sys::Element>().ok())
+                {
+                    if e.matches(".working").unwrap_or(false)
+                        || e.query_selector(".working").ok().flatten().is_some()
+                    {
+                        loaded = true;
+                    }
+                    if e.matches(".wait-below").unwrap_or(false)
+                        || e.query_selector(".wait-below").ok().flatten().is_some()
+                    {
+                        let sib = r.next_sibling().and_then(|n| {
+                            n.clone().dyn_into::<web_sys::Element>().ok().or_else(|| {
+                                n.dyn_into::<web_sys::CharacterData>().ok().and_then(|c| c.next_element_sibling())
+                            })
+                        });
+                        below.push((r.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()), sib));
+                    }
+                }
+            }
+            let new = r.added_nodes();
+            for i in 0..new.length() {
+                if let Some(e) = new
+                    .item(i)
+                    .and_then(|n| n.dyn_into::<web_sys::Element>().ok())
+                {
+                    watch(&e);
+                    added.push(e);
+                }
+            }
+            if let Some(c) = r
+                .target()
+                .and_then(|t| {
+                    if t.node_type() == 1 {
+                        t.dyn_into::<web_sys::Element>().ok()
+                    } else {
+                        t.parent_element()
+                    }
+                })
+                .and_then(|t| t.closest("main .card").ok().flatten())
+                .and_then(|c| c.dyn_into::<web_sys::HtmlElement>().ok())
+            {
+                if !cards.iter().any(|x| x == &c) {
+                    cards.push(c);
+                }
+            }
+        }
+        for (at, sib) in below {
+            fade_after(at, sib);
+        }
+        if loaded {
+            for e in &added {
+                if e.is_connected()
+                    && e.closest("main").ok().flatten().is_some()
+                    && !added.iter().any(|o| o != e && o.contains(Some(e)))
+                    && e.query_selector(".working").ok().flatten().is_none()
+                {
+                    crate::motion::enter(e, crate::motion::From::Here);
+                }
+            }
+        }
+        for c in cards {
+            ease_card(&c);
+        }
+    });
+    // A picture that loads late (a preview, a captcha) changes its card's height with no change to the page's elements.
+    let pic = Closure::<dyn Fn(web_sys::Event)>::new(move |e: web_sys::Event| {
+        if let Some(c) = e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .filter(|t| t.tag_name() == "IMG")
+            .and_then(|t| t.closest("main .card").ok().flatten())
+            .and_then(|c| c.dyn_into::<web_sys::HtmlElement>().ok())
+        {
+            ease_card(&c);
+        }
+    });
+    let _ = doc.add_event_listener_with_callback_and_bool("load", pic.as_ref().unchecked_ref(), true);
+    pic.forget();
+    let Ok(mo) = web_sys::MutationObserver::new(changed.as_ref().unchecked_ref()) else {
+        return;
+    };
+    changed.forget();
+    let opts = web_sys::MutationObserverInit::new();
+    opts.set_child_list(true);
+    opts.set_character_data(true);
+    opts.set_subtree(true);
+    if let Some(body) = doc.body() {
+        let _ = mo.observe_with_options(&body, &opts);
+    }
+}
+
+/// Every folded part with the fold arrow (`<details>` whose summary holds `FoldArrow`) opens and closes with the same
+/// ease as `Grow`: one listener on the page, set up once at start. The details box itself eases between its closed and
+/// its open height (the gaps between its parts stay inside it, so nothing outside it moves in a step) and its parts fade.
+/// A click keeps the details open while it eases shut, and only then closes it. Dropdowns (no arrow) open at once.
+pub fn ease_folds() {
+    use wasm_bindgen::{closure::Closure, JsCast};
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    let turn = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let on_click = Closure::<dyn Fn(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
+        if e.default_prevented() {
+            return;
+        }
+        let Some(sum) = e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .and_then(|t| t.closest("summary").ok().flatten())
+        else {
+            return;
+        };
+        // A control inside the summary (a button, a link, a box) does its own work and does not fold the part.
+        if e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .and_then(|t| t.closest("button, a, input, select, textarea, label").ok().flatten())
+            .is_some_and(|c| sum.contains(Some(&c)))
+        {
+            return;
+        }
+        let Some(det) = sum
+            .parent_element()
+            .filter(|d| d.tag_name() == "DETAILS")
+            .and_then(|d| d.dyn_into::<web_sys::HtmlElement>().ok())
+        else {
+            return;
+        };
+        if sum
+            .query_selector(":scope > .fold")
+            .ok()
+            .flatten()
+            .is_none()
+        {
+            return;
+        }
+        e.prevent_default();
+        let open = !det.has_attribute("open") || det.has_attribute("data-closing");
+        let n = turn.get() + 1;
+        turn.set(n);
+        let parts = |det: &web_sys::HtmlElement| {
+            let kids = det.children();
+            (0..kids.length())
+                .filter_map(|i| kids.item(i))
+                .filter(|k| k.tag_name() != "SUMMARY")
+                .filter_map(|k| k.dyn_into::<web_sys::HtmlElement>().ok())
+                .collect::<Vec<_>>()
+        };
+        let st = det.style();
+        let h = css_height;
+        // Where it is now (also in the middle of an ease), then both ends, all read before the next frame is drawn.
+        let from = h(&det);
+        let _ = st.remove_property("height");
+        let _ = det.set_attribute("open", "");
+        let full = h(&det);
+        let _ = det.remove_attribute("open");
+        let shut = h(&det);
+        let _ = det.set_attribute("open", "");
+        let fresh = from <= shut + 0.5;
+        if open {
+            let _ = det.remove_attribute("data-closing");
+        } else {
+            let _ = det.set_attribute("data-closing", "");
+        }
+        let _ = det.set_attribute("data-fold", &n.to_string());
+        let ease = format!("{}ms var(--ease)", GROW.as_millis());
+        let _ = st.set_property("transition", "none");
+        let _ = st.set_property("box-sizing", "border-box");
+        let _ = st.set_property("overflow", "clip");
+        let _ = st.set_property("height", &format!("{from}px"));
+        for k in parts(&det) {
+            let ks = k.style();
+            if fresh {
+                let _ = ks.set_property("opacity", "0");
+            }
+            let _ = k.offset_width();
+            let _ = ks.set_property("transition", &format!("opacity {ease}"));
+            let _ = ks.set_property("opacity", if open { "1" } else { "0" });
+        }
+        let _ = det.offset_width(); // the start is drawn once, then the box eases
+        let _ = st.set_property("transition", &format!("height {ease}"));
+        let _ = st.set_property("height", &format!("{}px", if open { full } else { shut }));
+        set_timeout(
+            move || {
+                if det.get_attribute("data-fold").as_deref() != Some(n.to_string().as_str()) {
+                    return; // a later click eases it now
+                }
+                if !open {
+                    let _ = det.remove_attribute("data-closing");
+                    let _ = det.remove_attribute("open");
+                }
+                let st = det.style();
+                for p in ["height", "overflow", "box-sizing", "transition"] {
+                    let _ = st.remove_property(p);
+                }
+                for k in parts(&det) {
+                    let _ = k.style().remove_property("opacity");
+                    let _ = k.style().remove_property("transition");
+                }
+                note_rest(&det);
+            },
+            GROW + Duration::from_millis(100),
+        );
+    });
+    let _ = doc.add_event_listener_with_callback("click", on_click.as_ref().unchecked_ref());
+    on_click.forget();
 }
 
 /// Like `Show`, but the content eases open and closed (height and opacity, `ease_box`), so the rows and cards below slide
@@ -159,17 +592,7 @@ pub fn Grow(
                 move || {
                     if turn.try_get_value() == Some(n) {
                         if on {
-                            each(&|el| {
-                                let st = el.style();
-                                for p in GROW_PROPS.iter().chain(&[
-                                    "opacity",
-                                    "overflow",
-                                    "box-sizing",
-                                    "transition",
-                                ]) {
-                                    let _ = st.remove_property(p);
-                                }
-                            })
+                            each(&ease_end)
                         } else {
                             shown.try_set(false);
                         }
@@ -2360,16 +2783,29 @@ pub fn Cards(cards: Vec<AnyView>) -> impl IntoView {
         let gap = style(first, "row-gap").trim_end_matches("px").parse::<f64>().unwrap_or(0.0);
         let heights: Vec<f64> = cards.iter().map(|c| c.get_bounding_client_rect().height() + gap).collect();
         let at = place(&heights, n);
+        // A card already in its place is not moved: moving an element in the page ends its running ease at once.
+        let mut last: Vec<Option<web_sys::Element>> = vec![None; cols.len()];
         for (c, &k) in cards.iter().zip(&at) {
-            let _ = cols[k].append_child(c);
+            let placed = c.parent_element().as_ref() == Some(&cols[k]) && c.previous_element_sibling() == last[k];
+            if !placed {
+                let _ = match &last[k] {
+                    Some(l) => l.after_with_node_1(c),
+                    None => cols[k].prepend_with_node_1(c),
+                };
+            }
+            last[k] = Some(c.clone().into());
         }
         let _ = root.set_attribute("data-placed", "");
+        // The width it is placed at: only a new width places it again (the observer's first answer is no new width).
+        width.set_value(root.get_bounding_client_rect().width());
         // Once the grid shows, a card that grows stays in its column (a preview image that came late moved cards
         // after the page showed). Only a new window width places the cards again.
         if root.has_attribute("data-wait") {
             touched.set_value(true);
+            let _ = root.remove_attribute("data-wait");
+            crate::motion::enter(&root, crate::motion::From::Here); // the placed grid fades in, it never shows at once
+            fade_after(root.parent_element(), root.next_element_sibling());
         }
-        let _ = root.remove_attribute("data-wait");
     };
     Effect::new(move |_| {
         use wasm_bindgen::closure::Closure;
