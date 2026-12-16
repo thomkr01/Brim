@@ -95,7 +95,8 @@ textarea { width:100%; min-height:320px; font-family:ui-monospace, monospace; fo
    when the width changes. Not CSS columns: those rebalance, so a card that grows (a switch shows more rows) would jump to the other column. */
 .voicepage .card { margin-bottom:0; } .voicepage { display:grid; grid-template-columns:minmax(0, 1fr); gap:var(--space-24); } .voicepage > *, .vgrid > * { min-width:0; } .voicepage input:not([type=checkbox]) { min-width:0; } .vgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap:var(--space-24); align-items:start; } .vadd { display:flex; justify-content:center; } .vadd .card { display:flex; justify-content:center; }
 .cards { --cols:2; display:flex; gap:var(--space-24); align-items:flex-start; }
-.cards[data-wait] { visibility:hidden; } /* Until Cards has placed the cards: they first stand in one column. */
+.cards { position:relative; } .cards[data-wait] { visibility:hidden; } /* Until Cards has placed the cards: they first stand in one column, and wait for their loading parts (at most 2 s). */
+.cards > .cards-wait { display:none; } .cards[data-wait] > .cards-wait { display:block; visibility:visible; position:absolute; top:0; left:0; margin:0; animation:fade var(--dur) var(--ease) var(--dur-slow) both; } /* A wait longer than a moment shows the loading sign, not an empty area. */
 .cards > .col { flex:1 1 0; min-width:0; display:flex; flex-direction:column; gap:var(--space-24); } .cards > .col:nth-child(n+3) { display:none; }
 @media (max-width:900px) { .cards { --cols:1; flex-direction:column; align-items:stretch; } .cards > .col { flex:none; } .cards > .col:empty { display:none; } }
 .card { background:var(--b2); border-radius:var(--radius-card); padding:var(--space-20); margin-bottom:var(--space-24); transition:box-shadow var(--dur) var(--ease); }

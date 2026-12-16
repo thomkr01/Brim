@@ -142,7 +142,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
         const bad = await page.evaluate(() => {
           for (const root of document.querySelectorAll('main .cards[data-placed]')) { if (!root.getBoundingClientRect().width) continue;
             const n = parseInt(getComputedStyle(root).getPropertyValue('--cols'), 10) || 1;
-            const cols = [...root.children];
+            const cols = [...root.querySelectorAll(':scope > .col')];
             const gap = parseFloat(getComputedStyle(cols[0]).rowGap) || 0;
             const cards = cols.flatMap((c, k) => [...c.children].map((e) => ({ i: +e.dataset.i, k, h: e.getBoundingClientRect().height + gap }))).sort((a, b) => a.i - b.i);
             const sums = Array(n).fill(0);
@@ -1021,6 +1021,31 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
       if (faults.length) failed.push(`route tabs: ${from} -> ${tab} jumped: ${JSON.stringify(faults)}`);
       if (!(await page.locator('main .tabs[data-kept]').count())) failed.push(`route tabs: ${from} built its tab row again on a tab click`);
     }
+  });
+  await part('Cards load', async () => {
+    // A card that grows when its content comes (a message preview) once moved other cards to new columns after the page showed (ui/PITFALLS.md, "Cards moved to other columns when a preview loaded").
+    // The column of each card is kept when the grid first shows and read again when the page is still; they must be the same.
+    await page.goto(`${base}/${links[0].replace(/^(#\/\d+\/).*/, '$1overview')}`);
+    await settle(page);
+    await page.evaluate((to) => {
+      window.__cardCols = '';
+      const cols = (g) => [...g.querySelectorAll(':scope > .col')].map((c) => [...c.children].map((e) => e.dataset.i).join(',')).join('|');
+      const mo = new MutationObserver(() => {
+        const g = document.querySelector('main .cards[data-placed]:not([data-wait])');
+        if (g) { window.__cardCols = cols(g); mo.disconnect(); }
+      });
+      mo.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-wait'] });
+      location.hash = to;
+    }, links[0].replace(/^(#\/\d+\/).*/, '$1tickets'));
+    await page.waitForSelector('main .cards[data-placed]', { timeout: 8000 }).catch(() => failed.push('cards load: the tickets cards were not placed'));
+    await settle(page);
+    const moved = await page.evaluate(() => {
+      const g = document.querySelector('main .cards[data-placed]');
+      if (!g || !g.querySelector('.dmsg')) return 'the tickets settings show no message preview';
+      const now = [...g.querySelectorAll(':scope > .col')].map((c) => [...c.children].map((e) => e.dataset.i).join(',')).join('|');
+      return now === window.__cardCols ? '' : `cards moved after the page showed: ${window.__cardCols} -> ${now}`;
+    });
+    if (moved) failed.push(`cards load: ${moved}`);
   });
   await part('Switch rows', async () => {
     // A switch that turns a part off eases the cards' "Not in use right now" lines in and out: the cards below must not jump.
