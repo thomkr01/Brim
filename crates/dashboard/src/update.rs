@@ -646,7 +646,7 @@ async fn status(State(st): State<AppState>, s: Sess) -> Res {
     owner(&st, &s).await?;
     let run: Option<Value> = sqlx::query_scalar(
         "select jsonb_build_object('status', status, 'step', step, 'step_times', step_times,
-            'step_elapsed', extract(epoch from now() - step_started_at)::int, 'to_sha', to_sha, 'error', error, 'took', extract(epoch from finished_at - created_at)::int)
+            'step_elapsed', extract(epoch from now() - step_started_at)::int, 'to_sha', coalesce(to_sha, target_sha), 'error', error, 'created_at', created_at, 'took', extract(epoch from finished_at - created_at)::int)
          from update_runs order by id desc limit 1",
     )
     .fetch_optional(&st.db)
@@ -703,6 +703,7 @@ async fn status(State(st): State<AppState>, s: Sess) -> Res {
         Some((n, ch)) => (Some(n), ch),
         None => (None, vec![]),
     };
+    let run = run.filter(|r| !failed_and_past(r, current.as_deref(), latest.as_ref()));
     Ok(Json(json!({
         "current": current,
         "latest": latest,
@@ -730,6 +731,23 @@ async fn status(State(st): State<AppState>, s: Sess) -> Res {
         "push_running": push_running,
         "estimate": estimate(&done),
     })))
+}
+
+/// A failed run is shown only until its build runs (installed another way) or a release published
+/// after the run is on offer: then the old error no longer applies. Without a known newest release
+/// the run stays.
+fn failed_and_past(run: &Value, current: Option<&str>, latest: Option<&Value>) -> bool {
+    let to = run["to_sha"].as_str();
+    let time = |v: &Value| {
+        v.as_str()
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+    };
+    let newer_release = latest.is_some_and(|l| {
+        l["sha"].as_str() != to
+            && matches!((time(&l["at"]), time(&run["created_at"])), (Some(l), Some(r)) if l > r)
+    });
+    matches!(run["status"].as_str(), Some("failed" | "rolled_back"))
+        && (to.is_some() && to == current || newer_release)
 }
 
 #[derive(Deserialize)]
@@ -841,6 +859,46 @@ mod tests {
         assert!(!older(&b, Some("b"), "c"));
         assert!(older(&b, None, "c"));
         assert!(older(&b, Some("x"), "c"));
+    }
+
+    #[test]
+    fn a_failed_run_shows_only_until_its_build_runs_or_a_newer_release_is_out() {
+        let at = "2026-12-16T11:03:11.85+00:00";
+        let run = |status: &str| json!({"status": status, "to_sha": "b", "created_at": at});
+        let rel = |sha: &str, at: &str| Some(json!({"sha": sha, "at": at}));
+        let (before, after) = ("2026-12-16T10:00:00Z", "2026-12-16T16:00:00Z");
+        // Still the newest on offer, or no newest known (GitHub down): the error stays.
+        assert!(!failed_and_past(
+            &run("rolled_back"),
+            Some("a"),
+            rel("b", before).as_ref()
+        ));
+        assert!(!failed_and_past(&run("failed"), Some("a"), None));
+        // An older release picked with Install failed: the newest came before the run, so it stays.
+        assert!(!failed_and_past(
+            &run("failed"),
+            Some("a"),
+            rel("c", before).as_ref()
+        ));
+        // A release published after the run, or the build runs now: the old error goes.
+        assert!(failed_and_past(
+            &run("rolled_back"),
+            Some("a"),
+            rel("c", after).as_ref()
+        ));
+        assert!(failed_and_past(
+            &run("failed"),
+            Some("b"),
+            rel("b", before).as_ref()
+        ));
+        // Runs that did not fail are never dropped here.
+        for s in ["queued", "running", "done"] {
+            assert!(!failed_and_past(
+                &run(s),
+                Some("b"),
+                rel("c", after).as_ref()
+            ));
+        }
     }
 
     #[test]
