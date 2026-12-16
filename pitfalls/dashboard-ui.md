@@ -1,6 +1,6 @@
 # Pitfalls: Dashboard UI notes in the root file
 
-Index and rules: [PITFALLS.md](../PITFALLS.md).
+Index and rules: [PITFALLS.md](../PITFALLS.md). Newer entries are one file each in [dashboard-ui/](dashboard-ui/).
 
 **The MCP tokens page said "No tokens yet." when the list did not load.**
 The owner could decide there was nothing to revoke while live tokens existed. *Avoid:* a list keeps a `failed` signal from its load. The empty fallback shows "Could not load ..." with Retry when it is set.

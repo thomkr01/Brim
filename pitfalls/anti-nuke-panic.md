@@ -1,6 +1,6 @@
 # Pitfalls: Anti-nuke panic mode
 
-Index and rules: [PITFALLS.md](../PITFALLS.md).
+Index and rules: [PITFALLS.md](../PITFALLS.md). Newer entries are one file each in [anti-nuke-panic/](anti-nuke-panic/).
 
 **Panic mode started by a Trusted Admin loaded the latest backup.**
 A direct load needs Owner or Extra Owner (`t!backups load`, the dashboard `load`), but the dashboard's panic start needs only Admin, and panic's `LoadLatestBackup` step loaded whatever the trip settings said. *Avoid:* the `panic_start` job carries `by`; `panic::start` takes it, and `may_restore` reads that member's level when the job runs: Owner or Extra Owner loads; anyone else (or an unread level, or an old job without `by`) skips the load with a report line that says why. A trip (no person) loads as set up. A second way to reach an action asks the bar of the first, also through a queued job.

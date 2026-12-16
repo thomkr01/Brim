@@ -1,6 +1,6 @@
 # Pitfalls: Permits and levels
 
-Index and rules: [PITFALLS.md](../PITFALLS.md).
+Index and rules: [PITFALLS.md](../PITFALLS.md). Newer entries are one file each in [permits-access-levels/](permits-access-levels/).
 
 **Enforce permits stopped at the first role it could not remove.**
 The loop used `?` on each removal, so one 5xx left the other dangerous roles on with no log. *Avoid:* a loop over independent items logs a failed one and goes on; the log names what was not removed (`outcome`).

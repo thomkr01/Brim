@@ -1,6 +1,6 @@
 # Pitfalls: Anti-nuke guards
 
-Index and rules: [PITFALLS.md](../PITFALLS.md).
+Index and rules: [PITFALLS.md](../PITFALLS.md). Newer entries are one file each in [anti-nuke-guards/](anti-nuke-guards/).
 
 **A Trusted Admin could give a quarantined nuker their roles back.**
 The quarantine hold exempted every level that `whitelisted("quarantine")` accepts, and Owner, Extra Owner and Trusted Admin accept every flag. `unquarantine` let any immune level release a member whose saved roles hold a permit or dangerous permissions. *Avoid:* the hold asks `hold_exempt`: Owner, Extra Owner, a permit with the `quarantine` flag or the quarantine whitelist; a Trusted Admin only for a join quarantine (an unverified joiner). Their change is undone; they stay immune to punishment (the nuke run logs them). `unquarantine` of staff needs Owner or Extra Owner. A level-wide `whitelisted` is never the right check for a bar narrower than "immune". No dashboard or MCP route releases a quarantine.

@@ -1,6 +1,6 @@
 # Pitfalls: Messages: limits and checks
 
-Index and rules: [PITFALLS.md](../PITFALLS.md).
+Index and rules: [PITFALLS.md](../PITFALLS.md). Newer entries are one file each in [messages-emoji-safety/](messages-emoji-safety/).
 
 **An embed-only message was logged as an empty "-" line.**
 The message cache kept only text and file names. *Avoid:* the cache keeps the embed count, and every log that shows cached content goes through `CachedMessage::text` (or `cache::shown` for a live message): text, then "(1 embed)". Delete, edit and bulk delete all use it.

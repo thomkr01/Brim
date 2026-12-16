@@ -1,6 +1,6 @@
 # Pitfalls: Messages: builder, previews and emoji
 
-Index and rules: [PITFALLS.md](../PITFALLS.md).
+Index and rules: [PITFALLS.md](../PITFALLS.md). Newer entries are one file each in [messages-emoji-builder/](messages-emoji-builder/).
 
 - **`v["key"].as_array_mut` added `"key": null` to a body sent to Discord.** serde_json's `IndexMut` inserts a missing key as null, so filling variables in an embed without fields sent `"fields": null`. *Avoid:* read optional keys of JSON that leaves the process with `get_mut(..)`/`pointer_mut(..)`, never `v["key"]` on a `&mut`.
 

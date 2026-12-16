@@ -1,6 +1,6 @@
 # Pitfalls: Joins, verification and raids
 
-Index and rules: [PITFALLS.md](../PITFALLS.md).
+Index and rules: [PITFALLS.md](../PITFALLS.md). Newer entries are one file each in [automod-raids-join/](automod-raids-join/).
 
 **Verify answered after the grant, and errors left no answer.**
 Verify Start and the solved captcha ran `self_grant` (reads, a member PATCH in the busy member bucket, logs) before `create_response`, and every `?` went to `events::handle`, which only logs. During a raid, or for a member in another quarantine, Discord showed "This interaction failed". Same hidden reason: a failed ticket close always said "check that the bot can send files", and `note add` with closed DMs said only "Could not DM you" although the note was saved. *Avoid:* slow work after a click runs after a defer and edits the answer; a failure is mapped to text that names the cause (`verify::grant_failed`, the `send` refusal or `http_err::why`). A DM challenge waits at most `DM_WAIT`.

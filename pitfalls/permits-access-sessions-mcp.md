@@ -1,6 +1,6 @@
 # Pitfalls: Login, 2FA and MCP
 
-Index and rules: [PITFALLS.md](../PITFALLS.md).
+Index and rules: [PITFALLS.md](../PITFALLS.md). Newer entries are one file each in [permits-access-sessions-mcp/](permits-access-sessions-mcp/).
 
 **A second code was free to guess, it shared the dashboard's lockout, and a cut-off change was stored as failed.**
 After a right DM code, a wrong authenticator code put the MCP change back to pending without counting a try, so one DM code could be replayed with new authenticator guesses until the owner's 2FA locked, and that lockout was the one dashboard login uses: an AI client could lock the owner out of the dashboard. The change ran inside the request, so when the MCP server gave up after 30 s the handler could be cut off halfway, and the 15-minute sweep then wrote `failed` for a change that may have run; the AI saw "dashboard unreachable" and would propose it again. Each guard counted only the first factor, and the request that the client could drop wrote the outcome.

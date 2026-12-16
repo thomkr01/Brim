@@ -1,6 +1,6 @@
 # Dashboard UI pitfalls
 
-Pitfalls for the rest of the bot are in [PITFALLS.md](../../../PITFALLS.md) at the repo root.
+Pitfalls for the rest of the bot are in [PITFALLS.md](../../../PITFALLS.md) at the repo root. Newer entries are one file each in [pitfalls/](pitfalls/).
 
 These are Leptos mistakes that broke the dashboard in November 2026. They compile without a warning, so read this before you change the UI. The e2e sweep (`tests/e2e/dashboard.js`) checks for each of them.
 

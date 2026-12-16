@@ -1,6 +1,6 @@
 # Pitfalls: Discord API
 
-Index and rules: [PITFALLS.md](../PITFALLS.md).
+Index and rules: [PITFALLS.md](../PITFALLS.md). Newer entries are one file each in [discord-api/](discord-api/).
 
 **Three lists said which Discord permissions are dangerous, and they disagreed.**
 Anti-nuke, verification, quarantine, backup restore and the security score read `DANGEROUS_PERMS` (9 permissions); the role lock had its own list of 15; `info` had its own names. A role with View Audit Log, Manage Nicknames, Manage Expressions, Manage Events, Manage Threads and Posts or Mention @everyone was taken by a lock but not guarded by anti-nuke. *Avoid:* `brim_antinuke::DANGEROUS_PERMS` is the one list and `PERM_NAMES` its names; the role lock's `DANGEROUS` is that constant; `/tag dangerous-permissions` lists it. A new feature that judges a permission dangerous reads it, never its own list. One exception: Mention @everyone on a staff permit role (Auto Setup gives it); use `STAFF_DANGEROUS` for those roles (security score, giving a role).

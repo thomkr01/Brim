@@ -1,6 +1,6 @@
 # Pitfalls: Other modules
 
-Index and rules: [PITFALLS.md](../PITFALLS.md).
+Index and rules: [PITFALLS.md](../PITFALLS.md). Newer entries are one file each in [modules-other/](modules-other/).
 
 **A cleanup of Brim's webhooks knew only one of their users.**
 `message_webhooks` held only Message Builder webhooks, so the 30-day sweep (`msghooks::sweep`) and the dashboard `forget_unused` deleted a webhook no saved message used, which would take a feed's webhook too.

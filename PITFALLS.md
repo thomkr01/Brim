@@ -4,7 +4,9 @@ Technical mistakes that already happened in Brim and were fixed. Each entry says
 
 ## How to use
 
-Read this index. Then read every area file that your change touches. When unsure, read the area. A new pitfall goes into the matching area file with its root cause and how to avoid it.
+Read this index. Then read every area that your change touches: the area file and its folder of newer entries (`pitfalls/<area>/`, for the web app `crates/dashboard/ui/pitfalls/`). When unsure, read the area.
+
+A new pitfall is a file of its own in the folder of its area, for example `pitfalls/tickets/<short-name>.md`. Its first line is `# <title>`. Then it says what went wrong and why, and has an `*Avoid:*` line and a `*Check:*` line. The area files take no new entries. Two branches then never change the same pitfalls file, so a join never stops on one. `tools/pitfalls-check.mjs` (CI job `check`) refuses a new entry in an area file and an entry file without a title, *Avoid:* or *Check:*.
 
 ## Always read
 

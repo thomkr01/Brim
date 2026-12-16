@@ -83,6 +83,8 @@ jobs:
         with:
           # Pinned by commit, the action no longer reads the toolchain from its ref name.
           toolchain: stable
+      - name: New pitfalls entries are files of their own
+        run: node tools/pitfalls-check.mjs
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Test
         run: cargo test --workspace

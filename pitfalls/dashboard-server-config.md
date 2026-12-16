@@ -1,6 +1,6 @@
 # Pitfalls: Dashboard server: saves and requests
 
-Index and rules: [PITFALLS.md](../PITFALLS.md).
+Index and rules: [PITFALLS.md](../PITFALLS.md). Newer entries are one file each in [dashboard-server-config/](dashboard-server-config/).
 
 **The Config changes log channel was not a log channel.**
 Auto Setup makes `#config-logs` and the dashboard posts config changes there, but `logging.config_changes` was kept out of `LogConfig` and read as plain JSON. `LogConfig::channels` is the one list of log channels, so the bot's log channel lock, the Channel Setup push lock, the Overview row "Log channel is open to members without a staff permit" and its Fix, the post-here check, the restore relink and the restore keep list (`KEEP_FIELDS`) did not know the channel, so a restore from an older backup could delete it. Root cause: a new log destination was added to the saved config, not to the struct that every log channel check reads. *Avoid:* a new log channel field goes into `LogConfig` and `LogConfig::channels` (read with `lenient::opt`, so an empty text keeps the other logs); `forget`, `relink::relink_logs` and `sections::KEEP_FIELDS` handle it like `fallback` (tests: `config::tests::the_config_changes_channel_is_a_log_channel`, `relink::tests::every_id_moves_and_forgotten_log_routes_come_back`).

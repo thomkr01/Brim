@@ -1,6 +1,6 @@
 # Pitfalls: Jobs, restarts and races
 
-Index and rules: [PITFALLS.md](../PITFALLS.md).
+Index and rules: [PITFALLS.md](../PITFALLS.md). Newer entries are one file each in [jobs-concurrency/](jobs-concurrency/).
 
 **Auto backups reached only the first 200 servers.**
 `current_user_guilds` returns at most 200 rows, and a parse error read as "no servers". *Avoid:* `backup::all_guilds` pages with `after(last id)` until a page has fewer than 200 rows, and a failed page is logged. Any other job over every server must page the same way.

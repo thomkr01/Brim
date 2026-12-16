@@ -1,6 +1,6 @@
 # Pitfalls: Dashboard server: channels and roles
 
-Index and rules: [PITFALLS.md](../PITFALLS.md).
+Index and rules: [PITFALLS.md](../PITFALLS.md). Newer entries are one file each in [dashboard-server-channels/](dashboard-server-channels/).
 
 **The security score missed a main role with Mention @everyone.**
 The role loop and `stripped` used `DANGEROUS` for every role but @everyone, while the overwrite check used `EVERYONE_DANGEROUS` for main roles too. *Avoid:* `role_mask` gives @everyone and the main roles `EVERYONE_DANGEROUS` in the role row, `strip_targets` and `stripped`. Staff roles stay out (`staff_mention_note`).

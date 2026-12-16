@@ -1,6 +1,6 @@
 # Pitfalls: Database and migrations
 
-Index and rules: [PITFALLS.md](../PITFALLS.md).
+Index and rules: [PITFALLS.md](../PITFALLS.md). Newer entries are one file each in [database/](database/).
 
 **Command rate limits were shared across servers.**
 `RateLimiter` and `command_uses` were keyed by (user, action), so a mod's uses in server A counted in server B and could quarantine them there. *Avoid:* key is (guild, user, action); `command_uses` has `guild_id` (migration 4005, nullable for a rollback); rows without a guild are skipped at the restart seed. Any per-user in-memory state must hold the guild in its key.

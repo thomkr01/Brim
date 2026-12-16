@@ -1,6 +1,6 @@
 # Pitfalls: Automod filters
 
-Index and rules: [PITFALLS.md](../PITFALLS.md).
+Index and rules: [PITFALLS.md](../PITFALLS.md). Newer entries are one file each in [automod-raids-filters/](automod-raids-filters/).
 
 **A short "gg" from seven members made a crowd.**
 Every short text's full heat went into the shared crowd pool, so seven members who each typed "gg" within about a second were all deleted, struck and timed out. *Avoid:* a text under 10 characters (after `cure` and the alphanumeric filter) with no link and no mention never joins a crowd pool (`Crowd::MIN_POOL_CHARS`); it still heats its author. Crowd defaults are unchanged.

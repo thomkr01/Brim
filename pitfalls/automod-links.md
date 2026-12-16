@@ -1,5 +1,7 @@
 # Auto Mod: links, invites and who is exempt
 
+Index and rules: [PITFALLS.md](../PITFALLS.md). Newer entries are one file each in [automod-links/](automod-links/).
+
 **Each check read a link host in its own way.**
 The link blacklist, the bad-site list, the NSFW list and the invite check each split the URL by hand. `evil.com,` kept the comma, `ev%69l.com` and full-width letters were not decoded, and `evil.com\@good.com` was read as `good.com`. A browser opens all of them as `evil.com`. *Avoid:* every check reads hosts through `filters::host_of` (WHATWG URL rules, sentence punctuation cut). Invites go through `filters::invites`, which folds full-width letters, the ideographic full stop and invisible characters first.
 

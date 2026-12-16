@@ -1,6 +1,6 @@
 # Pitfalls: Tickets
 
-Index and rules: [PITFALLS.md](../PITFALLS.md).
+Index and rules: [PITFALLS.md](../PITFALLS.md). Newer entries are one file each in [tickets/](tickets/).
 
 **Ticket commands skipped the gates every other command has.**
 `tickets::on_message` runs before `commands::ignored`, and answered "no access" with no cooldown to quarantined members, in voice-channel chats and with "Ignore Permit 1 Commands" on. Its admin commands were listed as Manage Tickets in `t!commands`, `-h` and the dashboard, but need Owner, Extra Owner or Trusted Admin. Ticket DM and panel answers of Owner, EO and TA also went through the word and invite filters. *Avoid:* a command path of its own repeats `commands::ignored`, `ignore_no_permit` and `cooled_down`; the help table names the real bar (`"immune"` in `general::CMDS`, `access::command` on the dashboard) and the refusal names it too; a filter on member text skips immune levels (`dm::bypasses`, a failed lookup filters).

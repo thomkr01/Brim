@@ -1,6 +1,6 @@
 # Pitfalls: Moderation
 
-Index and rules: [PITFALLS.md](../PITFALLS.md).
+Index and rules: [PITFALLS.md](../PITFALLS.md). Newer entries are one file each in [moderation/](moderation/).
 
 **A case's `active` flag was changed with a weaker permit than the effect it has.**
 `closecase`, `opencase` (and the dashboard and MCP case edit) set `cases.active` with only the `cases` perm, which `timeout`, `kick` and `ban` also imply. On a warn case that flag is the warn points (`cases::warn_points`), so a member without the `warn` perm could remove or restore a warn. Root cause: the flag was treated as bookkeeping, but one kind of case reads it as the punishment. *Avoid:* an action never needs less than the permit perm of its effect. `ModCmd::CaseSet` on a warn case also asks `actor.has("warn")`; the dashboard `case_edit` refuses a change of `active` on a warn case inside the update (`c.kind <> 'warn' or c.active = $5 or $6`), so check and write see the same row. The text of a warn case stays editable with `cases`. Also: "Left While Timed Out" in the user info reply read `expires_at` (only a warn case has it); it reads `created_at + duration_s` and no later `untimeout` case.

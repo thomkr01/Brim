@@ -1,6 +1,6 @@
 # Pitfalls: CI, build and release
 
-Index and rules: [PITFALLS.md](../PITFALLS.md).
+Index and rules: [PITFALLS.md](../PITFALLS.md). Newer entries are one file each in [ci-release/](ci-release/).
 
 **Hourly log files had no size cap.**
 A storm of errors could grow one hour's file to gigabytes on the volume Postgres shares. *Avoid:* `log::Capped` stops each hourly file at 100 MB with one notice line (stdout, capped by Docker, still has every line); 24 files keep the total bounded.
@@ -177,7 +177,7 @@ After the folder move, the updater ran `docker compose up` on every service it d
 `image-build` ran on a tag, a join and `main`, so a work branch that changed the Dockerfile or a file it copies got no image build before its join. *Avoid:* `image-build` also runs on a branch push that changes a path in `IMAGE_PATHS` (the `changes` job of `ci.yml`). A new file that the Dockerfile copies goes into `IMAGE_PATHS` in the same change. *Check:* the branch run shows `image-build` when such a path changed.
 
 **Two new pitfalls entries stopped a join.**
-Two branches each added an entry at the end of `pitfalls/ci-release.md`. The second pick conflicted, although both entries had to stay. The union merge driver was tried for the pitfalls files: it took the blank line that both entries added as one line, so the second entry stuck to the first, and in `pitfalls/tests.md` an entry went under the heading of another. *Avoid:* no union merge for text with blank lines between parts. On such a clash both entries are kept, each as its branch wrote it, with its blank line; then every picked commit has the same changed lines as on its branch. *Check:* `land-check.sh` compares the title, files and changed line counts of each picked commit with its branch and refuses a difference; `join-overlap.sh` lists the files two branches change.
+Two branches each added an entry at the end of `pitfalls/ci-release.md`. The second pick conflicted, although both entries had to stay. The union merge driver was tried for the pitfalls files: it took the blank line that both entries added as one line, so the second entry stuck to the first, and in `pitfalls/tests.md` an entry went under the heading of another. *Avoid:* no union merge for text with blank lines between parts. A new entry is a file of its own in the folder of its area, so two branches never change the same pitfalls file. *Check:* `tools/pitfalls-check.mjs` in the CI job `check` refuses a new entry in an area file. `land-check.sh` compares the title, files and changed line counts of each picked commit with its branch and refuses a difference.
 
 **A new release could not be seen until its images were out.**
 The Update page listed only releases whose Images run had passed. From the release until its images were out (half an hour or more), the page showed "Brim is up to date", and the only way to know when to press Update was to watch GitHub by hand. *Avoid:* the page and the MCP `status` read the newest release from the releases and the Images runs through the one copy `crates/core/src/release.rs` (`newest`), and say where its images are. *Check:* the unit test `the_newest_release_says_where_its_images_are` and the Update page part of the browser sweep.

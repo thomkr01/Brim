@@ -1,6 +1,6 @@
 # Pitfalls: Anti-nuke undo and restore
 
-Index and rules: [PITFALLS.md](../PITFALLS.md).
+Index and rules: [PITFALLS.md](../PITFALLS.md). Newer entries are one file each in [anti-nuke-restore/](anti-nuke-restore/).
 
 **A remade log channel took old backup overwrites without saying so.**
 `copy_overwrites` uses the newest backup (a nuker may have added a grant first), which also undoes a later tightening. *Avoid:* the "Log Channel Deleted" alert names every role or member whose overwrite differs between the backup and the deleted channel (`protected::differing`).
