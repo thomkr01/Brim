@@ -843,7 +843,8 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
             // A ticket panel's form is one Discord modal: fewer fields and no choice questions.
             let key = if f["limit"] == "panel_fields" { "panel_fields" } else { "appeal_fields" };
             let choices = f["choices"] != false;
-            view! { <div class="pick">
+            // Its own block, not `.pick`: a pick is a short scroll box of chips, and it cut the field rows off.
+            view! { <div class="rows">
                 <div class="row">
                     <AddButton label="Add new field" attr:disabled=move || !room(count(), key) on:click=move |_| { let mut cur = get().as_array().cloned().unwrap_or_default(); cur.push(json!({"label": "New question", "long": true, "required": false, "min": 4, "max": 500})); set(json!(cur)) } />
                     <Count n=Signal::derive(count) key />
