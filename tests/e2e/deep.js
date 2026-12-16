@@ -287,6 +287,12 @@ const PAGES = process.env.DEEP_PAGES ? process.env.DEEP_PAGES.split(',') : ALL_P
 // Routes that read with POST (the body is too large for an address) at the Viewer level and store
 // nothing: a captcha or ticket panel preview, the stats cards of one page (sections.rs, tickets.rs, stats.rs).
 const READ_POSTS = /\/api\/guilds\/\d+\/(verification\/captcha-preview|tickets\/preview|stats\/batch)$/;
+// The dashboard asks in its own dialog before some changes: say yes.
+const yesToAsk = async (page) => {
+  await settle(page);
+  const yes = page.locator('.modal .card.ask .acts button:last-child');
+  if (await yes.isVisible().catch(() => false)) { await yes.click({ timeout: 2000 }).catch(() => {}); await settle(page); }
+};
 const HARMLESS = /^(refresh|show|hide|view|preview|copy|next|back|previous|prev|close|cancel|export|download|search|filter|load more|more|less|details|open|test|check|reset view|history|\d+|‹|›|«|»|<|>|←|→)$/i;
 
 async function pages(browser) {
@@ -412,6 +418,7 @@ async function owner(browser) {
       const t = sw.first();
       const was = await t.isChecked();
       await t.click({ force: true });
+      await yesToAsk(page);
       const bar = page.locator('.bar', { hasText: 'Unsaved changes' });
       if (!(await until(() => bar.isVisible().catch(() => false), Boolean))) { fail('owner', `${p}: toggle gave no "Unsaved changes" bar`); }
       else {
@@ -434,7 +441,9 @@ async function owner(browser) {
       }
       // Cancel puts every toggle back.
       const all = await sw.evaluateAll((es) => es.map((e) => e.checked));
-      for (let i = 0; i < Math.min(nsw, 6); i++) await sw.nth(i).click({ force: true }).catch(() => {});
+      // A switch that removes something asks first ("Turn this off?" on Tickets): say yes, so its change
+      // waits in the save bar like the others. An open dialog covers the bar.
+      for (let i = 0; i < Math.min(nsw, 6); i++) { await sw.nth(i).click({ force: true }).catch(() => {}); await yesToAsk(page); }
       await settle(page);
       const bar2 = page.locator('.bar', { hasText: 'Unsaved changes' });
       if (await bar2.isVisible().catch(() => false)) {
@@ -443,6 +452,9 @@ async function owner(browser) {
         if (cancel !== true) {
           fail('owner', `${p}: Cancel on the save bar could not be pressed: ${String(cancel.message).split('\n')[0]}`);
           await page.screenshot({ path: `${out}/owner_cancel_${p.replace(/\W+/g, '_')}.png`, fullPage: true });
+          // A dialog left open would cover the next page too.
+          await page.keyboard.press('Escape');
+          await settle(page);
           continue;
         }
         await settle(page); // the bar slides out
