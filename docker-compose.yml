@@ -166,6 +166,10 @@ services:
       DATABASE_URL: postgres://brim:${POSTGRES_PASSWORD}@postgres:5432/brim
       # The dump before an update is encrypted to this key, like the daily copies (DEPLOY.md section 8).
       BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:-}
+      # The daily database backup (scripts/backup.sh) runs here at this hour, UTC (DEPLOY.md section 8).
+      BACKUP_HOUR: ${BACKUP_HOUR:-4}
+      BACKUP_DIR: ${BACKUP_DIR:-}
+      RCLONE_CONFIG_DIR: ${RCLONE_CONFIG_DIR:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       # The Brim folder: the compose file and .env, so it recreates the containers exactly as configured.
@@ -174,6 +178,10 @@ services:
       - .:/project
       # A database dump before each update (the newest three, at most 30 days), see DEPLOY.md "Restoring for real".
       - ./pre-update:/backups
+      # The daily copies and the rclone config (read-only), at their host paths: backup.sh hands these
+      # paths to Docker. The updater writes both into .env when they are missing (scripts/env-keys.sh).
+      - ${BACKUP_DIR:-./pre-update}:${BACKUP_DIR:-/no-backup-dir}
+      - ${RCLONE_CONFIG_DIR:-./pre-update}:${RCLONE_CONFIG_DIR:-/no-rclone-config}:ro
     networks: [out, private]
     mem_limit: 512m
     pids_limit: 256

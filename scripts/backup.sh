@@ -12,6 +12,11 @@ RCLONE_REMOTE=${RCLONE_REMOTE:-$(env_val RCLONE_REMOTE)}
 RCLONE_CONFIG_DIR=${RCLONE_CONFIG_DIR:-$(env_val RCLONE_CONFIG_DIR)}
 BACKUP_AGE_RECIPIENT=${BACKUP_AGE_RECIPIENT:-$(env_val BACKUP_AGE_RECIPIENT)}
 dir=${BACKUP_DIR:-$HOME/brim-backups}
+# The updater runs this daily and marks each start in .timer: a start in another way (an old cron line)
+# does nothing while that mark is under 2 days old, so the backup does not run twice.
+if [ -z "${BACKUP_TIMER:-}" ] && [ -n "$(find "$dir/.timer" -mtime -2 2> /dev/null)" ]; then
+  exit 0
+fi
 mkdir -p "$dir"
 file=$dir/$(date +%F).sql.gz
 # What the Overview shows (DEPLOY.md section 8): one row in the database with times and a fixed word,

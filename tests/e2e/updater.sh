@@ -102,8 +102,8 @@ services:
     depends_on: { postgres: { condition: service_healthy } }
     # Shorter health waits than on a server: these stand-in images start at once.
     # RELEASES_URL: GitHub's release list, served by the same stand-in. The backup key is a public key only.
-    environment: { DATABASE_URL: "postgres://postgres:x@postgres:5432/postgres", ATTEST_URL: "http://attest:8080", RELEASES_URL: "http://attest:8080/releases", GIT_URL: /nowhere.git, SWAP_SECS: 20, BACKUP_AGE_RECIPIENT: "age1qfars8v2fxd508y4mjg8u83uyseauxp3lmhw3jmlflzcm6uqa9gqkknyat", SETTLE_TRIES: 10, SETTLE_SECS: 5 }
-    volumes: ["/var/run/docker.sock:/var/run/docker.sock", ".:/project", "$dir/b:/backups", "$dir/gh:/usr/local/bin/gh:ro"]
+    environment: { DATABASE_URL: "postgres://postgres:x@postgres:5432/postgres", ATTEST_URL: "http://attest:8080", RELEASES_URL: "http://attest:8080/releases", GIT_URL: /nowhere.git, SWAP_SECS: 20, BACKUP_DIR: "$dir/bk", BACKUP_HOUR: "0", BACKUP_AGE_RECIPIENT: "age1qfars8v2fxd508y4mjg8u83uyseauxp3lmhw3jmlflzcm6uqa9gqkknyat", SETTLE_TRIES: 10, SETTLE_SECS: 5 }
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock", ".:/project", "$dir/b:/backups", "$dir/gh:/usr/local/bin/gh:ro", "$dir/bk:$dir/bk"]
 volumes:
   keepvol:
 YML
@@ -111,12 +111,15 @@ YML
 mkdir -p "$dir/scripts"
 printf 'TEST_KEY\nKEPT_KEY\n' > "$dir/scripts/random-keys.txt"
 printf 'updtest_oldvol\nupdtest_keepvol\n' > "$dir/scripts/old-volumes.txt"
+# Stands in for the daily database backup: notes that the updater's timer started it.
+printf '#!/usr/bin/env bash\n[ -n "${BACKUP_TIMER:-}" ] && echo ran > "$BACKUP_DIR/ran"\n' > "$dir/scripts/backup.sh"
+mkdir -p "$dir/bk"
 echo base > "$dir/release.txt"
 git -C "$dir" add docker-compose.yml scripts release.txt
 git -C "$dir" commit -qm base
 git -C "$dir" rev-parse HEAD > "$dir/.git/base"
 git -C "$dir" checkout -q --detach "$(sha a)"
-printf 'KEPT_KEY=keep-me\nTEST_KEY=\n' > "$dir/.env"
+printf 'KEPT_KEY=keep-me\nTEST_KEY=\nBACKUP_DIR=%s/bk\nRCLONE_CONFIG_DIR=%s/rc\n' "$dir" "$dir" > "$dir/.env"
 docker volume create updtest_oldvol > /dev/null
 
 sql() { dc exec -T postgres psql -U postgres -Atqc "$1"; }
@@ -154,6 +157,30 @@ dc exec -T postgres psql -U postgres -q < "$dir/schema.sql"
 for _ in $(seq 30); do [ -n "$(sql 'select at from updater_seen')" ] && break; sleep 1; done
 [ -n "$(sql 'select at from updater_seen')" ] || fail "no heartbeat"
 dc logs updater 2>&1 | grep -q ERROR && fail "the updater wrote before the migrations ran"
+
+# The daily backup: the timer starts backup.sh once that day, the files stay the folder owner's, and
+# a start in another way (an old cron line) does nothing while the timer's mark is fresh.
+for _ in $(seq 30); do [ -f "$dir/bk/ran" ] && break; sleep 1; done
+[ -f "$dir/bk/ran" ] || fail "the timer did not start the daily backup"
+[ "$(cat "$dir/bk/.timer")" = "$(date -u +%F)" ] || fail "the timer did not mark the day"
+for _ in $(seq 10); do [ "$(stat -c %u "$dir/bk/.timer")" = "$(id -u)" ] && break; sleep 1; done
+[ "$(stat -c %u "$dir/bk/.timer")" = "$(id -u)" ] || fail "the backup mark is not the folder owner's"
+rm "$dir/bk/ran"
+BACKUP_DIR=$dir/bk "$(dirname "$0")/../../scripts/backup.sh" > "$dir/cron.out" 2>&1 || fail "a cron start failed beside the timer: $(cat "$dir/cron.out")"
+[ ! -s "$dir/cron.out" ] || fail "a cron start beside the timer printed: $(cat "$dir/cron.out")"
+sleep 6
+[ ! -f "$dir/bk/ran" ] || fail "the timer started the backup twice on one day"
+# The backup folders are written into .env as host paths when missing, and a set one is kept.
+mkdir -p "$dir/hp/home"
+printf 'BACKUP_DIR=/kept\n' > "$dir/hp/.env"
+docker run --rm -v "$dir/hp:/hp" --entrypoint sh "$reg/updater:latest" -c '. /usr/local/lib/env-keys.sh && host_paths /hp /hp/home' > /dev/null \
+  || fail "host_paths failed"
+grep -qx 'BACKUP_DIR=/kept' "$dir/hp/.env" || fail "a set BACKUP_DIR was changed"
+grep -qx 'RCLONE_CONFIG_DIR=/hp/home/.config/rclone' "$dir/hp/.env" || fail "RCLONE_CONFIG_DIR was not written"
+printf 'RCLONE_CONFIG_DIR="/q"\n' >> "$dir/hp/.env"
+[ "$(docker run --rm -v "$dir/hp:/hp" --entrypoint sh "$reg/updater:latest" -c '. /usr/local/lib/env-keys.sh && env_get /hp RCLONE_CONFIG_DIR')" = /q ] \
+  || fail "a quoted value is read with its quotes"
+echo "ok: daily backup timer"
 
 # Refused, nothing pulled: a run with no approved build (an older dashboard), and a digest whose
 # image is another version than the approved one.

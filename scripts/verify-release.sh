@@ -110,8 +110,13 @@ main() {
   # The random keys the release needs and .env lacks (scripts/random-keys.txt), as the updater makes them.
   if [ -f scripts/env-keys.sh ]; then
     . scripts/env-keys.sh
-    made=$(new_keys .) || { echo "Stopped: a new key could not be written to .env. Run this script again." >&2; exit 1; }
+    made=$(new_keys . && host_paths . "$HOME") || { echo "Stopped: a new key could not be written to .env. Run this script again." >&2; exit 1; }
     [ -z "$made" ] || echo "Made the new keys in .env: $(echo $made)"
+    # The backup folders, made here as you, so Docker does not make them for root.
+    for k in BACKUP_DIR RCLONE_CONFIG_DIR; do
+      d=$(env_get . $k)
+      [ -z "$d" ] || mkdir -p "$d" || { echo "Stopped: could not make the folder $d. Run this script again." >&2; exit 1; }
+    done
   fi
   # The images of others (Postgres, the tunnel) are pinned by digest in the compose file of the release:
   # fetch a new one by that digest, since `up --pull never` would stop on it.

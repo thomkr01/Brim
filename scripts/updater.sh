@@ -170,6 +170,9 @@ old_volumes() {
   done
 }
 
+# The Brim folder's path on the host (the source of this container's /project mount).
+host_dir() { docker inspect -f '{{range .Mounts}}{{if eq .Destination "/project"}}{{.Source}}{{end}}{{end}}' "$(hostname)" 2> /dev/null; }
+
 # swap_updater REF DIGEST SHA: after a healthy update, the checked new updater image (tag next) takes
 # the place of this one through scripts/updater-swap.sh, run from this updater's own image.
 swap_updater() {
@@ -179,22 +182,68 @@ swap_updater() {
   [ "$(docker image inspect -f '{{.Id}}' "$next" 2> /dev/null)" = "$old" ] && return 0
   # A name for the running image, which loses its tag below.
   docker tag "$old" "${1%:*}:rollback" > /dev/null 2>&1
-  host=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/project"}}{{.Source}}{{end}}{{end}}' "$me")
-  [ -n "$host" ] || { echo "no project folder mount: the updater is not replaced"; return 0; }
+  [ -n "$(host_dir)" ] || { echo "no project folder mount: the updater is not replaced"; return 0; }
+  docker tag "$next" "$1" || return 0
+  if start_swap "$3" "$old" "$1"; then SWAPPING=$(($(date +%s) + ${SWAP_SECS:-120} + 60)); else docker tag "$old" "$1"; echo "the swap of the updater did not start: the old updater stays"; fi
+}
+
+# start_swap NEW_SHA OLD_IMAGE REF: starts scripts/updater-swap.sh in a container of OLD_IMAGE, which
+# makes the updater container new from the compose file and .env (and puts OLD_IMAGE back under REF
+# when the new one sends no heartbeat with NEW_SHA).
+start_swap() {
+  me=$(hostname) host=$(host_dir)
+  [ -n "$host" ] || return 1
   # The network that reaches Postgres: Brim's private one, else the first.
   nets=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$me")
   net=$(printf '%s\n' $nets | grep '_private$' | head -n 1)
   [ -n "$net" ] || net=$(printf '%s\n' $nets | head -n 1)
-  docker tag "$next" "$1" || return 0
   docker rm -f brim-updater-swap > /dev/null 2>&1
   docker run -d --name brim-updater-swap --network "$net" -e DATABASE_URL -e SWAP_SECS \
     -v /var/run/docker.sock:/var/run/docker.sock -v "$host:$host" \
-    --entrypoint /usr/local/bin/updater-swap "$old" "$host" "$3" "$old" "$1" > /dev/null \
-    || { docker tag "$old" "$1"; echo "the swap of the updater did not start: the old updater stays"; }
+    --entrypoint /usr/local/bin/updater-swap "$2" "$host" "$1" "$2" "$3" > /dev/null
+}
+
+# An updater put in place by an older one has no backup folders: the older one did not write them.
+# This one writes them into .env and starts again through the swap, so the compose file mounts them.
+backup_folders() {
+  [ -z "${BACKUP_DIR:-}" ] || return 0
+  [ -f /project/.env ] || return 0
+  made=$(write_folders) || { echo "the backup folders could not be written to .env"; return 0; }
+  [ -n "$made" ] || return 0
+  echo "wrote the backup folders into .env ($(echo $made)); the updater starts again with them"
+  if start_swap "${BRIM_SHA:-dev}" "$(docker inspect -f '{{.Image}}' "$(hostname)")" "$(docker inspect -f '{{.Config.Image}}' "$(hostname)")"; then
+    # Nothing more from this container: the swap makes it new, and its heartbeat would count as the new one's.
+    while :; do sleep 60; done
+  fi
+  echo "the updater could not start again: the daily backup starts after the next update"
+}
+
+# Writes the backup folders into .env when missing (host_paths), only when the Brim folder is in a home
+# folder (/home/<name>/<folder> or /root/<folder>): elsewhere the owner's home is not known. Makes
+# each missing folder on the host for the Brim folder's owner, so Docker does not make it for root.
+# Prints the names it wrote.
+write_folders() {
+  host=$(host_dir)
+  home=$(dirname "$host")
+  case $home in /root | /home/*) ;; *) return 0 ;; esac
+  case ${home#/home/} in */*) return 0 ;; esac
+  made=$(host_paths /project "$home") || return 1
+  own=$(stat -c '%u:%g' /project)
+  for k in BACKUP_DIR RCLONE_CONFIG_DIR; do
+    d=$(env_get /project $k)
+    case $d in "$home"/*) ;; *) continue ;; esac
+    # The home folder mounted, each missing part made and given to the owner.
+    docker run --rm -v "$home:/h" --entrypoint sh "$(docker inspect -f '{{.Image}}' "$(hostname)")" -c \
+      'p=/h; IFS=/; for c in $1; do [ -n "$c" ] || continue; p=$p/$c; [ -d "$p" ] || { mkdir "$p" && chown "$2" "$p"; } || exit 1; done' \
+      _ "${d#"$home"/}" "$own" > /dev/null 2>&1 || return 1
+  done
+  [ -z "$made" ] || echo "$made"
 }
 
 run() {
   step 0
+  # A daily backup that runs goes to its end first: the update moves its scripts.
+  [ -z "$BPID" ] || backup_end
   MOVED=
   CHANGED=
   # The build the owner approved: its commit, and the digest of each image (resolved and checked
@@ -332,7 +381,8 @@ SQL
   # Not in $( ): move_files sets MOVED, which the rollback needs.
   before=$(hashes)
   move_files "$target" > /tmp/moved 2>&1 || { finish failed "The server files were not updated: $(cat /tmp/moved). Nothing was changed."; return; }
-  made=$(new_keys /project) || { rollback "A new key could not be written to .env."; return; }
+  # The backup folders as host paths: the folder above the Brim folder is the owner's home.
+  made=$(new_keys /project && write_folders) || { rollback "A new key could not be written to .env."; return; }
   [ -z "$made" ] || echo "made the new keys in .env: $(echo $made)"
   # Nothing unsigned runs: the services this run installs use the checked Brim images, and every other
   # service (in any profile) names its image by digest.
@@ -394,6 +444,56 @@ SQL
   [ -z "$udigest" ] || swap_updater "$uref" "$udigest" "$target"
 }
 
+# The daily database backup: scripts/backup.sh of the Brim folder, once a day from BACKUP_HOUR (UTC), in
+# the background, so the heartbeat goes on. An update waits for it (run), so no script moves under a
+# running backup. The day of the last start is the mark .timer in the backup folder: backup.sh started
+# in another way (an old cron line) does nothing while the mark is fresh. backup.sh notes each result
+# in db_backup_status, which the Overview and the MCP status show. Off without BACKUP_DIR.
+BPID= BRETRY= SWAPPING=
+backup_end() {
+  if wait "$BPID"; then
+    echo "daily backup: done"
+    BRETRY=
+  else
+    echo "daily backup failed: $(tail -n 1 /tmp/backup.log)"
+    # Tried again 2 hours later, the same day.
+    BRETRY=$(($(date +%s) + 7200))
+  fi
+  BPID=
+  # The copies, the log and the mark stay the owner's, as when the backup ran from the owner's cron.
+  find "$BACKUP_DIR" -maxdepth 1 \( -name '*.sql.gz*' -o -name restore-test.log -o -name .timer \) \
+    -exec chown -h "$(stat -c '%u:%g' /project)" {} + 2> /dev/null || true
+}
+backup_tick() {
+  if [ -n "$BPID" ]; then
+    kill -0 "$BPID" 2> /dev/null || backup_end
+    return 0
+  fi
+  [ -n "${BACKUP_DIR:-}" ] && [ -d "$BACKUP_DIR" ] && [ -f /project/scripts/backup.sh ] || return 0
+  hour=${BACKUP_HOUR:-4}
+  hour=${hour#0}
+  case ${hour:-0} in [0-9] | 1[0-9] | 2[0-3]) hour=${hour:-0} ;; *) hour=4 ;; esac
+  now=$(date -u +%H)
+  now=${now#0}
+  [ "${now:-0}" -ge "$hour" ] || return 0
+  if [ "$(cat "$BACKUP_DIR/.timer" 2> /dev/null)" = "$(date -u +%F)" ]; then
+    [ -n "$BRETRY" ] && [ "$(date +%s)" -ge "$BRETRY" ] || return 0
+  fi
+  BRETRY=
+  date -u +%F > "$BACKUP_DIR/.timer"
+  # A backup that hangs (a stalled upload) ends after 2 hours: an update waits for it.
+  BACKUP_TIMER=1 timeout 7200 bash /project/scripts/backup.sh > /tmp/backup.log 2>&1 &
+  BPID=$!
+}
+
+# A backup cut off by a restart of this container (its half file is left) runs again the same day.
+backup_restarted() {
+  [ -n "${BACKUP_DIR:-}" ] && [ -d "$BACKUP_DIR" ] || return 0
+  [ -n "$(find "$BACKUP_DIR" -maxdepth 1 -name '*.tmp' 2> /dev/null)" ] || return 0
+  find "$BACKUP_DIR" -maxdepth 1 -name '*.tmp' -delete
+  rm -f "$BACKUP_DIR/.timer"
+}
+
 # Dumps from before an update are kept 30 days at most (PRIVACY.md).
 prune_dumps() {
   find /backups -maxdepth 1 -name 'pre-update-*.sql.gz*' -mtime +30 -delete 2> /dev/null || true
@@ -407,6 +507,8 @@ until q -c "select target_sha, digests from update_runs limit 0" > /dev/null 2>&
 done
 # A run cut off by a restart of this container cannot be resumed safely.
 q -c "update update_runs set status = 'failed', error = 'The updater restarted during the update. Check the server and try again.', finished_at = now() where status = 'running'"
+backup_folders
+backup_restarted
 n=0
 while :; do
   # The heartbeat carries this updater's commit: the dashboard warns when it lags behind.
@@ -419,6 +521,9 @@ SQL
   # write (the database was briefly unreachable); without this the dashboard would wait forever.
   [ $((n % 10)) -eq 0 ] && q -c "update update_runs set status = 'failed', error = 'The updater could not record the end of the update because the database did not answer. Check the server and try again.', finished_at = now() where status = 'running'"
   n=$((n + 1))
+  # While a swap makes this container new, it starts no backup and no update.
+  [ -n "$SWAPPING" ] && [ "$(date +%s)" -lt "$SWAPPING" ] && { sleep 3; continue; }
+  backup_tick
   RUN=$(q -c "update update_runs set status = 'running' where id = (select min(id) from update_runs where status = 'queued') returning id" 2> /dev/null)
   [ -n "$RUN" ] && run
   sleep 3

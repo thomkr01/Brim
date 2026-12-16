@@ -24,7 +24,7 @@ pub fn list() -> Value {
     json!([
         tool(
             "status",
-            "Running version, the last update run, and the newest release with where its images are (images_ready, or checks, building, failed).",
+            "Running version, the last update run, the last daily database backup (times and problem), and the newest release with where its images are (images_ready, or checks, building, failed).",
             json!({}),
             &[]
         ),
@@ -236,7 +236,15 @@ pub async fn call(st: &State, name: &str, a: &Value) -> Result<Value> {
                 }
                 r
             });
-            json!({"version": std::env::var("BRIM_SHA").ok(), "last_update": run, "newest_release": newest_release(&st.github).await})
+            let backup = sqlx::query_scalar::<_, Option<Value>>(
+                "SELECT to_jsonb(b) FROM mcp_db_backup b",
+            )
+            .fetch_one(&st.db)
+            .await
+            .ok()
+            .flatten();
+            json!({"version": std::env::var("BRIM_SHA").ok(), "last_update": run,
+                "database_backup": backup, "newest_release": newest_release(&st.github).await})
         }
         "logs_tail" => {
             let svc = a["service"].as_str().unwrap_or_default();
