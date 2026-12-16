@@ -15,6 +15,11 @@ on:
         description: Run the full deep sweep in e2e
         type: boolean
         default: false
+  # Every night on main: the tests and the full deep sweep, which no landing runs (about an hour). A
+  # fail here stops no landing; the night's result is read the next morning (the job summary lists
+  # each FAIL line).
+  schedule:
+    - cron: '0 2 * * *'
 
 permissions:
   contents: read
@@ -254,7 +259,7 @@ jobs:
   # on its tag.
   e2e:
     needs: [changes, proved]
-    if: ${{ !cancelled() && !contains(needs.proved.outputs.green, ' e2e ') && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref != 'refs/heads/main' && needs.changes.outputs.dashboard == 'true')) }}
+    if: ${{ !cancelled() && !contains(needs.proved.outputs.green, ' e2e ') && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref != 'refs/heads/main' && needs.changes.outputs.dashboard == 'true')) }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -321,8 +326,21 @@ jobs:
       - run: mkdir -p "$E2E_OUT" && npm i --no-save playwright@1.64.1 && npx playwright install --with-deps chromium
       - name: Dashboard browser sweep
         env:
-          DEEP: ${{ inputs.deep && '1' || '' }}
-        run: tests/e2e/run.sh
+          DEEP: ${{ (inputs.deep || github.event_name == 'schedule') && '1' || '' }}
+        run: |
+          set -o pipefail
+          tests/e2e/run.sh 2>&1 | tee "$E2E_OUT/run.log"
+      # The FAIL lines of the sweep and of deep.js on the run's page, so a red run says what failed.
+      - name: Fails in the summary
+        if: failure()
+        run: |
+          {
+            echo '## Browser sweep fails'
+            echo '```'
+            grep -A150 -x FAIL "$E2E_OUT/run.log" | grep -v -E ' (INFO|WARN|DEBUG) ' | head -100
+            cat "$E2E_OUT/result.txt" "$E2E_OUT/matrix/result.txt" 2>/dev/null | grep '^FAIL' | head -150
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:

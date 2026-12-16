@@ -660,7 +660,8 @@ const findOverflow = () => {
   for (let n; (n = w.nextNode());) {
     const t = n.textContent.trim();
     const el = n.parentElement;
-    if (!t || !el || el.closest('script,style,svg,option,select,[aria-hidden=true]') || !vis(el)) continue;
+    // `.sr`: text for screen readers only, hidden on purpose by a 1 px clip
+    if (!t || !el || el.closest('script,style,svg,option,select,[aria-hidden=true],.sr') || !vis(el)) continue;
     const r = document.createRange(); r.selectNodeContents(n);
     const rs = [...r.getClientRects()].filter((x) => x.width > 1 && x.height > 1);
     // skip text that is off screen on purpose (closed mobile menu) or scrolled inside a scroll box
@@ -714,8 +715,9 @@ async function overflow(browser) {
     for (const h of ['#/', '#/update', '#/commands', '#/raiders', '#/raider-appeal', ...PAGES.map((p) => `#/${G}/${p}`)]) {
       await page.goto(`${base}/${h}`);
       await settle(page);
-      // open collapsed parts so their text is measured too
-      await page.evaluate(() => document.querySelectorAll('main details:not(.ico):not(header details)').forEach((d) => (d.open = true)));
+      // open collapsed parts so their text is measured too; a popup menu (a row's menu) opens one at a time
+      // for a person, so all of them open at once only cover each other
+      await page.evaluate(() => document.querySelectorAll('main details:not(.ico):not(.rowmenu):not(.menu):not(header details)').forEach((d) => (d.open = true)));
       await settle(page);
       const bad = await page.evaluate(findOverflow);
       // Every info card opens on focus and stays inside the page area and the screen.
