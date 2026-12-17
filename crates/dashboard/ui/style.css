@@ -456,7 +456,8 @@ table.stats tr.detail ul { margin:0; padding-left:var(--space-20); white-space:n
 .toast.saved .i { width:22px; height:22px; flex:none; }
 .working { display:inline-flex; align-items:center; gap:12px; font-weight:600; vertical-align:middle; }
 .working .dots { position:relative; width:22px; height:22px; flex:none; }
-.working .dots i { position:absolute; display:block; width:8px; height:8px; border-radius:50%; animation:dot1 2.4s cubic-bezier(.65,0,.35,1) infinite; }
+/* --dots-at: the clock's place in the round (common.rs `keep_pace`), so dots drawn again go on where they were. */
+.working .dots i { position:absolute; display:block; width:8px; height:8px; border-radius:50%; animation:dot1 2.4s cubic-bezier(.65,0,.35,1) var(--dots-at, 0s) infinite; }
 .working .dots i:nth-child(1) { left:0; top:0; background:#FFA36C; }
 .working .dots i:nth-child(2) { right:0; top:0; background:#FF6F91; animation-name:dot2; }
 .working .dots i:nth-child(3) { right:0; bottom:0; background:#9B7BFF; animation-name:dot3; }

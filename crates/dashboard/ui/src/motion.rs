@@ -245,4 +245,34 @@ mod tests {
         }
         assert!(bad.is_empty(), "a fold outside the shared ease:\n{}", bad.join("\n"));
     }
+
+    /// The shared ease reads a size with a part taken out of the layout for a moment (`display:none`, a closed
+    /// `<details>`). Firefox moves a box scrolled near its end at that read, so the side menu jumped when a section
+    /// closed. Each such read comes after `common::scroll_places` and before `common::put_back`, which sets the scroll
+    /// place again once the ease's start is drawn.
+    #[test]
+    fn a_size_read_keeps_the_scroll_place() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let src = std::fs::read_to_string(dir.join("src/common.rs")).unwrap();
+        let lines: Vec<&str> = src.lines().collect();
+        let mut bad = vec![];
+        for (n, line) in lines.iter().enumerate() {
+            let next = &lines[n + 1..(n + 3).min(lines.len())];
+            let reads = next.iter().any(|l| l.contains("place()") || l.contains("h(&") || l.contains("css_height("));
+            let out = line.contains("set_property(\"display\", \"none\")") || line.contains("remove_attribute(\"open\")");
+            if !(out && reads) {
+                continue;
+            }
+            // The nearest function start above and below the read.
+            let fn_at = |l: &&str| l.starts_with("fn ") || l.starts_with("pub fn ") || l.starts_with("pub(crate) fn ");
+            let top = lines[..n].iter().rposition(fn_at).unwrap_or(0);
+            let end = lines[n..].iter().position(fn_at).map_or(lines.len(), |i| n + i);
+            let before = lines[top..n].iter().any(|l| l.contains("scroll_places("));
+            let after = lines[n..end].iter().any(|l| l.contains("put_back("));
+            if !(before && after) {
+                bad.push(format!("common.rs:{}: {}", n + 1, line.trim()));
+            }
+        }
+        assert!(bad.is_empty(), "a size read with no scroll_places before it and put_back after it:\n{}", bad.join("\n"));
+    }
 }

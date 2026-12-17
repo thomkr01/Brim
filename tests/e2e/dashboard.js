@@ -1160,6 +1160,14 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     const tools = "document.querySelector('nav > button.nav-label:last-of-type')?.getBoundingClientRect().top";
     await watch('the side menu Modules, first click', tools, () => title.click());
     await watch('the side menu Modules, second click', tools, () => title.click());
+    // A section closed with the menu scrolled to its end: the menu gets shorter, and the rows above must glide down
+    // with the ease, not stand at their new place at once (the browser moved the scroll at the first size read).
+    const last = page.locator('nav > button.nav-label').last();
+    await settle(page);
+    await page.evaluate(() => { const n = document.querySelector('nav'); n.scrollTop = n.scrollHeight; });
+    await settle(page);
+    await watch('the side menu last section, closed at the end of the menu', tools, () => last.click());
+    await watch('the side menu last section, opened again', tools, () => last.click());
     // A folded part with the fold arrow (Advanced on a settings page).
     await page.goto(`${base}/#/${gid}/automod`);
     const adv = page.locator('main details.adv > summary').first();

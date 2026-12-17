@@ -285,6 +285,7 @@ pub fn Update() -> impl IntoView {
         d["run"]["step_elapsed"] = Value::Null;
         d
     });
+    let empty = Memo::new(move |_| data.with(Value::is_null));
     let active = move || {
         matches!(
             still.with(|d| d["run"]["status"].as_str().map(String::from)).as_deref(),
@@ -518,7 +519,8 @@ pub fn Update() -> impl IntoView {
 
     view! {
         <Head guild=String::new() page="Brim".into() big="Update".into() />
-        {move || match (data.with(Value::is_null), failed.get()) {
+        // Only the change from loading to loaded draws the page again; each poll answer updates the parts that read it.
+        {move || match (empty.get(), failed.get()) {
             (true, false) => view! { <p><Working /></p> }.into_any(),
             (true, true) => view! { <p class="err">"The update page could not be loaded. Reload the page to try again."</p> }.into_any(),
             _ => view! { {head} {earlier} }.into_any(),

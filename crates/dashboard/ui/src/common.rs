@@ -37,6 +37,32 @@ const EASE_ONLY: [&str; 6] = [
     "min-height",
 ];
 
+/// The scroll place of every box that scrolls around `el`, and of the page, read before an ease takes a part out of the
+/// layout for a moment to read a size (`put_back` sets them again once the ease's start is drawn). A part taken out of the
+/// layout makes the content shorter, and the browser moves a box scrolled near its end up to fit (Firefox at once, at the
+/// read): the content stood at its end place before the ease began (the side menu, scrolled to its end, jumped when a
+/// section closed). With the place put back, the content moves only as the ease makes it shorter, frame by frame.
+fn scroll_places(el: &web_sys::Element) -> Vec<(web_sys::Element, i32, i32)> {
+    let mut at = vec![];
+    let mut e = el.parent_element();
+    while let Some(x) = e {
+        if x.scroll_top() != 0 || x.scroll_left() != 0 {
+            at.push((x.clone(), x.scroll_top(), x.scroll_left()));
+        }
+        e = x.parent_element();
+    }
+    at
+}
+
+/// Sets the scroll places that `scroll_places` read. Called when the ease's start is drawn, before its end values are set:
+/// at the end values the content can be shorter, and the place would not fit yet.
+fn put_back(at: Vec<(web_sys::Element, i32, i32)>) {
+    for (x, top, left) in at {
+        x.set_scroll_top(top);
+        x.set_scroll_left(left);
+    }
+}
+
 /// Eases an element's box (height, padding, margin, border) and opacity from where it is now to its resting place (`open`) or to
 /// nothing, with the approved ease. The last frame is the resting frame: the values it eases to are read from the element itself.
 fn ease_box(el: &web_sys::HtmlElement, open: bool, fresh: bool) {
@@ -63,6 +89,7 @@ fn ease_box(el: &web_sys::HtmlElement, open: bool, fresh: bool) {
         }
         let _ = st.set_property("opacity", &o.to_string());
     };
+    let places = scroll_places(el);
     let now = if fresh { None } else { read(el) };
     for p in GROW_PROPS.iter().chain(&EASE_ONLY) {
         let _ = st.remove_property(p);
@@ -128,6 +155,7 @@ fn ease_box(el: &web_sys::HtmlElement, open: bool, fresh: bool) {
     });
     set(&from, from_o);
     let _ = el.offset_width(); // the start is drawn once, then the box eases
+    put_back(places);
     let _ = st.set_property(
         "transition",
         &GROW_PROPS
@@ -272,6 +300,28 @@ fn card_rest_later(c: &web_sys::HtmlElement) {
     );
 }
 
+/// The length of one round of the loading dots (style.css `.working .dots i`, `dot1` to `dot4`).
+const DOTS_ROUND_MS: f64 = 2400.0;
+
+/// Sets the loading dots in `e` to the clock (style.css `--dots-at`), so dots drawn again (a part redrawn with new
+/// data) go on where the old ones were and never start their round again. All dots on the page move together.
+fn keep_pace(e: &web_sys::Element) {
+    use wasm_bindgen::JsCast;
+    let at = format!("-{:.0}ms", js_sys::Date::now() % DOTS_ROUND_MS);
+    let mut all = vec![];
+    if e.matches(".dots").unwrap_or(false) {
+        all.push(e.clone());
+    }
+    if let Ok(l) = e.query_selector_all(".dots") {
+        all.extend((0..l.length()).filter_map(|i| l.item(i)).filter_map(|n| n.dyn_into::<web_sys::Element>().ok()));
+    }
+    for d in all {
+        if let Some(h) = d.dyn_ref::<web_sys::HtmlElement>() {
+            let _ = h.style().set_property("--dots-at", &at);
+        }
+    }
+}
+
 /// What a page shows after it loads comes in as smoothly as the page itself, for every page at once (set up once at
 /// start, one observer on the page):
 /// - the parts that take the place of the loading line (`Working`) fade in (`motion::enter`), never show at once;
@@ -326,8 +376,20 @@ pub fn ease_loads() {
         }
     };
     let changed = Closure::<dyn Fn(js_sys::Array)>::new(move |recs: js_sys::Array| {
+        // A load ends when a part that held only a loading sign (`.working`, the `Working` line) leaves the page. A part with
+        // more in it than its sign (a card with its "Updating" sign, drawn again with each poll answer of the Update page) is
+        // a redraw, not a load: nothing of it may fade in again (the Update page blinked each second).
         let mut loaded = false;
-        // What waited below a loading part (style.css `.wait-below`: hidden until it loads) fades in when it goes.
+        let only_signs = |e: &web_sys::Element| {
+            let mut signs: Vec<web_sys::Element> = vec![];
+            if e.matches(".working").unwrap_or(false) {
+                signs.push(e.clone());
+            } else if let Ok(l) = e.query_selector_all(".working") {
+                signs.extend((0..l.length()).filter_map(|i| l.item(i)).filter_map(|n| n.dyn_into::<web_sys::Element>().ok()));
+            }
+            let text = |x: &web_sys::Element| x.text_content().unwrap_or_default().split_whitespace().collect::<String>();
+            !signs.is_empty() && text(e) == signs.iter().map(text).collect::<String>()
+        };
         let mut below: Vec<(Option<web_sys::Element>, Option<web_sys::Element>)> = vec![];
         let mut added: Vec<web_sys::Element> = vec![];
         let mut cards: Vec<web_sys::HtmlElement> = vec![];
@@ -341,11 +403,7 @@ pub fn ease_loads() {
                     .item(i)
                     .and_then(|n| n.dyn_into::<web_sys::Element>().ok())
                 {
-                    if e.matches(".working").unwrap_or(false)
-                        || e.query_selector(".working").ok().flatten().is_some()
-                    {
-                        loaded = true;
-                    }
+                    loaded |= only_signs(&e);
                     if e.matches(".wait-below").unwrap_or(false)
                         || e.query_selector(".wait-below").ok().flatten().is_some()
                     {
@@ -365,6 +423,7 @@ pub fn ease_loads() {
                     .and_then(|n| n.dyn_into::<web_sys::Element>().ok())
                 {
                     watch(&e);
+                    keep_pace(&e);
                     added.push(e);
                 }
             }
@@ -490,6 +549,7 @@ pub fn ease_folds() {
         let st = det.style();
         let h = css_height;
         // Where it is now (also in the middle of an ease), then both ends, all read before the next frame is drawn.
+        let places = scroll_places(&det);
         let from = h(&det);
         let _ = st.remove_property("height");
         let _ = det.set_attribute("open", "");
@@ -519,6 +579,7 @@ pub fn ease_folds() {
             let _ = ks.set_property("opacity", if open { "1" } else { "0" });
         }
         let _ = det.offset_width(); // the start is drawn once, then the box eases
+        put_back(places);
         let _ = st.set_property("transition", &format!("height {ease}"));
         let _ = st.set_property("height", &format!("{}px", if open { full } else { shut }));
         set_timeout(
