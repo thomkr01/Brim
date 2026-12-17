@@ -19,7 +19,7 @@ on:
   # fail here stops no landing; the night's result is read the next morning (the job summary lists
   # each FAIL line).
   schedule:
-    - cron: '0 2 * * *'
+    - cron: '17 2 * * *'
 
 permissions:
   contents: read
