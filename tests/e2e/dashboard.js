@@ -1167,7 +1167,9 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.evaluate(() => { const n = document.querySelector('nav'); n.scrollTop = n.scrollHeight; });
     await settle(page);
     await watch('the side menu last section, closed at the end of the menu', tools, () => last.click());
-    await watch('the side menu last section, opened again', tools, () => last.click());
+    // Open again for the parts below; it grows below the view, so nothing in view moves.
+    await last.click();
+    await settle(page);
     // A folded part with the fold arrow (Advanced on a settings page).
     await page.goto(`${base}/#/${gid}/automod`);
     const adv = page.locator('main details.adv > summary').first();
