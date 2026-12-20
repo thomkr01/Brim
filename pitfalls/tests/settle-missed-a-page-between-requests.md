@@ -1,0 +1,5 @@
+# A check read a page that was still loading between two requests
+
+The nightly deep sweep failed once with "none overview: hidden but content shown", while the screenshot showed "No access". The page gate shows a skeleton until the access, the config and the list limits are loaded. Between two of these requests, no request was open and nothing moved, so `settle` saw a still page and the check read the skeleton. The cause was in the shared wait, so every check after `settle` could see a page that was not done.
+*Avoid:* `settle` (`tests/e2e/settle.js`) also waits while a loading sign shows in `main`: the skeleton `.skel` or the loading dots `.working`. A page shows that it loads only with these two, the loading sign of the design rules (`<Working />` or a `.skel` block), never with a sign of its own, so `settle` knows every loading state.
+*Check:* the `pages` part of `tests/e2e/deep.js` for the level with no access, every night on `main`, and every browser sweep, because each check reads after `settle`.

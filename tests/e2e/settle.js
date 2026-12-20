@@ -2,7 +2,8 @@
 // A read right after a window size change, a click or a navigation can see a part in the middle of
 // its slide or fade, and a fixed wait is too short on a slow runner. `settle` waits until the page
 // stands still: the fonts are loaded, two frames are drawn, and every animation and transition that
-// has an end has ended, and no request of the page is still open. An animation with no end (a
+// has an end has ended, no request of the page is still open, and no loading sign shows in the page
+// (the skeleton `.skel` or the loading dots `.working`). An animation with no end (a
 // spinner, a loop) is not waited for. Requests are counted only in a window made by `context` below.
 // tools/e2e-lint.mjs fails a test that reads the page after such a step without `settle` first, and a
 // check of whether a part is there with no wait for it (`shows`, `gone`, `until` below).
@@ -60,17 +61,21 @@ const settleInPage = (max = 5000) => {
   const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
   const later = window.__e2eRawTimeout || setTimeout;
   const end = performance.now() + max;
+  // A loading sign means the page is not done, also in the gap between two requests: the page gate
+  // showed its skeleton between the access answer and the next request, so a read there missed "No access".
+  const loading = () => [...document.querySelectorAll('main .skel, main .working')].filter((e) => e.checkVisibility({ visibilityProperty: true }));
   const moving = () => document.getAnimations().filter((a) => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime));
   const round = async () => {
     await frame();
     await frame();
     const now = moving();
     const calls = window.__e2eOpenCalls || 0;
-    if (!now.length && !calls) return [];
-    if (performance.now() > end) return [...now.map((a) => a.transitionProperty || a.animationName || 'animation'), ...(calls ? [`${calls} open requests`] : [])];
+    const signs = loading().length;
+    if (!now.length && !calls && !signs) return [];
+    if (performance.now() > end) return [...now.map((a) => a.transitionProperty || a.animationName || 'animation'), ...(calls ? [`${calls} open requests`] : []), ...(signs ? [`${signs} loading signs`] : [])];
     const left = end - performance.now();
-    // An open request is looked at again every 50 ms; its answer can start a new animation.
-    const step = calls ? Math.min(left, 50) : left;
+    // An open request or a loading sign is looked at again every 50 ms; its answer can start a new animation.
+    const step = calls || signs ? Math.min(left, 50) : left;
     await Promise.race([Promise.all(now.map((a) => a.finished.catch(() => {}))), new Promise((r) => later(r, step))]);
     // A part that ends can start the next one (a fade after a slide): look again.
     return round();
