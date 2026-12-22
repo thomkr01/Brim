@@ -35,11 +35,7 @@ pub(crate) fn rows(config: &Value, guild: &Value) -> Vec<Value> {
         r["pick"] = json!({"section": "greetings", "path": "channel"});
         out.push(r);
     }
-    let flags = guild["system_channel_flags"].as_u64().unwrap_or(0);
-    if system.is_some()
-        && picked.is_none_or(|c| Some(c) == system)
-        && flags & SUPPRESS_JOIN_NOTIFICATIONS == 0
-    {
+    if twice(config, guild) {
         out.push(json!(Check {
             id: "greetings_join_line".into(),
             severity: Severity::Warn,
@@ -58,7 +54,21 @@ pub(crate) fn rows(config: &Value, guild: &Value) -> Vec<Value> {
     out
 }
 
-/// Sets only the join flag of the System Messages channel; every other flag stays.
+/// Brim greets in the System Messages channel, and Discord posts its own join line there too.
+fn twice(config: &Value, guild: &Value) -> bool {
+    let system = guild["system_channel_id"].as_str();
+    let picked = config["greetings"]["channel"]
+        .as_str()
+        .filter(|c| !c.is_empty());
+    let flags = guild["system_channel_flags"].as_u64().unwrap_or(0);
+    crate::overview::on(config, "greetings")
+        && system.is_some()
+        && picked.is_none_or(|c| Some(c) == system)
+        && flags & SUPPRESS_JOIN_NOTIFICATIONS == 0
+}
+
+/// Sets only the join flag of the System Messages channel, and only while Brim greets there; every
+/// other flag stays. The Overview's Fix and the end of the setup wizard.
 pub(crate) async fn fix(
     st: &AppState,
     s: &Sess,
@@ -74,10 +84,10 @@ pub(crate) async fn fix(
                 "Brim could not read the server from Discord ({e}). Try again in a minute."
             ))
         })?;
-    let flags = g["system_channel_flags"].as_u64().unwrap_or(0);
-    if flags & SUPPRESS_JOIN_NOTIFICATIONS != 0 {
+    if !twice(config, &g) {
         return Ok(());
     }
+    let flags = g["system_channel_flags"].as_u64().unwrap_or(0);
     st.discord
         .call(
             Method::PATCH,
@@ -96,7 +106,7 @@ pub(crate) async fn fix(
         guild,
         config,
         None,
-        "turned off Discord's own join line from the security score",
+        "turned off Discord's own join line",
     )
     .await;
     Ok(())
@@ -105,6 +115,21 @@ pub(crate) async fn fix(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Greetings in another channel, or off: Discord's join line stays, with nothing sent.
+    #[test]
+    fn the_join_line_is_doubled_only_where_brim_greets() {
+        let g = json!({"system_channel_id": "5", "system_channel_flags": 2});
+        assert!(twice(
+            &json!({"greetings": {"enabled": true, "channel": "5"}}),
+            &g
+        ));
+        assert!(!twice(
+            &json!({"greetings": {"enabled": true, "channel": "6"}}),
+            &g
+        ));
+        assert!(!twice(&json!({"greetings": {"enabled": false}}), &g));
+    }
 
     #[test]
     fn the_rows_follow_the_channel_and_the_flag() {

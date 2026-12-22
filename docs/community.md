@@ -4,7 +4,7 @@
 
 Community is one module with a switch for each part.
 
-- **Greetings.** Brim says hi when a member joins. It waits for verification and stays silent during a raid. You can also turn on bye for a member who leaves.
+- **Greetings.** Brim says hi when a member joins. It waits for verification and stays silent during a raid. You can also turn on bye for a member who leaves. When Brim greets in the System Messages channel, a finished setup turns off Discord's own join line, so nobody is greeted twice.
 - **Giveaways.** Members enter with a button or a reaction. Brim draws the winners.
 - **Forms.** A member answers in a Discord pop-up, one question at a time in DMs, or on a web page after a Discord login. A form can be anonymous. Where a form allows it, banned and quarantined members can answer on the web page.
 - **Reaction roles.** Members pick roles with buttons, menus or reactions. This part is off until you turn it on.

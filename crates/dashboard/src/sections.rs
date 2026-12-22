@@ -1010,7 +1010,8 @@ struct After {
 }
 
 /// After the wizard's settings are saved: a value picked in it is a choice, so the Overview row
-/// "Security setup differs" counts it as kept.
+/// "Security setup differs" counts it as kept. Discord's own join line goes off where Brim greets
+/// in the same channel.
 async fn wizard_after(
     State(st): State<AppState>,
     s: Sess,
@@ -1021,6 +1022,13 @@ async fn wizard_after(
     let (_, config) = store::current(&st.db, guild).await?;
     for (id, shown) in crate::security_setup::keep_lines(&config, &b.chosen, level) {
         crate::rowmodel::store_keep(&st, guild, &id, &shown).await?;
+    }
+    if crate::overview::on(&config, "greetings") {
+        crate::sections::not_protecting(&st, guild).await?;
+        let fix = crate::greetings::fix(&st, &s, guild, &config);
+        let (out, t) = crate::discord::recording(fix).await;
+        out?;
+        crate::layout::record_own(&st, guild, s.user_id, "Discord server settings", &t).await;
     }
     Ok(Json(json!({"ok": true})))
 }
@@ -2844,6 +2852,46 @@ mod tests {
             .execute(&st.db)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_setup_turns_off_discords_join_line_where_brim_greets() {
+        let Some((mut st, s, g)) = crate::api::g3_handler_tests::setup(9_955_000_000).await else {
+            return;
+        };
+        let sent: crate::Shared<String, Value> = Default::default();
+        let s2 = sent.clone();
+        let server = json!({"id": g.to_string(), "owner_id": "7", "system_channel_id": "5",
+            "system_channel_flags": 2});
+        let app = axum::Router::new().route(
+            "/guilds/{id}",
+            axum::routing::get(move || async move { Json(server) }).patch(
+                move |Json(b): Json<Value>| async move {
+                    s2.lock().unwrap().insert("patch".into(), b);
+                    Json(json!({}))
+                },
+            ),
+        );
+        st.discord.api = mock_state(app).await.discord.api;
+        for (channel, want) in [
+            ("6", Value::Null),
+            ("5", json!({"system_channel_flags": 3})),
+        ] {
+            let c = json!({"greetings": {"enabled": true, "channel": channel}});
+            let mut tx = st.db.begin().await.unwrap();
+            let v = store::current(&st.db, g).await.unwrap().0;
+            store::commit(&mut tx, g, v, &c, 7).await.unwrap();
+            tx.commit().await.unwrap();
+            st.discord.memo.lock().unwrap().clear();
+            let b = After {
+                chosen: Default::default(),
+            };
+            let _ = wizard_after(State(st.clone()), s.clone(), Path(g), Json(b))
+                .await
+                .unwrap();
+            let got = sent.lock().unwrap().get("patch").cloned();
+            assert_eq!(got.unwrap_or_default(), want, "greets in {channel}");
+        }
     }
 
     /// A recorded transcript opens the gate even when no config version named its channel.

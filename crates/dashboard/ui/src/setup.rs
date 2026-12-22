@@ -146,6 +146,14 @@ fn changes(a: &Value, b: &Value) -> Vec<(String, Value)> {
     out
 }
 
+/// Brim greets in Discord's System Messages channel (`dc`, the server as Discord has it), where
+/// Discord's own join line would greet too.
+fn greets_in_system(c: &Value, dc: &Value) -> bool {
+    let system = dc["system_channel"].as_str();
+    let picked = c["greetings"]["channel"].as_str().filter(|x| !x.is_empty());
+    is_on(c, "greetings") && system.is_some() && picked.is_none_or(|x| Some(x) == system)
+}
+
 /// The Advanced settings the person changed, with the picked value, for a part that ends up on. The
 /// Overview then counts each one as kept.
 fn chosen(saved: &Value, draft: &Value) -> Map<String, Value> {
@@ -548,13 +556,14 @@ pub fn Wizard(guild: String) -> impl IntoView {
                         Err(e) => refused.push(format!("Discord's own server settings: {e}")),
                     }
                 }
+                // Always: it also turns Discord's own join line off where Brim greets.
                 let picked = val.with_untracked(|v| orig.with_untracked(|o| chosen(o, v)));
-                if only.is_none() && mine.get_untracked() >= 3 && !picked.is_empty() {
+                if only.is_none() && mine.get_untracked() >= 3 {
                     let body = json!({"chosen": picked});
                     match api("POST", &format!("/api/guilds/{g}/wizard/after"), Some(body)).await {
                         Ok(_) => {}
                         Err(e) if e == "step_up_required" => return Err(e),
-                        Err(e) => refused.push(format!("Your choices on the Overview: {e}")),
+                        Err(e) => refused.push(format!("Discord's own join line: {e}")),
                     }
                 }
                 Ok(json!({"refused": refused, "saved": saved}))
@@ -752,7 +761,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
             let create = move || {
                 let start = start.clone();
                 let a = Ask::new("Create channels?")
-                    .text(format!("Brim creates roles and channels in your server: the log channels, the Information category with {}, and the staff roles. It changes only what Brim made.", if val.with_untracked(|v| is_on(v, "catch")) { "#announcements, #rules and the golden channel" } else { "#announcements and #rules" }))
+                    .text(format!("Brim creates roles and channels in your server: the log channels, the Information category with {}, and the staff roles. It changes only what Brim made.{}", if val.with_untracked(|v| is_on(v, "catch")) { "#announcements, #rules and the golden channel" } else { "#announcements and #rules" }, if val.with_untracked(|v| dc.with_untracked(|d| greets_in_system(v, d))) { " Discord’s own join line is turned off, because Brim greets in that channel." } else { "" }))
                     .yes("Create Channels");
                 ask(a, move |_| {
                     // The buttons wait from the answer on: a second press would start a second run.
@@ -1077,6 +1086,17 @@ mod tests {
                 ("x.y".to_string(), json!(2))
             ]
         );
+    }
+
+    #[test]
+    fn the_join_line_goes_off_only_where_brim_greets() {
+        let dc = json!({"system_channel": "5"});
+        let on = |c: Value| json!({"greetings": {"enabled": true, "channel": c}});
+        assert!(greets_in_system(&on(Value::Null), &dc));
+        assert!(greets_in_system(&on(json!("5")), &dc));
+        assert!(!greets_in_system(&on(json!("6")), &dc));
+        assert!(!greets_in_system(&on(Value::Null), &json!({})));
+        assert!(!greets_in_system(&json!({}), &dc));
     }
 
     #[test]
