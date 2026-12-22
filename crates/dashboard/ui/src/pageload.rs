@@ -8,7 +8,7 @@
 //!   sign, and its pictures are in. A failed request is an answer too. After `MAX_MS` the page shows what it has, and
 //!   a part that is still not there keeps its own `Working` sign.
 //! - The outlines are the page's own shape from its last visit (`trace`: places and sizes only, no text), kept in the
-//!   browser per page until the logout (`forget`). A page with no kept shape gets plain cards (`plain`).
+//!   browser per page until the logout (`common::signed_out`). A page with no kept shape gets plain cards (`plain`).
 //! - Only opening a page starts it. A poll, a filter or a save after that never brings the outlines back.
 
 use crate::{common::screen_zoom, motion};
@@ -282,19 +282,14 @@ struct Part {
 }
 
 /// What the name of every kept shape starts with.
-const KEPT: &str = "outline:";
+pub const KEPT: &str = "outline:";
 
-/// Drops all kept shapes at a logout: the next person at this browser does not see which pages were open.
+/// At a logout: a page that just showed keeps no shape any more (`common::signed_out` drops the kept ones).
 pub fn forget() {
     LOAD.with(|l| {
         let mut l = l.borrow_mut();
-        *l = Load { turn: l.turn + 1, ..Load::default() }; // a page that just showed keeps no shape any more
+        *l = Load { turn: l.turn + 1, ..Load::default() };
     });
-    let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) else { return };
-    let names: Vec<String> = (0..s.length().unwrap_or(0)).filter_map(|i| s.key(i).ok().flatten()).collect();
-    for k in names.iter().filter(|k| k.starts_with(KEPT)) {
-        let _ = s.remove_item(k);
-    }
 }
 
 /// The kept shapes: phone and desktop pages differ, so each has its own.

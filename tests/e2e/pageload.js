@@ -147,15 +147,22 @@ const look = () => {
   if (polls < 3) failed.push(`pageload: the Update page asked only ${polls} times`);
   if ((await state()).opened !== first) failed.push('pageload: a poll brought the outlines back');
 
-  // A logout drops the kept shapes.
-  const kept = () => page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('outline:')).length);
-  if (!(await kept())) failed.push('pageload: no page shape was kept');
+  // A logout drops all that the browser kept about the person's servers: the page shapes, the last server, an unfinished
+  // setup. A server ID in any entry means that one was missed.
+  await page.goto(`${base}/#/${g}/wizard`);
+  await settle(page);
+  await page.locator('button.setup-way', { hasText: 'Choose myself' }).click();
+  await settle(page);
+  const kept = () => page.evaluate(() => Object.entries(localStorage).filter(([k, v]) => k.startsWith('outline:') || /\d{17}/.test(k + v)).map(([k]) => k.replace(/:.*/, '')));
+  const before = await kept();
+  for (const k of ['outline', 'last_guild', 'setup']) if (!before.includes(k)) failed.push(`pageload: the browser kept no ${k} before the logout`);
   await page.route('**/auth/logout', (r) => r.fulfill({ json: {} }));
   await page.route('**/api/me', (r) => r.fulfill({ status: 401, json: { error: 'signed out' } }));
   const reload = page.waitForEvent('load');
   await page.evaluate(() => [...document.querySelectorAll('header button')].find((b) => b.textContent === 'Logout').click());
   await reload;
-  if (await kept()) failed.push('pageload: page shapes stayed after a logout');
+  const after = await kept();
+  if (after.length) failed.push(`pageload: kept after a logout: ${[...new Set(after)].join(', ')}`);
 
   await browser.close();
   if (failed.length) { console.log('pageload.js FAILED:\n' + failed.join('\n')); process.exit(1); }

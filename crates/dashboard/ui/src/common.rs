@@ -757,10 +757,24 @@ pub fn eased<T: Clone + Send + Sync + 'static, K: PartialEq + Clone + 'static>(
 
 thread_local! { pub static CSRF: RefCell<String> = const { RefCell::new(String::new()) }; }
 
-/// After a logout: no later 401 may send the page to sign-in (that signed the person in again), and the browser drops the
-/// page shapes it kept.
+/// Where the browser keeps the server opened last.
+pub const LAST_GUILD: &str = "last_guild";
+/// What the names of the kept drafts of the Setup wizard start with, before the server ID.
+pub const SETUP_DRAFT: &str = "setup:";
+/// What the browser keeps about a person's servers: the name of each entry, or its start. A choice of looks (motion,
+/// colours, folded menu parts) says nothing about them and stays.
+const PERSONAL: [&str; 3] = [LAST_GUILD, SETUP_DRAFT, crate::pageload::KEPT];
+
+/// After a logout: no later 401 may send the page to sign-in (that signed the person in again), and the browser drops what
+/// it kept about the person's servers (`PERSONAL`).
 pub fn signed_out() {
     crate::pageload::forget();
+    if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let names: Vec<String> = (0..s.length().unwrap_or(0)).filter_map(|i| s.key(i).ok().flatten()).collect();
+        for k in names.iter().filter(|k| PERSONAL.iter().any(|p| k.starts_with(p))) {
+            let _ = s.remove_item(k);
+        }
+    }
     CSRF.with(|c| c.borrow_mut().clear());
 }
 

@@ -742,7 +742,7 @@ fn App() -> impl IntoView {
     // The server the user last opened, so pages without a server (Update, Commands) can mark it in the menu.
     let storage = || web_sys::window().and_then(|w| w.local_storage().ok().flatten());
     let stored_last = move || {
-        let g = storage().and_then(|s| s.get_item("last_guild").ok().flatten());
+        let g = storage().and_then(|s| s.get_item(LAST_GUILD).ok().flatten());
         // It goes into a request path, like the routed server.
         g.filter(|g| !g.is_empty() && g.bytes().all(|b| b.is_ascii_digit()))
     };
@@ -899,7 +899,7 @@ fn App() -> impl IntoView {
     Effect::new(move |_| {
         if let Some(g) = guild.get() {
             if let Some(s) = storage() {
-                let _ = s.set_item("last_guild", &g);
+                let _ = s.set_item(LAST_GUILD, &g);
             }
             set_last.set(Some(g));
         }

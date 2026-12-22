@@ -286,7 +286,7 @@ fn PickCard(
 
 #[component]
 pub fn Wizard(guild: String) -> impl IntoView {
-    let key = format!("setup:{guild}");
+    let key = format!("{SETUP_DRAFT}{guild}");
     let kept: Value = web_sys::window()
         .and_then(|w| w.local_storage().ok().flatten())
         .and_then(|s| s.get_item(&key).ok().flatten())
