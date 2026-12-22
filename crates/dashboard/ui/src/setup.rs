@@ -154,6 +154,23 @@ fn greets_in_system(c: &Value, dc: &Value) -> bool {
     is_on(c, "greetings") && system.is_some() && picked.is_none_or(|x| Some(x) == system)
 }
 
+/// What starts with the Community module when the setup turns it on (`saved` to `draft`) and has no
+/// card here, as one sentence. The parts with a card show it on the card.
+fn also_starts(saved: &Value, draft: &Value) -> String {
+    let off = |c: &Value| c["modules"]["community"] == json!(false);
+    if !off(saved) || off(draft) {
+        return String::new();
+    }
+    let on = |sec: &str| draft[sec]["enabled"] == json!(true);
+    let more = match (on("giveaways"), on("reaction_roles")) {
+        (true, true) => "Forms, Giveaways and Reaction Roles start",
+        (true, false) => "Forms and Giveaways start",
+        (false, true) => "Forms and Reaction Roles start",
+        (false, false) => "Forms start",
+    };
+    format!(" {more} too, because the Community module is turned on again.")
+}
+
 /// The Advanced settings the person changed, with the picked value, for a part that ends up on. The
 /// Overview then counts each one as kept.
 fn chosen(saved: &Value, draft: &Value) -> Map<String, Value> {
@@ -761,7 +778,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
             let create = move || {
                 let start = start.clone();
                 let a = Ask::new("Create channels?")
-                    .text(format!("Brim creates roles and channels in your server: the log channels, the Information category with {}, and the staff roles. It changes only what Brim made.{}{}", if val.with_untracked(|v| is_on(v, "catch")) { "#announcements, #rules and the golden channel" } else { "#announcements and #rules" }, if val.with_untracked(|v| dc.with_untracked(|d| greets_in_system(v, d))) { " Discord’s own join line is turned off, because Brim greets in that channel." } else { "" }, if val.with_untracked(|v| v["modules"]["logging"] == json!(false)) { " Logging is turned on again." } else { "" }))
+                    .text(format!("Brim creates roles and channels in your server: the log channels, the Information category with {}, and the staff roles. It changes only what Brim made.{}{}{}", if val.with_untracked(|v| is_on(v, "catch")) { "#announcements, #rules and the golden channel" } else { "#announcements and #rules" }, if val.with_untracked(|v| dc.with_untracked(|d| greets_in_system(v, d))) { " Discord’s own join line is turned off, because Brim greets in that channel." } else { "" }, if val.with_untracked(|v| v["modules"]["logging"] == json!(false)) { " Logging is turned on again." } else { "" }, orig.with_untracked(|o| val.with_untracked(|v| also_starts(o, v)))))
                     .yes("Create Channels");
                 ask(a, move |_| {
                     // The buttons wait from the answer on: a second press would start a second run.
@@ -1086,6 +1103,25 @@ mod tests {
                 ("x.y".to_string(), json!(2))
             ]
         );
+    }
+
+    /// A click on a card can turn a module on: every other part of it shows on its card at once, or
+    /// is named before the setup.
+    #[test]
+    fn nothing_starts_unseen_with_a_module() {
+        let saved = json!({"modules": {"community": false, "server_joins": false},
+            "reaction_roles": {"enabled": true}, "sticky_roles": {"enabled": true},
+            "joingate": {"enabled": true}});
+        let mut d = saved.clone();
+        assert_eq!(also_starts(&saved, &d), "");
+        turn_on(&mut d, "greetings");
+        assert!(is_on(&d, "sticky_roles"), "its card shows on");
+        assert_eq!(
+            also_starts(&saved, &d),
+            " Forms and Reaction Roles start too, because the Community module is turned on again."
+        );
+        turn_on(&mut d, "verification");
+        assert!(is_on(&d, "joingate"), "its card shows on");
     }
 
     #[test]
