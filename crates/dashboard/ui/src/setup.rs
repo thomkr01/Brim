@@ -362,7 +362,8 @@ pub fn Wizard(guild: String) -> impl IntoView {
                         }
                     }
                 }
-                if !running && screen.get_untracked() == RUN {
+                // A run that goes on now (another browser started it) keeps its screen.
+                if !running && !run.with_untracked(busy_state) && screen.get_untracked() == RUN {
                     screen.set(CHOICE);
                 }
                 // The names first, so a set role or channel never shows as not found, and the
