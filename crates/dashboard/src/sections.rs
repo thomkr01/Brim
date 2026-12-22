@@ -30,6 +30,7 @@ pub fn routes() -> Router<AppState> {
             "/api/guilds/{guild}/wizard/discord-settings",
             get(discord_weaker).post(discord_settings),
         )
+        .route("/api/guilds/{guild}/wizard/after", post(wizard_after))
         .route(
             "/api/guilds/{guild}/verification/captcha-preview",
             post(captcha_preview),
@@ -999,6 +1000,28 @@ async fn wizard_done(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>
     let (_, config) = store::current(&st.db, guild).await?;
     let text = format!("{} finished the setup wizard", api::who(&s));
     api::log_change(&st, guild, s.user_id, &config, None, text).await;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+struct After {
+    /// The recommended settings the person set to another value in the wizard, with that value.
+    chosen: serde_json::Map<String, Value>,
+}
+
+/// After the wizard's settings are saved: a value picked in it is a choice, so the Overview row
+/// "Security setup differs" counts it as kept.
+async fn wizard_after(
+    State(st): State<AppState>,
+    s: Sess,
+    Path(guild): Path<i64>,
+    Json(b): Json<After>,
+) -> Res {
+    let level = api::require(&st, &s, guild, Level::Admin, true).await?;
+    let (_, config) = store::current(&st.db, guild).await?;
+    for (id, shown) in crate::security_setup::keep_lines(&config, &b.chosen, level) {
+        crate::rowmodel::store_keep(&st, guild, &id, &shown).await?;
+    }
     Ok(Json(json!({"ok": true})))
 }
 
@@ -2789,6 +2812,38 @@ mod tests {
         assert_eq!(role, "50");
         let patched: Vec<String> = seen.lock().unwrap().keys().cloned().collect();
         assert_eq!(patched, ["50"], "only the taken-over role is changed");
+    }
+
+    #[tokio::test]
+    async fn a_value_picked_in_the_setup_is_kept_on_the_overview() {
+        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(9_952_000_000).await else {
+            return;
+        };
+        let c = json!({"verification": {"enabled": true, "mode": "Button"},
+            "panic": {"executors": 5}, "joinraid": {"count": 40}});
+        let mut tx = st.db.begin().await.unwrap();
+        let v = store::current(&st.db, g).await.unwrap().0;
+        store::commit(&mut tx, g, v, &c, 7).await.unwrap();
+        tx.commit().await.unwrap();
+        // The panic count was refused in the save (the saved one is another), and nobody picked the raid count.
+        let chosen = json!({"verification.mode": "Button", "panic.executors": 9, "not.real": 1});
+        let b = After {
+            chosen: chosen.as_object().unwrap().clone(),
+        };
+        let _ = wizard_after(State(st.clone()), s, Path(g), Json(b))
+            .await
+            .unwrap();
+        let kept = crate::rowmodel::kept(&st, g).await.unwrap();
+        let ids: Vec<&str> = kept.iter().map(|(i, _)| i.as_str()).collect();
+        assert_eq!(ids, ["security_profile:verification.mode"]);
+        let left = crate::security_setup::changes_kept(&c, &kept);
+        assert!(left.iter().all(|x| x.key != "verification.mode"));
+        assert!(left.iter().any(|x| x.key == "joinraid.count"));
+        sqlx::query("DELETE FROM overview_kept WHERE guild_id = $1")
+            .bind(g)
+            .execute(&st.db)
+            .await
+            .unwrap();
     }
 
     /// A recorded transcript opens the gate even when no config version named its channel.

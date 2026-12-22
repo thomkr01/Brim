@@ -159,6 +159,28 @@ pub(crate) fn changes_kept(config: &Value, kept: &[(String, String)]) -> Vec<Cha
         .collect()
 }
 
+/// The kept lines (row id, what it said) of the `chosen` settings that are saved with that value,
+/// for a person of `level`: each line needs the level its Keep on the Overview needs.
+pub(crate) fn keep_lines(
+    config: &Value,
+    chosen: &serde_json::Map<String, Value>,
+    level: Level,
+) -> Vec<(String, String)> {
+    changes_kept(config, &[])
+        .into_iter()
+        .filter(|c| chosen.get(c.key).is_some_and(|v| same(v, &c.now)))
+        .map(|c| {
+            (
+                format!("{}{}", crate::rowmodel::PROFILE_LINE, c.key),
+                kept_as(&c.now),
+            )
+        })
+        .filter(|(id, _)| {
+            level >= crate::rowmodel::need(Some(crate::rowmodel::KEEP), Some(id.as_str()))
+        })
+        .collect()
+}
+
 /// Profile keys with their own Overview row (`module_*`, `suspicion_off`, `backups_off`,
 /// `enforce_permits`): the profile row leaves them out.
 const OWN_ROWS: &[&str] = &[
@@ -604,6 +626,15 @@ mod tests {
         let p = r.iter().find(|r| r["id"] == "security_profile").unwrap();
         assert_eq!(p["changes"][0]["keep"]["role_id"], key);
         assert_eq!(p["fix"]["need"], 4, "Raider List is an owner section");
+    }
+
+    #[test]
+    fn a_picked_value_is_kept_only_at_the_level_of_its_keep() {
+        let c = json!({"antinuke": {"prune": false}, "joinraid": {"count": 40}});
+        let chosen = json!({"antinuke.prune": false, "joinraid.count": 40});
+        let n = |l| keep_lines(&c, chosen.as_object().unwrap(), l).len();
+        assert_eq!(n(Level::Owner), 2);
+        assert_eq!(n(Level::Admin), 1, "Anti Nuke is an owner section");
     }
 
     #[test]

@@ -146,6 +146,23 @@ fn changes(a: &Value, b: &Value) -> Vec<(String, Value)> {
     out
 }
 
+/// The Advanced settings the person changed, with the picked value, for a part that ends up on. The
+/// Overview then counts each one as kept.
+fn chosen(saved: &Value, draft: &Value) -> Map<String, Value> {
+    let set = changes(saved, draft);
+    ADVANCED
+        .iter()
+        .flat_map(|step| step.iter())
+        .flat_map(|(_, fields)| fields.iter())
+        .filter(|(sec, _)| off_module(draft, sec).is_none() && is_on(draft, sec))
+        .filter_map(|(sec, path)| {
+            let key = format!("{sec}.{path}");
+            let at = set.iter().find(|(p, _)| *p == key)?;
+            Some((key, at.1.clone()))
+        })
+        .collect()
+}
+
 /// The draft a new visit starts with, and what 1-click saves: every protection and every
 /// recommended value that has no saved value.
 fn recommended(saved: &Value, can: impl Fn(&str) -> bool) -> Value {
@@ -529,6 +546,15 @@ pub fn Wizard(guild: String) -> impl IntoView {
                         Ok(_) => {}
                         Err(e) if e == "step_up_required" => return Err(e),
                         Err(e) => refused.push(format!("Discord's own server settings: {e}")),
+                    }
+                }
+                let picked = val.with_untracked(|v| orig.with_untracked(|o| chosen(o, v)));
+                if only.is_none() && mine.get_untracked() >= 3 && !picked.is_empty() {
+                    let body = json!({"chosen": picked});
+                    match api("POST", &format!("/api/guilds/{g}/wizard/after"), Some(body)).await {
+                        Ok(_) => {}
+                        Err(e) if e == "step_up_required" => return Err(e),
+                        Err(e) => refused.push(format!("Your choices on the Overview: {e}")),
                     }
                 }
                 Ok(json!({"refused": refused, "saved": saved}))
@@ -1051,6 +1077,21 @@ mod tests {
                 ("x.y".to_string(), json!(2))
             ]
         );
+    }
+
+    #[test]
+    fn a_picked_value_is_a_choice_and_a_switch_is_not() {
+        let saved = json!({"joinraid": {"enabled": true, "count": 40}});
+        let mut d = recommended(&saved, |_| true);
+        assert!(
+            !chosen(&saved, &d).contains_key("joinraid.count"),
+            "nobody touched it"
+        );
+        set_path(&mut d, "verification.mode", json!("Button"));
+        assert_eq!(chosen(&saved, &d)["verification.mode"], json!("Button"));
+        // Panic off is its two triggers off, no picked count.
+        turn_off(&mut d, "panic");
+        assert!(!chosen(&saved, &d).contains_key("panic.executors"));
     }
 
     /// What was saved stays: a protection the owner turned off is not turned on again.

@@ -519,6 +519,25 @@ fn may_keep(id: &str) -> bool {
         )
 }
 
+/// Stores that row `id` is kept while it says `shown`.
+pub(crate) async fn store_keep(
+    st: &AppState,
+    guild: i64,
+    id: &str,
+    shown: &str,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO overview_kept (guild_id, row_id, shown) VALUES ($1, $2, $3)
+         ON CONFLICT (guild_id, row_id) DO UPDATE SET shown = excluded.shown, at = now()",
+    )
+    .bind(guild)
+    .bind(id)
+    .bind(shown)
+    .execute(&st.db)
+    .await?;
+    Ok(())
+}
+
 /// The Keep and Show again of a row: stored per server, with what the row said.
 pub(crate) async fn keep(
     st: &AppState,
@@ -536,15 +555,7 @@ pub(crate) async fn keep(
         let shown = shown
             .filter(|x| x.len() <= 64)
             .ok_or_else(|| ApiError::BadRequest("Reload the page and try again.".into()))?;
-        sqlx::query(
-            "INSERT INTO overview_kept (guild_id, row_id, shown) VALUES ($1, $2, $3)
-             ON CONFLICT (guild_id, row_id) DO UPDATE SET shown = excluded.shown, at = now()",
-        )
-        .bind(guild)
-        .bind(id)
-        .bind(shown)
-        .execute(&st.db)
-        .await?;
+        store_keep(st, guild, id, shown).await?;
     } else {
         sqlx::query("DELETE FROM overview_kept WHERE guild_id = $1 AND row_id = $2")
             .bind(guild)
