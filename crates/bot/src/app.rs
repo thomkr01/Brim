@@ -727,8 +727,7 @@ impl App {
     pub async fn listen_config(self: Arc<Self>) -> Result<()> {
         let mut l = PgListener::connect_with(&self.pool).await?;
         l.listen_all(["config_changed", "ticket_panel"]).await?;
-        // A restarted listener missed what was saved while it was down.
-        self.cfgs.write().unwrap().forget(None);
+        self.catch_up_configs().await;
         // The newest version whose save work ran, per guild. Any database session may NOTIFY, so
         // that work (rule sync, ticket category, Raider List scan) runs only for a version that is
         // saved and newer (security review s02:t-cn-notify-unauth). Dropping the cached copy is cheap
@@ -777,18 +776,26 @@ impl App {
                             }
                         };
                         let app = self.clone();
-                        tokio::spawn(
-                            async move { crate::automod::sync_discord_rule(&app, g).await },
-                        );
+                        tokio::spawn(async move {
+                            crate::automod::sync_discord_rule(&app, g, false).await
+                        });
                         if let Some(gid) = Id::new_checked(g) {
                             tokio::spawn(on_saved(self.clone(), gid, version));
                         }
                     }
                 }
-                // The connection dropped and reconnects on the next call: changes saved meanwhile
-                // were never announced, so every cached config is read again.
-                None => self.cfgs.write().unwrap().forget(None),
+                // The connection dropped and reconnects on the next call.
+                None => self.catch_up_configs().await,
             }
+        }
+    }
+
+    /// Changes saved while the listener was down were never announced: every cached config is read
+    /// again, and Discord's keyword rules are checked against the saved word lists.
+    async fn catch_up_configs(&self) {
+        self.cfgs.write().unwrap().forget(None);
+        if let Err(e) = crate::automod::queue_rule_syncs(&self.pool).await {
+            tracing::warn!(?e, "queueing the keyword rule checks failed");
         }
     }
 }

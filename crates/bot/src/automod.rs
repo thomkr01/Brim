@@ -1660,14 +1660,17 @@ fn rule_lists(am: &AutomodCfg) -> (Vec<String>, Vec<String>) {
 
 /// Keeps the native Discord AutoMod keyword rule in step with the saved word lists.
 /// Only runs while the guild opted in; turning it off is done from the rule list (`Api::set_rule_enabled`).
-/// A failed sync alerts the mod log; the local filter reads every word anyway.
-pub async fn sync_discord_rule(app: &App, guild: u64) {
+/// A failed sync alerts the mod log; the local filter reads every word anyway. `quiet`: a check no
+/// save or rule change asked for, whose failure would post again at each start, so only Brim's
+/// own log has it.
+pub async fn sync_discord_rule(app: &App, guild: u64, quiet: bool) {
     let run = async {
         let cfg = app.cfg(guild).await?;
         let f = &cfg.automod.filters;
         if f.words.use_discord_automod {
             let roles = word_exempt_roles(app, guild).await?;
-            if let Some(cut) = newly_cut(guild, &roles) {
+            // A quiet sync leaves the cut unreported, so the next save still reports it.
+            if let Some(cut) = (!quiet).then(|| newly_cut(guild, &roles)).flatten() {
                 let log = cut_log(&cut);
                 if let Err(e) = send_log(app, guild, LogKind::AutoMod, log).await {
                     tracing::warn!(?e, guild, "could not log the cut exemptions");
@@ -1694,6 +1697,9 @@ pub async fn sync_discord_rule(app: &App, guild: u64) {
     };
     let Err(e) = run.await else { return };
     tracing::warn!(?e, guild, "syncing the Discord AutoMod rule failed");
+    if quiet {
+        return;
+    }
     let log = sync_failed_log(&e);
     if let Err(e) = send_log(app, guild, LogKind::AutoMod, log).await {
         tracing::warn!(?e, guild, "could not log the failed Discord AutoMod sync");
@@ -1808,7 +1814,7 @@ pub(crate) async fn on_rule_change(
         }
         return;
     }
-    sync_discord_rule(app, guild).await;
+    sync_discord_rule(app, guild, false).await;
 }
 
 /// Window between two syncs of the keyword rule after a Discord-side change.
@@ -1834,10 +1840,37 @@ fn rule_sync_gate(guild: u64, now: i64, force: bool) -> Option<i64> {
     None
 }
 
-/// Job `keyword_rule_sync`: the sync a change inside the window was held for. It opens a new window.
-pub(crate) async fn rule_sync_job(app: &App, guild: u64) {
+/// Seconds over which [`queue_rule_syncs`] spreads its syncs, so many servers do not reach
+/// Discord's rate limit at once.
+const RULE_SYNC_SPREAD_SECS: i64 = 300;
+
+/// Queues one `keyword_rule_sync` job per server that uses the keyword rule: a word list saved
+/// while Brim did not listen was never announced. The sync writes only a rule that differs, and
+/// is quiet.
+pub(crate) async fn queue_rule_syncs(pool: &sqlx::PgPool) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at)
+         SELECT c.guild_id, 'keyword_rule_sync', jsonb_build_object('quiet', true),
+                now() + make_interval(secs => ((c.guild_id >> 22) % $1)::float8)
+         FROM (SELECT DISTINCT ON (guild_id) guild_id, config FROM guild_config
+               ORDER BY guild_id, version DESC) c
+         WHERE c.config #>> '{automod,filters,words,use_discord_automod}' = 'true'
+           AND NOT EXISTS (SELECT 1 FROM guild_left l WHERE l.guild_id = c.guild_id)
+           AND NOT EXISTS (SELECT 1 FROM scheduled_jobs j
+                           WHERE j.guild_id = c.guild_id AND j.kind = 'keyword_rule_sync'
+                             AND (j.locked_until IS NULL OR j.locked_until < now()))",
+    )
+    .bind(RULE_SYNC_SPREAD_SECS)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Job `keyword_rule_sync`: the sync a change inside the window was held for, or the one of a
+/// start ([`queue_rule_syncs`]). It opens a new window.
+pub(crate) async fn rule_sync_job(app: &App, guild: u64, payload: &serde_json::Value) {
     rule_sync_gate(guild, now_ms(), true);
-    sync_discord_rule(app, guild).await;
+    sync_discord_rule(app, guild, payload["quiet"] == true).await;
 }
 
 pub(crate) async fn warn_actions(

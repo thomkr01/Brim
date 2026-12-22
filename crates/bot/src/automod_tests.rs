@@ -1018,6 +1018,64 @@ async fn the_keyword_rule_exempts_the_word_permit_roles() {
     t.cleanup().await;
 }
 
+/// A word list saved while Brim was down reaches Discord's keyword rule after the start, and a
+/// rule that is right already is only read.
+#[tokio::test]
+async fn a_start_syncs_the_keyword_rule_only_when_it_differs() {
+    let Some(t) = T::new(454).await else { return };
+    let g = t.g(0).get();
+    let words = |on: bool| {
+        json!({"automod": {"enabled": true, "filters": {"words": {
+            "strict": ["darn"], "use_discord_automod": on}}},
+            "logging": {"fallback": "88"}})
+    };
+    t.server_config(0, t.owner(), words(true)).await;
+    t.server_config(1, t.owner(), words(false)).await;
+    t.set(|m| {
+        m.roles.insert(g, vec![(g, false, 0, 0)]);
+        m.members.insert((g, crate::test_support::ME), vec![]);
+        let mut old = native_rule(g, &["old"]);
+        old["name"] = json!("Brim keywords");
+        m.rules.insert(g, vec![old]);
+    });
+    t.app
+        .log_public
+        .lock()
+        .unwrap()
+        .insert((t.g(0), Id::new(88)), (false, std::time::Instant::now()));
+    queue_rule_syncs(&t.app.pool).await.unwrap();
+    queue_rule_syncs(&t.app.pool).await.unwrap();
+    let jobs: Vec<(i64, bool, Value)> = sqlx::query_as(
+        "SELECT guild_id, run_at <= now() + interval '5 minutes', payload FROM scheduled_jobs
+         WHERE kind = 'keyword_rule_sync' AND guild_id BETWEEN $1 AND $1 + 9",
+    )
+    .bind(g as i64)
+    .fetch_all(&t.app.pool)
+    .await
+    .unwrap();
+    let quiet = json!({"quiet": true});
+    assert_eq!(
+        jobs,
+        [(g as i64, true, quiet.clone())],
+        "one job, for the opted-in server"
+    );
+    let patches = format!("PATCH /guilds/{g}/auto-moderation/rules/77");
+    rule_sync_job(&t.app, g, &quiet).await;
+    assert_eq!(t.calls(&patches), 1);
+    let mut sent = Value::Null;
+    t.set(|m| sent = m.rules[&g][0]["trigger_metadata"]["keyword_filter"].clone());
+    assert!(sent.to_string().contains("darn"), "{sent}");
+    rule_sync_job(&t.app, g, &quiet).await;
+    assert_eq!(t.calls(&patches), 1, "the rule is right already");
+    // A check at start that fails posts nothing in the server; a sync after a save does.
+    t.set(|m| m.fail_rules = true);
+    rule_sync_job(&t.app, g, &quiet).await;
+    assert_eq!(t.calls("POST /channels/88/messages"), 0);
+    sync_discord_rule(&t.app, g, false).await;
+    assert_eq!(t.calls("POST /channels/88/messages"), 1);
+    t.cleanup().await;
+}
+
 /// With the auto timeouts off a heat strike is logged as a strike, never as a timeout.
 #[test]
 fn strikes_off_logs_no_timeout() {

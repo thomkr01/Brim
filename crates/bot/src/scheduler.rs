@@ -269,7 +269,7 @@ async fn dispatch_b(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
             let role = need(&job.payload, "role")?;
             crate::permit_sync::staff_role_off(app, gid, role, &Walk::of(job)).await?
         }
-        "keyword_rule_sync" => crate::automod::rule_sync_job(app, gid.get()).await,
+        "keyword_rule_sync" => crate::automod::rule_sync_job(app, gid.get(), &job.payload).await,
         "delete_message" => crate::reply::run_delete(app, &job.payload).await?,
         "confirm_expire" => crate::confirm::run_expire(app, gid, &job.payload).await?,
         "raid_punish" => crate::joingate::punish_job(app, gid, &job.payload).await?,

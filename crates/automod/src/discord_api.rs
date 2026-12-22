@@ -1,5 +1,5 @@
 //! Raw Discord REST calls twilight-http 0.17 has no methods for: invite pausing and native AutoMod rules.
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -270,14 +270,6 @@ pub struct Api {
     limiter: Option<RateLimiter>,
 }
 
-#[derive(Debug, Deserialize, serde::Serialize)]
-pub struct Rule {
-    pub id: String,
-    pub name: String,
-    pub enabled: bool,
-    pub trigger_type: u8,
-}
-
 impl Api {
     pub fn new(token: &str) -> Self {
         Self {
@@ -433,18 +425,8 @@ impl Api {
         Ok(v["public_flags"].as_u64().unwrap_or(0))
     }
 
-    pub async fn list_rules(&self, guild: u64) -> Result<Vec<Rule>> {
-        let v = self
-            .send(
-                self.http
-                    .get(format!("{API}/guilds/{guild}/auto-moderation/rules")),
-                None,
-            )
-            .await?;
-        Ok(serde_json::from_value(v)?)
-    }
-
     /// Create or update our keyword rule so it blocks exactly `words`. An empty list disables it.
+    /// A rule that is right already is only read.
     /// The bot owns the whole rule (owner decision): `exempt_roles` are the roles whose permits are
     /// exempt from the word filter, no channel is exempt, and the full trigger is sent.
     /// The rule as Discord returns it, or `None` when there was nothing to write.
@@ -455,28 +437,23 @@ impl Api {
         regex: &[String],
         exempt_roles: &[String],
     ) -> Result<Option<Value>> {
-        let rules = self.list_rules(guild).await?;
+        let url = format!("{}/guilds/{guild}/auto-moderation/rules", self.base);
+        let rules = self.send(self.http.get(&url), None).await?;
+        let ours = rules
+            .as_array()
+            .context("Discord sent no rule list")?
+            .iter()
+            .find(|r| r["name"].as_str().is_some_and(is_keyword_rule));
         let body = keyword_rule_body(words, regex, exempt_roles);
-        let rule = match rules.iter().find(|r| is_keyword_rule(&r.name)) {
+        let rule = match ours {
+            Some(r) if rule_matches(words, regex, exempt_roles, r) => r.clone(),
             Some(r) => {
-                self.send(
-                    self.http.patch(format!(
-                        "{API}/guilds/{guild}/auto-moderation/rules/{}",
-                        r.id
-                    )),
-                    Some(body),
-                )
-                .await?
+                let id = r["id"].as_str().context("a Discord rule has no id")?;
+                self.send(self.http.patch(format!("{url}/{id}")), Some(body))
+                    .await?
             }
             None if words.is_empty() && regex.is_empty() => return Ok(None),
-            None => {
-                self.send(
-                    self.http
-                        .post(format!("{API}/guilds/{guild}/auto-moderation/rules")),
-                    Some(body),
-                )
-                .await?
-            }
+            None => self.send(self.http.post(&url), Some(body)).await?,
         };
         Ok(Some(rule))
     }

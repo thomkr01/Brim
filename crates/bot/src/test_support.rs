@@ -605,6 +605,20 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
                 None => err(404, 10066),
             }
         }
+        ("POST", ["guilds", g, "auto-moderation", "rules"]) => {
+            let mut rule: Value = serde_json::from_str(body).unwrap();
+            rule["id"] = json!("78");
+            m.rules.entry(n(g)).or_default().push(rule.clone());
+            (200, rule.to_string())
+        }
+        ("PATCH", ["guilds", g, "auto-moderation", "rules", r]) => {
+            let mut rule: Value = serde_json::from_str(body).unwrap();
+            rule["id"] = json!(r);
+            let rules = m.rules.entry(n(g)).or_default();
+            rules.retain(|x| x["id"] != *r);
+            rules.push(rule.clone());
+            (200, rule.to_string())
+        }
         ("GET", ["guilds", g, "roles"]) => {
             let all = m.roles.get(&n(g)).cloned().unwrap_or_default();
             let all: Vec<Value> = all
