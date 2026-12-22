@@ -441,7 +441,7 @@ impl Run<'_> {
         if let Next::Stop = self.next(1).await? {
             return Ok(true);
         }
-        sections::log_channels(st, guild, config, sections::essentials_and(b.logs.clone())).await?;
+        sections::setup_logs(st, guild, config, b.logs.clone()).await?;
         self.done(None);
         // Staff channels.
         if let Next::Stop = self.next(2).await? {

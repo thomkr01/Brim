@@ -1922,13 +1922,8 @@ async fn log_setup(
     if cur != b.expected_version {
         return Err(ApiError::Conflict(cur)); // before any Discord side effect
     }
-    let (created, touched) = crate::discord::recording(log_channels(
-        &st,
-        guild,
-        &mut config,
-        essentials_and(b.logs),
-    ))
-    .await;
+    let (created, touched) =
+        crate::discord::recording(setup_logs(&st, guild, &mut config, b.logs)).await;
     let created = created?;
     if created.is_empty() {
         return Err(ApiError::BadRequest(
@@ -2003,7 +1998,7 @@ pub(crate) async fn quarantine_channels(
 const ESSENTIAL: [&str; 3] = ["brim-logs", "mod-logs", "config-logs"];
 
 /// The [`ESSENTIAL`] log channels plus the named ones.
-pub(crate) fn essentials_and(only: Option<Vec<String>>) -> impl Fn(&str) -> bool {
+fn essentials_and(only: Option<Vec<String>>) -> impl Fn(&str) -> bool {
     move |name| ESSENTIAL.contains(&name) || only.iter().flatten().any(|n| n == name)
 }
 
@@ -2039,50 +2034,24 @@ pub(crate) async fn remake_gone(
     config: &mut Value,
     alive: &(dyn Fn(&Value) -> bool + Sync),
 ) -> Result<Vec<String>, ApiError> {
-    let gone = |v: &Value| !v.is_null() && v != "" && !alive(v);
-    let mut names: Vec<&str> = vec![];
-    for (p, name) in LOG_CHANNELS {
-        if gone(at(config, p)) {
-            if let Some(v) = config.pointer_mut(&format!("/{}", p.join("/"))) {
-                *v = Value::Null;
-            }
-            names.push(name);
-        }
-    }
+    let gone = |v: &Value| gone(v, alive);
     // Appeals on with no channel set: the same Fix makes one (W5).
     let a = &mut config["appeals"];
-    if a["enabled"] == true && (a["channel"].is_null() || a["channel"] == "") {
+    let appeals = a["enabled"] == true && (a["channel"].is_null() || a["channel"] == "");
+    if appeals {
         // `log_channels` makes only what is null.
         a["channel"] = Value::Null;
-        if !names.contains(&"appeals") {
-            names.push("appeals");
-        }
-    }
-    // Events the owner left without a channel stay so: only the deleted ones get the new one.
-    let quiet: Vec<String> = config["logging"]["events"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(_, v)| v.is_null())
-        .map(|(k, _)| k.clone())
-        .collect();
-    if let Some(ev) = config["logging"]["events"].as_object_mut() {
-        for v in ev.values_mut().filter(|v| gone(v)) {
-            *v = Value::Null;
-            if !names.contains(&"discord-logs") {
-                names.push("discord-logs");
-            }
-        }
     }
     let t = &config["tickets"];
     let tickets = t["enabled"] == true && (gone(&t["category"]) || gone(&t["log_channel"]));
     let held = hold(st, guild, cur, false, tickets).await?;
     let made = async {
-        let mut made: Vec<String> = log_channels(st, guild, config, |n| names.contains(&n))
-            .await?
-            .into_iter()
-            .map(|n| format!("#{n}"))
-            .collect();
+        let mut made: Vec<String> =
+            log_channels_again(st, guild, config, alive, |n| appeals && n == "appeals")
+                .await?
+                .into_iter()
+                .map(|n| format!("#{n}"))
+                .collect();
         if tickets {
             ticket_channels(st, guild, config).await?;
             made.push("the Tickets category and log".into());
@@ -2091,12 +2060,73 @@ pub(crate) async fn remake_gone(
     }
     .await;
     held.done().await;
+    made
+}
+
+/// A saved id of something deleted in Discord.
+fn gone(v: &Value, alive: &(dyn Fn(&Value) -> bool + Sync)) -> bool {
+    !v.is_null() && v != "" && !alive(v)
+}
+
+/// [`log_channels`] for the `wanted` ones, and for every log channel that was deleted in Discord.
+/// Events the owner left without a channel stay so, unless "discord-logs" is wanted.
+async fn log_channels_again(
+    st: &AppState,
+    guild: i64,
+    config: &mut Value,
+    alive: &(dyn Fn(&Value) -> bool + Sync),
+    wanted: impl Fn(&str) -> bool,
+) -> Result<Vec<&'static str>, ApiError> {
+    let mut names: Vec<&str> = vec![];
+    for (p, name) in LOG_CHANNELS {
+        if gone(at(config, p), alive) {
+            if let Some(v) = config.pointer_mut(&format!("/{}", p.join("/"))) {
+                *v = Value::Null;
+            }
+            names.push(name);
+        }
+    }
+    let mut quiet: Vec<String> = vec![];
     if let Some(ev) = config["logging"]["events"].as_object_mut() {
-        for k in &quiet {
-            ev.insert(k.clone(), Value::Null);
+        for (k, v) in ev.iter_mut() {
+            if v.is_null() && !wanted("discord-logs") {
+                quiet.push(k.clone());
+            } else if gone(v, alive) {
+                *v = Value::Null;
+                names.push("discord-logs");
+            }
+        }
+    }
+    let made = log_channels(st, guild, config, |n| wanted(n) || names.contains(&n)).await;
+    if let Some(ev) = config["logging"]["events"].as_object_mut() {
+        for k in quiet {
+            ev.insert(k, Value::Null);
         }
     }
     made
+}
+
+/// Auto Setup and `log_setup`: the essential log channels, the `picked` ones, and the set ones
+/// that were deleted in Discord. Returns what it made.
+pub(crate) async fn setup_logs(
+    st: &AppState,
+    guild: i64,
+    config: &mut Value,
+    picked: Option<Vec<String>>,
+) -> Result<Vec<&'static str>, ApiError> {
+    let list = st
+        .discord
+        .call(Method::GET, &format!("/guilds/{guild}/channels"), None)
+        .await?;
+    let ids: Vec<&Value> = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| &c["id"])
+        .collect();
+    // An empty list is a server Brim could not read: nothing counts as deleted.
+    let alive = |v: &Value| ids.is_empty() || ids.contains(&v);
+    log_channels_again(st, guild, config, &alive, essentials_and(picked)).await
 }
 
 /// Staff-facing channels, kept in their own "Staff" category instead of "Logs".
@@ -2685,6 +2715,34 @@ mod tests {
         let on = |id: &str| json!({"catch": {"enabled": true, "channel": id}});
         assert!(!missing(on("5"), Some(true)).await);
         assert!(missing(on("6"), Some(true)).await, "deleted in Discord");
+    }
+
+    #[tokio::test]
+    async fn setup_makes_deleted_log_channels_again() {
+        // Channel 5 lives; a made channel gets its own name as id, so the config shows what went where.
+        let app = axum::Router::new().route(
+            "/guilds/1/channels",
+            axum::routing::get(|| async { Json(json!([{"id": "5", "name": "x", "type": 0}])) })
+                .post(|Json(b): Json<Value>| async move { Json(json!({"id": b["name"]})) }),
+        );
+        let st = mock_state(app).await;
+        let mut c = json!({"logging": {
+            "fallback": "5",
+            "routes": {"mod_command": "6", "auto_mod": "6", "panic": null},
+            "events": {"message_delete": "6", "message_edit": null, "voice": "5"}
+        }});
+        setup_logs(&st, 1, &mut c, Some(vec![])).await.unwrap();
+        let l = &c["logging"];
+        assert_eq!(l["fallback"], "5", "a living channel stays");
+        assert_eq!(l["routes"]["mod_command"], "mod-logs");
+        assert_eq!(
+            l["routes"]["auto_mod"], "automod-logs",
+            "deleted, not picked"
+        );
+        assert!(l["routes"]["panic"].is_null(), "never set, not picked");
+        assert_eq!(l["events"]["message_delete"], "discord-logs");
+        assert!(l["events"]["message_edit"].is_null(), "left without one");
+        assert_eq!(l["events"]["voice"], "5");
     }
 
     #[tokio::test]
