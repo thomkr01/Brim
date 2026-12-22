@@ -660,7 +660,6 @@ button.pickcard[aria-pressed=true] { background:var(--b2); border-color:var(--pr
 .setup .checks { text-align:left; }
 .setup .checks.setup-run { width:calc(var(--space-56) * 9); padding:var(--space-20); }
 /* The suggested way stands first. */
-.setup-choice.used > .main { order:-1; }
 .setup-pick { justify-content:center; } .setup-pick > input, .setup-pick .lp { flex:none; } .setup-pick .lp { width:calc(var(--space-56) * 5); }
 .pick-here { flex-basis:100%; } .note.chk:has(> .pick-here) { flex-wrap:wrap; }
 .setup-chips { justify-content:center; max-width:calc(var(--space-56) * 14); }

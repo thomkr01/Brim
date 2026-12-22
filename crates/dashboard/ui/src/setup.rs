@@ -890,7 +890,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 view! {
                     {hero(Brim::Waving)}
                     <h1>{move || format!("Let’s protect {}", server.get())}</h1>
-                    <div class="setup-choice" class:used=used>
+                    <div class="setup-choice">
                         <button type="button" class="setup-way" class:main=move || !used() on:click=move |_| { val.set(orig.with_untracked(|o| { let level = mine.get_untracked(); bars.with_untracked(|b| recommended(o, |sec| may(b, level, sec))) })); member_name.set(String::new()); picks.set(vec![]); admin_chat.set(false); owner_chat.set(false); staff_chat.set(true); set_discord.set(true); finish() } disabled=pending><b>"1-click setup"</b><span>{move || if pending() { view! { <Working /> }.into_any() } else { "Brim’s recommended settings".into_any() }}</span></button>
                         <button type="button" class="setup-way" class:main=used on:click=move |_| screen.set(FIRST)><b>"Choose myself"</b><span>"4 short steps"</span></button>
                     </div>
