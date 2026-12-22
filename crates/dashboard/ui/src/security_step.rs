@@ -53,13 +53,23 @@ pub fn what(sec: &str, c: &Value) -> String {
         .into(),
         "joingate" => "Stops unsafe accounts and bots.".into(),
         "joinraid" => match get_path(c, "joinraid.action").as_str().unwrap_or("Ban") {
-            "Ban" => "Bans a sudden wave of joins.".into(),
             "Kick" => "Kicks a sudden wave of joins.".into(),
-            _ => "Stops a sudden wave of joins.".into(),
+            "Timeout" => "Times out a sudden wave of joins.".into(),
+            "Warn" => "Warns a sudden wave of joins.".into(),
+            // A finished setup turns the action Log into Ban.
+            _ => "Bans a sudden wave of joins.".into(),
         },
-        "raider_list" => "Bans known raiders.".into(),
+        "raider_list" => match get_path(c, "raider_list.action").as_str().unwrap_or("ban") {
+            "kick" => "Kicks known raiders.".into(),
+            "quarantine" => "Quarantines known raiders.".into(),
+            "alert" => "Tells your staff about known raiders.".into(),
+            _ => "Bans known raiders.".into(),
+        },
         "antinuke" => "Stops staff who delete or ban too much.".into(),
         "panic" => "Locks the server during an attack.".into(),
+        "backups" if get_path(c, "backups.auto") == json!(false) => {
+            "Keeps the backups you take.".into()
+        }
         "backups" => {
             let h = num(c, "backups.interval_hours", 3);
             match h {
@@ -227,5 +237,15 @@ mod tests {
         assert_eq!(what("verification", &c), "New members press a button.");
         set_path(&mut c, "joinraid.action", json!("Kick"));
         assert_eq!(what("joinraid", &c), "Kicks a sudden wave of joins.");
+        set_path(&mut c, "joinraid.action", json!("Timeout"));
+        assert_eq!(what("joinraid", &c), "Times out a sudden wave of joins.");
+        assert_eq!(what("raider_list", &c), "Bans known raiders.");
+        set_path(&mut c, "raider_list.action", json!("alert"));
+        assert_eq!(
+            what("raider_list", &c),
+            "Tells your staff about known raiders."
+        );
+        set_path(&mut c, "backups.auto", json!(false));
+        assert_eq!(what("backups", &c), "Keeps the backups you take.");
     }
 }
