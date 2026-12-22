@@ -1951,7 +1951,8 @@ async fn setup_fix(
         x if crate::overview_on::TEST_MODE_OFF.iter().any(|t| t.1 == x) => {
             for (section, fix, _, title) in crate::overview_on::TEST_MODE_OFF {
                 if fix == x && config[section].is_object() {
-                    config[section]["test_mode"] = json!(false);
+                    let (key, _, off) = crate::overview_on::test_mode(section);
+                    config[section][key] = off;
                     crate::api::validate(section, &config[section], &c[section])?;
                     let what = format!("turned off: {title}");
                     let version = save_fix(st, s, guild, cur, &config, &what).await?;
@@ -3478,6 +3479,7 @@ mod tests {
         // The Fix of a test mode row turns only the test mode off.
         let (v, mut c) = crate::store::current(&st.db, g).await.unwrap();
         c["joingate"]["test_mode"] = json!(true);
+        c["catch"] = json!({"enabled": true, "action": "Log"});
         let _ = setup_fix(
             &st,
             &s,
@@ -3494,6 +3496,23 @@ mod tests {
         let (v, c) = crate::store::current(&st.db, g).await.unwrap();
         assert_eq!(c["joingate"]["test_mode"], json!(false));
         assert_eq!(c["joingate"]["enabled"], json!(true));
+        assert_eq!(c["catch"]["action"], json!("Log"));
+        let _ = setup_fix(
+            &st,
+            &s,
+            g,
+            Level::Owner,
+            v,
+            &c,
+            Some("test_mode_off_catch"),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let (v, c) = crate::store::current(&st.db, g).await.unwrap();
+        assert_eq!(c["catch"]["action"], json!("Softban"));
+        assert_eq!(c["catch"]["enabled"], json!(true));
         // A Trusted Admin cannot switch Anti-nuke, as on its page.
         let r = setup_fix(
             &st,

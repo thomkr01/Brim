@@ -13,8 +13,8 @@ pub(crate) const PERMITS_MOVE: &str = "permits_move";
 /// Makes the #reports log channel, so members can report messages.
 pub(crate) const REPORT_LOG: &str = "report_log_channel";
 
-/// Turns the test mode of Auto Mod or the Join Gate off: (section, Fix setting, row id, title).
-pub(crate) const TEST_MODE_OFF: [(&str, &str, &str, &str); 2] = [
+/// Turns the test mode of a part off: (section, Fix setting, row id, title).
+pub(crate) const TEST_MODE_OFF: [(&str, &str, &str, &str); 3] = [
     (
         "automod",
         "test_mode_off_automod",
@@ -27,7 +27,22 @@ pub(crate) const TEST_MODE_OFF: [(&str, &str, &str, &str); 2] = [
         "test_mode_joingate",
         "Join Gate is in test mode",
     ),
+    (
+        "catch",
+        "test_mode_off_catch",
+        "test_mode_catch",
+        "Golden channel is in test mode",
+    ),
 ];
+
+/// The setting that puts a section in test mode, that value, and the value that ends it. The
+/// golden channel's test mode is its action Log; it goes back to the default.
+pub(crate) fn test_mode(section: &str) -> (&'static str, Value, Value) {
+    match section {
+        "catch" => ("action", json!("Log"), json!("Softban")),
+        _ => ("test_mode", json!(true), json!(false)),
+    }
+}
 
 use crate::schema::RESTORE;
 
@@ -106,16 +121,20 @@ fn config_rows(config: &Value, has_backup: bool, has_key: bool, vpn_lists: bool)
                     .any(|v| v.as_array().is_some_and(|v| !v.is_empty()))
             });
         let runs = crate::overview::on(config, section) || section == "automod" && rules;
-        if !runs || config[section]["test_mode"] != true {
+        let (key, on, _) = test_mode(section);
+        if !runs || config[section][key] != on {
             continue;
         }
-        let (detail, page) = if section == "automod" {
-            ("Brim only logs what Auto Mod would do. It deletes no messages and punishes nobody.", ("automod", "Auto Mod"))
-        } else {
-            (
+        let (detail, name) = match section {
+            "automod" => ("Brim only logs what Auto Mod would do. It deletes no messages and punishes nobody.", "Auto Mod"),
+            "catch" => (
+                "Brim only logs who writes in the golden channel. It punishes nobody there.",
+                "Golden Channel",
+            ),
+            _ => (
                 "Brim only logs what the Join Gate would do. It punishes nobody who joins.",
-                ("joingate", "Join Gate"),
-            )
+                "Join Gate",
+            ),
         };
         out.push(check(
             id,
@@ -124,7 +143,7 @@ fn config_rows(config: &Value, has_backup: bool, has_key: bool, vpn_lists: bool)
             detail.into(),
             Some(("Turn off", setting)),
             vec![],
-            Some(page),
+            Some((section, name)),
         ));
     }
     let b = &config["backups"];
@@ -722,11 +741,16 @@ mod tests {
                 .map(|x| x["id"].as_str().unwrap_or("").to_string())
                 .collect::<Vec<_>>()
         };
-        let both = json!({"automod": {"enabled": true, "test_mode": true},
-            "joingate": {"enabled": true, "test_mode": true}});
-        assert_eq!(ids(both), ["test_mode_automod", "test_mode_joingate"]);
+        let all = json!({"automod": {"enabled": true, "test_mode": true},
+            "joingate": {"enabled": true, "test_mode": true},
+            "catch": {"enabled": true, "action": "Log"}});
+        assert_eq!(
+            ids(all),
+            ["test_mode_automod", "test_mode_joingate", "test_mode_catch"]
+        );
         // Off, the test mode holds nothing back, except Brim's actions on Discord AutoMod rules.
-        let off = json!({"automod": {"test_mode": true}, "joingate": {"test_mode": true}});
+        let off = json!({"automod": {"test_mode": true}, "joingate": {"test_mode": true},
+            "catch": {"enabled": false, "action": "Log"}});
         assert!(ids(off.clone()).is_empty());
         let mut rules = off;
         rules["discord_automod"] = json!({"actions": {"77": ["timeout"]}});

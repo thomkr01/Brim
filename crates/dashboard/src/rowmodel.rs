@@ -270,6 +270,11 @@ fn words(r: &Value) -> (String, String, String) {
             "Turn off the test mode of the Join Gate".into(),
             "The Join Gate works again.".into(),
         ),
+        ("test_mode_off_catch", _) => (
+            "Anyone who writes in the golden channel is softbanned again: banned and unbanned at once, and their last 7 days of messages are deleted.".into(),
+            "Turn off the test mode of the golden channel".into(),
+            "The golden channel works again.".into(),
+        ),
         ("enforce_permits", _) => w(
             "Turn on: remove dangerous roles from members without permits",
             "Brim takes the dangerous roles from members without a permit now.",

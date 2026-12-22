@@ -27,6 +27,8 @@ The join gate has a test mode. Brim then logs what the join gate would do and pu
 
 The golden channel is a trap. A hacked account writes in every channel. Whoever writes in the golden channel gets a punishment. The notice in the channel shows how many members it caught. Brim edits the notice after catches, at most once every 30 seconds. The golden channel has its own switch, and it runs while the Protection switch is on. The Moderation switch does not stop it.
 
+The action "Log" is the test mode of the golden channel. Brim then logs who writes in it and punishes nobody. The Overview shows a row while it is on. The "Turn off" button in the row sets the action to "Softban", the default.
+
 ## Lockdown
 
 Lock one channel or the whole server. You can set a timer. Unlock puts back exactly what the lock changed.
