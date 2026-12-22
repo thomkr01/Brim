@@ -345,13 +345,17 @@ pub(crate) async fn missed_joins(
     }
     // Left out: quarantined members (`requarantine_missed`), and joins the old process handled in
     // its last minute (Brim is seen up once a minute): a Join Gate record or a raid hit since then.
+    // A changed name that test mode only logged is no handled join.
     let held: Vec<i64> = sqlx::query_scalar(
         "SELECT user_id FROM quarantines WHERE guild_id = $1
          UNION SELECT user_id FROM joingate_actions WHERE guild_id = $1 AND created_at >= to_timestamp($2 / 1000.0)
+           AND NOT (action LIKE $3 || '%' AND reason = $4)
          UNION SELECT user_id FROM raid_log WHERE guild_id = $1 AND created_at >= to_timestamp($2 / 1000.0)",
     )
     .bind(gid.get() as i64)
     .bind(since as f64)
+    .bind(TEST_MODE)
+    .bind(NAME_WHY)
     .fetch_all(&app.pool)
     .await?;
     // A member who holds a verification role verified already (or was let in by staff).
@@ -892,8 +896,8 @@ pub(crate) fn names(raw: &[Option<&String>]) -> String {
 }
 
 /// Re-runs the username filter when a member renames, if the gate asks for it. True when the
-/// filter matched the name, so auto-dehoist leaves it alone: a dehoist nick would read as a new
-/// name and punish again.
+/// filter acted on the name, so auto-dehoist leaves it alone: a dehoist nick would read as a new
+/// name and punish again. Test mode does nothing, so auto-dehoist runs.
 pub async fn on_member_update(app: &App, m: &MemberUpdate) -> Result<bool> {
     let cfg = app.cfg(m.guild_id.get()).await?;
     let g = &cfg.joingate;
@@ -928,13 +932,14 @@ pub async fn on_member_update(app: &App, m: &MemberUpdate) -> Result<bool> {
         timed_out || seen.insert(key, names.clone()) == Some(names)
     };
     // Owner, Extra Owners and Trusted Admins are immune to every bot action, here too.
+    let test = only_logs(g, action);
     if skip || app.is_immune(m.guild_id, m.user.id).await? {
-        return Ok(true);
+        return Ok(!test);
     }
     let (user, d) = (m.user.id.get(), Detail::default());
-    if only_logs(g, action) {
+    if test {
         test_only(app, m.guild_id, user, action, NAME_WHY, d).await;
-        return Ok(true);
+        return Ok(false);
     }
     punish(app, &cfg, m.guild_id, user, action, NAME_WHY, d).await?;
     Ok(true)
@@ -1443,6 +1448,23 @@ pub(crate) async fn queue_retry(
         Action::Kick => 2,
         _ => 1,
     };
+    // Test mode drops the Join Gate's own retries when they run, so none may stand in for this one.
+    if !gate_why(why) && app.cfg(gid.get()).await.is_ok_and(|c| c.joingate.test_mode) {
+        let dropped = sqlx::query(
+            "DELETE FROM scheduled_jobs
+             WHERE guild_id = $1 AND kind = 'raid_punish' AND payload->>'user' = $2
+               AND (locked_until IS NULL OR locked_until < now())
+               AND (payload->>'why' LIKE 'join gate%' OR payload->>'why' = ANY($3))",
+        )
+        .bind(gid.get() as i64)
+        .bind(user.to_string())
+        .bind(vec![ADDER_WHY, NAME_WHY])
+        .execute(&app.pool)
+        .await;
+        if let Err(e) = dropped {
+            tracing::warn!(?e, user, "dropping the join gate retry failed");
+        }
+    }
     // One pending retry per member, with the harshest action: the join lock, the Raider List, the
     // raid and the Join Gate can each queue one for the same joiner, and each run punishes.
     // shortcut: two retries queued at the same instant for one member can both insert; a job

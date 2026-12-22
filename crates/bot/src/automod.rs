@@ -236,6 +236,7 @@ async fn check_message(
     if !am.enabled {
         return Ok(());
     }
+    note_test_mode(app, gid, am.test_mode);
     // With Monitor Webhooks off a webhook gets no heat, but the instant filters still run and
     // delete (owner decision Q28).
     let quiet_hook = m.webhook_id.is_some() && !am.monitor_webhooks;
@@ -515,7 +516,7 @@ async fn check_message(
     if am.test_mode {
         if let Some(s) = slow.take() {
             // The channel's claim is given back: no slowmode started, and a real one must be able to.
-            crate::slowmode::release(app, m.channel_id.get());
+            crate::slowmode::unclaim(app, m.channel_id.get());
             if would_once((gid.get(), m.channel_id.get())) {
                 let what = format!("Set a slowmode of {}", duration(s.slowmode_secs.into()));
                 let w = Would::of(m, &what, "The channel is flooded");
@@ -608,7 +609,7 @@ async fn check_message(
     };
     // Claimed before acting, so two passes over one message (a create and its image scan) cannot
     // both punish; given back when the punishment did not land.
-    let msg_key = (m.id.get(), m.author.id.get());
+    let msg_key = (m.id.get(), m.author.id.get(), am.test_mode);
     let acted = if m.webhook_id.is_some() {
         None
     } else {
@@ -680,6 +681,30 @@ async fn check_message(
         }
     }
     r
+}
+
+/// Forgets what Auto Mod counted in a server when its test mode ends (heat, crowds, pings, claims):
+/// what was only logged must not add to a real punishment or hold one back.
+pub(crate) fn note_test_mode(app: &App, gid: Id<GuildMarker>, on: bool) {
+    static ON: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<u64>>> =
+        std::sync::LazyLock::new(Default::default);
+    let g = gid.get();
+    let ended = {
+        let mut set = ON.lock().unwrap();
+        if on {
+            set.insert(g);
+            false
+        } else {
+            set.remove(&g)
+        }
+    };
+    if ended {
+        app.heat.lock().unwrap().retain(|k, _| k.0 != g);
+        app.pings.lock().unwrap().retain(|k, _| k.0 != g);
+        app.mentions.lock().unwrap().remove(&g);
+        app.crowd.lock().unwrap().forget(g);
+        crate::native::forget_hits(g);
+    }
 }
 
 /// What Auto Mod would do without its test mode, and why.
@@ -858,12 +883,13 @@ pub(crate) static WARNS: std::sync::LazyLock<brim_core::keyed::Keyed<(u64, u64)>
 
 /// The strongest punishment acted on per (message, author): the NSFW scan, a preview update or an
 /// edit of the same message acts again only with a stronger one, also past the grace window.
-type Acted = std::sync::Mutex<std::collections::HashMap<(u64, u64), u8>>;
+/// The bool is test mode: what it only logged claims nothing for a real punishment.
+type Acted = std::sync::Mutex<std::collections::HashMap<(u64, u64, bool), u8>>;
 static ACTED: std::sync::LazyLock<Acted> = std::sync::LazyLock::new(Default::default);
 
 /// Claims `rank` for the message; None when one at least as strong was claimed, else Some(the rank
 /// it replaced) for [`acted_unclaim`].
-fn acted_claim(key: (u64, u64), rank: u8) -> Option<Option<u8>> {
+fn acted_claim(key: (u64, u64, bool), rank: u8) -> Option<Option<u8>> {
     let mut a = ACTED.lock().unwrap();
     // Past the cap the older half is forgotten (keys start with the message id); a later pass
     // over one of those can punish once more.
@@ -880,7 +906,7 @@ fn acted_claim(key: (u64, u64), rank: u8) -> Option<Option<u8>> {
 }
 
 /// Gives back this pass's claim of `rank`, unless another pass claimed since.
-fn acted_unclaim(key: (u64, u64), rank: u8, prev: Option<Option<u8>>) {
+fn acted_unclaim(key: (u64, u64, bool), rank: u8, prev: Option<Option<u8>>) {
     let Some(prev) = prev else { return };
     let mut a = ACTED.lock().unwrap();
     if a.get(&key) != Some(&rank) {

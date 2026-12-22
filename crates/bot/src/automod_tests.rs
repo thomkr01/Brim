@@ -946,7 +946,7 @@ fn a_timeout_without_duration_uses_the_strike_length_with_strikes_off() {
 /// claim another pass made meanwhile.
 #[test]
 fn acted_unclaim_keeps_a_newer_claim() {
-    let key = (9_990_001, 1);
+    let key = (9_990_001, 1, false);
     let prev = acted_claim(key, STRIKE_RANK).unwrap();
     acted_unclaim(key, STRIKE_RANK, Some(prev));
     assert!(!ACTED.lock().unwrap().contains_key(&key), "given back");
@@ -1638,4 +1638,47 @@ fn test_mode_empties_the_keyword_rule() {
     assert!(!rule_lists(&am).0.is_empty());
     am.test_mode = true;
     assert_eq!(rule_lists(&am), (vec![], vec![]));
+}
+
+/// Turns the Auto Mod test mode of server 0 off, as a dashboard save does.
+async fn end_test_mode(t: &T) {
+    t.exec("UPDATE guild_config SET config = jsonb_set(config, '{automod,test_mode}', 'false') WHERE guild_id = $1")
+        .await;
+    t.app.forget_cfg(t.g(0).get());
+}
+
+/// What test mode saw holds nothing back once it is off: the same message edited and a new one
+/// in the same burst are punished, and pings from before do not count.
+#[tokio::test]
+async fn the_end_of_test_mode_starts_fresh() {
+    let Some(t) = scam_guild(451, Some("ban"), json!({"test_mode": true})).await else {
+        return;
+    };
+    let (gid, a, b) = (t.g(0), t.base + 6, t.base + 7);
+    let _ = on_message(&t.app, &post(&t, "100", a, SCAM), false).await;
+    let _ = on_message(&t.app, &post(&t, "101", b, SCAM), false).await;
+    let old = t.base + 8;
+    t.app
+        .pings
+        .lock()
+        .unwrap()
+        .entry((gid.get(), old))
+        .or_default()
+        .on_mentions(500, now_ms(), 1, 3_600_000);
+    assert_eq!(t.calls("/bans/"), 0);
+    end_test_mode(&t).await;
+    let _ = on_edit(&t.app, &post(&t, "100", a, &format!("{SCAM} now")).message).await;
+    assert_eq!(
+        t.calls(&format!("PUT /guilds/{gid}/bans/{a}")),
+        1,
+        "the edit"
+    );
+    let _ = on_message(&t.app, &post(&t, "102", b, SCAM), false).await;
+    assert_eq!(
+        t.calls(&format!("PUT /guilds/{gid}/bans/{b}")),
+        1,
+        "the burst"
+    );
+    assert!(!t.app.pings.lock().unwrap().contains_key(&(gid.get(), old)));
+    done(t).await;
 }

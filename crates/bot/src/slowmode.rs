@@ -361,7 +361,14 @@ fn staff_value(live: u16, prior: i32, set: i32) -> Option<i32> {
     (live != prior && live != set).then_some(live)
 }
 
-pub(crate) fn release(app: &App, ch: u64) {
+/// Gives back the claim of a slowmode that Auto Mod's test mode held back.
+pub(crate) fn unclaim(app: &App, ch: u64) {
+    if let Some(c) = app.slow.lock().unwrap().get_mut(&ch) {
+        c.unclaim();
+    }
+}
+
+fn release(app: &App, ch: u64) {
     if let Some(c) = app.slow.lock().unwrap().get_mut(&ch) {
         c.release(now_ms());
     }

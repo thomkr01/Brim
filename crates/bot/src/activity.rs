@@ -20,8 +20,8 @@ use twilight_model::{
 use crate::{
     app::{App, GuildCfg},
     automod::{
-        action_failed, auto_case, blacklist_words, enabled_weights, now_ms, strike_cap_lock, would,
-        would_strike, Would,
+        action_failed, auto_case, blacklist_words, enabled_weights, note_test_mode, now_ms,
+        strike_cap_lock, would, would_strike, Would,
     },
     commands::timeout,
     events::send_log,
@@ -105,6 +105,7 @@ async fn heat_up(
     reason: &str,
 ) -> Result<()> {
     let am = &cfg.automod;
+    note_test_mode(app, gid, am.test_mode);
     let now = now_ms();
     let key = (gid.get(), user.get());
     let fresh = {

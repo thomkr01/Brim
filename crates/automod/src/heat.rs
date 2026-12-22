@@ -540,6 +540,11 @@ impl ChannelHeat {
         self.off_ms = now;
     }
 
+    /// Gives a claim back when nothing was started on purpose (Auto Mod's test mode): no flap guard.
+    pub fn unclaim(&mut self) {
+        self.on = false;
+    }
+
     /// Nothing worth keeping: no slowmode, no heat for 10 minutes and no flap guard left
     /// (at most min on + calm).
     pub fn idle(&self, now: i64) -> bool {
@@ -655,6 +660,11 @@ impl Crowd {
     /// pool: several members say it at once in normal chat (owner decision, 11-17). It still heats its
     /// author.
     const MIN_POOL_CHARS: usize = 10;
+
+    /// Forgets the posts of a server.
+    pub fn forget(&mut self, guild: u64) {
+        self.seen.retain(|k, _| k.0 != guild);
+    }
 
     /// Adds a post's heat (`b`) to its text's shared pool. When two or more members' combined heat
     /// reaches the max, three members sent a long text or link, or a long text or link tripped
@@ -1185,6 +1195,14 @@ mod tests {
         assert!(flood(&mut c, 4, 250, t + 140_000 + 180_000, 40).is_some());
         // A fresh channel (also after a restart) is calm.
         assert!(ChannelHeat::default().is_calm(1_700_000_000_000, &cfg, &h));
+    }
+
+    #[test]
+    fn a_claim_given_back_starts_no_flap_guard() {
+        let mut c = ChannelHeat::default();
+        let t = flood(&mut c, 4, 250, 1, 40).unwrap() * 250 + 1;
+        c.unclaim();
+        assert!(flood(&mut c, 4, 250, t, 40).is_some());
     }
 
     #[test]

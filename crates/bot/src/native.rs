@@ -32,6 +32,11 @@ use crate::{
 type ScopeHits = std::sync::Mutex<HashMap<(u64, u64, u64), Vec<i64>>>;
 static MENTION_HITS: std::sync::LazyLock<ScopeHits> = std::sync::LazyLock::new(Default::default);
 
+/// Forgets the counted hits of a server.
+pub(crate) fn forget_hits(guild: u64) {
+    MENTION_HITS.lock().unwrap().retain(|k, _| k.0 != guild);
+}
+
 /// Whether the rule was last created or edited by someone without a permit (see [`on_rule_audit`]).
 async fn untrusted(app: &App, gid: Id<GuildMarker>, rule: u64) -> Result<bool> {
     Ok(sqlx::query_scalar(
@@ -419,6 +424,7 @@ pub async fn on_native_hit(app: &App, e: &AutoModerationActionExecution) -> Resu
     {
         return Ok(());
     }
+    crate::automod::note_test_mode(app, gid, cfg.automod.test_mode);
     // Before counting: a whitelisted member's hits must not fill a scope for the next member.
     if app.whitelisted(gid, e.user_id, "automod").await? {
         return Ok(());

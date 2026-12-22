@@ -398,9 +398,12 @@ async fn the_join_gate_test_mode_punishes_nobody() {
             "user": {"id": user.to_string(), "username": "bob", "discriminator": "0", "avatar": null},
         }))
         .unwrap();
-    assert!(crate::joingate::on_member_update(&t.app, &update)
-        .await
-        .unwrap());
+    assert!(
+        !crate::joingate::on_member_update(&t.app, &update)
+            .await
+            .unwrap(),
+        "nothing was done, so auto-dehoist still runs"
+    );
     let rows: Vec<String> = sqlx::query_scalar(
         "SELECT action FROM joingate_actions WHERE guild_id = $1 AND ok ORDER BY id",
     )
@@ -428,6 +431,70 @@ async fn the_join_gate_test_mode_punishes_nobody() {
         .await
         .unwrap();
     assert_eq!(flags, (false, false, false), "a test row flags nobody");
+    t.cleanup().await;
+}
+
+/// A renamed member that test mode only logged still gets the join check Brim missed while offline.
+#[tokio::test]
+async fn a_name_logged_in_test_mode_is_no_handled_join() {
+    let Some(t) = T::new(453).await else { return };
+    let gid = t.g(0);
+    let user = t.base + 5;
+    let gate = json!({"enabled": true, "no_avatar": {"enabled": true, "action": "Ban"}});
+    t.server_config(0, t.owner(), json!({"joingate": gate}))
+        .await;
+    t.set(|m| {
+        m.members.insert((gid.get(), user), vec![]);
+    });
+    sqlx::query(
+        "INSERT INTO joingate_actions (guild_id, user_id, action, reason, ok)
+         VALUES ($1, $2, 'Test mode: Kick', 'username filter', true)",
+    )
+    .bind(gid.get() as i64)
+    .bind(user as i64)
+    .execute(&t.app.pool)
+    .await
+    .unwrap();
+    // The mock's members joined on 2020-01-01.
+    let job = jobs::Job {
+        id: 0,
+        guild_id: gid.get() as i64,
+        kind: "missed_joins".into(),
+        payload: json!({"since": 1_577_836_700, "until": 1_577_836_900}),
+        attempts: 1,
+    };
+    Box::pin(crate::joingate::missed_joins(&t.app, gid, &job))
+        .await
+        .unwrap();
+    assert_eq!(t.calls(&format!("PUT /guilds/{gid}/bans/{user}")), 1);
+    t.cleanup().await;
+}
+
+/// A raid's retry is not lost to a Join Gate retry that test mode drops.
+#[tokio::test]
+async fn a_raid_retry_replaces_a_join_gate_retry_in_test_mode() {
+    let Some(t) = T::new(452).await else { return };
+    let gate = json!({"enabled": true, "test_mode": true});
+    t.server_config(0, t.owner(), json!({"joingate": gate}))
+        .await;
+    let user = t.base + 5;
+    sqlx::query("INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at) VALUES ($1, 'raid_punish', $2, now() + interval '1 hour')")
+        .bind(t.g(0).get() as i64)
+        .bind(json!({"user": user, "action": "Ban", "why": "join gate"}))
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+    crate::joingate::queue_retry(
+        &t.app,
+        t.g(0),
+        user,
+        brim_automod::join::Action::Kick,
+        "join raid",
+    )
+    .await;
+    let left = t.take("raid_punish").await;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].1["why"], "join raid");
     t.cleanup().await;
 }
 
