@@ -96,7 +96,7 @@ textarea { width:100%; min-height:320px; font-family:ui-monospace, monospace; fo
 .voicepage .card { margin-bottom:0; } .voicepage { display:grid; grid-template-columns:minmax(0, 1fr); gap:var(--space-24); } .voicepage > *, .vgrid > * { min-width:0; } .voicepage input:not([type=checkbox]) { min-width:0; } .vgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap:var(--space-24); align-items:start; } .vadd { display:flex; justify-content:center; } .vadd .card { display:flex; justify-content:center; }
 .cards { --cols:2; display:flex; gap:var(--space-24); align-items:flex-start; }
 .cards { position:relative; } .cards[data-wait] { visibility:hidden; } /* Until Cards has placed the cards: they first stand in one column, and wait for their loading parts (at most 2 s). */
-main :has(.wait-below, .cards[data-wait], .skel.who) ~ *, main :is(.wait-below, .cards[data-wait]) ~ *, main table:has(.skel.who) { visibility:hidden; } /* What follows a part that still loads (a settings form, Layout Guard, a list, a member name) waits with it: it showed first and then moved when the part came. A table waits whole for its names, because a name changes the width of its columns. */
+main :has(.wait-below, .cards[data-wait]) ~ *, main :is(.wait-below, .cards[data-wait]) ~ * { visibility:hidden; } /* What follows a part that still loads (a settings form, Layout Guard, a list) waits with it: it showed first and then moved when the part came. A member name hides nothing: a page that opens waits for its names as a whole (`pageload.rs`), and after that a new name must not empty what is in view. */
 .cards > .cards-wait { display:none; } .cards[data-wait] > .cards-wait { display:block; visibility:visible; position:absolute; top:0; left:0; margin:0; animation:fade var(--dur) var(--ease) var(--dur-slow) both; } /* A wait longer than a moment shows the loading sign, not an empty area. */
 .cards > .col { flex:1 1 0; min-width:0; display:flex; flex-direction:column; gap:var(--space-24); } .cards > .col:nth-child(n+3) { display:none; }
 @media (max-width:900px) { .cards { --cols:1; flex-direction:column; align-items:stretch; } .cards > .col { flex:none; } .cards > .col:empty { display:none; } }
@@ -888,6 +888,10 @@ header details .seg.motion { display:flex; margin:0 var(--space-12) var(--space-
    in view (`data-keep`: the page head, or the open tab's row) waits, and with no such part all of it. */
 main[data-load]:not(:has([data-keep])) > :not(.outlines), main[data-load] [data-keep] ~ *, main[data-load] :has([data-keep]) ~ * { visibility:hidden; pointer-events:none; }
 main[data-load] .cards[data-wait] > .cards-wait { visibility:hidden; }
+/* The page as it was, while the Refresh button builds it anew: a still copy. The new page stands hidden over it, and the
+   browser must not follow its parts as they come, or the scroll place moves. */
+main:has(+ main[data-old]) { position:absolute; overflow-anchor:none; }
+main[data-old] *, main[data-old] *::before, main[data-old] *::after { animation:none !important; transition:none !important; }
 /* Its outlines, in the size and place of what comes. The box itself has no height; its colour is the card colour that
    `trace` knows a card by. They show after a moment, so a page that is there at once shows none, and fade out while the page fades in. */
 .outlines { position:relative; height:0; background:var(--surface); pointer-events:none; transition:opacity var(--dur) var(--ease); animation:fade var(--dur) var(--ease) var(--dur-fast) backwards; } .outlines.gone { opacity:0; }

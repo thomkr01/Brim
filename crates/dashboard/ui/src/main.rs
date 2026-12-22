@@ -970,7 +970,10 @@ fn App() -> impl IntoView {
                 if note.starts_with("Could not") {
                     switch_msg.err(note);
                 }
-                pageload::begin(&route.get_untracked());
+                match main_ref.get_untracked() {
+                    Some(main) => pageload::begin_again(&main, &route.get_untracked()),
+                    None => pageload::begin(&route.get_untracked()),
+                }
                 page_tick.update(|n| *n += 1);
                 refreshing.set(false);
             })
@@ -1445,6 +1448,7 @@ fn main() {
     motion::apply();
     common::ease_folds();
     common::ease_loads();
+    motion::play_once();
     let app = web_sys::window()
         .and_then(|w| w.document())
         .and_then(|d| d.get_element_by_id("app"))

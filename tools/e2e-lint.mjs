@@ -33,7 +33,7 @@ const QUIET = new Set(['count', 'isVisible', 'isHidden', 'isChecked', 'isDisable
   'locator', 'first', 'last', 'nth', 'filter', 'getByRole', 'getByText', 'getByLabel', 'getByTitle',
   'getByPlaceholder', 'getByTestId', 'all', 'then', 'catch', 'finally', 'resolve', 'all', 'race',
   'allSettled', 'map', 'filter', 'push', 'join', 'slice', 'includes', 'trim', 'split', 'toLowerCase',
-  'stringify', 'parse', 'log', 'record', 'frames', 'steps', 'pace', 'mark', 'context', 'newPage',
+  'stringify', 'parse', 'log', 'record', 'frames', 'steps', 'pace', 'mark', 'watch', 'blinks', 'context', 'newPage',
   'close', 'on', 'off', 'text', 'json', 'ok', 'status', 'sleep', 'r', 'setTimeout', 'Number', 'String',
   'Boolean', 'from', 'keys', 'values', 'entries', 'replace', 'match', 'test', 'exec', 'some', 'every',
   'find', 'findIndex', 'reduce', 'sort', 'concat', 'abs', 'max', 'min', 'round', 'floor', 'ceil', 'now']);

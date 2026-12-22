@@ -10,6 +10,8 @@
 //! - The outlines are the page's own shape from its last visit (`trace`: places and sizes only, no text), kept in the
 //!   browser per page until the logout (`common::signed_out`). A page with no kept shape gets plain cards (`plain`).
 //! - Only opening a page starts it. A poll, a filter or a save after that never brings the outlines back.
+//! - The Refresh button builds the open page anew (`begin_again`): the page as it was stays in view until the new one
+//!   is there, then the new one stands in its place at once, with no outlines and no fade.
 
 use crate::{common::screen_zoom, motion};
 use leptos::prelude::*;
@@ -40,6 +42,8 @@ struct Load {
     ready: Option<f64>,
     key: String,
     side: Option<motion::From>,
+    /// The page as it was, in view until the page built anew is there (`begin_again`).
+    old: Option<Element>,
 }
 
 thread_local! { static LOAD: RefCell<Load> = RefCell::new(Load::default()); }
@@ -116,11 +120,50 @@ fn page_key(route: &[String]) -> String {
 /// A page opens: call it before the router builds the page at `route`, so every request of the page counts. The front
 /// page is not a page of the app and shows at once.
 pub fn begin(route: &[String]) {
+    drop_old();
     LOAD.with(|l| {
         let mut l = l.borrow_mut();
         let open = route.first().is_none_or(|p| p != "front");
         *l = Load { turn: l.turn + 1, open, start: now(), key: page_key(route), ..Load::default() };
     });
+}
+
+/// The open page is built anew: like `begin`, but a copy of `main` as it is now stands in its place until then.
+pub fn begin_again(main: &HtmlElement, route: &[String]) {
+    begin(route);
+    let Some(copy) = main.clone_node_with_deep(true).ok().and_then(|n| n.dyn_into::<HtmlElement>().ok()) else { return };
+    // What a person typed or picked is no part of a copy.
+    const FIELDS: &str = "input, select, textarea";
+    for (from, to) in all(main, FIELDS).iter().zip(all(&copy, FIELDS)) {
+        // Without its name: a choice of the new page would clear the one shown in the copy.
+        let _ = to.remove_attribute("name");
+        for p in ["value", "checked"] {
+            if let Ok(v) = js_sys::Reflect::get(from, &p.into()) {
+                if !v.is_undefined() && from.get_attribute("type").as_deref() != Some("file") {
+                    let _ = js_sys::Reflect::set(&to, &p.into(), &v);
+                }
+            }
+        }
+    }
+    for (k, v) in [("data-old", ""), ("inert", ""), ("aria-hidden", "true")] {
+        let _ = copy.set_attribute(k, v);
+    }
+    if main.after_with_node_1(&copy).is_ok() {
+        // The new page is laid out in the same width, hidden over the copy (style.css, `main[data-old]`).
+        let width = web_sys::window().and_then(|w| w.get_computed_style(main).ok()??.get_property_value("width").ok());
+        let _ = main.style().set_property("width", &width.unwrap_or_default());
+        LOAD.with(|l| l.borrow_mut().old = Some(copy.into()));
+    }
+}
+
+/// Takes the copy of `begin_again` away and gives the page area its place back. True when there was one.
+fn drop_old() -> bool {
+    let Some(old) = LOAD.with(|l| l.borrow_mut().old.take()) else { return false };
+    if let Some(main) = old.previous_element_sibling().and_then(|m| m.dyn_into::<HtmlElement>().ok()) {
+        let _ = main.style().remove_property("width");
+    }
+    old.remove();
+    true
 }
 
 /// Hides the page area `main` until the page that `begin` opened is there. Call it before the next frame is drawn.
@@ -139,6 +182,9 @@ pub fn hide(main: &Element, side: impl FnOnce() -> Option<motion::From> + 'stati
         let from = side();
         if !current(turn) {
             return;
+        }
+        if LOAD.with(|l| l.borrow().old.is_some()) {
+            return check(main, turn, false); // the page as it was stands there: no head and no outlines
         }
         LOAD.with(|l| l.borrow_mut().side = from);
         keep(&main);
@@ -184,16 +230,31 @@ fn keep(main: &Element) {
     }
 }
 
-/// A sign that a part of the page is not there yet: a placeholder, a grid that is not placed, or a `Working` that
-/// stands alone. One inside a button or beside a text ("Waiting for the updater") tells of work, not of a load.
+fn text(e: &Element) -> String {
+    e.text_content().unwrap_or_default().split_whitespace().collect()
+}
+
+/// The loading lines (`Working`) in `e`, itself included. One inside a button tells of work, not of a load.
+fn lines(e: &Element) -> Vec<Element> {
+    const LINE: &str = ".working:has(> .word)";
+    let own = e.matches(LINE).unwrap_or(false).then(|| e.clone());
+    own.into_iter().chain(all(e, LINE)).filter(|w| w.closest("button").ok().flatten().is_none()).collect()
+}
+
+/// The part `gone`, taken out of `from`, held only a loading line: a load ended there. A part with more in it is a
+/// redraw, and the sign of a button is the end of a save.
+pub fn load_ended(gone: &Element, from: &Element) -> bool {
+    let l = lines(gone);
+    !l.is_empty() && from.closest("button").ok().flatten().is_none() && text(gone) == l.iter().map(text).collect::<String>()
+}
+
+/// A sign that a part of the page is not there yet: a placeholder, a grid that is not placed, or a loading line that
+/// stands alone. One beside a text ("Waiting for the updater") tells of work, not of a load.
 fn signs(main: &Element) -> bool {
-    let text = |e: &Element| e.text_content().unwrap_or_default().split_whitespace().collect::<String>();
     // A part of a tab that is not open has no place on the page, so nobody waits for it.
     let placed = |e: &Element| e.get_client_rects().length() > 0;
     all(main, ".skel, .cards[data-wait]").iter().any(placed)
-        || all(main, ".working:has(> .word)").iter().any(|w| {
-            placed(w) && w.closest("button").ok().flatten().is_none() && w.parent_element().is_some_and(|p| text(&p) == text(w))
-        })
+        || lines(main).iter().any(|w| placed(w) && w.parent_element().is_some_and(|p| text(&p) == text(w)))
 }
 
 fn pictures(main: &Element) -> bool {
@@ -209,6 +270,7 @@ fn check(main: Element, turn: u32, before: bool) {
         return;
     }
     if !main.is_connected() {
+        drop_old();
         return LOAD.with(|l| l.borrow_mut().open = false); // signed out, or the front page opened
     }
     let at = now();
@@ -226,7 +288,7 @@ fn check(main: Element, turn: u32, before: bool) {
     request_animation_frame(move || check(main, turn, done));
 }
 
-/// Shows the page: its parts fade in together where the outlines stood.
+/// Shows the page: its parts fade in together where the outlines stood. A page built anew takes the place of its copy.
 fn show(main: &Element, turn: u32, done: bool) {
     let (key, side, quick) = LOAD.with(|l| {
         let mut l = l.borrow_mut();
@@ -237,6 +299,7 @@ fn show(main: &Element, turn: u32, done: bool) {
     let kept = main.query_selector("[data-keep]").ok().flatten();
     let _ = main.remove_attribute("data-load");
     let _ = main.remove_attribute("aria-busy");
+    let again = drop_old();
     let first = match &kept {
         Some(k) => {
             let _ = k.remove_attribute("data-keep");
@@ -244,7 +307,9 @@ fn show(main: &Element, turn: u32, done: bool) {
         }
         None => main.first_element_child().and_then(|o| o.next_element_sibling()),
     };
-    crate::common::enter_after(kept, first, from);
+    if !again {
+        crate::common::enter_after(kept, first, from);
+    }
     if let Some(o) = outlines(main) {
         let _ = o.class_list().add_1("gone");
     }
@@ -286,6 +351,7 @@ pub const KEPT: &str = "outline:";
 
 /// At a logout: a page that just showed keeps no shape any more (`common::signed_out` drops the kept ones).
 pub fn forget() {
+    drop_old();
     LOAD.with(|l| {
         let mut l = l.borrow_mut();
         *l = Load { turn: l.turn + 1, ..Load::default() };

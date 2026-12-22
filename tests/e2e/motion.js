@@ -33,4 +33,62 @@ const pace = (fs, ms = 200, k = 1) => {
   return out;
 };
 
-module.exports = { record, mark, frames, steps, pace };
+// Runs in the page. From now on it notes what a person would see blink: a text or a picture that was in view, went
+// away and came back within 3 s (`blink`), and a part that fades in (`fade`, the classes of `motion::enter`). It looks
+// at each frame after a change of the page. While the Refresh button builds the page anew, its copy is what is seen.
+const watchInPage = () => {
+  const BACK_MS = 3000, HOT_MS = 700, out = (window.__blinks = []);
+  const shown = () => {
+    const main = document.querySelector('main[data-old]') || document.querySelector('main');
+    const parts = new Map(), seen = new Map();
+    if (!main) return seen;
+    const clear = (e) => {
+      if (e === document.documentElement) return 1;
+      if (!parts.has(e)) {
+        const cs = getComputedStyle(e);
+        parts.set(e, cs.visibility === 'hidden' || cs.display === 'none' ? 0 : Number(cs.opacity) * (e === main ? 1 : clear(e.parentElement)));
+      }
+      return parts.get(e);
+    };
+    const add = (e, what) => {
+      if (!e.closest('.working, button, .toast, .bar, .outlines, .bubble, .tip, select, textarea') && clear(e) >= 0.9 && e.getClientRects().length) seen.set(what, (seen.get(what) || 0) + 1);
+    };
+    const texts = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
+    for (let n = texts.nextNode(); n; n = texts.nextNode()) if (n.data.trim().length > 2) add(n.parentElement, n.data.trim().slice(0, 60));
+    for (const i of main.querySelectorAll('img')) if (i.complete) add(i, i.src);
+    return seen;
+  };
+  let last = shown(), hot = 0, runs = false;
+  const gone = new Map();
+  const look = () => {
+    const now = shown(), at = performance.now();
+    for (const [what, n] of last) if ((now.get(what) || 0) < n && !gone.has(what)) gone.set(what, { n, at });
+    for (const [what, g] of gone) {
+      if ((now.get(what) || 0) >= g.n) out.push(`blink of "${what}" (${Math.round(at - g.at)} ms)`);
+      else if (at - g.at < BACK_MS) continue;
+      gone.delete(what);
+    }
+    last = now;
+    runs = at < hot || gone.size > 0;
+    if (runs) next();
+  };
+  // The frame is read after it is drawn: a part that comes and goes before that was never in view.
+  const drawn = new MessageChannel();
+  drawn.port1.onmessage = look;
+  const next = () => requestAnimationFrame(() => drawn.port2.postMessage(0));
+  new MutationObserver((recs) => {
+    for (const r of recs) {
+      const e = r.target;
+      if (r.attributeName !== 'class' || !e.closest('main') || e.closest('main[data-load], .toast')) continue;
+      const was = (r.oldValue || '').split(/\s+/);
+      if (['mv-a', 'mv-b'].some((c) => e.classList.contains(c) && !was.includes(c))) out.push(`fade in of ${e.tagName.toLowerCase()}.${[...e.classList].join('.')}`);
+    }
+    hot = performance.now() + HOT_MS;
+    if (!runs) { runs = true; next(); }
+  }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true });
+};
+// Starts the watch; `blinks` gives what it saw, each once.
+const watch = (page) => page.evaluate(watchInPage);
+const blinks = async (page) => [...new Set(await page.evaluate(() => window.__blinks))];
+
+module.exports = { record, mark, frames, steps, pace, watch, blinks };

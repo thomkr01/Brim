@@ -386,20 +386,9 @@ pub fn ease_loads() {
         }
     };
     let changed = Closure::<dyn Fn(js_sys::Array)>::new(move |recs: js_sys::Array| {
-        // A load ends when a part that held only a loading sign (`.working`, the `Working` line) leaves the page. A part with
-        // more in it than its sign (a card with its "Updating" sign, drawn again with each poll answer of the Update page) is
-        // a redraw, not a load: nothing of it may fade in again (the Update page blinked each second).
-        let mut loaded = false;
-        let only_signs = |e: &web_sys::Element| {
-            let mut signs: Vec<web_sys::Element> = vec![];
-            if e.matches(".working").unwrap_or(false) {
-                signs.push(e.clone());
-            } else if let Ok(l) = e.query_selector_all(".working") {
-                signs.extend((0..l.length()).filter_map(|i| l.item(i)).filter_map(|n| n.dyn_into::<web_sys::Element>().ok()));
-            }
-            let text = |x: &web_sys::Element| x.text_content().unwrap_or_default().split_whitespace().collect::<String>();
-            !signs.is_empty() && text(e) == signs.iter().map(text).collect::<String>()
-        };
+        // Where a load ended in this change (`pageload::load_ended`). Only what comes there fades in: a list elsewhere that
+        // is read again, or a part drawn again with its sign, is on the page already and must not blink.
+        let mut ended: Vec<web_sys::Element> = vec![];
         let mut below: Vec<(Option<web_sys::Element>, Option<web_sys::Element>)> = vec![];
         let mut added: Vec<web_sys::Element> = vec![];
         let mut cards: Vec<web_sys::HtmlElement> = vec![];
@@ -413,7 +402,11 @@ pub fn ease_loads() {
                     .item(i)
                     .and_then(|n| n.dyn_into::<web_sys::Element>().ok())
                 {
-                    loaded |= only_signs(&e);
+                    if let Some(at) = r.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) {
+                        if crate::pageload::load_ended(&e, &at) {
+                            ended.push(at);
+                        }
+                    }
                     if e.matches(".wait-below").unwrap_or(false)
                         || e.query_selector(".wait-below").ok().flatten().is_some()
                     {
@@ -457,9 +450,10 @@ pub fn ease_loads() {
         for (at, sib) in below {
             fade_after(at, sib);
         }
-        if loaded && !crate::pageload::waiting() {
+        if !crate::pageload::waiting() {
             for e in &added {
-                if e.is_connected()
+                if ended.iter().any(|at| at.contains(Some(e)))
+                    && e.is_connected()
                     && e.closest("main").ok().flatten().is_some()
                     && !added.iter().any(|o| o != e && o.contains(Some(e)))
                     && e.query_selector(".working").ok().flatten().is_none()

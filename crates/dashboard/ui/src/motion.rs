@@ -122,6 +122,25 @@ pub(crate) fn enter(el: &web_sys::Element, from: From) {
     let _ = c.add_1(if flip { "mv-a" } else { "mv-b" });
 }
 
+/// Set up once at start: a move that ended takes its class with it. A browser starts the animation of a class anew when
+/// the part is moved in the page or shown again, so every row below a new row faded in again.
+pub(crate) fn play_once() {
+    use wasm_bindgen::closure::Closure;
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
+    let ended = Closure::<dyn Fn(web_sys::Event)>::new(|e: web_sys::Event| {
+        // The keyframes have the name of their class.
+        let name = js_sys::Reflect::get(&e, &"animationName".into()).ok().and_then(|n| n.as_string());
+        let part = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok());
+        if let (Some(name @ ("mv-a" | "mv-b")), Some(part)) = (name.as_deref(), part) {
+            let _ = part.class_list().remove_1(name);
+        }
+    });
+    for on in ["animationend", "animationcancel"] {
+        let _ = doc.add_event_listener_with_callback(on, ended.as_ref().unchecked_ref());
+    }
+    ended.forget();
+}
+
 /// The side the new page comes in from, by the place of the menu item opened now (`to`) against
 /// the one open before (`from`). `None`: no move (a first page, another server, the same item).
 pub(crate) fn menu_side(from: Option<(&str, usize)>, to: Option<(&str, usize)>) -> Option<From> {
