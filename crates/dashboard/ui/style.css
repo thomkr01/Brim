@@ -630,14 +630,21 @@ input.hue::-webkit-slider-thumb { appearance:none; width:16px; height:16px; bord
 button.setup-way { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:var(--space-8); width:calc(var(--space-56) * 6); max-width:100%; min-height:calc(var(--space-44) * 3); padding:var(--space-20); border-radius:var(--radius-card); background:var(--b2); border-color:var(--b2); color:var(--fg); font-weight:400; }
 button.setup-way.main { background:var(--primary); border-color:var(--primary); color:var(--on-primary); }
 .setup-way b { font-size:var(--fs-section-title); }
+.setup-progress { display:flex; flex-direction:column; align-items:center; gap:var(--space-8); }
 .setup-dots { display:flex; gap:var(--space-12); }
 .setup-dots i { width:var(--space-32); height:var(--space-8); border-radius:var(--radius-button); background:var(--line); }
 .setup-dots i.on { background:var(--primary); } .setup-dots i.done { background:var(--ok); }
 .pickcards { max-width:calc(var(--space-56) * 20); }
-button.pickcard { position:relative; display:flex; flex-direction:column; align-items:center; justify-content:flex-start; gap:var(--space-12); width:calc(var(--space-48) * 5); max-width:100%; padding:var(--space-32) var(--space-20) var(--space-24); border:var(--stroke-2) solid var(--line); border-radius:var(--radius-card); background:none; color:var(--fg); font-weight:400; }
+button.pickcard { position:relative; display:flex; flex-direction:column; align-items:center; justify-content:flex-start; gap:var(--space-12); width:calc(var(--space-44) * 5); max-width:100%; padding:var(--space-32) var(--space-20) var(--space-24); border:var(--stroke-2) solid var(--line); border-radius:var(--radius-card); background:none; color:var(--fg); font-weight:400; }
 button.pickcard[aria-pressed=true] { background:var(--b2); border-color:var(--primary); }
 .pickicon, .pickicon .i { display:flex; width:var(--space-56); height:var(--space-56); }
 .pickcard b { font-size:var(--fs-section-title); }
+.pickcard .muted { color:var(--fg); } .setup > p.muted, .setup-why { font-size:var(--fs-section-title); }
+.pickicon { transition:opacity var(--dur) var(--ease), filter var(--dur) var(--ease); }
+.pickcard[aria-pressed=true] .pickmark::before { animation:pop var(--dur-slow) var(--spring); }
+/* Four cards stand in one row or two by two, never three and one. */
+@media (min-width:601px) { .pickcards:has(> :nth-child(4):last-child) { display:grid; width:100%; justify-content:center; grid-template-columns:repeat(4, minmax(0, calc(var(--space-44) * 5))); } .pickcards:has(> :nth-child(4):last-child) > button.pickcard { width:auto; } }
+@media (min-width:601px) and (max-width:900px) { .pickcards:has(> :nth-child(4):last-child) { grid-template-columns:repeat(2, minmax(0, calc(var(--space-44) * 5))); } }
 .pickcard[aria-pressed=false] .pickicon { filter:grayscale(1); opacity:.5; }
 .pickmark { position:absolute; top:var(--space-12); right:var(--space-12); display:flex; align-items:center; justify-content:center; width:var(--space-28); height:var(--space-28); box-sizing:border-box; border-radius:50%; border:var(--stroke-2) solid var(--line); font-weight:700; }
 .pickcard[aria-pressed=true] .pickmark { background:var(--primary); border-color:var(--primary); color:var(--on-primary); }
@@ -645,11 +652,17 @@ button.pickcard[aria-pressed=true] { background:var(--b2); border-color:var(--pr
 .setup-acts > * { min-width:calc(var(--space-56) * 2); }
 .setup-adv { width:calc(var(--space-56) * 11); text-align:left; }
 .setup-fields h3 { margin:var(--space-16) 0 var(--space-8); font-size:var(--fs-section-title); } .setup-fields h3:first-child { margin-top:0; }
-.setup-adv > summary { justify-content:center; }
+.setup > details.setup-adv { margin:0; }
+.setup-adv > summary { justify-content:center; } .setup-adv > summary > .fold { margin-left:0; }
 .setup-fields { text-align:left; }
 .setup-rescue .row { justify-content:center; }
 .setup-rescue { width:calc(var(--space-56) * 12); }
 .setup .checks { text-align:left; }
+.setup .checks.setup-run { width:calc(var(--space-56) * 9); padding:var(--space-20); }
+/* The suggested way stands first. */
+.setup-choice.used > .main { order:-1; }
+.setup-pick { justify-content:center; } .setup-pick > input, .setup-pick .lp { flex:none; } .setup-pick .lp { width:calc(var(--space-56) * 5); }
+.pick-here { flex-basis:100%; } .note.chk:has(> .pick-here) { flex-wrap:wrap; }
 .setup-chips { justify-content:center; max-width:calc(var(--space-56) * 14); }
 .setup-chips .chip { display:flex; align-items:center; gap:var(--space-8); }
 .setup-server { font-weight:600; }

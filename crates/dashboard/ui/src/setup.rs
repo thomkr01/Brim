@@ -168,8 +168,21 @@ fn recommended(saved: &Value, can: impl Fn(&str) -> bool) -> Value {
     c
 }
 
+/// A finished setup acts: a part that ends up on leaves its test mode, so "is protected" is true.
+/// The Golden channel's test mode is its action Log; it goes back to the default, Softban.
+fn end_test_mode(c: &mut Value, can: impl Fn(&str) -> bool) {
+    for sec in ["automod", "joingate"] {
+        if can(sec) && is_on(c, sec) && c[sec]["test_mode"] == json!(true) {
+            c[sec]["test_mode"] = json!(false);
+        }
+    }
+    if can("catch") && c["catch"]["enabled"] == json!(true) && c["catch"]["action"] == "Log" {
+        c["catch"]["action"] = json!("Softban");
+    }
+}
+
 /// The level a part needs, from the config answer, and whether `rank` has it.
-fn may(bars: &Value, rank: u8, sec: &str) -> bool {
+pub(crate) fn may(bars: &Value, rank: u8, sec: &str) -> bool {
     let need = match bars[sec]["level"].as_str().unwrap_or("editor") {
         "owner" => 4,
         "admin" => 3,
@@ -271,6 +284,9 @@ pub fn Wizard(guild: String) -> impl IntoView {
     // What the save after the run could not do.
     let problems = RwSignal::new(Vec::<String>::new());
     let applying = RwSignal::new(false);
+    // Auto Setup is being started: the button waits, so a second press starts nothing.
+    let starting = RwSignal::new(false);
+    let pending = move || starting.get() || applying.get();
     let (msg, need) = (Msg::default(), step_up());
     let side = use_context::<modules::Cfg>();
     let access = expect_context::<Access>();
@@ -304,6 +320,11 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 if !running && screen.get_untracked() == RUN {
                     screen.set(CHOICE);
                 }
+                // The names first, so a set role or channel never shows as not found, and the
+                // first screen knows which way to suggest.
+                if let Ok(d) = api("GET", &format!("/api/guilds/{g}/discord"), None).await {
+                    dc.try_set(d);
+                }
                 orig.set(c);
                 val.set(draft);
                 loaded.set(true);
@@ -318,10 +339,6 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 }
                 return;
             }
-        }
-        // The names first, so a set role or channel never shows as not found.
-        if let Ok(d) = api("GET", &format!("/api/guilds/{g}/discord"), None).await {
-            dc.try_set(d);
         }
         if let Ok(s) = api("GET", &format!("/api/guilds/{g}/schema"), None).await {
             fields.try_set(s);
@@ -455,6 +472,11 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 let mut next = base.clone();
                 for (p, v) in &set {
                     set_path(&mut next, p, v.clone());
+                }
+                // The save after the run, not the one before it.
+                if only.is_none() {
+                    let level = mine.get_untracked();
+                    bars.with_untracked(|b| end_test_mode(&mut next, |sec| may(b, level, sec)));
                 }
                 let mut last = json!({"version": now["version"]});
                 let mut refused = vec![];
@@ -601,6 +623,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 true => o["verification"].clone(),
                 false => json!({}),
             });
+            starting.set(true);
             run_act(
                 async move {
                     let outcome = async {
@@ -625,6 +648,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                             msg.err(format!("Verification is on without its channel. Turn it off on the Verification page: {e}"));
                         }
                     }
+                    starting.try_set(false);
                     outcome
                 },
                 msg,
@@ -652,18 +676,40 @@ pub fn Wizard(guild: String) -> impl IntoView {
     };
     again.set_value(Some(std::rc::Rc::new(start.clone())));
 
-    // The questions before anything changes: who loses roles, the channels, then 2FA.
+    // A new screen starts at its top and moves in: from below going on, from above going back.
     // The page part is reused from step to step, so an opened Advanced fold is closed by hand.
-    Effect::new(move |_| {
-        screen.track();
-        if let Some(d) = web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.query_selector(".setup-adv[open]").ok().flatten())
-        {
-            let _ = d.remove_attribute("open");
+    let page = NodeRef::<leptos::html::Div>::new();
+    Effect::new(move |before: Option<Option<usize>>| {
+        let at = screen.get();
+        // The loading screen is not a screen to move from.
+        if !loaded.get() {
+            return None;
         }
+        let was = before.flatten();
+        if was == Some(at) {
+            return was;
+        }
+        let Some(el) = page.get_untracked() else {
+            return was;
+        };
+        if let Ok(Some(open)) = el.query_selector(".setup-adv[open]") {
+            let _ = open.remove_attribute("open");
+        }
+        if was.is_some() {
+            if let Some(w) = web_sys::window() {
+                w.scroll_to_with_x_and_y(0.0, 0.0);
+            }
+        }
+        let side = match was {
+            Some(w) if at > w => crate::motion::From::Below,
+            Some(_) => crate::motion::From::Above,
+            None => crate::motion::From::Here,
+        };
+        crate::motion::enter(&el, side);
+        Some(at)
     });
 
+    // The questions before anything changes: who loses roles, the channels, then 2FA.
     let finish = {
         let (start, apply) = (start.clone(), apply.clone());
         let g = guild.clone();
@@ -679,6 +725,8 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     .text("Brim creates roles and channels in your server: the log channels, the Information category with #announcements, #rules and the golden channel, and the staff roles. It changes only what Brim made.")
                     .yes("Create Channels");
                 ask(a, move |_| {
+                    // The buttons wait from the answer on: a second press would start a second run.
+                    starting.set(true);
                     spawn_local(async move {
                         let fresh = api("GET", "/api/me", None)
                             .await
@@ -686,6 +734,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                         if msg.text_disposed() {
                             return;
                         }
+                        starting.set(false);
                         if fresh {
                             start(None)
                         } else {
@@ -744,8 +793,9 @@ pub fn Wizard(guild: String) -> impl IntoView {
     };
 
     let dots = move |at: usize| {
-        view! { <div class="setup-dots" role="img" aria-label=format!("Step {} of 4", at + 1)>
-            {(0..4).map(|i| view! { <i class:on=i == at class:done=i < at></i> }).collect_view()}
+        view! { <div class="setup-progress">
+            <div class="setup-dots" aria-hidden="true">{(0..4).map(|i| view! { <i class:on=i == at class:done=i < at></i> }).collect_view()}</div>
+            <span class="muted">{format!("Step {} of 4", at + 1)}</span>
         </div> }
     };
 
@@ -802,17 +852,26 @@ pub fn Wizard(guild: String) -> impl IntoView {
             .and_then(|m| m[key].as_str().map(String::from))
             .unwrap_or_default()
     };
-    // Greetings can only be turned on by itself with a channel to post in.
-    let greet_locked = Signal::derive(move || {
-        let posts = dc.with(|d| d["system_channel"].is_string())
-            || val.with(|c| {
-                c["greetings"]["channel"].is_string() || c["greetings"]["enabled"] == json!(true)
-            });
-        match posts {
-            true => locked("greetings").get(),
-            false => Some("Pick its channel on the Greetings page.".into()),
-        }
-    });
+    // Greetings posts in its own channel, else in Discord's system messages channel.
+    let system = move || dc.with(|d| d["system_channel"].is_string());
+    let greets = move || val.with(|c| c["greetings"]["enabled"] == json!(true));
+    let greet_channel = move || {
+        val.with(|c| {
+            c["greetings"]["channel"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+    };
+    // Only whoever can pick one is asked to.
+    let no_channel = move || {
+        greets()
+            && !system()
+            && greet_channel().is_empty()
+            && may(&bars.get(), mine.get(), "greetings")
+    };
+    // A server with channels of its own: the steps show each choice before anything changes.
+    let used = move || dc.with(|d| d["fresh"] == json!(false));
 
     let keyed = RwSignal::new(false);
     let g = guild.clone();
@@ -831,10 +890,11 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 view! {
                     {hero(Brim::Waving)}
                     <h1>{move || format!("Let’s protect {}", server.get())}</h1>
-                    <div class="setup-choice">
-                        <button type="button" class="setup-way main" on:click=move |_| { val.set(orig.with_untracked(|o| { let level = mine.get_untracked(); bars.with_untracked(|b| recommended(o, |sec| may(b, level, sec))) })); member_name.set(String::new()); picks.set(vec![]); admin_chat.set(false); owner_chat.set(false); staff_chat.set(true); set_discord.set(true); finish() }><b>"1-click setup"</b><span>"Brim’s recommended settings"</span></button>
-                        <button type="button" class="setup-way" on:click=move |_| screen.set(FIRST)><b>"Choose myself"</b><span>"4 short steps"</span></button>
+                    <div class="setup-choice" class:used=used>
+                        <button type="button" class="setup-way" class:main=move || !used() on:click=move |_| { val.set(orig.with_untracked(|o| { let level = mine.get_untracked(); bars.with_untracked(|b| recommended(o, |sec| may(b, level, sec))) })); member_name.set(String::new()); picks.set(vec![]); admin_chat.set(false); owner_chat.set(false); staff_chat.set(true); set_discord.set(true); finish() } disabled=pending><b>"1-click setup"</b><span>{move || if pending() { view! { <Working /> }.into_any() } else { "Brim’s recommended settings".into_any() }}</span></button>
+                        <button type="button" class="setup-way" class:main=used on:click=move |_| screen.set(FIRST)><b>"Choose myself"</b><span>"4 short steps"</span></button>
                     </div>
+                    <Show when=used><p class="setup-why">"Your server already has channels, so we suggest you choose yourself."</p></Show>
                     <p class="muted">"Your channels and roles are kept."</p>
                     <a class="btn discord" href=move || support("support_url") target="_blank" rel="noopener">{crate::icons::discord_logo()}{move || support("support_name")}</a>
                 }.into_any()
@@ -857,20 +917,23 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     let (sec, name, icon) = (*sec, *name, *icon);
                     let picked = Signal::derive(move || val.with(|c| c[sec]["enabled"] == json!(true)));
                     let flip = Callback::new(move |on: bool| val.update(|c| set_path(c, &format!("{sec}.enabled"), json!(on))));
-                    let lock = match sec {
-                        "greetings" => greet_locked,
-                        _ => locked(sec),
-                    };
-                    view! { <PickCard name icon text=Signal::stored(text.to_string()) picked locked=lock flip /> }
+                    view! { <PickCard name icon text=Signal::stored(text.to_string()) picked locked=locked(sec) flip /> }
                 }).collect_view());
                 view! {
                     {dots(step)}
                     <h1>{QUESTIONS[step]}</h1>
-                    <p class="muted">{if step == 3 { "All off. Pick what you want." } else { "Click a card to turn it off or on." }}</p>
+                    <p class="muted">{if step == 3 { "Pick what you want." } else { "Click a card to turn it off or on." }}</p>
                     <div class="pickcards">{protections}{golden}{discord}{extras}</div>
+                    {(step == 3).then(|| view! { <Show when=move || greets() && locked("greetings").get().is_none()>
+                        <div class="row setup-pick"><label>"Greetings channel"</label>
+                            <crate::form::ListPick items=Signal::derive(move || crate::form::items(&dc.get(), "channels")) get=Signal::derive(greet_channel)
+                                set=Callback::new(move |v: String| val.update(|c| set_path(c, "greetings.channel", if v.is_empty() { Value::Null } else { json!(v) })))
+                                none=if system() { "Discord’s system messages channel" } else { "pick a channel" } label="greetings channel" />
+                        </div>
+                    </Show> })}
                     <div class="setup-acts">
-                        <button type="button" class="ghost" on:click=move |_| screen.set(at - 1)>"Back"</button>
-                        <button type="button" on:click=move |_| if at < LAST_STEP { screen.set(at + 1) } else { finish() }>{if at < LAST_STEP { "Next" } else { "Set up" }}</button>
+                        <button type="button" class="ghost" disabled=pending on:click=move |_| screen.set(at - 1)>"Back"</button>
+                        <button type="button" disabled=move || pending() || (at == LAST_STEP && no_channel()) on:click=move |_| if at < LAST_STEP { screen.set(at + 1) } else { finish() }>{busy_label(pending, if at < LAST_STEP { "Next" } else { "Set up" })}</button>
                     </div>
                     {advanced.clone()(step)}
                 }.into_any()
@@ -879,6 +942,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 let done_anyway = done.clone();
                 let g2 = g.clone();
                 let apply = apply.clone();
+                let retry = finish.clone();
                 let stop = move |_| {
                     let g = g2.clone();
                     spawn_local(async move {
@@ -889,7 +953,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 view! {
                     {hero(Brim::LookingCloser)}
                     <h1>{move || format!("Setting up {}", server.get())}</h1>
-                    <ul class="checks">{move || run.with(|v| {
+                    <ul class="checks card setup-run">{move || run.with(|v| {
                         let state = v["state"].as_str().unwrap_or("none").to_string();
                         let now = v["step"].as_u64().unwrap_or(0) as usize;
                         let steps = v["steps"].as_array().cloned().unwrap_or_default();
@@ -901,7 +965,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                             let ok = r.is_some() && note.is_none();
                             let warn = note.is_some() && !failed;
                             let now = matches!(state.as_str(), "running" | "waiting") && i == now && r.is_none();
-                            view! { <li style=format!("--i:{i}") class:run=now class:ok=ok class:warn=warn class:err=failed>{t}{note.map(|n| view! { <p class="muted note">{n}</p> })}</li> }
+                            view! { <li style=format!("--i:{i}") class:run=now class:ok=ok class:warn=warn class:err=failed>{t}{note.map(|n| view! { <p class="muted">{n}</p> })}</li> }
                         }).collect_view()
                     })}</ul>
                     <Show when=move || run.with(busy_state) || applying.get()><p role="status"><Working /><span>{move || run.with(|v| match (v["state"].as_str(), v["note"].as_str()) {
@@ -912,6 +976,8 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     <Show when=ended><p class="err" role="status">{move || run.with(|v| match v["state"].as_str() {
                         Some("stopped") => "Stopped. What was made so far is saved.".to_string(),
                         Some("cut") => "Setup was cut off by a restart. Run it again: it goes on from what it made.".to_string(),
+                        // A failed step says why on its own line.
+                        _ if v["steps"].as_array().is_some_and(|s| s.iter().any(|r| r["failed"] == true)) => "Setup stopped. Fix the step marked above, then try again.".to_string(),
                         _ => format!("Setup stopped: {}. Fix that, then try again.", v["note"].as_str().unwrap_or("an error")),
                     })}</p></Show>
                     <Show when=move || !problems.with(Vec::is_empty)><ul class="checks warn" role="status">{move || problems.get().into_iter().map(|p| view! { <li>{format!("Not saved. {p}")}</li> }).collect_view()}</ul></Show>
@@ -919,7 +985,11 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     <div class="setup-acts">
                         <Show when=move || run.with(|v| v["state"] == "done") && !applying.get()><button type="button" class="ghost" on:click=move |_| screen.set(CHOICE)>"Back"</button></Show>
                         <Show when=move || run.with(busy_state)><button type="button" class="ghost" disabled=move || run.with(|v| v["stopping"] == true) on:click=stop.clone()>"Stop"</button></Show>
-                        <Show when=ended><button type="button" class="ghost" on:click=move |_| screen.set(CHOICE)>"Back"</button></Show>
+                        <Show when=ended>
+                            <button type="button" class="ghost" disabled=pending on:click=move |_| screen.set(CHOICE)>"Back"</button>
+                            // Only Trusted Admins and up start a run, so only they start it again.
+                            {(mine.get_untracked() >= 3).then(|| view! { <button type="button" disabled=pending on:click={ let finish = retry.clone(); move |_| finish() }>{busy_label(pending, "Try again")}</button> })}
+                        </Show>
                         // The save after the run failed or waits for 2FA.
                         <Show when=move || !problems.with(Vec::is_empty) && !applying.get()><button type="button" on:click={ let apply = apply.clone(); move |_| apply() }>"Save the settings"</button></Show>
                         <Show when=move || !problems.with(Vec::is_empty) && !applying.get()><button type="button" class="ghost" on:click={ let done = done_anyway.clone(); move |_| { val.set(orig.get_untracked()); done() } }>"Continue without them"</button></Show>
@@ -933,14 +1003,18 @@ pub fn Wizard(guild: String) -> impl IntoView {
                         .collect()
                 });
                 let n = on.len();
-                let mut notes = run.with_untracked(|v| v["steps"].as_array().into_iter().flatten().filter_map(|r| r["note"].as_str().map(String::from)).collect::<Vec<_>>());
+                // The run is Auto Setup's, which only Trusted Admins and up start.
+                let mut notes = match mine.get_untracked() >= 3 {
+                    true => run.with_untracked(|v| v["steps"].as_array().into_iter().flatten().filter_map(|r| Some(format!("{}: {}", r["step"].as_str()?, r["note"].as_str()?))).collect::<Vec<_>>()),
+                    false => vec![],
+                };
                 notes.extend(problems.get_untracked().into_iter().map(|p| format!("Not saved. {p}")));
                 let owner = mine.get() >= 4;
                 let g2 = g.clone();
                 view! {
                     {hero(Brim::OnGuard)}
-                    <h1>{move || format!("{} is protected", server.get())}</h1>
-                    <p class="muted">{if n == 1 { "1 protection is on.".to_string() } else { format!("{n} protections are on.") }}</p>
+                    <h1>{move || format!("{} is {}", server.get(), if n == 0 { "set up" } else { "protected" })}</h1>
+                    <p class="muted">{match n { 0 => "No protection is on. You can turn them on in the Overview.".to_string(), 1 => "1 protection is on.".to_string(), _ => format!("{n} protections are on.") }}</p>
                     <div class="chips setup-chips">{on.into_iter().map(|(name, icon)| view! { <span class="chip">{crate::icons::icon(icon)}{name}</span> }).collect_view()}</div>
                     {(!notes.is_empty()).then(|| view! { <ul class="checks warn">{notes.into_iter().map(|t| view! { <li>{t}</li> }).collect_view()}</ul> })}
                     <div class="setup-acts">
@@ -961,7 +1035,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
         }
     };
     view! {
-        <div class="setup">{body}</div>
+        <div class="setup" node_ref=page>{body}</div>
         <Toast msg />
     }
 }
@@ -1002,6 +1076,39 @@ mod tests {
         let d = recommended(&json!({}), |sec| sec == "automod");
         assert_eq!(d["automod"]["enabled"], json!(true));
         assert!(d["antinuke"].is_null() && d["catch"].is_null() && d["misc"].is_null());
+    }
+
+    #[test]
+    fn a_finished_setup_ends_auto_mod_test_mode() {
+        let mut c = json!({"automod": {"enabled": true, "test_mode": true}});
+        end_test_mode(&mut c, |_| true);
+        assert_eq!(c["automod"]["test_mode"], json!(false));
+        let mut off = json!({"automod": {"enabled": false, "test_mode": true}});
+        end_test_mode(&mut off, |_| true);
+        assert_eq!(off["automod"]["test_mode"], json!(true));
+    }
+
+    #[test]
+    fn a_finished_setup_ends_join_gate_test_mode() {
+        let mut c = json!({"joingate": {"enabled": true, "test_mode": true}});
+        end_test_mode(&mut c, |sec| sec != "joingate");
+        assert_eq!(c["joingate"]["test_mode"], json!(true));
+        end_test_mode(&mut c, |_| true);
+        assert_eq!(c["joingate"]["test_mode"], json!(false));
+        // A server without the setting gets none.
+        let mut none = json!({"joingate": {"enabled": true}});
+        end_test_mode(&mut none, |_| true);
+        assert!(none["joingate"].get("test_mode").is_none());
+    }
+
+    #[test]
+    fn a_finished_setup_ends_golden_channel_test_mode() {
+        let mut c = json!({"catch": {"enabled": true, "action": "Log"}});
+        end_test_mode(&mut c, |_| true);
+        assert_eq!(c["catch"]["action"], json!("Softban"));
+        let mut kick = json!({"catch": {"enabled": true, "action": "Kick"}});
+        end_test_mode(&mut kick, |_| true);
+        assert_eq!(kick["catch"]["action"], json!("Kick"));
     }
 
     /// Every part of the steps has a place: each protection sits in one of the four.

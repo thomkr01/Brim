@@ -3,6 +3,7 @@ use serde_json::Value;
 
 mod discord_edit;
 mod motion;
+mod pick_here;
 #[path = "../../../core/src/push/merge.rs"]
 mod draft_merge;
 mod appeals;

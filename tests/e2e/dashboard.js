@@ -1574,12 +1574,15 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await card.click();
     if ((await until(() => card.getAttribute('aria-pressed'), (v) => v !== was)) === was) failed.push('wizard: a card did not turn off or on');
     await page.locator('.setup-adv > summary').click();
+    await settle(page);
     await page.waitForSelector('.setup-adv >> text=How members verify', { timeout: 8000 }).catch(() => failed.push('wizard: Advanced shows no How members verify'));
-    // The next step starts folded again.
+    // The next step starts folded again, at the top of the page.
+    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
     await page.locator('.setup-acts button:text-is("Next")').click();
     await page.waitForSelector('.setup h1:has-text("staff")', { timeout: 8000 });
     await settle(page);
     if (await page.locator('.setup-adv[open]').count()) failed.push('wizard: Advanced stays open on the next step');
+    if (await page.evaluate(() => window.scrollY)) failed.push('wizard: the next step does not start at the top');
     await page.locator('.setup-acts button:text-is("Back")').click();
     await page.waitForSelector('.setup h1:has-text("join")', { timeout: 8000 });
     await page.screenshot({ path: `${out}/setup_advanced.png`, fullPage: true });
@@ -1592,7 +1595,13 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     for (const name of ['Tickets', 'Temporary voice', 'Greetings', 'Sticky roles']) {
       if (!(await page.locator('.pickcard', { hasText: name }).count())) failed.push(`wizard: the last step has no ${name} card`);
     }
+    // Greetings has its channel picked here; without one (and no system channel) Set up waits.
+    await page.locator('.pickcard', { hasText: 'Greetings' }).click();
+    await settle(page);
+    if (!(await shows(page.locator('.setup-pick input')))) failed.push('wizard: Greetings shows no channel picker');
+    else if (!(await page.locator('.setup-acts button:text-is("Set up")').isDisabled())) failed.push('wizard: Set up does not wait for a greetings channel');
     await page.screenshot({ path: `${out}/setup_extras.png` });
+    await page.locator('.pickcard', { hasText: 'Greetings' }).click();
     await page.locator('header a:text-is("Close setup")').click();
     await page.waitForSelector('nav a', { timeout: 8000 }).catch(() => failed.push('wizard: Close setup did not leave the wizard'));
     await settle(page);

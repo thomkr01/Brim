@@ -1073,12 +1073,11 @@ pub fn from_csv(s: &str) -> Value {
 pub fn QrReveal(
     svg: Signal<String>,
     shown: RwSignal<bool>,
-    #[prop(optional)] danger: bool,
 ) -> impl IntoView {
     view! {
         <div class="qrbox">
             <div class="qr" class:blur=move || !shown.get() inner_html=move || svg.get()></div>
-            <Show when=move || !shown.get()><button class=if danger { "danger" } else { "ghost" } on:click=move |_| shown.set(true)>"Show QR code"</button></Show>
+            <Show when=move || !shown.get()><button class="ghost" on:click=move |_| shown.set(true)>"Show QR code"</button></Show>
         </div>
         <Show when=move || shown.get()><button class="ghost" on:click=move |_| shown.set(false)>"Hide QR code"</button></Show>
     }

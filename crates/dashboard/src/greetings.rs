@@ -26,12 +26,13 @@ pub(crate) fn rows(config: &Value, guild: &Value) -> Vec<Value> {
             id: "greetings_no_channel".into(),
             severity: Severity::Warn,
             title: "Greetings is on but has no channel",
-            detail: "No channel is picked, and the server has no System Messages channel in Discord, so Brim greets nobody. Pick a channel on the Greetings page.".into(),
+            detail: "No channel is picked, and the server has no System Messages channel in Discord, so Brim greets nobody. Pick a channel.".into(),
             fix: None,
             steps: vec![],
         });
         r["page"] = json!("greetings");
         r["page_label"] = json!("Open Greetings");
+        r["pick"] = json!({"section": "greetings", "path": "channel"});
         out.push(r);
     }
     let flags = guild["system_channel_flags"].as_u64().unwrap_or(0);

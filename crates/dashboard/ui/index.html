@@ -19,6 +19,8 @@
   <meta name="twitter:description" content="Sleep. Brim doesn’t." />
   <meta name="twitter:image" content="__SITE__/link-preview.png" />
   <!-- Without this link trunk builds a default app with wasm-opt off (a 38 MB wasm); with it, release builds run wasm-opt. -->
+  <!-- Chrome warns that it ignores the hash on the wasm preload. Trunk can only drop the hashes of all the app's
+       tags, the checked ones too, so the hashes and the warning stay. -->
   <link data-trunk rel="rust" data-wasm-opt="z" />
   <link data-trunk rel="css" href="design/tokens.css" />
   <link data-trunk rel="css" href="design/bundle.css" />

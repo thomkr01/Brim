@@ -182,7 +182,7 @@ fn config_rows(config: &Value, has_backup: bool, has_key: bool, vpn_lists: bool)
         && unset(&l["routes"]["report"])
         && unset(&l["fallback"])
     {
-        out.push(check(
+        let mut row = check(
             "reports_no_channel",
             Severity::Warn,
             "Members cannot report messages",
@@ -190,10 +190,12 @@ fn config_rows(config: &Value, has_backup: bool, has_key: bool, vpn_lists: bool)
             Some(("Make one", REPORT_LOG)),
             vec![],
             Some(("logging", "Logging")),
-        ));
+        );
+        row["pick"] = json!({"section": "logging", "path": "routes.report"});
+        out.push(row);
     }
     if crate::overview::on(config, "appeals") && unset(&config["appeals"]["channel"]) {
-        out.push(check(
+        let mut row = check(
             "appeals_no_channel",
             Severity::Warn,
             "Appeals have no channel",
@@ -201,7 +203,9 @@ fn config_rows(config: &Value, has_backup: bool, has_key: bool, vpn_lists: bool)
             Some(("Make one", crate::overview::GONE_AGAIN)),
             vec![],
             Some(("appeals", "Appeals")),
-        ));
+        );
+        row["pick"] = json!({"section": "appeals", "path": "channel"});
+        out.push(row);
     }
     out
 }

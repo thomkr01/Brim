@@ -191,6 +191,7 @@ async fn discord_route(State(st): State<AppState>, s: Sess, Path(guild): Path<i6
     let (r, _) = read?;
     let (info, bot_roles) = (info.unwrap_or_default(), bot_roles.unwrap_or_default());
     let mut raw = list(r.channels);
+    let fresh = as_discord_made(&raw);
     discord_order(&mut raw);
     let channels = raw
         .into_iter()
@@ -214,8 +215,16 @@ async fn discord_route(State(st): State<AppState>, s: Sess, Path(guild): Path<i6
         .collect::<Vec<_>>();
     Ok(Json(
         json!({"channels": channels, "roles": roles, "members": info["approximate_member_count"], "bot_roles": bot_roles,
-               "system_channel": r.g["system_channel_id"]}),
+               "system_channel": r.g["system_channel_id"], "fresh": fresh}),
     ))
+}
+
+/// No channels beyond the ones Discord makes for a new server: at most one text channel, one voice
+/// channel and the two categories over them. Counted by type, since Discord translates the names.
+fn as_discord_made(channels: &[Value]) -> bool {
+    let count = |t: i64| channels.iter().filter(|c| c["type"] == t).count();
+    let (text, voice, categories) = (count(0), count(2), count(4));
+    text <= 1 && voice <= 1 && categories <= 2 && text + voice + categories == channels.len()
 }
 
 #[derive(Deserialize)]
@@ -2826,5 +2835,16 @@ mod tests {
         let config = json!({"misc": {"quarantine_role": "6"}});
         assert_eq!(oldest_unused(["6", "50", "7"], &config), Some("7"));
         assert_eq!(oldest_unused(["6"], &config), None);
+    }
+
+    /// A new server's channels, in any language, and anything more.
+    #[test]
+    fn a_server_with_channels_of_its_own() {
+        let of = |types: &[i64]| types.iter().map(|t| json!({"type": t})).collect::<Vec<_>>();
+        assert!(super::as_discord_made(&of(&[4, 4, 0, 2])));
+        assert!(super::as_discord_made(&[]));
+        for more in [&[0, 0][..], &[2, 2], &[4, 4, 4], &[0, 15], &[5]] {
+            assert!(!super::as_discord_made(&of(more)), "{more:?}");
+        }
     }
 }

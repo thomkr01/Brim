@@ -908,6 +908,9 @@ pub fn ReportList(guild: String) -> impl IntoView {
     let (rows, set_rows) = signal(Vec::<Value>::new());
     let loaded = RwSignal::new(false);
     let (state, msg) = (RwSignal::new("open".to_string()), Msg::default());
+    let need = step_up();
+    let access = expect_context::<Access>();
+    let may_route = move || crate::setup::may(&cfg.get()["bars"], access.rank(), "logging");
     let g = StoredValue::new(guild);
     let page = RwSignal::new(0i64);
     let list = move || {
@@ -965,7 +968,8 @@ pub fn ReportList(guild: String) -> impl IntoView {
             {export_csv(list, "reports", &["id", "reporter_id", "target_id", "channel_id", "message_id", "content", "reason", "status", "action", "handled_by", "at"], msg)}
             <Toast msg />
         </div>
-        <Show when=move || loaded.get() && rows.get().is_empty()><p class="card empty muted">"No reports."{move || (!reports_have_channel(&cfg.get())).then(|| view! { " Members cannot report messages yet: no channel is set for reports. " <a href=format!("#/{}/logging", g.get_value())>"Pick one on the Logging page"</a> ", or use Make one on the Overview." })}</p></Show>
+        <Show when=move || loaded.get() && rows.get().is_empty()><div class="card empty muted"><p>"No reports."{move || (!reports_have_channel(&cfg.get())).then(|| view! { " Members cannot report messages yet: no channel is set for reports." {(!may_route()).then(|| view! { " " <a href=format!("#/{}/logging", g.get_value())>"Pick one on the Logging page"</a> "." })} })}</p>
+            <Show when=move || !reports_have_channel(&cfg.get()) && may_route()><crate::pick_here::ChannelHere guild=g.get_value() section="logging".to_string() path="routes.report".to_string() msg need saved=Callback::new(|_| ()) /></Show></div></Show>
         <For each=move || rows.get() key=|r| (r["id"].as_i64(), r["status"].as_str().map(String::from)) let:r>
             {
                 let id = r["id"].as_i64().unwrap_or(0);

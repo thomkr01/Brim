@@ -663,7 +663,15 @@ pub fn Score(guild: String) -> impl IntoView {
             Some(t) => format!("{detail} {t}"),
             None => detail,
         };
+        // The channel is picked in the row by whoever may save it; the others get the page's button.
+        let may_pick = r["pick"].is_object()
+            && crate::setup::may(&side.get_untracked()["bars"], access.rank(), &s(&r["pick"]["section"]));
+        let pick = may_pick.then(|| {
+            let load = load.clone();
+            view! { <crate::pick_here::ChannelHere guild=g.clone() section=s(&r["pick"]["section"]) path=s(&r["pick"]["path"]) msg need saved=Callback::new(move |_| load()) /> }
+        });
         let chip = match page {
+            _ if may_pick => None,
             Some(Some((h, label))) => Some(view! { <button on:click=move |_| { let _ = window().location().set_hash(&h); }>{label}</button> }.into_any()),
             Some(None) => Some(view! { <span class="chip warn">"On another page"</span> }.into_any()),
             None if !steps_empty => Some(view! { <span class="chip warn">"In Discord"</span> }.into_any()),
@@ -674,7 +682,7 @@ pub fn Score(guild: String) -> impl IntoView {
             "warn" => "warning",
             _ => "error",
         };
-        view! { <div class="row note chk" class:bad={class == "err"}><div><b class=class>{crate::icons::icon(icon)}" "{title}</b>" "<span class="muted">{detail}</span>{manual}</div>{(chip.is_some() || fix.is_some() || keep.is_some()).then(|| view! { <span class="acts">{chip}{fix}{keep}</span> })}{lines}</div> }
+        view! { <div class="row note chk" class:bad={class == "err"}><div><b class=class>{crate::icons::icon(icon)}" "{title}</b>" "<span class="muted">{detail}</span>{manual}</div>{(chip.is_some() || fix.is_some() || keep.is_some()).then(|| view! { <span class="acts">{chip}{fix}{keep}</span> })}{pick}{lines}</div> }
     };
     let (id, g2, g3) = (guild.clone(), guild.clone(), guild.clone());
     let shown = crate::common::eased(problems, |r: &Value| s(&r["id"]));
@@ -996,10 +1004,10 @@ pub fn Rescue(
             <Show when=move || !key.get().is_empty()>
                 <p><b>"Rescue Key (shown once, store it somewhere safe):"</b></p>
                 <div class="row"><pre class:blur=move || !shown.get()>{move || key.get()}</pre>
-                    <button class="danger" on:click=move |_| shown.update(|v| *v = !*v)>{move || if shown.get() { "Hide" } else { "Show" }}</button>
+                    <button class="ghost" on:click=move |_| shown.update(|v| *v = !*v)>{move || if shown.get() { "Hide" } else { "Show" }}</button>
                     <button class="ghost" on:click=move |_| { let k = key.get_untracked(); spawn_local(async move { key_copied.set(Some(copy_text(&k).await)) }) }>{move || copy_label(key_copied.get())}</button></div>
                 <p><b>{if brief { "Scan this with your authenticator app too. A rescue needs the key and its 6-digit code." } else { "Scan this with Google Authenticator or Authy too: a rescue needs the key and its 6-digit code. The app shows it as \"Brim Rescue\": never use that code to sign in." }}</b></p>
-                <div class="row"><crate::common::QrReveal svg=qr.into() shown=qr_shown danger=true /></div>
+                <div class="row"><crate::common::QrReveal svg=qr.into() shown=qr_shown /></div>
                 {brief.then(|| view! { <p class="warn">"Never share the key or the QR code."</p> })}
                 <ul class="checks warn" class:hide=brief><li>"View this rescue key alone!"</li><li>"Never share a screenshot of this QR code."</li><li>"Anyone with this rescue key can get dangerous Brim permissions."</li><li>"This rescue key is used ONLY when you lose physical owner account access."</li><li>"It grants Brim owner permissions, not Discord ownership."</li></ul>
             </Show>
