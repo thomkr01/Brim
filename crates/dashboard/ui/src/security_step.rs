@@ -126,19 +126,13 @@ pub fn turn_on(c: &mut Value, sec: &str) {
     if let Some(m) = off_module(c, sec) {
         c["modules"][m] = json!(true);
     }
-    let off = !is_on(c, sec);
-    let prefix = format!("{sec}.");
-    for (p, v) in crate::wizard::profile()
-        .iter()
-        .filter(|(p, _)| p.starts_with(&prefix))
-    {
-        let trigger = matches!(p.as_str(), "panic.executors" | "panic.heat_algorithm");
-        if get_path(c, p).is_null() || (off && trigger) {
-            set_path(c, p, v.clone());
-        }
-    }
+    crate::wizard::fill(c, sec);
     if sec != "panic" {
         set_path(c, &format!("{sec}.enabled"), json!(true));
+    } else if !is_on(c, sec) {
+        for p in ["panic.executors", "panic.heat_algorithm"] {
+            set_path(c, p, crate::wizard::profile()[p].clone());
+        }
     }
 }
 
@@ -167,6 +161,31 @@ mod tests {
         assert!(is_on(&c, "panic"));
     }
 
+    /// Every recommended value belongs to a protection with a switch in the setup wizard, or to
+    /// Misc (the wizard fills what has no saved value).
+    #[test]
+    fn every_recommended_value_has_a_switch() {
+        let sections: Vec<&str> = ROWS.iter().map(|r| r.0).collect();
+        for k in crate::wizard::profile().keys() {
+            let sec = k.split('.').next().unwrap();
+            assert!(
+                sec == "misc" || sections.contains(&sec),
+                "{k} has no switch in the setup wizard"
+            );
+        }
+        // The switch of a section is itself a recommended value.
+        for (sec, ..) in ROWS {
+            let key = if *sec == "panic" {
+                "executors"
+            } else {
+                "enabled"
+            };
+            assert!(
+                crate::wizard::profile().contains_key(&format!("{sec}.{key}")),
+                "{sec}"
+            );
+        }
+    }
     /// Off stops both triggers: with only the count at 0, heat still started Panic mode.
     #[test]
     fn panic_off_stops_both_triggers() {

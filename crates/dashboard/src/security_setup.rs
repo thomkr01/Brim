@@ -6,21 +6,18 @@
 
 use crate::{access::Level, ApiError};
 use brim_antinuke::security::{Check, Fix, Severity};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::{collections::HashMap, sync::OnceLock};
+
+/// The wizard's own file: the values and how they fill a section.
+#[path = "../ui/src/wizard.rs"]
+mod wizard;
+pub(crate) use wizard::{fill, profile as wanted};
 
 /// The [`Fix::setting`] of the profile row.
 pub(crate) const FIX: &str = "security_profile";
 /// The [`Fix::setting`] of the "Backups are off" row.
 pub(crate) const BACKUPS_FIX: &str = "backups_on";
-
-/// The values, `section.path` -> value.
-pub(crate) fn wanted() -> &'static Map<String, Value> {
-    static P: OnceLock<Map<String, Value>> = OnceLock::new();
-    P.get_or_init(|| {
-        serde_json::from_str(include_str!("../ui/src/profile.json")).expect("profile.json reads")
-    })
-}
 
 /// A schema field: its default, the older field that held the value in other units, its title.
 struct Field {
@@ -310,6 +307,66 @@ pub(crate) fn rows(config: &Value, kept: &[(String, String)]) -> Vec<Value> {
     out
 }
 
+/// What "Turn on" of a part does besides its switch, in one sentence: the punishments among the
+/// values it fills. None when it fills none.
+fn also(config: &Value, section: &str) -> Option<String> {
+    let mut on = config.clone();
+    on[section]["enabled"] = json!(true);
+    let filled = fill(&mut on, section);
+    let acts = |k: &str| filled.iter().any(|f| *f == format!("{section}.{k}"));
+    let v = &on[section];
+    match section {
+        "antinuke" => filled
+            .iter()
+            .any(|k| k.starts_with("antinuke.limits."))
+            .then(|| "Turn on also watches the actions the Setup wizard watches, and quarantines staff who go over a limit.".into()),
+        "joingate" => {
+            let list: Vec<String> = filled
+                .iter()
+                .filter_map(|k| k.strip_suffix(".enabled"))
+                .filter(|k| at(&on, k)["enabled"] == true)
+                .filter_map(|k| {
+                    let f = fields().get(&format!("{k}.enabled"))?;
+                    let action = at(&on, k)["action"].as_str()?.to_lowercase();
+                    Some(format!("{} ({action})", f.group))
+                })
+                .collect();
+            (!list.is_empty()).then(|| {
+                format!(
+                    "Turn on also starts these filters: {}.",
+                    crate::overview::and_list(&list)
+                )
+            })
+        }
+        "joinraid" if acts("action") => {
+            Some("Turn on also bans the accounts that join in a raid.".into())
+        }
+        "verification" if acts("on_fail") && v["on_fail"] == "Kick" => Some(format!(
+            "Turn on also kicks members who do not verify in {}.",
+            span(v["time_limit_ms"].as_f64().unwrap_or(0.0) / 1000.0)
+        )),
+        _ => None,
+    }
+}
+
+/// Adds that sentence to the "is off" row of each part.
+pub(crate) fn explain(rows: &mut [Value], config: &Value) {
+    for r in rows {
+        let Some((_, section, _)) = brim_antinuke::security::MODULES
+            .iter()
+            .find(|m| r["fix"]["setting"] == m.2)
+        else {
+            continue;
+        };
+        if let Some(text) = also(config, section) {
+            r["detail"] = json!(format!(
+                "{} {text}",
+                r["detail"].as_str().unwrap_or_default()
+            ));
+        }
+    }
+}
+
 /// Writes every recommended value into `config`. Each changed section needs its own write bar,
 /// and a section turned on brings its module on (the bar of the module switch). Returns the
 /// changed keys; the caller validates the sections and saves.
@@ -473,6 +530,27 @@ mod tests {
         let mut p = json!({"modules": {"protection": false}, "panic": {"executors": 0}});
         apply(&mut p, Level::Owner, None, &[]).unwrap();
         assert_eq!(p["modules"]["protection"], json!(true));
+    }
+
+    #[test]
+    fn an_off_row_says_which_punishments_turn_on_adds() {
+        let row = |c: &Value, setting: &str| {
+            let mut r = [json!({"detail": "Off.", "fix": {"setting": setting}})];
+            explain(&mut r, c);
+            r[0]["detail"].as_str().unwrap().to_string()
+        };
+        let none = json!({});
+        let gate = row(&none, "enable_joingate");
+        assert!(gate.contains("Account age (kick)"), "{gate}");
+        assert!(!gate.contains("(log)"), "{gate}");
+        assert!(row(&none, "enable_antinuke").contains("quarantines staff"));
+        assert!(row(&none, "enable_joinraid").contains("bans the accounts"));
+        assert!(row(&none, "enable_verification").ends_with("do not verify in 5 minutes."));
+        // Saved values are kept, so there is nothing to say about them.
+        let saved = json!({"joinraid": {"action": "Kick"}, "verification": {"on_fail": "Kick"}});
+        assert_eq!(row(&saved, "enable_joinraid"), "Off.");
+        assert_eq!(row(&saved, "enable_verification"), "Off.");
+        assert_eq!(row(&none, "backups_on"), "Off.");
     }
 
     #[test]

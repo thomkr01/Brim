@@ -322,7 +322,7 @@ fn words(r: &Value) -> (String, String, String) {
         (s, _) if s.starts_with("rr_keep") => w("Keep the role", "Brim leaves the role as it is."),
         (s, _) if s.starts_with("enable_") => (
             detail.clone(),
-            format!("Turn on {title} with its default settings"),
+            format!("Turn on {title} with the Setup wizard values"),
             format!("{title} is on now."),
         ),
         (_, "roles_bulk") => w(

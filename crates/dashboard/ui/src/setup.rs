@@ -7,6 +7,7 @@ use crate::form::{get_path, set_path, Field, Saved};
 use crate::modules;
 use crate::pages::OPTIONAL_LOGS;
 use crate::security_step::{is_on, off_module, turn_off, turn_on, unset, what, ROWS};
+use crate::wizard::fill;
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Map, Value};
 
@@ -154,20 +155,16 @@ fn recommended(saved: &Value, can: impl Fn(&str) -> bool) -> Value {
         c["modules"]["protection"] = json!(true);
     }
     for (sec, ..) in ROWS {
-        if can(sec) && unset(&c, sec) && off_module(&c, sec).is_none() {
-            turn_on(&mut c, sec);
+        // Never saved, or on: a part turned off stays as it is.
+        if can(sec) && off_module(&c, sec).is_none() && (unset(&c, sec) || is_on(&c, sec)) {
+            fill(&mut c, sec);
         }
     }
     if can("catch") && get_path(&c, "catch.enabled").is_null() {
         set_path(&mut c, "catch.enabled", json!(true));
     }
-    for (p, v) in crate::wizard::profile()
-        .iter()
-        .filter(|(p, _)| p.starts_with("misc."))
-    {
-        if can("misc") && get_path(&c, p).is_null() {
-            set_path(&mut c, p, v.clone());
-        }
+    if can("misc") {
+        fill(&mut c, "misc");
     }
     c
 }
@@ -1062,6 +1059,19 @@ mod tests {
         assert_eq!(d["antinuke"]["enabled"], json!(true));
         assert_eq!(d["catch"]["enabled"], json!(true));
         assert_eq!(d["misc"]["enforce_permits"], json!(true));
+    }
+
+    /// A part already on gets the values nobody saved, so the Overview finds no difference after it.
+    #[test]
+    fn the_recommended_draft_fills_a_part_that_is_on() {
+        let saved = json!({"joingate": {"enabled": true, "spammer": {"enabled": false}},
+            "panic": {"executors": 5}, "joinraid": {"enabled": false}});
+        let d = recommended(&saved, |_| true);
+        assert_eq!(d["joingate"]["account_age"]["enabled"], json!(true));
+        assert_eq!(d["joingate"]["spammer"]["enabled"], json!(false));
+        assert_eq!(d["panic"]["executors"], json!(5));
+        assert_eq!(d["panic"]["heat_algorithm"], json!(true));
+        assert_eq!(d["joinraid"], json!({"enabled": false}));
     }
 
     /// A part the user may not change is left as it is.

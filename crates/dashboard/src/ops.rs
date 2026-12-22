@@ -463,6 +463,7 @@ async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
         if r.iter().any(|x| x["id"] == "bot_missing_perms") {
             r.retain(|x| x["id"] != "bot_admin_only");
         }
+        crate::security_setup::explain(r, &config);
         crate::rowmodel::finish(r, &kept);
         // Viewers do not see who: a member named by id is "a member" for them (owner decision 2026-11-17).
         if level < Level::Editor {
@@ -2027,6 +2028,8 @@ async fn setup_fix(
                 return Err(ApiError::Forbidden("only owners can turn this on"));
             }
             config[*section]["enabled"] = json!(true);
+            // The same values as the setup wizard: Join Gate with its switch only has no filter on.
+            crate::security_setup::fill(&mut config, section);
             // Its module goes on too, or the fix would change nothing (same bar: Trusted Admin).
             if let Some(m) = brim_core::sections::module_of(section) {
                 if config["modules"][m] == false {
@@ -3476,6 +3479,8 @@ mod tests {
             (r.0["version"].as_i64(), c["joingate"]["enabled"].clone()),
             (Some(v as i64), json!(true))
         );
+        // With the wizard's values: a Join Gate with no filter on does nothing.
+        assert_eq!(c["joingate"]["account_age"]["enabled"], json!(true));
         // The Fix of a test mode row turns only the test mode off.
         let (v, mut c) = crate::store::current(&st.db, g).await.unwrap();
         c["joingate"]["test_mode"] = json!(true);
