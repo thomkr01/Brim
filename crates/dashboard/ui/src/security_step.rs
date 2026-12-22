@@ -98,25 +98,42 @@ pub fn key(sec: &str) -> &'static str {
     }
 }
 
+/// The module a part waits on while that is off: nothing of the part runs.
+pub fn off_module(c: &Value, sec: &str) -> Option<&'static str> {
+    crate::modules::module_key(sec).filter(|m| c["modules"][*m] == json!(false))
+}
+
+/// Whether a part runs, as the bot reads it (`brim_core::sections::part_on` and its module).
+/// Panic mode also starts on heat.
 pub fn is_on(c: &Value, sec: &str) -> bool {
-    let v = get_path(c, &format!("{sec}.{}", key(sec)));
-    v.as_bool()
-        .unwrap_or_else(|| v.as_u64().is_some_and(|n| n > 0))
+    let v = &c[sec];
+    off_module(c, sec).is_none()
+        && match sec {
+            "panic" => {
+                v["executors"].as_u64().unwrap_or(0) > 0 || v["heat_algorithm"] == json!(true)
+            }
+            _ => v["enabled"] == json!(true),
+        }
 }
 
 pub fn unset(c: &Value, sec: &str) -> bool {
     get_path(c, &format!("{sec}.{}", key(sec))).is_null()
 }
 
-/// Turns a protection on: its switch, and every recommended value with no saved value. Panic's
-/// switch is its account count, so an off one (0) gets the recommended count back.
+/// Turns a part on: its module, its switch, and every recommended value with no saved value.
+/// Panic's switch is its two triggers, so an off one gets the recommended triggers back.
 pub fn turn_on(c: &mut Value, sec: &str) {
+    if let Some(m) = off_module(c, sec) {
+        c["modules"][m] = json!(true);
+    }
+    let off = !is_on(c, sec);
     let prefix = format!("{sec}.");
     for (p, v) in crate::wizard::profile()
         .iter()
         .filter(|(p, _)| p.starts_with(&prefix))
     {
-        if get_path(c, p).is_null() || (sec == "panic" && p == "panic.executors") {
+        let trigger = matches!(p.as_str(), "panic.executors" | "panic.heat_algorithm");
+        if get_path(c, p).is_null() || (off && trigger) {
             set_path(c, p, v.clone());
         }
     }
@@ -126,15 +143,12 @@ pub fn turn_on(c: &mut Value, sec: &str) {
 }
 
 pub fn turn_off(c: &mut Value, sec: &str) {
-    set_path(
-        c,
-        &format!("{sec}.{}", key(sec)),
-        if sec == "panic" {
-            json!(0)
-        } else {
-            json!(false)
-        },
-    );
+    if sec == "panic" {
+        set_path(c, "panic.executors", json!(0));
+        set_path(c, "panic.heat_algorithm", json!(false));
+    } else {
+        set_path(c, &format!("{sec}.enabled"), json!(false));
+    }
 }
 
 #[cfg(test)]
@@ -151,6 +165,30 @@ mod tests {
         assert!(!is_on(&c, "panic"));
         turn_on(&mut c, "panic");
         assert!(is_on(&c, "panic"));
+    }
+
+    /// Off stops both triggers: with only the count at 0, heat still started Panic mode.
+    #[test]
+    fn panic_off_stops_both_triggers() {
+        let mut c = json!({"panic": {"executors": 0, "heat_algorithm": true}});
+        assert!(is_on(&c, "panic"), "heat alone starts it");
+        turn_off(&mut c, "panic");
+        assert!(!is_on(&c, "panic"));
+        assert_eq!(c["panic"]["heat_algorithm"], json!(false));
+        turn_on(&mut c, "panic");
+        assert_eq!(c["panic"]["executors"], json!(2));
+        assert_eq!(c["panic"]["heat_algorithm"], json!(true));
+    }
+
+    /// A part of an off module does not run; turning it on brings its module on.
+    #[test]
+    fn a_part_of_an_off_module_is_off() {
+        let mut c = json!({"modules": {"server_joins": false, "community": false},
+            "joingate": {"enabled": true}, "greetings": {"enabled": true}});
+        assert!(!is_on(&c, "joingate") && !is_on(&c, "greetings"));
+        turn_on(&mut c, "joingate");
+        assert!(is_on(&c, "joingate"));
+        assert_eq!(c["modules"]["community"], json!(false));
     }
 
     /// The sentences read the values that are saved (W12).

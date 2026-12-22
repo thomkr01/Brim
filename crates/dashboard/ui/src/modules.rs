@@ -106,7 +106,7 @@ fn flag(page: &str) -> Option<&'static str> {
 }
 
 /// The module key a part belongs to (same as `brim_core::sections::module_of`).
-fn module_key(part: &str) -> Option<&'static str> {
+pub fn module_key(part: &str) -> Option<&'static str> {
     match part {
         "joingate" | "joinraid" | "verification" | "raider_list" => Some("server_joins"),
         "giveaways" | "reaction_roles" | "sticky_roles" | "greetings" | "voice" => {

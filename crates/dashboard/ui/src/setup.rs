@@ -6,7 +6,7 @@ use crate::common::*;
 use crate::form::{get_path, set_path, Field, Saved};
 use crate::modules;
 use crate::pages::OPTIONAL_LOGS;
-use crate::security_step::{is_on, turn_off, turn_on, unset, what, ROWS};
+use crate::security_step::{is_on, off_module, turn_off, turn_on, unset, what, ROWS};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Map, Value};
 
@@ -149,8 +149,12 @@ fn changes(a: &Value, b: &Value) -> Vec<(String, Value)> {
 /// recommended value that has no saved value.
 fn recommended(saved: &Value, can: impl Fn(&str) -> bool) -> Value {
     let mut c = saved.clone();
+    // Auto Setup turns the Protection module on; another module turned off stays off, with its parts.
+    if can("modules") && c["modules"]["protection"] == json!(false) {
+        c["modules"]["protection"] = json!(true);
+    }
     for (sec, ..) in ROWS {
-        if can(sec) && unset(&c, sec) {
+        if can(sec) && unset(&c, sec) && off_module(&c, sec).is_none() {
             turn_on(&mut c, sec);
         }
     }
@@ -176,7 +180,7 @@ fn end_test_mode(c: &mut Value, can: impl Fn(&str) -> bool) {
             c[sec]["test_mode"] = json!(false);
         }
     }
-    if can("catch") && c["catch"]["enabled"] == json!(true) && c["catch"]["action"] == "Log" {
+    if can("catch") && is_on(c, "catch") && c["catch"]["action"] == "Log" {
         c["catch"]["action"] = json!("Softban");
     }
 }
@@ -758,39 +762,32 @@ pub fn Wizard(guild: String) -> impl IntoView {
 
     let locked = move |sec: &'static str| {
         Signal::derive(move || {
-            (!may(&bars.get(), mine.get(), sec)).then(|| {
-                let need = bars.with(|b| b[sec]["level"].as_str().unwrap_or("editor").to_string());
+            // Turning a part of an off module on turns the module on, which has its own bar.
+            let module = val.with(|v| off_module(v, sec)).map(|_| "modules");
+            let shut = [Some(sec), module]
+                .into_iter()
+                .flatten()
+                .find(|s| !may(&bars.get(), mine.get(), s));
+            shut.map(|s| {
+                let need = bars.with(|b| b[s]["level"].as_str().unwrap_or("editor").to_string());
                 format!("Only {} can change this.", level_name(&need))
             })
         })
     };
-    let card = move |sec: &'static str,
-                     name: &'static str,
-                     icon: &'static str,
-                     text: Signal<String>,
-                     path: &'static str| {
-        let picked = Signal::derive(move || {
-            val.with(|v| {
-                if path.is_empty() {
-                    is_on(v, sec)
-                } else {
-                    get_path(v, path) == json!(true)
-                }
-            })
-        });
-        let flip = Callback::new(move |on: bool| {
-            val.update(|c| {
-                if !path.is_empty() {
-                    set_path(c, path, json!(on))
-                } else if on {
-                    turn_on(c, sec)
-                } else {
-                    turn_off(c, sec)
-                }
-            })
-        });
-        view! { <PickCard name icon text picked locked=locked(sec) flip /> }
-    };
+    let card =
+        move |sec: &'static str, name: &'static str, icon: &'static str, text: Signal<String>| {
+            let picked = Signal::derive(move || val.with(|v| is_on(v, sec)));
+            let flip = Callback::new(move |on: bool| {
+                val.update(|c| {
+                    if on {
+                        turn_on(c, sec)
+                    } else {
+                        turn_off(c, sec)
+                    }
+                })
+            });
+            view! { <PickCard name icon text picked locked=locked(sec) flip /> }
+        };
 
     let dots = move |at: usize| {
         view! { <div class="setup-progress">
@@ -854,7 +851,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
     };
     // Greetings posts in its own channel, else in Discord's system messages channel.
     let system = move || dc.with(|d| d["system_channel"].is_string());
-    let greets = move || val.with(|c| c["greetings"]["enabled"] == json!(true));
+    let greets = move || val.with(|c| is_on(c, "greetings"));
     let greet_channel = move || {
         val.with(|c| {
             c["greetings"]["channel"]
@@ -904,9 +901,9 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 let finish = finish.clone();
                 let protections = ROWS.iter().filter(|r| r.3 == step).map(|(sec, name, icon, _)| {
                     let sec = *sec;
-                    card(sec, name, icon, Signal::derive(move || val.with(|v| what(sec, v))), "")
+                    card(sec, name, icon, Signal::derive(move || val.with(|v| what(sec, v))))
                 }).collect_view();
-                let golden = (step == 2).then(|| card("catch", "Golden channel", "target", Signal::stored("Catches hacked accounts that spam.".to_string()), "catch.enabled"));
+                let golden = (step == 2).then(|| card("catch", "Golden channel", "target", Signal::stored("Catches hacked accounts that spam.".to_string())));
                 let discord = (step == 2).then(|| view! { <Show when=move || weaker.with(|w| w.as_ref().is_some_and(|w| !w.is_empty()))>
                     <PickCard name="Discord settings" icon="discord" text=Signal::stored("Raises Discord’s own safety settings.".to_string())
                         picked=Signal::derive(move || set_discord.get() && mine.get() >= 3)
@@ -914,10 +911,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                         flip=Callback::new(move |on| set_discord.set(on)) />
                 </Show> });
                 let extras = (step == 3).then(|| EXTRAS.iter().filter(|(sec, ..)| access.of(sec) != "hidden").map(|(sec, name, icon, text)| {
-                    let (sec, name, icon) = (*sec, *name, *icon);
-                    let picked = Signal::derive(move || val.with(|c| c[sec]["enabled"] == json!(true)));
-                    let flip = Callback::new(move |on: bool| val.update(|c| set_path(c, &format!("{sec}.enabled"), json!(on))));
-                    view! { <PickCard name icon text=Signal::stored(text.to_string()) picked locked=locked(sec) flip /> }
+                    card(sec, name, icon, Signal::stored(text.to_string()))
                 }).collect_view());
                 view! {
                     {dots(step)}
@@ -999,7 +993,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
             DONE => {
                 let on: Vec<(&str, &str)> = val.with(|v| {
                     ROWS.iter().filter(|r| is_on(v, r.0)).map(|r| (r.1, r.2))
-                        .chain((get_path(v, "catch.enabled") == json!(true)).then_some(("Golden channel", "target")))
+                        .chain(is_on(v, "catch").then_some(("Golden channel", "target")))
                         .collect()
                 });
                 let n = on.len();
@@ -1076,6 +1070,17 @@ mod tests {
         let d = recommended(&json!({}), |sec| sec == "automod");
         assert_eq!(d["automod"]["enabled"], json!(true));
         assert!(d["antinuke"].is_null() && d["catch"].is_null() && d["misc"].is_null());
+    }
+
+    /// A module turned off stays off with its parts; Auto Setup turns Protection on.
+    #[test]
+    fn the_recommended_draft_leaves_an_off_module() {
+        let saved = json!({"modules": {"server_joins": false, "protection": false}});
+        let d = recommended(&saved, |_| true);
+        assert!(d["joingate"].is_null() && !is_on(&d, "verification"));
+        assert!(is_on(&d, "panic") && is_on(&d, "catch"));
+        let d = recommended(&saved, |sec| sec != "modules");
+        assert!(!is_on(&d, "panic") && !is_on(&d, "catch"));
     }
 
     #[test]
