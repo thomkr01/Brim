@@ -37,11 +37,12 @@ enum Kind {
 /// set, staff access and Automod Immunity. Notes are choices too.
 fn kind(setting: &str, id: &str) -> Kind {
     use Kind::*;
-    if id.starts_with(brim_antinuke::security::NOTE) || id == "jobs_given_up" {
+    if id.starts_with(brim_antinuke::security::NOTE) || matches!(id, "jobs_given_up" | "catch_off")
+    {
         return Choice;
     }
     match setting {
-        crate::overview_on::RESTORE_ON => Choice,
+        crate::overview_on::RESTORE_ON | crate::overview_on::LOGGING_ON => Choice,
         crate::overview_on::REPORT_LOG => Own,
         STAFF_HOIST | BOT_HOIST | TICKET_LOG_PLACE | LOOSE_CHANNELS | GOLDEN_NAME | CATCH_FILES
         | STANDARD_ACCESS | STAFF_ACCESS | AUTOMOD_WHITELIST | "notifications" => Choice,
@@ -66,6 +67,7 @@ pub(crate) fn need(setting: Option<&str>, role_id: Option<&str>) -> Level {
     match setting.unwrap_or_default() {
         "enforce_permits" => section("misc"),
         crate::security_setup::BACKUPS_FIX | crate::overview_on::RESTORE_ON => section("backups"),
+        crate::overview_on::LOGGING_ON => section("modules"),
         // The Backups page's own bar for a backup now.
         crate::overview_on::BACKUP_NOW => Level::Owner,
         // `security_setup::apply` checks the bar of each section it changes; the row sends that.
@@ -155,6 +157,8 @@ fn words(r: &Value) -> (String, String, String) {
             "Make a golden channel where Auto Setup puts it",
             "Brim made the golden channel.",
         ),
+        (CATCH_CHANNEL, "catch_off") => w("Turn on the golden channel", "The golden channel is on now."),
+        (crate::overview_on::LOGGING_ON, _) => w("Turn on Logging", "Logging is on now."),
         (crate::overview::GONE_AGAIN, "appeals_no_channel") => w(
             "Make a private #appeals channel",
             "Brim made the #appeals channel.",
@@ -516,6 +520,8 @@ fn may_keep(id: &str) -> bool {
                 | "whitelist"
                 | "notifications"
                 | "jobs_given_up"
+                | "catch_off"
+                | "logging_off"
         )
 }
 

@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-This page lists what Brim does to keep a server safe. You change every setting in the dashboard. The Protection group in the dashboard menu holds Lockdown, Panic Mode, the Golden Channel and the Quarantined list. Its switch is on by default. When you turn it off, Panic Mode does not start and the golden channel punishes nobody. Lockdown, the lock and unlock commands and the Quarantined list still work. Auto Setup and the Overview fix turn it on again.
+This page lists what Brim does to keep a server safe. You change every setting in the dashboard. The Protection group in the dashboard menu holds Lockdown, Panic Mode, the Golden Channel and the Quarantined list. Its switch is on by default. When you turn it off, Panic Mode does not start and the golden channel punishes nobody. Lockdown, the lock and unlock commands and the Quarantined list still work. Auto Setup and the Overview fix turn it on again. Auto Setup also turns the Logging switch on again, because it makes the log channels.
 
 ## Anti-nuke
 
@@ -29,7 +29,7 @@ The join raid action "Log" is its test mode. Brim then logs the raid and punishe
 
 The golden channel is a trap. A hacked account writes in every channel. Whoever writes in the golden channel gets a punishment. The notice in the channel shows how many members it caught. Brim edits the notice after catches, at most once every 30 seconds. The golden channel has its own switch, and it runs while the Protection switch is on. The Moderation switch does not stop it.
 
-The action "Log" is the test mode of the golden channel. Brim then logs who writes in it and punishes nobody. The Overview shows a row while it is on. The "Turn off" button in the row sets the action to "Softban", the default.
+The action "Log" is the test mode of the golden channel. Brim then logs who writes in it and punishes nobody. The Overview shows a row while it is on. The "Turn off" button in the row sets the action to "Softban", the default. While the golden channel is off, the Overview shows a row with "Turn on" and "Keep".
 
 ## Lockdown
 

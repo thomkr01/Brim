@@ -311,7 +311,7 @@ impl Run<'_> {
         }
         let (_, mut config) = store::current(&st.db, guild).await?;
         let start = config.clone();
-        protect(&mut config);
+        turn_on(&mut config, "protection");
         let role = sections::quarantine_role(st, guild, &config).await?;
         config["antinuke"]["quarantine_role"] = json!(role);
         let staff = sections::staff_setup(st, guild, self.s).await?;
@@ -442,6 +442,7 @@ impl Run<'_> {
             return Ok(true);
         }
         sections::setup_logs(st, guild, config, b.logs.clone()).await?;
+        turn_on(config, "logging");
         self.done(None);
         // Staff channels.
         if let Next::Stop = self.next(2).await? {
@@ -591,28 +592,30 @@ impl Run<'_> {
 const MANAGE: &str =
     "Discord refused or was limiting requests. Wait a minute, then run Auto Setup again.";
 
-/// Auto Setup sets Brim up to protect the server: the Protection module goes on, also where it
-/// was turned off. Its start asks the bar of the module switch (Trusted Admin with 2FA).
-fn protect(config: &mut Value) {
-    if config["modules"]["protection"] == false {
-        config["modules"]["protection"] = json!(true);
+/// The modules Auto Setup sets up go on, also where they were turned off: Protection, and Logging
+/// once its channels are there. Its start asks the bar of the module switch (Trusted Admin with 2FA).
+fn turn_on(config: &mut Value, module: &str) {
+    if config["modules"][module] == false {
+        config["modules"][module] = json!(true);
     }
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn auto_setup_turns_protection_on() {
+    fn auto_setup_turns_its_modules_on() {
         use serde_json::json;
-        let mut off = json!({"modules": {"protection": false, "community": false}});
-        super::protect(&mut off);
+        let mut off =
+            json!({"modules": {"protection": false, "logging": false, "community": false}});
+        super::turn_on(&mut off, "protection");
+        super::turn_on(&mut off, "logging");
         assert_eq!(
             off["modules"],
-            json!({"protection": true, "community": false})
+            json!({"protection": true, "logging": true, "community": false})
         );
         // Missing is on already: nothing is written.
         let mut fresh = json!({});
-        super::protect(&mut fresh);
+        super::turn_on(&mut fresh, "logging");
         assert_eq!(fresh, json!({}));
     }
 

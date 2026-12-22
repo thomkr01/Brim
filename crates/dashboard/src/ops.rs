@@ -1681,12 +1681,14 @@ async fn setup_fix(
         }
         CATCH_CHANNEL => {
             // Makes a new channel only: nothing to back up.
+            let what = match config["catch"]["enabled"] == true {
+                true => "made the golden channel again",
+                false => "turned on the golden channel",
+            };
             let held = crate::sections::catch_lock(st, guild).await?;
             let made = crate::sections::make_catch(st, guild, &mut config).await;
             let version = match made {
-                Ok(()) => {
-                    save_fix(st, s, guild, cur, &config, "made the golden channel again").await
-                }
+                Ok(()) => save_fix(st, s, guild, cur, &config, what).await,
                 Err(e) => Err(e),
             };
             held.done().await;
@@ -1961,6 +1963,11 @@ async fn setup_fix(
                 }
             }
             done(json!({"ok": true}))
+        }
+        crate::overview_on::LOGGING_ON => {
+            config["modules"]["logging"] = json!(true);
+            let version = save_fix(st, s, guild, cur, &config, "turned on Logging").await?;
+            done(json!({"ok": true, "version": version}))
         }
         crate::greetings::JOIN_LINE => {
             crate::greetings::fix(st, s, guild, &config).await?;
@@ -3481,6 +3488,15 @@ mod tests {
         );
         // With the wizard's values: a Join Gate with no filter on does nothing.
         assert_eq!(c["joingate"]["account_age"]["enabled"], json!(true));
+        let (v, mut c) = crate::store::current(&st.db, g).await.unwrap();
+        c["modules"]["logging"] = json!(false);
+        let on = Some(crate::overview_on::LOGGING_ON);
+        let _ = setup_fix(&st, &s, g, Level::Admin, v, &c, on, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let (_, c) = crate::store::current(&st.db, g).await.unwrap();
+        assert_eq!(c["modules"]["logging"], json!(true));
         // The Fix of a test mode row turns only the test mode off.
         let (v, mut c) = crate::store::current(&st.db, g).await.unwrap();
         c["joingate"]["test_mode"] = json!(true);

@@ -175,7 +175,7 @@ fn chosen(saved: &Value, draft: &Value) -> Map<String, Value> {
 /// recommended value that has no saved value.
 fn recommended(saved: &Value, can: impl Fn(&str) -> bool) -> Value {
     let mut c = saved.clone();
-    // Auto Setup turns the Protection module on; another module turned off stays off, with its parts.
+    // Auto Setup turns the Protection module on (and Logging, once it made the log channels); another module turned off stays off, with its parts.
     if can("modules") && c["modules"]["protection"] == json!(false) {
         c["modules"]["protection"] = json!(true);
     }
@@ -761,7 +761,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
             let create = move || {
                 let start = start.clone();
                 let a = Ask::new("Create channels?")
-                    .text(format!("Brim creates roles and channels in your server: the log channels, the Information category with {}, and the staff roles. It changes only what Brim made.{}", if val.with_untracked(|v| is_on(v, "catch")) { "#announcements, #rules and the golden channel" } else { "#announcements and #rules" }, if val.with_untracked(|v| dc.with_untracked(|d| greets_in_system(v, d))) { " Discord’s own join line is turned off, because Brim greets in that channel." } else { "" }))
+                    .text(format!("Brim creates roles and channels in your server: the log channels, the Information category with {}, and the staff roles. It changes only what Brim made.{}{}", if val.with_untracked(|v| is_on(v, "catch")) { "#announcements, #rules and the golden channel" } else { "#announcements and #rules" }, if val.with_untracked(|v| dc.with_untracked(|d| greets_in_system(v, d))) { " Discord’s own join line is turned off, because Brim greets in that channel." } else { "" }, if val.with_untracked(|v| v["modules"]["logging"] == json!(false)) { " Logging is turned on again." } else { "" }))
                     .yes("Create Channels");
                 ask(a, move |_| {
                     // The buttons wait from the answer on: a second press would start a second run.

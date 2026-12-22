@@ -13,6 +13,9 @@ pub(crate) const PERMITS_MOVE: &str = "permits_move";
 /// Makes the #reports log channel, so members can report messages.
 pub(crate) const REPORT_LOG: &str = "report_log_channel";
 
+/// Turns the Logging module on.
+pub(crate) const LOGGING_ON: &str = "logging_on";
+
 /// Turns the test mode of a part off: (section, Fix setting, row id, title).
 pub(crate) const TEST_MODE_OFF: [(&str, &str, &str, &str); 4] = [
     (
@@ -155,6 +158,41 @@ fn config_rows(config: &Value, has_backup: bool, has_key: bool, vpn_lists: bool)
             Some(("Turn off", setting)),
             vec![],
             Some((section, name)),
+        ));
+    }
+    let l = &config["logging"];
+    let set = |v: &Value| v.as_str().is_some_and(|x| !x.is_empty());
+    let events = l["events"].as_object();
+    if config["modules"]["logging"] == false
+        && (set(&l["fallback"]) || events.is_some_and(|e| e.values().any(set)))
+    {
+        out.push(check(
+            "logging_off",
+            Severity::Warn,
+            "Logging is off",
+            "The log channels are set, but Brim does not log messages, members, channels and roles. Security and moderation logs still post.".into(),
+            Some(("Turn on", LOGGING_ON)),
+            vec![],
+            Some(("logging", "Logging")),
+        ));
+    }
+    if config["modules"]["protection"] != false && config["catch"]["enabled"] != true {
+        // The saved action runs from the press on, so the row names it.
+        let does = match config["catch"]["action"].as_str().unwrap_or("Softban") {
+            "Ban" => "bans whoever writes there",
+            "Kick" => "kicks whoever writes there",
+            "Timeout" => "times out whoever writes there",
+            "Log" => "only logs who writes there",
+            _ => "softbans whoever writes there: a ban and unban at once, which deletes their last 7 days of messages",
+        };
+        out.push(check(
+            "catch_off",
+            Severity::Warn,
+            "The golden channel is off",
+            format!("The golden channel catches hacked accounts, which write in every channel. Turn on makes the channel if there is none, and Brim then {does}."),
+            Some(("Turn on", brim_antinuke::security::CATCH_CHANNEL)),
+            vec![],
+            Some(("catch", "Golden Channel")),
         ));
     }
     let b = &config["backups"];
@@ -710,6 +748,7 @@ mod tests {
             "backups": {"enabled": true, "auto": false, "delete_webhooks": false},
             "appeals": {"enabled": true},
             "logging": {"fallback": "1"},
+            "catch": {"enabled": true},
         });
         let r = config_rows(&on, false, true, true);
         let ids: Vec<&str> = r.iter().filter_map(|x| x["id"].as_str()).collect();
@@ -719,10 +758,11 @@ mod tests {
             .unwrap()
             .contains("Delete created webhooks is off"));
         // A backup taken, a rescue key, nothing off: no rows.
-        let fine = json!({"antinuke": {"enabled": true}, "backups": {"enabled": true}, "logging": {"fallback": "1"}});
+        let fine = json!({"antinuke": {"enabled": true}, "backups": {"enabled": true}, "logging": {"fallback": "1"}, "catch": {"enabled": true}});
         assert!(config_rows(&fine, true, true, true).is_empty());
         // Reports need a channel: the Report route, else the fallback; none while Moderation is off.
-        let ids = |c: Value| {
+        let ids = |mut c: Value| {
+            c["catch"] = json!({"enabled": true});
             config_rows(&c, true, true, true)
                 .iter()
                 .map(|x| x["id"].as_str().unwrap_or("").to_string())
@@ -740,6 +780,34 @@ mod tests {
         assert_eq!(
             config_rows(&fine, true, false, true)[0]["id"],
             "rescue_none"
+        );
+    }
+
+    #[test]
+    fn a_golden_channel_or_logging_that_is_off_has_one_row() {
+        let ids = |mut c: Value| {
+            // Reports need Moderation and a channel: not what this test is about.
+            c["modules"]["moderation"] = json!(false);
+            config_rows(&c, true, true, true)
+                .iter()
+                .map(|x| x["id"].as_str().unwrap_or("").to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(json!({})), ["catch_off"]);
+        assert_eq!(
+            ids(json!({"catch": {"enabled": false, "action": "Log"}})),
+            ["catch_off"]
+        );
+        assert_eq!(
+            ids(json!({"catch": {"enabled": true, "action": "Log"}})),
+            ["test_mode_catch"]
+        );
+        // The Protection module has its own row, and Logging with no channel has nothing to post in.
+        let off = json!({"protection": false, "logging": false});
+        assert!(ids(json!({ "modules": off })).is_empty());
+        assert_eq!(
+            ids(json!({"modules": off, "logging": {"fallback": "1"}})),
+            ["logging_off"]
         );
     }
 
@@ -768,10 +836,10 @@ mod tests {
         // Off, the test mode holds nothing back, except Brim's actions on Discord AutoMod rules.
         let off = json!({"automod": {"test_mode": true}, "joingate": {"test_mode": true},
             "catch": {"enabled": false, "action": "Log"}, "joinraid": {"action": "Log"}});
-        assert!(ids(off.clone()).is_empty());
+        assert_eq!(ids(off.clone()), ["catch_off"]);
         let mut rules = off;
         rules["discord_automod"] = json!({"actions": {"77": ["timeout"]}});
-        assert_eq!(ids(rules), ["test_mode_automod"]);
+        assert_eq!(ids(rules), ["test_mode_automod", "catch_off"]);
     }
 }
 
