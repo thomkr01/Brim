@@ -310,6 +310,9 @@ pub(crate) struct Setup {
     /// Not given: the run first asks when there are any (owner decision 2026-12-09, question 10).
     #[serde(default)]
     pub(crate) move_loose: Option<bool>,
+    /// Auto Setup: whether the golden channel ends up on. Not given: as saved, on when never saved.
+    #[serde(default)]
+    pub(crate) golden: Option<bool>,
 }
 
 fn yes() -> bool {
@@ -1835,6 +1838,36 @@ pub(crate) async fn quarantine_role(
     .await
 }
 
+/// Whether the role or channel (`path`: "roles" or "channels") still exists in Discord.
+async fn lives(st: &AppState, guild: i64, path: &str, id: &str) -> Result<bool, ApiError> {
+    let at = match path {
+        "roles" => format!("/guilds/{guild}/roles/{id}"),
+        _ => format!("/channels/{id}"),
+    };
+    match st.discord.call(Method::GET, &at, None).await {
+        Ok(_) => Ok(true),
+        Err(e) if !not_found(&e) => Err(e.into()),
+        Err(_) => Ok(false),
+    }
+}
+
+/// Whether Auto Setup makes the golden channel: it ends up on (`picked`, else as saved), and none
+/// is set or the set one was deleted in Discord.
+pub(crate) async fn catch_missing(
+    st: &AppState,
+    guild: i64,
+    config: &Value,
+    picked: Option<bool>,
+) -> Result<bool, ApiError> {
+    if !picked.unwrap_or(config["catch"]["enabled"] != false) {
+        return Ok(false);
+    }
+    Ok(match own(&config["catch"]["channel"]) {
+        Some(id) => !lives(st, guild, "channels", &id).await?,
+        None => true,
+    })
+}
+
 /// Returns `existing`, or creates the role or channel on Discord and returns its id.
 pub(crate) async fn create(
     st: &AppState,
@@ -1843,16 +1876,10 @@ pub(crate) async fn create(
     path: &str,
     body: Value,
 ) -> Result<String, ApiError> {
+    // Reuse it only while it still exists; one deleted in Discord is made again.
     if let Some(id) = existing {
-        let at = match path {
-            "roles" => format!("/guilds/{guild}/roles/{id}"),
-            _ => format!("/channels/{id}"),
-        };
-        // Reuse it only while it still exists; one deleted in Discord is made again.
-        match st.discord.call(Method::GET, &at, None).await {
-            Ok(_) => return Ok(id),
-            Err(e) if !not_found(&e) => return Err(e.into()),
-            Err(_) => {}
+        if lives(st, guild, path, &id).await? {
+            return Ok(id);
         }
     }
     let r = st
@@ -2633,6 +2660,31 @@ mod tests {
             let r = quarantine_moved(&st, 1, &cfg("11"), &cfg(bad)).await;
             assert!(matches!(r, Err(ApiError::BadRequest(_))), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn auto_setup_makes_the_golden_channel_only_when_it_is_missing() {
+        // Channel 5 lives, every other one was deleted.
+        let app = axum::Router::new().fallback(|uri: axum::http::Uri| async move {
+            match uri.path() {
+                "/channels/5" => (axum::http::StatusCode::OK, "{}"),
+                _ => (axum::http::StatusCode::NOT_FOUND, "{}"),
+            }
+        });
+        let st = mock_state(app).await;
+        let missing = |c: Value, picked| {
+            let st = st.clone();
+            async move { catch_missing(&st, 1, &c, picked).await.unwrap() }
+        };
+        assert!(missing(json!({}), None).await);
+        assert!(missing(json!({}), Some(true)).await);
+        assert!(!missing(json!({}), Some(false)).await);
+        let off = json!({"catch": {"enabled": false}});
+        assert!(!missing(off.clone(), None).await, "turned off stays off");
+        assert!(missing(off, Some(true)).await, "turned on in setup");
+        let on = |id: &str| json!({"catch": {"enabled": true, "channel": id}});
+        assert!(!missing(on("5"), Some(true)).await);
+        assert!(missing(on("6"), Some(true)).await, "deleted in Discord");
     }
 
     #[tokio::test]

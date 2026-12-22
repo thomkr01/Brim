@@ -487,10 +487,10 @@ impl Run<'_> {
         if let Err(e) = sections::ticket_log_to_logs(st, guild, config, moves).await {
             tracing::warn!(?e, guild, "moving the ticket log into Logs failed");
         }
-        // Only when none is set: a golden channel the owner set or turned off stays as it is.
-        let golden = match sections::own(&config["catch"]["channel"]) {
-            Some(_) => None,
-            None => {
+        // One that lives or is turned off stays as it is; a deleted one is made again.
+        let golden = match sections::catch_missing(st, guild, config, b.golden).await? {
+            false => None,
+            true => {
                 let held = sections::catch_lock(st, guild).await?;
                 match sections::make_catch(st, guild, config).await {
                     Ok(()) => {

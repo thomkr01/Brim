@@ -619,6 +619,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 "owner_chat": owner_chat.get_untracked(),
                 "staff_chat": staff_chat.get_untracked(),
                 "move_loose": loose,
+                "golden": val.with_untracked(|v| is_on(v, "catch")),
             });
             let was = orig.with_untracked(|o| match o["verification"].is_object() {
                 true => o["verification"].clone(),
@@ -723,7 +724,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
             let create = move || {
                 let start = start.clone();
                 let a = Ask::new("Create channels?")
-                    .text("Brim creates roles and channels in your server: the log channels, the Information category with #announcements, #rules and the golden channel, and the staff roles. It changes only what Brim made.")
+                    .text(format!("Brim creates roles and channels in your server: the log channels, the Information category with {}, and the staff roles. It changes only what Brim made.", if val.with_untracked(|v| is_on(v, "catch")) { "#announcements, #rules and the golden channel" } else { "#announcements and #rules" }))
                     .yes("Create Channels");
                 ask(a, move |_| {
                     // The buttons wait from the answer on: a second press would start a second run.
