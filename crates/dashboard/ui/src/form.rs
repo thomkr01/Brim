@@ -12,29 +12,6 @@ pub(crate) fn get_path(v: &Value, p: &str) -> Value {
         .clone()
 }
 
-/// A value the server has under an older shape: a Join Gate filter saved as one text (the path
-/// goes through a text), or a number saved in the field this one replaced (`fallback`).
-fn saved_another_way(c: &Value, p: &str, fields: &[Value]) -> bool {
-    let through = p.match_indices('.').any(|(i, _)| {
-        matches!(
-            get_path(c, &p[..i]),
-            Value::String(_) | Value::Bool(_) | Value::Number(_)
-        )
-    });
-    let old = fields
-        .iter()
-        .find(|f| f["path"] == p)
-        .and_then(|f| f["fallback"]["path"].as_str())
-        .is_some_and(|o| {
-            !get_path(
-                c,
-                &format!("{}.{o}", p.rsplit_once('.').map_or("", |(s, _)| s)),
-            )
-            .is_null()
-        });
-    through || old
-}
-
 /// Writes `x` at the dotted path, creating (or replacing non-object) intermediate objects.
 pub(crate) fn set_path(v: &mut Value, p: &str, x: Value) {
     let mut c = v;
@@ -1361,12 +1338,6 @@ pub fn Section(
     guild: String,
     name: String,
     #[prop(into, default = String::new())] part: String,
-    /// Wizard mode: these cards one at a time instead of the grouped form.
-    #[prop(optional)]
-    cards: Option<&'static [crate::wizard::Card]>,
-    /// Called by the forward arrow on the last card.
-    #[prop(optional)]
-    next: Option<Callback<()>>,
     /// Called after each good save.
     #[prop(optional)]
     on_save: Option<Callback<()>>,
@@ -1489,21 +1460,6 @@ pub fn Section(
                 );
                 // Unset values take their defaults, so changing one and back leaves nothing to save.
                 let mut c = val.get_untracked();
-                // The wizard fills the recommended values (`profile.json`) where nothing is saved yet.
-                let prefix = format!("{n}.");
-                let unset: Vec<(&str, Value)> = if cards.is_some() {
-                    crate::wizard::profile()
-                        .iter()
-                        .filter(|(p, _)| p.starts_with(&prefix))
-                        .map(|(p, v)| (p.as_str(), v.clone()))
-                        .filter(|(p, _)| {
-                            get_path(&c, p).is_null()
-                                && !saved_another_way(&c, p, &fields.get_untracked())
-                        })
-                        .collect()
-                } else {
-                    vec![]
-                };
                 for f in fields.get_untracked() {
                     let p = f["path"].as_str().unwrap_or("");
                     // `fallback`: an older field of the same section that held this value in other units.
@@ -1525,10 +1481,6 @@ pub fn Section(
                     }
                 }
                 orig.set(c.clone());
-                // A wizard switch that starts on and was never saved shows as an unsaved change.
-                for (p, v) in unset {
-                    set_path(&mut c, p, v);
-                }
                 val.set(c);
             }
         }
@@ -1586,111 +1538,6 @@ pub fn Section(
             version.set(v);
         });
     }
-    let at = RwSignal::new(0usize);
-    let act = {
-        let g = guild.clone();
-        let reload = reload.clone();
-        move |path: &'static str| {
-            let (g, v, reload) = (g.clone(), version.get_untracked(), reload.clone());
-            // Also sent after a save's await (no click to repeat), so a 2FA code resumes it itself.
-            run_resumable(
-                move || {
-                    let g = g.clone();
-                    async move {
-                        api(
-                            "POST",
-                            &format!("/api/guilds/{g}/{path}"),
-                            Some(json!({"expected_version": v})),
-                        )
-                        .await
-                    }
-                },
-                msg,
-                need,
-                move |r| {
-                    match r["warning"].as_str() {
-                        Some(w) => msg.err(w),
-                        None => msg.ok("Done"),
-                    }
-                    reload(r["version"].as_i64().unwrap_or(0))
-                },
-            );
-        }
-    };
-    for &(src, dst) in cards.into_iter().flatten().flat_map(|c| c.links) {
-        let x = Memo::new(move |_| val.with(|v| get_path(v, src)));
-        Effect::new(move |_| {
-            let x = x.get();
-            if !loaded.get_untracked() {
-                return;
-            }
-            // Back to the saved value: the follower goes back to its saved value too.
-            let o = orig.get_untracked();
-            let y = if x == get_path(&o, src) {
-                get_path(&o, dst)
-            } else {
-                x
-            };
-            if val.with_untracked(|v| get_path(v, dst) != y) {
-                val.update(|v| set_path(v, dst, y))
-            }
-        });
-    }
-    let card_view = cards.map(|cs| {
-        let pv = NodeRef::<leptos::html::Div>::new();
-        // (card, texts of its preview): a new card starts over, so only a settings change flashes.
-        let seen = StoredValue::new((usize::MAX, None::<Vec<String>>));
-        Effect::new(move |_| {
-            val.track();
-            dc.track();
-            let (i, ready) = (at.get(), loaded.get());
-            request_animation_frame(move || {
-                let Some(el) = pv.try_get_untracked().flatten() else { return };
-                seen.update_value(|(card, texts)| {
-                    if *card != i || !ready { *card = i; *texts = None; }
-                    crate::discord::flash_changes(&el, texts);
-                });
-            });
-        });
-        let act = act.clone();
-        view! { <div class="card wiz">
-            <button class="nav back ib" aria-label="previous" disabled=move || at.get() == 0 on:click=move |_| at.update(|i| *i = i.saturating_sub(1))>{crate::icons::icon("page_prev")}</button>
-            <div class="wizbody">
-                {move || { let c = &cs[at.get()]; let all = fields.get();
-                    let fs: Vec<Value> = c.fields.iter().filter_map(|(p, l)| all.iter().find(|f| f["path"] == *p).map(|f| { let mut f = f.clone(); if !l.is_empty() { f["title"] = json!(l); } f })).collect();
-                    let act = act.clone();
-                    let is_on = move |p: &'static str| Memo::new(move |_| val.with(|v| get_path(v, p) == json!(true)));
-                    // A field tied to a switch eases open while it is on (`Grow`).
-                    let field = move |f: Value| match c.when.iter().find(|(p, _)| f["path"] == *p) {
-                        Some(&(_, sw)) => { let open = is_on(sw); view! { <crate::common::Grow when=open>{ let f = f.clone(); move || view! { <div class="pan"><Field f=f.clone() val dc /></div> } }</crate::common::Grow> }.into_any() }
-                        None => view! { <Field f val dc /> }.into_any(),
-                    };
-                    // Placeholder rows hold the card's height until the schema arrives.
-                    let fs = if all.is_empty() { view! { <p class="loading wait-below"><Working /></p> }.into_any() } else if c.boxed && fs.len() > 1 {
-                        let off = Memo::new(move |_| !is_on(c.fields[0].0).get());
-                        let mut fs = fs.into_iter();
-                        let first = fs.next().map(field);
-                        view! { {first}<div class="atit" class:off=off><i>"While you are at it:"</i>{fs.map(field).collect_view()}</div>
-                            <Show when=move || off.get()><span class="chip dot">"Not used while this is off"</span></Show> }.into_any()
-                    } else { fs.into_iter().map(field).collect_view().into_any() };
-                    let dirty = move || val.get() != orig.get();
-                    view! { <div class="enter">
-                        <h2>{c.title}</h2><p class="muted">{c.desc}</p>
-                        {c.alert.map(|t| view! { <div class="alert" role="alert"><b>"!"</b><p>{t}</p></div> })}
-                        {c.notes.iter().map(|t| view! { <p class="note">{*t}</p> }).collect_view()}
-                        <div class="split"><div>{fs}
-                            {c.action.map(|(label, path)| {
-                                // A channel the action would make that already exists needs no button.
-                                let made = move || c.done.is_some_and(|p| get_path(&val.get(), p).as_str().is_some_and(|id| items(&dc.get(), "channels").iter().any(|(i, _)| i == id)));
-                                view! { <div class="act" class:hide=made><button class="go" disabled=dirty on:click=move |_| act(path)>{label}</button>
-                                <Show when=dirty><span class="chip orange">"Save your changes first"</span></Show></div> } })}</div>
-                            <div class="preview loop" node_ref=pv>{move || (cs[at.get_untracked()].preview)(&val.get(), &dc.get())}</div></div>
-                    </div> } }}
-                <p class="muted">{move || format!("{} / {}", at.get() + 1, cs.len())}</p>
-            </div>
-            <button class="nav ib" aria-label="next" on:click=move |_| if at.get() + 1 < cs.len() { at.update(|i| *i += 1) } else if let Some(n) = next { n.run(()) }>{crate::icons::icon("page_next")}</button>
-        </div> }
-    });
     let saving = RwSignal::new(false);
     // The folded part at the page bottom: long optional cards, then import and the raw settings.
     let reload_adv = StoredValue::new_local(reload.clone());
@@ -1719,15 +1566,6 @@ pub fn Section(
         );
         names.sort();
         names.dedup();
-        // A wizard card whose switch was just turned on runs its setup (channel, category) right after.
-        let setup = cards
-            .and_then(|cs| cs.get(at.get_untracked()))
-            .and_then(|c| {
-                let switch = c.fields.first()?.0;
-                (get_path(&cur, switch) == json!(true) && get_path(&before, switch) != json!(true))
-                    .then_some(c.action?.1)
-            });
-        let act = act.clone();
         let reload = reload_save.clone();
         run_change(
             async move {
@@ -1780,9 +1618,6 @@ pub fn Section(
                 }
                 if let Some(c) = on_save {
                     c.run(())
-                }
-                if let Some(path) = setup {
-                    act(path)
                 }
             },
         );
@@ -1844,8 +1679,7 @@ pub fn Section(
     });
     view! {
         <Show when=move || unread.get()><p class="card err" role="alert">"Brim could not read these saved settings, so it runs this section on its defaults (off for most systems) whatever this page shows. A newer Brim version saved them: update Brim again, or fix and save this page."</p></Show>
-        {card_view}
-        <Show when=move || cards.is_none() && !fields.get().is_empty() fallback=move || cards.is_none().then(|| if loaded.get() { raw_editor(val, n.get_value(), msg).into_any() } else { view! { <p class="wait-below"><Working /></p> }.into_any() })>
+        <Show when=move || !fields.get().is_empty() fallback=move || Some(if loaded.get() { raw_editor(val, n.get_value(), msg).into_any() } else { view! { <p class="wait-below"><Working /></p> }.into_any() })>
             <div>
                 {move || {
                     // One card per path prefix ("limits.ban" -> "limits ban"); unprefixed fields go under "General".

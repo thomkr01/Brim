@@ -93,6 +93,17 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
       await page.setViewportSize({ width: 1400, height: 900 }).catch(() => {});
     }
   };
+  // The setup wizard from its first screen (it resumes where it was left). `step` 1-4 goes on into
+  // "Choose myself"; nothing is saved until the setup runs.
+  const openSetup = async (step = 0) => {
+    await page.goto(`${base}/#/${gid}/wizard`);
+    await page.evaluate((g) => { localStorage.removeItem(`setup:${g}`); location.hash = `#/${g}`; }, gid);
+    await page.goto(`${base}/#/${gid}/wizard`);
+    if (!step) return page.waitForSelector('.setup-choice', { timeout: 8000 });
+    await page.locator('button.setup-way', { hasText: 'Choose myself' }).click({ timeout: 8000 });
+    for (let i = 1; i < step; i++) await page.locator('.setup-acts button:text-is("Next")').click({ timeout: 5000 });
+    await page.waitForSelector('.setup .pickcard', { timeout: 8000 });
+  };
   const links = await pageLinks();
   // The sidebar lists modules; each module page lists its parts (rows with a link).
   const stateHeights = [];
@@ -795,8 +806,9 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     if (!(await page.locator('.modal', { hasText: '1 member holds @Viewers now and is not staff' }).count())) failed.push('permits: the pick confirm does not count who loses the role');
     await page.locator('.modal button:has-text("Cancel")').click().catch(() => {});
     if (await until(() => staffSw.isChecked().catch(() => true), (v) => !v)) failed.push('permits: Cancel still turned the Staff role on');
-    await page.goto(`${base}/#/${gid}/wizard`);
-    await page.waitForSelector('#wizstep .card.staffrole input[role="switch"]', { timeout: 8000 }).catch(() => failed.push('wizard: no Staff role switch in the first step'));
+    await openSetup(2);
+    await page.locator('.setup-adv > summary').click();
+    await page.waitForSelector('.setup .card.staffrole input[role="switch"]', { timeout: 8000 }).catch(() => failed.push('wizard: no Staff role switch under Advanced in the staff step'));
   });
   await part('History', async () => {
     // History: Roll back opens a box with a switch for each part that differs; the Permits switch starts off.
@@ -1153,7 +1165,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
       const step = steps(fs).find((x) => Math.abs(x.d) > way / 2 && x.ms < 100);
       if (step) failed.push(`folds: ${what}: ${edge} stepped ${Math.round(step.d)} of ${Math.round(way)} px in one frame of ${Math.round(step.ms)} ms`);
     };
-    await page.goto(`${base}/#/${gid}/wizard`);
+    await page.goto(`${base}/#/${gid}/overview`);
     await page.waitForSelector('nav button.nav-label', { timeout: 8000 }).catch(() => {});
     await settle(page);
     const title = page.locator('nav button.nav-label', { hasText: 'Modules' });
@@ -1204,11 +1216,16 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     }
     const pages = [...new Set(all)].filter((h) => /^#\/\d+\//.test(h));
     await page.evaluate(jumps);
+    let wizard = false;
     for (const h of pages) {
       await page.evaluate(() => window.__mon.start());
       await page.evaluate((to) => { location.hash = to; }, h);
       await settle(page);
-      const { faults } = await page.evaluate(() => window.__mon.stop(600));
+      let { faults } = await page.evaluate(() => window.__mon.stop(600));
+      // The setup wizard has no side menu: into it and out of it the page area takes another width.
+      const was = wizard;
+      wizard = h.endsWith('/wizard');
+      if (wizard || was) faults = faults.filter((f) => !(f.kind === 'shift' && f.el === 'div.shell > main'));
       if (faults.length) failed.push(`page open: ${h} jumped: ${JSON.stringify(faults)}`);
     }
     const fresh = await openPage();
@@ -1534,25 +1551,52 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     psql(`delete from giveaways where guild_id = ${gid}`);
   });
   await part('Voice', async () => {
-    // Voice: the page opens from the sidebar, a create channel row is added and removed, and the
-    // wizard has its question.
+    // Voice: the page opens from the sidebar, and a create channel row is added and removed.
     await page.goto(`${base}/#/${gid}/voice`);
     await page.waitForSelector('text=Use Temporary channels', { timeout: 8000 }).catch(() => failed.push('voice: no page'));
     await page.locator('button.add:has-text("Create a voice channel")').click({ timeout: 5000 }).catch(() => failed.push('voice: no Create a voice channel button'));
     if ((await until(() => page.locator('input[aria-label="member limit"]').count(), (n) => n >= 1)) < 1) failed.push('voice: the new create channel row is not shown');
     await page.screenshot({ path: `${out}/voice_page.png` });
     await page.locator('.card.fq button.ghost:has-text("Remove")').first().click({ timeout: 5000 }).catch(() => failed.push('voice: no Remove button'));
-    await page.goto(`${base}/#/${gid}/wizard`);
-    await page.locator('#wizsteps button:has-text("Voice"), .steps button:has-text("Voice")').first().click({ timeout: 5000 }).catch(() => failed.push('voice: the wizard has no Voice step'));
-    await page.waitForSelector('text=Do you want temporary private channels for your own use?', { timeout: 5000 }).catch(() => failed.push('voice: the wizard does not ask'));
   });
-  await part('Community step', async () => {
-    // The wizard's Community step: Sticky roles has a switch; Giveaways, Forms and Reaction roles a Set up link.
-    await page.goto(`${base}/#/${gid}/wizard`);
-    await page.locator('.steps button:has-text("Community")').first().click({ timeout: 5000 }).catch(() => failed.push('community step: the wizard has no Community step'));
-    await page.waitForSelector('#wizstep input.sw[aria-label="Sticky roles on or off"]', { timeout: 5000 }).catch(() => failed.push('community step: no Sticky roles switch'));
+  await part('Setup wizard', async () => {
+    // The first screen offers two ways and has no side menu; "Choose myself" walks four steps of
+    // cards that are clicked on and off, each with a folded Advanced part. Nothing is saved here.
+    await openSetup();
     await settle(page);
-    if ((await page.locator('#wizstep a.btn:has-text("Set up")').count()) < 3) failed.push('community step: fewer than 3 Set up links');
+    if ((await page.locator('button.setup-way').count()) !== 2) failed.push('wizard: the first screen does not offer two ways');
+    if (await page.locator('nav:visible').count()) failed.push('wizard: the side menu shows');
+    await page.screenshot({ path: `${out}/setup_start.png` });
+    await openSetup(1);
+    await settle(page);
+    const card = page.locator('.pickcard', { hasText: 'Raider List' });
+    const was = await card.getAttribute('aria-pressed');
+    await card.click();
+    if ((await until(() => card.getAttribute('aria-pressed'), (v) => v !== was)) === was) failed.push('wizard: a card did not turn off or on');
+    await page.locator('.setup-adv > summary').click();
+    await page.waitForSelector('.setup-adv >> text=How members verify', { timeout: 8000 }).catch(() => failed.push('wizard: Advanced shows no How members verify'));
+    // The next step starts folded again.
+    await page.locator('.setup-acts button:text-is("Next")').click();
+    await page.waitForSelector('.setup h1:has-text("staff")', { timeout: 8000 });
+    await settle(page);
+    if (await page.locator('.setup-adv[open]').count()) failed.push('wizard: Advanced stays open on the next step');
+    await page.locator('.setup-acts button:text-is("Back")').click();
+    await page.waitForSelector('.setup h1:has-text("join")', { timeout: 8000 });
+    await page.screenshot({ path: `${out}/setup_advanced.png`, fullPage: true });
+    // A reload stays on the step with the choice.
+    await page.reload();
+    await page.waitForSelector('.setup .pickcard', { timeout: 8000 }).catch(() => failed.push('wizard: a reload left the step'));
+    if ((await until(() => card.getAttribute('aria-pressed'), (v) => v !== was)) === was) failed.push('wizard: a reload lost the choice');
+    await openSetup(4);
+    await settle(page);
+    for (const name of ['Tickets', 'Temporary voice', 'Greetings', 'Sticky roles']) {
+      if (!(await page.locator('.pickcard', { hasText: name }).count())) failed.push(`wizard: the last step has no ${name} card`);
+    }
+    await page.screenshot({ path: `${out}/setup_extras.png` });
+    await page.locator('header a:text-is("Close setup")').click();
+    await page.waitForSelector('nav a', { timeout: 8000 }).catch(() => failed.push('wizard: Close setup did not leave the wizard'));
+    await settle(page);
+    await page.evaluate((g) => localStorage.removeItem(`setup:${g}`), gid);
   });
   await part('Forms', async () => {
     // Forms: a starter opens the editor, a question is changed and added (the pop-up preview gets a

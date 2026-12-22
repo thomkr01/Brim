@@ -1251,7 +1251,7 @@ fn build() -> Vec<Value> {
     ]);
     let raid = vec![
         ti(fg("General", "enabled", "bool"), "Use Join Raid"),
-        ti(dv(f("count", "int"), 10), "Minimum trigger (accounts)"),
+        ti(dv(f("count", "int"), 10), "Joins that make a raid"),
         ti(dv(f("span_ms", "int"), 3 * 3_600_000), "Join history"),
         ti(f("suspicious_only", "bool"), "Suspicious accounts only"),
         ti(dv(f("active_ms", "int"), 1_800_000), "Trigger duration"),
@@ -1360,7 +1360,7 @@ fn build() -> Vec<Value> {
         ti(
             dv(fg("Trigger", "executors", "int"), 0),
             // D70: 0 switches anti-nuke's Panic Mode trigger off on purpose; say so on the field.
-            "Quarantined accounts to trip (0 = off)",
+            "Quarantines that start Panic mode (0 = off)",
         ),
         ti(fg("Trigger", "heat_algorithm", "bool"), "Panic on heat"),
         ti(
@@ -1409,7 +1409,7 @@ fn build() -> Vec<Value> {
         ),
         ti(dv(f("auto", "bool"), true), "Automatic backups"),
         dv(f("max_images", "int"), 10),
-        dv(f("interval_hours", "int"), 3),
+        ti(dv(f("interval_hours", "int"), 3), "Hours between backups"),
     ];
     for &(path, title) in RESTORE {
         backups.push(ti(dv(fg("Restore", path, "bool"), true), title));
@@ -1749,11 +1749,11 @@ fn build() -> Vec<Value> {
                         "on_fail",
                         &["Nothing", "Kick", "Ban", "Quarantine"],
                     ),
-                    "Fail action",
+                    "If they do not verify",
                 ),
                 "Kick",
             ),
-            "Kick, Ban and Quarantine run when the verification duration ends after the join.",
+            "Kick, Ban and Quarantine run when the time to verify ends after the join.",
         ),
         hp(
             ti(
@@ -1769,7 +1769,7 @@ fn build() -> Vec<Value> {
                     "mode",
                     &["Captcha", "Web", "Dm", "SimpleCaptcha", "Button"],
                 ),
-                "Verification mode",
+                "How members verify",
             ),
             "Captcha",
         ),
@@ -1890,7 +1890,7 @@ fn build() -> Vec<Value> {
             dv(
                 ti(
                     fg("General", "time_limit_ms", "int"),
-                    "Verification duration",
+                    "Time to verify",
                 ),
                 120_000,
             ),
@@ -2111,7 +2111,7 @@ fn build() -> Vec<Value> {
             "lockdown",
             "Lockdown",
             vec![
-                f("main_roles", "roles"),
+                ti(f("main_roles", "roles"), "Main role for members"),
                 ti(
                     dv(fg("Automatic lock", "channels", "bool"), true),
                     "Server channels",

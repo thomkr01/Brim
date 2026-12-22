@@ -564,40 +564,42 @@ async function extras(browser) {
       await page.keyboard.press('Escape');
       await page.locator('.bar button', { hasText: 'Cancel' }).click().catch(() => {});
     }
-    // Auto Setup from the wizard, stepped up: it must finish with a success toast.
+    // 1-click setup from the wizard, stepped up: Auto Setup runs and the result screen follows.
     stepUp(uid, true);
     await page.goto(`${base}/#/${G}/wizard`);
     await settle(page);
-    const as = page.locator('main button', { hasText: /^\s*Auto Setup\s*$/i }).first();
-    if (!(await shows(as))) fail('auto setup', 'no Auto Setup button on the wizard');
+    await page.evaluate((g) => localStorage.removeItem(`setup:${g}`), G);
+    await page.reload();
+    await settle(page);
+    const one = page.locator('button.setup-way', { hasText: '1-click setup' });
+    if (!(await shows(one))) fail('auto setup', 'no 1-click setup on the wizard');
     else {
+      // The dangerous-roles warning comes first when that protection is not on yet.
+      const warned = () => page.locator('.modal button', { hasText: 'Turn on and continue' }).click({ timeout: 3000 }).catch(() => {});
       // Cancel in the "Create channels?" warning runs nothing.
       const before = (await (await fetch(`${mock}/sent`)).json()).length;
-      await as.click();
+      await one.click();
+      await warned();
       await page.locator('.modal button', { hasText: 'Cancel' }).click();
       await settle(page);
       const after = (await (await fetch(`${mock}/sent`)).json()).length;
       if (after !== before) fail('auto setup', `Cancel still sent ${after - before} Discord calls`);
       page.errs.length = 0;
-      await as.click();
-      // It warns first that it creates channels (Cancel or Create Channels).
+      await one.click();
+      await warned();
+      // It warns that it creates channels (Cancel or Create Channels).
       await page.locator('.modal button', { hasText: 'Create Channels' }).click();
       // Channels outside a category: it asks before it moves them (owner decision 2026-12-09, question 10).
       await page.locator('.modal button', { hasText: 'Leave them' }).click({ timeout: 3000 }).catch(() => {});
-      // It runs in the background; the page reads its steps and shows the end once.
-      await page.waitForFunction(() => !document.querySelector('main .working') && !!document.querySelector('.toast'), null, { timeout: 30000 }).catch(() => {});
-      const toast = await page.locator('.toast').innerText().catch(() => '');
+      // It runs in the background; the page reads its steps, saves the settings and shows the result.
+      await page.waitForSelector('.setup h1:has-text("is protected")', { timeout: 30000 }).catch(() => {});
+      await settle(page);
+      const done = await page.locator('.setup h1').innerText().catch(() => '');
       const bad = await page.locator('.toast.bad').count();
-      await page.screenshot({ path: `${out}/auto_setup.png` });
-      if (bad || !toast) fail('auto setup', `result toast: "${toast}"${bad ? ' (error)' : ''}`);
-      else note('auto setup', `toast: ${toast.replace(/\s+/g, ' ').slice(0, 120)}`);
+      await page.screenshot({ path: `${out}/auto_setup.png`, fullPage: true });
+      if (bad || !done.includes('is protected')) fail('auto setup', `result: "${done}"${bad ? ' (error toast)' : ''}`);
+      else note('auto setup', (await page.locator('.setup').innerText()).replace(/\s+/g, ' ').slice(0, 160));
       if (page.errs.length) fail('auto setup', page.errs.join(' | '));
-      // Toast: click closes it.
-      if (toast) {
-        await page.locator('.toast').click();
-        await settle(page);
-        if (await until(() => page.locator('.toast:not(.out)').isVisible().catch(() => false), (v) => !v)) fail('toast', 'click did not close the toast');
-      }
     }
     // Error toast stays until clicked (PITFALLS 6).
     await page.goto(`${base}/#/${G}/notes`);
@@ -692,9 +694,6 @@ const findOverflow = () => {
     const rs = [...r.getClientRects()].filter((x) => x.width > 1 && x.height > 1);
     // skip text that is off screen on purpose (closed mobile menu) or scrolled inside a scroll box
     if (!rs.length || rs.every((x) => x.right <= 0 || x.left >= innerWidth)) continue;
-    // text cut at the edge of the wizard's step strip is scrolled there on purpose, not cut off (only that strip)
-    const strip = el.closest('.steps');
-    if (strip && /auto|scroll/.test(getComputedStyle(strip).overflowX)) { const sr = strip.getBoundingClientRect(); if (rs.some((x) => x.right > sr.right + 1 || x.left < sr.left - 1)) continue; }
     let box = el; while (box !== document.body && !isBox(box)) box = box.parentElement;
     const b = box.getBoundingClientRect();
     const out = rs.some((x) => x.left < b.left - 1 || x.right > b.right + 1 || x.top < b.top - 2 || x.bottom > b.bottom + 2);

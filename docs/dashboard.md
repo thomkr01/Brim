@@ -6,7 +6,7 @@ You log in to the dashboard with Discord. Two-factor login protects the settings
 
 ## Set up a server
 
-- **Setup wizard.** Steps through the main settings. Auto Setup builds the log channels, the roles and a safe channel layout in the background.
+- **Setup wizard.** Set up in one click with the recommended settings, or choose them yourself in four short steps. Auto Setup builds the log channels, the roles and a safe channel layout in the background.
 - **Overview.** Lists what is off, wrong or not working, with a Fix for each row and a Fix all. The Overview also shows a security score. One row follows the daily database backup on the server: it shows the time of the last off-site copy, and warns when that copy is late, the last run failed, or no off-site copy is set up. The steps are in [DEPLOY.md](../DEPLOY.md), section 8.
 
 ## Channels

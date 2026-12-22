@@ -60,6 +60,7 @@ mod search;
 mod settings_import;
 mod secure;
 mod security_step;
+mod setup;
 mod sortplan;
 mod stat_cards;
 mod stats_page;
@@ -85,12 +86,12 @@ use commands::Commands;
 use datareq::DataRequests;
 use mcp::McpTokens;
 use pages::{
-    Catch, Logging, LostControl, NukeCoverage, Rescue, RescuePrompt, Revert, Score,
-    Tickets, Wizard,
+    Catch, Logging, LostControl, NukeCoverage, Rescue, RescuePrompt, Revert, Score, Tickets,
 };
 use raiders::{RaiderAppeal, RaiderMatches, RaiderReview};
 use recovery::{Backups, Panic};
 use search::{Search, SearchBox};
+use setup::Wizard;
 use update::Update;
 
 /// Sidebar with only with the pages Brim has.
@@ -1022,14 +1023,23 @@ fn App() -> impl IntoView {
     // The header logo opens the public front page, also when signed in.
     let front = move || route.get().first().is_some_and(|a| a == "front");
     // The servers list and the public appeal page have no menu to open.
-    let bare = move || route.get().first().is_none_or(|a| ["appeal", "form", "my-forms"].contains(&a.as_str()));
+    let bare = move || {
+        route
+            .get()
+            .first()
+            .is_none_or(|a| ["appeal", "form", "my-forms"].contains(&a.as_str()))
+    };
+    // The setup wizard has the whole page: no side menu, search or header links.
+    let focus = move || route.get().get(1).is_some_and(|p| p == "wizard") && !bare();
+    let plain = move || bare() || focus();
     view! {
         <Show when=move || me.get().is_some() && !front() fallback=move || if !checked.get() { view! { <main class="boot"><Working /></main> }.into_any() } else if let Some(e) = me_err.get() { view! { <main><div class="card empty"><h2>"Brim could not load your sign-in"</h2><p>{e}</p><button on:click=|_| { let _ = web_sys::window().unwrap().location().reload(); }>"Try again"</button></div></main> }.into_any() } else if route.get().first().is_some_and(|a| a == "commands") { view! { <main><Commands /></main> }.into_any() } else if let Some(doc) = route.get().first().and_then(|a| legal_doc(a)) { view! { <main><legal::Legal doc /></main> }.into_any() } else { view! { <landing::Landing signed_in=me.get().is_some() /> }.into_any() }>
             <header>
-                <button class="ghost menu-btn ib" class:hide=bare aria-label="menu" aria-expanded=move || nav_open.get().to_string() on:click=move |_| set_nav_open.update(|o| *o = !*o)>{icons::icon("menu")}</button>
-                <a class="logo" href="#/front" aria-label="Brim front page"><img src="/logo.svg" alt="" width="32" height="32" /><span>"Brim"</span></a><Show when=move || guild.get().is_some()><SearchBox guild pages=pages.get_value() /></Show><span class="sp"></span>
-                <a class="ghost" href="#/commands">"Commands"</a>
-                <Show when=move || me.get().is_some_and(|m| m["bot_owner"] == true)><a class="ghost" href="#/update">"Update"</a></Show>
+                <button class="ghost menu-btn ib" class:hide=plain aria-label="menu" aria-expanded=move || nav_open.get().to_string() on:click=move |_| set_nav_open.update(|o| *o = !*o)>{icons::icon("menu")}</button>
+                <a class="logo" href="#/front" aria-label="Brim front page"><img src="/logo.svg" alt="" width="32" height="32" /><span>"Brim"</span></a>{move || focus().then(|| { let name = guild.get().and_then(|g| guilds.get().into_iter().find(|x| x["id"] == g.as_str())).and_then(|x| x["name"].as_str().map(String::from)); view! { <span class="muted setup-server">{name}</span> } })}<Show when=move || guild.get().is_some() && !focus()><SearchBox guild pages=pages.get_value() /></Show><span class="sp"></span>
+                <a class="ghost" class:hide=focus href="#/commands">"Commands"</a>
+                <Show when=move || me.get().is_some_and(|m| m["bot_owner"] == true) && !focus()><a class="ghost" href="#/update">"Update"</a></Show>
+                {move || focus().then(|| { let g = guild.get().unwrap_or_default(); view! { <a class="ghost setup-close" href=format!("#/{g}")>"Close setup"</a> } })}
                 <Bell route />
                 <details class="menu">
                     <summary aria-label="account menu">{move || me.get().and_then(|m| m["username"].as_str().and_then(|u| u.chars().next()).map(|c| c.to_uppercase().to_string())).unwrap_or_default()}</summary>
@@ -1037,10 +1047,10 @@ fn App() -> impl IntoView {
                 </details>
             </header>
             <Toast msg=switch_msg /><StepUp enrolled /><Dialog /><RescuePrompt guild page=Signal::derive(move || route.get().get(1).cloned()) />
-            {move || guild.get().filter(|_| !route.get().is_empty()).map(|g| view! { <div class="m-srv">{srv_row(g)}</div> })}
+            {move || guild.get().filter(|_| !route.get().is_empty() && !focus()).map(|g| view! { <div class="m-srv">{srv_row(g)}</div> })}
             <div class="shell">
                 <Show when=move || nav_open.get()><div class="scrim" on:click=move |_| set_nav_open.set(false)></div></Show>
-                <nav class:open=move || nav_open.get() class:hide=bare on:click=move |_| set_nav_open.set(false)>
+                <nav class:open=move || nav_open.get() class:hide=plain on:click=move |_| set_nav_open.set(false)>
                     {move || match route.get().first() {
                         None => ().into_any(),
                         Some(a) if ["commands", "update", "ui", "mcp-tokens", "raiders", "raider-appeal", "data-requests", "secure-account", "bot-stats", "privacy", "terms"].contains(&a.as_str()) => server_list().into_any(),
@@ -1164,7 +1174,8 @@ fn App() -> impl IntoView {
                             let acc = page_gate.get();
                             if acc == "loading" || acc == "hidden" || acc == "failed" {
                                 let body = if acc != "loading" { no_access(access, acc == "failed", "Your permit does not give access to this page. Ask a server owner if you need it.") } else { view! { <div class="skel"></div> }.into_any() };
-                                return view! { <Head guild=g.clone() page=title(p).0 />{body} }.into_any();
+                                let head = (p != "wizard").then(|| view! { <Head guild=g.clone() page=title(p).0 /> });
+                                return view! { {head}{body} }.into_any();
                             }
                             // A tab click must not build the tab row or the page again (that blanked the page, faded it in twice
                             // and moved the underline late): the header, the tab row and the body each follow only their own part.
@@ -1327,7 +1338,8 @@ fn page_body(
 
 /// The header of a server page: crumb and title, the folded "How it works" box and the read-only note.
 fn page_top(g: &String, p: &String, rest: &[String], acc: &str, access: Access) -> AnyView {
-    if p == "module" {
+    // The setup wizard draws its own headings.
+    if p == "module" || p == "wizard" {
         return ().into_any();
     }
     {

@@ -181,17 +181,6 @@ pub fn field_rows(inline: &[bool], thumb: bool) -> Vec<Vec<usize>> {
     rows
 }
 
-/// A member's message: grey avatar, name, text.
-pub fn chat(author: &str, body: AnyView) -> AnyView {
-    let first = author
-        .chars()
-        .next()
-        .unwrap_or('?')
-        .to_uppercase()
-        .to_string();
-    view! { <div class="dmsg"><i class="user">{first}</i><div><b>{author.to_string()}</b>" "<small class="muted">{now()}</small><div class="blk">{body}</div></div></div> }.into_any()
-}
-
 fn button(b: &Value, at: Option<(usize, usize)>, place: (usize, usize)) -> AnyView {
     let style = match b["style"].as_u64() {
         Some(1) => "primary",
@@ -526,29 +515,6 @@ pub fn show_msg(m: Value) -> AnyView {
         }
         m => bot(&m),
     }
-}
-
-/// Marks the preview's lines whose text is new since the last call, so a settings change shows
-/// where it landed; `seen` holds the last texts and starts empty, so the first render stays still.
-pub fn flash_changes(root: &web_sys::Element, seen: &mut Option<Vec<String>>) {
-    let Ok(list) = root.query_selector_all(".blk, .md > div, .md > pre, p, .chip") else {
-        return;
-    };
-    let els: Vec<web_sys::Element> = (0..list.length())
-        .filter_map(|i| wasm_bindgen::JsCast::dyn_into(list.item(i)?).ok())
-        .collect();
-    let texts: Vec<String> = els
-        .iter()
-        .map(|e| e.text_content().unwrap_or_default())
-        .collect();
-    if let Some(old) = seen.as_ref() {
-        for (e, t) in els.iter().zip(&texts) {
-            if !old.contains(t) {
-                e.set_class_name(&format!("{} chg", e.class_name()));
-            }
-        }
-    }
-    *seen = Some(texts);
 }
 
 #[cfg(test)]
