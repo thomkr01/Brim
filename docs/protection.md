@@ -21,6 +21,8 @@ Panic mode starts when many accounts go into quarantine, or when Auto Mod punish
 
 The join gate checks new accounts and bots. Brim logs each punishment with the reason. For a bot, the log shows who added it. When a raid starts, Brim can also lock the server: turn on "Lock the server during a raid" on the Join Raid page. The ID flag finds joiners whose accounts were made at about the same time; it has its own switch on the same page. The two parts are on the Server Joins page.
 
+The join gate has a test mode. Brim then logs what the join gate would do and punishes nobody. Join raid, verification and the Raider List still work. The Overview shows a row while test mode is on. The "Turn off" button in the row ends it.
+
 ## Golden channel
 
 The golden channel is a trap. A hacked account writes in every channel. Whoever writes in the golden channel gets a punishment. The notice in the channel shows how many members it caught. Brim edits the notice after catches, at most once every 30 seconds. The golden channel has its own switch, and it runs while the Protection switch is on. The Moderation switch does not stop it.

@@ -368,6 +368,69 @@ async fn join(t: &T, i: u64, u: u64) {
         .unwrap();
 }
 
+/// The Join Gate's test mode records and logs the action and leaves the joiner alone. A renamed
+/// member and a retry queued before it are left alone too, and nobody is flagged.
+#[tokio::test]
+async fn the_join_gate_test_mode_punishes_nobody() {
+    let Some(t) = T::new(449).await else { return };
+    let gid = t.g(0);
+    let user = t.base + 5;
+    let gate = json!({"enabled": true, "test_mode": true, "dm_punished": true,
+        "no_avatar": {"enabled": true, "action": "Ban"},
+        "username_filter": {"enabled": true, "action": "Kick"},
+        "username_post_join": true, "username_terms": ["raid"]});
+    t.server_config(
+        0,
+        t.owner(),
+        json!({"joingate": gate, "logging": {"fallback": "88"}}),
+    )
+    .await;
+    t.app
+        .log_public
+        .lock()
+        .unwrap()
+        .insert((gid, Id::new(88)), (false, std::time::Instant::now()));
+    join(&t, 0, user).await;
+    let update: twilight_model::gateway::payload::incoming::MemberUpdate =
+        serde_json::from_value(json!({
+            "guild_id": gid.to_string(), "roles": [], "pending": false, "deaf": false, "mute": false,
+            "joined_at": "2026-01-01T00:00:00.000000+00:00", "nick": "raid2",
+            "user": {"id": user.to_string(), "username": "bob", "discriminator": "0", "avatar": null},
+        }))
+        .unwrap();
+    assert!(crate::joingate::on_member_update(&t.app, &update)
+        .await
+        .unwrap());
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT action FROM joingate_actions WHERE guild_id = $1 AND ok ORDER BY id",
+    )
+    .bind(gid.get() as i64)
+    .fetch_all(&t.app.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        ["Test mode: would be banned", "Test mode: would be kicked"]
+    );
+    assert_eq!(t.calls("POST /channels/88/messages"), 2);
+    assert_eq!(t.calls("Ban the member"), 1);
+    assert_eq!(t.calls("Kick the member"), 1);
+    assert_eq!(t.banned(0, user), None);
+    for call in ["DELETE", "PATCH", "PUT", "/users/@me/channels"] {
+        assert_eq!(t.calls(call), 0, "{call}");
+    }
+    assert_eq!(
+        t.count("SELECT count(*) FROM cases WHERE guild_id = $1")
+            .await,
+        0
+    );
+    let flags = brim_core::giveaways::flags(&t.app.pool, gid.get() as i64, user as i64, None)
+        .await
+        .unwrap();
+    assert_eq!(flags, (false, false, false), "a test row flags nobody");
+    t.cleanup().await;
+}
+
 /// D60: a join raid does not punish an earlier flagged joiner who is staff now.
 #[tokio::test]
 async fn a_join_raid_skips_a_joiner_made_staff_since() {

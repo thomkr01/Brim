@@ -131,6 +131,8 @@ impl Filter {
 #[serde(default)]
 pub struct GateCfg {
     pub enabled: bool,
+    /// The gate only logs what it would do: nobody is punished.
+    pub test_mode: bool,
     pub dm_punished: bool,
     #[serde(deserialize_with = "no_rename")]
     pub no_avatar: GateFilter,
@@ -243,6 +245,7 @@ impl Default for GateCfg {
     fn default() -> Self {
         Self {
             enabled: false,
+            test_mode: false,
             dm_punished: false,
             no_avatar: GateFilter::default(),
             account_age: GateFilter::default(),

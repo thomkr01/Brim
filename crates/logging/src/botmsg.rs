@@ -666,6 +666,7 @@ pub const FACTS: &[&str] = &[
     "log.auto_mod.filter_ban",
     "log.auto_mod.heat_timeout",
     "log.auto_mod.heat_strike",
+    "log.auto_mod.test_mode",
     "log.auto_mod.discord_automod_exemptions_cut",
     "log.auto_mod.discord_automod_sync_failed",
     "log.auto_mod.warn_action",
@@ -681,6 +682,7 @@ pub const FACTS: &[&str] = &[
     "log.auto_mod.discord_automod_report",
     "log.member.invite_used",
     "log.join_gate.join_gate",
+    "log.join_gate.test_mode",
     "log.verification.verification_channel_not_saved",
     "log.verification.possible_alt_account",
     "log.verification.verification_blocked",
@@ -1017,6 +1019,11 @@ const FACT_VARS: &[(&str, &str, &str)] = &[
         "`1 hour`",
     ),
     ("reason", "Reason", "Spamming in #general"),
+    (
+        "would",
+        "What Brim would do without test mode",
+        "Time out the member for 1 minute and delete the message",
+    ),
     (
         "written_by",
         "Who wrote it, when an AI did (empty otherwise)",
@@ -1973,6 +1980,28 @@ fn d3_entries(out: &mut Vec<Def>) {
             what: "the member, the reason and the strike number",
         },
     );
+    d3(
+        out,
+        D3 {
+            key: log("auto_mod.test_mode"),
+            name: "Automod (test mode)",
+            group: am,
+            title: "Automod (test mode)".into(),
+            color: ORANGE,
+            lines: vec![
+                l("Member", "{member}"),
+                l("Action", crate::embed::TEST_ACTION),
+                l("Without test mode", "{would}"),
+                l("Reason", "*{reason}*"),
+                l("Channel", "{channel}"),
+                l("Message", "{content}"),
+            ],
+            fields: vec![],
+            vars: &["member", "would", "reason", "channel", "content"],
+            required: &["member", "would", "reason"],
+            what: "the member, what Auto Mod would do without test mode and the reason",
+        },
+    );
     d3(out, D3 {
         key: log("auto_mod.discord_automod_exemptions_cut"),
         name: "Discord AutoMod Exemptions Cut",
@@ -2216,6 +2245,28 @@ fn d3_entries(out: &mut Vec<Def>) {
             vars: &["member", "kind", "reason", "filters", "bot", "refused"],
             required: &["member", "kind", "reason", "filters", "bot", "refused"],
             what: "the member, the action, the reason, the filters, who added a bot and a refusal",
+        },
+    );
+    d3(
+        out,
+        D3 {
+            key: log("join_gate.test_mode"),
+            name: "Join Gate (test mode)",
+            group: "Join Gate logs",
+            title: "Join Gate (test mode)".into(),
+            color: ORANGE,
+            lines: vec![
+                l("Member", "{member}"),
+                l("Action", crate::embed::TEST_ACTION),
+                l("Without test mode", "{would}"),
+                l("Reason", "{reason}"),
+                l("Filters", "{filters}"),
+                l("Bot", "{bot}"),
+            ],
+            fields: vec![],
+            vars: &["member", "would", "reason", "filters", "bot"],
+            required: &["member", "would", "reason", "filters", "bot"],
+            what: "the member, what the Join Gate would do without test mode, the reason, the filters and who added a bot",
         },
     );
     d3(out, D3 {
@@ -2844,7 +2895,7 @@ fn d7_entries(out: &mut Vec<Def>) {
         RED,
         &[
             l("Member", "{member}"),
-            l("Action", "None, test mode only logs"),
+            l("Action", crate::embed::TEST_ACTION),
             "{when}".into(),
         ],
         vec![],
@@ -3534,6 +3585,7 @@ pub const SETTINGS_PANELS: &[(&str, &str, &str, &str, &[PanelRow])] = &[
                 "",
             ),
             ("11e", "Calm Time", "auto_slowmode.calm_time", ""),
+            ("12", "Test Mode", "test_mode", ""),
         ],
     ),
     (
@@ -3625,6 +3677,7 @@ pub const SETTINGS_PANELS: &[(&str, &str, &str, &str, &[PanelRow])] = &[
             ("1a", "Status", "general.status", ""),
             ("1b", "DM Members", "general.dm_members", ""),
             ("1c", "Exclude Owner Bots", "general.exclude_owner_bots", ""),
+            ("1d", "Test Mode", "general.test_mode", ""),
             ("2", "No PfP Filter", "", ""),
             ("2a", "Status", "no_pfp_filter.status", ""),
             ("2b", "Action", "no_pfp_filter.action", ""),
@@ -6540,6 +6593,7 @@ pub const LOG_TYPES: &[(&str, &[&str])] = &[
             "Auto Slowmode Off Failed",
             "Webhooks Deleted",
             "Feed Post Blocked",
+            "Automod (test mode)",
             "Golden channel (test mode)",
             "Golden channel action failed",
         ],
@@ -6553,7 +6607,7 @@ pub const LOG_TYPES: &[(&str, &[&str])] = &[
             "Verification",
         ],
     ),
-    ("join_gate", &["Join Gate"]),
+    ("join_gate", &["Join Gate", "Join Gate (test mode)"]),
     (
         "auto_mod_rule",
         &[

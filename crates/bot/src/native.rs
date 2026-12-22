@@ -448,7 +448,24 @@ pub async fn on_native_hit(app: &App, e: &AutoModerationActionExecution) -> Resu
             return Ok(());
         }
     }
-    for &a in actions {
+    // Discord blocked the message itself. Test mode keeps only Brim's report to staff.
+    let test = cfg.automod.test_mode;
+    let held: Vec<String> = actions
+        .iter()
+        .filter(|a| test && **a != BotAction::Report)
+        .map(|a| format!("{a:?}").to_lowercase())
+        .collect();
+    if !held.is_empty() {
+        let w = crate::automod::Would {
+            user: e.user_id.get(),
+            what: &format!("Run the rule's actions: {}", held.join(", ")),
+            reason: "Discord AutoMod rule",
+            channel: e.channel_id.map_or(0, |c| c.get()),
+            content: &e.content,
+        };
+        crate::automod::would(app, gid, w).await;
+    }
+    for &a in actions.iter().filter(|a| !test || **a == BotAction::Report) {
         if let Err(err) = native_action(app, &cfg, e, a).await {
             crate::automod::action_failed(app, gid, e.user_id.get(), &format!("{a:?}"), &err).await;
         }

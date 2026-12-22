@@ -512,6 +512,17 @@ async fn check_message(
     if !edit && !facts.whitelist.spam && parent == m.channel_id {
         *slow = crate::slowmode::feed(app, am, gid, m, &breakdown, &heat_cfg, now).await;
     }
+    if am.test_mode {
+        if let Some(s) = slow.take() {
+            // The channel's claim is given back: no slowmode started, and a real one must be able to.
+            crate::slowmode::release(app, m.channel_id.get());
+            if would_once((gid.get(), m.channel_id.get())) {
+                let what = format!("Set a slowmode of {}", duration(s.slowmode_secs.into()));
+                let w = Would::of(m, &what, "The channel is flooded");
+                would(app, gid, w).await;
+            }
+        }
+    }
     if let Some(posts) = &crowd {
         punish_crowd(app, &cfg, gid, m, posts, now).await;
     }
@@ -531,35 +542,38 @@ async fn check_message(
         _ => {}
     }
     // Run by `check` after the punishment, so the lock does not hold it back.
-    if mention_lock {
+    if mention_lock && am.test_mode {
+        if would_once((gid.get(), 0)) {
+            would(app, gid, Would::of(m, "Lock the server", "Mention spam")).await;
+        }
+    } else if mention_lock {
         *lock_kind = Some(cfg.lockdown_prefs.kind());
     }
     if let Some(e) = unread.filter(|_| triggered) {
-        crate::http_err::best_effort(
-            app.http.delete_message(m.channel_id, m.id).await,
-            "automod delete",
-        );
+        remove(app, am, m).await;
         return Err(e.context("the author's level or whitelist is unread: deleted, not punished"));
     }
     // Nobody wrote it whom a strike could reach, or the post may be old: delete and log only.
     let delete_only = click || quiet_hook || matches!(pass, Pass::SweptImage | Pass::OtherBot);
     // A bad site or a login QR code is Raider List evidence; the Nitro/Steam word check is not
     // (owner decision Q27). The message is deleted below, whichever path punishes.
-    if triggered && (bad_site || qr_hard) && m.webhook_id.is_none() && !delete_only {
+    let evidence = !delete_only && !am.test_mode;
+    if triggered && (bad_site || qr_hard) && m.webhook_id.is_none() && evidence {
         crate::raiders::scam_hit(app, gid, m.author.id, m.id).await;
     }
     if !triggered {
         // A short link Brim could not read is held: deleted and logged, nobody punished.
         if unrolled.unread > 0 {
-            return delete_and_log(app, gid, m, "Short link Brim could not check").await;
+            return delete_and_log(app, am, gid, m, "Short link Brim could not check").await;
         }
         return Ok(());
     }
     // Counted for the Statistics: a message Brim's own link filters stopped.
-    if breakdown
-        .parts
-        .iter()
-        .any(|(n, _)| ["invites", "malicious", "nsfw", "links_blacklist"].contains(n))
+    if !am.test_mode
+        && breakdown
+            .parts
+            .iter()
+            .any(|(n, _)| ["invites", "malicious", "nsfw", "links_blacklist"].contains(n))
     {
         brim_core::stats::spawn(
             &app.pool,
@@ -573,14 +587,14 @@ async fn check_message(
     let tripped = tripped_filter(&breakdown, f, bad_site);
     let factor = tripped.map_or("Automod", |t| t.1);
     if delete_only {
-        return delete_and_log(app, gid, m, factor).await;
+        return delete_and_log(app, am, gid, m, factor).await;
     }
     if let Some(hook) = m.webhook_id {
         if crate::webhooks::webhook_exempt(app, gid, hook, listed(&wl.spam)).await {
             // The exemption (PluralKit, Tupperbox) is for spam heat: a relayed scam, NSFW post,
             // invite or blacklisted word is still deleted, and logged.
             if breakdown.parts.iter().any(|(n, _)| INSTANT.contains(n)) {
-                return delete_and_log(app, gid, m, factor).await;
+                return delete_and_log(app, am, gid, m, factor).await;
             }
             return Ok(());
         }
@@ -589,10 +603,7 @@ async fn check_message(
     let rank = own.map_or(STRIKE_RANK, |(a, _)| action_rank(a));
     let delete_only = || async {
         // A punishment at least this strong already landed for this burst or this message.
-        crate::http_err::best_effort(
-            app.http.delete_message(m.channel_id, m.id).await,
-            "automod delete",
-        );
+        remove(app, am, m).await;
         Ok(())
     };
     // Claimed before acting, so two passes over one message (a create and its image scan) cannot
@@ -627,6 +638,11 @@ async fn check_message(
             .unwrap()
             .get_mut(&key)
             .map(|(_, h)| h.take_msgs());
+        if am.test_mode {
+            let what = "Delete the messages and the webhooks made just before them";
+            would(app, gid, Would::of(m, what, factor)).await;
+            return Ok(());
+        }
         reply::purge_ids(
             app,
             &with_msg(tracked, Some((m.channel_id.get(), m.id.get()))),
@@ -634,7 +650,9 @@ async fn check_message(
         .await;
         return crate::webhooks::delete_new_webhooks(app, gid).await;
     }
-    crate::panic::note_heat(app, gid, m.author.id).await;
+    if !am.test_mode {
+        crate::panic::note_heat(app, gid, m.author.id).await;
+    }
     let r = match own {
         Some((action, secs)) => filter_action(app, &cfg, gid, m, action, (factor, secs)).await,
         None => {
@@ -664,12 +682,93 @@ async fn check_message(
     r
 }
 
+/// What Auto Mod would do without its test mode, and why.
+pub(crate) struct Would<'a> {
+    pub user: u64,
+    pub what: &'a str,
+    pub reason: &'a str,
+    pub channel: u64,
+    pub content: &'a str,
+}
+
+impl<'a> Would<'a> {
+    fn of(m: &'a Message, what: &'a str, reason: &'a str) -> Self {
+        Self {
+            user: m.author.id.get(),
+            what,
+            reason,
+            channel: m.channel_id.get(),
+            content: &m.content,
+        }
+    }
+}
+
+/// Test mode: only the log of what Auto Mod would do.
+pub(crate) async fn would(app: &App, gid: Id<GuildMarker>, w: Would<'_>) {
+    if let Err(e) = send_log(app, gid.get(), LogKind::AutoMod, test_log(&w)).await {
+        tracing::warn!(?e, "automod test mode log failed");
+    }
+}
+
+pub(crate) fn test_log(w: &Would) -> Log {
+    let content = match clip(w.content, 500) {
+        c if c.is_empty() => c,
+        c => format!("||{c}||"),
+    };
+    let log = Log::new("Automod (test mode)", ORANGE)
+        .entry("log.auto_mod.test_mode")
+        .user("Member", w.user)
+        .test_mode(w.what)
+        .line("Reason", &format!("*{}*", w.reason))
+        .line("Channel", &channel(w.channel));
+    let log = match content.as_str() {
+        "" => log,
+        c => log.line("Message", c),
+    };
+    log.var("member", &brim_logging::embed::user(w.user))
+        .var("reason", w.reason)
+        .var("channel", &channel(w.channel))
+        .var("content", &content)
+}
+
+/// A lock or slowmode that never starts would trip again on each message: test mode logs it once
+/// in 10 minutes per (server, channel; 0 for the server).
+fn would_once(key: (u64, u64)) -> bool {
+    use std::time::{Duration, Instant};
+    static LAST: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<(u64, u64), Instant>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let mut last = LAST.lock().unwrap();
+    last.retain(|_, at| at.elapsed() < Duration::from_secs(600));
+    match last.contains_key(&key) {
+        true => false,
+        false => last.insert(key, Instant::now()).is_none(),
+    }
+}
+
+/// Deletes the message; test mode leaves it.
+async fn remove(app: &App, am: &AutomodCfg, m: &Message) {
+    if !am.test_mode {
+        crate::http_err::best_effort(
+            app.http.delete_message(m.channel_id, m.id).await,
+            "automod delete",
+        );
+    }
+}
+
 /// Deletes the message and logs why; nobody is punished.
-async fn delete_and_log(app: &App, gid: Id<GuildMarker>, m: &Message, factor: &str) -> Result<()> {
-    crate::http_err::best_effort(
-        app.http.delete_message(m.channel_id, m.id).await,
-        "automod delete",
-    );
+async fn delete_and_log(
+    app: &App,
+    am: &AutomodCfg,
+    gid: Id<GuildMarker>,
+    m: &Message,
+    factor: &str,
+) -> Result<()> {
+    if am.test_mode {
+        would(app, gid, Would::of(m, "Delete the message", factor)).await;
+        return Ok(());
+    }
+    remove(app, am, m).await;
     let what = (m.channel_id.get(), m.content.as_str());
     let log = filter_log(
         &m.author.name,
@@ -839,7 +938,9 @@ async fn punish_crowd(
         .filter(|p| p.msg != m.id.get())
         .map(|p| (p.channel, p.msg))
         .collect();
-    reply::purge_ids(app, &msgs).await;
+    if !cfg.automod.test_mode {
+        reply::purge_ids(app, &msgs).await;
+    }
     let mut done = vec![m.author.id.get()];
     for p in posts {
         if done.contains(&p.user) {
@@ -860,7 +961,9 @@ async fn punish_crowd(
             if !fresh || app.whitelisted(gid, user, "automod").await? {
                 return Ok(());
             }
-            crate::panic::note_heat(app, gid, user).await;
+            if !cfg.automod.test_mode {
+                crate::panic::note_heat(app, gid, user).await;
+            }
             strike_member(
                 app,
                 cfg,
@@ -876,7 +979,9 @@ async fn punish_crowd(
             tracing::warn!(?e, user = p.user, "punishing a crowd member failed");
         }
     }
-    crate::raiders::spam_crowd(app, gid, &done, m.id).await;
+    if !cfg.automod.test_mode {
+        crate::raiders::spam_crowd(app, gid, &done, m.id).await;
+    }
 }
 
 /// Strike and time out a spammer as the strike settings say, then log it.
@@ -899,6 +1004,18 @@ async fn strike_member(
         .unwrap()
         .get_mut(&key)
         .map(|(_, h)| h.take_msgs());
+    if am.test_mode {
+        let punishment = would_strike(app, cfg, gid, user).await?;
+        let w = Would {
+            user: user.get(),
+            what: &format!("{punishment} and delete the messages"),
+            reason: reason.unwrap_or("Message spam"),
+            channel: ch.get(),
+            content: msg.map_or("", |m| &m.content),
+        };
+        would(app, gid, w).await;
+        return Ok(());
+    }
     // Automod deletes every message that built the heat, so they go in one bulk delete per channel.
     let mut msgs = with_msg(tracked, msg.map(|m| (ch.get(), m.id.get())));
     let counted = async {
@@ -994,6 +1111,29 @@ async fn strike_member(
         }
         None => locked.map_err(punished),
     }
+}
+
+/// Test mode: the punishment of the member's next strike, in words. The strike is not saved; the
+/// heat, kept only in memory, is reset as a real strike resets it.
+pub(crate) async fn would_strike(
+    app: &App,
+    cfg: &GuildCfg,
+    gid: Id<GuildMarker>,
+    user: Id<UserMarker>,
+) -> Result<String> {
+    let mut st = store::load_strikes(&app.pool, gid.get(), user.get()).await?;
+    let act = strike(&mut st, &cfg.automod.strike, now_ms());
+    if act.reset_heat {
+        if let Some((s, _)) = app.heat.lock().unwrap().get_mut(&(gid.get(), user.get())) {
+            s.value = 0.0;
+        }
+    }
+    Ok(if cfg.automod.strike.enabled {
+        let time = duration(act.timeout_ms / 1000);
+        format!("Time out the member for {time}")
+    } else {
+        format!("Give the member strike {}", act.strike)
+    })
 }
 
 /// Marks an error that came after the punishment landed (or a strike was saved), so a retry must
@@ -1273,16 +1413,27 @@ async fn filter_action(
     (factor, duration_secs): (&str, Option<i64>),
 ) -> Result<()> {
     let uid = m.author.id;
-    crate::http_err::best_effort(
-        app.http.delete_message(m.channel_id, m.id).await,
-        "automod delete",
-    );
+    remove(app, &cfg.automod, m).await;
     if action != FilterAction::Delete && cfg.automod.strike.reset_heat_on_timeout {
         if let Some((s, _)) = app.heat.lock().unwrap().get_mut(&(gid.get(), uid.get())) {
             s.value = 0.0;
         }
     }
     let secs = duration_secs.unwrap_or(cfg.misc.timeout_secs() as i64);
+    if cfg.automod.test_mode {
+        let what = match action {
+            FilterAction::Delete => "Delete the message".into(),
+            FilterAction::Warn => "Warn the member and delete the message".into(),
+            FilterAction::Timeout => {
+                let time = duration(secs);
+                format!("Time out the member for {time} and delete the message")
+            }
+            FilterAction::Kick => "Kick the member and delete the message".into(),
+            FilterAction::Ban => "Ban the member and delete the message".into(),
+        };
+        would(app, gid, Would::of(m, &what, factor)).await;
+        return Ok(());
+    }
     match action {
         FilterAction::Delete => {}
         FilterAction::Warn => {
@@ -1471,6 +1622,16 @@ fn action_color(action: FilterAction) -> u32 {
     }
 }
 
+/// The words and patterns of Brim's own Discord AutoMod rule. None in test mode, which turns the
+/// rule off: Discord would block the message, and Brim's word filter could not log it.
+fn rule_lists(am: &AutomodCfg) -> (Vec<String>, Vec<String>) {
+    if am.test_mode {
+        return Default::default();
+    }
+    let f = &am.filters;
+    (blacklist_words(f), f.words.regex.as_slice().to_vec())
+}
+
 /// Keeps the native Discord AutoMod keyword rule in step with the saved word lists.
 /// Only runs while the guild opted in; turning it off is done from the rule list (`Api::set_rule_enabled`).
 /// A failed sync alerts the mod log; the local filter reads every word anyway.
@@ -1486,9 +1647,10 @@ pub async fn sync_discord_rule(app: &App, guild: u64) {
                     tracing::warn!(?e, guild, "could not log the cut exemptions");
                 }
             }
+            let (words, regex) = rule_lists(&cfg.automod);
             let rule = app
                 .api
-                .sync_keyword_rule(guild, &blacklist_words(f), f.words.regex.as_slice(), &roles)
+                .sync_keyword_rule(guild, &words, &regex, &roles)
                 .await?;
             // The rule as written from Brim's own config and permits: the sync owns every
             // field that decides a hit, so approving what Discord returns is right.
@@ -1599,10 +1761,12 @@ pub(crate) async fn on_rule_change(
     if !f.words.use_discord_automod {
         return;
     }
+    let (words, regex) = rule_lists(&cfg.automod);
     // A failed read counts as changed: the sync below reads again and logs a failure.
     let same = match word_exempt_roles(app, guild).await {
-        Ok(roles) => serde_json::to_value(rule)
-            .is_ok_and(|r| rule_matches(&blacklist_words(f), f.words.regex.as_slice(), &roles, &r)),
+        Ok(roles) => {
+            serde_json::to_value(rule).is_ok_and(|r| rule_matches(&words, &regex, &roles, &r))
+        }
         Err(_) => false,
     };
     if !deleted && same {

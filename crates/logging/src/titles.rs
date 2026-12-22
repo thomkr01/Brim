@@ -27,6 +27,7 @@ pub fn area(group: &str) -> Option<&'static str> {
         "auto_mod" => "Automod",
         "auto_mod_rule" => "Discord AutoMod",
         "verification" => "Verification",
+        "join_gate" => "Join Gate",
         "mod_command" => "Moderation",
         "appeal" => "Appeal",
         "voice" | "temp_voice" => "Voice",
@@ -194,6 +195,8 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("auto_mod", "NSFW Image Found", "NSFW image found"),
     ("auto_mod", "Webhooks Deleted", "Webhooks deleted"),
     ("auto_mod", "Feed Post Blocked", "Feed post blocked"),
+    ("auto_mod", "Automod (test mode)", "Test mode"),
+    ("join_gate", "Join Gate (test mode)", "Test mode"),
     (
         "auto_mod",
         "Golden channel (test mode)",

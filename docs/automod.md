@@ -20,6 +20,12 @@ Spam, invite links, malicious links, NSFW links, and your own word and link blac
 
 You can control the rules of Discord's own AutoMod from the same page.
 
+## Test mode
+
+Turn on "Test mode" on the General page to try your settings first. Brim then logs what Auto Mod would do. It deletes no messages, gives no strikes and punishes nobody. It also holds back Brim's own actions on Discord AutoMod rules, but Discord still blocks what those rules match. The Overview shows a row while test mode is on. The "Turn off" button in the row ends it.
+
+A Trusted Admin or higher can change test mode, with 2FA.
+
 ## Allow lists
 
 The Allow lists name the members, channels, categories and webhooks that Auto Mod leaves alone. Staff get the Automod Immunity flag on a permit instead.

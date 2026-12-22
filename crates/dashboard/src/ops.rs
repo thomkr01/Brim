@@ -1948,6 +1948,18 @@ async fn setup_fix(
             let version = save_fix(st, s, guild, cur, &config, &what).await?;
             done(json!({"ok": true, "version": version}))
         }
+        x if crate::overview_on::TEST_MODE_OFF.iter().any(|t| t.1 == x) => {
+            for (section, fix, _, title) in crate::overview_on::TEST_MODE_OFF {
+                if fix == x && config[section].is_object() {
+                    config[section]["test_mode"] = json!(false);
+                    crate::api::validate(section, &config[section], &c[section])?;
+                    let what = format!("turned off: {title}");
+                    let version = save_fix(st, s, guild, cur, &config, &what).await?;
+                    return done(json!({"ok": true, "version": version}));
+                }
+            }
+            done(json!({"ok": true}))
+        }
         crate::greetings::JOIN_LINE => {
             crate::greetings::fix(st, s, guild, &config).await?;
             done(json!({"ok": true}))
@@ -3463,6 +3475,25 @@ mod tests {
             (r.0["version"].as_i64(), c["joingate"]["enabled"].clone()),
             (Some(v as i64), json!(true))
         );
+        // The Fix of a test mode row turns only the test mode off.
+        let (v, mut c) = crate::store::current(&st.db, g).await.unwrap();
+        c["joingate"]["test_mode"] = json!(true);
+        let _ = setup_fix(
+            &st,
+            &s,
+            g,
+            Level::Owner,
+            v,
+            &c,
+            Some("test_mode_off_joingate"),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let (v, c) = crate::store::current(&st.db, g).await.unwrap();
+        assert_eq!(c["joingate"]["test_mode"], json!(false));
+        assert_eq!(c["joingate"]["enabled"], json!(true));
         // A Trusted Admin cannot switch Anti-nuke, as on its page.
         let r = setup_fix(
             &st,

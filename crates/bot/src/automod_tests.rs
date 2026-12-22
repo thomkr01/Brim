@@ -1487,3 +1487,155 @@ async fn the_golden_channel_reads_no_member() {
     );
     t.cleanup().await;
 }
+
+/// The log messages sent to channel 88 that hold `what`.
+fn logged(t: &T, what: &str) -> usize {
+    let m = t.mock.lock().unwrap();
+    let sent = m
+        .log
+        .iter()
+        .filter(|l| l.contains("POST /channels/88/messages"));
+    sent.filter(|l| l.contains(what)).count()
+}
+
+/// No message is deleted, nobody is punished or told, and nothing is saved about anyone.
+async fn nothing_done(t: &T) {
+    for call in ["DELETE", "PATCH", "PUT", "/users/@me/channels"] {
+        assert_eq!(t.calls(call), 0, "{call}");
+    }
+    for sql in [
+        "SELECT count(*) FROM automod_strikes WHERE guild_id = $1",
+        "SELECT count(*) FROM cases WHERE guild_id = $1",
+        "SELECT count(*) FROM raider_actions WHERE guild_id = $1",
+        "SELECT count(*) FROM scheduled_jobs WHERE guild_id = $1",
+    ] {
+        assert_eq!(t.count(sql).await, 0, "{sql}");
+    }
+}
+
+/// Sends the Auto Mod log of server 0 to channel 88, which the mock then answers.
+fn log_channel(t: &T) {
+    t.app.log_public.lock().unwrap().insert(
+        (t.g(0), twilight_model::id::Id::new(88)),
+        (false, std::time::Instant::now()),
+    );
+}
+
+/// Test mode logs what each filter action and a heat strike would do, and does none of it.
+#[tokio::test]
+async fn test_mode_only_logs_filters_and_strikes() {
+    for (n, action, what) in [
+        (442, "delete", "Delete the message"),
+        (443, "warn", "Warn the member and delete the message"),
+        (444, "timeout", "Time out the member for"),
+        (445, "kick", "Kick the member and delete the message"),
+        (446, "ban", "Ban the member and delete the message"),
+    ] {
+        let extra = json!({"test_mode": true, "auto_lockdown": {"enabled": true, "strikes": 1}});
+        let Some(t) = scam_guild(n, Some(action), extra).await else {
+            return;
+        };
+        t.exec(
+            "UPDATE guild_config SET config = config || '{\"logging\": {\"fallback\": \"88\"}}' WHERE guild_id = $1",
+        )
+        .await;
+        log_channel(&t);
+        let member = t.base + 6;
+        on_message(&t.app, &post(&t, "100", member, SCAM), false)
+            .await
+            .unwrap();
+        assert_eq!(logged(&t, what), 1, "{action}");
+        assert_eq!(logged(&t, "None, test mode only logs"), 1, "{action}");
+        // Heat over the max: a strike.
+        let other = t.base + 7;
+        t.app
+            .heat
+            .lock()
+            .unwrap()
+            .entry((t.g(0).get(), other))
+            .or_default()
+            .0 = hot();
+        on_message(&t.app, &post(&t, "101", other, "hello"), false)
+            .await
+            .unwrap();
+        assert_eq!(logged(&t, &other.to_string()), 1, "the strike is logged");
+        nothing_done(&t).await;
+        done(t).await;
+    }
+}
+
+/// Test mode holds back a crowd's punishment and the mention lockdown, and logs them.
+#[tokio::test]
+async fn test_mode_only_logs_a_crowd_and_a_mention_lock() {
+    let Some(t) = T::new(447).await else { return };
+    let gid = t.g(0);
+    let cfg = json!({"logging": {"fallback": "88"},
+        "automod": {"enabled": true, "test_mode": true,
+            "auto_lockdown": {"enabled": true, "mention_count": 2}}});
+    t.server_config(0, t.owner(), cfg).await;
+    log_channel(&t);
+    t.set(|m| {
+        for u in 5..=8 {
+            m.members.insert((gid.get(), t.base + u), vec![]);
+        }
+    });
+    for (id, u) in [("100", 5), ("101", 6), ("102", 7)] {
+        let m = post(&t, id, t.base + u, "https://news.example/today");
+        on_message(&t.app, &m, false).await.unwrap();
+    }
+    for u in 5..=7 {
+        assert_eq!(logged(&t, &(t.base + u).to_string()), 1, "crowd member {u}");
+    }
+    let who = |u: u64| json!({"id": u.to_string(), "username": "y", "discriminator": "0", "avatar": null, "public_flags": 0});
+    for (id, u) in [("103", 7), ("104", 8), ("105", 8)] {
+        let mut m = post(&t, id, t.base + u, "hi");
+        m.message = msg(
+            json!({"guild_id": gid.to_string(), "id": id, "content": "hi",
+            "mentions": [who(1), who(2), who(3)],
+            "author": {"id": (t.base + u).to_string(), "username": "x", "discriminator": "0",
+                "avatar": "0123456789abcdef0123456789abcdef"}}),
+        );
+        on_message(&t.app, &m, false).await.unwrap();
+    }
+    assert_eq!(logged(&t, "Lock the server"), 1, "logged once");
+    nothing_done(&t).await;
+    done(t).await;
+}
+
+/// Test mode also holds back Brim's own actions on a Discord AutoMod rule.
+#[tokio::test]
+async fn test_mode_only_logs_a_native_hit() {
+    let Some(t) = T::new(448).await else { return };
+    let g = t.g(0).get();
+    t.server_config(
+        0,
+        t.owner(),
+        json!({"logging": {"fallback": "88"}, "automod": {"test_mode": true},
+            "discord_automod": {"actions": {"77": ["timeout"]}}}),
+    )
+    .await;
+    log_channel(&t);
+    t.set(|m| {
+        m.rules.insert(g, vec![native_rule(g, &["x"])]);
+        m.members.insert((g, t.base + 6), vec![]);
+    });
+    crate::native::on_guild_create(&t.app, t.g(0))
+        .await
+        .unwrap();
+    crate::native::on_native_hit(&t.app, &native_hit(g, 77, t.base + 6))
+        .await
+        .unwrap();
+    assert_eq!(logged(&t, "timeout"), 1);
+    nothing_done(&t).await;
+    done(t).await;
+}
+
+/// Brim's own Discord AutoMod rule gets no words in test mode, so Discord blocks nothing for it.
+#[test]
+fn test_mode_empties_the_keyword_rule() {
+    let mut am: AutomodCfg =
+        serde_json::from_value(json!({"filters": {"words": {"strict": ["scam"]}}})).unwrap();
+    assert!(!rule_lists(&am).0.is_empty());
+    am.test_mode = true;
+    assert_eq!(rule_lists(&am), (vec![], vec![]));
+}

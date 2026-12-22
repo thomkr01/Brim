@@ -361,7 +361,7 @@ fn staff_value(live: u16, prior: i32, set: i32) -> Option<i32> {
     (live != prior && live != set).then_some(live)
 }
 
-fn release(app: &App, ch: u64) {
+pub(crate) fn release(app: &App, ch: u64) {
     if let Some(c) = app.slow.lock().unwrap().get_mut(&ch) {
         c.release(now_ms());
     }

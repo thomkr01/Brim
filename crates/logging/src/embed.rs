@@ -67,6 +67,9 @@ pub struct Log {
     vars: Vec<(String, String)>,
 }
 
+/// The "Action" of a log that a test mode wrote.
+pub const TEST_ACTION: &str = "None, test mode only logs";
+
 impl Log {
     pub fn new(title: &str, color: u32) -> Self {
         Self {
@@ -116,6 +119,13 @@ impl Log {
             self.line(label, value)
         };
         l.var(var, value)
+    }
+
+    /// The lines of a test mode log: nothing was done, and what Brim would do without test mode
+    /// (left out when empty).
+    pub fn test_mode(self, would: &str) -> Self {
+        self.line("Action", TEST_ACTION)
+            .fact("Without test mode", "would", would)
     }
 
     /// `▸ **label:** @user *`id`*` that an edited version of the entry fills as `{var}`.

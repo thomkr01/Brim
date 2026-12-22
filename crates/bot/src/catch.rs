@@ -246,7 +246,7 @@ pub(crate) fn test_log(uid: u64) -> Log {
     Log::new("Golden channel (test mode)", RED)
         .entry("log.auto_mod.catch_channel_test_mode")
         .user("Member", uid)
-        .line("Action", "None, test mode only logs")
+        .test_mode("")
         .var("member", &brim_logging::embed::user(uid))
 }
 

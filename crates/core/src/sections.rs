@@ -136,6 +136,8 @@ impl AntinukeCfg {
 #[serde(default)]
 pub struct AutomodCfg {
     pub enabled: bool,
+    /// Auto Mod only logs what it would do: no message is deleted and nobody is punished.
+    pub test_mode: bool,
     /// Off: only the link and word filters run.
     pub anti_spam: bool,
     /// Off: messages from webhooks are left alone.
@@ -178,6 +180,7 @@ impl Default for AutomodCfg {
     fn default() -> Self {
         Self {
             enabled: false,
+            test_mode: false,
             anti_spam: true,
             monitor_webhooks: true,
             heat: HeatCfg::default(),

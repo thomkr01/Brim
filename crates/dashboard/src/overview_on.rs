@@ -13,6 +13,22 @@ pub(crate) const PERMITS_MOVE: &str = "permits_move";
 /// Makes the #reports log channel, so members can report messages.
 pub(crate) const REPORT_LOG: &str = "report_log_channel";
 
+/// Turns the test mode of Auto Mod or the Join Gate off: (section, Fix setting, row id, title).
+pub(crate) const TEST_MODE_OFF: [(&str, &str, &str, &str); 2] = [
+    (
+        "automod",
+        "test_mode_off_automod",
+        "test_mode_automod",
+        "Auto Mod is in test mode",
+    ),
+    (
+        "joingate",
+        "test_mode_off_joingate",
+        "test_mode_joingate",
+        "Join Gate is in test mode",
+    ),
+];
+
 use crate::schema::RESTORE;
 
 fn check(
@@ -78,6 +94,37 @@ fn config_rows(config: &Value, has_backup: bool, has_key: bool, vpn_lists: bool)
             Some(("Turn on", RESTORE_ON)),
             vec![],
             Some(("backups", "Backups")),
+        ));
+    }
+    for (section, setting, id, title) in TEST_MODE_OFF {
+        // Auto Mod's test mode also holds back Brim's actions on Discord AutoMod rules, which
+        // run with Auto Mod off too.
+        let rules = config["discord_automod"]["actions"]
+            .as_object()
+            .is_some_and(|a| {
+                a.values()
+                    .any(|v| v.as_array().is_some_and(|v| !v.is_empty()))
+            });
+        let runs = crate::overview::on(config, section) || section == "automod" && rules;
+        if !runs || config[section]["test_mode"] != true {
+            continue;
+        }
+        let (detail, page) = if section == "automod" {
+            ("Brim only logs what Auto Mod would do. It deletes no messages and punishes nobody.", ("automod", "Auto Mod"))
+        } else {
+            (
+                "Brim only logs what the Join Gate would do. It punishes nobody who joins.",
+                ("joingate", "Join Gate"),
+            )
+        };
+        out.push(check(
+            id,
+            Severity::Warn,
+            title,
+            detail.into(),
+            Some(("Turn off", setting)),
+            vec![],
+            Some(page),
         ));
     }
     let b = &config["backups"];
@@ -660,6 +707,26 @@ mod tests {
             config_rows(&fine, true, false, true)[0]["id"],
             "rescue_none"
         );
+    }
+
+    #[test]
+    fn test_mode_shows_while_the_part_runs() {
+        let ids = |mut c: Value| {
+            c["logging"] = json!({"fallback": "1"});
+            config_rows(&c, true, true, true)
+                .iter()
+                .map(|x| x["id"].as_str().unwrap_or("").to_string())
+                .collect::<Vec<_>>()
+        };
+        let both = json!({"automod": {"enabled": true, "test_mode": true},
+            "joingate": {"enabled": true, "test_mode": true}});
+        assert_eq!(ids(both), ["test_mode_automod", "test_mode_joingate"]);
+        // Off, the test mode holds nothing back, except Brim's actions on Discord AutoMod rules.
+        let off = json!({"automod": {"test_mode": true}, "joingate": {"test_mode": true}});
+        assert!(ids(off.clone()).is_empty());
+        let mut rules = off;
+        rules["discord_automod"] = json!({"actions": {"77": ["timeout"]}});
+        assert_eq!(ids(rules), ["test_mode_automod"]);
     }
 }
 

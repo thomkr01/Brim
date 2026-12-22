@@ -753,6 +753,10 @@ fn build() -> Vec<Value> {
     }
     let mut auto = vec![
         ti(fg("Status", "enabled", "bool"), "Use Auto Mod"),
+        hp(
+            ti(dv(fg("Status", "test_mode", "bool"), false), "Test mode"),
+            "Brim only logs what Auto Mod would do. It deletes no messages, gives no strikes and punishes nobody. It also holds back Brim's own actions on Discord AutoMod rules, but Discord still blocks what those rules match. Turn it off when the log looks right.",
+        ),
         ti(
             dv(fg("Status", "anti_spam", "bool"), true),
             "Use the anti spam",
@@ -1120,6 +1124,10 @@ fn build() -> Vec<Value> {
     ]);
     let mut gate = vec![
         ti(fg("General", "enabled", "bool"), "Use Join Gate"),
+        hp(
+            ti(dv(fg("General", "test_mode", "bool"), false), "Test mode"),
+            "Brim only logs what the Join Gate would do and punishes nobody. Join Raid, Verification and the Raider List still work. Turn it off when the log looks right.",
+        ),
         ti(
             fg("General", "dm_punished", "bool"),
             "DM members when punished",

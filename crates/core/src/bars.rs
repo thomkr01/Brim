@@ -310,6 +310,8 @@ mod tests {
         for (s, k) in [
             ("joinraid", "suspicious_only"),
             ("joingate", "require_all"),
+            ("joingate", "test_mode"),
+            ("automod", "test_mode"),
             ("joingate", "exclude_trusted_bots"),
             ("logging", "ignore_embeds"),
         ] {

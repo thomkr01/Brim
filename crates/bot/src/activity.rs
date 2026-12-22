@@ -20,7 +20,8 @@ use twilight_model::{
 use crate::{
     app::{App, GuildCfg},
     automod::{
-        action_failed, auto_case, blacklist_words, enabled_weights, now_ms, strike_cap_lock,
+        action_failed, auto_case, blacklist_words, enabled_weights, now_ms, strike_cap_lock, would,
+        would_strike, Would,
     },
     commands::timeout,
     events::send_log,
@@ -100,7 +101,7 @@ async fn heat_up(
     cfg: &GuildCfg,
     gid: Id<GuildMarker>,
     user: Id<UserMarker>,
-    points: f64,
+    (points, ch): (f64, Id<ChannelMarker>),
     reason: &str,
 ) -> Result<()> {
     let am = &cfg.automod;
@@ -115,6 +116,18 @@ async fn heat_up(
         s.apply(&b, now, &enabled_weights(am)) && s.claim(now)
     };
     if !fresh {
+        return Ok(());
+    }
+    if am.test_mode {
+        let punishment = would_strike(app, cfg, gid, user).await?;
+        let w = Would {
+            user: user.get(),
+            what: &punishment,
+            reason,
+            channel: ch.get(),
+            content: "",
+        };
+        would(app, gid, w).await;
         return Ok(());
     }
     crate::panic::note_heat(app, gid, user).await;
@@ -202,19 +215,21 @@ pub async fn on_reaction(app: &App, r: &ReactionAdd) -> Result<()> {
         },
         EmojiReactionType::Unicode { name } => RequestReactionType::Unicode { name },
     };
-    crate::http_err::best_effort(
-        app.http
-            .delete_reaction(r.channel_id, r.message_id, &emoji, user)
-            .await,
-        "automod reaction delete",
-    );
+    if !am.test_mode {
+        crate::http_err::best_effort(
+            app.http
+                .delete_reaction(r.channel_id, r.message_id, &emoji, user)
+                .await,
+            "automod reaction delete",
+        );
+    }
     let w = enabled_weights(am);
     let (points, reason) = if bad_name {
         (w.per_blacklisted_word, "Blacklisted words in a reaction")
     } else {
         (w.base, "Reaction spam")
     };
-    heat_up(app, &cfg, gid, user, points, reason).await
+    heat_up(app, &cfg, gid, user, (points, r.channel_id), reason).await
 }
 
 /// Thread events: remember the parent; a new thread with a blacklisted name is deleted, and
@@ -238,12 +253,20 @@ pub async fn on_thread(app: &App, t: &Channel) -> Result<()> {
     }
     let w = enabled_weights(am);
     if let Some(reason) = thread_name_hit(app, &cfg, gid, (t, parent, owner), true).await? {
-        return heat_up(app, &cfg, gid, owner, w.per_blacklisted_word, reason).await;
+        return heat_up(
+            app,
+            &cfg,
+            gid,
+            owner,
+            (w.per_blacklisted_word, parent),
+            reason,
+        )
+        .await;
     }
     if !am.anti_spam || spam_exempt(app, &cfg, gid, owner, t.id).await? {
         return Ok(());
     }
-    heat_up(app, &cfg, gid, owner, w.base, "Thread spam").await
+    heat_up(app, &cfg, gid, owner, (w.base, parent), "Thread spam").await
 }
 
 /// A rename can add a word after the create passed. An update names no actor and also comes for a
@@ -293,6 +316,17 @@ async fn thread_name_hit(
         return Ok(Some(reason));
     }
     let delete = delete || renamed_by_owner(app, gid, t.id, name, owner).await;
+    if delete && cfg.automod.test_mode {
+        let w = Would {
+            user: owner.get(),
+            what: "Delete the thread",
+            reason: &format!("{reason} in the thread name"),
+            channel: parent.get(),
+            content: name,
+        };
+        would(app, gid, w).await;
+        return Ok(Some(reason));
+    }
     let title = if delete {
         crate::http_err::best_effort(app.http.delete_channel(t.id).await, "automod thread delete");
         "Thread deleted"
@@ -378,7 +412,7 @@ mod tests {
             &cfg,
             gid,
             Id::new(t.base + 5),
-            1_000.0,
+            (1_000.0, Id::new(7)),
             "Reaction spam",
         )
         .await;
@@ -403,7 +437,15 @@ mod tests {
         t.server_config(0, t.owner(), cfg).await;
         let cfg = t.app.cfg(gid.get()).await.unwrap();
         let user = t.base + 5;
-        let _ = heat_up(&t.app, &cfg, gid, Id::new(user), 1_000.0, "Reaction spam").await;
+        let _ = heat_up(
+            &t.app,
+            &cfg,
+            gid,
+            Id::new(user),
+            (1_000.0, Id::new(7)),
+            "Reaction spam",
+        )
+        .await;
         let st = store::load_strikes(&t.app.pool, gid.get(), user)
             .await
             .unwrap();
@@ -470,6 +512,76 @@ mod tests {
         );
         t.exec("DELETE FROM automod_strikes WHERE guild_id BETWEEN $1 AND $1 + 9")
             .await;
+        t.cleanup().await;
+    }
+
+    /// Test mode: a bad reaction, a bad thread name and reaction spam stay, and nobody gets a strike.
+    #[tokio::test]
+    async fn test_mode_keeps_reactions_and_threads() {
+        let Some(t) = T::new(441).await else { return };
+        let gid = t.g(0);
+        let cfg = json!({"logging": {"fallback": "55"}, "automod": {"enabled": true, "test_mode": true,
+            "auto_lockdown": {"enabled": true, "strikes": 1},
+            "filters": {"words": {"filter": {"enabled": true}, "strict": ["scam"]}}}});
+        t.server_config(0, t.owner(), cfg).await;
+        t.app
+            .log_public
+            .lock()
+            .unwrap()
+            .insert((gid, Id::new(55)), (false, std::time::Instant::now()));
+        let user = t.base + 6;
+        t.set(|m| {
+            m.members.insert((gid.get(), user), vec![]);
+        });
+        let r = ReactionAdd(
+            serde_json::from_value(json!({
+                "burst": false, "burst_colors": [], "channel_id": "7", "message_id": "100",
+                "guild_id": gid.to_string(), "user_id": user.to_string(),
+                "emoji": {"id": "5", "name": "scam"},
+                "member": {"deaf": false, "mute": false, "flags": 0, "pending": false, "roles": [],
+                    "joined_at": "2026-01-01T00:00:00.000000+00:00",
+                    "user": {"id": user.to_string(), "username": "x", "discriminator": "0", "avatar": null}},
+            }))
+            .unwrap(),
+        );
+        on_reaction(&t.app, &r).await.unwrap();
+        let thread: Channel = serde_json::from_value(json!({
+            "id": "41", "type": 11, "guild_id": gid.to_string(), "parent_id": "7",
+            "owner_id": user.to_string(), "name": "scam here", "newly_created": true,
+            "thread_metadata": {"archived": false, "auto_archive_duration": 60,
+                "archive_timestamp": "2026-01-01T00:00:00.000000+00:00", "locked": false},
+        }))
+        .unwrap();
+        on_thread(&t.app, &thread).await.unwrap();
+        let logs = |what: &str| {
+            let m = t.mock.lock().unwrap();
+            let sent = m
+                .log
+                .iter()
+                .filter(|l| l.contains("POST /channels/55/messages"));
+            sent.filter(|l| l.contains(what)).count()
+        };
+        assert_eq!(logs("Delete the thread"), 1);
+        let cfg = t.app.cfg(gid.get()).await.unwrap();
+        heat_up(
+            &t.app,
+            &cfg,
+            gid,
+            Id::new(user),
+            (1_000.0, Id::new(7)),
+            "Reaction spam",
+        )
+        .await
+        .unwrap();
+        assert_eq!(logs("Time out the member for"), 1);
+        assert_eq!(t.calls("DELETE"), 0, "nothing removed");
+        assert_eq!(t.calls("PATCH"), 0, "nobody timed out");
+        assert_eq!(t.calls("PUT"), 0, "no lockdown");
+        assert_eq!(
+            t.count("SELECT count(*) FROM automod_strikes WHERE guild_id = $1")
+                .await,
+            0
+        );
         t.cleanup().await;
     }
 

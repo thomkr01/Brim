@@ -172,6 +172,7 @@ pub(super) static HEAT: Module = Module {
         r!("11c", "Slowmode", "automod.auto_slowmode.slowmode_secs", Kind::Int(SLOW_SECS.0, SLOW_SECS.1), |c| embed::duration(c.automod.auto_slowmode.slowmode_secs.into())),
         r!("11d", "Minimum Time On", "automod.auto_slowmode.min_on_secs", Kind::Int(SLOW_ON.0, SLOW_ON.1), |c| embed::duration(c.automod.auto_slowmode.min_on_secs.into())),
         r!("11e", "Calm Time", "automod.auto_slowmode.calm_secs", Kind::Int(SLOW_CALM.0, SLOW_CALM.1), |c| embed::duration(c.automod.auto_slowmode.calm_secs.into())),
+        r!("12", "Test Mode", "automod.test_mode", Kind::Bool, |c| on(c.automod.test_mode)),
     ],
 };
 
@@ -289,7 +290,7 @@ pub(super) static RESTORE: Module = Module {
     ],
 };
 
-static JOINGATE_ROWS: [Row; 30] = {
+static JOINGATE_ROWS: [Row; 31] = {
     let [a1, a2, a3] = gate_filter!("2", "No PfP Filter", no_avatar);
     let [b1, b2, b3] = gate_filter!("3", "Account Age Filter", account_age);
     let [c1, c2, c3] = gate_filter!("4", "Bot Addition Filter", unauthorized_bot);
@@ -303,6 +304,7 @@ static JOINGATE_ROWS: [Row; 30] = {
         r!("1a", "Status", "joingate.enabled", Kind::Bool, |c| on(c.joingate.enabled)),
         r!("1b", "DM Members", "joingate.dm_punished", Kind::Bool, |c| on(c.joingate.dm_punished)),
         r!("1c", "Exclude Owner Bots", "joingate.exclude_trusted_bots", Kind::Bool, |c| on(c.joingate.exclude_trusted_bots)),
+        r!("1d", "Test Mode", "joingate.test_mode", Kind::Bool, |c| on(c.joingate.test_mode)),
         a1, a2, a3, b1, b2, b3,
         r!("3c", "Minimum Age", "joingate.min_age_override_ms", Kind::Age, |c| ms(c.joingate.min_age_ms())),
         r!("3d", "Expose Minimum Age", "joingate.expose_min_age", Kind::Bool, |c| on(c.joingate.expose_min_age)),

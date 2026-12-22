@@ -90,6 +90,13 @@ fn every_d3_log_default_reads_as_the_code_builds_it() {
         joingate::gate_log(6, Action::Kick, "join gate", plain, None),
         true,
     );
+    for d in [joingate::Detail::default(), bot] {
+        check(
+            "join_gate",
+            joingate::test_log(6, Action::Timeout(0), "join gate", d),
+            true,
+        );
+    }
     check(
         "join_gate",
         joingate::gate_log(

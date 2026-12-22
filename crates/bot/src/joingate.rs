@@ -7,6 +7,7 @@ use brim_automod::{
 };
 use brim_core::{
     cases::{self, NewCase},
+    giveaways::TEST_MODE,
     invites::How,
     jobs,
     permits::Level,
@@ -232,7 +233,8 @@ pub async fn on_join(
     let mut renamed = false;
     if let Some(action) = harshest(&hits) {
         // Log, Warn, Rename and Timeout keep the member; a timeout holds the main roles itself.
-        renamed = action == Action::Rename;
+        let test = cfg.joingate.test_mode;
+        renamed = action == Action::Rename && !test;
         let why = if hits.iter().any(|h| h.0 == Filter::AccountAge) {
             let min = duration(cfg.joingate.min_age_ms() / 1000);
             format!("join gate: accounts must be at least {min} old")
@@ -251,10 +253,10 @@ pub async fn on_join(
         match immune {
             // An outage retries, so the joiner cannot stay through the gate.
             Some(false) if again => {
-                gone = punish_or_retry(app, &cfg, gid, j.id, action, &why, detail).await
+                gone = gate_punish(app, &cfg, gid, j.id, action, &why, detail).await
                     && removes(action);
             }
-            None if again => hold_back(app, gid, j.id, action, &why).await,
+            None if again && !test => hold_back(app, gid, j.id, action, &why).await,
             _ => {}
         }
         // The bot filter also punishes whoever added it.
@@ -262,12 +264,13 @@ pub async fn on_join(
         if let (Some(adder), Some(hit)) = (adder, bot_hit) {
             // The adder gets the bot filter's own action, not the harshest of the bot's filters.
             let adder_action = hit.1;
-            let why = "adding a bot without permission";
+            let why = ADDER_WHY;
             match adder_immune {
                 Some(false) => {
                     let d = Detail::default();
-                    punish_or_retry(app, &cfg, gid, adder.get(), adder_action, why, d).await;
+                    gate_punish(app, &cfg, gid, adder.get(), adder_action, why, d).await;
                 }
+                None if test => {}
                 None => hold_back(app, gid, adder.get(), adder_action, why).await,
                 Some(true) => {}
             }
@@ -906,7 +909,11 @@ pub async fn on_member_update(app: &App, m: &MemberUpdate) -> Result<bool> {
         .is_some_and(|t| t.as_secs() > now_secs());
     let key = (m.guild_id.get(), m.user.id.get());
     let global = m.user.global_name.as_ref();
-    let seen_as = post_join_key(g, action, &m.user.name, global, m.nick.as_ref());
+    let mut seen_as = post_join_key(g, action, &m.user.name, global, m.nick.as_ref());
+    // A name only logged in test mode is acted on once test mode is off.
+    if let Some(s) = seen_as.as_mut().filter(|_| g.test_mode) {
+        s.push_str("\0test");
+    }
     let skip = {
         let mut seen = app.punished_names.lock().unwrap();
         let Some(names) = seen_as else {
@@ -924,16 +931,12 @@ pub async fn on_member_update(app: &App, m: &MemberUpdate) -> Result<bool> {
     if skip || app.is_immune(m.guild_id, m.user.id).await? {
         return Ok(true);
     }
-    punish(
-        app,
-        &cfg,
-        m.guild_id,
-        m.user.id.get(),
-        action,
-        "username filter",
-        Detail::default(),
-    )
-    .await?;
+    let (user, d) = (m.user.id.get(), Detail::default());
+    if only_logs(g, action) {
+        test_only(app, m.guild_id, user, action, NAME_WHY, d).await;
+        return Ok(true);
+    }
+    punish(app, &cfg, m.guild_id, user, action, NAME_WHY, d).await?;
     Ok(true)
 }
 
@@ -997,12 +1000,40 @@ pub(crate) fn gate_log(
     d: Detail,
     failed: Option<&str>,
 ) -> Log {
-    let mut log = Log::new("Join Gate", if failed.is_some() { RED } else { ORANGE })
+    let kind = format!("{action:?}");
+    let log = Log::new("Join Gate", if failed.is_some() { RED } else { ORANGE })
         .user("Member", user)
-        .line("Action", &format!("`{action:?}`"))
+        .line("Action", &format!("`{kind}`"))
+        .var("kind", &kind);
+    let mut log = gate_facts(log, user, why, d);
+    if let Some(e) = failed {
+        log = log.text(&format!("{NO} **Failed:** {e}"));
+    }
+    log.var("refused", failed.unwrap_or(""))
+}
+
+/// The Join Gate log of a punishment that test mode held back.
+pub(crate) fn test_log(user: u64, action: Action, why: &str, d: Detail) -> Log {
+    let would = match action {
+        Action::Log => "Log only",
+        Action::Rename => "Rename the member",
+        Action::Warn => "Warn the member",
+        Action::Timeout(_) => "Time out the member",
+        Action::Kick => "Kick the member",
+        Action::Ban => "Ban the member",
+    };
+    let log = Log::new("Join Gate (test mode)", ORANGE)
+        .entry("log.join_gate.test_mode")
+        .user("Member", user)
+        .test_mode(would);
+    gate_facts(log, user, why, d)
+}
+
+/// The lines both Join Gate logs end with: the reason, the filters and who added a bot.
+fn gate_facts(mut log: Log, user: u64, why: &str, d: Detail) -> Log {
+    log = log
         .line("Reason", why)
         .var("member", &brim_logging::embed::user(user))
-        .var("kind", &format!("{action:?}"))
         .var("reason", why);
     let filters = d.filters.join(", ");
     if !d.filters.is_empty() {
@@ -1016,12 +1047,7 @@ pub(crate) fn gate_log(
         bot = format!("Yes, added by {by}");
         log = log.line("Bot", &bot);
     }
-    if let Some(e) = failed {
-        log = log.text(&format!("{NO} **Failed:** {e}"));
-    }
-    log.var("filters", &filters)
-        .var("bot", &bot)
-        .var("refused", failed.unwrap_or(""))
+    log.var("filters", &filters).var("bot", &bot)
 }
 
 /// Saves the punishment for the dashboard's Join Gate records; `action` as the `Action` name.
@@ -1068,7 +1094,8 @@ async fn count(app: &App, gid: Id<GuildMarker>, action: &str, why: &str) {
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if kind == "warn" {
+    // Test mode did nothing.
+    if kind == "warn" || action.starts_with(TEST_MODE) {
         return;
     }
     let feature = if why == RAID_WHY {
@@ -1097,6 +1124,62 @@ async fn no_log_channel(app: &App, gid: Id<GuildMarker>) {
 
 /// The reason of a join raid punishment; the stats count it apart from other Join Gate actions.
 const RAID_WHY: &str = "join raid";
+
+/// The reason of the punishment of whoever added a bot without permission.
+const ADDER_WHY: &str = "adding a bot without permission";
+
+/// The reason when the username filter hits a changed name.
+const NAME_WHY: &str = "username filter";
+
+/// Whether a punishment with this reason is the Join Gate's own, so its test mode covers it.
+fn gate_why(why: &str) -> bool {
+    why.starts_with("join gate") || why == ADDER_WHY || why == NAME_WHY
+}
+
+/// Test mode holds back every action that does something to the member; Log does nothing anyway.
+fn only_logs(g: &GateCfg, action: Action) -> bool {
+    g.test_mode && !matches!(action, Action::Log | Action::Timeout(..=-1))
+}
+
+/// What the Join Gate records say instead of the action in test mode.
+fn test_kind(action: Action) -> String {
+    format!("{TEST_MODE}: would be {}", punished(action))
+}
+
+/// [`punish_or_retry`] for the Join Gate's own filters; its test mode only logs. True when the
+/// punishment was done.
+async fn gate_punish(
+    app: &App,
+    cfg: &GuildCfg,
+    gid: Id<GuildMarker>,
+    user: u64,
+    action: Action,
+    why: &str,
+    detail: Detail<'_>,
+) -> bool {
+    if only_logs(&cfg.joingate, action) {
+        test_only(app, gid, user, action, why, detail).await;
+        return false;
+    }
+    punish_or_retry(app, cfg, gid, user, action, why, detail).await
+}
+
+/// Test mode: the Join Gate record and log of a punishment that is not done.
+async fn test_only(
+    app: &App,
+    gid: Id<GuildMarker>,
+    user: u64,
+    action: Action,
+    why: &str,
+    detail: Detail<'_>,
+) {
+    let kind = test_kind(action);
+    record(app, gid, user, (&kind, why, detail), None).await;
+    let log = test_log(user, action, why, detail);
+    if let Err(e) = send_log(app, gid.get(), LogKind::JoinGate, log).await {
+        tracing::warn!(?e, "join gate test mode log failed");
+    }
+}
 
 /// The nick Join Gate's Rename action sets.
 const RENAMED: &str = "Moderated Nickname";
@@ -1429,6 +1512,10 @@ pub(crate) async fn punish_job(
         return Ok(());
     }
     let cfg = app.cfg(gid.get()).await?;
+    // Queued before test mode went on.
+    if cfg.joingate.test_mode && gate_why(why) {
+        return Ok(());
+    }
     // The first try sent the DM already.
     match act(app, &cfg, gid, user, action, why, Detail::default()).await {
         Err(e) if !crate::http_err::refused(&e) => Err(e),

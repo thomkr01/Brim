@@ -647,7 +647,12 @@ async fn sweep_once(app: &App, swept: &mut HashSet<u64>) -> Result<()> {
     let mut on = HashSet::new();
     for g in rows {
         match app.cfg(g as u64).await {
-            Ok(cfg) if cfg.automod.enabled && cfg.automod.filters.nsfw_images.enabled => {
+            // Test mode deletes nothing, so the older posts are swept when it goes off.
+            Ok(cfg)
+                if cfg.automod.enabled
+                    && !cfg.automod.test_mode
+                    && cfg.automod.filters.nsfw_images.enabled =>
+            {
                 on.insert(g as u64);
             }
             Ok(_) => {}

@@ -27,7 +27,7 @@ WITH src (guild_id, day, kind, feature, n) AS (
     SELECT guild_id, (created_at AT TIME ZONE 'UTC')::date, lower(substring(action FROM '^[A-Za-z]{1,40}')),
            CASE WHEN reason = 'join raid' THEN 'join_raid' ELSE 'joingate' END, count(*)
     FROM joingate_actions WHERE guild_id > $1 AND guild_id <= $2 AND created_at < $3 AND ok
-      AND action ~ '^[A-Za-z]' AND lower(substring(action FROM '^[A-Za-z]{1,40}')) <> 'warn'
+      AND action ~ '^[A-Za-z]' AND action NOT LIKE 'Test mode%' AND lower(substring(action FROM '^[A-Za-z]{1,40}')) <> 'warn'
     GROUP BY 1, 2, 3, 4
   UNION ALL
     SELECT guild_id, (sent_at AT TIME ZONE 'UTC')::date, 'server_join', 'bot', 1

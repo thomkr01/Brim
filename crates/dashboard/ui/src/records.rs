@@ -1045,6 +1045,7 @@ pub fn JoinGateLog(guild: String) -> impl IntoView {
                 None => "Bot, adder unknown".into(),
             });
             let result = match r["ok"].as_bool() {
+                Some(true) if s(&r["action"]).starts_with("Test mode") => "Only logged".to_string(),
                 Some(true) => "Done".to_string(),
                 _ => format!("Failed: {}", s(&r["error"])),
             };

@@ -53,6 +53,8 @@ fn kind(setting: &str, id: &str) -> Kind {
         crate::discord_edit::END_FIX | crate::discord_edit::SAVE_FIX => Own,
         crate::staff_role::FIX | KEEP | UNKEEP | "keep_previous_staff" => Own,
         s if s.starts_with("rr_") && !s.starts_with("rr_takeoff") => Own,
+        // Someone turned it on to look first: Fix all does not end that.
+        s if crate::overview_on::TEST_MODE_OFF.iter().any(|t| t.1 == s) => Own,
         _ => Security,
     }
 }
@@ -257,6 +259,16 @@ fn words(r: &Value) -> (String, String, String) {
         ("enable_suspicion", _) => w(
             "Turn on the suspicious account filter",
             "The suspicious account filter is on now.",
+        ),
+        ("test_mode_off_automod", _) => (
+            "Auto Mod deletes messages and punishes members again.".into(),
+            "Turn off the test mode of Auto Mod".into(),
+            "Auto Mod works again.".into(),
+        ),
+        ("test_mode_off_joingate", _) => (
+            "The Join Gate punishes new members who match its filters again.".into(),
+            "Turn off the test mode of the Join Gate".into(),
+            "The Join Gate works again.".into(),
         ),
         ("enforce_permits", _) => w(
             "Turn on: remove dangerous roles from members without permits",

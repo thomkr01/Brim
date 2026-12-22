@@ -300,6 +300,10 @@ pub struct Facts<'a> {
     pub now_ms: i64,
 }
 
+/// How `joingate_actions.action` starts for a row the Join Gate only logged in its test mode:
+/// nothing was done to the member, so it counts nowhere.
+pub const TEST_MODE: &str = "Test mode";
+
 /// Brim's own records of a member for [`Facts`]: quarantined, flagged (on the Raider List and not
 /// let back in here, or acted on by the join checks in this stay) and a raid joiner of this stay.
 /// One copy for the bot and the dashboard's form page.
@@ -319,12 +323,13 @@ pub async fn flags(
                       AND (expires_at IS NULL OR expires_at > now()))
               AND NOT EXISTS (SELECT 1 FROM raider_allow WHERE guild_id = $1 AND user_id = $2))
            OR EXISTS (SELECT 1 FROM joingate_actions WHERE guild_id = $1 AND user_id = $2
-                        AND created_at >= $3),
+                        AND created_at >= $3 AND action NOT LIKE $4 || '%'),
            EXISTS (SELECT 1 FROM raid_log WHERE guild_id = $1 AND user_id = $2 AND created_at >= $3)",
     )
     .bind(guild)
     .bind(user)
     .bind(joined)
+    .bind(TEST_MODE)
     .fetch_one(pool)
     .await?)
 }

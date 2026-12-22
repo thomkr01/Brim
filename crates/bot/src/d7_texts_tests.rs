@@ -74,6 +74,16 @@ fn every_d7_log_default_reads_as_the_code_builds_it() {
         appeals::not_accepted_log(4, 5, "Could not lift the punishment").time(),
     );
     exact("auto_mod", catch::test_log(6).time());
+    for content in ["", "join discord.gg/abc"] {
+        let w = crate::automod::Would {
+            user: 6,
+            what: "Delete the message",
+            reason: "Posting an invite link",
+            channel: 3,
+            content,
+        };
+        exact("auto_mod", crate::automod::test_log(&w).time());
+    }
     exact(
         "auto_mod",
         catch::failed_log(6, "Missing Permissions").time(),
