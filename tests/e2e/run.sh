@@ -85,6 +85,7 @@ DATABASE_URL=$matrix_db DISCORD_API_BASE=http://127.0.0.1:9101 DASHBOARD_URL=htt
 sweep=0; node tests/e2e/dashboard.js || sweep=$?
 node tests/e2e/update_bar.js || sweep=$?
 node tests/e2e/replay.js || sweep=$?
+node tests/e2e/pageload.js || sweep=$?
 deep=0; wait $matrix || deep=$?
 cat /tmp/e2e-matrix.log
 echo "dashboard.js: exit $sweep. Matrix, proofs and Fix all: exit $deep."

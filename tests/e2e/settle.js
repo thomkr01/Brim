@@ -3,7 +3,7 @@
 // its slide or fade, and a fixed wait is too short on a slow runner. `settle` waits until the page
 // stands still: the fonts are loaded, two frames are drawn, and every animation and transition that
 // has an end has ended, no request of the page is still open, and no loading sign shows in the page
-// (the skeleton `.skel` or the loading dots `.working`). An animation with no end (a
+// (the skeleton `.skel`, the loading dots `.working`, or a page that opens behind its outlines, `main[data-load]`). An animation with no end (a
 // spinner, a loop) is not waited for. Requests are counted only in a window made by `context` below.
 // tools/e2e-lint.mjs fails a test that reads the page after such a step without `settle` first, and a
 // check of whether a part is there with no wait for it (`shows`, `gone`, `until` below).
@@ -63,7 +63,7 @@ const settleInPage = (max = 5000) => {
   const end = performance.now() + max;
   // A loading sign means the page is not done, also in the gap between two requests: the page gate
   // showed its skeleton between the access answer and the next request, so a read there missed "No access".
-  const loading = () => [...document.querySelectorAll('main .skel, main .working')].filter((e) => e.checkVisibility({ visibilityProperty: true }));
+  const loading = () => [...document.querySelectorAll('main[data-load], main .skel, main .working')].filter((e) => e.checkVisibility({ visibilityProperty: true }));
   const moving = () => document.getAnimations().filter((a) => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime));
   const round = async () => {
     await frame();

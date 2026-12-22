@@ -47,6 +47,7 @@ mod msgrules;
 mod msgsticky;
 mod msgtags;
 mod msgtrig;
+mod pageload;
 mod pages;
 mod pushbar;
 mod permits;
@@ -472,7 +473,7 @@ fn Bell(route: ReadSignal<Vec<String>>) -> impl IntoView {
     let appeals = RwSignal::new(Vec::<Value>::new());
     let fetch = move || {
         spawn_local(async move {
-            if let Ok(v) = api("GET", "/api/appeal/notifications", None).await {
+            if let Ok(v) = api_quiet("GET", "/api/appeal/notifications", None).await {
                 appeals.set(v.as_array().cloned().unwrap_or_default())
             }
         })
@@ -684,6 +685,7 @@ fn close_menus(click: Option<web_sys::EventTarget>) {
 #[component]
 fn App() -> impl IntoView {
     let (route, set_route) = signal(hash());
+    let (me, set_me) = signal(None::<Value>);
     window_event_listener(leptos::ev::hashchange, move |e| {
         let next = hash();
         // A new page (server or page part changed) starts at the top; tab switches keep the scroll.
@@ -697,9 +699,11 @@ fn App() -> impl IntoView {
         if !route.get_untracked().iter().take(2).eq(next.iter().take(2)) {
             web_sys::window().unwrap().scroll_to_with_x_and_y(0.0, 0.0)
         }
+        if me.with_untracked(Option::is_some) && route.with_untracked(|r| *r != next) {
+            pageload::begin(&next);
+        }
         set_route.set(next)
     });
-    let (me, set_me) = signal(None::<Value>);
     let (enrolled, set_enrolled) = signal(false);
     let (guilds, set_guilds) = signal(Vec::<Value>::new());
     // Servers the bot is not in yet but the person may add it to (the Servers page only).
@@ -764,7 +768,7 @@ fn App() -> impl IntoView {
             *cfg_guild.borrow_mut() = g.clone();
         }
         spawn_local(async move {
-            let v = api("GET", &format!("/api/guilds/{g}/access"), None)
+            let v = api_quiet("GET", &format!("/api/guilds/{g}/access"), None)
                 .await
                 .ok()
                 // A 200 without a body (proxy, cut answer) is no answer: it left the page on its skeleton.
@@ -787,7 +791,7 @@ fn App() -> impl IntoView {
         spawn_local(async move {
             let (g, v) = (
                 g2.clone(),
-                api("GET", &format!("/api/guilds/{g2}/config"), None)
+                api_quiet("GET", &format!("/api/guilds/{g2}/config"), None)
                     .await
                     // Not null: the page waits while the config is null, and a failure must not keep it waiting.
                     .unwrap_or_else(|_| serde_json::json!({ "failed": true })),
@@ -803,32 +807,37 @@ fn App() -> impl IntoView {
     // server's answer must not show while this one's is still on its way.
     // What the router builds, from the address: a tab click changes only the parts it must (see the page arm below).
     let frame_key = Memo::new(move |_| route.with(|r| frame_of(r)));
-    // A page opened from the side menu comes in from the side of its menu item: from below for an
-    // item below the one open before, from above for one above (`motion::enter`). A first page, a
-    // page of another server and a tab change do not move.
+    // Every page opens the same way: hidden behind its outlines until all its parts are there (`pageload`). The page
+    // head, and a page that is there at once, comes in from the side of its menu item: from below for an item below the
+    // one open before, from above for one above (`motion::enter`). A first page, a page of another server and a tab
+    // change do not move.
     let main_ref = NodeRef::<leptos::html::Main>::new();
+    let page_tick = RwSignal::new(0u32);
     let last_item = StoredValue::new(None::<(String, usize)>);
+    let last_frame = StoredValue::new(Vec::<String>::new());
     Effect::new(move |_| {
-        frame_key.track();
-        let g = guild.get_untracked();
-        request_animation_frame(move || {
+        route.track();
+        page_tick.track();
+        let Some(main) = main_ref.get() else { return };
+        let (g, frame) = (guild.get_untracked(), frame_key.get_untracked());
+        pageload::hide(&main, move || {
             let now = g.zip(motion::open_item());
-            let Some(before) = last_item.try_update_value(|l| std::mem::replace(l, now.clone())) else {
-                return;
-            };
-            let side = motion::menu_side(
+            let before = last_item.try_update_value(|l| std::mem::replace(l, now.clone()))?;
+            let was = last_frame.try_update_value(|f| std::mem::replace(f, frame.clone()))?;
+            if was == frame {
+                return None; // a tab of the same page
+            }
+            motion::menu_side(
                 before.as_ref().map(|(g, i)| (g.as_str(), *i)),
                 now.as_ref().map(|(g, i)| (g.as_str(), *i)),
-            );
-            if let (Some(side), Some(Some(m))) = (side, main_ref.try_get_untracked()) {
-                let kids = m.children();
-                for i in 0..kids.length() {
-                    if let Some(el) = kids.item(i) {
-                        motion::enter(&el, side);
-                    }
-                }
-            }
+            )
         });
+    });
+    // The first page of a server is built before the access answer is in. A placeholder keeps it hidden until then:
+    // Home and Commands showed cards and buttons that the answer then took away.
+    let access_in = Memo::new(move |_| match guild.get() {
+        Some(g) => access.pages.with(|a| a["guild"].as_str() == Some(g.as_str())) && !cfg.0.with(Value::is_null),
+        None => route.with(|r| r.first().is_none_or(|p| p != "commands")) || !access.pages.with(Value::is_null) || stored_last().is_none(),
     });
     let body_key = Memo::new(move |_| route.with(|r| body_of(r)));
     let top_key = Memo::new(move |_| {
@@ -925,7 +934,7 @@ fn App() -> impl IntoView {
     // True until the first answer of the list; its own flag, not a text.
     let guilds_loading = RwSignal::new(true);
     let load_guilds = move || async move {
-        let answer = api("GET", "/api/guilds", None).await;
+        let answer = api_quiet("GET", "/api/guilds", None).await;
         guilds_loading.try_set(false);
         match answer {
             Ok(g) => {
@@ -951,7 +960,7 @@ fn App() -> impl IntoView {
     };
     // Refresh: the server list (name, icon) again, and the open page built anew so it fetches its
     // data again. Before, it fetched only the server list, so nothing on the page changed.
-    let (page_tick, refreshing) = (RwSignal::new(0u32), RwSignal::new(false));
+    let refreshing = RwSignal::new(false);
     let refresh = move || {
         let go = move || {
             refreshing.set(true);
@@ -961,6 +970,7 @@ fn App() -> impl IntoView {
                 if note.starts_with("Could not") {
                     switch_msg.err(note);
                 }
+                pageload::begin(&route.get_untracked());
                 page_tick.update(|n| *n += 1);
                 refreshing.set(false);
             })
@@ -1003,13 +1013,14 @@ fn App() -> impl IntoView {
     // after every login before the app replaced it.
     let (checked, me_err) = (RwSignal::new(false), RwSignal::new(None::<String>));
     spawn_local(async move {
-        let r = api("GET", "/api/me", None).await;
+        let r = api_quiet("GET", "/api/me", None).await;
         // `me` first: the landing page must not show between the two sets.
         let ok = r.is_ok();
         match r {
             Ok(v) => {
                 CSRF.with(|c| *c.borrow_mut() = v["csrf"].as_str().unwrap_or("").to_string());
                 set_enrolled.set(v["totp_enrolled"].as_bool().unwrap_or(false));
+                pageload::begin(&hash());
                 set_me.set(Some(v));
             }
             // Only "not signed in" is the landing page; a failed server is said as it is.
@@ -1100,6 +1111,7 @@ fn App() -> impl IntoView {
                     <Show when=move || !route.get().is_empty()><Pose pose=Brim::Peeking class="peek" /></Show>
                 </nav>
                 <main node_ref=main_ref>
+                    <div class="outlines" aria-hidden="true"></div>
                     {move || { page_tick.track(); match frame_key.get().as_slice() {
                         [] => view! {
                             <Head guild=String::new() page="Brim".into() big="Servers".into() />
@@ -1174,7 +1186,7 @@ fn App() -> impl IntoView {
                             // Nothing of the page is built before its access is known, so a hidden page loads nothing.
                             let acc = page_gate.get();
                             if acc == "loading" || acc == "hidden" || acc == "failed" {
-                                let body = if acc != "loading" { no_access(access, acc == "failed", "Your permit does not give access to this page. Ask a server owner if you need it.") } else { view! { <div class="skel"></div> }.into_any() };
+                                let body = if acc != "loading" { no_access(access, acc == "failed", "Your permit does not give access to this page. Ask a server owner if you need it.") } else { view! { <div class="skel" data-gate=""></div> }.into_any() };
                                 let head = (p != "wizard").then(|| view! { <Head guild=g.clone() page=title(p).0 /> });
                                 return view! { {head}{body} }.into_any();
                             }
@@ -1197,6 +1209,7 @@ fn App() -> impl IntoView {
                             view! { {top}{tabs}{body} }.into_any()
                         }
                     }}}
+                    {move || (!access_in.get()).then(|| view! { <div class="skel" data-gate=""></div> })}
                 </main>
             </div>
         </Show>

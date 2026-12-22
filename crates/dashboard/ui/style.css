@@ -32,7 +32,7 @@
 .fold { display:inline-flex; flex:none; margin-left:auto; } .fold .i { transition:transform var(--dur) var(--ease); } .fold.open .i, details[open]:not([data-closing]) > summary > .fold .i { transform:rotateX(180deg); }
 summary:has(> .fold) { list-style:none; display:flex; align-items:center; gap:var(--space-8); } summary:has(> .fold)::-webkit-details-marker { display:none; }
 .fade-wrap { display:contents; } .easebox { display:contents; } .easebox.shut > * { position:absolute !important; height:0 !important; min-height:0 !important; padding-top:0 !important; padding-bottom:0 !important; margin-top:0 !important; margin-bottom:0 !important; border-top-width:0 !important; border-bottom-width:0 !important; opacity:0 !important; overflow:clip !important; }
-.out > * { animation:fade-out var(--dur) var(--ease) forwards; pointer-events:none; } .out > .bar { animation-name:bar-out; }
+.fade-wrap.out > * { animation:fade-out var(--dur) var(--ease) forwards; pointer-events:none; } .fade-wrap.out > .bar { animation-name:bar-out; }
 .skel { height:28px; margin:12px 0; border-radius:var(--radius-row); background:var(--line); }
 .skel.who { display:inline-block; width:6em; height:1em; margin:0; vertical-align:middle; }
 * { box-sizing:border-box; }
@@ -878,10 +878,21 @@ nav a:active, .tabs a:active, a.btn:active, a.ghost:active, label.ghost:active {
    a fade, from --mv-y (24 px below or above for a side menu page, 0 for a tab's content). */
 header details .seg.motion { display:flex; margin:0 var(--space-12) var(--space-8); } header details .seg.motion button { width:auto; flex:1 0 auto; text-align:center; white-space:nowrap; }
 .mv-a { animation:mv-a var(--dur) var(--ease) backwards; } .mv-b { animation:mv-b var(--dur) var(--ease) backwards; }
-@keyframes mv-a { from { opacity:0; transform:translateY(var(--mv-y, 0px)); } } @keyframes mv-b { from { opacity:0; transform:translateY(var(--mv-y, 0px)); } }
+/* `translate`, not `transform`: a part that a transform holds at its place (`.bar`) keeps it while it moves in. */
+@keyframes mv-a { from { opacity:0; translate:0 var(--mv-y, 0px); } } @keyframes mv-b { from { opacity:0; translate:0 var(--mv-y, 0px); } }
 :root[data-motion=off] *, :root[data-motion=off] *::before, :root[data-motion=off] *::after { animation-duration:1ms !important; animation-delay:0s !important; animation-iteration-count:1 !important; transition-duration:1ms !important; transition-delay:0s !important; scroll-behavior:auto !important; }
 :root[data-motion=off] :is(button, nav a, .tabs a, a.btn, a.ghost, label.ghost, .card.link, .gcard, .tb-btn, .tb-pebble, .tb-link, .tb-act, .tb-tab, .tb-chip-btn, .tb-nav-link, .tb-seg button):is(:hover, :active) { transform:none; }
 @media (prefers-reduced-motion:reduce) { :root[data-motion=system] *, :root[data-motion=system] *::before, :root[data-motion=system] *::after { animation-duration:1ms !important; animation-delay:0s !important; animation-iteration-count:1 !important; transition-duration:1ms !important; transition-delay:0s !important; scroll-behavior:auto !important; } :root[data-motion=system] :is(button, nav a, .tabs a, a.btn, a.ghost, label.ghost, .card.link, .gcard, .tb-btn, .tb-pebble, .tb-link, .tb-act, .tb-tab, .tb-chip-btn, .tb-nav-link, .tb-seg button):is(:hover, :active) { transform:none; } }
+
+/* A page that opens (`pageload.rs`): it waits hidden until all its parts are there; what follows the part that stays
+   in view (`data-keep`: the page head, or the open tab's row) waits, and with no such part all of it. */
+main[data-load]:not(:has([data-keep])) > :not(.outlines), main[data-load] [data-keep] ~ *, main[data-load] :has([data-keep]) ~ * { visibility:hidden; pointer-events:none; }
+main[data-load] .cards[data-wait] > .cards-wait { visibility:hidden; }
+/* Its outlines, in the size and place of what comes. The box itself has no height; its colour is the card colour that
+   `trace` knows a card by. They show after a moment, so a page that is there at once shows none, and fade out while the page fades in. */
+.outlines { position:relative; height:0; background:var(--surface); pointer-events:none; transition:opacity var(--dur) var(--ease); animation:fade var(--dur) var(--ease) var(--dur-fast) backwards; } .outlines.gone { opacity:0; }
+.outlines i { position:absolute; border-radius:var(--radius-row); background:var(--line); } .outlines i.c { border-radius:var(--radius-card); background:var(--surface); } .outlines i.b { border-radius:var(--radius-field); } .outlines i.o { border-radius:50%; }
+.outlines .parts { opacity:.7; animation:pulse 2.4s ease-in-out infinite; }
 
 /* Style page (#/ui): one line per text size token. */
 .sg-size { display:flex; align-items:baseline; gap:var(--space-16); padding:var(--space-4) 0; border-top:1px solid var(--line); } .sg-size code { flex:0 0 190px; color:var(--muted); font-size:var(--fs-caption); }

@@ -95,9 +95,18 @@ pub(crate) enum From {
 
 thread_local! { static FLIP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
-/// Moves `el` in: it fades in, from where `from` says (style.css `.mv-a`, `.mv-b`; transform and
+/// Moves `el` in: it fades in, from where `from` says (style.css `.mv-a`, `.mv-b`; translate and
 /// opacity only). Two classes take turns, so a new move starts even while the last one runs.
+/// A wrapper with no box of its own (`display:contents`: `Grow`, `Fade`) can not fade, so its parts do.
 pub(crate) fn enter(el: &web_sys::Element, from: From) {
+    let style = web_sys::window().and_then(|w| w.get_computed_style(el).ok().flatten());
+    if style.is_some_and(|s| s.get_property_value("display").is_ok_and(|d| d == "contents")) {
+        let kids = el.children();
+        for kid in (0..kids.length()).filter_map(|i| kids.item(i)) {
+            enter(&kid, from);
+        }
+        return;
+    }
     let c = el.class_list();
     let _ = c.remove_2("mv-a", "mv-b");
     if let Some(h) = el.dyn_ref::<web_sys::HtmlElement>() {

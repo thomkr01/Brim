@@ -1144,7 +1144,7 @@ fn raw_editor(val: RwSignal<Value>, name: String, msg: Msg) -> impl IntoView {
 }
 
 /// The captcha as a member sees it, drawn by the server from the settings on the page (saved or
-/// not), redrawn 400 ms after the last change.
+/// not), redrawn a moment after the last change.
 #[component]
 fn CaptchaPreview(guild: String, val: RwSignal<Value>) -> impl IntoView {
     let png = RwSignal::new(None::<String>);
@@ -1153,28 +1153,25 @@ fn CaptchaPreview(guild: String, val: RwSignal<Value>) -> impl IntoView {
         let cfg = val.with(|v| v["verification"]["captcha"].clone());
         seq.update_value(|n| *n += 1);
         let (mine, guild) = (seq.get_value(), guild.clone());
-        set_timeout(
-            move || {
-                if seq.is_disposed() || seq.get_value() != mine {
-                    return;
-                }
-                let body = if cfg.is_object() { cfg } else { json!({}) };
-                spawn_local(async move {
-                    let r = api(
-                        "POST",
-                        &format!("/api/guilds/{guild}/verification/captcha-preview"),
-                        Some(body),
-                    )
-                    .await;
-                    if let (Ok(v), false) = (r, png.is_disposed()) {
-                        if seq.get_value() == mine {
-                            png.set(v["png"].as_str().map(String::from));
-                        }
+        crate::pageload::after_change(move || {
+            if seq.is_disposed() || seq.get_value() != mine {
+                return;
+            }
+            let body = if cfg.is_object() { cfg } else { json!({}) };
+            spawn_local(async move {
+                let r = api(
+                    "POST",
+                    &format!("/api/guilds/{guild}/verification/captcha-preview"),
+                    Some(body),
+                )
+                .await;
+                if let (Ok(v), false) = (r, png.is_disposed()) {
+                    if seq.get_value() == mine {
+                        png.set(v["png"].as_str().map(String::from));
                     }
-                });
-            },
-            std::time::Duration::from_millis(400),
-        );
+                }
+            });
+        });
     });
     let mode = Signal::derive(move || {
         val.with(|v| {
@@ -1199,7 +1196,7 @@ fn main_message(sec: &str) -> Option<&'static str> {
 }
 
 /// The ticket messages as members see them, drawn by the server from the settings on the page
-/// (saved or not; `POST .../tickets/preview` runs the code the bot posts with), asked 400 ms after
+/// (saved or not; `POST .../tickets/preview` runs the code the bot posts with), asked a moment after
 /// the last change. `greeting`: the greeting of a new ticket, else the panel message.
 #[component]
 pub fn TicketPreview(guild: String, val: RwSignal<Value>, greeting: bool) -> impl IntoView {
@@ -1210,27 +1207,24 @@ pub fn TicketPreview(guild: String, val: RwSignal<Value>, greeting: bool) -> imp
         let t = val.with(|v| v["tickets"].clone());
         seq.update_value(|n| *n += 1);
         let (mine, guild) = (seq.get_value(), g.clone());
-        set_timeout(
-            move || {
-                if seq.is_disposed() || seq.get_value() != mine {
-                    return;
+        crate::pageload::after_change(move || {
+            if seq.is_disposed() || seq.get_value() != mine {
+                return;
+            }
+            let body = json!({"panels": if t["panels"].is_array() { t["panels"].clone() } else { json!([]) },
+                "types": t["types"], "button_per_type": t["button_per_type"] == true, "greeting": t["greeting"]});
+            spawn_local(async move {
+                let r = api(
+                    "POST",
+                    &format!("/api/guilds/{guild}/tickets/preview"),
+                    Some(body),
+                )
+                .await;
+                if !shown.is_disposed() && seq.get_value() == mine {
+                    shown.set(r.unwrap_or_else(|e| json!({"error": e})));
                 }
-                let body = json!({"panels": if t["panels"].is_array() { t["panels"].clone() } else { json!([]) },
-                    "types": t["types"], "button_per_type": t["button_per_type"] == true, "greeting": t["greeting"]});
-                spawn_local(async move {
-                    let r = api(
-                        "POST",
-                        &format!("/api/guilds/{guild}/tickets/preview"),
-                        Some(body),
-                    )
-                    .await;
-                    if !shown.is_disposed() && seq.get_value() == mine {
-                        shown.set(r.unwrap_or_else(|e| json!({"error": e})));
-                    }
-                });
-            },
-            std::time::Duration::from_millis(400),
-        );
+            });
+        });
     });
     let message = Signal::derive(move || {
         let v = shown.get();

@@ -1195,7 +1195,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     // The cards of a settings page fade in when they are placed: the first frame they show in is not at full strength.
     await page.goto(`${base}/#/${gid}`);
     await settle(page);
-    const from = await follow("(() => { const g = document.querySelector('main .cards'); return g && !g.hasAttribute('data-wait') ? +getComputedStyle(g).opacity : null; })()");
+    const from = await follow("(() => { const g = document.querySelector('main:not([data-load]) .cards:not([data-wait])'); if (!g) return null; let o = 1; for (let e = g; e.tagName !== 'MAIN'; e = e.parentElement) o *= +getComputedStyle(e).opacity; return o; })()");
     await page.evaluate((to) => { location.hash = to; }, `#/${gid}/tickets`);
     await page.waitForSelector('main .cards[data-placed]', { timeout: 8000 }).catch(() => failed.push('loads: the tickets cards were not placed'));
     await settle(page);

@@ -66,6 +66,9 @@ fn put_back(at: Vec<(web_sys::Element, i32, i32)>) {
 /// Eases an element's box (height, padding, margin, border) and opacity from where it is now to its resting place (`open`) or to
 /// nothing, with the approved ease. The last frame is the resting frame: the values it eases to are read from the element itself.
 fn ease_box(el: &web_sys::HtmlElement, open: bool, fresh: bool) {
+    if open && crate::pageload::waiting() && el.closest("main[data-load]").ok().flatten().is_some() {
+        return ease_end(el); // not in view yet: it stands at its place when the page shows
+    }
     let Some(w) = web_sys::window() else { return };
     let num = |cs: &web_sys::CssStyleDeclaration, p: &str| {
         cs.get_property_value(p)
@@ -216,14 +219,21 @@ fn css_height(el: &web_sys::HtmlElement) -> f64 {
         })
 }
 
-/// Fades in what follows `el` in the page (its next boxes and those of each box around it, up to `main`): what
-/// style.css hides below a part that still loads (`.wait-below`, `.cards[data-wait]`) shows with a fade when it loads.
-fn fade_after(el: Option<web_sys::Element>, mut sib: Option<web_sys::Element>) {
+/// Fades in what follows `el` in the page: what style.css hides below a part that still loads (`.wait-below`,
+/// `.cards[data-wait]`) shows with a fade when it loads. A page that opens shows all its parts itself (`pageload`).
+fn fade_after(el: Option<web_sys::Element>, sib: Option<web_sys::Element>) {
+    if !crate::pageload::waiting() {
+        enter_after(el, sib, crate::motion::From::Here);
+    }
+}
+
+/// Moves in `sib` and its next boxes, and those of each box around `el`, up to `main`.
+pub(crate) fn enter_after(el: Option<web_sys::Element>, mut sib: Option<web_sys::Element>, from: crate::motion::From) {
     let mut node = el;
     loop {
         while let Some(x) = sib {
             sib = x.next_element_sibling();
-            crate::motion::enter(&x, crate::motion::From::Here);
+            crate::motion::enter(&x, from);
         }
         match node.filter(|n| n.tag_name() != "MAIN" && n.closest("main").ok().flatten().is_some()) {
             Some(n) => {
@@ -249,8 +259,8 @@ fn ease_card(c: &web_sys::HtmlElement) {
     if !c.is_connected() || !st.get_property_value("transition").unwrap_or_default().is_empty() {
         return;
     }
-    if c.closest(".cards[data-wait]").ok().flatten().is_some() {
-        return; // not shown yet: the grid is placed with its new height and fades in
+    if crate::pageload::waiting() || c.closest(".cards[data-wait]").ok().flatten().is_some() {
+        return; // not shown yet: the page or the grid is placed with its new height and fades in
     }
     let now = css_height(c); // its new height: the one its content gives it, read before the next frame is drawn
     if (now - was).abs() < 2.0 {
@@ -447,7 +457,7 @@ pub fn ease_loads() {
         for (at, sib) in below {
             fade_after(at, sib);
         }
-        if loaded {
+        if loaded && !crate::pageload::waiting() {
             for e in &added {
                 if e.is_connected()
                     && e.closest("main").ok().flatten().is_some()
@@ -747,8 +757,10 @@ pub fn eased<T: Clone + Send + Sync + 'static, K: PartialEq + Clone + 'static>(
 
 thread_local! { pub static CSRF: RefCell<String> = const { RefCell::new(String::new()) }; }
 
-/// After a logout: no later 401 may send the page to sign-in (that signed the person in again).
+/// After a logout: no later 401 may send the page to sign-in (that signed the person in again), and the browser drops the
+/// page shapes it kept.
 pub fn signed_out() {
+    crate::pageload::forget();
     CSRF.with(|c| c.borrow_mut().clear());
 }
 
@@ -763,7 +775,14 @@ fn request(method: &str, path: &str) -> gloo_net::http::RequestBuilder {
     .header("x-csrf-token", &csrf)
 }
 
+/// A page that opens waits for the answer (`pageload`).
 pub async fn api(method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+    let _page = crate::pageload::Call::new();
+    api_quiet(method, path, body).await
+}
+
+/// [`api`] for what is not part of the open page (the menu, the bell): no page waits for it.
+pub async fn api_quiet(method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
     let b = request(method, path);
     let req = match body {
         Some(v) => b.json(&v).map_err(|e| e.to_string())?,
@@ -795,6 +814,7 @@ pub async fn post_fresh(g: &str, path: &str, mut body: Value) -> Result<Value, S
 
 /// [`api`] with a file (or other blob) as the raw body, for image uploads.
 pub async fn api_file(method: &str, path: &str, file: web_sys::Blob) -> Result<Value, String> {
+    let _page = crate::pageload::Call::new();
     let req = request(method, path)
         .body(file)
         .map_err(|e| e.to_string())?;
@@ -2168,7 +2188,7 @@ thread_local! {
             let s = s.clone();
             leptos::task::spawn_local(async move {
                 // A failure sets "no limits" (not null), so a page that waits for them does not wait forever.
-                s.set(api("GET", "/api/limits", None).await.unwrap_or_else(|_| serde_json::json!({})))
+                s.set(api_quiet("GET", "/api/limits", None).await.unwrap_or_else(|_| serde_json::json!({})))
             });
         }
         s
@@ -2846,9 +2866,12 @@ pub fn Cards(cards: Vec<AnyView>) -> impl IntoView {
         // Once the grid shows, a card that grows stays in its column (a preview image that came late moved cards
         // after the page showed). Only a new window width places the cards again.
         if root.has_attribute("data-wait") {
-            touched.set_value(true);
+            // In a page that still opens the grid is not in view yet: a part that comes late still finds its best place.
+            touched.set_value(!crate::pageload::waiting());
             let _ = root.remove_attribute("data-wait");
-            crate::motion::enter(&root, crate::motion::From::Here); // the placed grid fades in, it never shows at once
+            if !crate::pageload::waiting() {
+                crate::motion::enter(&root, crate::motion::From::Here); // the placed grid fades in, it never shows at once
+            }
             fade_after(root.parent_element(), root.next_element_sibling());
         }
     };
@@ -2872,7 +2895,7 @@ pub fn Cards(cards: Vec<AnyView>) -> impl IntoView {
             if (w - width.get_value()).abs() > 0.5 {
                 width.set_value(w);
                 touched.set_value(false);
-            } else if touched.get_value() {
+            } else if touched.get_value() || !(crate::pageload::waiting() || r.has_attribute("data-wait")) {
                 return;
             }
             lay();

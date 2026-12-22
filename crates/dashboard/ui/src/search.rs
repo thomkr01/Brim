@@ -1,5 +1,5 @@
 //! Header settings search: finds any schema field or page, and the open page shows only its hits.
-use crate::common::api;
+use crate::common::api_quiet;
 use leptos::{html, prelude::*, task::spawn_local};
 use serde_json::Value;
 
@@ -139,7 +139,7 @@ pub fn SearchBox(
                     )
                 })
                 .collect();
-            let r = api("GET", &format!("/api/guilds/{g}/schema"), None).await;
+            let r = api_quiet("GET", &format!("/api/guilds/{g}/schema"), None).await;
             if failed.is_disposed() {
                 return;
             }
