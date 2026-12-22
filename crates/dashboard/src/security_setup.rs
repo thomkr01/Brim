@@ -137,11 +137,15 @@ fn stricter(key: &str, now: &Value, wanted: &Value) -> bool {
 
 /// [`changes`] without the stricter values and the lines kept as they are.
 pub(crate) fn changes_kept(config: &Value, kept: &[(String, String)]) -> Vec<Change> {
+    let (key, log, _) = crate::overview_on::test_mode("joinraid");
+    let raid_logs = crate::overview::on(config, "joinraid") && config["joinraid"][key] == log;
     wanted()
         .iter()
         // These switches have their own rows, so the score counts them once (D5). Remove dangerous
         // roles lists who loses roles first.
         .filter(|(k, _)| !OWN_ROWS.contains(&k.as_str()))
+        // So has a Join Raid that only logs (`TEST_MODE_OFF`).
+        .filter(|(k, _)| *k != "joinraid.action" || !raid_logs)
         .filter_map(|(k, w)| {
             let now = current(config, k);
             let line = format!("{}{k}", crate::rowmodel::PROFILE_LINE);
@@ -431,6 +435,21 @@ pub(crate) fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_join_raid_that_only_logs_has_one_row() {
+        let line = |c: Value| changes(&c).iter().any(|x| x.key == "joinraid.action");
+        assert!(!line(
+            json!({"joinraid": {"enabled": true, "action": "Log"}})
+        ));
+        assert!(line(
+            json!({"joinraid": {"enabled": true, "action": "Kick"}})
+        ));
+        // Off, there is no test mode row to say it.
+        assert!(line(
+            json!({"joinraid": {"enabled": false, "action": "Log"}})
+        ));
+    }
 
     #[test]
     fn every_recommended_value_names_a_real_setting() {

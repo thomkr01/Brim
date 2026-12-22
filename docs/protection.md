@@ -23,6 +23,8 @@ The join gate checks new accounts and bots. Brim logs each punishment with the r
 
 The join gate has a test mode. Brim then logs what the join gate would do and punishes nobody. Join raid, verification and the Raider List still work. The Overview shows a row while test mode is on. The "Turn off" button in the row ends it.
 
+The join raid action "Log" is its test mode. Brim then logs the raid and punishes nobody. The Overview shows a row while it is on. The "Turn off" button in the row sets the action to "Ban", the default. A finished setup does the same.
+
 ## Golden channel
 
 The golden channel is a trap. A hacked account writes in every channel. Whoever writes in the golden channel gets a punishment. The notice in the channel shows how many members it caught. Brim edits the notice after catches, at most once every 30 seconds. The golden channel has its own switch, and it runs while the Protection switch is on. The Moderation switch does not stop it.

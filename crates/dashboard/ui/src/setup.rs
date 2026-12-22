@@ -170,15 +170,17 @@ fn recommended(saved: &Value, can: impl Fn(&str) -> bool) -> Value {
 }
 
 /// A finished setup acts: a part that ends up on leaves its test mode, so "is protected" is true.
-/// The Golden channel's test mode is its action Log; it goes back to the default, Softban.
+/// The test mode of the Golden channel and Join Raid is their action Log; it goes back to the default.
 fn end_test_mode(c: &mut Value, can: impl Fn(&str) -> bool) {
     for sec in ["automod", "joingate"] {
         if can(sec) && is_on(c, sec) && c[sec]["test_mode"] == json!(true) {
             c[sec]["test_mode"] = json!(false);
         }
     }
-    if can("catch") && is_on(c, "catch") && c["catch"]["action"] == "Log" {
-        c["catch"]["action"] = json!("Softban");
+    for (sec, default) in [("catch", "Softban"), ("joinraid", "Ban")] {
+        if can(sec) && is_on(c, sec) && c[sec]["action"] == "Log" {
+            c[sec]["action"] = json!(default);
+        }
     }
 }
 
@@ -1115,6 +1117,21 @@ mod tests {
         let mut none = json!({"joingate": {"enabled": true}});
         end_test_mode(&mut none, |_| true);
         assert!(none["joingate"].get("test_mode").is_none());
+    }
+
+    #[test]
+    fn a_finished_setup_ends_join_raid_test_mode() {
+        let mut c = json!({"joinraid": {"enabled": true, "action": "Log"}});
+        end_test_mode(&mut c, |_| true);
+        assert_eq!(c["joinraid"]["action"], json!("Ban"));
+        for keep in [
+            json!({"joinraid": {"enabled": true, "action": "Kick"}}),
+            json!({"joinraid": {"enabled": false, "action": "Log"}}),
+        ] {
+            let mut c = keep.clone();
+            end_test_mode(&mut c, |_| true);
+            assert_eq!(c, keep);
+        }
     }
 
     #[test]

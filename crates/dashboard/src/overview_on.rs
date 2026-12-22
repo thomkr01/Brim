@@ -14,7 +14,7 @@ pub(crate) const PERMITS_MOVE: &str = "permits_move";
 pub(crate) const REPORT_LOG: &str = "report_log_channel";
 
 /// Turns the test mode of a part off: (section, Fix setting, row id, title).
-pub(crate) const TEST_MODE_OFF: [(&str, &str, &str, &str); 3] = [
+pub(crate) const TEST_MODE_OFF: [(&str, &str, &str, &str); 4] = [
     (
         "automod",
         "test_mode_off_automod",
@@ -33,13 +33,20 @@ pub(crate) const TEST_MODE_OFF: [(&str, &str, &str, &str); 3] = [
         "test_mode_catch",
         "Golden channel is in test mode",
     ),
+    (
+        "joinraid",
+        "test_mode_off_joinraid",
+        "test_mode_joinraid",
+        "Join Raid is in test mode",
+    ),
 ];
 
 /// The setting that puts a section in test mode, that value, and the value that ends it. The
-/// golden channel's test mode is its action Log; it goes back to the default.
+/// test mode of the golden channel and Join Raid is their action Log; it goes back to the default.
 pub(crate) fn test_mode(section: &str) -> (&'static str, Value, Value) {
     match section {
         "catch" => ("action", json!("Log"), json!("Softban")),
+        "joinraid" => ("action", json!("Log"), json!("Ban")),
         _ => ("test_mode", json!(true), json!(false)),
     }
 }
@@ -130,6 +137,10 @@ fn config_rows(config: &Value, has_backup: bool, has_key: bool, vpn_lists: bool)
             "catch" => (
                 "Brim only logs who writes in the golden channel. It punishes nobody there.",
                 "Golden Channel",
+            ),
+            "joinraid" => (
+                "Its action is Log. Brim only logs who joins during a raid. It punishes nobody.",
+                "Join Raid",
             ),
             _ => (
                 "Brim only logs what the Join Gate would do. It punishes nobody who joins.",
@@ -743,14 +754,20 @@ mod tests {
         };
         let all = json!({"automod": {"enabled": true, "test_mode": true},
             "joingate": {"enabled": true, "test_mode": true},
-            "catch": {"enabled": true, "action": "Log"}});
+            "catch": {"enabled": true, "action": "Log"},
+            "joinraid": {"enabled": true, "action": "Log"}});
         assert_eq!(
             ids(all),
-            ["test_mode_automod", "test_mode_joingate", "test_mode_catch"]
+            [
+                "test_mode_automod",
+                "test_mode_joingate",
+                "test_mode_catch",
+                "test_mode_joinraid"
+            ]
         );
         // Off, the test mode holds nothing back, except Brim's actions on Discord AutoMod rules.
         let off = json!({"automod": {"test_mode": true}, "joingate": {"test_mode": true},
-            "catch": {"enabled": false, "action": "Log"}});
+            "catch": {"enabled": false, "action": "Log"}, "joinraid": {"action": "Log"}});
         assert!(ids(off.clone()).is_empty());
         let mut rules = off;
         rules["discord_automod"] = json!({"actions": {"77": ["timeout"]}});

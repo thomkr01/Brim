@@ -275,6 +275,11 @@ fn words(r: &Value) -> (String, String, String) {
             "Turn off the test mode of the golden channel".into(),
             "The golden channel works again.".into(),
         ),
+        ("test_mode_off_joinraid", _) => (
+            "Brim bans the accounts that join during a raid again.".into(),
+            "Set the Join Raid action to Ban".into(),
+            "Join Raid works again.".into(),
+        ),
         ("enforce_permits", _) => w(
             "Turn on: remove dangerous roles from members without permits",
             "Brim takes the dangerous roles from members without a permit now.",
