@@ -2300,6 +2300,32 @@ async fn log_channels_again(
     made
 }
 
+/// The ids of the server's channels, read now. Empty is a server Brim could not read: then
+/// nothing counts as deleted ([`lives_in`]).
+async fn channel_ids(st: &AppState, guild: i64) -> Result<Vec<Value>, ApiError> {
+    let list = st
+        .discord
+        .call(Method::GET, &format!("/guilds/{guild}/channels"), None)
+        .await?;
+    let ids = list.as_array().into_iter().flatten();
+    Ok(ids.map(|c| c["id"].clone()).collect())
+}
+
+fn lives_in(ids: &[Value], v: &Value) -> bool {
+    ids.is_empty() || ids.contains(v)
+}
+
+/// Whether a set log channel or event log channel was deleted in Discord.
+fn log_gone(config: &Value, ids: &[Value]) -> bool {
+    let alive = |v: &Value| lives_in(ids, v);
+    let events = config["logging"]["events"].as_object();
+    LOG_CHANNELS
+        .iter()
+        .map(|(p, _)| at(config, p))
+        .chain(events.into_iter().flat_map(|e| e.values()))
+        .any(|v| gone(v, &alive))
+}
+
 /// Auto Setup and `log_setup`: the essential log channels, the `picked` ones, and the set ones
 /// that were deleted in Discord. Returns what it made.
 pub(crate) async fn setup_logs(
@@ -2308,18 +2334,8 @@ pub(crate) async fn setup_logs(
     config: &mut Value,
     picked: Option<Vec<String>>,
 ) -> Result<Vec<&'static str>, ApiError> {
-    let list = st
-        .discord
-        .call(Method::GET, &format!("/guilds/{guild}/channels"), None)
-        .await?;
-    let ids: Vec<&Value> = list
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|c| &c["id"])
-        .collect();
-    // An empty list is a server Brim could not read: nothing counts as deleted.
-    let alive = |v: &Value| ids.is_empty() || ids.contains(&v);
+    let ids = channel_ids(st, guild).await?;
+    let alive = |v: &Value| lives_in(&ids, v);
     log_channels_again(st, guild, config, &alive, essentials_and(picked)).await
 }
 
@@ -2459,9 +2475,11 @@ async fn log_setup_todo(State(st): State<AppState>, s: Sess, Path(guild): Path<i
     api::require(&st, &s, guild, Level::Viewer, false).await?;
     let (_, config) = store::current(&st.db, guild).await?;
     let (missing, unset) = log_gaps(&config, |_| true);
-    Ok(Json(
-        json!({"todo": !missing.is_empty() || !unset.is_empty()}),
-    ))
+    let todo = !missing.is_empty()
+        || !unset.is_empty()
+        // A failed read counts as no deleted channel.
+        || log_gone(&config, &channel_ids(&st, guild).await.unwrap_or_default());
+    Ok(Json(json!({"todo": todo})))
 }
 
 pub(crate) async fn log_channels(
@@ -2929,6 +2947,38 @@ mod tests {
         let on = |id: &str| json!({"catch": {"enabled": true, "channel": id}});
         assert!(!missing(on("5"), Some(true)).await);
         assert!(missing(on("6"), Some(true)).await, "deleted in Discord");
+    }
+
+    #[tokio::test]
+    async fn the_log_channel_button_shows_for_a_deleted_channel() {
+        let Some((mut st, s, g)) = crate::api::g3_handler_tests::setup(9_956_000_000).await else {
+            return;
+        };
+        let app = axum::Router::new().route(
+            "/guilds/{id}/channels",
+            axum::routing::get(|| async { Json(json!([{"id": "5"}])) }),
+        );
+        st.discord.api = mock_state(app).await.discord.api;
+        // Every log type and every event has channel 5, which lives.
+        let mut c = json!({});
+        for (p, _) in LOG_CHANNELS {
+            *p.iter().fold(&mut c, |v, k| &mut v[*k]) = json!("5");
+        }
+        for e in log_gaps(&c, |_| true).1 {
+            c["logging"]["events"][e] = json!("5");
+        }
+        for (reports, want) in [("5", false), ("6", true)] {
+            c["logging"]["routes"]["report"] = json!(reports);
+            let mut tx = st.db.begin().await.unwrap();
+            let v = store::current(&st.db, g).await.unwrap().0;
+            store::commit(&mut tx, g, v, &c, 7).await.unwrap();
+            tx.commit().await.unwrap();
+            let r = log_setup_todo(State(st.clone()), s.clone(), Path(g))
+                .await
+                .unwrap();
+            assert_eq!(r.0["todo"], json!(want), "reports in {reports}");
+        }
+        assert!(!log_gone(&c, &[]), "no answer from Discord");
     }
 
     #[tokio::test]
