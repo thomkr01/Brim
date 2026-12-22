@@ -7018,6 +7018,29 @@ pub fn area(d: &Def) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// The variables of one message whose name means another thing elsewhere: (entry, variable, name in
+/// the editor, example). Read before [`VAR_INFO`], which has each name once.
+const KEY_VARS: &[(&str, &str, &str, &str)] = &[
+    (
+        "giveaway.entry_ok",
+        "why",
+        "Why the member has more than one entry",
+        "Booster role: 5 entries",
+    ),
+    (
+        "dm.automod_timeout",
+        "why",
+        "Automod reason (with \": \", empty when hidden)",
+        ": Message spam",
+    ),
+    (
+        "dm.automod_timeout",
+        "note",
+        "Appeal note (new line first)",
+        "\nYou can appeal here: https://example.com/appeal",
+    ),
+];
+
 /// (variable, name in the editor, example for the preview and the test DM).
 const VAR_INFO: &[(&str, &str, &str)] = &[
     ("member", "The member (mention)", "@alex"),
@@ -7105,11 +7128,6 @@ const VAR_INFO: &[(&str, &str, &str)] = &[
         "Ended late: Brim was offline at the end time.",
     ),
     (
-        "why",
-        "Why the member has more than one entry",
-        "Booster role: 5 entries",
-    ),
-    (
         "link",
         "Link to the giveaway message",
         "https://discord.com/channels/1/2/3",
@@ -7165,16 +7183,6 @@ const VAR_INFO: &[(&str, &str, &str)] = &[
         "next_link",
         "When the next link can be made",
         "in 10 minutes",
-    ),
-    (
-        "why",
-        "Automod reason (with \": \", empty when hidden)",
-        ": Message spam",
-    ),
-    (
-        "note",
-        "Appeal note (new line first)",
-        "\nYou can appeal here: https://example.com/appeal",
     ),
     ("time", "Time left to verify", "10 minutes"),
     ("kind", "Appeal kind", "ban"),
@@ -7254,7 +7262,6 @@ const VAR_INFO: &[(&str, &str, &str)] = &[
         "Why the case no longer holds the member",
         "case #14 came after it",
     ),
-    ("text", "Bot text (required)", "The text Brim writes here."),
     (
         "panels",
         "A line per ticket panel that has a description (Tickets tab)",
@@ -7578,6 +7585,9 @@ pub fn var_info(key: &str, name: &str) -> (&'static str, &'static str) {
 }
 
 fn var_info_raw(key: &str, name: &str) -> (&'static str, &'static str) {
+    if let Some(v) = KEY_VARS.iter().find(|v| v.0 == key && v.1 == name) {
+        return (v.2, v.3);
+    }
     if key == "reply.tag.not_posted" && name == "reason" {
         return ("Why Brim did not post it", "the message was deleted");
     }
@@ -9424,5 +9434,27 @@ mod hint_tests {
         for (name, hint, _) in super::FACT_VARS.iter().chain(super::VAR_INFO) {
             assert!(!hint.contains("{e:"), "{name}: {hint}");
         }
+    }
+
+    /// Only the first row of a name is read, so a second one shows the example of another message.
+    #[test]
+    fn each_variable_has_one_row() {
+        for list in [super::FACT_VARS, super::VAR_INFO, super::FEED_VARS] {
+            for (i, v) in list.iter().enumerate() {
+                assert!(
+                    list[..i].iter().all(|o| o.0 != v.0),
+                    "{} is there twice",
+                    v.0
+                );
+            }
+        }
+        for (key, name, ..) in super::KEY_VARS {
+            let def = super::find(key).unwrap_or_else(|| panic!("{key}"));
+            assert!(def.vars.contains(name), "{key}: {name}");
+        }
+        assert_eq!(
+            super::var_info("dm.automod_timeout", "why").1,
+            ": Message spam"
+        );
     }
 }
