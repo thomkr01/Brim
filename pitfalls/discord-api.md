@@ -153,3 +153,5 @@ Join Raid read its Warned Roles (strings in the config) with `r.parse.ok.map(Id:
 
 **One missing permission stopped every punishment in a server.**
 The refused-calls guard was per server, so a raid without Ban Members also stopped kicks and timeouts, and the join lock let joiners in. *Avoid:* `discord_health` counts and blocks per server and per punishment (its permission bit).
+
+A member's reaction stays on a message after they leave. `rr_picks` was deleted at the leave, so after a rejoin the catch-up read the old reaction as a new one and gave the role back. *Avoid:* keep the record of a reaction for as long as the reaction can stand; do not tie it to the membership. The record then has to go everywhere the reaction goes: a deleted message or channel, a role taken off the menu. *Check:* `a_rejoin_gets_no_role_back_from_an_old_reaction`, `a_pick_goes_with_its_reaction`.

@@ -358,7 +358,13 @@ async fn run(app: &Arc<App>, j: &Job) -> Result<Done> {
                 m.joined_at,
                 m.communication_disabled_until,
             ),
-            None => return Ok(Done::Said("rr.nothing")),
+            None => {
+                // The catch-up saw no reaction of a member who left: the pick goes too.
+                if let Want::Remove(r) = j.want {
+                    store::unpick(&app.pool, j.post, j.user.get() as i64, r.get() as i64).await?;
+                }
+                return Ok(Done::Said("rr.nothing"));
+            }
         },
     };
     if bot {
@@ -982,6 +988,8 @@ pub async fn catchup_job(app: &Arc<App>, gid: Id<GuildMarker>, row: &jobs::Job) 
                 continue;
             };
             let Some(reactors) = reactors(app, channel, message, &e).await? else {
+                // The message or the emoji is gone, and the reactions with it.
+                store::forget_picks(&app.pool, post.id, Some(item.role.get() as i64)).await?;
                 save().await;
                 continue;
             };
@@ -1102,7 +1110,7 @@ pub async fn on_message_delete(app: &App, gid: Id<GuildMarker>, messages: &[i64]
     store::mark_gone(&app.pool, gid.get() as i64, messages).await
 }
 
-/// A member left: the reaction picks Brim kept for them go.
+/// A member left. Their reaction picks stay with their reactions ([`store::forget_member`]).
 pub async fn on_leave(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> Result<()> {
     store::forget_member(&app.pool, gid.get() as i64, user.get() as i64).await
 }

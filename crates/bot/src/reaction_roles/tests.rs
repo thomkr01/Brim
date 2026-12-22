@@ -440,3 +440,135 @@ async fn the_strip_job_takes_the_role_only_from_its_pickers() {
         .await;
     t.cleanup().await;
 }
+
+#[tokio::test]
+async fn a_rejoin_gets_no_role_back_from_an_old_reaction() {
+    let Some(t) = T::new(909).await else { return };
+    let id = setup(&t, on(), Style::Reaction, &[11, 12], &[]).await;
+    let add: ReactionAdd = serde_json::from_value(reaction(&t, "🎫", &[])).unwrap();
+    on_reaction_add(&t.app, &add).await.unwrap();
+    assert!(seen(&t, &put(&t, USER, 11)).await);
+    for _ in 0..100 {
+        if !store::picked(&t.app.pool, id, 11).await.unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // They leave and join again without the role. The reaction is still on the message.
+    on_leave(&t.app, t.g(0), Id::new(USER)).await.unwrap();
+    t.set(|m| m.reacted = vec![USER]);
+    catchup_job(&t.app, t.g(0), &row(json!({}))).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(t.calls(&put(&t, USER, 11)), 1);
+    // Untick, then tick: the role is given again.
+    let gone: ReactionRemove = serde_json::from_value(reaction(&t, "🎫", &[])).unwrap();
+    on_reaction_remove(&t.app, &gone).await.unwrap();
+    for _ in 0..100 {
+        if store::picked(&t.app.pool, id, 11).await.unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    on_reaction_add(&t.app, &add).await.unwrap();
+    for _ in 0..100 {
+        if t.calls(&put(&t, USER, 11)) == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(t.calls(&put(&t, USER, 11)), 2);
+    t.cleanup().await;
+}
+
+/// Reacts with the first emoji and waits until the pick is kept.
+async fn picked_one(t: &T, id: i64) {
+    let add: ReactionAdd = serde_json::from_value(reaction(t, "🎫", &[])).unwrap();
+    on_reaction_add(&t.app, &add).await.unwrap();
+    for _ in 0..100 {
+        if !store::picked(&t.app.pool, id, 11).await.unwrap().is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the pick was not kept");
+}
+
+#[tokio::test]
+async fn a_kept_pick_does_not_count_for_one_role_or_a_limit() {
+    for (n, pick, max) in [
+        (910, brim_core::reaction_roles::Pick::One, 0),
+        (911, brim_core::reaction_roles::Pick::Any, 1),
+    ] {
+        let Some(t) = T::new(n).await else { return };
+        let id = setup(&t, on(), Style::Reaction, &[11, 12], &[]).await;
+        let mut m = menu(Style::Reaction, &[11, 12]);
+        m.items = vec![item(11, "🎫"), item(12, "🎮")];
+        (m.pick, m.max) = (pick, max);
+        store::save(
+            &t.app.pool,
+            t.g(0).get() as i64,
+            Some(id),
+            "Roles",
+            None,
+            &[m],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        picked_one(&t, id).await;
+        // Left and back without the role: the other role is free to take.
+        on_leave(&t.app, t.g(0), Id::new(USER)).await.unwrap();
+        let g = t.g(0).get();
+        t.set(|m| {
+            m.members.insert((g, USER), vec![]);
+        });
+        let other: ReactionAdd = serde_json::from_value(reaction(&t, "🎮", &[])).unwrap();
+        on_reaction_add(&t.app, &other).await.unwrap();
+        assert!(seen(&t, &put(&t, USER, 12)).await);
+        assert_eq!(t.calls(&del(&t, USER, 11)), 0);
+        t.cleanup().await;
+    }
+}
+
+#[tokio::test]
+async fn a_pick_goes_with_its_reaction() {
+    let Some(t) = T::new(912).await else { return };
+    let id = setup(&t, on(), Style::Reaction, &[11, 12], &[]).await;
+    let g = t.g(0).get() as i64;
+    let kept = || store::picked(&t.app.pool, id, 11);
+    let again = || store::pick(&t.app.pool, id, g, USER as i64, 11);
+    // The message is deleted.
+    again().await.unwrap();
+    store::mark_gone(&t.app.pool, g, &[POST_MSG as i64])
+        .await
+        .unwrap();
+    assert!(kept().await.unwrap().is_empty());
+    // The channel is deleted.
+    again().await.unwrap();
+    store::forget_channel_picks(&t.app.pool, g, 5)
+        .await
+        .unwrap();
+    assert!(kept().await.unwrap().is_empty());
+    // A member who left no longer reacts.
+    store::record_post(&t.app.pool, g, id, 5, POST_MSG as i64)
+        .await
+        .unwrap();
+    again().await.unwrap();
+    t.set(|m| {
+        m.members.remove(&(g as u64, USER));
+        m.reacted = vec![];
+    });
+    catchup_job(&t.app, t.g(0), &row(json!({}))).await.unwrap();
+    for _ in 0..100 {
+        if kept().await.unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(kept().await.unwrap().is_empty());
+    // The role is taken off the menu.
+    again().await.unwrap();
+    store::take_off(&t.app.pool, g, 11).await.unwrap();
+    assert!(kept().await.unwrap().is_empty());
+    t.cleanup().await;
+}

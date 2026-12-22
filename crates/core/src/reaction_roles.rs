@@ -433,6 +433,7 @@ pub async fn save(
                 .map(|r| r.get() as i64)
                 .collect();
             note_dropped(&mut tx, guild, &gone).await?;
+            trim_picks(&mut tx, id, menus).await?;
             id
         }
         None => {
@@ -468,6 +469,35 @@ pub async fn save(
         .await?;
     tx.commit().await?;
     Ok(Ok(id))
+}
+
+/// A pick goes with its reaction: the post's picks of a role that has no reaction on it now.
+async fn trim_picks(c: &mut sqlx::PgConnection, post: i64, menus: &[Menu]) -> Result<()> {
+    let on: Vec<i64> = menus
+        .iter()
+        .filter(|m| m.style == Style::Reaction)
+        .flat_map(Menu::roles)
+        .map(|r| r.get() as i64)
+        .collect();
+    sqlx::query("DELETE FROM rr_picks WHERE post_id = $1 AND role_id <> ALL($2)")
+        .bind(post)
+        .bind(&on)
+        .execute(c)
+        .await?;
+    Ok(())
+}
+
+/// A channel is gone, and the reactions on its posts with it.
+pub async fn forget_channel_picks(pool: &PgPool, guild: i64, channel: i64) -> Result<()> {
+    sqlx::query(
+        "DELETE FROM rr_picks WHERE post_id IN
+           (SELECT id FROM reaction_posts WHERE guild_id = $1 AND channel_id = $2)",
+    )
+    .bind(guild)
+    .bind(channel)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// Remembers roles that left every post, so their holders can be asked about.
@@ -517,6 +547,15 @@ pub async fn record_post(
 pub async fn mark_gone(pool: &PgPool, guild: i64, messages: &[i64]) -> Result<()> {
     sqlx::query(
         "UPDATE reaction_posts SET gone = true WHERE guild_id = $1 AND message_id = ANY($2)",
+    )
+    .bind(guild)
+    .bind(messages)
+    .execute(pool)
+    .await?;
+    // The reactions went with the message.
+    sqlx::query(
+        "DELETE FROM rr_picks WHERE post_id IN
+           (SELECT id FROM reaction_posts WHERE guild_id = $1 AND message_id = ANY($2))",
     )
     .bind(guild)
     .bind(messages)
@@ -586,6 +625,7 @@ pub async fn take_off(pool: &PgPool, guild: i64, role: i64) -> Result<Vec<Post>>
             .bind(Json(&menus))
             .execute(pool)
             .await?;
+        trim_picks(&mut *pool.acquire().await?, p.id, &menus).await?;
         changed.push(Post {
             menus: Json(menus),
             ..p
@@ -683,10 +723,11 @@ pub async fn forget_given(pool: &PgPool, guild: i64, role: i64) -> Result<()> {
     Ok(())
 }
 
-/// A member left: the reaction picks, given and held roles that name them go.
+/// A member left: the given and held roles that name them go. The picks stay, like the reactions on
+/// the message: without them a catch-up reads an old reaction as a new one and gives the role back
+/// after a rejoin with no press.
 pub async fn forget_member(pool: &PgPool, guild: i64, user: i64) -> Result<()> {
     for q in [
-        "DELETE FROM rr_picks WHERE guild_id = $1 AND user_id = $2",
         "DELETE FROM rr_given WHERE guild_id = $1 AND user_id = $2",
         "DELETE FROM rr_held_roles WHERE guild_id = $1 AND user_id = $2",
     ] {
