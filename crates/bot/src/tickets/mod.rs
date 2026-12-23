@@ -259,7 +259,7 @@ async fn logs_category(app: &App, gid: Id<GuildMarker>) -> Result<Id<ChannelMark
         return Ok(c.id);
     }
     let own = brim_core::make::overwrites(&private_category(gid.get(), app.me.get()));
-    Ok(crate::make::channel(
+    crate::make::channel(
         app,
         gid,
         LOGS_CATEGORY,
@@ -267,7 +267,7 @@ async fn logs_category(app: &App, gid: Id<GuildMarker>) -> Result<Id<ChannelMark
         brim_core::make::Access::Own(own),
         json!({}),
     )
-    .await?)
+    .await
 }
 
 /// Tickets are on but the category is unset or deleted: make it (and the log when that is unset)

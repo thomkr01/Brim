@@ -131,7 +131,7 @@ mod tests {
         let ow = |name: &str, id: u64| {
             let all = live.named(name).unwrap()["permission_overwrites"].clone();
             let one = all.as_array().unwrap().iter();
-            one.filter(|o| o["id"] == id.to_string())
+            one.filter(|o| o["id"].as_str() == Some(&*id.to_string()))
                 .map(|o| o["deny"].as_str().unwrap().parse::<u64>().unwrap())
                 .next()
         };
