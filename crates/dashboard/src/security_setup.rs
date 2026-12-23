@@ -368,6 +368,12 @@ fn also(config: &Value, section: &str) -> Option<String> {
                 )
             })
         }
+        "automod" if !filled.is_empty() => Some(
+            "Turn on also starts the filters the Setup wizard starts, which delete messages and punish who sends them.".into(),
+        ),
+        "raider_list" if acts("action") => {
+            Some("Turn on also bans the accounts on the list.".into())
+        }
         "joinraid" if acts("action") => {
             Some("Turn on also bans the accounts that join in a raid.".into())
         }

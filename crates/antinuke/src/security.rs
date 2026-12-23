@@ -152,11 +152,14 @@ pub const LOG_FALLBACK: &str = "fallback_log_channel";
 pub const EVERYONE_TO_MAIN: &str = "everyone_to_main";
 
 /// The protection modules: (name, config section, the [`Fix::setting`] that switches it on).
-pub const MODULES: [(&str, &str, &str); 4] = [
+pub const MODULES: [(&str, &str, &str); 7] = [
     ("Anti-nuke", "antinuke", "enable_antinuke"),
     ("Join gate", "joingate", "enable_joingate"),
     ("Join raid", "joinraid", "enable_joinraid"),
     ("Verification", "verification", "enable_verification"),
+    ("Auto Mod", "automod", "enable_automod"),
+    ("Raider List", "raider_list", "enable_raider_list"),
+    ("Panic Mode", "panic", "enable_panic"),
 ];
 
 /// The module switch of Panic Mode and the golden channel (`modules.protection`): its row's name

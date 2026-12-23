@@ -11,6 +11,7 @@ use brim_antinuke::security::{
     QUARANTINE_ROLE, STAFF_HOIST, STANDARD_ACCESS, TICKET_LOG_PLACE,
 };
 use brim_core::push::access::STAFF_ACCESS;
+use brim_core::sections::{off_rows, OFF_ROWS};
 use serde_json::{json, Value};
 
 /// The [`brim_antinuke::security::Fix::setting`] of a Keep; `role_id` names the row, `shown` what
@@ -21,57 +22,22 @@ pub(crate) const UNKEEP: &str = "unkeep_row";
 /// The row id of one kept line of the recommended setup: `security_profile:<section.path>`.
 pub(crate) const PROFILE_LINE: &str = "security_profile:";
 
-/// The rows that say a part is off: (row id, the switch). Off is the owner's own choice, so each has
-/// a Keep and Fix all leaves it.
-const OFF_ROWS: [(&str, &str); 8] = [
-    ("module_anti-nuke", "antinuke.enabled"),
-    ("module_join_gate", "joingate.enabled"),
-    ("module_join_raid", "joinraid.enabled"),
-    ("module_verification", "verification.enabled"),
-    ("module_protection", "modules.protection"),
-    ("backups_off", "backups.enabled"),
-    ("enforce_permits_off", "misc.enforce_permits"),
-    ("suspicion_off", "automod.filters.suspicion.enabled"),
-];
-
+/// The part of an [`OFF_ROWS`] row.
 fn off_row(id: &str) -> Option<&'static str> {
     OFF_ROWS.iter().find(|r| r.0 == id).map(|r| r.1)
-}
-
-/// The rows of [`OFF_ROWS`] that `config` gives.
-fn off_rows(config: &Value) -> Vec<&'static str> {
-    let off = |path: &str| {
-        let sec = path.split('.').next().unwrap_or_default();
-        let at = path.split('.').fold(config, |v, k| &v[k]);
-        match path {
-            // Not set is on.
-            "modules.protection" => at == false,
-            _ => {
-                let module = brim_core::sections::module_of(sec);
-                at != true || module.is_some_and(|m| config["modules"][m] == false)
-            }
-        }
-    };
-    OFF_ROWS.iter().filter(|r| off(r.1)).map(|r| r.0).collect()
-}
-
-/// The parts a save turned on again: their Keep ends with it (`store::commit`).
-pub(crate) fn on_again(before: &Value, config: &Value) -> Vec<&'static str> {
-    let still = off_rows(config);
-    let mut l = off_rows(before);
-    l.retain(|id| !still.contains(id));
-    l
 }
 
 /// The Keeps of the parts a setup turned off (`set`: what it was asked to change, as
 /// `[path, value]`) and that are off in `config`, for a person of `level`.
 pub(crate) fn keep_off(config: &Value, set: &[Value], level: Level) -> Vec<(String, String)> {
-    let asked = |path: &str| set.iter().any(|e| e[0] == path && e[1] == false);
+    let off = |e: &Value, path: &str| e[0] == path && (e[1] == false || e[1] == 0);
+    let asked = |paths: &[&str]| paths.iter().any(|p| set.iter().any(|e| off(e, p)));
+    let gives = off_rows(config);
     OFF_ROWS
         .iter()
-        .filter(|(id, path)| asked(path) && off_rows(config).contains(id))
-        .filter(|(id, _)| level >= need(Some(KEEP), Some(id)))
-        .map(|(id, _)| (id.to_string(), shown(id, "")))
+        .filter(|(id, _, paths)| asked(paths) && gives.contains(id))
+        .filter(|(id, ..)| level >= need(Some(KEEP), Some(id)))
+        .map(|(id, ..)| (id.to_string(), shown(id, "")))
         .collect()
 }
 
@@ -99,7 +65,7 @@ fn kind(setting: &str, id: &str) -> Kind {
     use Kind::*;
     if id.starts_with(brim_antinuke::security::NOTE)
         || off_row(id).is_some()
-        || matches!(id, "jobs_given_up" | "catch_off")
+        || id == "jobs_given_up"
     {
         return Choice;
     }
@@ -148,9 +114,7 @@ pub(crate) fn need(setting: Option<&str>, role_id: Option<&str>) -> Level {
                     .unwrap_or_default(),
             ),
             Some("restore_off") => section("backups"),
-            Some(r) => off_row(r).map_or(Level::Admin, |p| {
-                section(p.split('.').next().unwrap_or_default())
-            }),
+            Some(r) => off_row(r).map_or(Level::Admin, section),
             None => Level::Admin,
         },
         _ => Level::Admin,
@@ -591,7 +555,6 @@ fn may_keep(id: &str) -> bool {
                 | "whitelist"
                 | "notifications"
                 | "jobs_given_up"
-                | "catch_off"
                 | "logging_off"
         )
 }
@@ -733,9 +696,9 @@ mod tests {
         }
         let mut on = off.clone();
         on["joingate"]["enabled"] = json!(true);
-        assert_eq!(on_again(&off, &on), ["module_join_gate"]);
-        assert!(on_again(&on, &off).is_empty());
-        for (id, _) in OFF_ROWS {
+        assert!(off_rows(&off).contains(&"module_join_gate"));
+        assert!(!off_rows(&on).contains(&"module_join_gate"));
+        for (id, ..) in OFF_ROWS {
             assert!(may_keep(id), "{id}");
         }
     }

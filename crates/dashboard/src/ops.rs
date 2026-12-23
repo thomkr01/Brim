@@ -2164,7 +2164,10 @@ async fn setup_fix(
                     "Members who verify would get no role. Run the Setup wizard: it makes the role first.".into(),
                 ));
             }
-            config[*section]["enabled"] = json!(true);
+            for k in brim_core::sections::switch_keys(section) {
+                let on = crate::security_setup::wanted().get(&format!("{section}.{k}"));
+                config[*section][*k] = on.cloned().unwrap_or(json!(true));
+            }
             // The same values as the setup wizard: Join Gate with its switch only has no filter on.
             crate::security_setup::fill(&mut config, section);
             // Its module goes on too, or the fix would change nothing (same bar: Trusted Admin).

@@ -931,6 +931,13 @@ pub(crate) async fn append(
         brim_core::jobs::enqueue_once(&mut *tx, guild, "permit_sync", at).await?;
     }
     doc["permits"] = now;
+    let before: Option<Value> =
+        sqlx::query_scalar("select config from guild_config where guild_id = $1 and version = $2")
+            .bind(guild)
+            .bind(version)
+            .fetch_optional(&mut *tx)
+            .await?;
+    brim_core::sections::end_keeps(&mut tx, guild, &before.unwrap_or_default(), doc).await?;
     sqlx::query(
         "insert into guild_config (guild_id, version, config, changed_by) values ($1,$2,$3,$4)",
     )
@@ -1521,6 +1528,37 @@ mod tests {
             Err("`702` is not a channel of this server".into())
         );
         assert_eq!(r("702", true).await.unwrap(), Ok(vec![702]));
+        t.cleanup().await;
+    }
+
+    /// A part that a setting of the bot turns on again loses the Keep of its Overview row: off once
+    /// more is a new choice.
+    #[tokio::test]
+    async fn a_part_turned_on_ends_its_keep() {
+        let Some(t) = crate::test_support::T::new(104).await else {
+            return;
+        };
+        let (g, gid) = (t.g(0).get(), t.g(0));
+        t.server_config(0, t.owner(), json!({"joingate": {"enabled": false}}))
+            .await;
+        t.exec("DELETE FROM overview_kept WHERE guild_id = $1")
+            .await;
+        t.exec("INSERT INTO overview_kept (guild_id, row_id, shown) VALUES ($1, 'module_join_gate', 'x'), ($1, 'backups_off', 'x')")
+            .await;
+        for (on, want) in [(false, 2), (true, 1)] {
+            let (tx, version, mut doc) = locked(&t.app, gid).await.unwrap();
+            doc["joingate"]["enabled"] = json!(on);
+            append(&t.app, tx, gid, version, &mut doc, 1).await.unwrap();
+            let left: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM overview_kept WHERE guild_id = $1")
+                    .bind(g as i64)
+                    .fetch_one(&t.app.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(left, want, "{on}");
+        }
+        t.exec("DELETE FROM overview_kept WHERE guild_id = $1")
+            .await;
         t.cleanup().await;
     }
 

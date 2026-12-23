@@ -74,21 +74,7 @@ pub async fn live_from(
             unwhitelisted_staff: crate::permits::unwhitelisted_staff(db, guild).await?,
             bot_roles: mine.iter().filter_map(|r| r.parse().ok()).collect(),
             mod_log: config["logging"]["routes"]["mod_command"].is_string(),
-            // Every module defaults to off, so a missing switch reads as off.
-            modules: MODULES
-                // A part is off while its module is off (`modules`, a missing switch is on).
-                .map(|(name, k, _)| {
-                    let module =
-                        crate::sections::module_of(k).is_none_or(|m| config["modules"][m] != false);
-                    (name, config[k]["enabled"] == true && module)
-                })
-                .into_iter()
-                // Not set is on, as `ModulesCfg::protection`.
-                .chain([(
-                    brim_antinuke::security::PROTECTION.0,
-                    config["modules"]["protection"] != false,
-                )])
-                .collect(),
+            modules: modules(config),
             main_roles: config["lockdown"]["main_roles"]
                 .as_array()
                 .into_iter()
@@ -130,6 +116,21 @@ pub async fn live_from(
         channels,
         guild: g,
     })
+}
+
+/// The protection parts and whether each one runs: not set is off, except `modules.protection`. That
+/// module covers Panic Mode, so its own row says it for both.
+fn modules(config: &Value) -> Vec<(&'static str, bool)> {
+    let of = |k: &str| crate::sections::module_of(k).is_none_or(|m| config["modules"][m] != false);
+    MODULES
+        .iter()
+        .filter(|(_, k, _)| *k != "panic" || of(k))
+        .map(|(name, k, _)| (*name, crate::sections::part_on(k, &config[k]) && of(k)))
+        .chain([(
+            brim_antinuke::security::PROTECTION.0,
+            config["modules"]["protection"] != false,
+        )])
+        .collect()
 }
 
 /// Every channel a log goes to: the log routes, appeals and the ticket log.
@@ -223,4 +224,29 @@ pub async fn busy(db: &PgPool, guild: i64) -> sqlx::Result<bool> {
         crate::protect::why(db, guild).await?,
         Some(Why::Lock | Why::Panic | Why::NukeRevert | Why::BackupLoad)
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_protection_that_is_off_is_told() {
+        let off = |c: Value| {
+            let l = modules(&c).into_iter().filter(|m| !m.1);
+            l.map(|m| m.0).collect::<Vec<_>>()
+        };
+        let mut c = json!({"antinuke": {"enabled": true}, "joingate": {"enabled": true},
+            "joinraid": {"enabled": true}, "verification": {"enabled": true}});
+        assert_eq!(off(c.clone()), ["Auto Mod", "Raider List", "Panic Mode"]);
+        c["automod"] = json!({"enabled": true});
+        c["raider_list"] = json!({"enabled": true});
+        c["panic"] = json!({"executors": 0, "heat_algorithm": false});
+        assert_eq!(off(c.clone()), ["Panic Mode"]);
+        c["modules"] = json!({"protection": false});
+        assert_eq!(off(c.clone()), ["Protection"]);
+        c["modules"] = json!({});
+        c["panic"] = json!({"executors": 2});
+        assert!(off(c).is_empty());
+    }
 }

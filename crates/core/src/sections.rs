@@ -1521,6 +1521,74 @@ pub fn switch_keys(section: &str) -> &'static [&'static str] {
     }
 }
 
+/// The Overview rows that say a part is off: (row id, the part, its switches). Off is the owner's
+/// own choice, so each row has a Keep, and Fix all leaves it.
+pub const OFF_ROWS: [(&str, &str, &[&str]); 12] = [
+    ("module_anti-nuke", "antinuke", &["antinuke.enabled"]),
+    ("module_join_gate", "joingate", &["joingate.enabled"]),
+    ("module_join_raid", "joinraid", &["joinraid.enabled"]),
+    (
+        "module_verification",
+        "verification",
+        &["verification.enabled"],
+    ),
+    ("module_auto_mod", "automod", &["automod.enabled"]),
+    (
+        "module_raider_list",
+        "raider_list",
+        &["raider_list.enabled"],
+    ),
+    (
+        "module_panic_mode",
+        "panic",
+        &["panic.executors", "panic.heat_algorithm"],
+    ),
+    ("module_protection", "modules", &["modules.protection"]),
+    ("catch_off", "catch", &["catch.enabled"]),
+    ("backups_off", "backups", &["backups.enabled"]),
+    ("enforce_permits_off", "misc", &["misc.enforce_permits"]),
+    (
+        "suspicion_off",
+        "automod",
+        &["automod.filters.suspicion.enabled"],
+    ),
+];
+
+/// The rows of [`OFF_ROWS`] that `config` gives.
+pub fn off_rows(config: &Value) -> Vec<&'static str> {
+    let on = |path: &&str| {
+        let v = path.split('.').fold(config, |v, k| &v[k]);
+        // Not set is on for a module; a trigger count above 0 turns Panic Mode on.
+        *v == true || v.as_u64() > Some(0) || (path.starts_with("modules.") && *v != false)
+    };
+    let off = |part: &str, paths: &[&str]| {
+        !paths.iter().any(on) || module_of(part).is_some_and(|m| config["modules"][m] == false)
+    };
+    let rows = OFF_ROWS.iter().filter(|r| off(r.1, r.2));
+    rows.map(|r| r.0).collect()
+}
+
+/// A saved config that turns a part on ends the Keep of its row. Every writer of a config calls it
+/// in the transaction of the save.
+pub async fn end_keeps(
+    tx: &mut sqlx::PgConnection,
+    guild: i64,
+    before: &Value,
+    after: &Value,
+) -> sqlx::Result<()> {
+    let still = off_rows(after);
+    let mut on = off_rows(before);
+    on.retain(|id| !still.contains(id));
+    if !on.is_empty() {
+        sqlx::query("DELETE FROM overview_kept WHERE guild_id = $1 AND row_id = ANY($2)")
+            .bind(guild)
+            .bind(&on)
+            .execute(tx)
+            .await?;
+    }
+    Ok(())
+}
+
 /// The config in the shape of the Community module, or `None` when it has that shape already.
 /// Before it, sticky roles sat in `misc` and Messages off stopped giveaways and reaction roles. A
 /// server keeps what ran: Messages off gives Community off, unless sticky roles were on; then

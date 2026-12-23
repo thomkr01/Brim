@@ -81,6 +81,7 @@ fn one_click() -> Value {
         ["verification.enabled", true], ["verification.mode", "Button"], ["verification.on_fail", "Kick"],
         ["antinuke.enabled", true], ["joingate.enabled", true], ["tickets.enabled", true],
         ["voice.enabled", true], ["greetings.enabled", true], ["backups.enabled", true],
+        ["panic.executors", 2],
     ]})
 }
 
@@ -1250,14 +1251,16 @@ async fn a_part_turned_off_in_the_setup_is_no_fault() {
     };
     w.sql("delete from overview_kept where guild_id = $1").await;
     let mut b = one_click();
-    b["golden"] = json!(true);
+    b["golden"] = json!(false);
     b["set"] = json!([
         ["verification.enabled", false],
         ["joingate.enabled", false],
         ["antinuke.enabled", true],
         ["backups.enabled", false],
         ["misc.enforce_permits", false],
-        ["catch.enabled", true],
+        ["catch.enabled", false],
+        ["automod.enabled", false],
+        ["raider_list.enabled", false],
         ["panic.executors", 0],
         ["panic.heat_algorithm", false],
     ]);
@@ -1287,6 +1290,10 @@ async fn a_part_turned_off_in_the_setup_is_no_fault() {
     let main = row_of(&rows, "main_roles");
     assert!(
         main["severity"] == "ok" && main["fix"].is_null(),
+        "module_auto_mod",
+        "module_raider_list",
+        "module_panic_mode",
+        "catch_off",
         "{main:#}"
     );
     let lock: Vec<&Value> = rows
@@ -1299,8 +1306,11 @@ async fn a_part_turned_off_in_the_setup_is_no_fault() {
         "{lock:#?}"
     );
     // On again and off again is a new choice.
-    let on = json!({"setting": "enable_joingate"});
-    let _ = crate::ops::press(&w.st, &w.s, w.g, on).await.unwrap();
+    for part in ["joingate", "automod", "raider_list", "panic"] {
+        let on = json!({"setting": format!("enable_{part}")});
+        let _ = crate::ops::press(&w.st, &w.s, w.g, on).await.unwrap();
+        assert!(crate::overview::on(&w.config().await, part), "{part}");
+    }
     let mut c = w.config().await;
     c["joingate"]["enabled"] = json!(false);
     let mut tx = w.st.db.begin().await.unwrap();
@@ -1960,6 +1970,9 @@ fn panic_mode_counts_as_on_only_with_a_trigger() {
 #[tokio::test]
 async fn a_module_switch_of_the_owner_stays_as_it_is() {
     let world = json!({"world": "new", "members": [{"id": 8}]});
+    // The golden channel is open to all when it is on: no row says it is not closed.
+    let rows = w.rows().await;
+    assert!(!rows.iter().any(|r| r.starts_with("lockdown_")), "{rows:?}");
     let Some(mut w) = World::new(49, world).await else {
         return;
     };
