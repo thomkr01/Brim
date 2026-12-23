@@ -9,9 +9,10 @@ use anyhow::Result;
 use brim_automod::join::{
     account_created_ms, effective_mode, must_verify, AltAction, FailAction, VerifyCfg, VerifyMode,
 };
-use brim_core::jobs;
+use brim_core::give_role::{For, Why};
 use brim_core::permits::{self, Level};
 use brim_core::sections::{VERIFY_ALLOW, VERIFY_DENY};
+use brim_core::{jobs, verify_pass};
 use std::collections::HashMap;
 
 use brim_logging::{
@@ -845,15 +846,7 @@ pub async fn on_saved(app: &App, gid: Id<GuildMarker>) -> Result<()> {
             .fetch_optional(&app.pool)
             .await?;
     let due = match row {
-        None => {
-            // The time verification was turned on: who joined after it verifies.
-            sqlx::query("INSERT INTO verify_started (guild_id, on_at) VALUES ($1, now()) ON CONFLICT DO NOTHING")
-                .bind(g)
-                .execute(&app.pool)
-                .await?;
-            true
-        }
-        Some((false, _)) => true,
+        None | Some((false, _)) => true,
         Some((true, old)) => {
             let old = old.unwrap_or_default();
             let added = now.iter().any(|r| !old.contains(r));
@@ -868,14 +861,16 @@ pub async fn on_saved(app: &App, gid: Id<GuildMarker>) -> Result<()> {
             added
         }
     };
-    if due {
-        jobs::enqueue_once(&app.pool, g, GRANT, now_secs()).await?;
+    match due {
+        true => verify_pass::ask(&app.pool, g).await,
+        false => Ok(()),
     }
-    Ok(())
 }
 
 /// The heavy job that gives the verification roles to the members already there (see [`on_saved`]).
-pub(crate) const GRANT: &str = "verify_grant_all";
+pub(crate) const GRANT: &str = verify_pass::KIND;
+/// How often the job notes how far it is, for the setup page.
+const NOTE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn ids(roles: &[Id<RoleMarker>]) -> Vec<i64> {
     let mut v: Vec<i64> = roles.iter().map(|r| r.get() as i64).collect();
@@ -924,12 +919,18 @@ pub(crate) async fn grant_all(
     .bind(g)
     .fetch_all(&app.pool)
     .await?;
+    let place = &job.payload;
+    let count = |k: &str| place[k].as_u64().unwrap_or(0) as usize;
+    // Kept in the job over its tries: members looked at, members Discord refused a role, and the
+    // roles given on every page so far.
+    let (mut seen, mut missed) = (count("seen"), count("missed"));
+    let mut given: Option<Vec<i64>> =
+        serde_json::from_value(place["given"].clone()).unwrap_or(None);
     let mut after = walk.after();
-    // Kept in the job over its tries: a refused grant on an earlier page counts too.
-    let mut failed = job.payload["failed"].as_bool().unwrap_or(false);
     // The roles Discord refused in this run because they stand above Brim's.
     let mut above: Vec<Id<RoleMarker>> = vec![];
-    loop {
+    let mut noted = std::time::Instant::now();
+    let no = loop {
         // Read again for each page: turned off meanwhile ends it; a protection pauses it.
         let cfg = app.cfg(gid.get()).await?;
         let v = &cfg.verification;
@@ -939,12 +940,32 @@ pub(crate) async fn grant_all(
         if crate::protecting::now(app, gid).await?.is_some() {
             return walk.wait(app).await;
         }
-        let (roles, _) = safe_roles(app, gid, v).await?;
+        let (roles, no, _) =
+            crate::give_role::allowed(app, gid, &v.roles, For::Verification).await?;
         if roles.is_empty() {
-            return stuck(app, gid, NO_ROLE_WHY).await;
+            return stuck(app, gid, &not_given(&no, &above)).await;
+        }
+        let now = ids(&roles);
+        match &mut given {
+            Some(g) => g.retain(|r| now.contains(r)),
+            None => given = Some(now.clone()),
+        }
+        // Everyone has them: an hourly look at a role that still cannot be given.
+        if granted && now.iter().all(|r| before.contains(r)) {
+            break no;
+        }
+        if after.is_none() {
+            let server = app.http.guild(gid).with_counts(true).await?.model().await?;
+            let total = Some(server.approximate_member_count.unwrap_or(0));
+            verify_pass::note(&app.pool, g, seen, missed, total).await?;
         }
         let page = crate::permit_sync::members_page(app, gid, after).await?;
         for m in &page {
+            if noted.elapsed() >= NOTE_EVERY {
+                verify_pass::note(&app.pool, g, seen, missed, None).await?;
+                noted = std::time::Instant::now();
+            }
+            seen += 1;
             let id = m.user.id.get() as i64;
             let has = |r: &Id<RoleMarker>| m.roles.contains(r);
             let wants = if granted {
@@ -958,6 +979,7 @@ pub(crate) async fn grant_all(
                 continue;
             }
             given::note_verified(gid, m.user.id);
+            let mut refused = false;
             for role in &roles {
                 if has(role) || above.contains(role) {
                     continue;
@@ -973,70 +995,87 @@ pub(crate) async fn grant_all(
                         continue;
                     }
                     tracing::warn!(?e, %gid, user = %m.user.id, "giving a member the verified role was refused");
-                    let known = failed || !above.is_empty();
                     // Brim's role is too low for this role, so every other member would be refused
                     // too: the rest of the run gives the other roles.
                     match crate::http_err::forbidden_any(&e) {
                         true => above.push(*role),
-                        false => failed = true,
-                    }
-                    if !known {
-                        let mark = serde_json::json!({ "failed": true });
-                        jobs::save_place(&app.pool, job.id, mark).await?;
+                        false => refused = true,
                     }
                 }
             }
+            missed += usize::from(refused);
         }
         if roles.iter().all(|r| above.contains(r)) {
-            return stuck(app, gid, &above_why(&above)).await;
+            return stuck(app, gid, &not_given(&no, &above)).await;
         }
         match page.last() {
             Some(m) if page.len() == crate::permit_sync::MEMBER_PAGE => {
                 after = Some(m.user.id);
-                walk.done_to(app, m.user.id).await;
+                let place = serde_json::json!({"after": m.user.id.to_string(), "seen": seen,
+                    "missed": missed, "given": given});
+                jobs::save_place(&app.pool, job.id, place).await?;
             }
-            _ => break,
+            _ => {
+                verify_pass::note(&app.pool, g, seen, missed, None).await?;
+                break no;
+            }
         }
-    }
+    };
+    // Only the roles that every page gave: one that Brim may give later, or that a save added
+    // meanwhile, is still to be given. A deleted role has nobody to give it to.
+    let mut given = given.unwrap_or_default();
+    given.retain(|r| !above.iter().any(|a| a.get() as i64 == *r));
+    given.extend(
+        no.iter()
+            .filter(|n| n.1 == Why::Gone)
+            .map(|n| n.0.get() as i64),
+    );
+    // Everyone was looked at with these roles: the setup waits for no more than that.
+    verify_pass::whole(&app.pool, g, &given).await?;
+    let left = !above.is_empty() || no.iter().any(|n| n.1 != Why::Gone);
     // Granted only when every member got the roles: else the sweep would start the time limit of
     // members who should have been let in. A new run starts in an hour, from the first page.
-    if !above.is_empty() {
-        // The other roles are given: the ones left count as added later, so the next look gives
-        // them to the members who hold those.
-        if !failed {
-            let cfg = app.cfg(gid.get()).await?;
-            let mut given = cfg.verification.roles.clone();
-            given.retain(|r| !above.contains(r));
-            sqlx::query("UPDATE verify_started SET granted = true, roles = $2 WHERE guild_id = $1")
-                .bind(g)
-                .bind(ids(&given))
-                .execute(&app.pool)
-                .await?;
-        }
-        return stuck(app, gid, &above_why(&above)).await;
+    if missed == 0 {
+        sqlx::query(
+            "UPDATE verify_started SET granted = true, roles = $2,
+                    refused = CASE WHEN $3 THEN refused END WHERE guild_id = $1",
+        )
+        .bind(g)
+        .bind(&given)
+        .bind(left)
+        .execute(&app.pool)
+        .await?;
     }
-    if failed {
-        tracing::warn!(%gid, "some members did not get the verified role: Discord refused; trying again in an hour");
+    if left {
+        return stuck(app, gid, &not_given(&no, &above)).await;
+    }
+    if missed > 0 {
+        tracing::warn!(%gid, missed, "some members did not get the verified role: Discord refused; trying again in an hour");
         jobs::enqueue_once(&app.pool, g, GRANT, now_secs() + 3600).await?;
-        return Ok(());
     }
-    let cfg = app.cfg(gid.get()).await?;
-    sqlx::query(
-        "UPDATE verify_started SET granted = true, roles = $2, refused = NULL WHERE guild_id = $1",
-    )
-    .bind(g)
-    .bind(ids(&cfg.verification.roles))
-    .execute(&app.pool)
-    .await?;
     Ok(())
 }
 
-fn above_why(roles: &[Id<RoleMarker>]) -> String {
-    let named: Vec<String> = roles.iter().map(|r| format!("<@&{r}>")).collect();
-    format!(
-        "Discord does not let Brim give {}. In Discord, open Server Settings > Roles and drag Brim's role above it.",
-        named.join(" and ")
-    )
+/// Why roles were not given, for staff: `no` by Brim's own rule, `above` refused by Discord.
+fn not_given(no: &[(Id<RoleMarker>, Why)], above: &[Id<RoleMarker>]) -> String {
+    let named = |l: Vec<Id<RoleMarker>>| {
+        let l: Vec<String> = l.iter().map(|r| format!("<@&{r}>")).collect();
+        l.join(" and ")
+    };
+    let high = no.iter().filter(|n| n.1 == Why::Above).map(|n| n.0);
+    let high: Vec<_> = high.chain(above.iter().copied()).collect();
+    let mut why: Vec<String> = no
+        .iter()
+        .filter(|n| !matches!(n.1, Why::Above | Why::Gone))
+        .map(|(r, w)| format!("Brim does not give <@&{r}>: {}.", w.text()))
+        .collect();
+    if !high.is_empty() {
+        why.push(format!("Discord does not let Brim give {}. In Discord, open Server Settings > Roles and drag Brim's role above it.", named(high)));
+    }
+    match why.is_empty() {
+        true => NO_ROLE_WHY.into(),
+        false => why.join(" "),
+    }
 }
 
 /// The grant cannot go on until staff change something, so a retry would only fail again: `why`
@@ -1044,15 +1083,16 @@ fn above_why(roles: &[Id<RoleMarker>]) -> String {
 /// the settings looks at once ([`on_saved`]).
 async fn stuck(app: &App, gid: Id<GuildMarker>, why: &str) -> Result<()> {
     let g = gid.get() as i64;
-    let new = sqlx::query(
-        "UPDATE verify_started SET refused = $2 WHERE guild_id = $1 AND refused IS DISTINCT FROM $2",
+    let new: bool = sqlx::query_scalar(
+        "UPDATE verify_started v SET refused = $2, refused_at = now()
+         FROM (SELECT refused FROM verify_started WHERE guild_id = $1 FOR UPDATE) old
+         WHERE v.guild_id = $1 RETURNING old.refused IS DISTINCT FROM $2",
     )
     .bind(g)
     .bind(why)
-    .execute(&app.pool)
+    .fetch_optional(&app.pool)
     .await?
-    .rows_affected()
-        == 1;
+    .unwrap_or(false);
     jobs::enqueue_once(&app.pool, g, GRANT, now_secs() + 3600).await?;
     if new {
         let text = format!("Members who were here before verification did not get the verification role. {why} Brim looks again every hour.");
@@ -1580,9 +1620,7 @@ async fn safe_roles(
     Vec<Id<RoleMarker>>,
     std::sync::Arc<crate::hierarchy::GuildInfo>,
 )> {
-    let (ok, _, info) =
-        crate::give_role::allowed(app, gid, &v.roles, brim_core::give_role::For::Verification)
-            .await?;
+    let (ok, _, info) = crate::give_role::allowed(app, gid, &v.roles, For::Verification).await?;
     Ok((ok, info))
 }
 

@@ -2209,3 +2209,108 @@ async fn a_verification_role_brim_cannot_give_is_said_once() {
     t.exec("DELETE FROM verify_started WHERE guild_id BETWEEN $1 AND $1 + 9")
         .await;
 }
+
+/// How far the grant is, as the setup reads it before it hides a channel: the pass is done when
+/// everyone was looked at, though one member left meanwhile and Discord refuses another one, and a
+/// role Brim may not give is named and not counted as given.
+#[tokio::test]
+async fn the_grant_tells_how_far_it_is() {
+    use brim_core::verify_pass::{ask, read, State};
+    let Some(t) = T::new(919).await else { return };
+    let g = t.g(0).get();
+    let gi = g as i64;
+    let cfg = |roles: serde_json::Value| {
+        json!({"verification": {"enabled": true, "mode": "Captcha", "target": "Everyone",
+            "roles": roles, "channel": "700"}})
+    };
+    t.server_config(0, t.owner(), cfg(json!(["503", "504"])))
+        .await;
+    let ranks = |second: i64| {
+        vec![
+            (g, false, 0, 0),
+            (503, false, 0, 1),
+            (504, false, 0, second),
+            (520, true, 8, 10),
+        ]
+    };
+    t.set(|m| {
+        m.roles.insert(g, ranks(2));
+        m.sizes.insert(g, 4);
+        m.members.insert((g, crate::test_support::ME), vec![520]);
+        for u in [851, 852, 853] {
+            m.members.insert((g, u), vec![]);
+        }
+        m.refuse_member = Some(852);
+    });
+    t.app.invalidate_guild(t.g(0));
+    t.exec("DELETE FROM verify_started WHERE guild_id BETWEEN $1 AND $1 + 9")
+        .await;
+    let pool = &t.app.pool;
+    let now = crate::app::now_secs() - 1;
+    let how = || async { read(pool, gi, &[503, 504], now).await.unwrap() };
+    assert_eq!(how().await.state, State::Idle, "nobody asked");
+    ask(pool, gi).await.unwrap();
+    // The bot's own work after the save asks too: still one job, that is due now.
+    crate::verify::on_saved(&t.app, t.g(0)).await.unwrap();
+    assert_eq!(how().await.state, State::Going);
+    let look = || async {
+        let queued = t.take(crate::verify::GRANT).await;
+        assert_eq!(queued.len(), 1);
+        let job = jobs::Job {
+            id: 0,
+            guild_id: gi,
+            kind: crate::verify::GRANT.into(),
+            payload: json!({}),
+            attempts: 1,
+        };
+        let grant = crate::verify::grant_all(&t.app, t.g(0), &job);
+        grant.await.unwrap();
+        queued[0].2
+    };
+    assert!(look().await <= 1, "it waits");
+    let p = how().await;
+    assert_eq!(p.state, State::Done, "one member holds the pass back");
+    assert_eq!((p.done, p.total, p.missed), (4, 4, 1));
+    let roles = |u: u64| t.mock.lock().unwrap().members[&(g, u)].clone();
+    assert_eq!((roles(851), roles(853)), (vec![503, 504], vec![503, 504]));
+    // The refused member gets another try in an hour.
+    t.set(|m| m.refuse_member = None);
+    assert!(look().await > 3500);
+    assert_eq!(roles(852), [503, 504]);
+    assert_eq!(t.take(crate::verify::GRANT).await.len(), 0);
+    // A role above Brim's own is added: refused with its name, and never counted as given.
+    t.set(|m| {
+        m.roles.insert(g, ranks(20));
+        for u in [851, 852, 853] {
+            m.members.insert((g, u), vec![]);
+        }
+    });
+    t.app.invalidate_guild(t.g(0));
+    t.exec("DELETE FROM verify_started WHERE guild_id BETWEEN $1 AND $1 + 9")
+        .await;
+    ask(pool, gi).await.unwrap();
+    look().await;
+    let p = how().await;
+    assert_eq!((p.given, roles(851)), (vec![503], vec![503]));
+    assert!(
+        matches!(&p.state, State::Refused(w) if w.contains("<@&504>")),
+        "{:?}",
+        p.state
+    );
+    // A refusal from before the ask is not its answer.
+    let later = read(pool, gi, &[503, 504], now + 3600).await.unwrap();
+    assert_eq!(later.state, State::Going);
+    // Brim's role goes up: the next look gives the role, with no save.
+    t.set(|m| {
+        m.roles.insert(g, ranks(2));
+    });
+    t.app.invalidate_guild(t.g(0));
+    look().await;
+    assert_eq!(
+        (how().await.state, roles(851)),
+        (State::Done, vec![503, 504])
+    );
+    t.exec("DELETE FROM verify_started WHERE guild_id BETWEEN $1 AND $1 + 9")
+        .await;
+    t.cleanup().await;
+}

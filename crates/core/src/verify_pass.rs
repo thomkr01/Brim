@@ -1,0 +1,144 @@
+//! The pass that gives the verification roles to the members already in the server. The bot does it
+//! (job [`KIND`], `crates/bot/src/verify.rs::grant_all`) and notes how far it is in
+//! `verify_started`; the dashboard's setup asks for it ([`ask`]) and reads it ([`read`]), as no
+//! channel may be hidden before everyone here has a role that opens it.
+use sqlx::PgPool;
+
+/// The heavy job of the pass.
+pub const KIND: &str = "verify_grant_all";
+
+/// How far the pass is, for the roles asked about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pass {
+    /// Members looked at, bots included.
+    pub done: u32,
+    /// Members in the server. Never less than `done`; 0 before the pass began.
+    pub total: u32,
+    /// Members Discord refused a role for a reason of their own. The bot tries them again in an
+    /// hour; the pass does not wait for them. A member who left is not one of them.
+    pub missed: u32,
+    /// The roles a whole pass went through everyone with.
+    pub given: Vec<u64>,
+    pub state: State,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum State {
+    /// Queued or running, or the bot is not there. Also while Brim protects the server.
+    Going,
+    /// Nothing asks for it (the bot gave up): [`ask`] again.
+    Idle,
+    /// Everyone here was given all the roles.
+    Done,
+    /// It ended without all the roles, for this reason (plain words, with Discord mentions of
+    /// roles). `given` says which ones everyone has. The bot looks again every hour, and at [`ask`].
+    Refused(String),
+}
+
+/// Queues the pass to run now. When verification was never on before, members who join from here on
+/// verify by themselves.
+pub async fn ask(db: &PgPool, guild: i64) -> anyhow::Result<()> {
+    // The time verification was turned on: who joined after it verifies.
+    sqlx::query(
+        "INSERT INTO verify_started (guild_id, on_at) VALUES ($1, now()) ON CONFLICT DO NOTHING",
+    )
+    .bind(guild)
+    .execute(db)
+    .await?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    crate::jobs::enqueue_once(db, guild, KIND, now).await
+}
+
+/// How far the pass is for `roles`. A refusal counts only when it is newer than `since` (unix
+/// seconds, the database's clock), so one from before the caller's [`ask`] is not taken for its answer.
+pub async fn read(db: &PgPool, guild: i64, roles: &[u64], since: i64) -> sqlx::Result<Pass> {
+    type Row = (
+        i32,
+        i32,
+        i32,
+        Option<Vec<i64>>,
+        bool,
+        Option<Vec<i64>>,
+        Option<String>,
+        bool,
+    );
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT pass_done, pass_total, pass_missed, pass_roles, granted, roles,
+                CASE WHEN refused_at >= to_timestamp($3::float8) THEN refused END,
+                EXISTS(SELECT 1 FROM scheduled_jobs j WHERE j.guild_id = $1 AND j.kind = $2)
+           FROM verify_started WHERE guild_id = $1",
+    )
+    .bind(guild)
+    .bind(KIND)
+    .bind(since as f64)
+    .fetch_optional(db)
+    .await?;
+    let Some((done, total, missed, pass, granted, first, refused, queued)) = row else {
+        return Ok(Pass {
+            done: 0,
+            total: 0,
+            missed: 0,
+            given: vec![],
+            state: State::Idle,
+        });
+    };
+    let mut given: Vec<u64> = pass.into_iter().flatten().map(|r| r as u64).collect();
+    // A pass from before its progress was kept.
+    given.extend(
+        first
+            .into_iter()
+            .flatten()
+            .filter(|_| granted)
+            .map(|r| r as u64),
+    );
+    given.sort_unstable();
+    given.dedup();
+    let state = match refused {
+        _ if roles.iter().all(|r| given.contains(r)) => State::Done,
+        Some(why) => State::Refused(why),
+        None if queued => State::Going,
+        None => State::Idle,
+    };
+    Ok(Pass {
+        done: done.max(0) as u32,
+        total: total.max(done).max(0) as u32,
+        missed: missed.max(0) as u32,
+        given,
+        state,
+    })
+}
+
+/// The bot: how far it is. `total` is given when a pass begins at the first member.
+pub async fn note(
+    db: &PgPool,
+    guild: i64,
+    done: usize,
+    missed: usize,
+    total: Option<u64>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE verify_started SET pass_done = $2, pass_missed = $3,
+                pass_total = coalesce($4, pass_total)
+         WHERE guild_id = $1",
+    )
+    .bind(guild)
+    .bind(done as i32)
+    .bind(missed as i32)
+    .bind(total.map(|t| t as i32))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// The bot: a pass went through every member with these roles.
+pub async fn whole(db: &PgPool, guild: i64, roles: &[i64]) -> sqlx::Result<()> {
+    sqlx::query("UPDATE verify_started SET pass_roles = $2 WHERE guild_id = $1")
+        .bind(guild)
+        .bind(roles)
+        .execute(db)
+        .await?;
+    Ok(())
+}

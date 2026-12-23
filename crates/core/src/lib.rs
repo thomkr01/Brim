@@ -49,4 +49,5 @@ pub mod sections;
 pub mod shapes;
 pub mod stats;
 pub mod temp_voice;
+pub mod verify_pass;
 pub mod warn;
