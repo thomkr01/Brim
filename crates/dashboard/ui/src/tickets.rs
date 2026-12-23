@@ -177,8 +177,13 @@ pub fn Cases(
             "/api/guilds/{}/tickets/cases?status={st}&page={pg}",
             g.get_value()
         );
+        let guild = g.get_value();
         spawn_local(async move {
             let r = api("GET", &path, None).await;
+            if let Ok(v) = &r {
+                let ids = v["rows"].as_array().into_iter().flatten().flat_map(|r| [s(&r["user"]), s(&r["claimed_by"])]).collect();
+                learn_names(guild, ids, names).await;
+            }
             // The page is gone, or a newer status or page was asked for meanwhile.
             if (status.try_get_untracked(), page.try_get_untracked()) != (Some(st), Some(pg)) {
                 return;
@@ -186,14 +191,8 @@ pub fn Cases(
             match r {
                 Ok(v) => {
                     msg.clear();
-                    let list = v["rows"].as_array().cloned().unwrap_or_default();
-                    let ids = list
-                        .iter()
-                        .flat_map(|r| [s(&r["user"]), s(&r["claimed_by"])])
-                        .collect();
-                    learn_names(g.get_value(), ids, names);
                     more.set(v["more"] == true);
-                    rows.set(list)
+                    rows.set(v["rows"].as_array().cloned().unwrap_or_default())
                 }
                 // A failed load is no empty list: only the error shows.
                 Err(e) => return msg.err(e),

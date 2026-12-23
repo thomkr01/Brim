@@ -429,7 +429,7 @@ pub fn UserPick(
     Effect::new(move |_| {
         let ids = strs(&get.get());
         if at.with_value(Option::is_none) {
-            crate::records::learn_names(g.get_value(), ids, names)
+            spawn_local(crate::records::learn_names(g.get_value(), ids, names))
         } else {
             names.update(|n| ids.into_iter().for_each(|i| { n.entry(i).or_default(); }))
         }
@@ -473,8 +473,9 @@ pub fn UserPick(
             }
         });
     };
+    let shown = crate::records::once_known(get, names, strs);
     view! { <div class="pick">
-        {move || strs(&get.get()).into_iter().map(|id| {
+        {move || strs(&shown.get()).into_iter().map(|id| {
             view! { <span class="chip">{crate::records::who(names, id.clone())}" "<crate::common::CloseButton label="remove" on:click=move |_| { let mut cur = strs(&get.get_untracked()); cur.retain(|x| *x != id); set.run(json!(cur)) } /></span> }
         }).collect_view()}
         <input placeholder="Search a member or paste an ID" aria-label="search a member or paste an ID" prop:value=query on:input=move |e| query.set(event_target_value(&e)) on:change=move |e| search(event_target_value(&e)) />

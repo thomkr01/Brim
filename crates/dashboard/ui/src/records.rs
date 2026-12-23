@@ -141,19 +141,20 @@ pub fn pager(
     </div></Show> }
 }
 
-/// Looks up member names for `ids` (25 per request, the API's cap); members who left keep their ID.
-pub(crate) fn learn_names(
-    guild: String,
-    mut ids: Vec<String>,
-    names: RwSignal<std::collections::HashMap<String, String>>,
-) {
+type Names = RwSignal<std::collections::HashMap<String, String>>;
+
+/// Looks up member names for `ids` (25 per request, the API's cap) and ends when all are in `names`; members who left
+/// keep their ID. A page sets its new data after this (or shows it through [`named`]), never before: a name that comes
+/// into rows already in view changes the width of their columns.
+pub(crate) async fn learn_names(guild: String, mut ids: Vec<String>, names: Names) {
     ids.sort();
     ids.dedup();
-    ids.retain(|i| asked(i) && !names.with_untracked(|n| n.contains_key(i)));
+    ids.retain(|i| asked(i) && names.try_with_untracked(|n| !n.contains_key(i)).unwrap_or(false));
+    let all = js_sys::Array::new();
     for chunk in ids.chunks(25) {
         let chunk = chunk.to_vec();
         let path = format!("/api/guilds/{guild}/members?ids={}", chunk.join(","));
-        spawn_local(async move {
+        all.push(&wasm_bindgen_futures::future_to_promise(async move {
             let found = api("GET", &path, None).await.unwrap_or_default();
             // A member who is not found (left, or the lookup failed) is stored as "" and shows the ID.
             let _ = names.try_update(|n| {
@@ -166,8 +167,39 @@ pub(crate) fn learn_names(
                         .map(|m| (s(&m["id"]), s(&m["name"]))),
                 )
             });
-        });
+            Ok(wasm_bindgen::JsValue::UNDEFINED)
+        }));
     }
+    let _ = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::all(&all)).await;
+}
+
+/// `data` as the page shows it: a new value shows once the names of its members (`ids`) are known, and the one before
+/// stays in view until then. Every list with members uses it.
+pub(crate) fn named<T: Clone + Default + PartialEq + Send + Sync + 'static>(
+    guild: StoredValue<String>,
+    data: impl Into<Signal<T>>,
+    names: Names,
+    ids: impl Fn(&T) -> Vec<String> + Copy + Send + Sync + 'static,
+) -> Memo<T> {
+    let data = data.into();
+    Effect::new(move |_| spawn_local(learn_names(guild.get_value(), data.with(ids), names)));
+    once_known(data, names, ids)
+}
+
+/// [`named`] for a part that asks for the names itself.
+pub(crate) fn once_known<T: Clone + Default + PartialEq + Send + Sync + 'static>(
+    data: Signal<T>,
+    names: Names,
+    ids: impl Fn(&T) -> Vec<String> + Copy + Send + Sync + 'static,
+) -> Memo<T> {
+    Memo::new(move |shown: Option<&T>| {
+        let known = names.with(|n| data.with(ids).iter().all(|i| !asked(i) || n.contains_key(i)));
+        // A page that opens is hidden until its names are in; when they take too long, it shows the IDs.
+        if known || crate::pageload::waiting() {
+            return data.get();
+        }
+        shown.cloned().unwrap_or_default()
+    })
 }
 
 /// An ID the lookup asks for: not empty and not the code of a deleted member.
@@ -186,8 +218,8 @@ fn enc(v: &str) -> String {
 
 /// A member as every list shows them: name (ID). The ID is there from the first paint; until the
 /// lookup answers, a pulse holds the name's place in front of it. A page that opens waits for its
-/// names (`pageload.rs`); a name that comes later hides nothing that is in view. A member who is not found shows the ID
-/// alone.
+/// names (`pageload.rs`), and a list read again shows its new rows with them ([`named`]). A member who is not found
+/// shows the ID alone.
 pub(crate) fn who(
     names: RwSignal<std::collections::HashMap<String, String>>,
     id: String,
@@ -258,16 +290,7 @@ pub fn CaseList(guild: String) -> impl IntoView {
         }
     });
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
-    Effect::new(move || {
-        learn_names(
-            g.get_value(),
-            rows.get()
-                .iter()
-                .flat_map(|r| [s(&r["user_id"]), s(&r["mod_id"])])
-                .collect(),
-            names,
-        )
-    });
+    let rows = named(g, rows, names, |rows: &Vec<Value>| rows.iter().flat_map(|r| [s(&r["user_id"]), s(&r["mod_id"])]).collect());
     // A picked member: their Auto Mod strikes that still count and their active warn points.
     let standing = RwSignal::new(None::<Value>);
     Effect::new(move || {
@@ -374,26 +397,13 @@ pub fn CasePage(guild: String, no: String) -> impl IntoView {
     };
     load();
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
-    let asked = StoredValue::new(std::collections::HashSet::<String>::new());
-    Effect::new(move || {
-        let Some(c) = case.get() else { return };
-        let people = |list: &Value| -> Vec<String> {
-            list.as_array()
-                .into_iter()
-                .flatten()
-                .map(|x| s(&x["by"]))
-                .collect()
-        };
+    let case = named(g, case, names, |c: &Option<Value>| {
+        let Some(c) = c else { return vec![] };
+        let people = |list: &Value| -> Vec<String> { list.as_array().into_iter().flatten().map(|x| s(&x["by"])).collect() };
         let mut ids = vec![s(&c["user_id"]), s(&c["mod_id"])];
         ids.extend(people(&c["proofs"]));
         ids.extend(people(&c["edits"]));
-        // Asked once: a member who left never gets a name, and every change loads the case again.
-        ids.retain(|i| {
-            asked
-                .try_update_value(|a| a.insert(i.clone()))
-                .unwrap_or(false)
-        });
-        learn_names(g.get_value(), ids, names)
+        ids
     });
     let (editing, reason, open, proof) = (
         RwSignal::new(false),
@@ -633,17 +643,7 @@ pub fn ModStats(guild: String) -> impl IntoView {
     };
     load();
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
-    Effect::new(move || {
-        let ids: Vec<String> = data.with(|d| {
-            d["mods"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|m| s(&m["mod_id"]))
-                .collect()
-        });
-        learn_names(g.get_value(), ids, names)
-    });
+    let data = named(g, data, names, |d: &Value| d["mods"].as_array().into_iter().flatten().map(|m| s(&m["mod_id"])).collect());
     let show = move |id: String| {
         if open.get_untracked().as_deref() == Some(&id) {
             return open.set(None);
@@ -651,23 +651,19 @@ pub fn ModStats(guild: String) -> impl IntoView {
         detail.set(vec![]);
         open.set(Some(id.clone()));
         let path = format!("/api/guilds/{}/mod_stats/{id}", g.get_value());
+        let guild = g.get_value();
         spawn_local(async move {
             let r = api("GET", &path, None).await;
+            if let Ok(v) = &r {
+                let ids = v.as_array().into_iter().flatten().map(|r| s(&r["target_id"])).collect();
+                learn_names(guild, ids, names).await;
+            }
             // Another row may have been opened meanwhile, or the page left.
             if open.try_get_untracked().flatten().as_deref() != Some(id.as_str()) {
                 return;
             }
             match r {
-                Ok(v) => {
-                    let ids = v
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|r| s(&r["target_id"]))
-                        .collect();
-                    learn_names(g.get_value(), ids, names);
-                    detail.set(v.as_array().cloned().unwrap_or_default())
-                }
+                Ok(v) => detail.set(v.as_array().cloned().unwrap_or_default()),
                 Err(e) => {
                     open.set(None);
                     msg.err(e)
@@ -808,16 +804,13 @@ pub fn NoteList(guild: String) -> impl IntoView {
     );
     let g = StoredValue::new(guild);
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
-    Effect::new(move || {
-        let ids = rows.with(|rows| {
-            rows.iter()
-                .flat_map(|r| {
-                    let edits = r["edits"].as_array().into_iter().flatten().map(|e| s(&e["by"]));
-                    [s(&r["user_id"]), s(&r["author_id"])].into_iter().chain(edits)
-                })
-                .collect()
-        });
-        learn_names(g.get_value(), ids, names)
+    let rows = named(g, rows, names, |rows: &Vec<Value>| {
+        rows.iter()
+            .flat_map(|r| {
+                let edits = r["edits"].as_array().into_iter().flatten().map(|e| s(&e["by"]));
+                [s(&r["user_id"]), s(&r["author_id"])].into_iter().chain(edits)
+            })
+            .collect()
     });
     let page = RwSignal::new(0i64);
     let list = move || {
@@ -937,15 +930,8 @@ pub fn ReportList(guild: String) -> impl IntoView {
     };
     load();
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
-    Effect::new(move || {
-        learn_names(
-            g.get_value(),
-            rows.get()
-                .iter()
-                .flat_map(|r| [s(&r["reporter_id"]), s(&r["target_id"]), s(&r["handled_by"])])
-                .collect(),
-            names,
-        )
+    let rows = named(g, rows, names, |rows: &Vec<Value>| {
+        rows.iter().flat_map(|r| [s(&r["reporter_id"]), s(&r["target_id"]), s(&r["handled_by"])]).collect()
     });
     let set_open = move |id: i64, open: bool| {
         spawn_local(async move {
@@ -1133,17 +1119,14 @@ pub fn VerificationLog(guild: String) -> impl IntoView {
     };
     load();
     // Names for the members and for the other members of an alt account row.
-    Effect::new(move |_| {
-        let ids = rows.with(|r| {
-            r.iter()
-                .flat_map(|x| {
-                    let mut l = vec![s(&x["user_id"])];
-                    l.extend(x["same_network"].as_array().into_iter().flatten().map(s));
-                    l
-                })
-                .collect()
-        });
-        learn_names(g.get_value(), ids, names);
+    let rows = named(g, rows, names, |rows: &Vec<Value>| {
+        rows.iter()
+            .flat_map(|x| {
+                let mut l = vec![s(&x["user_id"])];
+                l.extend(x["same_network"].as_array().into_iter().flatten().map(s));
+                l
+            })
+            .collect()
     });
     let busy = RwSignal::new(false);
     let not_alt = move |user: String, others: Vec<String>| {
@@ -1219,13 +1202,8 @@ pub fn NotAltList(guild: String) -> impl IntoView {
         )
     };
     load();
-    Effect::new(move |_| {
-        let ids = rows.with(|r| {
-            r.iter()
-                .flat_map(|x| [s(&x["user_id"]), s(&x["other_id"]), s(&x["by"])])
-                .collect()
-        });
-        learn_names(g.get_value(), ids, names);
+    let rows = named(g, rows, names, |rows: &Vec<Value>| {
+        rows.iter().flat_map(|x| [s(&x["user_id"]), s(&x["other_id"]), s(&x["by"])]).collect()
     });
     let busy = RwSignal::new(false);
     let remove = move |a: String, b: String| {
@@ -1373,13 +1351,7 @@ pub fn QuarantineList(guild: String) -> impl IntoView {
     };
     load();
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
-    Effect::new(move || {
-        learn_names(
-            g.get_value(),
-            rows.get().iter().map(|r| s(&r["user_id"])).collect(),
-            names,
-        )
-    });
+    let rows = named(g, rows, names, |rows: &Vec<Value>| rows.iter().map(|r| s(&r["user_id"])).collect());
     view! {
         <Toast msg />
         <Show when=move || loaded.get() && rows.get().is_empty()><p class="card empty muted">"Nobody is in quarantine."</p></Show>

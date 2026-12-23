@@ -1319,7 +1319,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
     // Their names come with the data, before the dialog can open (records::who, name (ID)).
     Effect::new(move |_| {
         data.track();
-        crate::records::learn_names(g.get_value(), others(), names)
+        leptos::task::spawn_local(crate::records::learn_names(g.get_value(), others(), names))
     });
     let cancel_push = move || {
         let p = format!("{}/push/cancel", path());

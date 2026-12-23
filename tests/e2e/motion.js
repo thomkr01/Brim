@@ -34,7 +34,8 @@ const pace = (fs, ms = 200, k = 1) => {
 };
 
 // Runs in the page. From now on it notes what a person would see blink: a text or a picture that was in view, went
-// away and came back within 3 s (`blink`), and a part that fades in (`fade`, the classes of `motion::enter`). It looks
+// away and came back within 3 s (`blink`), a part that fades in (`fade`, the classes of `motion::enter`), and a placeholder
+// that stands beside what is shown already (what comes in its place moves the rest). It looks
 // at each frame after a change of the page. While the Refresh button builds the page anew, its copy is what is seen.
 const watchInPage = () => {
   const BACK_MS = 3000, HOT_MS = 700, out = (window.__blinks = []);
@@ -83,6 +84,7 @@ const watchInPage = () => {
       const was = (r.oldValue || '').split(/\s+/);
       if (['mv-a', 'mv-b'].some((c) => e.classList.contains(c) && !was.includes(c))) out.push(`fade in of ${e.tagName.toLowerCase()}.${[...e.classList].join('.')}`);
     }
+    if (document.querySelector('main:not([data-load]) .skel')) out.push('a placeholder in a page that was there');
     hot = performance.now() + HOT_MS;
     if (!runs) { runs = true; next(); }
   }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true });

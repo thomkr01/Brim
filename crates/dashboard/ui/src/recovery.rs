@@ -199,11 +199,7 @@ pub fn Backups(guild: String, open: String) -> impl IntoView {
     // Who made each backup, by name, as the case pages show it.
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
     let by_id = |r: &Value| r["by"].as_i64().map(|i| i.to_string()).or_else(|| r["by"].as_str().map(String::from));
-    let g4 = guild.clone();
-    Effect::new(move || {
-        let ids = rows.with(|rows| rows.iter().filter_map(by_id).collect());
-        crate::records::learn_names(g4.clone(), ids, names)
-    });
+    let rows = crate::records::named(StoredValue::new(guild.clone()), rows, names, move |rows: &Vec<Value>| rows.iter().filter_map(by_id).collect());
     // The settings export and import work on the saved version, which the one config signal holds.
     let cfg = expect_context::<crate::modules::Cfg>().0;
     let version = RwSignal::new(0i64);

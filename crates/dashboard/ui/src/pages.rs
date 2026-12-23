@@ -774,8 +774,6 @@ pub fn Revert(guild: String) -> impl IntoView {
                 Ok(v) => {
                     msg.clear();
                     picked.set(vec![]);
-                    let ids = v.as_array().into_iter().flatten().map(|r| s(&r["target_id"])).filter(|t| !names.with_untracked(|n| n.contains_key(t))).collect();
-                    crate::records::learn_names(g.clone(), ids, members);
                     rows.set(v.as_array().cloned().unwrap_or_default());
                     loaded.set(true)
                 }
@@ -787,6 +785,9 @@ pub fn Revert(guild: String) -> impl IntoView {
     let held = RwSignal::new(Vec::<Value>::new());
     let can_include = RwSignal::new(false);
     let gs = StoredValue::new(guild.clone());
+    let rows = crate::records::named(gs, rows, members, move |rows: &Vec<Value>| {
+        rows.iter().map(|r| s(&r["target_id"])).filter(|t| names.with(|n| !n.contains_key(t))).collect()
+    });
     let (busy, busy_owners) = (RwSignal::new(false), RwSignal::new(false));
     let send = move |ids: Vec<i64>, owners: bool| {
         let g = gs.get_value();

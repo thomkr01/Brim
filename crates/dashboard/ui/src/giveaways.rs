@@ -4,7 +4,7 @@
 use crate::common::*;
 use crate::form::{items, one_member, ListPick, Section};
 use crate::giveaway_plans as plans;
-use crate::records::{learn_names, who};
+use crate::records::{learn_names, named, who};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -100,20 +100,24 @@ pub fn Giveaways(guild: String) -> impl IntoView {
     // Ended giveaways past the first page ("Show older"), and whether more are kept.
     let older = RwSignal::new(Vec::<Value>::new());
     let more = RwSignal::new(false);
+    // The names of the people of the giveaways in an answer.
+    let learn = move |r: &Result<Value, String>| {
+        let mut ids: Vec<String> = vec![];
+        for x in r.iter().filter(|_| !g.is_disposed()).flat_map(|v| v["giveaways"].as_array()).flatten() {
+            ids.extend(crate::form::strs(&x["winner_ids"]));
+            ids.extend([s(&x["host"]), s(&x["sponsor"])]);
+        }
+        learn_names(g.try_get_value().unwrap_or_default(), ids, names)
+    };
     let load = move || {
         spawn_local(async move {
             let r = api("GET", &base(), None).await;
+            learn(&r).await;
             if data.is_disposed() {
                 return;
             }
             match r {
                 Ok(v) => {
-                    let mut ids: Vec<String> = vec![];
-                    for x in v["giveaways"].as_array().into_iter().flatten() {
-                        ids.extend(crate::form::strs(&x["winner_ids"]));
-                        ids.extend([s(&x["host"]), s(&x["sponsor"])]);
-                    }
-                    learn_names(g.get_value(), ids, names);
                     failed.set(None);
                     let ended = v["giveaways"]
                         .as_array()
@@ -451,22 +455,16 @@ pub fn Giveaways(guild: String) -> impl IntoView {
                 return;
             }
             match r {
-                Ok(v) => {
-                    let ids = v["entries"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|e| s(&e["user"]))
-                        .collect();
-                    learn_names(g.get_value(), ids, names);
-                    people.set(Some((id, page, v)))
-                }
+                Ok(v) => people.set(Some((id, page, v))),
                 Err(e) => msg.err(e),
             }
         })
     };
+    let people_named = named(g, people, names, |p: &Option<(i64, i64, Value)>| {
+        p.iter().flat_map(|(.., v)| v["entries"].as_array()).flatten().map(|e| s(&e["user"])).collect()
+    });
     let people_view = move || {
-        people.get().map(|(id, page, v)| {
+        people_named.get().map(|(id, page, v)| {
             let close = move || people.set(None);
             let total = v["total"].as_i64().unwrap_or(0);
             let per = v["per_page"].as_i64().unwrap_or(50).max(1);
@@ -605,18 +603,13 @@ pub fn Giveaways(guild: String) -> impl IntoView {
         busy.set(true);
         spawn_local(async move {
             let r = api("GET", &format!("{}/ended?skip={skip}", base()), None).await;
-            busy.set(false);
+            learn(&r).await;
             if data.is_disposed() {
                 return;
             }
+            busy.set(false);
             match r {
                 Ok(v) => {
-                    let mut ids: Vec<String> = vec![];
-                    for x in v["giveaways"].as_array().into_iter().flatten() {
-                        ids.extend(crate::form::strs(&x["winner_ids"]));
-                        ids.extend([s(&x["host"]), s(&x["sponsor"])]);
-                    }
-                    learn_names(g.get_value(), ids, names);
                     older.update(|o| {
                         o.extend(v["giveaways"].as_array().cloned().unwrap_or_default())
                     });

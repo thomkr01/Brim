@@ -556,14 +556,17 @@ fn History(guild: String) -> impl IntoView {
             spawn_local(async move {
                 match api("GET", &format!("/api/guilds/{g}/history"), None).await {
                     Ok(v) => {
-                        version.set(v[0]["version"].as_i64().unwrap_or(0));
                         let ids = v
                             .as_array()
                             .into_iter()
                             .flatten()
                             .map(|r| r["changed_by"].as_str().unwrap_or_default().to_string())
                             .collect();
-                        records::learn_names(g.clone(), ids, names);
+                        records::learn_names(g.clone(), ids, names).await;
+                        if version.is_disposed() {
+                            return;
+                        }
+                        version.set(v[0]["version"].as_i64().unwrap_or(0));
                         set_rows.set(v.as_array().cloned().unwrap_or_default());
                     }
                     Err(e) if !version.is_disposed() => {

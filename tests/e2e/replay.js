@@ -5,7 +5,7 @@
 // noted, and every running loading dot must be at the clock's place in its round
 // (common.rs `keep_pace`). A dot drawn again from the start of its round is out of step.
 // Then every other page that reads its data again (READS) is watched the same way: by a timer, when the
-// window comes back, after a save and with the Refresh button. A new timer or a new kind of read gets its line there.
+// window comes back, after a save and with the Refresh button. A new timer gets its line there.
 const { chromium } = require('playwright');
 const base = process.env.DASHBOARD_URL || 'http://127.0.0.1:8080';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -19,6 +19,8 @@ const psql = (q) => require('child_process').execSync(`psql "${process.env.DATAB
 const now = () => Math.floor(Date.now() / 1000);
 // A press that leaves the scroll place alone (the click of the test tool scrolls to the button).
 const press = (button) => button.first().evaluate((b) => b.click());
+// The names of new members come later than the list that holds them.
+const slowNames = (p) => p.route((u) => u.pathname.endsWith('/members'), async (r) => { await sleep(500); await r.continue(); });
 // Each read of data that the page shows already: the page, the request it repeats, the answer the test makes of the
 // real one (`n` counts the answers), and how many answers it waits for. `act` starts a read that no timer starts.
 const READS = {
@@ -35,9 +37,16 @@ const READS = {
   'the state of the feeds': { at: 'feeds', path: '/feeds', times: 1,
     answer: (j, n) => ({ ...j, feeds: [1, 2, 3].map((id) => ({ id, kind: 'rss', name: `Feed ${id}`, source_name: `Feed ${id}`, target: `https://example.org/${id}`, channel: '1', on: true, events: [], asked: n < 2 ? 'check' : null })) }) },
   'the score of the Overview': { at: 'overview', path: '/score', times: 2, answer: (j) => ({ ...j, fresh: false }) },
+  'the score of Home': { at: '', path: '/score', times: 1, answer: (j) => ({ ...j, fresh: false }) },
+  'the locks after a press': { at: 'lockdown', path: '/lockdown', times: 2, act: (p) => press(p.locator('.lockrow button.danger').last()), answer: (j) => j },
+  'the backups after a press': { at: 'backups', path: '/backups', times: 1, before: slowNames, act: (p) => press(p.locator('main .row:has(h2:text-is("Backups")) button')),
+    answer: (_, n) => (n > 1 ? [3, 2, 1] : [2, 1]).map((id) => ({ id, code: `c${id}`, by: `90000000000000000${id}`, at: 1790000000 + id, roles: 3, channels: 4 })) },
+  // A table: a name that comes into it later changes the width of its columns.
+  'a table with a new member': { at: 'tickets/cases', path: '/tickets/cases', times: 1, before: slowNames, act: (p) => press(p.locator('main .chips button', { hasText: 'Open' })),
+    answer: (_, n) => ({ more: false, rows: (n > 1 ? [3, 2, 1] : [2, 1]).map((id) => ({ id, number: id, user: `90000000000000000${id}`, claimed_by: '200000000000000001', panel: 'Help', priority: 'normal', last_activity_at: 1790000000 })) }) },
   // The answer that brings the new note holds a member whose name the page has to look up.
   'a list with a new member after a save': { at: 'notes', path: '/notes', times: 1,
-    before: (p) => p.route('**/members?ids=*', async (r) => { await sleep(500); await r.continue(); }),
+    before: slowNames,
     act: (p) => press(p.locator('main .card button', { hasText: 'Save' })),
     answer: (_, n) => (n > 1 ? [4, 3, 2, 1] : [2, 1]).map((id) => ({ id, user_id: `90000000000000000${id}`, author_id: '200000000000000001', text: `Note ${id}`, at: '2026-11-20', edits: [] })) },
   'a save with a working sign on its button': { at: () => `embeds/${psql("insert into embeds (guild_id, name, updated_by, saved_at, message) values (100000000000000001, 'steady', 200000000000000001, now(), jsonb_build_object('content', 'Hello')) returning id")}`,

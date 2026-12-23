@@ -48,21 +48,19 @@ pub fn Responses(
             filter.get_untracked(),
             page.get_untracked()
         );
+        let (guild, asked) = (g.get_value(), (filter.get_untracked(), page.get_untracked()));
         spawn_local(async move {
             let r = api("GET", &url, None).await;
-            if data.is_disposed() {
+            if let Ok(v) = &r {
+                let ids = v["responses"].as_array().into_iter().flatten().flat_map(|x| [s(&x["user"]), s(&x["by"])]).collect();
+                learn_names(guild, ids, names).await;
+            }
+            // The page is gone, or a newer filter or page was asked for meanwhile.
+            if (filter.try_get_untracked(), page.try_get_untracked()) != (Some(asked.0), Some(asked.1)) {
                 return;
             }
             match r {
                 Ok(v) => {
-                    let ids = v["responses"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .flat_map(|x| [s(&x["user"]), s(&x["by"])])
-                        .filter(|i| !i.is_empty())
-                        .collect();
-                    learn_names(g.get_value(), ids, names);
                     failed.set(None);
                     // After a decision the last page can be gone: go to the new last one.
                     let last = (v["total"].as_i64().unwrap_or(0) - 1).max(0)

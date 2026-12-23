@@ -157,10 +157,7 @@ pub fn Blacklist(
     let page = RwSignal::new(0i64);
     let g = StoredValue::new(guild);
     let names = RwSignal::new(std::collections::HashMap::<String, String>::new());
-    Effect::new(move || {
-        let ids = rows.with(|rows| rows.iter().map(|r| s(&r["user_id"])).collect());
-        crate::records::learn_names(g.get_value(), ids, names)
-    });
+    let rows = crate::records::named(g, rows, names, |rows: &Vec<Value>| rows.iter().map(|r| s(&r["user_id"])).collect());
     let load = move || {
         if g.is_disposed() {
             return;
