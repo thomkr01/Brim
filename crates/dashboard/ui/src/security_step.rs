@@ -39,18 +39,52 @@ pub fn list(parts: &[&str]) -> String {
     }
 }
 
+/// Whom a join raid acts on.
+enum Finds {
+    Farm,
+    Flags,
+    Nobody,
+}
+
+/// The flags of the Join Raid section `v` that are on, as the bot reads them (`RaidCfg::id_min` and
+/// `RaidCfg::flags` in `crates/automod/src/join.rs`).
+fn raid_finds(v: &Value) -> Finds {
+    let farm = match v["id_flag"].as_bool() {
+        Some(on) => on,
+        // A config from before the switch: a number saved empty is off.
+        None => v.get("id_flag_min").is_none_or(|n| !n.is_null()),
+    };
+    let flags = v["flag_no_avatar"] == json!(true)
+        || v["flag_spammer"] == json!(true)
+        || !v["flag_younger_than_ms"].is_null()
+        || v["string_patterns"]
+            .as_array()
+            .is_some_and(|l| !l.is_empty());
+    match (farm, flags) {
+        (true, _) => Finds::Farm,
+        (_, true) => Finds::Flags,
+        _ => Finds::Nobody,
+    }
+}
+
 /// What Brim does with the values `c` would save, in one short sentence.
 pub fn what(sec: &str, c: &Value) -> String {
+    let locks = get_path(c, "panic.lock_on_trigger") != json!(false);
     match sec {
-        "verification" => match get_path(c, "verification.mode")
-            .as_str()
-            .unwrap_or("Captcha")
-        {
-            "Web" => "New members verify on the website.",
-            "Button" => "New members press a button.",
-            _ => "New members solve a captcha.",
+        "verification" => {
+            let who = match get_path(c, "verification.target") == "SuspiciousOnly" {
+                true => "Suspicious new members",
+                false => "New members",
+            };
+            match get_path(c, "verification.mode")
+                .as_str()
+                .unwrap_or("Captcha")
+            {
+                "Web" => format!("{who} verify on the website."),
+                "Button" => "New members press a button.".into(),
+                _ => format!("{who} solve a captcha."),
+            }
         }
-        .into(),
         "joingate" => "Stops unsafe accounts and bots.".into(),
         "joinraid" => {
             let does = match get_path(c, "joinraid.action").as_str().unwrap_or("Ban") {
@@ -64,7 +98,15 @@ pub fn what(sec: &str, c: &Value) -> String {
                 true => ", and stops voice raids",
                 false => "",
             };
-            format!("{does} accounts made close together in a wave of joins{voice}.")
+            match raid_finds(&c["joinraid"]) {
+                Finds::Farm => {
+                    format!("{does} accounts made close together in a wave of joins{voice}.")
+                }
+                Finds::Flags => format!(
+                    "{does} the accounts that your raid flags find in a wave of joins{voice}."
+                ),
+                Finds::Nobody => format!("Tells your staff about a wave of joins{voice}."),
+            }
         }
         "raider_list" => match get_path(c, "raider_list.action").as_str().unwrap_or("ban") {
             "kick" => "Kicks known raiders.".into(),
@@ -76,6 +118,8 @@ pub fn what(sec: &str, c: &Value) -> String {
         "panic" => match num(c, "panic.executors", 2) {
             // Heat only: the accounts are held, and nothing is locked.
             0 => "Silences the accounts of a spam attack.".into(),
+            1 if !locks => "Tells your staff when a staff account attacks.".into(),
+            n if !locks => format!("Tells your staff when {n} staff accounts attack."),
             1 => "Locks the server when a staff account attacks.".into(),
             n => format!("Locks the server when {n} staff accounts attack."),
         },
@@ -295,5 +339,53 @@ mod tests {
         );
         set_path(&mut c, "backups.auto", json!(false));
         assert_eq!(what("backups", &c), "Keeps the backups you take.");
+    }
+
+    /// A switch saved off takes its part out of the sentence.
+    #[test]
+    fn the_texts_leave_out_what_is_switched_off() {
+        let v = |c: Value, sec: &str| what(sec, &json!({ sec: c }));
+        assert_eq!(
+            v(json!({"executors": 2, "lock_on_trigger": false}), "panic"),
+            "Tells your staff when 2 staff accounts attack."
+        );
+        assert_eq!(
+            v(json!({"executors": 1, "lock_on_trigger": false}), "panic"),
+            "Tells your staff when a staff account attacks."
+        );
+        let raid = |c: Value| v(c, "joinraid");
+        let calm = json!({"id_flag": false, "voice": {"enabled": false}});
+        let staff = "Tells your staff about a wave of joins.";
+        assert_eq!(raid(calm.clone()), staff);
+        // A config from before the switch: a number saved empty is off.
+        assert_eq!(
+            raid(json!({"id_flag_min": null, "voice": {"enabled": false}})),
+            staff
+        );
+        for (key, on) in [
+            ("flag_no_avatar", json!(true)),
+            ("flag_spammer", json!(true)),
+            ("flag_younger_than_ms", json!(86_400_000)),
+            ("string_patterns", json!(["raid"])),
+        ] {
+            let mut c = calm.clone();
+            c[key] = on;
+            c["action"] = json!("Kick");
+            assert_eq!(
+                raid(c),
+                "Kicks the accounts that your raid flags find in a wave of joins.",
+                "{key}"
+            );
+        }
+        let some = |mode: &str| {
+            v(
+                json!({"mode": mode, "target": "SuspiciousOnly"}),
+                "verification",
+            )
+        };
+        assert_eq!(some("Captcha"), "Suspicious new members solve a captcha.");
+        assert_eq!(some("Web"), "Suspicious new members verify on the website.");
+        // The button lets everyone in the same way.
+        assert_eq!(some("Button"), "New members press a button.");
     }
 }
