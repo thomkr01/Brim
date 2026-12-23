@@ -31,7 +31,7 @@ pub fn on(c: &Value, path: &str) -> bool {
 }
 
 /// "a, b and c".
-fn list(parts: &[&str]) -> String {
+pub fn list(parts: &[&str]) -> String {
     match parts {
         [] => String::new(),
         [one] => one.to_string(),
@@ -52,13 +52,20 @@ pub fn what(sec: &str, c: &Value) -> String {
         }
         .into(),
         "joingate" => "Stops unsafe accounts and bots.".into(),
-        "joinraid" => match get_path(c, "joinraid.action").as_str().unwrap_or("Ban") {
-            "Kick" => "Kicks a sudden wave of joins.".into(),
-            "Timeout" => "Times out a sudden wave of joins.".into(),
-            "Warn" => "Warns a sudden wave of joins.".into(),
-            // A finished setup turns the action Log into Ban.
-            _ => "Bans a sudden wave of joins.".into(),
-        },
+        "joinraid" => {
+            let does = match get_path(c, "joinraid.action").as_str().unwrap_or("Ban") {
+                "Kick" => "Kicks",
+                "Timeout" => "Times out",
+                "Warn" => "Warns",
+                // A finished setup turns the action Log into Ban.
+                _ => "Bans",
+            };
+            let voice = match on(c, "joinraid.voice.enabled") {
+                true => ", and stops voice raids",
+                false => "",
+            };
+            format!("{does} accounts made close together in a wave of joins{voice}.")
+        }
         "raider_list" => match get_path(c, "raider_list.action").as_str().unwrap_or("ban") {
             "kick" => "Kicks known raiders.".into(),
             "quarantine" => "Quarantines known raiders.".into(),
@@ -66,7 +73,12 @@ pub fn what(sec: &str, c: &Value) -> String {
             _ => "Bans known raiders.".into(),
         },
         "antinuke" => "Stops staff who delete or ban too much.".into(),
-        "panic" => "Locks the server during an attack.".into(),
+        "panic" => match num(c, "panic.executors", 2) {
+            // Heat only: the accounts are held, and nothing is locked.
+            0 => "Silences the accounts of a spam attack.".into(),
+            1 => "Locks the server when a staff account attacks.".into(),
+            n => format!("Locks the server when {n} staff accounts attack."),
+        },
         "backups" if get_path(c, "backups.auto") == json!(false) => {
             "Keeps the backups you take.".into()
         }
@@ -130,6 +142,14 @@ pub fn unset(c: &Value, sec: &str) -> bool {
     get_path(c, &format!("{sec}.{}", key(sec))).is_null()
 }
 
+/// The switches a card moves. Join Raid has a second one: voice raids, which run without the first.
+fn switches(sec: &str) -> &'static [&'static str] {
+    match sec {
+        "joinraid" => &["enabled", "voice.enabled"],
+        _ => &["enabled"],
+    }
+}
+
 /// Turns a part on: its module, its switch, and every recommended value with no saved value.
 /// Panic's switch is its two triggers, so an off one gets the recommended triggers back.
 pub fn turn_on(c: &mut Value, sec: &str) {
@@ -138,7 +158,9 @@ pub fn turn_on(c: &mut Value, sec: &str) {
     }
     crate::wizard::fill(c, sec);
     if sec != "panic" {
-        set_path(c, &format!("{sec}.enabled"), json!(true));
+        for key in switches(sec) {
+            set_path(c, &format!("{sec}.{key}"), json!(true));
+        }
     } else if !is_on(c, sec) {
         for p in ["panic.executors", "panic.heat_algorithm"] {
             set_path(c, p, crate::wizard::profile()[p].clone());
@@ -151,7 +173,9 @@ pub fn turn_off(c: &mut Value, sec: &str) {
         set_path(c, "panic.executors", json!(0));
         set_path(c, "panic.heat_algorithm", json!(false));
     } else {
-        set_path(c, &format!("{sec}.enabled"), json!(false));
+        for key in switches(sec) {
+            set_path(c, &format!("{sec}.{key}"), json!(false));
+        }
     }
 }
 
@@ -220,6 +244,19 @@ mod tests {
         assert_eq!(c["modules"]["community"], json!(false));
     }
 
+    /// Voice raids run without the switch of Join Raid, so its card moves both.
+    #[test]
+    fn join_raid_off_stops_voice_raids_too() {
+        let mut c = json!({"joinraid": {"enabled": true, "voice": {"enabled": true, "count": 9}}});
+        turn_off(&mut c, "joinraid");
+        assert_eq!(
+            c["joinraid"],
+            json!({"enabled": false, "voice": {"enabled": false, "count": 9}})
+        );
+        turn_on(&mut c, "joinraid");
+        assert_eq!(c["joinraid"]["voice"]["enabled"], json!(true));
+    }
+
     /// The sentences read the values that are saved (W12).
     #[test]
     fn the_texts_say_the_saved_values() {
@@ -236,9 +273,20 @@ mod tests {
         set_path(&mut c, "verification.mode", json!("Button"));
         assert_eq!(what("verification", &c), "New members press a button.");
         set_path(&mut c, "joinraid.action", json!("Kick"));
-        assert_eq!(what("joinraid", &c), "Kicks a sudden wave of joins.");
+        let wave = "accounts made close together in a wave of joins";
+        assert_eq!(
+            what("joinraid", &c),
+            format!("Kicks {wave}, and stops voice raids.")
+        );
         set_path(&mut c, "joinraid.action", json!("Timeout"));
-        assert_eq!(what("joinraid", &c), "Times out a sudden wave of joins.");
+        set_path(&mut c, "joinraid.voice.enabled", json!(false));
+        assert_eq!(what("joinraid", &c), format!("Times out {wave}."));
+        assert_eq!(
+            what("panic", &c),
+            "Locks the server when 2 staff accounts attack."
+        );
+        set_path(&mut c, "panic.executors", json!(0));
+        assert_eq!(what("panic", &c), "Silences the accounts of a spam attack.");
         assert_eq!(what("raider_list", &c), "Bans known raiders.");
         set_path(&mut c, "raider_list.action", json!("alert"));
         assert_eq!(

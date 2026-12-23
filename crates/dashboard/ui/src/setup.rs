@@ -7,7 +7,7 @@ use crate::common::*;
 use crate::form::{get_path, set_path, Field, Saved};
 use crate::modules;
 use crate::pages::OPTIONAL_LOGS;
-use crate::security_step::{is_on, off_module, turn_off, turn_on, unset, what, ROWS};
+use crate::security_step::{is_on, list, off_module, turn_off, turn_on, unset, what, ROWS};
 use crate::wizard::fill;
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{json, Map, Value};
@@ -222,6 +222,62 @@ pub(crate) fn may(bars: &Value, rank: u8, sec: &str) -> bool {
     rank >= need
 }
 
+/// The level a person of `rank` lacks to turn the part `sec` on, or none.
+fn lacks(c: &Value, dc: &Value, bars: &Value, rank: u8, sec: &str) -> Option<String> {
+    // Turning a part of an off module on turns the module on, which has its own bar.
+    let shut = [Some(sec), off_module(c, sec).map(|_| "modules")]
+        .into_iter()
+        .flatten()
+        .find(|s| !may(bars, rank, s));
+    if let Some(s) = shut {
+        return Some(bars[s]["level"].as_str().unwrap_or("editor").to_string());
+    }
+    // Without a role to give, nobody could verify. Only a run makes one.
+    (sec == "verification" && rank < 3 && !is_on(c, sec) && !role_to_give(c, dc))
+        .then(|| "admin".into())
+}
+
+/// Whether verification has a role that Brim can give, as far as the names of the server (`dc`) tell.
+fn role_to_give(c: &Value, dc: &Value) -> bool {
+    let of = |v: &Value| v.as_array().filter(|l| !l.is_empty()).cloned();
+    let picked = of(&c["verification"]["roles"]).or_else(|| of(&c["lockdown"]["main_roles"]));
+    let place = |r: &Value| r["position"].as_i64().unwrap_or(0);
+    let roles = || dc["roles"].as_array().into_iter().flatten();
+    let own = dc["bot_roles"].as_array().into_iter().flatten();
+    let top = own
+        .filter_map(|id| roles().find(|r| r["id"] == *id).map(place))
+        .max();
+    picked.unwrap_or_default().iter().any(|id| {
+        roles().any(|r| r["id"] == *id && r["managed"] != true && top.is_none_or(|t| place(r) < t))
+    })
+}
+
+/// The changes the server takes from a person who may only turn a part on (`weaker`): the switches
+/// that go on. One other value would make it refuse the whole part.
+fn may_send(set: Vec<(String, Value)>, weaker: impl Fn(&str) -> bool) -> Vec<(String, Value)> {
+    let on = |p: &str, v: &Value| p.ends_with(".enabled") && *v == json!(true);
+    set.into_iter()
+        .filter(|(p, v)| on(p, v) || !p.split('.').next().is_some_and(&weaker))
+        .collect()
+}
+
+/// The protections that are off and need a higher level to go on, by that level.
+fn out_of_reach(
+    c: &Value,
+    needs: impl Fn(&str) -> Option<String>,
+) -> Vec<(String, Vec<&'static str>)> {
+    let mut out: Vec<(String, Vec<&'static str>)> = vec![];
+    for (sec, name, _) in protections().filter(|p| !is_on(c, p.0)) {
+        if let Some(level) = needs(sec) {
+            match out.iter_mut().find(|(l, _)| *l == level) {
+                Some((_, names)) => names.push(name),
+                None => out.push((level, vec![name])),
+            }
+        }
+    }
+    out
+}
+
 fn config_of(v: &Value) -> Value {
     match v["config"].is_object() {
         true => v["config"].clone(),
@@ -256,6 +312,15 @@ fn with_choices(saved: &Value, set: &[Value], can: impl Fn(&str) -> bool) -> Val
         }
     }
     draft
+}
+
+/// The choices of `set` for a newer config: what the person chose goes on top of what another save
+/// changed meanwhile.
+fn on_top_of(config: &Value, mut set: Vec<Value>) -> Vec<Value> {
+    for e in &mut set {
+        e[2] = e[0].as_str().map_or(Value::Null, |p| get_path(config, p));
+    }
+    set
 }
 
 /// What was chosen in `draft`: each place that differs from the recommended one, as
@@ -324,8 +389,14 @@ fn members_first(draft: &Value, dc: &Value) -> Option<String> {
 }
 
 /// What the question before the start tells, one fact on each line and only what applies. `says`:
-/// what the check says that people lose.
-fn facts(saved: &Value, draft: &Value, dc: &Value, says: Vec<String>) -> Vec<String> {
+/// what the check says that people lose. `raises`: Discord's own settings that the setup changes.
+fn facts(
+    saved: &Value,
+    draft: &Value,
+    dc: &Value,
+    says: Vec<String>,
+    raises: &[String],
+) -> Vec<String> {
     let golden = is_on(draft, "catch");
     let mut l = vec![format!(
         "Brim makes the staff roles, the log channels, {}.",
@@ -341,6 +412,18 @@ fn facts(saved: &Value, draft: &Value, dc: &Value, says: Vec<String>) -> Vec<Str
         l.push(
             "Discord’s own join line is turned off, because Brim greets in that channel.".into(),
         );
+    }
+    let raises: Vec<&str> = raises
+        .iter()
+        .filter_map(|k| match k.as_str() {
+            "verification_level" => Some("the verification level goes to Medium"),
+            "explicit_content_filter" => Some("images from all members are scanned"),
+            "default_message_notifications" => Some("members get notifications for mentions only"),
+            _ => None,
+        })
+        .collect();
+    if !raises.is_empty() {
+        l.push(format!("Discord’s own settings change: {}.", list(&raises)));
     }
     if saved["modules"]["logging"] == json!(false) {
         l.push("Logging is turned on again.".into());
@@ -377,10 +460,11 @@ fn left_of(report: &Value) -> Vec<(Vec<String>, Value)> {
     out
 }
 
-/// The headline of a result. It says "protected" only when nothing is left and a protection works.
-fn headline(report: &Value, protections: usize, server: &str) -> String {
+/// The headline of a result. It says "protected" only when nothing is left, a protection works and
+/// none waits for a person of a higher level (`waits`).
+fn headline(report: &Value, protections: usize, waits: bool, server: &str) -> String {
     match (left_of(report).is_empty(), protections) {
-        (true, 0) => format!("{server} is set up"),
+        (true, n) if n == 0 || waits => format!("{server} is set up"),
         (true, _) => format!("{server} is protected"),
         _ if report["state"] == "stopped" => "Setup was stopped".into(),
         _ => "Setup is not finished yet".into(),
@@ -407,6 +491,25 @@ fn stars() -> impl IntoView {
 fn hero(pose: impl Into<Signal<Brim>>) -> impl IntoView {
     let pose: Signal<Brim> = pose.into();
     view! { <div class="setup-sky">{stars()}<Pose pose=pose class="pose-setup" /></div> }
+}
+
+/// Where a link of the setup opens: a page of the dashboard in this tab, where the draft and the run
+/// are, and Discord in a new one.
+fn tab(url: &str) -> &'static str {
+    match url.starts_with('/') {
+        true => "_self",
+        false => "_blank",
+    }
+}
+
+/// Reads which of Discord's own settings are weaker than Brim's. A failed read leaves it unknown.
+async fn read_weaker(g: &str, weaker: RwSignal<Option<Vec<String>>>) {
+    let url = format!("/api/guilds/{g}/wizard/discord-settings");
+    if let Ok(v) = api("GET", &url, None).await {
+        let keys = v["weaker"].as_array().into_iter().flatten();
+        let keys = keys.filter_map(|x| x.as_str().map(String::from));
+        weaker.try_set(Some(keys.collect()));
+    }
 }
 
 /// A card that is clicked on and off.
@@ -441,9 +544,12 @@ pub fn Wizard(guild: String) -> impl IntoView {
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(Value::Null);
     let screen = RwSignal::new((kept["screen"].as_u64().unwrap_or(0) as usize).min(RESCUE));
-    // A draft of an older page: its run saved the settings from the page, so its end is no result here.
-    let old_draft = !kept["started"].is_null();
+    // A draft of an older page: its run saved the settings from the page, so its end is no result
+    // here. A run that this page saw go on is one.
+    let mine_to_show = StoredValue::new(kept["started"].is_null());
     let (val, orig) = (RwSignal::new(json!({})), RwSignal::new(json!({})));
+    // The version of `orig`: the start names it, so the server refuses changes made against an older one.
+    let version = StoredValue::new(Value::Null);
     let (bars, mine) = (RwSignal::new(Value::Null), RwSignal::new(4u8));
     let (dc, fields) = (RwSignal::new(json!({})), RwSignal::new(Value::Null));
     let (loaded, failed) = (RwSignal::new(false), RwSignal::new(false));
@@ -484,7 +590,31 @@ pub fn Wizard(guild: String) -> impl IntoView {
     let side = use_context::<modules::Cfg>();
     let access = expect_context::<Access>();
     provide_context(Saved(orig));
-    let can = move |sec: &str| bars.with_untracked(|b| may(b, mine.get_untracked(), sec));
+    // Reads what it needs to know which part this person may change.
+    let lacks_now = move |sec: &str| {
+        let rank = mine.get();
+        orig.with(|c| dc.with(|d| bars.with(|b| lacks(c, d, b, rank, sec))))
+    };
+    let can = move |sec: &str| untrack(|| lacks_now(sec)).is_none();
+    // The settings as stored and the draft on them, from a config answer.
+    let take = move |v: &Value, set: &[Value]| {
+        let c = config_of(v);
+        version.set_value(v["version"].clone());
+        orig.set(c.clone());
+        val.set(with_choices(&c, set, can));
+    };
+    let chose = move || val.with_untracked(|v| orig.with_untracked(|o| choices(o, v, can)));
+    // Brim's rescue key is for the account that owns the server in Discord.
+    let own_key = move || mine.get() >= 4 && access.of("rescue") == "full";
+    // The person left the rescue key's screen: the setup is over. A reload does not come here.
+    let gone = key.clone();
+    on_cleanup(move || {
+        if screen.try_get_untracked() == Some(RESCUE) {
+            if let Some(st) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+                let _ = st.remove_item(&gone);
+            }
+        }
+    });
 
     let g = guild.clone();
     let restore = kept["set"].as_array().cloned().unwrap_or_default();
@@ -498,9 +628,10 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     Some("admin") => 3,
                     _ => 4,
                 });
-                let c = config_of(&v);
-                val.set(with_choices(&c, &restore, can));
-                orig.set(c);
+                take(&v, &restore);
+                if screen.get_untracked() == RESCUE && !untrack(own_key) {
+                    screen.set(CHOICE);
+                }
                 // A run and its result need no names, and Discord can be slow while a run goes on.
                 if screen.get_untracked() == RUN {
                     loaded.set(true);
@@ -508,7 +639,14 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 // The names first, so a set role or channel never shows as not found, and the
                 // first screen knows which way to suggest.
                 match api("GET", &format!("/api/guilds/{g}/discord"), None).await {
-                    Ok(d) => drop(dc.try_set(d)),
+                    Ok(d) if !dc.is_disposed() => {
+                        dc.set(d);
+                        // The roles of the server say whether verification can go on.
+                        if !loaded.get_untracked() {
+                            take(&v, &restore);
+                        }
+                    }
+                    Ok(_) => return,
                     Err(e) if !msg.text_disposed() => {
                         msg.err(format!("The channels and roles could not be loaded. Reload the page to see them: {e}"))
                     }
@@ -528,17 +666,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
         if let Ok(s) = api("GET", &format!("/api/guilds/{g}/schema"), None).await {
             fields.try_set(s);
         }
-        let url = format!("/api/guilds/{g}/wizard/discord-settings");
-        if let Ok(v) = api("GET", &url, None).await {
-            weaker.try_set(Some(
-                v["weaker"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|x| x.as_str().map(String::from))
-                    .collect(),
-            ));
-        }
+        read_weaker(&g, weaker).await;
     });
 
     // What is shown at the end: the save of this page, else the run.
@@ -552,7 +680,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
         let keep = match at {
             BLOCKED => Some(from.get()),
             DONE if !left_of(&report.get()).is_empty() && own.with(Value::is_null) => Some(RUN),
-            DONE | RESCUE => None,
+            DONE => None,
             at => Some(at),
         };
         let v = json!({"screen": keep, "set": set, "quick": quick.get(), "discord": set_discord.get(), "admin": admin_chat.get(), "owner": owner_chat.get(), "staff": staff_chat.get(), "picks": picks.get(), "name": member_name.get()});
@@ -622,7 +750,12 @@ pub fn Wizard(guild: String) -> impl IntoView {
         if bars.with(Value::is_null) || !loaded.get() && !busy {
             return;
         }
+        // A key that is shown stays until the person leaves its screen.
+        if at == RESCUE {
+            return;
+        }
         if busy {
+            mine_to_show.set_value(true);
             own.set(Value::Null);
             if !loaded.get_untracked() {
                 loaded.set(true);
@@ -630,7 +763,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
             if at != RUN {
                 screen.set(RUN);
             }
-        } else if at == RUN && end && !old_draft {
+        } else if at == RUN && end && mine_to_show.get_value() {
             screen.set(DONE);
             // What the run saved, for the next try and for the rest of the dashboard.
             let g = g.clone();
@@ -638,10 +771,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 modules::Cfg::reload(&g).await;
                 let r = api("GET", &format!("/api/guilds/{g}/config"), None).await;
                 if let (Ok(v), false) = (r, val.is_disposed()) {
-                    let set = val.with_untracked(|v| orig.with_untracked(|o| choices(o, v, can)));
-                    let c = config_of(&v);
-                    val.set(with_choices(&c, &set, can));
-                    orig.set(c);
+                    take(&v, &chose());
                 }
             });
         } else if at == RUN && known {
@@ -685,8 +815,10 @@ pub fn Wizard(guild: String) -> impl IntoView {
             let g = g.clone();
             let make = move || {
                 let g = g.clone();
+                let only_on = move |sec: &str| untrack(|| access.weaker(sec)).is_some();
                 guard(starting, async move {
                     let set = orig.with_untracked(|o| changes(o, &wanted()));
+                    let set = may_send(set, only_on);
                     let now = api("GET", &format!("/api/guilds/{g}/config"), None).await?;
                     let base = config_of(&now);
                     let mut next = base.clone();
@@ -724,25 +856,28 @@ pub fn Wizard(guild: String) -> impl IntoView {
                             }
                         }
                     }
-                    Ok(json!({"left": refused, "saved": saved}))
+                    // Which parts work now is the server's to say.
+                    let on = api("GET", &format!("/api/guilds/{g}/wizard/on"), None).await?;
+                    Ok(
+                        json!({"left": refused, "config": saved, "version": last["version"], "on": on}),
+                    )
                 })
             };
             run_change_resumable(make, msg, need, move |v| {
                 // What is stored now; what was refused stays a change in the draft.
-                let set = val.with_untracked(|v| orig.with_untracked(|o| choices(o, v, can)));
-                let saved = v["saved"].clone();
-                let on: Vec<&str> = protections()
-                    .filter(|r| is_on(&saved, r.0))
-                    .map(|r| r.0)
-                    .collect();
-                own.set(json!({"state": "done", "on": on, "left": v["left"]}));
-                val.set(with_choices(&saved, &set, can));
-                orig.set(saved);
+                own.set(json!({"state": "done", "on": v["on"], "left": v["left"]}));
+                take(&v, &chose());
                 screen.set(DONE);
             });
         }
     };
 
+    // Discord's own settings that the setup asked for changes. What could not be read is not chosen.
+    let raises = move || {
+        let on = quick.get_untracked() || set_discord.get_untracked();
+        let read = weaker.get_untracked().filter(|_| on);
+        read.unwrap_or_default()
+    };
     // The whole draft, as the check and the start both send it.
     let asked = move || {
         let draft = wanted();
@@ -756,8 +891,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
         );
         let custom = !one && (name.is_some() || !logs.is_empty() || admin || owner || !staff);
         json!({
-            // The start reads the newest one itself.
-            "expected_version": 0,
+            "expected_version": version.get_value(),
             "logs": custom.then_some(logs),
             "member_name": name,
             "admin_chat": admin,
@@ -766,7 +900,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
             "move_loose": loose.get_untracked(),
             "golden": is_on(&draft, "catch"),
             "set": orig.with_untracked(|o| changes(o, &draft)),
-            "discord": one || set_discord.get_untracked(),
+            "discord": !raises().is_empty(),
             "chosen": orig.with_untracked(|o| chosen(o, &draft)),
             "skip_above": skip_above.get_untracked(),
         })
@@ -788,18 +922,31 @@ pub fn Wizard(guild: String) -> impl IntoView {
         let load_run = load_run.clone();
         move || {
             let (g, load_run) = (g.clone(), load_run.clone());
-            let body = asked();
-            let url = format!("/api/guilds/{g}/wizard/auto-setup");
             let read = load_run.clone();
             let make = move || {
-                let (g, url, body, read) = (g.clone(), url.clone(), body.clone(), read.clone());
+                let (g, read) = (g.clone(), read.clone());
                 guard(starting, async move {
-                    let r = post_fresh(&g, &url, body).await;
-                    // Refused because another tab or person started one: that one shows.
-                    if r.is_err() {
-                        read();
+                    let url = format!("/api/guilds/{g}/wizard/auto-setup");
+                    let mut tries = 0;
+                    loop {
+                        let r = api("POST", &url, Some(asked())).await;
+                        let Err(e) = &r else { return r };
+                        if val.is_disposed() {
+                            return r;
+                        }
+                        if e != "config changed, reload" || tries == 3 {
+                            // Refused because another tab or person started one: that one shows.
+                            read();
+                            return r;
+                        }
+                        // Another save came in between: the person's own choices go on top of it.
+                        tries += 1;
+                        let v = api("GET", &format!("/api/guilds/{g}/config"), None).await?;
+                        if val.is_disposed() {
+                            return r;
+                        }
+                        take(&v, &on_top_of(&config_of(&v), chose()));
                     }
-                    r
                 })
             };
             run_resumable(make, msg, need, move |v| {
@@ -860,7 +1007,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
             let asks_first = enforce(&draft) && !orig.with_untracked(enforce);
             let create = move || {
                 let l = orig.with_untracked(|o| {
-                    dc.with_untracked(|d| facts(o, &draft, d, says.get_untracked()))
+                    dc.with_untracked(|d| facts(o, &draft, d, says.get_untracked(), &raises()))
                 });
                 let a = Ask::new("Create channels?").lines(l).yes("Create Channels");
                 ask(a, move |_| {
@@ -891,6 +1038,12 @@ pub fn Wizard(guild: String) -> impl IntoView {
         }
         let (g, questions, was) = (g.clone(), questions.clone(), screen.get_untracked());
         spawn_local(async move {
+            if weaker.get_untracked().is_none() {
+                read_weaker(&g, weaker).await;
+                if msg.text_disposed() {
+                    return;
+                }
+            }
             let url = format!("/api/guilds/{g}/wizard/auto-setup/check");
             let r = api("POST", &url, Some(asked())).await;
             if msg.text_disposed() {
@@ -1019,16 +1172,14 @@ pub fn Wizard(guild: String) -> impl IntoView {
 
     let locked = move |sec: &'static str| {
         Signal::derive(move || {
-            // Turning a part of an off module on turns the module on, which has its own bar.
-            let module = val.with(|v| off_module(v, sec)).map(|_| "modules");
-            let shut = [Some(sec), module]
-                .into_iter()
-                .flatten()
-                .find(|s| !may(&bars.get(), mine.get(), s));
-            shut.map(|s| {
-                let need = bars.with(|b| b[s]["level"].as_str().unwrap_or("editor").to_string());
-                format!("Only {} can change this.", level_name(&need))
-            })
+            if let Some(need) = lacks_now(sec) {
+                return Some(format!("Only {} can change this.", level_name(&need)));
+            }
+            // It is on, and this person may only turn it on.
+            let who = access
+                .weaker(sec)
+                .filter(|_| orig.with(|c| is_on(c, sec)))?;
+            Some(format!("Only {who} can turn this off."))
         })
     };
     let card =
@@ -1055,7 +1206,16 @@ pub fn Wizard(guild: String) -> impl IntoView {
 
     let g = guild.clone();
     // Only what the person may change: a value of another level would make the server refuse the setup.
-    let open_to = move |sec: &str| access.of(sec) != "hidden" && may(&bars.get(), mine.get(), sec);
+    let open_to = move |sec: &str| {
+        // The Lockdown page itself is open to more people than its settings.
+        let page = match sec {
+            "lockdown" => "lockdown_settings",
+            sec => sec,
+        };
+        access.of(page) == "full"
+            && access.weaker(sec).is_none()
+            && may(&bars.get(), mine.get(), sec)
+    };
     let advanced = move |at: usize| {
         let g = g.clone();
         // The channels and names of the run are for whoever may start one.
@@ -1139,6 +1299,8 @@ pub fn Wizard(guild: String) -> impl IntoView {
     // A server with channels of its own: the steps show each choice before anything changes.
     let used = move || dc.with(|d| d["fresh"] == json!(false));
 
+    // A person who may change nothing.
+    let looks = move || mine.get() < 2;
     let keyed = RwSignal::new(false);
     let g = guild.clone();
     // The run and its result are one view, so the page is not built anew between them.
@@ -1165,11 +1327,11 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     {hero(Brim::Waving)}
                     <h1>{move || format!("Let’s protect {}", server.get())}</h1>
                     <div class="setup-choice">
-                        <button type="button" class="setup-way" class:main=move || !used() disabled=pending on:click=move |_| { quick.set(true); begin(true) }><b>"1-click setup"</b><span>{busy_label(pending, "Brim’s recommended settings")}</span></button>
+                        <button type="button" class="setup-way" class:main=move || !used() disabled=move || pending() || looks() on:click=move |_| { quick.set(true); begin(true) }><b>"1-click setup"</b><span>{busy_label(pending, "Brim’s recommended settings")}</span></button>
                         <button type="button" class="setup-way" class:main=used disabled=pending on:click=move |_| screen.set(FIRST)><b>"Choose myself"</b><span>"4 short steps"</span></button>
                     </div>
                     <Show when=used><p class="setup-why">"Your server already has channels, so we suggest you choose yourself."</p></Show>
-                    <p class="muted">{move || if mine.get() < 2 { "You can look at this server, but not set it up." } else { "Your channels and roles are kept." }}</p>
+                    <p class="muted">{move || if looks() { "You can look at this server, but not set it up." } else { "Your channels and roles are kept." }}</p>
                     <a class="btn discord" href=move || support("support_url") target="_blank" rel="noopener">{crate::icons::discord_logo()}{move || support("support_name")}</a>
                 }.into_any()
             }
@@ -1204,7 +1366,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     </Show> })}
                     <div class="setup-acts">
                         <button type="button" class="ghost" disabled=pending on:click=move |_| screen.set(at - 1)>"Back"</button>
-                        <button type="button" disabled=move || pending() || (at == LAST_STEP && no_channel()) on:click=move |_| if at < LAST_STEP { screen.set(at + 1) } else { quick.set(false); begin(true) }>{busy_label(pending, if at < LAST_STEP { "Next" } else { "Set up" })}</button>
+                        <button type="button" disabled=move || pending() || (at == LAST_STEP && (no_channel() || looks())) on:click=move |_| if at < LAST_STEP { screen.set(at + 1) } else { quick.set(false); begin(true) }>{busy_label(pending, if at < LAST_STEP { "Next" } else { "Set up" })}</button>
                     </div>
                     {advanced.clone()(step)}
                 }.into_any()
@@ -1220,7 +1382,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     <p class="setup-block">{move || part("text")}</p>
                     <p class="setup-fix"><b>{move || part("fix")}</b></p>
                     <div class="setup-acts">
-                        <Show when=move || !part("url").is_empty()><a class="btn" href=move || part("url") target="_blank" rel="noopener">{move || if part("kind") == "permissions" { "Give the permissions" } else { "Open Discord" }}</a></Show>
+                        <Show when=move || !part("url").is_empty()><a class="btn" href=move || part("url") target=move || tab(&part("url")) rel="noopener">{move || if part("kind") == "permissions" { "Give the permissions" } else { "Open Discord" }}</a></Show>
                         <button type="button" class:ghost=move || !part("url").is_empty() disabled=pending on:click=move |_| again(false)>{busy_label(pending, "Check again")}</button>
                     </div>
                     <p class="muted" role="status">"Setup goes on by itself when this is done."</p>
@@ -1255,6 +1417,8 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 };
                 let on = Memo::new(move |_| report.with(|r| protections().filter(|p| r["on"].as_array().is_some_and(|l| l.iter().any(|x| x == p.0))).map(|p| (p.1, p.2)).collect::<Vec<_>>()));
                 let left = Memo::new(move |_| report.with(left_of));
+                // The parts that wait for someone else. The names of the levels are the same as on the cards.
+                let waits = Memo::new(move |_| orig.with(|c| out_of_reach(c, lacks_now)));
                 // Why it ended early, in whole.
                 let why = Memo::new(move |_| report.with(|r| r["note"].as_str().map(String::from)));
                 let (begin, g3) = (begin.clone(), g.clone());
@@ -1265,14 +1429,14 @@ pub fn Wizard(guild: String) -> impl IntoView {
                         // Only Trusted Admins and up start a run; a save of this page is everyone's own.
                         Some("again") if own.with(Value::is_null) && mine.get() < 3 => ().into_any(),
                         Some("again") => view! { <button type="button" class:ghost=i != 0 disabled=pending on:click=move |_| begin(false)>{move || if pending() { view! { <Working /> }.into_any() } else { label.clone().into_any() }}</button> }.into_any(),
-                        Some("url") => view! { <a class="btn" class:ghost=i != 0 href=act["url"].as_str().unwrap_or_default().to_string() target="_blank" rel="noopener">{label}</a> }.into_any(),
+                        Some("url") => view! { <a class="btn" class:ghost=i != 0 href=act["url"].as_str().unwrap_or_default().to_string() target=tab(act["url"].as_str().unwrap_or_default()) rel="noopener">{label}</a> }.into_any(),
                         _ => view! { <a class="btn" class:ghost=i != 0 href=format!("#/{g3}/overview")>{if label.is_empty() { "Go to Overview".to_string() } else { label }}</a> }.into_any(),
                     };
                     view! { <div class="card row"><ul class="checks warn">{texts.into_iter().map(|t| view! { <li>{t}</li> }).collect_view()}</ul>{button}</div> }
                 }).collect_view();
                 view! {
                     {hero(Signal::derive(move || if going() { Brim::LookingCloser } else if left.with(Vec::is_empty) { Brim::OnGuard } else { Brim::PointingLeft }))}
-                    <h1>{move || if going() { format!("Setting up {}", server.get()) } else { report.with(|r| headline(r, on.with(Vec::len), &server.get())) }}</h1>
+                    <h1>{move || if going() { format!("Setting up {}", server.get()) } else { report.with(|r| headline(r, on.with(Vec::len), !waits.with(Vec::is_empty), &server.get())) }}</h1>
                     <Show when=going>
                         <ul class="checks card setup-run">{move || names.get().into_iter().enumerate().map(|(i, t)| view! { <li style=format!("--i:{i}") class=row(i, t.clone())>{t.clone()}</li> }).collect_view()}</ul>
                         <p class="setup-now" role="status"><Working /><span>{move || run.with(|v| progress(v, now.get()))}</span></p>
@@ -1282,12 +1446,13 @@ pub fn Wizard(guild: String) -> impl IntoView {
                         <p class="muted" role="status">{move || match on.with(Vec::len) { 0 => "No protection is on yet.".to_string(), 1 => "1 protection is on.".to_string(), n => format!("{n} protections are on.") }}</p>
                         <Show when=move || !on.with(Vec::is_empty)><div class="chips setup-chips">{move || on.get().into_iter().map(|(name, icon)| view! { <span class="chip">{crate::icons::icon(icon)}{name}</span> }).collect_view()}</div></Show>
                     </Show>
+                    <Show when=move || !going()>{move || waits.get().into_iter().map(|(who, names)| view! { <p class="muted">{format!("Only {} can turn on {}.", level_name(&who), list(&names))}</p> }).collect_view()}</Show>
                     <Show when=move || !going() && !left.with(Vec::is_empty)><div class="setup-left">{todo.clone()}</div></Show>
                     <div class="setup-acts">
                         <Show when=move || going() && { mine.get() >= 3 }><button type="button" class="ghost" disabled=move || halting.get() || run.with(|v| v["stopping"] == true) on:click=stop.clone()>{busy_label(move || halting.get(), "Stop")}</button></Show>
                         <Show when=move || !going()>
                             <Show when=move || !left.with(Vec::is_empty)><button type="button" class="ghost" disabled=pending on:click=move |_| { own.set(Value::Null); screen.set(CHOICE) }>"Back"</button></Show>
-                            {let g = g.clone(); move || match mine.get() >= 4 {
+                            {let g = g.clone(); move || match own_key() {
                                 true => view! { <button type="button" class:ghost=move || !left.with(Vec::is_empty) disabled=pending on:click=move |_| screen.set(RESCUE)>"Next: rescue key"</button> }.into_any(),
                                 false => view! { <a class="btn" class:ghost=move || !left.with(Vec::is_empty) href=format!("#/{g}/overview")>"Go to Overview"</a> }.into_any(),
                             }}
@@ -1485,10 +1650,65 @@ mod tests {
         assert!(kept.is_empty());
     }
 
+    /// Another save came in between: the choices of the person win, and the rest of it stays.
+    #[test]
+    fn own_choices_go_on_top_of_a_newer_config() {
+        let saved = json!({"automod": {"enabled": true}, "raider_list": {"enabled": true}});
+        let set = vec![json!(["automod.enabled", false, true])];
+        let newer = json!({"automod": {"enabled": null}, "raider_list": {"enabled": false}});
+        let d = with_choices(&newer, &on_top_of(&newer, set.clone()), |_| true);
+        assert_eq!(d["automod"]["enabled"], json!(false));
+        assert_eq!(d["raider_list"]["enabled"], json!(false));
+        assert_eq!(on_top_of(&saved, set.clone()), set);
+    }
+
+    /// The server refuses a whole part for one value the person may not set.
+    #[test]
+    fn only_switches_that_go_on_are_sent_for_a_part_that_can_only_go_on() {
+        let v = |p: &str, v: Value| (p.to_string(), v);
+        let on = v("automod.filters.invites.enabled", json!(true));
+        let free = v("tickets.ping_roles", json!([]));
+        let set = vec![
+            on.clone(),
+            v("automod.heat.max", json!(9)),
+            v("joingate.enabled", json!(false)),
+            v("joingate.require_all", json!(true)),
+            free.clone(),
+        ];
+        assert_eq!(may_send(set, |s| s != "tickets"), vec![on, free]);
+    }
+
+    #[test]
+    fn a_part_waits_for_the_level_that_can_turn_it_on() {
+        let bars = json!({"antinuke": {"level": "owner"}, "panic": {"level": "owner"}, "catch": {"level": "admin"}, "modules": {"level": "admin"}});
+        let dc = json!({"roles": [{"id": "7", "position": 1}, {"id": "9", "position": 5}], "bot_roles": ["9"]});
+        let of = |c: &Value, rank| out_of_reach(c, |sec| lacks(c, &dc, &bars, rank, sec));
+        let off = json!({});
+        assert!(of(&off, 4).is_empty());
+        let owner = ("owner".to_string(), vec!["Anti Nuke", "Panic mode"]);
+        assert_eq!(of(&off, 3), vec![owner.clone()]);
+        // Below Trusted Admin nothing makes the role that verification gives.
+        let admin = ("admin".to_string(), vec!["Verification", "Golden channel"]);
+        assert_eq!(of(&off, 2), vec![admin, owner]);
+        for (role, ok) in [("7", true), ("9", false), ("8", false)] {
+            let c = json!({"lockdown": {"main_roles": [role]}});
+            assert_eq!(
+                lacks(&c, &dc, &bars, 2, "verification").is_none(),
+                ok,
+                "{role}"
+            );
+        }
+        let c = json!({"modules": {"server_joins": false}});
+        assert_eq!(
+            lacks(&c, &dc, &bars, 2, "joingate").as_deref(),
+            Some("admin")
+        );
+    }
+
     #[test]
     fn the_headline_never_claims_more_than_the_run_did() {
         let left = json!([{"step": "Roles", "text": "x", "action": {"kind": "again", "label": "Try again"}}]);
-        let say = |r: Value, n| headline(&r, n, "Home");
+        let say = |r: Value, n| headline(&r, n, false, "Home");
         assert_eq!(
             say(json!({"state": "done", "left": []}), 3),
             "Home is protected"
@@ -1505,6 +1725,8 @@ mod tests {
             let t = say(json!({"state": state, "left": left}), 3);
             assert!(!t.contains("protected"), "{state}: {t}");
         }
+        let done = json!({"state": "done", "left": []});
+        assert_eq!(headline(&done, 3, true, "Home"), "Home is set up");
         // An end that names nothing still has a way on.
         assert_eq!(left_of(&json!({"state": "cut"}))[0].1["kind"], "again");
     }
@@ -1553,11 +1775,13 @@ mod tests {
         assert_eq!(members_first(&on, &json!({"members": 2})), None);
         assert_eq!(members_first(&json!({}), &json!({"members": 3000})), None);
         // The question: one fact a line, and only what applies.
-        let few = facts(&json!({}), &json!({}), &json!({"members": 2}), vec![]);
+        let few = facts(&json!({}), &json!({}), &json!({"members": 2}), vec![], &[]);
         assert_eq!(few.len(), 1, "{few:?}");
         let lost = vec!["Members lose: Mention @everyone.".to_string()];
-        let all = facts(&json!({}), &on, &json!({"members": 3000}), lost);
-        assert_eq!(all.len(), 3, "{all:?}");
+        let raises = ["verification_level", "default_message_notifications"].map(String::from);
+        let all = facts(&json!({}), &on, &json!({"members": 3000}), lost, &raises);
+        assert_eq!(all.len(), 4, "{all:?}");
+        assert_eq!(all[3], "Discord’s own settings change: the verification level goes to Medium and members get notifications for mentions only.");
     }
 
     #[test]

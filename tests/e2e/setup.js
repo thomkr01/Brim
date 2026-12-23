@@ -5,22 +5,25 @@
 const base = process.env.DASHBOARD_URL || 'http://127.0.0.1:8080';
 const { context, settle, shows, gone, until } = require('./settle');
 const { record, frames, watch, blinks } = require('./motion');
+const psql = (q) => require('child_process').execSync('psql "$DATABASE_URL" -qAt', { input: q }).toString().trim();
 
 const NAMES = ['Roles', 'Logs', 'Staff channels', 'Information', 'Verification channel', 'Quarantine', 'Member-only channels'];
 const RAW = /\{"|code\b.{0,3}\d{5}|"message"/;
 
 // One server's run, shared by every window of a test: what the checks answer and what the page sent.
-const server = (more = {}) => ({ state: 'none', step: 0, blocks: [], left: [], on: ['verification', 'antinuke', 'automod', 'catch'], loose: 0, refuse: null, sent: [], saves: [], checks: 0, wait: null, giving: null, stopping: false, note: null, config: {}, asked: [], members: null, web: false, ...more });
+const server = (more = {}) => ({ state: 'none', step: 0, blocks: [], left: [], on: ['verification', 'antinuke', 'automod', 'catch'], loose: 0, refuse: null, sent: [], saves: [], checks: 0, wait: null, giving: null, stopping: false, note: null, config: {}, version: 0, conflicts: 0, weaker: null, asked: [], members: null, web: false, real: false, ...more });
 const answer = (s) => ({ names: NAMES, state: s.state, step: s.step, steps: NAMES.slice(0, s.state === 'done' ? 7 : s.step).map((step) => ({ step, ok: true, note: null })), note: s.note, stopping: s.stopping, wait_until: s.wait, giving: s.giving, on: s.on, left: s.left });
 const play = async (page, gid, s) => {
   await page.route((u) => u.pathname.startsWith(`/api/guilds/${gid}/`), async (r) => {
     const q = r.request(), what = new URL(q.url()).pathname.split(`/${gid}/`)[1];
     if (q.method() !== 'GET' && !what.startsWith('wizard/auto-setup')) s.saves.push(`${q.method()} ${what}`);
+    // A save without a run: the real server takes or refuses it.
+    if (s.real && what !== 'wizard/auto-setup') return r.continue();
     if (what === 'wizard/auto-setup/check') { s.checks += 1; s.asked.push(q.method() === 'POST' ? q.postDataJSON() : null); return r.fulfill({ json: { blocks: s.blocks, says: s.says || [] } }); }
     if (what === 'wizard/auto-setup/stop') { s.stopping = true; return r.fulfill({ json: { ok: true } }); }
-    if (q.method() === 'PUT' && what.startsWith('config/')) { s.config[what.split('/')[1]] = q.postDataJSON().value; return r.fulfill({ json: { version: 1 } }); }
+    if (what === 'wizard/discord-settings' && s.weaker) return s.weaker === 'fails' ? r.fulfill({ status: 502, json: { error: 'Discord did not answer.' } }) : r.fulfill({ json: { weaker: s.weaker } });
     // A server where nothing was set up yet, whatever the tests before this one saved.
-    if (what === 'config' && q.method() === 'GET') { const real = await r.fetch(), j = await real.json(); return r.fulfill({ json: { ...j, config: s.config } }); }
+    if (what === 'config' && q.method() === 'GET') { const real = await r.fetch(), j = await real.json(); return r.fulfill({ json: { ...j, config: s.config, version: s.version } }); }
     if (what === 'discord' && s.members) { const j = await (await r.fetch()).json(); return r.fulfill({ json: { ...j, members: s.members } }); }
     if (what === 'schema' && s.web) {
       // As on a Brim with captcha keys.
@@ -32,6 +35,7 @@ const play = async (page, gid, s) => {
     if (q.method() === 'GET') return r.fulfill({ json: answer(s) });
     const body = q.postDataJSON();
     s.sent.push(body);
+    if (s.conflicts) { s.conflicts -= 1; s.version += 1; Object.assign(s.config, s.theirs); return r.fulfill({ status: 409, json: { error: 'config changed, reload' } }); }
     if (s.refuse) return r.fulfill({ status: 403, json: { error: s.refuse } });
     if (s.loose && body.move_loose === null) return r.fulfill({ json: { ask_loose: s.loose } });
     Object.assign(s, { state: 'running', step: 0, stopping: false, ...s.next });
@@ -115,6 +119,16 @@ const run = async (browser, gid, { shots, only } = {}) => {
     await button(page, 'Next: rescue key').click();
     await head(page, /rescue key/, 'after the result');
     await shot(page, 'rescue');
+    // A reload comes back to this step, also when someone else starts a setup meanwhile.
+    s.state = 'running';
+    await page.reload();
+    await head(page, /rescue key/, 'the rescue step after a reload');
+    await settle(page);
+    await head(page, /rescue key/, 'the rescue step while another setup runs');
+    s.state = 'done';
+    // "Finish" where the server has a key already, as after the tests before this one.
+    await page.locator('.setup a.btn', { hasText: /^(Skip for now|Finish)$/ }).click();
+    await page.waitForFunction(() => location.hash.endsWith('/overview') && !document.querySelector('.setup'), null, { timeout: 8000 });
     if (await page.evaluate((g) => localStorage.getItem(`setup:${g}`), gid)) failed.push('setup: a finished setup left its draft in the browser');
   });
 
@@ -160,19 +174,23 @@ const run = async (browser, gid, { shots, only } = {}) => {
   await part('a server with members', async (person) => {
     // What the check says that people lose stands in the question.
     const says = ['What @everyone may do moves to the Member role, so a lockdown can stop members.', 'Members lose: Mention @everyone.', 'These roles can no longer mention @everyone: Gamer, Blue.'];
-    const s = server({ members: 3000, says }), page = await person();
+    const raises = ['verification_level', 'explicit_content_filter'];
+    const s = server({ members: 3000, says, weaker: 'fails' }), page = await person();
     await open(page, s);
+    // The first read of Discord's settings failed: it is read again before the start.
+    s.weaker = raises;
     await button(page, '1-click setup').click();
     if (await shows(page.locator('.modal button', { hasText: 'Turn on and continue' }), 1500)) await modal(page, 'Turn on and continue');
     const ask = page.locator('.modal', { hasText: 'Create channels?' });
     if (!(await shows(ask.getByText(/3,000 members.*takes longer/)))) failed.push('setup: the question before the start says nothing about the members here');
-    for (const x of says) if (!(await ask.innerText()).includes(x)) failed.push(`setup: the question before the start does not say "${x}"`);
+    for (const x of [...says, 'the verification level goes to Medium and images from all members are scanned']) if (!(await ask.innerText()).includes(x)) failed.push(`setup: the question before the start does not say "${x}"`);
     await shot(page, 'question');
     await page.setViewportSize({ width: 390, height: 844 });
     await shot(page, 'phone_question');
     await page.setViewportSize({ width: 1280, height: 900 });
     await modal(page, 'Create Channels');
     await head(page, /^Setting up /, 'after the start');
+    if (s.sent[0]?.discord !== true) failed.push('setup: Discord’s own settings are not sent');
     Object.assign(s, { step: 6, giving: { done: 120, total: 3000 } });
     if (!(await shows(page.locator('.setup [role=status]', { hasText: 'Giving the Member role: 120 of 3,000' }), 8000))) failed.push('setup: the page does not show how many members have the role');
     await shot(page, 'giving');
@@ -212,7 +230,9 @@ const run = async (browser, gid, { shots, only } = {}) => {
     // Closed while it goes on, opened again after its end: the result.
     await page.goto(`${base}/#/${gid}/overview`);
     Object.assign(s, { state: 'done', step: 7, wait: null });
-    await head(other, / is protected$/, 'the result for a second person');
+    // Only the Owner can turn some parts on, so for a Trusted Admin the server is not "protected".
+    await head(other, / is set up$/, 'the result for a Trusted Admin');
+    if (!(await shows(other.locator('.setup', { hasText: 'Only the Owner and Extra Owners can turn on Raider List, Anti Nuke, Panic mode and Backups.' })))) failed.push('setup: the result does not name what only the Owner can turn on');
     await page.goto(`${base}/#/${gid}/wizard`);
     await page.reload();
     await head(page, / is protected$/, 'a page opened again after the end');
@@ -259,6 +279,33 @@ const run = async (browser, gid, { shots, only } = {}) => {
     s.state = 'done';
     await head(page, / is protected$/, 'the second try');
     if (s.sent.length !== 2) failed.push(`setup: "Try again" sent ${s.sent.length - 1} starts`);
+  });
+
+  await part('a save in between', async (person) => {
+    // Another person saves while the questions are open: the choices go on top of that save.
+    const s = server({ conflicts: 2, theirs: { raider_list: { enabled: true }, tickets: { enabled: true } } }), page = await person();
+    await open(page, s, { screen: 4, set: [['raider_list.enabled', false, null]], discord: false, staff: true, picks: [] });
+    await head(page, /else/, 'the last step');
+    await button(page, 'Set up').click();
+    await agree(page);
+    await head(page, /^Setting up /, 'a start against an older version');
+    if (s.sent.map((b) => b.expected_version).join() !== '0,1,2') failed.push(`setup: the starts named the versions ${s.sent.map((b) => b.expected_version).join()}`);
+    const set = Object.fromEntries(s.sent.at(-1).set);
+    if (set['raider_list.enabled'] !== false) failed.push('setup: a save in between dropped a choice');
+    if ('tickets.enabled' in set) failed.push('setup: the start undoes what another person saved');
+    if (s.sent[0].discord !== false) failed.push('setup: Discord’s own settings are sent without the choice');
+  });
+
+  await part('an Extra Owner', async (person) => {
+    const s = server(), page = await person('eo');
+    await open(page, s, { screen: 7, set: [] });
+    await head(page, /^Let’s protect /, 'a kept rescue step that is not theirs');
+    await button(page, '1-click setup').click();
+    await agree(page);
+    await head(page, /^Setting up /, 'after the start');
+    s.state = 'done';
+    await head(page, / is protected$/, 'the result for an Extra Owner');
+    if (!(await shows(page.locator('.setup a.btn', { hasText: 'Go to Overview' }))) || await button(page, 'Next: rescue key').count()) failed.push('setup: an Extra Owner is sent to a rescue key they cannot make');
   });
 
   await part('questions and refusals', async (person) => {
@@ -311,19 +358,58 @@ const run = async (browser, gid, { shots, only } = {}) => {
     await agree(page);
     await head(page, /^Setting up /, 'after "Set up"');
     const b = s.sent[0];
+    // The end of a run that this page started is its result, also with the draft of an older page.
+    s.state = 'done';
+    await head(page, / is protected$/, 'the end of a run from an older draft');
     if (b.member_name !== 'Folk') failed.push('setup: the name of the member role is not sent');
     if (b.set.some(([p, v]) => p.startsWith('raider_list') && (v === true || v?.enabled === true))) failed.push('setup: a part switched off is sent as on');
   });
 
   await part('below Trusted Admin', async (person) => {
-    const s = server(), page = await person('editor');
-    await open(page, s);
-    await button(page, '1-click setup').click();
-    await head(page, / is (protected|set up)$|not finished/, 'an editor’s setup');
-    if (s.sent.length || s.checks) failed.push('setup: an editor started a run');
-    if (!s.saves.includes('PUT config/automod')) failed.push(`setup: an editor’s setup saved ${s.saves.join() || 'nothing'}`);
-    await settle(page);
-    await shot(page, 'editor');
+    // On the real server, which refuses what this level may not save. The config from before comes back.
+    const stored = () => psql(`select config from guild_config where guild_id = ${gid} order by version desc limit 1`) || '{}';
+    const store = (c) => psql(`insert into guild_config (guild_id, version, config, changed_by) select ${gid}, coalesce(max(version), 0) + 1, $c$${c}$c$::jsonb, 200000000000000001 from guild_config where guild_id = ${gid}`);
+    const before = stored();
+    try {
+      const { verification, joingate, automod, joinraid, panic, ...rest } = JSON.parse(before);
+      store(JSON.stringify({ ...rest, modules: {}, joinraid: { enabled: true, count: 40 }, lockdown: { ...rest.lockdown, main_roles: [] } }));
+      const s = server({ real: true }), page = await person('editor'), refused = [];
+      page.on('response', (r) => { if (r.request().method() === 'PUT' && r.status() >= 400) refused.push(`${r.status()} ${new URL(r.url()).pathname}`); });
+      await open(page, s);
+      await button(page, 'Choose myself').click();
+      await head(page, /join/, 'the first step');
+      await settle(page);
+      const card = (name) => page.locator('.pickcard', { hasText: name });
+      for (const [name, why] of [['Join Raid', 'can turn this off'], ['Verification', 'can change this']]) {
+        if (await card(name).isEnabled() || !(await card(name).innerText()).includes(why)) failed.push(`setup: the ${name} card of an editor: ${await card(name).innerText()}`);
+      }
+      if ((await card('Verification').getAttribute('aria-pressed')) !== 'false') failed.push('setup: an editor’s setup turns on a verification without a role');
+      if (await page.locator('.setup-adv').count()) failed.push('setup: Advanced offers an editor a value they cannot save');
+      await shot(page, 'editor_step');
+      await button(page, 'Back').click();
+      // Signed in again in another tab: this page goes on with the new sign-in.
+      const tab = await page.context().newPage();
+      await page.context().addCookies([{ name: 'oauth_state', value: 's', url: base }]);
+      await tab.goto(`${base}/auth/callback?code=editor&state=s`);
+      await tab.close();
+      await settle(page);
+      await button(page, '1-click setup').click();
+      await head(page, / is set up$/, 'an editor’s setup');
+      if (s.sent.length || s.checks) failed.push('setup: an editor started a run');
+      if (refused.some((r) => !r.startsWith('403')) || refused.length > 1) failed.push(`setup: an editor’s setup was refused: ${refused.join()}`);
+      const now = JSON.parse(stored());
+      for (const sec of ['automod', 'joingate']) if (now[sec]?.enabled !== true) failed.push(`setup: an editor’s setup did not turn ${sec} on`);
+      if (now.verification?.enabled) failed.push('setup: an editor’s setup turned verification on');
+      const chips = await page.locator('.setup-chips .chip').allInnerTexts();
+      if (!chips.includes('Auto Mod') || chips.includes('Verification') || chips.includes('Panic mode')) failed.push(`setup: an editor’s result names ${chips.join()}`);
+      if (!(await shows(page.locator('.setup', { hasText: /Only Trusted Admins and up can turn on Verification/ })))) failed.push('setup: an editor’s result does not say who can turn verification on');
+      await settle(page);
+      await shot(page, 'editor');
+      const viewer = await person('viewer');
+      await open(viewer, server({ real: true }));
+      await settle(viewer);
+      if (await button(viewer, '1-click setup').isEnabled()) failed.push('setup: a viewer can press 1-click setup');
+    } finally { store(before); }
   });
 
   await part('Advanced for a Trusted Admin', async (person) => {
