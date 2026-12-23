@@ -512,7 +512,7 @@ impl RaidCfg {
 }
 
 /// Bucket size for the ID flag. Adaptive starts at a day and narrows to an hour when one day
-/// holds over half the window.
+/// holds over half the window and the hour still finds nearly all that the day found.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IdGranularity {
     #[default]
@@ -589,6 +589,8 @@ struct JoinRec {
     listed: bool,
     /// The join's own roles and bot flag; None once the member changed since (read again).
     roles: Option<(Vec<u64>, bool)>,
+    /// This raid already returned the join in [`RaidOutcome::flagged`].
+    returned: bool,
 }
 
 #[derive(Debug, Default)]
@@ -605,7 +607,7 @@ pub struct RaidDetector {
 pub struct RaidOutcome {
     /// This join started the raid.
     pub triggered: bool,
-    /// Accounts to punish now: on trigger every flagged joiner in the window, afterwards just this joiner.
+    /// Accounts to punish now: every flagged join in the window that this raid did not return yet.
     pub flagged: Vec<u64>,
 }
 
@@ -640,6 +642,9 @@ impl RaidDetector {
         if self.joins.len() >= MAX_JOINS {
             self.joins.drain(..self.joins.len() + 1 - MAX_JOINS);
         }
+        // One record for each account: a member who comes back again and again is one joiner.
+        let listed = self.listed(j.id);
+        self.joins.retain(|r| r.id != j.id);
         self.joins.push(JoinRec {
             id: j.id,
             at: now,
@@ -648,26 +653,28 @@ impl RaidDetector {
             suspicious,
             spammer: j.spammer,
             invite: j.invite.map(Into::into),
-            listed: false,
+            listed,
             roles: None,
+            returned: false,
         });
-        let was_active = self.active(now);
-        if !was_active && self.counted(cfg, now) >= cfg.count {
+        let triggered = !self.active(now) && self.counted(cfg, now) >= cfg.count;
+        if triggered {
             self.active_until = now + cfg.active_ms;
             self.started = now;
-            return RaidOutcome {
-                triggered: true,
-                flagged: self.flagged(cfg, now),
-            };
         }
-        if was_active {
-            let me = self.flagged(cfg, now).contains(&j.id);
-            return RaidOutcome {
-                triggered: false,
-                flagged: if me { vec![j.id] } else { vec![] },
-            };
+        if !self.active(now) {
+            return RaidOutcome::default();
         }
-        RaidOutcome::default()
+        // The first accounts of a new batch are found only once the batch shows.
+        let found: std::collections::HashSet<u64> = self.flagged(cfg, now).into_iter().collect();
+        let mut flagged = vec![];
+        for r in self.joins.iter_mut() {
+            if !r.returned && found.contains(&r.id) {
+                r.returned = true;
+                flagged.push(r.id);
+            }
+        }
+        RaidOutcome { triggered, flagged }
     }
 
     /// The (cured, lowercased) name of a joiner still in the window.
@@ -764,27 +771,38 @@ impl RaidDetector {
         margin_ms: i64,
     ) -> std::collections::HashSet<u64> {
         let min = min + self.joins.len() * FARM_SHARE / 100;
+        let group = |size| self.group_ids(min, size, margin_ms);
+        let day = match by {
+            IdGranularity::Hour => return group(HOUR_MS).0,
+            IdGranularity::Month => return group(30 * DAY_MS).0,
+            IdGranularity::Day | IdGranularity::Adaptive => group(DAY_MS),
+        };
+        if by == IdGranularity::Adaptive && day.1 * 2 > self.joins.len() {
+            let hour = group(HOUR_MS).0;
+            if hour.len() * 100 > day.0.len() * NARROW_OVER {
+                return hour;
+            }
+        }
+        day.0
+    }
+
+    /// The accounts made in groups of at least `min`, by buckets of `size` ms with the margin on
+    /// each side, and the joins in the fullest bucket.
+    fn group_ids(
+        &self,
+        min: usize,
+        size: i64,
+        margin_ms: i64,
+    ) -> (std::collections::HashSet<u64>, usize) {
         let made = |r: &JoinRec| account_created_ms(r.id);
         let first = self.joins.iter().map(made).min().unwrap_or_default();
         let last = self.joins.iter().map(made).max().unwrap_or_default();
         // The accounts of each bucket, from the oldest account in the window to the youngest.
-        let count_by = |size: i64| {
-            let mut counts = vec![0usize; (last / size - first / size + 1) as usize];
-            for r in &self.joins {
-                counts[(made(r) / size - first / size) as usize] += 1;
-            }
-            counts
-        };
-        let mut size = match by {
-            IdGranularity::Hour => HOUR_MS,
-            IdGranularity::Day | IdGranularity::Adaptive => DAY_MS,
-            IdGranularity::Month => 30 * DAY_MS,
-        };
-        let mut counts = count_by(size);
-        if by == IdGranularity::Adaptive && counts.iter().any(|n| n * 2 > self.joins.len()) {
-            size = HOUR_MS;
-            counts = count_by(size);
+        let mut counts = vec![0usize; (last / size - first / size + 1) as usize];
+        for r in &self.joins {
+            counts[(made(r) / size - first / size) as usize] += 1;
         }
+        let fullest = counts.iter().copied().max().unwrap_or_default();
         let margin = ((margin_ms.max(0) + size - 1) / size) as usize;
         // Running sums give the count within the margin at once, whatever the margin.
         let mut sum = 0;
@@ -792,7 +810,8 @@ impl RaidDetector {
             sum += *n;
             *n = sum;
         }
-        self.joins
+        let ids = self
+            .joins
             .iter()
             .filter(|r| {
                 let b = (made(r) / size - first / size) as usize;
@@ -800,7 +819,8 @@ impl RaidDetector {
                 counts[b.saturating_add(margin).min(counts.len() - 1)] - below >= min
             })
             .map(|r| r.id)
-            .collect()
+            .collect();
+        (ids, fullest)
     }
 }
 
@@ -808,6 +828,12 @@ impl RaidDetector {
 /// server some young accounts were always made on the same days. The highest value that still finds
 /// 12 accounts among 100 other joins.
 const FARM_SHARE: usize = 8;
+
+/// Adaptive narrows to the hour only when the hour still finds more than this percent of the accounts
+/// that the day found: narrowing spares an honest account made on the same day as a farm, but a farm
+/// made over many hours falls apart by the hour. Of 10 accounts it may lose none (the raid would not
+/// count 10 any more), of 11 to 20 one.
+const NARROW_OVER: usize = 90;
 
 /// Most joins the detector keeps in its window.
 const MAX_JOINS: usize = 5000;
@@ -1529,7 +1555,7 @@ mod tests {
         assert!(out.triggered);
         assert_eq!(out.flagged, vec![1, 3]);
         assert!(d.active(NOW + 3000));
-        // while active only the new joiner is judged
+        // while active each account is returned once
         let out = d.on_join(&joiner(4, "d", false), false, &cfg, NOW + 4000);
         assert_eq!((out.triggered, out.flagged), (false, vec![4]));
         assert!(!d.active(NOW + 700_000));
@@ -1729,6 +1755,178 @@ mod tests {
                     raid.iter().all(|r| hit.contains(r)),
                     "{young}% young, seed {seed}"
                 );
+            }
+        }
+    }
+
+    /// splitmix64: a number under `n`, the same row for the same seed.
+    fn roll(x: &mut u64, n: i64) -> i64 {
+        *x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = (*x ^ (*x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % n as u64) as i64
+    }
+
+    /// Runs joins (time, id) through one detector: the raids and everyone they found.
+    fn run_joins(l: &[(i64, u64)]) -> (usize, std::collections::HashSet<u64>) {
+        let cfg = RaidCfg {
+            suspicious_only: true,
+            ..Default::default()
+        };
+        let mut d = RaidDetector::default();
+        let (mut raids, mut hit) = (0, std::collections::HashSet::new());
+        for &(at, id) in l {
+            let out = d.on_join(&joiner(id, "a", true), false, &cfg, at);
+            raids += usize::from(out.triggered);
+            hit.extend(out.flagged);
+        }
+        (raids, hit)
+    }
+
+    /// Percent of a raid's accounts that are found on a quiet server (two members of its own in the
+    /// same three hours), when the accounts were made over `hours` hours a month ago and join
+    /// within 20 minutes in any order. Also the honest accounts found.
+    fn found(size: u64, hours: i64) -> (usize, usize) {
+        let (mut all, mut wrong) = (0, 0);
+        for seed in 1..=100 {
+            let mut x = seed * 7_919;
+            let mut l: Vec<(i64, u64)> = (0..2)
+                .map(|i| {
+                    let age = 5 * DAY_MS + roll(&mut x, 2_000 * DAY_MS);
+                    (NOW + roll(&mut x, 2 * HOUR_MS), id_aged(age, i))
+                })
+                .collect();
+            let start = roll(&mut x, DAY_MS);
+            let raid: Vec<u64> = (0..size)
+                .map(|i| {
+                    let made = start + roll(&mut x, hours * HOUR_MS);
+                    id_aged(30 * DAY_MS + made, 0x100 + i)
+                })
+                .collect();
+            l.extend(
+                raid.iter()
+                    .map(|&id| (NOW + 2 * HOUR_MS + roll(&mut x, 20 * 60_000), id)),
+            );
+            l.sort_unstable();
+            let (_, hit) = run_joins(&l);
+            all += raid.iter().filter(|r| hit.contains(r)).count();
+            wrong += hit.iter().filter(|h| !raid.contains(h)).count();
+        }
+        (all / size as usize, wrong)
+    }
+
+    /// Accounts made on one day are found, however many hours that took.
+    #[test]
+    fn accounts_made_over_a_day_are_found() {
+        let mut rows = vec![];
+        for size in [10, 20, 30] {
+            for hours in [1, 6, 12, 24] {
+                let (share, wrong) = found(size, hours);
+                println!(
+                    "{size} accounts over {hours} h: {share}% found, {wrong} honest in 100 raids"
+                );
+                rows.push((size, hours, share, wrong));
+            }
+        }
+        for (size, hours, share, wrong) in rows {
+            assert!(share >= 95, "{size} accounts over {hours} h: {share}%");
+            assert!(
+                wrong <= 20,
+                "{size} accounts over {hours} h: {wrong} honest"
+            );
+        }
+    }
+
+    /// One account that comes back again and again is one account.
+    #[test]
+    fn an_account_that_joins_ten_times_is_no_raid() {
+        let id = id_aged(400 * DAY_MS, 1);
+        let l: Vec<_> = (0..10).map(|i| (NOW + i * 600_000, id)).collect();
+        assert_eq!(run_joins(&l), (0, Default::default()));
+        // What the Raider List did stays noted, and a raid names the account once.
+        let cfg = RaidCfg {
+            flag_no_avatar: true,
+            id_flag_min: None,
+            ..raid_cfg()
+        };
+        let mut d = RaidDetector::default();
+        d.on_join(&joiner(1, "a", false), false, &cfg, NOW);
+        d.note(1, true, None);
+        d.on_join(&joiner(1, "a", false), false, &cfg, NOW + 1);
+        assert!(d.listed(1));
+        let out = d.on_join(&joiner(2, "b", false), false, &cfg, NOW + 2);
+        assert!(!out.triggered);
+        let out = d.on_join(&joiner(3, "c", false), false, &cfg, NOW + 3);
+        assert!(out.triggered);
+        assert_eq!(out.flagged, [1, 2, 3]);
+        // Kicked by the raid, it comes back: found again.
+        let out = d.on_join(&joiner(2, "b", false), false, &cfg, NOW + 4);
+        assert_eq!(out.flagged, [2]);
+    }
+
+    /// A second batch in the same raid: its first accounts are found once the batch shows.
+    #[test]
+    fn a_raid_finds_the_first_accounts_of_a_new_batch() {
+        let batch = |days: i64, n: u64| -> Vec<u64> {
+            (0..n)
+                .map(|i| id_aged(days * DAY_MS + i as i64 * 60_000, i))
+                .collect()
+        };
+        let (first, second) = (batch(400, 10), batch(100, 10));
+        let all = [first, second].concat();
+        let cfg = RaidCfg {
+            suspicious_only: true,
+            ..Default::default()
+        };
+        let mut d = RaidDetector::default();
+        let mut found = vec![];
+        for (i, id) in all.iter().enumerate() {
+            let j = joiner(*id, "a", true);
+            found.extend(d.on_join(&j, false, &cfg, NOW + i as i64 * 1_000).flagged);
+        }
+        found.sort_unstable();
+        let mut want = all;
+        want.sort_unstable();
+        assert_eq!(found, want, "each one, and once");
+    }
+
+    /// Raids that honest new accounts start in 300 days on a server with this many people a day, of
+    /// whom `new` percent have an account of 0 to 3 days. The Join Gate kicks those; with two
+    /// `tries` they come back within ten minutes.
+    fn new_account_raids(per_day: i64, new: i64, tries: i64) -> usize {
+        let mut raids = 0;
+        for seed in 1..=10 {
+            let mut x = seed * 104_729;
+            let mut l = vec![];
+            for i in 0..per_day * 30 {
+                let at = NOW + roll(&mut x, 30 * DAY_MS);
+                let young = roll(&mut x, 100) < new;
+                let age = match young {
+                    true => roll(&mut x, 3 * DAY_MS),
+                    false => 5 * DAY_MS + roll(&mut x, 2_000 * DAY_MS),
+                };
+                let id = id_aged(age - (at - NOW), i as u64 & 0x3f_ffff);
+                l.push((at, id));
+                if young && tries == 2 {
+                    l.push((at + 60_000 + roll(&mut x, 9 * 60_000), id));
+                }
+            }
+            l.sort_unstable();
+            raids += run_joins(&l).0;
+        }
+        raids
+    }
+
+    /// The table for the choice of the values, not a check: `--ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn how_often_new_accounts_look_like_a_raid() {
+        for tries in [1, 2] {
+            for per_day in [200, 400, 800] {
+                for new in [5, 10, 20] {
+                    let n = new_account_raids(per_day, new, tries);
+                    println!("{per_day} a day, {new}% new, {tries} tries: {n} raids in 300 days");
+                }
             }
         }
     }
