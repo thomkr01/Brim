@@ -404,9 +404,17 @@ fn information_overwrites(
     ows
 }
 
+/// Whether `c` is the server's text or announcement channel `name`: capitals, emoji and signs around
+/// the name do not count.
+fn is_named(c: &ChannelImg, name: &str) -> bool {
+    let plain = c.name.chars().filter(|x| x.is_alphanumeric());
+    matches!(c.kind, 0 | 5) && plain.collect::<String>().to_lowercase() == name
+}
+
 /// Makes or reuses the Information category with #announcements and #rules (owner decision
 /// 2026-11-16) and sets it as the golden channel's place in `config`. A reused category gets the
-/// staff roles' access added. Returns the names of the channels it created.
+/// staff roles' access added. A server that has a rules or announcements channel anywhere gets no
+/// second one. Returns the names of the channels it created.
 pub(crate) async fn information(
     st: &AppState,
     guild: i64,
@@ -452,11 +460,12 @@ pub(crate) async fn information(
             crate::sections::create(st, guild, None, "channels", body).await?
         }
     };
+    let info = st.discord.known(&format!("/guilds/{guild}")).await?;
     for name in ["announcements", "rules"] {
-        let here = chans
-            .iter()
-            .any(|c| c.name == name && c.parent.map(|p| p.to_string()) == Some(cat.clone()));
-        if !here {
+        let there = chans.iter().any(|c| is_named(c, name));
+        // A Community server has picked its rules channel, whatever its name is.
+        let picked = name == "rules" && info["rules_channel_id"].is_string();
+        if !there && !picked {
             // No overwrites given: a new channel takes its category's, so it is synced.
             let body = make::channel(name, 0, Access::Category, json!({"parent_id": cat}));
             crate::sections::create(st, guild, None, "channels", body).await?;

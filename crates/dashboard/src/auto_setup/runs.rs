@@ -1643,6 +1643,32 @@ async fn loose_channels_that_do_not_fit_are_named() {
     assert!(!w.rows().await.contains(&"loose_channels".to_string()));
 }
 
+/// A server that has a rules or an announcements channel gets no second one.
+#[tokio::test]
+async fn no_second_rules_channel_is_made() {
+    let Some(w) = World::new(42, json!({"world": "new"})).await else {
+        return;
+    };
+    owner_makes(&w, "channels", json!({"name": "📜│Rules"})).await;
+    all_ok(&w.run(one_click()).await);
+    let l = w.names("channels").await;
+    assert!(
+        l.contains(&"announcements".into()) && !l.contains(&"rules".into()),
+        "{l:?}"
+    );
+    // Community has picked its rules channel, whatever its name.
+    let w = World::new(43, json!({"world": "community"})).await.unwrap();
+    let id = w.d.state().await["info"]["rules_channel_id"].clone();
+    let path = format!("/channels/{}", id.as_str().unwrap());
+    w.d.as_owner("PATCH", &path, json!({"name": "how-we-play"}))
+        .await;
+    no_room(&w.run(one_click()).await);
+    let l = w.names("channels").await;
+    assert!(!l.contains(&"rules".into()), "{l:?}");
+    let news = l.iter().filter(|n| *n == "announcements").count();
+    assert_eq!(news, 1);
+}
+
 /// Discord refuses to hide a channel that Onboarding shows to new members: it stays open, which the
 /// page says before the start, and the rest is hidden.
 #[tokio::test]
