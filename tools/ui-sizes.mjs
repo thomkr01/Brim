@@ -14,6 +14,7 @@
 //   2026-12-15 "as short as possible"); Cards takes no hand weights.
 // - src/*.rs: no `type="color"` input outside colorpick.rs: ColorField is the one colour box (design README, "Colour picker").
 // - src/*.rs and style.css: every folded part shows FoldArrow from common.rs; no other arrow turns (design README, "Fold arrow").
+// - src/*.rs: a `.pick` (a short scroll box of chips) never holds rows; a list of rows is `.rows` (ui pitfall "Rows in a chip box ran out of their cards").
 // - src/*.rs: no <datalist> or list= input, and no <select> for a channel, role or category: ListPick in form.rs is the one picker (ui PITFALLS "One picker"; only the time zone box in msgrules.rs may keep its list).
 import { readFileSync, readdirSync } from 'node:fs';
 
@@ -69,6 +70,24 @@ for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
   if (/\.cards\b/.test(m[1]) && /column-count|columns\s*:/.test(m[2])) bad.push(`style.css: "${m[1].trim()}" makes .cards CSS columns; set --cols and let Cards (common.rs) place the cards`);
 }
 // Cards places each card by its real height (common.rs `place`): no page gives a card a hand weight or a hand split.
+// A `.pick` holds chips. Rows in it (a row of fields per entry) were cut off or ran out of the card on narrow screens.
+for (const f of readdirSync(new URL('src/', UI)).filter((n) => n.endsWith('.rs'))) {
+  const lines = readFileSync(new URL(`src/${f}`, UI), 'utf8').split('\n');
+  lines.forEach((line, i) => {
+    const at = line.search(/<div class="pick"/);
+    if (at < 0) return;
+    // Follow the open <div>s from the pick's own tag until it closes.
+    let depth = 0;
+    for (let j = i; j < Math.min(lines.length, i + 40); j++) {
+      const text = j === i ? line.slice(at) : lines[j];
+      for (const m of text.matchAll(/<div\b[^>]*>|<\/div>/g)) {
+        if (m[0] === '</div>') { if (--depth === 0) return; continue; }
+        if (depth > 0 && /class="row"/.test(m[0])) { bad.push(`src/${f}:${i + 1}: rows inside a .pick; a list of rows is <div class="rows">`); return; }
+        depth++;
+      }
+    }
+  });
+}
 if (!/pub fn Cards\(cards: Vec<AnyView>\)/.test(readFileSync(new URL('src/common.rs', UI), 'utf8'))) bad.push('src/common.rs: Cards takes the cards only (Vec<AnyView>); the column of a card comes from its real height, never from a hand weight');
 const tabRules = css.split('\n').flatMap((l) => [...l.matchAll(/(\.tabs[^{}]*)\{([^}]*)\}/g)]);
 if (!tabRules.some((m) => /\.tabs [^{]*\.on\b/.test(m[1]) && /border-bottom-color:\s*var\(--primary\)/.test(m[2]))) bad.push('style.css: the open .tabs tab lost its orange underline (border-bottom-color:var(--primary)); tabs are fixed by the owner');

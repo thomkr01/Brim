@@ -821,7 +821,6 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
             // A ticket panel's form is one Discord modal: fewer fields and no choice questions.
             let key = if f["limit"] == "panel_fields" { "panel_fields" } else { "appeal_fields" };
             let choices = f["choices"] != false;
-            // Its own block, not `.pick`: a pick is a short scroll box of chips, and it cut the field rows off.
             view! { <div class="rows">
                 <div class="row">
                     <AddButton label="Add new field" attr:disabled=move || !room(count(), key) on:click=move |_| { let mut cur = get().as_array().cloned().unwrap_or_default(); cur.push(json!({"label": "New question", "long": true, "required": false, "min": 4, "max": 500})); set(json!(cur)) } />
@@ -941,7 +940,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
         "warn_actions" => {
             let upd = move |i: usize, k: &'static str, x: Value| { let mut cur = get(); cur[i][k] = x; set(cur) };
             let count = move || get().as_array().map_or(0, Vec::len);
-            view! { <div class="pick">
+            view! { <div class="rows">
                 <div class="row">
                     <AddButton label="Add new action" attr:disabled=move || !room(count(), "warn_actions") on:click=move |_| { let mut cur = get().as_array().cloned().unwrap_or_default(); cur.push(json!({"points": 10, "action": "timeout", "secs": 3600})); set(json!(cur)) } />
                     <Count n=Signal::derive(count) key="warn_actions" />
@@ -977,7 +976,7 @@ pub fn Field(f: Value, val: RwSignal<Value>, dc: RwSignal<Value>) -> impl IntoVi
         }
         "customs" => {
             let opts = f["options"].as_array().cloned().unwrap_or_default();
-            view! { <div class="pick">
+            view! { <div class="rows">
                 {move || (0..get().as_array().map_or(0, Vec::len)).map(|i| {
                     let boxes = opts.iter().map(|o| {
                         let k = show(o);
