@@ -21,11 +21,8 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-use twilight_http::{
-    api_error::ApiError,
-    error::ErrorType,
-    request::{Method, RequestBuilder},
-};
+use twilight_http::request::{Method, RequestBuilder};
+use twilight_http_ratelimiting::pace;
 use twilight_model::{
     channel::message::AllowedMentions,
     id::{marker::GuildMarker, Id},
@@ -57,6 +54,9 @@ const PAUSE_SECS: i32 = 15;
 const SLICE: Duration = Duration::from_secs(3 * 60);
 /// A Discord wait up to this long is waited in place; a longer one gives the place back.
 const WAIT_HERE: f64 = 30.0;
+/// A step's call comes back when Discord holds it for longer than this, so that a protection or a
+/// Stop is seen during the wait.
+const STEP_WAIT: Duration = Duration::from_secs(3);
 /// A Discord wait longer than this stops the push (owner decision 2026-12-05).
 const WAIT_MAX: f64 = 3600.0;
 
@@ -178,16 +178,9 @@ fn method(m: &str) -> Method {
     }
 }
 
-/// The wait in seconds Discord asked for, when it answered 429.
+/// The wait in seconds Discord asked for.
 fn rate_wait(e: &anyhow::Error) -> Option<f64> {
-    match e.downcast_ref::<twilight_http::Error>()?.kind() {
-        ErrorType::Response {
-            error: ApiError::Ratelimited(r),
-            ..
-        } => Some(r.retry_after),
-        ErrorType::Response { status, .. } if status.get() == 429 => Some(1.0),
-        _ => None,
-    }
+    crate::http_err::held(e).map(|l| l.0.as_secs_f64())
 }
 
 /// The server as Channel Setup reads it, with the bot's own client.
@@ -278,6 +271,12 @@ fn named(ids: &[u64]) -> String {
 /// change lines (`log_change`): a queued push is logged where a Push always was.
 pub(crate) async fn history(app: &App, guild: i64, by: i64, text: &str) {
     run::history(&app.pool, guild, by, text).await;
+    // Nothing sends the line again, so it waits as long as Discord says.
+    pace::hand_back(Duration::MAX, post(app, guild, text)).await;
+}
+
+/// Posts `text` to the config-changes log, if the server has one that is not public.
+async fn post(app: &App, guild: i64, text: &str) {
     let ch: Option<Option<String>> = sqlx::query_scalar(
         "SELECT coalesce(nullif(config->'logging'->>'config_changes', ''), config->'logging'->>'fallback')
            FROM guild_config WHERE guild_id = $1 ORDER BY version DESC LIMIT 1",
@@ -387,8 +386,13 @@ pub(crate) async fn after_load(
     Ok(())
 }
 
-/// The job: sends the changes left, from the last step done.
+/// The job: sends the changes left, from the last step done. A read that Discord holds for longer
+/// than [`WAIT_HERE`] gives the place back ([`read_failed`]).
 pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()> {
+    pace::hand_back(Duration::from_secs_f64(WAIT_HERE), push(app, gid, job)).await
+}
+
+async fn push(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()> {
     let guild = gid.get() as i64;
     // A queued push takes the draft as it is when its turn comes: edits made while it waited join
     // it (owner decision 2026-12-05), with their editors in the payload read here. Once per job, so
@@ -577,7 +581,8 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
             let answer = loop {
                 // The roles stand in the wanted order already.
                 let Some(r) = &r else { break Value::Null };
-                match call(app, method(r.method), r.path.clone(), r.body.as_ref()).await {
+                let send = call(app, method(r.method), r.path.clone(), r.body.as_ref());
+                match pace::hand_back(STEP_WAIT, send).await {
                     Ok(a) => break a,
                     Err(e) => match rate_wait(&e) {
                         // The limiter now knows the bucket: the next try waits as Discord asked.

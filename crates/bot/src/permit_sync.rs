@@ -7,8 +7,10 @@ use futures_util::StreamExt;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     sync::{Arc, LazyLock, Mutex},
+    time::Duration,
 };
 use twilight_http::request::AuditLogReason;
+use twilight_http_ratelimiting::pace;
 use twilight_model::{
     gateway::payload::incoming::MemberUpdate,
     guild::Member,
@@ -529,7 +531,8 @@ pub(crate) async fn now_held(app: &App, g: i64, u: i64) -> Result<bool> {
 }
 
 /// Right after a give to many members: a quarantine that began meanwhile did not see the roles, so
-/// they are taken back. True when the member is held.
+/// they are taken back, however long Discord holds the call: no later run would see that the role
+/// is left. True when the member is held.
 pub(crate) async fn undo_if_held(
     app: &App,
     gid: Id<GuildMarker>,
@@ -541,10 +544,8 @@ pub(crate) async fn undo_if_held(
     }
     for role in roles {
         let back = app.http.remove_guild_member_role(gid, user, *role);
-        let back = back
-            .reason("The member was quarantined during the give")
-            .await;
-        if let Err(e) = back {
+        let back = back.reason("The member was quarantined during the give");
+        if let Err(e) = pace::hand_back(Duration::MAX, async { back.await }).await {
             tracing::warn!(?e, %gid, %user, "taking back the role failed");
         }
     }

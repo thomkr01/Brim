@@ -1,6 +1,9 @@
 //! Sorts Discord REST failures: a 404 means the target is already gone and closed DMs are normal;
 //! anything else (missing permission, role too low, Discord down) is a real failure worth a log line.
+use std::time::Duration;
+
 use anyhow::Result;
+use brim_automod::discord_api::Limited;
 use twilight_http::{api_error::ApiError, error::ErrorType, Client, Error};
 use twilight_model::{
     guild::{Ban, Member},
@@ -96,16 +99,32 @@ pub fn outage(e: &anyhow::Error) -> bool {
     )
 }
 
-/// How many seconds Discord asked to wait, when it held the call back. The twilight client waits
-/// by itself, so this is a call of `brim_automod::discord_api`.
+/// How long Discord holds the call back: from a call of `brim_automod::discord_api`, or from a
+/// twilight call inside [`twilight_http_ratelimiting::pace::hand_back`]. Outside of it the client
+/// waits by itself.
+pub fn held(e: &anyhow::Error) -> Option<Limited> {
+    if let Some(l) = e.downcast_ref::<Limited>() {
+        return Some(*l);
+    }
+    match e.downcast_ref::<Error>()?.kind() {
+        ErrorType::Response {
+            error: ApiError::Ratelimited(r),
+            ..
+        } => Some(Limited(
+            Duration::try_from_secs_f64(r.retry_after).unwrap_or_default(),
+        )),
+        _ => None,
+    }
+}
+
+/// [`held`] in whole seconds, one more than Discord asked for.
 pub fn wait_secs(e: &anyhow::Error) -> Option<i32> {
-    let l = e.downcast_ref::<brim_automod::discord_api::Limited>()?;
-    Some(l.0.as_secs_f64().ceil() as i32 + 1)
+    Some(held(e)?.0.as_secs_f64().ceil() as i32 + 1)
 }
 
 /// Discord's reason for a failed action, for the reply.
 pub fn why(e: &anyhow::Error) -> String {
-    if let Some(l) = e.downcast_ref::<brim_automod::discord_api::Limited>() {
+    if let Some(l) = held(e) {
         return l.to_string();
     }
     match e.downcast_ref::<Error>().map(|e| e.kind()) {
