@@ -39,6 +39,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/guilds/{guild}/score", get(score))
         .route("/api/guilds/{guild}/score/fix", post(fix))
         .route("/api/guilds/{guild}/score/lose", get(lose))
+        .route("/api/guilds/{guild}/wizard/on", get(parts_on))
         .route(
             "/api/guilds/{guild}/enforce-permits",
             get(enforce_permits_preview),
@@ -1065,6 +1066,15 @@ pub(crate) struct FixBody {
     shown: Option<String>,
     /// Fix all's run: every fix of one run shares the backup the first one took.
     run: Option<String>,
+}
+
+/// The parts that are on and have what they need, by the rule of a setup's result: for the page of
+/// a person who saves the setup without a run.
+pub(crate) async fn parts_on(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+    require(&st, &s, guild, Level::Viewer, false).await?;
+    let (_, config) = crate::store::current(&st.db, guild).await?;
+    let at = crate::plan::Picture::read(&st, guild).await?;
+    Ok(Json(json!(crate::auto_setup::works(&config, &at, false))))
 }
 
 /// Role and overwrite strips take a backup first, so Backups can put the old permissions back.
@@ -2731,6 +2741,13 @@ async fn let_in(st: &AppState, guild: i64, user: i64) -> Option<String> {
     None
 }
 
+/// A press on a Fix or a Keep of the Overview.
+#[cfg(test)]
+pub(crate) async fn press(st: &AppState, s: &Sess, guild: i64, body: Value) -> Res {
+    let b = serde_json::from_value(body).unwrap();
+    fix(State(st.clone()), s.clone(), Path(guild), Json(b)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3280,8 +3297,8 @@ mod tests {
         assert!(row(&v).is_none(), "no saved roles, no row");
     }
 
-    /// The recommended setup: a server with no saved values gets the profile row and the Backups
-    /// row, the Fix writes every difference once, and both rows are gone afterwards.
+    /// The recommended setup: a server whose parts have other values gets the profile row and the
+    /// Backups row, the Fix writes every difference once, and both rows are gone afterwards.
     #[tokio::test]
     async fn security_setup_row_and_fix() {
         let Some((mut st, s, g)) = crate::api::g3_handler_tests::setup(9_901_400_000).await else {
@@ -3295,7 +3312,7 @@ mod tests {
         wipe(&st, g).await;
         sqlx::query("insert into guild_config (guild_id, version, config) values ($1, 1, $2)")
             .bind(g)
-            .bind(json!({"verification": {"time_limit_ms": 120000}}))
+            .bind(json!({"verification": {"enabled": true, "time_limit_ms": 120000}, "automod": {"enabled": true}}))
             .execute(&st.db)
             .await
             .unwrap();
@@ -3373,7 +3390,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(f.0["changed"].as_array().unwrap().len() > 30, "{}", f.0);
+        assert!(f.0["changed"].as_array().unwrap().len() > 15, "{}", f.0);
         let (_, c) = crate::store::current(&st.db, g).await.unwrap();
         assert_eq!(c["verification"]["time_limit_ms"], 300_000);
         assert_eq!(c["backups"]["enabled"], true);

@@ -1577,27 +1577,33 @@ impl Run {
             }
             api::log_by(st, &self.s, guild, &latest, version, &what).await;
         }
-        let chosen = match self.chosen().await {
-            Some(c) => c,
-            None => return Ok(()),
-        };
-        for (id, shown) in crate::security_setup::keep_lines(&latest, &chosen, level) {
+        // What the person picked is no fault on the Overview.
+        let (chosen, set) = self.chosen().await;
+        let mut keeps = crate::security_setup::keep_lines(&latest, &chosen, level);
+        keeps.extend(crate::rowmodel::keep_off(&latest, &set, level));
+        for (id, shown) in keeps {
             crate::rowmodel::store_keep(st, guild, &id, &shown).await?;
         }
         Ok(())
     }
 
-    /// The Advanced values picked at the start, from the row.
-    async fn chosen(&self) -> Option<serde_json::Map<String, Value>> {
+    /// The Advanced values picked at the start, and every change asked for, from the row.
+    async fn chosen(&self) -> (serde_json::Map<String, Value>, Vec<Value>) {
         let v: Option<Value> = sqlx::query_scalar(
-            "SELECT choices->'chosen' FROM auto_setup_runs WHERE guild_id = $1 AND run = $2",
+            "SELECT choices FROM auto_setup_runs WHERE guild_id = $1 AND run = $2",
         )
         .bind(self.guild)
         .bind(self.run)
         .fetch_optional(&self.st.db)
         .await
-        .ok()?;
-        v?.as_object().filter(|c| !c.is_empty()).cloned()
+        .unwrap_or_default()
+        .flatten();
+        let v = v.unwrap_or_default();
+        let of = |k: &str| v[k].clone();
+        (
+            serde_json::from_value(of("chosen")).unwrap_or_default(),
+            serde_json::from_value(of("set")).unwrap_or_default(),
+        )
     }
 
     /// Looks again right before members lose a thing, because the wait for the bot can take hours:
@@ -2100,7 +2106,7 @@ fn blocked_left(plan: &Plan) -> Vec<Value> {
 /// The sections that are on and have what they need on the server: a part with a red Overview row, or
 /// one that does nothing, is not one of them. `open`: the members here did not get the role, or
 /// there is no Verify button, so verification does not work.
-fn works(config: &Value, at: &Picture, open: bool, guild: i64) -> Vec<&'static str> {
+pub(crate) fn works(config: &Value, at: &Picture, open: bool, guild: i64) -> Vec<&'static str> {
     let has = |v: &Value| {
         let there = |l: &[Value]| l.iter().any(|x| v.is_string() && x["id"] == *v);
         there(&at.roles) || there(&at.channels)

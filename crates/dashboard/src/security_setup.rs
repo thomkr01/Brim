@@ -135,15 +135,19 @@ fn stricter(key: &str, now: &Value, wanted: &Value) -> bool {
     }
 }
 
-/// [`changes`] without the stricter values and the lines kept as they are.
+/// [`changes`] without the parts that are off, the stricter values and the lines kept as they are.
 pub(crate) fn changes_kept(config: &Value, kept: &[(String, String)]) -> Vec<Change> {
     let (key, log, _) = crate::overview_on::test_mode("joinraid");
     let raid_logs = crate::overview::on(config, "joinraid") && config["joinraid"][key] == log;
     wanted()
         .iter()
+        // An off part is the owner's choice (it has its own row or none), so none of its values is a
+        // difference, and the Fix never turns a part on.
         // These switches have their own rows, so the score counts them once (D5). Remove dangerous
         // roles lists who loses roles first.
-        .filter(|(k, _)| !OWN_ROWS.contains(&k.as_str()))
+        .filter(|(k, _)| {
+            !OWN_ROWS.contains(&k.as_str()) && crate::overview::on(config, section_of(k))
+        })
         // So has a Join Raid that only logs (`TEST_MODE_OFF`).
         .filter(|(k, _)| *k != "joinraid.action" || !raid_logs)
         .filter_map(|(k, w)| {
@@ -393,9 +397,8 @@ pub(crate) fn explain(rows: &mut [Value], config: &Value) {
     }
 }
 
-/// Writes every recommended value into `config`. Each changed section needs its own write bar,
-/// and a section turned on brings its module on (the bar of the module switch). Returns the
-/// changed keys; the caller validates the sections and saves.
+/// Writes every recommended value of the parts that are on into `config`. Each changed section needs
+/// its own write bar. Returns the changed keys; the caller validates the sections and saves.
 pub(crate) fn apply(
     config: &mut Value,
     level: Level,
@@ -434,22 +437,6 @@ pub(crate) fn apply(
         }
         *cur = c.wanted.clone();
         done.push(c.key);
-        let sec = section_of(c.key);
-        let switch = brim_core::sections::switch_keys(sec)
-            .iter()
-            .any(|k| c.key == format!("{sec}.{k}"));
-        if switch && brim_core::sections::part_on(sec, &config[sec]) {
-            if let Some(m) = brim_core::sections::module_of(sec) {
-                if config["modules"][m] == false {
-                    if level < crate::access::write_bar("modules").0 {
-                        return Err(ApiError::Forbidden(
-                            "only owners and trusted admins can turn this on",
-                        ));
-                    }
-                    config["modules"][m] = json!(true);
-                }
-            }
-        }
     }
     Ok(done)
 }
@@ -457,6 +444,43 @@ pub(crate) fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every part on, with no other value saved.
+    fn all_on() -> Value {
+        let mut c = json!({"panic": {"executors": 1}, "raider_list": {"enabled": true}});
+        for sec in [
+            "antinuke",
+            "backups",
+            "automod",
+            "joingate",
+            "joinraid",
+            "verification",
+        ] {
+            c[sec]["enabled"] = json!(true);
+        }
+        c
+    }
+
+    /// Off on purpose: none of its values is a difference, and the Fix leaves it off.
+    #[test]
+    fn a_part_that_is_off_has_no_line_and_stays_off() {
+        assert!(changes(&json!({}))
+            .iter()
+            .all(|c| section_of(c.key) == "misc"));
+        let mut c = all_on();
+        c["panic"] = json!({"executors": 0, "heat_algorithm": false});
+        c["raider_list"] = json!({"enabled": false, "action": "kick"});
+        c["automod"] = json!({"enabled": false});
+        c["modules"] = json!({"server_joins": false});
+        let l = changes(&c);
+        let on = |c: &Change| ["antinuke", "misc"].contains(&section_of(c.key));
+        assert!(l.iter().all(on), "{:?}", lines(&l));
+        let before = c.clone();
+        assert!(!apply(&mut c, Level::Owner, None, &[]).unwrap().is_empty());
+        for sec in ["panic", "raider_list", "automod", "modules", "joingate"] {
+            assert_eq!(c[sec], before[sec], "{sec}");
+        }
+    }
 
     #[test]
     fn a_join_raid_that_only_logs_has_one_row() {
@@ -467,8 +491,7 @@ mod tests {
         assert!(line(
             json!({"joinraid": {"enabled": true, "action": "Kick"}})
         ));
-        // Off, there is no test mode row to say it.
-        assert!(line(
+        assert!(!line(
             json!({"joinraid": {"enabled": false, "action": "Log"}})
         ));
     }
@@ -479,7 +502,10 @@ mod tests {
     fn a_raid_that_counts_every_join_is_a_line_of_the_row() {
         const KEY: &str = "joinraid.suspicious_only";
         let line = |c: &Value| changes(c).into_iter().find(|x| x.key == KEY);
-        for own in [json!({"enabled": true}), json!({"suspicious_only": false})] {
+        for own in [
+            json!({"enabled": true}),
+            json!({"enabled": true, "suspicious_only": false}),
+        ] {
             let mut c = json!({ "joinraid": own });
             let l = lines(&[line(&c).unwrap()]);
             assert_eq!(l, ["Join Raid: Suspicious accounts only: off to on"]);
@@ -523,11 +549,9 @@ mod tests {
 
     #[test]
     fn the_profile_row_lists_only_what_differs() {
-        let all = apply(&mut json!({}), Level::Owner, None, &[]).unwrap();
-        assert!(all.len() > 40);
-        let mut c = json!({});
-        apply(&mut c, Level::Owner, None, &[]).unwrap();
-        c["backups"]["enabled"] = json!(true);
+        let mut c = all_on();
+        let all = apply(&mut c, Level::Owner, None, &[]).unwrap();
+        assert!(all.len() > 40, "{}", all.len());
         assert!(changes(&c).is_empty(), "applied once, nothing is left");
         assert!(rows(&c, &[]).is_empty());
         // One value changed back shows once, with what it is and what it becomes.
@@ -552,10 +576,9 @@ mod tests {
     #[test]
     fn a_missing_switch_is_off_and_a_lower_level_is_refused() {
         assert_eq!(current(&json!({}), "antinuke.enabled"), json!(false));
-        assert!(apply(&mut json!({}), Level::Admin, None, &[]).is_err());
-        let mut c = json!({"modules": {"server_joins": false}});
+        assert!(apply(&mut all_on(), Level::Admin, None, &[]).is_err());
+        let mut c = all_on();
         apply(&mut c, Level::Owner, None, &[]).unwrap();
-        assert_eq!(c["modules"]["server_joins"], json!(true));
         // A value equal to the bot's default is not written: it is not a difference.
         assert_eq!(c["joingate"]["unverified_bot"]["enabled"], json!(true));
         assert!(c["joingate"]["unverified_bot"]["action"].is_null());
@@ -565,33 +588,18 @@ mod tests {
     /// Ban is stricter than the recommended Kick, so it is no difference (question 9).
     #[test]
     fn an_old_join_gate_filter_keeps_its_action() {
-        let mut c = json!({"joingate": {"spammer": "Ban"}});
+        let mut c = json!({"joingate": {"enabled": true, "spammer": "Ban"}});
         assert_eq!(current(&c, "joingate.spammer.enabled"), json!(true));
         let l = lines(&changes(&c));
         assert!(!l.iter().any(|x| x.contains("Suspected spammer")), "{l:?}");
         apply(&mut c, Level::Owner, None, &[]).unwrap();
         assert_eq!(c["joingate"]["spammer"], json!("Ban"));
-        let mut t = json!({"joingate": {"spammer": "Timeout"}});
+        let mut t = json!({"joingate": {"enabled": true, "spammer": "Timeout"}});
         assert!(lines(&changes(&t))
             .iter()
             .any(|x| x.contains("Timeout to Kick")));
         apply(&mut t, Level::Owner, None, &[]).unwrap();
         assert_eq!(t["joingate"]["spammer"]["action"], json!("Kick"));
-        // Only the section's own switch brings its module on.
-        let mut m = json!({"modules": {"server_joins": false}, "joingate": {"enabled": true}});
-        apply(&mut m, Level::Owner, None, &[]).unwrap();
-        assert_eq!(
-            m["modules"]["server_joins"],
-            json!(true),
-            "joingate.enabled is on already"
-        );
-        let mut n = json!({"modules": {"server_joins": false}, "joingate": {"enabled": true}, "joinraid": {"enabled": true}, "verification": {"enabled": true}, "raider_list": {"enabled": true}});
-        apply(&mut n, Level::Owner, None, &[]).unwrap();
-        assert_eq!(n["modules"]["server_joins"], json!(false));
-        // Panic Mode has no switch: the values that turn it on bring Protection on.
-        let mut p = json!({"modules": {"protection": false}, "panic": {"executors": 0}});
-        apply(&mut p, Level::Owner, None, &[]).unwrap();
-        assert_eq!(p["modules"]["protection"], json!(true));
     }
 
     #[test]
@@ -617,7 +625,7 @@ mod tests {
 
     #[test]
     fn a_press_after_another_save_is_refused() {
-        let c = json!({});
+        let c = all_on();
         let d = digest(&changes(&c));
         assert!(apply(&mut c.clone(), Level::Owner, Some(&d), &[]).is_ok());
         assert!(apply(&mut c.clone(), Level::Owner, Some("0"), &[]).is_err());
@@ -627,7 +635,7 @@ mod tests {
     /// Stricter values are fine; a kept line counts as fine while it holds the kept value.
     #[test]
     fn stricter_and_kept_lines_are_fine() {
-        let mut c = json!({});
+        let mut c = all_on();
         apply(&mut c, Level::Owner, None, &[]).unwrap();
         c["automod"]["auto_lockdown"]["enabled"] = json!(true);
         c["joinraid"]["action"] = json!("Ban");
@@ -651,7 +659,7 @@ mod tests {
 
     #[test]
     fn a_picked_value_is_kept_only_at_the_level_of_its_keep() {
-        let c = json!({"antinuke": {"prune": false}, "joinraid": {"count": 40}});
+        let c = json!({"antinuke": {"enabled": true, "prune": false}, "joinraid": {"enabled": true, "count": 40}});
         let chosen = json!({"antinuke.prune": false, "joinraid.count": 40});
         let n = |l| keep_lines(&c, chosen.as_object().unwrap(), l).len();
         assert_eq!(n(Level::Owner), 2);

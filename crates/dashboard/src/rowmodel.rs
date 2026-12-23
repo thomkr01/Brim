@@ -21,6 +21,66 @@ pub(crate) const UNKEEP: &str = "unkeep_row";
 /// The row id of one kept line of the recommended setup: `security_profile:<section.path>`.
 pub(crate) const PROFILE_LINE: &str = "security_profile:";
 
+/// The rows that say a part is off: (row id, the switch). Off is the owner's own choice, so each has
+/// a Keep and Fix all leaves it.
+const OFF_ROWS: [(&str, &str); 8] = [
+    ("module_anti-nuke", "antinuke.enabled"),
+    ("module_join_gate", "joingate.enabled"),
+    ("module_join_raid", "joinraid.enabled"),
+    ("module_verification", "verification.enabled"),
+    ("module_protection", "modules.protection"),
+    ("backups_off", "backups.enabled"),
+    ("enforce_permits_off", "misc.enforce_permits"),
+    ("suspicion_off", "automod.filters.suspicion.enabled"),
+];
+
+fn off_row(id: &str) -> Option<&'static str> {
+    OFF_ROWS.iter().find(|r| r.0 == id).map(|r| r.1)
+}
+
+/// The rows of [`OFF_ROWS`] that `config` gives.
+fn off_rows(config: &Value) -> Vec<&'static str> {
+    let off = |path: &str| {
+        let sec = path.split('.').next().unwrap_or_default();
+        let at = path.split('.').fold(config, |v, k| &v[k]);
+        match path {
+            // Not set is on.
+            "modules.protection" => at == false,
+            _ => {
+                let module = brim_core::sections::module_of(sec);
+                at != true || module.is_some_and(|m| config["modules"][m] == false)
+            }
+        }
+    };
+    OFF_ROWS.iter().filter(|r| off(r.1)).map(|r| r.0).collect()
+}
+
+/// The parts a save turned on again: their Keep ends with it (`store::commit`).
+pub(crate) fn on_again(before: &Value, config: &Value) -> Vec<&'static str> {
+    let still = off_rows(config);
+    let mut l = off_rows(before);
+    l.retain(|id| !still.contains(id));
+    l
+}
+
+/// The Keeps of the parts a setup turned off (`set`: what it was asked to change, as
+/// `[path, value]`) and that are off in `config`, for a person of `level`.
+pub(crate) fn keep_off(config: &Value, set: &[Value], level: Level) -> Vec<(String, String)> {
+    let asked = |path: &str| set.iter().any(|e| e[0] == path && e[1] == false);
+    OFF_ROWS
+        .iter()
+        .filter(|(id, path)| asked(path) && off_rows(config).contains(id))
+        .filter(|(id, _)| level >= need(Some(KEEP), Some(id)))
+        .map(|(id, _)| (id.to_string(), shown(id, "")))
+        .collect()
+}
+
+/// What a Keep of row `id` holds: the row's text, and only "off" for a part that is off, whose
+/// text also names other settings.
+fn shown(id: &str, detail: &str) -> String {
+    digest(off_row(id).map_or(detail, |_| "off"))
+}
+
 /// What Fix all may do with a row.
 #[derive(PartialEq, Clone, Copy, Debug)]
 enum Kind {
@@ -34,10 +94,12 @@ enum Kind {
 
 /// The rows that are the owner's own choice (question 8): how the member list looks, where the
 /// ticket log sits, the golden channel's name and files, the notifications default, the standard
-/// set, staff access and Automod Immunity. Notes are choices too.
+/// set, staff access and Automod Immunity. Notes and parts that are off are choices too.
 fn kind(setting: &str, id: &str) -> Kind {
     use Kind::*;
-    if id.starts_with(brim_antinuke::security::NOTE) || matches!(id, "jobs_given_up" | "catch_off")
+    if id.starts_with(brim_antinuke::security::NOTE)
+        || off_row(id).is_some()
+        || matches!(id, "jobs_given_up" | "catch_off")
     {
         return Choice;
     }
@@ -48,7 +110,7 @@ fn kind(setting: &str, id: &str) -> Kind {
         | STANDARD_ACCESS | STAFF_ACCESS | AUTOMOD_WHITELIST | "notifications" => Choice,
         // Who loses access, roles or immunity is counted or listed first; the recommended setup
         // changes many sections; the rest are not security.
-        EVERYONE_TO_MAIN | crate::security_setup::FIX | "enforce_permits" => Own,
+        EVERYONE_TO_MAIN | crate::security_setup::FIX => Own,
         crate::exempt_roles::FIX | crate::voice::FIX | crate::forms::CHANNEL_FIX => Own,
         crate::feeds::AGAIN | crate::feeds::ROUTES_FIX | crate::overview::JOBS_AGAIN => Own,
         crate::discord_edit::END_FIX | crate::discord_edit::SAVE_FIX => Own,
@@ -86,7 +148,10 @@ pub(crate) fn need(setting: Option<&str>, role_id: Option<&str>) -> Level {
                     .unwrap_or_default(),
             ),
             Some("restore_off") => section("backups"),
-            _ => Level::Admin,
+            Some(r) => off_row(r).map_or(Level::Admin, |p| {
+                section(p.split('.').next().unwrap_or_default())
+            }),
+            None => Level::Admin,
         },
         _ => Level::Admin,
     }
@@ -388,14 +453,15 @@ pub(crate) async fn kept(st: &AppState, guild: i64) -> Result<Vec<(String, Strin
 /// Keep on choice rows, and a kept row counts as passed.
 pub(crate) fn finish(rows: &mut [Value], kept: &[(String, String)]) {
     for r in rows.iter_mut() {
-        if !r["fix"].is_object() {
+        let id = r["id"].as_str().unwrap_or_default().to_string();
+        // A part that Brim cannot turn on yet has no Fix, but a Keep.
+        if !r["fix"].is_object() && off_row(&id).is_none() {
             continue;
         }
-        let id = r["id"].as_str().unwrap_or_default().to_string();
         let setting = r["fix"]["setting"].as_str().unwrap_or_default().to_string();
         let k = kind(&setting, &id);
         if k == Kind::Choice && r["severity"] != "ok" {
-            let shown = digest(r["detail"].as_str().unwrap_or_default());
+            let shown = shown(&id, r["detail"].as_str().unwrap_or_default());
             if kept.iter().any(|(i, s)| *i == id && *s == shown) {
                 r["severity"] = json!("ok");
                 r["detail"] = json!(format!(
@@ -508,6 +574,7 @@ fn may_keep(id: &str) -> bool {
         return crate::security_setup::wanted().contains_key(key);
     }
     id.starts_with(brim_antinuke::security::NOTE)
+        || off_row(id).is_some()
         || matches!(
             id,
             "staff_hoist"
@@ -606,6 +673,9 @@ mod tests {
         assert!(rows[1]["keep"].is_null());
         // Backups need the owner: the page leaves them out of a Trusted Admin's Fix all.
         assert_eq!(rows[2]["fix"]["need"], 4);
+        // Off is the owner's choice: a Keep, and never part of Fix all.
+        assert_eq!(rows[2]["fix"]["all"], false);
+        assert_eq!(rows[2]["keep"]["need"], 4);
         assert_eq!(rows[3]["fix"]["all"], false);
         for r in &rows {
             assert!(!r["fix"]["done"]
@@ -625,6 +695,45 @@ mod tests {
         changed[0]["detail"] = json!("other");
         finish(&mut changed, &[("staff_hoist".into(), shown)]);
         assert_eq!(changed[0]["severity"], "warn");
+    }
+
+    /// A part that the person turned off in the setup is no fault, whatever its other settings say
+    /// later. Only a person who may keep the row stores it, and turning the part on ends it.
+    #[test]
+    fn a_part_turned_off_in_the_setup_is_kept() {
+        let set = [
+            json!(["joingate.enabled", false]),
+            json!(["backups.enabled", false]),
+            json!(["joinraid.enabled", true]),
+        ];
+        let off = json!({"joingate": {"enabled": false}, "backups": {"enabled": false},
+            "joinraid": {"enabled": false}, "modules": {"protection": true}});
+        let kept = keep_off(&off, &set, Level::Owner);
+        let ids: Vec<&str> = kept.iter().map(|k| k.0.as_str()).collect();
+        assert_eq!(ids, ["module_join_gate", "backups_off"]);
+        assert_eq!(keep_off(&off, &set, Level::Admin).len(), 1);
+        let row = |detail: &str, fix: Value| json!({"id": "module_join_gate", "severity": "warn", "title": "t", "detail": detail, "fix": fix});
+        for r in [
+            row(
+                "one",
+                json!({"label": "Turn on", "setting": "enable_joingate"}),
+            ),
+            row("two", Value::Null),
+        ] {
+            let mut open = [r.clone()];
+            finish(&mut open, &[]);
+            assert_eq!(open[0]["keep"]["setting"], KEEP);
+            let mut one = [r];
+            finish(&mut one, &kept);
+            assert_eq!(one[0]["severity"], "ok");
+        }
+        let mut on = off.clone();
+        on["joingate"]["enabled"] = json!(true);
+        assert_eq!(on_again(&off, &on), ["module_join_gate"]);
+        assert!(on_again(&on, &off).is_empty());
+        for (id, _) in OFF_ROWS {
+            assert!(may_keep(id), "{id}");
+        }
     }
 
     #[test]

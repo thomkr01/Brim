@@ -1225,6 +1225,82 @@ async fn a_value_picked_in_the_setup_is_kept_on_the_overview() {
     w.sql("delete from overview_kept where guild_id = $1").await;
 }
 
+fn row_of(rows: &[Value], id: &str) -> Value {
+    let r = rows.iter().find(|r| r["id"] == id);
+    r.unwrap_or_else(|| panic!("no row {id}")).clone()
+}
+
+/// What the person turned off in the setup is no fault after it, also with verification off: no
+/// main role is asked for, and the golden channel that lets everyone write is as setup made it.
+#[tokio::test]
+async fn a_part_turned_off_in_the_setup_is_no_fault() {
+    let Some(w) = World::new(61, json!({"world": "new"})).await else {
+        return;
+    };
+    w.sql("delete from overview_kept where guild_id = $1").await;
+    let mut b = one_click();
+    b["golden"] = json!(true);
+    b["set"] = json!([
+        ["verification.enabled", false],
+        ["joingate.enabled", false],
+        ["antinuke.enabled", true],
+        ["backups.enabled", false],
+        ["misc.enforce_permits", false],
+        ["catch.enabled", true],
+        ["panic.executors", 0],
+        ["panic.heat_algorithm", false],
+    ]);
+    let v = w.run(b).await;
+    assert_eq!(v["state"], "done", "{v:#}");
+    let on: Vec<&str> = v["on"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x.as_str())
+        .collect();
+    assert!(on.contains(&"antinuke") && !on.contains(&"panic"), "{on:?}");
+    // The same answer for a person who saves without a run.
+    let on = crate::ops::parts_on(State(w.st.clone()), w.s.clone(), Path(w.g)).await;
+    assert_eq!(on.unwrap().0, v["on"]);
+    let rows = w.overview().await;
+    for id in [
+        "module_verification",
+        "module_join_gate",
+        "backups_off",
+        "enforce_permits_off",
+    ] {
+        let r = row_of(&rows, id);
+        assert_eq!(r["severity"], "ok", "{r:#}");
+        assert_eq!(r["keep"]["setting"], crate::rowmodel::UNKEEP);
+    }
+    let main = row_of(&rows, "main_roles");
+    assert!(
+        main["severity"] == "ok" && main["fix"].is_null(),
+        "{main:#}"
+    );
+    let lock: Vec<&Value> = rows
+        .iter()
+        .filter(|r| r["id"].as_str().unwrap().starts_with("lockdown_"))
+        .collect();
+    assert!(
+        lock.iter()
+            .all(|r| !r["title"].as_str().unwrap().contains("golden")),
+        "{lock:#?}"
+    );
+    // On again and off again is a new choice.
+    let on = json!({"setting": "enable_joingate"});
+    let _ = crate::ops::press(&w.st, &w.s, w.g, on).await.unwrap();
+    let mut c = w.config().await;
+    c["joingate"]["enabled"] = json!(false);
+    let mut tx = w.st.db.begin().await.unwrap();
+    let v = w.version().await;
+    store::commit(&mut tx, w.g, v, &c, 7).await.unwrap();
+    tx.commit().await.unwrap();
+    let r = row_of(&w.overview().await, "module_join_gate");
+    assert_eq!(r["severity"], "warn", "{r:#}");
+    w.sql("delete from overview_kept where guild_id = $1").await;
+}
+
 /// A main or verification role that Brim may not give would keep every new member out: a page save
 /// that adds it is refused with the one thing to do, the setup stops before its first change, and
 /// no channel is hidden for it. One that is saved already does not stop another change.

@@ -62,6 +62,14 @@ pub async fn commit(
         let now = chrono::Utc::now().timestamp();
         brim_core::jobs::enqueue_once(&mut **tx, guild, "permit_sync", now).await?;
     }
+    let on = crate::rowmodel::on_again(&before, &config);
+    if !on.is_empty() {
+        sqlx::query("DELETE FROM overview_kept WHERE guild_id = $1 AND row_id = ANY($2)")
+            .bind(guild)
+            .bind(&on)
+            .execute(&mut **tx)
+            .await?;
+    }
     sqlx::query(
         "insert into guild_config (guild_id, version, config, changed_by) values ($1,$2,$3,$4)",
     )
