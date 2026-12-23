@@ -359,6 +359,8 @@ pub const NOT_A_PERSON: &[&str] = &[
     "category_id",
     "parent_id",
     "thread_id",
+    // The verification channel that has Brim's panel (`config_handled`).
+    "verify_panel",
     "webhook_id",
     "audit_id",
     "entry_id",
