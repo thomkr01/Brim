@@ -736,9 +736,6 @@ impl Design<'_> {
             let r = channel_access::staff_lounge(st, guild, config).await;
             self.part(2, "The staff chat and voice channels were not made", r)?;
         }
-        // After the chats: they may make the Staff category.
-        let r = channel_access::staff_access(st, guild, config, staff_ids).await;
-        self.part(2, "Not all staff channels let the staff roles in", r)?;
         // Information, with the golden channel at its bottom.
         plan::at_step(3);
         let r = channel_access::information(st, guild, config, staff_ids, &mut moves).await;
@@ -754,6 +751,11 @@ impl Design<'_> {
         }
         let r = sections::ticket_log_to_logs(st, guild, config, &mut moves).await;
         self.part(3, "The ticket log was not moved into Logs", r)?;
+        // Now that every step that can make the Staff or the Logs category is done.
+        plan::at_step(2);
+        let r = channel_access::staff_access(st, guild, config, staff_ids).await;
+        self.part(2, "Not all staff channels let the staff roles in", r)?;
+        plan::at_step(3);
         // One that lives or is turned off stays as it is; a deleted one is made again.
         if sections::catch_missing(st, guild, config, b.golden).await? {
             // The Roles step asked for its module already.

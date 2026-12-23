@@ -2166,6 +2166,81 @@ async fn members_of_a_raid_are_said() {
     assert!(note.starts_with("2 of the members"), "{v:#}");
 }
 
+/// The id of a channel, a role or a category by its name.
+async fn id_of(w: &World, kind: &str, name: &str) -> String {
+    let s = w.d.state().await;
+    let l = s[kind].as_array().unwrap();
+    let x = l.iter().find(|x| x["name"] == name && x["managed"] != true);
+    let x = x.unwrap_or_else(|| panic!("no {name} in {kind}"));
+    x["id"].as_str().unwrap().to_string()
+}
+
+/// Somebody deletes a role or a channel in Discord.
+async fn owner_deletes(w: &World, kind: &str, name: &str) {
+    let id = id_of(w, kind, name).await;
+    let path = match kind {
+        "roles" => format!("/guilds/{}/roles/{id}", w.g),
+        _ => format!("/channels/{id}"),
+    };
+    w.d.as_owner("DELETE", &path, Value::Null).await;
+    w.st.discord.memo.lock().unwrap().clear();
+}
+
+async fn owner_edits(w: &World, channel: &str, body: Value) {
+    let path = format!("/channels/{}", id_of(w, "channels", channel).await);
+    w.d.as_owner("PATCH", &path, body).await;
+    w.st.discord.memo.lock().unwrap().clear();
+}
+
+/// The Logs category was deleted in Discord: the run that makes it again lets the staff in.
+#[tokio::test]
+async fn a_new_logs_category_lets_the_staff_in_at_once() {
+    let Some(w) = World::new(85, json!({"world": "new"})).await else {
+        return;
+    };
+    all_ok(&w.run(one_click()).await);
+    owner_deletes(&w, "channels", "Logs").await;
+    all_ok(&w.run(one_click()).await);
+    let l = w.rows().await;
+    assert!(!l.contains(&"staff_access".to_string()), "{l:?}");
+    w.nothing_twice().await;
+}
+
+/// The Staff category was deleted in Discord: the next run makes it again and puts the staff
+/// channels back instead of making them twice.
+#[tokio::test]
+async fn the_staff_channels_come_back_into_a_new_category() {
+    let Some(w) = World::new(84, json!({"world": "new"})).await else {
+        return;
+    };
+    let mut b = one_click();
+    b["logs"] = json!([]);
+    b["admin_chat"] = json!(true);
+    all_ok(&w.run(b.clone()).await);
+    let had = w.names("channels").await;
+    let first = id_of(&w, "channels", "staff-chat").await;
+    owner_deletes(&w, "channels", "Staff").await;
+    all_ok(&w.run(b.clone()).await);
+    assert_eq!(w.names("channels").await, had);
+    assert_eq!(id_of(&w, "channels", "staff-chat").await, first);
+    let s = w.d.state().await;
+    for name in ["staff-chat", "Staff Voice", "admin-chat"] {
+        let parent = &w.channel(&s, name)["parent_id"];
+        assert_eq!(parent, &w.channel(&s, "Staff")["id"], "{name}");
+    }
+    let l = w.rows().await;
+    assert!(!l.contains(&"staff_access".to_string()), "{l:?}");
+
+    // Put into a category of the server's own: it counts, and stays there.
+    let team = json!({"name": "Team", "type": 4, "permission_overwrites": [shut_to(w.g)]});
+    let team = owner_makes(&w, "channels", team).await;
+    owner_edits(&w, "staff-chat", json!({"parent_id": team})).await;
+    all_ok(&w.run(b).await);
+    let s = w.d.state().await;
+    assert_eq!(w.channel(&s, "staff-chat")["parent_id"], team);
+    w.nothing_twice().await;
+}
+
 /// Verification with Website is turned on from the Overview: its Action goes to Nothing, which
 /// Website needs, or the save is refused.
 #[tokio::test]

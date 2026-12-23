@@ -328,7 +328,7 @@ pub(crate) async fn staff_lounge(
                 && c["type"] == kind
                 && (p == Some(&parent) || (p.is_some() && p == old.as_deref()))
         });
-        if !exists {
+        if !exists && !staff_back(st, guild, &list, name, kind, &parent).await? {
             // No overwrites given: it takes the category's, so it is synced.
             let body = make::channel(name, kind, Access::Category, json!({"parent_id": parent}));
             crate::sections::create(st, guild, None, "channels", body).await?;
@@ -336,6 +336,32 @@ pub(crate) async fn staff_lounge(
         }
     }
     Ok(made)
+}
+
+/// Whether the staff channel `name` that Brim made stands somewhere else, so no second one is made.
+/// One that lost its category goes into `parent`; one that somebody put into another stays there.
+async fn staff_back(
+    st: &AppState,
+    guild: i64,
+    list: &Value,
+    name: &str,
+    kind: u8,
+    parent: &str,
+) -> Result<bool, ApiError> {
+    let same = |c: &&Value| c["name"] == name && c["type"] == kind;
+    let mut all = list.as_array().into_iter().flatten().filter(same);
+    if all.clone().next().is_none() {
+        return Ok(false);
+    }
+    let made = crate::auto_setup::made(&st.db, guild).await?.channels;
+    let Some(c) = all.find(|c| c["id"].as_str().is_some_and(|i| made.contains(i))) else {
+        return Ok(false);
+    };
+    if c["parent_id"].is_null() {
+        let to = json!({"id": c["id"], "parent_id": parent, "lock_permissions": false});
+        send_moves(st, guild, vec![to]).await;
+    }
+    Ok(true)
 }
 
 /// The optional chats in the Staff category: "admin-chat" for Admins and up, "owner-chat" for
@@ -364,7 +390,7 @@ pub(crate) async fn staff_chats(
             .into_iter()
             .flatten()
             .any(|c| c["name"] == name && c["parent_id"].as_str() == Some(parent.as_str()));
-        if exists {
+        if exists || staff_back(st, guild, &list, name, 0, &parent).await? {
             continue;
         }
         let mut ows = vec![role(guild as u64, 0, VIEW), bot(st, BOT)];
