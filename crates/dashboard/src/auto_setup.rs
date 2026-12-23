@@ -515,7 +515,9 @@ async fn design(
     let mut out = d.out;
     let id = |v: &Value| own(v).and_then(|x| x.parse::<u64>().ok());
     let golden = id(&out.config["catch"]["channel"]);
-    changes.sort_late(guild, golden.filter(|g| first.channel(*g).is_some()));
+    let main = out.config["lockdown"]["main_roles"].as_array();
+    let main: Vec<u64> = main.into_iter().flatten().filter_map(id).collect();
+    changes.sort_late(&end, golden.filter(|g| first.channel(*g).is_some()), &main);
     let front = [
         id(&out.config["verification"]["channel"]),
         golden,
@@ -1817,12 +1819,20 @@ impl Run {
         if !p.done.is_empty() && config["backups"]["enabled"] == true {
             self.backup().await;
         }
-        let todo = match blocked {
+        let mut todo = match blocked {
             true => blocked_left(&plan),
             false => left(&plan, &p, state == "done", self.plan.is_none()),
         };
+        let open_log = self
+            .at
+            .as_ref()
+            .and_then(|at| open_log(&config, at, guild))
+            .filter(|_| p.saved && crate::overview::on(&config, "logging"));
+        if let Some(name) = open_log {
+            todo.push(on_overview(guild, "Logs", format!("Members can read the log channel {name}, so Brim posts no logs in it. Make its category private in Discord, or pick another channel.")));
+        }
         let works = match (&self.at, p.saved) {
-            (Some(at), true) => works(&config, at, matches!(p.here, Some(Err(_)))),
+            (Some(at), true) => works(&config, at, matches!(p.here, Some(Err(_))), guild),
             _ => vec![],
         };
         let ids = |v: &[u64]| v.iter().map(u64::to_string).collect::<Vec<_>>();
@@ -1885,6 +1895,22 @@ fn open_to(plan: &Plan, p: &Progress) -> BTreeMap<String, String> {
         }
     }
     out
+}
+
+/// The name of the log channel that members can read: Brim posts no logs there.
+fn open_log(config: &Value, at: &Picture, guild: i64) -> Option<String> {
+    let id: u64 = own(&config["logging"]["fallback"])?.parse().ok()?;
+    let img = crate::recovery::live_image(guild, &json!(at.roles), &json!(at.channels));
+    let main = config["lockdown"]["main_roles"].as_array();
+    let main = main.into_iter().flatten();
+    let main: Vec<u64> = main.filter_map(|r| r.as_str()?.parse().ok()).collect();
+    let c = img.channels.iter().find(|c| c.id == id)?;
+    let open = brim_antinuke::security::is_public(c, &img.roles, guild as u64, &main);
+    open.then(|| c.name.clone())
+}
+
+fn on_overview(guild: i64, step: &str, text: String) -> Value {
+    json!({"step": step, "text": text, "action": {"kind": "overview", "label": "Open the Overview", "url": format!("#/{guild}/overview")}})
 }
 
 /// The settings as they are saved: with real ids. A part whose role or channel was not made stays
@@ -2040,7 +2066,7 @@ fn blocked_left(plan: &Plan) -> Vec<Value> {
 /// The sections that are on and have what they need on the server: a part with a red Overview row, or
 /// one that does nothing, is not one of them. `open`: the members here did not get the role, or
 /// there is no Verify button, so verification does not work.
-fn works(config: &Value, at: &Picture, open: bool) -> Vec<&'static str> {
+fn works(config: &Value, at: &Picture, open: bool, guild: i64) -> Vec<&'static str> {
     let has = |v: &Value| {
         let there = |l: &[Value]| l.iter().any(|x| v.is_string() && x["id"] == *v);
         there(&at.roles) || there(&at.channels)
@@ -2080,7 +2106,7 @@ fn works(config: &Value, at: &Picture, open: bool) -> Vec<&'static str> {
             "catch" => one(sec, "channel"),
             "antinuke" => one(sec, "quarantine_role"),
             "tickets" => one(sec, "category"),
-            "logging" => one(sec, "fallback"),
+            "logging" => one(sec, "fallback") && open_log(config, at, guild).is_none(),
             "appeals" => one(sec, "channel"),
             "lockdown" => {
                 one(sec, "main_roles.0")

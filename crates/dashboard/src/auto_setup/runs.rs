@@ -1558,6 +1558,54 @@ async fn the_role_that_verification_gives_is_the_main_role() {
     assert!(!w.names("roles").await.contains(&"Member".into()));
 }
 
+/// Logs are private before a channel is made in them, also when the channels of the members stay
+/// open; a category that Discord does not let Brim close gets no log channel.
+#[tokio::test]
+async fn staff_channels_never_wait_for_the_members() {
+    let old = json!({"name": "Logs", "type": 4});
+    let Some(w) = World::new(38, json!({"world": "new"})).await else {
+        return;
+    };
+    owner_makes(&w, "channels", old.clone()).await;
+    w.bot(BOT_AWAY);
+    let v = w.run(one_click()).await;
+    assert!(w.still_open().await, "{v:#}");
+    let s = w.d.state().await;
+    for c in ["Logs", "brim-logs", "mod-logs"] {
+        assert_eq!(may(&s, w.g, c, &[]) & VIEW, 0, "{c}");
+    }
+    assert!(v["on"].as_array().unwrap().contains(&json!("logging")));
+    let calls = w.writes().await;
+    let at = |f: &dyn Fn(&Call) -> bool| calls.iter().position(f).unwrap();
+    let shut = at(&|c| c.method == "PATCH" && c.path.starts_with("/channels/"));
+    assert!(shut < at(&|c| c.body["name"] == "brim-logs"));
+
+    let w = World::new(39, json!({"world": "new"})).await.unwrap();
+    owner_makes(&w, "channels", old).await;
+    w.d.fault(json!([{"routes": "PATCH /channels/*", "nth": 1, "status": 403, "code": 50013}]))
+        .await;
+    let v = w.run(one_click()).await;
+    assert_eq!(v["state"], "done", "{v:#}");
+    assert!(!v["on"].as_array().unwrap().contains(&json!("logging")));
+    assert!(
+        v["left"].to_string().contains("could not be made private"),
+        "{v:#}"
+    );
+    assert!(!w.names("channels").await.contains(&"brim-logs".into()));
+    all_ok(&w.run(one_click()).await);
+
+    // A log channel that members read is not one that works.
+    let w = World::new(40, json!({"world": "new"})).await.unwrap();
+    all_ok(&w.run(one_click()).await);
+    let c = w.config().await["logging"]["fallback"].clone();
+    let b = json!({"permission_overwrites": [{"id": w.g.to_string(), "type": 0, "allow": "1024"}]});
+    let path = format!("/channels/{}", c.as_str().unwrap());
+    w.d.as_owner("PATCH", &path, b).await;
+    w.st.discord.memo.lock().unwrap().clear();
+    let at = Picture::read(&w.st, w.g).await.unwrap();
+    assert!(!works(&w.config().await, &at, false, w.g).contains(&"logging"));
+}
+
 /// Discord refuses to hide a channel that Onboarding shows to new members: it stays open, which the
 /// page says before the start, and the rest is hidden.
 #[tokio::test]

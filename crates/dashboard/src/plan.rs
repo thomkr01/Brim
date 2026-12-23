@@ -36,6 +36,12 @@ pub(crate) fn sees(o: &Value) -> bool {
     id(&o["allow"]) & VIEW != 0
 }
 
+/// Whether these overwrites hide a channel from @everyone.
+fn hides(l: &[Value], guild: u64) -> bool {
+    l.iter()
+        .any(|o| id(&o["id"]) == guild && id(&o["deny"]) & VIEW != 0)
+}
+
 pub(crate) fn is_temp(s: &str) -> bool {
     s.parse::<u64>().is_ok_and(|n| n >= TEMP)
 }
@@ -454,6 +460,16 @@ pub(crate) fn answer(
     }))
 }
 
+/// The fields of `now` that `was` has otherwise, without those of `skip`.
+fn fields(was: &Value, now: &Value, skip: &[&str]) -> Map<String, Value> {
+    now.as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, v)| !skip.contains(&k.as_str()) && was.get(*k) != Some(v))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
 impl Planning {
     fn touch(&mut self, what: String) {
         let step = self.step;
@@ -511,6 +527,38 @@ impl Planning {
         self.by.get(what).cloned().unwrap_or_default()
     }
 
+    /// The change of a channel that was there, with the steps that asked for it.
+    fn edit(&self, was: &Value) -> Option<(What, Vec<usize>)> {
+        let i = id(&was["id"]);
+        let now = self.now.channel(i)?;
+        let set = fields(was, now, &["position", "permission_overwrites"]);
+        let (a, b) = (
+            rights(&was["permission_overwrites"]),
+            rights(&now["permission_overwrites"]),
+        );
+        let allow: Vec<Value> = b
+            .iter()
+            .filter(|(k, v)| a.get(*k) != Some(*v))
+            .map(|(k, v)| overwrite(*k, *v))
+            .collect();
+        let drop: Vec<String> = a
+            .keys()
+            .filter(|k| !b.contains_key(*k))
+            .map(|k| k.0.to_string())
+            .collect();
+        if set.is_empty() && allow.is_empty() && drop.is_empty() {
+            return None;
+        }
+        let what = What::EditChannel {
+            id: i,
+            name: was["name"].as_str().unwrap_or_default().to_string(),
+            set,
+            allow,
+            drop,
+        };
+        Some((what, self.by(&format!("c{i}"))))
+    }
+
     /// The difference between the server and the plan, in the order it is made.
     fn changes(&self) -> Changes {
         let mut ops = vec![];
@@ -533,14 +581,6 @@ impl Planning {
             let body = make::role(name, id(&r["permissions"]), more);
             add(What::MakeRole { temp: i, body }, maker(format!("r{i}")));
         }
-        let fields = |was: &Value, now: &Value, skip: &[&str]| -> Map<String, Value> {
-            now.as_object()
-                .into_iter()
-                .flatten()
-                .filter(|(k, v)| !skip.contains(&k.as_str()) && was.get(*k) != Some(v))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
-        };
         for was in &self.first.roles {
             let i = id(&was["id"]);
             let by = self.by(&format!("r{i}"));
@@ -563,6 +603,14 @@ impl Planning {
             let want = self.order.clone();
             add(What::SortRoles { want }, self.by("roles"));
         }
+        let mut old: Vec<&Value> = self.first.channels.iter().collect();
+        old.sort_by_key(|c| c["type"] != CATEGORY);
+        // First the categories that were there: a channel made in one starts with its overwrites, so
+        // a private category must be private before it.
+        let split = old.iter().take_while(|c| c["type"] == CATEGORY).count();
+        for (what, by) in old[..split].iter().filter_map(|c| self.edit(c)) {
+            add(what, by);
+        }
         let new = made(&self.now.channels);
         let cats = new.iter().filter(|c| c["type"] == CATEGORY);
         for c in cats.chain(new.iter().filter(|c| c["type"] != CATEGORY)) {
@@ -584,40 +632,16 @@ impl Planning {
             let body = make::channel(name, kind, access, more);
             add(What::MakeChannel { temp: i, body }, maker(format!("c{i}")));
         }
-        let mut old: Vec<&Value> = self.first.channels.iter().collect();
-        old.sort_by_key(|c| c["type"] != CATEGORY);
-        for was in old {
+        for (what, by) in old[split..].iter().filter_map(|c| self.edit(c)) {
+            add(what, by);
+        }
+        for was in &old {
             let i = id(&was["id"]);
-            let by = self.by(&format!("c{i}"));
-            let Some(now) = self.now.channel(i) else {
-                add(What::Delete { role: false, id: i }, by);
-                continue;
-            };
-            let set = fields(was, now, &["position", "permission_overwrites"]);
-            let (a, b) = (
-                rights(&was["permission_overwrites"]),
-                rights(&now["permission_overwrites"]),
-            );
-            let allow: Vec<Value> = b
-                .iter()
-                .filter(|(k, v)| a.get(*k) != Some(*v))
-                .map(|(k, v)| overwrite(*k, *v))
-                .collect();
-            let drop: Vec<String> = a
-                .keys()
-                .filter(|k| !b.contains_key(*k))
-                .map(|k| k.0.to_string())
-                .collect();
-            if !(set.is_empty() && allow.is_empty() && drop.is_empty()) {
-                let name = was["name"].as_str().unwrap_or_default().to_string();
-                let what = What::EditChannel {
-                    id: i,
-                    name,
-                    set,
-                    allow,
-                    drop,
-                };
-                add(what, by);
+            if self.now.channel(i).is_none() {
+                add(
+                    What::Delete { role: false, id: i },
+                    self.by(&format!("c{i}")),
+                );
             }
         }
         let set = fields(&self.first.info, &self.now.info, &["roles"]);
@@ -725,19 +749,26 @@ impl Changes {
         })
     }
 
-    /// After the settings are saved go: the changes that hide a channel that was there from
-    /// @everyone, or take permissions from it (until the save the bot gives nobody the Member role),
-    /// and those of `keep`, which the bot puts back in its old place until it knows the new one.
-    pub fn sort_late(&mut self, guild: i64, keep: Option<u64>) {
+    /// After the settings are saved go: the changes that hide a channel that members (`main`) see at
+    /// the `end` from @everyone, or take permissions from it (until the save the bot gives nobody the
+    /// Member role), and those of `keep`, which the bot puts back in its old place until it knows the
+    /// new one. A channel that only staff see at the end waits for nobody: it is private at once.
+    pub fn sort_late(&mut self, end: &Picture, keep: Option<u64>, main: &[u64]) {
+        let (guild, roles, channels) = (end.guild, json!(end.roles), json!(end.channels));
+        let img = crate::recovery::live_image(guild as i64, &roles, &channels);
+        let members = |i: u64| {
+            let Some(c) = img.channels.iter().find(|c| c.id == i) else {
+                return false;
+            };
+            let may = |r: &u64| brim_antinuke::reach::perms_in(c, &img.roles, guild, &[*r], None);
+            main.iter().any(|r| may(r) & VIEW != 0)
+        };
         for o in &mut self.ops {
             if let What::EditChannel { id: i, allow, .. } = &o.what {
-                let shut = allow
-                    .iter()
-                    .any(|a| id(&a["id"]) == guild as u64 && id(&a["deny"]) & VIEW != 0);
-                o.late = shut || Some(*i) == keep;
+                o.late = (hides(allow, guild) && members(*i)) || Some(*i) == keep;
             }
             if let What::EditRole { id: i, .. } = &o.what {
-                o.late = *i == guild as u64;
+                o.late = *i == guild;
             }
         }
     }
@@ -1054,6 +1085,18 @@ impl Maker<'_> {
                         .of(parent)
                         .ok_or_else(|| Bad::Needs("its category was not made".into()))?;
                     body["parent_id"] = json!(at.to_string());
+                    // It starts with the overwrites of its category: members would see it.
+                    let shut = |o: &Op| match &o.what {
+                        What::EditChannel { id, allow, .. } => {
+                            *id == at && !o.late && hides(allow, g as u64)
+                        }
+                        _ => false,
+                    };
+                    let mut ops = plan.ops.iter().enumerate().filter(|(_, o)| shut(o));
+                    let refused = ops.any(|(n, _)| matches!(p.done.get(&n), Some(Some(_))));
+                    if refused && body.get("permission_overwrites").is_none() {
+                        return Err(Bad::Needs("its category could not be made private".into()));
+                    }
                 }
                 if let Some(l) = body.get("permission_overwrites").map(|l| list(l).to_vec()) {
                     body["permission_overwrites"] = json!(self.real_rights(&l, p)?);
