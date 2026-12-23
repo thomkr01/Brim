@@ -1751,6 +1751,19 @@ async fn staff_in(st: &AppState, guild: i64, config: &Value) -> Result<(), ApiEr
     crate::channel_access::staff_access(st, guild, config, &staff).await
 }
 
+/// [`staff_in`] after a Fix that made `made`, which is there and saved also when this is refused.
+async fn staff_in_new(
+    st: &AppState,
+    guild: i64,
+    config: &Value,
+    made: &str,
+) -> Result<(), ApiError> {
+    staff_in(st, guild, config).await.map_err(|e| {
+        tracing::warn!(?e, guild, "letting the staff into a new channel failed");
+        ApiError::BadRequest(format!("Brim made {made}, but Discord did not let every staff role in. Press the Fix of \u{201c}Staff cannot use their channels\u{201d} to try that part again."))
+    })
+}
+
 /// Whether verification has a role that Brim may give, so members can get in once it is on.
 async fn may_verify(st: &AppState, guild: i64, config: &Value, l: &Live) -> Result<bool, ApiError> {
     let know = crate::give_role::Know::new(st, guild, config, l).await?;
@@ -1871,9 +1884,10 @@ async fn setup_fix(
             if made.is_empty() {
                 return done(json!({"ok": true}));
             }
-            let what = format!("made {} again from the security score", made.join(", "));
+            let made = made.join(", ");
+            let what = format!("made {made} again from the security score");
             let version = save_fix(st, s, guild, cur, &config, &what).await?;
-            staff_in(st, guild, &config).await?;
+            staff_in_new(st, guild, &config, &made).await?;
             done(json!({"ok": true, "version": version}))
         }
         MOD_LOG | LOG_FALLBACK | crate::overview_on::REPORT_LOG => {
@@ -1888,7 +1902,7 @@ async fn setup_fix(
             };
             let what = format!("created the log channel #{name}");
             let version = save_fix(st, s, guild, cur, &config, &what).await?;
-            staff_in(st, guild, &config).await?;
+            staff_in_new(st, guild, &config, &format!("#{name}")).await?;
             done(json!({"ok": true, "version": version}))
         }
         EVERYONE_TO_MAIN => {

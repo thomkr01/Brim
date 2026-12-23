@@ -2194,3 +2194,33 @@ async fn save(w: &World, c: Value) {
     store::commit(&mut tx, w.g, v, &c, 7).await.unwrap();
     tx.commit().await.unwrap();
 }
+
+/// The Fix made the log channel and Discord then refused a staff role: it says what is made and what
+/// is left, and the channel is saved.
+#[tokio::test]
+async fn a_fix_says_what_it_made_when_a_later_part_is_refused() {
+    let Some(w) = World::new(88, json!({"world": "new"})).await else {
+        return;
+    };
+    all_ok(&w.run(one_click()).await);
+    let mut c = w.config().await;
+    c["logging"]["routes"]["report"] = Value::Null;
+    c["logging"]["fallback"] = Value::Null;
+    save(&w, c).await;
+    // New staff role: it is let into the categories by this press too.
+    let team = json!({"name": "Team", "permissions": "0"});
+    let team = owner_makes(&w, "roles", team).await;
+    w.sql("insert into permits (guild_id, name, rank, perms) values ($1, 'Team', 9, '{ban}')")
+        .await;
+    sqlx::query("insert into permit_roles (permit_id, guild_id, role_id) select id, $1, $2 from permits where guild_id = $1 and name = 'Team'")
+        .bind(w.g).bind(team.as_str().unwrap().parse::<i64>().unwrap()).execute(&w.st.db).await.unwrap();
+    let refuse = json!([{"routes": "PUT /channels/*/permissions/*", "nth": 1, "status": 403, "code": 50013, "message": "Missing Permissions"}]);
+    w.d.fault(refuse).await;
+    let r = crate::ops::press(&w.st, &w.s, w.g, json!({"setting": "report_log_channel"})).await;
+    let Err(ApiError::BadRequest(why)) = r else {
+        panic!("{r:?}");
+    };
+    assert!(why.starts_with("Brim made #reports, but"), "{why}");
+    assert!(w.config().await["logging"]["routes"]["report"].is_string());
+    w.sql("delete from permits where guild_id = $1").await;
+}
