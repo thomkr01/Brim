@@ -606,7 +606,7 @@ impl Design<'_> {
     async fn roles(&mut self, config: &mut Value) -> Result<Vec<u64>, ApiError> {
         let (st, guild) = (self.st, self.guild);
         plan::at_step(0);
-        turn_on(config, "protection");
+        self.turn_on(config, "protection").await?;
         let role = sections::quarantine_role(st, guild, config).await;
         if let Some(r) = self.part(0, "The quarantine role was not set up", role)? {
             config["antinuke"]["quarantine_role"] = json!(r);
@@ -688,7 +688,7 @@ impl Design<'_> {
             .part(1, "The log channels were not set up", logs)?
             .is_some()
         {
-            turn_on(config, "logging");
+            self.turn_on(config, "logging").await?;
         }
         // The modules' own channels, before the steps that look for them.
         for (part, step) in [("tickets", TICKETS), ("voice", VOICE), ("antinuke", 5)] {
@@ -753,7 +753,10 @@ impl Design<'_> {
         self.part(3, "The ticket log was not moved into Logs", r)?;
         // One that lives or is turned off stays as it is; a deleted one is made again.
         if sections::catch_missing(st, guild, config, b.golden).await? {
+            // The Roles step asked for its module already.
+            let modules = config["modules"].clone();
             let r = sections::make_catch(st, guild, config).await;
+            config["modules"] = modules;
             self.part(3, "The golden channel was not made", r)?;
         }
         // Verification channel.
@@ -933,6 +936,13 @@ impl Design<'_> {
             // The modules open the parts, and verification gives the lockdown's roles.
             let first = ["modules", "lockdown", "verification"];
             let at = first.iter().position(|f| *f == sec).unwrap_or(first.len());
+            // Each module has a bar of its own: one that is refused keeps no other from its change.
+            if sec == "modules" {
+                let mut value = self.out.config[sec].clone();
+                put_path(&mut value, rest, v.clone());
+                self.section(sec, value).await?;
+                continue;
+            }
             by.entry((at, sec)).or_default().push((rest, v));
         }
         for ((_, sec), list) in by {
@@ -966,6 +976,7 @@ impl Design<'_> {
         if self.out.config[sec] == value {
             return Ok(());
         }
+        let off = crate::diff::diff(&self.out.config[sec], &value);
         let config = &mut self.out.config;
         match api::section_into(self.st, self.s, self.guild, sec, value, config).await {
             Ok(fixed) => {
@@ -982,8 +993,15 @@ impl Design<'_> {
                 self.refused(sec, why);
                 Ok(())
             }
+            // Who starts a setup is a Trusted Admin at least, so only the level above is missing.
             Err(ApiError::Forbidden(_)) => {
-                self.refused(sec, "Your access does not let you change this".into());
+                let who = "Only the server owner or an Extra Owner can change this";
+                let module = off.first().map(|c| c.path.replace(['/', '_'], " "));
+                let why = match module.filter(|_| sec == "modules") {
+                    Some(m) => format!("{who}: the switch of {}", m.trim()),
+                    None => who.into(),
+                };
+                self.refused(sec, why);
                 Ok(())
             }
             Err(e) => Err(e),
@@ -2211,36 +2229,11 @@ async fn heartbeat(st: AppState, guild: i64, run: i64, pace: Arc<Pace>, patient:
     }
 }
 
-/// The modules Auto Setup sets up go on, also where they were turned off: Protection, and Logging
-/// once its channels are there. Its start asks the bar of the module switch (Trusted Admin with 2FA).
-fn turn_on(config: &mut Value, module: &str) {
-    if config["modules"][module] == false {
-        config["modules"][module] = json!(true);
-    }
-}
-
 #[cfg(test)]
 mod runs;
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn auto_setup_turns_its_modules_on() {
-        use serde_json::json;
-        let mut off =
-            json!({"modules": {"protection": false, "logging": false, "community": false}});
-        super::turn_on(&mut off, "protection");
-        super::turn_on(&mut off, "logging");
-        assert_eq!(
-            off["modules"],
-            json!({"protection": true, "logging": true, "community": false})
-        );
-        // Missing is on already: nothing is written.
-        let mut fresh = json!({});
-        super::turn_on(&mut fresh, "logging");
-        assert_eq!(fresh, json!({}));
-    }
-
     use super::*;
 
     /// A channel outside a category makes the run ask first; a run going on blocks a second one; a

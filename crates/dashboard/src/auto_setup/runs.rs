@@ -1191,7 +1191,7 @@ async fn a_trusted_admin_sets_nothing_of_the_owner() {
     let ok = p
         .left
         .iter()
-        .all(|l| l["text"] == "Your access does not let you change this.");
+        .all(|l| l["text"] == "Only the server owner or an Extra Owner can change this.");
     assert!(ok, "{:#?}", p.left);
     for sec in names {
         assert_ne!(p.config[&sec]["enabled"], true, "{sec}");
@@ -1772,6 +1772,38 @@ fn panic_mode_counts_as_on_only_with_a_trigger() {
     assert!(!on(
         json!({"panic": {"executors": 3}, "modules": {"protection": false}})
     ));
+}
+
+/// A module switch that only the owner may turn on stays off for a Trusted Admin, and the result
+/// says who can.
+#[tokio::test]
+async fn a_module_switch_of_the_owner_stays_as_it_is() {
+    let world = json!({"world": "new", "members": [{"id": 8}]});
+    let Some(mut w) = World::new(49, world).await else {
+        return;
+    };
+    w.sql("insert into trusted_admins (guild_id, user_id) values ($1, 8) on conflict do nothing")
+        .await;
+    w.s.user_id = 8;
+    let start =
+        json!({"modules": {"protection": false, "logging": false}, "panic": {"executors": 3}});
+    let first = Picture::read(&w.st, w.g).await.unwrap();
+    let p = design(&w.st, &w.s, w.g, &Setup::default(), first, start)
+        .await
+        .unwrap();
+    let m = &p.config["modules"];
+    assert_eq!(
+        (&m["protection"], &m["logging"]),
+        (&json!(false), &json!(true))
+    );
+    let text = p.left[0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("owner") && text.contains("protection"),
+        "{text}"
+    );
+    assert_eq!(p.left.len(), 1, "{:#?}", p.left);
+    w.sql("delete from trusted_admins where guild_id = $1")
+        .await;
 }
 
 /// A wait of hours is said with its time.
