@@ -14,6 +14,7 @@ thread_local! {
             leptos::task::spawn_local(async move {
                 // Retry with a growing pause: a slow or failed first call must not leave the front page empty.
                 for secs in [0u32, 1, 2, 4, 8, 15] {
+                    // replay: none, it tries the first load again
                     if secs > 0 { pause(secs * 1000).await; }
                     if let Ok(v) = crate::common::api("GET", "/api/previews", None).await { s.set(v); break }
                 }
@@ -27,6 +28,7 @@ thread_local! {
 async fn pause(ms: u32) {
     let p = js_sys::Promise::new(&mut |ok, _| {
         if let Some(w) = web_sys::window() {
+            // replay: none, the line that calls `pause` has the name
             let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&ok, ms as i32);
         }
     });

@@ -1720,6 +1720,7 @@ pub fn Toast(msg: Msg) -> impl IntoView {
         shown.set(shown.get() + 1);
         let (mine, shown) = (shown.get(), shown.clone());
         let life = msg.text.with_untracked(|t| toast_life(t));
+        // replay: none, it closes a message
         set_timeout(
             move || {
                 if shown.get() == mine && msg.stay.try_get_untracked() == Some(false) {
@@ -2182,6 +2183,7 @@ pub fn Working() -> impl IntoView {
         || FUN_WORDS[(js_sys::Math::random() * FUN_WORDS.len() as f64) as usize % FUN_WORDS.len()];
     let word = RwSignal::new(pick());
     // A plain interval: setting a disposed signal does nothing, and the handle stops it on unmount.
+    // replay: none, the word of the loading sign
     if let Ok(h) = set_interval_with_handle(move || word.set(pick()), Duration::from_secs(4)) {
         on_cleanup(move || h.clear());
     }
@@ -2604,6 +2606,7 @@ impl Sorter {
             let _ = l.class_list().remove_1("on");
         }
         let drop = self.drop;
+        // replay: none, the end of a drag
         set_timeout(
             move || {
                 // Rows with `data-key` glide from where they stand to where the new page puts them, so a
@@ -2889,6 +2892,7 @@ pub fn Cards(cards: Vec<AnyView>) -> impl IntoView {
         request_animation_frame(lay);
         // The end of the wait for loading parts. Only a grid that still waits is placed here: after that a card that
         // grows stays in its column once the person uses the cards (the observer below).
+        // replay: none, it places the cards at the latest now
         set_timeout(
             move || {
                 if matches!(root.try_get_untracked(), Some(Some(r)) if r.has_attribute("data-wait")) {

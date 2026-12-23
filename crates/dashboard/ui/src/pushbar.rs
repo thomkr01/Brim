@@ -262,6 +262,7 @@ pub fn PushBar(
         true
     });
     let now_s = RwSignal::new(js_sys::Date::now() as i64 / 1000);
+    // replay: none, a clock in the bar
     let tick = set_interval_with_handle(move || now_s.set(js_sys::Date::now() as i64 / 1000), std::time::Duration::from_secs(1));
     on_cleanup(move || {
         if let Ok(h) = tick {

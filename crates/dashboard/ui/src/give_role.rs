@@ -88,6 +88,7 @@ pub fn GiveRole(data: RwSignal<Value>, guild: String) -> impl IntoView {
     };
     load();
     // Read again every 2 seconds while a run runs or the part is open (a run another page started).
+    // replay: the run of Give a role
     let tick = set_interval_with_handle(
         move || {
             if open.get_untracked() || state.with_untracked(|v| v["run"]["state"] == "running") {

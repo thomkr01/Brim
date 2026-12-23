@@ -406,6 +406,7 @@ pub fn Landing(
     request_animation_frame(check);
 
     request_animation_frame(fit);
+    // replay: none, it places the stars of the front page
     if let Ok(h) = set_interval_with_handle(fit, std::time::Duration::from_millis(500)) {
         on_cleanup(move || h.clear());
     }

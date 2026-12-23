@@ -34,6 +34,7 @@ fn queued<F: std::future::Future<Output = Result<Value, String>> + 'static>(
     };
     run_resumable(make, msg, need, move |_| {
         msg.ok("Queued: the bot runs it within a few seconds.");
+        // replay: the backups after a press
         set_timeout(
             move || {
                 busy.try_set(false);

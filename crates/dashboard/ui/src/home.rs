@@ -33,6 +33,7 @@ pub fn Home(guild: String) -> impl IntoView {
             match r {
                 Ok(v) => {
                     if v["fresh"] == false && asked.get_untracked() < 6 {
+                        // replay: the score of Home
                         set_timeout(
                             move || {
                                 if !asked.is_disposed() {

@@ -12,6 +12,9 @@
 //     inside a wait that reads again, an absence check (gone) with no settle() first, and any fixed wait.
 //  5. A frame-by-frame recorder outside tests/e2e/motion.js. A check of one frame depends on the
 //     speed of the runner; motion.js gives speeds per second and end states only.
+//  6. A timer of the web app that tests/e2e/replay.js does not follow. Every interval, every timer of 1 s or more, and
+//     every read when the window comes back carries `// replay: <name>` on the line above it. The name is an entry of READS
+//     in replay.js, the page that replay.js follows by itself (its own `// replay:` line), or `none, <reason>` for a timer that reads no data.
 // A line can carry `e2e-lint: <reason>` when a read must see the page as it moves.
 // Usage: node tools/e2e-lint.mjs [files...]   (default: every .js file in tests/e2e)
 import fs from 'node:fs';
@@ -160,6 +163,25 @@ for (const file of files) {
     if (move >= 0) unseen = shown > move ? null : i + 1;
     else if (shown >= 0) unseen = null;
   });
+}
+// The timers of the web app (6). A pause under 1 s is a part of a motion or waits for the end of typing.
+const TIMER = /(?<!fn )\b(set_interval\w*|set_timeout\w*|later|pause)\(|\bev::(focus|visibilitychange|pageshow|online)\b|\b(EventSource|WebSocket)::new/g;
+const SHORT = /,\s*([\w:]*Duration::(ZERO|from_millis\(\d{1,3}\))|GROW\b[^,;{}]*),?\s*\)$/;
+const followed = new Set([...fs.readFileSync(path.join(dir, 'replay.js'), 'utf8').matchAll(/^  '([^']+)': \{ at:|^ *\/\/ replay: (.+)$/gm)].map((m) => m[1] || m[2]));
+const src = path.join(root, 'crates/dashboard/ui/src');
+if (process.argv.length <= 2) for (const name of fs.readdirSync(src).filter((f) => f.endsWith('.rs'))) {
+  const code = fs.readFileSync(path.join(src, name), 'utf8'), lines = code.split('\n');
+  for (const m of code.matchAll(TIMER)) {
+    const n = code.slice(0, m.index).split('\n').length;
+    if (/^\s*(\/\/|use )/.test(lines[n - 1])) continue;
+    // The whole call, to its closing bracket.
+    let end = m.index + m[0].length;
+    for (let depth = 1; depth && end < code.length; end++) depth += code[end] === '(' ? 1 : code[end] === ')' ? -1 : 0;
+    if (m[1] === 'set_timeout' && SHORT.test(code.slice(m.index, end))) continue;
+    const mark = /\/\/ replay: (.+)$/.exec(lines[n - 2] || '')?.[1];
+    if (!mark) faults.push(`${name}:${n}: a timer or a repeated read that tests/e2e/replay.js does not follow; add it to READS there and write \`// replay: <its name>\` on the line above (or \`none, <reason>\` when it reads no data)`);
+    else if (!/^none, \S/.test(mark) && !followed.has(mark)) faults.push(`${name}:${n}: "${mark}" is no entry of READS in tests/e2e/replay.js`);
+  }
 }
 if (faults.length) {
   console.log(`e2e-lint: ${faults.length} faults (see pitfalls/tests.md, "Browser sweep faults that were first seen on the join"):\n` + faults.join('\n'));

@@ -454,6 +454,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
     load_run();
     let tick = {
         let load_run = load_run.clone();
+        // replay: the run of the setup
         set_interval_with_handle(
             move || {
                 if run.with_untracked(busy_state) {

@@ -280,6 +280,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
             l.as_ref()
                 .is_some_and(|l| l.iter().any(|f| !f["asked"].is_null()))
         }) {
+            // replay: the state of the feeds
             set_timeout(
                 move || {
                     if !feeds.is_disposed() {

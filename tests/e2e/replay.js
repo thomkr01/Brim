@@ -5,7 +5,8 @@
 // noted, and every running loading dot must be at the clock's place in its round
 // (common.rs `keep_pace`). A dot drawn again from the start of its round is out of step.
 // Then every other page that reads its data again (READS) is watched the same way: by a timer, when the
-// window comes back, after a save and with the Refresh button. A new timer gets its line there.
+// window comes back, after a save and with the Refresh button. tools/e2e-lint.mjs fails when a timer of the web app is not
+// in that list.
 const { chromium } = require('playwright');
 const base = process.env.DASHBOARD_URL || 'http://127.0.0.1:8080';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -95,6 +96,8 @@ const follow = async (ctx, guild, name, { at, path, times, answer, before, act }
   const failed = [];
   await page.goto(`${base}/auth/callback?code=x&state=s`);
   const a = 'a'.repeat(40), b = 'b'.repeat(40);
+  // The Update page itself is followed below.
+  // replay: the Update page
   const state = { began: Date.now(), step: 1, status: 'running' };
   await page.route('**/api/update', (r) => {
     const elapsed = Math.floor((Date.now() - state.began) / 1000);

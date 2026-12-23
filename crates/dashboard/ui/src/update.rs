@@ -292,6 +292,7 @@ pub fn Update() -> impl IntoView {
             Some("queued" | "running")
         )
     };
+    // replay: the Update page
     let poll = set_interval_with_handle(
         move || {
             if active() || away.get_untracked() {

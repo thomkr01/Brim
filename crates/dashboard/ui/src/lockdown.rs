@@ -70,6 +70,7 @@ fn later(ms: i32, f: impl Fn() + 'static) {
     let cb = wasm_bindgen::closure::Closure::<dyn Fn()>::new(f);
     if let Some(w) = web_sys::window() {
         let _ = w
+            // replay: none, the line that calls `later` has the name
             .set_timeout_with_callback_and_timeout_and_arguments_0(cb.as_ref().unchecked_ref(), ms);
     }
     cb.forget();
@@ -164,6 +165,7 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
                         note.try_set(false);
                     }
                     load();
+                    // replay: the locks after a press
                     later(6000, load);
                 }
                 Err(e) => msg.err(e),

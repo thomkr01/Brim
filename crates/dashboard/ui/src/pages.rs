@@ -490,6 +490,7 @@ pub fn Score(guild: String) -> impl IntoView {
     let refresh = Callback::new(move |_| spawn_local(score(gs.clone())));
     Effect::new(move |_| {
         if stale.get() {
+            // replay: the score of the Overview
             set_timeout(
                 move || {
                     if !stale.is_disposed() && stale.get_untracked() {

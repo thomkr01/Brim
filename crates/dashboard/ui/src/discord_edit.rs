@@ -60,6 +60,7 @@ pub fn DiscordEdit(guild: String) -> impl IntoView {
     };
     load();
     // Read again every 10 seconds while the mode is on: its list grows with the work in Discord.
+    // replay: the changes of Edit in Discord
     let tick = set_interval_with_handle(
         move || {
             if state.with_untracked(|v| v["mode"]["state"] == "on") {

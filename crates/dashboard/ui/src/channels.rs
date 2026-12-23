@@ -1291,6 +1291,7 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
             }
         });
     };
+    // replay: the push of Channel Setup
     let poll = set_interval_with_handle(
         move || {
             if !data.is_disposed() && data.with_untracked(|v| crate::pushbar::active(&v["push"])) {
@@ -1305,7 +1306,9 @@ pub fn ChannelSetup(guild: String) -> impl IntoView {
         }
     });
     // Back to the page after some time away: it may have missed a push.
+    // replay: Channel Setup when the window comes back
     window_event_listener(leptos::ev::focus, move |_| refresh());
+    // replay: Channel Setup when the window comes back
     window_event_listener(leptos::ev::visibilitychange, move |_| {
         if !document().hidden() {
             refresh()

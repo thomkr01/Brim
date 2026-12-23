@@ -89,6 +89,7 @@ impl Drop for Call {
 pub fn after_change(f: impl FnOnce() + 'static) {
     let page = Call::new();
     let wait = if waiting() { 0 } else { 400 };
+    // replay: none, it waits for the end of typing
     set_timeout(
         move || {
             f();

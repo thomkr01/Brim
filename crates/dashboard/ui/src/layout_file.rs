@@ -97,6 +97,7 @@ pub fn LayoutCard(guild: String) -> impl IntoView {
         })
     };
     read_state();
+    // replay: the run of a layout file
     let tick = set_interval_with_handle(
         move || {
             if matches!(
