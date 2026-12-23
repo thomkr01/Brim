@@ -167,7 +167,7 @@ pub async fn stop<'a>(
     }
     sqlx::query(
         "DELETE FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2
-           AND (locked_until IS NULL OR locked_until < now())",
+           AND (waiting OR locked_until IS NULL OR locked_until < now())",
     )
     .bind(guild)
     .bind(KIND)

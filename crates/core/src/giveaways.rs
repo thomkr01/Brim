@@ -1207,11 +1207,11 @@ pub async fn set_claim_time(
     .bind(hours as i32)
     .fetch_all(&mut *tx)
     .await?;
-    // The new deadlines get new jobs; free old ones go, and a held one finds its deadline not
+    // The new deadlines get new jobs; the old ones go, and a running one finds its deadline not
     // reached and does nothing.
     sqlx::query(
         "DELETE FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2 AND payload->>'id' = $3
-           AND (locked_until IS NULL OR locked_until < now())",
+           AND (waiting OR locked_until IS NULL OR locked_until < now())",
     )
     .bind(guild)
     .bind(CLAIM_JOB)
@@ -1299,8 +1299,8 @@ pub enum EndNow {
     Paused,
 }
 
-/// Moves the end job of a running giveaway to now. Only one end job exists per giveaway: a job
-/// the scheduler holds is left alone, and a lost job is made again.
+/// Moves the end job of a running giveaway to now, also one that waits for its next try. Only one
+/// end job exists per giveaway: a running job is left alone, and a lost job is made again.
 pub async fn end_now(pool: &PgPool, guild: i64, id: i64) -> Result<EndNow> {
     let mut tx = pool.begin().await?;
     let paused: Option<bool> = sqlx::query_scalar(
@@ -1317,7 +1317,7 @@ pub async fn end_now(pool: &PgPool, guild: i64, id: i64) -> Result<EndNow> {
         Some(false) => {}
     }
     let jobs: Vec<bool> = sqlx::query_scalar(
-        "SELECT locked_until IS NOT NULL AND locked_until > now() FROM scheduled_jobs
+        "SELECT NOT waiting AND coalesce(locked_until > now(), false) FROM scheduled_jobs
          WHERE guild_id = $1 AND kind = $2 AND payload->>'id' = $3",
     )
     .bind(guild)
@@ -1333,7 +1333,8 @@ pub async fn end_now(pool: &PgPool, guild: i64, id: i64) -> Result<EndNow> {
         crate::jobs::enqueue(&mut *tx, guild, END_JOB, job, 0).await?;
     } else {
         sqlx::query(
-            "UPDATE scheduled_jobs SET run_at = now() WHERE guild_id = $1 AND kind = $2 AND payload->>'id' = $3",
+            "UPDATE scheduled_jobs SET run_at = now(), locked_until = NULL, waiting = false, attempts = 0
+             WHERE guild_id = $1 AND kind = $2 AND payload->>'id' = $3",
         )
         .bind(guild)
         .bind(END_JOB)
@@ -1376,8 +1377,8 @@ pub async fn shift(pool: &PgPool, guild: i64, id: i64, secs: i64) -> Result<Opti
     Ok(Some(ends))
 }
 
-/// Puts the unleased end job of giveaway `id` at `ends`, or queues one when there is none. A job
-/// the scheduler holds now is left alone: it is deleted when it ends, so a move of it would be lost
+/// Puts the end job of giveaway `id` at `ends`, also one that waits for its next try, or queues one
+/// when there is none. A job that runs now is left alone: it is deleted when it ends, so a move of it would be lost
 /// ([`end_due`] makes that run wait).
 async fn move_end_job(
     tx: &mut sqlx::PgConnection,
@@ -1386,8 +1387,9 @@ async fn move_end_job(
     ends: DateTime<Utc>,
 ) -> Result<()> {
     let moved = sqlx::query(
-        "UPDATE scheduled_jobs SET run_at = $4 WHERE guild_id = $1 AND kind = $2 AND payload->>'id' = $3
-           AND (locked_until IS NULL OR locked_until < now())",
+        "UPDATE scheduled_jobs SET run_at = $4, locked_until = NULL, waiting = false, attempts = 0
+         WHERE guild_id = $1 AND kind = $2 AND payload->>'id' = $3
+           AND (waiting OR locked_until IS NULL OR locked_until < now())",
     )
     .bind(guild)
     .bind(END_JOB)
@@ -2114,6 +2116,39 @@ mod tests {
         assert!(claim_end(&pool, gid, g.id).await.unwrap().is_none());
         let states = pause_states(&pool).await.unwrap();
         assert_eq!(states.iter().find(|r| r.0 == gid), Some(&(gid, true, true)));
+
+        // The job failed and waits for its next try: a new end time moves it, and "End now" is not
+        // answered with "it runs already".
+        crate::jobs::retry(&pool, job, 900, true).await.unwrap();
+        sqlx::query("UPDATE giveaways SET paused_at = NULL WHERE id = $1")
+            .bind(g.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let free = || async {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT locked_until IS NULL FROM scheduled_jobs WHERE id = $1",
+            )
+            .bind(job)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let ends = shift(&pool, gid, g.id, 60).await.unwrap().unwrap();
+        let moved = end_jobs(&pool, gid, g.id).await;
+        assert_eq!(moved.len(), 1, "a second end job");
+        assert!((moved[0].1 - ends.timestamp()).abs() <= 1, "at the new end");
+        assert!(free().await, "it waits for the old retry time");
+        shift(&pool, gid, g.id, -60).await.unwrap();
+        crate::jobs::retry(&pool, job, 900, true).await.unwrap();
+        assert_eq!(end_now(&pool, gid, g.id).await.unwrap(), EndNow::Queued);
+        assert!(free().await);
+        sqlx::query("UPDATE giveaways SET ends_at = $2 WHERE id = $1")
+            .bind(g.id)
+            .bind(g.ends_at)
+            .execute(&pool)
+            .await
+            .unwrap();
 
         // The scheduler holds the job while the pause ends: the resume queues a new one.
         sqlx::query(

@@ -432,7 +432,8 @@ pub async fn finish(pool: &PgPool, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// The pending, unclaimed `kind` job for `user` (payload `user`) as (id, run_at secs, payload).
+/// The pending `kind` job for `user` (payload `user`) as (id, run_at secs, payload): one that is not
+/// running, also while it waits for its next try.
 pub async fn of_user(
     pool: &PgPool,
     guild: i64,
@@ -442,7 +443,7 @@ pub async fn of_user(
     Ok(sqlx::query_as(
         "SELECT id, extract(epoch from run_at)::bigint, payload FROM scheduled_jobs
          WHERE guild_id = $1 AND kind = $2 AND payload->>'user' = $3
-           AND (locked_until IS NULL OR locked_until < now())
+           AND (waiting OR locked_until IS NULL OR locked_until < now())
          ORDER BY run_at LIMIT 1",
     )
     .bind(guild)
@@ -490,11 +491,12 @@ pub async fn cancel_user<'e>(
     .rows_affected())
 }
 
-/// Moves a pending job to a new time and payload.
+/// Moves a pending job to a new time and payload, with all its tries. A running one stays.
 pub async fn reschedule(pool: &PgPool, id: i64, run_at_secs: i64, payload: Value) -> Result<()> {
     sqlx::query(
-        "UPDATE scheduled_jobs SET run_at = to_timestamp($2::float8), payload = $3
-         WHERE id = $1 AND (locked_until IS NULL OR locked_until < now())",
+        "UPDATE scheduled_jobs SET run_at = to_timestamp($2::float8), payload = $3,
+                locked_until = NULL, waiting = false, attempts = 0
+         WHERE id = $1 AND (waiting OR locked_until IS NULL OR locked_until < now())",
     )
     .bind(id)
     .bind(run_at_secs as f64)
@@ -775,6 +777,15 @@ mod tests {
         let r = rows().await;
         assert_eq!(r.len(), 1, "a second job beside the waiting one: {r:?}");
         assert!(r[0].4 > 800.0 && r[0].4 <= 900.0, "{r:?}");
+        // A move by hand finds it too, and it runs at the new time and not at the retry's.
+        reschedule(pool, r[0].0, now() + 60, serde_json::json!({"user": "5"}))
+            .await
+            .unwrap();
+        let r = rows().await;
+        assert!(r[0].4 <= 60.0 && r[0].1 == 0, "{r:?}");
+        retry(pool, r[0].0, 900, true).await.unwrap();
+        let found = of_user(pool, gid, KIND, 5).await.unwrap();
+        assert_eq!(found.map(|f| f.0), Some(r[0].0), "not seen as pending");
         // An ask for now moves it up, as a new job: all tries, from the first page.
         enqueue_once(pool, gid, KIND, oldest(1)).await.unwrap();
         let r = rows().await;
