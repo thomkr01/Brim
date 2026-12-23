@@ -440,6 +440,14 @@ const run = async (browser, gid, { shots, only } = {}) => {
       if (!(await shows(page.locator('.setup', { hasText: /Only Trusted Admins and up can turn on Verification/ })))) failed.push('setup: an editor’s result does not say who can turn verification on');
       await settle(page);
       await shot(page, 'editor');
+      // A role that Brim can give: verification goes on, but only a run makes its channel.
+      store(JSON.stringify({ lockdown: { main_roles: ['400000000000000004'] } }));
+      const half = await person('editor');
+      await open(half, server({ real: true }));
+      await button(half, '1-click setup').click();
+      await head(half, /^Setup is not finished yet$/, 'an editor’s setup with a verification that lacks its channel');
+      if (JSON.parse(stored()).verification?.enabled !== true) failed.push('setup: an editor’s setup did not turn verification on');
+      if (!(await shows(half.locator('.setup-left', { hasText: 'Verification is on, but it does not work yet.' })))) failed.push('setup: an editor’s result does not say that verification does not work yet');
       const viewer = await person('viewer');
       await open(viewer, server({ real: true }));
       await settle(viewer);

@@ -460,6 +460,18 @@ fn left_of(report: &Value) -> Vec<(Vec<String>, Value)> {
     out
 }
 
+/// The parts of `c` that are on and that the server does not count as working (`on`), as things left
+/// to do.
+fn not_working(c: &Value, on: &Value) -> Vec<Value> {
+    let extras = EXTRAS.iter().map(|r| (r.0, r.1));
+    protections()
+        .map(|p| (p.0, p.1))
+        .chain(extras)
+        .filter(|(sec, _)| is_on(c, sec) && !on.as_array().is_some_and(|l| l.iter().any(|x| x == sec)))
+        .map(|(_, name)| json!({"step": name, "text": format!("{name} is on, but it does not work yet."), "action": {"kind": "overview", "label": "See it in the Overview"}}))
+        .collect()
+}
+
 /// The headline of a result. It says "protected" only when nothing is left, a protection works and
 /// none waits for a person of a higher level (`waits`).
 fn headline(report: &Value, protections: usize, waits: bool, server: &str) -> String {
@@ -858,6 +870,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     }
                     // Which parts work now is the server's to say.
                     let on = api("GET", &format!("/api/guilds/{g}/wizard/on"), None).await?;
+                    refused.extend(not_working(&saved, &on));
                     Ok(
                         json!({"left": refused, "config": saved, "version": last["version"], "on": on}),
                     )
@@ -1729,6 +1742,20 @@ mod tests {
         assert_eq!(headline(&done, 3, true, "Home"), "Home is set up");
         // An end that names nothing still has a way on.
         assert_eq!(left_of(&json!({"state": "cut"}))[0].1["kind"], "again");
+    }
+
+    /// A save without a run can turn on a part that lacks its channel or role: the result names it.
+    #[test]
+    fn a_part_that_is_on_and_does_not_work_is_named() {
+        let c = json!({"verification": {"enabled": true}, "automod": {"enabled": true}, "joingate": {"enabled": false}});
+        let idle = not_working(&c, &json!(["automod"]));
+        assert_eq!(idle.len(), 1, "{idle:?}");
+        assert_eq!(
+            idle[0]["text"],
+            "Verification is on, but it does not work yet."
+        );
+        assert_eq!(idle[0]["action"]["kind"], "overview");
+        assert!(not_working(&c, &json!(["automod", "verification"])).is_empty());
     }
 
     #[test]
