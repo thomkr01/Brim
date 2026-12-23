@@ -533,24 +533,19 @@ pub(crate) fn put_changes(latest: &mut Value, before: &Value, after: &Value) {
 /// first time verification is on, the bot gives every member there the role first, and later the
 /// bot's `verify_sweep` gives the rest the time limit ([`start_limits`], the caller's part, once
 /// the channels are Member-only). `{"failed": n}` when it ran,
-/// `{"skipped": why}` when not.
+/// `{"skipped": why}` when not. Callers check [`channel_access::blocked`] first.
 pub(crate) async fn open_channels(
     st: &AppState,
     guild: i64,
     config: &Value,
     staff: &[u64],
 ) -> Value {
-    match channel_access::blocked(st, guild, config).await {
-        Ok(None) => {}
-        Ok(Some(why)) => return json!({"skipped": why}),
-        Err(_) => return json!({"skipped": "Brim could not check who would lose access"}),
-    }
     // A failed list (often Discord's rate limit) is no refused channel: say so.
     let Ok(info) = channel_access::info_access(st, guild, config, staff).await else {
         return json!({"skipped": "Discord did not answer in time. Wait a minute"});
     };
     match channel_access::standard_access(st, guild, config).await {
-        Some(n) => json!({"failed": n + info}),
+        Some((n, _)) => json!({"failed": n + info}),
         None => json!({"skipped": "Brim could not list the channels"}),
     }
 }

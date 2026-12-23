@@ -56,6 +56,8 @@ pub fn open(guild: u64, main_roles: &[u64], bot_roles: &[u64]) -> Vec<OverwriteI
             bot_roles,
             known: &[],
             skip: &[],
+            seen: true,
+            brims: &[],
         },
     );
     everyone_last(&mut set, guild);

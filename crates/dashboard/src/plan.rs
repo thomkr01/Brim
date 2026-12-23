@@ -31,6 +31,11 @@ fn id(v: &Value) -> u64 {
     text.or(v.as_u64()).unwrap_or(0)
 }
 
+/// Whether an overwrite lets its role see the channel.
+pub(crate) fn sees(o: &Value) -> bool {
+    id(&o["allow"]) & VIEW != 0
+}
+
 pub(crate) fn is_temp(s: &str) -> bool {
     s.parse::<u64>().is_ok_and(|n| n >= TEMP)
 }

@@ -153,6 +153,17 @@ impl World {
         r.unwrap().0["rows"].as_array().unwrap().clone()
     }
 
+    /// The Overview rows with a fault, by id.
+    async fn rows(&self) -> Vec<String> {
+        let mut l = self.overview().await;
+        l.retain(|r| r["severity"] != "ok" && r["severity"] != "info");
+        // About the machine Brim runs on, not about the server.
+        l.retain(|r| r["id"] != "db_backup_offsite");
+        l.iter()
+            .map(|r| r["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
     async fn state(&self) -> Value {
         let r = state(State(self.st.clone()), self.s.clone(), Path(self.g)).await;
         r.unwrap().0
@@ -1414,6 +1425,78 @@ async fn everyone_keeps_its_permissions_when_a_role_did_not_get_them() {
     set(role("Member"), 1024).await;
     all_ok(&w.run(one_click()).await);
     assert_eq!(perms(&w.d.state().await, "Member"), 1024);
+}
+
+/// A server's own channel or role, made in Discord.
+async fn owner_makes(w: &World, kind: &str, body: Value) -> Value {
+    let path = format!("/guilds/{}/{kind}", w.g);
+    w.d.as_owner("POST", &path, body).await["id"].clone()
+}
+
+async fn everyone_may(w: &World, perms: u64) {
+    let path = format!("/guilds/{0}/roles/{0}", w.g);
+    let b = json!({"permissions": perms.to_string()});
+    w.d.as_owner("PATCH", &path, b).await;
+    w.st.discord.memo.lock().unwrap().clear();
+}
+
+fn shut_to(who: impl std::fmt::Display) -> Value {
+    json!({"id": who.to_string(), "type": 0, "allow": "0", "deny": "1024"})
+}
+
+const VIEW: u64 = 1 << 10;
+const SEND: u64 = 1 << 11;
+
+fn main_role(c: &Value) -> u64 {
+    let r = c["lockdown"]["main_roles"][0].as_str().unwrap();
+    r.parse().unwrap()
+}
+
+/// A channel that members cannot see now is private on purpose: it stays closed, the page says so
+/// before the start, and nothing calls it left over. What Brim opened itself opens again.
+#[tokio::test]
+async fn a_channel_closed_to_members_stays_closed() {
+    let Some(w) = World::new(34, json!({"world": "new"})).await else {
+        return;
+    };
+    let shut = json!([shut_to(w.g)]);
+    let cat = json!({"name": "Old", "type": 4, "permission_overwrites": shut});
+    let cat = owner_makes(&w, "channels", cat).await;
+    owner_makes(
+        &w,
+        "channels",
+        json!({"name": "memories", "parent_id": cat}),
+    )
+    .await;
+    let vault = json!({"name": "vault", "permission_overwrites": shut, "parent_id": null});
+    owner_makes(&w, "channels", vault).await;
+    let says = w.check(one_click()).await["says"].to_string();
+    assert!(says.contains("stay closed to members"), "{says}");
+    assert!(says.contains("vault") && says.contains("Old") && !says.contains("general"));
+    all_ok(&w.run(one_click()).await);
+    let sees = async |name: &str| {
+        let m = main_role(&w.config().await);
+        may(&w.d.state().await, w.g, name, &[m]) & VIEW != 0
+    };
+    assert!(sees("general").await && !sees("vault").await && !sees("memories").await);
+    assert!(!w.rows().await.contains(&"standard_access".to_string()));
+    // The Member role deleted in Discord: nothing on the channels says any more that they were open.
+    let gone = format!("/guilds/{}/roles/{}", w.g, main_role(&w.config().await));
+    w.d.as_owner("DELETE", &gone, Value::Null).await;
+    w.st.discord.memo.lock().unwrap().clear();
+    all_ok(&w.run(one_click()).await);
+    assert!(sees("general").await && !sees("vault").await && !sees("memories").await);
+    let s = w.d.state().await;
+    let writes = may(&s, w.g, "general", &[main_role(&w.config().await)]) & SEND;
+    assert_ne!(writes, 0, "@everyone was emptied by the setup before");
+    // The owner closes one that Brim opened, while its role is there: that stays so too.
+    let general = w.channel(&s, "general")["id"].as_str().unwrap().to_string();
+    let b = json!({"permission_overwrites": shut});
+    w.d.as_owner("PATCH", &format!("/channels/{general}"), b)
+        .await;
+    w.st.discord.memo.lock().unwrap().clear();
+    all_ok(&w.run(one_click()).await);
+    assert!(!sees("general").await);
 }
 
 /// Another bot gets no Member role, so its own role keeps what @everyone gave it.

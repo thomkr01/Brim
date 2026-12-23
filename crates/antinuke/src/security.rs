@@ -1347,6 +1347,34 @@ pub struct Standard<'a> {
     /// Channels with their own access set by Brim (logs, verification, catch, tickets,
     /// Information); a channel inside a skipped category is skipped too.
     pub skip: &'a [u64],
+    /// Members see a channel that has no overwrites: @everyone or a main role has View Channels on
+    /// the server ([`seen_by_role`]).
+    pub seen: bool,
+    /// Channels that are open by plan: Brim made or opened them, or the saved layout has them open.
+    /// One that nobody sees was left half done, so it opens again ([`closed`]).
+    pub brims: &'a [u64],
+}
+
+/// Whether @everyone or a main role has View Channels on the server ([`Standard::seen`]).
+pub fn seen_by_role(roles: &[RoleImg], guild: u64, main_roles: &[u64]) -> bool {
+    let of = |r: &&RoleImg| r.id == guild || main_roles.contains(&r.id);
+    let mut l = roles.iter().filter(of);
+    l.any(|r| r.permissions & (VIEW | ADMINISTRATOR) != 0)
+}
+
+/// Whether no plain member sees `c` now: @everyone cannot, and no main role is let in.
+fn unseen(c: &ChannelImg, s: &Standard) -> bool {
+    let (guild, sees) = (s.guild, |o: &OverwriteImg| o.allow & VIEW != 0);
+    let everyone = role_overwrite(c, guild);
+    (everyone.deny & VIEW != 0 || !s.seen)
+        && !sees(&everyone)
+        && !s.main_roles.iter().any(|&r| sees(&role_overwrite(c, r)))
+}
+
+/// A channel the server keeps for some people: members do not see it, and Brim did not leave it so.
+/// It stays closed. The one rule for a setup, the standard set, its Overview row and Information.
+pub fn closed(c: &ChannelImg, s: &Standard) -> bool {
+    !s.brims.contains(&c.id) && unseen(c, s)
 }
 
 /// The role overwrite of `id` on `c`, or an empty one.
@@ -1371,9 +1399,9 @@ pub fn role_overwrite(c: &ChannelImg, id: u64) -> OverwriteImg {
 /// @everyone let in on purpose, a main role kept out, or a private channel (@everyone denied,
 /// no main role let in, and someone else let in: the Brim member in Channel Setup's limited
 /// channels and Brim's Logs, Staff and Staff Chat layouts, the quarantine role in a jail).
-/// Owner decision 2026-11-18: a channel is public unless Channel Setup or a Brim layout limited it,
-/// so one that lets in only bot roles (an earlier run wrote the @everyone deny and lost the main
-/// role's allow to a 429) gets the set. Empty without a main role.
+/// A [`closed`] channel stays closed. One of [`Standard::brims`] that lets in only bot roles (an
+/// earlier run wrote the @everyone deny and lost the main role's allow to a 429) gets the set.
+/// Empty without a main role.
 pub fn standard_overwrites(c: &ChannelImg, s: &Standard) -> Vec<OverwriteImg> {
     let ours = |o: &OverwriteImg| {
         s.known.contains(&o.target)
@@ -1386,9 +1414,7 @@ pub fn standard_overwrites(c: &ChannelImg, s: &Standard) -> Vec<OverwriteImg> {
     let mains: Vec<_> = s.main_roles.iter().map(|&r| role_overwrite(c, r)).collect();
     let let_in =
         |o: &OverwriteImg| o.allow & VIEW != 0 && !(o.is_role && s.bot_roles.contains(&o.target));
-    let private = everyone.deny & VIEW != 0
-        && mains.iter().all(|o| o.allow & VIEW == 0)
-        && c.overwrites.iter().any(let_in);
+    let private = closed(c, s) || (unseen(c, s) && c.overwrites.iter().any(let_in));
     if s.main_roles.is_empty()
         || private
         || everyone.allow & VIEW != 0
@@ -1765,7 +1791,7 @@ mod tests {
             // Own access, public on purpose, kept out, skipped: all left alone.
             chan(13, 0, None, vec![o(7, VIEW, 0)]),
             chan(14, 0, None, vec![o(1, VIEW, 0)]),
-            // Hidden from every member, nobody let in: opened (owner decision 2026-11-18).
+            // Hidden from every member by the server: it stays closed.
             chan(15, 0, None, vec![o(1, 0, VIEW)]),
             chan(16, 0, None, vec![o(2, 0, VIEW)]),
             chan(17, CATEGORY, None, vec![]),
@@ -1779,6 +1805,8 @@ mod tests {
             bot_roles: bots,
             known: &[5, 9],
             skip: &[17],
+            seen: true,
+            brims: &[],
         };
         let plan = standard_access(&channels, &std(&[2], &[]));
         let got: Vec<(u64, u64, u64, u64)> = plan
@@ -1793,18 +1821,21 @@ mod tests {
                 (11, 2, MEMBER_ACCESS, 0),
                 (11, 1, 0, VIEW),
                 (12, 2, VIEW | (1 << 16), 1 << 11),
-                (15, 2, MEMBER_ACCESS, 0),
             ]
         );
         assert!(standard_access(&channels, &std(&[], &[])).is_empty());
         let row = standard_access_check(&channels, &std(&[2], &[]), &[]).unwrap();
         assert_eq!(row.severity, Severity::Warn);
         assert!(
-            row.detail.starts_with("4 open channel(s)"),
+            row.detail.starts_with("3 open channel(s)"),
             "{}",
             row.detail
         );
-        assert!(row.detail.contains("category c10, #c11, #c12, #c15"));
+        assert!(
+            row.detail.contains("category c10, #c11, #c12."),
+            "{}",
+            row.detail
+        );
         assert_eq!(row.fix.unwrap().setting, Some(STANDARD_ACCESS));
         // A channel Channel Setup gave a specific role (77) is left alone (owner decision 2026-11-17),
         // and Brim's own channels passed in `more` join the row.
@@ -1836,11 +1867,10 @@ mod tests {
         );
     }
 
-    /// Owner decision 2026-11-18: #general was left with only @everyone denied (the Member allow lost
-    /// to a 429) and read as private, so neither Overview nor Fix saw it. A channel that lets in
-    /// only bot roles opens; Channel Setup's limited channels and Brim's layouts do not.
+    /// A channel that members do not see stays closed, whoever is let in. Only one that Brim opened
+    /// and left half done (the Member allow was lost to a 429) opens; private layouts never do.
     #[test]
-    fn a_channel_hidden_from_every_member_opens_but_private_layouts_stay() {
+    fn only_a_channel_brim_left_half_done_opens_again() {
         let o = |target, is_role, allow, deny| OverwriteImg {
             target,
             is_role,
@@ -1893,13 +1923,25 @@ mod tests {
             // A jail channel: the quarantine role let in.
             chan(56, 0, None, vec![o(1, true, 0, VIEW), o(5, true, VIEW, 0)]),
         ];
-        let s = Standard {
+        let mut s = Standard {
             guild: 1,
             main_roles: &[2],
             bot_roles: &[8],
             known: &[5, 9],
             skip: &[],
+            seen: true,
+            brims: &[],
         };
+        assert!(standard_access(&channels, &s).is_empty());
+        assert!(standard_access_check(&channels, &s, &[]).is_none());
+        assert!(closed(&channels[0], &s) && closed(&channels[1], &s));
+        // @everyone has no View Channels on the server, nor has a main role: an empty channel is closed.
+        let empty = [chan(60, 0, None, vec![])];
+        assert!(!standard_access(&empty, &s).is_empty());
+        s.seen = false;
+        assert!(standard_access(&empty, &s).is_empty());
+        s.seen = true;
+        s.brims = &[50, 51, 52, 53, 54, 55, 56];
         let got: Vec<(u64, u64, u64)> = standard_access(&channels, &s)
             .iter()
             .map(|(c, o)| (*c, o.target, o.allow))
@@ -2514,6 +2556,8 @@ mod tests {
             bot_roles: &[],
             known: &[9],
             skip: &[5],
+            seen: true,
+            brims: &[],
         };
         assert_eq!(stray_managed(&channels, &s, &[9]), [(1, 9), (2, 9)]);
     }

@@ -8,14 +8,15 @@ use crate::{
 };
 use brim_antinuke::{
     security::{
-        role_overwrite, standard_access as plan, standard_access_check, stray_managed,
-        synced_children, Check, Standard,
+        closed, is_public, role_overwrite, seen_by_role, standard_access as plan,
+        standard_access_check, stray_managed, synced_children, Check, Standard,
     },
     ChannelImg, OverwriteImg, RoleImg, CATEGORY,
 };
 use brim_core::make::{self, Access};
 use reqwest::Method;
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashSet};
 
 pub(crate) use brim_core::push::access::{
     live_staff, staff_access_check, staff_plan, with_allow, HISTORY, SEND, STAFF_ACCESS,
@@ -690,10 +691,9 @@ pub(crate) async fn info_access(
         get(format!("/guilds/{guild}/channels")).await?,
     );
     let img = crate::recovery::live_image(guild, &roles, &list);
-    let (main, bots) = (
-        alive(&main_roles(config), &img.roles),
-        bot_roles(&img.roles),
-    );
+    let mut rules = Rules::load(st, guild, config, &img.roles, &img.channels).await?;
+    // A main role that was deleted in Discord gets no write.
+    rules.main = alive(&rules.main, &img.roles);
     let staff = live_staff(staff, &img.roles);
     let mut failed = 0;
     for ch in info_channels(&img.channels, cat, config) {
@@ -708,7 +708,7 @@ pub(crate) async fn info_access(
                 failed += 1;
             }
         }
-        for o in info_overwrites(ch, guild as u64, &main, &bots) {
+        for o in rules.info(ch) {
             if put(st, ch.id, &o).await.is_err() {
                 failed += 1;
                 // @everyone's deny comes last: skip it when a role could not be let in.
@@ -960,28 +960,146 @@ fn known(st: &AppState, config: &Value) -> Vec<u64> {
         .collect()
 }
 
+/// The categories that are for staff by plan: a setup makes them private.
+const STAFF: [&str; 3] = ["Logs", STAFF_CATEGORY, STAFF_CHAT_CATEGORY];
+
+/// What the standard set needs to know about a server ([`Standard`]): one definition for a setup,
+/// the Overview row, its Fix and Information.
+pub(crate) struct Rules {
+    guild: u64,
+    main: Vec<u64>,
+    bots: Vec<u64>,
+    /// Managed roles of no bot ([`other_managed`]).
+    other: Vec<u64>,
+    known: Vec<u64>,
+    skip: Vec<u64>,
+    seen: bool,
+    brims: Vec<u64>,
+}
+
+impl Rules {
+    pub(crate) async fn load(
+        st: &AppState,
+        guild: i64,
+        config: &Value,
+        roles: &[RoleImg],
+        chans: &[ChannelImg],
+    ) -> Result<Rules, ApiError> {
+        let (g, main, skip) = (guild as u64, main_roles(config), own_access(config));
+        let other = other_managed(roles);
+        let mut known = known(st, config);
+        known.extend(&other);
+        let gone = |r: u64| !roles.iter().any(|x| x.id == r);
+        let made = crate::auto_setup::made(&st.db, guild).await?;
+        let mut brims = skip.clone();
+        brims.extend(made.channels.iter().filter_map(|c| c.parse::<u64>().ok()));
+        // Opened for a main role that was deleted since: the deny of @everyone is all that is left.
+        brims.extend(made.open.iter().filter(|(_, r)| gone(**r)).map(|(c, _)| c));
+        let voice = &config["voice"];
+        if voice["made"] == true {
+            let l = voice["creators"].as_array().into_iter().flatten();
+            brims.extend(l.filter_map(|c| id_of(&c["channel"])));
+            brims.extend(id_of(&voice["category"]));
+        }
+        // The synced channels of Information are Brim's as it is, also without a note of a run.
+        let info = id_of(&config["catch"]["category"]);
+        if let Some(info) = chans.iter().find(|c| Some(c.id) == info) {
+            brims.extend(synced_children(chans, info).iter().map(|c| c.id));
+        }
+        // Open in the saved layout, to @everyone or to a main role of then.
+        if let Some((_, img)) = brim_core::push::layout::base(&st.db, guild).await? {
+            let ever: Vec<String> = sqlx::query_scalar(
+                "select distinct r #>> '{}' from guild_config,
+                     jsonb_path_query(config, '$.lockdown.main_roles[*]') r
+                 where guild_id = $1 and jsonb_typeof(r) = 'string'",
+            )
+            .bind(guild)
+            .fetch_all(&st.db)
+            .await?;
+            let ever = ever.iter().filter_map(|r| r.parse().ok());
+            let ever: Vec<u64> = ever.filter(|r| gone(*r) || main.contains(r)).collect();
+            let open = img.channels.iter();
+            let open = open.filter(|c| is_public(c, &img.roles, g, &ever));
+            brims.extend(open.map(|c| c.id));
+        }
+        Ok(Rules {
+            guild: g,
+            seen: seen_by_role(roles, g, &main),
+            bots: bot_roles(roles),
+            main,
+            other,
+            known,
+            skip,
+            brims,
+        })
+    }
+
+    fn standard(&self) -> Standard<'_> {
+        Standard {
+            guild: self.guild,
+            main_roles: &self.main,
+            bot_roles: &self.bots,
+            known: &self.known,
+            skip: &self.skip,
+            seen: self.seen,
+            brims: &self.brims,
+        }
+    }
+
+    /// The changes that make a channel of Information verified-only, as [`info_overwrites`].
+    fn info(&self, c: &ChannelImg) -> Vec<OverwriteImg> {
+        if self.main.is_empty() || closed(c, &self.standard()) {
+            return vec![];
+        }
+        info_overwrites(c, self.guild, &self.main, &self.bots)
+    }
+
+    /// The names of the channels that stay [`closed`]; a closed category stands for those in it.
+    fn closed(&self, chans: &[ChannelImg]) -> Vec<String> {
+        let s = self.standard();
+        let shut: HashSet<u64> = chans
+            .iter()
+            .filter(|c| closed(c, &s))
+            .map(|c| c.id)
+            .collect();
+        let inside = |c: &ChannelImg, l: &dyn Fn(u64) -> bool| c.parent.is_some_and(l);
+        chans
+            .iter()
+            .filter(|c| shut.contains(&c.id) && !inside(c, &|p| shut.contains(&p)))
+            .filter(|c| !self.skip.contains(&c.id) && !inside(c, &|p| self.skip.contains(&p)))
+            .filter(|c| !(c.kind == CATEGORY && STAFF.contains(&c.name.as_str())))
+            .map(|c| c.name.clone())
+            .collect()
+    }
+}
+
+/// The channels a setup leaves closed to members, which it says before it starts.
+pub(crate) async fn stays(
+    st: &AppState,
+    guild: i64,
+    config: &Value,
+) -> Result<Vec<String>, ApiError> {
+    let (roles, chans) = (roles(st, guild).await?, channels(st, guild).await?);
+    let rules = Rules::load(st, guild, config, &roles, &chans).await?;
+    Ok(rules.closed(&chans))
+}
+
 /// The Overview row for open channels without the standard set, and for Information and the
 /// golden channel while unverified members still see them (owner decision 2026-11-17: Overview catches a
 /// channel with wrong permissions). None while [`config_gate`] says it may not run, or a main
 /// role was deleted in Discord (the Main roles row asks for that first).
-pub(crate) fn overview_check(
+pub(crate) async fn overview_check(
     st: &AppState,
     guild: i64,
     chans: &[ChannelImg],
     roles: &[RoleImg],
     config: &Value,
-) -> Option<Check> {
-    let other = other_managed(roles);
-    let (main, bots, mut known, skip) = (
-        main_roles(config),
-        bot_roles(roles),
-        known(st, config),
-        own_access(config),
-    );
-    known.extend(&other);
-    if config_gate(config).is_some() || !main.iter().all(|m| roles.iter().any(|r| r.id == *m)) {
-        return None;
+) -> Result<Option<Check>, ApiError> {
+    let main = main_roles(config);
+    if config_gate(config).is_some() || alive(&main, roles).len() != main.len() {
+        return Ok(None);
     }
+    let rules = Rules::load(st, guild, config, roles, chans).await?;
     let find = |k: &str| {
         let id = id_of(&config["catch"][k])?;
         chans.iter().find(|c| c.id == id)
@@ -992,7 +1110,7 @@ pub(crate) fn overview_check(
         more.extend(
             info_channels(chans, info.id, config)
                 .into_iter()
-                .filter(|c| !info_overwrites(c, guild as u64, &main, &bots).is_empty())
+                .filter(|c| !rules.info(c).is_empty())
                 .map(|c| c.id),
         );
         if let Some(c) = find("channel") {
@@ -1006,47 +1124,37 @@ pub(crate) fn overview_check(
             more.push(c.id);
         }
     }
-    let s = Standard {
-        guild: guild as u64,
-        main_roles: &main,
-        bot_roles: &bots,
-        known: &known,
-        skip: &skip,
-    };
-    more.extend(stray_managed(chans, &s, &other).into_iter().map(|(c, _)| c));
-    standard_access_check(chans, &s, &more)
+    let s = rules.standard();
+    let stray = stray_managed(chans, &s, &rules.other);
+    more.extend(stray.into_iter().map(|(c, _)| c));
+    Ok(standard_access_check(chans, &s, &more))
 }
 
 /// Gives every open channel the standard set: @everyone cannot view, the main roles (and the
 /// bot roles) view and read history, and the bot roles send. Returns how many overwrites it could not set (the
-/// bot lacks Manage Roles there); `None` when the channels could not be listed. Callers check
+/// bot lacks Manage Roles there) and the channels it opened for a main role; `None` when the
+/// channels could not be listed. Callers check
 /// [`blocked`] first. Runs after a commit, so a failure here loses no setup.
-pub(crate) async fn standard_access(st: &AppState, guild: i64, config: &Value) -> Option<usize> {
+pub(crate) async fn standard_access(
+    st: &AppState,
+    guild: i64,
+    config: &Value,
+) -> Option<(usize, BTreeMap<u64, u64>)> {
     let get = |p: String| async move { st.discord.call(Method::GET, &p, None).await.ok() };
     let (roles, list) = (
         get(format!("/guilds/{guild}/roles")).await?,
         get(format!("/guilds/{guild}/channels")).await?,
     );
     let img = crate::recovery::live_image(guild, &roles, &list);
-    let other = other_managed(&img.roles);
-    let (main, bots, mut known, skip) = (
-        main_roles(config),
-        bot_roles(&img.roles),
-        known(st, config),
-        own_access(config),
-    );
-    known.extend(&other);
-    let s = Standard {
-        guild: guild as u64,
-        main_roles: &main,
-        bot_roles: &bots,
-        known: &known,
-        skip: &skip,
-    };
+    let rules = Rules::load(st, guild, config, &img.roles, &img.channels).await;
+    let rules = rules
+        .inspect_err(|e| tracing::warn!(?e, guild, "reading what the channels are for failed"))
+        .ok()?;
+    let s = rules.standard();
     let changes = plan(&img.channels, &s);
-    let mut failed = 0;
+    let (mut failed, mut open) = (0, BTreeMap::new());
     // The old automatic allow of a booster or integration role goes (not what Channel Setup gave).
-    for (c, role) in stray_managed(&img.channels, &s, &other) {
+    for (c, role) in stray_managed(&img.channels, &s, &rules.other) {
         let at = format!("/channels/{c}/permissions/{role}");
         if st.discord.call(Method::DELETE, &at, None).await.is_err() {
             failed += 1;
@@ -1060,9 +1168,11 @@ pub(crate) async fn standard_access(st: &AppState, guild: i64, config: &Value) -
         if (everyone && refused == Some(c)) || put(st, c, &o).await.is_err() {
             failed += 1;
             refused = Some(c);
+        } else if rules.main.contains(&o.target) {
+            open.insert(c, o.target);
         }
     }
-    Some(failed)
+    Some((failed, open))
 }
 
 #[cfg(test)]
@@ -1209,7 +1319,7 @@ mod tests {
         let open = |id: &str| json!({"id": id, "type": 0, "name": id, "position": 0, "permission_overwrites": []});
         let (st, seen) = mock(json!([open("20"), open("21")])).await;
         let config = json!({"lockdown": {"main_roles": ["2", "59"]}});
-        assert_eq!(standard_access(&st, 1, &config).await, Some(4));
+        assert_eq!(standard_access(&st, 1, &config).await.unwrap().0, 4);
         let writes: Vec<String> = seen
             .lock()
             .unwrap()
@@ -1436,7 +1546,8 @@ mod tests {
                             }
                             // Roles 1 to 60 exist; 77 was deleted in Discord.
                             Some("roles") => Value::from_iter((1..=60).map(|i| {
-                                json!({"id": i.to_string(), "name": format!("r{i}"), "permissions": "0", "position": i})
+                                json!({"id": i.to_string(), "name": format!("r{i}"), "position": i,
+                                       "permissions": if i == 1 { "1024" } else { "0" }})
                             }))
                             .to_string(),
                             // Brim itself, with its role on top.

@@ -1425,6 +1425,8 @@ mod tests {
             bot_roles: &[],
             known: &[],
             skip: &[],
+            seen: true,
+            brims: &[],
         };
         for (c, o) in standard_access(&chans, &s) {
             let ch = chans.iter_mut().find(|x| x.id == c).unwrap();

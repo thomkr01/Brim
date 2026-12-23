@@ -422,13 +422,16 @@ pub(crate) async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path
     ));
     // The standard set hides channels from members without the main role: shown only while
     // verification hands that role out to new members.
-    rows.extend(crate::channel_access::overview_check(
-        &st,
-        guild,
-        &l.image.channels,
-        &l.image.roles,
-        &config,
-    ));
+    rows.extend(
+        crate::channel_access::overview_check(
+            &st,
+            guild,
+            &l.image.channels,
+            &l.image.roles,
+            &config,
+        )
+        .await?,
+    );
     rows.extend(crate::lockdown::paused_rule_checks(&st, guild).await?);
     // D48 (S-h3 6): a section the bot cannot read runs on defaults, Anti-nuke off among them.
     let unread = crate::api::unread_sections(&config);
@@ -1361,11 +1364,12 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
             ));
         }
         backup(&st, guild, &l).await?;
-        let mut failed = crate::channel_access::standard_access(&st, guild, &c)
+        let (mut failed, open) = crate::channel_access::standard_access(&st, guild, &c)
             .await
             .ok_or_else(|| {
                 ApiError::BadRequest("Brim could not read the server's channels from Discord. Try again in a minute.".into())
             })?;
+        crate::auto_setup::opened(&st.db, guild, s.user_id, &open).await?;
         crate::sections::start_limits(&st, guild).await;
         // The same row lists Information and the golden channel while unverified members see
         // them; the confirm named who loses access, so the members check is not repeated.

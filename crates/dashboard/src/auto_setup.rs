@@ -89,6 +89,31 @@ const PROTECTS: &str = "Brim began protecting the server, so the setup stopped. 
 pub(crate) struct Made {
     pub roles: HashSet<String>,
     pub channels: HashSet<String>,
+    /// The channels Brim opened for a main role while it hid them from @everyone, with that role:
+    /// without the role nothing says any more that they are for members.
+    pub open: BTreeMap<u64, u64>,
+}
+
+/// Notes in [`Made::open`] what the Overview's Fix opened.
+pub(crate) async fn opened(
+    db: &sqlx::PgPool,
+    guild: i64,
+    user: i64,
+    open: &BTreeMap<u64, u64>,
+) -> sqlx::Result<()> {
+    let open: BTreeMap<u64, String> = open.iter().map(|(c, r)| (*c, r.to_string())).collect();
+    sqlx::query(
+        "INSERT INTO auto_setup_runs AS a (guild_id, state, started_by, made)
+         VALUES ($1, 'none', $2, jsonb_build_object('open', $3))
+         ON CONFLICT (guild_id) DO UPDATE SET
+             made = a.made || jsonb_build_object('open', coalesce(a.made->'open', '{}') || $3)",
+    )
+    .bind(guild)
+    .bind(user)
+    .bind(json!(open))
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 pub(crate) async fn made(db: &sqlx::PgPool, guild: i64) -> sqlx::Result<Made> {
@@ -109,6 +134,12 @@ pub(crate) async fn made(db: &sqlx::PgPool, guild: i64) -> sqlx::Result<Made> {
     let mut m = Made {
         roles: ids("roles"),
         channels: ids("channels"),
+        open: v["open"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(c, r)| Some((c.parse().ok()?, r.as_str()?.parse().ok()?)))
+            .collect(),
     };
     m.roles.extend(now.made_roles.iter().map(u64::to_string));
     m.channels
@@ -699,14 +730,30 @@ impl Design<'_> {
         channel_access::send_moves(st, guild, moves).await;
         // Member-only channels.
         plan::at_step(MEMBERS);
+        let why = channel_access::blocked(st, guild, config).await;
+        let Some(why) = self.part(MEMBERS, "The channels were not changed", why)? else {
+            return Ok(());
+        };
+        if let Some(why) = why {
+            self.note(MEMBERS, format!("Not changed: {why}."));
+            return Ok(());
+        }
+        // The members' role first: what it may do says which channels its members see.
+        let r = self.lock_holds(config, staff_ids).await;
+        self.part(MEMBERS, "The permissions of @everyone were not moved", r)?;
         let access = sections::open_channels(st, guild, config, staff_ids).await;
         self.out.shuts = access["failed"].is_number();
         if let Some(why) = access["skipped"].as_str() {
             self.note(MEMBERS, format!("Not changed: {why}."));
             return Ok(());
         }
-        let r = self.lock_holds(config, staff_ids).await;
-        self.part(MEMBERS, "The permissions of @everyone were not moved", r)?;
+        let closed = channel_access::stays(st, guild, config).await?;
+        if !closed.is_empty() {
+            self.out.says.push(format!(
+                "These channels stay closed to members, because members cannot see them now: {}.",
+                names(&closed)
+            ));
+        }
         Ok(())
     }
 
@@ -1748,7 +1795,8 @@ impl Run {
                  choices = NULL, plan = NULL, progress = NULL, wait_until = NULL, works = $9, todo = $10,
                  made = jsonb_build_object(
                    'roles', (SELECT coalesce(jsonb_agg(DISTINCT x), '[]') FROM jsonb_array_elements(coalesce(made->'roles', '[]') || $5) x),
-                   'channels', (SELECT coalesce(jsonb_agg(DISTINCT x), '[]') FROM jsonb_array_elements(coalesce(made->'channels', '[]') || $6) x))
+                   'channels', (SELECT coalesce(jsonb_agg(DISTINCT x), '[]') FROM jsonb_array_elements(coalesce(made->'channels', '[]') || $6) x),
+                   'open', coalesce(made->'open', '{}') || $11)
              WHERE guild_id = $1 AND run = $7",
         )
         .bind(guild)
@@ -1761,6 +1809,7 @@ impl Run {
         .bind(current(&plan, &p) as i32)
         .bind(json!(works))
         .bind(json!(todo))
+        .bind(json!(open_to(&plan, &p)))
         .execute(&st.db)
         .await;
         if let Err(e) = r {
@@ -1779,6 +1828,27 @@ impl Run {
             tracing::warn!(guild = self.guild, "queueing the backup failed: {e}");
         }
     }
+}
+
+/// The channels that were there and that this run opened for a main role, for [`Made::open`].
+fn open_to(plan: &Plan, p: &Progress) -> BTreeMap<String, String> {
+    let main = plan.config["lockdown"]["main_roles"].as_array();
+    let main: Vec<&Value> = main.into_iter().flatten().collect();
+    let mut out = BTreeMap::new();
+    for (n, o) in plan.changes.ops.iter().enumerate() {
+        let (What::EditChannel { id, allow, .. }, Some(None)) = (&o.what, p.done.get(&n)) else {
+            continue;
+        };
+        let of = |a: &&Value| main.contains(&&a["id"]) && plan::sees(a);
+        if let Some(role) = allow
+            .iter()
+            .find(of)
+            .map(|a| p.real(&a["id"], &Value::Null))
+        {
+            out.extend(role.as_str().map(|r| (id.to_string(), r.to_string())));
+        }
+    }
+    out
 }
 
 /// The settings as they are saved: with real ids. A part whose role or channel was not made stays
