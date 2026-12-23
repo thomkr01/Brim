@@ -2192,6 +2192,42 @@ async fn owner_edits(w: &World, channel: &str, body: Value) {
     w.st.discord.memo.lock().unwrap().clear();
 }
 
+/// Verification counts as on only when the channels were closed: not when Stop came during the wait
+/// for the members, and not when Discord refused the last step.
+#[tokio::test]
+async fn verification_is_on_only_when_the_channels_are_closed() {
+    let on = |v: &Value| v["on"].as_array().unwrap().contains(&json!("verification"));
+    let Some(w) = World::new(82, json!({"world": "new"})).await else {
+        return;
+    };
+    w.bot(BOT_AWAY);
+    w.start_to_giving().await;
+    let _ = stop(State(w.st.clone()), w.s.clone(), Path(w.g))
+        .await
+        .unwrap();
+    let v = w.ended().await;
+    assert_eq!(v["state"], "stopped");
+    assert!(w.still_open().await && !on(&v), "{v:#}");
+
+    let w = World::new(83, json!({"world": "new"})).await.unwrap();
+    w.bot(BOT_AWAY);
+    w.start_to_giving().await;
+    let refuse = json!([{"routes": "PATCH /channels/*", "nth": 1, "status": 403, "code": 50013, "message": "Missing Permissions"}]);
+    w.d.fault(refuse).await;
+    w.bot(BOT_WORKS);
+    let v = w.ended().await;
+    assert_eq!(v["state"], "done", "{v:#}");
+    assert!(v["left"].to_string().contains("Member-only"), "{v:#}");
+    assert!(!on(&v), "{v:#}");
+    // The next run does the rest, and one with nothing left to do says the same.
+    for _ in 0..2 {
+        let v = w.run(one_click()).await;
+        all_ok(&v);
+        assert!(on(&v), "{v:#}");
+    }
+    assert!(!w.still_open().await);
+}
+
 /// The Logs category was deleted in Discord: the run that makes it again lets the staff in.
 #[tokio::test]
 async fn a_new_logs_category_lets_the_staff_in_at_once() {

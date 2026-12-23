@@ -1897,7 +1897,7 @@ impl Run {
             todo.push(on_overview(guild, "Logs", format!("Members can read the log channel {name}, so Brim posts no logs in it. Make its category private in Discord, or pick another channel.")));
         }
         let works = match (&self.at, p.saved) {
-            (Some(at), true) => works(&config, at, matches!(p.here, Some(Err(_))), guild),
+            (Some(at), true) => works(&config, at, !verifies(&plan, &p, guild), guild),
             _ => vec![],
         };
         let ids = |v: &[u64]| v.iter().map(u64::to_string).collect::<Vec<_>>();
@@ -2015,6 +2015,26 @@ fn settings(plan: &Plan, p: &Progress) -> (Value, Vec<(usize, &'static str)>) {
         config["catch"]["enabled"] = json!(false);
     }
     (config, said)
+}
+
+/// Whether verification works after the run: the members here were waited for and nothing refused
+/// the closing of the channels. A run that had nothing to close and ended early changed nothing in
+/// a verification that was on before it.
+fn verifies(plan: &Plan, p: &Progress, guild: i64) -> bool {
+    let refused = plan.notes.contains_key(&MEMBERS)
+        || plan
+            .changes
+            .ops
+            .iter()
+            .enumerate()
+            .any(|(n, o)| o.by.contains(&MEMBERS) && matches!(p.done.get(&n), Some(Some(_))));
+    let as_before = !plan.begins() && !plan.changes.shuts(guild);
+    !refused
+        && match p.here {
+            Some(Ok(())) => !open(plan, p, MEMBERS),
+            Some(Err(_)) => false,
+            None => as_before,
+        }
 }
 
 fn staff_of(plan: &Plan, p: &Progress) -> Staff {
