@@ -1259,6 +1259,16 @@ const PROTECT: u8 = 2;
 /// Another run has the row, or the database is gone: this one writes nothing more.
 const LOST: u8 = 3;
 
+/// The heartbeat of a run. It ends with the run, also when that panics: a row that stays fresh
+/// would block every Fix and every new run.
+struct Beat(tokio::task::JoinHandle<()>);
+
+impl Drop for Beat {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 struct Run {
     st: AppState,
     s: Sess,
@@ -1304,14 +1314,14 @@ impl Run {
             self.pace.clone(),
             self.patient.clone(),
         );
-        let beat = tokio::spawn(beat);
+        let beat = Beat(tokio::spawn(beat));
         let (had, pace) = (self.p.touched.clone(), self.pace.clone());
         let mut held = job.held.take();
         let work = crate::discord::paced(pace, self.work(&job, &mut held));
         let (out, touched) = crate::discord::recording_on(had, work).await;
         self.p.touched = touched;
         self.end(&job, out).await;
-        beat.abort();
+        drop(beat);
         if let Some(h) = held {
             h.done().await;
         }

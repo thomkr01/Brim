@@ -2268,3 +2268,25 @@ async fn a_fix_says_what_it_made_when_a_later_part_is_refused() {
     assert!(w.config().await["logging"]["routes"]["report"].is_string());
     w.sql("delete from permits where guild_id = $1").await;
 }
+
+/// A run that panics takes its heartbeat with it, so its row gets old and another run may go on.
+#[tokio::test]
+async fn the_heartbeat_ends_with_a_run_that_panics() {
+    let beats = Arc::new(AtomicU8::new(0));
+    let count = beats.clone();
+    let run = tokio::spawn(async move {
+        let _beat = Beat(tokio::spawn(async move {
+            loop {
+                count.fetch_add(1, SeqCst);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        panic!("on purpose");
+    });
+    assert!(run.await.is_err());
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let then = beats.load(SeqCst);
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(then > 0 && beats.load(SeqCst) == then);
+}
