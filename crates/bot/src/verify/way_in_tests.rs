@@ -853,3 +853,59 @@ async fn nobody_is_given_a_role_on_a_server_with_nobody_to_shut_out() {
     assert_eq!(t.take(super::GRANT).await.len(), 1);
     end(&t).await;
 }
+
+/// A setup asks for the button before verification goes on: the bot posts it in the saved channel and
+/// says so only when new members see it there. Nobody asked: a channel with verification off gets
+/// none.
+#[tokio::test]
+async fn the_button_is_there_before_verification_goes_on() {
+    use brim_core::setup_run::{check_panel, leave_panel, panel_in};
+    let Some(t) = T::new(12).await else { return };
+    let g = t.g(0).get();
+    let mut c = cfg();
+    c["verification"]["enabled"] = json!(false);
+    t.server_config(0, t.owner(), c).await;
+    let shut = json!([{"id": g.to_string(), "type": 0, "allow": "0", "deny": "1024"}]);
+    t.set(|m| {
+        let mut l = Live::new(g, t.owner(), 66560);
+        l.channel(
+            700,
+            json!({"name": "verification", "permission_overwrites": shut}),
+        );
+        m.live.insert(g, l);
+        m.members.insert((g, ME), vec![]);
+    });
+    t.app.invalidate_guild(t.g(0));
+    run(&t, g, "DELETE FROM config_handled WHERE guild_id = $1").await;
+    let posts = || t.calls("POST /channels/700/messages");
+    let said = || async { panel_in(&t.app.pool, g as i64).await.unwrap() };
+    let follow = || async {
+        super::panel::ensure(&t.app, t.g(0)).await.unwrap();
+    };
+    follow().await;
+    assert_eq!((posts(), said().await), (0, None), "nobody asked");
+    // Hidden from new members: no button and no yes, however often it looks.
+    check_panel(&t.app.pool, g as i64).await.unwrap();
+    for _ in 0..2 {
+        follow().await;
+        assert_eq!(posts(), 0);
+        assert_ne!(said().await, Some(700));
+    }
+    t.set(|m| {
+        let l = m.live.get_mut(&g).unwrap();
+        l.channels[0]["permission_overwrites"] = json!([]);
+    });
+    t.app.invalidate_guild(t.g(0));
+    follow().await;
+    assert_eq!((posts(), said().await), (1, Some(700)));
+    // Asked again: the same message. It was given up: nothing is posted later.
+    check_panel(&t.app.pool, g as i64).await.unwrap();
+    follow().await;
+    assert_eq!((posts(), said().await), (1, Some(700)));
+    run(&t, g, "DELETE FROM config_handled WHERE guild_id = $1").await;
+    check_panel(&t.app.pool, g as i64).await.unwrap();
+    leave_panel(&t.app.pool, g as i64).await.unwrap();
+    follow().await;
+    assert_eq!((posts(), said().await), (1, None));
+    end(&t).await;
+}

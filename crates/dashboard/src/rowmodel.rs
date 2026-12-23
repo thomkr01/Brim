@@ -124,6 +124,7 @@ pub(crate) fn need(setting: Option<&str>, role_id: Option<&str>) -> Level {
         "enforce_permits" => section("misc"),
         crate::security_setup::BACKUPS_FIX | crate::overview_on::RESTORE_ON => section("backups"),
         crate::overview_on::LOGGING_ON => section("modules"),
+        crate::way_in::WAY_IN => section("verification"),
         // The Backups page's own bar for a backup now.
         crate::overview_on::BACKUP_NOW => Level::Owner,
         // `security_setup::apply` checks the bar of each section it changes; the row sends that.
@@ -176,6 +177,10 @@ fn words(r: &Value) -> (String, String, String) {
         (MEMBER_ROLE, _) => w(
             "Make a Member role and use it as the main role",
             "Lockdown and verification use the Member role now.",
+        ),
+        (crate::way_in::WAY_IN, _) => w(
+            "Let new members in: repair the role, the channel and the Verify button",
+            "New members see the verification channel and its Verify button now, and the role lets them in.",
         ),
         (EVERYONE_TO_MAIN, _) => w(
             "Move @everyone's permissions to the main roles",

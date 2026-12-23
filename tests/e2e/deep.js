@@ -826,7 +826,13 @@ async function fixall(browser) {
     }
     await all.first().click();
     await page.locator('.card.ask button:text-is("Fix all")').click({ timeout: 5000 }).catch(() => fail('fixall', `${code}: no confirm for Fix all`));
-    const said = await page.waitForSelector('text=/Done\\. \\d+ issues? ha(s|ve) been fixed/', { timeout: 60000 }).then((e) => e.textContent()).catch(() => '');
+    // A Fix of verification waits for the button. No bot runs here, so the test says that it is posted.
+    const done = page.locator('text=/Done\\. \\d+ issues? ha(s|ve) been fixed/').first();
+    let said = false;
+    for (let i = 0; i < 80 && !said; i += 1) {
+      said = await shows(done, 750);
+      if (!said) sql(`update config_handled h set verify_panel = (config->'verification'->>'channel')::bigint from (select config from guild_config where guild_id = ${G} order by version desc limit 1) c where h.guild_id = ${G} and h.verify_panel = 0`);
+    }
     await settle(page);
     const body = await page.evaluate(() => document.body.innerText);
     if (!said) fail('fixall', `${code}: Fix all gave no "Done" message`);

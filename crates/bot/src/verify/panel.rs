@@ -26,8 +26,11 @@ use twilight_util::permission_calculator::PermissionCalculator;
 /// after each save, so a channel the dashboard's setup made gets its panel, also when the bot was
 /// down at the save.
 pub(crate) async fn ensure(app: &App, gid: Id<GuildMarker>) -> Result<()> {
-    check(app, gid, false).await?;
+    let found = check(app, gid, false).await?;
     let v = &app.cfg(gid.get()).await?.verification;
+    if !v.enabled && found == Look::Hidden {
+        tracing::info!(%gid, "no Verify button: new members do not see the verification channel");
+    }
     // The first join makes a channel, not a save.
     if v.channel.is_some() || !v.enabled {
         // The save may be the fix, or have broken it.
@@ -108,18 +111,30 @@ fn sees(
 async fn sight(app: &App, gid: Id<GuildMarker>) -> Result<Sight> {
     let cfg = app.cfg(gid.get()).await?;
     let v = &cfg.verification;
-    let mut s = Sight {
-        at: Some(Instant::now()),
-        channel: v.channel,
-        open: true,
-        ways: vec![],
-        ows: vec![],
-    };
     let Some(ch) = v.channel.filter(|_| v.enabled) else {
-        return Ok(s);
+        return Ok(Sight {
+            at: Some(Instant::now()),
+            channel: v.channel,
+            open: true,
+            ways: vec![],
+            ows: vec![],
+        });
     };
     let live = app.http.channel(ch).await?.model().await?;
-    s.ows = live.permission_overwrites.unwrap_or_default();
+    sight_of(app, gid, &live).await
+}
+
+/// [`sight`] for a channel that was read already, whether verification is on or not.
+async fn sight_of(app: &App, gid: Id<GuildMarker>, live: &Channel) -> Result<Sight> {
+    let cfg = app.cfg(gid.get()).await?;
+    let v = &cfg.verification;
+    let mut s = Sight {
+        at: Some(Instant::now()),
+        channel: Some(live.id),
+        open: true,
+        ways: vec![],
+        ows: live.permission_overwrites.clone().unwrap_or_default(),
+    };
     let info = app.guild_info(gid).await?;
     let quarantine = cfg.antinuke.quarantine_role;
     let at_join: Vec<_> = quarantine
@@ -398,13 +413,16 @@ async fn posted(app: &App, gid: Id<GuildMarker>, look: bool) -> Result<Found> {
     let _one_at_a_time = CHANNEL_LOCK.lock().await;
     let cfg = app.cfg(gid.get()).await?;
     let v = &cfg.verification;
+    let (channel, message) = noted(app, gid).await?;
+    // A setup, or the Overview's Fix, turns verification on once the button is there and seen.
+    let asked = channel == Some(brim_core::setup_run::PANEL_ASKED);
+    let channel = channel.filter(|_| !asked);
     let ch = match v.channel {
-        Some(ch) if v.enabled => ch,
+        Some(ch) if v.enabled || asked => ch,
         // A save makes none: the first join or time limit does.
         None if v.enabled && look => return Ok(Found::NoChannel(None)),
         _ => return Ok(Found::Is(Look::There, None)),
     };
-    let (channel, message) = noted(app, gid).await?;
     let mut deleted = false;
     let same = channel == Some(ch.get() as i64);
     if same && !look {
@@ -429,6 +447,9 @@ async fn posted(app: &App, gid: Id<GuildMarker>, look: bool) -> Result<Found> {
     // One of another server has its own Overview row.
     if live.guild_id != Some(gid) {
         return Ok(Found::Is(Look::Not("The saved verification channel is not in this server. Pick one on the dashboard under Verification."), None));
+    }
+    if asked && !sight_of(app, gid, &live).await?.open {
+        return Ok(Found::Is(Look::Hidden, None));
     }
     // Posted by the command, or by a run that a stop cut off before the note.
     if there.is_none() {
@@ -546,7 +567,9 @@ mod tests {
             let mut l = Live::new(g, t.owner(), 8);
             l.channel(700, json!({"name": "verification"}));
             m.live.insert(g, l);
+            m.members.insert((g, crate::test_support::ME), vec![]);
         });
+        t.app.invalidate_guild(t.g(0));
         let posts = || t.calls("POST /channels/700/messages");
         // Two saves at once.
         let (a, b) = tokio::join!(super::ensure(&t.app, t.g(0)), super::ensure(&t.app, t.g(0)));

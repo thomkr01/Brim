@@ -169,7 +169,7 @@ pub(crate) fn everyone_to_main(
 }
 
 /// Highest position among the roles with ids in `mine` (0 = @everyone only).
-fn top_of(roles: &[Role], mine: &[String]) -> i64 {
+pub(crate) fn top_of(roles: &[Role], mine: &[String]) -> i64 {
     roles
         .iter()
         .filter(|r| mine.contains(&r.id))
@@ -179,7 +179,10 @@ fn top_of(roles: &[Role], mine: &[String]) -> i64 {
 }
 
 /// The server's roles and the ids of the bot's own roles.
-async fn roles_and_mine(st: &AppState, guild: i64) -> Result<(Vec<Role>, Vec<String>), ApiError> {
+pub(crate) async fn roles_and_mine(
+    st: &AppState,
+    guild: i64,
+) -> Result<(Vec<Role>, Vec<String>), ApiError> {
     let roles = roles_of(st, guild).await?;
     let me = st.discord.known("/users/@me").await?;
     let me = me["id"].as_str().unwrap_or_default();
@@ -536,9 +539,15 @@ pub(crate) async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path
         }
         let (roles, chans) = (&l.image.roles, &l.image.channels);
         let shut = crate::channel_access::shut_out(&st, guild, &config, roles, chans).await?;
-        if let Some(role) = shut {
+        let on = crate::overview::on(&config, "verification");
+        if let Some(role) = shut.filter(|_| !on) {
             r.retain(|x| x["id"] != "module_verification");
             r.push(crate::overview_on::members_shut(&role));
+        }
+        // It says what is wrong with the role and mends it.
+        if let Some(x) = crate::way_in::row(&st, guild, &config, &l).await? {
+            r.retain(|o| o["id"] != "given_role_verification" || x["severity"] != "bad");
+            r.push(x);
         }
         // Turned on with no role that Brim may give, verification lets nobody in.
         let ids = ["module_verification", crate::overview_on::MEMBERS_SHUT];
@@ -1108,8 +1117,9 @@ pub(crate) async fn parts_on(State(st): State<AppState>, s: Sess, Path(guild): P
     require(&st, &s, guild, Level::Viewer, false).await?;
     let (_, config) = crate::store::current(&st.db, guild).await?;
     let at = crate::plan::Picture::read(&st, guild).await?;
+    let shut = crate::auto_setup::opens_nothing(&st, &config, &at, guild).await;
     Ok(Json(json!(crate::auto_setup::works(
-        &config, &at, false, guild
+        &config, &at, shut, guild
     ))))
 }
 
@@ -1122,10 +1132,16 @@ pub(crate) async fn fix(
 ) -> Res {
     let run = b.run.as_ref().map(|r| format!("{}:{r}", s.user_id));
     let (st2, user) = (st.clone(), s.user_id);
+    let makes = [MEMBER_ROLE, crate::way_in::WAY_IN, "enable_verification"];
+    let way_in = makes.iter().any(|k| b.setting.as_deref() == Some(*k));
     // What the Fix wrote goes into the saved layout: Brim's own change, not "made in Discord".
     let (out, t) = crate::discord::recording(FIX_RUN.scope(run, fix_in(st, s, guild, b))).await;
     if out.is_ok() {
         crate::layout::record_own(&st2, guild, user, "Overview Fix", &t).await;
+    }
+    // Also after a refusal: what it made by then is Brim's.
+    if way_in {
+        crate::way_in::note_made(&st2.db, guild, user, &t).await?;
     }
     out
 }
@@ -1431,6 +1447,7 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
         if let Some(why) = crate::channel_access::blocked(&st, guild, &c).await? {
             return Err(ApiError::BadRequest(why));
         }
+        crate::way_in::not_giving(&st, guild, &c).await?;
         // Only adds overwrites; the backup lets Backups put the old ones back.
         let l = live(&st, guild, &c).await?;
         // A main role deleted in Discord would leave the channels to staff only.
@@ -1786,7 +1803,8 @@ async fn may_verify(st: &AppState, guild: i64, config: &Value, l: &Live) -> Resu
     let know = crate::give_role::Know::new(st, guild, config, l).await?;
     let roles = brim_automod::join::verify_roles_of(config);
     let mut ids = roles.iter().filter_map(|r| r.as_str()?.parse().ok());
-    Ok(ids.any(|r| know.verified(r).is_none()))
+    Ok(ids.any(|r| know.verified(r).is_none())
+        || crate::way_in::repairs(st, guild, config, l).await?)
 }
 
 /// The fixes that do what Auto Setup does, or change the config; `None` for any other setting.
@@ -1878,6 +1896,9 @@ async fn setup_fix(
                 let version = save_fix(st, s, guild, cur, &config, what).await?;
                 return done(json!({"ok": true, "version": version}));
             }
+            if crate::way_in::needs_own_role(st, guild, &config).await? {
+                return Err(ApiError::BadRequest("On this server @everyone cannot see channels, so your members get in with a role of yours. Brim does not know which one. Pick it on the Lockdown page under Main roles.".into()));
+            }
             let what = match crate::sections::member_role(st, guild, &mut config).await? {
                 Some(_) => "set the Member role as the main role",
                 None if config == before => return done(json!({"ok": true})),
@@ -1946,6 +1967,7 @@ async fn setup_fix(
             if let Some(why) = crate::channel_access::config_gate(&config) {
                 return Err(ApiError::BadRequest(why.into()));
             }
+            crate::way_in::not_giving(st, guild, &config).await?;
             let g = guild as u64;
             let every = l
                 .image
@@ -2043,6 +2065,12 @@ async fn setup_fix(
                 )));
             }
             done(json!({"ok": true, "backup": backup}))
+        }
+        crate::way_in::WAY_IN => {
+            if !crate::overview::on(&config, "verification") {
+                return done(json!({"ok": true}));
+            }
+            done(crate::way_in::fix(st, s, guild, cur, c, config, "").await?)
         }
         SUSPICION => {
             if level < crate::access::write_bar("automod").0 {
@@ -2232,6 +2260,9 @@ async fn setup_fix(
                 return Err(ApiError::BadRequest(e.into()));
             }
             let what = format!("turned on {name}");
+            if *section == "verification" {
+                return done(crate::way_in::fix(st, s, guild, cur, c, config, &what).await?);
+            }
             let version = save_fix(st, s, guild, cur, &config, &what).await?;
             done(json!({"ok": true, "version": version}))
         }

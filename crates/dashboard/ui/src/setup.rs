@@ -376,18 +376,6 @@ fn thousands(n: u64) -> String {
     }
 }
 
-/// What the setup does with the members who are here already, before it starts.
-fn members_first(draft: &Value, dc: &Value) -> Option<String> {
-    match dc["members"].as_u64() {
-        // The owner and Brim are always there.
-        Some(n) if n > 2 && is_on(draft, "verification") => Some(format!(
-            "The {} members here get the Member role before any channel is hidden. On a big server this takes longer.",
-            thousands(n)
-        )),
-        _ => None,
-    }
-}
-
 /// What the question before the start tells, one fact on each line and only what applies. `says`:
 /// what the check says that people lose. `raises`: Discord's own settings that the setup changes.
 fn facts(
@@ -407,7 +395,6 @@ fn facts(
         }
     )];
     l.extend(says);
-    l.extend(members_first(draft, dc));
     if greets_in_system(draft, dc) {
         l.push(
             "Discord’s own join line is turned off, because Brim greets in that channel.".into(),
@@ -1864,19 +1851,15 @@ mod tests {
         );
         assert!(!progress(&at(0, 0), 0.0).contains(" of "), "not begun yet");
         assert_eq!(thousands(1_234_007), "1,234,007");
-        // Said before the start, only where members wait for it.
-        let on = json!({"verification": {"enabled": true}});
-        assert!(members_first(&on, &json!({"members": 3000})).is_some_and(|t| t.contains("3,000")));
-        assert_eq!(members_first(&on, &json!({"members": 2})), None);
-        assert_eq!(members_first(&json!({}), &json!({"members": 3000})), None);
         // The question: one fact a line, and only what applies.
         let few = facts(&json!({}), &json!({}), &json!({"members": 2}), vec![], &[]);
         assert_eq!(few.len(), 1, "{few:?}");
         let lost = vec!["Members lose: Mention @everyone.".to_string()];
         let raises = ["verification_level", "default_message_notifications"].map(String::from);
+        let on = json!({"verification": {"enabled": true}});
         let all = facts(&json!({}), &on, &json!({"members": 3000}), lost, &raises);
-        assert_eq!(all.len(), 4, "{all:?}");
-        assert_eq!(all[3], "Discord’s own settings change: the verification level goes to Medium and members get notifications for mentions only.");
+        assert_eq!(all.len(), 3, "{all:?}");
+        assert_eq!(all[2], "Discord’s own settings change: the verification level goes to Medium and members get notifications for mentions only.");
     }
 
     #[test]

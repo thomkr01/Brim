@@ -2,7 +2,7 @@ use crate::{
     access::Level,
     api::{self, Res},
     auth::Sess,
-    channel_access, schema, store, ApiError, AppState,
+    channel_access, schema, store, way_in, ApiError, AppState,
 };
 use axum::{
     extract::{Path, Query, State},
@@ -837,7 +837,7 @@ pub(crate) async fn member_role(
 const BOT_COLOUR: u32 = 0x9B7BFF;
 /// The Member role's colour (owner decision 2026-11-18), green next to the staff roles' red, orange,
 /// yellow and blue. Given only to a Member role without a colour: a colour set by hand stays.
-const MEMBER_COLOUR: u32 = 0x2ECC71;
+pub(crate) const MEMBER_COLOUR: u32 = 0x2ECC71;
 
 /// Shows the bot as its own group in the member list in [`BOT_COLOUR`] (owner decision 2026-11-17).
 /// Discord refuses a bot any change to its own role, so it gets a second role with its name and
@@ -928,9 +928,11 @@ pub(crate) async fn bot_colour(st: &AppState, guild: i64) -> Result<String, ApiE
 }
 
 /// [`member_role`] with the name Auto Setup's Custom gave (owner decision 2026-11-16: changeable, "Member"
-/// by default). With a name and a main role already set, the first main role is renamed. A Member
-/// role that Brim made with dangerous permissions (Discord filled in those of @everyone) loses
-/// them; one the server made is never changed. `not`: roles that are never taken over.
+/// by default). With a name and a main role already set, the first main role is renamed. A main or
+/// verification role that Brim made is put right ([`member_role_perms`]): one with dangerous
+/// permissions (Discord filled in those of @everyone) loses them, and one that lets members do
+/// nothing, because a setup emptied @everyone, gets what a member needs. One the server made is
+/// never changed. `not`: roles that are never taken over.
 pub(crate) async fn member_role_named(
     st: &AppState,
     guild: i64,
@@ -941,7 +943,8 @@ pub(crate) async fn member_role_named(
     let empty = |v: &Value| v.as_array().is_none_or(Vec::is_empty);
     // Ids of roles deleted in Discord stay in the config: drop them first, or a saved but dead
     // main role stops the Member role from being made (owner decision 2026-11-17).
-    let (roles, bot_pos) = crate::ops::roles_and_bot_pos(st, guild).await?;
+    let (roles, brims) = crate::ops::roles_and_mine(st, guild).await?;
+    let bot_pos = crate::ops::top_of(&roles, &brims);
     let alive = |id: &Value| roles.iter().any(|r| id.as_str() == Some(r.id.as_str()));
     let had_verify = !empty(&config["verification"]["roles"]);
     for (s, k) in [("lockdown", "main_roles"), ("verification", "roles")] {
@@ -953,22 +956,34 @@ pub(crate) async fn member_role_named(
     let safe =
         |r: &crate::ops::Role| brim_antinuke::security::stripped(g, g, (&[], &[]), r.perms());
     let mine = crate::auto_setup::made(&st.db, guild).await?.roles;
-    if let Some(main) = config["lockdown"]["main_roles"][0]
-        .as_str()
-        .map(String::from)
-    {
+    let all: Vec<_> = roles.iter().map(|r| (r.id.clone(), r.perms())).collect();
+    let members = way_in::Members::load(&st.db, guild, &all, &brims).await?;
+    let right = |r: &crate::ops::Role| members.right(Some(r.perms()));
+    let first = config["lockdown"]["main_roles"][0].clone();
+    let ids: Vec<Value> = [("lockdown", "main_roles"), ("verification", "roles")]
+        .iter()
+        .flat_map(|(s, k)| config[*s][*k].as_array().cloned().unwrap_or_default())
+        .collect();
+    for r in roles.iter().filter(|r| first != *r.id && members.made(r)) {
+        if ids.iter().any(|i| *i == *r.id) && right(r) != r.perms() {
+            let body = json!({"permissions": right(r).to_string()});
+            let at = format!("/guilds/{guild}/roles/{}", r.id);
+            st.discord.call(Method::PATCH, &at, Some(body)).await?;
+        }
+    }
+    if let Some(main) = first.as_str().map(String::from) {
         let role = roles.iter().find(|r| r.id == main);
         let mut body = json!({});
         if let Some(n) = name {
             body["name"] = json!(n);
         }
         // A Member role Brim made without a colour gets one; a role the server made keeps its look.
-        if let Some(r) = role.filter(|_| mine.contains(&main)) {
+        if let Some(r) = role.filter(|r| members.made(r)) {
             if r.color == 0 {
                 body["color"] = json!(MEMBER_COLOUR);
             }
-            if safe(r) != r.perms() {
-                body["permissions"] = json!(safe(r).to_string());
+            if right(r) != r.perms() {
+                body["permissions"] = json!(right(r).to_string());
             }
         }
         if body != json!({}) {
@@ -1024,15 +1039,16 @@ pub(crate) async fn member_role_named(
     // A role taken over is the server's own: it keeps its look (question 10).
     let id = match oldest_unused(named.map(|r| r.id.as_str()), config) {
         Some(id) => {
-            if let Some(r) = roles.iter().find(|r| r.id == id && safe(r) != r.perms()) {
-                let body = json!({"permissions": safe(r).to_string()});
+            let r = roles.iter().find(|r| r.id == id && mine.contains(&r.id));
+            if let Some(r) = r.filter(|r| right(r) != r.perms()) {
+                let body = json!({"permissions": right(r).to_string()});
                 let at = format!("/guilds/{guild}/roles/{id}");
                 st.discord.call(Method::PATCH, &at, Some(body)).await?;
             }
             id.to_string()
         }
         None => {
-            let body = make::role(name, 0, json!({"color": MEMBER_COLOUR}));
+            let body = make::role(name, members.right(None), json!({"color": MEMBER_COLOUR}));
             create(st, guild, None, "roles", body).await?
         }
     };

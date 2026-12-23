@@ -7,6 +7,7 @@ use serde::Serialize;
 const DANGEROUS: u64 = crate::DANGEROUS_PERMS;
 const ADMINISTRATOR: u64 = 0x8;
 const VIEW: u64 = 1 << 10;
+const SEND: u64 = 1 << 11;
 /// View Channel, Send Messages and Embed Links: what the bot needs in a log channel.
 const BOT_LOG: u64 = VIEW | (1 << 11) | (1 << 14);
 
@@ -216,6 +217,58 @@ fn role_mask(role_id: u64, guild: u64, main_roles: &[u64], staff_roles: &[u64]) 
 /// [`EXPRESSION_PERMS`], which are for Admins.
 pub fn for_members(every: u64) -> u64 {
     every & !(DANGEROUS | EXPRESSION_PERMS)
+}
+
+/// What a member needs, with nothing dangerous and nothing of [`EXPRESSION_PERMS`]: what Discord
+/// gives @everyone on a new server, as far as [`for_members`] lets it.
+pub const MEMBER_SET: u64 = 1 // Create Invite
+    | (1 << 6) // Add Reactions
+    | (1 << 9) // Video
+    | VIEW
+    | SEND
+    | (1 << 14) // Embed Links
+    | (1 << 15) // Attach Files
+    | (1 << 16) // Read Message History
+    | (1 << 18) // Use External Emoji
+    | (1 << 20) // Connect
+    | (1 << 21) // Speak
+    | (1 << 25) // Use Voice Activity
+    | (1 << 26) // Change Nickname
+    | (1 << 31) // Use Application Commands
+    | (1 << 32) // Request to Speak
+    | (1 << 35) // Create Public Threads
+    | (1 << 36) // Create Private Threads
+    | (1 << 37) // Use External Stickers
+    | (1 << 38) // Send Messages in Threads
+    | (1 << 39) // Use Activities
+    | (1 << 42) // Use Soundboard
+    | (1 << 45) // Use External Sounds
+    | (1 << 46) // Send Voice Messages
+    | (1 << 49) // Create Polls
+    | (1 << 50); // Use External Apps
+
+/// Whether members can do nothing: neither their role (`had`) nor @everyone (`every`) has View
+/// Channels or Send Messages.
+pub fn mute_role(had: u64, every: u64) -> bool {
+    (had | every) & (VIEW | SEND | ADMINISTRATOR) == 0
+}
+
+/// What the members' role that Brim makes gets, or keeps when it holds `had` already: the safe part
+/// of @everyone's permissions `every`, or [`MEMBER_SET`] when a setup moved those away (`emptied`)
+/// and members could do nothing. `may`: what Brim itself may do, as Discord lets it give no more.
+/// The one rule for a setup and the Overview's Fixes.
+pub fn member_role_perms(had: Option<u64>, every: u64, emptied: bool, may: u64) -> u64 {
+    let may = if may & ADMINISTRATOR != 0 { !0 } else { may };
+    let p = match had {
+        // Copied from @everyone, as Discord does for a role made with no permissions given.
+        Some(had) if had & DANGEROUS != 0 => for_members(had),
+        Some(had) => had,
+        None => for_members(every) & may,
+    };
+    match emptied && mute_role(p, every) {
+        true => p | (MEMBER_SET & may),
+        false => p,
+    }
 }
 
 /// The permissions a role keeps after a strip fix.
@@ -1982,6 +2035,32 @@ mod tests {
                 (31, 1, 0, VIEW),
             ]
         );
+    }
+
+    /// Whatever @everyone or the role itself holds, the members' role ends with nothing dangerous.
+    #[test]
+    fn the_members_role_never_gets_a_dangerous_permission() {
+        assert_eq!(MEMBER_SET & (DANGEROUS | EXPRESSION_PERMS), 0);
+        let all = (0..64).map(|b| 1u64 << b).chain([0, !0]);
+        for p in all {
+            for emptied in [false, true] {
+                for may in [ADMINISTRATOR, !0, p] {
+                    let new = member_role_perms(None, p, emptied, may);
+                    assert_eq!(new & (DANGEROUS | EXPRESSION_PERMS), 0, "{p:#x}");
+                    for every in [p, 0, !0] {
+                        let kept = member_role_perms(Some(p), every, emptied, may);
+                        assert_eq!(kept & DANGEROUS, 0, "{p:#x}");
+                    }
+                }
+            }
+        }
+        // Emptied by a setup, a member still sees, writes and talks. Not where it was not Brim.
+        assert_eq!(member_role_perms(None, 0, true, ADMINISTRATOR), MEMBER_SET);
+        assert_eq!(member_role_perms(Some(0), 0, true, !0), MEMBER_SET);
+        assert_eq!(member_role_perms(Some(0), 0, false, !0), 0);
+        // What somebody took from the role stays taken.
+        assert_eq!(member_role_perms(Some(VIEW), 0, true, !0), VIEW);
+        assert_eq!(member_role_perms(None, VIEW, true, !0), VIEW);
     }
 
     /// A channel that members do not see stays closed, whoever is let in. Only one that Brim opened

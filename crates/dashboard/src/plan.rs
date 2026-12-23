@@ -100,7 +100,7 @@ impl Picture {
         let get = |path: String| async move { st.discord.call(Method::GET, &path, None).await };
         let me = st.discord.bot_id().await?;
         let (info, roles, channels, member) = tokio::try_join!(
-            get(format!("/guilds/{guild}")),
+            get(format!("/guilds/{guild}?with_counts=true")),
             get(format!("/guilds/{guild}/roles")),
             get(format!("/guilds/{guild}/channels")),
             get(format!("/guilds/{guild}/members/{me}")),
@@ -865,6 +865,12 @@ pub(crate) struct Progress {
     /// database's clock); 0 before.
     #[serde(default)]
     pub asked: i64,
+    /// Verification went on, after its button was there.
+    #[serde(default)]
+    pub turned: bool,
+    /// Nobody here loses a channel without the role, so nobody is given it.
+    #[serde(default)]
+    pub nobody: bool,
     /// Everyone here has the role, or why not: then no channel is hidden.
     #[serde(default)]
     pub here: Option<Result<(), String>>,

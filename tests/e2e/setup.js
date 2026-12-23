@@ -195,7 +195,7 @@ const run = async (browser, gid, { shots, only } = {}) => {
 
   await part('a server with members', async (person) => {
     // What the check says that people lose stands in the question.
-    const says = ['What @everyone may do moves to the Member role, so a lockdown can stop members.', 'Members lose: Mention @everyone.', 'These roles can no longer mention @everyone: Gamer, Blue.'];
+    const says = ['About 2,998 people who are here now get the role Member first, because your channels close to everyone without it. On a big server this takes longer.', 'What @everyone may do moves to the Member role, so a lockdown can stop members.', 'Members lose: Mention @everyone.', 'These roles can no longer mention @everyone: Gamer, Blue.'];
     const raises = ['verification_level', 'explicit_content_filter'];
     const s = server({ members: 3000, says, weaker: 'fails' }), page = await person();
     await open(page, s);
@@ -204,7 +204,7 @@ const run = async (browser, gid, { shots, only } = {}) => {
     await button(page, '1-click setup').click();
     if (await shows(page.locator('.modal button', { hasText: 'Turn on and continue' }), 1500)) await modal(page, 'Turn on and continue');
     const ask = page.locator('.modal', { hasText: 'Create channels?' });
-    if (!(await shows(ask.getByText(/3,000 members.*takes longer/)))) failed.push('setup: the question before the start says nothing about the members here');
+    if (!(await shows(ask.getByText(/2,998 people.*takes longer/)))) failed.push('setup: the question before the start says nothing about the members here');
     for (const x of [...says, 'the verification level goes to Medium and images from all members are scanned']) if (!(await ask.innerText()).includes(x)) failed.push(`setup: the question before the start does not say "${x}"`);
     await shot(page, 'question');
     await page.setViewportSize({ width: 390, height: 844 });

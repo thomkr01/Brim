@@ -65,6 +65,7 @@ mod tickets;
 mod update;
 mod verify;
 mod voice;
+mod way_in;
 
 use axum::{
     extract::DefaultBodyLimit,

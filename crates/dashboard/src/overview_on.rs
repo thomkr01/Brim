@@ -82,7 +82,7 @@ pub(crate) fn test_mode(section: &str) -> (&'static str, Value, Value) {
 
 use crate::schema::RESTORE;
 
-fn check(
+pub(crate) fn check(
     id: &str,
     severity: Severity,
     title: &'static str,

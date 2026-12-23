@@ -52,19 +52,39 @@ pub fn verification_lock(guild: u64) -> String {
     format!("verification_setup:{guild}")
 }
 
+/// What `config_handled.verify_panel` holds while [`check_panel`] waits for its answer.
+pub const PANEL_ASKED: i64 = 0;
+
 /// Asks the bot to look in the saved verification channel now: it posts the Verify button when the
-/// channel has none, also when it had one before, and puts the quarantine role's entry right. After
-/// the save.
+/// channel has none, also when it had one before, and puts the quarantine role's entry right. It
+/// does so with verification off too, so the button is there before anyone has to use it, and
+/// answers ([`panel_in`]) only when new members see the channel. After the save.
 pub async fn check_panel(db: &PgPool, guild: i64) -> anyhow::Result<()> {
-    sqlx::query("UPDATE config_handled SET verify_panel = NULL WHERE guild_id = $1")
-        .bind(guild)
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "INSERT INTO config_handled (guild_id, verify_panel) VALUES ($1, $2)
+         ON CONFLICT (guild_id) DO UPDATE SET verify_panel = $2",
+    )
+    .bind(guild)
+    .bind(PANEL_ASKED)
+    .execute(db)
+    .await?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
     crate::jobs::enqueue_once(db, guild, FOLLOW, now).await
+}
+
+/// Nobody waits for the answer to [`check_panel`] any more: the bot posts no button for it later.
+pub async fn leave_panel(db: &PgPool, guild: i64) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE config_handled SET verify_panel = NULL WHERE guild_id = $1 AND verify_panel = $2",
+    )
+    .bind(guild)
+    .bind(PANEL_ASKED)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// The channel that has the Verify button, by the bot's own note. Verification works only when
@@ -75,5 +95,5 @@ pub async fn panel_in(db: &PgPool, guild: i64) -> sqlx::Result<Option<u64>> {
             .bind(guild)
             .fetch_optional(db)
             .await?;
-    Ok(ch.flatten().map(|c| c as u64))
+    Ok(ch.flatten().filter(|c| *c != PANEL_ASKED).map(|c| c as u64))
 }
