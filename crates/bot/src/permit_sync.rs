@@ -740,7 +740,7 @@ pub async fn staff_role_off(
         match page.last() {
             Some(m) if page.len() == MEMBER_PAGE => {
                 after = Some(m.user.id);
-                walk.done_to(app, m.user.id).await;
+                walk.done_to(app, m.user.id).await?;
             }
             _ => return Ok(()),
         }

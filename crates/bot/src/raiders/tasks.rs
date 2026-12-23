@@ -182,7 +182,7 @@ pub async fn scan_job(app: &App, gid: Id<GuildMarker>, walk: &Walk) -> Result<()
         match page.last() {
             Some(m) if page.len() == usize::from(PAGE) => {
                 after = Some(m.user.id);
-                walk.done_to(app, m.user.id).await;
+                walk.done_to(app, m.user.id).await?;
             }
             _ => break,
         }

@@ -81,7 +81,7 @@ pub async fn enqueue_once<'e>(
 /// Jobs that fail this many times are dropped by the scheduler.
 pub const MAX_ATTEMPTS: i32 = 5;
 /// Kinds that can run for minutes; a separate worker takes them so they never delay unbans or unlocks.
-pub const HEAVY: [&str; 24] = [
+pub const HEAVY: [&str; 23] = [
     // Review posts, roles and tickets of form responses: Discord's rate limits slow them, so they
     // have their own worker and never hold back unbans or unlocks.
     "form_response",
@@ -108,8 +108,6 @@ pub const HEAVY: [&str; 24] = [
     "verify_grant_all",
     // Joins while Brim was offline: pages every member once after a start.
     "missed_joins",
-    // Lockdown: disconnects everyone in temporary voice channels, a few at a time.
-    "temp_voice_disconnect",
     // A Channel Setup push: one per server, it waits as long as Discord asks.
     crate::push::run::KIND,
     // Reaction roles: pages every member to take a role, and every reactor of every menu after a
@@ -130,13 +128,20 @@ pub const HEAVY: [&str; 24] = [
 /// other light jobs (owner rule 2026-12-05: protection goes first).
 pub const PROTECT: [&str; 5] = ["lock", "unlock", "panic_end", "raid_punish", "raid_lock"];
 /// Heavy kinds that come in floods (one row per form answer). The claim takes them after every other
-/// kind, so a backup load, a giveaway end or a lockdown disconnect never waits behind them. They
+/// kind, so a backup load or a giveaway end never waits behind them. They
 /// still run when nothing else is due.
 pub const LAST: [&str; 3] = ["form_response", "form_roles", "form_ticket"];
 /// Protection that must start at once: its own worker, so no other server's heavy job delays it
 /// (security review-11-17, s02:t-cap-job-fifo). Can run for minutes too.
-/// `panic_resume` finishes a panic start a restart cut off.
-pub const URGENT: [&str; 3] = ["panic_start", "nuke_revert", "panic_resume"];
+/// `panic_resume` finishes a panic start a restart cut off. `temp_voice_disconnect` is the part of a
+/// lockdown that takes everyone out of temporary voice channels: it does not wait behind the
+/// server's own member walk.
+pub const URGENT: [&str; 4] = [
+    "panic_start",
+    "nuke_revert",
+    "panic_resume",
+    "temp_voice_disconnect",
+];
 
 /// Which worker claims a job.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -248,6 +253,35 @@ pub async fn retry(pool: &PgPool, id: i64, secs: i32, counted: bool) -> Result<(
     .bind(id)
     .bind(secs)
     .bind(i32::from(!counted))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Other work waits for the place this heavy job holds: a due job of another server that no worker
+/// took, or a job of the same server, whose heavy jobs run one after the other.
+pub async fn others_wait(pool: &PgPool, id: i64, guild: i64) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM scheduled_jobs
+           WHERE id <> $1 AND kind = ANY($3) AND run_at <= now() AND NOT undone
+             AND (locked_until IS NULL OR locked_until < now() OR (guild_id = $2 AND NOT waiting)))",
+    )
+    .bind(id)
+    .bind(guild)
+    .bind(HEAVY.to_vec())
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Moves the pending `kind` jobs of a server that are due before `at` to that time.
+pub async fn not_before(pool: &PgPool, guild: i64, kind: &str, at: i64) -> Result<()> {
+    sqlx::query(
+        "UPDATE scheduled_jobs SET run_at = to_timestamp($3::float8)
+         WHERE guild_id = $1 AND kind = $2 AND run_at < to_timestamp($3::float8)",
+    )
+    .bind(guild)
+    .bind(kind)
+    .bind(at as f64)
     .execute(pool)
     .await?;
     Ok(())
@@ -748,6 +782,8 @@ mod tests {
         assert_eq!(Lane::of("panic_start"), Lane::Urgent);
         assert_eq!(Lane::of("backup_load"), Lane::Heavy);
         assert_eq!(Lane::of("unban"), Lane::Light);
+        // A lockdown's disconnect waits for no member walk.
+        assert_eq!(Lane::of("temp_voice_disconnect"), Lane::Urgent);
     }
 
     /// Called from the claim test. An ask while a job waits for its retry makes no second job: the
@@ -844,7 +880,7 @@ mod tests {
         for k in ["form_response", "form_roles", "form_ticket"] {
             enqueue(pool, gid, k, Value::Null, oldest(1)).await.unwrap();
         }
-        for k in ["backup_load", "giveaway_end", "temp_voice_disconnect"] {
+        for k in ["backup_load", "giveaway_end", "verify_sweep"] {
             enqueue(pool, gid, k, Value::Null, oldest(5)).await.unwrap();
         }
         let kinds = |v: Vec<Job>| -> Vec<String> {
@@ -861,10 +897,7 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        assert_eq!(
-            first,
-            ["backup_load", "giveaway_end", "temp_voice_disconnect"]
-        );
+        assert_eq!(first, ["backup_load", "giveaway_end", "verify_sweep"]);
         let then = kinds(
             claim_in(pool, 3, Lane::Heavy, Some(gid), &[])
                 .await

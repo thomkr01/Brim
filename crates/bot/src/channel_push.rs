@@ -66,7 +66,7 @@ fn before() -> Vec<&'static str> {
     [
         jobs::PROTECT.as_slice(),
         jobs::URGENT.as_slice(),
-        &["backup_load", "staff_role_off", "temp_voice_disconnect"],
+        &["backup_load", "staff_role_off"],
     ]
     .concat()
 }

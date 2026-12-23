@@ -54,7 +54,7 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
             match i.checked_sub(1).map(|p| page_ref[p].user.id) {
                 Some(p) => {
                     let on = run::page(&app.pool, g, at, p.get() as i64, c).await?;
-                    walk_ref.done_to(app, p).await;
+                    walk_ref.done_to(app, p).await?;
                     anyhow::Ok(on)
                 }
                 None => Ok(run::running(&app.pool, g, at).await?.is_some()),

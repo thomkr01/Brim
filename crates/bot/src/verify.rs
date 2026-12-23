@@ -1234,7 +1234,7 @@ pub async fn sweep(app: &App, gid: Id<GuildMarker>, walk: &crate::scheduler::Wal
         match page.last() {
             Some(m) if page.len() == crate::permit_sync::MEMBER_PAGE => {
                 after = Some(m.user.id);
-                walk.done_to(app, m.user.id).await;
+                walk.done_to(app, m.user.id).await?;
             }
             _ => return Ok(()),
         }

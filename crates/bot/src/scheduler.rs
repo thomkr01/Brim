@@ -1102,28 +1102,74 @@ mod lifecycle_tests;
 /// Where a member walk starts and where it saves its place. A walk pages the members in id order;
 /// after each page it calls [`Walk::done_to`], so a try after a failure goes on from the last page
 /// done and not from the first member.
+/// A long walk gives its place back when others wait ([`Walk::turn`]).
 pub(crate) struct Walk {
     id: i64,
-    after: Option<Id<UserMarker>>,
+    guild: i64,
+    payload: Value,
+    began: std::time::Instant,
 }
+
+/// How long a walk works before it lets others go first. With four places, four big servers would
+/// hold the heavy work of every other server for as long as their walks take.
+const TURN: Duration = Duration::from_secs(120);
+/// Seconds a walk that gave its place back stays away, so the waiting jobs are taken first.
+const TURN_AWAY: i32 = 5;
 
 impl Walk {
     pub(crate) fn of(job: &Job) -> Walk {
         Walk {
             id: job.id,
-            after: id_of(&job.payload, "after").and_then(Id::new_checked),
+            guild: job.guild_id,
+            payload: job.payload.clone(),
+            began: std::time::Instant::now(),
         }
     }
 
     /// A walk that starts at the first member and saves nothing (a call outside a job).
     #[cfg(test)]
     pub(crate) fn whole() -> Walk {
-        Walk { id: 0, after: None }
+        Walk {
+            id: 0,
+            guild: 0,
+            payload: Value::Null,
+            began: std::time::Instant::now(),
+        }
     }
 
     /// The member to start after, or None for the first page.
     pub(crate) fn after(&self) -> Option<Id<UserMarker>> {
-        self.after
+        id_of(&self.payload, "after").and_then(Id::new_checked)
+    }
+
+    /// A count this walk kept in its job over its tries ([`Walk::keep`]).
+    pub(crate) fn count(&self, key: &str) -> usize {
+        self.payload[key].as_u64().unwrap_or(0) as usize
+    }
+
+    /// Keeps `place` (its counts, and where it is as `after`) in the job.
+    pub(crate) async fn keep(&self, app: &App, place: Value) -> Result<()> {
+        jobs::save_place(&app.pool, self.id, place).await
+    }
+
+    /// After its place is saved: when its turn is over and others wait, the walk ends here and goes
+    /// on from that place in a few seconds, without a counted try.
+    pub(crate) async fn turn(&self, app: &App) -> Result<()> {
+        if self.id == 0
+            || self.began.elapsed() < TURN
+            || !jobs::others_wait(&app.pool, self.id, self.guild).await?
+        {
+            return Ok(());
+        }
+        jobs::retry(&app.pool, self.id, TURN_AWAY, false).await?;
+        Err(crate::channel_push::Held.into())
+    }
+
+    /// Tests: its turn is over.
+    #[cfg(test)]
+    pub(crate) fn overdue(mut self) -> Walk {
+        self.began -= TURN;
+        self
     }
 
     /// While Brim protects the server: the walk tries again in a minute from its saved place,
@@ -1136,14 +1182,17 @@ impl Walk {
         Err(crate::channel_push::Held.into())
     }
 
-    /// Saves that every member up to `last` is done. A failed write only costs a longer redo.
-    pub(crate) async fn done_to(&self, app: &App, last: Id<UserMarker>) {
+    /// Saves that every member up to `last` is done, and gives the place back when its turn is over
+    /// ([`Walk::turn`]). A failed write only costs a longer redo.
+    pub(crate) async fn done_to(&self, app: &App, last: Id<UserMarker>) -> Result<()> {
         if self.id == 0 {
-            return;
+            return Ok(());
         }
         if let Err(e) = jobs::save_cursor(&app.pool, self.id, last.get()).await {
             tracing::warn!(?e, id = self.id, "saving the member walk place failed");
+            return Ok(());
         }
+        self.turn(app).await
     }
 }
 

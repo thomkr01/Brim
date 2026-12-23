@@ -2467,7 +2467,8 @@ pub async fn enforce_sweep(
     walk: &crate::scheduler::Walk,
 ) -> Result<()> {
     let info = crate::lockdown::unlocked_info(app, gid).await?;
-    let (mut members, mut failed) = (0usize, 0usize);
+    // Kept over its tries: the log line at the end counts them all.
+    let (mut members, mut failed) = (walk.count("members"), walk.count("failed"));
     let mut after = walk.after();
     loop {
         if !app.cfg(gid.get()).await?.misc.enforce_permits {
@@ -2483,7 +2484,9 @@ pub async fn enforce_sweep(
         match page.last() {
             Some(m) if page.len() == crate::permit_sync::MEMBER_PAGE => {
                 after = Some(m.user.id);
-                walk.done_to(app, m.user.id).await;
+                let counts = serde_json::json!({"members": members, "failed": failed});
+                walk.keep(app, counts).await?;
+                walk.done_to(app, m.user.id).await?;
             }
             _ => break,
         }
