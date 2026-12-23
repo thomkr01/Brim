@@ -1284,7 +1284,7 @@ fn build() -> Vec<Value> {
         ),
         hp(
             ti(dv(fg("ID flag", "id_flag", "bool"), true), "Use the ID flag"),
-            "Flags joiners whose accounts were made at about the same time, as raid bots often are.",
+            "Flags joiners whose accounts were made at about the same time, as raid bots often are. On a busy server a group must also be a real part of the joins: the minimum matches plus 8% of them.",
         ),
         // Empty is the bot's own default (`RaidCfg`).
         ti(
@@ -2409,7 +2409,7 @@ fn bool_help(sec: &str, path: &str, card: &str) -> Option<String> {
         ("joingate", "expose_min_age") => "Off: the DM does not say how old an account must be.",
         ("joingate", "username_post_join") => "Also checks a member's name again when they change their name or nickname.",
         ("joinraid", "enabled") => "Off: Brim does not look for join raids. Voice Raid has its own switch and keeps running.",
-        ("joinraid", "suspicious_only") => "Only suspicious accounts count towards the minimum trigger: no profile picture, an account younger than the Join Gate minimum age, a name that matches a Join Gate name filter, a known spammer, or accounts that were made close together.",
+        ("joinraid", "suspicious_only") => "Only accounts that a flag below finds count towards the minimum trigger, so a raid starts only when Brim can act on it. With the raid lock on, or with no flag on, these count too: no profile picture, an account younger than the Join Gate minimum age, a name that matches a Join Gate name filter, or a known spammer.",
         ("joinraid", "flag_no_avatar") => "During a raid, joiners without a profile picture get the raid action.",
         ("lockdown", "channels") => "A server lock takes the chat permissions from your main roles and @everyone in every channel.",
         ("lockdown", "roles") => "A server lock takes dangerous permissions, such as Ban Members and Manage Channels, from every role below Brim. Staff can still write.",

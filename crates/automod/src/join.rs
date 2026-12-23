@@ -440,7 +440,7 @@ pub struct RaidCfg {
     pub enabled: bool,
     pub count: usize,
     pub span_ms: i64,
-    /// Count only suspicious accounts toward the static trigger.
+    /// Count only the accounts the raid can act on toward the trigger ([`RaidDetector::counted`]).
     pub suspicious_only: bool,
     /// How long the raid state stays active once triggered.
     pub active_ms: i64,
@@ -540,6 +540,15 @@ impl RaidCfg {
             Some(on) => on.then(|| self.id_flag_min.or(default_id_min()).unwrap_or(4)),
             None => self.id_flag_min,
         }
+    }
+
+    /// A flag is on, so a raid punishes the accounts it finds.
+    fn flags(&self) -> bool {
+        self.id_min().is_some()
+            || !self.string_patterns.is_empty()
+            || self.flag_younger_than_ms.is_some()
+            || self.flag_no_avatar
+            || self.flag_spammer
     }
 }
 
@@ -644,7 +653,7 @@ impl RaidDetector {
             roles: None,
         });
         let was_active = self.active(now);
-        if !was_active && self.counted(cfg) >= cfg.count {
+        if !was_active && self.counted(cfg, now) >= cfg.count {
             self.active_until = now + cfg.active_ms;
             self.started = now;
             return RaidOutcome {
@@ -710,28 +719,26 @@ impl RaidDetector {
             .and_then(|r| r.invite.as_deref())
     }
 
-    /// The joins that count towards the minimum trigger. With `suspicious_only`: the suspicious
-    /// accounts, and those the ID flag finds, or a raid of accounts made in one batch that look
-    /// clean one by one would never start.
-    fn counted(&self, cfg: &RaidCfg) -> usize {
-        // The batches are looked for only when they can decide it.
+    /// The joins that count towards the minimum trigger. With `suspicious_only`: the accounts the
+    /// flags find ([`Self::flagged`], who the raid then punishes). An account that only looks
+    /// suspicious counts when the raid can do something about it: it locks the server, or no flag
+    /// is on and it is an alarm for staff.
+    fn counted(&self, cfg: &RaidCfg, now: i64) -> usize {
+        // The flags are looked at only when they can decide it.
         if !cfg.suspicious_only || self.joins.len() < cfg.count {
             return self.joins.len();
         }
-        let farm = self.farm(cfg).unwrap_or_default();
-        let counts = |r: &&JoinRec| r.suspicious || farm.contains(&r.id);
+        let flagged: std::collections::HashSet<u64> = self.flagged(cfg, now).into_iter().collect();
+        let suspicious = cfg.lock_on || !cfg.flags();
+        let counts = |r: &&JoinRec| (suspicious && r.suspicious) || flagged.contains(&r.id);
         self.joins.iter().filter(counts).count()
-    }
-
-    /// The accounts the ID flag finds, None while it is off.
-    fn farm(&self, cfg: &RaidCfg) -> Option<std::collections::HashSet<u64>> {
-        cfg.id_min()
-            .map(|min| self.farm_ids(min, cfg.id_granularity, cfg.id_margin_ms))
     }
 
     /// Accounts in the window that any enabled algorithm flags.
     fn flagged(&self, cfg: &RaidCfg, now: i64) -> Vec<u64> {
-        let farm = self.farm(cfg);
+        let farm = cfg
+            .id_min()
+            .map(|min| self.farm_ids(min, cfg.id_granularity, cfg.id_margin_ms));
         self.joins
             .iter()
             .filter(|r| {
@@ -748,7 +755,7 @@ impl RaidDetector {
     }
 
     /// ID flag: bucket joiners by account creation time; a bucket plus the buckets within `margin_ms`
-    /// on each side holding at least `min` accounts is a bot farm.
+    /// on each side holding at least `min` accounts, plus [`FARM_SHARE`] of the window, is a bot farm.
     /// Linear in the window: it runs under the raid lock every server shares, on every join of an
     /// active raid, and of any window that is long enough while only suspicious accounts count.
     fn farm_ids(
@@ -757,6 +764,7 @@ impl RaidDetector {
         by: IdGranularity,
         margin_ms: i64,
     ) -> std::collections::HashSet<u64> {
+        let min = min + self.joins.len() * FARM_SHARE / 100;
         let count_by = |size: i64| {
             let mut counts: HashMap<i64, usize> = HashMap::new();
             for r in &self.joins {
@@ -800,6 +808,11 @@ impl RaidDetector {
             .collect()
     }
 }
+
+/// Percent of the joins in the window an ID flag group must hold on top of its minimum: on a busy
+/// server some young accounts were always made on the same days. The highest value that still finds
+/// 12 accounts among 100 other joins.
+const FARM_SHARE: usize = 8;
 
 /// Most joins the detector keeps in its window.
 const MAX_JOINS: usize = 5000;
@@ -1642,6 +1655,122 @@ mod tests {
             ..cfg
         };
         assert!(joins(&all, &friends).triggered);
+    }
+
+    /// Three days of ordinary joins on a server of this size: a fifth has no avatar, `young` percent
+    /// of the accounts are 5 to 90 days old, the others up to 7 years. Seeded, so it repeats.
+    fn honest(per_day: i64, young: u64, seed: u64) -> Vec<(i64, u64, bool)> {
+        let mut x = seed;
+        let mut roll = |n: i64| {
+            // splitmix64
+            x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((z ^ (z >> 31)) % n as u64) as i64
+        };
+        let mut l: Vec<_> = (0..per_day * 3)
+            .map(|i| {
+                let age = match roll(100) < young as i64 {
+                    true => 5 * DAY_MS + roll(85 * DAY_MS),
+                    false => 90 * DAY_MS + roll(2_465 * DAY_MS),
+                };
+                let at = NOW + roll(3 * DAY_MS);
+                (at, id_aged(age - (at - NOW), i as u64 & 0xfff), roll(5) > 0)
+            })
+            .collect();
+        l.sort_unstable();
+        l
+    }
+
+    /// The recommended values on a busy server: its own new members are no raid and nobody is
+    /// punished, and twelve accounts made on one day among a hundred of them are caught.
+    #[test]
+    fn a_busy_server_has_no_raid_and_a_small_batch_is_caught() {
+        let cfg = RaidCfg {
+            suspicious_only: true,
+            ..Default::default()
+        };
+        let run = |l: &[(i64, u64, bool)]| {
+            let mut d = RaidDetector::default();
+            let mut hit = std::collections::HashSet::new();
+            for &(at, id, avatar) in l {
+                hit.extend(
+                    d.on_join(&joiner(id, "a", avatar), !avatar, &cfg, at)
+                        .flagged,
+                );
+            }
+            hit
+        };
+        // Where most accounts are under 90 days old, chance alone makes such a group about once in
+        // two years; one in these 120 days is let pass (a share of 5% gives five or more).
+        for (per_day, seeds, chance) in [(400, 40, 1), (800, 40, 1), (8_000, 1, 0)] {
+            for (young, chance) in [(25, 0), (60, chance)] {
+                let raids: Vec<u64> = (1..=seeds)
+                    .filter(|&seed| !run(&honest(per_day, young, seed)).is_empty())
+                    .collect();
+                assert!(
+                    raids.len() <= chance,
+                    "{per_day} a day, {young}% young: {raids:?}"
+                );
+            }
+        }
+        for young in [25, 60] {
+            for seed in 1..=40 {
+                // The first hundred, and the twelve in the ten minutes after them.
+                let mut l = honest(800, young, seed);
+                l.truncate(100);
+                let last = l[99].0;
+                let raid: Vec<u64> = (0..12)
+                    .map(|i| id_aged(30 * DAY_MS + i * 100 * 60_000, 0xa00 + i as u64))
+                    .collect();
+                l.extend(
+                    raid.iter()
+                        .map(|&id| (last + (id & 0xf) as i64 * 50_000, id, true)),
+                );
+                l.sort_unstable();
+                let hit = run(&l);
+                assert!(
+                    raid.iter().all(|r| hit.contains(r)),
+                    "{young}% young, seed {seed}"
+                );
+            }
+        }
+    }
+
+    /// A join counts by the flags that decide who is punished: a raid that would punish nobody and
+    /// lock nothing does not start.
+    #[test]
+    fn a_raid_counts_who_it_can_act_on() {
+        let base = RaidCfg {
+            suspicious_only: true,
+            ..Default::default()
+        };
+        let joins = |cfg: &RaidCfg| {
+            let mut d = RaidDetector::default();
+            (0..60)
+                .map(|i: i64| {
+                    let id = id_aged((90 + i * 40) * DAY_MS, i as u64);
+                    d.on_join(&joiner(id, "a", false), true, cfg, NOW + i * 60_000)
+                })
+                .find(|o| o.triggered)
+        };
+        assert_eq!(joins(&base), None, "60 joins, nobody to punish");
+        let avatar = RaidCfg {
+            flag_no_avatar: true,
+            ..base.clone()
+        };
+        assert_eq!(joins(&avatar).unwrap().flagged.len(), 10);
+        // The raid lock acts without a flag, and with no flag on the raid is an alarm for staff.
+        let lock = RaidCfg {
+            lock_on: true,
+            ..base.clone()
+        };
+        assert!(joins(&lock).is_some());
+        let alarm = RaidCfg {
+            id_flag: Some(false),
+            ..base
+        };
+        assert!(joins(&alarm).is_some());
     }
 
     #[test]

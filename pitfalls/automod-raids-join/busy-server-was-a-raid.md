@@ -1,0 +1,5 @@
+# A busy server's own new members were a raid
+
+With `suspicious_only`, a join counted when it was suspicious, but the action hit only who a flag found. A server with 400 joins a day, a fifth without an avatar, was in a raid all day that punished nobody. The ID flag made it worse on a big one: four accounts made on nearly the same days are chance among hundreds of joins, and those members were banned.
+*Avoid:* one definition: a join counts when `RaidDetector::flagged` finds it, the accounts the raid acts on. Suspicious alone counts only with the raid lock on or with no flag on (`counted`). A group of the ID flag must also hold `FARM_SHARE` percent of the window on top of its minimum. 5% was not enough in the simulation (one false raid in about three weeks at 800 joins a day with 60% young accounts), 8% is the highest that still finds 12 accounts among 100. Change a value here only with the simulation.
+*Check:* `a_busy_server_has_no_raid_and_a_small_batch_is_caught`, `a_raid_counts_who_it_can_act_on`.
