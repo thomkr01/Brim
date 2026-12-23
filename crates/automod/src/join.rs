@@ -643,13 +643,8 @@ impl RaidDetector {
             listed: false,
             roles: None,
         });
-        let counted = self
-            .joins
-            .iter()
-            .filter(|r| r.suspicious || !cfg.suspicious_only)
-            .count();
         let was_active = self.active(now);
-        if !was_active && counted >= cfg.count {
+        if !was_active && self.counted(cfg) >= cfg.count {
             self.active_until = now + cfg.active_ms;
             self.started = now;
             return RaidOutcome {
@@ -715,11 +710,28 @@ impl RaidDetector {
             .and_then(|r| r.invite.as_deref())
     }
 
+    /// The joins that count towards the minimum trigger. With `suspicious_only`: the suspicious
+    /// accounts, and those the ID flag finds, or a raid of accounts made in one batch that look
+    /// clean one by one would never start.
+    fn counted(&self, cfg: &RaidCfg) -> usize {
+        // The batches are looked for only when they can decide it.
+        if !cfg.suspicious_only || self.joins.len() < cfg.count {
+            return self.joins.len();
+        }
+        let farm = self.farm(cfg).unwrap_or_default();
+        let counts = |r: &&JoinRec| r.suspicious || farm.contains(&r.id);
+        self.joins.iter().filter(counts).count()
+    }
+
+    /// The accounts the ID flag finds, None while it is off.
+    fn farm(&self, cfg: &RaidCfg) -> Option<std::collections::HashSet<u64>> {
+        cfg.id_min()
+            .map(|min| self.farm_ids(min, cfg.id_granularity, cfg.id_margin_ms))
+    }
+
     /// Accounts in the window that any enabled algorithm flags.
     fn flagged(&self, cfg: &RaidCfg, now: i64) -> Vec<u64> {
-        let farm = cfg
-            .id_min()
-            .map(|min| self.farm_ids(min, cfg.id_granularity, cfg.id_margin_ms));
+        let farm = self.farm(cfg);
         self.joins
             .iter()
             .filter(|r| {
@@ -738,7 +750,7 @@ impl RaidDetector {
     /// ID flag: bucket joiners by account creation time; a bucket plus the buckets within `margin_ms`
     /// on each side holding at least `min` accounts is a bot farm.
     /// Linear in the window: it runs under the raid lock every server shares, on every join of an
-    /// active raid.
+    /// active raid, and of any window that is long enough while only suspicious accounts count.
     fn farm_ids(
         &self,
         min: usize,
@@ -1596,10 +1608,48 @@ mod tests {
         assert!(out.triggered && out.flagged.is_empty());
     }
 
+    /// The recommended values: friends who come in together start nothing, a batch of accounts made
+    /// close together does, though none of them looks suspicious.
+    #[test]
+    fn a_batch_counts_as_suspicious_and_friends_do_not() {
+        let cfg = RaidCfg {
+            suspicious_only: true,
+            ..Default::default()
+        };
+        let joins = |cfg: &RaidCfg, ages: &dyn Fn(i64) -> i64| {
+            let mut d = RaidDetector::default();
+            (0..10)
+                .map(|i| {
+                    let id = id_aged(ages(i), i as u64);
+                    d.on_join(&joiner(id, "a", true), false, cfg, NOW + i * 60_000)
+                })
+                .last()
+                .unwrap()
+        };
+        let friends = |i: i64| (90 + i * 170) * DAY_MS;
+        let batch = |i: i64| 400 * DAY_MS + i * 60_000;
+        assert_eq!(joins(&cfg, &friends), RaidOutcome::default());
+        let out = joins(&cfg, &batch);
+        assert!(out.triggered && out.flagged.len() == 10, "{out:?}");
+        // The ID flag's own switch is off: only suspicious accounts count.
+        let off = RaidCfg {
+            id_flag: Some(false),
+            ..cfg.clone()
+        };
+        assert!(!joins(&off, &batch).triggered);
+        let all = RaidCfg {
+            suspicious_only: false,
+            ..cfg
+        };
+        assert!(joins(&all, &friends).triggered);
+    }
+
     #[test]
     fn suspicious_only_counting() {
         let cfg = RaidCfg {
             suspicious_only: true,
+            // Ids 1 to 12 are all made at the Discord epoch: one batch.
+            id_flag: Some(false),
             ..raid_cfg()
         };
         let mut d = RaidDetector::default();

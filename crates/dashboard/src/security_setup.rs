@@ -473,6 +473,27 @@ mod tests {
         ));
     }
 
+    /// Every join counts by default, so ten friends in three hours are a raid. The row says it, the
+    /// Fix sets it, and the owner may keep a value of their own.
+    #[test]
+    fn a_raid_that_counts_every_join_is_a_line_of_the_row() {
+        const KEY: &str = "joinraid.suspicious_only";
+        let line = |c: &Value| changes(c).into_iter().find(|x| x.key == KEY);
+        for own in [json!({"enabled": true}), json!({"suspicious_only": false})] {
+            let mut c = json!({ "joinraid": own });
+            let l = lines(&[line(&c).unwrap()]);
+            assert_eq!(l, ["Join Raid: Suspicious accounts only: off to on"]);
+            let kept = [(
+                format!("{}{KEY}", crate::rowmodel::PROFILE_LINE),
+                kept_as(&json!(false)),
+            )];
+            assert!(changes_kept(&c, &kept).iter().all(|x| x.key != KEY));
+            apply(&mut c, Level::Owner, None, &[]).unwrap();
+            assert_eq!(c["joinraid"]["suspicious_only"], json!(true));
+            assert!(line(&c).is_none());
+        }
+    }
+
     #[test]
     fn every_recommended_value_names_a_real_setting() {
         for (k, w) in wanted() {

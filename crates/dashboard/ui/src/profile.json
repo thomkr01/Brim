@@ -55,6 +55,7 @@
   "joinraid.enabled": true,
   "joinraid.count": 10,
   "joinraid.span_ms": 10800000,
+  "joinraid.suspicious_only": true,
   "joinraid.active_ms": 1800000,
   "joinraid.action": "Ban",
   "joinraid.voice.enabled": true,
