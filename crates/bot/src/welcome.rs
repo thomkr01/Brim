@@ -1,4 +1,4 @@
-//! Thank-you message posted once when the bot joins a server, and data deletion after it leaves.
+//! The setup message sent once when the bot joins a server, and data deletion after it leaves.
 use anyhow::Result;
 use twilight_model::{
     channel::{
@@ -6,9 +6,9 @@ use twilight_model::{
         ChannelType,
     },
     gateway::payload::incoming::{GuildCreate, GuildDelete},
-    guild::audit_log::AuditLogEventType,
+    guild::{audit_log::AuditLogEventType, Guild},
     id::{
-        marker::{GuildMarker, UserMarker},
+        marker::{ChannelMarker, GuildMarker, UserMarker},
         Id,
     },
 };
@@ -216,30 +216,53 @@ pub async fn on_guild_create(app: &App, ev: &GuildCreate) -> Result<()> {
     if let Err(e) = job.await {
         tracing::warn!(?e, "queueing the permit sync failed");
     }
-    let fresh = g
-        .joined_at
-        .is_some_and(|t| t.as_secs() > crate::app::now_secs() - FRESH_SECS);
-    if !fresh {
+    greet(app, g).await
+}
+
+/// How many channels [`greet`] tries: each refusal counts towards Discord's limit of bad requests.
+const GREET_CHANNELS: usize = 5;
+
+/// How long after a join [`greet`] may still send: a join while the bot was offline counts too.
+const GREET_SECS: i64 = 86_400;
+
+/// The message with the button to the server's setup page, once for each time Brim is added: not
+/// after a restart or an outage, and at most once a day for a server. It goes to the owner, who can
+/// always open the setup (the person who added Brim may have no access to the dashboard). When their
+/// DMs are closed it goes to the first channel Brim may write in: the channel Discord sends its
+/// notices for the server's staff to, the system channel, then the text channels.
+async fn greet(app: &App, g: &Guild) -> Result<()> {
+    let now = crate::app::now_secs();
+    let Some(joined) = g.joined_at.filter(|t| t.as_secs() > now - GREET_SECS) else {
         return Ok(());
-    }
-    let (new,): (bool,) = sqlx::query_as(
-        "WITH i AS (INSERT INTO welcomed_guilds (guild_id) VALUES ($1)
-                    ON CONFLICT DO NOTHING RETURNING 1)
-         SELECT EXISTS (SELECT 1 FROM i)",
+    };
+    // `sent_at` is never before the join it is for, so the same join never matches twice.
+    let new = sqlx::query(
+        "INSERT INTO welcomed_guilds AS w (guild_id, sent_at) VALUES ($1, greatest(now(), to_timestamp($2)))
+         ON CONFLICT (guild_id) DO UPDATE SET sent_at = excluded.sent_at
+         WHERE w.sent_at < to_timestamp($2) AND w.sent_at < now() - interval '1 day'",
     )
     .bind(g.id.get() as i64)
-    .fetch_one(&app.pool)
-    .await?;
-    let channel = g.system_channel_id.or_else(|| {
-        g.channels
-            .iter()
-            .find(|c| c.kind == ChannelType::GuildText)
-            .map(|c| c.id)
-    });
-    if !new {
+    .bind(joined.as_secs() as f64)
+    .execute(&app.pool)
+    .await?
+    .rows_affected();
+    if new == 0 {
         return Ok(());
     }
+    let sent = send_greeting(app, g).await;
+    if sent.is_err() {
+        // Discord did not answer: the next GuildCreate of this join sends it.
+        sqlx::query("DELETE FROM welcomed_guilds WHERE guild_id = $1")
+            .bind(g.id.get() as i64)
+            .execute(&app.pool)
+            .await?;
+    }
+    sent
+}
 
+/// Sends the message of [`greet`]. Only a refusal (closed DMs, no right to write) moves on to the next
+/// place: after any other error the message may have arrived.
+async fn send_greeting(app: &App, g: &Guild) -> Result<()> {
     let dashboard = std::env::var("DASHBOARD_URL")
         .ok()
         .filter(|u| !u.is_empty());
@@ -250,65 +273,74 @@ pub async fn on_guild_create(app: &App, ev: &GuildCreate) -> Result<()> {
     links.push(support());
     let wizard = match &dashboard {
         Some(url) => format!(
-            "You can set the bot up in the [dashboard]({}).",
+            "Log in to the [dashboard]({}) to set it up.",
             wizard_url(url, g.id)
         ),
         None => "Ask the bot owner for the dashboard link to set it up.".into(),
     };
-    let vars = [("guild.name", g.name.as_str()), ("setup", wizard.as_str())];
+    // The name stands in code style: a backtick in it would end that and let a link through.
+    let name = g.name.replace('`', "'");
+    let vars = [("guild.name", name.as_str()), ("setup", wizard.as_str())];
     let embeds = [crate::reply::bot_embed_for(app, g.id, "welcome.added", &vars).await];
-    // Discord rejects an empty action row.
-    let rows: Vec<Component> = if links.is_empty() {
-        vec![]
-    } else {
-        vec![Component::ActionRow(ActionRow {
-            id: None,
-            components: links,
-        })]
-    };
-    // Tell whoever added the bot, and fall back to the server when their DMs are closed.
-    if let Some(adder) = bot_adder(app, g.id, app.me).await {
-        let dm = async {
-            let ch = app
-                .http
-                .create_private_channel(adder)
-                .await?
-                .model()
-                .await?;
+    let rows = [Component::ActionRow(ActionRow {
+        id: None,
+        components: links,
+    })];
+    let post = |channel| {
+        let (embeds, rows) = (&embeds, &rows);
+        async move {
             app.http
-                .create_message(ch.id)
-                .embeds(&embeds)
-                .components(&rows)
+                .create_message(channel)
+                .embeds(embeds)
+                .components(rows)
                 .await?;
             anyhow::Ok(())
-        };
-        if dm.await.is_ok() {
-            return Ok(());
+        }
+    };
+    let dm = async {
+        let ch = app.http.create_private_channel(g.owner_id).await?;
+        post(ch.model().await?.id).await
+    };
+    match dm.await {
+        Err(e) if crate::http_err::refused(&e) => {}
+        r => return r,
+    }
+    for channel in greet_channels(g) {
+        match post(channel).await {
+            Err(e) if crate::http_err::refused(&e) => {}
+            r => return r,
         }
     }
-    let Some(channel) = channel else {
-        return Ok(());
-    };
-    app.http
-        .create_message(channel)
-        .embeds(&embeds)
-        .components(&rows)
-        .await?;
+    tracing::warn!(guild = g.id.get(), "the setup message could not be sent");
     Ok(())
 }
 
-/// Who added `bot`, from the audit log; None when there is no entry or the lookup fails.
-pub async fn bot_adder(
-    app: &App,
-    gid: Id<GuildMarker>,
-    bot: Id<UserMarker>,
-) -> Option<Id<UserMarker>> {
-    find_bot_adder(app, gid, bot).await.ok().flatten()
+/// Where [`greet`] posts when the owner's DMs are closed, best first.
+fn greet_channels(g: &Guild) -> Vec<Id<ChannelMarker>> {
+    let mut text: Vec<_> = g
+        .channels
+        .iter()
+        .filter(|c| c.kind == ChannelType::GuildText)
+        .collect();
+    text.sort_by_key(|c| (c.position, c.id));
+    let mut out: Vec<Id<ChannelMarker>> = vec![];
+    for c in g
+        .public_updates_channel_id
+        .into_iter()
+        .chain(g.system_channel_id)
+        .chain(text.iter().map(|c| c.id))
+    {
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out.truncate(GREET_CHANNELS);
+    out
 }
 
-/// [`bot_adder`] for the unauthorized-bot filter: a failed lookup or a missing entry (the
-/// audit log can lag the join) is tried once more after 1.5 s; Err when that fails too, and the
-/// caller blocks the bot.
+/// Who added `bot`, from the audit log, for the unauthorized-bot filter: a failed lookup or a missing
+/// entry (the audit log can lag the join) is tried once more after 1.5 s; Err when that fails too, and
+/// the caller blocks the bot.
 pub async fn bot_adder_retry(
     app: &App,
     gid: Id<GuildMarker>,
@@ -350,11 +382,87 @@ async fn find_bot_adder(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::test_support::T;
+    use serde_json::json;
+
     #[test]
     fn wizard_link_uses_hash_route() {
         assert_eq!(
-            super::wizard_url("https://d.example/", 5),
+            wizard_url("https://d.example/", 5),
             "https://d.example/#/5/wizard"
         );
+    }
+
+    /// Server 0, joined `ago` seconds ago, with text channels 11 and 12 (12 is first in the list) and
+    /// a voice channel; 13 is where Discord sends its staff notices, 14 the system channel.
+    fn joined(t: &T, ago: i64) -> Guild {
+        let at = chrono::DateTime::from_timestamp(crate::app::now_secs() - ago, 0).unwrap();
+        let ch = |id: u64, kind: u8, position: i32| json!({"id": id.to_string(), "type": kind, "name": "c", "position": position});
+        serde_json::from_value(json!({
+            "afk_timeout": 300, "default_message_notifications": 0, "emojis": [],
+            "explicit_content_filter": 0, "features": [], "id": t.g(0).to_string(),
+            "joined_at": at.to_rfc3339(), "large": false, "mfa_level": 0, "name": "New Server",
+            "nsfw_level": 0, "owner_id": t.owner().to_string(), "preferred_locale": "en-US",
+            "premium_progress_bar_enabled": false, "roles": [], "stickers": [],
+            "system_channel_flags": 0, "verification_level": 0,
+            "public_updates_channel_id": "13", "system_channel_id": "14",
+            "channels": [ch(10, 2, 0), ch(11, 0, 5), ch(12, 0, 1), ch(14, 0, 9)],
+        }))
+        .unwrap()
+    }
+
+    /// One message per time Brim is added: the owner gets it, a restart or an outage sends nothing,
+    /// and a server that removed Brim and adds it again gets a new one.
+    #[tokio::test]
+    async fn the_setup_message_goes_to_the_owner_once_per_join() {
+        let Some(t) = T::new(131).await else { return };
+        let clear = "DELETE FROM welcomed_guilds WHERE guild_id BETWEEN $1 AND $1 + 9";
+        t.exec(clear).await;
+        let sent = || t.calls("POST /channels/77/messages");
+        greet(&t.app, &joined(&t, 90_000)).await.unwrap();
+        assert_eq!(sent(), 0, "a server Brim has been in for more than a day");
+        let mut g = joined(&t, 3600);
+        g.name = "a` [x](https://x.example)".into();
+        t.set(|m| m.fail_message_5xx = true);
+        assert!(greet(&t.app, &g).await.is_err(), "Discord is down");
+        assert_eq!(t.calls("/messages"), sent(), "no channel instead of the DM");
+        t.set(|m| {
+            m.fail_message_5xx = false;
+            m.log.clear();
+        });
+        greet(&t.app, &g).await.unwrap();
+        greet(&t.app, &g).await.unwrap();
+        assert_eq!(sent(), 1, "a second GuildCreate of the same join");
+        assert_eq!(t.calls("a' [x]"), 1, "the name stays in its code style");
+        greet(&t.app, &joined(&t, -5)).await.unwrap();
+        assert_eq!(sent(), 1, "removed and added again the same day");
+        t.exec("UPDATE welcomed_guilds SET sent_at = now() - interval '25 hours' WHERE guild_id BETWEEN $1 AND $1 + 9")
+            .await;
+        greet(&t.app, &g).await.unwrap();
+        assert_eq!(sent(), 2, "added again another day");
+        assert_eq!(t.calls("/messages"), 2, "nothing in the server's channels");
+        t.exec(clear).await;
+        t.cleanup().await;
+    }
+
+    /// Closed DMs: the first channel Brim may write in, the staff's own before a public one.
+    #[tokio::test]
+    async fn closed_dms_send_the_setup_message_to_one_channel() {
+        let Some(t) = T::new(132).await else { return };
+        let clear = "DELETE FROM welcomed_guilds WHERE guild_id BETWEEN $1 AND $1 + 9";
+        t.exec(clear).await;
+        let g = joined(&t, 1);
+        let ids: Vec<u64> = greet_channels(&g).iter().map(|c| c.get()).collect();
+        assert_eq!(ids, [13, 14, 12, 11], "each once, no voice channel");
+        t.set(|m| {
+            m.dms_closed = true;
+            m.fail_channels.extend([13, 14]);
+        });
+        greet(&t.app, &g).await.unwrap();
+        assert_eq!(t.calls("POST /channels/12/messages"), 1);
+        assert_eq!(t.calls("POST /channels/11/messages"), 0);
+        t.exec(clear).await;
+        t.cleanup().await;
     }
 }

@@ -7229,7 +7229,7 @@ const VAR_INFO: &[(&str, &str, &str)] = &[
     (
         "setup",
         "Where to set the bot up",
-        "You can set the bot up in the dashboard.",
+        "Log in to the dashboard to set it up.",
     ),
     ("page", "Link to the page", "https://example.com/rescue"),
     ("seconds", "Seconds left to answer", "10"),
