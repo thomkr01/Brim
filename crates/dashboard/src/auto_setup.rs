@@ -392,6 +392,7 @@ async fn go_on_once(st: &AppState, only: Option<i64>) -> sqlx::Result<usize> {
                  SELECT guild_id, updated_at FROM auto_setup_runs
                  WHERE state IN ('running', 'waiting') AND choices IS NOT NULL
                    AND updated_at < now() - $2::interval AND ($4::bigint IS NULL OR guild_id = $4)
+                   AND guild_id NOT IN (SELECT guild_id FROM guild_left)
                  ORDER BY updated_at LIMIT 1 FOR UPDATE SKIP LOCKED)
              UPDATE auto_setup_runs r SET run = $1, updated_at = now(), wait_until = NULL
              FROM cut WHERE r.guild_id = cut.guild_id

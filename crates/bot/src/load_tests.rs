@@ -342,6 +342,11 @@ async fn a_long_heavy_job_in_one_server_does_not_hold_another_servers_heavy_job(
     assert_eq!(tries, 0, "A's second job started beside A's first");
 }
 
+/// The shard of the servers of [`T::on_own_shard`], with no server of another test on it.
+fn own_shard(t: &T) -> twilight_model::gateway::ShardId {
+    twilight_model::gateway::ShardId::new((t.base >> 22) as u32, 4_000_000)
+}
+
 /// s02:t-life-left-guild: a READY that leaves out a server the bot is in marks it left (its data
 /// is purged 30 days later), and only that server's GuildCreate clears the mark.
 #[tokio::test]
@@ -351,7 +356,9 @@ async fn a_partial_ready_marks_the_missing_server_left() {
         guild::UnavailableGuild,
     };
     let _turn = GUILD_LEFT.lock().await;
-    let Some(t) = T::new(994).await else { return };
+    let Some(t) = T::on_own_shard(101).await else {
+        return;
+    };
     for i in 0..3 {
         t.server_config(i, t.owner(), json!({})).await;
     }
@@ -360,13 +367,16 @@ async fn a_partial_ready_marks_the_missing_server_left() {
             .iter()
             .map(|i| json!({"id": t.g(*i).to_string(), "unavailable": true}))
             .collect();
-        serde_json::from_value(
+        let mut r: Ready = serde_json::from_value(
             json!({"application": {"id": "1", "flags": 0}, "guilds": guilds,
             "resume_gateway_url": "wss://x", "session_id": "s", "v": 10,
             "user": {"id": "1", "username": "bot", "discriminator": "0", "avatar": null,
                 "bot": true, "mfa_enabled": false, "flags": 0, "public_flags": 0}}),
         )
-        .unwrap()
+        .unwrap();
+        // Only this test's servers: a mark stops the jobs of a server, also those of other tests.
+        r.shard = Some(own_shard(&t));
+        r
     };
     let left = || async {
         sqlx::query_scalar::<_, i64>(
@@ -405,29 +415,33 @@ async fn a_partial_ready_marks_the_missing_server_left() {
 async fn a_ready_of_one_shard_leaves_the_other_shards_servers_alone() {
     use twilight_model::gateway::{payload::incoming::Ready, ShardId};
     let _turn = GUILD_LEFT.lock().await;
-    let Some(t) = T::new(997).await else { return };
+    let Some(t) = T::on_own_shard(102).await else {
+        return;
+    };
     for i in 0..2 {
         t.server_config(i, t.owner(), json!({})).await;
     }
-    let mine = ((t.g(0).get() >> 22) % 2) as u32;
-    assert_eq!(mine, ((t.g(1).get() >> 22) % 2) as u32);
-    let ready = |shard: u32| -> Ready {
+    let mine = own_shard(&t);
+    let ready = |shard: ShardId| -> Ready {
         let mut r: Ready =
             serde_json::from_value(json!({"application": {"id": "1", "flags": 0}, "guilds": [],
             "resume_gateway_url": "wss://x", "session_id": "s", "v": 10,
             "user": {"id": "1", "username": "bot", "discriminator": "0", "avatar": null,
                 "bot": true, "mfa_enabled": false, "flags": 0, "public_flags": 0}}))
             .unwrap();
-        r.shard = Some(ShardId::new(shard, 2));
+        r.shard = Some(shard);
         r
     };
     let left = || async {
         t.count("SELECT count(*) FROM guild_left WHERE guild_id BETWEEN $1 AND $1 + 9")
             .await
     };
-    crate::welcome::on_ready(&t.app, &ready(1 - mine))
-        .await
-        .unwrap();
+    crate::welcome::on_ready(
+        &t.app,
+        &ready(ShardId::new(mine.number() + 1, mine.total())),
+    )
+    .await
+    .unwrap();
     assert_eq!(left().await, 0, "another shard's READY marks nothing");
     crate::welcome::on_ready(&t.app, &ready(mine))
         .await

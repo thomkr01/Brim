@@ -47,6 +47,7 @@ pub(super) async fn tick(app: &App) -> Result<bool, Fail> {
         "select id, guild_id, embed_id, channel_id, spec, next_at, due_messages, waiting_once, last_clock
          from message_rules
          where kind = 'schedule' and enabled and (next_at <= now() or due_messages)
+           and guild_id not in (select guild_id from guild_left)
          order by next_at nulls first limit 1 for update skip locked",
     )
     .fetch_optional(&mut *tx)

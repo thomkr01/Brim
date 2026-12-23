@@ -87,6 +87,8 @@ jobs:
         run: node tools/pitfalls-check.mjs
       - name: Roles and channels are made through the shared code
         run: node tools/make-check.mjs
+      - name: No round works for a server Brim has left
+        run: node tools/left-check.mjs
       # The updater's image check on this branch's compose file and the newest release's.
       - name: Updater image check on the real compose files
         run: tests/updater-images.sh

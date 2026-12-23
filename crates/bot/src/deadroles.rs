@@ -10,9 +10,12 @@ pub const DEAD_ROLE_DAYS: i32 = 7;
 
 /// One pass over every server with permit roles; run hourly.
 pub async fn sweep(app: &App) -> Result<()> {
-    let guilds: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT guild_id FROM permit_roles")
-        .fetch_all(&app.pool)
-        .await?;
+    let guilds: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT guild_id FROM permit_roles
+         WHERE guild_id NOT IN (SELECT guild_id FROM guild_left)",
+    )
+    .fetch_all(&app.pool)
+    .await?;
     for g in guilds {
         let Some(gid) = twilight_model::id::Id::new_checked(g as u64) else {
             continue;

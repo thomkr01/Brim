@@ -67,6 +67,26 @@ impl Rest for App {
     }
 }
 
+/// One run of each kind of queued work; true when more may be due.
+pub(crate) async fn pass(app: &Arc<App>) -> bool {
+    let mut more = false;
+    for r in [
+        trigger::answer_one(app).await,
+        trigger::delete_due(app).await,
+        schedule::tick(app).await,
+        sticky::repost_one(app).await,
+        tag::run_one(app).await,
+        plans::run_one(app).await,
+        dead::sweep_one(app).await,
+    ] {
+        match r {
+            Ok(m) => more |= m,
+            Err(e) => tracing::warn!(%e, "message runner: a run failed"),
+        }
+    }
+    more
+}
+
 /// Runs the queued work, forever.
 pub async fn run(app: Arc<App>, mut pause: crate::stop::Pause) {
     let mut listen = match sqlx::postgres::PgListener::connect_with(&app.pool).await {
@@ -77,26 +97,12 @@ pub async fn run(app: Arc<App>, mut pause: crate::stop::Pause) {
         }
     };
     loop {
-        let mut more = false;
-        for r in [
-            trigger::answer_one(&app).await,
-            trigger::delete_due(&app).await,
-            schedule::tick(&app).await,
-            sticky::repost_one(&app).await,
-            tag::run_one(&app).await,
-            plans::run_one(&app).await,
-            dead::sweep_one(&app).await,
-        ] {
-            match r {
-                // More may be due: go on at once.
-                Ok(m) => more |= m,
-                Err(e) => tracing::warn!(%e, "message runner: a run failed"),
-            }
-        }
+        let more = pass(&app).await;
         // A started run (a repost takes its row first) ends before the stop.
         if pause.stopped() {
             return;
         }
+        // More may be due: go on at once.
         if more {
             continue;
         }

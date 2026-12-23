@@ -191,6 +191,7 @@ pub async fn channel_deleted(app: &App, guild: Id<GuildMarker>, channel: u64) ->
 pub async fn sweep(app: &App) -> Result<()> {
     let old: Vec<(i64, i64)> = sqlx::query_as(
         "select channel_id, webhook_id from message_webhooks w where last_used < now() - interval '30 days'
+         and w.guild_id not in (select guild_id from guild_left)
          and not exists (select 1 from message_sends m where m.webhook_id = w.webhook_id and m.posted_id is not null)
          and not exists (select 1 from feeds f where f.channel_id = w.channel_id
                          or exists (select 1 from jsonb_each_text(f.routes) r

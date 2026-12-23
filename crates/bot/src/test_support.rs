@@ -1182,18 +1182,50 @@ impl T {
         // Ten guild ids per test number; n < 1000 stays inside this process's 10_000 ids, so
         // test binaries running side by side never share a guild.
         let base = 3_300_000_000_000 + std::process::id() as u64 * 10_000 + n * 10;
-        Self::at(base, limited).await
+        Self::at(base, limited, &brim_core::db::test_url().ok()?).await
     }
 
     /// [`T::new`] with guild ids that no other test has on their shard: what happens to a whole
     /// shard touches no other test. `n` is unique among the calls of this.
     pub(crate) async fn on_own_shard(n: u64) -> Option<T> {
-        Self::at((1_500_000 + n) << 22, false).await
+        let url = brim_core::db::test_url().ok()?;
+        Self::at((1_500_000 + n) << 22, false, &url).await
     }
 
-    async fn at(base: u64, limited: bool) -> Option<T> {
+    /// [`T::new`] in a database of its own, for work that goes over every server: it touches no
+    /// other test, and no other test touches it. `name` is unique; [`T::drop_database`] ends it.
+    pub(crate) async fn in_own_database(name: &str) -> Option<T> {
         let url = brim_core::db::test_url().ok()?;
-        let pool = brim_core::db::connect(&url).await.unwrap();
+        let name = format!("brim_{name}_{}_test", std::process::id());
+        let admin = brim_core::db::connect(&url).await.unwrap();
+        for q in ["DROP DATABASE IF EXISTS", "CREATE DATABASE"] {
+            let q = sqlx::AssertSqlSafe(format!("{q} {name}"));
+            sqlx::raw_sql(q)
+                .execute(&admin)
+                .await
+                .expect("the DB tests need a login that may create a database");
+        }
+        admin.close().await;
+        let (base, _) = url.split('?').next().unwrap().rsplit_once('/').unwrap();
+        Self::at(3_300_000_000_000, false, &format!("{base}/{name}")).await
+    }
+
+    /// Ends the database of [`T::in_own_database`].
+    pub(crate) async fn drop_database(self) {
+        let name: String = sqlx::query_scalar("SELECT current_database()")
+            .fetch_one(&self.app.pool)
+            .await
+            .unwrap();
+        self.app.pool.close().await;
+        let admin = brim_core::db::connect(&brim_core::db::test_url().unwrap())
+            .await
+            .unwrap();
+        let q = sqlx::AssertSqlSafe(format!("DROP DATABASE {name} WITH (FORCE)"));
+        sqlx::raw_sql(q).execute(&admin).await.unwrap();
+    }
+
+    async fn at(base: u64, limited: bool, url: &str) -> Option<T> {
+        let pool = brim_core::db::connect(url).await.unwrap();
         let mock = Arc::new(StdMutex::new(Mock::default()));
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap().to_string();

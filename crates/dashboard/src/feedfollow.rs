@@ -335,22 +335,7 @@ async fn round(st: &AppState, etags: &mut Etags) -> anyhow::Result<()> {
     .fetch_one(&st.db)
     .await?;
     let secs = every(feeds.max(0) as u64, crate::update::has_token()) as f64;
-    let due: Vec<Due> = sqlx::query_as(
-        "select id, case when secret is null then target else source_name end as target, events,
-                primed, asked, fails, source_picture, secret is not null as hook from feeds
-         where kind = 'github'
-           and ((state <> 'paused' and (asked = 'test' or (secret is null and asked is not null)))
-             or (secret is null and state = 'on'
-                 and (last_check is null or last_check < now() - make_interval(secs => $1))
-                 -- The Messages module is off: no timed checks, as RSS feeds.
-                 and coalesce((select c.config->'modules'->>'messages' from guild_config c
-                               where c.guild_id = feeds.guild_id order by c.version desc limit 1), 'true') <> 'false'))
-         order by last_check nulls first limit 50",
-    )
-    .bind(secs)
-    .fetch_all(&st.db)
-    .await?;
-    for r in due {
+    for r in due(&st.db, secs).await? {
         let res = check(st, &r, etags).await;
         let (error, limit) = match &res {
             Ok(()) => (None, false),
@@ -392,6 +377,25 @@ async fn round(st: &AppState, etags: &mut Etags) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The followed repositories to check now: at most every `secs` seconds, or when asked.
+async fn due(db: impl sqlx::PgExecutor<'_>, secs: f64) -> sqlx::Result<Vec<Due>> {
+    sqlx::query_as(
+        "select id, case when secret is null then target else source_name end as target, events,
+                primed, asked, fails, source_picture, secret is not null as hook from feeds
+         where kind = 'github' and guild_id not in (select guild_id from guild_left)
+           and ((state <> 'paused' and (asked = 'test' or (secret is null and asked is not null)))
+             or (secret is null and state = 'on'
+                 and (last_check is null or last_check < now() - make_interval(secs => $1))
+                 -- The Messages module is off: no timed checks, as RSS feeds.
+                 and coalesce((select c.config->'modules'->>'messages' from guild_config c
+                               where c.guild_id = feeds.guild_id order by c.version desc limit 1), 'true') <> 'false'))
+         order by last_check nulls first limit 50",
+    )
+    .bind(secs)
+    .fetch_all(db)
+    .await
 }
 
 /// Reads one repository's new events and commits and queues their posts.
@@ -786,6 +790,26 @@ mod tests {
         let text = out.vars["summary"].as_str().unwrap_or("");
         assert!(text.find("v0.2.4") < text.find("v0.2.5"), "{text}");
         assert_eq!(out.vars["author"], "x");
+    }
+
+    /// The feed of a server Brim has left is not read.
+    #[tokio::test]
+    async fn a_left_server_has_no_feed_to_read() {
+        let Ok(url) = brim_core::db::test_url() else {
+            return;
+        };
+        let db = brim_core::db::connect(&url).await.unwrap();
+        let mut tx = db.begin().await.unwrap();
+        for q in [
+            "insert into guild_left (guild_id) values (9710000001)",
+            "insert into feeds (id, guild_id, channel_id, kind, target, created_by)
+             select -i, 9710000000 + i, 1, 'github', 'a/b', 1 from generate_series(1, 2) i",
+        ] {
+            sqlx::query(q).execute(&mut *tx).await.unwrap();
+        }
+        let due = due(&mut *tx, 60.0).await.unwrap();
+        let ours: Vec<i64> = due.iter().map(|d| d.id).filter(|id| *id < 0).collect();
+        assert_eq!(ours, [-2]);
     }
 
     /// A push read from the list makes the webhook's push post.

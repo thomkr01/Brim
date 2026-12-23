@@ -316,7 +316,7 @@ pub async fn reaction_posts(pool: &PgPool, guild: i64) -> Result<Vec<Post>> {
 pub async fn reaction_guilds(pool: &PgPool) -> Result<Vec<i64>> {
     Ok(sqlx::query_scalar(
         "SELECT DISTINCT guild_id FROM reaction_posts WHERE message_id IS NOT NULL AND NOT gone
-           AND menus->0->>'style' = 'reaction'",
+           AND menus->0->>'style' = 'reaction' AND guild_id NOT IN (SELECT guild_id FROM guild_left)",
     )
     .fetch_all(pool)
     .await?)

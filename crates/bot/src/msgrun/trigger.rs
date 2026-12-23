@@ -267,7 +267,8 @@ pub(super) async fn delete_due(app: &App) -> Result<bool, Fail> {
     #[allow(clippy::type_complexity)]
     let due: Vec<(i64, i64, i64, Option<i64>, Option<i64>)> = sqlx::query_as(
         "update message_sends set delete_at = null where id in
-             (select id from message_sends where delete_at <= now() order by delete_at limit 20 for update skip locked)
+             (select id from message_sends where delete_at <= now()
+                and guild_id not in (select guild_id from guild_left) order by delete_at limit 20 for update skip locked)
          returning id, guild_id, channel_id, posted_id, webhook_id",
     )
     .fetch_all(&app.pool)

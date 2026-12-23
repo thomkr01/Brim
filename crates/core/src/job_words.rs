@@ -1,6 +1,6 @@
 //! The jobs of `scheduled_jobs` in everyday words: one list for the post Brim makes when it gives a
 //! job up and for the Overview. A new job kind gets its line here (the bot's scheduler tests check
-//! that every kind it runs has one).
+//! that every kind it runs has one), and its place in [`DROPPED_ON_RETURN`] or [`KEPT_ON_RETURN`].
 use sqlx::PgPool;
 
 /// What people read about one kind of job.
@@ -467,6 +467,120 @@ pub const WORDS: &[Words] = &[
     ),
 ];
 
+/// The kinds that go when Brim comes back to a server it had left and their time came meanwhile
+/// ([`KEPT_ON_RETURN`] has the others): a lock, a punishment, a restore or a post that nobody expects
+/// any more, perhaps weeks later.
+pub const DROPPED_ON_RETURN: &[&str] = &[
+    // They lock, punish or take something away.
+    "lock",
+    "panic_start",
+    "panic_resume",
+    "panic_lock",
+    "raid_lock",
+    "raid_punish",
+    "raider_check",
+    "requarantine_missed",
+    "missed_joins",
+    "rr_strip",
+    "verify_deadline",
+    "verify_sweep",
+    "verify_catch_up",
+    "temp_voice_disconnect",
+    // They change much of the server at once.
+    "nuke_revert",
+    "revert_rows",
+    "backup_create",
+    "backup_load",
+    "channel_push",
+    "role_give_all",
+    // They hand out something for an answer or a prize of that time.
+    "giveaway_action",
+    "form_roles",
+    "form_ticket",
+    "temp_voice_claim",
+    // They only post, log or send a message.
+    "timeout_end",
+    "appeal_log",
+    "note_log",
+    "case_log",
+    "case_delete_log",
+    "old_cases_log",
+    "report_post",
+    "lock_update",
+    "quarantine_dm",
+    "quarantine_dm_cooldown",
+    "raid_end",
+    "voice_raid_end",
+    "setup_message",
+    "verify_blocked",
+    "verify_remind",
+    "giveaway_repost",
+    "giveaway_announce",
+    "giveaway_dm",
+    "giveaway_thread",
+    "form_response",
+    "form_decided",
+];
+
+/// The kinds that still run then: without them somebody stays punished or locked out, or something
+/// stays open for ever.
+pub const KEPT_ON_RETURN: &[&str] = &[
+    // They end a punishment or a lock, or give roles back.
+    "unban",
+    "unlock",
+    "panic_end",
+    "staff_lift",
+    "appeal_accept",
+    "raider_lift",
+    "restore_main_roles",
+    "sticky_restore",
+    "slowmode_off",
+    // It goes on with a timeout only until the end that staff chose.
+    "timeout_renew",
+    // They let members in who verified, or who were there before verification.
+    "verify_grant_all",
+    "verify_grant",
+    "verify_give",
+    // They end what had an end.
+    "giveaway_end",
+    "giveaway_claim",
+    "giveaway_role_off",
+    "giveaway_thread_close",
+    "discord_edit_end",
+    "staff_role_off",
+    "form_open",
+    "form_close",
+    "form_posts_gone",
+    "temp_voice_end",
+    "ticket_close_check",
+    "confirm_expire",
+    "delete_message",
+    // They read the server and the settings as they are now.
+    "config_follow",
+    "config_ranges",
+    "permit_sync",
+    "enforce_permits_sweep",
+    "raider_scan",
+    "exempt_roles_move",
+    "keyword_rule_sync",
+    "catch_notice",
+    "verify_look",
+    "owner_check",
+    "rescue_expired",
+    "auto_backup",
+    "form_channel",
+    "giveaway_refresh",
+    "ticket_type_rename",
+    "rr_react",
+    "rr_catchup",
+    // The owner must know that a protection was turned off, also late.
+    "owner_notice",
+    // They are not of one server, so Brim never leaves theirs.
+    "data_request",
+    "raider_notify",
+    "raider_autolist",
+];
+
 fn words(kind: &str) -> Option<&'static Words> {
     WORDS.iter().find(|w| w.kind == kind)
 }
@@ -650,6 +764,12 @@ mod tests {
             }
             assert!(w.then.text().ends_with('.'), "{}", w.kind);
         }
+        // Each kind has one answer to what happens to it when Brim comes back to a server.
+        let mut sorted = [DROPPED_ON_RETURN, KEPT_ON_RETURN].concat();
+        let mut all: Vec<&str> = WORDS.iter().map(|w| w.kind).collect();
+        sorted.sort_unstable();
+        all.sort_unstable();
+        assert_eq!(sorted, all);
         for k in crate::jobs::HEAVY.iter().chain(&crate::jobs::URGENT) {
             assert!(words(k).is_some(), "{k} has no words");
         }

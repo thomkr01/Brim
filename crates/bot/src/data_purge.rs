@@ -1,5 +1,6 @@
 //! Data deletion: servers the bot left, and the hourly prunes of old rows.
 use anyhow::Result;
+use brim_core::{job_words, jobs::Job};
 use twilight_model::id::Id;
 
 use crate::app::App;
@@ -230,8 +231,8 @@ async fn prune_batched(pool: &sqlx::PgPool, q: &'static str) -> sqlx::Result<()>
 
 /// Clears a server's left mark and fixes the stats: a mark counted a leave (trigger
 /// `stat_server_left`). `joined_at` (unix seconds, from GuildCreate) after the mark is a real
-/// return, counted as a join; otherwise Brim never left and the leave is taken back. A fresh
-/// `joined_at` with no mark is a first join.
+/// return, counted as a join, and old work is dropped ([`drop_stale`]); otherwise Brim never left,
+/// the leave is taken back and the work goes on. A fresh `joined_at` with no mark is a first join.
 pub(crate) async fn clear_left(app: &App, g: i64, joined_at: Option<i64>) -> Result<()> {
     let mut tx = app.pool.begin().await?;
     let left: Option<f64> = sqlx::query_scalar(
@@ -241,11 +242,16 @@ pub(crate) async fn clear_left(app: &App, g: i64, joined_at: Option<i64>) -> Res
     .fetch_optional(&mut *tx)
     .await?;
     let fresh = joined_at.is_some_and(|t| t > crate::app::now_secs() - crate::welcome::FRESH_SECS);
+    // Discord's `joined_at` has whole seconds: a return in the same second as the leave counts.
+    let back = matches!((left, joined_at), (Some(l), Some(j)) if j as f64 >= l.floor());
+    let dropped = match back {
+        true => drop_stale(&mut tx, g).await?,
+        false => vec![],
+    };
     // In a savepoint: a failed count must not keep the left mark.
     let mut stat = sqlx::Connection::begin(&mut *tx).await?;
     let counted = match (left, joined_at) {
-        // Discord's `joined_at` has whole seconds: a return in the same second as the leave counts.
-        (Some(l), Some(j)) if j as f64 >= l.floor() => {
+        (Some(_), _) if back => {
             brim_core::stats::record(&mut stat, g, "server_join", "bot", 1, None).await
         }
         (Some(_), _) => {
@@ -264,7 +270,58 @@ pub(crate) async fn clear_left(app: &App, g: i64, joined_at: Option<i64>) -> Res
         }
     }
     tx.commit().await?;
+    for job in dropped {
+        tracing::info!(
+            guild = g,
+            kind = job.kind,
+            "dropped old work: Brim had left the server"
+        );
+        const WHY: &str = "Brim had left the server";
+        // These two show a run that goes on, which no other run may join.
+        if job.kind == crate::channel_push::KIND {
+            crate::channel_push::dropped(app, Id::new(g as u64), &job, WHY).await;
+        } else if job.kind == brim_core::give_all::KIND {
+            let at = job.payload["at"].as_i64();
+            if let Err(e) = brim_core::give_all::end(&app.pool, g, at, Some(WHY)).await {
+                tracing::warn!(?e, guild = g, "ending the role run failed");
+            }
+        }
+    }
     Ok(())
+}
+
+/// Brim is back in a server it had left: what came due meanwhile and nobody expects any more goes,
+/// jobs ([`job_words::DROPPED_ON_RETURN`]) and posts. What ends a punishment or a lock still runs.
+async fn drop_stale(tx: &mut sqlx::PgConnection, g: i64) -> sqlx::Result<Vec<Job>> {
+    for q in [
+        // A lock that was cut off is not finished now. Its unlock puts back what it did lock.
+        "UPDATE lock_snapshots SET state = 'locked' WHERE guild_id = $1 AND state = 'locking'",
+        // As a new feed: the first check notes what is there and posts nothing.
+        "UPDATE feeds SET primed = primed AND secret IS NOT NULL, asked = NULL WHERE guild_id = $1",
+        "UPDATE feed_events e SET done = true FROM feeds f
+         WHERE f.id = e.feed_id AND f.guild_id = $1 AND NOT e.done",
+        // A late clock run is skipped by the schedule itself.
+        "UPDATE message_rules SET due_messages = false WHERE guild_id = $1 AND due_messages",
+    ] {
+        sqlx::query(q).bind(g).execute(&mut *tx).await?;
+    }
+    brim_core::giveaway_plans::skip_due(tx, g).await?;
+    let jobs: Vec<(i64, String, serde_json::Value, i32)> = sqlx::query_as(
+        "DELETE FROM scheduled_jobs WHERE guild_id = $1 AND run_at <= now() AND kind = ANY($2)
+         RETURNING id, kind, payload, attempts",
+    )
+    .bind(g)
+    .bind(job_words::DROPPED_ON_RETURN)
+    .fetch_all(&mut *tx)
+    .await?;
+    let job = |(id, kind, payload, attempts)| Job {
+        id,
+        guild_id: g,
+        kind,
+        payload,
+        attempts,
+    };
+    Ok(jobs.into_iter().map(job).collect())
 }
 
 #[cfg(test)]

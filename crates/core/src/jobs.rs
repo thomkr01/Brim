@@ -411,6 +411,8 @@ async fn claim_in(
                  WHERE run_at <= now() AND (locked_until IS NULL OR locked_until < now())
                    AND NOT undone AND (kind = ANY($4)) <> $3 AND ($6::bigint IS NULL OR guild_id = $6)
                    AND NOT (guild_id = ANY($7))
+                   -- The work of a server Brim left waits: it runs if Brim comes back.
+                   AND guild_id NOT IN (SELECT guild_id FROM guild_left)
                  ORDER BY NOT (kind = ANY($8)), (kind = ANY($5)), run_at
                  FOR UPDATE SKIP LOCKED LIMIT $1)
              RETURNING id, guild_id, kind, payload, run_at, attempts)
@@ -533,7 +535,8 @@ pub async fn pending(pool: &PgPool, kind: &str) -> Result<Vec<(i64, Value)>> {
 pub async fn backlog(pool: &PgPool) -> Result<i64> {
     Ok(sqlx::query_scalar(
         "SELECT count(*) FROM scheduled_jobs
-         WHERE run_at <= now() AND (locked_until IS NULL OR locked_until < now())",
+         WHERE run_at <= now() AND (locked_until IS NULL OR locked_until < now())
+           AND guild_id NOT IN (SELECT guild_id FROM guild_left)",
     )
     .fetch_one(pool)
     .await?)
@@ -653,6 +656,7 @@ mod tests {
         form_kinds_go_last(&pool, gid).await;
         protection_goes_first(&pool, gid).await;
         an_outage_retry_is_not_counted_until_the_cap(&pool, gid).await;
+        a_left_servers_jobs_wait(&pool, gid).await;
         busy_servers_are_skipped(&pool, gid).await;
         a_waiting_retry_is_the_pending_job(&pool, gid).await;
         held_rows_are_renewed_retried_and_given_back(&pool, gid).await;
@@ -813,6 +817,23 @@ mod tests {
         enqueue_once(pool, gid, KIND, now() + 3600).await.unwrap();
         assert_eq!(rows().await.len(), 2);
         forget(&[again[0].id]);
+        clean(pool, gid).await;
+    }
+
+    /// Called from the claim test. The jobs of a server Brim left wait, and run when it is back.
+    async fn a_left_servers_jobs_wait(pool: &PgPool, gid: i64) {
+        clean(pool, gid).await;
+        enqueue(pool, gid, "backup_load", Value::Null, oldest(1))
+            .await
+            .unwrap();
+        let mark = "INSERT INTO guild_left (guild_id) VALUES ($1)";
+        sqlx::query(mark).bind(gid).execute(pool).await.unwrap();
+        let claim = || claim_in(pool, 1, Lane::Heavy, Some(gid), &[]);
+        let got = claim().await.unwrap();
+        let clear = "DELETE FROM guild_left WHERE guild_id = $1";
+        sqlx::query(clear).bind(gid).execute(pool).await.unwrap();
+        assert!(got.is_empty(), "a job ran for a server Brim left");
+        assert_eq!(claim().await.unwrap().len(), 1);
         clean(pool, gid).await;
     }
 

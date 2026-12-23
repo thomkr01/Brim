@@ -988,8 +988,17 @@ async fn one_server_is_never_set_up_twice_at_once() {
         ));
         sqlx::query(q).bind(w.g).execute(&w.st.db)
     };
-    // Discord is slow, so the first one still runs when the second one looks.
+    // Not while Brim is out of the server.
     cut("5 minutes").await.unwrap();
+    let mark = |q: &'static str| sqlx::query(q).bind(w.g).execute(&w.st.db);
+    mark("insert into guild_left (guild_id) values ($1)")
+        .await
+        .unwrap();
+    assert_eq!(go_on_once(&w.st, Some(w.g)).await.unwrap(), 0);
+    mark("delete from guild_left where guild_id = $1")
+        .await
+        .unwrap();
+    // Discord is slow, so the first one still runs when the second one looks.
     w.d.clear_calls().await;
     w.d.fault(json!([{"routes": "GET /guilds/*/roles", "delay": 1}]))
         .await;

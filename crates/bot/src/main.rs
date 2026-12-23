@@ -50,6 +50,8 @@ mod invites;
 mod job_line_tests;
 mod joingate;
 mod layout_import;
+#[cfg(test)]
+mod left_tests;
 mod live;
 #[cfg(test)]
 mod load_tests;

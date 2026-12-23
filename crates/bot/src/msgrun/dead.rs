@@ -50,6 +50,7 @@ async fn pairs_after(db: &PgPool, after: &(i64, String)) -> sqlx::Result<Vec<(i6
              jsonb_path_query(s.body, '$.components[*].components[*] ? (@.action like_regex \"{KINDS}\" && !(@.disabled == true)).action') a
            where s.sent_at > now() - make_interval(days => {DAYS}) and s.posted_id is not null
              and s.dm_user is null and s.hook_gone_at is null
+             and s.guild_id not in (select guild_id from guild_left)
          ) t where (guild_id, action) > ($1, $2)
          order by guild_id, action limit {PAIRS}"
     )))

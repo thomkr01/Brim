@@ -366,6 +366,8 @@ async fn seed(p: &PgPool, g: i64, user: i64) {
         "INSERT INTO guild_config (guild_id, version) VALUES ($1, 1)",
         "INSERT INTO extra_owners (guild_id, user_id) VALUES ($1, 1)",
         "INSERT INTO welcomed_guilds (guild_id) VALUES ($1)",
+        "INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at) VALUES ($1, 'unban', '{\"user\": 1}', now() + interval '1 day')",
+        "INSERT INTO jobs_given_up (guild_id, kind, payload, error) VALUES ($1, 'unban', '{\"user\": 1}', 'x')",
         "INSERT INTO member_roles (guild_id, user_id, roles, joined_at) VALUES ($1, 1, '{2}', now())",
     ] {
         sqlx::query(sql).bind(g).execute(p).await.unwrap();
@@ -381,6 +383,7 @@ async fn left(p: &PgPool, g: i64, user: i64) -> (i64, bool) {
               + (SELECT count(*) FROM guild_config WHERE guild_id = $1) + (SELECT count(*) FROM extra_owners WHERE guild_id = $1)
               + (SELECT count(*) FROM welcomed_guilds WHERE guild_id = $1) + (SELECT count(*) FROM guild_left WHERE guild_id = $1)
               + (SELECT count(*) FROM member_roles WHERE guild_id = $1)
+              + (SELECT count(*) FROM scheduled_jobs WHERE guild_id = $1) + (SELECT count(*) FROM jobs_given_up WHERE guild_id = $1)
               + (SELECT count(*) FROM mod_actions WHERE guild_id = $1)",
     )
     .bind(g).fetch_one(p).await.unwrap();
@@ -462,7 +465,7 @@ async fn purge_deletes_one_guild_only() {
     }
     db::purge_guild(&p, a).await.unwrap();
     assert_eq!(left(&p, a, a).await, (0, false));
-    assert_eq!(left(&p, b, b).await, (7, true));
+    assert_eq!(left(&p, b, b).await, (9, true));
     db::purge_guild(&p, b).await.unwrap();
 }
 
@@ -480,7 +483,7 @@ async fn left_guilds_marks_only_guilds_gone_over_30_days_due() {
     assert!(ids.contains(&(old, true)) && ids.contains(&(new, false)));
     db::purge_guild(&p, old).await.unwrap();
     assert_eq!(left(&p, old, old).await, (0, false));
-    assert_eq!(left(&p, new, new).await, (8, true));
+    assert_eq!(left(&p, new, new).await, (10, true));
     db::purge_guild(&p, new).await.unwrap();
 }
 

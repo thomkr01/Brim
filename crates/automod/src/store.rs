@@ -232,12 +232,14 @@ pub async fn drop_lock(db: &PgPool, guild: u64, snap: &Snapshot) -> Result<()> {
 pub async fn interrupted(db: &PgPool) -> Result<Vec<(u64, Snapshot, bool)>> {
     let rows: Vec<(i64, sqlx::types::Json<Snapshot>, bool)> = sqlx::query_as(
         "UPDATE lock_snapshots SET state='locked' WHERE state='unlocking'
+           AND guild_id NOT IN (SELECT guild_id FROM guild_left)
          RETURNING guild_id, snapshot, true",
     )
     .fetch_all(db)
     .await?;
     let locking: Vec<(i64, sqlx::types::Json<Snapshot>, bool)> = sqlx::query_as(
-        "SELECT guild_id, snapshot, false FROM lock_snapshots WHERE state='locking'",
+        "SELECT guild_id, snapshot, false FROM lock_snapshots WHERE state='locking'
+           AND guild_id NOT IN (SELECT guild_id FROM guild_left)",
     )
     .fetch_all(db)
     .await?;
@@ -266,6 +268,7 @@ pub async fn unlocking(db: &PgPool, guild: u64) -> Result<Vec<Snapshot>> {
 pub async fn stopped_unlocks(db: &PgPool) -> Result<Vec<u64>> {
     let rows: Vec<i64> = sqlx::query_scalar(
         "SELECT DISTINCT guild_id FROM lock_snapshots WHERE state='unlocking'
+           AND guild_id NOT IN (SELECT guild_id FROM guild_left)
            AND to_timestamp((snapshot->>'unlocking_at')::float8) < now() - interval '1 hour'",
     )
     .fetch_all(db)

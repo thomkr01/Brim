@@ -379,7 +379,8 @@ pub async fn delay(pool: &PgPool, id: i64, why: &str) -> Result<()> {
 pub async fn soon_guilds(pool: &PgPool) -> Result<Vec<i64>> {
     Ok(sqlx::query_scalar(
         "SELECT DISTINCT guild_id FROM giveaway_plans
-         WHERE enabled AND next_at <= now() + interval '30 seconds'",
+         WHERE enabled AND next_at <= now() + interval '30 seconds'
+           AND guild_id NOT IN (SELECT guild_id FROM guild_left)",
     )
     .fetch_all(pool)
     .await?)
@@ -406,11 +407,40 @@ pub async fn postpone(pool: &PgPool, guild: i64) -> Result<u64> {
 pub async fn due(pool: &PgPool, limit: i64) -> Result<Vec<(i64, i64, i64)>> {
     Ok(sqlx::query_as(
         "SELECT id, guild_id, created_by FROM giveaway_plans
-         WHERE enabled AND next_at <= now() ORDER BY next_at LIMIT $1",
+         WHERE enabled AND next_at <= now() AND guild_id NOT IN (SELECT guild_id FROM guild_left)
+         ORDER BY next_at LIMIT $1",
     )
     .bind(limit)
     .fetch_all(pool)
     .await?)
+}
+
+/// Brim is back in a server it had left: the runs that came due meanwhile are skipped, with the
+/// reason on the plan, and each plan goes on with its next time.
+pub async fn skip_due(tx: &mut sqlx::PgConnection, guild: i64) -> sqlx::Result<()> {
+    let due: Vec<(i64, Option<Value>)> = sqlx::query_as(
+        "SELECT id, spec FROM giveaway_plans
+         WHERE guild_id = $1 AND enabled AND next_at <= now() FOR UPDATE",
+    )
+    .bind(guild)
+    .fetch_all(&mut *tx)
+    .await?;
+    let now = Utc::now();
+    for (id, spec) in due {
+        let next = spec
+            .and_then(|s| msgsched::parse(&s, now).ok())
+            .and_then(|s| msgsched::next(&s, now));
+        sqlx::query(
+            "UPDATE giveaway_plans SET next_at = $2, enabled = $3, held = false,
+               issue = 'Skipped a run: Brim was not in the server at the time.' WHERE id = $1",
+        )
+        .bind(id)
+        .bind(next)
+        .bind(next.is_some())
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(())
 }
 
 /// What a run did.

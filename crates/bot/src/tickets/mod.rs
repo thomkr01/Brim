@@ -840,19 +840,19 @@ pub async fn auto_close(app: std::sync::Arc<App>) {
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(600));
     loop {
         tick.tick().await;
-        let guilds = match ticket_guilds(&app.pool).await {
-            Ok(g) => g,
-            Err(e) => {
-                tracing::warn!(?e, "ticket auto-close sweep failed");
-                continue;
-            }
-        };
-        for g in guilds {
-            if let Err(e) = auto_close_guild(&app, Id::new(g as u64)).await {
-                tracing::warn!(?e, guild = g, "ticket auto-close failed");
-            }
+        if let Err(e) = auto_close_round(&app).await {
+            tracing::warn!(?e, "ticket auto-close sweep failed");
         }
     }
+}
+
+pub(crate) async fn auto_close_round(app: &App) -> Result<()> {
+    for g in ticket_guilds(&app.pool).await? {
+        if let Err(e) = auto_close_guild(app, Id::new(g as u64)).await {
+            tracing::warn!(?e, guild = g, "ticket auto-close failed");
+        }
+    }
+    Ok(())
 }
 
 async fn auto_close_guild(app: &App, gid: Id<GuildMarker>) -> Result<()> {
@@ -920,7 +920,8 @@ async fn ticket_guilds(pool: &sqlx::PgPool) -> Result<Vec<i64>> {
     Ok(sqlx::query_scalar(
         "SELECT guild_id FROM (
             SELECT DISTINCT ON (guild_id) guild_id, config FROM guild_config ORDER BY guild_id, version DESC
-         ) c WHERE c.config #>> '{tickets,enabled}' = 'true'",
+         ) c WHERE c.config #>> '{tickets,enabled}' = 'true'
+           AND guild_id NOT IN (SELECT guild_id FROM guild_left)",
     )
     .fetch_all(pool)
     .await?)

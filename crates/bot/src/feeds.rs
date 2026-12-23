@@ -83,7 +83,7 @@ pub async fn run(app: Arc<App>) {
     }
 }
 
-async fn round(
+pub(crate) async fn round(
     app: &App,
     client: &reqwest::Client,
     headers: &mut HashMap<String, Headers>,
@@ -92,7 +92,7 @@ async fn round(
     let due: Vec<Row> = sqlx::query_as(
         "select id, guild_id, channel_id, kind, target, ping_role, name, picture, source_name,
                 source_picture, send_as_bot, message, primed, asked, fails from feeds
-         where kind in ('rss', 'youtube') and (asked = 'test'
+         where kind in ('rss', 'youtube') and guild_id not in (select guild_id from guild_left) and (asked = 'test'
             or (state <> 'paused' and asked is not null)
             or (state = 'on' and (last_check is null or last_check < now() - interval '10 minutes')
                 -- The Messages module is off: no automatic checks; a test or Send latest still runs.
@@ -182,7 +182,7 @@ async fn check(
 }
 
 /// ETag and Last-Modified of an address's last full answer.
-type Headers = (Option<String>, Option<String>);
+pub(crate) type Headers = (Option<String>, Option<String>);
 
 /// Why a feed check did not go through.
 #[derive(Debug)]
@@ -886,7 +886,11 @@ async fn events(app: Arc<App>, mut pause: crate::stop::Pause) {
     }
 }
 
-async fn events_round(app: &App, prune: bool, wait: &mut HashMap<i64, Instant>) -> Result<()> {
+pub(crate) async fn events_round(
+    app: &App,
+    prune: bool,
+    wait: &mut HashMap<i64, Instant>,
+) -> Result<()> {
     if prune {
         sqlx::query("delete from feed_events where at < now() - interval '7 days'")
             .execute(&app.pool)
@@ -894,7 +898,8 @@ async fn events_round(app: &App, prune: bool, wait: &mut HashMap<i64, Instant>) 
     }
     // Events over the 30 a minute limit, counted by the dashboard: one log line per feed.
     let dropped: Vec<(i64, i64, String, i32)> = sqlx::query_as(
-        "with d as (select id, dropped from feeds where dropped > 0 for update)
+        "with d as (select id, dropped from feeds where dropped > 0
+                     and guild_id not in (select guild_id from guild_left) for update)
          update feeds f set dropped = f.dropped - d.dropped from d where f.id = d.id
          returning f.guild_id, f.channel_id, coalesce(nullif(f.name, ''), f.source_name), d.dropped",
     )
@@ -925,7 +930,8 @@ async fn events_round(app: &App, prune: bool, wait: &mut HashMap<i64, Instant>) 
                 f.ping_role, f.name, f.picture, f.source_name, f.source_picture, f.send_as_bot,
                 f.message, f.primed, f.asked, f.fails
          from feed_events e join feeds f on f.id = e.feed_id
-         where not e.done and f.state = 'on' and f.id <> all($1) order by e.id limit 30",
+         where not e.done and f.state = 'on' and f.id <> all($1)
+           and f.guild_id not in (select guild_id from guild_left) order by e.id limit 30",
     )
     .bind(wait.keys().copied().collect::<Vec<i64>>())
     .fetch_all(&app.pool)
