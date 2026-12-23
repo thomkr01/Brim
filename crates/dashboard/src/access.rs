@@ -42,10 +42,9 @@ pub fn change_bar(
     level_of_bar(brim_core::bars::change_in(section, &before, after, config))
 }
 
-/// Level and step-up changing a whole config needs (the permits apart); Editor when nothing changes.
-/// Every writer of a whole config (Overview Fix, rollback, import) asks this, so the same rule as
-/// [`change_bar`] holds: a value that goes from empty to its default is no change.
-pub fn config_bar(before: &serde_json::Value, after: &serde_json::Value) -> (Level, bool) {
+/// `before` with each value filled in that is empty there and set to its default in `after`: a page
+/// saves its defaults filled in, so that is no change (`schema::defaults_kept`, for every section).
+pub fn with_defaults(before: &serde_json::Value, after: &serde_json::Value) -> serde_json::Value {
     let mut kept = before.clone();
     if let (Some(k), Some(a)) = (kept.as_object_mut(), after.as_object()) {
         for (name, v) in a {
@@ -56,7 +55,15 @@ pub fn config_bar(before: &serde_json::Value, after: &serde_json::Value) -> (Lev
             }
         }
     }
-    brim_core::bars::config(&kept, after).map_or((Level::Editor, false), level_of_bar)
+    kept
+}
+
+/// Level and step-up changing a whole config needs (the permits apart); Editor when nothing changes.
+/// Every writer of a whole config (Overview Fix, rollback, import) asks this, so the same rule as
+/// [`change_bar`] holds: a value that goes from empty to its default is no change.
+pub fn config_bar(before: &serde_json::Value, after: &serde_json::Value) -> (Level, bool) {
+    brim_core::bars::config(&with_defaults(before, after), after)
+        .map_or((Level::Editor, false), level_of_bar)
 }
 
 pub const SECTIONS: &[&str] = &[

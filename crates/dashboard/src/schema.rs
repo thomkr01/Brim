@@ -538,7 +538,7 @@ fn build() -> Vec<Value> {
                     fg("Channels", "config_changes", "channel"),
                     "brim_essential",
                 ),
-                "Changes made on the dashboard and to the bot's profile. Empty uses the Brim logs channel.",
+                "Every change on the dashboard goes to this channel too. Empty: you see them on the History page, and only changes that can weaken the protection of your server go to the Brim logs channel.",
             ),
             "Config changes",
         ),

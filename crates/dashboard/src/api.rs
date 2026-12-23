@@ -524,48 +524,61 @@ pub struct Put {
     value: Value,
 }
 
-/// Where `log_change` posts: the config's channel, and with `version` also that of the version before.
+/// Where `log_change` posts `text` (`brim_core::change_log`): the picked Config changes channel, or
+/// for a line that warns the Brim logs channel. With `version` also that of the version before.
 async fn change_log_channels(
     db: &sqlx::PgPool,
     guild: i64,
     config: &Value,
     version: Option<i32>,
+    text: &str,
 ) -> Vec<String> {
-    let mut before = None;
+    use brim_core::change_log::{self, Saved};
+    let mut saved = None;
     if let Some(v) = version {
-        before = sqlx::query_scalar(
-            "select coalesce(nullif(config->'logging'->>'config_changes', ''), config->'logging'->>'fallback')
-             from guild_config where guild_id = $1 and version = $2",
+        let rows: Vec<(i32, Value)> = sqlx::query_as(
+            "select version, config from guild_config
+             where guild_id = $1 and version in ($2 - 1, $2) order by version desc",
         )
         .bind(guild)
-        .bind(v - 1)
-        .fetch_optional(db)
+        .bind(v)
+        .fetch_all(db)
         .await
         .unwrap_or_else(|e| {
-            tracing::warn!("config-changes log channel of v{} not read: {e:#}", v - 1);
-            None
-        })
-        .flatten();
+            tracing::warn!("settings versions of the change log line not read: {e:#}");
+            vec![]
+        });
+        let mut rows = rows.into_iter();
+        saved = match (rows.next(), rows.next()) {
+            (Some((n, now)), Some((_, was))) if n == v => {
+                Some((access::with_defaults(&was, &now), now))
+            }
+            // The first version of a server.
+            (Some((n, now)), None) if n == v && v <= 1 => {
+                Some((access::with_defaults(&json!({}), &now), now))
+            }
+            _ => None,
+        };
     }
-    // No config-changes channel: the Brim logs channel hears of it.
-    let own = |c: &Value| {
-        c["logging"]["config_changes"]
-            .as_str()
-            .filter(|c| !c.is_empty())
-            .or_else(|| c["logging"]["fallback"].as_str())
-            .map(String::from)
-    };
-    let mut channels: Vec<String> = own(config)
+    let warns = change_log::warns(
+        text,
+        match (&saved, version) {
+            (_, None) => Saved::No,
+            (None, _) => Saved::Unread,
+            (Some((was, now)), _) => Saved::Versions(was, now),
+        },
+    );
+    let mut channels: Vec<String> = [Some(config), saved.as_ref().map(|(was, _)| was)]
         .into_iter()
-        .chain(before)
-        .filter(|c| !c.is_empty())
+        .flatten()
+        .filter_map(|c| change_log::channel(&c["logging"], warns).map(String::from))
         .collect();
     channels.dedup();
     channels
 }
 
-/// Stores the change line (`dashboard_audit`, also with no log channel) and posts it to the
-/// config-changes log. `by` made the change. `version` is the config version this change saved, if
+/// Stores the change line (`dashboard_audit`, shown on the History page) and posts it where
+/// [`change_log_channels`] says, if anywhere. `by` made the change. `version` is the config version this change saved, if
 /// any: then the channel of the version before gets it too, so a save that clears or moves the log
 /// is still seen there.
 pub(crate) async fn log_change(
@@ -589,6 +602,10 @@ pub(crate) async fn log_change(
     if let Err(e) = stored {
         tracing::warn!(guild, by, "dashboard change line not stored: {e:#}");
     }
+    let channels = change_log_channels(&st.db, guild, config, version, &text).await;
+    if channels.is_empty() {
+        return;
+    }
     // The log line names the version by its time, as the History page does.
     let text = match version {
         Some(v) => match version_name(&st.db, guild, v).await {
@@ -597,7 +614,7 @@ pub(crate) async fn log_change(
         },
         None => text,
     };
-    for ch in change_log_channels(&st.db, guild, config, version).await {
+    for ch in channels {
         let text = text.clone();
         let d = st.discord.clone();
         let (db, config) = (st.db.clone(), config.clone());
@@ -1236,6 +1253,88 @@ pub async fn history(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>
             "lines": if hide { None } else { lines.as_deref() },
         }))
         .collect::<Vec<_>>())))
+}
+
+/// The change lines that made no settings version (a feed, a backup, a rescue key): the newest 200,
+/// kept 90 days. Viewers get none, as in [`history`]. With the versions, every change line of the
+/// server is on the History page, also when no log channel gets it.
+pub async fn history_actions(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+    if require(&st, &s, guild, Level::Viewer, false).await? <= Level::Viewer {
+        return Ok(Json(json!([])));
+    }
+    let rows: Vec<(i64, i64, chrono::DateTime<chrono::Utc>, String)> = sqlx::query_as(
+        "select id, user_id, at, text from dashboard_audit
+         where guild_id = $1 and config_version is null order by id desc limit 200",
+    )
+    .bind(guild)
+    .fetch_all(&st.db)
+    .await?;
+    // Names only: the page shows the lines without them too.
+    let get = |p| {
+        let st = &st;
+        async move {
+            let path = format!("/guilds/{guild}/{p}");
+            st.discord.known(&path).await.unwrap_or_default()
+        }
+    };
+    let (channels, roles) = tokio::join!(get("channels"), get("roles"));
+    let bot = st.discord.bot_id().await.ok();
+    Ok(Json(json!(rows
+        .iter()
+        .map(|(id, by, at, text)| {
+            let brim = *by == 0 || bot.as_deref() == Some(by.to_string().as_str());
+            json!({
+                "id": id,
+                // Null is Brim itself.
+                "by": (!brim).then(|| by.to_string()),
+                "at": at,
+                "text": action_text(text, *by, &channels, &roles),
+            })
+        })
+        .collect::<Vec<_>>())))
+}
+
+/// A change line as the History page shows it: without who made it (`by`, shown beside it) and
+/// without Discord's marks, with channels and roles by name. A member stays `<@id>`: the page names
+/// members.
+fn action_text(text: &str, by: i64, channels: &Value, roles: &Value) -> String {
+    let who = brim_core::people::person(by);
+    let text = text.strip_prefix(&who).unwrap_or(text).trim_start();
+    let name = |list: &Value, mark: &str, id: &str, what: &str| {
+        let list = list.as_array().into_iter().flatten();
+        let mut it = list.filter(|x| x["id"].as_str() == Some(id));
+        let name = it.next().and_then(|x| x["name"].as_str());
+        // Discord names the @everyone role with its mark.
+        name.map_or_else(
+            || format!("{what} {id}"),
+            |n| format!("{mark}{}", n.trim_start_matches('@')),
+        )
+    };
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some((before, tail)) = rest.split_once('<') {
+        out.push_str(&before.replace('`', "").replace("**", ""));
+        let mark = tail
+            .split_once('>')
+            .filter(|(m, _)| m.trim_start_matches(['#', '@', '&']).parse::<u64>().is_ok());
+        let Some((mark, after)) = mark else {
+            out.push('<');
+            rest = tail;
+            continue;
+        };
+        rest = after;
+        if let Some(id) = mark.strip_prefix('#') {
+            out.push_str(&name(channels, "#", id, "channel"));
+        } else if let Some(id) = mark.strip_prefix("@&") {
+            out.push_str(&name(roles, "@", id, "role"));
+        } else {
+            out.push_str(&format!("<{mark}>"));
+            // `person` writes the id again behind the mention.
+            let id = mark.trim_start_matches('@');
+            rest = after.strip_prefix(&format!(" ({id})")).unwrap_or(after);
+        }
+    }
+    out.push_str(&rest.replace('`', "").replace("**", ""));
+    out
 }
 
 /// The newest reads of this server through the MCP server (AI clients), for its staff (owner decision 2026-11-17).
@@ -2392,7 +2491,7 @@ mod logging_validate_tests {
         };
         let db = brim_core::db::connect(&url).await.unwrap();
         let g = 9_884_500_000 + std::process::id() as i64;
-        let cfg = |ch: Option<&str>| json!({"logging": {"config_changes": ch}});
+        let cfg = |ch: Option<&str>| json!({"logging": {"config_changes": ch, "fallback": "9"}});
         for (v, ch) in [(1, Some("11")), (2, Some("22")), (3, None)] {
             sqlx::query("insert into guild_config (guild_id, version, config) values ($1, $2, $3)")
                 .bind(g)
@@ -2403,16 +2502,105 @@ mod logging_validate_tests {
                 .unwrap();
         }
         let (moved, none) = (cfg(Some("22")), cfg(None));
-        let at = |c, v| change_log_channels(&db, g, c, v);
-        assert_eq!(at(&moved, Some(2)).await, ["22", "11"], "moved");
-        assert_eq!(at(&none, Some(3)).await, ["22"], "cleared");
-        assert!(at(&none, None).await.is_empty(), "no save: current only");
-        assert_eq!(at(&moved, None).await, ["22"]);
+        let at = |c, v, text| change_log_channels(&db, g, c, v, text);
+        let save = "<@7> (7) changed `logging`";
+        assert_eq!(at(&moved, Some(2), save).await, ["22", "11"], "moved");
+        // Taking the channel away warns: the Brim logs channel hears of it, and the old channel.
+        assert_eq!(at(&none, Some(3), save).await, ["9", "22"], "cleared");
+        let feed = "<@7> (7) added the feed “x”";
+        assert_eq!(
+            at(&moved, None, feed).await,
+            ["22"],
+            "no save: current only"
+        );
+        // No channel picked: an ordinary change is on the dashboard only, a warning is not.
+        assert!(at(&none, None, feed).await.is_empty());
+        assert_eq!(at(&none, None, "<@7> (7) deleted backup #1").await, ["9"]);
+        // An ordinary save goes nowhere; one whose version cannot be read warns.
+        sqlx::query("insert into guild_config (guild_id, version, config) values ($1, 4, $2)")
+            .bind(g)
+            .bind(json!({"logging": {"config_changes": null, "fallback": "9"}, "tickets": {"max": 3}}))
+            .execute(&db)
+            .await
+            .unwrap();
+        let tickets = "<@7> (7) changed `tickets`";
+        assert!(at(&none, Some(4), tickets).await.is_empty());
+        assert_eq!(at(&none, Some(8), tickets).await, ["9"]);
         sqlx::query("delete from guild_config where guild_id = $1")
             .bind(g)
             .execute(&db)
             .await
             .unwrap();
+    }
+
+    /// The first save of a server has no version before it, and a page saves its defaults filled in:
+    /// neither makes an ordinary save warn.
+    #[test]
+    fn filled_defaults_are_no_warning() {
+        use brim_core::change_log::{warns, Saved};
+        for s in crate::schema::schema() {
+            let name = s["name"].as_str().unwrap();
+            if !access::SECTIONS.contains(&name) {
+                continue;
+            }
+            let mut after = json!({ name: {} });
+            for f in s["fields"].as_array().into_iter().flatten() {
+                let own = f["section"].as_str().is_none_or(|x| x == name);
+                let default = f.get("default").filter(|d| !d.is_null());
+                let (Some(p), Some(d), true) = (f["path"].as_str(), default, own) else {
+                    continue;
+                };
+                *p.split('.').fold(&mut after[name], |v, k| &mut v[k]) = d.clone();
+            }
+            let was = access::with_defaults(&json!({}), &after);
+            let line = format!("<@7> (7) changed `{name}`");
+            assert!(!warns(&line, Saved::Versions(&was, &after)), "{name}");
+        }
+    }
+
+    /// Every settings section: a part or a module that goes off warns, and so does each change of a
+    /// protection that is not only a switch going on.
+    #[test]
+    fn every_section_warns_when_it_goes_off() {
+        use brim_core::change_log::{warns, Saved};
+        let w = |s: &str, b: Value, a: Value| {
+            let line = format!("<@7> (7) changed `{s}`");
+            warns(&line, Saved::Versions(&json!({ s: b }), &json!({ s: a })))
+        };
+        let mut ordinary = vec![];
+        for s in access::SECTIONS.iter().filter(|s| **s != "modules") {
+            let (on, off) = (json!({"enabled": true}), json!({"enabled": false}));
+            assert!(w(s, on.clone(), off.clone()), "{s} off");
+            assert!(w(s, on.clone(), Value::Null), "{s} gone");
+            assert!(!w(s, off, on.clone()), "{s} on");
+            if !w(s, on.clone(), json!({"enabled": true, "x": 1})) {
+                ordinary.push(*s);
+            }
+        }
+        // A new section warns until its bar says that it is ordinary.
+        assert_eq!(
+            ordinary,
+            ["wizard", "tickets", "appeals", "giveaways", "greetings"]
+        );
+        assert!(w("modules", json!({}), json!({"greetings": false})));
+        assert!(!w("modules", json!({"greetings": false}), json!({})));
+        assert!(w("a_new_section", json!({"enabled": true}), json!({})));
+    }
+
+    #[test]
+    fn an_action_line_reads_without_discords_marks() {
+        let channels = json!([{"id": "5", "name": "general"}]);
+        let roles = json!([{"id": "6", "name": "VIP"}, {"id": "1", "name": "@everyone"}]);
+        let line = |t: &str| action_text(t, 7, &channels, &roles);
+        assert_eq!(
+            line("<@7> (7) sent message **Hi** in <#5> for <@&6>, <@&1> and <@9> (9)"),
+            "sent message Hi in #general for @VIP, @everyone and <@9>"
+        );
+        assert_eq!(
+            line("<@8>, <@7> set `a` < 3 in <#50>"),
+            "<@8>, <@7> set a < 3 in channel 50"
+        );
+        assert_eq!(line("<@7> (7) made “<x>” <"), "made “<x>” <");
     }
 
     #[test]
@@ -3189,8 +3377,21 @@ pub(crate) mod g3_handler_tests {
             "set `a` in <#5> and <@&6> for <@7> **now**",
         )
         .await;
-        let Json(v) = history(State(st.clone()), s, Path(g)).await.unwrap();
+        let Json(v) = history(State(st.clone()), s.clone(), Path(g))
+            .await
+            .unwrap();
         assert_eq!(v[0]["lines"], "set a in #channel and @role for @member now");
+        // A line that made no version is in the list of actions, with who, what and when.
+        log_by(&st, &s, g, &json!({}), None, "deleted backup #3").await;
+        let Json(v) = history_actions(State(st.clone()), s, Path(g))
+            .await
+            .unwrap();
+        assert_eq!(v.as_array().unwrap().len(), 1, "{v}");
+        assert_eq!(
+            (&v[0]["by"], &v[0]["text"]),
+            (&json!("7"), &json!("deleted backup #3"))
+        );
+        assert!(v[0]["at"].is_string());
         brim_core::db::purge_guild(&st.db, g).await.unwrap();
     }
 

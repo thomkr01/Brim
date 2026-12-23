@@ -50,7 +50,7 @@ The alt account finder works with web verification and is off by default. When i
 ## More
 
 - Auto slowmode for a channel that floods.
-- Protected log channels. This covers the main log channel, the other log channels and the config changes channel (#config-logs). Brim makes them again when someone deletes them.
+- Protected log channels. This covers the main log channel, the other log channels and the channel you picked for config changes. Brim makes them again when someone deletes them.
 - Voice raid detection, and limits on mass voice disconnects and moves.
 - Auto-dehoist removes symbols at the start of names.
 - An NSFW image scan. It runs on Brim's own server.

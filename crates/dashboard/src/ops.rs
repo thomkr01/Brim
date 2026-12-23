@@ -2512,6 +2512,11 @@ async fn rescue_regenerate(State(st): State<AppState>, s: Sess, Path(guild): Pat
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    // The key can take over the server, so staff see that there is a new one. It works from here
+    // on and shows only now: a failed read must not hide it.
+    let config = crate::store::current(&st.db, guild).await.map(|c| c.1);
+    let config = config.unwrap_or_default();
+    log_by(&st, &s, guild, &config, None, "made a new rescue key").await;
     let uri = crate::otp::uri(&secret, "Brim Rescue", &format!("server {guild}"))?;
     Ok(Json(json!({"key": key, "uri": uri})))
 }
@@ -4265,8 +4270,18 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(fails, (0, true));
+        // Each new key is on the History page.
+        let lines: i64 = sqlx::query_scalar(
+            "select count(*) from dashboard_audit where guild_id = $1 and text = '<@7> (7) made a new rescue key'",
+        )
+        .bind(g)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(lines, 2);
         drop_claim(&db, g).await;
         for t in [
+            "dashboard_audit",
             "guild_config",
             "owner_handovers",
             "rescue_key",

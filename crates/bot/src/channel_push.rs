@@ -274,26 +274,14 @@ fn named(ids: &[u64]) -> String {
         .join(", ")
 }
 
-/// A History line of the push, posted also to the config-changes log as the dashboard posts its
-/// change lines (`log_change`): a queued push is logged where a Push always was.
+/// A History line, posted also to the log channel its text goes to (`brim_core::change_log`), as the
+/// dashboard posts its change lines (`log_change`).
 pub(crate) async fn history(app: &App, guild: i64, by: i64, text: &str) {
+    use brim_core::change_log::{self, Saved};
     run::history(&app.pool, guild, by, text).await;
-    let ch: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT coalesce(nullif(config->'logging'->>'config_changes', ''), config->'logging'->>'fallback')
-           FROM guild_config WHERE guild_id = $1 ORDER BY version DESC LIMIT 1",
-    )
-    .bind(guild)
-    .fetch_optional(&app.pool)
-    .await
-    .unwrap_or_else(|e| {
-        tracing::warn!(?e, guild, "channel push log: config read failed");
-        None
-    });
-    let Some(ch) = ch
-        .flatten()
-        .and_then(|c| c.parse().ok())
-        .and_then(Id::new_checked)
-    else {
+    let logging = change_log::logging(&app.pool, guild).await;
+    let ch = change_log::channel(&logging, change_log::warns(text, Saved::No));
+    let Some(ch) = ch.and_then(|c| c.parse().ok()).and_then(Id::new_checked) else {
         return;
     };
     let gid = Id::new(guild as u64);

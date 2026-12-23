@@ -629,6 +629,28 @@ fn History(guild: String) -> impl IntoView {
             }
         });
     }
+    // The changes that made no settings version, with the names of the members in them.
+    let actions = RwSignal::new(Vec::<Value>::new());
+    {
+        let g = guild.clone();
+        spawn_local(async move {
+            match api("GET", &format!("/api/guilds/{g}/history/actions"), None).await {
+                Ok(v) => {
+                    let mut ids = lockdown::members_in(&v);
+                    let rows = v.as_array().cloned().unwrap_or_default();
+                    ids.extend(rows.iter().filter_map(|r| r["by"].as_str().map(String::from)));
+                    records::learn_names(g, ids, names).await;
+                    if !actions.is_disposed() {
+                        actions.set(rows);
+                    }
+                }
+                Err(e) if !actions.is_disposed() => {
+                    msg.err(format!("The other changes could not be loaded: {e}"))
+                }
+                Err(_) => {}
+            }
+        });
+    }
     let (g1, layout_guild) = (guild.clone(), guild);
     view! {
         <recovery::RecoveryLinks guild=layout_guild.clone() here="history" />
@@ -685,6 +707,24 @@ fn History(guild: String) -> impl IntoView {
             </div></crate::common::Modal> }
         })}</Fade>
         <layout::LayoutVersions guild=layout_guild />
+        // A viewer does not see who changed what, as in the versions above.
+        {move || (access.rank() > 1).then(|| view! {
+            <h3>"Other changes"</h3>
+            <p class="muted">"What staff did on the dashboard besides the settings, such as feeds, forms, backups and locks. These cannot be rolled back here. Newest 200, kept 90 days."</p>
+            {move || actions.get().is_empty().then(|| view! { <p class="muted">"No other changes yet."</p> })}
+            <div class="stack actionlist"><For each=move || actions.get() key=|r| r["id"].as_i64() let:r>
+                {
+                    let text = r["text"].as_str().unwrap_or("").to_string();
+                    let by = r["by"].as_str().map(String::from);
+                    view! {
+                        <div class="card">
+                            <div>{move || lockdown::named(&text, &names.with(|n| json!({"members": n.iter().filter(|(_, name)| !name.is_empty()).map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>()})))}</div>
+                            <div class="muted small">"by "{match by { Some(id) => records::who(names, id).into_any(), None => view! { <b>"Brim"</b> }.into_any() }}<span class="nowrap">" at "{datareq::when(&r["at"])}</span></div>
+                        </div>
+                    }
+                }
+            </For></div>
+        })}
         <h3>"AI reads (MCP)"</h3>
         <p class="muted">"Each time an AI client read this server's data through Brim's MCP server. Newest 100, kept 90 days."</p>
         {move || reads.get().is_empty().then(|| view! { <p class="muted">"No AI reads of this server."</p> })}

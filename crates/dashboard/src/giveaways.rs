@@ -178,18 +178,20 @@ struct Start {
 }
 
 /// A winner role is a role Brim gives to members: the bar of every role Brim gives
-/// (`brim_core::bars::GIVES_ROLE`). `set` is a winner role the change sets or changes.
+/// (`brim_core::bars::GIVES_ROLE`). `set` is a winner role the change sets or changes. Returns what
+/// the change line says of it.
 pub(crate) async fn winner_role_bar(
     st: &AppState,
     s: &Sess,
     guild: i64,
     set: bool,
-) -> Result<(), ApiError> {
+) -> Result<&'static str, ApiError> {
     if set {
         let (min, step_up) = crate::access::level_of_bar(brim_core::bars::GIVES_ROLE);
         api::require(st, s, guild, min, step_up).await?;
+        return Ok(brim_core::change_log::GIVES_ROLE);
     }
-    Ok(())
+    Ok("")
 }
 
 /// The roles of a giveaway: ping and entry roles are this server's (ping never @everyone), and
@@ -227,7 +229,7 @@ async fn start(
     };
     let channel: i64 = b.channel.parse().map_err(|_| bad("pick a channel"))?;
     crate::feeds::check_channel(&st, guild, channel).await?;
-    winner_role_bar(&st, &s, guild, b.extras.winner_role.is_some()).await?;
+    let gives = winner_role_bar(&st, &s, guild, b.extras.winner_role.is_some()).await?;
     check_role(&st, guild, &b.extras, &b.req).await?;
     let code = Some(b.code).filter(|c| !c.trim().is_empty());
     let new = store::New {
@@ -254,7 +256,7 @@ async fn start(
         &st,
         &s,
         guild,
-        format!("started the giveaway #{} “{}”", g.id, g.prize),
+        format!("started the giveaway #{} “{}”{gives}", g.id, g.prize),
     )
     .await?;
     Ok(Json(row(&g, 0)))
@@ -290,7 +292,7 @@ async fn edit(
         return Err(bad("the extra entries cannot change once members entered"));
     }
     let role_set = b.extras.winner_role.is_some() && old.extras.winner_role != b.extras.winner_role;
-    winner_role_bar(&st, &s, guild, role_set).await?;
+    let gives = winner_role_bar(&st, &s, guild, role_set).await?;
     if old.extras.winner_role != b.extras.winner_role
         || old.extras.ping_roles != b.extras.ping_roles
         || old.req.roles().ne(b.req.roles())
@@ -305,7 +307,7 @@ async fn edit(
     }
     // The message shows the change at the next refresh (within a minute).
     jobs::enqueue_once(&st.db, guild, store::REFRESH_JOB, chrono_now()).await?;
-    audit(&st, &s, guild, format!("changed the giveaway #{id}")).await?;
+    audit(&st, &s, guild, format!("changed the giveaway #{id}{gives}")).await?;
     Ok(Json(row(&found(&st, guild, id).await?, 0)))
 }
 

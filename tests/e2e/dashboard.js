@@ -818,6 +818,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await settle(page);
     if (await page.locator('main button:text-is("Export settings")').count()) failed.push('history: the settings export is still here, not on Backups');
     history = await page.locator('button:text-is("Roll back")').count();
+    if (!(await page.locator('main h3:text-is("Other changes")').count())) failed.push('history: no list of the other changes');
     if (history && !/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d/.test(await page.locator('.caselist .card b').first().innerText())) failed.push('history: a version is not named by its time');
     if (history) {
       await page.locator('button:text-is("Roll back")').last().click();

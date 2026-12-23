@@ -2375,7 +2375,8 @@ async fn a_new_logs_category_gets_its_channels_back() {
     };
     let had = home(&w).await;
     let n = had.iter().filter(|c| c.1 == "Logs").count();
-    assert!(n >= 6, "{had:?}");
+    assert!(n >= 5, "{had:?}");
+    assert!(!had.iter().any(|c| c.0 == "config-logs"), "{had:?}");
     owner_makes(&w, "channels", json!({"name": "our-logs"})).await;
     owner_deletes(&w, "channels", "Logs").await;
     owner_deletes(&w, "channels", "Staff").await;

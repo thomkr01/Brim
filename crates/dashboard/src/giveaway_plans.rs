@@ -100,7 +100,8 @@ async fn save(
     if let Some(c) = channel {
         crate::feeds::check_channel(&st, guild, c).await?;
     }
-    crate::giveaways::winner_role_bar(&st, &s, guild, b.extras.winner_role.is_some()).await?;
+    let gives =
+        crate::giveaways::winner_role_bar(&st, &s, guild, b.extras.winner_role.is_some()).await?;
     check_role(&st, guild, &b.extras, &b.req).await?;
     let save = plans::Save {
         name: b.name,
@@ -125,7 +126,7 @@ async fn save(
         &st,
         &s,
         guild,
-        format!("saved the giveaway {what} “{}”", p.name),
+        format!("saved the giveaway {what} “{}”{gives}", p.name),
     )
     .await?;
     Ok(Json(row(&p)))

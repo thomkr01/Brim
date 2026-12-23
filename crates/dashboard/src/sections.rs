@@ -2241,8 +2241,12 @@ pub(crate) async fn quarantine_channels(
     Some(failed)
 }
 
-/// Essential logs, always created: the main log channel, the mod log and the config changes log.
-const ESSENTIAL: [&str; 3] = ["brim-logs", "mod-logs", "config-logs"];
+/// Essential logs, always created: the main log channel and the mod log.
+const ESSENTIAL: [&str; 2] = ["brim-logs", "mod-logs"];
+
+/// Made only by the Fix for a picked one that somebody deleted: who changed which setting shows on
+/// the History page, so a server needs no channel for it.
+const ONLY_AGAIN: &str = "config-logs";
 
 /// The [`ESSENTIAL`] log channels plus the named ones.
 fn essentials_and(only: Option<Vec<String>>) -> impl Fn(&str) -> bool {
@@ -2535,7 +2539,7 @@ fn log_gaps(
 async fn log_setup_todo(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     api::require(&st, &s, guild, Level::Viewer, false).await?;
     let (_, config) = store::current(&st.db, guild).await?;
-    let (missing, unset) = log_gaps(&config, |_| true);
+    let (missing, unset) = log_gaps(&config, |n| n != ONLY_AGAIN);
     let todo = !missing.is_empty()
         || !unset.is_empty()
         // A failed read counts as no deleted channel.
@@ -3022,6 +3026,8 @@ mod tests {
         for (p, _) in LOG_CHANNELS {
             *p.iter().fold(&mut c, |v, k| &mut v[*k]) = json!("5");
         }
+        // Not picked, and the button does not make it: that is no missing channel.
+        c["logging"]["config_changes"] = Value::Null;
         for e in log_gaps(&c, |_| true).1 {
             c["logging"]["events"][e] = json!("5");
         }
@@ -3050,6 +3056,7 @@ mod tests {
         let st = mock_state(app).await;
         let mut c = json!({"logging": {
             "fallback": "5",
+            "config_changes": "6",
             "routes": {"mod_command": "6", "auto_mod": "6", "panic": null},
             "events": {"message_delete": "6", "message_edit": null, "voice": "5"}
         }});
@@ -3062,9 +3069,29 @@ mod tests {
             "deleted, not picked"
         );
         assert!(l["routes"]["panic"].is_null(), "never set, not picked");
+        assert_eq!(l["config_changes"], "config-logs", "picked and deleted");
         assert_eq!(l["events"]["message_delete"], "discord-logs");
         assert!(l["events"]["message_edit"].is_null(), "left without one");
         assert_eq!(l["events"]["voice"], "5");
+    }
+
+    /// Who changed which setting shows on the dashboard: a server gets no channel for it.
+    #[tokio::test]
+    async fn setup_makes_no_config_changes_channel() {
+        let app = axum::Router::new().route(
+            "/guilds/1/channels",
+            axum::routing::get(|| async { Json(json!([{"id": "5", "name": "x", "type": 0}])) })
+                .post(|Json(b): Json<Value>| async move { Json(json!({"id": b["name"]})) }),
+        );
+        let st = mock_state(app).await;
+        let mut c = json!({});
+        let made = setup_logs(&st, 1, &mut c, Some(vec!["reports".into()])).await;
+        assert_eq!(made.unwrap(), ["brim-logs", "mod-logs", "reports"]);
+        assert!(c["logging"]["config_changes"].is_null());
+        // One that is picked and lives stays.
+        let mut c = json!({"logging": {"config_changes": "5"}});
+        setup_logs(&st, 1, &mut c, None).await.unwrap();
+        assert_eq!(c["logging"]["config_changes"], "5");
     }
 
     #[tokio::test]

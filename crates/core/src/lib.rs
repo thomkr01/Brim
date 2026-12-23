@@ -8,6 +8,7 @@ pub mod backups;
 pub mod bars;
 pub mod bot_noted;
 pub mod cases;
+pub mod change_log;
 pub mod cmdcfg;
 pub mod config;
 pub mod datareq;

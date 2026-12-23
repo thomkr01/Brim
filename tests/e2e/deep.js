@@ -88,6 +88,7 @@ async function matrix(browser) {
     // are removed), so this one never does: a 404 counts as allowed. What a rollback changes can raise
     // the bar (owner-only sections, the TA and EO lists); the Rust tests in api.rs cover that.
     ['POST', `${g}/history/999999/rollback`, (v) => ({ expected_version: v }), 'admin', true],
+    ['GET', `${g}/history/actions`, () => undefined, 'viewer', false],
     // The check changes nothing, so it needs no 2FA. The stop ends the run that the start before it made.
     ['POST', `${g}/wizard/auto-setup/check`, (v) => ({ expected_version: v }), 'admin', false],
     ['POST', `${g}/wizard/auto-setup`, (v) => ({ expected_version: v }), 'admin', true],

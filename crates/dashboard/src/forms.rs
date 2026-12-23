@@ -147,12 +147,13 @@ async fn check_roles(
     guild: i64,
     new: &Setup,
     old: Option<&Setup>,
-) -> Result<(), ApiError> {
+) -> Result<&'static str, ApiError> {
     for r in &new.body.ping_roles {
         if old.is_none_or(|o| !o.body.ping_roles.contains(r)) {
             crate::feeds::check_role(st, guild, Some(r.get() as i64)).await?;
         }
     }
+    let mut line = "";
     let was = old
         .map(|o| o.body.roles_on_submit.as_slice())
         .unwrap_or(&[]);
@@ -164,6 +165,7 @@ async fn check_roles(
     if new.body.roles_on_submit.as_slice() != was || loosened {
         let (min, step_up) = crate::access::level_of_bar(brim_core::bars::GIVES_ROLE);
         api::require(st, s, guild, min, step_up).await?;
+        line = brim_core::change_log::GIVES_ROLE;
         let give: Vec<i64> = new
             .body
             .roles_on_submit
@@ -176,13 +178,14 @@ async fn check_roles(
     if new.body.outcasts && old.is_none_or(|o| !o.body.outcasts) {
         let (min, step_up) = crate::access::level_of_bar(brim_core::bars::GIVES_ROLE);
         api::require(st, s, guild, min, step_up).await?;
+        line = brim_core::change_log::GIVES_ROLE;
     }
     // Who may answer: roles of this server only, or nobody could match them.
     if old.is_none_or(|o| o.body.who.roles().ne(new.body.who.roles())) {
         let who: Vec<i64> = new.body.who.roles().map(|r| r.get() as i64).collect();
         crate::give_role::own_roles(st, guild, &who).await?;
     }
-    Ok(())
+    Ok(line)
 }
 
 /// The channel of a form: a picked one is a text channel of this server that is not one of Brim's
@@ -218,7 +221,7 @@ async fn create(
 ) -> Res {
     writer(&st, &s, guild).await?;
     check_review(&st, guild, &b, None).await?;
-    check_roles(&st, &s, guild, &b, None).await?;
+    let gives = check_roles(&st, &s, guild, &b, None).await?;
     check_channel(&st, &s, guild, &b, None).await?;
     let id = store::create(&st.db, guild, s.user_id, &b)
         .await?
@@ -236,7 +239,7 @@ async fn create(
         &st,
         &s,
         guild,
-        format!("made the form #{id} “{}”", b.name.trim()),
+        format!("made the form #{id} “{}”{gives}", b.name.trim()),
     )
     .await?;
     Ok(Json(json!({"id": id})))
@@ -265,7 +268,7 @@ async fn update(
     writer(&st, &s, guild).await?;
     let old = found(&st, guild, id).await?.setup();
     check_review(&st, guild, &b, Some(&old)).await?;
-    check_roles(&st, &s, guild, &b, Some(&old)).await?;
+    let gives = check_roles(&st, &s, guild, &b, Some(&old)).await?;
     check_channel(&st, &s, guild, &b, Some(&old)).await?;
     if !store::update(&st.db, guild, id, &b).await?.map_err(bad)? {
         return Err(ApiError::NotFound);
@@ -283,7 +286,7 @@ async fn update(
         &st,
         &s,
         guild,
-        format!("changed the form #{id} “{}”", b.name.trim()),
+        format!("changed the form #{id} “{}”{gives}", b.name.trim()),
     )
     .await?;
     Ok(Json(json!({"ok": true})))

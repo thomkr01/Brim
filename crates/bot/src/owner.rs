@@ -185,7 +185,7 @@ pub async fn on_owner(app: &App, gid: Id<GuildMarker>, discord: Id<UserMarker>) 
     .await?;
     // A config version of its own, so History shows it and a rollback sees the removal.
     crate::settings::append(app, tx, gid, version, &mut doc, app.me.get()).await?;
-    // From here on nothing can fail: only cache drops and best-effort DMs.
+    // From here on nothing can fail: only cache drops, a log line and best-effort DMs.
     app.forget_cfg(gid.get());
     app.invalidate_guild(gid);
     let name = md(&verify::guild_name(app, gid).await);
@@ -197,6 +197,12 @@ pub async fn on_owner(app: &App, gid: Id<GuildMarker>, discord: Id<UserMarker>) 
         other: &other,
         qw: &qw,
     };
+    let text = format!(
+        "This server has a new owner in Brim: {}, before that {}. Extra Owners, Trusted Admins and the members of strong permits lost their access until the new owner keeps them.",
+        brim_core::people::person(owner),
+        brim_core::people::person(old)
+    );
+    crate::channel_push::history(app, g, app.me.get() as i64, &text).await;
     if let Some(text) = handover_text(&name, &h, gid) {
         reply::dm_msg(
             app,
@@ -391,7 +397,8 @@ mod tests {
     async fn an_owner_change_stores_and_removes_the_old_staff() {
         let Some(t) = T::new(202).await else { return };
         let (o, new) = (t.owner(), t.base + 8);
-        t.server_config(0, o, json!({})).await;
+        t.server_config(0, o, json!({"logging": {"fallback": "88"}}))
+            .await;
         t.exec("INSERT INTO extra_owners (guild_id, user_id) VALUES ($1, $1 + 1)")
             .await;
         t.exec("INSERT INTO trusted_admins (guild_id, user_id) VALUES ($1, $1 + 2)")
@@ -419,7 +426,21 @@ mod tests {
         t.set(|m| {
             m.owners.insert(t.g(0).get(), new);
         });
+        // The log channel is private.
+        let log = (t.g(0), Id::new(88));
+        let private = (false, std::time::Instant::now());
+        t.app.log_public.lock().unwrap().insert(log, private);
         on_owner(&t.app, t.g(0), Id::new(new)).await.unwrap();
+        // Staff hear of it in the Brim logs channel; an ordinary change shows on the dashboard only.
+        assert_eq!(t.calls("channels/88/messages"), 1);
+        let g = t.base as i64;
+        crate::channel_push::history(&t.app, g, 7, "<@7> pushed the channel setup: 1 of 1").await;
+        assert_eq!(t.calls("channels/88/messages"), 1);
+        assert_eq!(
+            t.count("SELECT count(*) FROM dashboard_audit WHERE guild_id = $1")
+                .await,
+            2
+        );
         let cfg: Value = sqlx::query_scalar(
             "SELECT config FROM guild_config WHERE guild_id = $1 ORDER BY version DESC LIMIT 1",
         )

@@ -329,6 +329,7 @@ pub fn router(st: AppState, dist: &str) -> Router {
             post(api::import).layer(DefaultBodyLimit::max(1024 * 1024)),
         )
         .route(&format!("{g}/history"), get(api::history))
+        .route(&format!("{g}/history/actions"), get(api::history_actions))
         .route(&format!("{g}/mcp-reads"), get(api::mcp_reads))
         .route(
             &format!("{g}/history/{{from}}/{{to}}"),
