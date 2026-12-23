@@ -2524,8 +2524,8 @@ fn d5_entries(out: &mut Vec<Def>) {
         );
     }
     plain(out, "server.unlock_incomplete", "Unlock Incomplete", srv, "Unlock Incomplete", ALERT,
-        vec!["`{tries}` permission changes could not be undone. Check Brim's role and permissions. Brim tries again for about 15 minutes; after that, fix them by hand.".into()],
-        &["tries"], &["tries"], "how many permission changes could not be undone");
+        vec!["`{tries}` changes could not be undone. Check Brim's role and permissions. Brim tries again for about 15 minutes; after that, fix them by hand.".into()],
+        &["tries"], &["tries"], "how many changes could not be undone");
     plain(out, "server.lock_incomplete", "Lock Incomplete", srv, "Lock Incomplete", ALERT,
         vec!["The lock left {permissions}. Brim's own role does not have it, so Brim could not give it back later. Give it to Brim's role in Discord, then unlock and lock again.".into()],
         &["permissions"], &["permissions"], "the permissions the lock left");

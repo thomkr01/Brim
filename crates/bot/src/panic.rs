@@ -1089,10 +1089,19 @@ pub async fn end(app: &App, gid: Id<GuildMarker>, payload: &Value) -> Result<()>
     .fetch_optional(&app.pool)
     .await?;
     let payload = now.as_ref().unwrap_or(payload);
+    // What Discord did not answer stays in the job for its next try, after the unlock below.
+    let (mut open, mut unanswered) = (vec![], None);
     for saved in payload["exempt"].as_array().into_iter().flatten() {
         if let Err(e) = unexempt(app, gid, saved).await {
             tracing::warn!(?e, "panic: restoring category overwrite failed");
+            if crate::http_err::outage(&e) {
+                open.push(saved);
+                unanswered = Some(e);
+            }
         }
+    }
+    if unanswered.is_some() {
+        own_step(app, gid, json!({ "exempt": open })).await;
     }
     // Jobs from before `locked` existed unlock the role lock as they did, and had no server lock.
     let role = payload[ROLE_LOCK].as_bool().unwrap_or(true);
@@ -1113,6 +1122,9 @@ pub async fn end(app: &App, gid: Id<GuildMarker>, payload: &Value) -> Result<()>
             }
             r?;
         }
+    }
+    if let Some(e) = unanswered {
+        return Err(e);
     }
     // Panic has ended: a failed log must not retry the end, which writes old overwrites again.
     if let Err(e) = send_log(app, gid.get(), LogKind::Panic, end_log(payload)).await {

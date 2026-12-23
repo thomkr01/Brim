@@ -482,6 +482,10 @@ fn live_route(m: &mut Mock, method: &str, parts: &[&str], body: &str) -> Option<
             ok(&l.channels[i])
         }
         ("DELETE", ["channels", c]) => ok(&l.channels.remove(at(&l.channels, c)?)),
+        ("PUT", ["guilds", _, "incident-actions"]) => {
+            l.guild["incidents_data"] = b.clone();
+            ok(&b)
+        }
         ("PUT", ["channels", c, "permissions", t]) => {
             let i = at(&l.channels, c)?;
             let synced = synced(&l.channels, c);

@@ -2712,6 +2712,21 @@ async fn a_cause_for_staff_is_told_once_and_not_tried_again() {
     end("sticky_restore", 1, again, Ok(())).await;
     assert_eq!((said(), kept().await), (5, 2));
     assert_eq!(end("unlock", 1, json!({}), Err(missing().await)).await, 1);
+    // What puts something back waits for an outage to end, also at its last try. A refusal counts,
+    // and a lock that nobody has begun is given up.
+    let down = || Err(sqlx::Error::PoolTimedOut.into());
+    let finish = json!({"finish": "Server"});
+    for (kind, p) in [
+        ("unlock", json!({})),
+        ("panic_end", json!({})),
+        ("lock", finish),
+    ] {
+        assert_eq!(end(kind, last, p, down()).await, 1, "{kind}");
+    }
+    assert_eq!((said(), kept().await), (5, 2));
+    end("lock", last, json!({"kind": "server"}), down()).await;
+    end("unlock", last, json!({}), Err(missing().await)).await;
+    assert_eq!((said(), kept().await), (7, 4));
     t.exec("DELETE FROM jobs_given_up WHERE guild_id = $1")
         .await;
     t.cleanup().await;

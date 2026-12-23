@@ -748,7 +748,7 @@ pub(crate) async fn raid_lock(
     if left <= 0 {
         return Ok(());
     }
-    if !lockdown::lock_for(app, gid, kind.clone(), Some(left)).await? {
+    if !lockdown::lock_job(app, gid, kind.clone(), Some(left)).await? {
         // Staff or panic hold that part already: their lock stays as it is.
         return Ok(());
     }

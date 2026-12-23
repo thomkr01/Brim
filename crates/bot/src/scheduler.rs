@@ -151,7 +151,7 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
                 .or_else(|| p["channel"].as_str()?.parse().ok());
             let kind = kind_from(p["kind"].as_str().unwrap_or_default(), channel)
                 .context("job payload has no valid lock kind")?;
-            let locked = lockdown::lock_for(app, gid, kind, p["duration_s"].as_i64()).await?;
+            let locked = lockdown::lock_job(app, gid, kind, p["duration_s"].as_i64()).await?;
             lockdown::count(app, gid, "lockdown", "staff", locked.into());
         }
         // Timed unlocks name their lock; older jobs and the dashboard's lift everything.
@@ -689,6 +689,17 @@ impl std::error::Error for Overran {}
 /// Seconds until its next try, so the server's other jobs go first.
 const OVERRAN_WAIT: i32 = 300;
 
+/// The job ends a lock or panic mode, or finishes a lock: it has something to put back, so it is not
+/// given up while Discord does not answer.
+fn lifts(job: &jobs::Job) -> bool {
+    matches!(job.kind.as_str(), "unlock" | "panic_end")
+        || (job.kind == "lock" && !job.payload["finish"].is_null())
+}
+
+/// How long such a job is tried again without a counted try, and the seconds in between.
+const LIFT_SECS: i32 = 30 * 24 * 3600;
+const LIFT_AGAIN: i32 = 60;
+
 /// Side tasks (DMs, thread fills, catch-ups) that run at once; the rest wait their turn, so a flood
 /// of them never takes the database connections the events and the lanes need.
 const SIDE_TASKS: usize = 8;
@@ -953,14 +964,18 @@ async fn ended(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job, ran: Result<()>
             let stands = lane != jobs::Lane::Urgent
                 && !jobs::PROTECT.contains(&job.kind.as_str())
                 && http_err::needs_staff(&e);
-            let secs = match over {
-                true => OVERRAN_WAIT,
-                false => jobs::retry_in(lane, job.attempts),
+            let lift = lifts(&job) && http_err::outage(&e);
+            let secs = match (over, lift) {
+                (true, _) => OVERRAN_WAIT,
+                (_, true) => LIFT_AGAIN,
+                _ => jobs::retry_in(lane, job.attempts),
             };
             let free = if stands {
                 None
             } else if over {
                 Some((jobs::WALK_SECS, None))
+            } else if lift {
+                Some((LIFT_SECS, None))
             } else if lane == jobs::Lane::Urgent && http_err::outage(&e) {
                 Some((jobs::URGENT_OUTAGE_SECS, None))
             } else if lane == jobs::Lane::Heavy {

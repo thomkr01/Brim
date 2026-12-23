@@ -349,11 +349,24 @@ impl Snapshot {
             self.denied
                 .extend(overwrite_bits(&was.denied, at).map(bits));
         }
+        // The pause that this lock found was the old lock's own.
+        if was.invites_paused && (all || self.invites_paused) {
+            self.invites_paused = true;
+            self.prior_pauses = was.prior_pauses;
+            left.invites_paused = false;
+        }
+        if all {
+            self.locked_channel = self.locked_channel.or(left.locked_channel.take());
+        }
     }
 
     /// Nothing is left to put back.
     pub fn is_empty(&self) -> bool {
-        self.role_perms.is_empty() && self.given.is_empty() && self.channel_denies.is_empty()
+        self.role_perms.is_empty()
+            && self.given.is_empty()
+            && self.channel_denies.is_empty()
+            && !self.invites_paused
+            && self.locked_channel.is_none()
     }
 }
 
@@ -1617,6 +1630,34 @@ mod tests {
         assert!(ours[0].title.starts_with("<@&21> and <@&22> cannot write"));
         assert!(ours[0].fixes.is_empty());
         assert!(!found(&[20, 23]).iter().any(|p| p.id.starts_with("staff_")));
+    }
+
+    #[test]
+    fn a_new_lock_takes_over_the_pause_and_the_notice() {
+        let left = || Snapshot {
+            kind: Some(LockKind::Blind),
+            invites_paused: true,
+            prior_pauses: (Some(5), None),
+            locked_channel: Some(9),
+            tries: 1,
+            ..Default::default()
+        };
+        assert!(!left().is_empty());
+        let take = |kind: LockKind, invites_paused| {
+            let (mut old, mut new) = (left(), Snapshot::default());
+            (new.kind, new.invites_paused) = (Some(kind), invites_paused);
+            new.prior_pauses = (Some(7), None);
+            new.take_over(&mut old);
+            (new, old)
+        };
+        let (new, old) = take(LockKind::Blind, false);
+        assert!(new.invites_paused && old.is_empty());
+        assert_eq!((new.prior_pauses.0, new.locked_channel), (Some(5), Some(9)));
+        let (new, old) = take(LockKind::Join(JoinLock::Kick), true);
+        assert_eq!(new.prior_pauses.0, Some(5));
+        assert!(!old.invites_paused && old.locked_channel == Some(9));
+        let (new, old) = take(LockKind::Server, false);
+        assert!(!new.invites_paused && old.invites_paused);
     }
 
     #[test]

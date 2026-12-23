@@ -2129,7 +2129,7 @@ fn lock_target(e: &AuditLogEntry, locks: &[brim_automod::lockdown::Snapshot]) ->
 /// During a lock, a change to a locked role or overwrite is set back (unless an Owner, Extra
 /// Owner or Trusted Admin made it), logged, and counted on the Channel or Role Updates card
 /// if `punish` (anti-nuke on).
-async fn guard_lock(
+pub(crate) async fn guard_lock(
     app: &App,
     cfg: &GuildCfg,
     e: &AuditLogEntry,
@@ -2139,14 +2139,22 @@ async fn guard_lock(
     let Some(gid) = e.guild_id else {
         return Ok(());
     };
-    let locks = crate::lockdown::active_locks(app, gid.get()).await?;
-    let Some(locked) = lock_target(e, &locks) else {
-        return Ok(());
+    let target = async || {
+        let locks = crate::lockdown::active_locks(app, gid.get()).await?;
+        anyhow::Ok(lock_target(e, &locks))
     };
+    if target().await?.is_none() {
+        return Ok(());
+    }
     // Unknown is set back as for anyone, but not counted: undo, not punish.
     let lookup = app.is_immune(gid, actor).await;
     let unsure = lookup.is_err();
     let immune = lookup.unwrap_or(false);
+    // Read again while no lock or unlock runs: a set-back after an unlock would lock for good.
+    let one = crate::lockdown::exclusive(app, gid).await;
+    let Some(locked) = target().await? else {
+        return Ok(());
+    };
     let set_back: Result<()> = async {
         match &locked {
             _ if immune => {}
@@ -2176,6 +2184,7 @@ async fn guard_lock(
         Ok(())
     }
     .await;
+    drop(one);
     let (what, action) = match &locked {
         Locked::Role { id, .. } => (format!("<@&{id}>"), Action::RoleUpdate),
         Locked::Overwrite { channel, role, .. } => {

@@ -690,6 +690,268 @@ fn no_answer(t: &T, on: bool) {
     t.set(|m| m.fail_writes = on.then_some((0, 10_000, 502)));
 }
 
+/// A lock whose job failed halfway is finished by its own `finish` job. The job that asked for it
+/// is done: staff may unlock in between, and nothing locks again.
+#[tokio::test]
+async fn a_lock_job_that_failed_halfway_never_locks_again() {
+    let Some(t) = T::new(331).await else { return };
+    let gid = table(&t, 0, true, 0, true).await;
+    let before = state(&t, gid);
+    let until = (now_secs() + 600) * 1000;
+    let raid = json!({"lock": LockKind::Server, "until_ms": until, "code": "x"});
+    for (kind, payload) in [
+        ("lock", json!({"kind": "server", "by": t.owner()})),
+        (crate::joingate::RAID_LOCK, raid),
+    ] {
+        no_answer(&t, true);
+        assert_eq!(
+            work(&t, gid, kind, payload.clone(), 1).await,
+            None,
+            "{kind}"
+        );
+        // A second press meets the lock that is cut off.
+        assert_eq!(work(&t, gid, kind, payload, 1).await, None, "{kind} again");
+        no_answer(&t, false);
+        let jobs = t.take("lock").await;
+        assert!(!jobs.is_empty(), "{kind}: nobody finishes it");
+        for (_, job, _) in jobs {
+            assert_eq!(work(&t, gid, "lock", job, 1).await, None);
+        }
+        assert_eq!(holding(&t.app, gid).await.unwrap(), [LockKind::Server]);
+        unlock(&t.app, gid, None).await.unwrap();
+        assert_eq!(state(&t, gid), before);
+        assert!(t.take("lock").await.is_empty());
+    }
+    end(&t).await;
+}
+
+/// Discord is down at the end of a lock: no try counts, and nothing that must be put back is
+/// given up. When Discord answers again, everything is as before.
+#[tokio::test]
+async fn an_outage_never_ends_an_unlock() {
+    let Some(t) = T::new(332).await else { return };
+    let gid = table(&t, 0, true, 0, true).await;
+    let before = state(&t, gid);
+    let g = gid.get();
+    let down = |on: bool| t.set(|m| m.fail_at = on.then(|| format!("GET /guilds/{g}")));
+    let timer = json!({"lock": LockKind::Server});
+    let panic = json!({"unlock": true, "locked": false, "locked_server": true, "exempt": []});
+    for (kind, job) in [("unlock", timer), ("panic_end", panic)] {
+        lock(&t.app, gid, LockKind::Server).await.unwrap();
+        down(true);
+        assert_eq!(work(&t, gid, kind, job.clone(), 5).await, Some(4), "{kind}");
+        down(false);
+        assert_eq!(work(&t, gid, kind, job, 5).await, None, "{kind}");
+        assert_eq!(state(&t, gid), before, "{kind}");
+    }
+    // The category that panic mode opened for members stays in the job until it is closed again.
+    let ow = PermissionOverwrite {
+        id: Id::new(MEMBER),
+        kind: PermissionOverwriteType::Role,
+        allow: Some(Permissions::SEND_MESSAGES),
+        deny: None,
+    };
+    let http = &t.app.http;
+    let hidden = http.update_channel_permission(Id::new(PLAIN), &ow);
+    hidden.await.unwrap();
+    let exempt = json!([{"channel": PLAIN, "role": MEMBER, "had": false}]);
+    let panic = json!({"unlock": false, "locked": false, "exempt": exempt});
+    t.set(|m| m.fail_at = Some(format!("DELETE /channels/{PLAIN}/permissions")));
+    let left = work(&t, gid, "panic_end", panic.clone(), 5).await;
+    assert_eq!(left, Some(4));
+    down(false);
+    assert_eq!(work(&t, gid, "panic_end", panic, 5).await, None);
+    assert_eq!(state(&t, gid), before);
+    // The lock that Discord cut off.
+    no_answer(&t, true);
+    lock(&t.app, gid, LockKind::Server).await.unwrap_err();
+    let own_job = json!({"finish": LockKind::Server});
+    assert_eq!(work(&t, gid, "lock", own_job, 5).await, Some(4));
+    // The role list answers and the changes do not.
+    no_answer(&t, false);
+    assert!(finish(&t.app, gid).await.unwrap());
+    no_answer(&t, true);
+    for n in 0..8 {
+        unlock(&t.app, gid, None).await.unwrap();
+        let locks = store::locks(&t.app.pool, g).await.unwrap();
+        assert!(locks.len() == 1 && locks[0].is_left(), "try {n}");
+        assert_eq!(t.take("unlock").await.len(), 1, "try {n}");
+    }
+    no_answer(&t, false);
+    unlock(&t.app, gid, None).await.unwrap();
+    assert_eq!(state(&t, gid), before);
+    assert!(active(&t.app, gid).await.unwrap().is_empty());
+    end(&t).await;
+}
+
+/// The time a caller asks for goes only on the lock that this caller made.
+#[tokio::test]
+async fn a_raid_gives_no_end_to_the_lock_of_staff() {
+    let Some(t) = T::new(333).await else { return };
+    let gid = table(&t, 0, true, 0, true).await;
+    no_answer(&t, true);
+    lock(&t.app, gid, LockKind::Server).await.unwrap_err();
+    no_answer(&t, false);
+    let end_job = json!({"code": "x"});
+    brim_core::jobs::enqueue(
+        &t.app.pool,
+        gid.get() as i64,
+        "raid_end",
+        end_job,
+        now_secs() + 600,
+    )
+    .await
+    .unwrap();
+    let until = (now_secs() + 600) * 1000;
+    let raid = json!({"lock": LockKind::Server, "until_ms": until, "code": "x"});
+    crate::joingate::raid_lock(&t.app, gid, &raid)
+        .await
+        .unwrap();
+    assert_eq!(holding(&t.app, gid).await.unwrap(), [LockKind::Server]);
+    assert!(t.take("unlock").await.is_empty(), "staff set no end");
+    assert!(t.take("raid_end").await[0].1["lock"].is_null());
+    unlock(&t.app, gid, None).await.unwrap();
+    // Its own lock has its end, also when Discord cut it off.
+    no_answer(&t, true);
+    lock_for(&t.app, gid, LockKind::Server, Some(600))
+        .await
+        .unwrap_err();
+    assert_eq!(t.take("unlock").await.len(), 1);
+    no_answer(&t, false);
+    end(&t).await;
+}
+
+/// The invite pause and #server-locked stay with the rest of an unlock until they are put back.
+#[tokio::test]
+async fn an_unlock_tries_the_invites_and_the_notice_again() {
+    let Some(t) = T::new(334).await else { return };
+    let gid = table(&t, 0, true, 0, true).await;
+    let g = gid.get();
+    let paused = || {
+        let m = t.mock.lock().unwrap();
+        !m.live[&g].guild["incidents_data"]["invites_disabled_until"].is_null()
+    };
+    let notice = || {
+        let m = t.mock.lock().unwrap();
+        let mut all = m.live[&g].channels.iter();
+        all.find(|c| c["name"] == "server-locked")
+            .map(|c| bits(&c["id"]))
+    };
+    let kick = LockKind::Join(JoinLock::Kick);
+    for new_lock in [false, true] {
+        lock(&t.app, gid, kick.clone()).await.unwrap();
+        lock(&t.app, gid, LockKind::Blind).await.unwrap();
+        assert!(paused());
+        let (pause, delete) = (
+            format!("PUT /guilds/{g}/incident-actions"),
+            format!("DELETE /channels/{}", notice().unwrap()),
+        );
+        for (one, path) in [(&kick, pause), (&LockKind::Blind, delete)] {
+            t.set(|m| m.fail_at = Some(path));
+            unlock(&t.app, gid, Some(one)).await.unwrap();
+        }
+        t.set(|m| m.fail_at = None);
+        assert!(paused() && notice().is_some());
+        assert!(holding(&t.app, gid).await.unwrap().is_empty());
+        if new_lock {
+            // A new lock takes both over, and its unlock puts back what was there before the first.
+            lock(&t.app, gid, kick.clone()).await.unwrap();
+            lock(&t.app, gid, LockKind::Blind).await.unwrap();
+            unlock(&t.app, gid, None).await.unwrap();
+        } else {
+            unlock_left(&t.app, gid, Some(&kick)).await.unwrap();
+            unlock_left(&t.app, gid, Some(&LockKind::Blind))
+                .await
+                .unwrap();
+        }
+        t.take("unlock").await;
+        assert_eq!((paused(), notice()), (false, None), "new lock {new_lock}");
+        assert!(active(&t.app, gid).await.unwrap().is_empty());
+    }
+    end(&t).await;
+}
+
+/// The set-back of a changed lock and an unlock never run at the same time.
+#[tokio::test]
+async fn a_set_back_never_closes_what_an_unlock_opened() {
+    let Some(t) = T::new(335).await else { return };
+    let gid = table(&t, 0, true, 0, true).await;
+    let before = state(&t, gid);
+    let one = LockKind::Channel(ALL);
+    lock(&t.app, gid, one.clone()).await.unwrap();
+    let cfg = t.app.cfg(gid.get()).await.unwrap();
+    let entry: twilight_model::guild::audit_log::AuditLogEntry = serde_json::from_value(json!({
+        "action_type": 14, "changes": [{"key": "deny", "old_value": "2048", "new_value": "0"}],
+        "id": "1", "user_id": "61", "target_id": ALL.to_string(), "guild_id": gid.to_string(),
+        "options": {"id": MEMBER.to_string(), "type": "0"}
+    }))
+    .unwrap();
+    let guard = |e| {
+        let (app, cfg) = (t.app.clone(), cfg.clone());
+        tokio::spawn(async move {
+            crate::antinuke::guard_lock(&app, &cfg, &e, Id::new(61), false).await
+        })
+    };
+    // Its call is on the way when the unlock comes.
+    t.set(|m| m.slow = vec![(format!("permissions/{MEMBER}"), 400)]);
+    let late = guard(entry.clone());
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    t.set(|m| m.slow.clear());
+    unlock(&t.app, gid, None).await.unwrap();
+    late.await.unwrap().unwrap();
+    assert_eq!(state(&t, gid), before);
+    // While the lock is on, the change is set back.
+    lock(&t.app, gid, one).await.unwrap();
+    let whole = state(&t, gid);
+    t.app
+        .http
+        .delete_channel_permission(Id::new(ALL))
+        .role(Id::new(MEMBER))
+        .await
+        .unwrap();
+    guard(entry).await.unwrap().unwrap();
+    assert_eq!(state(&t, gid), whole);
+    end(&t).await;
+}
+
+/// Channels made while a blind lock is cut off leave it cut off, so the rest is still hidden later.
+#[tokio::test]
+async fn new_channels_do_not_finish_a_cut_lock() {
+    let Some(t) = T::new(336).await else { return };
+    let gid = table(&t, 0, true, 0, true).await;
+    let (before, was) = (state(&t, gid), all_do(&t, gid));
+    let open = json!([{"id": gid.to_string(), "type": 0, "allow": VIEW.to_string(), "deny": "0"}]);
+    let make = || {
+        t.set(|m| {
+            let l = m.live.get_mut(&gid.get()).unwrap();
+            l.channel(800, json!({"permission_overwrites": open}));
+        })
+    };
+    let gone = || {
+        t.set(|m| {
+            let l = m.live.get_mut(&gid.get()).unwrap();
+            l.channels.retain(|c| c["id"] != "800");
+        })
+    };
+    for cut_first in [true, false] {
+        no_answer(&t, cut_first);
+        assert_eq!(lock(&t.app, gid, LockKind::Blind).await.is_err(), cut_first);
+        no_answer(&t, !cut_first);
+        make();
+        let made = lock_new_channels(&t.app, gid, &[800]).await;
+        assert_eq!(made.is_err(), !cut_first, "{made:?}");
+        no_answer(&t, false);
+        assert!(!t.take("lock").await.is_empty(), "nobody finishes it");
+        assert!(finish(&t.app, gid).await.unwrap(), "it counts as done");
+        assert_eq!(may(&t, gid, &[MEMBER], 800) & VIEW, 0);
+        gone();
+        holds(true, &LockKind::Blind, &was, &all_do(&t, gid), "blind");
+        unlock(&t.app, gid, None).await.unwrap();
+        assert_eq!(state(&t, gid), before);
+    }
+    end(&t).await;
+}
+
 /// A locked channel that was deleted: its lock can be lifted, and ends by itself.
 #[tokio::test]
 async fn a_deleted_channel_takes_its_lock_with_it() {

@@ -39,8 +39,8 @@ Lock one channel or the whole server. A lock takes writing from your main roles 
 - **New members can verify.** The verification channel stays visible to @everyone, also while the other channels are hidden.
 - **One channel.** The Lockdown page lists each locked channel with its own Unlock. The lock of a deleted channel ends by itself.
 - **What Brim cannot give back stays.** Discord lets Brim give only a permission that Brim's own role has. The lock leaves the others, and the server log says which ones ("Lock Incomplete"). The Overview names them before a lock too. Give Brim's role Administrator to lock everything.
-- **One refused role stops nothing.** Brim locks the rest, and the server log names each role and channel it could not lock. When Discord does not answer, Brim finishes the lock later.
-- **An unlock that Discord refuses is tried again.** Brim tries for about 15 minutes, then the log asks you to fix the rest by hand. New members are let in meanwhile, and you can start a new lock.
+- **One refused role stops nothing.** Brim locks the rest, and the server log names each role and channel it could not lock. When Discord does not answer, Brim finishes the lock later. When you unlock before that, the server stays unlocked.
+- **An unlock that Discord refuses is tried again.** Brim tries for about 15 minutes, and the log asks you to fix by hand what is left after that. The Lockdown page shows "Unlock not finished" meanwhile. When Discord does not answer at all, Brim goes on until it does, also at the end of a timed lock. New members are let in meanwhile, and you can start a new lock.
 
 ## Verification
 

@@ -54,17 +54,18 @@ pub async fn clear_strikes(db: &PgPool, guild: u64, user: u64) -> Result<()> {
 }
 
 pub async fn save_lock(db: &PgPool, guild: u64, snap: &Snapshot) -> Result<()> {
-    save_lock_over(db, guild, snap, &[]).await
+    save_lock_over(db, guild, snap, &[], None).await
 }
 
 /// Saves a new lock and, in the same step, what it left of the refused unlocks it took over
 /// (`Snapshot::take_over`): nobody then puts back what the new lock holds. One of the lock's own
-/// kind is replaced by it.
+/// kind is replaced by it. `timer`: the job that lifts the lock, with its time.
 pub async fn save_lock_over(
     db: &PgPool,
     guild: u64,
     snap: &Snapshot,
     left: &[Snapshot],
+    timer: Option<(serde_json::Value, DateTime<Utc>)>,
 ) -> Result<()> {
     let mut tx = db.begin().await?;
     sqlx::query(
@@ -89,6 +90,9 @@ pub async fn save_lock_over(
             .bind(sqlx::types::Json(l))
             .execute(&mut *tx)
             .await?;
+    }
+    if let Some((job, at)) = timer {
+        schedule(&mut *tx, guild, "unlock", job, at).await?;
     }
     tx.commit().await
 }
@@ -155,6 +159,11 @@ pub async fn locking(db: &PgPool, guild: u64) -> Result<Vec<Snapshot>> {
     .fetch_all(db)
     .await?;
     Ok(rows.into_iter().map(|(s,)| s.0).collect())
+}
+
+/// Marks an active lock as not fully applied: its `finish` job or the next start goes on with it.
+pub async fn lock_cut(db: &PgPool, guild: u64, snap: &Snapshot) -> Result<()> {
+    set_state(db, guild, snap, "locking").await.map(drop)
 }
 
 /// Marks a saved lock as fully applied.
@@ -225,9 +234,9 @@ pub async fn interrupted(db: &PgPool) -> Result<Vec<(u64, Snapshot, bool)>> {
         .collect())
 }
 
-/// Queue a restart-safe timer, e.g. kind `lock_expiry`, `raid_end`, `panic_end`.
-pub async fn schedule(
-    db: &PgPool,
+/// Queue a restart-safe timer, e.g. kind `unlock`, `raid_end`, `panic_end`.
+pub async fn schedule<'e>(
+    db: impl sqlx::PgExecutor<'e>,
     guild: u64,
     kind: &str,
     payload: serde_json::Value,

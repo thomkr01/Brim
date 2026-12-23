@@ -33,6 +33,18 @@ const MAX_WAIT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limited(pub Duration);
 
+/// Discord answered with this status (not 2xx) and body.
+#[derive(Debug)]
+pub struct Refused(pub u16, pub String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "discord {}: {}", self.0, self.1)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 impl std::fmt::Display for Limited {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let secs = self.0.as_secs_f64().ceil() as u64;
@@ -319,7 +331,7 @@ impl Api {
         self
     }
 
-    /// Sends [`Self::raw`] calls to `base` (ending in `/api/v10`) instead of Discord: for tests.
+    /// Sends [`Self::raw`] and pause calls to `base` (ending in `/api/v10`) instead of Discord: for tests.
     pub fn with_base(mut self, base: &str) -> Self {
         self.base = base.into();
         self
@@ -343,7 +355,7 @@ impl Api {
     ) -> Result<Value> {
         let (status, text) = self.exchange(req, body, tries).await?;
         if !(200..300).contains(&status) {
-            bail!("discord {status}: {text}");
+            return Err(Refused(status, text).into());
         }
         Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
     }
@@ -413,7 +425,7 @@ impl Api {
         let body = invites_body(until);
         self.send(
             self.http
-                .put(format!("{API}/guilds/{guild}/incident-actions")),
+                .put(format!("{}/guilds/{guild}/incident-actions", self.base)),
             Some(body),
         )
         .await?;
@@ -424,7 +436,11 @@ impl Api {
     /// waits on it.
     pub async fn pauses(&self, guild: u64) -> Result<Pauses> {
         let v = self
-            .send_tries(self.http.get(format!("{API}/guilds/{guild}")), None, 1)
+            .send_tries(
+                self.http.get(format!("{}/guilds/{guild}", self.base)),
+                None,
+                1,
+            )
             .await?;
         Ok(pauses_of(&v["incidents_data"]))
     }
@@ -434,7 +450,7 @@ impl Api {
     pub async fn set_pauses(&self, guild: u64, now_ms: i64, p: Pauses) -> Result<()> {
         self.send(
             self.http
-                .put(format!("{API}/guilds/{guild}/incident-actions")),
+                .put(format!("{}/guilds/{guild}/incident-actions", self.base)),
             Some(pauses_body(now_ms, p)),
         )
         .await?;

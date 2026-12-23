@@ -83,6 +83,8 @@ pub fn refused(e: &anyhow::Error) -> bool {
         || e.downcast_ref::<Error>()
             .and_then(status_code)
             .is_some_and(|(s, _)| (400..500).contains(&s) && s != 429)
+        || e.downcast_ref::<brim_automod::discord_api::Refused>()
+            .is_some_and(|r| (400..500).contains(&r.0))
 }
 
 /// Discord or the database did not answer (a 5xx, a time out, no connection): a later try can get

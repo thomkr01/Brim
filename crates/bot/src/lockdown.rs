@@ -138,6 +138,29 @@ pub async fn lock_saving(
     lock_marked(app, gid, kind, secs, saved, None).await
 }
 
+/// [`lock_for`] for a job. Once the lock is saved, or meets one that Discord cut off, its `finish`
+/// job owns the rest: the job that asked is done, so its next try never locks a server that staff
+/// unlocked meanwhile.
+pub(crate) async fn lock_job(
+    app: &App,
+    gid: Id<GuildMarker>,
+    kind: LockKind,
+    secs: Option<i64>,
+) -> Result<bool> {
+    let mut saved = false;
+    let e = match lock_saving(app, gid, kind.clone(), secs, &mut saved).await {
+        Ok(locked) => return Ok(locked),
+        Err(e) => e,
+    };
+    let cut = store::locking(&app.pool, gid.get()).await?;
+    let mut cut = cut.iter().filter_map(|s| s.kind.as_ref());
+    if !saved && !cut.any(|k| k.overlaps(&kind)) {
+        return Err(e);
+    }
+    tracing::warn!(?e, "a lock was cut off, its own job finishes it");
+    Ok(saved)
+}
+
 /// [`lock_saving`] that, with `panic_key`, marks the lock as panic's own (`panic::own_lock`) right
 /// after its snapshot is saved, while no other lock or unlock of the guild can run: an unlock or a
 /// second lock then always sees the mark.
@@ -168,7 +191,7 @@ pub async fn lock_marked(
     let _one = exclusive(app, gid).await;
     // A lock of this part that Discord or a restart cut off is no reason to do nothing: it is
     // finished first (the retry of a failed lock job, or a second press).
-    let finished = finish_cut(app, gid, Some(&kind), secs).await?;
+    let finished = finish_cut(app, gid, Some(&kind)).await?;
     // What is left of a refused unlock is no lock: this one takes its saved values over.
     let snaps = store::locks(&app.pool, gid.get()).await?;
     let (mut left, snaps): (Vec<_>, Vec<_>) = snaps.into_iter().partition(|s| s.is_left());
@@ -179,9 +202,10 @@ pub async fn lock_marked(
         .iter()
         .flat_map(|s| s.channel_denies.iter().copied())
         .collect();
-    // A combined lock takes the parts no active lock has; its timer names what it took.
+    // A combined lock takes the parts no active lock has; its timer names what it took. A lock
+    // that this call did not make gets no end from it.
     let Some(kind) = kind.rest(&active) else {
-        return Ok(finished);
+        return Ok(finished && secs.is_none());
     };
     // A channel a blind lock hid is locked already.
     if matches!(kind, LockKind::Channel(c) if held.iter().any(|h| h.0 == c)) {
@@ -191,26 +215,22 @@ pub async fn lock_marked(
     left.iter_mut().for_each(|l| plan.snapshot.take_over(l));
     let ops = lock_ops(&plan.snapshot, &live);
     // Saved first so a failure halfway can still be unlocked exactly, or finished after a restart.
-    let r = store::save_lock_over(&app.pool, gid.get(), &plan.snapshot, &left).await;
+    let timer = secs.and_then(|d| {
+        let at = chrono::DateTime::from_timestamp(now_secs() + d, 0)?;
+        Some((json!({ "lock": kind }), at))
+    });
+    let r = store::save_lock_over(&app.pool, gid.get(), &plan.snapshot, &left, timer).await;
     forget_locks(gid.get());
     r?;
     *saved = true;
     if let Some(key) = panic_key {
         crate::panic::own_lock(app, gid, key, true).await;
     }
-    if let Some(d) = secs {
-        let job = serde_json::json!({ "lock": kind });
-        brim_core::jobs::enqueue(&app.pool, gid.get() as i64, "unlock", job, now_secs() + d)
-            .await?;
-    }
     let done = apply(app, gid, plan.snapshot, ops).await;
     tell_above(app, gid, &plan.above).await;
     if done.is_err() {
         tell_kept(app, gid, plan.kept, &[]).await;
-        // Not every caller tries again (panic mode, Auto Mod, a command).
-        let job = json!({ "finish": kind });
-        let at = now_secs() + FINISH_AGAIN;
-        brim_core::jobs::enqueue(&app.pool, gid.get() as i64, "lock", job, at).await?;
+        finish_later(app, gid, &kind).await?;
     }
     locked(app, gid, &kind, plan.kept, &done?).await?;
     if panic_key.is_some() {
@@ -222,20 +242,23 @@ pub async fn lock_marked(
 /// When Brim goes on with a lock that Discord cut off.
 const FINISH_AGAIN: i64 = 60;
 
+/// Queues [`finish`] for a lock of `kind`: no caller of a lock tries it again.
+async fn finish_later(app: &App, gid: Id<GuildMarker>, kind: &LockKind) -> Result<()> {
+    let job = json!({ "finish": kind });
+    let at = now_secs() + FINISH_AGAIN;
+    brim_core::jobs::enqueue(&app.pool, gid.get() as i64, "lock", job, at).await?;
+    Ok(())
+}
+
 /// The job for a lock that Discord cut off: finishes what is still cut off.
 pub(crate) async fn finish(app: &App, gid: Id<GuildMarker>) -> Result<bool> {
     let _one = exclusive(app, gid).await;
-    finish_cut(app, gid, None, None).await
+    finish_cut(app, gid, None).await
 }
 
 /// Finishes the guild's locks that were cut off, those of `part` or all; whether there was one.
-/// `secs`: the time the caller wants. Run under [`exclusive`].
-async fn finish_cut(
-    app: &App,
-    gid: Id<GuildMarker>,
-    part: Option<&LockKind>,
-    secs: Option<i64>,
-) -> Result<bool> {
+/// Run under [`exclusive`].
+async fn finish_cut(app: &App, gid: Id<GuildMarker>, part: Option<&LockKind>) -> Result<bool> {
     let mut found = false;
     for cut in store::locking(&app.pool, gid.get()).await? {
         let Some(k) = &cut.kind else { continue };
@@ -243,9 +266,6 @@ async fn finish_cut(
             continue;
         }
         let refused = resume_one(app, gid, &cut).await?;
-        if let Some(d) = secs {
-            timer_if_none(app, gid, k, now_secs() + d).await?;
-        }
         locked(app, gid, k, 0, &refused).await?;
         found = true;
     }
@@ -306,22 +326,6 @@ async fn tell_above(app: &App, gid: Id<GuildMarker>, above: &[u64]) {
     }
 }
 
-/// The timed unlock of `kind` at `at`, when a lock that is finished now has none yet.
-async fn timer_if_none(app: &App, gid: Id<GuildMarker>, kind: &LockKind, at: i64) -> Result<()> {
-    let has: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'unlock' AND payload->'lock' = $2 AND payload->'left' IS NULL)",
-    )
-    .bind(gid.get() as i64)
-    .bind(sqlx::types::Json(kind))
-    .fetch_one(&app.pool)
-    .await?;
-    if !has {
-        let job = json!({ "lock": kind });
-        brim_core::jobs::enqueue(&app.pool, gid.get() as i64, "unlock", job, at).await?;
-    }
-    Ok(())
-}
-
 /// Counts a lock or unlock (`what`) in the stats, by its cause: `staff`, `panic`, `join_raid`.
 pub(crate) fn count(app: &App, gid: Id<GuildMarker>, what: &'static str, cause: &str, n: usize) {
     brim_core::stats::spawn(&app.pool, gid.get() as i64, what, cause, n as i64, None);
@@ -329,7 +333,7 @@ pub(crate) fn count(app: &App, gid: Id<GuildMarker>, what: &'static str, cause: 
 
 /// Lock and unlock of one guild run one at a time. The dashboard only queues jobs and this bot
 /// runs one process, so an in-process lock covers every writer of `lock_snapshots`.
-async fn exclusive(app: &App, gid: Id<GuildMarker>) -> tokio::sync::OwnedMutexGuard<()> {
+pub(crate) async fn exclusive(app: &App, gid: Id<GuildMarker>) -> tokio::sync::OwnedMutexGuard<()> {
     let m = app
         .lock_ops
         .lock()
@@ -638,13 +642,38 @@ pub(crate) async fn lock_new_channels(app: &App, gid: Id<GuildMarker>, made: &[u
         return Ok(());
     }
     // Saved before the calls, as a lock is: an unlock after a failure still puts them back. An
-    // update, not a new save: the lock keeps its state and its age.
+    // update, not a new save: the lock keeps its age. It counts as cut off until all is hidden, and
+    // one that was cut off before stays so.
+    let cut = store::locking(&app.pool, gid.get()).await?;
+    let cut = cut.iter().any(|s| s.kind == Some(LockKind::Blind));
     let r = store::update_lock(&app.pool, gid.get(), &plan.snapshot).await;
     forget_locks(gid.get());
     r?;
-    let refused = apply(app, gid, plan.snapshot, ops).await?;
+    store::lock_cut(&app.pool, gid.get(), &plan.snapshot).await?;
+    let refused = match run_ops(app, gid, &mut plan.snapshot, ops).await {
+        Ok(refused) => refused,
+        Err(e) => {
+            finish_later(app, gid, &LockKind::Blind).await?;
+            return Err(e);
+        }
+    };
+    if !cut {
+        store::lock_done(&app.pool, gid.get(), &plan.snapshot).await?;
+    }
     tell_kept(app, gid, 0, &refused).await;
     Ok(())
+}
+
+/// Runs the ops of a saved lock ([`run_ops`]), then marks it done.
+async fn apply(
+    app: &App,
+    gid: Id<GuildMarker>,
+    mut snap: Snapshot,
+    ops: Vec<Op>,
+) -> Result<Vec<String>> {
+    let refused = run_ops(app, gid, &mut snap, ops).await?;
+    store::lock_done(&app.pool, gid.get(), &snap).await?;
+    Ok(refused)
 }
 
 /// A step in the verification channel, the one channel that a lock leaves open to @everyone. It can
@@ -653,27 +682,27 @@ fn on_door(gid: Id<GuildMarker>, snap: &Snapshot, op: &Op) -> bool {
     matches!(op, Op::Overwrite { channel, .. } if snap.shown_in(*channel, gid.get()).is_some())
 }
 
-/// Runs the ops of a saved lock, then marks it done. Every op is safe to run twice. One role or
+/// Runs ops of a saved lock. Every op is safe to run twice. One role or
 /// channel that fails never stops the others: what Discord refuses is returned by name. What failed
 /// for another reason (Discord did not answer) runs a second time at the end; when that fails too,
 /// the lock stays marked as cut off and the next try finishes it.
-async fn apply(
+async fn run_ops(
     app: &App,
     gid: Id<GuildMarker>,
-    mut snap: Snapshot,
+    snap: &mut Snapshot,
     mut ops: Vec<Op>,
 ) -> Result<Vec<String>> {
     let (mut refused, mut failed) = (vec![], None);
     let door: Vec<Op> = ops
         .iter()
-        .filter(|o| on_door(gid, &snap, o))
+        .filter(|o| on_door(gid, snap, o))
         .cloned()
         .collect();
     for _ in 0..2 {
         failed = None;
         let mut again = vec![];
         for op in ops {
-            let Err(e) = exec(app, gid, &op, &mut snap).await else {
+            let Err(e) = exec(app, gid, &op, snap).await else {
                 continue;
             };
             tracing::warn!(?e, ?op, "a lock step failed");
@@ -706,7 +735,6 @@ async fn apply(
     if let Some(e) = failed.filter(|_| ops != [Op::PauseInvites]) {
         return Err(e);
     }
-    store::lock_done(&app.pool, gid.get(), &snap).await?;
     refused.dedup();
     Ok(refused)
 }
@@ -726,12 +754,27 @@ pub async fn resume(app: &App) -> Result<()> {
                 };
             }
             let _one = exclusive(app, gid).await;
-            finish_cut(app, gid, snap.kind.as_ref(), None)
-                .await
-                .map(drop)
+            finish_cut(app, gid, snap.kind.as_ref()).await.map(drop)
         };
         if let Err(e) = r.await {
             tracing::warn!(?e, guild, unlocking, "resuming an interrupted lock failed");
+            let Some(k) = &snap.kind else { continue };
+            // Discord may be down at the start too: a job goes on with it.
+            let later = match unlocking {
+                true => {
+                    let mut job = json!({ "lock": k });
+                    if snap.is_left() {
+                        job["left"] = json!(true);
+                    }
+                    let (db, at) = (&app.pool, now_secs() + FINISH_AGAIN);
+                    let job = brim_core::jobs::enqueue(db, guild as i64, "unlock", job, at);
+                    job.await.map(drop)
+                }
+                false => finish_later(app, gid, k).await,
+            };
+            if let Err(e) = later {
+                tracing::warn!(?e, guild, "queueing the interrupted lock failed");
+            }
         }
     }
     Ok(())
@@ -1062,7 +1105,7 @@ pub(crate) fn state_log(lift: bool) -> Log {
 
 pub(crate) fn incomplete_log(failed: impl std::fmt::Display) -> Log {
     Log::new("Unlock Incomplete", ALERT)
-        .text(&format!("`{failed}` permission changes could not be undone. Check Brim's role and permissions. Brim tries again for about 15 minutes; after that, fix them by hand."))
+        .text(&format!("`{failed}` changes could not be undone. Check Brim's role and permissions. Brim tries again for about 15 minutes; after that, fix them by hand."))
         .var("tries", &failed.to_string())
 }
 
@@ -1358,12 +1401,20 @@ pub async fn unlock(app: &App, gid: Id<GuildMarker>, which: Option<&LockKind>) -
     Ok(n)
 }
 
-/// How often Brim tries a part of an unlock that Discord refuses, and the wait in between.
+/// How often Brim tries a part of an unlock that Discord refuses, and the wait in between. A try
+/// that Discord did not answer does not count.
 const UNLOCK_TRIES: u8 = 4;
 const UNLOCK_AGAIN: i64 = 300;
 
-/// The part of `snap` its unlock could not put back: these roles and channel overwrites.
-fn left_of(snap: &Snapshot, roles: &[u64], channels: Vec<(u64, u64)>) -> Snapshot {
+/// The part of `snap` its unlock could not put back: these roles and channel overwrites, the invite
+/// pause when `invites`, and its notice channel while it is there.
+fn left_of(
+    snap: &Snapshot,
+    roles: &[u64],
+    channels: Vec<(u64, u64)>,
+    invites: bool,
+    tries: u8,
+) -> Snapshot {
     let of = |all: &[(u64, u64)]| {
         let left = all.iter().filter(|r| roles.contains(&r.0));
         left.copied().collect()
@@ -1378,7 +1429,10 @@ fn left_of(snap: &Snapshot, roles: &[u64], channels: Vec<(u64, u64)>) -> Snapsho
         denied: snap.denied.clone(),
         prior: snap.prior.clone(),
         channel_denies: channels,
-        tries: snap.tries + 1,
+        invites_paused: invites,
+        prior_pauses: snap.prior_pauses,
+        locked_channel: snap.locked_channel,
+        tries,
         ..Default::default()
     }
 }
@@ -1466,7 +1520,8 @@ async fn lift(
     gid: Id<GuildMarker>,
     locks: Vec<Snapshot>,
 ) -> Result<(usize, Vec<LockKind>)> {
-    let (mut lifted, mut failed) = (0, 0);
+    // `failed`: what Discord refused of a lock that was on; `rest`: whether anything is left.
+    let (mut lifted, mut failed, mut rest) = (0, 0, false);
     let mut kinds = vec![];
     let later = locks.iter().all(|s| s.is_left());
     for mut snap in locks {
@@ -1479,16 +1534,20 @@ async fn lift(
         }
         // The lock is claimed now, so one failed step must not leave the rest locked. A deleted
         // channel or role has nothing to restore.
+        let (mut refused, mut unanswered) = (0, 0);
         let mut step = |r: Result<()>| match r {
             Err(e) if !crate::http_err::gone_any(&e) => {
                 tracing::warn!(?e, "unlock step failed");
-                failed += 1;
+                match crate::http_err::refused(&e) {
+                    true => refused += 1,
+                    false => unanswered += 1,
+                }
                 false
             }
             _ => true,
         };
-        // What Discord refused of the roles and overwrites is kept for the next try.
-        let (mut roles, mut channels) = (vec![], vec![]);
+        // What was not put back is kept for the next try.
+        let (mut roles, mut channels, mut invites) = (vec![], vec![], false);
         for op in unlock_ops(&snap, &current) {
             if !step(exec(app, gid, &op, &mut snap).await) {
                 if let Op::SetRolePerms { role, .. } = op {
@@ -1498,7 +1557,7 @@ async fn lift(
         }
         if snap.invites_paused {
             let now = now_secs() * 1000;
-            step(app.api.set_pauses(gid.get(), now, snap.prior_pauses).await);
+            invites = !step(app.api.set_pauses(gid.get(), now, snap.prior_pauses).await);
         }
         // In each channel the denies first: Brim may see it only by an allow of the lock's own. That
         // allow stays for the next try when a deny stayed.
@@ -1530,13 +1589,19 @@ async fn lift(
             }
         }
         if let Some(c) = snap.locked_channel {
-            crate::http_err::best_effort(
-                app.http.delete_channel(Id::new(c)).await,
-                "delete lock channel",
-            );
+            let r = app.http.delete_channel(Id::new(c)).await;
+            if step(r.map(drop).map_err(Into::into)) {
+                snap.locked_channel = None;
+            }
         }
-        let refused = !roles.is_empty() || !channels.is_empty();
-        let retry = refused && snap.kind.is_some() && snap.tries + 1 < UNLOCK_TRIES;
+        // At least 1, so what is left never counts as a lock.
+        let tries = snap.tries.saturating_add(u8::from(refused > 0)).max(1);
+        rest |= refused + unanswered > 0;
+        if !snap.is_left() {
+            failed += refused;
+        }
+        let retry =
+            snap.kind.is_some() && (unanswered > 0 || (refused > 0 && tries < UNLOCK_TRIES));
         if let Some(k) = &snap.kind {
             // The timers of a lock went with its first unlock: later ones are a newer lock's.
             if !snap.is_left() {
@@ -1551,7 +1616,7 @@ async fn lift(
         }
         let r = match retry {
             true => {
-                let left = left_of(&snap, &roles, channels);
+                let left = left_of(&snap, &roles, channels, invites, tries);
                 store::keep_lock(&app.pool, gid.get(), &left).await
             }
             false => store::drop_lock(&app.pool, gid.get(), &snap).await,
@@ -1574,8 +1639,8 @@ async fn lift(
                 .execute(&app.pool)
                 .await?;
         }
-        // A later try, with a new lock on, does not unlock the server.
-        if !later || holding(app, gid).await?.is_empty() {
+        // A later try unlocks the server when nothing is left and no new lock is on.
+        if !later || (!rest && holding(app, gid).await?.is_empty()) {
             announce(app, gid, state_log(true)).await;
         }
     }
