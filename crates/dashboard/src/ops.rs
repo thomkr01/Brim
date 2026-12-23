@@ -269,6 +269,16 @@ async fn read_stored(st: &AppState, guild: i64) -> Result<Reads, ApiError> {
 }
 
 /// The push mark of the stored read of `guild`, for the tests.
+/// A test that changed the server in Discord itself: the next page load reads it again.
+#[cfg(test)]
+pub(crate) fn forget_reads(st: &AppState, guild: i64) {
+    let key = (st.discord.api.clone(), guild);
+    if let Some(all) = READS.lock().unwrap().as_mut() {
+        all.remove(&key);
+    }
+    st.discord.memo.lock().unwrap().clear();
+}
+
 #[cfg(test)]
 pub(crate) fn stored_mark(st: &AppState, guild: i64) -> Option<String> {
     let key = (st.discord.api.clone(), guild);
@@ -2170,6 +2180,7 @@ async fn setup_fix(
             }
             // The same values as the setup wizard: Join Gate with its switch only has no filter on.
             crate::security_setup::fill(&mut config, section);
+            crate::security_setup::website(&mut config);
             // Its module goes on too, or the fix would change nothing (same bar: Trusted Admin).
             if let Some(m) = brim_core::sections::module_of(section) {
                 if config["modules"][m] == false {

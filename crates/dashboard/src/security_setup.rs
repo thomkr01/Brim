@@ -139,7 +139,7 @@ fn stricter(key: &str, now: &Value, wanted: &Value) -> bool {
 pub(crate) fn changes_kept(config: &Value, kept: &[(String, String)]) -> Vec<Change> {
     let (key, log, _) = crate::overview_on::test_mode("joinraid");
     let raid_logs = crate::overview::on(config, "joinraid") && config["joinraid"][key] == log;
-    wanted()
+    let mut out: Vec<Change> = wanted()
         .iter()
         // An off part is the owner's choice (it has its own row or none), so none of its values is a
         // difference, and the Fix never turns a part on.
@@ -160,7 +160,13 @@ pub(crate) fn changes_kept(config: &Value, kept: &[(String, String)]) -> Vec<Cha
                 wanted: w,
             })
         })
-        .collect()
+        .collect();
+    // Website stays, so its Action stays Nothing ([`website`]): with another one no save is taken.
+    let web = config["verification"]["mode"] == "Web";
+    if web && !out.iter().any(|c| c.key == "verification.mode") {
+        out.retain(|c| c.key != "verification.on_fail");
+    }
+    out
 }
 
 /// The kept lines (row id, what it said) of the `chosen` settings that are saved with that value,
@@ -343,6 +349,7 @@ fn also(config: &Value, section: &str) -> Option<String> {
     let mut on = config.clone();
     on[section]["enabled"] = json!(true);
     let filled = fill(&mut on, section);
+    website(&mut on);
     let acts = |k: &str| filled.iter().any(|f| *f == format!("{section}.{k}"));
     let v = &on[section];
     match section {
@@ -486,6 +493,23 @@ mod tests {
         for sec in ["panic", "raider_list", "automod", "modules", "joingate"] {
             assert_eq!(c[sec], before[sec], "{sec}");
         }
+    }
+
+    /// Website is kept and its Action must be Nothing: the Fix leaves that, or its save is refused.
+    #[test]
+    fn a_kept_website_keeps_its_action() {
+        let mut c = all_on();
+        c["lockdown"] = json!({"main_roles": ["5"]});
+        c["verification"] = json!({"enabled": true, "mode": "Web", "on_fail": "Nothing"});
+        let mode = format!("{}verification.mode", crate::rowmodel::PROFILE_LINE);
+        let kept = [(mode, kept_as(&json!("Web")))];
+        let mut to = c.clone();
+        let done = apply(&mut to, Level::Owner, None, &kept).unwrap();
+        assert!(!done.is_empty() && !done.contains(&"verification.on_fail"));
+        assert_eq!(brim_automod::join::web_mode_error(&to), None);
+        // Without the Keep both change together.
+        let done = apply(&mut c, Level::Owner, None, &[]).unwrap();
+        assert!(done.contains(&"verification.mode") && done.contains(&"verification.on_fail"));
     }
 
     #[test]

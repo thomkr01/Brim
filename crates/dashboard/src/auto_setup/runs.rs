@@ -165,6 +165,7 @@ impl World {
 
     /// The rows of the Overview.
     async fn overview(&self) -> Vec<Value> {
+        crate::ops::forget_reads(&self.st, self.g);
         let r = crate::ops::score(State(self.st.clone()), self.s.clone(), Path(self.g)).await;
         r.unwrap().0["rows"].as_array().unwrap().clone()
     }
@@ -2163,4 +2164,33 @@ async fn members_of_a_raid_are_said() {
     assert_eq!(v["left"], json!([]), "{v:#}");
     let note = v["note"].as_str().unwrap_or_default();
     assert!(note.starts_with("2 of the members"), "{v:#}");
+}
+
+/// Verification with Website is turned on from the Overview: its Action goes to Nothing, which
+/// Website needs, or the save is refused.
+#[tokio::test]
+async fn the_fix_turns_on_a_verification_with_website() {
+    let Some(w) = World::new(89, json!({"world": "new"})).await else {
+        return;
+    };
+    all_ok(&w.run(one_click()).await);
+    let mut c = w.config().await;
+    c["verification"]["enabled"] = json!(false);
+    c["verification"]["mode"] = json!("Web");
+    c["verification"].as_object_mut().unwrap().remove("on_fail");
+    save(&w, c).await;
+    let on = json!({"setting": "enable_verification"});
+    let r = crate::ops::press(&w.st, &w.s, w.g, on).await;
+    assert!(r.is_ok(), "{:?}", r.err());
+    let c = w.config().await;
+    assert_eq!(c["verification"]["enabled"], true);
+    assert_eq!(c["verification"]["on_fail"], "Nothing");
+}
+
+/// Somebody saves the settings on another page.
+async fn save(w: &World, c: Value) {
+    let mut tx = w.st.db.begin().await.unwrap();
+    let v = w.version().await;
+    store::commit(&mut tx, w.g, v, &c, 7).await.unwrap();
+    tx.commit().await.unwrap();
 }
