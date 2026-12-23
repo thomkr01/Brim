@@ -1548,6 +1548,36 @@ async fn a_channel_of_onboarding_stays_open() {
     assert!(quarantined(&w).await);
 }
 
+/// Without Administrator every permission counts that the setup sets, also one that only @everyone
+/// gives Brim and that is gone in the end; and Discord hides channels, which is said.
+#[tokio::test]
+async fn without_administrator_the_setup_says_what_it_needs() {
+    let all = ((1u64 << 53) - 1) & !(1 << 3);
+    let attach = 1u64 << 15;
+    let world = |p: u64| json!({"world": "new", "permissions": p.to_string()});
+    let Some(w) = World::new(46, world(all & !attach)).await else {
+        return;
+    };
+    let v = w.check(one_click()).await;
+    assert_eq!(v["blocks"][0]["kind"], "permissions", "{v:#}");
+    let w = World::new(47, world(all)).await.unwrap();
+    let v = w.check(one_click()).await;
+    assert!(
+        v["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|b| b["kind"] != "permissions"),
+        "{v:#}"
+    );
+    assert!(
+        v["says"]
+            .to_string()
+            .contains("does not have Administrator"),
+        "{v:#}"
+    );
+}
+
 /// The Overview's Fix that empties @everyone gives the other bots what they lose, as a setup does,
 /// and nobody gets what is for Admins.
 #[tokio::test]

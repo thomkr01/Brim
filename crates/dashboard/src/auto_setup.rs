@@ -522,9 +522,15 @@ async fn design(
     ];
     changes.sort_channels(&end, vec![3], front);
     out.changes = changes;
-    out.blocks = blocks(st, guild, &first, &end, &out).await?;
+    let more = blocks(st, guild, &first, &end, &out).await?;
+    out.blocks.extend(more);
+    if first.mine_may() & ADMINISTRATOR == 0 {
+        out.says.push("Brim does not have Administrator, so Discord does not show it the channels it cannot see. Setup leaves those as they are.".into());
+    }
     Ok(out)
 }
+
+const ADMINISTRATOR: u64 = 1 << 3;
 
 struct Design<'a> {
     st: &'a AppState,
@@ -1008,7 +1014,9 @@ async fn blocks(
                 true => b | (r.permissions & !had(r.id)),
                 false => b,
             });
-        let sets = (p.changes.bits() | gives) & !base;
+        // By the time of a change Brim can have lost what only @everyone gave it.
+        let keeps = base & reach::bot_base(&img.roles, g, &first.mine());
+        let sets = (p.changes.bits() | gives) & !keeps;
         if sets != 0 && lacks.is_empty() {
             lacks.push("Administrator");
         }

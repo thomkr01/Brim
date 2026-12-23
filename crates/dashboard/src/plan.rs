@@ -132,6 +132,12 @@ impl Picture {
         self.role(self.guild).map_or(0, |r| id(&r["permissions"]))
     }
 
+    /// What Brim's own roles let it do.
+    pub fn mine_may(&self) -> u64 {
+        let img = crate::recovery::live_image(self.guild as i64, &json!(self.roles), &Value::Null);
+        brim_antinuke::reach::bot_base(&img.roles, self.guild, &self.mine())
+    }
+
     /// The roles Discord made for the other bots.
     pub fn bots(&self) -> Vec<u64> {
         let l = self.roles.iter();
