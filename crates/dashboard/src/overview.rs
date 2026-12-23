@@ -540,16 +540,33 @@ async fn given(
 fn bot_access(picks: &[Pick], l: &Live) -> Vec<Value> {
     let (roles, g, bot_roles, bot) = (&l.image.roles, l.safety.id, &l.setup.bot_roles, l.setup.bot);
     let mut out = vec![];
-    let missing = reach::bot_missing(roles, g, bot_roles);
-    if !missing.is_empty() {
+    let missing = |needs| {
+        let l = reach::bot_missing(needs, roles, g, bot_roles);
+        l.iter().map(|s| s.to_string()).collect::<Vec<_>>()
+    };
+    let (parts, lock) = (missing(reach::BOT_NEEDS), missing(reach::LOCK_NEEDS));
+    if !(parts.is_empty() && lock.is_empty()) {
+        let mut says = vec![];
+        if !parts.is_empty() {
+            says.push(format!(
+                "Brim's roles do not have {}. The parts of Brim that need them fail.",
+                and_list(&parts)
+            ));
+        }
+        if !lock.is_empty() {
+            says.push(format!(
+                "Brim's roles do not have {}. Members keep them in a lock.",
+                and_list(&lock)
+            ));
+        }
         out.push(row(
             "bot_missing_perms".into(),
-            Severity::Bad,
+            match parts.is_empty() {
+                true => Severity::Warn,
+                false => Severity::Bad,
+            },
             "Brim lacks permissions it needs",
-            format!(
-                "Brim's roles do not have {}. The parts of Brim that need them fail. Give Brim's role Administrator.",
-                and_list(&missing.iter().map(|s| s.to_string()).collect::<Vec<_>>())
-            ),
+            format!("{} Give Brim's role Administrator.", says.join(" ")),
             None,
             // This row carries the steps; Overview hides the "Bot role permissions" row then.
             brim_antinuke::security::steps("bot_admin_only"),
@@ -1184,6 +1201,17 @@ mod tests {
         assert_eq!(ids, ["bot_missing_perms", "bot_shut_out"]);
         assert!(b[1]["detail"].as_str().unwrap().contains("#mod-logs"));
         assert!(!b[0]["steps"].as_array().unwrap().is_empty());
+        // All parts work, but a lock leaves members what Brim cannot give back: a warning.
+        let needs = reach::BOT_NEEDS.iter().fold(0, |p, n| p | n.0);
+        let b = bot_access(&p, &live(roles(needs), json!([]), setup()));
+        assert_eq!((b.len(), &b[0]["severity"]), (1, &json!("warn")), "{b:?}");
+        let t = b[0]["detail"].as_str().unwrap();
+        assert!(t.contains("Create Polls") && t.contains("in a lock"), "{t}");
+        // Everything a lock can take is named by one of the two lists.
+        let named = reach::LOCK_NEEDS.iter().fold(needs, |p, n| p | n.0);
+        let takes = brim_automod::lockdown::SILENCE | brim_automod::lockdown::VOICE;
+        assert_eq!(takes & !named, 0);
+        assert!(bot_access(&p, &live(roles(named), json!([]), setup())).is_empty());
         // With Administrator Brim is never shut out.
         let admin = live(roles(1 << 3), l.channels.clone(), setup());
         assert!(bot_access(&p, &admin).is_empty());

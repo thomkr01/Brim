@@ -1097,7 +1097,7 @@ async fn blocks(
     let mut out = vec![];
     // Permissions: what the plan sends, and what the protections need afterwards.
     let base = reach::bot_base(&was.roles, g, &first.mine());
-    let mut lacks = reach::bot_missing(&was.roles, g, &first.mine());
+    let mut lacks = reach::bot_missing(reach::BOT_NEEDS, &was.roles, g, &first.mine());
     if base & (1 << 3) == 0 {
         let had = |r: u64| {
             was.roles
@@ -1121,7 +1121,7 @@ async fn blocks(
     }
     // What only @everyone gives Brim is gone after the setup.
     if lacks.is_empty() {
-        lacks = reach::bot_missing(&img.roles, g, &first.mine());
+        lacks = reach::bot_missing(reach::BOT_NEEDS, &img.roles, g, &first.mine());
     }
     if !lacks.is_empty() {
         let l: Vec<String> = lacks.iter().map(|x| x.to_string()).collect();

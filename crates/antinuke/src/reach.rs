@@ -134,14 +134,34 @@ pub const BOT_NEEDS: &[(u64, &str)] = &[
     (1 << 17, "Mention Everyone"),
 ];
 
-/// The names of [`BOT_NEEDS`] the bot's roles (with @everyone) do not have; empty with
-/// Administrator.
-pub fn bot_missing(roles: &[RoleImg], guild: u64, bot_roles: &[u64]) -> Vec<&'static str> {
+/// What only a lock needs, with Discord's names: Discord lets Brim give back only what it has, so a
+/// lock leaves the rest to the members. No reason to refuse a setup.
+pub const LOCK_NEEDS: &[(u64, &str)] = &[
+    (1 << 38, "Send Messages in Threads"),
+    (1 << 35, "Create Public Threads"),
+    (1 << 36, "Create Private Threads"),
+    (1 << 49, "Create Polls"),
+    (1 << 50, "Use External Apps"),
+    (1 << 48, "Set Voice Channel Status"),
+    (CONNECT, "Connect"),
+    (1 << 21, "Speak"),
+    (1 << 42, "Use Soundboard"),
+    (1 << 9, "Video"),
+];
+
+/// The names of `needs` ([`BOT_NEEDS`] or [`LOCK_NEEDS`]) the bot's roles (with @everyone) do not
+/// have; empty with Administrator.
+pub fn bot_missing(
+    needs: &[(u64, &'static str)],
+    roles: &[RoleImg],
+    guild: u64,
+    bot_roles: &[u64],
+) -> Vec<&'static str> {
     let p = bot_base(roles, guild, bot_roles);
     if p & ADMINISTRATOR != 0 {
         return vec![];
     }
-    BOT_NEEDS
+    needs
         .iter()
         .filter(|(bit, _)| p & bit == 0)
         .map(|(_, n)| *n)
@@ -309,8 +329,8 @@ mod tests {
             role(2, 1 << 28, true),
             role(3, ADMINISTRATOR, true),
         ];
-        assert!(bot_missing(&roles, G, &[3]).is_empty());
-        let miss = bot_missing(&roles, G, &[2]);
+        assert!(bot_missing(BOT_NEEDS, &roles, G, &[3]).is_empty());
+        let miss = bot_missing(BOT_NEEDS, &roles, G, &[2]);
         assert!(miss.contains(&"Ban Members") && !miss.contains(&"Manage Roles"));
         let shut = chan(10, 0, None, vec![ow(G, true, 0, VIEW)]);
         let open = chan(
