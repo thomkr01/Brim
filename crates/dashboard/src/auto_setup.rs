@@ -769,8 +769,13 @@ impl Design<'_> {
             sections::quarantine_channels(st, guild, &role, config).await;
         }
         plan::at_step(3);
+        // Off by choice: nothing is left to do about who sees the channels.
+        let verifies = crate::overview::on(config, "verification");
         let r = channel_access::move_catch(st, guild, config, &mut moves).await;
-        if let Some(Some(why)) = self.part(3, "The golden channel was not moved", r)? {
+        let why = self
+            .part(3, "The golden channel was not moved", r)?
+            .flatten();
+        if let Some(why) = why.filter(|_| verifies) {
             self.note(
                 3,
                 format!("The golden channel is still visible to members without a role: {why}."),
@@ -778,6 +783,9 @@ impl Design<'_> {
         }
         channel_access::send_moves(st, guild, moves).await;
         // Member-only channels.
+        if !verifies {
+            return Ok(());
+        }
         plan::at_step(MEMBERS);
         let why = channel_access::blocked(st, guild, config).await;
         let Some(why) = self.part(MEMBERS, "The channels were not changed", why)? else {

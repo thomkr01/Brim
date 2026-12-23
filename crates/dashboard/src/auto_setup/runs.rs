@@ -1747,6 +1747,20 @@ async fn without_administrator_the_setup_says_what_it_needs() {
     );
 }
 
+/// Verification turned off in the setup is a choice: nothing about it is left to do.
+#[tokio::test]
+async fn a_part_turned_off_is_not_left_to_do() {
+    let Some(w) = World::new(48, json!({"world": "new"})).await else {
+        return;
+    };
+    let mut b = one_click();
+    b["set"][0][1] = json!(false);
+    b["golden"] = json!(true);
+    all_ok(&w.run(b).await);
+    assert!(w.still_open().await);
+    assert_eq!(w.config().await["catch"]["enabled"], true);
+}
+
 /// A wait of hours is said with its time.
 #[tokio::test]
 async fn a_long_wait_names_its_end() {
