@@ -25,6 +25,7 @@ pub mod keyed;
 pub mod layout_file;
 pub mod limits;
 pub mod log;
+pub mod make;
 pub mod models;
 pub mod msgaction;
 pub mod msgsched;
