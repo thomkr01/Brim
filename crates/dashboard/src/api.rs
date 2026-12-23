@@ -357,6 +357,10 @@ pub async fn guilds(State(st): State<AppState>, s: Sess) -> Res {
     Ok(Json(json!(out)))
 }
 
+/// Servers whose page waits for Brim to come in ([`page_access`]).
+static WAITED: std::sync::Mutex<std::collections::BTreeSet<i64>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
 /// Drops the "not found" answers of Discord kept for a server: they are from before Brim was there.
 fn forget_missing(st: &AppState, guild: i64) {
     let at = format!("/guilds/{guild}");
@@ -381,14 +385,24 @@ pub async fn page_access(
     Path(guild): Path<i64>,
     Query(q): Query<Look>,
 ) -> Res {
-    forget_missing(&st, guild);
     // Just invited: the bot has not seen the server yet, and Discord may not know it there either. The
     // page waits and asks again. The bot can also be down: then Discord knows it is there.
     if bot_in(&st.db, &[guild]).await?.is_empty() {
+        {
+            let mut waited = WAITED.lock().unwrap();
+            if waited.len() >= 10_000 {
+                waited.clear();
+            }
+            waited.insert(guild);
+        }
         let offline = q.look && st.discord.guild_name(guild).await?.is_some();
         return Ok(Json(
             json!({"guild": guild.to_string(), "level": Level::None, "pages": {}, "waiting": true, "offline": offline}),
         ));
+    }
+    let waited = WAITED.lock().unwrap().remove(&guild);
+    if waited {
+        forget_missing(&st, guild);
     }
     let level = level_of(&st, &s, guild).await?;
     // Trusted admins too: View Staff Activity is the one permit their level does not imply.
@@ -3032,25 +3046,26 @@ pub(crate) mod g3_handler_tests {
         run("insert into guild_owners (guild_id, owner_id) values ($1, 7)")
             .await
             .unwrap();
+        // Discord's "not found" from before the bot was there is not used again.
+        let before = |k: &str| (format!("/guilds/{g}{k}"), (Instant::now(), None));
+        let kept = [before("/members/7"), before("?with_counts=true")];
+        st.discord.memo.lock().unwrap().extend(kept);
         let v = access(&s).await;
         assert!(
             v["waiting"].is_null() && v["pages"]["wizard"] == "full",
             "{v}"
         );
-        // Discord's "not found" from before the bot was there is not used again.
-        let before = |k: &str| (format!("/guilds/{g}{k}"), (Instant::now(), None));
-        let kept = [
-            before(""),
-            before("/members/7"),
-            before("?with_counts=true"),
-        ];
-        st.discord.memo.lock().unwrap().extend(kept);
-        forget_missing(&st, g);
         let left = |st: &AppState| {
             let m = st.discord.memo.lock().unwrap();
-            m.keys().filter(|k| k.contains(&g.to_string())).count()
+            let ours = m.iter().filter(|(k, _)| k.contains(&g.to_string()));
+            ours.filter(|(_, v)| v.1.is_none()).count()
         };
         assert_eq!(left(&st), 0);
+        // Once: else a person who is not in the server asks Discord with every request.
+        let kept = [before("/members/9")];
+        st.discord.memo.lock().unwrap().extend(kept);
+        access(&s).await;
+        assert_eq!(left(&st), 1);
         st.discord.memo.lock().unwrap().insert(
             format!("/guilds/{g}"),
             (
