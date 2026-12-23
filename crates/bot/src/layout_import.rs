@@ -550,11 +550,20 @@ mod tests {
                 "user_limit": 5, "rtc_region": "rotterdam"}));
         let (members, general) = (id(21), id(22));
         let mut b = Live::new(to.get(), t.owner(), 0);
+        // Brim's role stands on top, as Discord asks of a bot that places roles.
+        let bot = id(23);
         b.role(members, json!({"name": "Members"}))
+            .role(
+                bot,
+                json!({"name": "Here", "managed": true, "permissions": "8",
+                "tags": {"bot_id": "1"}, "position": 9}),
+            )
             .channel(general, json!({"name": "general"}));
         t.set(|m| {
             m.live.insert(from.get(), a);
             m.live.insert(to.get(), b);
+            m.members
+                .insert((to.get(), crate::test_support::ME), vec![bot]);
         });
         t.server_config(0, t.owner(), json!({})).await;
         t.server_config(1, t.owner(), json!({})).await;
@@ -679,7 +688,16 @@ mod tests {
         assert_eq!(r["differs"], json!([]), "{r:#}");
         let live = t.mock.lock().unwrap().live[&to.get()].clone();
         assert!(live.named("Members").is_none() && live.named("general").is_none());
-        assert_eq!(live.roles.len(), 3, "@everyone, Mod and Helper");
+        assert_eq!(live.roles.len(), 4, "@everyone, Mod, Helper and the bot's");
+        // Each channel is made whole, at its place: no list of places after it.
+        let sent = |what: &str| t.calls(&format!("{what} /guilds/{to}/channels"));
+        assert_eq!((sent("POST"), sent("PATCH")), (4, 0));
+        assert_eq!(
+            t.calls(&format!("PATCH /guilds/{to}/roles?"))
+                + t.calls(&format!("PATCH /guilds/{to}/roles ")),
+            0,
+            "roles made in their order need no order call"
+        );
         assert_eq!(live.channels.len(), 4);
     }
 

@@ -191,10 +191,26 @@ fn new_channel(id: u64, guild: &Value, position: usize) -> Value {
         "permission_overwrites": [], "parent_id": null, "nsfw": false, "topic": null})
 }
 
-/// Sets each key of `body` on `x`, as a Discord PATCH does.
+/// Sets each key of `body` on `x`, as a Discord PATCH or create does; a new forum tag gets an id.
 fn merge(x: &mut Value, body: &Value) {
     for (k, v) in body.as_object().into_iter().flatten() {
         x[k] = v.clone();
+    }
+    let base = x["id"]
+        .as_str()
+        .and_then(|i| i.parse::<u64>().ok())
+        .unwrap_or(0)
+        * 10;
+    let tags = x.get_mut("available_tags").and_then(Value::as_array_mut);
+    for (n, t) in tags.into_iter().flatten().enumerate() {
+        if t.get("id").is_none_or(Value::is_null) {
+            t["id"] = json!((base + n as u64).to_string());
+        }
+        for k in ["emoji_id", "emoji_name"] {
+            if t.get(k).is_none() {
+                t[k] = Value::Null;
+            }
+        }
     }
 }
 
@@ -390,19 +406,6 @@ fn live_route(m: &mut Mock, method: &str, parts: &[&str], body: &str) -> Option<
         ("PATCH", ["channels", c]) => {
             let i = at(&l.channels, c)?;
             merge(&mut l.channels[i], &b);
-            // Discord gives each new forum tag an id.
-            let base = c.parse::<u64>().ok()? * 10;
-            let tags = l.channels[i]["available_tags"].as_array_mut();
-            for (n, t) in tags.into_iter().flatten().enumerate() {
-                if t.get("id").is_none_or(Value::is_null) {
-                    t["id"] = json!((base + n as u64).to_string());
-                }
-                for k in ["emoji_id", "emoji_name"] {
-                    if t.get(k).is_none() {
-                        t[k] = Value::Null;
-                    }
-                }
-            }
             ok(&l.channels[i])
         }
         ("DELETE", ["channels", c]) => ok(&l.channels.remove(at(&l.channels, c)?)),

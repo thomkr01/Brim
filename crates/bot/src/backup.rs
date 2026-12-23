@@ -3,9 +3,10 @@
 //! flood of normal traffic can't slow it down during a nuke.
 use anyhow::Result;
 use brim_antinuke::{
-    map_overwrites, plan, Action, Change, ChannelImg, Image, OverwriteImg, Plan, RoleImg, Settings,
-    WebhookImg, CATEGORY, DANGEROUS_PERMS,
+    map_overwrites, more_body, plan, Action, Change, ChannelImg, Image, OverwriteImg, Plan,
+    RoleImg, Settings, WebhookImg, CATEGORY, DANGEROUS_PERMS,
 };
+use serde_json::json;
 use sqlx::types::chrono::{DateTime, Utc};
 use sqlx::types::Json;
 use std::collections::{HashMap, HashSet};
@@ -14,13 +15,12 @@ use twilight_http::Client;
 use twilight_model::{
     channel::{
         permission_overwrite::{PermissionOverwrite, PermissionOverwriteType},
-        Channel, ChannelType,
+        Channel,
     },
     guild::{
-        DefaultMessageNotificationLevel, ExplicitContentFilter, Permissions, Role, RolePosition,
+        DefaultMessageNotificationLevel, ExplicitContentFilter, Permissions, Role,
         VerificationLevel,
     },
-    http::channel_position::Position,
     id::{
         marker::{GuildMarker, UserMarker},
         Id,
@@ -66,7 +66,7 @@ async fn set_more(
     if saved.is_empty() {
         return Ok(());
     }
-    let body = brim_antinuke::more_body(saved, live, keys);
+    let body = more_body(saved, live, keys);
     let req =
         twilight_http::request::RequestBuilder::raw(twilight_http::request::Method::Patch, path)
             .json(&body)
@@ -1053,8 +1053,6 @@ async fn execute(
         .map(|c| c.id)
         .collect();
     let mut id_map = std::mem::take(&mut p.id_map);
-    // (live id, image position) of each created channel: Discord puts it at the bottom.
-    let mut made: Vec<Position> = Vec::new();
     let targets: HashSet<u64> = p
         .channels
         .iter()
@@ -1086,6 +1084,12 @@ async fn execute(
         Option<&brim_antinuke::More>,
         bool,
     )> = vec![];
+    // The highest role first: Discord puts each new role at the bottom, so they stand in order.
+    let rank = brim_core::roles::ranks(image.roles.iter().map(|r| (r.id, r.position)), image.guild);
+    p.roles.sort_by_key(|c| match c {
+        Change::Create(r) => -rank.get(&r.id).copied().unwrap_or(0),
+        _ => i64::MAX,
+    });
     for ch in &p.roles {
         if halt(app, gid, respect_lock, &mut halted, &mut done).await {
             break;
@@ -1093,23 +1097,16 @@ async fn execute(
         let r: Result<()> = async {
             match ch {
                 Change::Create(r) => {
-                    let new = http
-                        .create_role(gid)
-                        .name(&r.name)
-                        .color(r.color)
-                        .permissions(Permissions::from_bits_retain(r.permissions))
-                        .hoist(r.hoist)
-                        .mentionable(r.mentionable)
-                        .await?
-                        .model()
-                        .await?;
-                    id_map.insert(r.id, new.id.get());
-                    more.push((
-                        format!("guilds/{gid}/roles/{}", new.id),
-                        &r.more,
-                        None,
-                        true,
-                    ));
+                    let base = json!({"color": r.color, "hoist": r.hoist,
+                        "mentionable": r.mentionable});
+                    let extra = more_body(&r.more, None, brim_antinuke::ROLE_MORE);
+                    let make = |b| crate::make::role(http, gid, &r.name, r.permissions, b);
+                    let (new, whole) = whole_or_plain(base, extra, make).await?;
+                    id_map.insert(r.id, new.get());
+                    if !whole {
+                        let path = format!("guilds/{gid}/roles/{}", new);
+                        more.push((path, &r.more, None, true));
+                    }
                 }
                 Change::Update { live, to } => {
                     http.update_role(gid, Id::new(*live))
@@ -1140,29 +1137,26 @@ async fn execute(
         let r: Result<()> = async {
             match ch {
                 Change::Create(c) => {
-                    let ows = overwrites(&guard_members(
+                    let ows = brim_core::make::overwrites(&guard_members(
                         map_overwrites(&c.overwrites, &id_map),
                         &fates,
                     ));
-                    let parent = c.parent.and_then(|p| id_map.get(&p)).map(|p| Id::new(*p));
-                    let mut req = http
-                        .create_guild_channel(gid, &c.name)
-                        .kind(ChannelType::from(c.kind))
-                        .nsfw(c.nsfw)
-                        .permission_overwrites(&ows);
-                    if let Some(p) = parent {
-                        req = req.parent_id(p);
+                    let parent = c.parent.and_then(|p| id_map.get(&p)).map(u64::to_string);
+                    let base = json!({"nsfw": c.nsfw, "parent_id": parent, "topic": c.topic,
+                        "position": c.position.max(0)});
+                    let mut extra = more_body(&c.more, None, brim_antinuke::CHANNEL_MORE);
+                    // Discord takes flags in an edit only.
+                    let flags = extra.as_object_mut().and_then(|e| e.remove("flags"));
+                    let make = |b| {
+                        let own = brim_core::make::Access::Own(ows.clone());
+                        let body = brim_core::make::channel(&c.name, c.kind, own, b);
+                        async move { crate::make::send_channel(http, gid, &body).await }
+                    };
+                    let (new, whole) = whole_or_plain(base, extra, make).await?;
+                    id_map.insert(c.id, new.get());
+                    if !whole || flags.is_some() {
+                        more.push((format!("channels/{}", new), &c.more, None, false));
                     }
-                    if let Some(t) = &c.topic {
-                        req = req.topic(t);
-                    }
-                    let new = req.await?.model().await?;
-                    id_map.insert(c.id, new.id.get());
-                    more.push((format!("channels/{}", new.id), &c.more, None, false));
-                    made.push(Position::from((
-                        new.id,
-                        u64::try_from(c.position).unwrap_or(0),
-                    )));
                 }
                 Change::Update { live: lid, to } => {
                     let mut ows = guard_members(map_overwrites(&to.overwrites, &id_map), &fates);
@@ -1214,12 +1208,9 @@ async fn execute(
         }
     }
 
-    if !made.is_empty() {
-        let r = http.update_guild_channel_positions(gid, &made).await;
-        done.count(r.map(drop).map_err(Into::into), "channel positions");
-    }
-    // The details go last, each its own step: Discord may refuse one (a bitrate above the
-    // server's boost level) and the object is still made or fixed.
+    // The details of a changed object, and those a create could not take, go last, each its own
+    // step: Discord may refuse one (a bitrate above the server's boost level) and the object is
+    // still made or fixed.
     for (path, saved, now, role) in more.into_iter().filter(|_| !halted) {
         let keys = if role {
             brim_antinuke::ROLE_MORE
@@ -1298,33 +1289,99 @@ async fn execute(
         }
     }
 
-    let positions = role_positions(image, live, &id_map, made_only);
-    if !positions.is_empty() && !halted {
-        let r = http.update_role_positions(gid, &positions).await;
-        done.count(r.map(drop).map_err(Into::into), "role positions");
+    let moved = role_order(image, live, &id_map, made_only);
+    if !moved.is_empty() && !halted {
+        let r = async {
+            let now = http.roles(gid).await?.models().await?;
+            let me = http.guild_member(gid, app.me).await?.model().await?;
+            let mine: Vec<u64> = me.roles.iter().map(|r| r.get()).collect();
+            let raw = now.iter().map(|r| (r.id.get(), r.position)).collect();
+            place_roles(app, gid, &raw, &mine, &moved, made_only).await
+        }
+        .await;
+        done.count(r, "role positions");
     }
     (done, id_map)
 }
 
-/// Recreated roles land at the bottom: the positions that put them back in the image's order.
-/// A full load moves every role it mapped; `made_only` moves only the roles not live before.
-fn role_positions(
+/// Makes an object with all its parts in one call. When Discord refuses that, it makes it with the
+/// plain ones only (false): the rest go one by one, so one refused part does not cost the object.
+async fn whole_or_plain<T, F: std::future::Future<Output = Result<T>>>(
+    base: serde_json::Value,
+    extra: serde_json::Value,
+    make: impl Fn(serde_json::Value) -> F,
+) -> Result<(T, bool)> {
+    let extra = extra.as_object().cloned().unwrap_or_default();
+    if !extra.is_empty() {
+        let mut all = base.clone();
+        all.as_object_mut()
+            .into_iter()
+            .for_each(|b| b.extend(extra.clone()));
+        match make(all).await {
+            Err(e) if crate::http_err::refused(&e) => {}
+            r => return r.map(|t| (t, true)),
+        }
+    }
+    Ok((make(base).await?, extra.is_empty()))
+}
+
+/// Puts the roles in the wanted order with one call, or none when they stand right (the one rule
+/// is `brim_core::roles::order`). `moved`: the image's roles, highest first; with `made_only` all
+/// others keep their order and a made role goes in between them, else the image's order leads.
+async fn place_roles(
+    app: &App,
+    gid: Id<GuildMarker>,
+    raw: &HashMap<u64, i64>,
+    mine: &[u64],
+    moved: &[(u64, bool)],
+    made_only: bool,
+) -> Result<()> {
+    use brim_core::roles::{below, order, top_of, Order, NO_ROOM};
+    let g = gid.get();
+    let top = top_of(raw, g, mine);
+    let want = wanted_roles(&below(raw, g, top), moved, made_only);
+    match order(raw, g, top, &want) {
+        Order::Right => Ok(()),
+        Order::NoRoom => anyhow::bail!(NO_ROOM),
+        Order::Send(list) => crate::make::role_places(&app.restore_http, gid, &list).await,
+    }
+}
+
+/// The roles below Brim's (`now`, highest first) in the order [`place_roles`] sends.
+fn wanted_roles(now: &[u64], moved: &[(u64, bool)], made_only: bool) -> Vec<u64> {
+    let image: Vec<u64> = moved.iter().map(|m| m.0).collect();
+    let mut want = if made_only {
+        let stay = |r: &&u64| !moved.contains(&(**r, true));
+        let rest: Vec<u64> = now.iter().filter(stay).copied().collect();
+        brim_core::roles::weave(&rest, &image)
+    } else {
+        brim_core::roles::weave(&image, now)
+    };
+    // Discord takes only roles below Brim's own.
+    want.retain(|r| now.contains(r));
+    want
+}
+
+/// The live ids of the image's roles, highest first, each with whether this restore made it.
+/// Empty when `made_only` and none was made.
+fn role_order(
     image: &Image,
     live: &Image,
     id_map: &HashMap<u64, u64>,
     made_only: bool,
-) -> Vec<RolePosition> {
-    let order: HashMap<u64, i64> = image.roles.iter().map(|r| (r.id, r.position)).collect();
-    id_map
+) -> Vec<(u64, bool)> {
+    let rank = brim_core::roles::ranks(image.roles.iter().map(|r| (r.id, r.position)), image.guild);
+    let mut all: Vec<&RoleImg> = image.roles.iter().filter(|r| r.id != image.guild).collect();
+    all.sort_by_key(|r| -rank[&r.id]);
+    let list: Vec<(u64, bool)> = all
         .iter()
-        .filter(|(_, id)| !made_only || !live.roles.iter().any(|r| r.id == **id))
-        .filter_map(|(img, live)| {
-            Some(RolePosition {
-                id: Id::new(*live),
-                position: u64::try_from(*order.get(img)?).ok()?,
-            })
-        })
-        .collect()
+        .filter_map(|r| id_map.get(&r.id))
+        .map(|&id| (id, !live.roles.iter().any(|r| r.id == id)))
+        .collect();
+    match made_only && !list.iter().any(|l| l.1) {
+        true => vec![],
+        false => list,
+    }
 }
 
 /// What a restore does with a member overwrite of the image, per user: None drops it (quarantined,
@@ -1883,25 +1940,29 @@ mod tests {
             bot: false,
         };
         let image = Image {
-            roles: vec![role(1, 5), role(2, 4)],
+            roles: vec![role(1, 5), role(2, 4), role(3, 3), role(4, 2)],
             ..Default::default()
         };
-        // Role 1 is live (staff moved it since); role 2 was deleted and made again as 20.
+        // 1, 3 and 4 are live (staff put 4 on top since); role 2 was deleted and made again as 20.
         let live = Image {
-            roles: vec![role(1, 1)],
+            roles: vec![role(4, 3), role(1, 2), role(3, 1)],
             ..Default::default()
         };
-        let map = HashMap::from([(1, 1), (2, 20)]);
+        let map = HashMap::from([(1, 1), (2, 20), (3, 3), (4, 4)]);
         let moved = |made_only| {
-            let mut v: Vec<(u64, u64)> = role_positions(&image, &live, &map, made_only)
-                .iter()
-                .map(|p| (p.id.get(), p.position))
-                .collect();
-            v.sort();
-            v
+            let list = role_order(&image, &live, &map, made_only);
+            wanted_roles(&[4, 1, 3, 20], &list, made_only)
         };
-        assert_eq!(moved(true), [(20, 4)]);
-        assert_eq!(moved(false), [(1, 5), (20, 4)]);
+        assert_eq!(moved(true), [4, 1, 20, 3]);
+        assert_eq!(moved(false), [1, 20, 3, 4]);
+        // Nothing made: nothing to place.
+        let same = HashMap::from([(1, 1)]);
+        assert!(role_order(&image, &live, &same, true).is_empty());
+        // A role above Brim's is not in `now`: Discord would refuse it.
+        assert_eq!(
+            wanted_roles(&[3, 20], &role_order(&image, &live, &map, false), false),
+            [20, 3]
+        );
     }
 
     #[test]
