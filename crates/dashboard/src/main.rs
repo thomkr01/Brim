@@ -58,6 +58,8 @@ mod speed_tests;
 mod staff_role;
 mod stats;
 mod store;
+#[cfg(test)]
+mod strict_discord;
 mod tickets;
 mod update;
 mod verify;
