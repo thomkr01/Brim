@@ -425,6 +425,25 @@ fn no_custom(p: &Value) -> bool {
 }
 
 impl Staff {
+    /// The roles of every level above the one of `key` in [`STAFF_ROLES`], as they were saved
+    /// before the setup: the level roles, and all roles of the permits with a higher rank.
+    fn above(&self, key: &str) -> Vec<&str> {
+        let levels = match key {
+            "owner" => vec![],
+            "trusted_admin" => vec!["owner"],
+            _ => vec!["owner", "trusted_admin"],
+        };
+        let custom = || self.before["custom"].as_array().into_iter().flatten();
+        let rank = custom().find(|p| p["name"] == key);
+        let rank = rank.and_then(|p| p["rank"].as_i64());
+        custom()
+            .filter(|p| rank.is_some_and(|r| p["rank"].as_i64() > Some(r)))
+            .flat_map(|p| p["roles"].as_array().into_iter().flatten())
+            .chain(levels.iter().map(|l| &self.before["levels"][*l]))
+            .filter_map(Value::as_str)
+            .collect()
+    }
+
     /// Of the roles, those whose default permit holds `perm`: a setup that makes the permits must
     /// already count them.
     fn with(&self, perm: &str) -> Vec<String> {
@@ -686,12 +705,13 @@ async fn staff_roles(
 /// Puts the roles below the bot in one order (owner decision 2026-11-17), top to bottom: Quarantine, the
 /// Brim colour role, the staff roles (Owner highest), the other roles as they were, and the
 /// first main role at the bottom, also a reused one. Staff sit above the other roles, so they can
-/// moderate members who hold them. Only roles Brim made (`mine`) move. Returns why the roles stay
-/// as they were, for the Roles step.
+/// moderate members who hold them. Only roles Brim made (`mine`) move, and a staff role goes below
+/// the server's own roles of a higher level. Returns why the roles stay as they were, for the Roles
+/// step.
 pub(crate) async fn order_roles(
     st: &AppState,
     guild: i64,
-    made: &StaffRoles,
+    staff: &Staff,
     config: &Value,
     display: Option<&str>,
     mine: &std::collections::HashSet<String>,
@@ -700,24 +720,32 @@ pub(crate) async fn order_roles(
     let brim = |id: &&str| mine.contains(*id) || Some(*id) == display;
     let main = config["lockdown"]["main_roles"][0].as_str().filter(brim);
     let quarantine = config["antinuke"]["quarantine_role"].as_str();
-    let first: Vec<&str> = [quarantine, display]
+    let made = STAFF_ROLES.iter().filter_map(|(key, ..)| {
+        let id = staff.made.of(key)?.as_str();
+        Some((id, staff.above(key)))
+    });
+    let first: Vec<(&str, Vec<&str>)> = [quarantine, display]
         .into_iter()
         .flatten()
-        .chain(made.0.iter().flatten().map(String::as_str))
-        .filter(brim)
+        .map(|id| (id, vec![]))
+        .chain(made)
+        .filter(|(id, _)| brim(id))
         .collect();
-    place_roles(st, guild, &first, main).await
+    place_roles(st, guild, quarantine, &first, main).await
 }
 
-/// Puts the roles `first` right under the bot's highest role and `last` at the bottom; the others
-/// keep their order. No call when they stand so already. Returns why they could not be placed.
+/// Puts the roles `first` right under the bot's highest role, each below the roles named with it
+/// too, and `last` at the bottom; the others keep their order. A `quarantine` role that is not in
+/// `first` and stands right below the bot (the rule of its Overview row) stays above them. No call
+/// when they stand so already. Returns why they could not be placed.
 async fn place_roles(
     st: &AppState,
     guild: i64,
-    first: &[&str],
+    quarantine: Option<&str>,
+    first: &[(&str, Vec<&str>)],
     last: Option<&str>,
 ) -> Option<String> {
-    use brim_core::roles::{order, order_body, ranks, Order};
+    use brim_core::roles::{below, order, order_body, top_of, Order};
     let read = async {
         let path = format!("/guilds/{guild}/roles");
         let roles = st.discord.call(Method::GET, &path, None).await?;
@@ -740,32 +768,34 @@ async fn place_roles(
         })
         .collect();
     let everyone = guild as u64;
-    let rank = ranks(raw.clone(), everyone);
-    let of = |r: &u64| rank.get(r).copied().unwrap_or(-1);
-    let top = mine
-        .iter()
-        .map(|r| id(r))
-        .max_by_key(of)
-        .unwrap_or(everyone);
-    let mut now: Vec<u64> = raw
-        .keys()
-        .copied()
-        .filter(|r| *r != everyone && of(r) < of(&top))
-        .collect();
-    now.sort_by_key(|r| std::cmp::Reverse(of(r)));
+    let mine: Vec<u64> = mine.iter().map(|r| id(r)).collect();
+    let top = top_of(&raw, everyone, &mine);
+    let now = below(&raw, everyone, top);
     let last = last.map(id).filter(|r| now.contains(r));
-    let mut want: Vec<u64> = vec![];
-    for r in first.iter().map(|r| id(r)) {
-        if now.contains(&r) && !want.contains(&r) && Some(r) != last {
-            want.push(r);
+    let moves =
+        |r: &u64| now.contains(r) && (Some(*r) == last || first.iter().any(|f| id(f.0) == *r));
+    let mut want: Vec<u64> = now.iter().copied().filter(|r| !moves(r)).collect();
+    let img = crate::recovery::live_image(guild, &roles, &Value::Null).roles;
+    // Where the next role goes at the highest.
+    let mut at = 0;
+    if let Some(i) = want.iter().position(|r| Some(*r) == quarantine.map(id)) {
+        let stay: Vec<_> = img.iter().filter(|r| !moves(&r.id)).cloned().collect();
+        let q = stay.iter().find(|r| r.id == want[i]);
+        let right = |q| brim_antinuke::security::between_bot_and(&stay, q, 0, &mine).is_empty();
+        if q.is_some_and(right) {
+            at = i + 1;
         }
     }
-    let rest: Vec<u64> = now
-        .iter()
-        .copied()
-        .filter(|r| !want.contains(r) && Some(*r) != last)
-        .collect();
-    want.extend(rest);
+    for (r, above) in first {
+        let r = id(r);
+        if !now.contains(&r) || want.contains(&r) || Some(r) == last {
+            continue;
+        }
+        let under = |a: &&str| want.iter().position(|w| *w == id(a)).map(|i| i + 1);
+        at = above.iter().filter_map(under).fold(at, usize::max);
+        want.insert(at, r);
+        at += 1;
+    }
     want.extend(last);
     let list = match order(&raw, everyone, top, &want) {
         Order::Right => return None,
@@ -851,8 +881,13 @@ pub(crate) async fn show_bot(
 ) -> Result<String, ApiError> {
     let id = bot_colour(st, guild).await?;
     let quarantine = own(&config["antinuke"]["quarantine_role"]);
-    let first: Vec<&str> = quarantine.as_deref().into_iter().chain([&*id]).collect();
-    if let Some(why) = place_roles(st, guild, &first, None).await {
+    let quarantine = quarantine.as_deref();
+    // One that the server made keeps its place, as in a setup.
+    let made = crate::auto_setup::made(&st.db, guild).await?.roles;
+    let ours = quarantine.filter(|q| made.contains(*q));
+    let first: Vec<_> = ours.into_iter().chain([&*id]).collect();
+    let first: Vec<_> = first.into_iter().map(|r| (r, vec![])).collect();
+    if let Some(why) = place_roles(st, guild, quarantine, &first, None).await {
         tracing::warn!(
             guild,
             "the Brim role was not put under the bot's role: {why}"
@@ -2906,7 +2941,10 @@ mod tests {
             );
         let st = mock_state(app).await;
         // 61 is Owner, 60 Moderators (STAFF_ROLES is highest first).
-        let made = StaffRoles(vec![Some("61".into()), None, None, Some("60".into())]);
+        let made = Staff {
+            made: StaffRoles(vec![Some("61".into()), None, None, Some("60".into())]),
+            ..Default::default()
+        };
         let config =
             json!({"lockdown": {"main_roles": ["50"]}, "antinuke": {"quarantine_role": "80"}});
         // Brim made all of these but 40, which keeps its place among the others.

@@ -712,7 +712,7 @@ impl Design<'_> {
             way_in::emptied(&st.db, guild, &ours, self.out.every).await?,
         );
         let mine = ours.roles;
-        let staff = &self.out.staff.made;
+        let staff = &self.out.staff;
         let why = sections::order_roles(st, guild, staff, config, display.as_deref(), &mine).await;
         if let Some(why) = why {
             self.note(0, format!("The roles were not put in order: {why}."));

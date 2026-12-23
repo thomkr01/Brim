@@ -3072,3 +3072,101 @@ async fn another_member_role_gets_what_brim_opened() {
         assert!(!left.contains(&"way_in".into()), "{left:?}");
     }
 }
+
+/// The names of the roles that count for a place, highest first.
+async fn order_of(w: &World, of: &[&str]) -> Vec<String> {
+    let l = w.ranked().await.into_iter().map(|x| x.0);
+    l.filter(|n| of.contains(&n.as_str())).collect()
+}
+
+/// A quarantine role that the server made keeps its place. Right under Brim, Brim's own roles go
+/// below it; lower, it is a row whose Fix the next setup leaves as it is.
+#[tokio::test]
+async fn a_picked_quarantine_role_keeps_its_place() {
+    for (n, first) in [(96, true), (97, false)] {
+        let world = json!({"world": "new", "other_bot": "Music"});
+        let Some(w) = World::new(n, world).await else {
+            return;
+        };
+        // The older role stands higher.
+        let made = match first {
+            true => ["Jail", "VIP"],
+            false => ["VIP", "Jail"],
+        };
+        let mut ids = BTreeMap::new();
+        for name in made {
+            let b = json!({"name": name, "permissions": "0"});
+            ids.insert(name, owner_makes(&w, "roles", b).await);
+        }
+        drag_to_top(&w).await;
+        save(&w, json!({"antinuke": {"quarantine_role": ids["Jail"]}})).await;
+        all_ok(&w.run(one_click()).await);
+        let row = async || {
+            let l = w.rows().await;
+            l.contains(&"quarantine_not_right_under".to_string())
+        };
+        let names = ["Music", "Jail", "Owner", "Moderators", "VIP", "Member"];
+        if !first {
+            let low = ["Owner", "Moderators", "Music", "VIP", "Jail", "Member"];
+            assert_eq!(order_of(&w, &names).await, low);
+            assert!(row().await);
+            let fix = json!({"role_id": ids["Jail"], "move_under_bot": true});
+            let r = crate::ops::press(&w.st, &w.s, w.g, fix).await;
+            assert!(r.is_ok(), "{:?}", r.err());
+            assert_eq!(order_of(&w, &names).await[0], "Jail");
+        } else {
+            assert_eq!(order_of(&w, &names).await, names);
+        }
+        assert!(!row().await);
+        w.d.clear_calls().await;
+        all_ok(&w.run(one_click()).await);
+        let again = w.writes().await;
+        assert!(again.is_empty(), "{again:#?}");
+        assert!(!row().await);
+    }
+}
+
+/// A staff role that a setup makes goes right below the lowest role of a higher level that the
+/// server made.
+#[tokio::test]
+async fn a_new_staff_role_goes_below_the_servers_own_higher_ones() {
+    let Some(w) = World::new(98, json!({"world": "new"})).await else {
+        return;
+    };
+    let mut ids = BTreeMap::new();
+    for name in ["VIP", "Boss", "Helper boss", "Gamer"] {
+        let b = json!({"name": name, "permissions": "0"});
+        ids.insert(name, owner_makes(&w, "roles", b).await);
+    }
+    drag_to_top(&w).await;
+    let permits = json!({"eo": [], "ta": [], "custom": [
+        {"name": "Admins", "rank": 2, "perms": ["ban"], "roles": [ids["Boss"], ids["Helper boss"]]},
+        {"name": "Moderators", "rank": 1, "perms": ["warn"], "roles": []},
+    ]});
+    let mut tx = w.st.db.begin().await.unwrap();
+    store::write_permits(&mut tx, w.g, &permits, 7)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    all_ok(&w.run(one_click()).await);
+    let have: Vec<String> = w.ranked().await.into_iter().map(|x| x.0).collect();
+    let want = [
+        "Brim",
+        "Quarantine",
+        "Brim",
+        "Owner",
+        "Trusted Admin",
+        "VIP",
+        "Boss",
+        "Helper boss",
+        "Moderators",
+        "Gamer",
+        "Member",
+        "@everyone",
+    ];
+    assert_eq!(have, want);
+    w.d.clear_calls().await;
+    all_ok(&w.run(one_click()).await);
+    let again = w.writes().await;
+    assert!(again.is_empty(), "{again:#?}");
+}
