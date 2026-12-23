@@ -284,7 +284,7 @@ async fn dispatch_b(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
         crate::joingate::MISSED_REJOINS => {
             crate::joingate::requarantine_missed(app, gid, &[], false, Some(&job.payload)).await?
         }
-        "verify_deadline" => verify::deadline(app, gid, user(&job.payload)?).await?,
+        "verify_deadline" => verify::deadline(app, gid, job).await?,
         "verify_sweep" => verify::sweep(app, gid, &Walk::of(job)).await?,
         verify::GRANT => verify::grant_all(app, gid, job).await?,
         brim_core::give_all::KIND => crate::give_all::job(app, gid, job).await?,

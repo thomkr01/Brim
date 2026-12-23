@@ -3,7 +3,7 @@
 use crate::{
     app::now_secs,
     scheduler::Walk,
-    test_support::{Live, ME, T},
+    test_support::{limit_of, Live, ME, T},
 };
 use brim_core::jobs::Job;
 use serde_json::{json, Value};
@@ -109,7 +109,9 @@ async fn no_role_to_give_removes_nobody_and_is_told_once() {
     )
     .await
     .unwrap();
-    super::deadline(&t.app, t.g(0), Id::new(851)).await.unwrap();
+    super::deadline(&t.app, t.g(0), &limit_of(851))
+        .await
+        .unwrap();
     assert_eq!(kicks(), 0, "removed for a check nobody could take");
     let mut limits = t.take(super::DEADLINE).await;
     limits.sort_by_key(|l| l.1["user"].as_u64());
@@ -118,7 +120,9 @@ async fn no_role_to_give_removes_nobody_and_is_told_once() {
     let said = || t.calls("POST /channels/88/messages");
     assert_eq!(said(), 1);
     assert!(closed(&t, g).await.unwrap().contains("<@&503>"));
-    super::deadline(&t.app, t.g(0), Id::new(851)).await.unwrap();
+    super::deadline(&t.app, t.g(0), &limit_of(851))
+        .await
+        .unwrap();
     assert_eq!((kicks(), said()), (0, 1), "told twice");
     // Staff moved Brim's role up.
     t.set(|m| m.roles.get_mut(&g).unwrap()[1].3 = 1);
@@ -138,7 +142,9 @@ async fn no_role_to_give_removes_nobody_and_is_told_once() {
         .time_limit_ms
         / 1000;
     assert!(limits.iter().all(|l| l.2 >= whole - 2), "{limits:?}");
-    super::deadline(&t.app, t.g(0), Id::new(851)).await.unwrap();
+    super::deadline(&t.app, t.g(0), &limit_of(851))
+        .await
+        .unwrap();
     assert_eq!((kicks(), t.take(super::LOOK).await.len()), (1, 0));
     end(&t).await;
 }
@@ -153,7 +159,9 @@ async fn a_deleted_button_removes_nobody_and_comes_back() {
     let posts = || t.calls("POST /channels/700/messages");
     // Deleted while the bot was down: the first limit that runs out finds it.
     t.set(|m| m.gone_messages.push(5));
-    super::deadline(&t.app, t.g(0), Id::new(851)).await.unwrap();
+    super::deadline(&t.app, t.g(0), &limit_of(851))
+        .await
+        .unwrap();
     assert_eq!((kicks(), posts()), (0, 1));
     assert_eq!(t.take(super::DEADLINE).await.len(), 1);
     // Deleted while the bot runs: back at once, by the event of the message.
@@ -190,7 +198,9 @@ async fn a_deleted_button_removes_nobody_and_comes_back() {
     let limit = 86_400;
     let set = "UPDATE scheduled_jobs SET run_at = now() + interval '1 hour'
                WHERE guild_id = $1 AND kind = 'verify_deadline'";
-    super::deadline(&t.app, t.g(0), Id::new(851)).await.unwrap();
+    super::deadline(&t.app, t.g(0), &limit_of(851))
+        .await
+        .unwrap();
     run(&t, g, set).await;
     let left = || async {
         let sql = "SELECT extract(epoch FROM run_at - now())::bigint FROM scheduled_jobs
@@ -250,7 +260,9 @@ async fn a_channel_new_members_do_not_see_removes_nobody() {
         super::panel::age(t.g(0));
     };
     everyone(0);
-    super::deadline(&t.app, t.g(0), Id::new(851)).await.unwrap();
+    super::deadline(&t.app, t.g(0), &limit_of(851))
+        .await
+        .unwrap();
     assert_eq!(kicks(), 0);
     let why = closed(&t, g).await.unwrap();
     assert!(why.contains("@everyone View Channel"), "{why}");
@@ -307,7 +319,9 @@ async fn a_channel_deleted_while_down_is_made_again() {
         t.app.invalidate_guild(t.g(i));
         match start {
             true => super::panel::at_start(&t.app, t.g(i)).await.unwrap(),
-            false => super::deadline(&t.app, t.g(i), Id::new(851)).await.unwrap(),
+            false => super::deadline(&t.app, t.g(i), &limit_of(851))
+                .await
+                .unwrap(),
         }
         assert_eq!(t.calls(&format!("POST /guilds/{g}/channels")), 1);
         assert_eq!(t.calls(&format!("DELETE /guilds/{g}/members/")), 0);
@@ -589,5 +603,162 @@ async fn one_refused_member_holds_nobody_back() {
     assert!(t.take(super::GIVE).await.is_empty());
     assert_eq!(pages(), before, "it read the member list");
     assert_eq!(t.mock.lock().unwrap().members[&(g, 852)], [503]);
+    end(&t).await;
+}
+
+/// Members can verify again: the first limit that looks starts all of them again, also those the
+/// worker took from the queue together with it.
+#[tokio::test]
+async fn a_limit_taken_with_the_others_starts_again_too() {
+    let Some(t) = T::new(933).await else { return };
+    let g = server(&t, 0, 1, &[851, 852]).await;
+    run(
+        &t,
+        g,
+        "UPDATE config_handled SET verify_closed = 'No button.' WHERE guild_id = $1",
+    )
+    .await;
+    let mut jobs = vec![];
+    for user in [851, 852] {
+        let job = json!({"user": user});
+        let id =
+            brim_core::jobs::enqueue(&t.app.pool, g as i64, super::DEADLINE, job, now_secs() - 5)
+                .await
+                .unwrap();
+        jobs.push(Job {
+            id,
+            ..limit_of(user)
+        });
+    }
+    t.exec("UPDATE scheduled_jobs SET locked_until = now() + interval '1 minute', attempts = 1 WHERE guild_id = $1")
+        .await;
+    super::deadline(&t.app, t.g(0), &jobs[0]).await.unwrap();
+    assert_eq!(closed(&t, g).await, None, "members can verify again");
+    let e = super::deadline(&t.app, t.g(0), &jobs[1]).await;
+    assert_eq!(t.calls(&format!("DELETE /guilds/{g}/members/")), 0);
+    assert!(e.unwrap_err().is::<crate::channel_push::Held>());
+    let row: (i32, bool, bool) = sqlx::query_as(
+        "SELECT attempts, locked_until IS NULL, run_at > now() + interval '1 minute'
+         FROM scheduled_jobs WHERE id = $1",
+    )
+    .bind(jobs[1].id)
+    .fetch_one(&t.app.pool)
+    .await
+    .unwrap();
+    assert_eq!(row, (0, true, true), "given back, no try counted");
+    end(&t).await;
+}
+
+/// A member in a real quarantine cannot verify, so no time runs for them, also after they left and
+/// came back. The whole limit starts after the release.
+#[tokio::test]
+async fn no_time_runs_in_a_real_quarantine() {
+    let Some(t) = T::new(934).await else { return };
+    let g = server(&t, 0, 1, &[851]).await;
+    let kicks = || t.calls(&format!("DELETE /guilds/{g}/members/"));
+    run(
+        &t,
+        g,
+        "INSERT INTO quarantines (guild_id, user_id, saved_roles) VALUES ($1, 851, '{}')",
+    )
+    .await;
+    let look = |from: Vec<(u64, Value, i64)>| Job {
+        payload: from[0].1.clone(),
+        ..limit_of(851)
+    };
+    super::deadline(&t.app, t.g(0), &limit_of(851))
+        .await
+        .unwrap();
+    assert_eq!(kicks(), 0, "removed out of a quarantine");
+    let waits = t.take(super::DEADLINE).await;
+    assert_eq!(waits.len(), 1);
+    super::deadline(&t.app, t.g(0), &look(waits)).await.unwrap();
+    // They leave and come back, twice.
+    for _ in 0..2 {
+        super::on_join(&t.app, t.g(0), Id::new(851), false, false, None, None).await;
+    }
+    let waits = t.take(super::DEADLINE).await;
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    run(&t, g, "DELETE FROM quarantines WHERE guild_id = $1").await;
+    super::deadline(&t.app, t.g(0), &look(waits)).await.unwrap();
+    assert_eq!(kicks(), 0, "no time after the release");
+    let limit = t.take(super::DEADLINE).await;
+    assert!(
+        limit.len() == 1 && (110..=120).contains(&limit[0].2),
+        "{limit:?}"
+    );
+    super::deadline(&t.app, t.g(0), &look(limit)).await.unwrap();
+    assert_eq!(kicks(), 1);
+    end(&t).await;
+}
+
+/// Another bot gives each new member a role that shows the channel: members can verify, so nobody
+/// is told otherwise, and the limit counts for who holds the role.
+#[tokio::test]
+async fn a_role_given_at_the_join_can_show_the_channel() {
+    let Some(t) = T::new(935).await else { return };
+    let g = server(&t, 0, 1, &[851, 852]).await;
+    let kicks = |u: u64| t.calls(&format!("DELETE /guilds/{g}/members/{u}"));
+    let seen_by = |id: u64, perms: u64| {
+        t.set(|m| {
+            m.members.insert((g, 851), vec![id]);
+            let all = m.roles.get_mut(&g).unwrap();
+            all[0].2 = 0;
+            all.truncate(3);
+            all.push((id, false, perms, 2));
+        });
+        t.app.invalidate_guild(t.g(0));
+        super::panel::age(t.g(0));
+    };
+    t.set(|m| {
+        m.text_channels.remove(&700);
+        m.channel_guild.insert(700, g);
+        m.overwrites.insert(700, vec![]);
+    });
+    // A role of staff is none that a new member gets.
+    seen_by(504, 8);
+    super::deadline(&t.app, t.g(0), &limit_of(852))
+        .await
+        .unwrap();
+    assert!(closed(&t, g).await.unwrap().contains("@everyone"));
+    seen_by(504, 66560);
+    super::no_way_in(&t.app, t.g(0)).await.unwrap();
+    assert_eq!(closed(&t, g).await, None, "called closed");
+    t.take(super::DEADLINE).await;
+    // This one did not get the role: not removed, and looked at again.
+    super::deadline(&t.app, t.g(0), &limit_of(852))
+        .await
+        .unwrap();
+    assert_eq!((kicks(852), t.take(super::DEADLINE).await.len()), (0, 1));
+    assert_eq!(closed(&t, g).await, None);
+    super::deadline(&t.app, t.g(0), &limit_of(851))
+        .await
+        .unwrap();
+    assert_eq!(kicks(851), 1);
+    end(&t).await;
+}
+
+/// The time limit was made longer after the join: the limit runs on until the new end, unless the
+/// member has a later one already.
+#[tokio::test]
+async fn a_longer_limit_keeps_the_ones_that_run() {
+    let Some(t) = T::new(936).await else { return };
+    let g = server(&t, 0, 1, &[851]).await;
+    t.set(|m| m.just_joined.push(851));
+    super::deadline(&t.app, t.g(0), &limit_of(851))
+        .await
+        .unwrap();
+    let limit = t.take(super::DEADLINE).await;
+    assert!(
+        limit.len() == 1 && (100..=121).contains(&limit[0].2),
+        "{limit:?}"
+    );
+    // The limit of a new join is there: the one of the join before ends.
+    super::on_join(&t.app, t.g(0), Id::new(851), false, false, None, None).await;
+    super::deadline(&t.app, t.g(0), &limit_of(851))
+        .await
+        .unwrap();
+    assert_eq!(t.take(super::DEADLINE).await.len(), 1);
+    assert_eq!(t.calls(&format!("DELETE /guilds/{g}/members/")), 0);
     end(&t).await;
 }

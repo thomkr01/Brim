@@ -1323,7 +1323,7 @@ async fn a_verification_timeout_kicks_twice_then_bans_for_7_days() {
         t.set(|m| {
             m.members.insert((g, 851), vec![]);
         });
-        crate::verify::deadline(&t.app, t.g(0), Id::new(851))
+        crate::verify::deadline(&t.app, t.g(0), &crate::test_support::limit_of(851))
             .await
             .unwrap();
         assert_eq!(
@@ -1409,7 +1409,7 @@ async fn a_failed_verification_ban_is_not_counted_twice() {
         t.set(|m| {
             m.members.insert((g, 852), vec![]);
         });
-        crate::verify::deadline(&t.app, t.g(0), Id::new(852)).await
+        crate::verify::deadline(&t.app, t.g(0), &crate::test_support::limit_of(852)).await
     };
     run().await.unwrap();
     run().await.unwrap();

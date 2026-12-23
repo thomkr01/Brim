@@ -273,6 +273,14 @@ pub async fn others_wait(pool: &PgPool, id: i64, guild: i64) -> Result<bool> {
     .await?)
 }
 
+/// The job's time was moved to later since it was claimed: [`release`] it and do nothing.
+pub async fn is_later(pool: &PgPool, id: i64) -> Result<bool> {
+    let later = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM scheduled_jobs WHERE id = $1 AND run_at > now())",
+    );
+    Ok(later.bind(id).fetch_one(pool).await?)
+}
+
 /// Moves the pending `kind` jobs of a server that are due before `at` to that time.
 pub async fn not_before(pool: &PgPool, guild: i64, kind: &str, at: i64) -> Result<()> {
     sqlx::query(

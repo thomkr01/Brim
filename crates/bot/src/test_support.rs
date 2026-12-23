@@ -1051,6 +1051,17 @@ pub(crate) struct T {
     pub(crate) base: u64,
 }
 
+/// A verification time limit that runs out now.
+pub(crate) fn limit_of(user: u64) -> brim_core::jobs::Job {
+    brim_core::jobs::Job {
+        id: 0,
+        guild_id: 0,
+        kind: "verify_deadline".into(),
+        payload: json!({"user": user}),
+        attempts: 0,
+    }
+}
+
 impl T {
     /// `n` (below 1000) picks this test's guild ids, so it must be unique across every test file using `T`.
     pub(crate) async fn new(n: u64) -> Option<T> {
