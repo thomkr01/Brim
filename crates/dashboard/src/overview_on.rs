@@ -13,12 +13,16 @@ pub(crate) const PERMITS_MOVE: &str = "permits_move";
 /// Makes the #reports log channel, so members can report messages.
 pub(crate) const REPORT_LOG: &str = "report_log_channel";
 
-/// The row of [`members_shut`].
-pub(crate) const MEMBERS_SHUT: &str = "members_shut";
+pub(crate) use brim_core::sections::MEMBERS_SHUT;
+
+/// Added to a row whose Fix would turn on verification with no role that Brim may give.
+pub(crate) const NO_PASS_ROLE: &str =
+    " It has no role yet that Brim may give to members who pass. Setup makes one.";
 
 /// Verification is off and nothing gives new members the role that opens the channels
 /// (`channel_access::shut_out`). It stands in place of the row of the part that is off, whose Keep
-/// says only that the part may be off.
+/// says only that the part may be off. Another bot may give the role at the join, which Brim cannot
+/// see, so it has a Keep of its own that a setup never stores.
 pub(crate) fn members_shut(role: &str) -> Value {
     let on = brim_antinuke::security::MODULES
         .iter()

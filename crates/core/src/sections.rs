@@ -1554,6 +1554,10 @@ pub const OFF_ROWS: [(&str, &str, &[&str]); 12] = [
     ),
 ];
 
+/// The Overview row that stands in place of "module_verification" while verification is off and
+/// Brim's setup closed the channels to new members (the dashboard's `overview_on::members_shut`).
+pub const MEMBERS_SHUT: &str = "members_shut";
+
 /// The rows of [`OFF_ROWS`] that `config` gives.
 pub fn off_rows(config: &Value) -> Vec<&'static str> {
     let on = |path: &&str| {
@@ -1579,6 +1583,9 @@ pub async fn end_keeps(
     let still = off_rows(after);
     let mut on = off_rows(before);
     on.retain(|id| !still.contains(id));
+    if on.contains(&"module_verification") {
+        on.push(MEMBERS_SHUT);
+    }
     if !on.is_empty() {
         sqlx::query("DELETE FROM overview_kept WHERE guild_id = $1 AND row_id = ANY($2)")
             .bind(guild)

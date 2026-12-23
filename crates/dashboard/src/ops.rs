@@ -552,7 +552,7 @@ pub(crate) async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path
                     true => "Verification is off.",
                     false => x["detail"].as_str().unwrap_or_default(),
                 };
-                x["detail"] = json!(format!("{why} It has no role yet that Brim may give to members who pass. Setup makes one."));
+                x["detail"] = json!(format!("{why}{}", crate::overview_on::NO_PASS_ROLE));
                 x["page"] = json!("wizard");
                 x["page_label"] = json!("Open setup");
             }

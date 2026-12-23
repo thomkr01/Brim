@@ -11,7 +11,7 @@ use brim_antinuke::security::{
     QUARANTINE_ROLE, STAFF_HOIST, STANDARD_ACCESS, TICKET_LOG_PLACE,
 };
 use brim_core::push::access::STAFF_ACCESS;
-use brim_core::sections::{off_rows, OFF_ROWS};
+use brim_core::sections::{off_rows, MEMBERS_SHUT, OFF_ROWS};
 use serde_json::{json, Value};
 
 /// The [`brim_antinuke::security::Fix::setting`] of a Keep; `role_id` names the row, `shown` what
@@ -22,9 +22,17 @@ pub(crate) const UNKEEP: &str = "unkeep_row";
 /// The row id of one kept line of the recommended setup: `security_profile:<section.path>`.
 pub(crate) const PROFILE_LINE: &str = "security_profile:";
 
-/// The part of an [`OFF_ROWS`] row.
+/// The [`OFF_ROWS`] row that `id` is, or stands in place of.
+fn off_id(id: &str) -> &str {
+    match id {
+        MEMBERS_SHUT => "module_verification",
+        id => id,
+    }
+}
+
+/// The part of an [`OFF_ROWS`] row, or of the row in its place.
 fn off_row(id: &str) -> Option<&'static str> {
-    OFF_ROWS.iter().find(|r| r.0 == id).map(|r| r.1)
+    OFF_ROWS.iter().find(|r| r.0 == off_id(id)).map(|r| r.1)
 }
 
 /// The Keeps of the parts a setup turned off (`set`: what it was asked to change, as
@@ -42,9 +50,14 @@ pub(crate) fn keep_off(config: &Value, set: &[Value], level: Level) -> Vec<(Stri
 }
 
 /// What a Keep of row `id` holds: the row's text, and only "off" for a part that is off, whose
-/// text also names other settings.
+/// text also names other settings. The text of [`MEMBERS_SHUT`] names the role.
 fn shown(id: &str, detail: &str) -> String {
-    digest(off_row(id).map_or(detail, |_| "off"))
+    use crate::overview_on::NO_PASS_ROLE;
+    digest(match off_row(id) {
+        _ if id == MEMBERS_SHUT => detail.strip_suffix(NO_PASS_ROLE).unwrap_or(detail),
+        Some(_) => "off",
+        None => detail,
+    })
 }
 
 /// What Fix all may do with a row.
@@ -88,8 +101,6 @@ fn kind(setting: &str, id: &str) -> Kind {
         return Choice;
     }
     match setting {
-        // What it does to the members here is read first.
-        _ if id == crate::overview_on::MEMBERS_SHUT => Own,
         crate::overview_on::REPORT_LOG => Own,
         // Who loses access, roles or immunity is counted or listed first; the recommended setup
         // changes many sections; the rest are not security.
@@ -611,7 +622,7 @@ pub(crate) async fn keep(
         // would hide the next time it goes off.
         let mut tx = st.db.begin().await?;
         let (_, now) = crate::store::locked(&mut tx, guild).await?;
-        if off_row(id).is_some() && !off_rows(&now).contains(&id) {
+        if off_row(id).is_some() && !off_rows(&now).contains(&off_id(id)) {
             return Err(ApiError::BadRequest(
                 "This is on now, so there is nothing to keep. Reload the page.".into(),
             ));

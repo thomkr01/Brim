@@ -2435,7 +2435,7 @@ async fn the_staff_channels_come_back_into_a_new_category() {
 
 /// Verification goes off after a setup: nothing gives new members the role that opens the channels.
 /// The setup says so before it starts, the Overview has a red row that the Keep of the part does not
-/// hide, its Fix turns verification on, and nothing moves the permissions of @everyone meanwhile.
+/// hide, its own Keep is a person's choice and ends with verification on, its Fix turns that on, and nothing moves the permissions of @everyone meanwhile.
 #[tokio::test]
 async fn closed_channels_with_verification_off_are_a_fault() {
     let Some(w) = World::new(86, json!({"world": "new"})).await else {
@@ -2443,11 +2443,12 @@ async fn closed_channels_with_verification_off_are_a_fault() {
     };
     let press = async |b: Value| crate::ops::press(&w.st, &w.s, w.g, b).await;
     let old_page = json!({"setting": "keep_row", "role_id": "module_verification", "shown": "x"});
+    let old_shut = json!({"setting": "keep_row", "role_id": "members_shut", "shown": "x"});
     all_ok(&w.run(one_click()).await);
     let all = w.overview().await;
     assert!(all.iter().all(|r| r["id"] != "members_shut"));
     // The part is on, so a page from before has nothing to keep.
-    assert!(press(old_page).await.is_err());
+    assert!(press(old_page).await.is_err() && press(old_shut).await.is_err());
 
     let mut off = one_click();
     off["set"] = json!([["verification.enabled", false]]);
@@ -2458,9 +2459,25 @@ async fn closed_channels_with_verification_off_are_a_fault() {
     let rows = w.overview().await;
     let row = row_of(&rows, "members_shut");
     assert_eq!(row["severity"], "bad", "{row:#}");
+    // Another bot may give the role at the join: Brim cannot see that, so a person can say it.
     assert!(
-        row["keep"].is_null() && row["fix"]["all"] == false,
+        row["keep"]["setting"] == "keep_row" && row["fix"]["all"] == false,
         "{row:#}"
+    );
+    let _ = press(row["keep"].clone()).await.unwrap();
+    let kept = w.overview().await;
+    assert_eq!(row_of(&kept, "members_shut")["severity"], "ok");
+    assert!(kept.iter().all(|r| r["id"] != "module_verification"));
+    // It is about this role: another main role is a new question.
+    let role = format!("/guilds/{}/roles/{}", w.g, main_role(&w.config().await));
+    w.d.as_owner("PATCH", &role, json!({"name": "Crew"})).await;
+    let l = w.overview().await;
+    assert_eq!(row_of(&l, "members_shut")["severity"], "bad");
+    w.d.as_owner("PATCH", &role, json!({"name": "Member"}))
+        .await;
+    assert_eq!(
+        row_of(&w.overview().await, "members_shut")["severity"],
+        "ok"
     );
     assert!(rows.iter().all(|r| r["id"] != "module_verification"));
     let every = row_of(&rows, "everyone_perms");
@@ -2477,6 +2494,12 @@ async fn closed_channels_with_verification_off_are_a_fault() {
     assert_eq!(w.config().await["verification"]["enabled"], true);
     let all = w.overview().await;
     assert!(all.iter().all(|r| r["id"] != "members_shut"));
+    // Off again: the Keep ended when verification went on.
+    let mut c = w.config().await;
+    c["verification"]["enabled"] = json!(false);
+    save(&w, c).await;
+    let l = w.overview().await;
+    assert_eq!(row_of(&l, "members_shut")["severity"], "bad");
 }
 
 /// Verification with Website is turned on from the Overview: its Action goes to Nothing, which
