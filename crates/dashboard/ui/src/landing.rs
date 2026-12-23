@@ -45,7 +45,7 @@ const SECTIONS: [(&str, &[Scene]); 9] = [
         ("Make the panel your own", "builder", &[B]),
         ("Set up in the dashboard", "dash", &[D("Server Joins", "Verification", "General Settings", &[
             ("General", &[
-                r#"{"path":"verification.enabled","kind":"bool","title":"Use Verification","tip":"Off: new members get full access without a check."}"#,
+                r#"{"path":"verification.enabled","kind":"bool","title":"Use Verification","tip":"Off: nobody has to verify."}"#,
                 r#"{"path":"verification.target","kind":"choice","title":"Verification targets","options":["Everyone","SuspiciousOnly"],"default":"Everyone"}"#,
                 r#"{"path":"verification.on_fail","kind":"choice","title":"If they do not verify","options":["Nothing","Kick","Ban","Quarantine"],"default":"Kick","tip":"Kick, Ban and Quarantine run when the verification duration ends after the join."}"#,
                 r#"{"path":"verification.mode","kind":"choice","title":"How members verify","options":["Captcha","Web","Dm","SimpleCaptcha","Button"],"default":"Captcha"}"#,

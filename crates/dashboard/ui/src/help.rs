@@ -75,7 +75,7 @@ pub fn steps(page: &str) -> Option<&'static [&'static str]> {
         ],
         "verification" => &[
             "A new member passes the verification step you choose: a captcha in Discord, in a DM or on the web, or a button.",
-            "The time limit pauses while the member is timed out.",
+            "After a timeout or a quarantine the whole time limit starts again.",
             "If the verification channel is deleted, Brim makes it again and quarantines whoever deleted it. Extra Owners and Trusted Admins get one warning first.",
         ],
         "giveaways" => &[

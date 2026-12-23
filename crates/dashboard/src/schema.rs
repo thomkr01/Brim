@@ -1902,7 +1902,7 @@ fn build() -> Vec<Value> {
                 ),
                 120_000,
             ),
-            "The time limit pauses while a member is timed out.",
+            "After a timeout or a quarantine the whole time limit starts again.",
         ),
         hp(
             ti(fg("General", "channel", "channel"), "Verification channel"),
