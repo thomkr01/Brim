@@ -27,7 +27,7 @@ Set `DATABASE_URL` to include the database tests. They delete rows and change th
 
 ## Test without Discord credentials
 
-`tests/e2e/run.sh` runs the workspace tests against a local Postgres. It starts the dashboard against `tests/e2e/mock_discord.py`, a fake Discord REST API. Headless Chromium logs in and opens every dashboard page. The run fails on console errors, HTTP 5xx answers or blank pages. Screenshots go to `/tmp/e2e`.
+`tests/e2e/run.sh` runs the workspace tests against a local Postgres. It starts the dashboard against `tests/e2e/mock_discord.py`, a fake Discord REST API that keeps its state and refuses what Discord refuses. Some dashboard tests start it too, so `cargo test` needs `python3`. Headless Chromium logs in and opens every dashboard page. The run fails on console errors, HTTP 5xx answers or blank pages. Screenshots go to `/tmp/e2e`.
 
 It needs postgresql-16, trunk, and Node with Playwright (`NODE_PATH` set to the global modules). The bot needs a real token, so the run does not cover gateway behaviour.
 
