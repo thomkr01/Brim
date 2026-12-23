@@ -187,15 +187,15 @@ async fn make_category(
     log: bool,
 ) -> Result<(Id<ChannelMarker>, Option<Id<ChannelMarker>>)> {
     let ows = overwrites(gid, app.me.get(), &staff_roles(app, gid).await?);
-    let category = app
-        .http
-        .create_guild_channel(gid, name)
-        .kind(ChannelType::GuildCategory)
-        .permission_overwrites(&ows)
-        .await?
-        .model()
-        .await?
-        .id;
+    let category = crate::make::channel(
+        app,
+        gid,
+        name,
+        ChannelType::GuildCategory,
+        crate::make::own(&ows),
+        json!({}),
+    )
+    .await?;
     if !log {
         return Ok((category, None));
     }
@@ -205,7 +205,7 @@ async fn make_category(
 /// A new #ticket-logs in the Logs category, locked like every log channel (only Brim may
 /// delete messages there). It follows the category when every ticket staff role in `ows`
 /// already sees it ([`ticket_log_follows`], owner decision 2026-11-18), else it gets `ows`.
-pub(super) async fn make_log(
+pub(crate) async fn make_log(
     app: &App,
     gid: Id<GuildMarker>,
     ows: &[PermissionOverwrite],
@@ -217,20 +217,34 @@ pub(super) async fn make_log(
         .filter(|o| o.kind == PermissionOverwriteType::Role && o.id.get() != gid.get())
         .map(|o| o.id.get())
         .collect();
-    let cat = crate::backup::channel_img(app.http.channel(logs).await?.model().await?);
-    let mut b = app
-        .http
-        .create_guild_channel(gid, "ticket-logs")
-        .kind(ChannelType::GuildText)
-        .parent_id(logs);
-    if !ticket_log_follows(&cat, &staff) {
-        b = b.permission_overwrites(ows);
+    let mut img = crate::backup::channel_img(app.http.channel(logs).await?.model().await?);
+    if !ticket_log_follows(&img, &staff) {
+        img.overwrites = ows
+            .iter()
+            .map(|o| brim_antinuke::OverwriteImg {
+                target: o.id.get(),
+                is_role: o.kind == PermissionOverwriteType::Role,
+                allow: o.allow.bits(),
+                deny: o.deny.bits(),
+            })
+            .collect();
     }
-    let l = b.await?.model().await?;
-    if let Err(e) = crate::protected::lock(app, gid, &l).await {
-        tracing::warn!(?e, %gid, "locking the new ticket log failed");
-    }
-    Ok(l.id)
+    // Locked from the start, as every log channel.
+    let own = brim_core::make::overwrites(&brim_antinuke::security::locked(
+        &img,
+        gid.get(),
+        app.me.get(),
+    ));
+    let l = crate::make::channel(
+        app,
+        gid,
+        "ticket-logs",
+        ChannelType::GuildText,
+        brim_core::make::Access::Own(own),
+        json!({"parent_id": logs}),
+    )
+    .await?;
+    Ok(l)
 }
 
 /// The shared Logs category, made like the dashboard makes it when the server has none, so the
@@ -244,28 +258,16 @@ async fn logs_category(app: &App, gid: Id<GuildMarker>) -> Result<Id<ChannelMark
     {
         return Ok(c.id);
     }
-    let ows: Vec<PermissionOverwrite> = private_category(gid.get(), app.me.get())
-        .into_iter()
-        .map(|o| PermissionOverwrite {
-            allow: Permissions::from_bits_retain(o.allow),
-            deny: Permissions::from_bits_retain(o.deny),
-            id: Id::new(o.target),
-            kind: if o.is_role {
-                PermissionOverwriteType::Role
-            } else {
-                PermissionOverwriteType::Member
-            },
-        })
-        .collect();
-    Ok(app
-        .http
-        .create_guild_channel(gid, LOGS_CATEGORY)
-        .kind(ChannelType::GuildCategory)
-        .permission_overwrites(&ows)
-        .await?
-        .model()
-        .await?
-        .id)
+    let own = brim_core::make::overwrites(&private_category(gid.get(), app.me.get()));
+    Ok(crate::make::channel(
+        app,
+        gid,
+        LOGS_CATEGORY,
+        ChannelType::GuildCategory,
+        brim_core::make::Access::Own(own),
+        json!({}),
+    )
+    .await?)
 }
 
 /// Tickets are on but the category is unset or deleted: make it (and the log when that is unset)

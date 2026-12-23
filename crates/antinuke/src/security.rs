@@ -496,6 +496,16 @@ pub fn lock_overwrites(c: &ChannelImg, guild: u64, bot: u64) -> Vec<OverwriteImg
     out
 }
 
+/// The overwrites of `c` with [`lock_overwrites`] laid over them, for a log channel being made.
+pub fn locked(c: &ChannelImg, guild: u64, bot: u64) -> Vec<OverwriteImg> {
+    let fix = lock_overwrites(c, guild, bot);
+    let same = |a: &OverwriteImg, b: &OverwriteImg| (a.target, a.is_role) == (b.target, b.is_role);
+    let kept = |o: &&OverwriteImg| !fix.iter().any(|f| same(f, o));
+    let mut out: Vec<_> = c.overwrites.iter().filter(kept).cloned().collect();
+    out.extend(fix);
+    out
+}
+
 /// [`private_overwrites`] and then [`lock_overwrites`] on top: what a log channel needs.
 pub fn log_overwrites(
     c: &ChannelImg,

@@ -400,12 +400,8 @@ async fn copy_overwrites(
         .collect();
     img.overwrites
         .retain(|o| (o.is_role && roles.contains(&o.target)) || o.target == app.me.get());
-    for o in brim_antinuke::security::lock_overwrites(&img, gid.get(), app.me.get()) {
-        img.overwrites
-            .retain(|x| (x.target, x.is_role) != (o.target, o.is_role));
-        img.overwrites.push(o);
-    }
-    Ok(crate::backup::overwrites(&img.overwrites))
+    let ows = brim_antinuke::security::locked(&img, gid.get(), app.me.get());
+    Ok(crate::backup::overwrites(&ows))
 }
 
 /// Who has a different overwrite (or only one) in the backup than on the deleted channel.
@@ -450,31 +446,16 @@ async fn make_copy(
     let name = c.name.as_deref().unwrap_or("logs");
     let overwrites = copy_overwrites(app, gid, c, differ).await?;
     let create = |parent: bool| {
-        let mut req = app
-            .http
-            .create_guild_channel(gid, name)
-            .kind(c.kind)
-            .permission_overwrites(&overwrites);
-        if let Some(p) = c.parent_id.filter(|_| parent) {
-            req = req.parent_id(p);
-        }
-        if let Some(pos) = c.position {
-            req = req.position(pos.max(0) as u64);
-        }
-        if let Some(t) = c.topic.as_deref() {
-            req = req.topic(t);
-        }
-        req
+        let own = crate::make::own(&overwrites);
+        let more = serde_json::json!({"parent_id": c.parent_id.filter(|_| parent),
+            "position": c.position.unwrap_or(0).max(0), "topic": c.topic});
+        crate::make::channel(app, gid, name, c.kind, own, more)
     };
     // The category can be gone too (a nuke): then at the top, and the revert moves it back.
     let new = match create(true).await {
-        Ok(r) => r,
         Err(_) if c.parent_id.is_some() => create(false).await?,
-        Err(e) => return Err(e.into()),
-    }
-    .model()
-    .await?
-    .id;
+        r => r?,
+    };
     let why = match crate::relink::swap_ids(app, gid, c.id.get(), new.get()).await {
         Ok(0) => {
             "the config no longer names the old channel (a restore made it again first)".into()

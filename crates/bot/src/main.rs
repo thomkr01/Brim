@@ -52,6 +52,7 @@ mod layout_import;
 #[cfg(test)]
 mod load_tests;
 mod lockdown;
+mod make;
 mod member_reads;
 mod metrics;
 #[cfg(test)]

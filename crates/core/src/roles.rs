@@ -70,6 +70,49 @@ pub fn order(raw: &HashMap<u64, i64>, everyone: u64, bot_top: u64, want: &[u64])
     }
 }
 
+/// The body of `PATCH /guilds/{id}/roles` for the list of [`Order::Send`].
+pub fn order_body(list: &[(u64, i64)]) -> serde_json::Value {
+    let one = |(id, at): &(u64, i64)| serde_json::json!({"id": id.to_string(), "position": at});
+    list.iter().map(one).collect()
+}
+
+/// What to tell a person for [`Order::NoRoom`].
+pub const NO_ROOM: &str = "Brim's role is too low to put the roles in order. In Discord, open Server Settings > Roles, drag Brim's role to the top, then try again.";
+
+/// The bot's highest role of `mine`, the roles it holds. @everyone when it holds none.
+pub fn top_of(raw: &HashMap<u64, i64>, everyone: u64, mine: &[u64]) -> u64 {
+    let rank = ranks(raw.iter().map(|(&i, &p)| (i, p)), everyone);
+    let top = mine.iter().filter(|r| rank.contains_key(r));
+    top.max_by_key(|r| rank[r]).copied().unwrap_or(everyone)
+}
+
+/// The roles below `bot_top` but @everyone, highest first, as they stand: the start of a `want`
+/// for [`order`].
+pub fn below(raw: &HashMap<u64, i64>, everyone: u64, bot_top: u64) -> Vec<u64> {
+    let rank = ranks(raw.iter().map(|(&i, &p)| (i, p)), everyone);
+    let top = rank.get(&bot_top).copied().unwrap_or(0);
+    let under = |r: &&u64| **r != everyone && rank[r] < top;
+    let mut v: Vec<u64> = raw.keys().filter(under).copied().collect();
+    v.sort_by_key(|r| Reverse(rank[r]));
+    v
+}
+
+/// `base` in its order, with each id of `other` it lacks put in right below its nearest higher
+/// neighbour in `other`, or right above its nearest lower one. Both highest first.
+pub fn weave(base: &[u64], other: &[u64]) -> Vec<u64> {
+    let mut out = base.to_vec();
+    for (i, id) in other.iter().enumerate() {
+        if out.contains(id) {
+            continue;
+        }
+        let find = |x: &u64| out.iter().position(|o| o == x);
+        let above = other[..i].iter().rev().find_map(find).map(|p| p + 1);
+        let at = above.or_else(|| other[i + 1..].iter().find_map(find));
+        out.insert(at.unwrap_or(out.len()), *id);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,6 +144,17 @@ mod tests {
             order(&sorted, 1, 10, &[13, 11, 12]),
             Order::Send(vec![(12, 1), (11, 1), (13, 2)])
         );
+    }
+
+    #[test]
+    fn a_role_goes_back_between_its_neighbours() {
+        assert_eq!(weave(&[5, 3, 9], &[5, 4, 3]), [5, 4, 3, 9]);
+        assert_eq!(weave(&[5, 3], &[6, 5, 3]), [6, 5, 3]);
+        assert_eq!(weave(&[5], &[7, 8]), [5, 7, 8]);
+        // Never sorted: the bot's role 2 stands above the newer roles, whatever position 1 says.
+        let raw: HashMap<u64, i64> = [(1, 0), (2, 1), (3, 1), (4, 1)].into();
+        assert_eq!(top_of(&raw, 1, &[2, 4]), 2);
+        assert_eq!(below(&raw, 1, 2), [3, 4]);
     }
 
     #[test]

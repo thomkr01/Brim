@@ -349,22 +349,17 @@ pub(crate) async fn open(
         id: user.id.cast(),
         kind: PermissionOverwriteType::Member,
     });
-    let made = app
-        .http
-        .create_guild_channel(
-            gid,
-            &kind_name(&format!("{}-{number:04}", p.id), None, kind),
-        )
-        .kind(ChannelType::GuildText)
-        .parent_id(category)
-        .permission_overwrites(&ows)
-        .await;
-    let made = match made {
-        Ok(r) => r.model().await.map_err(anyhow::Error::from),
-        Err(e) => Err(e.into()),
-    };
+    let made = crate::make::channel(
+        app,
+        gid,
+        &kind_name(&format!("{}-{number:04}", p.id), None, kind),
+        ChannelType::GuildText,
+        crate::make::own(&ows),
+        json!({"parent_id": category}),
+    )
+    .await;
     let ch = match made {
-        Ok(c) => c.id,
+        Ok(c) => c,
         Err(e) => {
             tracing::warn!(?e, %gid, "making a panel ticket channel failed");
             sqlx::query("DELETE FROM tickets WHERE guild_id = $1 AND number = $2")

@@ -8,7 +8,9 @@ use brim_automod::{
     },
     store,
 };
+use serde_json::json;
 use twilight_model::{
+    channel::ChannelType,
     guild::Permissions,
     http::permission_overwrite::{PermissionOverwrite, PermissionOverwriteType},
     id::{
@@ -91,18 +93,20 @@ async fn exec(app: &App, gid: Id<GuildMarker>, op: &Op, snap: &Snapshot) -> Resu
                 allow: Permissions::VIEW_CHANNEL | Permissions::READ_MESSAGE_HISTORY,
                 deny: Permissions::SEND_MESSAGES,
             };
-            let ch = app
-                .http
-                .create_guild_channel(gid, "server-locked")
-                .permission_overwrites(&[everyone])
-                .await?
-                .model()
-                .await?;
+            let ch = crate::make::channel(
+                app,
+                gid,
+                "server-locked",
+                ChannelType::GuildText,
+                crate::make::own(&[everyone]),
+                json!({}),
+            )
+            .await?;
             app.http
-                .create_message(ch.id)
+                .create_message(ch)
                 .embeds(&[locked_embed(app, gid, &[]).await])
                 .await?;
-            return Ok(Some(ch.id.get()));
+            return Ok(Some(ch.get()));
         }
         // No-op: the saved snapshot records the join lock and `join_lock` reads it from there.
         Op::EnableJoinLock(_) => {}

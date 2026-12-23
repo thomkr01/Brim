@@ -427,14 +427,9 @@ async fn create(
     let make = |name: String| {
         let ows = &ows;
         async move {
-            let r = app
-                .http
-                .create_guild_channel(gid, &name)
-                .kind(ChannelType::GuildText)
-                .parent_id(category)
-                .permission_overwrites(ows)
-                .await?;
-            anyhow::Ok(r.model().await?.id)
+            let own = crate::make::own(ows);
+            let more = json!({"parent_id": category});
+            crate::make::channel(app, gid, &name, ChannelType::GuildText, own, more).await
         }
     };
     let name = channel_name(&user.name, user.id, rand::random());

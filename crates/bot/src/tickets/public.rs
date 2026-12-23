@@ -267,16 +267,15 @@ pub async fn ensure(app: &App, gid: Id<GuildMarker>) -> Result<Option<Id<Channel
     if let Some(old) = t.public_channel_id {
         forget_posts(app, gid, old).await?;
     }
-    let ch = app
-        .http
-        .create_guild_channel(gid, NAME)
-        .kind(ChannelType::GuildText)
-        .parent_id(category)
-        .permission_overwrites(&ows)
-        .await?
-        .model()
-        .await?
-        .id;
+    let ch = crate::make::channel(
+        app,
+        gid,
+        NAME,
+        ChannelType::GuildText,
+        crate::make::own(&ows),
+        json!({"parent_id": category}),
+    )
+    .await?;
     if let Err(e) = save_id(app, gid, Some(ch), default).await {
         // Unrecorded, it would be made again on every save: take it down.
         let _ = app.http.delete_channel(ch).await;

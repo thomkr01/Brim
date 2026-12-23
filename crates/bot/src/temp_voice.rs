@@ -342,38 +342,31 @@ async fn make(
     )
     .await;
     let parent = cr.category.or(source.parent_id);
-    let mut req = app
-        .http
-        .create_guild_channel(gid, &name)
-        .kind(ChannelType::GuildVoice)
-        .user_limit(cr.limit.min(99) as u16)
-        .permission_overwrites(&ows);
-    if let Some(p) = parent {
-        req = req.parent_id(p);
-    }
-    let made = match req.await {
-        Ok(r) => r.model().await?,
-        Err(e) => {
-            // A full category or server, or a missing right: a refusal is not retried.
-            let e = anyhow::Error::from(e);
-            if http_err::refused(&e) {
-                stopped(app, gid, "Discord refused the new channel").await;
-                return Ok(());
+    let more = json!({"user_limit": cr.limit.min(99), "parent_id": parent});
+    let own_set = crate::make::own(&ows);
+    let made =
+        match crate::make::channel(app, gid, &name, ChannelType::GuildVoice, own_set, more).await {
+            Ok(c) => c,
+            Err(e) => {
+                // A full category or server, or a missing right: a refusal is not retried.
+                if http_err::refused(&e) {
+                    stopped(app, gid, "Discord refused the new channel").await;
+                    return Ok(());
+                }
+                return Err(e);
             }
-            return Err(e);
-        }
-    };
-    own(made.id.get(), true);
+        };
+    own(made.get(), true);
     if !store::insert(
         &app.pool,
         g,
-        made.id.get() as i64,
+        made.get() as i64,
         creator.get() as i64,
         user.get() as i64,
     )
     .await?
     {
-        remove_channel(app, gid, made.id).await?;
+        remove_channel(app, gid, made).await?;
         return Ok(());
     }
     MADE.lock()
@@ -384,12 +377,12 @@ async fn make(
         .unwrap_or_else(|e| e.into_inner())
         .insert((gid.get(), user.get()), now);
     stats::spawn(&app.pool, g, "temp_voice_made", "voice", 1, None);
-    if !move_to(app, gid, user, made.id).await? {
+    if !move_to(app, gid, user, made).await? {
         // The member left before the channel was ready: it goes at once.
-        end(app, gid, made.id).await?;
+        end(app, gid, made).await?;
         return Ok(());
     }
-    crate::temp_voice_panel::made(app, gid, made.id, user, &cfg, &name).await;
+    crate::temp_voice_panel::made(app, gid, made, user, &cfg, &name).await;
     Ok(())
 }
 

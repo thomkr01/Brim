@@ -7,7 +7,7 @@ use brim_core::{
     forms::{self as store, Mode, Phase},
     permits,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use twilight_model::{
     channel::{
         message::{AllowedMentions, Component, Embed},
@@ -184,17 +184,16 @@ async fn make(app: &App, gid: Id<GuildMarker>, f: &store::Form) -> Result<Id<Cha
     // Brim adopts only the channel id it stored, never a channel found by its topic: anyone with
     // Manage Channels can write a topic, and Brim later deletes a made channel as its own.
     let marker = format!("Brim form #{}", f.id);
-    let made = app
-        .http
-        .create_guild_channel(gid, &name)
-        .kind(ChannelType::GuildText)
-        .topic(&marker)
-        .position(0)
-        .permission_overwrites(&ows)
-        .await?
-        .model()
-        .await?;
-    Ok(made.id)
+    let made = crate::make::channel(
+        app,
+        gid,
+        &name,
+        ChannelType::GuildText,
+        crate::make::own(&ows),
+        json!({"topic": marker, "position": 0}),
+    )
+    .await?;
+    Ok(made)
 }
 
 /// The panel post: the form's one button, as every panel of the Forms page.

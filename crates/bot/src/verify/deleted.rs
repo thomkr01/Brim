@@ -179,24 +179,23 @@ async fn remake(
         overwrites.retain(|o| o.id != q.cast());
         overwrites.push(super::quarantine_shape(q));
     }
-    let mut req = app
-        .http
-        .create_guild_channel(gid, name)
-        .permission_overwrites(&overwrites);
-    if let Some(p) = c.parent_id {
-        req = req.parent_id(p);
-    }
-    if let Some(pos) = c.position {
-        req = req.position(pos.max(0) as u64);
-    }
-    let ch = req.await?.model().await?;
-    if let Err(e) = adopt(app, gid, ch.id).await {
+    let ch = crate::make::channel(
+        app,
+        gid,
+        name,
+        twilight_model::channel::ChannelType::GuildText,
+        crate::make::own(&overwrites),
+        serde_json::json!({"parent_id": c.parent_id, "position": c.position.unwrap_or(0).max(0),
+            "topic": c.topic}),
+    )
+    .await?;
+    if let Err(e) = adopt(app, gid, ch).await {
         let why = crate::http_err::why(&e);
-        let channel = format!("<#{}>", ch.id);
+        let channel = format!("<#{}>", ch);
         let vars = [("channel", channel.as_str()), ("error", &why)];
         alert(app, gid, deleted_log("not_set_up", &vars)).await;
     }
-    Ok(ch.id)
+    Ok(ch)
 }
 
 /// The audit entry of a verification channel delete names who did it: tell the owner, and
