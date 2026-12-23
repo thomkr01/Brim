@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use brim_antinuke::QUARANTINE_DENY;
 use brim_core::make::{self, Access};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use twilight_http::{
     request::{Method, RequestBuilder},
     Client,
@@ -12,7 +13,7 @@ use twilight_http::{
 use twilight_model::{
     channel::{permission_overwrite::PermissionOverwrite, ChannelType},
     id::{
-        marker::{ChannelMarker, GuildMarker, RoleMarker},
+        marker::{ChannelMarker, GuildMarker, RoleMarker, UserMarker},
         Id,
     },
 };
@@ -103,6 +104,35 @@ pub(crate) async fn role_places(
     let req = RequestBuilder::raw(Method::Patch, format!("guilds/{gid}/roles")).json(&body);
     http.request::<()>(req.build()?).await?;
     Ok(())
+}
+
+/// What a role order is worked out from.
+pub(crate) struct Places {
+    /// Every role with Discord's own position.
+    pub raw: HashMap<u64, i64>,
+    /// The bot's roles.
+    pub mine: Vec<u64>,
+    /// What they and @everyone give the bot on the server, for `brim_core::roles::refused`.
+    pub may: u64,
+}
+
+/// Reads [`Places`] from Discord.
+pub(crate) async fn places(
+    http: &Client,
+    gid: Id<GuildMarker>,
+    me: Id<UserMarker>,
+) -> Result<Places> {
+    let roles = http.roles(gid).await?.models().await?;
+    let me = http.guild_member(gid, me).await?.model().await?;
+    let mine: Vec<u64> = me.roles.iter().map(|r| r.get()).collect();
+    let held = roles
+        .iter()
+        .filter(|r| r.id.cast() == gid || mine.contains(&r.id.get()));
+    Ok(Places {
+        may: held.fold(0, |p, r| p | r.permissions.bits()),
+        raw: roles.iter().map(|r| (r.id.get(), r.position)).collect(),
+        mine,
+    })
 }
 
 #[cfg(test)]

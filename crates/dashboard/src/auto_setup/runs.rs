@@ -3073,6 +3073,17 @@ async fn another_member_role_gets_what_brim_opened() {
     }
 }
 
+/// Every permission but Administrator and Manage Roles.
+const ALL_BUT_ROLES: u64 = ((1 << 53) - 1) & !(1 << 3) & !(1 << 28);
+
+/// The owner gives Brim's own role these permissions.
+async fn brim_may(w: &World, perms: u64) {
+    let path = format!("/guilds/{}/roles/{}", w.g, w.d.bot_role);
+    let b = json!({"permissions": perms.to_string()});
+    w.d.as_owner("PATCH", &path, b).await;
+    w.st.discord.memo.lock().unwrap().clear();
+}
+
 /// The names of the roles that count for a place, highest first.
 async fn order_of(w: &World, of: &[&str]) -> Vec<String> {
     let l = w.ranked().await.into_iter().map(|x| x.0);
@@ -3111,6 +3122,11 @@ async fn a_picked_quarantine_role_keeps_its_place() {
             assert_eq!(order_of(&w, &names).await, low);
             assert!(row().await);
             let fix = json!({"role_id": ids["Jail"], "move_under_bot": true});
+            brim_may(&w, ALL_BUT_ROLES).await;
+            let r = crate::ops::press(&w.st, &w.s, w.g, fix.clone()).await;
+            let say = format!("{:?}", r.err());
+            assert!(say.contains(brim_core::roles::NO_MANAGE), "{say}");
+            brim_may(&w, 8).await;
             let r = crate::ops::press(&w.st, &w.s, w.g, fix).await;
             assert!(r.is_ok(), "{:?}", r.err());
             assert_eq!(order_of(&w, &names).await[0], "Jail");
@@ -3169,4 +3185,29 @@ async fn a_new_staff_role_goes_below_the_servers_own_higher_ones() {
     all_ok(&w.run(one_click()).await);
     let again = w.writes().await;
     assert!(again.is_empty(), "{again:#?}");
+}
+
+/// Brim loses Manage Roles after its roles are made: the refused order names that permission.
+#[tokio::test]
+async fn an_order_refused_without_manage_roles_names_it() {
+    let Some(w) = World::new(99, json!({"world": "new"})).await else {
+        return;
+    };
+    owner_makes(&w, "roles", json!({"name": "VIP", "permissions": "0"})).await;
+    drag_to_top(&w).await;
+    // Quarantine, Brim, four for staff and Member: the last answer comes late.
+    w.d.fault(json!([{"routes": "POST /guilds/*/roles", "nth": 7, "delay": 4}]))
+        .await;
+    w.start(one_click()).await.unwrap();
+    while w.d.calls_to("POST", "/roles").await.len() < 7 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    brim_may(&w, ALL_BUT_ROLES).await;
+    let v = w.ended().await;
+    let left = v["left"].to_string();
+    let say = format!(
+        "The roles were not put in order: {}",
+        brim_core::roles::NO_MANAGE
+    );
+    assert!(left.contains(&say) && !left.contains(".."), "{v:#}");
 }

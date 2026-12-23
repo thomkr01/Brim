@@ -237,16 +237,6 @@ async fn read_failed(
     }
 }
 
-/// Every role with Discord's own position, and the bot's roles.
-async fn role_places(app: &App, gid: Id<GuildMarker>) -> Result<(HashMap<u64, i64>, Vec<u64>)> {
-    let roles = app.http.roles(gid).await?.model().await?;
-    let me = app.http.guild_member(gid, app.me).await?.model().await?;
-    Ok((
-        roles.iter().map(|r| (r.id.get(), r.position)).collect(),
-        me.roles.iter().map(|r| r.get()).collect(),
-    ))
-}
-
 /// The bot has no page titles: a text that names a setting says "a Brim setting", never its key.
 fn titles(_: &str) -> Option<String> {
     Some("a Brim setting".into())
@@ -540,13 +530,16 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
             if watch.any(&run::needs(step)) {
                 continue 'read;
             }
+            // What Brim may do on the server, read for a role order.
+            let mut may = 0;
             let r = match step {
                 Step::RoleOrder(want) => {
-                    let (raw, mine) = match role_places(app, gid).await {
+                    let now = match crate::make::places(&app.http, gid, app.me).await {
                         Ok(v) => v,
                         Err(e) => return read_failed(app, gid, job, &by, e).await,
                     };
-                    run::role_order(guild, want, &made, &raw, &mine)
+                    may = now.may;
+                    run::role_order(guild, want, &made, &now.raw, &now.mine)
                 }
                 _ => Some(run::request(guild, step, &made)?),
             };
@@ -600,7 +593,7 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
                         None if crate::http_err::refused(&e) => {
                             let why = match step {
                                 Step::RoleOrder(_) if crate::http_err::forbidden_any(&e) => {
-                                    brim_core::roles::NO_ROOM.into()
+                                    brim_core::roles::refused(may).into()
                                 }
                                 _ => format!("{}: {}", what(step), crate::http_err::why(&e)),
                             };

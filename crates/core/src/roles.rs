@@ -73,9 +73,22 @@ pub fn order_body(list: &[(u64, i64)]) -> serde_json::Value {
     list.iter().map(one).collect()
 }
 
-/// What to tell a person when Discord refuses the list of [`Order::Send`] with "missing
-/// permissions".
+/// Said by [`refused`] to a bot that may move roles.
 pub const NO_ROOM: &str = "Discord did not let Brim put the roles in order. In Discord, open Server Settings, then Roles, drag Brim's role to the top and save. When it is at the top already, move any other role one place. Then try again.";
+
+/// Said by [`refused`] to a bot that may not.
+pub const NO_MANAGE: &str = "Brim does not have the Manage Roles permission, so it cannot put the roles in order. In Discord, open Server Settings, then Roles, pick Brim's role, turn on Manage Roles and save. Then try again.";
+
+/// What to tell a person when Discord refuses the list of [`Order::Send`] with "missing
+/// permissions". `may` is what the bot's roles and @everyone give it on the server.
+pub fn refused(may: u64) -> &'static str {
+    const ADMINISTRATOR: u64 = 1 << 3;
+    const MANAGE_ROLES: u64 = 1 << 28;
+    match may & (ADMINISTRATOR | MANAGE_ROLES) {
+        0 => NO_MANAGE,
+        _ => NO_ROOM,
+    }
+}
 
 /// The bot's highest role of `mine`, the roles it holds. @everyone when it holds none.
 pub fn top_of(raw: &HashMap<u64, i64>, everyone: u64, mine: &[u64]) -> u64 {
@@ -179,6 +192,18 @@ mod tests {
                 (30, 6),
                 (20, 7)
             ])
+        );
+    }
+
+    #[test]
+    fn a_refused_order_names_what_is_missing() {
+        assert_eq!(refused(0), NO_MANAGE);
+        assert_eq!(refused(1 << 4), NO_MANAGE);
+        assert_eq!(refused(1 << 28), NO_ROOM);
+        assert_eq!(
+            refused(1 << 3),
+            NO_ROOM,
+            "Administrator holds every permission"
         );
     }
 

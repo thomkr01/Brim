@@ -194,14 +194,14 @@ async fn a_push_does_not_start_an_hour_after_the_2fa_check() {
 }
 
 /// Roles 31, 32 and 33 below Brim's role, and a draft that wants them the other way round.
-async fn role_push(t: &T, guild: i64, places: [i64; 4]) -> Value {
+async fn role_push(t: &T, guild: i64, places: [i64; 4], may: &str) -> Value {
     use crate::test_support::Live;
     let g = guild as u64;
     t.set(|m| {
         let mut l = Live::new(g, t.owner(), 0);
         for (id, at) in [30u64, 31, 32, 33].into_iter().zip(places) {
             let (perms, tags) = match id {
-                30 => ("8", json!({"bot_id": ME.to_string()})),
+                30 => (may, json!({"bot_id": ME.to_string()})),
                 _ => ("0", json!({})),
             };
             l.role(
@@ -231,7 +231,7 @@ async fn a_role_order_gives_each_role_its_own_place() {
         return;
     };
     // Never sorted: Discord gives every role position 1, so Brim's own role is in the list too.
-    let st = role_push(&t, guild, [1, 1, 1, 1]).await;
+    let st = role_push(&t, guild, [1, 1, 1, 1], "8").await;
     assert_eq!(st["phase"], "done", "{st}");
     t.set(|m| {
         let l = &m.live[&(guild as u64)].roles;
@@ -244,12 +244,17 @@ async fn a_role_order_gives_each_role_its_own_place() {
         assert_eq!(json!(l), json!(["31", "32", "33", "30"]));
     });
     // Only when Discord refuses the list is there something to do in Discord.
-    t.set(|m| m.fail_writes = Some((0, 1, 403)));
-    let st = role_push(&t, guild, [1, 1, 1, 1]).await;
-    assert_eq!(st["why"], brim_core::roles::NO_ROOM, "{st}");
+    for (may, say) in [
+        ("8", brim_core::roles::NO_ROOM),
+        ("0", brim_core::roles::NO_MANAGE),
+    ] {
+        t.set(|m| m.fail_writes = Some((0, 1, 403)));
+        let st = role_push(&t, guild, [1, 1, 1, 1], may).await;
+        assert_eq!(st["why"], say, "{st}");
+    }
     t.set(|m| m.fail_writes = None);
     // Room for the list: the numbers are Discord's own, below Brim's 9.
-    let st = role_push(&t, guild, [9, 5, 5, 5]).await;
+    let st = role_push(&t, guild, [9, 5, 5, 5], "8").await;
     assert_eq!(st["phase"], "done", "{st}");
     t.set(|m| {
         let sent = m.log.iter().find(|l| l.starts_with("PATCH /guilds/"));

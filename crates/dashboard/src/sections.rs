@@ -745,7 +745,7 @@ async fn place_roles(
     first: &[(&str, Vec<&str>)],
     last: Option<&str>,
 ) -> Option<String> {
-    use brim_core::roles::{below, order, order_body, top_of, Order};
+    use brim_core::roles::{below, order, order_body, refused, top_of, Order};
     let read = async {
         let path = format!("/guilds/{guild}/roles");
         let roles = st.discord.call(Method::GET, &path, None).await?;
@@ -812,7 +812,7 @@ async fn place_roles(
     tracing::warn!(guild, ?e, "ordering the roles under the bot failed");
     let status = e.downcast_ref::<reqwest::Error>().and_then(|e| e.status());
     Some(match status.map_or(500, |s| s.as_u16()) {
-        403 => brim_core::roles::NO_ROOM.into(),
+        403 => refused(brim_antinuke::reach::bot_base(&img, everyone, &mine)).into(),
         s => crate::plan::plain(s, &Value::Null),
     })
 }

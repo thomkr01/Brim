@@ -9,7 +9,7 @@ use crate::{
 use anyhow::Result;
 use brim_core::{
     make::{self, Access},
-    roles::{order, order_body, Order, NO_ROOM},
+    roles::{order, order_body, refused, Order},
 };
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -1069,7 +1069,7 @@ impl Maker<'_> {
             What::Server { .. } => "Discord's own settings were not changed".into(),
             What::Delete { .. } => "An old channel was not deleted".into(),
         };
-        format!("{what}: {why}.")
+        format!("{what}: {}.", why.trim_end_matches('.'))
     }
 
     /// Does one change. False when it was there already and nothing was sent.
@@ -1344,7 +1344,9 @@ impl Maker<'_> {
         let path = format!("/guilds/{}/roles", self.guild);
         let sent = self.send(Method::PATCH, &path, Some(order_body(&l))).await;
         sent.map(|_| true).map_err(|e| match e {
-            Bad::No(why) if why == plain(403, &Value::Null) => Bad::No(NO_ROOM.into()),
+            Bad::No(why) if why == plain(403, &Value::Null) => {
+                Bad::No(refused(self.at.mine_may()).into())
+            }
             e => e,
         })
     }

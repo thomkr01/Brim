@@ -1292,11 +1292,8 @@ async fn execute(
     let moved = role_order(image, live, &id_map, made_only);
     if !moved.is_empty() && !halted {
         let r = async {
-            let now = http.roles(gid).await?.models().await?;
-            let me = http.guild_member(gid, app.me).await?.model().await?;
-            let mine: Vec<u64> = me.roles.iter().map(|r| r.get()).collect();
-            let raw = now.iter().map(|r| (r.id.get(), r.position)).collect();
-            place_roles(app, gid, &raw, &mine, &moved, made_only).await
+            let now = crate::make::places(http, gid, app.me).await?;
+            place_roles(app, gid, &now, &moved, made_only).await
         }
         .await;
         done.count(r, ROLE_PLACES);
@@ -1334,18 +1331,23 @@ async fn whole_or_plain<T, F: std::future::Future<Output = Result<T>>>(
 async fn place_roles(
     app: &App,
     gid: Id<GuildMarker>,
-    raw: &HashMap<u64, i64>,
-    mine: &[u64],
+    now: &crate::make::Places,
     moved: &[(u64, bool)],
     made_only: bool,
 ) -> Result<()> {
-    use brim_core::roles::{below, order, top_of, Order};
-    let g = gid.get();
-    let top = top_of(raw, g, mine);
+    use brim_core::roles::{below, order, refused, top_of, Order};
+    let (g, raw) = (gid.get(), &now.raw);
+    let top = top_of(raw, g, &now.mine);
     let want = wanted_roles(&below(raw, g, top), moved, made_only);
     match order(raw, g, top, &want) {
         Order::Right => Ok(()),
-        Order::Send(list) => crate::make::role_places(&app.restore_http, gid, &list).await,
+        Order::Send(list) => {
+            let sent = crate::make::role_places(&app.restore_http, gid, &list).await;
+            sent.map_err(|e| match crate::http_err::code(&e) {
+                Some(50013) => e.context(refused(now.may)),
+                _ => e,
+            })
+        }
     }
 }
 
@@ -1494,7 +1496,8 @@ impl Summary {
         self.failed += 1;
         self.first_error.get_or_insert_with(|| {
             let why = match crate::http_err::code(&e) {
-                Some(50013) if what == ROLE_PLACES => brim_core::roles::NO_ROOM.into(),
+                // What `place_roles` says about it.
+                Some(50013) if what == ROLE_PLACES => e.to_string(),
                 Some(50013) => "missing permissions (Manage Roles, Manage Channels or Manage Server, or the role is above Brim's top role)".into(),
                 _ => crate::http_err::why(&e),
             };
@@ -1790,10 +1793,15 @@ mod tests {
             });
             raw
         };
+        let now = |may| crate::make::Places {
+            raw: places(),
+            mine: vec![30],
+            may,
+        };
         let moved = [(33, true), (32, false), (31, false)];
         for made_only in [false, true] {
             // The second time they stand right, though the numbers of all roles changed.
-            place_roles(&t.app, t.g(0), &places(), &[30], &moved, made_only)
+            place_roles(&t.app, t.g(0), &now(8), &moved, made_only)
                 .await
                 .unwrap();
             assert_eq!(t.calls("PATCH /guilds/"), 1);
@@ -1801,13 +1809,18 @@ mod tests {
         let want = [(g, 0), (31, 1), (32, 2), (33, 3), (30, 4), (20, 5)];
         assert_eq!(places(), HashMap::from(want));
 
-        t.set(|m| m.fail_writes = Some((0, 1, 403)));
         let moved = [(31, true), (32, false), (33, false)];
-        let r = place_roles(&t.app, t.g(0), &places(), &[30], &moved, false).await;
-        let mut s = Summary::default();
-        s.count(r, ROLE_PLACES);
-        let why = s.failures().unwrap();
-        assert!(why.contains(brim_core::roles::NO_ROOM), "{why}");
+        for (may, say) in [
+            (8, brim_core::roles::NO_ROOM),
+            (0, brim_core::roles::NO_MANAGE),
+        ] {
+            t.set(|m| m.fail_writes = Some((0, 1, 403)));
+            let r = place_roles(&t.app, t.g(0), &now(may), &moved, false).await;
+            let mut s = Summary::default();
+            s.count(r, ROLE_PLACES);
+            let why = s.failures().unwrap();
+            assert!(why.contains(say), "{why}");
+        }
     }
 
     #[tokio::test]

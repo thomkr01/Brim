@@ -1551,7 +1551,8 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
                 .await
                 .map_err(|e| match e.downcast_ref::<reqwest::Error>() {
                     Some(r) if r.status() == Some(reqwest::StatusCode::FORBIDDEN) => {
-                        ApiError::BadRequest(brim_core::roles::NO_ROOM.into())
+                        let may = brim_antinuke::reach::bot_base(roles, g, &l.setup.bot_roles);
+                        ApiError::BadRequest(brim_core::roles::refused(may).into())
                     }
                     _ => e.into(),
                 })?;
