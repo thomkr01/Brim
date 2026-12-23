@@ -4,10 +4,11 @@
 use super::{verify_panel, CHANNEL_LOCK, START};
 use crate::app::App;
 use anyhow::Result;
+use std::{collections::BTreeMap, sync::Mutex, time::Instant};
 use twilight_model::{
     channel::{message::component::Component, Channel},
     id::{
-        marker::{ChannelMarker, GuildMarker},
+        marker::{ChannelMarker, GuildMarker, MessageMarker},
         Id,
     },
 };
@@ -16,43 +17,156 @@ use twilight_model::{
 /// after each save, so a channel the dashboard's setup made gets its panel, also when the bot was
 /// down at the save.
 pub(crate) async fn ensure(app: &App, gid: Id<GuildMarker>) -> Result<()> {
-    let Some(live) = posted(app, gid).await? else {
+    check(app, gid, false).await?;
+    // The save may be the fix.
+    sqlx::query("UPDATE scheduled_jobs SET run_at = now() WHERE guild_id = $1 AND kind = $2")
+        .bind(gid.get() as i64)
+        .bind(super::LOOK)
+        .execute(&app.pool)
+        .await?;
+    Ok(())
+}
+
+/// What [`look`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Look {
+    There,
+    /// It was gone: posted now, in a new channel when the channel was gone too.
+    New,
+    /// There is none now, and why, for staff.
+    Not(&'static str),
+}
+
+/// Servers whose button was seen there a moment ago.
+static SEEN: Mutex<BTreeMap<u64, Instant>> = Mutex::new(BTreeMap::new());
+const SEEN_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+/// When Brim posted a deleted button again, per server: one that is deleted again and again (by
+/// another bot) is not posted more often than a channel is made.
+static REPOSTED: Mutex<BTreeMap<u64, Vec<i64>>> = Mutex::new(BTreeMap::new());
+
+/// The channel or the message was deleted: the next [`look`] reads again.
+pub(super) fn unseen(gid: Id<GuildMarker>) {
+    SEEN.lock().unwrap().remove(&gid.get());
+}
+
+/// [`ensure`], and the message is really there: one read of it, at most once a minute.
+pub(crate) async fn look(app: &App, gid: Id<GuildMarker>) -> Result<Look> {
+    let seen = SEEN.lock().unwrap().get(&gid.get()).copied();
+    if seen.is_some_and(|at| at.elapsed() < SEEN_FOR) {
+        return Ok(Look::There);
+    }
+    let found = check(app, gid, true).await?;
+    if found == Look::There {
+        SEEN.lock().unwrap().insert(gid.get(), Instant::now());
+    }
+    Ok(found)
+}
+
+/// Messages were deleted: when one of them was the panel, another one that is there is noted, or it
+/// is posted again. Reads only memory for every other channel.
+pub(crate) async fn on_delete(
+    app: &App,
+    gid: Id<GuildMarker>,
+    ch: Id<ChannelMarker>,
+    gone: &[Id<MessageMarker>],
+) -> Result<()> {
+    let cfg = app.cfg(gid.get()).await?;
+    if !cfg.verification.enabled || cfg.verification.channel != Some(ch) {
         return Ok(());
+    }
+    let (_, message) = noted(app, gid).await?;
+    if message.is_some_and(|m| gone.iter().any(|g| g.get() as i64 == m)) {
+        unseen(gid);
+        super::no_way_in(app, gid).await?;
+    }
+    Ok(())
+}
+
+/// The bot starts: the button or its channel may have been deleted while it was down.
+pub(crate) async fn at_start(app: &App, gid: Id<GuildMarker>) -> Result<()> {
+    if app.cfg(gid.get()).await?.verification.channel.is_some() {
+        super::no_way_in(app, gid).await?;
+    }
+    Ok(())
+}
+
+/// The channel and the message of the panel, as noted.
+async fn noted(app: &App, gid: Id<GuildMarker>) -> Result<(Option<i64>, Option<i64>)> {
+    let row = sqlx::query_as(
+        "SELECT verify_panel, verify_panel_message FROM config_handled WHERE guild_id = $1",
+    )
+    .bind(gid.get() as i64)
+    .fetch_optional(&app.pool)
+    .await?;
+    Ok(row.unwrap_or_default())
+}
+
+async fn check(app: &App, gid: Id<GuildMarker>, look: bool) -> Result<Look> {
+    let (found, live) = match posted(app, gid, look).await? {
+        Found::Is(found, live) => (found, live),
+        // Not under the lock: making it takes the same one.
+        Found::NoChannel(ch) => {
+            return Ok(match super::ensure_channel(app, gid, ch).await? {
+                true => Look::New,
+                false => Look::Not("There is no verification channel, and Brim could not make one now. Pick one on the dashboard under Verification."),
+            })
+        }
+    };
+    let Some(live) = live else {
+        return Ok(found);
     };
     // Setup saves the channel after it is made. Until then it counts as any other new channel, so
     // the full quarantine deny may be on it, and members in quarantine would not see the panel.
     // Not under the lock: the check may need it.
-    crate::setup::enforce_quarantine(app, &live, false).await
+    crate::setup::enforce_quarantine(app, &live, false).await?;
+    Ok(found)
 }
 
-/// [`ensure`] without the quarantine role: the live channel when it was looked at.
-async fn posted(app: &App, gid: Id<GuildMarker>) -> Result<Option<Channel>> {
+enum Found {
+    /// The panel, and the live channel when it was read.
+    Is(Look, Option<Box<Channel>>),
+    /// No verification channel: none saved, or this one is gone.
+    NoChannel(Option<Id<ChannelMarker>>),
+}
+
+/// [`check`] without the quarantine role.
+async fn posted(app: &App, gid: Id<GuildMarker>, look: bool) -> Result<Found> {
     // The first join and a remake save and post under this lock: wait, then read what they did.
     let _one_at_a_time = CHANNEL_LOCK.lock().await;
     let cfg = app.cfg(gid.get()).await?;
     let v = &cfg.verification;
-    let Some(ch) = v.channel.filter(|_| v.enabled) else {
-        return Ok(None);
+    let ch = match v.channel {
+        Some(ch) if v.enabled => ch,
+        // A save makes none: the first join or time limit does.
+        None if v.enabled && look => return Ok(Found::NoChannel(None)),
+        _ => return Ok(Found::Is(Look::There, None)),
     };
-    let noted: Option<Option<i64>> =
-        sqlx::query_scalar("SELECT verify_panel FROM config_handled WHERE guild_id = $1")
-            .bind(gid.get() as i64)
-            .fetch_optional(&app.pool)
-            .await?;
-    if noted.flatten() == Some(ch.get() as i64) {
-        return Ok(None);
+    let (channel, message) = noted(app, gid).await?;
+    let mut deleted = false;
+    if channel == Some(ch.get() as i64) {
+        if !look {
+            return Ok(Found::Is(Look::There, None));
+        }
+        if let Some(m) = message.and_then(|m| Id::new_checked(m as u64)) {
+            match app.http.message(ch, m).await {
+                Ok(_) => return Ok(Found::Is(Look::There, None)),
+                Err(e) if crate::http_err::gone(&e) => deleted = true,
+                Err(e) => return Err(e.into()),
+            }
+        }
     }
-    // A deleted channel or one of another server has its own Overview row.
     let live = match app.http.channel(ch).await {
-        Err(e) if crate::http_err::gone(&e) => return Ok(None),
+        Err(e) if crate::http_err::gone(&e) => return Ok(Found::NoChannel(Some(ch))),
         r => r?.model().await?,
     };
+    // One of another server has its own Overview row.
     if live.guild_id != Some(gid) {
-        return Ok(None);
+        return Ok(Found::Is(Look::Not("The saved verification channel is not in this server. Pick one on the dashboard under Verification."), None));
     }
     // Posted by the command, or by a run that a stop cut off before the note.
     let recent = app.http.channel_messages(ch).limit(100).await?;
-    let there = recent.models().await?.iter().any(|m| {
+    let recent = recent.models().await?;
+    let there = recent.iter().find(|m| {
         m.author.id == app.me
             && m.components.iter().any(|c| match c {
                 Component::ActionRow(r) => r.components.iter().any(
@@ -61,32 +175,53 @@ async fn posted(app: &App, gid: Id<GuildMarker>) -> Result<Option<Channel>> {
                 _ => false,
             })
     });
-    match there {
-        true => note(app, gid, ch).await?,
-        false => post(app, gid, ch).await?,
+    if let Some(m) = there {
+        note(app, gid, ch, m.id).await?;
+        return Ok(Found::Is(Look::There, Some(Box::new(live))));
     }
-    Ok(Some(live))
+    let now = crate::app::now_secs();
+    if deleted
+        && !super::deleted::remake_allowed(
+            REPOSTED.lock().unwrap().entry(gid.get()).or_default(),
+            now,
+        )
+    {
+        return Ok(Found::Is(Look::Not("The message with the Verify button was deleted several times in 10 minutes. Look who deletes it, such as another bot."), None));
+    }
+    post(app, gid, ch).await?;
+    Ok(Found::Is(Look::New, Some(Box::new(live))))
 }
 
-/// Posts the panel in `ch` and notes that it has one.
+/// Posts the panel in `ch` and notes that it has one. Nobody could verify before it was there, so
+/// the time limits that run begin again.
 pub(super) async fn post(app: &App, gid: Id<GuildMarker>, ch: Id<ChannelMarker>) -> Result<()> {
     let stored = crate::reply::stored_msg(app, gid, "verify.panel").await;
     let (embed, buttons) = verify_panel(&super::guild_name(app, gid).await, stored.as_ref());
-    app.http
+    let sent = app
+        .http
         .create_message(ch)
         .embeds(&[embed])
         .components(&[buttons])
         .await?;
-    note(app, gid, ch).await
+    note(app, gid, ch, sent.model().await?.id).await?;
+    super::more_time(app, gid, &app.cfg(gid.get()).await?.verification).await;
+    Ok(())
 }
 
-async fn note(app: &App, gid: Id<GuildMarker>, ch: Id<ChannelMarker>) -> Result<()> {
+async fn note(
+    app: &App,
+    gid: Id<GuildMarker>,
+    ch: Id<ChannelMarker>,
+    message: Id<MessageMarker>,
+) -> Result<()> {
     sqlx::query(
-        "INSERT INTO config_handled (guild_id, verify_panel) VALUES ($1, $2)
-         ON CONFLICT (guild_id) DO UPDATE SET verify_panel = $2",
+        "INSERT INTO config_handled (guild_id, verify_panel, verify_panel_message)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (guild_id) DO UPDATE SET verify_panel = $2, verify_panel_message = $3",
     )
     .bind(gid.get() as i64)
     .bind(ch.get() as i64)
+    .bind(message.get() as i64)
     .execute(&app.pool)
     .await?;
     Ok(())

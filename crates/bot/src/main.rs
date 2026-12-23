@@ -316,6 +316,17 @@ async fn main() -> Result<()> {
         tracing::warn!(?e, "clearing the image model note failed");
     }
     channel_push::end_lost(&app).await;
+    let moved = async {
+        let mut tx = app.pool.begin().await?;
+        verify::after_downtime(&mut tx).await?;
+        tx.commit().await
+    };
+    if let Err(e) = moved.await {
+        tracing::warn!(
+            ?e,
+            "moving the verification time limits past the downtime failed"
+        );
+    }
     stop::spawn(metrics::keep_seen(app.pool.clone()));
     metrics::STARTED.store(app::now_secs() as u64, std::sync::atomic::Ordering::Relaxed);
     stop::spawn(scheduler::listen(app.pool.clone()));

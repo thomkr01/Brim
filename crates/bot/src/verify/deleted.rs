@@ -62,6 +62,12 @@ pub(crate) fn remake_allowed(times: &mut Vec<i64>, now: i64) -> bool {
     ok
 }
 
+/// One more new verification channel in this server, or no more for now ([`REMAKE_CAP`]).
+pub(super) fn may_remake(gid: Id<GuildMarker>) -> bool {
+    let mut all = REMADE.lock().unwrap();
+    remake_allowed(all.entry(gid.get()).or_default(), now_secs())
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Deleter {
     Ignore,
@@ -98,6 +104,7 @@ pub async fn on_channel_delete(app: &App, c: &Channel) -> Result<()> {
     if !cfg.verification.enabled || cfg.verification.channel != Some(c.id) {
         return Ok(());
     }
+    super::panel::unseen(gid);
     // A restore or nuke revert that runs puts the channel back itself and points the setting at
     // it: wait for it, then look again, so the channel is not made twice (P16).
     if crate::backup::rewriting(gid) {
@@ -124,8 +131,14 @@ pub async fn on_channel_delete(app: &App, c: &Channel) -> Result<()> {
     };
     note(Remade::Pending);
     let _one_at_a_time = CHANNEL_LOCK.lock().await;
-    let allowed = remake_allowed(REMADE.lock().unwrap().entry(gid.get()).or_default(), now);
-    let remade = if allowed {
+    // A time limit that ran out found it gone and made it meanwhile.
+    if let Some(ch) = app.cfg(gid.get()).await?.verification.channel {
+        if ch != c.id {
+            note(Remade::Made(ch));
+            return Ok(());
+        }
+    }
+    let remade = if may_remake(gid) {
         match remake(app, gid, c, &name).await {
             Ok(id) => Remade::Made(id),
             Err(e) => {

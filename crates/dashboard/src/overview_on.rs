@@ -366,6 +366,33 @@ async fn offsite(db: &sqlx::PgPool) -> Result<Value, ApiError> {
     Ok(offsite_row(s.as_ref(), chrono::Utc::now()))
 }
 
+/// Nobody can verify, as the bot noted: with why, until the bot finds it right again.
+async fn verify_closed(
+    db: &sqlx::PgPool,
+    guild: i64,
+    config: &Value,
+) -> Result<Option<Value>, ApiError> {
+    if !crate::overview::on(config, "verification") {
+        return Ok(None);
+    }
+    let why: Option<Option<String>> =
+        sqlx::query_scalar("SELECT verify_closed FROM config_handled WHERE guild_id = $1")
+            .bind(guild)
+            .fetch_optional(db)
+            .await?;
+    Ok(why.flatten().map(|why| {
+        check(
+            "verify_closed",
+            Severity::Bad,
+            "Members cannot verify",
+            format!("{why} Until then Brim removes nobody for not verifying in time."),
+            None,
+            vec![],
+            Some(("verification", "Verification")),
+        )
+    }))
+}
+
 /// Every on-but-not-working row of a server.
 pub(crate) async fn rows(
     st: &AppState,
@@ -387,6 +414,7 @@ pub(crate) async fn rows(
     .await?;
     let mut out = config_rows(config, has_backup, has_key, st.ips.loaded());
     out.push(offsite(db).await?);
+    out.extend(verify_closed(db, guild, config).await?);
     if config["misc"]["enforce_permits"] == true && !moved {
         out.push(check(
             "permits_not_moved",
@@ -628,6 +656,38 @@ mod tests {
     use super::*;
 
     /// Runs only when DATABASE_URL points at a scratch Postgres: the row reads what the script wrote.
+    /// Nobody can verify, as the bot noted: a row with why, while verification is on.
+    #[tokio::test]
+    async fn members_who_cannot_verify_have_a_row() {
+        let Ok(url) = brim_core::db::test_url() else {
+            return;
+        };
+        let db = brim_core::db::connect(&url).await.unwrap();
+        let g = 3_400_000_000_000 + std::process::id() as i64;
+        let on = json!({"verification": {"enabled": true}});
+        assert!(verify_closed(&db, g, &on).await.unwrap().is_none());
+        sqlx::query(
+            "INSERT INTO config_handled (guild_id, verify_closed) VALUES ($1, 'No button.')",
+        )
+        .bind(g)
+        .execute(&db)
+        .await
+        .unwrap();
+        let r = verify_closed(&db, g, &on).await.unwrap().unwrap();
+        assert_eq!(
+            (&r["severity"], &r["page"]),
+            (&json!("bad"), &json!("verification"))
+        );
+        assert!(r["detail"].as_str().unwrap().starts_with("No button. "));
+        let off = json!({"verification": {"enabled": false}});
+        assert!(verify_closed(&db, g, &off).await.unwrap().is_none());
+        sqlx::query("DELETE FROM config_handled WHERE guild_id = $1")
+            .bind(g)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn the_database_backup_row_reads_the_note_of_the_script() {
         let Ok(url) = brim_core::db::test_url() else {

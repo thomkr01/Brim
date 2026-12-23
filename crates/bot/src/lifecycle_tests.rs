@@ -1312,10 +1312,13 @@ async fn a_verification_timeout_kicks_twice_then_bans_for_7_days() {
     // The verification channel and role are this server's (both checked at use).
     t.set(|m| {
         m.channels.insert(g, json!([{"id": "700", "type": 0, "guild_id": g.to_string(), "name": "verify", "position": 0}]));
+        m.text_channels.insert(700, (g, true));
         m.roles.insert(g, vec![(g, false, 0, 0), (503, false, 0, 1), (520, true, 8, 10)]);
         m.members.insert((g, crate::test_support::ME), vec![520]);
     });
     t.app.invalidate_guild(t.g(0));
+    // The Verify button is there.
+    crate::verify::panel::ensure(&t.app, t.g(0)).await.unwrap();
     for round in 1..=3 {
         t.set(|m| {
             m.members.insert((g, 851), vec![]);
@@ -1391,6 +1394,17 @@ async fn a_failed_verification_ban_is_not_counted_twice() {
     )
     .await;
     let g = t.g(0).get();
+    t.set(|m| {
+        m.roles.insert(
+            g,
+            vec![(g, false, 0, 0), (503, false, 0, 1), (520, true, 8, 10)],
+        );
+        m.members.insert((g, crate::test_support::ME), vec![520]);
+        m.text_channels.insert(700, (g, true));
+    });
+    t.app.invalidate_guild(t.g(0));
+    // The Verify button is there.
+    crate::verify::panel::ensure(&t.app, t.g(0)).await.unwrap();
     let run = || async {
         t.set(|m| {
             m.members.insert((g, 852), vec![]);

@@ -297,7 +297,7 @@ pub async fn on_join(
         return false;
     }
     if v.channel.is_none() {
-        if let Err(e) = ensure_channel(app, gid).await {
+        if let Err(e) = ensure_channel(app, gid, None).await {
             tracing::warn!(?e, "creating the verification channel failed");
         }
     }
@@ -389,9 +389,14 @@ pub async fn on_member_update(app: &App, m: &MemberUpdate) -> Result<()> {
 /// Held while the bot makes and saves a verification channel.
 pub(crate) static CHANNEL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// First join after setup with no verification channel (`s 12`): create one that unverified
-/// members can read but verified ones do not see, save it and post the button.
-async fn ensure_channel(app: &App, gid: Id<GuildMarker>) -> Result<()> {
+/// First join after setup with no verification channel (`s 12`), or a saved one that is `gone`:
+/// create one that unverified members can read but verified ones do not see, save it and post the
+/// button. True when it made one.
+async fn ensure_channel(
+    app: &App,
+    gid: Id<GuildMarker>,
+    gone: Option<Id<ChannelMarker>>,
+) -> Result<bool> {
     let _one_at_a_time = CHANNEL_LOCK.lock().await;
     // The dashboard's setup makes one too, and holds this until it saved it. Not waited for: the
     // lock above is one for all servers, and the next joiner looks again.
@@ -402,15 +407,19 @@ async fn ensure_channel(app: &App, gid: Id<GuildMarker>) -> Result<()> {
             .fetch_one(&mut *held)
             .await?;
     if !free {
-        return Ok(());
+        return Ok(false);
     }
     // One saved a moment ago is used.
     app.forget_cfg(gid.get());
     let cfg = app.cfg(gid.get()).await?;
     let now = now_secs();
     let refused = REFUSED.lock().unwrap().get(&gid.get()).copied();
-    if cfg.verification.channel.is_some() || refused.is_some_and(|at| now - at < 600) {
-        return Ok(());
+    if cfg.verification.channel != gone || refused.is_some_and(|at| now - at < 600) {
+        return Ok(false);
+    }
+    // A restore puts the channel back itself; and one deleted again and again stays away.
+    if gone.is_some() && (crate::backup::rewriting(gid) || !deleted::may_remake(gid)) {
+        return Ok(false);
     }
     let verified: Vec<u64> = cfg.verification.roles.iter().map(|r| r.get()).collect();
     let body = brim_core::shapes::verification_body(
@@ -438,7 +447,8 @@ async fn ensure_channel(app: &App, gid: Id<GuildMarker>) -> Result<()> {
         return Err(e);
     }
     held.commit().await?;
-    setup(app, gid).await.map(drop)
+    setup(app, gid).await?;
+    Ok(true)
 }
 
 /// When saving a new verification channel last failed, per guild ([`ensure_channel`]).
@@ -723,7 +733,13 @@ pub(crate) async fn self_grant(
         Ok(c) if c.greetings.enabled => first_pass(app, gid, user, v).await,
         _ => None,
     };
-    grant(app, gid, user, v).await?;
+    if let Err(e) = grant(app, gid, user, v).await {
+        // Not the member's fault, and it stops everyone: the time limits begin again.
+        if e.to_string() == NO_ROLE || crate::http_err::forbidden_any(&e) {
+            more_time(app, gid, v).await;
+        }
+        return Err(e);
+    }
     count(
         app,
         gid,
@@ -1289,6 +1305,115 @@ pub(crate) async fn remind(
     Ok(())
 }
 
+/// The time limits that run in the server begin again: for a while nobody could verify.
+async fn more_time(app: &App, gid: Id<GuildMarker>, v: &VerificationCfg) {
+    let at = now_secs() + v.verify.time_limit_ms / 1000;
+    if let Err(e) = jobs::not_before(&app.pool, gid.get() as i64, DEADLINE, at).await {
+        tracing::warn!(?e, %gid, "moving the verification time limits failed");
+    }
+}
+
+/// How long at least the time limits wait while nobody can verify, and when Brim looks again.
+const CLOSED_WAIT: i64 = 600;
+/// The job that looks again ([`no_way_in`]).
+pub(crate) const LOOK: &str = "verify_look";
+
+/// Whether a member can verify now: a role that Brim may give, and the Verify button in the
+/// verification channel. A button or channel that is gone is made again first. None when members
+/// can; else the time limits begin again, staff are told why once, and the Overview shows it until
+/// it is right again. The answer is the new time limit in seconds. Runs at a time limit, at each
+/// start, when the button was deleted, and every 10 minutes and at a save while members cannot.
+pub(crate) async fn no_way_in(app: &App, gid: Id<GuildMarker>) -> Result<Option<i64>> {
+    let cfg = app.cfg(gid.get()).await?;
+    let v = &cfg.verification;
+    if !v.enabled {
+        return Ok(None);
+    }
+    let g = gid.get() as i64;
+    let limit = v.verify.time_limit_ms / 1000;
+    let (roles, no, _) = crate::give_role::allowed(app, gid, &v.roles, For::Verification).await?;
+    let why = match roles.is_empty() {
+        true => Some(not_given(&no, &[])),
+        false => match panel::look(app, gid).await {
+            Ok(panel::Look::There) => None,
+            // Posting it moved the time limits.
+            Ok(panel::Look::New) => {
+                open_again(app, g).await?;
+                return Ok(Some(limit));
+            }
+            Ok(panel::Look::Not(why)) => Some(why.into()),
+            Err(e) if crate::http_err::refused(&e) => Some(format!(
+                "Discord refused the Verify button or its channel: {}. Give Brim's role Manage Channels, and View Channel, Send Messages, Embed Links and Read Message History in the verification channel.",
+                crate::http_err::why(&e)
+            )),
+            Err(e) => return Err(e),
+        },
+    };
+    let Some(why) = why else {
+        if !open_again(app, g).await? {
+            return Ok(None);
+        }
+        more_time(app, gid, v).await;
+        return Ok(Some(limit));
+    };
+    // Looked at again though no time limit runs, so the Overview is right soon after the fix.
+    jobs::enqueue_once(&app.pool, g, LOOK, now_secs() + CLOSED_WAIT).await?;
+    let wait = limit.max(CLOSED_WAIT);
+    jobs::not_before(&app.pool, g, DEADLINE, now_secs() + wait).await?;
+    // Told once; not when the grant to the old members told the same ([`stuck`]).
+    let new: Option<bool> = sqlx::query_scalar(
+        "INSERT INTO config_handled AS c (guild_id, verify_closed) VALUES ($1, $2)
+         ON CONFLICT (guild_id) DO UPDATE SET verify_closed = $2
+         WHERE c.verify_closed IS DISTINCT FROM $2
+         RETURNING NOT EXISTS (SELECT 1 FROM verify_started WHERE guild_id = $1 AND refused = $2)",
+    )
+    .bind(g)
+    .bind(&why)
+    .fetch_optional(&app.pool)
+    .await?;
+    if new == Some(true) {
+        let text = format!("New members cannot verify now. {why} Until then Brim removes nobody for not verifying in time.");
+        let log = Log::new("Verification Refused", ALERT)
+            .line("Reason", &text)
+            .var("reason", &text);
+        if let Err(e) = send_log(app, gid.get(), LogKind::Verification, log).await {
+            tracing::warn!(?e, "verification refused log failed");
+        }
+    }
+    Ok(Some(wait))
+}
+
+/// True when nobody could verify until now.
+async fn open_again(app: &App, g: i64) -> Result<bool> {
+    let was = sqlx::query(
+        "UPDATE config_handled SET verify_closed = NULL
+         WHERE guild_id = $1 AND verify_closed IS NOT NULL",
+    )
+    .bind(g)
+    .execute(&app.pool)
+    .await?;
+    Ok(was.rows_affected() > 0)
+}
+
+/// Brim was down from the last minute it was seen up until now, so nobody could verify: that time
+/// does not count against the time limits. Before the first job runs. A limit that stood still for
+/// a timeout loses only the time after it. The two writes are one step, so a second start in a row
+/// does not add the time again.
+pub(crate) async fn after_downtime(tx: &mut sqlx::PgConnection) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE scheduled_jobs j SET run_at = run_at + greatest(interval '0',
+             now() - greatest(s.at, to_timestamp((j.payload->>'paused_until')::float8)))
+         FROM bot_seen s WHERE j.kind = $1 AND j.run_at > s.at",
+    )
+    .bind(DEADLINE)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE bot_seen SET at = now()")
+        .execute(tx)
+        .await?;
+    Ok(())
+}
+
 /// Applies the fail action to a member who never verified.
 pub async fn deadline(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> Result<()> {
     let cfg = app.cfg(gid.get()).await?;
@@ -1326,6 +1451,14 @@ pub async fn deadline(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> 
         )
         .await?;
         return Ok(());
+    }
+    // Nobody is removed for a check they could not take: the limit begins again.
+    if v.verify.on_fail != FailAction::Nothing {
+        if let Some(wait) = no_way_in(app, gid).await? {
+            let g = gid.get() as i64;
+            jobs::enqueue(&app.pool, g, DEADLINE, deadline_job(user, None), now + wait).await?;
+            return Ok(());
+        }
     }
     let reason = audit_reason(&v.verify);
     let (mut dm_failed, mut banned) = (false, false);
@@ -2162,6 +2295,9 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
         _ => Ok(false),
     }
 }
+
+#[cfg(test)]
+mod way_in_tests;
 
 #[cfg(test)]
 mod tests {

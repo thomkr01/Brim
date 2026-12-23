@@ -57,6 +57,8 @@ pub(crate) struct Mock {
     pub(crate) fail_channels: Vec<u64>,
     /// Channels Discord no longer has: a read answers Unknown Channel (10003).
     pub(crate) gone_channels: Vec<u64>,
+    /// Messages that were deleted: a read answers Unknown Message (10008).
+    pub(crate) gone_messages: Vec<u64>,
     /// Role permission edits fail (the role is above the bot).
     pub(crate) fail_role_edit: bool,
     /// Members by (guild, user) timed out until this ISO time.
@@ -893,6 +895,12 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
             (200, "{}".into())
         }
         // A member's message is still there, and a copy Brim posted goes.
+        ("GET", ["channels", c, "messages", ..]) if m.gone_channels.contains(&n(c)) => {
+            err(404, 10003)
+        }
+        ("GET", ["channels", _, "messages", id]) if m.gone_messages.contains(&n(id)) => {
+            err(404, 10008)
+        }
         ("GET", ["channels", c, "messages", id]) => match m.messages.get(*id) {
             Some(v) => (200, v.to_string()),
             None => (200, json!({"id": id, "channel_id": c}).to_string()),

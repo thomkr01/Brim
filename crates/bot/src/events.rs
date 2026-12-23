@@ -1263,11 +1263,17 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
         }
         Event::MessageDelete(m) => {
             if let Some(g) = m.guild_id {
+                if let Err(e) = verify::panel::on_delete(app, g, m.channel_id, &[m.id]).await {
+                    tracing::warn!(?e, "posting a deleted Verify button again failed");
+                }
                 posts_deleted(app, g, &[m.id.get() as i64]).await?;
             }
         }
         Event::MessageDeleteBulk(m) => {
             if let Some(g) = m.guild_id {
+                if let Err(e) = verify::panel::on_delete(app, g, m.channel_id, &m.ids).await {
+                    tracing::warn!(?e, "posting a deleted Verify button again failed");
+                }
                 let ids: Vec<i64> = m.ids.iter().map(|i| i.get() as i64).collect();
                 posts_deleted(app, g, &ids).await?;
             }
@@ -1358,6 +1364,9 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
                 }
                 if let Err(e) = crate::temp_voice::restart(app, g.id).await {
                     tracing::warn!(?e, "the temporary voice channel pass failed");
+                }
+                if let Err(e) = verify::panel::at_start(app, g.id).await {
+                    tracing::warn!(?e, "looking for the Verify button failed");
                 }
             }
         }
