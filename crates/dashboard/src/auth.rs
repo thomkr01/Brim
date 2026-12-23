@@ -294,31 +294,42 @@ pub async fn login(
     jar: CookieJar,
     Query(q): Query<Login>,
 ) -> impl IntoResponse {
-    let state = token();
-    let url = st.discord.authorize_url(&state);
-    let mut jar = jar.add(cookie("oauth_state", state, st.secure));
-    if let Some(n) = q
+    let next = q
         .next
-        .filter(|n| (one_page_path(n) || n.starts_with("/#/")) && !n.contains("//"))
-    {
-        jar = jar.add(cookie("login_next", n, st.secure));
-    }
-    (jar, Redirect::to(&url))
+        .filter(|n| (one_page_path(n) || n.starts_with("/#/")) && !n.contains("//"));
+    let (jar, state) = start(&st, jar, next);
+    (jar, Redirect::to(&st.discord.authorize_url(&state)))
+}
+
+/// The cookies of a new trip to Discord, and its `state`. Without a page to go to, the page of an
+/// earlier trip that never came back is dropped.
+fn start(st: &AppState, jar: CookieJar, next: Option<String>) -> (CookieJar, String) {
+    let state = token();
+    let jar = jar.add(cookie("oauth_state", state.clone(), st.secure));
+    let jar = match next {
+        Some(n) => jar.add(cookie("login_next", n, st.secure)),
+        None => jar.remove(cookie("login_next", String::new(), st.secure)),
+    };
+    (jar, state)
 }
 
 /// The front page's Invite bot button: the client id lives on the server, not in the web UI.
 /// With `?guild_id=<digits>` the same invite has that server preselected; anything else is ignored.
+/// It comes back to [`callback`], which opens the setup of the server Brim was added to.
 pub async fn invite(
     State(st): State<AppState>,
+    jar: CookieJar,
     Query(q): Query<std::collections::HashMap<String, String>>,
-) -> Redirect {
-    match q
+) -> impl IntoResponse {
+    let (jar, state) = start(&st, jar, None);
+    let url = match q
         .get("guild_id")
         .filter(|g| (1..=20).contains(&g.len()) && g.bytes().all(|b| b.is_ascii_digit()))
     {
-        Some(g) => Redirect::to(&st.discord.invite_url_for(g)),
-        None => Redirect::to(&st.discord.invite_url()),
-    }
+        Some(g) => st.discord.invite_url_for(g, &state),
+        None => st.discord.invite_url(&state),
+    };
+    (jar, Redirect::to(&url))
 }
 
 /// Discord sends `error` and no `code` when the person cancels on its consent screen.
@@ -343,7 +354,7 @@ pub async fn callback(
     let Some(code) = q.code else {
         return Ok(login_failed(
             StatusCode::BAD_REQUEST,
-            "The login was cancelled on Discord.",
+            "You cancelled on Discord, so nothing was changed.",
         ));
     };
     if jar.get(name("oauth_state", st.secure)).map(|c| c.value()) != Some(&q.state) {
@@ -353,7 +364,7 @@ pub async fn callback(
             "This login expired, or another login was started in a different tab.",
         ));
     }
-    let tok = match st.discord.exchange(&code).await {
+    let (tok, added) = match st.discord.exchange(&code).await {
         Ok(t) => t,
         Err(e) => {
             tracing::warn!(?e, "dashboard login: the code exchange failed");
@@ -381,9 +392,13 @@ pub async fn callback(
             .execute(&st.db)
             .await?;
     }
-    let next = jar
-        .get(name("login_next", st.secure))
-        .map_or("/".into(), |c| c.value().to_string());
+    let next = match added {
+        // The page asks for this person's access itself, as for every server.
+        Some(g) => format!("/#/{g}/wizard"),
+        None => jar
+            .get(name("login_next", st.secure))
+            .map_or("/".into(), |c| c.value().to_string()),
+    };
     // A login for web verification gets a short session for that page only: every member of a big
     // server verifies, and none of them needs a dashboard login (or their Discord token kept) for days.
     let verify_only = one_page_path(&next);
@@ -929,6 +944,101 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(sess(&live).await, Err(ApiError::Unauthorized)));
+        sqlx::query("delete from dash_session where user_id = $1")
+            .bind(user)
+            .execute(&st.db)
+            .await
+            .unwrap();
+    }
+
+    /// Runs only on a scratch Postgres. An invite is a login that ends on the setup of the server
+    /// Discord says Brim was added to: never on a server named in the address, and never with a
+    /// `state` that is not the browser's own. The page of an older login does not stay.
+    #[tokio::test]
+    async fn an_invite_comes_back_to_the_setup_of_the_added_server() {
+        use axum::{routing::get, routing::post, Router};
+        let Some((mut st, _, _)) = crate::api::g3_handler_tests::setup(9_350_000_000).await else {
+            return;
+        };
+        let user = 9_360_000_000 + std::process::id() as i64;
+        let mock =
+            Router::new()
+                .route(
+                    "/oauth2/token",
+                    post(|body: String| async move {
+                        axum::Json(match body.contains("code=added") {
+                            true => {
+                                json!({"access_token": "t", "guild": {"id": "123456789012345678"}})
+                            }
+                            false => json!({"access_token": "t"}),
+                        })
+                    }),
+                )
+                .route(
+                    "/users/@me",
+                    get(move || async move {
+                        axum::Json(json!({"id": user.to_string(), "username": "u"}))
+                    }),
+                );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        st.discord.api = format!("http://{}", l.local_addr().unwrap());
+        st.discord.redirect_uri = "https://d.example/auth/callback".into();
+        tokio::spawn(async move { axum::serve(l, mock).await });
+        let location = |r: &Response| {
+            r.headers()[axum::http::header::LOCATION]
+                .to_str()
+                .unwrap()
+                .to_string()
+        };
+
+        let old = jar_of("login_next=/verify/5");
+        let none = Query(std::collections::HashMap::new());
+        let r = invite(State(st.clone()), old, none).await.into_response();
+        let to = location(&r);
+        let set: Vec<String> = r
+            .headers()
+            .get_all(axum::http::header::SET_COOKIE)
+            .iter()
+            .map(|v| v.to_str().unwrap().into())
+            .collect();
+        let state = to
+            .split("state=")
+            .nth(1)
+            .unwrap()
+            .split('&')
+            .next()
+            .unwrap();
+        assert!(
+            set.iter()
+                .any(|c| c.starts_with(&format!("oauth_state={state};"))),
+            "{set:?}"
+        );
+        assert!(
+            set.iter()
+                .any(|c| c.starts_with("login_next=;") && c.contains("Max-Age=0")),
+            "{set:?}"
+        );
+        assert!(
+            to.contains("response_type=code")
+                && to.contains("scope=identify+guilds+bot+applications.commands")
+                && to.contains("redirect_uri=https%3A%2F%2Fd.example%2Fauth%2Fcallback"),
+            "{to}"
+        );
+
+        let back = |query: &str, cookies: &str| {
+            let uri: axum::http::Uri = format!("/auth/callback?{query}").parse().unwrap();
+            let q = Query::<Callback>::try_from_uri(&uri).unwrap();
+            let (st, jar) = (st.clone(), jar_of(cookies));
+            async move { callback(State(st), jar, q).await.unwrap() }
+        };
+        let r = back("code=added&state=s&guild_id=999", "oauth_state=s").await;
+        assert_eq!(location(&r), "/#/123456789012345678/wizard");
+        let r = back("code=login&state=s&guild_id=999", "oauth_state=s").await;
+        assert_eq!(location(&r), "/", "the address names no server");
+        let r = back("code=added&state=s", "oauth_state=other").await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        let r = back("error=access_denied&state=s", "oauth_state=s").await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
         sqlx::query("delete from dash_session where user_id = $1")
             .bind(user)
             .execute(&st.db)

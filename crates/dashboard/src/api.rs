@@ -296,6 +296,19 @@ async fn levels_of(
     Ok(out)
 }
 
+/// Which of `ids` the bot is in, from the table it keeps itself.
+async fn bot_in(db: &sqlx::PgPool, ids: &[i64]) -> sqlx::Result<std::collections::HashSet<i64>> {
+    Ok(sqlx::query_scalar(
+        "select o.guild_id from guild_owners o where o.guild_id = any($1)
+           and not exists (select 1 from guild_left l where l.guild_id = o.guild_id)",
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .collect())
+}
+
 pub async fn guilds(State(st): State<AppState>, s: Sess) -> Res {
     let mut out = vec![];
     let mut addable = vec![];
@@ -303,15 +316,7 @@ pub async fn guilds(State(st): State<AppState>, s: Sess) -> Res {
     // Where the bot is: its own table (the bot keeps it from the gateway), not a paged read of
     // every server from Discord on each load.
     let ids: Vec<i64> = mine.iter().filter_map(|g| g.id.parse().ok()).collect();
-    let bot_in: std::collections::HashSet<i64> = sqlx::query_scalar(
-        "select o.guild_id from guild_owners o where o.guild_id = any($1)
-           and not exists (select 1 from guild_left l where l.guild_id = o.guild_id)",
-    )
-    .bind(&ids)
-    .fetch_all(&st.db)
-    .await?
-    .into_iter()
-    .collect();
+    let bot_in = bot_in(&st.db, &ids).await?;
     let in_ids: Vec<i64> = ids.into_iter().filter(|i| bot_in.contains(i)).collect();
     let mut levels = levels_of(&st, &s, &in_ids).await?;
     for g in mine {
@@ -354,6 +359,13 @@ pub async fn guilds(State(st): State<AppState>, s: Sess) -> Res {
 
 /// The user's access per dashboard page, fetched again on every page change so permit edits show at once.
 pub async fn page_access(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+    // Just invited: the bot has not seen the server yet, and Discord may not know it there either. The
+    // page waits and asks again.
+    if bot_in(&st.db, &[guild]).await?.is_empty() {
+        return Ok(Json(
+            json!({"guild": guild.to_string(), "level": Level::None, "pages": {}, "waiting": true}),
+        ));
+    }
     let level = level_of(&st, &s, guild).await?;
     // Trusted admins too: View Staff Activity is the one permit their level does not imply.
     let perms = if level == Level::Owner {
@@ -455,6 +467,10 @@ fn bars() -> Value {
 }
 
 pub async fn get_config(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+    // Before Discord is asked: its "unknown server" would be reused after the bot is in.
+    if bot_in(&st.db, &[guild]).await?.is_empty() {
+        return Err(ApiError::NotFound);
+    }
     let level = require(&st, &s, guild, Level::Viewer, false).await?;
     let (version, mut config) = store::current(&st.db, guild).await?;
     config["permits"] = store::read_permits(&mut *st.db.acquire().await?, guild).await?;
@@ -2937,6 +2953,63 @@ pub(crate) mod g3_handler_tests {
             twice.is_empty(),
             "the same test server base is used twice: {twice:?}"
         );
+    }
+
+    /// A server Brim was just invited to answers "waiting" without a request to Discord until the bot
+    /// has seen it. Then the owner may set it up, and a person with no level may not.
+    #[tokio::test]
+    async fn a_server_the_bot_has_not_seen_yet_waits() {
+        let Some((st, s, g)) = setup(9_370_000_000).await else {
+            return;
+        };
+        let run = |sql: &'static str| sqlx::query(sql).bind(g).execute(&st.db);
+        let access = |s: &Sess| {
+            let (st, s) = (st.clone(), s.clone());
+            async move { page_access(State(st), s, Path(g)).await.unwrap().0 }
+        };
+        run("delete from guild_left where guild_id = $1")
+            .await
+            .unwrap();
+        run("delete from guild_owners where guild_id = $1")
+            .await
+            .unwrap();
+        let v = access(&s).await;
+        assert_eq!((&v["waiting"], &v["level"]), (&json!(true), &json!("none")));
+        assert!(matches!(
+            get_config(State(st.clone()), s.clone(), Path(g)).await,
+            Err(ApiError::NotFound)
+        ));
+        run("insert into guild_owners (guild_id, owner_id) values ($1, 7)")
+            .await
+            .unwrap();
+        let v = access(&s).await;
+        assert!(
+            v["waiting"].is_null() && v["pages"]["wizard"] == "full",
+            "{v}"
+        );
+        let other = Sess {
+            user_id: 8,
+            ..s.clone()
+        };
+        st.discord.memo.lock().unwrap().insert(
+            format!("/guilds/{g}/members/8"),
+            (Instant::now(), Some(json!({"roles": []}))),
+        );
+        let v = access(&other).await;
+        assert!(
+            v["waiting"].is_null() && v["pages"]["wizard"] == "hidden",
+            "{v}"
+        );
+        run("insert into guild_left (guild_id) values ($1)")
+            .await
+            .unwrap();
+        assert_eq!(access(&s).await["waiting"], true, "Brim was removed");
+        for sql in [
+            "delete from guild_left where guild_id = $1",
+            "delete from guild_owners where guild_id = $1",
+        ] {
+            run(sql).await.unwrap();
+        }
     }
 
     pub(crate) async fn setup(base: i64) -> Option<(AppState, Sess, i64)> {

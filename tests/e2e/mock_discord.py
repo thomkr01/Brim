@@ -1,6 +1,7 @@
 """Minimal fake of the Discord REST API the dashboard calls, so the e2e run needs no token.
 Point the dashboard at it with DISCORD_API_BASE=http://127.0.0.1:9100. Stdlib only.
-The OAuth code picks the user: `x` is the guild owner, the others (see USERS) test lower access levels."""
+The OAuth code picks the user: `x` is the guild owner, the others (see USERS) test lower access levels.
+A code with a server id (`x.100000000000000002`) is the answer to an invite: Brim was added to that server."""
 import json
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -122,7 +123,8 @@ class H(BaseHTTPRequestHandler):
         body = self.rfile.read(n)
         if self.path == "/oauth2/token":
             code = dict(x.split("=", 1) for x in body.decode().split("&")).get("code", "x")
-            self.reply({"access_token": f"mock-{code}"})
+            code, _, added = code.partition(".")
+            self.reply({"access_token": f"mock-{code}", **({"guild": {"id": added}} if added else {})})
         else:
             sent.append({"path": self.path, "method": self.command, "body": body.decode()})
             if self.command == "POST" and self.path.endswith("/webhooks"):

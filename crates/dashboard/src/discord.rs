@@ -230,26 +230,35 @@ impl Discord {
         )
     }
 
-    /// The bot invite from the front page; the same link as in DEPLOY.md.
-    pub fn invite_url(&self) -> String {
+    /// The bot invite. It is a login too, so Discord sends the person back to the dashboard and
+    /// not to its own last page.
+    pub fn invite_url(&self, state: &str) -> String {
         format!(
-            "https://discord.com/oauth2/authorize?client_id={}&scope=bot+applications.commands&permissions=8",
-            self.client_id
+            "https://discord.com/oauth2/authorize?response_type=code&client_id={}&scope=identify+guilds+bot+applications.commands&permissions=8&state={state}&redirect_uri={}",
+            self.client_id,
+            urlencode(&self.redirect_uri)
         )
     }
 
     /// The same invite with one server already chosen (the Servers page's Add to server button).
-    pub fn invite_url_for(&self, guild_id: &str) -> String {
+    pub fn invite_url_for(&self, guild_id: &str, state: &str) -> String {
         format!(
             "{}&guild_id={guild_id}&disable_guild_select=true",
-            self.invite_url()
+            self.invite_url(state)
         )
     }
 
-    pub async fn exchange(&self, code: &str) -> Result<String> {
+    /// The login's token and, after an invite, the server the bot was added to. Discord names the
+    /// server in this answer; the `guild_id` in the callback's address is anyone's text.
+    pub async fn exchange(&self, code: &str) -> Result<(String, Option<u64>)> {
+        #[derive(Deserialize)]
+        struct Added {
+            id: String,
+        }
         #[derive(Deserialize)]
         struct T {
             access_token: String,
+            guild: Option<Added>,
         }
         let t: T = self
             .http
@@ -266,7 +275,7 @@ impl Discord {
             .error_for_status()?
             .json()
             .await?;
-        Ok(t.access_token)
+        Ok((t.access_token, t.guild.and_then(|g| g.id.parse().ok())))
     }
 
     pub async fn me(&self, token: &str) -> Result<User> {
