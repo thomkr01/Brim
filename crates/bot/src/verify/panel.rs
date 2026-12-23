@@ -181,16 +181,20 @@ async fn posted(app: &App, gid: Id<GuildMarker>, look: bool) -> Result<Found> {
     };
     let (channel, message) = noted(app, gid).await?;
     let mut deleted = false;
-    if channel == Some(ch.get() as i64) {
-        if !look {
-            return Ok(Found::Is(Look::There, None));
-        }
-        if let Some(m) = message.and_then(|m| Id::new_checked(m as u64)) {
-            match app.http.message(ch, m).await {
-                Ok(_) => return Ok(Found::Is(Look::There, None)),
-                Err(e) if crate::http_err::gone(&e) => deleted = true,
-                Err(e) => return Err(e.into()),
-            }
+    let same = channel == Some(ch.get() as i64);
+    if same && !look {
+        return Ok(Found::Is(Look::There, None));
+    }
+    // Setup clears the channel to have it looked at again and leaves the message: it may stand
+    // above the last messages, which are all that is read below.
+    let message = message.filter(|_| same || channel.is_none());
+    let mut there = message.and_then(|m| Id::new_checked(m as u64));
+    if let Some(m) = there {
+        match app.http.message(ch, m).await {
+            Ok(_) if same => return Ok(Found::Is(Look::There, None)),
+            Ok(_) => {}
+            Err(e) if crate::http_err::gone(&e) => (deleted, there) = (same, None),
+            Err(e) => return Err(e.into()),
         }
     }
     let live = match app.http.channel(ch).await {
@@ -202,19 +206,24 @@ async fn posted(app: &App, gid: Id<GuildMarker>, look: bool) -> Result<Found> {
         return Ok(Found::Is(Look::Not("The saved verification channel is not in this server. Pick one on the dashboard under Verification."), None));
     }
     // Posted by the command, or by a run that a stop cut off before the note.
-    let recent = app.http.channel_messages(ch).limit(100).await?;
-    let recent = recent.models().await?;
-    let there = recent.iter().find(|m| {
-        m.author.id == app.me
-            && m.components.iter().any(|c| match c {
+    if there.is_none() {
+        let recent = app.http.channel_messages(ch).limit(100).await?;
+        let recent = recent.models().await?;
+        let ours = recent.iter().find(|m| {
+            m.author.id == app.me
+                && m.components.iter().any(|c| {
+                    match c {
                 Component::ActionRow(r) => r.components.iter().any(
                     |b| matches!(b, Component::Button(b) if b.custom_id.as_deref() == Some(START)),
                 ),
                 _ => false,
-            })
-    });
+            }
+                })
+        });
+        there = ours.map(|m| m.id);
+    }
     if let Some(m) = there {
-        note(app, gid, ch, m.id).await?;
+        note(app, gid, ch, m).await?;
         return Ok(Found::Is(Look::There, Some(Box::new(live))));
     }
     let now = crate::app::now_secs();
@@ -361,7 +370,16 @@ mod tests {
         };
         assert_eq!(t.calls("POST /channels/701/messages"), 1);
         assert!(quarantine(), "hidden from members in quarantine");
+        // Setup runs again while more than 100 messages stand under the button: it is still there.
+        brim_core::setup_run::check_panel(&t.app.pool, g as i64)
+            .await
+            .unwrap();
+        super::ensure(&t.app, t.g(0)).await.unwrap();
+        assert_eq!(t.calls("POST /channels/701/messages"), 1, "a second button");
+        t.take(crate::app::FOLLOW_JOB).await;
         // Someone deleted the message. The channel is noted as done, so setup asks for a new look.
+        let (_, message) = super::noted(&t.app, t.g(0)).await.unwrap();
+        t.set(|m| m.gone_messages.push(message.unwrap() as u64));
         let said = || brim_core::setup_run::panel_in(&t.app.pool, g as i64);
         assert_eq!(said().await.unwrap(), Some(701));
         brim_core::setup_run::check_panel(&t.app.pool, g as i64)
