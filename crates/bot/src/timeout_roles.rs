@@ -119,6 +119,7 @@ pub(crate) async fn hold(
 /// Gives the removed roles back, or waits again if the timeout was extended. A quarantined member's
 /// roles go into the quarantine's saved list, so the release gives them back. Nothing for a member
 /// who left or is held for verification, nor for a job whose membership (`joined_at`, µs) is over.
+/// A role that fails does not keep the others from the member; its error comes at the end.
 pub async fn restore(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()> {
     let user = Id::new(p["user"].as_u64().context("job payload has no user")?);
     let Some(member) = crate::http_err::member(&app.http, gid, user).await? else {
@@ -154,11 +155,20 @@ pub async fn restore(app: &App, gid: Id<GuildMarker>, p: &Value) -> Result<()> {
     if quarantined || crate::sticky::pending(&app.pool, g, u).await? {
         return Ok(());
     }
+    // A deleted role comes back by no try, so any other error counts before it.
+    let deleted = |e: &twilight_http::Error| crate::http_err::api_code(e) == Some(10011);
+    let mut failed: Option<twilight_http::Error> = None;
     for r in roles {
-        app.http
+        let add = app
+            .http
             .add_guild_member_role(gid, user, Id::new(r as u64))
-            .reason("Timeout ended: main roles restored")
-            .await?;
+            .reason("Timeout ended: main roles restored");
+        if let Err(e) = add.await {
+            tracing::warn!(?e, role = r, "giving a main role back failed");
+            if failed.as_ref().is_none_or(deleted) {
+                failed = Some(e);
+            }
+        }
     }
-    Ok(())
+    failed.map_or(Ok(()), |e| Err(e.into()))
 }

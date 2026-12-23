@@ -249,6 +249,34 @@ async fn a_main_role_given_back_during_a_timeout_keeps_one_restore_job() {
     t.cleanup().await;
 }
 
+/// A main role that was deleted during the timeout, or that Brim may not give, does not keep the
+/// others from the member. What failed is still an error, and one that a later try can end counts
+/// before a deleted role.
+#[tokio::test]
+async fn one_role_that_fails_does_not_keep_the_others_from_the_member() {
+    let Some(t) = T::new(275).await else { return };
+    let (gid, user) = (t.g(0), t.base + 5);
+    t.server_config(0, t.owner(), json!({})).await;
+    let restore = |gone: Option<u64>, refuse: Option<u64>| {
+        let t = &t;
+        async move {
+            t.set(|m| {
+                m.members.insert((gid.get(), user), vec![]);
+                (m.gone_role, m.refuse_role) = (gone, refuse);
+            });
+            let job = json!({"user": user, "roles": [11, 12, 13]});
+            let r = crate::timeout_roles::restore(&t.app, gid, &job).await;
+            let has = t.mock.lock().unwrap().members[&(gid.get(), user)].clone();
+            (has, r.err().and_then(|e| crate::http_err::code(&e)))
+        }
+    };
+    assert_eq!(restore(Some(11), None).await, (vec![12, 13], Some(10011)));
+    assert_eq!(restore(None, Some(12)).await, (vec![11, 13], Some(50013)));
+    assert_eq!(restore(Some(11), Some(12)).await, (vec![13], Some(50013)));
+    assert_eq!(restore(None, None).await, (vec![11, 12, 13], None));
+    t.cleanup().await;
+}
+
 /// A member quarantined when the timeout ends gets the main roles into the quarantine's saved list,
 /// not on their account, so the release gives them back.
 #[tokio::test]

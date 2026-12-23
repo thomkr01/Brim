@@ -38,6 +38,8 @@ pub(crate) struct Mock {
     pub(crate) fail_get: bool,
     /// The guild invite list waits until this is false again (a tracker fetch hangs, so a test can prove who waits).
     pub(crate) hang_invites: bool,
+    /// Giving this role answers 404: it was deleted.
+    pub(crate) gone_role: Option<u64>,
     pub(crate) fail_put: bool,
     /// Every role add answers 403 (Missing Permissions).
     pub(crate) fail_role_add: bool,
@@ -888,6 +890,9 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
             (200, member(g, u, &have).to_string())
         }
         ("PUT", ["guilds", _, "members", _, "roles", _]) if m.fail_role_add => err(403, 50013),
+        ("PUT", ["guilds", _, "members", _, "roles", r]) if m.gone_role == Some(n(r)) => {
+            err(404, 10011)
+        }
         ("PUT", ["guilds", _, "members", _, "roles", r]) if m.refuse_role == Some(n(r)) => {
             err(403, 50013)
         }
