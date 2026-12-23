@@ -1761,6 +1761,19 @@ async fn a_part_turned_off_is_not_left_to_do() {
     assert_eq!(w.config().await["catch"]["enabled"], true);
 }
 
+/// Panic Mode has no switch of its own: it is on when a trigger is set.
+#[test]
+fn panic_mode_counts_as_on_only_with_a_trigger() {
+    let on = |c: Value| crate::overview::on(&c, "panic");
+    assert!(!on(json!({})) && !on(json!({"panic": {"executors": 0}})));
+    assert!(
+        on(json!({"panic": {"executors": 3}})) && on(json!({"panic": {"heat_algorithm": true}}))
+    );
+    assert!(!on(
+        json!({"panic": {"executors": 3}, "modules": {"protection": false}})
+    ));
+}
+
 /// A wait of hours is said with its time.
 #[tokio::test]
 async fn a_long_wait_names_its_end() {

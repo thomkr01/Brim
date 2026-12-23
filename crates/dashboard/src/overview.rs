@@ -123,8 +123,13 @@ fn runs(schema: &[Value], config: &Value, k: &str) -> bool {
             f["path"] == "enabled" && f["section"].as_str().or(s["name"].as_str()) == Some(k)
         })
     });
-    (!has_switch || config[k]["enabled"] == true)
-        && brim_core::sections::module_of(k).is_none_or(|m| config["modules"][m] != false)
+
+    let switched = match brim_core::sections::switch_keys(k) {
+        ["enabled"] => !has_switch || config[k]["enabled"] == true,
+        // Panic Mode is on by its own settings.
+        _ => brim_core::sections::part_on(k, &config[k]),
+    };
+    switched && brim_core::sections::module_of(k).is_none_or(|m| config["modules"][m] != false)
 }
 
 /// Whether a section runs now (its switch on and its module not off): one rule for every row.
