@@ -322,10 +322,7 @@ pub async fn invite(
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     let (jar, state) = start(&st, jar, None);
-    let url = match q
-        .get("guild_id")
-        .filter(|g| (1..=20).contains(&g.len()) && g.bytes().all(|b| b.is_ascii_digit()))
-    {
+    let url = match q.get("guild_id").filter(|g| guild_digits(g)) {
         Some(g) => st.discord.invite_url_for(g, &state),
         None => st.discord.invite_url(&state),
     };
@@ -338,11 +335,41 @@ pub struct Callback {
     code: Option<String>,
     #[serde(default)]
     state: String,
+    /// The server of an invite. Only a hint: anyone can write it in the address.
+    #[serde(default)]
+    guild_id: String,
 }
 
-/// A login that cannot finish gets a page that says why, not raw JSON (the person is not in the app yet).
-fn login_failed(status: StatusCode, why: &str) -> Response {
-    let page = format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Login failed</title><p>{why}</p><p><a href=\"/auth/login\">Log in again</a></p>");
+/// A server id from an address.
+fn guild_digits(g: &str) -> bool {
+    (1..=20).contains(&g.len()) && g.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A login that cannot finish gets a page that says why, not raw JSON (the person is not in the app
+/// yet). "Log in again" goes on to the page the person was going to (`login` checks it again); after
+/// an invite that is the setup of that server, where Brim may already be.
+fn login_failed(
+    st: &AppState,
+    jar: &CookieJar,
+    q: &Callback,
+    status: StatusCode,
+    why: &str,
+) -> Response {
+    let invited = guild_digits(&q.guild_id);
+    let next = match invited {
+        true => Some(format!("/#/{}/wizard", q.guild_id)),
+        false => jar
+            .get(name("login_next", st.secure))
+            .map(|c| c.value().to_string()),
+    };
+    let to = next.map_or("/auth/login".into(), |n| {
+        format!("/auth/login?next={}", crate::discord::urlencode(&n))
+    });
+    let added = match invited {
+        true => "<p>Brim may already be added to your server. Log in again to set it up.</p>",
+        false => "",
+    };
+    let page = format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Login failed</title><p>{why}</p>{added}<p><a href=\"{to}\">Log in again</a></p>");
     (status, Html(page)).into_response()
 }
 
@@ -351,24 +378,25 @@ pub async fn callback(
     jar: CookieJar,
     Query(q): Query<Callback>,
 ) -> Result<Response, ApiError> {
-    let Some(code) = q.code else {
-        return Ok(login_failed(
+    let failed = |status, why| login_failed(&st, &jar, &q, status, why);
+    let Some(code) = &q.code else {
+        return Ok(failed(
             StatusCode::BAD_REQUEST,
             "You cancelled on Discord, so nothing was changed.",
         ));
     };
     if jar.get(name("oauth_state", st.secure)).map(|c| c.value()) != Some(&q.state) {
         tracing::warn!("dashboard login refused: oauth state mismatch");
-        return Ok(login_failed(
+        return Ok(failed(
             StatusCode::FORBIDDEN,
             "This login expired, or another login was started in a different tab.",
         ));
     }
-    let (tok, added) = match st.discord.exchange(&code).await {
+    let (tok, added) = match st.discord.exchange(code).await {
         Ok(t) => t,
         Err(e) => {
             tracing::warn!(?e, "dashboard login: the code exchange failed");
-            return Ok(login_failed(
+            return Ok(failed(
                 StatusCode::BAD_REQUEST,
                 "Discord did not accept this login: it was already used or has expired.",
             ));
@@ -378,7 +406,7 @@ pub async fn callback(
         Ok(m) => m,
         Err(e) => {
             tracing::warn!(?e, "dashboard login: reading the Discord user failed");
-            return Ok(login_failed(
+            return Ok(failed(
                 StatusCode::BAD_GATEWAY,
                 "Discord did not answer. Try to log in again in a minute.",
             ));
@@ -862,6 +890,7 @@ mod tests {
             Query(Callback {
                 code: Some("c".into()),
                 state: state.into(),
+                guild_id: String::new(),
             })
         };
         let jar = CookieJar::new().add(Cookie::new("oauth_state", "right"));
@@ -1039,6 +1068,35 @@ mod tests {
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
         let r = back("error=access_denied&state=s", "oauth_state=s").await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        // The page of a refused login leads on: to the page asked for, or to the setup of the server
+        // Brim was added to.
+        let page = |query: &'static str, cookies: &'static str| {
+            let r = back(query, cookies);
+            async move {
+                let r = r.await;
+                assert_eq!(r.status(), StatusCode::FORBIDDEN);
+                let b = axum::body::to_bytes(r.into_body(), 10_000).await.unwrap();
+                String::from_utf8(b.to_vec()).unwrap()
+            }
+        };
+        let t = page("code=a&state=s", "login_next=/verify/5").await;
+        assert!(
+            t.contains("href=\"/auth/login?next=%2Fverify%2F5\"") && !t.contains("already"),
+            "{t}"
+        );
+        let t = page("code=a&state=s&guild_id=999", "login_next=/verify/5").await;
+        assert!(
+            t.contains("href=\"/auth/login?next=%2F%23%2F999%2Fwizard\"")
+                && t.contains("may already be added"),
+            "{t}"
+        );
+        let t = page("code=a&state=s&guild_id=9%22x", "a=b").await;
+        assert!(
+            t.contains("href=\"/auth/login\"") && !t.contains("9\"x"),
+            "{t}"
+        );
+        let t = page("code=a&state=s", "login_next=\"><b>").await;
+        assert!(!t.contains("<b>"), "{t}");
         sqlx::query("delete from dash_session where user_id = $1")
             .bind(user)
             .execute(&st.db)
