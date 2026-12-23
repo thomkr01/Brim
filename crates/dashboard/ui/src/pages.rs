@@ -14,12 +14,12 @@ fn s(v: &Value) -> String {
 pub(crate) const OPTIONAL_LOGS: [(&str, &str); 10] = [
     ("reports", "Reports"),
     ("appeals", "Appeals"),
-    ("automod-logs", "Automod"),
-    ("antinuke-logs", "Antinuke"),
+    ("automod-logs", "Auto Mod"),
+    ("antinuke-logs", "Anti Nuke"),
     ("verification-logs", "Verification"),
-    ("joingate-logs", "Joingate"),
-    ("joinraid-logs", "Joinraid"),
-    ("panic-logs", "Panic Mode"),
+    ("joingate-logs", "Join Gate"),
+    ("joinraid-logs", "Join Raid"),
+    ("panic-logs", "Panic mode"),
     ("server-logs", "Server"),
     ("discord-logs", "Discord events"),
 ];
