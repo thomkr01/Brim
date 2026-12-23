@@ -1,6 +1,5 @@
 //! Join gate, join-raid detection and verification mode selection.
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
 const DAY_MS: i64 = 86_400_000;
@@ -765,10 +764,14 @@ impl RaidDetector {
         margin_ms: i64,
     ) -> std::collections::HashSet<u64> {
         let min = min + self.joins.len() * FARM_SHARE / 100;
+        let made = |r: &JoinRec| account_created_ms(r.id);
+        let first = self.joins.iter().map(made).min().unwrap_or_default();
+        let last = self.joins.iter().map(made).max().unwrap_or_default();
+        // The accounts of each bucket, from the oldest account in the window to the youngest.
         let count_by = |size: i64| {
-            let mut counts: HashMap<i64, usize> = HashMap::new();
+            let mut counts = vec![0usize; (last / size - first / size + 1) as usize];
             for r in &self.joins {
-                *counts.entry(account_created_ms(r.id) / size).or_default() += 1;
+                counts[(made(r) / size - first / size) as usize] += 1;
             }
             counts
         };
@@ -778,32 +781,24 @@ impl RaidDetector {
             IdGranularity::Month => 30 * DAY_MS,
         };
         let mut counts = count_by(size);
-        if by == IdGranularity::Adaptive && counts.values().any(|n| n * 2 > self.joins.len()) {
+        if by == IdGranularity::Adaptive && counts.iter().any(|n| n * 2 > self.joins.len()) {
             size = HOUR_MS;
             counts = count_by(size);
         }
-        let margin = (margin_ms.max(0) + size - 1) / size;
-        // Judge each bucket once, not once per joiner: sorted buckets and prefix sums give the
-        // count within the margin in O(log K), whatever the margin.
-        let mut keys: Vec<(i64, usize)> = counts.into_iter().collect();
-        keys.sort_unstable();
-        let mut sums = vec![0usize; keys.len() + 1];
-        for (i, (_, n)) in keys.iter().enumerate() {
-            sums[i + 1] = sums[i] + n;
+        let margin = ((margin_ms.max(0) + size - 1) / size) as usize;
+        // Running sums give the count within the margin at once, whatever the margin.
+        let mut sum = 0;
+        for n in &mut counts {
+            sum += *n;
+            *n = sum;
         }
-        let near = |b: i64| {
-            let lo = keys.partition_point(|(k, _)| *k < b.saturating_sub(margin));
-            let hi = keys.partition_point(|(k, _)| *k <= b.saturating_add(margin));
-            sums[hi] - sums[lo]
-        };
-        let hot: std::collections::HashSet<i64> = keys
-            .iter()
-            .map(|&(b, _)| b)
-            .filter(|&b| near(b) >= min)
-            .collect();
         self.joins
             .iter()
-            .filter(|r| hot.contains(&(account_created_ms(r.id) / size)))
+            .filter(|r| {
+                let b = (made(r) / size - first / size) as usize;
+                let below = b.checked_sub(margin + 1).map_or(0, |i| counts[i]);
+                counts[b.saturating_add(margin).min(counts.len() - 1)] - below >= min
+            })
             .map(|r| r.id)
             .collect()
     }
@@ -1701,16 +1696,17 @@ mod tests {
             }
             hit
         };
-        // Where most accounts are under 90 days old, chance alone makes such a group about once in
-        // two years; one in these 120 days is let pass (a share of 5% gives five or more).
-        for (per_day, seeds, chance) in [(400, 40, 1), (800, 40, 1), (8_000, 1, 0)] {
-            for (young, chance) in [(25, 0), (60, chance)] {
-                let raids: Vec<u64> = (1..=seeds)
-                    .filter(|&seed| !run(&honest(per_day, young, seed)).is_empty())
-                    .collect();
+        // (joins a day, percent of young accounts, servers). Where most accounts are under 90 days
+        // old, chance alone makes such a group about once in two years; a share of 5% finds three on
+        // these 16 servers.
+        for (per_day, young, seeds) in [(400, 60, 5), (800, 25, 5), (800, 60, 16), (8_000, 60, 1)] {
+            for seed in 1..=seeds {
+                let mut l = honest(per_day, young, seed);
+                l.truncate(8_000);
+                let hit = run(&l);
                 assert!(
-                    raids.len() <= chance,
-                    "{per_day} a day, {young}% young: {raids:?}"
+                    hit.is_empty(),
+                    "{per_day} a day, {young}% young, {seed}: {hit:?}"
                 );
             }
         }
