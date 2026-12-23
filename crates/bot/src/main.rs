@@ -512,6 +512,22 @@ async fn run_shard(
                         }
                     });
                 }
+                match &event {
+                    Event::GuildDelete(g) if g.unavailable == Some(true) => {
+                        joingate::gap_raid(&app, g.id, automod::now_ms());
+                    }
+                    Event::GuildCreate(g) => {
+                        use twilight_model::gateway::payload::incoming::GuildCreate;
+                        let here = matches!(**g, GuildCreate::Available(_));
+                        if here && gap::server_back(g.id(), app::now_secs()) {
+                            let (pool, gid) = (app.pool.clone(), g.id());
+                            stop::spawn(
+                                async move { verify::limit::server_back(&pool, gid).await },
+                            );
+                        }
+                    }
+                    _ => {}
+                }
                 // In gateway order, before the event's own task: the tracker needs that order.
                 invites::observe(&app, &event);
                 tokio::spawn(events::handle(app.clone(), event, extra));

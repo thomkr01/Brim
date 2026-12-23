@@ -1,16 +1,32 @@
 //! The time a shard was not connected to Discord's gateway while Brim ran: nobody could press a
-//! button then, and after a new session (not a resume) Discord sends nothing of it again.
+//! button then, and after a new session (not a resume) Discord sends nothing of it again. The same
+//! for one server that is not available at Discord while the connection stands.
+use crate::verify::limit::SHORT_GAP;
 use std::{collections::HashMap, sync::Mutex};
 use twilight_gateway::{Event, ShardId};
 use twilight_model::id::{marker::GuildMarker, Id};
 
 /// The shards that are not connected now, one entry for each gap until [`over`].
 static LOST: Mutex<Vec<ShardId>> = Mutex::new(vec![]);
+/// The servers that are not available at Discord now.
+static AWAY: Mutex<Option<HashMap<u64, Away>>> = Mutex::new(None);
 /// Servers whose joins since this time (unix seconds) came in a gap and were not looked at yet.
 static JOINS: Mutex<Option<HashMap<u64, i64>>> = Mutex::new(None);
 
-/// Nobody can press a button in this server now: its shard is not connected.
+struct Away {
+    since: i64,
+    /// A session began and the server is not there yet: its limits started again with the session.
+    new: bool,
+    /// It is there again, and its time limits are on their way.
+    back: bool,
+}
+
+/// Nobody can press a button in this server now: its shard is not connected, or Discord says that the
+/// server is not available.
 pub(crate) fn lost(gid: Id<GuildMarker>) -> bool {
+    if (AWAY.lock().unwrap().as_ref()).is_some_and(|a| a.contains_key(&gid.get())) {
+        return true;
+    }
     let lost = LOST.lock().unwrap();
     lost.iter()
         .any(|s| crate::welcome::on_shard(gid.get(), Some(*s)))
@@ -21,6 +37,46 @@ pub(crate) fn over(shard: ShardId) {
     let mut lost = LOST.lock().unwrap();
     if let Some(i) = lost.iter().position(|s| *s == shard) {
         lost.remove(i);
+    }
+}
+
+/// Discord says that the server is not available, from `since` on.
+fn server_gone(gid: Id<GuildMarker>, since: i64, new: bool) {
+    let mut away = AWAY.lock().unwrap();
+    let a = away.get_or_insert_default().entry(gid.get());
+    let a = a.or_insert(Away {
+        since,
+        new,
+        back: false,
+    });
+    a.new &= new;
+    a.back = false;
+}
+
+/// The server is there, in gateway order. True: its time limits start again, and then
+/// [`server_over`]. Not when it came right after the start of a session.
+pub(crate) fn server_back(gid: Id<GuildMarker>, now: i64) -> bool {
+    let mut away = AWAY.lock().unwrap();
+    let Some(all) = away.as_mut() else {
+        return false;
+    };
+    let Some(a) = all.get_mut(&gid.get()) else {
+        return false;
+    };
+    if a.new && now - a.since <= SHORT_GAP {
+        all.remove(&gid.get());
+        return false;
+    }
+    a.back = true;
+    true
+}
+
+/// The time limits of the server count again, unless it went away once more meanwhile.
+pub(crate) fn server_over(gid: Id<GuildMarker>) {
+    if let Some(all) = AWAY.lock().unwrap().as_mut() {
+        if all.get(&gid.get()).is_some_and(|a| a.back) {
+            all.remove(&gid.get());
+        }
     }
 }
 
@@ -93,7 +149,28 @@ impl Watch {
         }
         self.alive = now;
         let since = self.gone.take();
+        if let Event::GuildDelete(g) = e {
+            match g.unavailable {
+                Some(true) => {
+                    server_gone(g.id, now, false);
+                    note_joins(g.id, now);
+                }
+                // Brim was removed.
+                _ => drop(AWAY.lock().unwrap().as_mut().map(|a| a.remove(&g.id.get()))),
+            }
+        }
         if let Event::Ready(r) = e {
+            // Each of these servers comes with its own event. One that is on the list no more never
+            // does.
+            if let Some(a) = AWAY.lock().unwrap().as_mut() {
+                a.retain(|g, _| {
+                    !crate::welcome::on_shard(*g, Some(self.shard))
+                        || r.guilds.iter().any(|s| s.id.get() == *g)
+                });
+            }
+            for g in &r.guilds {
+                server_gone(g.id, now, true);
+            }
             // The start of the process looks at the joins since Brim was last up.
             if let (Some(since), true) = (since, self.session) {
                 for g in &r.guilds {
@@ -111,28 +188,81 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn ready(servers: &[u64]) -> Event {
+        let user = json!({"id": "1", "username": "b", "discriminator": "0", "avatar": null,
+            "bot": true, "mfa_enabled": false, "verified": true, "email": null, "flags": 0});
+        let list = servers.iter();
+        let list = list.map(|g| json!({"id": g.to_string(), "unavailable": true}));
+        let r = json!({"application": {"id": "1", "flags": 0}, "session_id": "s", "v": 10,
+            "resume_gateway_url": "wss://x", "user": user, "guilds": list.collect::<Vec<_>>()});
+        Event::Ready(serde_json::from_value(r).unwrap())
+    }
+
+    /// One server is not available at Discord while the connection stands, or is not there yet after
+    /// a new session: only it is lost, until its own event says that it is back.
+    #[test]
+    fn one_server_is_away() {
+        let gone = |g: u64, unavailable: bool| {
+            let v = json!({"id": g.to_string(), "unavailable": unavailable});
+            Event::GuildDelete(serde_json::from_value(v).unwrap())
+        };
+        let (total, n) = (1_000_005, 1_000_004u64);
+        let shard = ShardId::new(n as u32, total);
+        let ids = [n << 22, (n << 22) + 1, (n << 22) + 2];
+        let [a, b, c] = ids.map(Id::new);
+        let mut w = Watch::new(shard, 100);
+        assert_eq!(w.event(&ready(&ids), 110), Some(100));
+        over(shard);
+        assert!([a, b, c].iter().all(|g| lost(*g)), "none has come yet");
+        for g in [a, b, c] {
+            assert!(!server_back(g, 115), "the limits started at the start");
+            assert!(!lost(g));
+        }
+        assert_eq!(w.event(&gone(a.get(), true), 200), None);
+        assert!(lost(a) && !lost(b));
+        // Still away over a new session, then gone again before the limits moved.
+        w.event(&Event::GatewayInvalidateSession(false), 205);
+        w.event(&ready(&ids), 210);
+        over(shard);
+        assert!(!server_back(b, 220) && !server_back(c, 220));
+        assert!(server_back(a, 230));
+        assert!(lost(a), "the limits did not move yet");
+        w.event(&gone(a.get(), true), 231);
+        server_over(a);
+        assert!(lost(a), "the second time is not over");
+        assert!(server_back(a, 240));
+        server_over(a);
+        assert!(!lost(a));
+        assert_eq!(joins_since(a), Some(200));
+        assert_eq!(joins_since(b), Some(200));
+        // One that never came back in time, one that removed Brim, and one that is on the list of
+        // the next session no more.
+        w.event(&gone(b.get(), true), 300);
+        w.event(&gone(c.get(), true), 300);
+        w.event(&gone(b.get(), false), 310);
+        assert!(!lost(b) && lost(c));
+        w.event(&Event::GatewayInvalidateSession(false), 320);
+        w.event(&ready(&ids[..1]), 330);
+        over(shard);
+        assert!(!lost(c) && lost(a));
+        assert!(server_back(a, 330 + SHORT_GAP + 1), "it came late");
+        server_over(a);
+    }
+
     /// A gap runs from the last sign of the connection to the first event of the session, the first
     /// session of the process and a resume look at no joins, and a new session does, once.
     #[test]
     fn a_new_session_names_the_gap() {
-        let ready = |g: u64| -> Event {
-            let user = json!({"id": "1", "username": "b", "discriminator": "0", "avatar": null,
-                "bot": true, "mfa_enabled": false, "verified": true, "email": null, "flags": 0});
-            let r = json!({"application": {"id": "1", "flags": 0}, "session_id": "s", "v": 10,
-                "resume_gateway_url": "wss://x", "user": user,
-                "guilds": [{"id": g.to_string(), "unavailable": true}]});
-            Event::Ready(serde_json::from_value(r).unwrap())
-        };
         // A shard and a server of no other test: the last one of very many.
         let shard = ShardId::new(1_000_002, 1_000_003);
         let g = Id::new(1_000_002 << 22);
         let mut w = Watch::new(shard, 100);
         assert!(lost(g) && !lost(Id::new(1 << 22)));
         assert_eq!(w.event(&Event::GatewayHeartbeatAck, 105), None);
-        assert_eq!(w.event(&ready(g.get()), 110), Some(100));
+        assert_eq!(w.event(&ready(&[g.get()]), 110), Some(100));
         assert!(lost(g), "the limits did not move yet");
         over(shard);
-        assert!(!lost(g));
+        assert!(!server_back(g, 111) && !lost(g));
         assert_eq!(joins_since(g), None, "the start of the process");
         assert_eq!(w.event(&Event::GatewayHeartbeatAck, 150), None);
         // A resume.
@@ -147,11 +277,12 @@ mod tests {
         for (gone, back) in [(180, 900), (910, 950)] {
             w.event(&Event::GatewayInvalidateSession(false), gone);
             w.event(&Event::GatewayHeartbeatAck, back - 5);
-            assert!(w.event(&ready(g.get()), back).is_some());
+            assert!(w.event(&ready(&[g.get()]), back).is_some());
         }
         over(shard);
         assert!(lost(g), "the second gap is not over");
         over(shard);
+        server_back(g, 950);
         assert!(!lost(g));
         assert_eq!(joins_since(g), Some(170));
         assert_eq!(joins_since(g), None, "looked at twice");

@@ -30,7 +30,7 @@ pub(crate) const DEADLINE: &str = "verify_deadline";
 const STAFF_LOOK: i64 = 86_400;
 /// A connection that is gone for longer than this starts the limits again. A shorter one only
 /// makes them longer: Discord ends each connection now and then, and a long limit must end too.
-const SHORT_GAP: i64 = 60;
+pub(crate) const SHORT_GAP: i64 = 60;
 
 /// Starts the limit of a member at `from`, in place of the ones of earlier joins.
 pub(super) async fn start(
@@ -165,6 +165,14 @@ pub(crate) async fn stood_still(
     shard: ShardId,
 ) -> sqlx::Result<()> {
     stood_still_in(&mut *pool.acquire().await?, since, new, shard).await
+}
+
+/// One server was not available at Discord and is there again ([`crate::gap::server_back`]).
+pub(crate) async fn server_back(pool: &PgPool, gid: Id<GuildMarker>) {
+    if let Err(e) = again(pool, Who::Server(gid.get() as i64), None).await {
+        tracing::warn!(?e, %gid, "starting the verification time limits again failed");
+    }
+    crate::gap::server_over(gid);
 }
 
 pub(super) async fn stood_still_in(

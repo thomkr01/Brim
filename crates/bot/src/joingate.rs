@@ -336,7 +336,7 @@ pub(crate) async fn queue_missed_joins(
 /// The raid count of a gap that began at `since` (ms), beside the live one it starts from
 /// ([`brim_automod::join::RaidDetector::for_gap`]). It is made as soon as the gap is known, as each live join
 /// drops older ones from the live window, and [`missed_joins`] takes it away.
-fn gap_raid(app: &App, gid: Id<GuildMarker>, since: i64) {
+pub(crate) fn gap_raid(app: &App, gid: Id<GuildMarker>, since: i64) {
     let raids = app.raids.lock().unwrap();
     let mut missed = app.missed_raids.lock().unwrap();
     missed

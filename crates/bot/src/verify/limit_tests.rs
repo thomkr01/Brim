@@ -49,6 +49,8 @@ enum Block {
     /// No connection to Discord, and Brim down.
     Gap,
     Down,
+    /// Discord says that this one server is not available.
+    Unavailable,
     /// Not in the server.
     Away,
     /// The website's check was passed, and the role cannot be given yet.
@@ -60,7 +62,7 @@ enum Block {
     Fails(&'static str),
 }
 
-const BLOCKS: [Block; 23] = [
+const BLOCKS: [Block; 24] = [
     Block::Role,
     Block::Channel,
     Block::OwnRole,
@@ -75,6 +77,7 @@ const BLOCKS: [Block; 23] = [
     Block::Setup,
     Block::Gap,
     Block::Down,
+    Block::Unavailable,
     Block::Away,
     Block::Passed,
     Block::Off,
@@ -393,6 +396,20 @@ impl<'a> World<'a> {
             Block::Down => limit::again(&t.app.pool, limit::Who::Server(g as i64), None)
                 .await
                 .unwrap(),
+            Block::Unavailable if on => {
+                let gone = json!({"id": g.to_string(), "unavailable": true});
+                let gone = Event::GuildDelete(serde_json::from_value(gone).unwrap());
+                let mut watch = crate::gap::Watch::new(self.shard, now_secs());
+                watch.event(&Event::GatewayHeartbeatAck, now_secs());
+                crate::gap::over(self.shard);
+                watch.event(&gone, now_secs());
+            }
+            Block::Unavailable => {
+                if crate::gap::server_back(gid, now_secs()) {
+                    limit::server_back(&t.app.pool, gid).await;
+                }
+                assert!(!crate::gap::lost(gid));
+            }
             Block::Away if on => t.set(|m| drop(m.members.remove(&(g, U)))),
             Block::Away => self.join(U).await,
             Block::Passed if on => {
@@ -604,11 +621,11 @@ async fn who_could_not_verify_gets_a_whole_limit_member() {
 }
 #[tokio::test]
 async fn who_could_not_verify_gets_a_whole_limit_brim() {
-    Box::pin(table(3, &BLOCKS[11..17])).await;
+    Box::pin(table(3, &BLOCKS[11..18])).await;
 }
 #[tokio::test]
 async fn a_failed_read_removes_nobody_and_loses_no_limit() {
-    Box::pin(table(4, &BLOCKS[17..])).await;
+    Box::pin(table(4, &BLOCKS[18..])).await;
 }
 
 /// Nothing stands in the way: a member goes at the end of the limit, and not a step before.
