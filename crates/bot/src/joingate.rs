@@ -2,7 +2,10 @@
 use anyhow::Result;
 use brim_automod::{
     filters,
-    join::{gate, harshest, is_suspicious, Action, Filter, GateCfg, Joiner, RaidCfg},
+    join::{
+        gate, harshest, is_suspicious, Action, Filter, GateCfg, Joiner, RaidCfg, RaidDetector,
+        RaidOutcome,
+    },
     lockdown::JoinLock,
 };
 use brim_core::{
@@ -316,8 +319,10 @@ pub(crate) async fn queue_missed_joins(
     // The second after: members of the same second may have come before Brim.
     let since = since.map(|s| joined.map_or(s, |j| s.max(j + 1)));
     let Some(since) = since.filter(|s| until > *s) else {
+        app.missed_raids.lock().unwrap().remove(&gid.get());
         return;
     };
+    gap_raid(app, gid, since * 1000);
     let job = serde_json::json!({ "since": since, "until": until });
     if let Err(e) = jobs::enqueue(&app.pool, gid.get() as i64, MISSED_JOINS, job, now_secs()).await
     {
@@ -328,11 +333,37 @@ pub(crate) async fn queue_missed_joins(
     }
 }
 
+/// The raid count of a gap that began at `since` (ms), beside the live one it starts from
+/// ([`brim_automod::join::RaidDetector::for_gap`]). It is made as soon as the gap is known, as each live join
+/// drops older ones from the live window, and [`missed_joins`] takes it away.
+fn gap_raid(app: &App, gid: Id<GuildMarker>, since: i64) {
+    let raids = app.raids.lock().unwrap();
+    let mut missed = app.missed_raids.lock().unwrap();
+    missed
+        .entry(gid.get())
+        .or_insert_with(|| match raids.get(&gid.get()) {
+            Some(live) => live.for_gap(since),
+            None => Default::default(),
+        });
+}
+
+/// In the gateway loop, at a new session of `shard` and before its events run: the raid counts of
+/// its servers as they were at the gap.
+pub(crate) fn note_gap(app: &App, shard: Option<twilight_gateway::ShardId>) {
+    let known: Vec<u64> = app.raids.lock().unwrap().keys().copied().collect();
+    let mine = known
+        .into_iter()
+        .filter(|g| crate::welcome::on_shard(*g, shard));
+    for gid in mine.filter_map(Id::new_checked) {
+        gap_raid(app, gid, now_ms());
+    }
+}
+
 /// Runs every join step for the members who joined while Brim was offline, oldest first, with
 /// their own join time: the Join Gate, the join lock, the raid count and verification. It reads
 /// the member list each try (its own rate limit bucket) and goes on after the last join done
-/// (`done`, ms). During a raid it waits: the raid's punishments go first. Members with a
-/// quarantine row are left to [`requarantine_missed`].
+/// (`done`, ms). It does not wait for the end of a raid: who joined in the gap may be part of it
+/// ([`gap_raid`]). Members with a quarantine row are left to [`requarantine_missed`].
 pub(crate) async fn missed_joins(
     app: &std::sync::Arc<App>,
     gid: Id<GuildMarker>,
@@ -347,11 +378,11 @@ pub(crate) async fn missed_joins(
     let raid = cfg.joinraid.as_ref().is_some_and(|r| r.enabled);
     let lock = lockdown::join_lock(app, gid).await?.is_some();
     if !(cfg.joingate.enabled || raid || cfg.verification.enabled || lock) {
+        app.missed_raids.lock().unwrap().remove(&gid.get());
         return Ok(());
     }
-    if crate::protecting::now(app, gid).await? == Some(brim_core::protect::Why::Raid) {
-        return crate::scheduler::Walk::of(job).wait(app).await;
-    }
+    // After a restart the queued job has none yet.
+    gap_raid(app, gid, since.max(done));
     // Left out: quarantined members (`requarantine_missed`), and joins the old process handled in
     // its last minute (Brim is seen up once a minute): a Join Gate record or a raid hit since then.
     // A changed name that test mode only logged is no handled join.
@@ -403,6 +434,24 @@ pub(crate) async fn missed_joins(
             tracing::warn!(?e, "checking a join while Brim was offline failed");
         }
         jobs::save_place(&app.pool, job.id, serde_json::json!({ "done": at })).await?;
+    }
+    // The live joins after the last one of the gap: a raid may have begun in the gap and gone on.
+    if let Some(raid) = cfg.joinraid.as_ref().filter(|r| r.enabled) {
+        let found = {
+            let mut live = app.raids.lock().unwrap();
+            let mut missed = app.missed_raids.lock().unwrap();
+            missed.remove(&gid.get()).map(|mut gap| {
+                let out = gap.catch_up(raid, i64::MAX);
+                let found = Found::of(&mut gap, gid, out);
+                live.entry(gid.get())
+                    .or_default()
+                    .learn(&gap, &[], &found.flagged);
+                found
+            })
+        };
+        if let Some(found) = found {
+            raid_found(app, &cfg, gid, raid, found, None).await?;
+        }
     }
     app.missed_raids.lock().unwrap().remove(&gid.get());
     Ok(())
@@ -734,6 +783,44 @@ pub(crate) fn report_log((title, raid): (&str, &str), caught: i64, code: Option<
 /// The link button under a raid report.
 pub(crate) const RAID_REPORT: &str = "Full Raid Report ↗";
 
+/// What a raid count answered: who to punish now, and the raid they belong to.
+struct Found {
+    triggered: bool,
+    flagged: Vec<u64>,
+    /// When the raid started and ends (ms), and its code.
+    started: i64,
+    until: i64,
+    code: String,
+    /// Of each flagged account: its name, its invite and the roles and bot flag of its join.
+    names: Vec<String>,
+    invites: Vec<String>,
+    known: Vec<Option<(Vec<u64>, bool)>>,
+    /// The Raider List already acted on these.
+    skip: Vec<u64>,
+}
+
+impl Found {
+    /// `out` of this detector, with a code for a new raid.
+    fn of(d: &mut RaidDetector, gid: Id<GuildMarker>, out: RaidOutcome) -> Self {
+        if out.triggered || d.code.is_empty() {
+            d.code = crate::invites::raid_code(gid.get());
+        }
+        let ids = &out.flagged;
+        let text = |t: Option<&str>| t.unwrap_or_default().to_string();
+        Found {
+            started: d.started,
+            until: d.until(),
+            code: d.code.clone(),
+            names: ids.iter().map(|id| text(d.name_of(*id))).collect(),
+            invites: ids.iter().map(|id| text(d.invite_of(*id))).collect(),
+            known: ids.iter().map(|id| d.roles_of(*id)).collect(),
+            skip: ids.iter().copied().filter(|id| d.listed(*id)).collect(),
+            triggered: out.triggered,
+            flagged: out.flagged,
+        }
+    }
+}
+
 /// (the joiner was among the flagged raiders, the raid's kick or ban of them went through).
 /// `listed`: the Raider List already acted on the joiner, who counts but is not punished again
 /// (nor is an earlier listed joiner).
@@ -748,40 +835,57 @@ async fn join_raid(
     (now, missed): (i64, bool),
     (listed, joiner_immune, roles): (bool, Option<bool>, &[u64]),
 ) -> Result<(bool, bool)> {
-    let (out, started, names, invites, code, skip, known) = {
-        // Joins made while Brim was offline count apart, in their own time order.
-        let map = if missed {
-            &app.missed_raids
-        } else {
-            &app.raids
-        };
-        let mut raids = map.lock().unwrap();
-        let d = raids.entry(gid.get()).or_default();
+    let count = |d: &mut RaidDetector| {
         let out = d.on_join(j, suspicious, raid, now);
         d.note(j.id, listed, None);
         d.set_roles(j.id, Some((roles.to_vec(), j.is_bot)));
-        let known: Vec<_> = out.flagged.iter().map(|id| d.roles_of(*id)).collect();
-        let skip: Vec<u64> = out
-            .flagged
-            .iter()
-            .copied()
-            .filter(|id| d.listed(*id))
-            .collect();
-        if out.triggered || d.code.is_empty() {
-            d.code = crate::invites::raid_code(gid.get());
-        }
-        let names: Vec<String> = out
-            .flagged
-            .iter()
-            .map(|id| d.name_of(*id).unwrap_or_default().to_string())
-            .collect();
-        let invites: Vec<String> = out
-            .flagged
-            .iter()
-            .map(|id| d.invite_of(*id).unwrap_or_default().to_string())
-            .collect();
-        (out, d.started, names, invites, d.code.clone(), skip, known)
+        out
     };
+    let found = {
+        // Joins made while Brim was offline count in their own time order, and both counts tell
+        // each other what they find.
+        let mut raids = app.raids.lock().unwrap();
+        let mut gaps = app.missed_raids.lock().unwrap();
+        let live = raids.entry(gid.get()).or_default();
+        if missed {
+            let gap = gaps.entry(gid.get()).or_insert_with(|| live.for_gap(now));
+            let out = count(gap);
+            let found = Found::of(gap, gid, out);
+            live.learn(gap, &[j.id], &found.flagged);
+            found
+        } else {
+            let out = count(live);
+            let found = Found::of(live, gid, out);
+            if let Some(gap) = gaps.get_mut(&gid.get()) {
+                gap.seen_live(live, j.id, found.triggered, &found.flagged);
+            }
+            found
+        }
+    };
+    raid_found(app, cfg, gid, raid, found, Some((j.id, joiner_immune))).await
+}
+
+/// Records, reports and punishes what a raid count found. `joiner`: who joined now and if they are
+/// immune. The answer is that of [`join_raid`] for them.
+async fn raid_found(
+    app: &std::sync::Arc<App>,
+    cfg: &GuildCfg,
+    gid: Id<GuildMarker>,
+    raid: &RaidCfg,
+    out: Found,
+    joiner: Option<(u64, Option<bool>)>,
+) -> Result<(bool, bool)> {
+    let Found {
+        started,
+        until,
+        code,
+        names,
+        invites,
+        known,
+        skip,
+        ..
+    } = out;
+    let joined = joiner.map(|j| j.0);
     if !out.flagged.is_empty() {
         let ids: Vec<i64> = out.flagged.iter().map(|&id| id as i64).collect();
         let logged = sqlx::query(
@@ -804,13 +908,12 @@ async fn join_raid(
         }
     }
     if out.triggered {
-        let until = now + raid.active_ms;
         // The lock is a job of the protection line, so a restart cannot lose it; it lifts itself
         // when the raid's active time ends.
         if let Some(kind) = raid.lock_kind() {
             let job = serde_json::json!({ "lock": kind, "until_ms": until, "code": code });
             if let Err(e) =
-                jobs::enqueue(&app.pool, gid.get() as i64, RAID_LOCK, job, now / 1000).await
+                jobs::enqueue(&app.pool, gid.get() as i64, RAID_LOCK, job, now_secs()).await
             {
                 tracing::warn!(?e, "queueing the join raid lock failed");
             }
@@ -829,7 +932,7 @@ async fn join_raid(
             tracing::warn!(?e, "queueing the raid report failed");
         }
     }
-    let hit = out.flagged.contains(&j.id);
+    let hit = joined.is_some_and(|j| out.flagged.contains(&j));
     let flagged_ids = out.flagged.clone();
     // In its own task, started before the punishments but not awaited: the log and the owner DM
     // (up to 3 s) must not hold back the first wave's punishments or the rest of this join. The
@@ -838,7 +941,7 @@ async fn join_raid(
         raid_count(app, gid, "raid", "join_raid", 1);
         let (app, gid, raid, code) = (app.clone(), gid, raid.clone(), code.clone());
         let flagged: Vec<(u64, String)> = flagged_ids.iter().copied().zip(names).collect();
-        let until = now / 1000 + raid.active_ms / 1000;
+        let until = until / 1000;
         tokio::spawn(async move {
             // Once per raid, apart from the first wave: when Brim lacks the raid's permission, the
             // rest of the raid sends none of that punishment (each would be refused and count
@@ -874,8 +977,9 @@ async fn join_raid(
             // a member update forgot those roles. A failed lookup is no reason to punish possible
             // staff: the retry job checks immunity again.
             let immune = match known {
-                _ if id == j.id => {
-                    joiner_immune.ok_or_else(|| anyhow::anyhow!("the joiner's level is unread"))
+                _ if joined == Some(id) => {
+                    let immune = joiner.and_then(|j| j.1);
+                    immune.ok_or_else(|| anyhow::anyhow!("the joiner's level is unread"))
                 }
                 Some((roles, bot)) => immune_by_roles(app, gid, id, &roles, bot).await,
                 None => app.is_immune(gid, Id::new(id)).await,
@@ -895,7 +999,7 @@ async fn join_raid(
             }
             let d = Detail::default();
             let done = punish_or_retry(app, cfg, gid, id, raid.action, RAID_WHY, d).await;
-            id == j.id && done && removes(raid.action)
+            joined == Some(id) && done && removes(raid.action)
         });
     let removed = futures_util::future::join_all(tries).await.contains(&true);
     crate::raiders::raid_flagged(app, gid, &flagged_ids, &code).await;

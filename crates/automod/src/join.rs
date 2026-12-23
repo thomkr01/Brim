@@ -591,11 +591,30 @@ struct JoinRec {
     roles: Option<(Vec<u64>, bool)>,
     /// This raid already returned the join in [`RaidOutcome::flagged`].
     returned: bool,
+    /// The name matches the raid's name patterns ([`Patterns`]).
+    named: bool,
 }
 
-#[derive(Debug, Default)]
+/// The raid's name patterns, read once: with many patterns, reading them for every name of the
+/// window took longer than the rest of the detector.
+#[derive(Debug, Clone, Default)]
+struct Patterns {
+    raw: Vec<String>,
+    read: Vec<(StringOp, String)>,
+}
+
+/// A raid as another detector knows it: when it started and ends (ms), and its code.
+type Known = (i64, i64, String);
+
+#[derive(Debug, Clone, Default)]
 pub struct RaidDetector {
     joins: Vec<JoinRec>,
+    patterns: Patterns,
+    /// Of a detector for the joins of a gap ([`Self::for_gap`]): the joins seen live after them, not
+    /// yet counted here.
+    ahead: Vec<JoinRec>,
+    /// Of a detector for the joins of a gap: the raid of the live one, from its start on.
+    coming: Option<Known>,
     active_until: i64,
     /// When the current (or last) raid started; it names the raid in the raid log.
     pub started: i64,
@@ -627,6 +646,76 @@ impl RaidDetector {
         now < self.active_until
     }
 
+    /// When the current (or last) raid ends.
+    pub fn until(&self) -> i64 {
+        self.active_until
+    }
+
+    /// The detector for the joins made in a gap since `since` (Brim was offline or not connected):
+    /// they are counted in their own time order, with the joins this live detector saw before the gap
+    /// and after it, and they belong to its raid from the start of that raid.
+    pub fn for_gap(&self, since: i64) -> Self {
+        let (joins, ahead) = self.joins.iter().cloned().partition(|r| r.at <= since);
+        Self {
+            joins,
+            ahead,
+            coming: self.known(),
+            ..Self::default()
+        }
+    }
+
+    fn known(&self) -> Option<Known> {
+        (self.active_until > 0).then(|| (self.started, self.active_until, self.code.clone()))
+    }
+
+    /// The live detector counted the join of `id`: the detector of a gap, which still works, counts
+    /// it too, later and in its place.
+    pub fn seen_live(&mut self, live: &Self, id: u64, triggered: bool, flagged: &[u64]) {
+        if self.ahead.len() < MAX_JOINS {
+            self.ahead
+                .extend(live.joins.iter().find(|r| r.id == id).cloned());
+        }
+        self.returned(flagged);
+        if triggered {
+            self.coming = live.known();
+        }
+    }
+
+    /// The detector of a gap counted `ids` and returned `flagged`: this live one knows those joins
+    /// and the raid too, so the raid goes on here and nobody is returned twice.
+    pub fn learn(&mut self, gap: &Self, ids: &[u64], flagged: &[u64]) {
+        if gap.active_until > self.active_until {
+            self.started = gap.started;
+            self.active_until = gap.active_until;
+            self.code = gap.code.clone();
+        }
+        for r in gap.joins.iter().filter(|r| ids.contains(&r.id)) {
+            if self.joins.len() < MAX_JOINS && self.joins.iter().all(|l| l.id != r.id) {
+                let at = self.joins.partition_point(|l| l.at <= r.at);
+                self.joins.insert(at, r.clone());
+            }
+        }
+        self.returned(flagged);
+    }
+
+    fn returned(&mut self, ids: &[u64]) {
+        for r in self.joins.iter_mut().chain(&mut self.ahead) {
+            r.returned |= ids.contains(&r.id);
+        }
+    }
+
+    /// Counts the joins that were seen live up to `now`, in their own time.
+    pub fn catch_up(&mut self, cfg: &RaidCfg, now: i64) -> RaidOutcome {
+        let n = self.ahead.partition_point(|r| r.at <= now);
+        let mut all = RaidOutcome::default();
+        for r in self.ahead.drain(..n).collect::<Vec<_>>() {
+            let out = self.count_in(r, cfg);
+            all.triggered |= out.triggered;
+            all.flagged.extend(out.flagged);
+        }
+        all
+    }
+
     pub fn on_join(
         &mut self,
         j: &Joiner,
@@ -634,6 +723,41 @@ impl RaidDetector {
         cfg: &RaidCfg,
         now: i64,
     ) -> RaidOutcome {
+        let mut all = self.catch_up(cfg, now);
+        let out = self.count_in(
+            JoinRec {
+                id: j.id,
+                at: now,
+                name: j.name.lines().next().unwrap_or_default().to_lowercase(),
+                has_avatar: j.has_avatar,
+                suspicious,
+                spammer: j.spammer,
+                invite: j.invite.map(Into::into),
+                listed: false,
+                roles: None,
+                returned: false,
+                named: false,
+            },
+            cfg,
+        );
+        all.triggered |= out.triggered;
+        all.flagged.extend(out.flagged);
+        all
+    }
+
+    /// Counts one join at its time.
+    fn count_in(&mut self, mut join: JoinRec, cfg: &RaidCfg) -> RaidOutcome {
+        let now = join.at;
+        if self.patterns.raw != cfg.string_patterns {
+            self.patterns = Patterns::read(&cfg.string_patterns);
+            for r in &mut self.joins {
+                r.named = self.patterns.flag(&r.name);
+            }
+        }
+        join.named = self.patterns.flag(&join.name);
+        if self.coming.as_ref().is_some_and(|c| c.0 <= now) {
+            self.enter();
+        }
         // A raid that ended counts no join from before its end: the same joins would start it again.
         let ended = self.active_until;
         self.joins
@@ -643,22 +767,16 @@ impl RaidDetector {
             self.joins.drain(..self.joins.len() + 1 - MAX_JOINS);
         }
         // One record for each account: a member who comes back again and again is one joiner.
-        let listed = self.listed(j.id);
-        self.joins.retain(|r| r.id != j.id);
-        self.joins.push(JoinRec {
-            id: j.id,
-            at: now,
-            name: j.name.lines().next().unwrap_or_default().to_lowercase(),
-            has_avatar: j.has_avatar,
-            suspicious,
-            spammer: j.spammer,
-            invite: j.invite.map(Into::into),
-            listed,
-            roles: None,
-            returned: false,
-        });
-        let triggered = !self.active(now) && self.counted(cfg, now) >= cfg.count;
-        if triggered {
+        join.listed |= self.listed(join.id);
+        self.joins.retain(|r| r.id != join.id);
+        self.joins.push(join);
+        let mut triggered = !self.active(now) && self.counted(cfg, now) >= cfg.count;
+        // The live detector found this raid, only later: it is one raid.
+        let coming = self.coming.as_ref();
+        if triggered && coming.is_some_and(|c| c.0 - now <= cfg.active_ms) {
+            self.enter();
+            triggered = false;
+        } else if triggered {
             self.active_until = now + cfg.active_ms;
             self.started = now;
         }
@@ -675,6 +793,15 @@ impl RaidDetector {
             }
         }
         RaidOutcome { triggered, flagged }
+    }
+
+    /// The live detector's raid is on from here.
+    fn enter(&mut self) {
+        if let Some((started, until, code)) = self.coming.take() {
+            self.started = started;
+            self.active_until = until;
+            self.code = code;
+        }
     }
 
     /// The (cured, lowercased) name of a joiner still in the window.
@@ -699,7 +826,8 @@ impl RaidDetector {
     /// Keeps the join's roles and bot flag, so the raid's trigger reads an earlier joiner's level
     /// with no member fetch. None forgets them (a member update since the join).
     pub fn set_roles(&mut self, id: u64, roles: Option<(Vec<u64>, bool)>) {
-        for r in self.joins.iter_mut().filter(|r| r.id == id) {
+        let all = self.joins.iter_mut().chain(&mut self.ahead);
+        for r in all.filter(|r| r.id == id) {
             r.roles = roles.clone();
         }
     }
@@ -748,7 +876,7 @@ impl RaidDetector {
         self.joins
             .iter()
             .filter(|r| {
-                string_flag(&r.name, &cfg.string_patterns)
+                r.named
                     || cfg
                         .flag_younger_than_ms
                         .is_some_and(|y| now - account_created_ms(r.id) < y)
@@ -838,25 +966,33 @@ const NARROW_OVER: usize = 90;
 /// Most joins the detector keeps in its window.
 const MAX_JOINS: usize = 5000;
 
-/// Include/Exact/EndsWith patterns flag; any matching Exclude pattern vetoes.
-fn string_flag(name: &str, patterns: &[String]) -> bool {
-    let mut flagged = false;
-    for p in patterns {
-        let (op, s) = parse_pattern(p);
-        let hit = match op {
-            StringOp::Exact => name == s,
-            StringOp::Include | StringOp::Exclude => name.contains(&s),
-            StringOp::EndsWith => name.ends_with(&s),
-        };
-        if op == StringOp::Exclude {
-            if hit {
-                return false;
-            }
-        } else {
-            flagged |= hit;
+impl Patterns {
+    fn read(raw: &[String]) -> Self {
+        Self {
+            raw: raw.to_vec(),
+            read: raw.iter().map(|p| parse_pattern(p)).collect(),
         }
     }
-    flagged
+
+    /// Include/Exact/EndsWith patterns flag; any matching Exclude pattern vetoes.
+    fn flag(&self, name: &str) -> bool {
+        let mut flagged = false;
+        for (op, s) in &self.read {
+            let hit = match op {
+                StringOp::Exact => name == s,
+                StringOp::Include | StringOp::Exclude => name.contains(s),
+                StringOp::EndsWith => name.ends_with(s),
+            };
+            if *op == StringOp::Exclude {
+                if hit {
+                    return false;
+                }
+            } else {
+                flagged |= hit;
+            }
+        }
+        flagged
+    }
 }
 
 // ---- Verification ----
@@ -1497,14 +1633,12 @@ mod tests {
 
     #[test]
     fn pattern_operators() {
-        let pats: Vec<String> = ["=bob", "$_bot", "'raid", "!safe"]
-            .map(String::from)
-            .to_vec();
-        assert!(string_flag("bob", &pats));
-        assert!(!string_flag("bobby", &pats));
-        assert!(string_flag("user_bot", &pats));
-        assert!(string_flag("xraidx", &pats));
-        assert!(!string_flag("safe raid", &pats));
+        let pats = Patterns::read(&["=bob", "$_bot", "'raid", "!safe"].map(String::from));
+        assert!(pats.flag("bob"));
+        assert!(!pats.flag("bobby"));
+        assert!(pats.flag("user_bot"));
+        assert!(pats.flag("xraidx"));
+        assert!(!pats.flag("safe raid"));
     }
 
     #[test]
@@ -1559,6 +1693,90 @@ mod tests {
         let out = d.on_join(&joiner(4, "d", false), false, &cfg, NOW + 4000);
         assert_eq!((out.triggered, out.flagged), (false, vec![4]));
         assert!(!d.active(NOW + 700_000));
+    }
+
+    /// Name patterns saved while the window is open count for the names in it too.
+    #[test]
+    fn a_new_name_pattern_finds_the_names_of_the_window() {
+        let mut cfg = RaidCfg {
+            id_flag_min: None,
+            ..raid_cfg()
+        };
+        let mut d = RaidDetector::default();
+        d.on_join(&joiner(1, "Raider 1", true), false, &cfg, NOW);
+        d.on_join(&joiner(2, "bob", true), false, &cfg, NOW + 1);
+        cfg.string_patterns = vec!["'raider".into()];
+        let out = d.on_join(&joiner(3, "raider 3", true), false, &cfg, NOW + 2);
+        assert_eq!((out.triggered, out.flagged), (true, vec![1, 3]));
+    }
+
+    /// A raid at the edge of a gap (Brim was offline or not connected) is one raid: the joins seen
+    /// live before and after the gap count with the ones in it, each account is returned once, and
+    /// the live detector goes on with the raid.
+    #[test]
+    fn a_raid_over_the_edge_of_a_gap_is_found() {
+        let cfg = RaidCfg {
+            flag_no_avatar: true,
+            id_flag_min: None,
+            ..raid_cfg()
+        };
+        let bad = |d: &mut RaidDetector, id: u64, at: i64| {
+            d.on_join(&joiner(id, "a", false), false, &cfg, NOW + at)
+        };
+        // One before the gap, two in it.
+        let mut live = RaidDetector::default();
+        bad(&mut live, 1, 0);
+        let mut gap = live.for_gap(NOW + 500);
+        // Joins long after the gap push the old ones out of the live window.
+        let out = bad(&mut live, 9, 100_000);
+        gap.seen_live(&live, 9, out.triggered, &out.flagged);
+        assert!(!bad(&mut gap, 2, 1_000).triggered);
+        let out = bad(&mut gap, 3, 2_000);
+        assert_eq!((out.triggered, &out.flagged[..]), (true, &[1, 2, 3][..]));
+        live.learn(&gap, &[3], &out.flagged);
+        assert!(live.active(NOW + 100_001), "the raid goes on");
+        let out = bad(&mut live, 10, 100_001);
+        assert_eq!((out.triggered, out.flagged), (false, vec![9, 10]));
+        // Two in the gap, and one after it that came before the check of the gap began.
+        let mut live = RaidDetector::default();
+        bad(&mut live, 7, 50_000);
+        let mut gap = live.for_gap(NOW + 40_000);
+        for (id, at) in [(5, 30_000), (6, 31_000)] {
+            let out = bad(&mut gap, id, at);
+            assert!(!out.triggered);
+            live.learn(&gap, &[id], &out.flagged);
+        }
+        let out = gap.catch_up(&cfg, i64::MAX);
+        assert_eq!((out.triggered, &out.flagged[..]), (true, &[5, 6, 7][..]));
+        live.learn(&gap, &[], &out.flagged);
+        assert_eq!(bad(&mut live, 8, 51_000).flagged, [8]);
+    }
+
+    /// The joins of a gap belong to the raid the live detector knows, from its start: who came long
+    /// before it does not.
+    #[test]
+    fn a_gap_in_a_raid_belongs_to_that_raid() {
+        let cfg = RaidCfg {
+            flag_no_avatar: true,
+            id_flag_min: None,
+            ..raid_cfg()
+        };
+        let known = RaidDetector::restored(NOW, NOW + 600_000, "code".into());
+        let mut gap = known.for_gap(NOW + 1_000);
+        let join = |d: &mut RaidDetector, id: u64, at: i64| {
+            d.on_join(&joiner(id, "a", false), false, &cfg, NOW + at)
+        };
+        assert!(join(&mut gap, 1, -500_000).flagged.is_empty());
+        let out = join(&mut gap, 2, 2_000);
+        assert_eq!((out.triggered, out.flagged), (false, vec![2]));
+        assert_eq!((gap.started, gap.code.as_str()), (NOW, "code"));
+        // Enough joins just before its start are its first ones, and no second raid.
+        let mut gap = known.for_gap(NOW - 60_000);
+        join(&mut gap, 1, -30_000);
+        join(&mut gap, 2, -29_000);
+        let out = join(&mut gap, 3, -28_000);
+        assert_eq!((out.triggered, out.flagged), (false, vec![1, 2, 3]));
+        assert_eq!(gap.code, "code");
     }
 
     #[test]

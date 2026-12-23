@@ -999,8 +999,10 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             let (g, u) = (m.guild_id.get(), m.user.id.get());
             app.forget_level(g, u);
             // A raid trigger fetches this member's roles again: the join's are stale.
-            if let Some(d) = app.raids.lock().unwrap().get_mut(&g) {
-                d.set_roles(u, None);
+            for raids in [&app.raids, &app.missed_raids] {
+                if let Some(d) = raids.lock().unwrap().get_mut(&g) {
+                    d.set_roles(u, None);
+                }
             }
         }
         Event::MemberRemove(m) => {

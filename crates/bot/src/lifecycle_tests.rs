@@ -513,6 +513,79 @@ async fn joins_from_before_brim_was_in_the_server_are_not_judged() {
     t.cleanup().await;
 }
 
+/// A raid and a gap know of each other: who joined in the gap of a raid that goes on is removed at
+/// once, and a raid found in the gap goes on for the live joins.
+#[tokio::test]
+async fn a_raid_goes_on_over_a_gap() {
+    let Some(t) = T::new(274).await else { return };
+    let now = crate::app::now_secs();
+    let run = |i: u64, at: Vec<(u64, i64)>| {
+        let t = &t;
+        async move {
+            let g = t.g(i).get();
+            t.set(|m| {
+                for (u, at) in at {
+                    m.members.insert((g, u), vec![]);
+                    m.joined.insert((g, u), at);
+                }
+            });
+            let job = jobs::Job {
+                id: 0,
+                guild_id: g as i64,
+                kind: "missed_joins".into(),
+                payload: json!({"since": now - 50, "until": now - 5}),
+                attempts: 1,
+            };
+            Box::pin(crate::joingate::missed_joins(&t.app, t.g(i), &job))
+                .await
+                .unwrap();
+        }
+    };
+    // The raid was on before the gap.
+    t.server_config(0, t.owner(), raid_cfg()).await;
+    let raid = brim_automod::join::RaidDetector::restored(
+        (now - 55) * 1000,
+        (now + 600) * 1000,
+        "code".into(),
+    );
+    t.app.raids.lock().unwrap().insert(t.g(0).get(), raid);
+    run(0, vec![(901, now - 20)]).await;
+    assert!(t.banned(0, 901).is_some(), "a raider of the gap stays");
+    let codes: Vec<String> = sqlx::query_scalar("SELECT code FROM raid_log WHERE guild_id = $1")
+        .bind(t.g(0).get() as i64)
+        .fetch_all(&t.app.pool)
+        .await
+        .unwrap();
+    assert_eq!(codes, ["code"], "counted apart");
+    // The raid began in the gap: the next live joiner is removed.
+    t.server_config(1, t.owner(), raid_cfg()).await;
+    run(1, vec![(902, now - 9), (903, now - 8), (904, now - 7)]).await;
+    assert!([902, 903, 904].iter().all(|u| t.banned(1, *u).is_some()));
+    assert!(t.app.raids.lock().unwrap()[&t.g(1).get()].active(now * 1000));
+    join(&t, 1, 905).await;
+    assert!(
+        t.banned(1, 905).is_some(),
+        "the live joins do not know the raid"
+    );
+    // Two in the gap and one after it, before the check of the gap ran.
+    t.server_config(2, t.owner(), raid_cfg()).await;
+    join(&t, 2, 906).await;
+    assert_eq!(t.banned(2, 906), None);
+    run(2, vec![(907, now - 9), (908, now - 8), (906, now)]).await;
+    assert!([906, 907, 908].iter().all(|u| t.banned(2, *u).is_some()));
+    assert_eq!(t.calls(&format!("PUT /guilds/{}/bans/906", t.g(2))), 1);
+    assert!(t
+        .app
+        .missed_raids
+        .lock()
+        .unwrap()
+        .get(&t.g(2).get())
+        .is_none());
+    t.exec("DELETE FROM raid_log WHERE guild_id BETWEEN $1 AND $1 + 9")
+        .await;
+    t.cleanup().await;
+}
+
 /// A raid's retry is not lost to a Join Gate retry that test mode drops.
 #[tokio::test]
 async fn a_raid_retry_replaces_a_join_gate_retry_in_test_mode() {

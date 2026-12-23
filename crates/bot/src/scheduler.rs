@@ -980,6 +980,12 @@ async fn ended(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job, ran: Result<()>
                 wake_after(lane, secs);
             } else if last {
                 give_up_log(app, &job, &e).await;
+                if job.kind == crate::joingate::MISSED_JOINS {
+                    app.missed_raids
+                        .lock()
+                        .unwrap()
+                        .remove(&(job.guild_id as u64));
+                }
                 if job.kind == "raider_lift" {
                     crate::raiders::lift_gave_up(app, &job, &e).await;
                 }
