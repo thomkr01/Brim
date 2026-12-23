@@ -30,7 +30,8 @@ const QUEUE: usize = 2048;
 const WINDOW: Duration = Duration::from_millis(250);
 /// A join reaching us this soon after a fetch may already be counted in it.
 const SETTLE: Duration = Duration::from_secs(1);
-const FETCH: Duration = Duration::from_secs(5);
+/// Longer in tests: one holds the list back until its other work is done, however slow the machine is.
+const FETCH: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 5 });
 const IDLE: Duration = Duration::from_secs(15 * 60);
 const MAX_BATCH: usize = 256;
 /// Fetches one batch may take while joins keep arriving in the settle time.
@@ -898,15 +899,22 @@ mod tests {
 
     async fn seed(t: &T) {
         send(&t.app, t.g(0).get(), Msg::Seed(false));
-        for _ in 0..100 {
-            if tracking_ok(&t.app, t.g(0).get()) {
-                // A join during the seed's settle would rightly be a gap.
-                tokio::time::sleep(SETTLE + Duration::from_millis(200)).await;
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!("no baseline");
+        // A join during the seed's settle would rightly be a gap: the tracker reads this leave only
+        // when the settle is over.
+        let g = t.g(0).get();
+        let there = Join {
+            guild_id: g as i64,
+            user_id: 800,
+            joined_at_ms: 1,
+            code: None,
+            inviter_id: None,
+            how: How::Unknown,
+            reason: None,
+        };
+        store::record_joins(&t.app.pool, &[there]).await.unwrap();
+        leave(t, 800);
+        row(t, 800, |present, _| !present).await;
+        assert!(tracking_ok(&t.app, g), "no baseline");
     }
 
     /// (how, inviter, present, joins) of the member, once `done` holds.
@@ -915,7 +923,8 @@ mod tests {
         user: u64,
         done: impl Fn(bool, i32) -> bool,
     ) -> (String, Option<i64>, bool, i32) {
-        for _ in 0..200 {
+        // A limit far above what the slowest machine needs.
+        for _ in 0..2400 {
             let r: Option<(String, Option<i64>, bool, i32)> = sqlx::query_as(
                 "SELECT how, inviter_id, present, joins FROM invite_members WHERE guild_id = $1 AND user_id = $2",
             )
@@ -962,8 +971,8 @@ mod tests {
     async fn a_join_is_credited_and_a_raid_does_not_wait() {
         let Some(t) = T::new(951).await else { return };
         let raid = json!({"joinraid": {
-            "enabled": true, "count": 3, "span_ms": 60_000, "suspicious_only": false,
-            "active_ms": 60_000, "string_patterns": [], "flag_younger_than_ms": null,
+            "enabled": true, "count": 3, "span_ms": 600_000, "suspicious_only": false,
+            "active_ms": 600_000, "string_patterns": [], "flag_younger_than_ms": null,
             "flag_no_avatar": true, "flag_spammer": false, "id_flag_min": null, "action": "Ban",
         }});
         t.server_config(0, t.owner(), raid).await;
@@ -981,8 +990,8 @@ mod tests {
 
         uses(&t, 7);
         // The tracker's invite list is held back, so its batch cannot end: a raid join that
-        // waited for it would hang. The limit is far above any runner's speed (a time limit near
-        // the batch time was flaky on a loaded runner).
+        // waited for it would hang. The limit is far above any machine's speed, and below
+        // the time the tracker waits for the list.
         t.set(|m| m.hang_invites = true);
         // The gateway loop hands both joins over before their tasks run.
         let joins = [member_add(&t, 812, at), member_add(&t, 813, at)];

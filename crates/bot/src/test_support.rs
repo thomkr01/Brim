@@ -1221,6 +1221,15 @@ impl T {
         Some(t)
     }
 
+    /// Opens every database connection the pool may have. A new one hashes the password in hundreds of
+    /// small steps, and between two steps each waiting task of a flood goes first: on a busy machine a
+    /// connection that opens inside the flood takes longer than the pool waits.
+    pub(crate) async fn open_connections(&self) {
+        let pool = &self.app.pool;
+        let all = (0..pool.options().get_max_connections()).map(|_| pool.acquire());
+        futures_util::future::try_join_all(all).await.unwrap();
+    }
+
     pub(crate) fn g(&self, i: u64) -> Id<GuildMarker> {
         Id::new(self.base + i)
     }

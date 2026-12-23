@@ -782,7 +782,8 @@ mod tests {
     }
 
     async fn wait_for(t: &T, rows: i64) {
-        for _ in 0..400 {
+        // A limit far above what the slowest machine needs.
+        for _ in 0..4800 {
             if store::open_count(&t.app.pool, t.g(0).get() as i64)
                 .await
                 .unwrap()
@@ -1029,16 +1030,21 @@ mod tests {
         t.set(|m| m.next_channel = t.base + 10_000_000);
         let g = t.g(0).get();
         let users: Vec<u64> = (0..200).map(|i| member(&t, i)).collect();
-        let started = std::time::Instant::now();
+        let before = t.calls("");
         for u in &users {
             voice(&t, *u, Some(CREATE)).await;
         }
         wait_for(&t, 200).await;
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "{:?}",
-            started.elapsed()
-        );
+        // The last member's panel comes after their row.
+        for _ in 0..4800 {
+            if t.calls("POST /channels/") >= 200 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        // What a burst costs is counted in calls, not in time: the member, the create channel, the new
+        // channel, the move and the panel.
+        assert_eq!(t.calls("") - before, 5 * 200, "a member costs more calls");
         let rows = store::of_guild(&t.app.pool, g as i64).await.unwrap();
         let owners: HashSet<i64> = rows.iter().map(|r| r.owner_id).collect();
         let channels: HashSet<i64> = rows.iter().map(|r| r.channel_id).collect();

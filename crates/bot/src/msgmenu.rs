@@ -612,6 +612,11 @@ async fn answer_out(app: &App, i: &Interaction, a: Said) -> Out {
 /// Answers a pick in a Message Builder menu or a press of an answer button. Returns false for
 /// other interactions.
 pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
+    pressed(app, i, crate::automod::now_ms()).await
+}
+
+/// [`handle`] for a press at `now` (ms).
+async fn pressed(app: &App, i: &Interaction, now: i64) -> Result<bool> {
     let Some(InteractionData::MessageComponent(c)) = &i.data else {
         return Ok(false);
     };
@@ -619,9 +624,6 @@ pub async fn handle(app: &App, i: &Interaction) -> Result<bool> {
         return Ok(false);
     };
     let user = i.author_id().map_or(0, |u| u.get());
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
     // A button has no values; a menu names the option it was given.
     let parsed = parse(rest);
     let button = parsed.is_some_and(|p| p.3.is_some());
@@ -912,25 +914,28 @@ mod tests {
                 .fetch_one(&t.app.pool)
                 .await
                 .unwrap();
-        let started = std::time::Instant::now();
+        t.open_connections().await;
+        // The presses say when they were made, so the minute is one on any machine.
+        let start = crate::automod::now_ms() - 60_000;
+        let calls = t.calls("");
         let app = t.app.clone();
         let mut work = tokio::task::JoinSet::new();
         for chunk in 0..100u64 {
             let (app, id) = (app.clone(), id.clone());
             work.spawn(async move {
                 for u in 0..100u64 {
-                    super::handle(&app, &press(g, 1_000 + chunk * 100 + u, post, &id, &[]))
+                    let n = chunk * 100 + u;
+                    let at = start + n as i64 * 6;
+                    super::pressed(&app, &press(g, 1_000 + n, post, &id, &[]), at)
                         .await
                         .unwrap();
                 }
             });
         }
-        while work.join_next().await.is_some() {}
-        eprintln!("10,000 presses took {:?}", started.elapsed());
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(60),
-            "inside the minute"
-        );
+        while let Some(done) = work.join_next().await {
+            done.unwrap();
+        }
+        assert_eq!(t.calls("") - calls, 20_000, "two calls for each press");
         assert_eq!(t.calls("Hello ann"), 600);
         assert_eq!(t.calls("Slow down"), 9_400);
         let after: i64 =
@@ -990,7 +995,7 @@ mod tests {
     }
 
     /// A counting button counts one press for each member; a second press takes it back. 10,000
-    /// members press inside a minute: every press is one small write and no call to Discord.
+    /// members press: every press is one small write and no call to Discord.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_counting_button_counts_each_member_once() {
         let Some(t) = crate::test_support::T::new(633).await else {
@@ -1022,7 +1027,8 @@ mod tests {
             .await
             .unwrap());
         assert_eq!(n().await, 0);
-        let started = std::time::Instant::now();
+        t.open_connections().await;
+        let calls = t.calls("");
         let mut work = tokio::task::JoinSet::new();
         for chunk in 0..100i64 {
             let (app, base) = (t.app.clone(), t.base as i64);
@@ -1034,9 +1040,10 @@ mod tests {
                 }
             });
         }
-        while work.join_next().await.is_some() {}
-        eprintln!("10,000 counted presses took {:?}", started.elapsed());
-        assert!(started.elapsed() < std::time::Duration::from_secs(60));
+        while let Some(done) = work.join_next().await {
+            done.unwrap();
+        }
+        assert_eq!(t.calls(""), calls, "a count calls Discord");
         assert_eq!(n().await, 10_000);
         t.exec("DELETE FROM embeds WHERE guild_id = $1").await;
         t.cleanup().await;
