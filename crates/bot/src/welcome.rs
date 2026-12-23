@@ -1,6 +1,7 @@
 //! The setup message sent once when the bot joins a server, and data deletion after it leaves.
 use anyhow::Result;
 use serde_json::{json, Value};
+use twilight_http::request::{Method, RequestBuilder};
 use twilight_model::{
     channel::{
         message::component::{ActionRow, Button, ButtonStyle, Component},
@@ -290,14 +291,15 @@ pub(crate) async fn greet_job(app: &App, gid: Id<GuildMarker>, to: &Value) -> Re
         id: None,
         components: links,
     })];
-    let post = |channel| {
-        let (embeds, rows) = (&embeds, &rows);
+    // A try whose answer was lost may have sent it: for a few minutes Discord answers the same
+    // nonce with the message that is there, and makes no second one.
+    let body = json!({"embeds": embeds, "components": rows,
+        "enforce_nonce": true, "nonce": gid.to_string()});
+    let post = |channel: Id<ChannelMarker>| {
+        let path = format!("channels/{channel}/messages");
+        let req = RequestBuilder::raw(Method::Post, path).json(&body).build();
         async move {
-            app.http
-                .create_message(channel)
-                .embeds(embeds)
-                .components(rows)
-                .await?;
+            app.http.request::<()>(req?).await?;
             anyhow::Ok(())
         }
     };
@@ -457,6 +459,9 @@ mod tests {
         );
         assert_eq!(sent(), 1);
         assert_eq!(t.calls("a' [x]"), 1, "the name stays in its code style");
+        // A second try after a lost answer: Discord gives back the message that is there.
+        let nonce = format!(r#""enforce_nonce":true,"nonce":"{}""#, g.id);
+        assert!(t.calls(&nonce) >= 1, "sent twice when an answer is lost");
         run(joined(&t, -5)).await;
         assert_eq!(sent(), 1, "removed and added again the same day");
         t.exec("UPDATE welcomed_guilds SET sent_at = now() - interval '25 hours' WHERE guild_id BETWEEN $1 AND $1 + 9")
