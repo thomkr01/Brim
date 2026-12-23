@@ -418,6 +418,15 @@ pub fn dangerous_names(perms: u64) -> Vec<&'static str> {
         .collect()
 }
 
+/// Whether a role with `perms` gives its holder a dangerous permission that a plain member does not
+/// have: what @everyone holds itself (`everyone`) does not count. A role made without named
+/// permissions copies those of @everyone, and on a new server that includes Mention @everyone.
+/// The one rule of "Remove dangerous roles", for the bot and for the dashboard's list of who loses
+/// roles. Both values are the ones from before a role lock.
+pub fn dangerous_beyond_everyone(perms: u64, everyone: u64) -> bool {
+    has_dangerous(perms & !everyone)
+}
+
 /// Tripwire: a role or overwrite *gained* a dangerous permission (instant, no counting).
 /// Quarantine role overwrite in every channel: denies View Channel, Send Messages, Add Reactions,
 /// Connect, Create Invite, Send Messages in Threads and Create Public/Private Threads.

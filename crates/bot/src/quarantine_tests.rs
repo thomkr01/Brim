@@ -418,7 +418,8 @@ async fn a_failed_undo_still_quarantines_the_actor() {
     t.cleanup().await;
 }
 
-/// D18: a managed role Discord will not take off does not keep enforce_permits from the rest.
+/// D18: a managed role Discord will not take off does not keep enforce_permits from the rest, and
+/// a role that gives nothing more than @everyone has stays.
 #[tokio::test]
 async fn enforce_permits_skips_managed_roles() {
     let Some(t) = T::new(157).await else { return };
@@ -426,15 +427,21 @@ async fn enforce_permits_skips_managed_roles() {
     // The first permit sync ran: before it, enforcement waits (nobody is listed yet).
     t.exec("INSERT INTO permit_members_migrated (guild_id) VALUES ($1)")
         .await;
-    let (u, managed, plain) = (t.base * 10 + 1, 510, 511);
+    let (u, managed, plain, colour) = (t.base * 10 + 1, 510, 511, 512);
     t.set(|m| {
         let all = m.roles.get_mut(&t.g(0).get()).unwrap();
+        // Every member may mention everyone, and a colour role copied that.
+        let mention = brim_antinuke::MENTION_EVERYONE;
+        all.retain(|r| r.0 != t.g(0).get());
+        all.push((t.g(0).get(), false, mention, 0));
         all.push((managed, true, 8, 6));
         all.push((plain, false, 8, 7));
-        m.members.insert((t.g(0).get(), u), vec![managed, plain]);
+        all.push((colour, false, mention, 5));
+        m.members
+            .insert((t.g(0).get(), u), vec![managed, plain, colour]);
     });
     let m: MemberUpdate = serde_json::from_value(json!({
-        "guild_id": t.g(0).to_string(), "roles": [managed.to_string(), plain.to_string()],
+        "guild_id": t.g(0).to_string(), "roles": [managed.to_string(), plain.to_string(), colour.to_string()],
         "joined_at": "2026-01-01T00:00:00.000000+00:00", "deaf": false, "mute": false,
         "pending": false, "avatar": null, "communication_disabled_until": null, "nick": null,
         "premium_since": null,
@@ -445,8 +452,8 @@ async fn enforce_permits_skips_managed_roles() {
     assert!(r.is_ok(), "{r:?}");
     assert_eq!(
         roles(&t, 0, u),
-        Some(vec![managed]),
-        "the plain role is gone"
+        Some(vec![managed, colour]),
+        "the plain role is gone, the colour role stays"
     );
     t.cleanup().await;
 }

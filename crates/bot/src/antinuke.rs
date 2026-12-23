@@ -2234,16 +2234,19 @@ async fn guard_lock(
 }
 
 /// Roles of `member` that carry dangerous permissions and sit below the bot, so it can take them.
+/// `everyone`: the permissions every member has, which make no role dangerous (0 counts them all).
 fn dangerous_below_bot(
     member: &[Id<RoleMarker>],
     perms: &HashMap<Id<RoleMarker>, u64>,
+    everyone: u64,
     positions: &HashMap<Id<RoleMarker>, i64>,
     bot_top: i64,
 ) -> Vec<Id<RoleMarker>> {
+    let dangerous = |p: &u64| brim_antinuke::dangerous_beyond_everyone(*p, everyone);
     member
         .iter()
         .copied()
-        .filter(|r| perms.get(r).is_some_and(|p| has_dangerous(*p)))
+        .filter(|r| perms.get(r).is_some_and(dangerous))
         .filter(|r| positions.get(r).is_some_and(|p| *p < bot_top))
         .collect()
 }
@@ -2379,8 +2382,9 @@ async fn enforce_one(
     user: Id<UserMarker>,
     roles: &[Id<RoleMarker>],
 ) -> Result<Option<(Vec<Id<RoleMarker>>, Vec<i64>)>> {
+    let everyone = info.role_perms.get(&gid.cast()).copied().unwrap_or(0);
     let (managed, bad): (Vec<_>, Vec<_>) =
-        dangerous_below_bot(roles, &info.role_perms, &info.roles, info.bot_top)
+        dangerous_below_bot(roles, &info.role_perms, everyone, &info.roles, info.bot_top)
             .into_iter()
             .partition(|r| info.managed.contains(r));
     // Discord refuses to take a managed (bot or integration) role off: staff are told once.
@@ -2599,7 +2603,13 @@ async fn strip_dangerous(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) 
         }
     };
     let member = app.http.guild_member(gid, user).await?.model().await?;
-    let bad = dangerous_below_bot(&member.roles, &info.role_perms, &info.roles, info.bot_top);
+    let bad = dangerous_below_bot(
+        &member.roles,
+        &info.role_perms,
+        0,
+        &info.roles,
+        info.bot_top,
+    );
     let bad: Vec<_> = bad
         .into_iter()
         .filter(|r| !info.managed.contains(r))
@@ -5715,10 +5725,20 @@ mod tests {
     #[test]
     fn only_dangerous_roles_below_the_bot_are_taken() {
         let id = |n| Id::<RoleMarker>::new(n);
-        let perms = HashMap::from([(id(1), 1 << 3), (id(2), 1 << 10), (id(3), 1 << 3)]);
-        let positions = HashMap::from([(id(1), 2), (id(2), 3), (id(3), 9)]);
-        let got = dangerous_below_bot(&[id(1), id(2), id(3), id(4)], &perms, &positions, 5);
-        assert_eq!(got, vec![id(1)]);
+        let mention = brim_antinuke::MENTION_EVERYONE;
+        let perms = HashMap::from([
+            (id(1), 1 << 3),
+            (id(2), 1 << 10),
+            (id(3), 1 << 3),
+            (id(5), mention),
+            (id(6), mention | (1 << 2)),
+        ]);
+        let positions = HashMap::from([(id(1), 2), (id(2), 3), (id(3), 9), (id(5), 1), (id(6), 4)]);
+        let member = [1, 2, 3, 4, 5, 6].map(id);
+        let taken = |everyone| dangerous_below_bot(&member, &perms, everyone, &positions, 5);
+        assert_eq!(taken(0), [1, 5, 6].map(id));
+        // Every member may mention everyone: a colour role with only that gives nothing more.
+        assert_eq!(taken(mention | (1 << 10)), [1, 6].map(id));
     }
 
     /// An unban is banned again, a timeout ended, a rename put back; a deleted invite or event
