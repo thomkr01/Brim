@@ -1,5 +1,5 @@
 use super::*;
-use crate::push::channels::{Access, Item, Move};
+use crate::push::channels::{outline, place_steps, Access, Item, Move};
 use brim_antinuke::OverwriteImg;
 
 fn ch(id: u64, parent: Option<u64>) -> ChannelImg {
@@ -402,4 +402,58 @@ mod db {
         let l = live(&pool, gid).await;
         assert!(l.items.contains_key("600") && l.next == 1, "{l:?}");
     }
+}
+
+#[test]
+fn the_role_order_uses_discords_own_positions() {
+    let made = HashMap::from([("new-1".to_string(), "40".to_string())]);
+    // Sorted, with roles 30 and 20 of other bots that the draft does not name.
+    let raw = HashMap::from([(1, 0), (90, 9), (10, 5), (20, 4), (30, 2), (40, 1)]);
+    let want = ["new-1".to_string(), "10".into(), "30".into()];
+    let r = role_order(1, &want, &made, &raw, &[90]).unwrap().unwrap();
+    assert_eq!((r.method, r.path.as_str()), ("PATCH", "guilds/1/roles"));
+    // Lowest first; the older role 20 stands above 30 on one position by its id.
+    assert_eq!(
+        r.body.unwrap(),
+        json!([{"id": "30", "position": 1}, {"id": "20", "position": 1},
+               {"id": "10", "position": 1}, {"id": "40", "position": 2}])
+    );
+    let now = ["10".to_string(), "20".into()];
+    assert_eq!(role_order(1, &now, &made, &raw, &[90]).unwrap(), None);
+    // Never sorted: every role shares position 1, so none lies free below Brim's.
+    let new = HashMap::from([(1, 0), (5, 1), (10, 1), (40, 1)]);
+    let e = role_order(1, &want, &made, &new, &[5]).unwrap_err();
+    assert_eq!(e.to_string(), crate::roles::NO_ROOM);
+}
+
+#[test]
+fn a_position_list_changes_one_category() {
+    let to = |id: u64, parent: Option<&str>| Move {
+        id,
+        position: id as i64,
+        parent: parent.map(|p| Some(p.into())),
+    };
+    let steps = place_steps(vec![
+        to(10, Some("2")),
+        to(11, None),
+        to(12, Some("2")),
+        to(13, Some("3")),
+    ]);
+    let lists: Vec<&Vec<Move>> = steps
+        .iter()
+        .map(|s| match s {
+            Step::Positions(m) => m,
+            _ => panic!("{s:?}"),
+        })
+        .collect();
+    assert_eq!(lists.len(), 3);
+    for l in &lists {
+        assert_eq!(l.iter().filter(|m| m.parent.is_some()).count(), 1, "{l:?}");
+    }
+    assert_eq!(lists[2].len(), 4, "the last list holds every place");
+    assert!(
+        outline(&steps, &[]).contains(" 4 move(s)"),
+        "{}",
+        outline(&steps, &[])
+    );
 }

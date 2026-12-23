@@ -215,6 +215,38 @@ async fn read(app: &App, guild: i64) -> Result<Reads> {
     })
 }
 
+/// A read that failed. A rate limit is no failure: the job waits as Discord asks, as for the steps.
+async fn read_failed(
+    app: &App,
+    gid: Id<GuildMarker>,
+    job: &Job,
+    by: &[u64],
+    e: anyhow::Error,
+) -> Result<()> {
+    match rate_wait(&e) {
+        Some(t) if t > WAIT_MAX => {
+            let why = format!(
+                "Discord asked Brim to wait {} hours; push again later",
+                (t / 3600.0).ceil()
+            );
+            stop(app, gid, by, "stopped", &why).await;
+            Ok(())
+        }
+        Some(t) => hold(app, job, (t.ceil() as i32).max(1)).await,
+        None => Err(e),
+    }
+}
+
+/// Every role with Discord's own position, and the bot's roles.
+async fn role_places(app: &App, gid: Id<GuildMarker>) -> Result<(HashMap<u64, i64>, Vec<u64>)> {
+    let roles = app.http.roles(gid).await?.model().await?;
+    let me = app.http.guild_member(gid, app.me).await?.model().await?;
+    Ok((
+        roles.iter().map(|r| (r.id.get(), r.position)).collect(),
+        me.roles.iter().map(|r| r.get()).collect(),
+    ))
+}
+
 /// The bot has no page titles: a text that names a setting says "a Brim setting", never its key.
 fn titles(_: &str) -> Option<String> {
     Some("a Brim setting".into())
@@ -416,18 +448,7 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
         let reads = match read(app, guild).await {
             Ok(r) => r,
             // A rate limit is no failure: wait as Discord asks, as for the steps.
-            Err(e) => match rate_wait(&e) {
-                Some(t) if t > WAIT_MAX => {
-                    let why = format!(
-                        "Discord asked Brim to wait {} hours; push again later",
-                        (t / 3600.0).ceil()
-                    );
-                    stop(app, gid, &by, "stopped", &why).await;
-                    return Ok(());
-                }
-                Some(t) => return hold(app, job, (t.ceil() as i32).max(1)).await,
-                None => return Err(e),
-            },
+            Err(e) => return read_failed(app, gid, job, &by, e).await,
         };
         let l = live_from(&app.pool, guild, &config, reads).await?;
         let w = world_of(&app.pool, guild, app.me.get(), config, &l).await?;
@@ -531,7 +552,22 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
             if watch.any(&run::needs(step)) {
                 continue 'read;
             }
-            let r = run::request(guild, step, &made)?;
+            let r = match step {
+                Step::RoleOrder(want) => {
+                    let (raw, mine) = match role_places(app, gid).await {
+                        Ok(v) => v,
+                        Err(e) => return read_failed(app, gid, job, &by, e).await,
+                    };
+                    match run::role_order(guild, want, &made, &raw, &mine) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            stop(app, gid, &by, "stopped", &e.to_string()).await;
+                            return Ok(());
+                        }
+                    }
+                }
+                _ => Some(run::request(guild, step, &made)?),
+            };
             if let Step::Create { key, .. } | Step::RoleCreate { key, .. } = step {
                 // A margin for the clocks of Brim and Discord.
                 let at = crate::automod::now_ms() - 30_000;
@@ -539,6 +575,8 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
                 run::set_state(&app.pool, guild, state).await?;
             }
             let answer = loop {
+                // The roles stand in the wanted order already.
+                let Some(r) = &r else { break Value::Null };
                 match call(app, method(r.method), r.path.clone(), r.body.as_ref()).await {
                     Ok(a) => break a,
                     Err(e) => match rate_wait(&e) {

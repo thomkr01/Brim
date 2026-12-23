@@ -623,22 +623,22 @@ pub fn server_body(live: &Settings, s: &ServerItem) -> Option<Value> {
     (!b.is_empty()).then_some(Value::Object(b))
 }
 
-/// The role body Discord takes for a create or an edit: the fields of `to` that differ from `from`.
-pub fn role_body(from: Option<&RoleImg>, to: &RoleImg) -> Option<Value> {
+/// The body of a role edit: the fields of `to` that differ from `from`.
+pub fn role_body(from: &RoleImg, to: &RoleImg) -> Option<Value> {
     let mut b = Map::new();
-    if from.is_none_or(|f| f.name != to.name) {
+    if from.name != to.name {
         b.insert("name".into(), json!(to.name));
     }
-    if from.is_none_or(|f| f.color != to.color) {
+    if from.color != to.color {
         b.insert("color".into(), json!(to.color));
     }
-    if from.is_none_or(|f| f.permissions != to.permissions) {
+    if from.permissions != to.permissions {
         b.insert("permissions".into(), json!(to.permissions.to_string()));
     }
-    if from.is_none_or(|f| f.hoist != to.hoist) {
+    if from.hoist != to.hoist {
         b.insert("hoist".into(), json!(to.hoist));
     }
-    if from.is_none_or(|f| f.mentionable != to.mentionable) {
+    if from.mentionable != to.mentionable {
         b.insert("mentionable".into(), json!(to.mentionable));
     }
     (!b.is_empty()).then_some(Value::Object(b))
@@ -655,19 +655,19 @@ pub fn plan(
     let by_id: HashMap<String, &RoleImg> = live.iter().map(|r| (r.id.to_string(), r)).collect();
     let mut pre = vec![];
     for n in nodes.iter().filter(|n| n.new && !n.deleted) {
-        if let Some(body) = role_body(None, &n.img) {
-            pre.push(Step::RoleCreate {
-                key: n.id.clone(),
-                body,
-            });
-        }
+        let r = &n.img;
+        let more = json!({"color": r.color, "hoist": r.hoist, "mentionable": r.mentionable});
+        pre.push(Step::RoleCreate {
+            key: n.id.clone(),
+            body: crate::make::role(&r.name, r.permissions, more),
+        });
     }
     for n in nodes
         .iter()
         .filter(|n| !n.new && !n.deleted && n.locked.is_none())
     {
         let Some(l) = by_id.get(&n.id) else { continue };
-        if let Some(body) = role_body(Some(l), &n.img) {
+        if let Some(body) = role_body(l, &n.img) {
             pre.push(Step::RoleEdit { id: l.id, body });
         }
     }
@@ -680,13 +680,7 @@ pub fn plan(
     let new_last = seq.iter().skip_while(|n| !n.new).all(|n| n.new);
     // New roles land at the bottom: only another order needs the bulk call.
     if kept != live_order(live, ctx) || !new_last {
-        let m = seq.len() as i64;
-        pre.push(Step::RoleOrder(
-            seq.iter()
-                .enumerate()
-                .map(|(i, n)| (n.id.clone(), m - i as i64))
-                .collect(),
-        ));
+        pre.push(Step::RoleOrder(seq.iter().map(|n| n.id.clone()).collect()));
     }
     pre.extend(server.map(Step::Server));
     let post = nodes
@@ -963,7 +957,7 @@ mod tests {
         // Any order change lifts it: here the page only swaps 62 and 63.
         let (pre, _) = none(&draft(json!({"role_order": ["61", "60", "63", "62"]})));
         assert!(
-            matches!(pre.as_slice(), [Step::RoleOrder(l)] if l[0] == ("60".into(), 4) && l[3] == ("62".into(), 1)),
+            matches!(pre.as_slice(), [Step::RoleOrder(l)] if l[0] == "60" && l[3] == "62"),
             "{pre:?}"
         );
         let mut c2 = ctx();

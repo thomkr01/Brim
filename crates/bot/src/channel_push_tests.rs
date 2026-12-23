@@ -192,3 +192,55 @@ async fn a_push_does_not_start_an_hour_after_the_2fa_check() {
     // Every change stays for the next Push.
     assert_eq!(draft["items"].as_object().unwrap().len(), 4);
 }
+
+/// Roles 31, 32 and 33 below Brim's role, and a draft that wants them the other way round.
+async fn role_push(t: &T, guild: i64, places: [i64; 4]) -> Value {
+    use crate::test_support::Live;
+    let g = guild as u64;
+    t.set(|m| {
+        let mut l = Live::new(g, t.owner(), 0);
+        for (id, at) in [30u64, 31, 32, 33].into_iter().zip(places) {
+            let perms = if id == 30 { "8" } else { "0" };
+            l.role(
+                id,
+                json!({"name": format!("r{id}"), "position": at, "permissions": perms}),
+            );
+        }
+        m.live.insert(g, l);
+        m.members.insert((g, ME), vec![30]);
+        m.log.clear();
+    });
+    let d = json!({"role_order": ["33", "32", "31"]});
+    sqlx::query("UPDATE channel_drafts SET draft = $2, pushing = NULL, push_state = NULL WHERE guild_id = $1")
+        .bind(guild)
+        .bind(d)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+    let j = job_of(t, guild, now_secs()).await;
+    job(&t.app, t.g(0), &j).await.unwrap();
+    state(t, guild).await.1
+}
+
+#[tokio::test]
+async fn a_role_order_is_sent_in_discords_positions_or_said_plainly() {
+    let Some((t, guild)) = server(917).await else {
+        return;
+    };
+    // Never sorted: Discord gives every role position 1, and no place lies free below Brim's.
+    let st = role_push(&t, guild, [1, 1, 1, 1]).await;
+    assert_eq!(st["why"], brim_core::roles::NO_ROOM, "{st}");
+    assert_eq!(t.calls("PATCH /guilds/"), 0);
+    // Room for the list: the numbers are Discord's own, below Brim's 9.
+    let st = role_push(&t, guild, [9, 5, 5, 5]).await;
+    assert_eq!(st["phase"], "done", "{st}");
+    t.set(|m| {
+        let sent = m.log.iter().find(|l| l.starts_with("PATCH /guilds/"));
+        let body = sent.unwrap().split_once(' ').unwrap().1.split_once(' ').unwrap().1;
+        let list: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            list,
+            json!([{"id": "31", "position": 1}, {"id": "32", "position": 2}, {"id": "33", "position": 3}])
+        );
+    });
+}

@@ -8,6 +8,7 @@ use super::{
     layout::{blocking, safety_with},
     live::{overwrite_body, Live},
 };
+use crate::{make, roles};
 use brim_antinuke::{ChannelImg, RoleImg};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -49,20 +50,12 @@ pub fn request(guild: i64, step: &Step, made: &HashMap<String, String>) -> anyho
             ..
         } => {
             let parent = parent.as_deref().map(resolve).transpose()?;
-            let ows: Vec<Value> = overwrites
-                .iter()
-                .map(|o| {
-                    let mut b = overwrite_body(o);
-                    b["id"] = json!(o.target.to_string());
-                    b
-                })
-                .collect();
+            let ows = make::Access::Own(make::overwrites(overwrites));
+            let place = json!({"parent_id": parent, "position": position});
             r(
                 "POST",
                 format!("guilds/{guild}/channels"),
-                Some(
-                    json!({"name": name, "type": kind, "parent_id": parent, "position": position, "permission_overwrites": ows}),
-                ),
+                Some(make::channel(name, *kind, ows, place)),
             )
         }
         Step::Rename { id, name } => r(
@@ -104,16 +97,41 @@ pub fn request(guild: i64, step: &Step, made: &HashMap<String, String>) -> anyho
             format!("guilds/{guild}/roles/{id}"),
             Some(body.clone()),
         ),
-        Step::RoleOrder(list) => {
-            let mut body = vec![];
-            for (k, position) in list {
-                body.push(json!({"id": resolve(k)?, "position": position}));
-            }
-            r("PATCH", format!("guilds/{guild}/roles"), Some(json!(body)))
-        }
+        // It needs Discord's own positions of the moment: see `role_order`.
+        Step::RoleOrder(_) => anyhow::bail!("the role order has its own request"),
         Step::RoleDelete { id } => r("DELETE", format!("guilds/{guild}/roles/{id}"), None),
         Step::Server(body) => r("PATCH", format!("guilds/{guild}"), Some(body.clone())),
     })
+}
+
+/// The call of [`Step::RoleOrder`], from a fresh read after the roles were made: `raw` holds every
+/// role with Discord's own position, `mine` the bot's roles, `want` the wanted roles highest first.
+/// None when they stand right; an error when the bot stands too low ([`crate::roles::NO_ROOM`]).
+pub fn role_order(
+    guild: i64,
+    want: &[String],
+    made: &HashMap<String, String>,
+    raw: &HashMap<u64, i64>,
+    mine: &[u64],
+) -> anyhow::Result<Option<Request>> {
+    let everyone = guild as u64;
+    let want: Vec<u64> = want
+        .iter()
+        .filter_map(|k| made.get(k).unwrap_or(k).parse().ok())
+        .collect();
+    let top = roles::top_of(raw, everyone, mine);
+    let now = roles::below(raw, everyone, top);
+    let want: Vec<u64> = want.into_iter().filter(|r| now.contains(r)).collect();
+    // Discord takes the whole list or none, so the roles the draft does not move are in it too.
+    match roles::order(raw, everyone, top, &roles::weave(&want, &now)) {
+        roles::Order::Right => Ok(None),
+        roles::Order::NoRoom => anyhow::bail!(roles::NO_ROOM),
+        roles::Order::Send(list) => Ok(Some(Request {
+            method: "PATCH",
+            path: format!("guilds/{guild}/roles"),
+            body: Some(roles::order_body(&list)),
+        })),
+    }
 }
 
 /// What a step made, from Discord's answer: a create gives (draft key, new id), a new server icon
@@ -158,7 +176,7 @@ pub fn needs(step: &Step) -> Vec<u64> {
         Step::Overwrite { channel, ow } => vec![*channel, ow.target],
         Step::DropOverwrite { channel, .. } => vec![*channel],
         Step::RoleEdit { id, .. } | Step::RoleDelete { id } => vec![*id],
-        Step::RoleOrder(l) => l.iter().filter_map(|(k, _)| id(k)).collect(),
+        Step::RoleOrder(l) => l.iter().filter_map(|k| id(k)).collect(),
         Step::RoleCreate { .. } | Step::Server(_) => vec![],
     }
 }

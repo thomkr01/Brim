@@ -1156,7 +1156,7 @@ pub enum Step {
         id: u64,
         name: String,
     },
-    /// One bulk call for every moved channel.
+    /// One bulk call for moved channels. Discord takes one change of category in a list.
     Positions(Vec<Move>),
     Overwrite {
         channel: u64,
@@ -1178,13 +1178,31 @@ pub enum Step {
         id: u64,
         body: Value,
     },
-    /// The movable roles with their new positions: live ids or `new-<n>` keys.
-    RoleOrder(Vec<(String, i64)>),
+    /// The movable roles in their new order, highest first: live ids or `new-<n>` keys. The
+    /// positions are worked out when it is sent (`run::role_order`).
+    RoleOrder(Vec<String>),
     RoleDelete {
         id: u64,
     },
     /// The guild PATCH body of the Server tab.
     Server(Value),
+}
+
+/// The position lists for `moves`. Discord refuses a list that changes the category of more than
+/// one channel, so each one before the last goes on its own first. The last list holds every place
+/// once more.
+pub(super) fn place_steps(mut moves: Vec<Move>) -> Vec<Step> {
+    let changes = |m: &&mut Move| m.parent.is_some();
+    let alone = moves.iter_mut().filter(changes).count().saturating_sub(1);
+    let mut steps = vec![];
+    for m in moves.iter_mut().filter(changes).take(alone) {
+        steps.push(Step::Positions(vec![m.clone()]));
+        m.parent = None;
+    }
+    if !moves.is_empty() {
+        steps.push(Step::Positions(moves));
+    }
+    steps
 }
 
 /// The Discord calls that turn `live` into `nodes`, in a safe order: categories, channels, names,
@@ -1233,9 +1251,7 @@ pub fn plan(live: &[ChannelImg], nodes: &[Node]) -> Vec<Step> {
             parent: (c.parent.map(|p| p.to_string()) != n.parent).then(|| n.parent.clone()),
         })
         .collect();
-    if !moves.is_empty() {
-        steps.push(Step::Positions(moves));
-    }
+    steps.extend(place_steps(moves));
     for (n, c) in &kept {
         let same =
             |a: &OverwriteImg, b: &OverwriteImg| a.target == b.target && a.is_role == b.is_role;
@@ -1398,13 +1414,12 @@ pub async fn world_of(
 /// Counts of what the steps do, with the names of the channels they delete.
 pub fn outline(steps: &[Step], tree: &[Node]) -> String {
     let count = |f: fn(&Step) -> bool| steps.iter().filter(|s| f(s)).count();
-    let moves: usize = steps
-        .iter()
-        .map(|s| match s {
-            Step::Positions(m) => m.len(),
-            _ => 0,
-        })
-        .sum();
+    // A channel can stand in two lists (`plan`): it is one move.
+    let moved = steps.iter().flat_map(|s| match s {
+        Step::Positions(m) => m.as_slice(),
+        _ => &[],
+    });
+    let moves = moved.map(|m| m.id).collect::<HashSet<_>>().len();
     let gone: Vec<String> = steps
         .iter()
         .filter_map(|s| match s {
