@@ -734,17 +734,26 @@ pub fn checks(
         act("Create channel", MOD_LOG)
     };
     row("mod_log", sev, "Mod log channel", text, f);
+    // Without a main role a lock takes writing from @everyone, so only verification needs one.
+    let verifies = setup.modules.contains(&("Verification", true));
+    let lone = !verifies && !mains;
     let (sev, text) = pick(
-        mains && !verify_gone,
-        "Lockdown and verification know your member roles.",
+        lone && setup.main_roles.is_empty() || mains && !(verifies && verify_gone),
+        match lone {
+            true => "No main role is set. A lock then takes writing from @everyone, and nobody has to verify.",
+            false => "Lockdown and verification know your member roles.",
+        },
         match (setup.main_roles.is_empty(), mains) {
             (true, _) => "Set your main member roles so lockdowns and verification work.",
+            (false, false) if lone => "Your saved main roles were deleted in Discord, so a lock finds no role to take writing from.",
             (false, false) => "Your saved main roles were deleted in Discord, so lockdowns and verification have no member role.",
             (false, true) => "Your verification roles were deleted in Discord, so members who verify get no role.",
         }
         .into(),
     );
-    let f = match (mains, verify_gone) {
+    let f = match (mains, verify_gone && verifies) {
+        (false, _) if sev == Severity::Ok => None,
+        (false, _) if lone => act("Take them out", MEMBER_ROLE),
         (false, _) => act("Create Member role", MEMBER_ROLE),
         (true, true) => act("Use main roles", MEMBER_ROLE),
         (true, false) => None,
@@ -1079,7 +1088,7 @@ pub fn steps(id: &str) -> Vec<String> {
             "Turn on \"Require 2FA for moderator actions\".",
         ],
         "everyone_perms" => &[
-            "Set your main roles first, for example with Create Member role on the Main roles row.",
+            "Pick your main roles first, on the Lockdown page, or run the Setup wizard.",
             "Then click Move to main roles here.",
         ],
         "sections_unread" => &[
@@ -2302,6 +2311,7 @@ mod tests {
                 ("Anti-nuke", false),
                 ("Join gate", false),
                 (PROTECTION.0, false),
+                ("Verification", true),
             ],
             ..good
         };
@@ -2343,6 +2353,7 @@ mod tests {
         assert!(!sev(&rows, "everyone_perms").unwrap().steps.is_empty());
         let with_main = Setup {
             main_roles: vec![99],
+            modules: vec![("Verification", true)],
             ..setup(None, true)
         };
         // Role 99 was deleted in Discord: no move, and Create Member role is offered.
@@ -2362,6 +2373,7 @@ mod tests {
         // A deleted verification role beside a live main role: verification hands out the main role.
         let dead_verify = Setup {
             verification_roles: vec![98],
+            modules: vec![("Verification", true)],
             ..with_main.clone()
         };
         let dv = checks(&SAFE, &roles, &[], 5, &dead_verify);
@@ -2370,6 +2382,26 @@ mod tests {
             .detail
             .starts_with("Your verification roles were deleted"));
         assert_eq!(row.fix, act("Use main roles", MEMBER_ROLE));
+        // With verification off nothing needs a main role: none is asked for, and deleted ones only
+        // leave the settings.
+        let off = |main_roles: Vec<u64>, verification_roles: Vec<u64>| Setup {
+            modules: vec![("Verification", false)],
+            main_roles,
+            verification_roles,
+            ..with_main.clone()
+        };
+        let row = |s: &Setup| {
+            let l = checks(&SAFE, &roles, &[], 5, s);
+            let r = l.into_iter().find(|r| r.id == "main_roles").unwrap();
+            (r.severity, r.detail, r.fix)
+        };
+        let none = row(&off(vec![], vec![98]));
+        assert_eq!((none.0, none.2), (Severity::Ok, None));
+        assert!(none.1.contains("takes writing from @everyone"));
+        assert_eq!(row(&off(vec![99], vec![98])).0, Severity::Ok);
+        let gone = row(&off(vec![97], vec![]));
+        assert_eq!(gone.0, Severity::Warn);
+        assert_eq!(gone.2, act("Take them out", MEMBER_ROLE));
         assert_eq!(setting("mod_log"), Some(("Create channel", Some(MOD_LOG))));
         assert_eq!(
             setting("main_roles"),

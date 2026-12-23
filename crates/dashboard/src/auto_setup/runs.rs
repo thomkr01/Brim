@@ -1325,6 +1325,41 @@ async fn no_fix_runs_while_a_setup_goes_on() {
     assert_eq!(r.unwrap().0["setup_running"], false);
 }
 
+/// Verification with no role that Brim may give lets nobody in, so the Overview leads to the setup.
+#[tokio::test]
+async fn verification_is_not_turned_on_without_a_role_to_give() {
+    let Some(w) = World::new(63, json!({"world": "new"})).await else {
+        return;
+    };
+    let on = json!({"setting": "enable_verification"});
+    let r = row_of(&w.overview().await, "module_verification");
+    assert!(r["fix"].is_null() && r["page"] == "wizard", "{r:#}");
+    assert!(r["keep"].is_object(), "{r:#}");
+    let e = crate::ops::press(&w.st, &w.s, w.g, on.clone()).await;
+    assert!(
+        matches!(&e, Err(ApiError::BadRequest(t)) if t.contains("Setup wizard")),
+        "{e:?}"
+    );
+    assert_eq!(w.version().await, 0);
+    // With a role below Brim's the Fix is back.
+    let path = format!("/guilds/{}/roles", w.g);
+    let b = json!({"name": "Human", "permissions": "0"});
+    let role = w.d.as_owner("POST", &path, b).await["id"].clone();
+    drag_to_top(&w).await;
+    let mut tx = w.st.db.begin().await.unwrap();
+    let c = json!({"lockdown": {"main_roles": [role]}});
+    store::commit(&mut tx, w.g, 0, &c, 7).await.unwrap();
+    tx.commit().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    let r = row_of(&w.overview().await, "module_verification");
+    assert!(
+        r["fix"]["setting"] == "enable_verification" && r["page"].is_null(),
+        "{r:#}"
+    );
+    let _ = crate::ops::press(&w.st, &w.s, w.g, on).await.unwrap();
+    assert_eq!(w.config().await["verification"]["enabled"], true);
+}
+
 /// A main or verification role that Brim may not give would keep every new member out: a page save
 /// that adds it is refused with the one thing to do, the setup stops before its first change, and
 /// no channel is hidden for it. One that is saved already does not stop another change.

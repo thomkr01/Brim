@@ -177,6 +177,10 @@ fn words(r: &Value) -> (String, String, String) {
             "Give members who verify your main roles",
             "Members who verify get your main roles now.",
         ),
+        (MEMBER_ROLE, _) if f["label"] == "Take them out" => w(
+            "Take the deleted main roles out of the settings",
+            "The settings name no deleted main role now.",
+        ),
         (MEMBER_ROLE, _) => w(
             "Make a Member role and use it as the main role",
             "Lockdown and verification use the Member role now.",

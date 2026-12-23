@@ -524,6 +524,18 @@ pub(crate) async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path
         if r.iter().any(|x| x["id"] == "bot_missing_perms") {
             r.retain(|x| x["id"] != "bot_admin_only");
         }
+        // Turned on with no role that Brim may give, verification lets nobody in.
+        let off = r
+            .iter_mut()
+            .find(|x| x["id"] == "module_verification" && x["fix"].is_object());
+        if let Some(x) = off {
+            if !may_verify(&st, guild, &config, &l).await? {
+                x["fix"] = Value::Null;
+                x["detail"] = json!("Verification is off. It has no role yet that Brim may give to members who pass. Setup makes one.");
+                x["page"] = json!("wizard");
+                x["page_label"] = json!("Open setup");
+            }
+        }
         crate::security_setup::explain(r, &config);
         crate::rowmodel::finish(r, &kept);
         // Viewers do not see who: a member named by id is "a member" for them (owner decision 2026-11-17).
@@ -1720,6 +1732,22 @@ async fn save_fix(
     Ok(version)
 }
 
+/// Lets the staff roles into the Logs and Staff categories. A new log channel can bring its
+/// category, which only Brim and the owner can see.
+async fn staff_in(st: &AppState, guild: i64, config: &Value) -> Result<(), ApiError> {
+    let staff = brim_core::permits::all_staff_roles(&st.db, guild).await?;
+    let staff: Vec<u64> = staff.into_iter().map(|r| r as u64).collect();
+    crate::channel_access::staff_access(st, guild, config, &staff).await
+}
+
+/// Whether verification has a role that Brim may give, so members can get in once it is on.
+async fn may_verify(st: &AppState, guild: i64, config: &Value, l: &Live) -> Result<bool, ApiError> {
+    let know = crate::give_role::Know::new(st, guild, config, l).await?;
+    let roles = brim_automod::join::verify_roles_of(config);
+    let mut ids = roles.iter().filter_map(|r| r.as_str()?.parse().ok());
+    Ok(ids.any(|r| know.verified(r).is_none()))
+}
+
 /// The fixes that do what Auto Setup does, or change the config; `None` for any other setting.
 #[allow(clippy::too_many_arguments)]
 async fn setup_fix(
@@ -1795,6 +1823,20 @@ async fn setup_fix(
         MEMBER_ROLE => {
             // Auto Setup's level: if Auto Setup may do it, a Trusted Admin may (owner decision 11-15).
             let before = config.clone();
+            // Only verification needs a main role: with it off, the deleted ones go and no role is
+            // made.
+            if !crate::overview::on(&config, "verification") {
+                let (roles, _) = roles_and_bot_pos(st, guild).await?;
+                if let Some(ids) = config["lockdown"]["main_roles"].as_array_mut() {
+                    ids.retain(|id| roles.iter().any(|r| id == r.id.as_str()));
+                }
+                if config == before {
+                    return done(json!({"ok": true}));
+                }
+                let what = "took the deleted main roles out of the settings";
+                let version = save_fix(st, s, guild, cur, &config, what).await?;
+                return done(json!({"ok": true, "version": version}));
+            }
             let what = match crate::sections::member_role(st, guild, &mut config).await? {
                 Some(_) => "set the Member role as the main role",
                 None if config == before => return done(json!({"ok": true})),
@@ -2110,6 +2152,13 @@ async fn setup_fix(
             };
             if level < crate::access::write_bar(section).0 {
                 return Err(ApiError::Forbidden("only owners can turn this on"));
+            }
+            if *section == "verification"
+                && !may_verify(st, guild, &config, &live(st, guild, &config).await?).await?
+            {
+                return Err(ApiError::BadRequest(
+                    "Members who verify would get no role. Run the Setup wizard: it makes the role first.".into(),
+                ));
             }
             config[*section]["enabled"] = json!(true);
             // The same values as the setup wizard: Join Gate with its switch only has no filter on.
@@ -3008,6 +3057,30 @@ mod tests {
         wipe().await;
     }
 
+    /// No main role is wanted while verification is off: a deleted one only leaves the settings.
+    #[tokio::test]
+    async fn with_verification_off_no_member_role_is_made() {
+        let Some((mut st, s, g)) = crate::api::g3_handler_tests::setup(9_901_600_000).await else {
+            return;
+        };
+        wipe(&st, g).await;
+        let every = json!([{"id": g.to_string(), "permissions": "0", "position": 0}]);
+        let _ = mock_discord(&mut st, g, every).await;
+        for main in [json!([]), json!(["99"])] {
+            sqlx::query("insert into guild_config (guild_id, version, config) values ($1, (select coalesce(max(version), 0) + 1 from guild_config where guild_id = $1), $2)")
+                .bind(g)
+                .bind(json!({"lockdown": {"main_roles": main}}))
+                .execute(&st.db)
+                .await
+                .unwrap();
+            let r = fix(State(st.clone()), s.clone(), Path(g), body(MEMBER_ROLE)).await;
+            assert_eq!(r.unwrap().0["ok"], true);
+            let c = crate::store::current(&st.db, g).await.unwrap().1;
+            assert_eq!(c["lockdown"]["main_roles"], json!([]));
+        }
+        wipe(&st, g).await;
+    }
+
     /// A Discord stand-in for the score fixes: answers the reads `live` makes and records each
     /// PATCH as "path" -> body.
     async fn mock_discord(st: &mut AppState, g: i64, roles: Value) -> crate::Shared<String, Value> {
@@ -3552,7 +3625,7 @@ mod tests {
                 crate::store::current(&st.db, g).await.unwrap().1
             }
         };
-        let dead = json!({"lockdown": {"main_roles": ["99"]}, "verification": {"roles": ["99"]}});
+        let dead = json!({"lockdown": {"main_roles": ["99"]}, "verification": {"enabled": true, "roles": ["99"]}});
         // No role named Member: one is made (the mock gives it id 77).
         let only_everyone = json!([{"id": g.to_string(), "permissions": "0", "position": 0}]);
         let _ = mock_discord(&mut st, g, only_everyone).await;
@@ -3597,7 +3670,7 @@ mod tests {
         // A live main role with deleted verification roles: verification gets the main role.
         at(
             st.clone(),
-            json!({"lockdown": {"main_roles": ["40"]}, "verification": {"roles": ["98"]}}),
+            json!({"lockdown": {"main_roles": ["40"]}, "verification": {"enabled": true, "roles": ["98"]}}),
         )
         .await;
         let c = run(st.clone()).await;

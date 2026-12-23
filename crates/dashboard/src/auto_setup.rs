@@ -1146,7 +1146,7 @@ async fn blocks(
             out.push(block(
                 "website",
                 "Verification is set to Website, but this Brim has no captcha keys. Nobody could get in.".into(),
-                "Pick another way to verify: here under Advanced, or on the Verification page.",
+                "Pick another way to verify: in Choose myself, under Advanced of the first step, or on the Verification page.",
                 None,
                 false,
             ));
