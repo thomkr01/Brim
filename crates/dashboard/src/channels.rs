@@ -1433,7 +1433,8 @@ mod db_tests {
         let (code, r) = send("POST", "/channel-setup/push", true, Some(v)).await;
         assert_eq!((code, &r["queued"]), (200, &json!("pushing")), "{r}");
         assert!(calls.lock().unwrap().is_empty(), "the bot runs the steps");
-        // The steps the bot sends for this draft, in order: roles first, the delete last.
+        // The steps the bot sends for this draft, in order: roles first, the delete last. 5 and 6
+        // share a place, where the older one stands higher.
         let (w, l) = super::world_live(&st, g).await.unwrap();
         let (draft, _) = super::load(&st, g).await.unwrap();
         let ready = brim_core::push::run::check(&db, &w, &l, draft, super::section_title)
@@ -1441,11 +1442,30 @@ mod db_tests {
             .unwrap()
             .unwrap();
         let made = std::collections::HashMap::from([("new-1".to_string(), "700".to_string())]);
+        let live_roles = || {
+            let of = |r: &Value| {
+                let id = r["id"].as_str().unwrap().parse::<u64>().unwrap();
+                let at = r["position"].as_i64().unwrap();
+                (id, if id == g as u64 { 0 } else { at + 1 })
+            };
+            l.roles.as_array().unwrap().iter().map(of).collect()
+        };
         let got: Vec<String> = ready
             .steps
             .iter()
             .map(|s| {
-                let r = brim_core::push::run::request(g, s, &made).unwrap();
+                let r = match s {
+                    brim_core::push::channels::Step::RoleOrder(want) => {
+                        // As Discord has them after the create: the new role at the bottom.
+                        let mut raw: std::collections::HashMap<u64, i64> = live_roles();
+                        raw.insert(700, 1);
+                        let mine = &l.setup.bot_roles;
+                        brim_core::push::run::role_order(g, want, &made, &raw, mine)
+                            .unwrap()
+                            .unwrap()
+                    }
+                    _ => brim_core::push::run::request(g, s, &made).unwrap(),
+                };
                 format!("{} {} {}", r.method, r.path, r.body.unwrap_or_default())
             })
             .collect();
@@ -1462,7 +1482,7 @@ mod db_tests {
                 ),
                 format!(
                     "PATCH guilds/{g}/roles {}",
-                    json!([{"id": "700", "position": 3}, {"id": "5", "position": 2}, {"id": "6", "position": 1}])
+                    json!([{"id": "6", "position": 1}, {"id": "5", "position": 1}, {"id": "700", "position": 2}])
                 ),
                 format!("PATCH guilds/{g} {}", json!({"name": "Home Base"})),
                 format!("DELETE guilds/{g}/roles/6 null"),
