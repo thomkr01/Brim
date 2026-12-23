@@ -165,6 +165,8 @@ jobs:
         run: node ../../../tools/ui-sizes.mjs
       - name: Content is centred by layout
         run: node ../../../tools/ui-centring.mjs
+      - name: Unsaved choices are asked about
+        run: node ../../../tools/ui-guard.mjs
       - name: Browser tests wait before they read
         run: node ../../../tools/e2e-lint.mjs
       - name: Clippy

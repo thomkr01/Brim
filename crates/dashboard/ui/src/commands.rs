@@ -220,6 +220,8 @@ pub fn Commands() -> impl IntoView {
     // The command whose settings are open: (name, safety command, has a slash form), and its draft.
     let open = RwSignal::new(None::<(String, bool, bool)>);
     let draft = RwSignal::new(json!({}));
+    // The draft as the window opened it.
+    let start_draft = StoredValue::new(Value::Null);
     let alias = RwSignal::new(String::new());
     Effect::new(move |_| {
         // Another server's settings and version never stay on screen while this one loads.
@@ -296,10 +298,10 @@ pub fn Commands() -> impl IntoView {
         );
     };
     let start = move |name: String, safety: bool, slash: bool| {
-        draft.set(
-            settings
-                .with_untracked(|s| s.as_ref().map_or(Value::Null, |s| s[name.as_str()].clone())),
-        );
+        let stored = settings
+            .with_untracked(|s| s.as_ref().map_or(Value::Null, |s| s[name.as_str()].clone()));
+        start_draft.set_value(stored.clone());
+        draft.set(stored);
         alias.set(String::new());
         open.set(Some((name, safety, slash)));
     };
@@ -311,7 +313,7 @@ pub fn Commands() -> impl IntoView {
             d[key] = v;
         })
     };
-    let save_one = move |_| {
+    let save_one = move |_: ()| {
         let Some((name, ..)) = open.get_untracked() else {
             return;
         };
@@ -321,6 +323,28 @@ pub fn Commands() -> impl IntoView {
             String::new(),
         );
     };
+    let editor = crate::guard::guard(
+        move || {
+            let Some(Some((name, ..))) = open.try_get_untracked() else {
+                return false;
+            };
+            // Compared as saved: a setting put back to its default is no change.
+            let as_saved = |d: &Value| with_entry(json!({}), &name, d);
+            draft.try_with_untracked(|d| as_saved(d)) != start_draft.try_with_value(|d| as_saved(d))
+                || alias.try_with_untracked(|a| !a.trim().is_empty()) == Some(true)
+        },
+        move || busy.try_get_untracked() == Some(true),
+        move || {
+            (alias.try_with_untracked(|a| !a.trim().is_empty()) == Some(true))
+                .then(|| "Press Add alias to keep the new alias, or clear its box.".to_string())
+        },
+        move || save_one(()),
+    )
+    .discard(move || {
+        open.try_set(None);
+    })
+    .editor();
+    let close = move || editor.close(move || open.set(None));
     let add_alias = move || {
         let a = alias.get_untracked().trim().to_lowercase();
         let mut list = strs(&val(&draft.get_untracked(), "aliases"));
@@ -506,7 +530,7 @@ pub fn Commands() -> impl IntoView {
         };
         let most = |key: &str, fallback: usize| limit(key).unwrap_or(fallback).to_string();
         let count = Signal::derive(move || strs(&get("aliases")).len());
-        view! { <crate::common::Modal label={format!("Settings for {name}")} close=Callback::new(move |_| { open.set(None) })>
+        view! { <crate::common::Modal label={format!("Settings for {name}")} close=Callback::new(move |_| close())>
             <div class="card cmdset">
                 <h2>"Settings for "<code>{format!("{pfx}{name}")}</code></h2>
                 <p class="muted">{format!("On {} only. The command's permit still decides who may use it.", server())}</p>
@@ -544,8 +568,8 @@ pub fn Commands() -> impl IntoView {
                     <span class="muted fullrow">{format!("Seconds one member waits between two uses, at most {}. 0: no cooldown. The Owner, Extra Owners and Trusted Admins never wait.", most("command_cooldown_secs", 3600))}</span>
                 </div>
                 <div class="acts">
-                    <button class="ghost" on:click=move |_| open.set(None)>"Cancel"</button>
-                    <button disabled=move || busy.get() on:click=save_one>{busy_label(move || busy.get(), "Save")}</button>
+                    <button class="ghost" on:click=move |_| close()>"Cancel"</button>
+                    <button disabled=move || busy.get() on:click=move |_| save_one(())>{busy_label(move || busy.get(), "Save")}</button>
                 </div>
             </div>
         </crate::common::Modal> }

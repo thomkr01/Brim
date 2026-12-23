@@ -55,6 +55,30 @@ pub fn sticky_tab(
             }
         })
     };
+    let why_of = move |r: RwSignal<Value>| {
+        r.with(|v| {
+            if v["channel"].is_null() {
+                Some("Choose a channel.".to_string())
+            } else if v["enabled"] == true {
+                ready_why
+                    .get()
+                    .map(|w| format!("The message is not ready: {w}"))
+            } else {
+                None
+            }
+        })
+    };
+    l.guarded(
+        || false,
+        move || {
+            editing
+                .try_get_untracked()
+                .flatten()
+                .and_then(why_of)
+                .map(|w| format!("{}.", w.trim_end_matches('.')))
+        },
+        save,
+    );
     let remove = move |id: i64| {
         let Some(u) = url() else { return };
         ask(
@@ -77,19 +101,7 @@ pub fn sticky_tab(
         )
     };
     let editor = move |r: RwSignal<Value>| {
-        let why = move || {
-            r.with(|v| {
-                if v["channel"].is_null() {
-                    Some("Choose a channel.".to_string())
-                } else if v["enabled"] == true {
-                    ready_why
-                        .get()
-                        .map(|w| format!("The message is not ready: {w}"))
-                } else {
-                    None
-                }
-            })
-        };
+        let why = move || why_of(r);
         view! {
             <div class="card send rule">
                 <h2>{move || if r.with(|v| v["id"].is_null()) { "New sticky" } else { "Change sticky" }}</h2>
@@ -119,7 +131,7 @@ pub fn sticky_tab(
                 {move || why().map(|w| view! { <p class="err">{w}</p> })}
                 <div class="row">
                     <button disabled=move || why().is_some() || busy.get() on:click=move |_| save(r.get_untracked())>{busy_label(move || busy.get(), "Save sticky")}</button>
-                    <button class="ghost" on:click=move |_| editing.set(None)>"Cancel"</button>
+                    <button class="ghost" on:click=move |_| l.close()>"Cancel"</button>
                 </div>
             </div>
         }

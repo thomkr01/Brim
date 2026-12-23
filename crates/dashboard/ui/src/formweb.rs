@@ -80,6 +80,23 @@ pub fn FormPage(guild: String, form: String) -> impl IntoView {
             {lines.into_iter().map(|l| view! { <p class="muted small">{s(&l[0])}</p><p class="keepws">{s(&l[1])}</p> }).collect_view()}
         </div> })
     };
+    // Answers typed and not sent: a link, Back or a closed tab asks first.
+    crate::guard::guard(
+        move || {
+            sent.try_with_untracked(Option::is_none) == Some(true)
+                && answers.try_with_untracked(|a| {
+                    a.values().any(|v| match v {
+                        Value::String(t) => !t.trim().is_empty(),
+                        Value::Array(l) => !l.is_empty(),
+                        v => !v.is_null(),
+                    })
+                }) == Some(true)
+        },
+        move || sending.try_get_untracked() == Some(true),
+        || None,
+        || (),
+    )
+    .unsent();
     view! {
         <div class="appeal">
         <Toast msg />

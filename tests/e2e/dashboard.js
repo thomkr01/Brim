@@ -95,9 +95,16 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
   };
   // The setup wizard from its first screen (it resumes where it was left). `step` 1-4 goes on into
   // "Choose myself"; nothing is saved until the setup runs.
+  // A choice made in the setup asks before the setup is left.
+  const discardSetup = async () => {
+    const drop = page.locator('.modal .card.ask button:text-is("Discard changes")');
+    if (await shows(drop, 1000)) await drop.click();
+    await settle(page);
+  };
   const openSetup = async (step = 0) => {
     await page.goto(`${base}/#/${gid}/wizard`);
     await page.evaluate((g) => { localStorage.removeItem(`setup:${g}`); location.hash = `#/${g}`; }, gid);
+    await discardSetup();
     await page.goto(`${base}/#/${gid}/wizard`);
     if (!step) return page.waitForSelector('.setup-choice', { timeout: 8000 });
     await page.locator('button.setup-way', { hasText: 'Choose myself' }).click({ timeout: 8000 });
@@ -1607,6 +1614,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.screenshot({ path: `${out}/setup_extras.png` });
     await page.locator('.pickcard', { hasText: 'Greetings' }).click();
     await page.locator('header a:text-is("Close setup")').click();
+    await discardSetup();
     await page.waitForSelector('nav a', { timeout: 8000 }).catch(() => failed.push('wizard: Close setup did not leave the wizard'));
     await settle(page);
     await page.evaluate((g) => localStorage.removeItem(`setup:${g}`), gid);

@@ -72,6 +72,23 @@ pub fn tag_tab(
             .get()
             .then_some("Save or cancel your changes to the message first.")
     };
+    // A tag typed but not saved: another tab or page asks first.
+    crate::guard::guard(
+        move || {
+            !locked.try_get_untracked().unwrap_or(true)
+                && text.try_with(|t| saved.try_with(|s| t.trim().to_lowercase() != *s)) == Some(Some(true))
+        },
+        move || busy.try_get_untracked() == Some(true),
+        move || {
+            (dirty.try_get_untracked() == Some(true))
+                .then(|| "Save or cancel your changes to the message first.".to_string())
+        },
+        move || save(text.get_untracked()),
+    )
+    .discard(move || {
+        text.try_set(saved.get_untracked());
+    })
+    .editor();
     view! {
         <div class="card sentlog rules">
             <h2>"Tag"</h2>

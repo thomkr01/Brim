@@ -177,6 +177,9 @@ pub fn Giveaways(guild: String) -> impl IntoView {
         data.with_untracked(|v| v.as_ref().map(|v| v["limits"]["claim_default"].clone()))
             .unwrap_or_else(|| json!(48))
     };
+    // Host, sponsor and length as the form opened them: they are kept beside the draft.
+    let side = move || (host.get_untracked(), sponsor.get_untracked(), length.get_untracked());
+    let start_side = StoredValue::new(None);
     let open_form = move |mut v: Value| {
         if v["claim_hours"].is_null() {
             v["claim_hours"] = claim_default();
@@ -186,6 +189,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
         if let Some(secs) = v["duration_secs"].as_i64() {
             length.set(fmt_duration(secs));
         }
+        start_side.set_value(Some(side()));
         d.set(v.clone());
         draft.set(Some(v));
     };
@@ -295,12 +299,29 @@ pub fn Giveaways(guild: String) -> impl IntoView {
         }
     };
     // Leaving the page with an open, changed Start form asks first.
-    crate::guard::guard(
-        move || draft.try_with(|o| o.as_ref().is_some_and(|o| d.with(|v| v != o))).unwrap_or(false),
-        move || busy.try_get().unwrap_or(false),
+    let editor = crate::guard::guard(
+        move || {
+            draft.try_with_untracked(|o| {
+                o.as_ref().is_some_and(|o| {
+                    d.try_with_untracked(|v| v != o) == Some(true)
+                        || start_side.try_get_value().flatten() != Some(side())
+                })
+            }) == Some(true)
+        },
+        move || busy.try_get_untracked() == Some(true),
         || None,
         save_form,
-    );
+    )
+    // Save on a new giveaway starts it, so leaving never offers it.
+    .unsent_when(move || {
+        draft.try_get_untracked().flatten().is_some_and(|o| {
+            o["id"].is_null() && !matches!(o["kind"].as_str(), Some("plan" | "template"))
+        })
+    })
+    .discard(move || {
+        draft.try_set(None);
+    })
+    .editor();
     // The open Start form as a template (a name is asked first).
     let save_template = move || {
         let mut v = d.get_untracked();
@@ -343,7 +364,7 @@ pub fn Giveaways(guild: String) -> impl IntoView {
             let templates = data
                 .with_untracked(|v| v.as_ref().map(|v| v["plans"]["templates"].as_array().cloned().unwrap_or_default()))
                 .unwrap_or_default();
-            let close = move || draft.set(None);
+            let close = move || editor.close(move || draft.set(None));
             let limits = data.with_untracked(|v| v.as_ref().map(|v| v["limits"].clone())).unwrap_or_default();
             let max_w = limits["winners"].as_i64().unwrap_or(100);
             let why = move || -> Option<&'static str> {

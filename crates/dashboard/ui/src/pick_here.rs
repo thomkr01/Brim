@@ -32,7 +32,9 @@ pub fn ChannelHere(
         }
     });
     let at = StoredValue::new((guild, section, path));
-    let save = move |_| {
+    // The channel already saved: picked and not saved asks before leaving.
+    let done = StoredValue::new(String::new());
+    let save = move |_: ()| {
         run_change_resumable(
             move || {
                 busy.try_set(true);
@@ -62,15 +64,29 @@ pub fn ChannelHere(
             msg,
             need,
             move |_| {
+                done.try_set_value(channel.try_get_untracked().unwrap_or_default());
                 msg.done("Saved.");
                 saved.run(())
             },
         )
     };
+    crate::guard::guard(
+        move || {
+            channel.try_with_untracked(|c| !c.is_empty() && done.try_with_value(|d| d != c) == Some(true))
+                == Some(true)
+        },
+        move || busy.try_get_untracked() == Some(true),
+        || None,
+        move || save(()),
+    )
+    .discard(move || {
+        channel.try_set(String::new());
+    })
+    .editor();
     view! {
         <div class="row pick-here">
             <ListPick items=Signal::derive(move || items(&dc.get(), "channels")) get=channel set=Callback::new(move |v| channel.set(v)) none="pick a channel" label="channel" />
-            <button type="button" disabled=move || busy.get() || channel.get().is_empty() on:click=save>{busy_label(move || busy.get(), "Save")}</button>
+            <button type="button" disabled=move || busy.get() || channel.get().is_empty() on:click=move |_| save(())>{busy_label(move || busy.get(), "Save")}</button>
         </div>
     }
 }

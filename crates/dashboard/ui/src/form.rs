@@ -545,17 +545,32 @@ fn RoutePick(
         }
         set.run(cur)
     };
-    let close = move || {
+    let drop_pick = move || {
         target.set(None);
         channel.set(String::new())
     };
-    let apply = move |_| {
+    let apply = move |_: ()| {
         if let Some(keys) = target.get_untracked() {
             write(keys.clone(), Some(channel.get_untracked()));
             picked.update(|p| p.retain(|k| !keys.contains(k)));
         }
-        close();
+        drop_pick();
     };
+    let window = crate::guard::guard(
+        move || {
+            target.try_with_untracked(Option::is_some) == Some(true)
+                && channel.try_with_untracked(|c| !c.is_empty()) == Some(true)
+        },
+        || false,
+        || None,
+        move || apply(()),
+    )
+    .discard(move || {
+        target.try_set(None);
+        channel.try_set(String::new());
+    })
+    .editor();
+    let close = move || window.close(drop_pick);
     let remove_all = move |_| {
         ask(
             Ask::new("Remove the channel for all types?")
@@ -610,7 +625,7 @@ fn RoutePick(
             <crate::common::Modal label="Pick a channel" close=Callback::new(move |_| close())><div class="card">
                 <b>{move || { let t = target.get().unwrap_or_default(); if t.len() <= 3 { t.iter().map(|k| title(k)).collect::<Vec<_>>().join(", ") } else { format!("{} types", t.len()) } }}</b>
                 <div class="row"><label>"Pick a channel"</label><ListPick items=Signal::derive(move || items(&dc.get(), "channels")) get=channel set=Callback::new(move |v| channel.set(v)) none="choose a channel" label="channel" /></div>
-                <div class="row"><button class="ghost" on:click=move |_| close()>"Cancel"</button><button disabled=move || channel.get().is_empty() on:click=apply>"Apply"</button></div>
+                <div class="row"><button class="ghost" on:click=move |_| close()>"Cancel"</button><button disabled=move || channel.get().is_empty() on:click=move |_| apply(())>"Apply"</button></div>
             </div></crate::common::Modal>
         </Show>
     </div> }

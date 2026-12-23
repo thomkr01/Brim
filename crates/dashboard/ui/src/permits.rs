@@ -103,20 +103,44 @@ pub fn Permits(guild: String) -> impl IntoView {
     // Dialog target: -1 Extra Owner, -2 Trusted Admin, 0.. a custom permit.
     let snap = RwSignal::new(json!({}));
     let section = RwSignal::new(None::<String>);
+    // The permits as the window showed them first: a new permit with no change closes at once.
+    let opened = StoredValue::new(json!({}));
     let start = move |i: i32| {
         snap.set(cfg.get_untracked());
+        opened.set_value(cfg.get_untracked());
         tab.set(0);
         section.set(None);
         open.set(Some(i));
     };
-    let abort = move |_| {
+    let drop_edit = move || {
         cfg.set(snap.get_untracked());
         open.set(None);
     };
+    let window = {
+        let save = save.clone();
+        crate::guard::guard(
+            move || {
+                open.try_with_untracked(Option::is_some) == Some(true)
+                    && cfg.try_with_untracked(|c| opened.try_with_value(|s| c != s)) == Some(Some(true))
+            },
+            move || saving.try_get_untracked() == Some(true),
+            || None,
+            move || {
+                open.set(None);
+                save(())
+            },
+        )
+        .discard(move || {
+            cfg.try_set(snap.get_untracked());
+            open.try_set(None);
+        })
+        .editor()
+    };
+    let abort = move || window.close(drop_edit);
     let dialog = move |i: i32| {
         let n = i.max(0) as usize;
         let ids = (i < 0).then_some(if i == -1 { "eo" } else { "ta" });
-        view! { <crate::common::Modal label="Edit permit" close=Callback::new(move |_| { { cfg.set(snap.get_untracked()); open.set(None) } })><div class="card">
+        view! { <crate::common::Modal label="Edit permit" close=Callback::new(move |_| abort())><div class="card">
             <h2>{if i >= 0 { "Edit permit" } else { "New permit" }}</h2>
             <PageTabs tabs={let mut t = vec![Tab::state("0", "General")]; if i >= 0 { t.push(Tab::state("1", "Permissions")); t.push(Tab::state("2", "Limits")); } t}
                 active=Signal::derive(move || tab.get().to_string())
@@ -178,7 +202,7 @@ pub fn Permits(guild: String) -> impl IntoView {
                 }}
             </Show>
             <div class="row">
-                <button class="ghost" on:click=abort>"Cancel"</button>
+                <button class="ghost" on:click=move |_| abort()>"Cancel"</button>
                 {(i >= 0).then(|| view! { <button class="danger" title="Delete Permit" on:click=move |_| deleting.set(Some(n))>"Delete"</button> })}
                 <span class="sp"></span>
                 <button on:click=move |_| open.set(None)>"Apply"</button>

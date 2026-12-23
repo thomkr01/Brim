@@ -1146,6 +1146,9 @@ pub struct RuleList {
     // Made here: a signal made in a click handler belongs to the list, and a list redraw would
     // drop it while the editor still reads it.
     draft: RwSignal<Value>,
+    /// The draft as the editor opened it, and its leave guard.
+    start: StoredValue<Value>,
+    guard: StoredValue<Option<crate::guard::Editor>>,
     pub busy: RwSignal<bool>,
     pub locked: Signal<bool>,
     base: StoredValue<String>,
@@ -1177,6 +1180,8 @@ impl RuleList {
             rows: RwSignal::new(vec![]),
             editing: RwSignal::new(None),
             draft: RwSignal::new(Value::Null),
+            start: StoredValue::new(Value::Null),
+            guard: StoredValue::new(None),
             busy: RwSignal::new(false),
             locked: Signal::derive(move || rank.get() < 3),
             base: StoredValue::new(base),
@@ -1190,9 +1195,56 @@ impl RuleList {
         l
     }
 
+    /// Opens the editor on `v`; a changed one that is open asks first.
     pub fn open(self, v: Value) {
-        self.draft.set(v);
-        self.editing.set(Some(self.draft))
+        // The open row again: a save before it would be undone by the row as it was.
+        let same = !v["id"].is_null()
+            && self.editing.with_untracked(Option::is_some)
+            && self.draft.with_untracked(|d| d["id"] == v["id"]);
+        if same {
+            return;
+        }
+        self.ask(move || {
+            self.start.set_value(v.clone());
+            self.draft.set(v);
+            self.editing.set(Some(self.draft))
+        })
+    }
+
+    pub fn close(self) {
+        self.ask(move || self.editing.set(None))
+    }
+
+    fn ask(self, then: impl FnOnce() + 'static) {
+        match self.guard.try_get_value().flatten() {
+            Some(g) => g.close(then),
+            None => then(),
+        }
+    }
+
+    /// Guards the open editor. `typed`: text in it that is not in the draft yet.
+    pub fn guarded(
+        self,
+        typed: impl Fn() -> bool + 'static,
+        problem: impl Fn() -> Option<String> + 'static,
+        save: impl Fn(Value) + 'static,
+    ) {
+        let editor = crate::guard::guard(
+            move || {
+                self.editing.try_with(Option::is_some) == Some(true)
+                    && (typed()
+                        || self.draft.try_with(|d| self.start.try_with_value(|s| s != d))
+                            == Some(Some(true)))
+            },
+            move || self.busy.try_get_untracked() == Some(true),
+            problem,
+            move || save(self.draft.get_untracked()),
+        )
+        .discard(move || {
+            self.editing.try_set(None);
+        })
+        .editor();
+        self.guard.set_value(Some(editor));
     }
 
     pub fn url(self) -> Option<String> {

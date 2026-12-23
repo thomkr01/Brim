@@ -135,9 +135,9 @@ pub fn pager(
 ) -> impl IntoView {
     let shown = move || page.get() > 0 || count() == 50;
     view! { <Show when=shown><div class="row pager">
-        <button class="ghost ib" aria-label="previous page" disabled=move || page.get() == 0 on:click=move |_| { page.update(|p| *p -= 1); load() }>{crate::icons::icon("page_prev")}</button>
+        <button class="ghost ib" aria-label="previous page" disabled=move || page.get() == 0 on:click=move |_| crate::guard::leave_editors(move || { page.update(|p| *p -= 1); load() })>{crate::icons::icon("page_prev")}</button>
         <span>{move || format!("Page {}", page.get() + 1)}</span>
-        <button class="ghost ib" aria-label="next page" disabled=move || count() < 50 on:click=move |_| { page.update(|p| *p += 1); load() }>{crate::icons::icon("page_next")}</button>
+        <button class="ghost ib" aria-label="next page" disabled=move || count() < 50 on:click=move |_| crate::guard::leave_editors(move || { page.update(|p| *p += 1); load() })>{crate::icons::icon("page_next")}</button>
     </div></Show> }
 }
 
@@ -436,6 +436,28 @@ pub fn CasePage(guild: String, no: String) -> impl IntoView {
             .map(|t| format!(" (AI via bot owner, token {t})"));
         view! { {who(names, s(id))}{ai} }
     };
+    // The reason and state as Edit opened them.
+    let case_start = StoredValue::new((String::new(), true));
+    let save_case = move || {
+        post(
+            String::new(),
+            json!({"reason": reason.get_untracked(), "active": open.get_untracked()}),
+            |editing, _| editing.set(false),
+        )
+    };
+    let case_editor = crate::guard::guard(
+        move || {
+            editing.try_get_untracked() == Some(true)
+                && reason.try_get_untracked().zip(open.try_get_untracked()) != case_start.try_get_value()
+        },
+        move || busy.try_get_untracked() == Some(true),
+        || None,
+        save_case,
+    )
+    .discard(move || {
+        editing.try_set(false);
+    })
+    .editor();
     view! {
         <div class="stack casepage">
         <Toast msg />
@@ -453,7 +475,7 @@ pub fn CasePage(guild: String, no: String) -> impl IntoView {
                 <div class="card">
                     <div class="row"><h2>{format!("#{case_no} {kind}")}</h2><span class="chip" class:ok=active>{if active { "Active" } else { "Closed" }}</span><span class="sp"></span>
                         <span class="caseacts">
-                        <button on:click=move |_| { reason.set(start.clone()); open.set(active); editing.set(true) }>"Edit"</button>
+                        <button on:click=move |_| { let start = start.clone(); if !editing.get_untracked() { case_editor.close(move || { case_start.set_value((start.clone(), active)); reason.set(start); open.set(active); editing.set(true) }) } }>"Edit"</button>
                         {lift_button(g.get_value(), &kind, active, s(&c["user_id"]), busy, msg, need)}
                         {(rank >= 3 && !matches!(kind.as_str(), "purge" | "slowmode")).then(|| view! { <button class="ghost" disabled=move || busy.get() on:click=move |_| { ask(Ask::new("Reset this member's strikes?").text("The strike count of this member goes back to none. Their cases stay.").yes("Reset"), move |_| post("/strikes/clear".into(), json!({}), |_, _| ())) }>"Reset strikes"</button> })}
                         {(rank >= 3).then(|| view! { <button class="ghost" disabled=move || busy.get() on:click=move |_| { ask(Ask::new("Delete this case for good?").text("Its proofs and its history go with it.").yes("Delete").danger(), move |_| { let (url, to) = (format!("{}/delete", base.get_value()), back.get_value()); run_act(guard(busy, async move { api("POST", &url, Some(json!({}))).await }), msg, need, move |_| { let _ = window().location().set_hash(&to); }) }) }>"Delete"</button> })}
@@ -474,8 +496,8 @@ pub fn CasePage(guild: String, no: String) -> impl IntoView {
                                 <option value="open" prop:selected=move || open.get()>"Active"</option>
                                 <option value="closed" prop:selected=move || !open.get()>"Closed"</option>
                             </select>
-                            <button on:click=move |_| post(String::new(), json!({"reason": reason.get_untracked(), "active": open.get_untracked()}), |editing, _| editing.set(false))>"Save"</button>
-                            <button class="ghost" on:click=move |_| editing.set(false)>"Cancel"</button>
+                            <button on:click=move |_| save_case()>"Save"</button>
+                            <button class="ghost" on:click=move |_| case_editor.close(move || editing.set(false))>"Cancel"</button>
                         </div>
                     </Show>
                     {(rank == 4 && matches!(kind.as_str(), "ban" | "kick" | "quarantine")).then(|| view! { <div class="row">{report(g.get_value(), case_no, msg, need)}</div> })}
@@ -840,11 +862,14 @@ pub fn NoteList(guild: String) -> impl IntoView {
     Effect::new(move |prev: Option<()>| {
         q.track();
         if prev.is_some() {
-            first()
+            // The other member's rows replace these, edits and all.
+            untrack(|| crate::guard::leave_editors(first))
         }
     });
     let busy = RwSignal::new(false);
-    let post = move |path: String, body: Value| {
+    // `kept`: a row's stored text and what it holds once this save took.
+    // `busy` is per row, so Save changes saves every changed row at once.
+    let post = move |path: String, body: Value, busy: RwSignal<bool>, kept: Option<(RwSignal<String>, String)>| {
         if busy.get_untracked() {
             return;
         }
@@ -857,19 +882,37 @@ pub fn NoteList(guild: String) -> impl IntoView {
                     if path.is_empty() {
                         text.try_set(String::new());
                     }
+                    if let Some((stored, sent)) = kept {
+                        stored.try_set(sent);
+                    }
                     load()
                 }
                 Err(e) => msg.err(e),
             }
         })
     };
+    let add = move || {
+        post(String::new(), json!({"user_id": q.get_untracked(), "text": text.get_untracked()}), busy, None)
+    };
+    crate::guard::guard(
+        move || text.try_with_untracked(|t| !t.trim().is_empty()) == Some(true),
+        move || busy.try_get_untracked() == Some(true),
+        move || {
+            (q.try_with_untracked(String::is_empty) == Some(true))
+                .then(|| "Choose a member for the new note first.".to_string())
+        },
+        add,
+    )
+    .discard(move || {
+        text.try_set(String::new());
+    });
     view! {
         <div class="card row">
             {crate::form::one_member(q)}
             <input placeholder="New note" aria-label="new note" maxlength="500" prop:value=text on:input=move |e| text.set(event_target_value(&e)) />
-            <AddButton label="Add note" attr:disabled=move || busy.get() on:click=move |_| { post(String::new(), json!({"user_id": q.get_untracked(), "text": text.get_untracked()})) } />
-            <button class="ghost" on:click=move |_| { ask(Ask::new("Remove every note of this user?").yes("Sweep user").danger(), move |_| post("/sweep".into(), json!({"user_id": q.get_untracked()}))) }>"Sweep user"</button>
-            <button class="ghost" on:click=move |_| { ask(Ask::new("Remove every note in this server?").text("This cannot be undone.").yes("Sweep server").danger(), move |_| post("/sweep".into(), json!({"all": true}))) }>"Sweep server"</button>
+            <AddButton label="Add note" attr:disabled=move || busy.get() on:click=move |_| add() />
+            <button class="ghost" on:click=move |_| { ask(Ask::new("Remove every note of this user?").yes("Sweep user").danger(), move |_| post("/sweep".into(), json!({"user_id": q.get_untracked()}), busy, None)) }>"Sweep user"</button>
+            <button class="ghost" on:click=move |_| { ask(Ask::new("Remove every note in this server?").text("This cannot be undone.").yes("Sweep server").danger(), move |_| post("/sweep".into(), json!({"all": true}), busy, None)) }>"Sweep server"</button>
             {export_csv(list, "notes", &["id", "user_id", "author_id", "ai_client", "text", "at"], msg)}
             <Toast msg />
         </div>
@@ -879,6 +922,23 @@ pub fn NoteList(guild: String) -> impl IntoView {
                 let id = s(&r["id"]);
                 let del = id.clone();
                 let body = RwSignal::new(s(&r["text"]));
+                let stored = RwSignal::new(s(&r["text"]));
+                let row = StoredValue::new(id.clone());
+                let saving = RwSignal::new(false);
+                let save = move || {
+                    let sent = body.get_untracked();
+                    post(format!("/{}", row.get_value()), json!({"text": sent.clone()}), saving, Some((stored, sent)))
+                };
+                crate::guard::guard(
+                    move || body.try_with(|b| stored.try_with(|s| b != s)) == Some(Some(true)),
+                    move || saving.try_get_untracked() == Some(true),
+                    || None,
+                    save,
+                )
+                .discard(move || {
+                    body.try_set(stored.get_untracked());
+                })
+                .editor();
                 let edits = r["edits"].as_array().cloned().unwrap_or_default();
                 view! { <div class="card">
                     <div class="row"><b>{id.clone()}</b>{who(names, s(&r["user_id"]))}<span class="muted">{format!("Created {} by ", s(&r["at"]))}{by_name(names, &r["author_id"], &r["ai_client"])}</span></div>
@@ -886,8 +946,8 @@ pub fn NoteList(guild: String) -> impl IntoView {
                         {edits.iter().map(|e| view! { <li><span class="muted">{format!("{} by ", s(&e["at"]))}{by_name(names, &e["by"], &e["ai_client"])}": "</span>{s(&e["old"])}" → "{s(&e["new"])}</li> }).collect_view()}
                     </ul></details> })}
                     <div class="row"><input maxlength="500" aria-label="note text" prop:value=body on:input=move |e| body.set(event_target_value(&e)) />
-                        <button on:click=move |_| post(format!("/{id}"), json!({"text": body.get_untracked()}))>"Save"</button>
-                        <button class="ghost" on:click=move |_| { let del = del.clone(); ask(Ask::new("Delete this note?").yes("Delete").danger(), move |_| post(format!("/{del}/delete"), json!({}))) }>"Delete"</button></div>
+                        <button on:click=move |_| save()>"Save"</button>
+                        <button class="ghost" on:click=move |_| { let del = del.clone(); ask(Ask::new("Delete this note?").yes("Delete").danger(), move |_| post(format!("/{del}/delete"), json!({}), busy, None)) }>"Delete"</button></div>
                 </div> }
             }
         </For>

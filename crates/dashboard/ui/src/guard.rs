@@ -1,5 +1,6 @@
 //! The one leave guard: a page with unsaved edits registers itself with [`guard`], and leaving it
 //! (another page, the page's own Back button, a closed tab) asks to save, discard or stay.
+//! A window or a card with its own Cancel is an [`Editor`]: it asks before it closes too.
 use crate::common::{ask, Ask, ALT};
 use leptos::prelude::*;
 use std::{
@@ -9,6 +10,11 @@ use std::{
 };
 
 struct G {
+    id: usize,
+    /// A window or card inside a page: another tab of the page drops it.
+    inner: Cell<bool>,
+    /// True while the edits can only be sent by their own button: leaving cannot save them.
+    unsent: RefCell<Option<Box<dyn Fn() -> bool>>>,
     dirty: Box<dyn Fn() -> bool>,
     /// True while a save runs.
     busy: Box<dyn Fn() -> bool>,
@@ -42,6 +48,33 @@ impl Guarded {
         *self.0.fix.borrow_mut() = Some((button, Box::new(f)));
         self
     }
+    /// Sending cannot be undone, so the question offers no send: discard the text or stay.
+    pub fn unsent(self) -> Self {
+        self.unsent_when(|| true)
+    }
+    /// [`Guarded::unsent`] only while `when` holds, such as a new item that its Save would post.
+    pub fn unsent_when(self, when: impl Fn() -> bool + 'static) -> Self {
+        *self.0.unsent.borrow_mut() = Some(Box::new(when));
+        self
+    }
+    /// For a window or card with its own Cancel: close it through the handle.
+    pub fn editor(self) -> Editor {
+        self.0.inner.set(true);
+        Editor(self.0.id)
+    }
+}
+
+/// One editor's guard. Close it, or open something else in its place, only through [`Editor::close`].
+#[derive(Clone, Copy)]
+pub struct Editor(usize);
+
+impl Editor {
+    /// Runs `then` at once when this editor has no change; else asks first. Other edits stay.
+    pub fn close(self, then: impl FnOnce() + 'static) {
+        let mut live = dirty();
+        live.retain(|g| g.id == self.0);
+        ask_first(live, false, then);
+    }
 }
 
 thread_local! {
@@ -62,6 +95,9 @@ pub fn guard(
     let id = NEXT.get();
     NEXT.set(id + 1);
     let g = Rc::new(G {
+        id,
+        inner: Cell::new(false),
+        unsent: RefCell::new(None),
         dirty: Box::new(dirty),
         busy: Box::new(busy),
         problem: Box::new(problem),
@@ -96,7 +132,19 @@ fn dirty() -> Vec<Rc<G>> {
 
 /// Runs `then` at once when nothing is unsaved; else asks first: Save changes, Discard changes or Cancel.
 pub fn leave(then: impl FnOnce() + 'static) {
-    let live = dirty();
+    ask_first(dirty(), true, then);
+}
+
+/// [`leave`] for what stays on the same page, such as another tab: it asks for the page's open
+/// editors only.
+pub fn leave_editors(then: impl FnOnce() + 'static) {
+    let mut live = dirty();
+    live.retain(|g| g.inner.get());
+    ask_first(live, false, then);
+}
+
+/// `page`: the whole page is left, so a save that leaves more to save asks again.
+fn ask_first(live: Vec<Rc<G>>, page: bool, then: impl FnOnce() + 'static) {
     if live.is_empty() {
         return then();
     }
@@ -112,6 +160,9 @@ pub fn leave(then: impl FnOnce() + 'static) {
         .collect();
     let a = Ask::new("Unsaved changes").lines(lines);
     let a = match &stuck {
+        _ if live.iter().all(|g| unsent(g)) => a
+            .text("What you typed is not sent yet. Discard it, or cancel and send it.")
+            .yes(""),
         Some((p, _)) => match fix {
             Some(button) => a.text(format!("{p} Or discard your changes.")).yes(button),
             None => a
@@ -139,23 +190,32 @@ pub fn leave(then: impl FnOnce() + 'static) {
             }
             return;
         }
-        for g in &live {
+        for g in live.iter().filter(|g| !unsent(g)) {
             (g.save)();
         }
-        settle(live, Box::new(then), 0);
+        settle(live, page, Box::new(then), 0);
     });
+}
+
+fn unsent(g: &G) -> bool {
+    g.unsent.borrow().as_ref().is_some_and(|f| f())
 }
 
 /// Waits for the saves to end (up to 10 s), then leaves if nothing is left to save. A save that
 /// did not start (a question, a 2FA code) or failed keeps the person on the page.
-fn settle(live: Vec<Rc<G>>, then: Box<dyn FnOnce()>, tries: u8) {
+fn settle(live: Vec<Rc<G>>, page: bool, then: Box<dyn FnOnce()>, tries: u8) {
     set_timeout(
         move || {
             if tries < 100 && live.iter().any(|g| (g.busy)()) {
-                return settle(live, then, tries + 1);
+                return settle(live, page, then, tries + 1);
             }
             if !live.iter().any(|g| (g.dirty)()) {
-                then()
+                // A window's Save can put its change on the page, still to be saved.
+                if page {
+                    leave(then)
+                } else {
+                    then()
+                }
             }
         },
         Duration::from_millis(100),

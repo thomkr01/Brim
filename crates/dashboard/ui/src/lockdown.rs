@@ -443,9 +443,12 @@ fn RuleEditor(
     let creating = id.is_none();
     let trigger = move || s(&val.get()["trigger"]);
     let fld = move |path: &str, kind: &str, title: &str| view! { <Field f=json!({"path": path, "kind": kind, "title": title}) val dc /> };
+    let busy = RwSignal::new(false);
+    let start = StoredValue::new(val.get_untracked());
     let save = {
         let done = done.clone();
-        move |_| {
+        move || {
+            busy.set(true);
             let (g, body, id, done) =
                 (guild.clone(), val.get_untracked(), id.clone(), done.clone());
             spawn_local(async move {
@@ -467,12 +470,31 @@ fn RuleEditor(
                         .await
                     }
                 };
+                busy.try_set(false);
                 match r {
                     Ok(_) => done(),
-                    Err(e) => msg.err(e),
+                    Err(e) => {
+                        msg.err(e);
+                    }
                 }
             });
         }
+    };
+    let editor = {
+        let save = save.clone();
+        crate::guard::guard(
+            move || {
+                rule.try_with_untracked(Option::is_some) == Some(true)
+                    && val.try_with_untracked(|v| start.try_with_value(|s| s != v)) == Some(Some(true))
+            },
+            move || busy.try_get_untracked() == Some(true),
+            || None,
+            save,
+        )
+        .discard(move || {
+            rule.try_set(None);
+        })
+        .editor()
     };
     view! {
         <div class="card">
@@ -516,7 +538,7 @@ fn RuleEditor(
             // Discord takes categories in the same exempt list as channels.
             {fld("exempt_channels", "categories", "Allowed categories")}
             {fld("exempt_channels", "channels", "Allowed channels")}
-            <div class="row"><button on:click=save>{if creating { "Create" } else { "Save" }}</button><button class="ghost" on:click=move |_| rule.set(None)>"Cancel"</button><Toast msg /></div>
+            <div class="row"><button disabled=move || busy.get() on:click=move |_| save()>{if creating { "Create" } else { "Save" }}</button><button class="ghost" on:click=move |_| editor.close(move || rule.set(None))>"Cancel"</button><Toast msg /></div>
         </div>
     }
 }
@@ -638,7 +660,7 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
         <Show when=move || picking.get()>
             <div class="card"><h2>"Create a rule"</h2>
                 {RULE_KINDS.map(|(name, trigger, tip)| view! { <div class="row">
-                    <button class="go" on:click=move |_| { picking.set(false); editing.set(Some(blank_rule(name, trigger))); }>{name}</button>
+                    <button class="go" on:click=move |_| crate::guard::leave_editors(move || { picking.set(false); editing.set(Some(blank_rule(name, trigger))); })>{name}</button>
                     <span class="muted">{tip}</span></div> })}
                 <button class="ghost" on:click=move |_| picking.set(false)>"Cancel"</button></div>
         </Show>
@@ -668,9 +690,9 @@ pub fn DiscordRules(guild: String) -> impl IntoView {
                     <span class="chip" class:ok=on>{if on { "Active" } else { "Off" }}</span>
                     {(r["approved"] == false).then(|| { let r4 = r.clone(); view! {
                         <span class="chip warn">"Paused"<crate::common::Tip text="Someone without a permit changed this rule in Discord. Brim ignores its hits until an Owner, Extra Owner, Trusted Admin or a permit with dashboard edit approves it.".to_string() /></span>
-                        <button class="go" on:click=move |_| editing.set(Some(r4.clone()))>"Review and approve"</button> } })}
+                        <button class="go" on:click=move |_| { let r4 = r4.clone(); crate::guard::leave_editors(move || editing.set(Some(r4))) }>"Review and approve"</button> } })}
                     <button class=if on { "ghost" } else { "go" } on:click=move |_| call("POST", format!("/{id}/enabled"), Some(json!({"enabled": !on})))>{if on { "Deactivate" } else { "Activate" }}</button>
-                    <button class="ghost" on:click=move |_| editing.set(Some(r2.clone()))>"Edit"</button>
+                    <button class="ghost" on:click=move |_| { let r2 = r2.clone(); if editing.with_untracked(|e| e.as_ref().is_none_or(|e| e["id"] != r2["id"])) { crate::guard::leave_editors(move || editing.set(Some(r2))) } }>"Edit"</button>
                     <button class="danger" on:click=move |_| { let id3 = id3.clone(); ask(Ask::new("Delete this Discord AutoMod rule?").yes("Delete").danger(), move |_| call("DELETE", format!("/{id3}"), None)) }>"Delete"</button>
                 </div> }
             }

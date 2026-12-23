@@ -96,6 +96,42 @@ pub fn triggers(
             }
         })
     };
+    // Out of the editor, so leaving sees a word that is typed but not added.
+    let typed = RwSignal::new(String::new());
+    let why_of = move |r: RwSignal<Value>| {
+        r.with(|v| {
+            let s = &v["spec"];
+            let any_on = ["words", "patterns"].iter().any(|k| {
+                s[k].as_array()
+                    .is_some_and(|l| l.iter().any(|w| w["on"] != false))
+            });
+            if s["channels"].as_array().is_none_or(Vec::is_empty) {
+                Some("Choose a channel to watch.".to_string())
+            } else if !any_on {
+                Some("Add a word or pattern that is on.".to_string())
+            } else if v["enabled"] == true {
+                ready_why
+                    .get()
+                    .map(|w| format!("The message is not ready: {w}"))
+            } else {
+                None
+            }
+        })
+    };
+    l.guarded(
+        move || typed.try_with(|t| !t.trim().is_empty()) == Some(true),
+        move || {
+            if typed.try_with_untracked(|t| !t.trim().is_empty()) == Some(true) {
+                return Some("Add the typed word or pattern first, or clear its box.".to_string());
+            }
+            editing
+                .try_get_untracked()
+                .flatten()
+                .and_then(why_of)
+                .map(|w| format!("{}.", w.trim_end_matches('.')))
+        },
+        save,
+    );
     let remove = move |id: i64| {
         let Some(u) = url() else { return };
         ask(
@@ -132,7 +168,7 @@ pub fn triggers(
                 add.set(json!({"channel": null}));
             }
         });
-        let typed = RwSignal::new(String::new());
+        typed.set(String::new());
         let try_text = RwSignal::new(String::new());
         let tried = RwSignal::new(None::<Result<Option<String>, String>>);
         let push = move |k: &'static str| {
@@ -188,26 +224,7 @@ pub fn triggers(
                 </span>
             }
         };
-        let why = move || {
-            r.with(|v| {
-                let s = &v["spec"];
-                let any_on = ["words", "patterns"].iter().any(|k| {
-                    s[k].as_array()
-                        .is_some_and(|l| l.iter().any(|w| w["on"] != false))
-                });
-                if s["channels"].as_array().is_none_or(Vec::is_empty) {
-                    Some("Choose a channel to watch.".to_string())
-                } else if !any_on {
-                    Some("Add a word or pattern that is on.".to_string())
-                } else if v["enabled"] == true {
-                    ready_why
-                        .get()
-                        .map(|w| format!("The message is not ready: {w}"))
-                } else {
-                    None
-                }
-            })
-        };
+        let why = move || why_of(r);
         let seg = move |key: &'static str, val: &'static str, label: &'static str| {
             view! {
                 <button class:on=move || r.with(|v| v["spec"][key] == val) disabled=locked on:click=move |_| r.update(|v| v["spec"][key] = json!(val))>{label}</button>
@@ -295,7 +312,7 @@ pub fn triggers(
                 {move || why().map(|w| view! { <p class="err">{w}</p> })}
                 <div class="row">
                     <button disabled=move || why().is_some() || busy.get() on:click=move |_| save(r.get_untracked())>{busy_label(move || busy.get(), "Save trigger")}</button>
-                    <button class="ghost" on:click=move |_| editing.set(None)>"Cancel"</button>
+                    <button class="ghost" on:click=move |_| l.close()>"Cancel"</button>
                 </div>
             </div>
         }

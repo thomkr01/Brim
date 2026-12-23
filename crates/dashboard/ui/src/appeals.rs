@@ -319,6 +319,19 @@ pub fn AppealForm(guild: String) -> impl IntoView {
             }
         })
     };
+    // Answers typed and not sent: a link, Back or a closed tab asks first.
+    crate::guard::guard(
+        move || {
+            let typed = |t: &String| !t.trim().is_empty();
+            more.try_with_untracked(typed) == Some(true)
+                || (done.try_get_untracked() == Some(false)
+                    && answers.try_with_untracked(|a| a.iter().any(typed)) == Some(true))
+        },
+        move || sending.try_get_untracked() == Some(true),
+        || None,
+        || (),
+    )
+    .unsent();
     view! {
         <div class="appeal">
         <Toast msg />

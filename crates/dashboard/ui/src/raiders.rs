@@ -308,6 +308,16 @@ pub fn RaiderAppeal() -> impl IntoView {
             },
         )
     };
+    crate::guard::guard(
+        move || text.try_with_untracked(|t| !t.trim().is_empty()) == Some(true),
+        move || busy.try_get_untracked() == Some(true),
+        || None,
+        || (),
+    )
+    .unsent()
+    .discard(move || {
+        text.try_set(String::new());
+    });
     view! {
         <Head guild=String::new() page="Brim".into() big="Raider List".into() />
         <div class="card">

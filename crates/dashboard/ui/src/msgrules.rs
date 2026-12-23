@@ -349,6 +349,30 @@ pub fn automate_tab(
             }
         })
     };
+    let why_of = move |r: RwSignal<Value>| {
+        r.with(|v| {
+            if v["channel"].is_null() {
+                Some("Choose a channel first.".to_string())
+            } else if v["enabled"] == true {
+                ready_why
+                    .get()
+                    .map(|w| format!("The message is not ready: {w}"))
+            } else {
+                None
+            }
+        })
+    };
+    l.guarded(
+        || false,
+        move || {
+            editing
+                .try_get_untracked()
+                .flatten()
+                .and_then(why_of)
+                .map(|w| format!("{}.", w.trim_end_matches('.')))
+        },
+        save,
+    );
     let remove = move |id: i64| {
         let Some(u) = url() else { return };
         ask(
@@ -372,19 +396,7 @@ pub fn automate_tab(
     };
     let zone_list = StoredValue::new(zones());
     let editor = move |r: RwSignal<Value>| {
-        let why = move || {
-            r.with(|v| {
-                if v["channel"].is_null() {
-                    Some("Choose a channel first.".to_string())
-                } else if v["enabled"] == true {
-                    ready_why
-                        .get()
-                        .map(|w| format!("The message is not ready: {w}"))
-                } else {
-                    None
-                }
-            })
-        };
+        let why = move || why_of(r);
         view! {
             <div class="card send rule">
                 <h2>{move || if r.with(|v| v["id"].is_null()) { "New schedule" } else { "Change schedule" }}</h2>
@@ -422,7 +434,7 @@ pub fn automate_tab(
                 {move || why().map(|w| view! { <p class="err">{w}</p> })}
                 <div class="row">
                     <button disabled=move || why().is_some() || busy.get() on:click=move |_| save(r.get_untracked())>{busy_label(move || busy.get(), "Save schedule")}</button>
-                    <button class="ghost" on:click=move |_| editing.set(None)>"Cancel"</button>
+                    <button class="ghost" on:click=move |_| l.close()>"Cancel"</button>
                 </div>
             </div>
         }

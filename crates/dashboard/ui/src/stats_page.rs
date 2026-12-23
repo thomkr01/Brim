@@ -237,7 +237,7 @@ fn graph_label(g: Graph) -> &'static str {
 }
 
 /// The card form: a new card, or a change of a card (a premade one becomes the server's own copy).
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Edit {
     /// The card changed: `None` is a new one.
     from: Option<Item>,
@@ -388,8 +388,12 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
     };
     load();
 
+    // The graph form as it opened.
+    let start = StoredValue::new(None::<Edit>);
+    let saving = RwSignal::new(false);
     // A change of the layout: saved whole, then the page reads everything again.
-    let save = move |l: Layout, done: &'static str| {
+    let save = move |l: Layout, done: &'static str, form: bool| {
+        saving.set(true);
         spawn_local(async move {
             match api(
                 "PUT",
@@ -399,10 +403,18 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
             .await
             {
                 Ok(_) => {
+                    saving.try_set(false);
+                    // The form stays open when its save is refused.
+                    if form {
+                        edit.try_set(None);
+                    }
                     msg.done(done);
                     load()
                 }
-                Err(e) => msg.err(e),
+                Err(e) => {
+                    saving.try_set(false);
+                    msg.err(e)
+                }
             }
         });
     };
@@ -415,17 +427,17 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
             l.custom.retain(|c| c.id != it.id);
         }
         l.order.retain(|o| *o != it.id);
-        save(l, if it.premade { "Hidden." } else { "Removed." });
+        save(l, if it.premade { "Hidden." } else { "Removed." }, false);
     };
     let shift = move |id: String, up: bool| {
         let mut l = layout.get_untracked();
         l.order = moved(&shown_ids(), &id, up);
-        save(l, "Moved.");
+        save(l, "Moved.", false);
     };
     let restore = move |id: String| {
         let mut l = layout.get_untracked();
         l.hidden.retain(|h| *h != id);
-        save(l, "Added back.");
+        save(l, "Added back.", false);
     };
     let reset = move |_| {
         ask(
@@ -473,8 +485,35 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                 }
             }
         }
-        edit.set(None);
-        save(l, "Saved.");
+        save(l, "Saved.", true);
+    };
+    let editor = crate::guard::guard(
+        move || {
+            edit.try_with_untracked(|e| e.is_some() && start.try_with_value(|s| s != e) == Some(true))
+                == Some(true)
+        },
+        move || saving.try_get_untracked() == Some(true),
+        || None,
+        move || {
+            if let Some(e) = edit.get_untracked() {
+                store(e)
+            }
+        },
+    )
+    .discard(move || {
+        edit.try_set(None);
+    })
+    .editor();
+    let open_form = move |e: Edit| {
+        // The open card again: nothing to do, and a save before it would be undone.
+        let id = |e: &Edit| e.from.as_ref().map(|f| f.id.clone());
+        if id(&e).is_some() && edit.with_untracked(|o| o.as_ref().and_then(id)) == id(&e) {
+            return;
+        }
+        editor.close(move || {
+            start.set_value(Some(e.clone()));
+            edit.set(Some(e));
+        })
     };
 
     let form = move || {
@@ -528,7 +567,7 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                 </div>
                 <div class="row">
                     <button on:click=move |_| store(e.clone())>"Save"</button>
-                    <button class="ghost" on:click=move |_| edit.set(None)>"Cancel"</button>
+                    <button class="ghost" on:click=move |_| editor.close(move || edit.set(None))>"Cancel"</button>
                 </div>
             </div>
         })
@@ -564,7 +603,7 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
                 }}
                 <Show when=admin>
                     <div class="row">
-                        {known.then(|| view! { <button class="ghost" on:click=move |_| edit.set(Some(Edit::of(&item.get_value())))>"Change"</button> })}
+                        {known.then(|| view! { <button class="ghost" on:click=move |_| open_form(Edit::of(&item.get_value()))>"Change"</button> })}
                         <button class="ghost" on:click=move |_| hide(item.get_value())>{if premade { "Hide" } else { "Remove" }}</button>
                         <span class="sp"></span>
                         <button class="ghost" aria-label="Move up" on:click=move |_| shift(item.get_value().id, true)>"Up"</button>
@@ -625,7 +664,7 @@ pub fn Stats(guild: String, #[prop(optional)] owner: bool) -> impl IntoView {
             view! {
                 <div class="row stat-bar">
                     <Show when=admin>
-                        <button class="add" on:click=move |_| edit.set(Some(Edit::new()))><span class="plus" aria-hidden="true">"+"</span>"Add graph"</button>
+                        <button class="add" on:click=move |_| open_form(Edit::new())><span class="plus" aria-hidden="true">"+"</span>"Add graph"</button>
                         <button class="ghost" on:click=reset>"Reset to default"</button>
                     </Show>
                     <div class="seg" role="group" aria-label="colours">

@@ -241,7 +241,10 @@ pub fn Feeds(guild: String) -> impl IntoView {
     // The open dialog's feed. Made here, not in a click handler: a signal made there belongs to the
     // list, and the list redraws (channel names arrive, a reload) while the dialog still reads it.
     let draft = RwSignal::new(Value::Null);
+    // The draft as the window opened it.
+    let start = StoredValue::new(Value::Null);
     let open_dialog = move |v: Value| {
+        start.set_value(v.clone());
         draft.set(v);
         dialog.set(Some(draft))
     };
@@ -357,6 +360,39 @@ pub fn Feeds(guild: String) -> impl IntoView {
             }
         })
     };
+    let editor = crate::guard::guard(
+        move || {
+            // The events are a set: one switched off and on again is no change.
+            let as_set = |mut v: Value| {
+                if let Some(a) = v["events"].as_array_mut() {
+                    a.sort_by_key(|e| e.to_string());
+                }
+                v
+            };
+            dialog.try_with_untracked(Option::is_some) == Some(true)
+                && draft.try_get_untracked().map(as_set) != start.try_get_value().map(as_set)
+        },
+        move || busy.try_get_untracked() == Some(true),
+        move || {
+            // Its address to copy shows once, right after it is added: a leave would miss it.
+            let v = draft.try_get_untracked()?;
+            (v["id"].is_null() && webhook_of(&v)).then(|| {
+                "A webhook feed is added with its button, so that you see its address.".to_string()
+            })
+        },
+        move || {
+            let mut v = draft.get_untracked();
+            let link = s(&v["target"]);
+            let hook = webhook_of(&v);
+            v["kind"] = json!(kind_of(&v));
+            v["webhook"] = json!(hook);
+            save_dialog(v, link)
+        },
+    )
+    .discard(move || {
+        dialog.try_set(None);
+    })
+    .editor();
     let remove = move |f: Value| {
         let id = f["id"].to_string();
         ask(
@@ -598,7 +634,7 @@ pub fn Feeds(guild: String) -> impl IntoView {
     let dialog_view = move || {
         dialog.get().map(|d| {
             let new = d.with_untracked(|v| v["id"].is_null());
-            let close = move || dialog.set(None);
+            let close = move || editor.close(move || dialog.set(None));
             let text = move |k: &'static str| move |e: leptos::ev::Event| d.update(|v| v[k] = json!(event_target_value(&e)));
             let kind = move || d.with(kind_of);
             // Event switches: GitHub and GitLab, followed or through a webhook.

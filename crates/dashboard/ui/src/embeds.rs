@@ -2568,7 +2568,7 @@ pub fn Embeds(
             </div>
             <PageTabs tabs=vec![Tab::state("message", "Message").icon("edit"), Tab::state("automate", "Automation").icon("clock"), Tab::state("send", "Send").icon("send")]
                 active=Signal::derive(move || tab.get().to_string())
-                on_pick=Callback::new(move |k| { pop.set(None); parts.sub.set(None); answer.set(None); tab.set(k) }) />
+                on_pick=Callback::new(move |k| crate::guard::leave_editors(move || { pop.set(None); parts.sub.set(None); answer.set(None); tab.set(k) })) />
             {move || match tab.get() {
                 "send" => send_tab().into_any(),
                 "automate" => automate_tab().into_any(),
@@ -2675,7 +2675,6 @@ fn channel_picker(
         RwSignal::new(false),
     );
     let url = StoredValue::new(url);
-    let close = move || picking.set(false);
     let pick = move |id: String| {
         cur.update(|c| c["channel"] = json!(id));
         picking.set(false)
@@ -2753,6 +2752,7 @@ fn channel_picker(
             move |v| {
                 msg.ok("Channel made.");
                 if let Some(id) = v["id"].as_str() {
+                    name.try_set(String::new());
                     // Shown at once; the reload then brings its real place and post check.
                     let made =
                         json!({"id": id, "name": n, "kind": "text", "parent": p, "why": null});
@@ -2767,8 +2767,24 @@ fn channel_picker(
             },
         )
     };
+    // A new channel typed and not made yet asks before the window closes.
+    let window = crate::guard::guard(
+        move || {
+            adding.try_get_untracked() == Some(true)
+                && name.try_with_untracked(|n| !n.trim().is_empty()) == Some(true)
+        },
+        move || busy.try_get_untracked() == Some(true),
+        || None,
+        create,
+    )
+    .discard(move || {
+        name.try_set(String::new());
+        adding.try_set(false);
+    })
+    .editor();
+    let shut = move || window.close(move || picking.set(false));
     view! {
-        <crate::common::Modal label="Choose a channel" close=Callback::new(move |_| close())>
+        <crate::common::Modal label="Choose a channel" close=Callback::new(move |_| shut())>
             <div class="card chpick">
                 <h2>{icon("channel_text")}"Choose a channel"</h2>
                 <input aria-label="search channels" placeholder="Search a name or paste an ID" prop:value=q on:input=move |e| q.set(event_target_value(&e)) />
@@ -2798,11 +2814,11 @@ fn channel_picker(
                                 </div>
                             </div>
                             <p class="muted small">"Made with Channel Setup's rules. Needs your 2FA code."</p>
-                            <div class="acts"><button class="ghost" on:click=move |_| adding.set(false)>"Cancel"</button><button disabled=move || busy.get() on:click=move |_| create()>{busy_label(move || busy.get(), "Make channel")}</button></div>
+                            <div class="acts"><button class="ghost" on:click=move |_| window.close(move || { name.set(String::new()); adding.set(false) })>"Cancel"</button><button disabled=move || busy.get() on:click=move |_| create()>{busy_label(move || busy.get(), "Make channel")}</button></div>
                         </div>
                     </Show>
                 </Show>
-                <div class="acts"><button class="ghost" on:click=move |_| close()>"Close"</button></div>
+                <div class="acts"><button class="ghost" on:click=move |_| shut()>"Close"</button></div>
             </div>
         </crate::common::Modal>
     }
