@@ -13,6 +13,7 @@ use brim_antinuke::{
     },
     ChannelImg, OverwriteImg, RoleImg, CATEGORY,
 };
+use brim_core::make::{self, Access};
 use reqwest::Method;
 use serde_json::{json, Value};
 
@@ -321,7 +322,7 @@ pub(crate) async fn staff_lounge(
         });
         if !exists {
             // No overwrites given: it takes the category's, so it is synced.
-            let body = json!({"name": name, "type": kind, "parent_id": parent});
+            let body = make::channel(name, kind, Access::Category, json!({"parent_id": parent}));
             crate::sections::create(st, guild, None, "channels", body).await?;
             made.push(name);
         }
@@ -360,8 +361,7 @@ pub(crate) async fn staff_chats(
         }
         let mut ows = vec![role(guild as u64, 0, VIEW), bot(st, BOT)];
         ows.extend(roles.iter().map(|&r| role(r, VIEW | SEND | HISTORY, 0)));
-        let body =
-            json!({"name": name, "type": 0, "parent_id": parent, "permission_overwrites": ows});
+        let body = make::channel(name, 0, Access::Own(ows), json!({"parent_id": parent}));
         crate::sections::create(st, guild, None, "channels", body).await?;
         made.push(name);
     }
@@ -434,7 +434,12 @@ pub(crate) async fn information(
             let open = blocked(st, guild, config).await?.is_some();
             let ows = information_overwrites(st, guild, &main, staff, open);
             // At the top of the list, below the channels without a category (owner decision 2026-11-17).
-            let body = json!({"name": INFORMATION, "type": 4, "position": 0, "permission_overwrites": ows});
+            let body = make::channel(
+                INFORMATION,
+                CATEGORY,
+                Access::Own(ows),
+                json!({"position": 0}),
+            );
             made.push(INFORMATION);
             crate::sections::create(st, guild, None, "channels", body).await?
         }
@@ -445,7 +450,7 @@ pub(crate) async fn information(
             .any(|c| c.name == name && c.parent.map(|p| p.to_string()) == Some(cat.clone()));
         if !here {
             // No overwrites given: a new channel takes its category's, so it is synced.
-            let body = json!({"name": name, "type": 0, "parent_id": cat});
+            let body = make::channel(name, 0, Access::Category, json!({"parent_id": cat}));
             crate::sections::create(st, guild, None, "channels", body).await?;
             made.push(name);
         }
@@ -485,7 +490,7 @@ pub(crate) async fn sort_loose(
             Some(c) => c.id.to_string(),
             None => {
                 made.push(name);
-                let body = json!({"name": name, "type": CATEGORY});
+                let body = make::channel(name, CATEGORY, Access::Own(vec![]), json!({}));
                 crate::sections::create(st, guild, None, "channels", body).await?
             }
         };
@@ -708,26 +713,22 @@ pub(crate) async fn info_access(
     Ok(failed)
 }
 
-/// Sends every channel move of a run as one `PATCH /guilds/{guild}/channels`: Discord limits
-/// that route hard, and one call per move made Auto Setup wait on rate limits and drop moves
-/// (the test server, 11-17). Best effort: the setup goes on when Discord refuses. Returns
+/// Sends channel moves with as few `PATCH /guilds/{guild}/channels` as Discord takes: it refuses a
+/// list that puts more than one channel into another category (code 40009), so each of those goes
+/// alone and the places go in one call. Best effort: the setup goes on when Discord refuses. Returns
 /// whether the moves were made.
 pub(crate) async fn send_moves(st: &AppState, guild: i64, moves: Vec<Value>) -> bool {
-    if moves.is_empty() {
-        return true;
-    }
     let path = format!("/guilds/{guild}/channels");
-    if patch(st, &path, guild, json!(moves)).await {
-        return true;
+    let (parents, places): (Vec<_>, Vec<_>) = moves
+        .into_iter()
+        .partition(|m| m.get("parent_id").is_some());
+    let mut calls: Vec<Value> = parents.into_iter().map(|m| json!([m])).collect();
+    if !places.is_empty() {
+        calls.push(json!(places));
     }
-    if moves.len() == 1 {
-        return false;
-    }
-    // Discord refuses the whole list for one bad entry (a full category holds 50 channels),
-    // so each move is tried alone and the others still land.
     let mut all = true;
-    for m in moves {
-        all &= patch(st, &path, guild, json!([m])).await;
+    for c in calls {
+        all &= patch(st, &path, guild, c).await;
     }
     all
 }
@@ -1381,19 +1382,25 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        // Voice Channels is made first; then every move goes in one call.
+        // Voice Channels is made first; then each channel moves in a call of its own: Discord takes one
+        // new category per call (code 40009).
         assert_eq!(
             writes[0],
             (
                 "POST /guilds/1/channels".into(),
-                json!({"name": "Voice Channels", "type": 4})
+                json!({"name": "Voice Channels", "type": 4, "permission_overwrites": []})
             )
         );
-        assert_eq!(writes.len(), 2);
-        assert_eq!(writes[1].0, "PATCH /guilds/1/channels");
+        assert_eq!(writes.len(), 4);
+        assert!(writes[1..]
+            .iter()
+            .all(|w| w.0 == "PATCH /guilds/1/channels"));
         // The verification and golden channels stay out; the rest keep their overwrites.
         assert_eq!(
-            ids(&writes[1].1),
+            writes[1..]
+                .iter()
+                .flat_map(|w| ids(&w.1))
+                .collect::<Vec<_>>(),
             [
                 ("6".into(), json!("40")),
                 ("8".into(), json!("40")),
