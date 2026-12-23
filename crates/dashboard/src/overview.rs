@@ -886,6 +886,7 @@ const RUNS_AGAIN: &[&str] = &[
     "verify_sweep",
     "verify_grant_all",
     "missed_joins",
+    "config_follow",
     "rr_catchup",
     "enforce_permits_sweep",
 ];
@@ -963,6 +964,7 @@ fn job_name(kind: &str) -> String {
         "exempt_roles_move" => "moving exempt roles to members",
         "ticket_type_rename" => "giving the posted ticket panels the new type names",
         "verify_sweep" | "verify_grant_all" | "verify_catch_up" => "giving the verification roles",
+        "config_follow" => "the work after saved settings",
         "missed_joins" => "checking joins made while Brim was offline",
         "temp_voice_disconnect" => "disconnecting temporary voice channels",
         "rr_strip" => "taking a reaction role from members",

@@ -1,0 +1,5 @@
+# Role places were sent as ranks
+
+A server whose roles were never sorted has every role on position 1, and Discord sorts them by age. `roles::ranks` gives each role its own number for that order, which is right for "is this role below Brim's", but the numbers are not Discord's. Setup, a Channel Setup push, a backup load, a nuke revert and "Move role" on the security score sent them as positions. On such a server they were at or above Brim's own place, so Discord refused the whole list. On other servers with gaps the call moved roles that nobody asked to move.
+*Avoid:* a list of role positions comes only from `brim_core::roles::order`, with Discord's own positions read after the last role was made, and holds every role below Brim's. Roles are made highest first, so a new server needs no list at all. `Order::NoRoom` is told to the person (`NO_ROOM`), never tried again.
+*Check:* `order_uses_raw_positions_and_ties`, `the_role_order_uses_discords_own_positions`, `a_role_order_is_sent_in_discords_positions_or_said_plainly`, `the_quarantine_role_moves_by_discords_positions`, and `tools/make-check.mjs`.
