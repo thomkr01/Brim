@@ -434,6 +434,8 @@ fn joining(got: Option<Value>, before: &Value, g: &str, tries: u32) -> (Value, u
             }
         },
         _ if waited => (before.clone(), if looked { 0 } else { tries + 1 }),
+        // The page is open: it stays, and the next page asks again. It can show what is shown once.
+        _ if before["guild"] == g && blocked(before).is_none() => (before.clone(), 0),
         // Failed: nothing is shown as allowed (the server still refuses); the page offers a retry.
         _ => (json!({ "guild": g, "failed": true }), 0),
     }
@@ -1618,5 +1620,18 @@ mod tests {
         assert_eq!((&v["offline"], n), (&json!(true), 1), "not asked this time");
         let open = json!({"guild": "5", "level": "owner", "pages": {}});
         assert_eq!(joining(Some(open.clone()), &off, "5", 3), (open, 0));
+    }
+
+    /// A page that is open stays when its access cannot be read again: it can show a key that is
+    /// shown only once.
+    #[test]
+    fn a_failed_read_again_keeps_the_open_page() {
+        let open = json!({"guild": "5", "level": "owner", "pages": {"rescue": "full"}});
+        assert_eq!(joining(None, &open, "5", 0), (open.clone(), 0));
+        // An answer about another server, or one that opened no page, is no reason to show one.
+        assert_eq!(blocked(&joining(None, &open, "6", 0).0), Some("failed"));
+        for shut in [json!({"guild": "5", "failed": true}), json!({"guild": "5", "level": "none", "gone": true})] {
+            assert_eq!(blocked(&joining(None, &shut, "5", 0).0), Some("failed"));
+        }
     }
 }

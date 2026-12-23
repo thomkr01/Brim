@@ -303,6 +303,20 @@ const run = async (browser, gid, { shots, only } = {}) => {
     if (s.sent.length !== 2) failed.push(`setup: "Try again" sent ${s.sent.length - 1} starts`);
   });
 
+  await part('a rescue key and a lost connection', async (person) => {
+    // The key is shown once: a read that fails right after it was made leaves it on the page.
+    const page = await person();
+    await open(page, server({ state: 'done' }), { screen: 7, set: [] });
+    await head(page, /rescue key/, 'the rescue step');
+    await page.route('**/rescue/regenerate', (r) => r.fulfill({ json: { key: 'only-shown-once', uri: 'otpauth://totp/Brim?secret=ABC' } }));
+    let lost = 0;
+    await page.route('**/access*', (r) => { lost += 1; return r.fulfill({ status: 502, json: { error: 'lost' } }); });
+    await button(page, 'Make rescue key').click();
+    if (!(await until(() => lost, Boolean))) failed.push('setup: the access is not read again after a new key');
+    await settle(page);
+    if (!(await page.locator('.setup-rescue pre', { hasText: 'only-shown-once' }).count())) failed.push('setup: a failed read took the new rescue key away');
+  });
+
   await part('a save in between', async (person) => {
     // Another person saves while the questions are open: the choices go on top of that save.
     const s = server({ conflicts: 2, theirs: { raider_list: { enabled: true }, tickets: { enabled: true } } }), page = await person();
