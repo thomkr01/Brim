@@ -142,6 +142,20 @@ async fn set_state(db: &PgPool, guild: u64, snap: &Snapshot, state: &str) -> Res
     Ok(done.rows_affected() > 0)
 }
 
+/// Keeps what an unlock could not put back (`left`), as an active lock the next unlock takes.
+pub async fn keep_lock(db: &PgPool, guild: u64, left: &Snapshot) -> Result<()> {
+    sqlx::query(
+        "UPDATE lock_snapshots SET snapshot=$3, state='locked'
+         WHERE guild_id=$1 AND kind=$2 AND state='unlocking'",
+    )
+    .bind(guild as i64)
+    .bind(lock_key(left))
+    .bind(sqlx::types::Json(left))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// Deletes a lock whose unlock has run, unless it was locked again meanwhile.
 pub async fn drop_lock(db: &PgPool, guild: u64, snap: &Snapshot) -> Result<()> {
     sqlx::query("DELETE FROM lock_snapshots WHERE guild_id=$1 AND kind=$2 AND state='unlocking'")

@@ -163,9 +163,9 @@ async fn put_role(
     Ok(())
 }
 
-/// The bits panic's server lock will take from each main role (@everyone when none are set),
-/// read before the lock. A role an earlier lock already stripped has nothing left to take. Never a
-/// bit the role lock takes too (Mention @everyone): a category allow would beat that lock.
+/// The bits panic's server lock will take from each role it locks (`lockdown::locked_roles`), read
+/// before the lock. A role an earlier lock already stripped has nothing left to take. Never a bit
+/// the role lock takes too (Mention @everyone): a category allow would beat that lock.
 fn taken(
     roles: &[twilight_model::guild::Role],
     main: &[u64],
@@ -174,12 +174,11 @@ fn taken(
 ) -> Vec<(u64, u64, bool)> {
     let mask = (lockdown_bits::SILENCE | if voice { lockdown_bits::VOICE } else { 0 })
         & !lockdown_bits::DANGEROUS;
+    let locked = lockdown_bits::locked_roles(gid, main);
     roles
         .iter()
         .map(|r| (r.id.get(), r.permissions.bits() & mask, r.managed))
-        .filter(|(id, bits, _)| {
-            *bits != 0 && (main.contains(id) || (main.is_empty() && *id == gid))
-        })
+        .filter(|(id, bits, _)| *bits != 0 && locked.contains(id))
         .collect()
 }
 
@@ -1317,8 +1316,12 @@ mod tests {
         ];
         // No main roles: @everyone (the guild id) is the one locked.
         assert_eq!(taken(&roles, &[], 9, false), [(9, send | react, false)]);
-        // Main roles set: only those, and a role with nothing to lose is skipped.
-        assert_eq!(taken(&roles, &[5, 6], 9, false), [(5, send, false)]);
+        // Main roles set: those and @everyone, which the lock takes writing from too, so members
+        // who write through either keep it in an exempt category. One with nothing to lose is left.
+        assert_eq!(
+            taken(&roles, &[5, 6], 9, false),
+            [(9, send | react, false), (5, send, false)]
+        );
         // Already allowed, denied on the role or denied to @everyone: never given.
         assert_eq!(give_back(send | react, (0, 0), 0), send | react);
         assert_eq!(give_back(send | react, (0, react), 0), send);

@@ -927,7 +927,7 @@ fn may(state: &Value, g: i64, channel: &str, held: &[u64]) -> u64 {
 /// nothing that the setup should have solved.
 #[tokio::test]
 async fn after_setup_a_lock_stops_members() {
-    use brim_automod::lockdown::{plan, LockKind, Op, RoleInfo, SEND_MESSAGES, VIEW_CHANNEL};
+    use brim_automod::lockdown::{plan, LockKind, Op, RoleInfo, Who, SEND_MESSAGES, VIEW_CHANNEL};
     let Some(w) = World::new(17, json!({"world": "new"})).await else {
         return;
     };
@@ -976,7 +976,13 @@ async fn after_setup_a_lock_stops_members() {
             managed: r["managed"] == true,
         })
         .collect();
-    let lock = plan(&LockKind::Server, w.g as u64, &[member], &roles, 99, false);
+    let brim: Vec<u64> = roles.iter().filter(|r| r.managed).map(|r| r.id).collect();
+    let who = Who {
+        main: &[member],
+        staff: &[],
+        brim: &brim,
+    };
+    let lock = plan(&LockKind::Server, w.g as u64, who, &roles, false);
     for o in lock.ops {
         if let Op::SetRolePerms { role, perms } = o {
             let l = s["roles"].as_array_mut().unwrap().iter_mut();

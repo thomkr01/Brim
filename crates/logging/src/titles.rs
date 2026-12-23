@@ -99,6 +99,7 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
         "Scheduled Action Dropped",
         "Scheduled action dropped",
     ),
+    ("server", "Lock Incomplete", "Lock incomplete"),
     ("server", "Unlock Incomplete", "Unlock incomplete"),
     (
         "server",

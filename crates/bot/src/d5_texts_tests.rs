@@ -9,6 +9,7 @@ fn every_d5_log_default_reads_as_the_code_builds_it() {
     check("mod_command", lockdown::state_log(false), true);
     check("mod_command", lockdown::state_log(true), true);
     check("server", lockdown::incomplete_log(3), true);
+    check("server", lockdown::kept_log(1 << 11), true);
     check(
         "server",
         lockdown::startup_failed_log("verify_catch_up", 5),

@@ -2111,10 +2111,12 @@ fn lock_target(e: &AuditLogEntry, locks: &[brim_automod::lockdown::Snapshot]) ->
         }
         A::ChannelOverwriteUpdate | A::ChannelOverwriteDelete => {
             let role = e.options.as_ref()?.id?.get();
-            // As `lockdown::exec` wrote it: the overwrite before the lock, with SILENCE denied.
+            // As `lockdown::exec` wrote it: the overwrite before the lock, with SILENCE denied. One
+            // that lets staff go on is no lock on them.
             let (allow, deny) = locks
                 .iter()
                 .filter(|l| l.channel_denies.contains(&(target, role)))
+                .filter(|l| l.shown_in(target, role).is_none())
                 .map(|l| {
                     l.prior
                         .iter()
@@ -6354,6 +6356,10 @@ mod tests {
         // The lock saved allow Manage Channels (16); staff took it away since. A set-back must
         // not give it back, unless the entry's old allow still had it.
         let mut managed = lock.clone();
+        let mut shown = lock.clone();
+        shown.shown = vec![(9, 5, 2048)];
+        let deny = json!([{"key": "deny", "old_value": "0", "new_value": "2048"}]);
+        assert_eq!(lock_target(&entry(14, "9", deny), &[shown]), None, "staff");
         managed.prior = vec![(9, 5, 16 | 65536, 1024)];
         let allow_of = |old: &str| match lock_target(
             &entry(

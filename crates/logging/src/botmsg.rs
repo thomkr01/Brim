@@ -696,6 +696,7 @@ pub const FACTS: &[&str] = &[
     "log.verification.take_back_failed",
     "log.mod_command.server_locked",
     "log.mod_command.server_unlocked",
+    "log.server.lock_incomplete",
     "log.server.unlock_incomplete",
     "log.server.startup_check_failed",
     "log.server.scheduled_action_failed",
@@ -2520,8 +2521,11 @@ fn d5_entries(out: &mut Vec<Def>) {
         );
     }
     plain(out, "server.unlock_incomplete", "Unlock Incomplete", srv, "Unlock Incomplete", ALERT,
-        vec!["`{tries}` permission changes could not be undone. Check the bot's role and permissions, then fix them by hand.".into()],
+        vec!["`{tries}` permission changes could not be undone. Check Brim's role and permissions. Brim tries again for about 15 minutes; after that, fix them by hand.".into()],
         &["tries"], &["tries"], "how many permission changes could not be undone");
+    plain(out, "server.lock_incomplete", "Lock Incomplete", srv, "Lock Incomplete", ALERT,
+        vec!["Everyone still has {permissions}. Brim has this only through @everyone, so Brim could not give it back later. Give it to Brim's own role in Discord, then lock again.".into()],
+        &["permissions"], &["permissions"], "the permissions the lock left");
     plain(out, "server.startup_check_failed", "Scheduled Action Failed: a startup check gave up", srv, "Scheduled Action Failed", RED,
         vec![l("Action", "`{job}`"), "Gave up after {tries} failed tries. It runs again when Brim reconnects; check the bot log.".into()],
         &["job", "tries"], &["job", "tries"], "the check and how many tries failed");
@@ -6527,6 +6531,7 @@ pub const LOG_TYPES: &[(&str, &[&str])] = &[
             "Backup Created",
             "Scheduled Action Failed",
             "Scheduled Action Dropped",
+            "Lock Incomplete",
             "Unlock Incomplete",
             "App Command Permission Update",
             "Boost Level Changed",

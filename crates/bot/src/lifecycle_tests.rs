@@ -970,7 +970,7 @@ async fn panic_stops_writing_and_puts_it_back() {
         t.set(|m| {
             m.members.insert((g, crate::test_support::ME), vec![7 + i]);
             m.roles
-                .insert(g, vec![(g, false, everyone, 0), (7 + i, false, 0, 5)]);
+                .insert(g, vec![(g, false, everyone, 0), (7 + i, false, 8, 5)]);
             // The category already denies @everyone reactions: the exemption must not open them.
             let deny = (1u64 << 6).to_string();
             m.overwrites.insert(
@@ -1097,7 +1097,7 @@ async fn a_lock_makes_the_quarantine_channel_read_only() {
         m.members.insert((g, crate::test_support::ME), vec![7]);
         m.roles.insert(
             g,
-            vec![(g, false, SEND | (1 << 10), 0), (QROLE, false, 0, 1), (7, false, 0, 5)],
+            vec![(g, false, SEND | (1 << 10), 0), (QROLE, false, 0, 1), (7, false, 8, 5)],
         );
         m.overwrites.insert(
             QCHAN,
@@ -1147,7 +1147,7 @@ async fn panic_takes_back_what_an_older_lock_gave_up() {
     t.set(|m| {
         m.members.insert((g, crate::test_support::ME), vec![7]);
         m.roles
-            .insert(g, vec![(g, false, SEND | (1 << 10), 0), (7, false, 0, 5)]);
+            .insert(g, vec![(g, false, SEND | (1 << 10), 0), (7, false, 8, 5)]);
     });
     let perms = |id: u64| {
         t.mock.lock().unwrap().roles[&g]
@@ -1223,7 +1223,7 @@ async fn panic_takes_back_what_an_older_lock_gave_up() {
     t.set(|m| {
         m.members.insert((g1, crate::test_support::ME), vec![8]);
         m.roles
-            .insert(g1, vec![(g1, false, SEND | (1 << 10), 0), (8, false, 0, 5)]);
+            .insert(g1, vec![(g1, false, SEND | (1 << 10), 0), (8, false, 8, 5)]);
     });
     crate::lockdown::lock(&t.app, gid1, LockKind::Server)
         .await
@@ -1974,7 +1974,7 @@ async fn a_panic_start_cut_off_by_a_restart_is_finished() {
     t.set(|m| {
         m.members.insert((g, crate::test_support::ME), vec![7]);
         m.roles
-            .insert(g, vec![(g, false, SEND | (1 << 10), 0), (7, false, 0, 5)]);
+            .insert(g, vec![(g, false, SEND | (1 << 10), 0), (7, false, 8, 5)]);
     });
     // As `start` leaves it when the bot stops right after the end job was saved.
     let cut = json!({"lock_mod_commands": false, "unlock": false, "exempt": [], "locked": false,

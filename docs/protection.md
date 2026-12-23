@@ -35,6 +35,11 @@ The action "Log" is the test mode of the golden channel. Brim then logs who writ
 
 Lock one channel or the whole server. A lock takes writing from your main roles and from @everyone. You can set a timer. Unlock puts back exactly what the lock changed.
 
+- **Staff keep writing.** Roles with a staff permit write on during a lock of the server or of one channel, where they could write before it. The unlock takes back what the lock gave them.
+- **New members can verify.** The verification channel stays visible to @everyone, also while the other channels are hidden.
+- **What Brim cannot give back stays.** Discord lets Brim give only a permission that Brim has itself. When Brim has one only through @everyone, the lock leaves it, and the server log says which one ("Lock Incomplete"). Give Brim's role Administrator to lock everything.
+- **An unlock that Discord refuses is tried again.** Brim tries for about 15 minutes, then the log asks you to fix the rest by hand.
+
 ## Verification
 
 Members solve a captcha in Discord or on the web. The time limit stops while a member is timed out. Brim makes a deleted verification channel again, and posts a deleted Verify button again. When members cannot verify (Brim may not give the role, or there is no button), nobody is removed: the time limit begins again, and the Overview shows why. Time while Brim was offline does not count. The Verification Log tab shows each result for 30 days: who passed, who did not verify in time, who was blocked at web verification, possible alt accounts, and members whose roles could not be given.

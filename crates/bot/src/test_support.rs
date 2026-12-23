@@ -289,6 +289,9 @@ fn live_route(m: &mut Mock, method: &str, parts: &[&str], body: &str) -> Option<
     } else {
         0
     };
+    // What Brim may give; everything when the test puts no Brim in the server.
+    let worn = m.members.get(&(gid, ME)).cloned();
+    let fail_role_edit = m.fail_role_edit;
     let l = m.live.get_mut(&gid)?;
     let at = |all: &[Value], id: &str| all.iter().position(|x| x["id"] == id);
     let gone = |code: u64| (404, json!({"code": code, "message": "x"}).to_string());
@@ -370,6 +373,22 @@ fn live_route(m: &mut Mock, method: &str, parts: &[&str], body: &str) -> Option<
         }
         ("PATCH", ["guilds", _, "roles", r]) => match at(&l.roles, r) {
             Some(i) => {
+                let bits = |r: &Value| n(r["permissions"].as_str().unwrap_or("0")).unwrap_or(0);
+                let mine = l.roles.iter().filter(|r| {
+                    let id = r["id"].as_str().and_then(n).unwrap_or(0);
+                    id == gid || worn.as_ref().is_none_or(|w| w.contains(&id))
+                });
+                let mine = match worn {
+                    Some(_) => mine.fold(0, |a, r| a | bits(r)),
+                    None => 1 << 3,
+                };
+                let change = match b.get("permissions") {
+                    Some(_) => bits(&l.roles[i]) ^ bits(&b),
+                    None => 0,
+                };
+                if fail_role_edit || (mine & (1 << 3) == 0 && change & !mine != 0) {
+                    return Some(refusal(403, 50013));
+                }
                 merge(&mut l.roles[i], &b);
                 if let Some(c) = b["color"].as_u64() {
                     l.roles[i]["colors"]["primary_color"] = json!(c);

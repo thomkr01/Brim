@@ -3,8 +3,8 @@ use anyhow::Result;
 use brim_automod::{
     discord_api::MAX_INVITE_PAUSE_MS,
     lockdown::{
-        hide_allowed, missing, plan, unlock_ops, JoinLock, LockKind, Op, Plan, RoleInfo, Snapshot,
-        SILENCE, VIEW_CHANNEL,
+        hide_allowed, missing, names_and, plan, show_staff, unlock_ops, JoinLock, LockKind, Op,
+        Plan, RoleInfo, Snapshot, There, Who, SILENCE, VIEW_CHANNEL,
     },
     store,
 };
@@ -14,7 +14,7 @@ use twilight_model::{
     guild::Permissions,
     http::permission_overwrite::{PermissionOverwrite, PermissionOverwriteType},
     id::{
-        marker::{ChannelMarker, GuildMarker, UserMarker},
+        marker::{ChannelMarker, GuildMarker, RoleMarker, UserMarker},
         Id,
     },
 };
@@ -30,6 +30,7 @@ use brim_logging::{
 };
 use std::time::{Duration, Instant};
 use twilight_model::channel::message::Embed;
+use twilight_model::channel::permission_overwrite::PermissionOverwriteType as ModelOverwriteType;
 
 /// Runs one op; returns the channel it created, if any.
 async fn exec(app: &App, gid: Id<GuildMarker>, op: &Op, snap: &Snapshot) -> Result<Option<u64>> {
@@ -64,7 +65,7 @@ async fn exec(app: &App, gid: Id<GuildMarker>, op: &Op, snap: &Snapshot) -> Resu
                 .update_channel_permission(Id::new(*channel), &o)
                 .await?;
         }
-        Op::ShowStaff {
+        Op::Show {
             channel,
             role,
             allow: give,
@@ -89,7 +90,7 @@ async fn exec(app: &App, gid: Id<GuildMarker>, op: &Op, snap: &Snapshot) -> Resu
             // @everyone may read it but not write, so members see why the server went quiet.
             let everyone = twilight_model::channel::permission_overwrite::PermissionOverwrite {
                 id: gid.cast(),
-                kind: twilight_model::channel::permission_overwrite::PermissionOverwriteType::Role,
+                kind: ModelOverwriteType::Role,
                 allow: Permissions::VIEW_CHANNEL | Permissions::READ_MESSAGE_HISTORY,
                 deny: Permissions::SEND_MESSAGES,
             };
@@ -197,6 +198,7 @@ pub async fn lock_marked(
         return Ok(false);
     }
     let plan = plan_now(app, gid, &kind, &held).await?;
+    let kept = plan.kept;
     // Saved first so a failure halfway can still be unlocked exactly, or finished after a restart.
     let r = store::save_lock(&app.pool, gid.get(), &plan.snapshot).await;
     forget_locks(gid.get());
@@ -212,6 +214,11 @@ pub async fn lock_marked(
     }
     apply(app, gid, plan).await?;
     announce(app, gid, state_log(false)).await;
+    if kept != 0 {
+        if let Err(e) = send_log(app, gid.get(), LogKind::Server, kept_log(kept)).await {
+            tracing::warn!(?e, "could not log what a lock left");
+        }
+    }
     // The same "Lock voice too" switch as the plan: with it off, voice stays open, temporary voice too.
     if kind.covers().0
         && app
@@ -270,12 +277,9 @@ async fn plan_now(
         .model()
         .await?
         .roles;
-    let bot_position = roles
-        .iter()
-        .filter(|r| mine.contains(&r.id))
-        .map(|r| r.position as i32)
-        .max()
-        .unwrap_or(0);
+    let mine: Vec<u64> = mine.iter().map(|r| r.get()).collect();
+    let staff = brim_core::permits::all_staff_roles(&app.pool, gid.get() as i64).await?;
+    let staff: Vec<u64> = staff.into_iter().map(|s| s as u64).collect();
     let mut info: Vec<RoleInfo> = roles
         .iter()
         .map(|r| RoleInfo {
@@ -287,9 +291,16 @@ async fn plan_now(
         .collect();
     // The overwrites of the channel a channel lock is for, and what @everyone may do in it.
     let mut there = vec![];
+    let mut staff_perms = combined(gid, &staff, &info);
     if let LockKind::Channel(c) = *kind {
         let ch = app.http.channel(Id::new(c)).await?.model().await?;
         there = ch.permission_overwrites.unwrap_or_default();
+        // What other active locks took from a role counts: it comes back while this lock lasts.
+        let live = info.iter().map(|r| (Id::new(r.id), r.perms)).collect();
+        let before = unlocked(app, gid, live).await?;
+        info.iter_mut()
+            .for_each(|r| r.perms = before[&Id::new(r.id)]);
+        staff_perms = combined(gid, &staff, &info);
         if let (Some(e), Some(o)) = (
             info.iter_mut().find(|r| r.id == gid.get()),
             there.iter().find(|o| o.id.get() == gid.get()),
@@ -301,9 +312,12 @@ async fn plan_now(
     let mut plan = plan(
         kind,
         gid.get(),
-        &main_roles,
+        Who {
+            main: &main_roles,
+            staff: &staff,
+            brim: &mine,
+        },
         &info,
-        bot_position,
         cfg.lockdown_prefs.voice,
     );
     if let LockKind::Channel(c) = *kind {
@@ -312,6 +326,17 @@ async fn plan_now(
             .filter(|o| plan.snapshot.channel_denies.contains(&(c, o.id.get())))
             .map(|o| (c, o.id.get(), o.allow.bits(), o.deny.bits()))
             .collect();
+        let ows: Vec<(u64, u64, u64, u64)> = there
+            .iter()
+            .filter(|o| o.kind == ModelOverwriteType::Role)
+            .map(|o| (c, o.id.get(), o.allow.bits(), o.deny.bits()))
+            .collect();
+        let there = There {
+            staff: &staff_perms,
+            overwrites: &ows,
+            held,
+        };
+        show_staff(&mut plan, gid.get(), &main_roles, c, false, there);
     }
     // The quarantine channel lets the quarantine role send, which taking Send from the main roles
     // does not reach: a lock of the channels makes it read only there too, and the unlock puts the
@@ -356,20 +381,16 @@ async fn plan_now(
                         c.permission_overwrites
                             .iter()
                             .flatten()
-                            .filter(|o| o.kind == twilight_model::channel::permission_overwrite::PermissionOverwriteType::Role)
+                            .filter(|o| o.kind == ModelOverwriteType::Role)
                             .map(move |o| (c.id.get(), o.id.get(), o.allow.bits(), o.deny.bits()))
                     })
-                    .filter(|o| !held.contains(&(o.0, o.1)))
                     .collect();
-                let staff: Vec<(u64, u64)> =
-                    brim_core::permits::all_staff_roles(&app.pool, gid.get() as i64)
-                        .await?
-                        .into_iter()
-                        .filter_map(|s| info.iter().find(|r| r.id == s as u64))
-                        .filter(|r| r.perms & (1 << 3) == 0)
-                        .map(|r| (r.id, r.perms))
-                        .collect();
-                hide_allowed(&mut plan, gid.get(), &main_roles, door, &staff, &ows);
+                let there = There {
+                    staff: &staff_perms,
+                    overwrites: &ows,
+                    held,
+                };
+                hide_allowed(&mut plan, gid.get(), &main_roles, door, there);
             }
             Err(e) => tracing::warn!(?e, "reading the channels for a blind lock failed"),
         }
@@ -388,6 +409,18 @@ async fn plan_now(
         }
     }
     Ok(plan)
+}
+
+/// (role, its permissions together with those of @everyone) of the staff roles without
+/// Administrator.
+fn combined(gid: Id<GuildMarker>, staff: &[u64], roles: &[RoleInfo]) -> Vec<(u64, u64)> {
+    let everyone = roles.iter().find(|r| r.id == gid.get());
+    let everyone = everyone.map_or(0, |r| r.perms);
+    let staff = roles.iter().filter(|r| staff.contains(&r.id));
+    staff
+        .filter(|r| r.perms & (1 << 3) == 0)
+        .map(|r| (r.id, r.perms | everyone))
+        .collect()
 }
 
 /// Channels a restore or a nuke revert made again (`made`) while a blind lock is on: those a main
@@ -424,32 +457,36 @@ pub(crate) async fn lock_new_channels(app: &App, gid: Id<GuildMarker>, made: &[u
             c.permission_overwrites
                 .iter()
                 .flatten()
-                .filter(|o| {
-                    o.kind
-                        == twilight_model::channel::permission_overwrite::PermissionOverwriteType::Role
-                })
+                .filter(|o| o.kind == ModelOverwriteType::Role)
                 .map(move |o| (c.id.get(), o.id.get(), o.allow.bits(), o.deny.bits()))
         })
-        .filter(|o| !held.contains(&(o.0, o.1)))
         .collect();
-    let roles = crate::hierarchy::ranked(gid, app.http.roles(gid).await?.models().await?);
-    // Staff keep their channels, as at the lock (the role's permissions before the lock).
-    let staff: Vec<(u64, u64)> = brim_core::permits::all_staff_roles(&app.pool, gid.get() as i64)
+    // Staff keep their channels, as at the lock (the permissions before the lock).
+    let live = app.http.roles(gid).await?.models().await?;
+    let live = live.iter().map(|r| (r.id, r.permissions.bits())).collect();
+    let roles: Vec<RoleInfo> = unlocked(app, gid, live)
         .await?
         .into_iter()
-        .filter_map(|s| roles.iter().find(|r| r.id.get() == s as u64))
-        .map(|r| {
-            let id = r.id.get();
-            let before = snap.role_perms.iter().find(|(x, _)| *x == id).map(|p| p.1);
-            (id, before.unwrap_or(r.permissions.bits()))
+        .map(|(id, perms)| RoleInfo {
+            id: id.get(),
+            perms,
+            position: 0,
+            managed: false,
         })
-        .filter(|(_, p)| p & (1 << 3) == 0)
         .collect();
+    let staff = brim_core::permits::all_staff_roles(&app.pool, gid.get() as i64).await?;
+    let staff: Vec<u64> = staff.into_iter().map(|s| s as u64).collect();
     let mut plan = Plan {
-        ops: vec![],
         snapshot: snap,
+        ..Default::default()
     };
-    hide_allowed(&mut plan, gid.get(), &main_roles, door, &staff, &ows);
+    let there = There {
+        staff: &combined(gid, &staff, &roles),
+        overwrites: &ows,
+        held: &held,
+    };
+    let door = door.filter(|d| made.contains(d));
+    hide_allowed(&mut plan, gid.get(), &main_roles, door, there);
     if plan.ops.is_empty() {
         return Ok(());
     }
@@ -470,8 +507,8 @@ async fn apply(app: &App, gid: Id<GuildMarker>, mut plan: Plan) -> Result<()> {
         let r = exec(app, gid, op, &plan.snapshot).await;
         // One channel Brim cannot change must not leave the other channels of a blind lock open.
         let r = match (op, r) {
-            (Op::HideChannel { .. } | Op::ShowStaff { .. }, Err(e)) => {
-                tracing::warn!(?e, "a blind lock channel step failed");
+            (Op::HideChannel { .. } | Op::Show { .. }, Err(e)) => {
+                tracing::warn!(?e, "a lock's channel step failed");
                 None
             }
             (_, r) => r?,
@@ -490,46 +527,50 @@ async fn apply(app: &App, gid: Id<GuildMarker>, mut plan: Plan) -> Result<()> {
 /// perms may already be half locked) and runs its ops again.
 pub async fn resume(app: &App) -> Result<()> {
     for (guild, snap, unlocking) in store::interrupted(&app.pool).await? {
-        let gid = Id::new(guild);
         // `interrupted` flipped cut-off unlocks back to locked.
         forget_locks(guild);
-        let r = async {
-            match (unlocking, &snap.kind) {
-                (true, kind) => unlock(app, gid, kind.as_ref()).await.map(drop),
-                (false, Some(k)) => {
-                    let mut ops = plan_now(app, gid, k, &[]).await?.ops;
-                    // Only what the saved snapshot gives back: a channel or role made or changed
-                    // since the lock was saved has nothing there, so the unlock could not restore it.
-                    ops.retain(|o| match o {
-                        Op::DenyChannelSend { channel, role }
-                        | Op::HideChannel { channel, role }
-                        | Op::ShowStaff { channel, role, .. } => {
-                            snap.channel_denies.contains(&(*channel, *role))
-                        }
-                        Op::SetRolePerms { role, .. } => {
-                            snap.role_perms.iter().any(|(r, _)| r == role)
-                        }
-                        _ => true,
-                    });
-                    apply(
-                        app,
-                        gid,
-                        Plan {
-                            ops,
-                            snapshot: snap.clone(),
-                        },
-                    )
-                    .await
-                }
-                (false, None) => Ok(store::lock_done(&app.pool, guild, &snap).await?),
-            }
-        }
-        .await;
-        if let Err(e) = r {
+        if let Err(e) = resume_one(app, Id::new(guild), &snap, unlocking).await {
             tracing::warn!(?e, guild, unlocking, "resuming an interrupted lock failed");
         }
     }
     Ok(())
+}
+
+async fn resume_one(
+    app: &App,
+    gid: Id<GuildMarker>,
+    snap: &Snapshot,
+    unlocking: bool,
+) -> Result<()> {
+    let k = match (unlocking, &snap.kind) {
+        (true, kind) => return unlock(app, gid, kind.as_ref()).await.map(drop),
+        (false, None) => return Ok(store::lock_done(&app.pool, gid.get(), snap).await?),
+        (false, Some(k)) => k,
+    };
+    let mut ops = plan_now(app, gid, k, &[]).await?.ops;
+    // Only what the saved snapshot gives back: a channel or role made or changed since the lock
+    // was saved has nothing there, so the unlock could not restore it.
+    ops.retain(|o| match o {
+        Op::DenyChannelSend { channel, role }
+        | Op::HideChannel { channel, role }
+        | Op::Show { channel, role, .. } => snap.channel_denies.contains(&(*channel, *role)),
+        Op::SetRolePerms { role, .. } => {
+            let mut all = snap.role_perms.iter().chain(&snap.given);
+            all.any(|(r, _)| r == role)
+        }
+        _ => true,
+    });
+    let snapshot = snap.clone();
+    apply(
+        app,
+        gid,
+        Plan {
+            ops,
+            snapshot,
+            kept: 0,
+        },
+    )
+    .await
 }
 
 /// Threads cannot have permission overwrites, so a channel lock there locks the thread itself.
@@ -614,24 +655,37 @@ fn with_saved(
     info: std::sync::Arc<crate::hierarchy::GuildInfo>,
     locks: &[Snapshot],
 ) -> std::sync::Arc<crate::hierarchy::GuildInfo> {
-    let saved: Vec<&(u64, u64)> = locks.iter().flat_map(|l| &l.role_perms).collect();
-    if saved.is_empty() {
+    if locks
+        .iter()
+        .all(|l| l.role_perms.is_empty() && l.given.is_empty())
+    {
         return info;
     }
     let mut i = (*info).clone();
-    for (r, p) in saved {
-        if let Some(live) = i.role_perms.get_mut(&Id::new(*r)) {
+    put_back(&mut i.role_perms, locks);
+    std::sync::Arc::new(i)
+}
+
+/// Role permissions as they were before the locks: what they took comes back, and what they gave
+/// staff roles for the time of the lock goes.
+fn put_back(perms: &mut std::collections::HashMap<Id<RoleMarker>, u64>, locks: &[Snapshot]) {
+    for &(r, p) in locks.iter().flat_map(|l| &l.role_perms) {
+        if let Some(live) = Id::new_checked(r).and_then(|r| perms.get_mut(&r)) {
             *live |= p;
         }
     }
-    std::sync::Arc::new(i)
+    for &(r, p) in locks.iter().flat_map(|l| &l.given) {
+        if let Some(live) = Id::new_checked(r).and_then(|r| perms.get_mut(&r)) {
+            *live &= !p;
+        }
+    }
 }
 
 /// Role permissions with what the active locks saved put back ([`unlocked_info`]).
 pub async fn unlocked_role_perms(
     app: &App,
     gid: Id<GuildMarker>,
-) -> Result<std::collections::HashMap<Id<twilight_model::id::marker::RoleMarker>, u64>> {
+) -> Result<std::collections::HashMap<Id<RoleMarker>, u64>> {
     Ok(unlocked_info(app, gid).await?.role_perms.clone())
 }
 
@@ -640,15 +694,9 @@ pub async fn unlocked_role_perms(
 pub async fn unlocked(
     app: &App,
     gid: Id<GuildMarker>,
-    mut perms: std::collections::HashMap<Id<twilight_model::id::marker::RoleMarker>, u64>,
-) -> Result<std::collections::HashMap<Id<twilight_model::id::marker::RoleMarker>, u64>> {
-    for snap in active_locks(app, gid.get()).await?.iter() {
-        for &(r, p) in &snap.role_perms {
-            if let Some(live) = Id::new_checked(r).and_then(|r| perms.get_mut(&r)) {
-                *live |= p;
-            }
-        }
-    }
+    mut perms: std::collections::HashMap<Id<RoleMarker>, u64>,
+) -> Result<std::collections::HashMap<Id<RoleMarker>, u64>> {
+    put_back(&mut perms, &active_locks(app, gid.get()).await?);
     Ok(perms)
 }
 
@@ -673,12 +721,14 @@ pub async fn unlocked_channels(
             if let Some(&(_, _, allow, deny)) =
                 snap.prior.iter().find(|p| p.0 == channel && p.1 == role)
             {
-                all.push(twilight_model::channel::permission_overwrite::PermissionOverwrite {
-                    id: Id::new(role),
-                    kind: twilight_model::channel::permission_overwrite::PermissionOverwriteType::Role,
-                    allow: Permissions::from_bits_retain(allow),
-                    deny: Permissions::from_bits_retain(deny),
-                });
+                all.push(
+                    twilight_model::channel::permission_overwrite::PermissionOverwrite {
+                        id: Id::new(role),
+                        kind: ModelOverwriteType::Role,
+                        allow: Permissions::from_bits_retain(allow),
+                        deny: Permissions::from_bits_retain(deny),
+                    },
+                );
             }
         }
     }
@@ -793,8 +843,16 @@ pub(crate) fn state_log(lift: bool) -> Log {
 
 pub(crate) fn incomplete_log(failed: impl std::fmt::Display) -> Log {
     Log::new("Unlock Incomplete", ALERT)
-        .text(&format!("`{failed}` permission changes could not be undone. Check the bot's role and permissions, then fix them by hand."))
+        .text(&format!("`{failed}` permission changes could not be undone. Check Brim's role and permissions. Brim tries again for about 15 minutes; after that, fix them by hand."))
         .var("tries", &failed.to_string())
+}
+
+/// What a lock left (`Plan::kept`).
+pub(crate) fn kept_log(kept: u64) -> Log {
+    let kept = names_and(kept);
+    Log::new("Lock Incomplete", ALERT)
+        .text(&format!("Everyone still has {kept}. Brim has this only through @everyone, so Brim could not give it back later. Give it to Brim's own role in Discord, then lock again."))
+        .var("permissions", &kept)
 }
 
 pub(crate) fn startup_failed_log(kind: &str, tries: i64) -> Log {
@@ -873,7 +931,8 @@ async fn relink_roles_now(
     let locks = store::locks(&app.pool, gid.get()).await?;
     if !locks
         .iter()
-        .any(|s| s.role_perms.iter().any(|(r, _)| map.contains_key(r)))
+        .flat_map(|s| s.role_perms.iter().chain(&s.given))
+        .any(|(r, _)| map.contains_key(r))
     {
         return Ok(());
     }
@@ -888,7 +947,7 @@ async fn relink_roles_now(
         .collect();
     // Every lock's entry moves to the new id first, so a failed PATCH or a crash still leaves an
     // unlock that knows the role; then one PATCH per role takes what all its locks take.
-    let mut strip: std::collections::HashMap<u64, (u64, u64)> = Default::default();
+    let mut strip: std::collections::HashMap<u64, (u64, u64, u64)> = Default::default();
     for mut snap in locks {
         let takes = snap.takes();
         let mut moved = false;
@@ -900,7 +959,18 @@ async fn relink_roles_now(
                 continue;
             };
             *entry = (new, now);
-            strip.entry(new).or_insert((now, 0)).1 |= takes;
+            strip.entry(new).or_insert((now, 0, 0)).1 |= takes;
+            moved = true;
+        }
+        for entry in snap.given.iter_mut() {
+            let Some(&new) = map.get(&entry.0) else {
+                continue;
+            };
+            let Some(&(_, now)) = live.iter().find(|(r, _)| *r == new) else {
+                continue;
+            };
+            *entry = (new, entry.1 & !now);
+            strip.entry(new).or_insert((now, 0, 0)).2 |= entry.1;
             moved = true;
         }
         if moved {
@@ -910,10 +980,10 @@ async fn relink_roles_now(
             r?;
         }
     }
-    for (role, (now, takes)) in strip {
+    for (role, (now, takes, given)) in strip {
         let op = Op::SetRolePerms {
             role,
-            perms: now & !takes,
+            perms: (now & !takes) | given,
         };
         exec(app, gid, &op, &Snapshot::default()).await?;
     }
@@ -963,17 +1033,21 @@ async fn relink_channels_now(
             .iter()
             .filter(|c| c.id.get() == new)
             .flat_map(|c| c.permission_overwrites.iter().flatten())
-            .filter(|o| {
-                o.kind
-                    == twilight_model::channel::permission_overwrite::PermissionOverwriteType::Role
-            })
+            .filter(|o| o.kind == ModelOverwriteType::Role)
             .map(|o| (o.id.get(), o.allow.bits(), o.deny.bits()))
             .collect();
         let snap = moved_channel_lock(&old, new, map, &ows);
         let ops = snap
             .channel_denies
             .iter()
-            .map(|&(channel, role)| Op::DenyChannelSend { channel, role })
+            .map(|&(channel, role)| match snap.shown_in(channel, role) {
+                Some(allow) => Op::Show {
+                    channel,
+                    role,
+                    allow,
+                },
+                None => Op::DenyChannelSend { channel, role },
+            })
             .collect();
         // One lock that fails does not stop the others.
         let r = async {
@@ -984,6 +1058,7 @@ async fn relink_channels_now(
                 Plan {
                     ops,
                     snapshot: snap.clone(),
+                    kept: 0,
                 },
             )
             .await
@@ -1015,6 +1090,8 @@ fn moved_channel_lock(
         .iter()
         .map(|&(_, r)| (new, *map.get(&r).unwrap_or(&r)))
         .collect();
+    let moved = |&(_, r, bits): &(u64, u64, u64)| (new, *map.get(&r).unwrap_or(&r), bits);
+    snap.shown = old.shown.iter().map(moved).collect();
     snap.prior = snap
         .channel_denies
         .iter()
@@ -1055,6 +1132,29 @@ pub async fn unlock(app: &App, gid: Id<GuildMarker>, which: Option<&LockKind>) -
         crate::panic::relock(app, gid, waiting, &lifted).await;
     }
     Ok(n)
+}
+
+/// How often Brim tries a part of an unlock that Discord refuses, and the wait in between.
+const UNLOCK_TRIES: u8 = 4;
+const UNLOCK_AGAIN: i64 = 300;
+
+/// The part of `snap` its unlock could not put back: these roles and channel overwrites.
+fn left_of(snap: &Snapshot, roles: &[u64], channels: Vec<(u64, u64)>) -> Snapshot {
+    let of = |all: &[(u64, u64)]| {
+        let left = all.iter().filter(|r| roles.contains(&r.0));
+        left.copied().collect()
+    };
+    Snapshot {
+        kind: snap.kind.clone(),
+        voice: snap.voice,
+        role_perms: of(&snap.role_perms),
+        given: of(&snap.given),
+        shown: snap.shown.clone(),
+        prior: snap.prior.clone(),
+        channel_denies: channels,
+        tries: snap.tries + 1,
+        ..Default::default()
+    }
 }
 
 /// [`unlock`] without panic taking anything back: how many locks it lifted, and their kinds.
@@ -1102,11 +1202,18 @@ pub(crate) async fn unlock_now(
             Err(e) if !crate::http_err::gone_any(&e) => {
                 tracing::warn!(?e, "unlock step failed");
                 failed += 1;
+                false
             }
-            _ => {}
+            _ => true,
         };
+        // What Discord refused of the roles and overwrites is kept for the next try.
+        let (mut roles, mut channels) = (vec![], vec![]);
         for op in unlock_ops(&snap, &current) {
-            step(exec(app, gid, &op, &snap).await.map(drop));
+            if !step(exec(app, gid, &op, &snap).await.map(drop)) {
+                if let Op::SetRolePerms { role, .. } = op {
+                    roles.push(role);
+                }
+            }
         }
         if snap.invites_paused {
             let now = now_secs() * 1000;
@@ -1133,7 +1240,9 @@ pub(crate) async fn unlock_now(
                         .await
                 }
             };
-            step(r.map(drop).map_err(Into::into));
+            if !step(r.map(drop).map_err(Into::into)) {
+                channels.push((channel, role));
+            }
         }
         if let Some(c) = snap.locked_channel {
             crate::http_err::best_effort(
@@ -1141,11 +1250,24 @@ pub(crate) async fn unlock_now(
                 "delete lock channel",
             );
         }
-        let r = store::drop_lock(&app.pool, gid.get(), &snap).await;
+        let refused = !roles.is_empty() || !channels.is_empty();
+        let retry = refused && snap.kind.is_some() && snap.tries + 1 < UNLOCK_TRIES;
+        let r = match retry {
+            true => {
+                let left = left_of(&snap, &roles, channels);
+                store::keep_lock(&app.pool, gid.get(), &left).await
+            }
+            false => store::drop_lock(&app.pool, gid.get(), &snap).await,
+        };
         forget_locks(gid.get());
         r?;
         if let Some(k) = &snap.kind {
             forget_timers(app, gid, k).await;
+            if retry {
+                let job = serde_json::json!({ "lock": k });
+                let at = now_secs() + UNLOCK_AGAIN;
+                brim_core::jobs::enqueue(&app.pool, gid.get() as i64, "unlock", job, at).await?;
+            }
         }
         kinds.extend(snap.kind.clone());
         lifted += 1;
@@ -1645,6 +1767,8 @@ pub async fn command(
 }
 
 #[cfg(test)]
+mod exact_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1867,7 +1991,12 @@ mod tests {
         };
         let pool = brim_core::db::connect(&url).await.unwrap();
         let gid = 4_000_000_000_000_000_000 + std::process::id() as u64;
-        let p = plan(&LockKind::Join(JoinLock::Kick), gid, &[], &[], 0, false);
+        let who = Who {
+            main: &[],
+            staff: &[],
+            brim: &[],
+        };
+        let p = plan(&LockKind::Join(JoinLock::Kick), gid, who, &[], false);
         store::save_lock(&pool, gid, &p.snapshot).await.unwrap();
         assert_eq!(
             join_lock_in(&store::locks(&pool, gid).await.unwrap()),
@@ -1894,7 +2023,10 @@ mod tests {
             Id::new(1),
         );
         let gid = 4_200_000_000_000_000_000 + std::process::id() as u64;
-        assert!(active_locks(&app, gid).await.unwrap().is_empty());
+        // A lock write in another test's server during the read keeps nothing: read again.
+        while !LOCKS.lock().unwrap().1.contains_key(&gid) {
+            assert!(active_locks(&app, gid).await.unwrap().is_empty());
+        }
         let snap: Snapshot = serde_json::from_value(serde_json::json!({
             "kind": "Role", "role_perms": [[5, 8]], "channel_denies": [],
             "join_lock": false, "invites_paused": false
