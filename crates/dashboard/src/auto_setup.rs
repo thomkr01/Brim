@@ -764,7 +764,10 @@ impl Design<'_> {
         if every == 0 {
             return Ok(());
         }
-        self.out.says.push("What @everyone may do in your server moves to the Member role, so a lockdown can stop members.".into());
+        self.out.says.push(
+            "What @everyone may do moves to the Member role, so a lockdown can stop members."
+                .into(),
+        );
         // Other bots get no Member role: each keeps what @everyone gave it, on its own role.
         let safe = crate::ops::everyone_to_main(g, every, &[(0, 0)])[0].1;
         let mut lose = vec![];

@@ -139,10 +139,10 @@ fn greets_in_system(c: &Value, dc: &Value) -> bool {
 
 /// What starts with the Community module when the setup turns it on (`saved` to `draft`) and has no
 /// card here, as one sentence. The parts with a card show it on the card.
-fn also_starts(saved: &Value, draft: &Value) -> String {
+fn also_starts(saved: &Value, draft: &Value) -> Option<String> {
     let off = |c: &Value| c["modules"]["community"] == json!(false);
     if !off(saved) || off(draft) {
-        return String::new();
+        return None;
     }
     let on = |sec: &str| draft[sec]["enabled"] == json!(true);
     let more = match (on("giveaways"), on("reaction_roles")) {
@@ -151,7 +151,9 @@ fn also_starts(saved: &Value, draft: &Value) -> String {
         (false, true) => "Forms and Reaction Roles start",
         (false, false) => "Forms start",
     };
-    format!(" {more} too, because the Community module is turned on again.")
+    Some(format!(
+        "{more} too, because the Community module is turned on again."
+    ))
 }
 
 /// The Advanced settings the person changed, with the picked value, for a part that ends up on. The
@@ -310,15 +312,41 @@ fn thousands(n: u64) -> String {
 }
 
 /// What the setup does with the members who are here already, before it starts.
-fn members_first(draft: &Value, dc: &Value) -> String {
+fn members_first(draft: &Value, dc: &Value) -> Option<String> {
     match dc["members"].as_u64() {
         // The owner and Brim are always there.
-        Some(n) if n > 2 && is_on(draft, "verification") => format!(
-            " Then Brim gives the Member role to the {} members here, one by one. No channel is hidden before that, so on a big server it takes longer.",
+        Some(n) if n > 2 && is_on(draft, "verification") => Some(format!(
+            "The {} members here get the Member role before any channel is hidden. On a big server this takes longer.",
             thousands(n)
-        ),
-        _ => String::new(),
+        )),
+        _ => None,
     }
+}
+
+/// What the question before the start tells, one fact on each line and only what applies. `says`:
+/// what the check says that people lose.
+fn facts(saved: &Value, draft: &Value, dc: &Value, says: Vec<String>) -> Vec<String> {
+    let golden = is_on(draft, "catch");
+    let mut l = vec![format!(
+        "Brim makes the staff roles, the log channels, {}.",
+        if golden {
+            "#announcements, #rules and the golden channel"
+        } else {
+            "#announcements and #rules"
+        }
+    )];
+    l.extend(says);
+    l.extend(members_first(draft, dc));
+    if greets_in_system(draft, dc) {
+        l.push(
+            "Discord’s own join line is turned off, because Brim greets in that channel.".into(),
+        );
+    }
+    if saved["modules"]["logging"] == json!(false) {
+        l.push("Logging is turned on again.".into());
+    }
+    l.extend(also_starts(saved, draft));
+    l
 }
 
 /// Each protection of the setup: (config section, name, icon).
@@ -817,8 +845,8 @@ pub fn Wizard(guild: String) -> impl IntoView {
     };
     again.set_value(Some(std::rc::Rc::new(start.clone())));
 
-    // What the setup takes from people, from the last check: each a sentence with a space before it.
-    let says = RwSignal::new(String::new());
+    // What the setup takes from people, from the last check.
+    let says = RwSignal::new(Vec::<String>::new());
     // The questions before anything changes: who loses roles, then the channels.
     let questions = {
         let g = guild.clone();
@@ -831,9 +859,10 @@ pub fn Wizard(guild: String) -> impl IntoView {
             let enforce = |v: &Value| v["misc"]["enforce_permits"] == json!(true);
             let asks_first = enforce(&draft) && !orig.with_untracked(enforce);
             let create = move || {
-                let a = Ask::new("Create channels?")
-                    .text(format!("Brim creates roles and channels in your server: the log channels, the Information category with {}, and the staff roles.{}{}{}{}{}", if is_on(&draft, "catch") { "#announcements, #rules and the golden channel" } else { "#announcements and #rules" }, says.get_untracked(), if dc.with_untracked(|d| greets_in_system(&draft, d)) { " Discord’s own join line is turned off, because Brim greets in that channel." } else { "" }, if draft["modules"]["logging"] == json!(false) { " Logging is turned on again." } else { "" }, orig.with_untracked(|o| also_starts(o, &draft)), dc.with_untracked(|d| members_first(&draft, d))))
-                    .yes("Create Channels");
+                let l = orig.with_untracked(|o| {
+                    dc.with_untracked(|d| facts(o, &draft, d, says.get_untracked()))
+                });
+                let a = Ask::new("Create channels?").lines(l).yes("Create Channels");
                 ask(a, move |_| {
                     agreed.set(true);
                     start()
@@ -878,7 +907,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
             let skip = skip_above.get_untracked();
             if let Ok(v) = &r {
                 let l = v["says"].as_array().into_iter().flatten();
-                says.set(l.filter_map(|x| Some(format!(" {}", x.as_str()?))).collect());
+                says.set(l.filter_map(|x| Some(x.as_str()?.to_string())).collect());
             }
             let list: Vec<Value> = match &r {
                 Ok(v) => v["blocks"]
@@ -1308,12 +1337,12 @@ mod tests {
             "reaction_roles": {"enabled": true}, "sticky_roles": {"enabled": true},
             "joingate": {"enabled": true}});
         let mut d = saved.clone();
-        assert_eq!(also_starts(&saved, &d), "");
+        assert_eq!(also_starts(&saved, &d), None);
         turn_on(&mut d, "greetings");
         assert!(is_on(&d, "sticky_roles"), "its card shows on");
         assert_eq!(
-            also_starts(&saved, &d),
-            " Forms and Reaction Roles start too, because the Community module is turned on again."
+            also_starts(&saved, &d).as_deref(),
+            Some("Forms and Reaction Roles start too, because the Community module is turned on again.")
         );
         turn_on(&mut d, "verification");
         assert!(is_on(&d, "joingate"), "its card shows on");
@@ -1520,9 +1549,15 @@ mod tests {
         assert_eq!(thousands(1_234_007), "1,234,007");
         // Said before the start, only where members wait for it.
         let on = json!({"verification": {"enabled": true}});
-        assert!(members_first(&on, &json!({"members": 3000})).contains("3,000"));
-        assert_eq!(members_first(&on, &json!({"members": 2})), "");
-        assert_eq!(members_first(&json!({}), &json!({"members": 3000})), "");
+        assert!(members_first(&on, &json!({"members": 3000})).is_some_and(|t| t.contains("3,000")));
+        assert_eq!(members_first(&on, &json!({"members": 2})), None);
+        assert_eq!(members_first(&json!({}), &json!({"members": 3000})), None);
+        // The question: one fact a line, and only what applies.
+        let few = facts(&json!({}), &json!({}), &json!({"members": 2}), vec![]);
+        assert_eq!(few.len(), 1, "{few:?}");
+        let lost = vec!["Members lose: Mention @everyone.".to_string()];
+        let all = facts(&json!({}), &on, &json!({"members": 3000}), lost);
+        assert_eq!(all.len(), 3, "{all:?}");
     }
 
     #[test]

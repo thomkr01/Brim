@@ -415,6 +415,7 @@ table.stats tr.detail ul { margin:0; padding-left:var(--space-20); white-space:n
 .row:has(> button.back) { margin-bottom:var(--space-16); } button.back + :is(h2, h3) { margin-top:var(--space-16); }
 .modal .card.ask h2 { margin:4px 0 8px; font-size:var(--fs-section-title); }
 .modal .card.ask p { margin:8px 0; }
+.modal .card.ask ul { display:grid; gap:var(--space-8); margin:var(--space-12) 0 0; padding-left:var(--space-20); text-align:left; overflow-wrap:anywhere; }
 .modal .card.ask input { width:100%; margin:12px 0 4px; }
 .modal .card.ask input.code { font:600 var(--fs-figure)/1 Poppins, sans-serif; letter-spacing:.35em; text-align:center; max-width:240px; padding:var(--space-12); display:block; margin:12px auto 4px; }
 .modal .card.ask .acts { display:flex; gap:8px; justify-content:center; margin-top:16px; flex-wrap:wrap; }

@@ -865,6 +865,8 @@ async fn reply(req: gloo_net::http::Request) -> Result<Value, String> {
 pub struct Ask {
     title: String,
     text: String,
+    /// Short facts under the text, one on each line.
+    lines: Vec<String>,
     yes: String,
     danger: bool,
     input: Option<String>,
@@ -880,6 +882,7 @@ impl Ask {
         Ask {
             title: title.into(),
             text: String::new(),
+            lines: vec![],
             yes: "Confirm".into(),
             danger: false,
             input: None,
@@ -892,6 +895,10 @@ impl Ask {
     }
     pub fn text(mut self, t: impl Into<String>) -> Self {
         self.text = t.into();
+        self
+    }
+    pub fn lines(mut self, l: Vec<String>) -> Self {
+        self.lines = l;
         self
     }
     pub fn yes(mut self, t: impl Into<String>) -> Self {
@@ -1036,6 +1043,7 @@ pub fn Dialog() -> impl IntoView {
                         {crate::icons::icon(if a.input.is_some() { "edit" } else { "warning" })}
                         <h2>{a.title.clone()}</h2>
                         {(!a.text.is_empty()).then(|| view! { <p class="muted">{a.text.clone()}</p> })}
+                        {(!a.lines.is_empty()).then(|| view! { <ul class="muted">{a.lines.iter().map(|l| view! { <li>{l.clone()}</li> }).collect_view()}</ul> })}
                         {a.input.is_some().then(|| view! { <input aria-label=a.title.clone() prop:value=text on:input=move |e| text.set(event_target_value(&e)) on:keydown=move |e| if is_enter(&e) { e.prevent_default(); yes() } /> })}
                         <div class="acts">
                             <button class="ghost" on:click=move |_| close_dialog(None)>"Cancel"</button>

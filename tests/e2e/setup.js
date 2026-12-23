@@ -120,7 +120,7 @@ const run = async (browser, gid, { shots, only } = {}) => {
 
   await part('a block', async (person) => {
     const s = server({ blocks: [
-      { kind: 'place', text: 'Two roles are above Brim’s role, so Brim can not manage them.', fix: 'In Server Settings, Roles, drag Brim’s role to the top.', url: null, may_skip: true },
+      { kind: 'place', text: 'Two roles are above Brim’s role, so Brim cannot manage them.', fix: 'In Server Settings, Roles, drag Brim’s role to the top.', url: null, may_skip: true },
       { kind: 'permissions', text: 'Brim has no permission to manage roles and channels.', fix: 'Add Brim again and leave every permission ticked.', url: 'https://discord.com/oauth2/authorize?client_id=1', may_skip: false }] });
     const page = await person();
     await open(page, s);
@@ -159,7 +159,7 @@ const run = async (browser, gid, { shots, only } = {}) => {
 
   await part('a server with members', async (person) => {
     // What the check says that people lose stands in the question.
-    const says = ['What @everyone may do in your server moves to the Member role, so a lockdown can stop members.', 'Members lose: Mention @everyone.', 'These roles can no longer mention @everyone: Gamer, Blue.'];
+    const says = ['What @everyone may do moves to the Member role, so a lockdown can stop members.', 'Members lose: Mention @everyone.', 'These roles can no longer mention @everyone: Gamer, Blue.'];
     const s = server({ members: 3000, says }), page = await person();
     await open(page, s);
     await button(page, '1-click setup').click();
@@ -340,7 +340,7 @@ const run = async (browser, gid, { shots, only } = {}) => {
   });
 
   await part('phone', async (person) => {
-    const s = server({ state: 'running', step: 2, left: [{ step: 'Roles', text: 'Brim’s role is below 2 other roles, so it can not manage the members who have them.', action: { kind: 'url', label: 'Open Discord', url: 'https://discord.com' } }] });
+    const s = server({ state: 'running', step: 2, left: [{ step: 'Roles', text: 'Brim’s role is below 2 other roles, so it cannot manage the members who have them.', action: { kind: 'url', label: 'Open Discord', url: 'https://discord.com' } }] });
     const page = await person('x', { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
     await page.route((u) => u.pathname === '/api/guilds', async (r) => {
       const list = await (await r.fetch()).json();
