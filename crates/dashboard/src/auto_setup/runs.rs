@@ -1301,6 +1301,30 @@ async fn a_part_turned_off_in_the_setup_is_no_fault() {
     w.sql("delete from overview_kept where guild_id = $1").await;
 }
 
+/// No Fix runs beside a setup: it would make what the setup is about to make.
+#[tokio::test]
+async fn no_fix_runs_while_a_setup_goes_on() {
+    let Some(w) = World::new(62, json!({"world": "new"})).await else {
+        return;
+    };
+    for state in ["running", "waiting"] {
+        sqlx::query("insert into auto_setup_runs (guild_id, state, started_by) values ($1, $2, 7) on conflict (guild_id) do update set state = $2, updated_at = now()")
+            .bind(w.g).bind(state).execute(&w.st.db).await.unwrap();
+        let r = crate::ops::press(&w.st, &w.s, w.g, json!({"setting": "mod_log_channel"})).await;
+        assert!(
+            matches!(&r, Err(ApiError::Busy(t)) if t.contains("still running")),
+            "{r:?}"
+        );
+        let r = crate::ops::score(State(w.st.clone()), w.s.clone(), Path(w.g)).await;
+        assert_eq!(r.unwrap().0["setup_running"], true);
+    }
+    assert!(w.writes().await.is_empty());
+    w.sql("delete from auto_setup_runs where guild_id = $1")
+        .await;
+    let r = crate::ops::score(State(w.st.clone()), w.s.clone(), Path(w.g)).await;
+    assert_eq!(r.unwrap().0["setup_running"], false);
+}
+
 /// A main or verification role that Brim may not give would keep every new member out: a page save
 /// that adds it is refused with the one thing to do, the setup stops before its first change, and
 /// no channel is hidden for it. One that is saved already does not stop another change.

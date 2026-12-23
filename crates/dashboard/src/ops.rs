@@ -532,7 +532,8 @@ pub(crate) async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path
         }
     }
     Ok(Json(
-        json!({"rows": rows, "setup_done": setup_done, "fresh": fresh}),
+        json!({"rows": rows, "setup_done": setup_done, "fresh": fresh,
+            "setup_running": brim_core::setup_run::going(&st.db, guild).await?}),
     ))
 }
 
@@ -1138,6 +1139,12 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
     // Protection first (P2): no Fix while Brim protects the server; most write to Discord, and the
     // rest wait with them, so Fix all gives one clear answer.
     crate::sections::not_protecting(&st, guild).await?;
+    // A setup still makes what most rows miss: a Fix now would make it twice.
+    if brim_core::setup_run::going(&st.db, guild).await? {
+        return Err(ApiError::Busy(
+            "Setup is still running in this server. Try again when it is done.",
+        ));
+    }
     let (cur, c) = crate::store::current(&st.db, guild).await?;
     if let Some(k @ (crate::rowmodel::KEEP | crate::rowmodel::UNKEEP)) = b.setting.as_deref() {
         return crate::rowmodel::keep(

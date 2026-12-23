@@ -255,8 +255,9 @@ pub fn Score(guild: String) -> impl IntoView {
     let raw = RwSignal::new(Vec::<Value>::new());
     // The first score has come: until then the ring shows the loading mark, never an empty 0%.
     let loaded = RwSignal::new(false);
-    // The score came from Brim's last read, because Discord held a new one back: ask again.
-    let stale = RwSignal::new(false);
+    // Ask again after so many seconds (0: no): the score came from Brim's last read, because Discord
+    // held a new one back, or a setup goes on.
+    let stale = RwSignal::new(0u64);
     let asked_again = StoredValue::new(0u8);
     let (msg, need) = (Msg::default(), step_up());
     let guilds = expect_context::<ReadSignal<Vec<Value>>>();
@@ -294,6 +295,8 @@ pub fn Score(guild: String) -> impl IntoView {
             .collect::<Vec<Value>>()
     });
     let setup_done = RwSignal::new(true);
+    // A setup of this server goes on: the server refuses every Fix until it is done.
+    let setup_runs = RwSignal::new(false);
     // The row whose fix runs ("*" for Fix all); every fix button waits for it.
     let busy = RwSignal::new(None::<String>);
     let sw_busy = RwSignal::new(false);
@@ -321,14 +324,20 @@ pub fn Score(guild: String) -> impl IntoView {
                 }
                 // With the rows, not before: the note showed while the score still loaded and moved the page down.
                 setup_done.set(v["setup_done"] != false);
+                setup_runs.set(v["setup_running"] == true);
                 raw.set(list);
                 loaded.set(true);
                 // From Brim's last read: asked again, a few times, until Discord answers.
                 if v["fresh"] == false && asked_again.get_value() < 6 {
                     asked_again.update_value(|n| *n += 1);
-                    stale.set(true);
-                } else if v["fresh"] != false {
-                    asked_again.set_value(0);
+                    stale.set(5);
+                } else {
+                    if v["fresh"] != false {
+                        asked_again.set_value(0);
+                    }
+                    if setup_runs.get_untracked() {
+                        stale.set(20);
+                    }
                 }
             }
             Err(e) => msg.err(e),
@@ -489,16 +498,17 @@ pub fn Score(guild: String) -> impl IntoView {
     let gs = guild.clone();
     let refresh = Callback::new(move |_| spawn_local(score(gs.clone())));
     Effect::new(move |_| {
-        if stale.get() {
+        let wait = stale.get();
+        if wait > 0 {
             // replay: the score of the Overview
             set_timeout(
                 move || {
-                    if !stale.is_disposed() && stale.get_untracked() {
-                        stale.set(false);
+                    if !stale.is_disposed() && stale.get_untracked() > 0 {
+                        stale.set(0);
                         refresh.run(());
                     }
                 },
-                std::time::Duration::from_secs(5),
+                std::time::Duration::from_secs(wait),
             );
         }
     });
@@ -542,7 +552,7 @@ pub fn Score(guild: String) -> impl IntoView {
             // The level the server says this Fix needs; the route checks the same.
             let bar = body["need"].as_u64().unwrap_or(3) as u8;
             let why = format!("Only {} can do this.", level_name(&bar.to_string()));
-            view! { <button disabled=move || access.rank() < bar || busy.get().is_some() title=move || (access.rank() < bar).then(|| why.clone()) on:click=move |_| {
+            view! { <button disabled=move || access.rank() < bar || busy.get().is_some() || setup_runs.get() title=move || (access.rank() < bar).then(|| why.clone()) on:click=move |_| {
                 let (g, body, load, l, id, title) = (g.clone(), body.clone(), load.clone(), l.clone(), id.clone(), title.clone());
                 let enforce = (body["setting"] == "enforce_permits").then(|| (g.clone(), id.clone()));
                 let done = format!("Done. {}", said(&body, "done"));
@@ -696,7 +706,9 @@ pub fn Score(guild: String) -> impl IntoView {
             {move || dc.with(|d| d["members"].clone()).as_u64().map(|n| view! { <Stat label="Members" value=n.to_string() copy=false /> })}
         </div>
         <div class="card"><div class="row"><h2>"Security score"</h2>{move || if loaded.get() { view! { <Ring pct small=true /> }.into_any() } else { view! { <span class="loading ring-wait wait-below"><Working /></span> }.into_any() }}</div>
-        {move || if !setup_done.get() {
+        {move || if setup_runs.get() {
+            view! { <div class="note setup-first"><b>"Setup is running"</b><span class="muted">"The fixes here open again when it is done."</span><a class="btn go" href=format!("#/{g3}/wizard")>"Open setup"</a></div> }.into_any()
+        } else if !setup_done.get() {
             view! { <div class="note setup-first"><b>"Run the Setup wizard first"</b><span class="muted">"Most fixes here build on the roles and log channels the wizard sets up."</span><a class="btn go" href=format!("#/{g3}/wizard")>"Open Setup wizard"</a></div> }.into_any()
         } else {
             let n = todo().len();
