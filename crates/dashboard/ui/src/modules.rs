@@ -184,7 +184,7 @@ pub(crate) fn off_effect(section: &str) -> &'static str {
         "tickets" => "Members can no longer open new tickets.",
         "joingate" => "New members are no longer checked against your join filters.",
         "joinraid" => "Brim no longer looks for many accounts joining in a short time. Voice Raid has its own switch and keeps running.",
-        "verification" => "New members no longer pass a check before they get access.",
+        "verification" => "New members no longer pass a check. If your channels are open only to a main role, new members see no channels, because nothing gives them that role.",
         "catch" => "Brim no longer punishes anyone who writes in the golden channel.",
         "raider_list" => "New members are no longer checked against the Raider List.",
         "voice" => "Members can no longer make a temporary voice channel. Open ones stay until they are empty.",

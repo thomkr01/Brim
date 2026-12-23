@@ -633,6 +633,11 @@ pub fn checks(
     // A role deleted in Discord stays in the config: only live ones count.
     let live = |ids: &[u64]| ids.iter().any(|m| roles.iter().any(|r| r.id == *m));
     let mains = live(&setup.main_roles);
+    let verifies = setup.modules.contains(&("Verification", true));
+    let given = match setup.verification_roles.is_empty() {
+        true => &setup.main_roles,
+        false => &setup.verification_roles,
+    };
     let verify_gone = !setup.verification_roles.is_empty() && !live(&setup.verification_roles);
     if everyone & DANGEROUS != 0 {
         row(
@@ -650,9 +655,13 @@ pub fn checks(
             "everyone_perms",
             Severity::Warn,
             "@everyone holds permissions",
-            "Move them to your main member role, so new and unverified accounts start with nothing.".into(),
+            // While new members get no main role, the move would leave them with nothing.
+            match gate(verifies, &setup.main_roles, given).filter(|_| mains) {
+                Some(why) => format!("They belong on your main member role. Brim cannot move them now: {why}."),
+                None => "Move them to your main member role, so new and unverified accounts start with nothing.".into(),
+            },
             // Only onto main roles that exist: the fix never makes one (owner decision 11-15).
-            match mains {
+            match mains && gate(verifies, &setup.main_roles, given).is_none() {
                 false => None,
                 true => act("Move to main roles", EVERYONE_TO_MAIN),
             },
@@ -738,7 +747,6 @@ pub fn checks(
     };
     row("mod_log", sev, "Mod log channel", text, f);
     // Without a main role a lock takes writing from @everyone, so only verification needs one.
-    let verifies = setup.modules.contains(&("Verification", true));
     let lone = !verifies && !mains;
     let (sev, text) = pick(
         lone && setup.main_roles.is_empty() || mains && !(verifies && verify_gone),
@@ -1091,7 +1099,7 @@ pub fn steps(id: &str) -> Vec<String> {
             "Turn on \"Require 2FA for moderator actions\".",
         ],
         "everyone_perms" => &[
-            "Pick your main roles first, on the Lockdown page, or run the Setup wizard.",
+            "Turn on Verification and pick your main roles, or run the Setup wizard: it does both.",
             "Then click Move to main roles here.",
         ],
         "sections_unread" => &[
@@ -1179,6 +1187,21 @@ pub fn staff_to_hoist<'a>(
     roles
         .iter()
         .filter(move |r| staff.contains(&(r.id as i64)) && !r.hoist && r.position < bot_top)
+}
+
+/// Why the standard set may not run, from the settings alone: it hides open channels from
+/// everyone without a main role, so new members must get one when they verify. `on` is
+/// verification on with its module on; `given` the roles verification gives.
+pub fn gate(on: bool, main: &[u64], given: &[u64]) -> Option<&'static str> {
+    if !on {
+        Some("verification is off, so new members would get no role that lets them in")
+    } else if main.is_empty() {
+        Some("no main role is set")
+    } else if given.is_empty() || !given.iter().all(|r| main.contains(r)) {
+        Some("verification does not give a main role, so verified members would not get in")
+    } else {
+        None
+    }
 }
 
 /// Fix setting: give the bot its own display role, so it shows as its own group in its colour.
@@ -1647,6 +1670,15 @@ mod tests {
 
     fn sev<'a>(rows: &'a [Check], id: &str) -> Option<&'a Check> {
         rows.iter().find(|r| r.id == id)
+    }
+
+    #[test]
+    fn the_set_runs_only_while_verification_gives_a_main_role() {
+        assert!(gate(true, &[2], &[2]).is_none());
+        assert!(gate(false, &[2], &[2]).is_some());
+        assert!(gate(true, &[], &[2]).is_some());
+        assert!(gate(true, &[2], &[]).is_some());
+        assert!(gate(true, &[2], &[3]).is_some());
     }
 
     #[test]

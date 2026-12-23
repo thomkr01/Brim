@@ -13,6 +13,28 @@ pub(crate) const PERMITS_MOVE: &str = "permits_move";
 /// Makes the #reports log channel, so members can report messages.
 pub(crate) const REPORT_LOG: &str = "report_log_channel";
 
+/// The row of [`members_shut`].
+pub(crate) const MEMBERS_SHUT: &str = "members_shut";
+
+/// Verification is off and nothing gives new members the role that opens the channels
+/// (`channel_access::shut_out`). It stands in place of the row of the part that is off, whose Keep
+/// says only that the part may be off.
+pub(crate) fn members_shut(role: &str) -> Value {
+    let on = brim_antinuke::security::MODULES
+        .iter()
+        .find(|m| m.1 == "verification")
+        .map(|m| ("Turn on Verification", m.2));
+    check(
+        MEMBERS_SHUT,
+        Severity::Bad,
+        "New members see no channels",
+        format!("Verification is off, but your channels are open only to members with the role {role}. Nothing gives new members that role."),
+        on,
+        vec![],
+        Some(("verification", "Verification")),
+    )
+}
+
 /// Turns the Logging module on.
 pub(crate) const LOGGING_ON: &str = "logging_on";
 

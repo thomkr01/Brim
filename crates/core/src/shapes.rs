@@ -9,27 +9,14 @@ use brim_antinuke::{
 };
 use serde_json::{json, Value};
 
+pub use brim_antinuke::security::gate;
+
 /// @everyone's overwrite goes last, so a refused role write before it never leaves a channel
 /// hidden from members, and Brim and staff are let in before @everyone is shut out.
 pub fn everyone_last(ows: &mut Vec<OverwriteImg>, guild: u64) {
     if let Some(i) = ows.iter().position(|o| o.is_role && o.target == guild) {
         let e = ows.remove(i);
         ows.push(e);
-    }
-}
-
-/// Why the standard set may not run, from the settings alone: it hides open channels from
-/// everyone without a main role, so new members must get one when they verify. `on` is
-/// verification on with its module on; `given` the roles verification gives.
-pub fn gate(on: bool, main: &[u64], given: &[u64]) -> Option<&'static str> {
-    if !on {
-        Some("verification is off, so new members would get no role that lets them in")
-    } else if main.is_empty() {
-        Some("no main role is set")
-    } else if given.is_empty() || !given.iter().all(|r| main.contains(r)) {
-        Some("verification does not give a main role, so verified members would not get in")
-    } else {
-        None
     }
 }
 
@@ -175,15 +162,6 @@ mod tests {
         assert_ne!(set[0].allow & VIEW, 0);
         assert_ne!(set[1].allow & VIEW, 0);
         assert_ne!(set[2].deny & VIEW, 0);
-    }
-
-    #[test]
-    fn the_set_runs_only_while_verification_gives_a_main_role() {
-        assert!(gate(true, &[2], &[2]).is_none());
-        assert!(gate(false, &[2], &[2]).is_some());
-        assert!(gate(true, &[], &[2]).is_some());
-        assert!(gate(true, &[2], &[]).is_some());
-        assert!(gate(true, &[2], &[3]).is_some());
     }
 
     #[test]

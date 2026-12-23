@@ -1202,6 +1202,39 @@ pub(crate) async fn stays(
     ))
 }
 
+/// The main role without which a new member gets nowhere: verification is off, so nothing gives it,
+/// and Brim closed the channels to everyone else. The one rule for the Overview row and what a setup
+/// says before it starts. A server that lets its members in by itself is none of Brim's.
+pub(crate) async fn shut_out(
+    st: &AppState,
+    guild: i64,
+    config: &Value,
+    roles: &[RoleImg],
+    chans: &[ChannelImg],
+) -> Result<Option<String>, ApiError> {
+    /// Send Messages or Connect: a channel to read, as Onboarding keeps some open, is no way in.
+    const TALK: u64 = SEND | (1 << 20);
+    let main = main_roles(config);
+    let Some(role) = roles.iter().find(|r| main.contains(&r.id)) else {
+        return Ok(None);
+    };
+    let own = ["verification", "catch"].map(|s| id_of(&config[s]["channel"]));
+    let gets_in = |held: &[u64]| {
+        let mut l = chans.iter();
+        l.any(|c| {
+            let may = brim_antinuke::reach::perms_in(c, roles, guild as u64, held, None);
+            c.kind != CATEGORY && !own.contains(&Some(c.id)) && may & VIEW != 0 && may & TALK != 0
+        })
+    };
+    if crate::overview::on(config, "verification") || gets_in(&[]) || !gets_in(&[role.id]) {
+        return Ok(None);
+    }
+    let made = crate::auto_setup::made(&st.db, guild).await?;
+    let ours = |id: &u64| made.open.get(id).is_some_and(|(r, _)| main.contains(r));
+    let ours = made.roles.contains(&role.id.to_string()) || chans.iter().any(|c| ours(&c.id));
+    Ok(ours.then(|| role.name.clone()))
+}
+
 /// What stands in the way of a setup though the server is not locked: a lock on a channel, or one
 /// that ends now. [`blocked`] would refuse the last step for it. With the one thing to do.
 pub(crate) async fn held_channels(

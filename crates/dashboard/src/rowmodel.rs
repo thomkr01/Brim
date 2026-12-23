@@ -88,6 +88,8 @@ fn kind(setting: &str, id: &str) -> Kind {
         return Choice;
     }
     match setting {
+        // What it does to the members here is read first.
+        _ if id == crate::overview_on::MEMBERS_SHUT => Own,
         crate::overview_on::REPORT_LOG => Own,
         // Who loses access, roles or immunity is counted or listed first; the recommended setup
         // changes many sections; the rest are not security.
@@ -307,6 +309,10 @@ fn words(r: &Value) -> (String, String, String) {
         (crate::forms::CHANNEL_FIX, _) => w(
             "Make the deleted form channels again",
             "Brim makes the form channels again now. A form's card says when it is done.",
+        ),
+        (_, crate::overview_on::MEMBERS_SHUT) => w(
+            "Turn on Verification",
+            "Verification is on now. Members who verify get the role that opens the channels.",
         ),
         ("enable_suspicion", _) => w(
             "Turn on the suspicious account filter",

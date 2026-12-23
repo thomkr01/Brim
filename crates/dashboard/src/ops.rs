@@ -534,14 +534,25 @@ pub(crate) async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path
         if r.iter().any(|x| x["id"] == "bot_missing_perms") {
             r.retain(|x| x["id"] != "bot_admin_only");
         }
+        let (roles, chans) = (&l.image.roles, &l.image.channels);
+        let shut = crate::channel_access::shut_out(&st, guild, &config, roles, chans).await?;
+        if let Some(role) = shut {
+            r.retain(|x| x["id"] != "module_verification");
+            r.push(crate::overview_on::members_shut(&role));
+        }
         // Turned on with no role that Brim may give, verification lets nobody in.
+        let ids = ["module_verification", crate::overview_on::MEMBERS_SHUT];
         let off = r
             .iter_mut()
-            .find(|x| x["id"] == "module_verification" && x["fix"].is_object());
+            .find(|x| ids.iter().any(|i| x["id"] == *i) && x["fix"].is_object());
         if let Some(x) = off {
             if !may_verify(&st, guild, &config, &l).await? {
                 x["fix"] = Value::Null;
-                x["detail"] = json!("Verification is off. It has no role yet that Brim may give to members who pass. Setup makes one.");
+                let why = match x["id"] == ids[0] {
+                    true => "Verification is off.",
+                    false => x["detail"].as_str().unwrap_or_default(),
+                };
+                x["detail"] = json!(format!("{why} It has no role yet that Brim may give to members who pass. Setup makes one."));
                 x["page"] = json!("wizard");
                 x["page_label"] = json!("Open setup");
             }
@@ -1924,6 +1935,10 @@ async fn setup_fix(
                     "no main roles are set: set them first, for example with Create Member role"
                         .into(),
                 ));
+            }
+            // The row has no Fix then; the page may be old.
+            if let Some(why) = crate::channel_access::config_gate(&config) {
+                return Err(ApiError::BadRequest(why.into()));
             }
             let g = guild as u64;
             let every = l
@@ -3559,7 +3574,7 @@ mod tests {
         // The confirm names the members who hold no main role: 2, not the bot 3 or 4 on role 50.
         assert_eq!(members_without(&st, g, &[50]).await.unwrap(), (1, false));
         // Role 99 was deleted in Discord: alone it is refused with where to pick main roles.
-        let c = json!({"lockdown": {"main_roles": ["99"]}});
+        let c = json!({"lockdown": {"main_roles": ["99"]}, "verification": {"enabled": true}});
         sqlx::query("insert into guild_config (guild_id, version, config) values ($1, 1, $2)")
             .bind(g)
             .bind(&c)
@@ -3594,7 +3609,7 @@ mod tests {
         // Beside a live main role it is skipped.
         sqlx::query("update guild_config set config = $2 where guild_id = $1")
             .bind(g)
-            .bind(json!({"lockdown": {"main_roles": ["50", "99"]}}))
+            .bind(json!({"lockdown": {"main_roles": ["50", "99"]}, "verification": {"enabled": true}}))
             .execute(&st.db)
             .await
             .unwrap();

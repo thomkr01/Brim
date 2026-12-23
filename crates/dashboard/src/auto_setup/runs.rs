@@ -2103,7 +2103,7 @@ async fn the_fix_for_everyone_keeps_other_bots_working() {
     everyone_may(&w, had).await;
     let crew = owner_makes(&w, "roles", json!({"name": "Crew", "permissions": "0"})).await;
     drag_to_top(&w).await;
-    let c = json!({"lockdown": {"main_roles": [crew]}});
+    let c = json!({"lockdown": {"main_roles": [crew]}, "verification": {"enabled": true}});
     sqlx::query("insert into guild_config (guild_id, version, config) values ($1, 1, $2)")
         .bind(w.g)
         .bind(c)
@@ -2354,6 +2354,52 @@ async fn the_staff_channels_come_back_into_a_new_category() {
     let s = w.d.state().await;
     assert_eq!(w.channel(&s, "staff-chat")["parent_id"], team);
     w.nothing_twice().await;
+}
+
+/// Verification goes off after a setup: nothing gives new members the role that opens the channels.
+/// The setup says so before it starts, the Overview has a red row that the Keep of the part does not
+/// hide, its Fix turns verification on, and nothing moves the permissions of @everyone meanwhile.
+#[tokio::test]
+async fn closed_channels_with_verification_off_are_a_fault() {
+    let Some(w) = World::new(86, json!({"world": "new"})).await else {
+        return;
+    };
+    let press = async |b: Value| crate::ops::press(&w.st, &w.s, w.g, b).await;
+    let old_page = json!({"setting": "keep_row", "role_id": "module_verification", "shown": "x"});
+    all_ok(&w.run(one_click()).await);
+    let all = w.overview().await;
+    assert!(all.iter().all(|r| r["id"] != "members_shut"));
+    // The part is on, so a page from before has nothing to keep.
+    assert!(press(old_page).await.is_err());
+
+    let mut off = one_click();
+    off["set"] = json!([["verification.enabled", false]]);
+    let says = w.check(off.clone()).await["says"].to_string();
+    assert!(says.contains("New members see no channels"), "{says}");
+    assert_eq!(w.run(off).await["state"], "done");
+    everyone_may(&w, VIEW | SEND).await;
+    let rows = w.overview().await;
+    let row = row_of(&rows, "members_shut");
+    assert_eq!(row["severity"], "bad", "{row:#}");
+    assert!(
+        row["keep"].is_null() && row["fix"]["all"] == false,
+        "{row:#}"
+    );
+    assert!(rows.iter().all(|r| r["id"] != "module_verification"));
+    let every = row_of(&rows, "everyone_perms");
+    assert!(every["fix"].is_null(), "{every:#}");
+    assert!(every["detail"]
+        .as_str()
+        .unwrap()
+        .contains("verification is off"));
+    assert!(press(json!({"setting": "everyone_to_main"})).await.is_err());
+    assert_ne!(perms(&w.d.state().await, "@everyone"), 0);
+
+    let r = press(json!({"setting": row["fix"]["setting"]})).await;
+    assert!(r.is_ok(), "{:?}", r.err());
+    assert_eq!(w.config().await["verification"]["enabled"], true);
+    let all = w.overview().await;
+    assert!(all.iter().all(|r| r["id"] != "members_shut"));
 }
 
 /// Verification with Website is turned on from the Overview: its Action goes to Nothing, which

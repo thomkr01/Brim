@@ -610,6 +610,13 @@ impl Design<'_> {
             let body = Some(Value::Object(set));
             st.discord.call(reqwest::Method::PATCH, &path, body).await?;
         }
+        let now = plan::so_far();
+        let img = crate::recovery::live_image(guild, &json!(now.roles), &json!(now.channels));
+        let config = &self.out.config;
+        let shut = channel_access::shut_out(st, guild, config, &img.roles, &img.channels).await?;
+        if let Some(role) = shut {
+            self.out.says.push(format!("Verification is off, and your channels are open only to members with the role {role}. New members see no channels until you turn Verification on."));
+        }
         Ok(())
     }
 
