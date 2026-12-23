@@ -1338,7 +1338,7 @@ const IN_LINE: Duration = Duration::from_secs(3600);
 const STOP: u8 = 1;
 const PROTECT: u8 = 2;
 /// Another run has the row, or the database is gone: this one writes nothing more.
-const LOST: u8 = 3;
+pub(crate) const LOST: u8 = 3;
 
 /// The heartbeat of a run. It ends with the run, also when that panics: a row that stays fresh
 /// would block every Fix and every new run.

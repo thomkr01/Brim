@@ -37,7 +37,6 @@ async fn bot(st: AppState, g: i64, how: std::sync::Weak<AtomicU8>) {
             .fetch_all(&st.db)
             .await
             .unwrap();
-        let (_, c) = store::current(&st.db, g).await.unwrap();
         for kind in [setup_run::FOLLOW, KIND] {
             if how == BOT_AWAY
                 || (how == BOT_BUSY && kind == KIND)
@@ -45,6 +44,13 @@ async fn bot(st: AppState, g: i64, how: std::sync::Weak<AtomicU8>) {
             {
                 continue;
             }
+            // Taken before the work: one that is asked for meanwhile is another job.
+            run("delete from scheduled_jobs where guild_id = $1 and kind = $2")
+                .bind(kind)
+                .execute(&st.db)
+                .await
+                .unwrap();
+            let (_, c) = store::current(&st.db, g).await.unwrap();
             let did = match (kind, how) {
                 (KIND, BOT_REFUSED) => run("update verify_started set refused = 'no', refused_at = now() where guild_id = $1"),
                 (KIND, _) => {
@@ -71,16 +77,14 @@ async fn bot(st: AppState, g: i64, how: std::sync::Weak<AtomicU8>) {
                         .unwrap();
                     let may = asked.flatten() == Some(true) || c["verification"]["enabled"] == true;
                     let ch = c["verification"]["channel"].as_str().filter(|_| may);
-                    let ch: Option<i64> = ch.and_then(|c| c.parse().ok());
+                    // Nobody asks, or it answered already: it leaves its note alone, as the bot does.
+                    let Some(ch) = ch.and_then(|c| c.parse::<i64>().ok()) else {
+                        continue;
+                    };
                     run("insert into config_handled (guild_id, verify_panel) values ($1, $2) on conflict (guild_id) do update set verify_panel = $2").bind(ch)
                 }
             };
             did.execute(&st.db).await.unwrap();
-            run("delete from scheduled_jobs where guild_id = $1 and kind = $2")
-                .bind(kind)
-                .execute(&st.db)
-                .await
-                .unwrap();
         }
     }
 }
@@ -99,7 +103,12 @@ impl World {
     /// `world` as [`Strict::start_with`] takes it, without its guild and owner. `n` is of one test
     /// alone: a new world clears what the server of that number had. From 100 to 199 they are of
     /// [`a_run_cut_at_any_call_goes_on_and_makes_nothing_twice`].
-    async fn new(n: i64, mut world: Value) -> Option<World> {
+    async fn new(n: i64, world: Value) -> Option<World> {
+        World::on(n, world, None).await
+    }
+
+    /// [`World::new`] with the connections `db` of another world that has ended.
+    async fn on(n: i64, mut world: Value, db: Option<sqlx::PgPool>) -> Option<World> {
         static USED: Mutex<Vec<i64>> = Mutex::new(vec![]);
         let again = {
             let mut used = USED.lock().unwrap();
@@ -112,7 +121,7 @@ impl World {
         world["guild"] = json!(g);
         world["owner"] = json!(7);
         let d = Strict::start_with(world).await;
-        let (mut st, mut s) = crate::speed_tests::state(d.api.clone()).await?;
+        let (mut st, mut s) = crate::speed_tests::state_on(d.api.clone(), db).await?;
         st.discord.client_id = "1".into();
         s.stepped_up = true;
         s.step_up_guild = Some(g);
@@ -498,24 +507,35 @@ async fn a_run_cut_at_any_call_goes_on_and_makes_nothing_twice() {
     all_ok(&w.run(one_click()).await);
     let writes: Vec<String> = w.writes().await.iter().map(|c| c.method.clone()).collect();
     let want = (w.names("roles").await, w.names("channels").await);
+    // Four at a time, and each world that ended gives its connections to the next: a pool for every
+    // world takes all that the database has, and other tests then wait for one in vain.
+    let mut free = vec![w.st.db.clone()];
+    for _ in 0..3 {
+        let st = crate::speed_tests::state(w.d.api.clone()).await;
+        free.push(st.unwrap().0.db);
+    }
     let mut all = tokio::task::JoinSet::new();
     for i in 0..writes.len() {
         let nth = writes[..=i].iter().filter(|m| **m == writes[i]).count();
         let fault = json!([{"routes": format!("{} *", writes[i]), "nth": nth, "delay": 1.5}]);
-        all.spawn(cut_at(i, fault, want.clone()));
-        if all.len() == 6 {
-            all.join_next().await.unwrap().unwrap();
+        if free.is_empty() {
+            free.push(all.join_next().await.unwrap().unwrap());
         }
+        all.spawn(cut_at(i, fault, want.clone(), free.pop().unwrap()));
     }
     while let Some(r) = all.join_next().await {
         r.unwrap();
     }
 }
 
-async fn cut_at(i: usize, fault: Value, want: (Vec<String>, Vec<String>)) {
-    let w = World::new(100 + i as i64, json!({"world": "new"}))
-        .await
-        .unwrap();
+async fn cut_at(
+    i: usize,
+    fault: Value,
+    want: (Vec<String>, Vec<String>),
+    db: sqlx::PgPool,
+) -> sqlx::PgPool {
+    let world = json!({"world": "new"});
+    let w = World::on(100 + i as i64, world, Some(db)).await.unwrap();
     w.d.fault(fault).await;
     assert_eq!(w.start(one_click()).await.unwrap()["started"], true);
     while w.writes().await.len() <= i {
@@ -543,6 +563,7 @@ async fn cut_at(i: usize, fault: Value, want: (Vec<String>, Vec<String>)) {
         7,
         "cut at write {i}"
     );
+    w.st.db.clone()
 }
 
 /// A server with roles and channels of its own: the roles above Brim's are said before the first
@@ -2705,20 +2726,22 @@ async fn verification_waits_for_its_button() {
     assert_eq!(w.ended().await["state"], "stopped");
     assert!(!on(&w).await && w.still_open().await);
     // The bot comes back later: nobody waits for that button now.
-    let asked: Option<i64> =
-        sqlx::query_scalar("select verify_panel from config_handled where guild_id = $1")
-            .bind(w.g)
-            .fetch_one(&w.st.db)
-            .await
-            .unwrap();
-    assert_eq!(asked, None);
+    let asked = async || -> Option<i64> {
+        let q = "select verify_panel from config_handled where guild_id = $1";
+        let q = sqlx::query_scalar(q).bind(w.g);
+        q.fetch_one(&w.st.db).await.unwrap()
+    };
+    assert_eq!(asked().await, None);
 
     // A restart in that wait.
     assert_eq!(w.start(one_click()).await.unwrap()["started"], true);
-    while w.jobs(setup_run::FOLLOW).await == 0 {
+    while asked().await != Some(setup_run::PANEL_ASKED) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     resume(&w).await;
+    // The run of before sees after a second that it lost its row: it must not take back the question
+    // that the new one asked.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
     assert!(!on(&w).await);
     w.bot(BOT_WORKS);
     all_ok(&w.ended().await);

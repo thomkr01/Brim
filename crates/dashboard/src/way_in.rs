@@ -22,6 +22,7 @@ use reqwest::Method;
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
+    sync::atomic::Ordering::SeqCst,
     time::{Duration, Instant},
 };
 
@@ -241,7 +242,9 @@ pub(crate) async fn button(
         }
     };
     let r: Result<bool, ApiError> = wait.await;
-    if !matches!(r, Ok(true)) {
+    // Not when another dashboard has the run now: the question in the row is that one's.
+    let lost = pace.halt.load(SeqCst) == crate::auto_setup::LOST;
+    if !matches!(r, Ok(true)) && !lost {
         setup_run::leave_panel(&st.db, guild).await?;
     }
     r

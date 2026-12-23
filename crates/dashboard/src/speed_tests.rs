@@ -171,8 +171,19 @@ pub(crate) async fn reset(db: &sqlx::PgPool) {
 }
 
 pub(crate) async fn state(api: String) -> Option<(crate::AppState, crate::auth::Sess)> {
+    state_on(api, None).await
+}
+
+/// [`state`] with the connections of another one.
+pub(crate) async fn state_on(
+    api: String,
+    db: Option<sqlx::PgPool>,
+) -> Option<(crate::AppState, crate::auth::Sess)> {
     let url = brim_core::db::test_url().ok()?;
-    let db = brim_core::db::connect(&url).await.unwrap();
+    let db = match db {
+        Some(db) => db,
+        None => brim_core::db::connect(&url).await.unwrap(),
+    };
     let st = crate::AppState {
         db,
         discord: discord(api),
