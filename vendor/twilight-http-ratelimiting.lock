@@ -1,0 +1,9 @@
+# The crates.io release vendor/twilight-http-ratelimiting is built from (checksum from the crates.io index).
+# See vendor/twilight-model.lock for what checks it.
+version = 4
+
+[[package]]
+name = "twilight-http-ratelimiting"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "076ca13229e378a4579b78e7579327e007ad462a50512cceb3b624dc1c3afb88"

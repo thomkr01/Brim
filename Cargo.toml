@@ -32,3 +32,8 @@ brim-logging = { path = "crates/logging" }
 # vendor/twilight-model.lock and vendor/twilight-model.patch: CI's scripts/check-vendor.sh checks them.
 [patch.crates-io]
 twilight-model = { path = "vendor/twilight-model" }
+# twilight-http and twilight-http-ratelimiting 0.18.0, changed so that a request waits before Discord
+# refuses it. What is added is in vendor/twilight-http-ratelimiting/src/pace.rs; the other changes are
+# marked "Brim patch". Each has its .lock and .patch, checked as above.
+twilight-http = { path = "vendor/twilight-http" }
+twilight-http-ratelimiting = { path = "vendor/twilight-http-ratelimiting" }

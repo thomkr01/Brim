@@ -4,7 +4,7 @@
 FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS builder
 WORKDIR /src
 # The libraries first, in their own layer: it is built again only when a manifest, the lock file or
-# the vendored crate changes. Empty stand-ins take the place of Brim's own code for this step.
+# a vendored crate changes. Empty stand-ins take the place of Brim's own code for this step.
 COPY Cargo.toml Cargo.lock ./
 COPY vendor vendor
 COPY crates/antinuke/Cargo.toml crates/antinuke/

@@ -1,0 +1,253 @@
+--- a/src/response/future.rs
++++ b/src/response/future.rs
+@@ -1,10 +1,12 @@
+ use super::{BytesFuture, Response};
+ use crate::{
+-    api_error::ApiError,
++    api_error::{ApiError, RatelimitedApiError},
+     client::connector::Connector,
+     error::{Error, ErrorType},
+ };
+-use http::{HeaderMap, HeaderValue, Request, StatusCode, header};
++#[cfg(feature = "decompression")]
++use http::header;
++use http::{HeaderMap, Request, StatusCode};
+ use http_body_util::Full;
+ use hyper::body::Bytes;
+ use hyper_util::client::legacy::{Client as HyperClient, ResponseFuture as HyperResponseFuture};
+@@ -17,73 +19,33 @@
+         atomic::{AtomicBool, Ordering},
+     },
+     task::{Context, Poll, ready},
+-    time::{Duration, Instant},
++    time::Duration,
++};
++use tokio::time::{self, Sleep, Timeout};
++use twilight_http_ratelimiting::{
++    BoundedPermitFuture, Endpoint, Permit, RateLimiter,
++    pace::{self, Answer},
+ };
+-use tokio::time::{self, Timeout};
+-use twilight_http_ratelimiting::{Endpoint, Permit, PermitFuture, RateLimitHeaders, RateLimiter};
+-
+-/// Parse ratelimit headers from a map of headers.
+-///
+-/// # Errors
+-///
+-/// Errors if a required header is missing or if a header value is of an
+-/// invalid type.
+-fn parse_ratelimit_headers(
+-    headers: &HeaderMap,
+-) -> Result<Option<RateLimitHeaders>, Box<dyn std::error::Error>> {
+-    match headers
+-        .get(RateLimitHeaders::SCOPE)
+-        .map(HeaderValue::as_bytes)
+-    {
+-        Some(b"global") => {
+-            tracing::info!("globally rate limited");
+ 
+-            Ok(None)
+-        }
+-        Some(b"shared") => {
+-            let bucket = headers
+-                .get(RateLimitHeaders::BUCKET)
+-                .ok_or("missing bucket header")?
+-                .as_bytes()
+-                .to_vec();
+-            let retry_after = headers
+-                .get(header::RETRY_AFTER)
+-                .ok_or("missing retry-after header")?
+-                .to_str()?
+-                .parse()?;
++/// Brim patch: reads what an answer says about rate limits. Upstream read the limit only from an
++/// answer with a scope, and Discord names the scope only when it refuses a request.
++fn read_answer(status: StatusCode, headers: &HeaderMap) -> Answer {
++    Answer::read(status.as_u16(), |name| headers.get(name)?.to_str().ok())
++}
+ 
+-            Ok(Some(RateLimitHeaders::shared(bucket, retry_after)))
+-        }
+-        Some(b"user") => {
+-            let bucket = headers
+-                .get(RateLimitHeaders::BUCKET)
+-                .ok_or("missing bucket header")?
+-                .as_bytes()
+-                .to_vec();
+-            let limit = headers
+-                .get(RateLimitHeaders::LIMIT)
+-                .ok_or("missing limit header")?
+-                .to_str()?
+-                .parse()?;
+-            let remaining = headers
+-                .get(RateLimitHeaders::REMAINING)
+-                .ok_or("missing remaining header")?
+-                .to_str()?
+-                .parse()?;
+-            let reset_after = headers
+-                .get(RateLimitHeaders::RESET_AFTER)
+-                .ok_or("missing reset-after header")?
+-                .to_str()?
+-                .parse()?;
+-
+-            Ok(Some(RateLimitHeaders {
+-                bucket,
+-                limit,
+-                remaining,
+-                reset_at: Instant::now() + Duration::from_secs_f32(reset_after),
+-            }))
+-        }
+-        _ => Ok(None),
++/// Brim patch: the error of a request that Discord holds for longer than the caller waits.
++fn held(wait: Duration) -> Error {
++    Error {
++        kind: ErrorType::Response {
++            body: Vec::new(),
++            error: ApiError::Ratelimited(RatelimitedApiError {
++                global: false,
++                message: "Discord holds this request".into(),
++                retry_after: wait.as_secs_f64(),
++            }),
++            status: super::StatusCode::new(StatusCode::TOO_MANY_REQUESTS.as_u16()),
++        },
++        source: None,
+     }
+ }
+ 
+@@ -97,7 +59,9 @@
+         status: StatusCode,
+     },
+     /// Future that completes when a rate limit permit is ready.
+-    RateLimitPermit(PermitFuture),
++    RateLimitPermit(BoundedPermitFuture),
++    /// Brim patch: future that completes when the refused request can ask for a permit again.
++    Wait(Pin<Box<Sleep>>),
+     /// Future that completes with a response or timeout.
+     Response {
+         /// Inner timed response future.
+@@ -107,7 +71,7 @@
+     },
+ }
+ 
+-/// [`PermitFuture`] generator.
++/// [`BoundedPermitFuture`] generator.
+ struct PermitFutureGenerator {
+     /// Rate limiter to acquire permits from.
+     rate_limiter: RateLimiter,
+@@ -117,9 +81,9 @@
+ 
+ impl PermitFutureGenerator {
+     /// Generates a permit future.
+-    fn generate(&self) -> PermitFuture {
++    fn generate(&self, max: Option<Duration>) -> BoundedPermitFuture {
+         tracing::debug!("awaiting permit");
+-        self.rate_limiter.acquire(self.endpoint.clone())
++        self.rate_limiter.acquire_within(self.endpoint.clone(), max)
+     }
+ }
+ 
+@@ -209,15 +173,17 @@
+             request,
+             timeout,
+         };
++        let max_wait = pace::max_wait();
+         let stage = permit_generator.as_ref().map_or_else(
+             || ResponseStageFuture::Response {
+                 fut: response_generator.generate(),
+                 permit: None,
+             },
+-            |generator| ResponseStageFuture::RateLimitPermit(generator.generate()),
++            |generator| ResponseStageFuture::RateLimitPermit(generator.generate(max_wait)),
+         );
+         Self(Ok(Inner {
+             invalid_token,
++            max_wait,
+             permit_generator,
+             phantom: PhantomData,
+             pre_flight_check: None,
+@@ -337,7 +303,7 @@
+                     }));
+                 }
+                 ResponseStageFuture::RateLimitPermit(fut) => {
+-                    let permit = ready!(Pin::new(fut).poll(cx));
++                    let permit = ready!(Pin::new(fut).poll(cx)).map_err(held)?;
+                     if inner
+                         .pre_flight_check
+                         .as_ref()
+@@ -354,6 +320,18 @@
+                         permit: Some(permit),
+                     };
+                 }
++                ResponseStageFuture::Wait(fut) => {
++                    ready!(fut.as_mut().poll(cx));
++                    inner.stage = match &inner.permit_generator {
++                        Some(generator) => {
++                            ResponseStageFuture::RateLimitPermit(generator.generate(inner.max_wait))
++                        }
++                        None => ResponseStageFuture::Response {
++                            fut: inner.response_generator.generate(),
++                            permit: None,
++                        },
++                    };
++                }
+                 ResponseStageFuture::Response { fut, permit } => {
+                     let response = ready!(Pin::new(fut).poll(cx))
+                         .map_err(|source| Error {
+@@ -371,15 +349,9 @@
+                         invalid.store(true, Ordering::Relaxed);
+                     }
+ 
++                    let answer = read_answer(response.status(), response.headers());
+                     if let Some(permit) = permit.take() {
+-                        match parse_ratelimit_headers(response.headers()) {
+-                            Ok(v) => permit.complete(v),
+-                            Err(source) => {
+-                                tracing::warn!("header parsing failed: {source}; {response:?}");
+-
+-                                permit.complete(None);
+-                            }
+-                        }
++                        permit.answered(answer.clone());
+                     }
+ 
+                     if response.status().is_success() {
+@@ -391,15 +363,22 @@
+ 
+                         return Poll::Ready(Ok(Response::new(response)));
+                     } else if response.status() == StatusCode::TOO_MANY_REQUESTS {
+-                        tracing::info!("rate limited; retrying");
+-                        inner.stage = match &inner.permit_generator {
+-                            Some(generator) => {
+-                                ResponseStageFuture::RateLimitPermit(generator.generate())
+-                            }
+-                            None => ResponseStageFuture::Response {
+-                                fut: inner.response_generator.generate(),
+-                                permit: None,
+-                            },
++                        let wait = answer.wait().unwrap_or_default();
++                        tracing::info!(?wait, "rate limited; retrying");
++                        if inner.max_wait.is_some_and(|max| wait > max) {
++                            return Poll::Ready(Err(held(wait)));
++                        }
++                        // The limiter holds the next permit, except for a wait of this request
++                        // alone, and without a limiter.
++                        let own = match &inner.permit_generator {
++                            Some(generator) => answer.own_wait(&generator.endpoint),
++                            None => Some(wait),
++                        };
++                        inner.stage = match (own, &inner.permit_generator) {
++                            (None, Some(generator)) => ResponseStageFuture::RateLimitPermit(
++                                generator.generate(inner.max_wait),
++                            ),
++                            _ => ResponseStageFuture::Wait(Box::pin(time::sleep(wait))),
+                         };
+                     } else {
+                         inner.stage = ResponseStageFuture::Error {
+@@ -417,6 +396,8 @@
+ struct Inner<T> {
+     /// Whether the client's token is invalidated.
+     invalid_token: Option<Arc<AtomicBool>>,
++    /// Brim patch: a longer wait goes back to the caller.
++    max_wait: Option<Duration>,
+     /// Optional [`PermitFuture`] generator, if registered.
+     permit_generator: Option<PermitFutureGenerator>,
+     phantom: PhantomData<T>,
