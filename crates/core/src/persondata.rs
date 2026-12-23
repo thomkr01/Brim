@@ -361,6 +361,8 @@ pub const NOT_A_PERSON: &[&str] = &[
     "thread_id",
     // The verification channel that has Brim's panel (`config_handled`).
     "verify_panel",
+    // The roles a pass over the members gave (`verify_started`).
+    "pass_roles",
     "webhook_id",
     "audit_id",
     "entry_id",

@@ -13,7 +13,8 @@ INSERT INTO config_handled (guild_id, version, verify_panel)
 SELECT DISTINCT ON (guild_id) guild_id, version,
     -- CASE, because Postgres may run either side of an AND first.
     CASE WHEN config->'verification'->>'enabled' = 'true'
-              AND config->'verification'->>'channel' ~ '^[0-9]{1,18}$'
+              AND config->'verification'->>'channel' ~ '^[0-9]{1,19}$'
+              AND (config->'verification'->>'channel')::numeric <= 9223372036854775807
          THEN (config->'verification'->>'channel')::bigint END
 FROM guild_config
 ORDER BY guild_id, version DESC;
