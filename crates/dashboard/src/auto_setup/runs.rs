@@ -3476,3 +3476,28 @@ async fn an_order_refused_without_manage_roles_names_it() {
     );
     assert!(left.contains(&say) && !left.contains(".."), "{v:#}");
 }
+
+/// The unlock of the server still writes the old access back: the setup waits until it has ended.
+#[tokio::test]
+async fn a_setup_waits_until_an_unlock_has_ended() {
+    let Some(w) = World::new(311, with_member()).await else {
+        return;
+    };
+    w.bot(BOT_BUSY);
+    w.start_to_giving().await;
+    w.sql("insert into lock_snapshots (guild_id, kind, snapshot, state) values ($1, 'Some(Server)', '{\"kind\": \"Server\"}', 'unlocking')").await;
+    w.bot(BOT_WORKS);
+    let v = loop {
+        let v = w.state().await;
+        if v["state"] != "running" {
+            break v;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(v["state"], "waiting", "{v:#}");
+    assert!(w.still_open().await);
+    w.sql("delete from lock_snapshots where guild_id = $1")
+        .await;
+    all_ok(&w.ended().await);
+    assert!(!w.still_open().await);
+}

@@ -7,13 +7,17 @@ use sqlx::PgPool;
 /// An anti-nuke case is open this long after its last action (the bot's `NUKE_GAP`).
 pub const NUKE_CASE_SECS: i64 = 600;
 
+/// An unlock counts this long from its claim. One that nothing works on any more (Brim stopped, the
+/// database went away) must not hold up the server until the next start.
+const UNLOCK_SECS: i64 = 3600;
+
 /// What protects the server now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
     /// A join raid or a voice raid.
     Raid,
     Panic,
-    /// A lock is on or about to start.
+    /// A lock is on, about to start, or being taken off: the unlock still writes the old access back.
     Lock,
     /// Anti-nuke acted in the last [`NUKE_CASE_SECS`].
     NukeCase,
@@ -62,7 +66,9 @@ pub async fn why(db: &PgPool, guild: i64) -> sqlx::Result<Option<Why>> {
            EXISTS(SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind IN ('panic_start', 'panic_end')),
            EXISTS(SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'nuke_revert'),
            EXISTS(SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'backup_load'),
-           EXISTS(SELECT 1 FROM lock_snapshots WHERE guild_id = $1 AND state <> 'unlocking'
+           EXISTS(SELECT 1 FROM lock_snapshots WHERE guild_id = $1
+                  AND (state <> 'unlocking' OR coalesce(to_timestamp((snapshot->>'unlocking_at')::float8), created_at)
+                       > now() - make_interval(secs => $4))
                   AND NOT coalesce(snapshot->'kind' ? 'Channel', false))
              OR EXISTS(SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'lock' AND run_at <= now()
                   AND payload->>'kind' NOT IN ('channel', 'c')),
@@ -74,6 +80,7 @@ pub async fn why(db: &PgPool, guild: i64) -> sqlx::Result<Option<Why>> {
     .bind(guild)
     .bind(NUKE_CASE_SECS as f64)
     .bind(now_ms)
+    .bind(UNLOCK_SECS as f64)
     .fetch_one(db)
     .await?;
     let (panic, revert, load, lock, nuke, raid) = row;
@@ -200,6 +207,27 @@ mod tests {
             assert_eq!(why(&db, g).await.unwrap(), want, "{key}");
         }
         clean(db.clone()).await;
+        // An unlock still writes the old access back. One that nothing works on any more (its bot
+        // stopped, the database went away) counts for an hour only, also for an old lock.
+        for (kind, ago, want) in [
+            (
+                r#"{"kind": "Server", "unlocking_at": %}"#,
+                60,
+                Some(Why::Lock),
+            ),
+            (r#"{"kind": "Server", "unlocking_at": %}"#, 3700, None),
+            (r#"{"kind": {"Channel": 5}, "unlocking_at": %}"#, 60, None),
+        ] {
+            let at = chrono::Utc::now().timestamp() - ago;
+            sqlx::query("INSERT INTO lock_snapshots (guild_id, kind, snapshot, state, created_at) VALUES ($1, 'k', $2::jsonb, 'unlocking', now() - interval '9 days')")
+                .bind(g)
+                .bind(kind.replace('%', &at.to_string()))
+                .execute(&db)
+                .await
+                .unwrap();
+            assert_eq!(why(&db, g).await.unwrap(), want, "{kind} {ago}");
+            clean(db.clone()).await;
+        }
         // A raid whose time is over, waiting for its report, protects nothing.
         job("raid_end", serde_json::json!({"until_ms": 1})).await;
         assert_eq!(why(&db, g).await.unwrap(), None);

@@ -114,14 +114,18 @@ pub async fn lock_created(db: &PgPool, guild: u64, kind: &LockKind) -> Result<Op
     .await
 }
 
-/// Rewrites an active lock's snapshot and nothing else (not its state or age).
+/// Rewrites a lock's snapshot and nothing else (not its state, its age or when its unlock began).
 pub async fn update_lock(db: &PgPool, guild: u64, snap: &Snapshot) -> Result<()> {
-    sqlx::query("UPDATE lock_snapshots SET snapshot=$3 WHERE guild_id=$1 AND kind=$2")
-        .bind(guild as i64)
-        .bind(lock_key(snap))
-        .bind(sqlx::types::Json(snap))
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "UPDATE lock_snapshots SET snapshot = $3::jsonb
+           || jsonb_strip_nulls(jsonb_build_object('unlocking_at', snapshot->'unlocking_at'))
+         WHERE guild_id=$1 AND kind=$2",
+    )
+    .bind(guild as i64)
+    .bind(lock_key(snap))
+    .bind(sqlx::types::Json(snap))
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -172,9 +176,19 @@ pub async fn lock_done(db: &PgPool, guild: u64, snap: &Snapshot) -> Result<()> {
 }
 
 /// Claims one active lock for unlocking; false when another unlock got it first. The row stays
-/// until [`drop_lock`], so an unlock cut off by a restart can be finished.
+/// until [`drop_lock`], so an unlock cut off by a restart can be finished. `unlocking_at` says since
+/// when, for `brim_core::protect::why`.
 pub async fn take_lock(db: &PgPool, guild: u64, snap: &Snapshot) -> Result<bool> {
-    set_state(db, guild, snap, "unlocking").await
+    let done = sqlx::query(
+        "UPDATE lock_snapshots SET state='unlocking',
+           snapshot = snapshot || jsonb_build_object('unlocking_at', extract(epoch FROM now()))
+         WHERE guild_id=$1 AND kind=$2 AND state<>'unlocking'",
+    )
+    .bind(guild as i64)
+    .bind(lock_key(snap))
+    .execute(db)
+    .await?;
+    Ok(done.rows_affected() > 0)
 }
 
 async fn set_state(db: &PgPool, guild: u64, snap: &Snapshot, state: &str) -> Result<bool> {
@@ -232,6 +246,31 @@ pub async fn interrupted(db: &PgPool) -> Result<Vec<(u64, Snapshot, bool)>> {
         .chain(locking)
         .map(|(g, s, u)| (g as u64, s.0, u))
         .collect())
+}
+
+/// The guild's unlocks that have not ended. For the one task that may lock or unlock the guild now,
+/// these stopped halfway.
+pub async fn unlocking(db: &PgPool, guild: u64) -> Result<Vec<Snapshot>> {
+    let rows: Vec<sqlx::types::Json<Snapshot>> = sqlx::query_scalar(
+        "SELECT snapshot FROM lock_snapshots WHERE guild_id=$1 AND state='unlocking'
+         ORDER BY created_at",
+    )
+    .bind(guild as i64)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|s| s.0).collect())
+}
+
+/// Guilds with an unlock that stopped halfway without a restart, as when the database went away:
+/// claimed more than an hour ago, after which `brim_core::protect::why` counts it no more.
+pub async fn stopped_unlocks(db: &PgPool) -> Result<Vec<u64>> {
+    let rows: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT guild_id FROM lock_snapshots WHERE state='unlocking'
+           AND to_timestamp((snapshot->>'unlocking_at')::float8) < now() - interval '1 hour'",
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|g| g as u64).collect())
 }
 
 /// Queue a restart-safe timer, e.g. kind `unlock`, `raid_end`, `panic_end`.

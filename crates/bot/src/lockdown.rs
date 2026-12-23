@@ -189,6 +189,7 @@ pub async fn lock_marked(
     crate::discord_edit::protection(app, gid).await;
     // Held until the lock is applied: a second lock waits, then sees this one as active.
     let _one = exclusive(app, gid).await;
+    keep_stopped(app, gid).await?;
     // A lock of this part that Discord or a restart cut off is no reason to do nothing: it is
     // finished first (the retry of a failed lock job, or a second press).
     let finished = finish_cut(app, gid, Some(&kind)).await?;
@@ -737,6 +738,50 @@ async fn run_ops(
     }
     refused.dedup();
     Ok(refused)
+}
+
+/// Finishes the unlocks that stopped halfway while Brim ran ([`store::stopped_unlocks`]): nothing
+/// else ends them, and a setup waits for their end.
+pub async fn resume_stopped(app: &App) -> Result<()> {
+    for guild in store::stopped_unlocks(&app.pool).await? {
+        let gid = Id::new(guild);
+        let _one = exclusive(app, gid).await;
+        if let Err(e) = keep_stopped(app, gid).await {
+            tracing::warn!(?e, guild, "going on with a stopped unlock failed");
+        }
+    }
+    Ok(())
+}
+
+/// Makes each unlock of the guild that stopped halfway one with a part left ([`Snapshot::is_left`]),
+/// with the job that tries it again. A lock or unlock takes it over as any other. An overwrite that
+/// is not what the lock wrote is not in it: it was put back already, or somebody changed it since.
+/// Run under [`exclusive`], where no other unlock runs.
+async fn keep_stopped(app: &App, gid: Id<GuildMarker>) -> Result<()> {
+    let stopped = store::unlocking(&app.pool, gid.get()).await?;
+    if stopped.is_empty() {
+        return Ok(());
+    }
+    let channels = app.http.guild_channels(gid).await?.models().await?;
+    let live = role_overwrites(&channels);
+    for mut snap in stopped {
+        let mut rest = std::mem::take(&mut snap.channel_denies);
+        rest.retain(|&(channel, role)| {
+            let (allow, deny) = snap.locked_overwrite(channel, role);
+            live.contains(&(channel, role, allow, deny))
+        });
+        snap.channel_denies = rest;
+        snap.tries = snap.tries.max(1);
+        if let Some(k) = &snap.kind {
+            forget_timers(app, gid, k).await;
+            let job = json!({ "lock": k, "left": true });
+            brim_core::jobs::enqueue(&app.pool, gid.get() as i64, "unlock", job, now_secs())
+                .await?;
+        }
+        store::keep_lock(&app.pool, gid.get(), &snap).await?;
+    }
+    forget_locks(gid.get());
+    Ok(())
 }
 
 /// Finishes the locks and unlocks a restart cut off. A lock keeps its saved snapshot (the live
@@ -1484,6 +1529,7 @@ pub(crate) async fn unlock_now(
     which: Option<&LockKind>,
 ) -> Result<(usize, Vec<LockKind>)> {
     let _one = exclusive(app, gid).await;
+    keep_stopped(app, gid).await?;
     let mut all = store::locks(&app.pool, gid.get()).await?;
     all.retain(|snap| match (which, &snap.kind) {
         (Some(w), Some(k)) => w.overlaps(k),

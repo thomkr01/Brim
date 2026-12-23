@@ -306,6 +306,13 @@ async fn main() -> Result<()> {
             if let Err(e) = lockdown::resume(&app).await {
                 tracing::warn!(?e, "resuming interrupted locks failed");
             }
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(600));
+            loop {
+                tick.tick().await;
+                if let Err(e) = lockdown::resume_stopped(&app).await {
+                    tracing::warn!(?e, "going on with a stopped unlock failed");
+                }
+            }
         }
     });
     metrics::load_seen(&app.pool).await;

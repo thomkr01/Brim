@@ -560,6 +560,86 @@ async fn a_cut_lock_or_unlock_is_exact_without_administrator() {
     end(&t).await;
 }
 
+/// An unlock lost the database halfway and Brim did not restart: it goes on after an hour, not
+/// before, so nothing waits for its end for ever. A lock or unlock in between takes it over, one of
+/// another part leaves it to its job, and what staff changed meanwhile stays as they left it.
+#[tokio::test]
+async fn an_unlock_that_stopped_halfway_goes_on() {
+    let Some(t) = T::new(898).await else { return };
+    let gid = table(&t, 0, true, 0, true).await;
+    let before = state(&t, gid);
+    let stop = async |kind: LockKind| {
+        lock(&t.app, gid, kind).await.unwrap();
+        let all = store::locks(&t.app.pool, gid.get()).await.unwrap();
+        assert!(store::take_lock(&t.app.pool, gid.get(), &all[0])
+            .await
+            .unwrap());
+        forget_locks(gid.get());
+    };
+    // The job that waits for each part that is left, as the worker runs it.
+    let jobs = async || {
+        for (_, p, _) in t.take("unlock").await {
+            assert_eq!(p["left"], true, "{p}");
+            let k: LockKind = serde_json::from_value(p["lock"].clone()).unwrap();
+            unlock_left(&t.app, gid, Some(&k)).await.unwrap();
+        }
+    };
+    for again in [None, Some(LockKind::Server), Some(LockKind::Blind)] {
+        stop(LockKind::Blind).await;
+        if let Some(kind) = again {
+            assert!(lock(&t.app, gid, kind).await.unwrap());
+        }
+        unlock(&t.app, gid, None).await.unwrap();
+        assert_eq!(state(&t, gid), before);
+        jobs().await;
+        assert_eq!(state(&t, gid), before);
+    }
+    // An unlock of another part does not lift it, and its job does.
+    stop(LockKind::Role).await;
+    let other = LockKind::Channel(PLAIN);
+    unlock(&t.app, gid, Some(&other)).await.unwrap();
+    jobs().await;
+    assert_eq!(state(&t, gid), before);
+    // Staff closed a channel for good in that time.
+    let plain = |c: &Value| bits(&c["id"]) == PLAIN;
+    let set = |ows: &Value| {
+        t.set(|m| {
+            let l = &mut m.live.get_mut(&gid.get()).unwrap().channels;
+            l.iter_mut().find(|c| plain(c)).unwrap()["permission_overwrites"] = ows.clone();
+        })
+    };
+    let shut = json!([{"id": MEMBER.to_string(), "type": 0, "allow": "0", "deny": (VIEW | SEND).to_string()}]);
+    for by_tick in [true, false] {
+        stop(LockKind::Blind).await;
+        set(&shut);
+        if by_tick {
+            let hidden = state(&t, gid);
+            resume_stopped(&t.app).await.unwrap();
+            jobs().await;
+            assert_eq!(state(&t, gid), hidden, "it can still run");
+            t.exec("UPDATE lock_snapshots SET snapshot = snapshot || jsonb_build_object('unlocking_at', extract(epoch FROM now()) - 3700) WHERE guild_id = $1")
+                .await;
+            resume_stopped(&t.app).await.unwrap();
+        } else {
+            unlock(&t.app, gid, None).await.unwrap();
+        }
+        jobs().await;
+        let now = {
+            let m = t.mock.lock().unwrap();
+            let l = &m.live[&gid.get()].channels;
+            l.iter().find(|c| plain(c)).unwrap()["permission_overwrites"].clone()
+        };
+        assert_eq!(now, shut);
+        set(&json!([]));
+        assert_eq!(state(&t, gid), before);
+        let rows = store::locks(&t.app.pool, gid.get()).await.unwrap();
+        assert!(rows.is_empty(), "{rows:?}");
+        let going = store::unlocking(&t.app.pool, gid.get()).await.unwrap();
+        assert!(going.is_empty(), "{going:?}");
+    }
+    end(&t).await;
+}
+
 /// Discord refuses one call of a lock, or does not answer it: the other steps still run, the
 /// refused role or channel is named, and the next try finishes the rest.
 #[tokio::test]
@@ -1022,5 +1102,41 @@ async fn staff_above_brim_are_named_when_they_cannot_write() {
         assert_eq!(t.calls("<@&32>"), 0, "{kind:?}");
         unlock(&t.app, gid, None).await.unwrap();
     }
+    end(&t).await;
+}
+
+/// While an unlock writes the old access back the server counts as locked, also after a long lock.
+/// What Discord refuses for good holds up nothing once Brim has given it up.
+#[tokio::test]
+async fn an_unlock_counts_as_a_lock_until_it_has_ended() {
+    let Some(t) = T::new(339).await else { return };
+    let gid = table(&t, 0, true, 0, true).await;
+    let g = gid.get();
+    let why = async || {
+        brim_core::protect::why(&t.app.pool, g as i64)
+            .await
+            .unwrap()
+    };
+    let on = Some(brim_core::protect::Why::Lock);
+    lock(&t.app, gid, LockKind::Server).await.unwrap();
+    t.exec("UPDATE lock_snapshots SET created_at = now() - interval '9 days' WHERE guild_id = $1")
+        .await;
+    let snap = store::locks(&t.app.pool, g).await.unwrap().remove(0);
+    assert!(store::take_lock(&t.app.pool, g, &snap).await.unwrap());
+    assert_eq!(why().await, on);
+    store::update_lock(&t.app.pool, g, &snap).await.unwrap();
+    assert_eq!(why().await, on, "after its snapshot was written again");
+    store::keep_lock(&t.app.pool, g, &snap).await.unwrap();
+    forget_locks(g);
+    t.set(|m| m.fail_role_edit = true);
+    unlock(&t.app, gid, None).await.unwrap();
+    for _ in 1..UNLOCK_TRIES {
+        assert_eq!(why().await, on);
+        unlock_left(&t.app, gid, Some(&LockKind::Server))
+            .await
+            .unwrap();
+    }
+    assert_eq!(why().await, None);
+    t.set(|m| m.fail_role_edit = false);
     end(&t).await;
 }
