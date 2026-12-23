@@ -1,0 +1,9 @@
+# The crates.io release vendor/twilight-http is built from (checksum from the crates.io index).
+# See vendor/twilight-model.lock for what checks it.
+version = 4
+
+[[package]]
+name = "twilight-http"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6e0c109c978d39708f6db201cb560a3bd01bd40ac2bedd1d8aa957e7bfb7f64"

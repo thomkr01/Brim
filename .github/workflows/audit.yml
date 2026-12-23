@@ -19,4 +19,4 @@ jobs:
         with:
           tool: cargo-audit@0.22.2
       - run: cargo audit
-      - run: cargo audit -f vendor/twilight-model.lock
+      - run: for l in vendor/*.lock; do cargo audit -f "$l"; done

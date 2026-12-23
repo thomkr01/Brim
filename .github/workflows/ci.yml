@@ -121,7 +121,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Vendored crate matches upstream plus patch
+      - name: Vendored crates match upstream plus patch
         run: scripts/check-vendor.sh
       # The check of a signed build record (scripts/attest.sh) against the real record of a release.
       - name: Build record signature check
@@ -132,9 +132,9 @@ jobs:
       # Ignored advisories are listed in .cargo/audit.toml.
       - name: Advisories
         run: cargo audit
-      # cargo audit skips the patched path copy in Cargo.lock; this checks the release it came from.
-      - name: Advisories for the vendored crate
-        run: cargo audit -f vendor/twilight-model.lock
+      # cargo audit skips the patched path copies in Cargo.lock; this checks the releases they came from.
+      - name: Advisories for the vendored crates
+        run: for l in vendor/*.lock; do cargo audit -f "$l"; done
 
   dashboard-ui:
     needs: proved

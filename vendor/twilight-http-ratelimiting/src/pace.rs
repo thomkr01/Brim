@@ -1,0 +1,198 @@
+//! Brim patch: this file is not part of the upstream crate. It holds what Brim adds to it:
+//! how an answer of Discord is read, which requests are of one kind, what goes first after a
+//! wait of the whole bot, and when a long wait goes back to the caller.
+
+use crate::{Endpoint, Method, RateLimitHeaders};
+use std::{
+    future::Future,
+    sync::OnceLock,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+/// Called with the status of each answer that Discord counts as an invalid request.
+pub static ON_INVALID: OnceLock<fn(u16)> = OnceLock::new();
+
+tokio::task_local! {
+    /// The longest wait the running task takes in place.
+    static MAX_WAIT: Duration;
+}
+
+/// Runs `f`; a request in it that Discord holds for longer than `max` ends with that time instead
+/// of waiting. Requests of tasks that `f` spawns still wait.
+pub async fn hand_back<F: Future>(max: Duration, f: F) -> F::Output {
+    MAX_WAIT.scope(max, f).await
+}
+
+/// The longest wait of the running task, if [`hand_back`] set one.
+pub fn max_wait() -> Option<Duration> {
+    MAX_WAIT.try_with(|max| *max).ok()
+}
+
+/// What an answer says about Discord's limits.
+#[derive(Clone, Debug)]
+pub enum Answer {
+    /// Not a rate limit: the limit of its kind, if the answer names one.
+    Open(Option<RateLimitHeaders>),
+    /// 429 for this kind of request.
+    Refused {
+        /// The limit of its kind. With requests remaining, a limit inside it was hit (a channel's
+        /// name, for example): only this request waits.
+        headers: Option<RateLimitHeaders>,
+        /// Time until the request can go.
+        wait: Duration,
+    },
+    /// 429 for every request.
+    Blocked {
+        /// Time until a request can go.
+        wait: Duration,
+        /// Interaction answers are blocked too: the address is, not only the bot.
+        all: bool,
+    },
+}
+
+impl Answer {
+    /// Reads an answer from its status and headers (lowercase names).
+    pub fn read<'a>(status: u16, header: impl Fn(&str) -> Option<&'a str>) -> Self {
+        let secs = |name: &str| {
+            let n = header(name)?.parse::<f64>().ok()?;
+            // "NaN" parses. A week is far past any wait Discord names.
+            n.is_finite().then(|| n.clamp(0.0, 604_800.0))
+        };
+        let scope = header(RateLimitHeaders::SCOPE);
+        let limited = status == 429;
+        if matches!(status, 401 | 403) || limited && scope != Some("shared") {
+            if let Some(f) = ON_INVALID.get() {
+                f(status);
+            }
+        }
+        let reset_after = secs(RateLimitHeaders::RESET_AFTER);
+        let headers = || {
+            Some(RateLimitHeaders {
+                bucket: header(RateLimitHeaders::BUCKET)?.as_bytes().to_vec(),
+                limit: header(RateLimitHeaders::LIMIT)?.parse().ok()?,
+                remaining: header(RateLimitHeaders::REMAINING)?.parse().ok()?,
+                reset_at: Instant::now() + Duration::from_secs_f64(reset_after?),
+            })
+        };
+        // Discord names the scope only on a 429.
+        if !limited {
+            return Self::Open(headers());
+        }
+        let retry = secs("retry-after");
+        if scope == Some("global")
+            || header("x-ratelimit-global").is_some()
+            || scope.is_none() && header(RateLimitHeaders::BUCKET).is_none()
+        {
+            return Self::Blocked {
+                wait: Duration::from_secs_f64(retry.unwrap_or(1.0).max(1.0)),
+                all: scope.is_none() && header("x-ratelimit-global").is_none(),
+            };
+        }
+        let mut headers = headers();
+        let used_up = headers.as_ref().is_some_and(|h| h.remaining == 0);
+        let wait = match (retry, reset_after) {
+            // Retry-After is in whole seconds: the reset of a used up limit is the exact time.
+            (Some(retry), Some(reset)) if used_up && retry <= reset + 1.0 => reset,
+            (Some(retry), _) => retry,
+            (None, reset) => reset.unwrap_or(1.0),
+        };
+        let wait = Duration::from_secs_f64(wait);
+        if let Some(h) = headers.as_mut().filter(|_| used_up) {
+            h.reset_at = Instant::now() + wait;
+        }
+        Self::Refused { headers, wait }
+    }
+
+    /// How long the request itself has to wait before it asks for a new permit. `None`: the
+    /// limiter holds it.
+    pub fn own_wait(&self, endpoint: &Endpoint) -> Option<Duration> {
+        let held = match self {
+            Self::Open(_) => return None,
+            // An interaction answer has no queue that could hold it.
+            Self::Refused { headers, .. } => {
+                !endpoint.path.starts_with("interactions/")
+                    && headers.as_ref().is_some_and(|h| h.remaining == 0)
+            }
+            Self::Blocked { all, .. } => *all || !endpoint.is_interaction(),
+        };
+        self.wait().filter(|_| !held)
+    }
+
+    /// The wait of a 429.
+    pub fn wait(&self) -> Option<Duration> {
+        match self {
+            Self::Open(_) => None,
+            Self::Refused { wait, .. } | Self::Blocked { wait, .. } => Some(*wait),
+        }
+    }
+}
+
+/// Discord's epoch in milliseconds.
+const EPOCH_MS: u64 = 1_420_070_400_000;
+
+/// The kind of request: ids after the top-level resource do not make a new kind, so what one
+/// answer says holds for the next member or message too.
+pub(crate) fn kind(mut endpoint: Endpoint) -> Endpoint {
+    let parts: Vec<&str> = endpoint.path.split('/').collect();
+    let top = match parts[0] {
+        "channels" | "guilds" => 2,
+        "webhooks" => 3,
+        _ => 1,
+    };
+    let delete = endpoint.method == Method::Delete;
+    let path: Vec<&str> = parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| match (i, i.checked_sub(1).map(|p| parts[p])) {
+            (i, _) if i < top => part,
+            (_, Some("reactions")) => ":emoji",
+            (_, Some("invites")) => ":code",
+            // Discord limits deletes by the age of the message.
+            (3, Some("messages")) if delete && parts.len() == 4 => age(part),
+            _ if !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) => ":id",
+            _ => part,
+        })
+        .collect();
+    endpoint.path = path.join("/");
+    endpoint
+}
+
+/// The age group of a message id.
+fn age(id: &str) -> &'static str {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    let sent = (id.parse::<u64>().unwrap_or(0) >> 22) + EPOCH_MS;
+    match now.saturating_sub(sent) / 1000 {
+        0..10 => ":new",
+        10..1_209_600 => ":id",
+        _ => ":old",
+    }
+}
+
+/// Order after a wait of the whole bot: people who wait for an answer, then what protects a
+/// server, then the rest.
+pub(crate) fn turn(endpoint: &Endpoint) -> u8 {
+    use Method::{Delete, Get, Patch};
+    let parts: Vec<&str> = endpoint.path.split('/').collect();
+    let m = endpoint.method;
+    match parts[..] {
+        ["interactions", ..] => 0,
+        ["webhooks", .., "@original"] => 0,
+        [
+            "guilds",
+            _,
+            "bans" | "bulk-ban" | "auto-moderation" | "incident-actions",
+            ..,
+        ] => 1,
+        ["guilds", _, "members", _] if m != Method::Put => 1,
+        ["guilds", _, "members", _, "roles", _] if m == Delete => 1,
+        ["guilds", _, "roles", _] if m != Get => 1,
+        ["guilds", _] if m == Patch => 1,
+        ["channels", _] if m != Get => 1,
+        ["channels", _, "permissions", _] => 1,
+        ["channels", _, "messages", _] if m == Delete => 1,
+        ["channels", _, "messages", "bulk-delete"] => 1,
+        _ => 2,
+    }
+}

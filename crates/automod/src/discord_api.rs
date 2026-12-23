@@ -3,7 +3,7 @@ use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
-use twilight_http_ratelimiting::{Endpoint, Method, RateLimitHeaders, RateLimiter};
+use twilight_http_ratelimiting::{pace::Answer, Endpoint, Method, RateLimiter};
 
 const API: &str = "https://discord.com/api/v10";
 /// Name of the keyword rule the bot keeps in step with the word lists.
@@ -262,25 +262,22 @@ fn endpoint(req: &reqwest::RequestBuilder) -> Option<Endpoint> {
     Some(Endpoint { method, path })
 }
 
-/// The bucket headers of an answer, as twilight reads them.
-fn headers(h: &reqwest::header::HeaderMap) -> Option<RateLimitHeaders> {
-    let get = |k: &str| h.get(k)?.to_str().ok();
-    let reset: f64 = get(RateLimitHeaders::RESET_AFTER)?.parse().ok()?;
-    Some(RateLimitHeaders {
-        bucket: get(RateLimitHeaders::BUCKET)?.as_bytes().to_vec(),
-        limit: get(RateLimitHeaders::LIMIT)?.parse().ok()?,
-        remaining: get(RateLimitHeaders::REMAINING)?.parse().ok()?,
-        reset_at: std::time::Instant::now() + Duration::from_secs_f64(reset.max(0.0)),
+/// What an answer says about Discord's limits, as the twilight client reads it.
+fn limits(r: &reqwest::Response) -> Answer {
+    Answer::read(r.status().as_u16(), |name| {
+        r.headers().get(name)?.to_str().ok()
     })
 }
 
-/// `retry_after` seconds from a 429 body, one second if missing.
-fn retry_after(body: &str) -> Duration {
+/// `retry_after` seconds from a 429 body. A block page has none: then the header's time.
+fn retry_after(body: &str, header: Option<Duration>) -> Duration {
     let secs = serde_json::from_str::<Value>(body)
         .ok()
-        .and_then(|v| v["retry_after"].as_f64())
-        .unwrap_or(1.0);
-    Duration::from_secs_f64(secs.clamp(0.0, 7.0 * 86_400.0))
+        .and_then(|v| v["retry_after"].as_f64());
+    match secs {
+        Some(secs) => Duration::from_secs_f64(secs.clamp(0.0, 7.0 * 86_400.0)),
+        None => header.unwrap_or(Duration::from_secs(1)),
+    }
 }
 
 #[derive(Clone)]
@@ -366,7 +363,10 @@ impl Api {
         let endpoint = endpoint(&req);
         for n in 1..=tries {
             let permit = match (&self.limiter, &endpoint) {
-                (Some(l), Some(e)) => Some(l.acquire(e.clone()).await),
+                (Some(l), Some(e)) => {
+                    let permit = l.acquire_within(e.clone(), Some(MAX_WAIT));
+                    Some(permit.await.map_err(Limited)?)
+                }
                 _ => None,
             };
             let res = req
@@ -374,15 +374,17 @@ impl Api {
                 .expect("json body is cloneable")
                 .send()
                 .await;
-            if let Some(p) = permit {
-                p.complete(res.as_ref().ok().and_then(|r| headers(r.headers())));
-            }
             // Without the URL: a webhook path holds its token, and errors reach the logs.
             let res = res.map_err(reqwest::Error::without_url)?;
+            let limits = limits(&res);
+            let asked = limits.wait();
+            if let Some(p) = permit {
+                p.answered(limits);
+            }
             let status = res.status();
             let text = res.text().await.map_err(reqwest::Error::without_url)?;
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                let wait = retry_after(&text);
+                let wait = retry_after(&text, asked);
                 if n >= tries || wait > MAX_WAIT {
                     return Err(Limited(wait).into());
                 }
@@ -900,21 +902,6 @@ mod tests {
             (Method::Put, "guilds/5/incident-actions")
         );
         assert!(endpoint(&c.get("https://cdn.discordapp.com/icons/1/a.png")).is_none());
-        let mut h = reqwest::header::HeaderMap::new();
-        assert!(headers(&h).is_none());
-        for (k, v) in [
-            ("x-ratelimit-bucket", "abc"),
-            ("x-ratelimit-limit", "5"),
-            ("x-ratelimit-remaining", "4"),
-            ("x-ratelimit-reset-after", "1.5"),
-        ] {
-            h.insert(k, v.parse().unwrap());
-        }
-        let r = headers(&h).unwrap();
-        assert_eq!(
-            (r.bucket.as_slice(), r.limit, r.remaining),
-            (&b"abc"[..], 5, 4)
-        );
     }
 
     use super::*;
@@ -1095,11 +1082,13 @@ mod tests {
     #[test]
     fn retry_after_reads_the_body() {
         assert_eq!(
-            retry_after(r#"{"retry_after":0.5}"#),
+            retry_after(r#"{"retry_after":0.5}"#, None),
             Duration::from_millis(500)
         );
-        assert_eq!(retry_after("<html>"), Duration::from_secs(1));
-        let long = retry_after(r#"{"retry_after":600}"#);
+        assert_eq!(retry_after("<html>", None), Duration::from_secs(1));
+        let page = Duration::from_secs(600);
+        assert_eq!(retry_after("<html>", Some(page)), page);
+        let long = retry_after(r#"{"retry_after":600}"#, None);
         assert_eq!(long, Duration::from_secs(600));
         assert_eq!(
             Limited(long).to_string(),
