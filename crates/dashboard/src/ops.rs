@@ -1315,7 +1315,7 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
     if b.setting.as_deref() == Some(brim_antinuke::security::LOOSE_CHANNELS) {
         // Only moves channels into a category; they keep their overwrites: no backup needed.
         let mut moves = vec![];
-        let made = crate::channel_access::sort_loose(&st, guild, &c, &mut moves).await?;
+        let (made, stay) = crate::channel_access::sort_loose(&st, guild, &c, &mut moves).await?;
         if !crate::channel_access::send_moves(&st, guild, moves).await {
             return Err(ApiError::BadRequest(
                 "Discord refused moving the channels. A category holds at most 50 channels: make room, then try again".into(),
@@ -1326,13 +1326,17 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
         } else {
             format!(", making {}", made.join(" and "))
         };
+        let stay = match stay.len() {
+            0 => String::new(),
+            n => format!(" ({n} stay outside, the category is full)"),
+        };
         log_by(
             &st,
             &s,
             guild,
             &c,
             None,
-            &format!("moved the channels outside a category into Text Channels and Voice Channels{also} from the security score"),
+            &format!("moved the channels outside a category into Text Channels and Voice Channels{also}{stay} from the security score"),
         )
         .await;
         return Ok(Json(json!({"ok": true})));

@@ -1606,6 +1606,43 @@ async fn staff_channels_never_wait_for_the_members() {
     assert!(!works(&w.config().await, &at, false, w.g).contains(&"logging"));
 }
 
+/// More channels outside a category than fit: as many as fit are moved, the others are named.
+#[tokio::test]
+async fn loose_channels_that_do_not_fit_are_named() {
+    let Some(w) = World::new(41, json!({"world": "new"})).await else {
+        return;
+    };
+    let s = w.d.state().await;
+    let text = w.channel(&s, "Text Channels")["id"].clone();
+    for n in 0..48 {
+        owner_makes(
+            &w,
+            "channels",
+            json!({"name": format!("c{n}"), "parent_id": text}),
+        )
+        .await;
+    }
+    for n in ["one", "two", "three"] {
+        owner_makes(&w, "channels", json!({ "name": n })).await;
+    }
+    let mut b = one_click();
+    b["move_loose"] = Value::Null;
+    assert_eq!(w.start(b.clone()).await.unwrap(), json!({"ask_loose": 1}));
+    b["move_loose"] = json!(true);
+    let v = w.run(b).await;
+    let left = v["left"].as_array().unwrap();
+    assert_eq!(
+        (v["state"].as_str(), left.len()),
+        (Some("done"), 1),
+        "{v:#}"
+    );
+    let say = left[0]["text"].as_str().unwrap();
+    assert!(say.contains("two, three") && !say.contains("one,"), "{say}");
+    let s = w.d.state().await;
+    assert_eq!(w.channel(&s, "one")["parent_id"], text);
+    assert!(!w.rows().await.contains(&"loose_channels".to_string()));
+}
+
 /// Discord refuses to hide a channel that Onboarding shows to new members: it stays open, which the
 /// page says before the start, and the rest is hidden.
 #[tokio::test]

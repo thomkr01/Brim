@@ -467,35 +467,57 @@ pub(crate) async fn information(
     Ok(made)
 }
 
-/// Puts every channel without a category into "Text Channels" or, voice and stage, "Voice
-/// Channels" (each reused by name or made), so only the verification channel sits above the
-/// categories (owner decision 2026-11-17). The golden channel goes to Information instead. They keep
-/// their overwrites; the standard set makes them verified-only when it may run. Returns the
-/// categories it made.
+/// Discord's most channels in one category.
+const FULL: usize = 50;
+
+/// Where the channels outside a category go: into "Text Channels" or, voice and stage, "Voice
+/// Channels" (each reused by name or made), as many as fit in it; the others stay where they are.
+struct Shelves<'a> {
+    /// The category's name, its id when it is there, and the channels that go into it.
+    go: Vec<(&'static str, Option<u64>, Vec<&'a ChannelImg>)>,
+    stay: Vec<&'a ChannelImg>,
+}
+
+fn shelves<'a>(chans: &[ChannelImg], loose: Vec<&'a ChannelImg>) -> Shelves<'a> {
+    let (voice, text): (Vec<_>, Vec<_>) = loose
+        .into_iter()
+        .partition(|c| matches!(c.kind, VOICE | STAGE));
+    let mut out = Shelves {
+        go: vec![],
+        stay: vec![],
+    };
+    for (name, mut l) in [(TEXT_CATEGORY, text), (VOICE_CATEGORY, voice)] {
+        let cat = chans
+            .iter()
+            .filter(|c| c.kind == CATEGORY && c.name == name)
+            .map(|c| c.id)
+            .min();
+        let inside = |cat| chans.iter().filter(|c| c.parent == Some(cat)).count();
+        let room = FULL.saturating_sub(cat.map_or(0, inside));
+        out.stay.extend(l.split_off(l.len().min(room)));
+        if !l.is_empty() {
+            out.go.push((name, cat, l));
+        }
+    }
+    out
+}
+
+/// Puts the channels without a category into one ([`Shelves`]), so only the verification channel
+/// sits above the categories (owner decision 2026-11-17). The golden channel goes to Information
+/// instead. They keep their overwrites; the standard set makes them verified-only when it may run.
+/// Returns the categories it made and the names of the channels that found no room.
 pub(crate) async fn sort_loose(
     st: &AppState,
     guild: i64,
     config: &Value,
     moves: &mut Vec<Value>,
-) -> Result<Vec<&'static str>, ApiError> {
+) -> Result<(Vec<&'static str>, Vec<String>), ApiError> {
     let chans = channels(st, guild).await?;
-    let all = loose_of(st, guild, config, &chans).await?;
+    let all = shelves(&chans, loose_of(st, guild, config, &chans).await?);
     let mut made = vec![];
-    for (voice, name) in [(false, TEXT_CATEGORY), (true, VOICE_CATEGORY)] {
-        let loose: Vec<u64> = all
-            .iter()
-            .filter(|c| matches!(c.kind, VOICE | STAGE) == voice)
-            .map(|c| c.id)
-            .collect();
-        if loose.is_empty() {
-            continue;
-        }
-        let reuse = chans
-            .iter()
-            .filter(|c| c.kind == CATEGORY && c.name == name)
-            .min_by_key(|c| c.id);
-        let cat = match reuse {
-            Some(c) => c.id.to_string(),
+    for (name, cat, loose) in all.go {
+        let cat = match cat {
+            Some(c) => c.to_string(),
             None => {
                 made.push(name);
                 let body = make::channel(name, CATEGORY, Access::Own(vec![]), json!({}));
@@ -504,11 +526,12 @@ pub(crate) async fn sort_loose(
         };
         moves.extend(
             loose.iter().map(
-                |id| json!({"id": id.to_string(), "parent_id": cat, "lock_permissions": false}),
+                |c| json!({"id": c.id.to_string(), "parent_id": cat, "lock_permissions": false}),
             ),
         );
     }
-    Ok(made)
+    let stay = all.stay.iter().map(|c| c.name.clone()).collect();
+    Ok((made, stay))
 }
 
 /// How many channels sit outside a category that Auto Setup would move (`sort_loose`).
@@ -524,7 +547,8 @@ pub(crate) async fn loose_in(
     config: &Value,
     chans: &[ChannelImg],
 ) -> Result<usize, ApiError> {
-    Ok(loose_of(st, guild, config, chans).await?.len())
+    let all = shelves(chans, loose_of(st, guild, config, chans).await?);
+    Ok(all.go.iter().map(|x| x.2.len()).sum())
 }
 
 /// The channels outside a category that `sort_loose` moves: not the verification, golden or ticket
@@ -1500,7 +1524,8 @@ mod tests {
         .await;
         let config = json!({"verification": {"channel": "5"}, "catch": {"channel": "70"}});
         let mut moves = vec![];
-        let made = sort_loose(&st, 1, &config, &mut moves).await.unwrap();
+        let (made, stay) = sort_loose(&st, 1, &config, &mut moves).await.unwrap();
+        assert!(stay.is_empty());
         assert!(send_moves(&st, 1, moves).await);
         // Text Channels is reused; Voice Channels is made.
         assert_eq!(made, ["Voice Channels"]);

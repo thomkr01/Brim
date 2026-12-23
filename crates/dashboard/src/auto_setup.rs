@@ -743,7 +743,11 @@ impl Design<'_> {
         self.out.loose = channel_access::loose(st, guild, config).await?;
         if b.move_loose == Some(true) {
             let r = channel_access::sort_loose(st, guild, config, &mut moves).await;
-            self.part(3, "The channels outside a category were not moved", r)?;
+            let r = self.part(3, "The channels outside a category were not moved", r)?;
+            let stay = r.map_or(vec![], |r| r.1);
+            if !stay.is_empty() {
+                self.left_on_overview("Channels", format!("These channels stay outside a category, because Text Channels or Voice Channels is full: {}. Discord allows 50 in one category. Move them into another category in Discord.", names(&stay)));
+            }
         }
         let r = sections::ticket_log_to_logs(st, guild, config, &mut moves).await;
         self.part(3, "The ticket log was not moved into Logs", r)?;
@@ -899,10 +903,14 @@ impl Design<'_> {
 
     /// A section that keeps its old value, with why.
     fn refused(&mut self, sec: &str, why: String) {
-        self.out.left.push(json!({
-            "step": title(sec), "text": format!("{}.", why.trim_end_matches('.')),
-            "action": {"kind": "overview", "label": "Open the Overview", "url": format!("#/{}/overview", self.guild)},
-        }));
+        self.left_on_overview(&title(sec), format!("{}.", why.trim_end_matches('.')));
+    }
+
+    fn left_on_overview(&mut self, step: &str, text: String) {
+        let one = on_overview(self.guild, step, text);
+        if !self.out.left.contains(&one) {
+            self.out.left.push(one);
+        }
     }
 
     /// Puts the picked settings into the config, section by section, with the checks of a normal
