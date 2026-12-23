@@ -1858,7 +1858,7 @@ pub(crate) async fn queue_rule_syncs(pool: &sqlx::PgPool) -> Result<()> {
            AND NOT EXISTS (SELECT 1 FROM guild_left l WHERE l.guild_id = c.guild_id)
            AND NOT EXISTS (SELECT 1 FROM scheduled_jobs j
                            WHERE j.guild_id = c.guild_id AND j.kind = 'keyword_rule_sync'
-                             AND (j.locked_until IS NULL OR j.locked_until < now()))",
+                             AND (j.waiting OR j.locked_until IS NULL OR j.locked_until < now()))",
     )
     .bind(RULE_SYNC_SPREAD_SECS)
     .execute(pool)

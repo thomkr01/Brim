@@ -79,7 +79,7 @@ pub async fn queue(db: &mut sqlx::PgConnection, guild: i64, id: i64) -> Result<(
            AND (f.body->'channel'->>'mode' IN ('pick', 'made') OR f.channel_id IS NOT NULL)
            AND NOT EXISTS (SELECT 1 FROM scheduled_jobs j
              WHERE j.guild_id = $1 AND j.kind = $2 AND j.payload->>'id' = $3::text
-               AND (j.locked_until IS NULL OR j.locked_until < now()))",
+               AND (j.waiting OR j.locked_until IS NULL OR j.locked_until < now()))",
     )
     .bind(guild)
     .bind(CHANNEL_JOB)

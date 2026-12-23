@@ -1039,19 +1039,10 @@ pub async fn catchup_job(app: &Arc<App>, gid: Id<GuildMarker>, row: &jobs::Job) 
 }
 
 /// Queues a catch-up of the whole server. A pending one takes the new ask, so it starts again from
-/// the first menu: its saved place came from a pass that cannot have seen what changed since.
+/// the first menu (`enqueue_once`): its saved place came from a pass that cannot have seen what
+/// changed since.
 async fn queue_catchup(app: &App, g: i64, at: i64) -> Result<()> {
-    jobs::enqueue_once(&app.pool, g, CATCHUP_JOB, at).await?;
-    sqlx::query(
-        "UPDATE scheduled_jobs SET payload = payload - 'post' - 'item'
-         WHERE guild_id = $1 AND kind = $2 AND (locked_until IS NULL OR locked_until < now())
-           AND payload ? 'post'",
-    )
-    .bind(g)
-    .bind(CATCHUP_JOB)
-    .execute(&app.pool)
-    .await?;
-    Ok(())
+    jobs::enqueue_once(&app.pool, g, CATCHUP_JOB, at).await
 }
 
 /// Everyone who reacted with `emoji`, a page of 100 at a time. None: the message or emoji is gone.

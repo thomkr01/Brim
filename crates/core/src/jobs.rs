@@ -41,7 +41,10 @@ pub async fn enqueue<'e>(
 }
 
 /// Queues a `kind` job (empty payload) unless one is already pending for the guild: one run
-/// covers every change made before it starts. A job being run (leased) does not count.
+/// covers every change made before it starts. A job being run (leased) does not count, as it may
+/// have read the old state. One that waits for its next try does: it becomes this ask, from its
+/// first page, with all its tries, and at the earlier of the two times. So work that failed runs at
+/// once after the person changed what was wrong, and never twice.
 pub async fn enqueue_once<'e>(
     db: impl sqlx::PgExecutor<'e>,
     guild: i64,
@@ -49,10 +52,23 @@ pub async fn enqueue_once<'e>(
     run_at_secs: i64,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at)
-         SELECT $1, $2, '{}', to_timestamp($3::float8) WHERE NOT EXISTS (
-           SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2
-             AND (locked_until IS NULL OR locked_until < now()))",
+        "WITH pending AS (
+           SELECT id, CASE WHEN waiting THEN locked_until ELSE run_at END AS due
+           FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2 AND NOT undone
+             AND (waiting OR locked_until IS NULL OR locked_until < now())
+           FOR UPDATE),
+         joined AS (
+           UPDATE scheduled_jobs j
+           SET run_at = LEAST(p.due, to_timestamp($3::float8)), locked_until = NULL,
+               waiting = false, attempts = 0, payload = '{}'
+           FROM pending p WHERE j.id = p.id
+           RETURNING j.run_at),
+         woken AS (
+           SELECT pg_notify('jobs', $2) FROM joined WHERE run_at <= now()),
+         new AS (
+           INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at)
+           SELECT $1, $2, '{}', to_timestamp($3::float8) WHERE NOT EXISTS (SELECT 1 FROM pending))
+         SELECT count(*) FROM woken",
     )
     .bind(guild)
     .bind(kind)
@@ -206,7 +222,7 @@ pub async fn retry_free(
     unhold(&[id]).await;
     let n = sqlx::query(
         "UPDATE scheduled_jobs SET locked_until = now() + make_interval(secs => $2),
-                attempts = attempts - 1
+                attempts = attempts - 1, waiting = true
          WHERE id = $1 AND run_at > now() - make_interval(secs => $3)
            AND ($4::jsonb IS NULL OR payload IS DISTINCT FROM $4)",
     )
@@ -226,7 +242,8 @@ pub async fn retry(pool: &PgPool, id: i64, secs: i32, counted: bool) -> Result<(
     unhold(&[id]).await;
     sqlx::query(
         "UPDATE scheduled_jobs SET locked_until = now() + make_interval(secs => $2),
-                attempts = attempts - $3 WHERE id = $1",
+                attempts = attempts - $3, waiting = true
+         WHERE id = $1",
     )
     .bind(id)
     .bind(secs)
@@ -360,7 +377,8 @@ async fn claim_in(
              DELETE FROM scheduled_jobs WHERE undone AND (locked_until IS NULL OR locked_until < now())),
          c AS (
              UPDATE scheduled_jobs
-             SET locked_until = now() + make_interval(secs => $2), attempts = attempts + 1
+             SET locked_until = now() + make_interval(secs => $2), attempts = attempts + 1,
+                 waiting = false
              WHERE id IN (
                  SELECT id FROM scheduled_jobs
                  WHERE run_at <= now() AND (locked_until IS NULL OR locked_until < now())
@@ -622,6 +640,7 @@ mod tests {
         protection_goes_first(&pool, gid).await;
         an_outage_retry_is_not_counted_until_the_cap(&pool, gid).await;
         busy_servers_are_skipped(&pool, gid).await;
+        a_waiting_retry_is_the_pending_job(&pool, gid).await;
         held_rows_are_renewed_retried_and_given_back(&pool, gid).await;
     }
 
@@ -727,6 +746,51 @@ mod tests {
         assert_eq!(Lane::of("panic_start"), Lane::Urgent);
         assert_eq!(Lane::of("backup_load"), Lane::Heavy);
         assert_eq!(Lane::of("unban"), Lane::Light);
+    }
+
+    /// Called from the claim test. An ask while a job waits for its retry makes no second job: the
+    /// waiting one becomes the ask. A job that runs does not count, so one more runs after it.
+    async fn a_waiting_retry_is_the_pending_job(pool: &PgPool, gid: i64) {
+        const KIND: &str = "backup_load";
+        clean(pool, gid).await;
+        type Row = (i64, i32, bool, Value, f64);
+        let rows = || async {
+            let q = "SELECT id, attempts, waiting, payload, extract(epoch FROM coalesce(locked_until, run_at) - now())::float8
+                     FROM scheduled_jobs WHERE guild_id = $1 ORDER BY id";
+            let r: Vec<Row> = sqlx::query_as(q).bind(gid).fetch_all(pool).await.unwrap();
+            r
+        };
+        let claim = || async {
+            let got = claim_in(pool, 5, Lane::Heavy, Some(gid), &[]).await;
+            got.unwrap()
+        };
+        enqueue_once(pool, gid, KIND, oldest(1)).await.unwrap();
+        enqueue_once(pool, gid, KIND, oldest(1)).await.unwrap();
+        let first = claim().await;
+        assert_eq!(first.len(), 1);
+        save_cursor(pool, first[0].id, 77).await.unwrap();
+        retry(pool, first[0].id, 900, true).await.unwrap();
+        // An ask for a later time leaves the retry where it is.
+        enqueue_once(pool, gid, KIND, now() + 3600).await.unwrap();
+        let r = rows().await;
+        assert_eq!(r.len(), 1, "a second job beside the waiting one: {r:?}");
+        assert!(r[0].4 > 800.0 && r[0].4 <= 900.0, "{r:?}");
+        // An ask for now moves it up, as a new job: all tries, from the first page.
+        enqueue_once(pool, gid, KIND, oldest(1)).await.unwrap();
+        let r = rows().await;
+        assert_eq!((r.len(), r[0].0), (1, first[0].id));
+        assert_eq!(
+            (r[0].1, r[0].2, &r[0].3),
+            (0, false, &serde_json::json!({}))
+        );
+        let again = claim().await;
+        assert_eq!(again.len(), 1);
+        // It runs now: a change made meanwhile needs one more run after it, and only one.
+        enqueue_once(pool, gid, KIND, now() + 3600).await.unwrap();
+        enqueue_once(pool, gid, KIND, now() + 3600).await.unwrap();
+        assert_eq!(rows().await.len(), 2);
+        forget(&[again[0].id]);
+        clean(pool, gid).await;
     }
 
     /// Called from the claim test. A server the worker still runs a job for is skipped, and its

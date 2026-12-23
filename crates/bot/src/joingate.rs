@@ -1453,7 +1453,7 @@ pub(crate) async fn queue_retry(
         let dropped = sqlx::query(
             "DELETE FROM scheduled_jobs
              WHERE guild_id = $1 AND kind = 'raid_punish' AND payload->>'user' = $2
-               AND (locked_until IS NULL OR locked_until < now())
+               AND (waiting OR locked_until IS NULL OR locked_until < now())
                AND (payload->>'why' LIKE 'join gate%' OR payload->>'why' = ANY($3))",
         )
         .bind(gid.get() as i64)
@@ -1474,7 +1474,7 @@ pub(crate) async fn queue_retry(
            SELECT id, CASE payload->>'action' WHEN 'Ban' THEN 3 WHEN 'Kick' THEN 2 ELSE 1 END AS rank
            FROM scheduled_jobs
            WHERE guild_id = $1 AND kind = 'raid_punish' AND payload->>'user' = $2
-             AND (locked_until IS NULL OR locked_until < now())
+             AND (waiting OR locked_until IS NULL OR locked_until < now())
            FOR UPDATE),
          harsher AS (
            UPDATE scheduled_jobs s SET payload = $3 FROM pending p WHERE s.id = p.id AND p.rank < $4)

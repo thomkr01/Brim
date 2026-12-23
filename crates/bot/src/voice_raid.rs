@@ -231,7 +231,7 @@ async fn extend(pool: &sqlx::PgPool, gid: i64, code: &str, until: i64) -> Result
          SET payload = jsonb_set(payload, '{until_ms}', to_jsonb(GREATEST((payload->>'until_ms')::bigint, $3))),
              run_at = GREATEST(run_at, to_timestamp($3 / 1000))
          WHERE guild_id = $1 AND kind = $4 AND payload->>'code' = $2
-           AND (locked_until IS NULL OR locked_until < now())",
+           AND (waiting OR locked_until IS NULL OR locked_until < now())",
     )
     .bind(gid)
     .bind(code)
