@@ -490,12 +490,13 @@ async fn run_steps(
 ) -> Result<()> {
     let from = resumed.map_or(0, |p| p["steps"].as_u64().unwrap_or(0) as usize);
     let mut owned = vec![];
+    let mut again = false;
     let plan = panic_plan(cfg.lock_on_trigger, cfg.lock_mod_commands);
     for (n, step) in plan.into_iter().enumerate().skip(from) {
         match step {
             // A failed step is logged, so the report below is still sent.
             // Panic's end lifts only a lock this call saved, also one an error left half applied;
-            // a lock from before panic, or one staff make after a failed lock, stays.
+            // a lock from before panic stays.
             // Two locks, so one staff already made (say a server lock) leaves the other to panic.
             // The role lock takes dangerous perms, the server lock takes writing from main roles.
             PanicStep::LockServer => {
@@ -513,12 +514,14 @@ async fn run_steps(
                     } else {
                         SERVER_WAITS
                     };
-                    if !saved && covered(app, gid, &kind).await {
-                        own_lock(app, gid, wait, true).await;
-                    }
                     if saved {
                         let made = created(app, gid, &kind).await;
                         owned.push((kind, made));
+                        continue;
+                    }
+                    own_lock(app, gid, wait, true).await;
+                    if !covered(app, gid, &kind).await {
+                        again = true;
                     } else if key == SERVER_LOCK {
                         // A lock staff made first covers writing, so the categories close with it.
                         drop_exemptions(app, gid, exempted).await;
@@ -570,6 +573,10 @@ async fn run_steps(
             PanicStep::UnlockServer => {}
         }
         own_step(app, gid, json!({"steps": n + 1})).await;
+        // Only now: a resume that runs the lock step again must not meet this job.
+        if std::mem::take(&mut again) {
+            lock_later(app, gid).await;
+        }
     }
     own_step(app, gid, json!({"done": true})).await;
     // Staff can end panic from the dashboard while this ran: its end then read flags this
@@ -591,13 +598,42 @@ async fn run_steps(
     // A lock from before panic may have been lifted while this ran, when `relock` still waited.
     // Start is done here, so a lock lifted from now on reaches `relock` and nothing is missed.
     drop(started);
-    catch_up_waits(app, gid).await;
-    let log = lockdown_log();
-    // Panic mode runs: a failed log must not end the nuke run that started it.
+    if let Err(e) = catch_up_waits(app, gid).await {
+        tracing::warn!(?e, "panic: locking again failed");
+        lock_later(app, gid).await;
+    }
+    if cfg.lock_on_trigger {
+        say_lock(app, gid).await;
+    }
+    Ok(())
+}
+
+/// Logs whether the server is locked now, or that Brim still tries. Says nothing when staff lifted
+/// the lock meanwhile. Panic mode runs: a failed log must not end the nuke run that started it.
+async fn say_lock(app: &App, gid: Id<GuildMarker>) {
+    let cut = match brim_automod::store::locking(&app.pool, gid.get()).await {
+        Ok(c) => c,
+        Err(e) => return tracing::warn!(?e, "panic: reading the lock for its log failed"),
+    };
+    let waits = held(app, gid).await.ok().flatten();
+    let waits = waits.unwrap_or_default();
+    let (mut on, mut later) = (true, false);
+    for (kind, waiting) in [(LockKind::Role, waits.0), (LockKind::Server, waits.1)] {
+        if cut.iter().flat_map(|s| &s.kind).any(|k| k.overlaps(&kind)) {
+            (on, later) = (false, true);
+        } else if !covered(app, gid, &kind).await {
+            on = false;
+            later |= waiting;
+        }
+    }
+    let log = match (on, later) {
+        (true, _) => lockdown_log(),
+        (_, true) => lock_waits_log(),
+        _ => return,
+    };
     if let Err(e) = send_log(app, gid.get(), LogKind::Panic, log).await {
         tracing::warn!(?e, "panic lockdown log failed");
     }
-    Ok(())
 }
 
 pub(crate) fn heat_log(raiders: usize, secs: i64) -> Log {
@@ -627,6 +663,11 @@ pub(crate) fn lockdown_log() -> Log {
         "log.panic.lockdown",
         &[("alert", &alert)],
     )
+}
+
+/// Discord did not do all of panic's lock yet: [`LOCK_JOB`] or the lock's own job goes on.
+pub(crate) fn lock_waits_log() -> Log {
+    brim_logging::overlay::security_log("Panic Mode Lock Waits", "log.panic.lock_waits", &[])
 }
 
 /// What panic mode's backup step did.
@@ -802,82 +843,93 @@ async fn lock_targets(app: &App, gid: Id<GuildMarker>) -> Result<Vec<(u64, u64, 
     Ok(all.filter(|t| t.1 != 0).collect())
 }
 
-/// `panic_end` payload keys: a lock from before panic held this part when panic started, so
-/// panic takes it once that lock is lifted ([`relock`]).
+/// `panic_end` payload keys: panic does not hold this part yet. A lock from before panic holds it,
+/// and panic takes it once that lock is lifted ([`relock`]), or Discord did not answer, and
+/// [`LOCK_JOB`] tries again. [`own_lock`] clears it when panic takes the part.
 const ROLE_WAITS: &str = "waits_role";
 const SERVER_WAITS: &str = "waits_server";
 
 /// While panic runs with its lock on: which parts it waits to take ([`ROLE_WAITS`],
-/// [`SERVER_WAITS`]). `None` when panic does not run, does not lock, or the job cannot be read.
-pub(crate) async fn held(app: &App, gid: Id<GuildMarker>) -> Option<(bool, bool)> {
+/// [`SERVER_WAITS`]). `None` when panic does not run or does not lock.
+async fn held(app: &App, gid: Id<GuildMarker>) -> Result<Option<(bool, bool)>> {
     if !app.panic_runs.lock().unwrap().contains_key(&gid.get()) {
-        return None;
+        return Ok(None);
     }
-    if !app.cfg(gid.get()).await.ok()?.panic.lock_on_trigger {
-        return None;
+    if !app.cfg(gid.get()).await?.panic.lock_on_trigger {
+        return Ok(None);
     }
-    let p: Value = sqlx::query_scalar(
+    let p: Option<Value> = sqlx::query_scalar(
         "SELECT payload FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'panic_end'",
     )
     .bind(gid.get() as i64)
     .fetch_optional(&app.pool)
-    .await
-    .ok()??;
-    let flag = |k: &str| p[k].as_bool().unwrap_or(false);
-    Some((flag(ROLE_WAITS), flag(SERVER_WAITS)))
+    .await?;
+    let flag = |p: &Value, k: &str| p[k].as_bool().unwrap_or(false);
+    Ok(p.map(|p| (flag(&p, ROLE_WAITS), flag(&p, SERVER_WAITS))))
 }
 
 /// After an unlock during panic: takes a part panic waits for (a lock from before panic held it)
 /// once an unlock lifted the lock that held it, say a timed one whose timer ran. Once only: a
-/// lock of panic's own that staff lift stays lifted. Only logged on failure.
+/// lock of panic's own that staff lift stays lifted, and an unlock of a part that no lock held yet
+/// (`which`, or all) ends the wait for it.
 pub(crate) async fn relock(
     app: &App,
     gid: Id<GuildMarker>,
-    waits: (bool, bool),
+    which: Option<&LockKind>,
     lifted: &[LockKind],
 ) {
-    if !app
-        .panic_runs
-        .lock()
-        .unwrap()
-        .get(&gid.get())
-        .is_some_and(|r| r.starting == 0)
-    {
-        return;
-    }
+    let waits = match held(app, gid).await {
+        Ok(Some(w)) => w,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::warn!(?e, "panic: reading what waits failed");
+            return lock_later(app, gid).await;
+        }
+    };
+    let started = {
+        let runs = app.panic_runs.lock().unwrap();
+        runs.get(&gid.get()).is_some_and(|r| r.starting == 0)
+    };
     for (kind, key, wait, waiting) in [
         (LockKind::Role, ROLE_LOCK, ROLE_WAITS, waits.0),
         (LockKind::Server, SERVER_LOCK, SERVER_WAITS, waits.1),
     ] {
-        if !waiting || !lifted.iter().any(|l| l.overlaps(&kind)) {
+        if !waiting {
             continue;
         }
-        take_waited(app, gid, kind, key, wait).await;
+        if !lifted.iter().any(|l| l.overlaps(&kind)) {
+            if which.is_none_or(|w| w.overlaps(&kind)) {
+                own_lock(app, gid, wait, false).await;
+            }
+        } else if started {
+            if let Err(e) = take_waited(app, gid, kind, key).await {
+                tracing::warn!(?e, key, "panic: locking again failed");
+                lock_later(app, gid).await;
+            }
+        }
     }
 }
 
-/// Takes a part panic waits for. Marked once saved, inside the guild's lock mutex, so a second
-/// take at the same time sees the mark. A refused or failed lock keeps waiting, unless panic's own lock holds
-/// the part already (a second relock at the same time). A lock that an end of panic missed
-/// meanwhile is lifted again at once. Only logged on failure.
+/// Takes a part panic waits for; whether it did. Marked once saved, inside the guild's lock mutex,
+/// so a second take at the same time sees the mark. A lock that an end of panic missed meanwhile
+/// is lifted again at once. An error: no lock was made, and panic still waits for the part.
 async fn take_waited(
     app: &App,
     gid: Id<GuildMarker>,
     kind: LockKind,
     key: &'static str,
-    wait: &'static str,
-) {
-    own_lock(app, gid, wait, false).await;
+) -> Result<bool> {
     let mut saved = false;
     let r = lockdown::lock_marked(app, gid, kind.clone(), None, &mut saved, Some(key)).await;
-    if let Err(e) = r {
-        tracing::warn!(?e, key, "panic: locking again failed");
-    }
     if !saved {
-        if !owns(app, gid, key).await {
-            own_lock(app, gid, wait, true).await;
-        }
-        return;
+        return r.map(|_| false);
+    }
+    if let Err(e) = r {
+        tracing::warn!(
+            ?e,
+            key,
+            "panic: a lock was cut off, its own job finishes it"
+        );
     }
     let made = created(app, gid, &kind).await;
     let ended =
@@ -887,22 +939,7 @@ async fn take_waited(
             tracing::warn!(?e, "panic: lifting a lock after the end failed");
         }
     }
-}
-
-/// Whether the `panic_end` job says panic holds the lock under `key`. A failed read says yes, so
-/// nothing waits twice.
-async fn owns(app: &App, gid: Id<GuildMarker>, key: &str) -> bool {
-    let p: Result<Option<Value>, _> = sqlx::query_scalar(
-        "SELECT payload FROM scheduled_jobs WHERE guild_id = $1 AND kind = 'panic_end'",
-    )
-    .bind(gid.get() as i64)
-    .fetch_optional(&app.pool)
-    .await;
-    match p {
-        Ok(Some(p)) => p[key].as_bool().unwrap_or(false),
-        Ok(None) => false,
-        Err(_) => true,
-    }
+    Ok(!ended)
 }
 
 /// When the active lock of exactly `kind` was saved, to know it again later; `None` on none.
@@ -913,20 +950,46 @@ async fn created(app: &App, gid: Id<GuildMarker>, kind: &LockKind) -> Option<f64
         .flatten()
 }
 
-/// Takes each part panic waits for that no lock holds any more, at the end of `start`.
-pub(crate) async fn catch_up_waits(app: &App, gid: Id<GuildMarker>) {
-    let Some(waits) = held(app, gid).await else {
-        return;
+/// Takes each part panic waits for that no lock holds any more, at the end of `start` and in
+/// [`LOCK_JOB`]; whether it took one. Both parts are tried.
+pub(crate) async fn catch_up_waits(app: &App, gid: Id<GuildMarker>) -> Result<bool> {
+    let Some(waits) = held(app, gid).await? else {
+        return Ok(false);
     };
-    for (kind, key, wait, waiting) in [
-        (LockKind::Role, ROLE_LOCK, ROLE_WAITS, waits.0),
-        (LockKind::Server, SERVER_LOCK, SERVER_WAITS, waits.1),
+    let (mut took, mut failed) = (false, None);
+    for (kind, key, waiting) in [
+        (LockKind::Role, ROLE_LOCK, waits.0),
+        (LockKind::Server, SERVER_LOCK, waits.1),
     ] {
         if !waiting || covered(app, gid, &kind).await {
             continue;
         }
-        take_waited(app, gid, kind, key, wait).await;
+        match take_waited(app, gid, kind, key).await {
+            Ok(t) => took |= t,
+            Err(e) => failed = Some(e),
+        }
     }
+    failed.map_or(Ok(took), Err)
+}
+
+/// The job that takes panic's lock when Discord did not answer at the start. It ends when panic
+/// mode ends or staff unlock ([`relock`]).
+pub(crate) const LOCK_JOB: &str = "panic_lock";
+
+/// Queues [`LOCK_JOB`]. Only logged on failure.
+async fn lock_later(app: &App, gid: Id<GuildMarker>) {
+    let at = crate::app::now_secs() + 60;
+    if let Err(e) = jobs::enqueue_once(&app.pool, gid.get() as i64, LOCK_JOB, at).await {
+        tracing::warn!(?e, "panic: queueing the next try of the lock failed");
+    }
+}
+
+/// Runs [`LOCK_JOB`].
+pub(crate) async fn lock_again(app: &App, gid: Id<GuildMarker>) -> Result<()> {
+    if catch_up_waits(app, gid).await? {
+        say_lock(app, gid).await;
+    }
+    Ok(())
 }
 
 /// Whether an active lock already holds `kind`'s part (so panic's own lock of it was refused).
@@ -991,8 +1054,8 @@ async fn drop_exemptions(app: &App, gid: Id<GuildMarker>, exempted: &[Value]) {
     }
 }
 
-/// Saves how far panic's start came in the `panic_end` job. Only logged on failure: a restart then
-/// runs a finished step again.
+/// Saves `place` (how far panic's start came, which locks are its own) in the `panic_end` job. Only
+/// logged on failure: a restart then runs a finished step again.
 async fn own_step(app: &App, gid: Id<GuildMarker>, place: Value) {
     let r = sqlx::query(
         "UPDATE scheduled_jobs SET payload = payload || $2 WHERE guild_id = $1 AND kind = 'panic_end'",
@@ -1002,7 +1065,7 @@ async fn own_step(app: &App, gid: Id<GuildMarker>, place: Value) {
     .execute(&app.pool)
     .await;
     if let Err(e) = r {
-        tracing::warn!(?e, "panic: saving the finished step failed");
+        tracing::warn!(?e, "panic: saving its state failed");
     }
 }
 
@@ -1062,20 +1125,15 @@ pub async fn resume(app: &App, gid: Id<GuildMarker>) -> Result<()> {
 }
 
 /// Records in the `panic_end` job whether the lock under `key` ([`ROLE_LOCK`], [`SERVER_LOCK`]) is
-/// panic's own, so its end lifts only that one. Only logged on failure.
+/// panic's own, so its end lifts only that one. A part that panic takes waits no more.
 pub(crate) async fn own_lock(app: &App, gid: Id<GuildMarker>, key: &str, locked: bool) {
-    let r = sqlx::query(
-        "UPDATE scheduled_jobs SET payload = payload || jsonb_build_object($2::text, $3::bool)
-         WHERE guild_id = $1 AND kind = 'panic_end'",
-    )
-    .bind(gid.get() as i64)
-    .bind(key)
-    .bind(locked)
-    .execute(&app.pool)
-    .await;
-    if let Err(e) = r {
-        tracing::warn!(?e, "panic: saving whose lock it is failed");
+    let mut place = json!({ key: locked });
+    match key {
+        ROLE_LOCK if locked => place[ROLE_WAITS] = json!(false),
+        SERVER_LOCK if locked => place[SERVER_WAITS] = json!(false),
+        _ => {}
     }
+    own_step(app, gid, place).await;
 }
 
 /// Ends panic mode for a guild; runs from the `panic_end` job, whose payload says what to put back.

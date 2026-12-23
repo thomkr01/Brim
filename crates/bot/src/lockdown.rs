@@ -1465,11 +1465,8 @@ async fn move_lock_rows(
 /// Lifts the active locks that overlap `which`, or all of them; returns how many were lifted.
 /// A lock lifted during panic that covered a part panic does not hold is taken again by panic.
 pub async fn unlock(app: &App, gid: Id<GuildMarker>, which: Option<&LockKind>) -> Result<usize> {
-    let before = crate::panic::held(app, gid).await;
     let (n, lifted) = unlock_now(app, gid, which).await?;
-    if let Some(waiting) = before {
-        crate::panic::relock(app, gid, waiting, &lifted).await;
-    }
+    crate::panic::relock(app, gid, which, &lifted).await;
     Ok(n)
 }
 

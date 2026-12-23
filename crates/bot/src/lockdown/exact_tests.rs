@@ -284,6 +284,7 @@ async fn table(t: &T, i: u64, main: bool, everyone: u64, admin: bool) -> Id<Guil
         false => json!([]),
     };
     let cfg = json!({"logging": {"fallback": "88"}, "lockdown": {"main_roles": mains},
+        "panic": {"lock_on_trigger": true, "duration_secs": 600, "unlock_when_ending": true},
         "verification": {"enabled": main, "mode": "Captcha", "target": "Everyone",
             "roles": [MEMBER.to_string()], "channel": DOOR.to_string()}});
     t.server_config(i, t.owner(), cfg).await;
@@ -1138,5 +1139,108 @@ async fn an_unlock_counts_as_a_lock_until_it_has_ended() {
     }
     assert_eq!(why().await, None);
     t.set(|m| m.fail_role_edit = false);
+    end(&t).await;
+}
+
+/// Discord does not answer while panic mode takes its lock: a job tries it again as long as panic
+/// mode is on, panic mode owns that lock, and the log says "locked down" only when it is on.
+#[tokio::test]
+async fn panic_tries_a_lock_again_that_discord_did_not_answer() {
+    let Some(t) = T::new(939).await else { return };
+    let gid = table(&t, 0, true, 0, true).await;
+    let g = gid.get();
+    let before = state(&t, gid);
+    let down = |on: bool| {
+        t.set(|m| m.fail_at = on.then(|| format!("GET /guilds/{g}/members/{ME}")));
+    };
+    // How often the panic log said that the server is locked, and that it is not yet.
+    let said = || {
+        let m = t.mock.lock().unwrap();
+        let count = |what: &str| m.log.iter().filter(|l| l.contains(what)).count();
+        (
+            count("Panic Mode Lockdown\""),
+            count("not fully locked yet"),
+        )
+    };
+    let held = || async { holding(&t.app, gid).await.unwrap() };
+    let start = |lock: bool| {
+        let (app, down) = (t.app.clone(), &down);
+        async move {
+            down(true);
+            let mut cfg = app.cfg(g).await.unwrap().panic.clone();
+            cfg.lock_on_trigger = lock;
+            crate::panic::start(&app, gid, &cfg, None).await.unwrap();
+        }
+    };
+    let stop = || async {
+        let p = t.take("panic_end").await.remove(0).1;
+        crate::panic::end(&t.app, gid, &p).await.unwrap();
+    };
+    let both = [LockKind::Role, LockKind::Server];
+
+    start(true).await;
+    assert!(held().await.is_empty());
+    assert_eq!(said(), (0, 1));
+    assert_eq!(t.take("panic_lock").await.len(), 1);
+    // An outage uses up no try.
+    assert_eq!(work(&t, gid, "panic_lock", json!({}), 5).await, Some(4));
+    down(false);
+    assert_eq!(work(&t, gid, "panic_lock", json!({}), 5).await, None);
+    assert_eq!(held().await, both);
+    assert_eq!(said(), (1, 1));
+    // The lock is panic's own: staff who lift it end it, and nothing locks again.
+    unlock(&t.app, gid, None).await.unwrap();
+    assert_eq!(work(&t, gid, "panic_lock", json!({}), 1).await, None);
+    assert!(held().await.is_empty());
+    assert_eq!(state(&t, gid), before);
+    stop().await;
+
+    // The end of panic mode lifts the lock that came later.
+    start(true).await;
+    down(false);
+    assert_eq!(work(&t, gid, "panic_lock", json!({}), 1).await, None);
+    assert_eq!(held().await, both);
+    stop().await;
+    assert!(held().await.is_empty());
+    assert_eq!(state(&t, gid), before);
+
+    // Staff unlock, or panic mode ends, before the lock came.
+    for ends in [false, true] {
+        start(true).await;
+        if ends {
+            stop().await;
+        } else {
+            unlock(&t.app, gid, None).await.unwrap();
+        }
+        down(false);
+        assert_eq!(work(&t, gid, "panic_lock", json!({}), 1).await, None);
+        assert!(held().await.is_empty(), "panic ended: {ends}");
+        if !ends {
+            stop().await;
+        }
+    }
+
+    // An older lock ends while Discord does not answer: panic's own follows.
+    down(false);
+    lock(&t.app, gid, LockKind::Server).await.unwrap();
+    let cfg = t.app.cfg(g).await.unwrap().panic.clone();
+    crate::panic::start(&t.app, gid, &cfg, None).await.unwrap();
+    t.take("panic_lock").await;
+    down(true);
+    unlock(&t.app, gid, Some(&LockKind::Server)).await.unwrap();
+    assert_eq!(held().await, [LockKind::Role]);
+    assert_eq!(t.take("panic_lock").await.len(), 1);
+    down(false);
+    assert_eq!(work(&t, gid, "panic_lock", json!({}), 1).await, None);
+    assert_eq!(held().await, both);
+    stop().await;
+
+    // With "Lock the server" off, no log speaks of a lock.
+    let logs = said();
+    start(false).await;
+    down(false);
+    assert!(t.take("panic_lock").await.is_empty());
+    assert_eq!(said(), logs);
+    stop().await;
     end(&t).await;
 }

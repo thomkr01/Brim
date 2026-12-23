@@ -1470,7 +1470,7 @@ async fn panic_takes_back_what_an_older_lock_gave_up() {
     let p = pending(&t, 0, "panic_end").await[0].0.clone();
     assert_eq!(
         (p["waits_role"].clone(), p["waits_server"].clone()),
-        (json!(null), json!(false))
+        (json!(false), json!(false))
     );
     // A restore made the locked role 7 again as 70, with the backup's Send.
     crate::lockdown::lock(&t.app, gid, LockKind::Server)
@@ -1509,7 +1509,7 @@ async fn panic_takes_back_what_an_older_lock_gave_up() {
     crate::lockdown::unlock_now(&t.app, gid1, Some(&LockKind::Server))
         .await
         .unwrap();
-    crate::panic::catch_up_waits(&t.app, gid1).await;
+    crate::panic::catch_up_waits(&t.app, gid1).await.unwrap();
     let p1 = pending(&t, 1, "panic_end").await[0].0.clone();
     assert_eq!(
         (p1["locked_server"].clone(), p1["waits_server"].clone()),

@@ -126,7 +126,14 @@ pub const HEAVY: [&str; 23] = [
 /// Light kinds that protect the server. The claim takes them before every other light kind, so a
 /// lock, a timed unlock, the end of panic mode or a raid punishment never waits behind a server's
 /// other light jobs (owner rule 2026-12-05: protection goes first).
-pub const PROTECT: [&str; 5] = ["lock", "unlock", "panic_end", "raid_punish", "raid_lock"];
+pub const PROTECT: [&str; 6] = [
+    "lock",
+    "unlock",
+    "panic_end",
+    "panic_lock",
+    "raid_punish",
+    "raid_lock",
+];
 /// Heavy kinds that come in floods (one row per form answer). The claim takes them after every other
 /// kind, so a backup load or a giveaway end never waits behind them. They
 /// still run when nothing else is due.

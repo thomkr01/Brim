@@ -191,6 +191,7 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
             }
         }
         "panic_end" => panic::end(app, gid, &job.payload).await?,
+        panic::LOCK_JOB => Box::pin(panic::lock_again(app, gid)).await?,
         panic::RESUME_JOB => Box::pin(panic::resume(app, gid)).await?,
         "panic_start" => {
             if !app.panic_runs.lock().unwrap().contains_key(&gid.get()) {
@@ -692,8 +693,10 @@ const OVERRAN_WAIT: i32 = 300;
 /// The job ends a ban, a lock or panic mode, or finishes a lock: it has something to put back, so it
 /// is not given up while Discord does not answer.
 fn lifts(job: &jobs::Job) -> bool {
-    matches!(job.kind.as_str(), "unban" | "unlock" | "panic_end")
-        || (job.kind == "lock" && !job.payload["finish"].is_null())
+    matches!(
+        job.kind.as_str(),
+        "unban" | "unlock" | "panic_end" | "panic_lock"
+    ) || (job.kind == "lock" && !job.payload["finish"].is_null())
 }
 
 /// How long such a job is tried again without a counted try, and the seconds in between.
