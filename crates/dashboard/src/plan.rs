@@ -85,7 +85,7 @@ fn overwrite((target, member): (u64, bool), (allow, deny): (u64, u64)) -> Value 
 /// The server as Brim read it, with Discord's own rules for each write.
 #[derive(Clone, Default)]
 pub(crate) struct Picture {
-    guild: u64,
+    pub guild: u64,
     /// Brim's user id.
     me: String,
     pub info: Value,

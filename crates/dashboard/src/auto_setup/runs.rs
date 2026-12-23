@@ -2639,3 +2639,90 @@ async fn the_heartbeat_ends_with_a_run_that_panics() {
     tokio::time::sleep(Duration::from_millis(60)).await;
     assert!(then > 0 && beats.load(SeqCst) == then);
 }
+
+/// An Information category that members cannot see is the server's own: it stays closed with its
+/// channels and is named, and Brim puts its channels for members in one of its own.
+#[tokio::test]
+async fn an_information_category_closed_to_members_stays_closed() {
+    let Some(w) = World::new(208, json!({"world": "new"})).await else {
+        return;
+    };
+    let crew = owner_makes(&w, "roles", json!({"name": "Crew", "permissions": "0"})).await;
+    let lets = json!({"id": crew, "type": 0, "allow": "1024", "deny": "0"});
+    let ows = json!([shut_to(w.g), lets]);
+    let cat = json!({"name": "Information", "type": 4, "permission_overwrites": ows});
+    let cat = owner_makes(&w, "channels", cat).await;
+    let plans = json!({"name": "staff-plans", "parent_id": cat, "permission_overwrites": ows});
+    owner_makes(&w, "channels", plans).await;
+    // Also when an older setup took it over.
+    save(&w, json!({"catch": {"category": cat}})).await;
+    for n in 0..2 {
+        let says = w.check(one_click()).await["says"].to_string();
+        assert!(
+            says.contains("stay closed") && says.contains("Information"),
+            "{says}"
+        );
+        w.d.clear_calls().await;
+        all_ok(&w.run(one_click()).await);
+        assert!(
+            n == 0 || w.writes().await.is_empty(),
+            "nothing is left to do"
+        );
+        let (s, c) = (w.d.state().await, w.config().await);
+        let member = main_role(&c);
+        assert_eq!(may(&s, w.g, "staff-plans", &[member]) & VIEW, 0);
+        assert_ne!(c["catch"]["category"], cat);
+        for name in ["announcements", "rules"] {
+            assert_eq!(w.channel(&s, name)["parent_id"], c["catch"]["category"]);
+            assert_ne!(may(&s, w.g, name, &[member]) & VIEW, 0, "{name}");
+        }
+        let l = s["channels"].as_array().unwrap();
+        let old = l.iter().find(|c| c["id"] == cat).unwrap();
+        let sees = |o: &Value| o["id"] == *member.to_string() && plan::sees(o);
+        let ows = old["permission_overwrites"].as_array().unwrap();
+        assert!(!ows.iter().any(sees));
+    }
+}
+
+/// Two main roles, and a channel for one of them. When that role is deleted, the other does not get
+/// the channel: it never was one for all members, by the notes and by the saved layout.
+#[tokio::test]
+async fn a_channel_of_one_main_role_is_not_handed_to_the_other() {
+    for (n, layout) in [(209, false), (210, true)] {
+        let Some(w) = World::new(n, json!({"world": "new"})).await else {
+            return;
+        };
+        w.sql("delete from server_layouts where guild_id = $1")
+            .await;
+        let may_all = (VIEW | SEND).to_string();
+        let role = |name: &str| json!({"name": name, "permissions": may_all});
+        let crew = owner_makes(&w, "roles", role("Crew")).await;
+        let vip = owner_makes(&w, "roles", role("VIP")).await;
+        drag_to_top(&w).await;
+        w.st.discord.memo.lock().unwrap().clear();
+        let lets = json!({"id": vip, "type": 0, "allow": "1024", "deny": "0"});
+        let lounge = json!({"name": "vip-lounge", "permission_overwrites": [shut_to(w.g), lets]});
+        owner_makes(&w, "channels", lounge).await;
+        let mut b = one_click();
+        let set = b["set"].as_array_mut().unwrap();
+        set.push(json!(["lockdown.main_roles", [crew, vip]]));
+        set.push(json!(["verification.roles", [crew]]));
+        let v = w.run(b).await;
+        assert_eq!(v["state"], "done");
+        if layout {
+            let s = w.d.state().await;
+            let img = crate::recovery::live_image(w.g, &s["roles"], &s["channels"]);
+            sqlx::query("insert into server_layouts (guild_id, version, image, source, created_by) values ($1, 1, $2, 'capture', 7)")
+                .bind(w.g).bind(sqlx::types::Json(img)).execute(&w.st.db).await.unwrap();
+        }
+        let crew: u64 = crew.as_str().unwrap().parse().unwrap();
+        let sees = async |name: &str| may(&w.d.state().await, w.g, name, &[crew]) & VIEW != 0;
+        assert!(sees("general").await && !sees("vip-lounge").await, "{v:#}");
+        owner_deletes(&w, "roles", "VIP").await;
+        assert_eq!(w.run(one_click()).await["state"], "done");
+        assert!(sees("general").await);
+        assert!(!sees("vip-lounge").await, "saved layout: {layout}");
+        w.sql("delete from server_layouts where guild_id = $1")
+            .await;
+    }
+}

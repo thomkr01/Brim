@@ -20,6 +20,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use brim_antinuke::{reach::perms_in, RoleImg};
 use brim_automod::lockdown::{SEND_MESSAGES, VIEW_CHANNEL};
 use brim_core::setup_run;
 use serde::{Deserialize, Serialize};
@@ -1975,8 +1976,8 @@ impl Run {
     }
 }
 
-/// [`Made::open`] after a run: the channels that Brim made or edited and that a main role sees by its
-/// own allow there. A note whose role is gone stays until a new main role has the channel; one that
+/// [`Made::open`] after a run: the channels that Brim made or edited and that every main role sees,
+/// one of them by its own allow there. A note whose role is gone stays until a new main role has the channel; one that
 /// somebody closed while the role lived goes. The golden channel has a rule of its own.
 fn open_to(
     config: &Value,
@@ -1994,8 +1995,21 @@ fn open_to(
                 .parse()
                 .is_ok_and(|n| touched(n) || before.open.contains_key(&n))
     };
+    let img = crate::recovery::live_image(at.guild as i64, &json!(at.roles), &json!(at.channels));
+    // Not one that only some of them see: it is not for all members.
+    let all_see = |id: &str| {
+        let c = img.channels.iter().find(|c| c.id.to_string() == id);
+        let sees = |r: &RoleImg| {
+            c.is_some_and(|c| perms_in(c, &img.roles, img.guild, &[r.id], None) & VIEW_CHANNEL != 0)
+        };
+        let mut l = img
+            .roles
+            .iter()
+            .filter(|r| main.iter().any(|m| **m == *r.id.to_string()));
+        l.all(sees)
+    };
     let l = at.channels.iter().filter_map(|c| {
-        let id = c["id"].as_str().filter(|i| ours(i))?;
+        let id = c["id"].as_str().filter(|i| ours(i) && all_see(i))?;
         let ows = c["permission_overwrites"].as_array()?;
         let of = |o: &&Value| main.contains(&&o["id"]) && plan::sees(o);
         let o = ows.iter().find(of)?;

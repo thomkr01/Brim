@@ -430,6 +430,10 @@ fn information_overwrites(
     ows
 }
 
+fn is_information(c: &ChannelImg) -> bool {
+    c.kind == CATEGORY && c.name == INFORMATION
+}
+
 /// Whether `c` is the server's text or announcement channel `name`: capitals, emoji and signs around
 /// the name do not count.
 fn is_named(c: &ChannelImg, name: &str) -> bool {
@@ -448,13 +452,16 @@ pub(crate) async fn information(
     staff: &[u64],
     moves: &mut Vec<Value>,
 ) -> Result<Vec<&'static str>, ApiError> {
-    let chans = channels(st, guild).await?;
-    let staff = &live_staff(staff, &roles(st, guild).await?);
+    let (chans, roles) = (channels(st, guild).await?, roles(st, guild).await?);
+    let staff = &live_staff(staff, &roles);
     let main = main_roles(config);
+    // One that members cannot see is the server's own: it stays closed, and Brim makes another.
+    let rules = Rules::load(st, guild, config, &roles, &chans).await?;
     let set = id_of(&config["catch"]["category"]);
-    let existing = chans.iter().find(|c| {
-        c.kind == CATEGORY && (Some(c.id) == set || (set.is_none() && c.name == INFORMATION))
-    });
+    let l = || chans.iter().filter(|c| !closed(c, &rules.standard()));
+    let existing = l()
+        .find(|c| c.kind == CATEGORY && Some(c.id) == set)
+        .or_else(|| l().find(|c| is_information(c)));
     let mut made = vec![];
     let cat = match existing {
         Some(c) => {
@@ -1086,10 +1093,21 @@ impl Rules {
         known.extend(&other);
         let gone = |r: u64| !roles.iter().any(|x| x.id == r);
         let made = crate::auto_setup::made(&st.db, guild).await?;
+        // Information is of Brim only when Brim made it, or when it was open before (below).
+        let info = id_of(&config["catch"]["category"]);
         let mut brims = skip.clone();
+        brims.retain(|c| Some(*c) != info);
+        // Another main role gets every channel that Brim opened for the first.
+        brims.extend(made.open.keys());
         brims.extend(made.channels.iter().filter_map(|c| c.parse::<u64>().ok()));
-        // Open to a main role that was deleted since: only what it was denied is known.
-        let open = made.open.iter().filter(|(_, (r, _))| gone(*r));
+        // Open to a role that was deleted since, or that is no main role any more and still sees the
+        // channel: what it was denied is known.
+        let moved = |c: u64, r: u64| {
+            let c = chans.iter().find(|x| x.id == c);
+            !main.contains(&r) && c.is_some_and(|c| role_overwrite(c, r).allow & VIEW != 0)
+        };
+        let left = |c: u64, r: u64| gone(r) || moved(c, r);
+        let open = made.open.iter().filter(|(c, (r, _))| left(**c, *r));
         let mut members: Vec<(u64, u64)> = open.map(|(c, (_, deny))| (*c, *deny)).collect();
         let voice = &config["voice"];
         if voice["made"] == true {
@@ -1097,36 +1115,41 @@ impl Rules {
             brims.extend(l.filter_map(|c| id_of(&c["channel"])));
             brims.extend(id_of(&voice["category"]));
         }
-        // Information is for members by plan, with its synced channels.
-        let info = id_of(&config["catch"]["category"]);
-        if let Some(info) = chans.iter().find(|c| Some(c.id) == info) {
-            let all = synced_children(chans, info).into_iter().chain([info]);
-            members.extend(all.map(|c| (c.id, 0)));
-        }
-        // Open in the saved layout, to @everyone or to a main role of then.
-        if let Some((_, img)) = brim_core::push::layout::base(&st.db, guild).await? {
-            let ever: Vec<String> = sqlx::query_scalar(
-                "select distinct r #>> '{}' from guild_config,
-                     jsonb_path_query(config, '$.lockdown.main_roles[*]') r
-                 where guild_id = $1 and jsonb_typeof(r) = 'string'",
+        // Open in the saved layout, to @everyone or to every main role of then: a channel that only
+        // some of them saw was not for all members.
+        if let Some((_, img, at, _)) = brim_core::push::layout::newest(&st.db, guild).await? {
+            let then: Option<Value> = sqlx::query_scalar(
+                "select config->'lockdown'->'main_roles' from guild_config where guild_id = $1
+                 order by created_at > $2, abs(extract(epoch from created_at - $2)) limit 1",
             )
             .bind(guild)
-            .fetch_all(&st.db)
-            .await?;
-            let ever = ever.iter().filter_map(|r| r.parse().ok());
-            let ever: Vec<u64> = ever.filter(|r| gone(*r) || main.contains(r)).collect();
-            let lost = |c: &ChannelImg| {
-                let mut l = ever.iter().filter(|r| gone(**r));
-                l.find_map(|r| Some(role_overwrite(c, *r)).filter(|o| o.allow & VIEW != 0))
+            .bind(at)
+            .fetch_optional(&st.db)
+            .await?
+            .flatten();
+            let then = ids(&then.unwrap_or_default());
+            let sees = |c: &ChannelImg, r: &[u64]| is_public(c, &img.roles, g, r);
+            let all = |c: &&ChannelImg| {
+                sees(c, &[]) || (!then.is_empty() && then.iter().all(|r| sees(c, &[*r])))
             };
-            let lost = img
-                .channels
-                .iter()
-                .filter_map(|c| Some((c.id, lost(c)?.deny)));
-            members.extend(lost);
-            let open = img.channels.iter();
-            let open = open.filter(|c| is_public(c, &img.roles, g, &ever));
-            brims.extend(open.map(|c| c.id));
+            for c in img.channels.iter().filter(all) {
+                brims.push(c.id);
+                let mut l = then.iter().filter(|r| left(c.id, **r));
+                let lost =
+                    l.find_map(|r| Some(role_overwrite(c, *r)).filter(|o| o.allow & VIEW != 0));
+                members.extend(lost.map(|o| (c.id, o.deny)));
+            }
+        }
+        // Information is for members by plan, with its synced channels.
+        for c in chans
+            .iter()
+            .filter(|c| Some(c.id) == info || is_information(c))
+        {
+            if brims.contains(&c.id) || made.open.contains_key(&c.id) {
+                brims.push(c.id);
+                let all = synced_children(chans, c).into_iter().chain([c]);
+                members.extend(all.map(|c| (c.id, 0)));
+            }
         }
         Ok(Rules {
             guild: g,

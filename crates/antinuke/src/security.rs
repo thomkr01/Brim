@@ -1480,7 +1480,7 @@ pub fn role_overwrite(c: &ChannelImg, id: u64) -> OverwriteImg {
 /// added: a bit the role already allows or denies, or that @everyone denies besides View (a
 /// read-only channel), stays as it is. Empty for a channel with its own access, which Channel
 /// Setup handles: an overwrite for anyone but @everyone, a main or bot role or `known`,
-/// @everyone let in on purpose, a main role kept out, or a private channel (@everyone denied,
+/// @everyone let in on purpose, a main role kept out, only some of the main roles let in, or a private channel (@everyone denied,
 /// no main role let in, and someone else let in: the Brim member in Channel Setup's limited
 /// channels and Brim's Logs, Staff and Staff Chat layouts, the quarantine role in a jail).
 /// A [`closed`] channel stays closed. One of [`Standard::brims`] that lets in only bot roles (an
@@ -1501,8 +1501,12 @@ pub fn standard_overwrites(c: &ChannelImg, s: &Standard) -> Vec<OverwriteImg> {
     if !s.main_roles.is_empty() && s.onboarding.contains(&c.id) {
         return onboarding_overwrite(c, s.guild).into_iter().collect();
     }
+    // One that lets in only some of the main roles is for those, when Brim did not open it.
+    let sees = |o: &OverwriteImg| o.allow & VIEW != 0;
+    let some = everyone.deny & VIEW != 0 && mains.iter().any(sees) && !mains.iter().all(sees);
     if s.main_roles.is_empty()
         || closed(c, s)
+        || (some && again.is_none() && !s.brims.contains(&c.id))
         || everyone.allow & VIEW != 0
         || mains.iter().any(|o| o.deny & VIEW != 0)
         || (again.is_none() && !c.overwrites.iter().all(ours))
@@ -1941,6 +1945,15 @@ mod tests {
             row.detail
         );
         assert_eq!(row.fix.unwrap().setting, Some(STANDARD_ACCESS));
+        // Only one of two main roles is let in: that channel is for that role, unless Brim opened it.
+        let vip = [chan(41, 0, None, vec![o(1, 0, VIEW), o(3, VIEW, 0)])];
+        let two = std(&[2, 3], &[]);
+        assert!(standard_access(&vip, &two).is_empty());
+        let ours = Standard {
+            brims: &[41],
+            ..two
+        };
+        assert_eq!(standard_access(&vip, &ours)[0].1.target, 2);
         // A channel Channel Setup gave a specific role (77) is left alone (owner decision 2026-11-17),
         // and Brim's own channels passed in `more` join the row.
         let custom = [chan(40, 0, None, vec![o(77, VIEW, 0)])];
