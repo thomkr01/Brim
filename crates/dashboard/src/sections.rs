@@ -722,7 +722,7 @@ async fn place_roles(
     first: &[&str],
     last: Option<&str>,
 ) -> Option<String> {
-    use brim_core::roles::{order, ranks, Order};
+    use brim_core::roles::{order_past, ranks, Order};
     let read = async {
         let path = format!("/guilds/{guild}/roles");
         let roles = st.discord.call(Method::GET, &path, None).await?;
@@ -772,7 +772,14 @@ async fn place_roles(
         .collect();
     want.extend(rest);
     want.extend(last);
-    let list = match order(&raw, everyone, top, &want) {
+    let bots: Vec<u64> = roles
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["tags"]["bot_id"].is_string())
+        .map(|r| id(r["id"].as_str().unwrap_or_default()))
+        .collect();
+    let list = match order_past(&raw, everyone, top, &want, &bots) {
         Order::Right => return None,
         // A planned run places them when they are all made, by Discord's numbers of that moment.
         _ if crate::plan::want_roles(&want) => return None,

@@ -318,7 +318,8 @@ pub fn between_bot_and<'a>(
         .unwrap_or((bot_top, std::cmp::Reverse(0)));
     let mut v: Vec<&RoleImg> = roles
         .iter()
-        .filter(|r| rank(r) > rank(q) && rank(r) < bot)
+        // The own role of another bot: no member can hold it.
+        .filter(|r| !r.bot && rank(r) > rank(q) && rank(r) < bot)
         .collect();
     v.sort_by_key(|r| std::cmp::Reverse(rank(r)));
     v

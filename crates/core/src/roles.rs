@@ -113,6 +113,27 @@ pub fn weave(base: &[u64], other: &[u64]) -> Vec<u64> {
     out
 }
 
+/// [`order`], and when that has no room the same with the roles of other bots (`bots`) left on top:
+/// no member can hold one, so it takes nothing from who stands under it. On a new server with
+/// another bot this is the order that needs no call.
+pub fn order_past(
+    raw: &HashMap<u64, i64>,
+    everyone: u64,
+    bot_top: u64,
+    want: &[u64],
+    bots: &[u64],
+) -> Order {
+    let first = order(raw, everyone, bot_top, want);
+    if first != Order::NoRoom {
+        return first;
+    }
+    let rank = ranks(raw.iter().map(|(&i, &p)| (i, p)), everyone);
+    let (mut l, rest): (Vec<u64>, Vec<u64>) = want.iter().partition(|r| bots.contains(r));
+    l.sort_by_key(|r| Reverse(rank.get(r).copied()));
+    l.extend(rest);
+    order(raw, everyone, bot_top, &l)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,6 +176,15 @@ mod tests {
         let raw: HashMap<u64, i64> = [(1, 0), (2, 1), (3, 1), (4, 1)].into();
         assert_eq!(top_of(&raw, 1, &[2, 4]), 2);
         assert_eq!(below(&raw, 1, 2), [3, 4]);
+    }
+
+    #[test]
+    fn the_role_of_another_bot_may_stay_on_top() {
+        // 10 is Brim, 11 another bot, 12 and 13 were made by Brim.
+        let raw = HashMap::from([(1, 0), (10, 1), (11, 1), (12, 1), (13, 1)]);
+        assert_eq!(order(&raw, 1, 10, &[12, 13, 11]), Order::NoRoom);
+        assert_eq!(order_past(&raw, 1, 10, &[12, 13, 11], &[11]), Order::Right);
+        assert_eq!(order_past(&raw, 1, 10, &[12, 13, 11], &[]), Order::NoRoom);
     }
 
     #[test]
