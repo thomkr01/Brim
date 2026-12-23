@@ -4534,3 +4534,46 @@ async fn an_alt_match_does_what_the_server_set() {
     );
     t.cleanup().await;
 }
+
+/// While a setup run makes channels, no automatic backup is taken: it would hold half a server.
+/// What setup made and the main roles are kept by a restore from an older backup, also what a run
+/// that goes on made so far.
+#[tokio::test]
+async fn a_setup_run_holds_the_backup_back_and_a_restore_keeps_what_it_made() {
+    let Some(t) = T::new(159).await else { return };
+    let cfg = json!({"backups": {"enabled": true}, "lockdown": {"main_roles": ["21"]}});
+    server(&t, 0, cfg).await;
+    let g = t.g(0).get() as i64;
+    let backups = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM backups WHERE guild_id = $1")
+            .bind(g)
+            .fetch_one(&t.app.pool)
+            .await
+            .unwrap()
+    };
+    t.exec(
+        r#"INSERT INTO auto_setup_runs (guild_id, state, started_by, made, progress)
+           VALUES ($1, 'running', 7, '{"roles": ["22"], "channels": ["23", "24"]}',
+                   '{"ids": {"1": "25"}, "done": {}}')"#,
+    )
+    .await;
+    crate::backup::auto_job(&t.app, t.g(0)).await.unwrap();
+    assert_eq!(backups().await, 0, "a half done server was saved");
+    let keep = crate::backup::keep_set(&t.app, t.g(0)).await.unwrap();
+    for id in 21..=25 {
+        assert!(keep.contains(&id), "{id} would be deleted");
+    }
+    t.exec("UPDATE auto_setup_runs SET state = 'done', progress = NULL WHERE guild_id = $1")
+        .await;
+    let keep = crate::backup::keep_set(&t.app, t.g(0)).await.unwrap();
+    assert!(keep.contains(&24) && !keep.contains(&25));
+    crate::backup::auto_job(&t.app, t.g(0)).await.unwrap();
+    assert_eq!(backups().await, 1);
+    for q in [
+        "DELETE FROM auto_setup_runs WHERE guild_id BETWEEN $1 AND $1 + 9",
+        "DELETE FROM backups WHERE guild_id BETWEEN $1 AND $1 + 9",
+    ] {
+        t.exec(q).await;
+    }
+    t.cleanup().await;
+}

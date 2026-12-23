@@ -1585,6 +1585,10 @@ pub async fn auto_job(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     {
         return Ok(());
     }
+    // A setup is half done: the run queues a backup of its own at its end.
+    if brim_core::setup_run::going(&app.pool, gid.get() as i64).await? {
+        return Ok(());
+    }
     // A lock is saved state too: its overwrites would become the restore source.
     if !matches!(locked_or_panic(app, gid).await, Ok(false)) {
         return Ok(());

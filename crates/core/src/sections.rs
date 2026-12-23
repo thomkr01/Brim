@@ -1749,8 +1749,8 @@ impl RaiderCategory {
 /// make (N2): the quarantine role, the log channels, the ticket and panel categories, log channel and open
 /// tickets' channels, anti-nuke's ticket categories, the verification channel and roles, Brim's
 /// own channels from `push::layout::own_channels` (open tickets, held locks, form channels, temporary
-/// voice: the list Layout Guard uses), roles made for reaction roles, and the
-/// permit roles (Auto Setup's roles among them). They can be newer than the backup. A fixed list:
+/// voice: the list Layout Guard uses), roles made for reaction roles, the main roles, the
+/// permit roles, and every role and channel setup made. They can be newer than the backup. A fixed list:
 /// any other config field (most are Editor level) must not shield a nuker's role or channel.
 /// Shared by the bot's restore and the dashboard's preview.
 pub async fn restore_keep(
@@ -1769,16 +1769,18 @@ pub async fn restore_keep(
             .await?;
     let permits = crate::permits::permit_roles(pool, guild).await?;
     keep.extend(roles.into_iter().chain(permits).map(|i| i as u64));
+    keep.extend(crate::setup_run::made(pool, guild).await?);
     Ok(keep)
 }
 
 /// The config fields `restore_keep` keeps: an id, a list of ids, or a map's values.
-const KEEP_FIELDS: [&str; 17] = [
+const KEEP_FIELDS: [&str; 18] = [
     "/antinuke/quarantine_role",
     "/antinuke/quarantine_channel",
     "/appeals/channel",
     "/catch/channel",
     "/catch/category",
+    "/lockdown/main_roles",
     "/antinuke/ticket_categories",
     "/logging/fallback",
     "/logging/config_changes",
@@ -2079,6 +2081,7 @@ mod tests {
                         "panels": [{"id": "help", "category": "22", "ping_roles": ["23"]}]},
             "verification": {"channel": "19", "roles": ["20"]},
             "catch": {"channel": "24", "category": "25"},
+            "lockdown": {"main_roles": ["31"], "exempt_channels": ["32"]},
             "voice": {"category": "26", "creators": [{"channel": "27", "category": "28"}, {"channel": "29"}]},
             // Any other field, even an id list, shields nothing.
             "automod": {"exempt_roles": ["1570002257523511317"]},
@@ -2087,7 +2090,9 @@ mod tests {
         }));
         assert_eq!(
             keep,
-            (11..=20).chain([22, 24, 25, 26, 27, 28, 29, 30]).collect()
+            (11..=20)
+                .chain([22, 24, 25, 26, 27, 28, 29, 30, 31])
+                .collect()
         );
     }
     use serde_json::{json, Value};
