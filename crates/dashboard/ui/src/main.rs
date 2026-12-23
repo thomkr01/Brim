@@ -1,5 +1,5 @@
 use leptos::{prelude::*, task::spawn_local};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 mod discord_edit;
 mod motion;
@@ -413,11 +413,38 @@ fn nav_key(p: &str) -> &str {
 const JOIN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 const JOIN_TRIES: u32 = 30;
 
-/// The card in place of a page this person can not open: `why` from `common::blocked`, else no access.
+/// The next access of a server from the answer `got` (None: it failed) and the access before it,
+/// and how many times it was asked for while Brim was not there. A failed answer does not end the
+/// wait. After [`JOIN_TRIES`] the page asks Discord too (`?look=true`): Brim is offline, or not there.
+fn joining(got: Option<Value>, before: &Value, g: &str, tries: u32) -> (Value, u32) {
+    let waited = before["waiting"] == true && before["guild"] == g;
+    let looked = waited && tries >= JOIN_TRIES;
+    match got {
+        // A 200 without a body (proxy, cut answer) is no answer: it left the page on its skeleton.
+        Some(v) if v["guild"].is_string() && v["waiting"] != true => (v, 0),
+        Some(v) if v["guild"].is_string() => match (looked, v["offline"] == true) {
+            (true, true) => (v, 0),
+            (true, false) => (json!({"guild": g, "level": "none", "gone": true}), 0),
+            _ => {
+                let mut v = v;
+                if waited {
+                    v["offline"] = before["offline"].clone();
+                }
+                (v, tries + 1)
+            }
+        },
+        _ if waited => (before.clone(), if looked { 0 } else { tries + 1 }),
+        // Failed: nothing is shown as allowed (the server still refuses); the page offers a retry.
+        _ => (json!({ "guild": g, "failed": true }), 0),
+    }
+}
+
+/// The card in place of a page this person cannot open: `why` from `common::blocked`, else no access.
 fn no_access(access: Access, guild: &str, why: &str, text: &'static str) -> AnyView {
     let again = move |_| access.tick.update(|n| *n += 1);
     if why == "waiting" {
-        return view! { <div class="card empty"><Pose pose=Brim::Waving class="pose-top" /><h2>"Waiting for Brim to join"</h2><p>"After an invite this takes a few seconds. This page then opens by itself."</p><Working /></div> }.into_any();
+        let offline = move || access.pages.with(|a| a["offline"] == true);
+        return view! { <div class="card empty"><Pose pose=Brim::Waving class="pose-top" /><h2>{move || if offline() { "Brim is offline" } else { "Waiting for Brim to join" }}</h2><p>{move || if offline() { "Brim is in this server, but it does not run right now. This page opens by itself when Brim is back." } else { "After an invite this takes a few seconds. This page then opens by itself." }}</p><Working /></div> }.into_any();
     }
     if why == "gone" {
         return view! { <div class="card empty"><Pose pose=Brim::Shrug class="pose-top" /><h2>"Brim is not in this server"</h2><p>"Add Brim to the server first. If you just did, try again."</p><div class="setup-acts"><button class="ghost" on:click=again>"Try again"</button><a class="btn" href=format!("/invite?guild_id={guild}")>"Add to server"</a></div></div> }.into_any();
@@ -784,6 +811,7 @@ fn App() -> impl IntoView {
         if !was_waiting {
             join_tries.set_value(0);
         }
+        let look = if join_tries.get_value() >= JOIN_TRIES { "?look=true" } else { "" };
         let (seq, n) = (cfg_seq.clone(), cfg_seq.get() + 1);
         let seq2 = seq.clone();
         seq.set(n);
@@ -792,13 +820,7 @@ fn App() -> impl IntoView {
             *cfg_guild.borrow_mut() = g.clone();
         }
         spawn_local(async move {
-            let mut v = api_quiet("GET", &format!("/api/guilds/{g}/access"), None)
-                .await
-                .ok()
-                // A 200 without a body (proxy, cut answer) is no answer: it left the page on its skeleton.
-                .filter(|v| v["guild"].is_string())
-                // Failed: nothing is shown as allowed (the server still refuses); the page offers a retry.
-                .unwrap_or_else(|| serde_json::json!({ "guild": g, "failed": true }));
+            let got = api_quiet("GET", &format!("/api/guilds/{g}/access{look}"), None).await.ok();
             // A late answer for a server the user already left must not overwrite the new one; on a
             // page without a server only the last server's answer counts.
             let Some(now) = guild.try_get_untracked() else {
@@ -808,18 +830,18 @@ fn App() -> impl IntoView {
             if now.or_else(stored_last).as_deref() != Some(g.as_str()) || seq2.get() != n {
                 return;
             }
+            let (v, tries) = access
+                .pages
+                .with_untracked(|a| joining(got, a, &g, join_tries.get_value()));
+            join_tries.set_value(tries);
             if v["waiting"] == true {
-                join_tries.update_value(|t| *t += 1);
-                if join_tries.get_value() > JOIN_TRIES {
-                    v = serde_json::json!({ "guild": g, "level": "none", "gone": true });
-                } else {
-                    let ask = move || {
-                        if seq2.get() == n {
-                            access.tick.update(|t| *t += 1);
-                        }
-                    };
-                    set_timeout(ask, JOIN_WAIT);
-                }
+                let ask = move || {
+                    if seq2.get() == n {
+                        access.tick.update(|t| *t += 1);
+                    }
+                };
+                // replay: none, the card of the wait stays as it is
+                set_timeout(ask, JOIN_WAIT);
             } else if was_waiting && blocked(&v).is_none() {
                 // Brim is in: the page opens from the start, with the settings it could not read before.
                 access.pages.set(Value::Null);
@@ -1565,5 +1587,31 @@ fn NavSection(name: &'static str, here: bool, children: ChildrenFn) -> impl Into
             <FoldArrow open />
         </button>
         <Grow when=open><div class="nav-sec">{children()}</div></Grow>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page that waits for Brim goes on after one failed answer, and asks Discord before it says
+    /// that Brim is not there.
+    #[test]
+    fn the_wait_for_brim_ends_only_with_an_answer() {
+        let wait = json!({"guild": "5", "level": "none", "waiting": true, "offline": false});
+        let (v, n) = joining(Some(wait.clone()), &Value::Null, "5", 0);
+        assert_eq!((blocked(&v), n), (Some("waiting"), 1));
+        assert_eq!(joining(None, &v, "5", n), (wait.clone(), 2));
+        assert_eq!(blocked(&joining(None, &Value::Null, "5", 0).0), Some("failed"));
+        // The long wait is over and Discord was asked.
+        assert_eq!(blocked(&joining(Some(wait.clone()), &wait, "5", JOIN_TRIES).0), Some("gone"));
+        let mut off = wait.clone();
+        off["offline"] = json!(true);
+        let (v, n) = joining(Some(off.clone()), &wait, "5", JOIN_TRIES);
+        assert_eq!((blocked(&v), &v["offline"], n), (Some("waiting"), &json!(true), 0));
+        let (v, n) = joining(Some(wait.clone()), &v, "5", n);
+        assert_eq!((&v["offline"], n), (&json!(true), 1), "not asked this time");
+        let open = json!({"guild": "5", "level": "owner", "pages": {}});
+        assert_eq!(joining(Some(open.clone()), &off, "5", 3), (open, 0));
     }
 }

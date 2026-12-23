@@ -4,7 +4,7 @@ use crate::{
     diff, store, ApiError, AppState,
 };
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     Json,
 };
 use brim_core::{limits, permits};
@@ -357,13 +357,37 @@ pub async fn guilds(State(st): State<AppState>, s: Sess) -> Res {
     Ok(Json(json!(out)))
 }
 
+/// Drops the "not found" answers of Discord kept for a server: they are from before Brim was there.
+fn forget_missing(st: &AppState, guild: i64) {
+    let at = format!("/guilds/{guild}");
+    let mut m = st.discord.memo.lock().unwrap();
+    m.retain(|k, (_, v)| {
+        let rest = k.strip_prefix(&at);
+        v.is_some() || !rest.is_some_and(|r| r.is_empty() || r.starts_with(['/', '?']))
+    });
+}
+
+#[derive(Deserialize, Default)]
+pub struct Look {
+    /// The page waited long enough: ask Discord if Brim is in the server.
+    #[serde(default)]
+    look: bool,
+}
+
 /// The user's access per dashboard page, fetched again on every page change so permit edits show at once.
-pub async fn page_access(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+pub async fn page_access(
+    State(st): State<AppState>,
+    s: Sess,
+    Path(guild): Path<i64>,
+    Query(q): Query<Look>,
+) -> Res {
+    forget_missing(&st, guild);
     // Just invited: the bot has not seen the server yet, and Discord may not know it there either. The
-    // page waits and asks again.
+    // page waits and asks again. The bot can also be down: then Discord knows it is there.
     if bot_in(&st.db, &[guild]).await?.is_empty() {
+        let offline = q.look && st.discord.guild_name(guild).await?.is_some();
         return Ok(Json(
-            json!({"guild": guild.to_string(), "level": Level::None, "pages": {}, "waiting": true}),
+            json!({"guild": guild.to_string(), "level": Level::None, "pages": {}, "waiting": true, "offline": offline}),
         ));
     }
     let level = level_of(&st, &s, guild).await?;
@@ -2986,7 +3010,8 @@ pub(crate) mod g3_handler_tests {
         let run = |sql: &'static str| sqlx::query(sql).bind(g).execute(&st.db);
         let access = |s: &Sess| {
             let (st, s) = (st.clone(), s.clone());
-            async move { page_access(State(st), s, Path(g)).await.unwrap().0 }
+            let q = Query(Look::default());
+            async move { page_access(State(st), s, Path(g), q).await.unwrap().0 }
         };
         run("delete from guild_left where guild_id = $1")
             .await
@@ -2996,6 +3021,10 @@ pub(crate) mod g3_handler_tests {
             .unwrap();
         let v = access(&s).await;
         assert_eq!((&v["waiting"], &v["level"]), (&json!(true), &json!("none")));
+        // After a long wait the page asks Discord: Brim is there, so it is only offline.
+        let q = Query(Look { look: true });
+        let v = page_access(State(st.clone()), s.clone(), Path(g), q).await;
+        assert_eq!(v.unwrap().0["offline"], true);
         assert!(matches!(
             get_config(State(st.clone()), s.clone(), Path(g)).await,
             Err(ApiError::NotFound)
@@ -3007,6 +3036,27 @@ pub(crate) mod g3_handler_tests {
         assert!(
             v["waiting"].is_null() && v["pages"]["wizard"] == "full",
             "{v}"
+        );
+        // Discord's "not found" from before the bot was there is not used again.
+        let before = |k: &str| (format!("/guilds/{g}{k}"), (Instant::now(), None));
+        let kept = [
+            before(""),
+            before("/members/7"),
+            before("?with_counts=true"),
+        ];
+        st.discord.memo.lock().unwrap().extend(kept);
+        forget_missing(&st, g);
+        let left = |st: &AppState| {
+            let m = st.discord.memo.lock().unwrap();
+            m.keys().filter(|k| k.contains(&g.to_string())).count()
+        };
+        assert_eq!(left(&st), 0);
+        st.discord.memo.lock().unwrap().insert(
+            format!("/guilds/{g}"),
+            (
+                Instant::now() + std::time::Duration::from_secs(60),
+                Some(json!({"owner_id": "7", "name": "T", "roles": []})),
+            ),
         );
         let other = Sess {
             user_id: 8,
