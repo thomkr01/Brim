@@ -229,22 +229,37 @@ fn refusal(status: u16, code: u64) -> (u16, String) {
     (status, json!({"code": code, "message": "x"}).to_string())
 }
 
-/// Whether Discord takes this role position list: it names only roles below the bot's own, and
-/// only positions below the bot's raw one. A server where the bot has no role takes any list.
-fn may_sort(roles: &[Value], list: &[Value]) -> bool {
+/// The roles after this position list, each on a place of its own as Discord numbers them (a tie by
+/// id, the older role higher). None when Discord refuses it (tests/e2e/strict/guild.py): it changes
+/// the order at or above the bot's role, or gives a number that is not below the bot's without
+/// naming its role. A server where the bot has no role takes any list.
+fn sorted(roles: &[Value], list: &[Value]) -> Option<Vec<Value>> {
     let num = |v: &Value| v.as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-    let Some(bot) = roles.iter().find(|r| num(&r["tags"]["bot_id"]) == ME) else {
-        return true;
+    let order = |l: &[Value]| {
+        let mut l = l.to_vec();
+        l.sort_by_key(|r| (r["position"].as_i64(), std::cmp::Reverse(num(&r["id"]))));
+        l.iter().map(|r| r["id"].clone()).collect::<Vec<_>>()
     };
-    // A tie is broken by id: the older role stands higher.
-    let place = |r: &Value| (r["position"].as_i64(), std::cmp::Reverse(num(&r["id"])));
-    list.iter().all(|p| {
-        p["position"].as_i64() < bot["position"].as_i64()
-            && roles
-                .iter()
-                .filter(|r| r["id"] == p["id"])
-                .all(|r| place(r) < place(bot))
-    })
+    let mut new = roles.to_vec();
+    for r in &mut new {
+        if let Some(p) = list.iter().find(|p| p["id"] == r["id"]) {
+            r["position"] = p["position"].clone();
+        }
+    }
+    let (was, now) = (order(roles), order(&new));
+    if let Some(bot) = new.iter().find(|r| num(&r["tags"]["bot_id"]) == ME) {
+        let top = was.iter().position(|i| *i == bot["id"])?;
+        let at = bot["position"].as_i64();
+        let high = list.iter().all(|p| p["id"] != bot["id"])
+            && list.iter().any(|p| p["position"].as_i64() >= at);
+        if high || was[top..] != now[top..] {
+            return None;
+        }
+    }
+    for r in &mut new {
+        r["position"] = json!(now.iter().position(|i| *i == r["id"]));
+    }
+    Some(new)
 }
 
 /// How many channels a position list moves to another category; Discord takes one at most.
@@ -397,15 +412,14 @@ fn live_route(m: &mut Mock, method: &str, parts: &[&str], body: &str) -> Option<
         }
         ("PATCH", ["guilds", _, "roles"]) => {
             let list = b.as_array().cloned().unwrap_or_default();
-            if !may_sort(&l.roles, &list) {
+            let unknown = |p: &Value| !l.roles.iter().any(|r| r["id"] == p["id"]);
+            if list.iter().any(unknown) {
+                return Some(gone(10011));
+            }
+            let Some(new) = sorted(&l.roles, &list) else {
                 return Some(refusal(403, 50013));
-            }
-            for p in &list {
-                match p["id"].as_str().and_then(|id| at(&l.roles, id)) {
-                    Some(i) => l.roles[i]["position"] = p["position"].clone(),
-                    None => return Some(gone(10011)),
-                }
-            }
+            };
+            l.roles = new;
             ok(&json!(l.roles))
         }
         ("PATCH", ["guilds", _, "roles", r]) => match at(&l.roles, r) {
@@ -1446,19 +1460,28 @@ mod tests {
         .channel(9, json!({}))
         .channel(10, json!({}));
         m.live.insert(1, l);
+        // Newer than Brim's role.
+        let base = 100;
+        m.next_channel = base;
 
         let (_, r) = call(&mut m, "POST", "/guilds/1/roles", json!({"name": "a"}));
         assert_eq!(
             (&r["permissions"], &r["position"]),
             (&json!("131072"), &json!(1))
         );
-        // Never sorted: Brim stands at raw position 1 too, so no list can pass.
+        // Never sorted: Brim stands at raw position 1 too, so a list needs its role.
         let list = json!([{"id": r["id"], "position": 1}]);
         let (status, e) = call(&mut m, "PATCH", "/guilds/1/roles", list.clone());
         assert_eq!((status, &e["code"]), (403, &json!(50013)));
-        m.live.get_mut(&1).unwrap().roles[1]["position"] = json!(2);
+        let all = json!([{"id": r["id"], "position": 1}, {"id": "5", "position": 7}]);
+        let (status, now) = call(&mut m, "PATCH", "/guilds/1/roles", all);
+        assert_eq!(
+            (status, &now[1]["position"]),
+            (200, &json!(2)),
+            "numbered 1 to n"
+        );
         assert_eq!(call(&mut m, "PATCH", "/guilds/1/roles", list).0, 200);
-        let own = json!([{"id": "5", "position": 1}]);
+        let own = json!([{"id": "5", "position": 0}]);
         assert_eq!(call(&mut m, "PATCH", "/guilds/1/roles", own).0, 403);
 
         let both = json!([{"id": "9", "parent_id": "8"}, {"id": "10", "parent_id": "8"}]);

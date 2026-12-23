@@ -38,36 +38,33 @@ pub fn unfit(
 pub enum Order {
     /// They stand in that order already: send nothing.
     Right,
-    /// The one position list to send, lowest first: (role, raw position).
+    /// The one position list to send, lowest first: (role, position).
     Send(Vec<(u64, i64)>),
-    /// Too few raw positions lie below the bot's highest role: Discord would refuse the list.
-    NoRoom,
 }
 
 /// The one rule that sets role places. `raw` holds every role with Discord's own position, not
-/// [`ranks`]; `bot_top` is the bot's highest role; `want` holds every role below it but @everyone,
-/// highest first. Roles may share a position when their ids already put them in the wanted order,
-/// so the list needs as few positions as possible, and none at or above the bot's.
+/// [`ranks`]; `bot_top` is the bot's highest role; `want` the roles below it, highest first (one it
+/// lacks goes next to its neighbour of now, one that is not below the bot is left out).
+///
+/// Every role gets a place of its own, never a tie. When fewer numbers than roles are free below
+/// the bot, as on a server nobody sorted, the list holds every role but @everyone: the bot's and
+/// those above it in the order of now, which Discord takes, as nothing there moves.
 pub fn order(raw: &HashMap<u64, i64>, everyone: u64, bot_top: u64, want: &[u64]) -> Order {
-    let rank = ranks(raw.iter().map(|(&i, &p)| (i, p)), everyone);
-    let of = |id: &u64| rank.get(id).copied().unwrap_or(-1);
-    if want.windows(2).all(|w| of(&w[0]) > of(&w[1])) {
+    let now = below(raw, everyone, bot_top);
+    let mut want: Vec<u64> = want.iter().filter(|r| now.contains(r)).copied().collect();
+    want = weave(&want, &now);
+    if want == now {
         return Order::Right;
     }
-    let top = raw.get(&bot_top).copied().unwrap_or(0);
-    let mut out: Vec<(u64, i64)> = Vec::with_capacity(want.len());
-    for &id in want.iter().rev() {
-        let at = match out.last() {
-            None => 1,
-            // The older (lower) id stands higher on a shared position.
-            Some(&(below, at)) => at + i64::from(id > below),
-        };
-        out.push((id, at));
+    want.reverse();
+    if want.len() as i64 >= raw.get(&bot_top).copied().unwrap_or(0) {
+        let rank = ranks(raw.iter().map(|(&i, &p)| (i, p)), everyone);
+        let mut rest: Vec<u64> = raw.keys().copied().collect();
+        rest.retain(|r| *r != everyone && !now.contains(r));
+        rest.sort_by_key(|r| rank[r]);
+        want.extend(rest);
     }
-    match out.last() {
-        Some(&(_, at)) if at >= top => Order::NoRoom,
-        _ => Order::Send(out),
-    }
+    Order::Send(want.into_iter().zip(1..).collect())
 }
 
 /// The body of `PATCH /guilds/{id}/roles` for the list of [`Order::Send`].
@@ -76,8 +73,9 @@ pub fn order_body(list: &[(u64, i64)]) -> serde_json::Value {
     list.iter().map(one).collect()
 }
 
-/// What to tell a person for [`Order::NoRoom`].
-pub const NO_ROOM: &str = "Brim's role is too low to put the roles in order. In Discord, open Server Settings > Roles, drag Brim's role to the top, then try again.";
+/// What to tell a person when Discord refuses the list of [`Order::Send`] with "missing
+/// permissions".
+pub const NO_ROOM: &str = "Discord did not let Brim put the roles in order. In Discord, open Server Settings, then Roles, drag Brim's role to the top and save. When it is at the top already, move any other role one place. Then try again.";
 
 /// The bot's highest role of `mine`, the roles it holds. @everyone when it holds none.
 pub fn top_of(raw: &HashMap<u64, i64>, everyone: u64, mine: &[u64]) -> u64 {
@@ -113,27 +111,6 @@ pub fn weave(base: &[u64], other: &[u64]) -> Vec<u64> {
     out
 }
 
-/// [`order`], and when that has no room the same with the roles of other bots (`bots`) left on top:
-/// no member can hold one, so it takes nothing from who stands under it. On a new server with
-/// another bot this is the order that needs no call.
-pub fn order_past(
-    raw: &HashMap<u64, i64>,
-    everyone: u64,
-    bot_top: u64,
-    want: &[u64],
-    bots: &[u64],
-) -> Order {
-    let first = order(raw, everyone, bot_top, want);
-    if first != Order::NoRoom {
-        return first;
-    }
-    let rank = ranks(raw.iter().map(|(&i, &p)| (i, p)), everyone);
-    let (mut l, rest): (Vec<u64>, Vec<u64>) = want.iter().partition(|r| bots.contains(r));
-    l.sort_by_key(|r| Reverse(rank.get(r).copied()));
-    l.extend(rest);
-    order(raw, everyone, bot_top, &l)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,17 +130,55 @@ mod tests {
     }
 
     #[test]
-    fn order_uses_raw_positions_and_ties() {
-        let raw = |l: &[(u64, i64)]| l.iter().copied().collect::<HashMap<_, _>>();
+    fn every_role_gets_a_place_of_its_own() {
         // Never sorted: all share position 1, and the ids already give the order.
-        let new = raw(&[(1, 0), (10, 1), (11, 1), (12, 1)]);
+        let new = HashMap::from([(1, 0), (10, 1), (11, 1), (12, 1)]);
         assert_eq!(order(&new, 1, 10, &[11, 12]), Order::Right);
-        // Another order would need position 2, at or above the bot's 1.
-        assert_eq!(order(&new, 1, 10, &[12, 11]), Order::NoRoom);
-        let sorted = raw(&[(1, 0), (10, 4), (11, 3), (12, 2), (13, 1)]);
+        // Another order needs numbers that are not free: the list names Brim's role 10 too.
+        assert_eq!(
+            order(&new, 1, 10, &[12, 11]),
+            Order::Send(vec![(11, 1), (12, 2), (10, 3)])
+        );
+        // Room enough: only the roles below Brim's, whatever their ids are.
+        let sorted = HashMap::from([(1, 0), (10, 4), (11, 3), (12, 2), (13, 1)]);
         assert_eq!(
             order(&sorted, 1, 10, &[13, 11, 12]),
-            Order::Send(vec![(12, 1), (11, 1), (13, 2)])
+            Order::Send(vec![(12, 1), (11, 2), (13, 3)])
+        );
+        // A role that the caller does not name is in the list too.
+        assert_eq!(
+            order(&sorted, 1, 10, &[13, 11]),
+            Order::Send(vec![(12, 1), (11, 2), (13, 3)])
+        );
+        // The bot has no role: nothing is below it.
+        assert_eq!(order(&sorted, 1, 1, &[13, 11]), Order::Right);
+    }
+
+    #[test]
+    fn roles_above_the_bot_keep_their_order() {
+        // 20 and 30 stand above Brim's 25, 5 too: it is older than Brim on the same place. Three
+        // new roles share place 1 with what was there.
+        let raw = HashMap::from([
+            (1, 0),
+            (20, 4),
+            (30, 4),
+            (5, 2),
+            (25, 2),
+            (40, 1),
+            (50, 1),
+            (60, 1),
+        ]);
+        assert_eq!(
+            order(&raw, 1, 25, &[60, 50, 40, 30]),
+            Order::Send(vec![
+                (40, 1),
+                (50, 2),
+                (60, 3),
+                (25, 4),
+                (5, 5),
+                (30, 6),
+                (20, 7)
+            ])
         );
     }
 
@@ -176,15 +191,6 @@ mod tests {
         let raw: HashMap<u64, i64> = [(1, 0), (2, 1), (3, 1), (4, 1)].into();
         assert_eq!(top_of(&raw, 1, &[2, 4]), 2);
         assert_eq!(below(&raw, 1, 2), [3, 4]);
-    }
-
-    #[test]
-    fn the_role_of_another_bot_may_stay_on_top() {
-        // 10 is Brim, 11 another bot, 12 and 13 were made by Brim.
-        let raw = HashMap::from([(1, 0), (10, 1), (11, 1), (12, 1), (13, 1)]);
-        assert_eq!(order(&raw, 1, 10, &[12, 13, 11]), Order::NoRoom);
-        assert_eq!(order_past(&raw, 1, 10, &[12, 13, 11], &[11]), Order::Right);
-        assert_eq!(order_past(&raw, 1, 10, &[12, 13, 11], &[]), Order::NoRoom);
     }
 
     #[test]

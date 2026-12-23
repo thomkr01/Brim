@@ -536,7 +536,7 @@ async fn try_record_own(
         .chain(l.image.channels.iter().map(|c| c.id));
     let temp = temp_channels(&st.db, guild, ids).await?;
     let live = without(image_of(&l), &temp.open);
-    let image = take_in(&saved, &live, t);
+    let image = take_in(&saved, &live, t, l.bot_pos);
     if image == saved {
         return Ok(());
     }
@@ -549,13 +549,20 @@ async fn try_record_own(
         safety_with(&l, image.settings.as_ref()),
         safety_with(&l, saved.settings.as_ref()),
     );
+    let top = |img: &Image| {
+        let mine = img
+            .roles
+            .iter()
+            .filter(|r| l.setup.bot_roles.contains(&r.id));
+        mine.map(|r| r.position).max().unwrap_or(l.bot_pos)
+    };
     let new = blocking(
         &st.db,
         guild,
         &config,
         &l,
         &after,
-        l.bot_pos,
+        top(&image),
         &image.roles,
         &image.channels,
     )
@@ -566,7 +573,7 @@ async fn try_record_own(
         &config,
         &l,
         &before,
-        l.bot_pos,
+        top(&saved),
         &saved.roles,
         &saved.channels,
     )
@@ -598,7 +605,13 @@ async fn try_record_own(
 /// `saved` with exactly what `t` wrote taken from live: whole channels and roles it made or wrote
 /// (gone ones removed), single overwrites, the place of what it only moved, and the server
 /// settings it set. A change made by hand on the same channel or role in anything else stays out.
-pub(crate) fn take_in(saved: &Image, live: &Image, t: &crate::discord::Touched) -> Image {
+/// `bot_pos`: the place of Brim's highest role in `live`.
+pub(crate) fn take_in(
+    saved: &Image,
+    live: &Image,
+    t: &crate::discord::Touched,
+    bot_pos: i64,
+) -> Image {
     let mut out = saved.clone();
     for c in out.channels.iter_mut() {
         let Some(l) = live.channels.iter().find(|l| l.id == c.id) else {
@@ -621,9 +634,6 @@ pub(crate) fn take_in(saved: &Image, live: &Image, t: &crate::discord::Touched) 
     }
     for r in out.roles.iter_mut() {
         if let Some(l) = live.roles.iter().find(|l| l.id == r.id) {
-            if t.moved_roles.contains(&r.id) {
-                r.position = l.position;
-            }
             if let Some(f) = t.role_fields.get(&r.id) {
                 take_role_fields(r, l, f);
             }
@@ -643,6 +653,9 @@ pub(crate) fn take_in(saved: &Image, live: &Image, t: &crate::discord::Touched) 
             .filter(|r| t.roles.contains(&r.id))
             .cloned(),
     );
+    if !(t.roles.is_empty() && t.moved_roles.is_empty()) {
+        place_roles(&mut out.roles, saved, live, t, bot_pos);
+    }
     if let (Some(s), Some(l)) = (out.settings.as_mut(), live.settings.as_ref()) {
         for k in &t.settings {
             match k.as_str() {
@@ -662,6 +675,42 @@ pub(crate) fn take_in(saved: &Image, live: &Image, t: &crate::discord::Touched) 
         }
     }
     out
+}
+
+/// Numbers `roles` again after a setup made or sorted some. A role order call of Brim moves only
+/// the roles below its own, though the list can name them all: those above keep the saved order, so
+/// a move made there by hand stays a difference.
+fn place_roles(
+    roles: &mut [RoleImg],
+    saved: &Image,
+    live: &Image,
+    t: &crate::discord::Touched,
+    bot_pos: i64,
+) {
+    use brim_core::roles::weave;
+    let order = |img: &Image| {
+        let mut l: Vec<&RoleImg> = img.roles.iter().filter(|r| r.id != img.guild).collect();
+        l.sort_by_key(|r| (-r.position, r.id));
+        l.into_iter().map(|r| r.id).collect::<Vec<_>>()
+    };
+    let (was, now) = (order(saved), order(live));
+    let high = |id: &u64| {
+        let r = live.roles.iter().find(|r| r.id == *id);
+        r.is_some_and(|r| r.position >= bot_pos)
+    };
+    let base: Vec<u64> = match t.moved_roles.is_empty() {
+        true => was.iter().filter(|r| now.contains(r)).copied().collect(),
+        false => {
+            let up = was.iter().filter(|r| high(r));
+            up.chain(now.iter().filter(|r| !high(r))).copied().collect()
+        }
+    };
+    let mut all = weave(&weave(&base, &now), &was);
+    all.retain(|id| roles.iter().any(|r| r.id == *id));
+    for r in roles {
+        let at = all.iter().rev().position(|id| *id == r.id);
+        r.position = at.map_or(0, |i| i as i64 + 1);
+    }
 }
 
 type Fields = serde_json::Map<String, Value>;
@@ -850,7 +899,7 @@ mod tests {
         let mut t = crate::discord::Touched::default();
         t.channels.insert(900);
         t.roles.insert(950);
-        let image = take_in(&saved, &live, &t);
+        let image = take_in(&saved, &live, &t, 9);
         let names: Vec<(String, String)> = changes(&image, &live);
         assert!(
             !names
@@ -864,30 +913,31 @@ mod tests {
         t.channels.insert(saved.channels[0].id);
         let mut gone = saved.clone();
         gone.channels.remove(0);
-        assert_eq!(take_in(&saved, &gone, &t).channels, gone.channels);
+        assert_eq!(take_in(&saved, &gone, &t, 9).channels, gone.channels);
         // A move takes only the place, and one overwrite only that overwrite: a rename made by
         // hand on the same channel and a role's new permissions stay a difference.
         let mut live = saved.clone();
         live.channels[0].position += 5;
         live.channels[0].name = "renamed-by-hand".into();
-        live.roles[0].position += 1;
-        live.roles[0].permissions = 8;
+        // Moderators and Member changed places.
+        (live.roles[2].position, live.roles[3].position) = (1, 2);
+        live.roles[2].permissions = 8;
         let mut t = crate::discord::Touched::default();
         t.moved_channels.insert(live.channels[0].id, false);
-        t.moved_roles.insert(live.roles[0].id);
-        let image = take_in(&saved, &live, &t);
+        t.moved_roles.insert(live.roles[2].id);
+        let image = take_in(&saved, &live, &t, 9);
         assert_eq!(image.channels[0].position, live.channels[0].position);
         assert_eq!(image.channels[0].name, saved.channels[0].name);
-        assert_eq!(image.roles[0].position, live.roles[0].position);
-        assert_eq!(image.roles[0].permissions, saved.roles[0].permissions);
+        assert_eq!(image.roles[2].position, live.roles[2].position);
+        assert_eq!(image.roles[2].permissions, saved.roles[2].permissions);
         // An edit takes in what it sent and Discord still has; a field changed by hand since
         // (the colour here) stays a difference.
-        live.roles[0].color = 9;
+        (live.roles[0].color, live.roles[0].permissions) = (9, 8);
         let mut t = crate::discord::Touched::default();
         let f = json!({"permissions": "8", "color": 5});
         t.role_fields
             .insert(live.roles[0].id, f.as_object().unwrap().clone());
-        let image = take_in(&saved, &live, &t);
+        let image = take_in(&saved, &live, &t, 9);
         assert_eq!(image.roles[0].permissions, 8);
         assert_eq!(image.roles[0].color, saved.roles[0].color);
     }
@@ -946,6 +996,41 @@ mod tests {
             }),
             webhooks: None,
         }
+    }
+
+    /// A setup on a server with roles above Brim's: it makes one, and its list names every role.
+    #[test]
+    fn a_role_list_takes_in_nothing_above_brim() {
+        let mut saved = server();
+        for (r, at) in saved.roles[1..].iter_mut().zip([5, 4, 1]) {
+            r.position = at;
+        }
+        let mut brim = role(15, "Brim", 2);
+        brim.managed = true;
+        saved.roles.push(brim);
+        saved.roles.push(role(16, "VIP", 3));
+        // Top down before: Admins, Moderators, VIP, Brim, Member. A person swapped the first two.
+        let mut live = saved.clone();
+        for (id, at) in [(11, 6), (10, 5), (16, 4), (15, 3), (12, 1)] {
+            live.roles.iter_mut().find(|r| r.id == id).unwrap().position = at;
+        }
+        live.roles.push(role(50, "Quarantine", 2));
+        let mut t = crate::discord::Touched::default();
+        t.roles.insert(50);
+        let moved = |t: &_| changes(&take_in(&saved, &live, t, 3), &live);
+        let by_hand = [("Admins".to_string(), changed(&["place in the role order"]))];
+        let one = |l: Vec<(String, String)>| {
+            assert!(l.len() == 1 && l[0].1 == by_hand[0].1, "{l:?}");
+            assert!(["Admins", "Moderators"].contains(&&*l[0].0), "{l:?}");
+        };
+        one(moved(&t));
+        t.moved_roles = live
+            .roles
+            .iter()
+            .map(|r| r.id)
+            .filter(|r| *r != 1)
+            .collect();
+        one(moved(&t));
     }
 
     fn changes(saved: &Image, live: &Image) -> Vec<(String, String)> {

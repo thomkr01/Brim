@@ -558,13 +558,7 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
                         Ok(v) => v,
                         Err(e) => return read_failed(app, gid, job, &by, e).await,
                     };
-                    match run::role_order(guild, want, &made, &raw, &mine) {
-                        Ok(r) => r,
-                        Err(e) => {
-                            stop(app, gid, &by, "stopped", &e.to_string()).await;
-                            return Ok(());
-                        }
-                    }
+                    run::role_order(guild, want, &made, &raw, &mine)
                 }
                 _ => Some(run::request(guild, step, &made)?),
             };
@@ -616,7 +610,12 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
                         // Missing permission, a role above Brim, a refused name, a limit: the
                         // same call fails again. The rest stays for the next Push.
                         None if crate::http_err::refused(&e) => {
-                            let why = format!("{}: {}", what(step), crate::http_err::why(&e));
+                            let why = match step {
+                                Step::RoleOrder(_) if crate::http_err::forbidden_any(&e) => {
+                                    brim_core::roles::NO_ROOM.into()
+                                }
+                                _ => format!("{}: {}", what(step), crate::http_err::why(&e)),
+                            };
                             stop(app, gid, &by, "stopped", &why).await;
                             return Ok(());
                         }

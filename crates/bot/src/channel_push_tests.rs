@@ -200,10 +200,13 @@ async fn role_push(t: &T, guild: i64, places: [i64; 4]) -> Value {
     t.set(|m| {
         let mut l = Live::new(g, t.owner(), 0);
         for (id, at) in [30u64, 31, 32, 33].into_iter().zip(places) {
-            let perms = if id == 30 { "8" } else { "0" };
+            let (perms, tags) = match id {
+                30 => ("8", json!({"bot_id": ME.to_string()})),
+                _ => ("0", json!({})),
+            };
             l.role(
                 id,
-                json!({"name": format!("r{id}"), "position": at, "permissions": perms}),
+                json!({"name": format!("r{id}"), "position": at, "permissions": perms, "tags": tags}),
             );
         }
         m.live.insert(g, l);
@@ -223,14 +226,28 @@ async fn role_push(t: &T, guild: i64, places: [i64; 4]) -> Value {
 }
 
 #[tokio::test]
-async fn a_role_order_is_sent_in_discords_positions_or_said_plainly() {
+async fn a_role_order_gives_each_role_its_own_place() {
     let Some((t, guild)) = server(917).await else {
         return;
     };
-    // Never sorted: Discord gives every role position 1, and no place lies free below Brim's.
+    // Never sorted: Discord gives every role position 1, so Brim's own role is in the list too.
+    let st = role_push(&t, guild, [1, 1, 1, 1]).await;
+    assert_eq!(st["phase"], "done", "{st}");
+    t.set(|m| {
+        let l = &m.live[&(guild as u64)].roles;
+        let mut l: Vec<_> = l
+            .iter()
+            .map(|r| (r["position"].as_i64(), r["id"].clone()))
+            .collect();
+        l.sort_by_key(|x| x.0);
+        let l: Vec<_> = l.into_iter().skip(1).map(|x| x.1).collect();
+        assert_eq!(json!(l), json!(["31", "32", "33", "30"]));
+    });
+    // Only when Discord refuses the list is there something to do in Discord.
+    t.set(|m| m.fail_writes = Some((0, 1, 403)));
     let st = role_push(&t, guild, [1, 1, 1, 1]).await;
     assert_eq!(st["why"], brim_core::roles::NO_ROOM, "{st}");
-    assert_eq!(t.calls("PATCH /guilds/"), 0);
+    t.set(|m| m.fail_writes = None);
     // Room for the list: the numbers are Discord's own, below Brim's 9.
     let st = role_push(&t, guild, [9, 5, 5, 5]).await;
     assert_eq!(st["phase"], "done", "{st}");

@@ -548,13 +548,11 @@ async fn a_used_server_keeps_its_own_things() {
     assert!(w.writes().await.is_empty() && w.version().await == 0);
     let before = w.d.state().await;
     b["move_loose"] = json!(true);
-    // Under Brim's role are three places, which its new roles share with the server's own: one is
-    // missing, and only the Roles step says so.
-    no_room(&w.run(b.clone()).await);
-    let made = w.d.calls().await;
-    drag_to_top(&w).await;
+    // Three numbers are free under Brim's role, for more roles than that.
     all_ok(&w.run(b.clone()).await);
-    let calls = [made, w.d.calls().await].concat();
+    let calls = w.d.calls().await;
+    let sorts = kinds(&calls).get("PATCH /guilds/*/roles").copied();
+    assert_eq!(sorts, Some(1), "one order call");
     let refused: Vec<_> = calls
         .iter()
         .filter(|c| c.status.is_none_or(|s| s >= 400))
@@ -608,14 +606,13 @@ async fn only_brims_own_member_role_is_repaired() {
     let g = w.g;
     let path = format!("/guilds/{g}/roles");
     let made = w.d.as_owner("POST", &path, json!({"name": "Member"})).await;
-    no_room(&w.run(one_click()).await);
-    // The owner's older role stands above Brim's, and a new server has no place to change that.
+    all_ok(&w.run(one_click()).await);
     let own = w.config().await["lockdown"]["main_roles"][0].clone();
     assert_ne!(own, made["id"], "the owner's role is not taken");
     let edit = format!("{path}/{}", own.as_str().unwrap());
     w.d.as_owner("PATCH", &edit, json!({"permissions": made["permissions"]}))
         .await;
-    no_room(&w.run(one_click()).await);
+    all_ok(&w.run(one_click()).await);
     let roles = w.d.state().await["roles"].clone();
     let perms = |id: &Value| {
         let l = roles.as_array().unwrap();
@@ -669,8 +666,6 @@ async fn a_community_server_is_set_up() {
     let Some(w) = World::new(8, json!({"world": "community"})).await else {
         return;
     };
-    no_room(&w.run(one_click()).await);
-    drag_to_top(&w).await;
     all_ok(&w.run(one_click()).await);
     w.d.clear_calls().await;
     all_ok(&w.run(one_click()).await);
@@ -678,15 +673,46 @@ async fn a_community_server_is_set_up() {
     assert!(again.is_empty(), "{again:#?}");
 }
 
-/// Every step works but the role order, and that one says what to do.
-fn no_room(v: &Value) {
-    assert_eq!(v["state"], "done", "{v:#}");
+/// Roles sorted by a person, Brim's on top: its new roles have no number of their own, so one list
+/// numbers all of them. What Discord refuses is said, with what to do.
+#[tokio::test]
+async fn a_sorted_server_is_set_up_with_one_order_call() {
+    let world = json!({"world": "new", "other_bot": "Music"});
+    let Some(w) = World::new(94, world).await else {
+        return;
+    };
+    for name in ["VIP", "Gamer"] {
+        owner_makes(&w, "roles", json!({"name": name, "permissions": "0"})).await;
+    }
+    drag_to_top(&w).await;
+    all_ok(&w.run(one_click()).await);
+    let sorts = |c: &[Call]| kinds(c).get("PATCH /guilds/*/roles").copied();
+    assert_eq!(sorts(&w.d.calls().await), Some(1));
+    let have: Vec<String> = w.ranked().await.into_iter().map(|x| x.0).collect();
+    let want = [
+        "Brim",
+        "Quarantine",
+        "Brim",
+        "Owner",
+        "Trusted Admin",
+        "Admins",
+        "Moderators",
+    ];
+    assert_eq!(have[..want.len()], want, "{have:?}");
+    assert_eq!(have[have.len() - 2..], ["Member", "@everyone"]);
+    w.d.clear_calls().await;
+    all_ok(&w.run(one_click()).await);
+    assert!(w.writes().await.is_empty());
+
+    let w = World::new(95, json!({"world": "used"})).await.unwrap();
+    let no = json!([{"routes": "PATCH /guilds/*/roles", "nth": 1, "status": 403, "code": 50013}]);
+    w.d.fault(no).await;
+    let v = w.run(one_click()).await;
     let left = v["left"].as_array().unwrap();
-    assert_eq!(left.len(), 1, "{v:#}");
-    assert!(
-        left[0]["text"].as_str().unwrap().contains(plan::NO_ROOM),
-        "{v:#}"
-    );
+    assert_eq!((&v["state"], left.len()), (&json!("done"), 1), "{v:#}");
+    let say = left[0]["text"].as_str().unwrap();
+    assert!(say.contains(brim_core::roles::NO_ROOM), "{say}");
+    all_ok(&w.run(one_click()).await);
 }
 
 /// The owner drags Brim's role to the top in Discord, which numbers all roles again.
@@ -1743,7 +1769,7 @@ async fn a_server_with_its_own_way_in_is_asked_for_its_role() {
     let mut b = one_click();
     let set = b["set"].as_array_mut().unwrap();
     set.push(json!(["lockdown.main_roles", [crew]]));
-    no_room(&w.run(b).await);
+    all_ok(&w.run(b).await);
     assert!(!w.names("roles").await.contains(&"Member".into()));
     let s = w.d.state().await;
     let crew = crew.as_str().unwrap().parse().unwrap();
@@ -1769,7 +1795,7 @@ async fn the_role_that_verification_gives_is_the_main_role() {
     let mut b = one_click();
     let set = b["set"].as_array_mut().unwrap();
     set.push(json!(["verification.roles", [crew]]));
-    no_room(&w.run(b).await);
+    all_ok(&w.run(b).await);
     let c = w.config().await;
     assert_eq!(c["lockdown"]["main_roles"], json!([crew]));
     assert!(!w.names("roles").await.contains(&"Member".into()));
@@ -1879,7 +1905,7 @@ async fn no_second_rules_channel_is_made() {
     let path = format!("/channels/{}", id.as_str().unwrap());
     w.d.as_owner("PATCH", &path, json!({"name": "how-we-play"}))
         .await;
-    no_room(&w.run(one_click()).await);
+    all_ok(&w.run(one_click()).await);
     let l = w.names("channels").await;
     assert!(!l.contains(&"rules".into()), "{l:?}");
     let news = l.iter().filter(|n| *n == "announcements").count();

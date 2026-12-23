@@ -113,9 +113,9 @@ pub(crate) async fn roles_and_bot_pos(
 }
 
 /// The position list that puts role `q` right below the bot, from Discord's own role list `raw`.
-/// None when it stands there; an error the page shows when the bot stands too low.
-fn under_bot(raw: &Value, guild: u64, mine: &[u64], q: u64) -> Result<Option<Value>, ApiError> {
-    use brim_core::roles::{below, order, order_body, top_of, Order, NO_ROOM};
+/// None when it stands there.
+fn under_bot(raw: &Value, guild: u64, mine: &[u64], q: u64) -> Option<Value> {
+    use brim_core::roles::{below, order, order_body, top_of, Order};
     let raw: std::collections::HashMap<u64, i64> = raw
         .as_array()
         .into_iter()
@@ -127,9 +127,8 @@ fn under_bot(raw: &Value, guild: u64, mine: &[u64], q: u64) -> Result<Option<Val
     want.retain(|r| *r != q);
     want.insert(0, q);
     match order(&raw, guild, top, &want) {
-        Order::Right => Ok(None),
-        Order::Send(list) => Ok(Some(order_body(&list))),
-        Order::NoRoom => Err(ApiError::BadRequest(NO_ROOM.into())),
+        Order::Right => None,
+        Order::Send(list) => Some(order_body(&list)),
     }
 }
 
@@ -1526,12 +1525,18 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
                 "only the quarantine role can be moved, and only when a role sits between it and the bot".into(),
             ));
         };
-        let body = under_bot(&l.roles, g, &l.setup.bot_roles, q.id)?;
+        let body = under_bot(&l.roles, g, &l.setup.bot_roles, q.id);
         let backup = backup().await?;
         if let Some(body) = body {
             st.discord
                 .call(Method::PATCH, &format!("/guilds/{guild}/roles"), Some(body))
-                .await?;
+                .await
+                .map_err(|e| match e.downcast_ref::<reqwest::Error>() {
+                    Some(r) if r.status() == Some(reqwest::StatusCode::FORBIDDEN) => {
+                        ApiError::BadRequest(brim_core::roles::NO_ROOM.into())
+                    }
+                    _ => e.into(),
+                })?;
         }
         log_by(
             &st,
@@ -3203,8 +3208,14 @@ mod tests {
     #[tokio::test]
     async fn the_quarantine_role_moves_by_discords_positions() {
         for (at, places, sent) in [
-            // Never sorted: all share position 1, so the list would need Brim's place.
-            (9_901_250_000, [1, 1, 1], None),
+            // Never sorted: all share position 1, so Brim's own role is in the list too.
+            (
+                9_901_250_000,
+                [1, 1, 1],
+                Some(
+                    json!([{"id": "65", "position": 1}, {"id": "70", "position": 2}, {"id": "60", "position": 3}]),
+                ),
+            ),
             // Gaps: ranks would name the places 1 and 2 for roles that stand at 4 and 6.
             (
                 9_901_260_000,
@@ -3244,12 +3255,7 @@ mod tests {
                 .get(&format!("/guilds/{g}/roles"))
                 .cloned();
             assert_eq!(got, sent);
-            match sent {
-                Some(_) => assert!(r.is_ok()),
-                None => assert!(
-                    matches!(r, Err(ApiError::BadRequest(m)) if m == brim_core::roles::NO_ROOM)
-                ),
-            }
+            assert!(r.is_ok());
             wipe(&st, g).await;
         }
     }

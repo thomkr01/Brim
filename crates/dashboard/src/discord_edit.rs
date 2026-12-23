@@ -412,7 +412,7 @@ async fn take_in(
     }) {
         t.moved_channels.insert(c.id, false);
     }
-    let image = layout::take_in(before, &after, &t);
+    let image = layout::take_in(before, &after, &t, l.bot_pos);
     if image == *before {
         return Ok(None);
     }

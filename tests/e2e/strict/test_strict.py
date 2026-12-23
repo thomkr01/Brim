@@ -71,11 +71,33 @@ class Strict(unittest.TestCase):
     def test_no_place_at_or_above_the_bot(self):
         w = self.world("new")
         a, b = (self.ok("POST", f"/guilds/{G}/roles", {"name": n, "permissions": "0"})["id"] for n in "ab")
-        # Never sorted: the bot stands at raw position 1, so every list is refused.
+        # Never sorted: the bot stands at raw position 1, so a list without its role is refused.
         self.refused(403, 50013, "PATCH", f"/guilds/{G}/roles", [{"id": a, "position": 1}, {"id": b, "position": 2}])
         self.owner("PATCH", f"/guilds/{G}/roles", [{"id": w["bot_role"], "position": 3}])
         self.assertEqual(self.ask("PATCH", f"/guilds/{G}/roles", [{"id": a, "position": 1}, {"id": b, "position": 2}])[0], 200)
         self.refused(403, 50013, "PATCH", f"/guilds/{G}/roles", [{"id": a, "position": 3}])
+
+    def test_a_list_with_every_role_passes_and_numbers_them_all(self):
+        w = self.world("new")
+        a, b = (self.ok("POST", f"/guilds/{G}/roles", {"name": n, "permissions": "0"})["id"] for n in "ab")
+        bot, old = w["bot_role"], self.owner("POST", f"/guilds/{G}/roles", {"name": "old"})["id"]
+        ids = [a, old, b, bot]
+        got = self.ok("PATCH", f"/guilds/{G}/roles", [{"id": x, "position": n + 1} for n, x in enumerate(ids)])
+        self.assertEqual({r["id"]: r["position"] for r in got}, {G: 0, a: 1, old: 2, b: 3, bot: 4})
+        # A new role shares place 1; the next list gives each a place of its own, the older one higher.
+        c = self.ok("POST", f"/guilds/{G}/roles", {"name": "c"})
+        self.assertEqual(c["position"], 1)
+        got = self.ok("PATCH", f"/guilds/{G}/roles", [{"id": x, "position": 1} for x in ids])
+        self.assertEqual({r["id"]: r["position"] for r in got}, {G: 0, c["id"]: 1, old: 2, b: 3, a: 4, bot: 5})
+
+    def test_a_list_moves_nothing_at_or_above_the_bot(self):
+        w = self.world("used")
+        low = [self.named(w, n) for n in ("Member", "VIP", "Moderator")]
+        bot, admin, head = w["bot_role"], self.named(w, "Admin"), self.named(w, "Head Admin")
+        places = lambda ids: [{"id": x, "position": n + 1} for n, x in enumerate(ids)]
+        for ids in ([*low, bot, head, admin], [*low, admin, bot, head], [*low[:2], bot, low[2], admin, head]):
+            self.refused(403, 50013, "PATCH", f"/guilds/{G}/roles", places(ids))
+        self.ok("PATCH", f"/guilds/{G}/roles", places([*low, bot, admin, head]))
 
     def test_a_role_at_or_above_the_bot_is_out_of_reach(self):
         w = self.world("used")

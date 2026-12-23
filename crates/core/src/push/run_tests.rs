@@ -410,20 +410,23 @@ fn the_role_order_uses_discords_own_positions() {
     // Sorted, with roles 30 and 20 of other bots that the draft does not name.
     let raw = HashMap::from([(1, 0), (90, 9), (10, 5), (20, 4), (30, 2), (40, 1)]);
     let want = ["new-1".to_string(), "10".into(), "30".into()];
-    let r = role_order(1, &want, &made, &raw, &[90]).unwrap().unwrap();
+    let r = role_order(1, &want, &made, &raw, &[90]).unwrap();
     assert_eq!((r.method, r.path.as_str()), ("PATCH", "guilds/1/roles"));
-    // Lowest first; the older role 20 stands above 30 on one position by its id.
+    // Lowest first, each on a place of its own.
     assert_eq!(
         r.body.unwrap(),
-        json!([{"id": "30", "position": 1}, {"id": "20", "position": 1},
-               {"id": "10", "position": 1}, {"id": "40", "position": 2}])
+        json!([{"id": "30", "position": 1}, {"id": "20", "position": 2},
+               {"id": "10", "position": 3}, {"id": "40", "position": 4}])
     );
     let now = ["10".to_string(), "20".into()];
-    assert_eq!(role_order(1, &now, &made, &raw, &[90]).unwrap(), None);
-    // Never sorted: every role shares position 1, so none lies free below Brim's.
+    assert_eq!(role_order(1, &now, &made, &raw, &[90]), None);
+    // Never sorted: every role shares position 1, so Brim's own role 5 is in the list too.
     let new = HashMap::from([(1, 0), (5, 1), (10, 1), (40, 1)]);
-    let e = role_order(1, &want, &made, &new, &[5]).unwrap_err();
-    assert_eq!(e.to_string(), crate::roles::NO_ROOM);
+    let r = role_order(1, &want, &made, &new, &[5]).unwrap();
+    assert_eq!(
+        r.body.unwrap(),
+        json!([{"id": "10", "position": 1}, {"id": "40", "position": 2}, {"id": "5", "position": 3}])
+    );
 }
 
 #[test]

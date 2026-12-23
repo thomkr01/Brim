@@ -9,7 +9,7 @@ use crate::{
 use anyhow::Result;
 use brim_core::{
     make::{self, Access},
-    roles::{order_past, Order},
+    roles::{order, order_body, Order, NO_ROOM},
 };
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -142,13 +142,6 @@ impl Picture {
     pub fn mine_may(&self) -> u64 {
         let img = crate::recovery::live_image(self.guild as i64, &json!(self.roles), &Value::Null);
         brim_antinuke::reach::bot_base(&img.roles, self.guild, &self.mine())
-    }
-
-    /// The roles Discord made for the other bots.
-    pub fn bots(&self) -> Vec<u64> {
-        let l = self.roles.iter();
-        let l = l.filter(|r| r["tags"]["bot_id"].is_string() && r["tags"]["bot_id"] != *self.me);
-        l.map(|r| id(&r["id"])).collect()
     }
 
     /// The roles as (id, raw position).
@@ -1339,19 +1332,15 @@ impl Maker<'_> {
             .filter(|r| self.at.role(*r).is_some())
             .collect();
         let (raw, top) = (self.at.raw(), self.at.top());
-        match order_past(&raw, self.guild as u64, top, &want, &self.at.bots()) {
-            Order::Right => Ok(false),
-            Order::NoRoom => Err(Bad::No(NO_ROOM.into())),
-            Order::Send(l) => {
-                let body: Vec<Value> = l
-                    .iter()
-                    .map(|(r, at)| json!({"id": r.to_string(), "position": at}))
-                    .collect();
-                let path = format!("/guilds/{}/roles", self.guild);
-                self.send(Method::PATCH, &path, Some(json!(body))).await?;
-                Ok(true)
-            }
-        }
+        let Order::Send(l) = order(&raw, self.guild as u64, top, &want) else {
+            return Ok(false);
+        };
+        let path = format!("/guilds/{}/roles", self.guild);
+        let sent = self.send(Method::PATCH, &path, Some(order_body(&l))).await;
+        sent.map(|_| true).map_err(|e| match e {
+            Bad::No(why) if why == plain(403, &Value::Null) => Bad::No(NO_ROOM.into()),
+            e => e,
+        })
     }
 
     /// One call that may be sent again (all but the makers).
@@ -1427,7 +1416,6 @@ impl Maker<'_> {
     }
 }
 
-pub(crate) const NO_ROOM: &str = "Discord has no free places under Brim's role. In Discord, open Server Settings, then Roles, drag Brim's role to the top and save. When it is at the top already, move any other role one place. Then run setup again";
 /// How often a call with no clear answer is sent again, with a rest that grows threefold.
 const RETRIES: u32 = 3;
 const REST: Duration = match cfg!(test) {

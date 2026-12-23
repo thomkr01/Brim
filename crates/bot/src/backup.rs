@@ -1299,10 +1299,13 @@ async fn execute(
             place_roles(app, gid, &raw, &mine, &moved, made_only).await
         }
         .await;
-        done.count(r, "role positions");
+        done.count(r, ROLE_PLACES);
     }
     (done, id_map)
 }
+
+/// The name of the step of [`place_roles`] in [`Summary::count`].
+const ROLE_PLACES: &str = "role positions";
 
 /// Makes an object with all its parts in one call. When Discord refuses that, it makes it with the
 /// plain ones only (false): the rest go one by one, so one refused part does not cost the object.
@@ -1336,13 +1339,12 @@ async fn place_roles(
     moved: &[(u64, bool)],
     made_only: bool,
 ) -> Result<()> {
-    use brim_core::roles::{below, order, top_of, Order, NO_ROOM};
+    use brim_core::roles::{below, order, top_of, Order};
     let g = gid.get();
     let top = top_of(raw, g, mine);
     let want = wanted_roles(&below(raw, g, top), moved, made_only);
     match order(raw, g, top, &want) {
         Order::Right => Ok(()),
-        Order::NoRoom => anyhow::bail!(NO_ROOM),
         Order::Send(list) => crate::make::role_places(&app.restore_http, gid, &list).await,
     }
 }
@@ -1492,6 +1494,7 @@ impl Summary {
         self.failed += 1;
         self.first_error.get_or_insert_with(|| {
             let why = match crate::http_err::code(&e) {
+                Some(50013) if what == ROLE_PLACES => brim_core::roles::NO_ROOM.into(),
                 Some(50013) => "missing permissions (Manage Roles, Manage Channels or Manage Server, or the role is above Brim's top role)".into(),
                 _ => crate::http_err::why(&e),
             };
@@ -1759,6 +1762,54 @@ mod tests {
 
     /// A role that was the Staff role gets no channel access back from a restore while it is no
     /// level role (it is no longer guarded); while it is the Staff role again, it does.
+    #[tokio::test]
+    async fn a_restore_sorts_a_server_nobody_sorted() {
+        use crate::test_support::{Live, ME, T};
+        let Some(t) = T::new(750).await else { return };
+        let g = t.g(0).get();
+        t.set(|m| {
+            let mut l = Live::new(g, t.owner(), 0);
+            // 20 is older than Brim, so it stands above.
+            for id in [20u64, 30, 31, 32, 33] {
+                let tags = match id {
+                    30 => json!({"bot_id": ME.to_string()}),
+                    _ => json!({}),
+                };
+                l.role(id, json!({"position": 1, "tags": tags}));
+            }
+            m.live.insert(g, l);
+        });
+        let places = || {
+            let mut raw = HashMap::new();
+            t.set(|m| {
+                let id = |r: &serde_json::Value| r["id"].as_str().unwrap().parse().unwrap();
+                let l = m.live[&g].roles.iter();
+                raw = l
+                    .map(|r| (id(r), r["position"].as_i64().unwrap()))
+                    .collect();
+            });
+            raw
+        };
+        let moved = [(33, true), (32, false), (31, false)];
+        for made_only in [false, true] {
+            // The second time they stand right, though the numbers of all roles changed.
+            place_roles(&t.app, t.g(0), &places(), &[30], &moved, made_only)
+                .await
+                .unwrap();
+            assert_eq!(t.calls("PATCH /guilds/"), 1);
+        }
+        let want = [(g, 0), (31, 1), (32, 2), (33, 3), (30, 4), (20, 5)];
+        assert_eq!(places(), HashMap::from(want));
+
+        t.set(|m| m.fail_writes = Some((0, 1, 403)));
+        let moved = [(31, true), (32, false), (33, false)];
+        let r = place_roles(&t.app, t.g(0), &places(), &[30], &moved, false).await;
+        let mut s = Summary::default();
+        s.count(r, ROLE_PLACES);
+        let why = s.failures().unwrap();
+        assert!(why.contains(brim_core::roles::NO_ROOM), "{why}");
+    }
+
     #[tokio::test]
     async fn a_restore_gives_a_former_staff_role_no_access() {
         let Some(t) = crate::test_support::T::new(972).await else {

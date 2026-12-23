@@ -106,31 +106,27 @@ pub fn request(guild: i64, step: &Step, made: &HashMap<String, String>) -> anyho
 
 /// The call of [`Step::RoleOrder`], from a fresh read after the roles were made: `raw` holds every
 /// role with Discord's own position, `mine` the bot's roles, `want` the wanted roles highest first.
-/// None when they stand right; an error when the bot stands too low ([`crate::roles::NO_ROOM`]).
+/// None when they stand right.
 pub fn role_order(
     guild: i64,
     want: &[String],
     made: &HashMap<String, String>,
     raw: &HashMap<u64, i64>,
     mine: &[u64],
-) -> anyhow::Result<Option<Request>> {
+) -> Option<Request> {
     let everyone = guild as u64;
     let want: Vec<u64> = want
         .iter()
         .filter_map(|k| made.get(k).unwrap_or(k).parse().ok())
         .collect();
     let top = roles::top_of(raw, everyone, mine);
-    let now = roles::below(raw, everyone, top);
-    let want: Vec<u64> = want.into_iter().filter(|r| now.contains(r)).collect();
-    // Discord takes the whole list or none, so the roles the draft does not move are in it too.
-    match roles::order(raw, everyone, top, &roles::weave(&want, &now)) {
-        roles::Order::Right => Ok(None),
-        roles::Order::NoRoom => anyhow::bail!(roles::NO_ROOM),
-        roles::Order::Send(list) => Ok(Some(Request {
+    match roles::order(raw, everyone, top, &want) {
+        roles::Order::Right => None,
+        roles::Order::Send(list) => Some(Request {
             method: "PATCH",
             path: format!("guilds/{guild}/roles"),
             body: Some(roles::order_body(&list)),
-        })),
+        }),
     }
 }
 

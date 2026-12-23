@@ -46,7 +46,7 @@ class Guild:
 
     def add_role(self, rid=None, **f):
         # resources/guild, "Create Guild Role" (the Default column) and topics/permissions, "Role Structure".
-        # Assumption: a new role sits at position 1 and moves no other role.
+        # Seen on a real server: a new role sits at position 1 and moves no other role.
         color = f.get("color", 0)
         r = {"id": str(rid or self.new_id()), "name": "new role", "color": color,
              "colors": {"primary_color": color, "secondary_color": None, "tertiary_color": None}, "hoist": False,
@@ -163,9 +163,6 @@ class Guild:
         if self.loose:
             return self.order().index(self.top_role)
         return self.top(self.me())
-
-    def my_position(self):
-        return next(r["position"] for r in self.roles if r["id"] == self.order()[self.my_top()])
 
     def reach(self, m):
         """The same page: kick, ban and nickname only below the bot's highest role. Assumption: a
@@ -486,8 +483,10 @@ class Guild:
 
     def sort_roles(self, b):
         """resources/guild, "Modify Guild Role Positions", with topics/permissions, "Permission
-        Hierarchy": only roles below the bot's highest, and only to places below it. Assumption: Discord
-        compares the raw position numbers, so on a server that was never sorted no list can pass."""
+        Hierarchy": nothing at or above the bot's highest role may change its order. Seen on a real
+        server: a list may name the bot's own role with a new number, and after a list every role has a
+        number of its own, 1 to n, the older role higher where two had the same. Assumptions: the roles
+        above the bot may be named too, and a list without the bot's role gives no number at or above it."""
         self.need("MANAGE_ROLES")
         if not isinstance(b, list):
             raise R.invalid("_errors", "BASE_TYPE_BAD", "Must be a list.")
@@ -496,14 +495,21 @@ class Guild:
             r = self.role(e.get("id"))
             if r["id"] == self.id:
                 raise Refused(400, 50028, "Invalid Role")
-            self.below(r)
             at = self.number(e, "position")
             if at is not None:
-                if not self.god and at >= self.my_position():
-                    raise R.missing_permissions()
-                moves.append((r, max(at, 1)))
-        for r, at in moves:
-            r["position"] = at
+                moves.append((r["id"], max(at, 1)))
+        to = dict(moves)
+        new = [{"id": r["id"], "position": to.get(r["id"], r["position"])} for r in self.roles]
+        order = R.ranked(new, self.id)
+        if not self.god:
+            was, top = self.order(), self.my_top()
+            place = {r["id"]: r["position"] for r in new}
+            # A list that does not name the bot's own role.
+            high = was[top] not in to and any(at >= place[was[top]] for at in to.values())
+            if high or order[top:] != was[top:]:
+                raise R.missing_permissions()
+        for r in self.roles:
+            r["position"] = order.index(r["id"])
         return 200, self.roles
 
     def make_channel(self, b):

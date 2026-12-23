@@ -1433,8 +1433,7 @@ mod db_tests {
         let (code, r) = send("POST", "/channel-setup/push", true, Some(v)).await;
         assert_eq!((code, &r["queued"]), (200, &json!("pushing")), "{r}");
         assert!(calls.lock().unwrap().is_empty(), "the bot runs the steps");
-        // The steps the bot sends for this draft, in order: roles first, the delete last. 5 and 6
-        // share a place, where the older one stands higher.
+        // The steps the bot sends for this draft, in order: roles first, the delete last.
         let (w, l) = super::world_live(&st, g).await.unwrap();
         let (draft, _) = super::load(&st, g).await.unwrap();
         let ready = brim_core::push::run::check(&db, &w, &l, draft, super::section_title)
@@ -1460,9 +1459,7 @@ mod db_tests {
                         let mut raw: std::collections::HashMap<u64, i64> = live_roles();
                         raw.insert(700, 1);
                         let mine = &l.setup.bot_roles;
-                        brim_core::push::run::role_order(g, want, &made, &raw, mine)
-                            .unwrap()
-                            .unwrap()
+                        brim_core::push::run::role_order(g, want, &made, &raw, mine).unwrap()
                     }
                     _ => brim_core::push::run::request(g, s, &made).unwrap(),
                 };
@@ -1482,7 +1479,7 @@ mod db_tests {
                 ),
                 format!(
                     "PATCH guilds/{g}/roles {}",
-                    json!([{"id": "6", "position": 1}, {"id": "5", "position": 1}, {"id": "700", "position": 2}])
+                    json!([{"id": "6", "position": 1}, {"id": "5", "position": 2}, {"id": "700", "position": 3}])
                 ),
                 format!("PATCH guilds/{g} {}", json!({"name": "Home Base"})),
                 format!("DELETE guilds/{g}/roles/6 null"),

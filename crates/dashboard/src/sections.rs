@@ -717,7 +717,7 @@ async fn place_roles(
     first: &[&str],
     last: Option<&str>,
 ) -> Option<String> {
-    use brim_core::roles::{order_past, ranks, Order};
+    use brim_core::roles::{order, order_body, ranks, Order};
     let read = async {
         let path = format!("/guilds/{guild}/roles");
         let roles = st.discord.call(Method::GET, &path, None).await?;
@@ -767,36 +767,24 @@ async fn place_roles(
         .collect();
     want.extend(rest);
     want.extend(last);
-    let bots: Vec<u64> = roles
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|r| r["tags"]["bot_id"].is_string())
-        .map(|r| id(r["id"].as_str().unwrap_or_default()))
-        .collect();
-    let list = match order_past(&raw, everyone, top, &want, &bots) {
+    let list = match order(&raw, everyone, top, &want) {
         Order::Right => return None,
         // A planned run places them when they are all made, by Discord's numbers of that moment.
         _ if crate::plan::want_roles(&want) => return None,
-        Order::NoRoom => return Some(crate::plan::NO_ROOM.into()),
         Order::Send(l) => l,
     };
-    let body: Vec<Value> = list
-        .iter()
-        .map(|(r, at)| json!({"id": r.to_string(), "position": at}))
-        .collect();
     let path = format!("/guilds/{guild}/roles");
     let sent = st
         .discord
-        .call(Method::PATCH, &path, Some(json!(body)))
+        .call(Method::PATCH, &path, Some(order_body(&list)))
         .await;
     let e = sent.err()?;
     tracing::warn!(guild, ?e, "ordering the roles under the bot failed");
     let status = e.downcast_ref::<reqwest::Error>().and_then(|e| e.status());
-    Some(crate::plan::plain(
-        status.map_or(500, |s| s.as_u16()),
-        &Value::Null,
-    ))
+    Some(match status.map_or(500, |s| s.as_u16()) {
+        403 => brim_core::roles::NO_ROOM.into(),
+        s => crate::plan::plain(s, &Value::Null),
+    })
 }
 
 /// Puts the staff roles on the Admins and Moderators permits: makes both permits when
@@ -2784,7 +2772,7 @@ mod tests {
                 .map(|(id, at)| json!({"id": id, "position": at}))
                 .collect()
         };
-        // The whole order goes in one list; an older role stands above a newer one on its place.
+        // The whole order goes in one list.
         // No display role yet: one is made with no permissions, given to the bot and moved right
         // under the quarantine role. 61 has permissions, so it is never taken over.
         let calls = run(json!(["9", "61"])).await;
@@ -2793,7 +2781,7 @@ mod tests {
             [
                 (
                     "PATCH roles".to_string(),
-                    places(&[("60", 1), ("61", 2), ("62", 3), ("70", 4), ("8", 4)])
+                    places(&[("60", 1), ("61", 2), ("62", 3), ("70", 4), ("8", 5)])
                 ),
                 (
                     "POST".to_string(),
@@ -2814,7 +2802,7 @@ mod tests {
                 ),
                 (
                     "PATCH roles".to_string(),
-                    places(&[("61", 1), ("62", 2), ("60", 2), ("8", 2)])
+                    places(&[("61", 1), ("62", 2), ("60", 3), ("8", 4)])
                 ),
             ]
         );
@@ -2873,11 +2861,11 @@ mod tests {
             first["0"],
             json!([
                 {"id": "50", "position": 1},
-                {"id": "40", "position": 1},
-                {"id": "60", "position": 2},
-                {"id": "61", "position": 3},
-                {"id": "70", "position": 4},
-                {"id": "80", "position": 5}
+                {"id": "40", "position": 2},
+                {"id": "60", "position": 3},
+                {"id": "61", "position": 4},
+                {"id": "70", "position": 5},
+                {"id": "80", "position": 6}
             ])
         );
         assert_eq!(first.len(), 1);
@@ -2892,11 +2880,11 @@ mod tests {
             seen["1"],
             json!([
                 {"id": "50", "position": 1},
-                {"id": "40", "position": 1},
-                {"id": "60", "position": 2},
-                {"id": "61", "position": 3},
-                {"id": "70", "position": 4},
-                {"id": "80", "position": 5}
+                {"id": "40", "position": 2},
+                {"id": "60", "position": 3},
+                {"id": "61", "position": 4},
+                {"id": "70", "position": 5},
+                {"id": "80", "position": 6}
             ])
         );
     }
