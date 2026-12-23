@@ -20,6 +20,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use brim_core::setup_run;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -38,7 +39,7 @@ pub fn routes() -> Router<AppState> {
             "/api/guilds/{guild}/wizard/auto-setup",
             get(state).post(start),
         )
-        .route("/api/guilds/{guild}/wizard/auto-setup/check", get(check))
+        .route("/api/guilds/{guild}/wizard/auto-setup/check", post(check))
         .route("/api/guilds/{guild}/wizard/auto-setup/stop", post(stop))
 }
 
@@ -57,6 +58,8 @@ const MORE: [&str; 3] = ["Discord's own settings", "Tickets", "Temporary voice"]
 const DISCORD: usize = 7;
 const TICKETS: usize = 8;
 const VOICE: usize = 9;
+/// The step that hides the channels and takes the permissions of @everyone.
+const MEMBERS: usize = 6;
 
 fn step_name(i: usize) -> &'static str {
     match i.checked_sub(STEPS.len()) {
@@ -69,7 +72,7 @@ fn step_name(i: usize) -> &'static str {
 const CUT: &str = "60 seconds";
 /// Nobody went on with it for this long: a new run may start.
 const STALE: &str = "2 minutes";
-/// A run cut longer ago than this is only ended: the server is another one by now.
+/// A run cut off longer ago than this is only ended: the server is another one by now.
 const OLD: &str = "24 hours";
 /// How long a run that goes on waits for Brim to end a protection.
 const WAIT_MAX: Duration = Duration::from_secs(30 * 60);
@@ -122,6 +125,7 @@ type Row = (
     Option<i64>,
     Option<Value>,
     Option<Value>,
+    Option<bool>,
 );
 
 async fn state(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
@@ -129,18 +133,36 @@ async fn state(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
     let row: Option<Row> = sqlx::query_as(
         "SELECT CASE WHEN state IN ('running', 'waiting') AND updated_at < now() - $2::interval
                      THEN 'cut' ELSE state END, step, steps, note, stop,
-                extract(epoch FROM wait_until)::bigint, works, todo
+                extract(epoch FROM wait_until)::bigint, works, todo,
+                coalesce((progress->>'asked')::bigint, 0) > 0 AND jsonb_typeof(progress->'here') = 'null'
            FROM auto_setup_runs WHERE guild_id = $1",
     )
     .bind(guild)
     .bind(STALE)
     .fetch_optional(&st.db)
     .await?;
-    let (state, step, steps, note, stop, wait, works, todo) =
-        row.unwrap_or(("none".into(), 0, json!([]), None, false, None, None, None));
+    let (state, step, steps, note, stop, wait, works, todo, gives) = row.unwrap_or((
+        "none".into(),
+        0,
+        json!([]),
+        None,
+        false,
+        None,
+        None,
+        None,
+        None,
+    ));
+    // The run waits for the bot, which gives the members here their role.
+    let giving = match gives {
+        Some(true) => {
+            let now = brim_core::verify_pass::read(&st.db, guild, &[], 0).await?;
+            json!({"done": now.done, "total": now.total})
+        }
+        _ => Value::Null,
+    };
     Ok(Json(json!({
         "names": STEPS, "state": state, "step": step, "steps": steps, "note": note,
-        "stopping": stop, "wait_until": wait,
+        "stopping": stop, "wait_until": wait, "giving": giving,
         "on": works.unwrap_or(json!([])), "left": todo.unwrap_or(json!([])),
     })))
 }
@@ -156,24 +178,23 @@ async fn stop(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
     Ok(Json(json!({"ok": true})))
 }
 
-/// What stops a setup of this server, before anyone starts one. It plans the recommended setup on
-/// one read of the server and sends nothing.
-async fn check(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+/// What stops the setup `b` on this server, before anyone starts it: planned on one read of the
+/// server, with the same choices the start gets, so a choice that stops it is said here too.
+/// Nothing is sent or saved, so settings that ask for 2FA are planned without it.
+async fn check(
+    State(st): State<AppState>,
+    s: Sess,
+    Path(guild): Path<i64>,
+    Json(b): Json<Setup>,
+) -> Res {
     api::require(&st, &s, guild, Level::Admin, false).await?;
     let first = Picture::read(&st, guild).await?;
-    let b = Setup {
-        staff_chat: true,
-        move_loose: Some(false),
-        discord: true,
-        ..Default::default()
+    let s = Sess {
+        stepped_up: true,
+        step_up_guild: Some(guild),
+        ..s
     };
-    let (_, mut config) = store::current(&st.db, guild).await?;
-    // The parts the page picks for a server that never saved them.
-    for sec in ["verification", "tickets", "voice", "catch"] {
-        if config[sec]["enabled"].is_null() {
-            config[sec]["enabled"] = json!(true);
-        }
-    }
+    let (_, config) = store::current(&st.db, guild).await?;
     let p = design(&st, &s, guild, &b, first, config).await?;
     Ok(Json(json!({"blocks": p.blocks})))
 }
@@ -313,13 +334,14 @@ async fn go_on_once(st: &AppState, only: Option<i64>) -> sqlx::Result<usize> {
         };
         let run: i64 = rand::random();
         let cut: Option<Cut> = sqlx::query_as(
-            "UPDATE auto_setup_runs SET run = $1, updated_at = now(), wait_until = NULL
-             WHERE guild_id = (
-                 SELECT guild_id FROM auto_setup_runs
+            "WITH cut AS (
+                 SELECT guild_id, updated_at FROM auto_setup_runs
                  WHERE state IN ('running', 'waiting') AND choices IS NOT NULL
                    AND updated_at < now() - $2::interval AND ($4::bigint IS NULL OR guild_id = $4)
                  ORDER BY updated_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-             RETURNING guild_id, started_by, choices, plan, progress, began < now() - $3::interval",
+             UPDATE auto_setup_runs r SET run = $1, updated_at = now(), wait_until = NULL
+             FROM cut WHERE r.guild_id = cut.guild_id
+             RETURNING r.guild_id, started_by, choices, plan, progress, cut.updated_at < now() - $3::interval",
         )
         .bind(run)
         .bind(CUT)
@@ -398,12 +420,27 @@ struct Plan {
     blocks: Vec<Value>,
     #[serde(default)]
     loose: usize,
+    /// The roles that lost Mention @everyone, which they had copied from @everyone.
+    #[serde(default)]
+    copies: Vec<String>,
+    /// The access of the person when their settings were checked, as a number: the save asks it again.
+    #[serde(default)]
+    level: u8,
 }
 
 impl Plan {
     /// `skip`: the person read those that may be skipped.
     fn blocked(&self, skip: bool) -> bool {
         self.blocks.iter().any(|b| !(skip && b["may_skip"] == true))
+    }
+
+    /// Verification starts with this run: it was off, or none of the roles it gave is left. Then
+    /// everyone who is here gets the role, also after an older verification that gave it to the
+    /// members of then.
+    fn begins(&self) -> bool {
+        let of = brim_automod::join::verify_roles_of;
+        let (was, now) = (of(&self.start), of(&self.config));
+        !crate::overview::on(&self.start, "verification") || !was.iter().any(|r| now.contains(r))
     }
 }
 
@@ -416,6 +453,7 @@ async fn design(
     first: Picture,
     start: Value,
 ) -> Result<Plan, ApiError> {
+    let level = api::require(st, s, guild, Level::Admin, false).await?;
     let mut d = Design {
         st,
         s,
@@ -424,6 +462,7 @@ async fn design(
         out: Plan {
             config: start.clone(),
             start,
+            level: level as u8,
             ..Default::default()
         },
     };
@@ -534,8 +573,13 @@ impl Design<'_> {
         let name = self.b.member_name.as_deref().map(str::trim);
         let name = name.filter(|n| !n.is_empty());
         let not: Vec<String> = self.out.staff.made.0.iter().flatten().cloned().collect();
-        let member = sections::member_role_named(st, guild, config, name, &not).await;
-        self.part(0, "The Member role was not set up", member)?;
+        // While nobody is given the role, a lock must take writing from @everyone: a main role that
+        // no member has would leave the lock with nothing to do.
+        let gives = crate::overview::on(config, "verification");
+        if gives || own(&config["lockdown"]["main_roles"][0]).is_some() {
+            let member = sections::member_role_named(st, guild, config, name, &not).await;
+            self.part(0, "The Member role was not set up", member)?;
+        }
         let mine = made(&st.db, guild).await?.roles;
         let staff = &self.out.staff.made;
         let why = sections::order_roles(st, guild, staff, config, display.as_deref(), &mine).await;
@@ -647,11 +691,77 @@ impl Design<'_> {
         }
         channel_access::send_moves(st, guild, moves).await;
         // Member-only channels.
-        plan::at_step(6);
+        plan::at_step(MEMBERS);
         let access = sections::open_channels(st, guild, config, staff_ids).await;
         self.out.shuts = access["failed"].is_number();
         if let Some(why) = access["skipped"].as_str() {
-            self.note(6, format!("Not changed: {why}."));
+            self.note(MEMBERS, format!("Not changed: {why}."));
+            return Ok(());
+        }
+        let r = self.lock_holds(config, staff_ids).await;
+        self.part(MEMBERS, "The permissions of @everyone were not moved", r)?;
+        Ok(())
+    }
+
+    /// Makes a lock stop the members: it takes writing from the main roles, so @everyone must have
+    /// none. The Member role that Brim made gets the safe permissions of @everyone, which keeps
+    /// nothing. Roles that hold Mention @everyone only because they copied it lose it too: it gave
+    /// their members nothing extra, and it would make the role a dangerous one. A role the person
+    /// picked is not changed: then `left` names the way to do it.
+    async fn lock_holds(&mut self, config: &Value, staff_ids: &[u64]) -> Result<(), ApiError> {
+        let (st, guild, g) = (self.st, self.guild, self.guild as u64);
+        let (roles, bot_pos) = crate::ops::roles_and_bot_pos(st, guild).await?;
+        let of = |id: &str| roles.iter().find(|r| r.id == id);
+        let main: Vec<&crate::ops::Role> = config["lockdown"]["main_roles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| of(r.as_str()?))
+            .collect();
+        if main.is_empty() {
+            return Ok(());
+        }
+        let every = of(&guild.to_string()).map_or(0, |r| r.perms());
+        let mine = made(&st.db, guild).await?.roles;
+        if !main.iter().all(|r| mine.contains(&r.id)) {
+            if crate::lockdown::members_get_past(st, guild, config).await? {
+                let names: Vec<String> = main.iter().map(|r| r.name.clone()).collect();
+                self.out.left.push(json!({
+                    "step": STEPS[MEMBERS],
+                    "text": format!("A lockdown does not stop members yet, because @everyone may write too. Move its permissions to {} on the Overview.", names.join(", ")),
+                    "action": {"kind": "overview", "label": "Open the Overview", "url": format!("#/{guild}/overview")},
+                }));
+            }
+            return Ok(());
+        }
+        let set = |id: u64, perms: u64| async move {
+            let body = Some(json!({"permissions": perms.to_string()}));
+            let path = format!("/guilds/{guild}/roles/{id}");
+            st.discord.call(reqwest::Method::PATCH, &path, body).await
+        };
+        use brim_automod::lockdown::{SEND_MESSAGES, VIEW_CHANNEL};
+        let id = |r: &crate::ops::Role| r.id.parse::<u64>().unwrap_or(0);
+        let held: Vec<(u64, u64)> = main
+            .iter()
+            .map(|r| (id(r), r.perms() | VIEW_CHANNEL | SEND_MESSAGES))
+            .collect();
+        for (r, perms) in crate::ops::everyone_to_main(g, every, &held) {
+            if of(&r.to_string()).is_some_and(|x| x.perms() != perms) {
+                set(r, perms).await?;
+            }
+        }
+        const PING: u64 = brim_antinuke::MENTION_EVERYONE;
+        if every & PING == 0 {
+            return Ok(());
+        }
+        let permits = brim_core::permits::permit_roles(&st.db, guild).await?;
+        for r in &roles {
+            let staff = staff_ids.contains(&id(r)) || permits.contains(&(id(r) as i64));
+            let only = r.perms() & brim_antinuke::DANGEROUS_PERMS == PING;
+            if only && !staff && r.unfit(guild, bot_pos).is_none() {
+                set(id(r), r.perms() & !PING).await?;
+                self.out.copies.push(r.name.clone());
+            }
         }
         Ok(())
     }
@@ -687,10 +797,10 @@ impl Design<'_> {
             for (path, v) in list {
                 put_path(&mut value, path, v.clone());
             }
-            // Website kicks nobody itself: the bot takes no other action with it.
-            let web = sec == "verification" && value["enabled"] == true && value["mode"] == "Web";
-            if web && value["on_fail"] != "Nothing" {
-                value["on_fail"] = json!("Nothing");
+            if sec == "verification" {
+                let mut all = json!({ sec: value });
+                crate::security_setup::website(&mut all);
+                value = all[sec].take();
             }
             acts(sec, &mut value);
             self.section(sec, value).await?;
@@ -847,50 +957,26 @@ async fn blocks(
             true,
         ));
     }
-    // A role verification gives that Brim may not give: nobody would get in.
-    if p.config["verification"]["enabled"] == true && p.config["modules"]["server_joins"] != false {
-        use brim_core::give_role::{refusal, Facts, For, Tied};
-        let tied = Tied::read(&st.db, guild, &p.config).await?;
-        let rank = of(&img.roles);
-        let bot = top(end.mine(), &rank);
+    if crate::overview::on(&p.config, "verification") {
+        if p.config["verification"]["mode"] == "Web" && crate::verify::keys().is_none() {
+            out.push(block(
+                "website",
+                "Verification is set to Website, but this Brim has no captcha keys. Nobody could get in.".into(),
+                "Pick another way to verify: here under Advanced, or on the Verification page.",
+                None,
+                false,
+            ));
+        }
+        // A role that Brim may not give: nobody would get in. The ones it makes itself are right.
+        let know = crate::give_role::Know::of(st, guild, &p.config, &img, &end.mine()).await?;
         for id in brim_automod::join::verify_roles_of(&p.config) {
-            let Some(id) = id.as_str().and_then(|x| x.parse::<u64>().ok()) else {
+            let id = id.as_str().and_then(|x| x.parse::<u64>().ok());
+            let Some(id) = id.filter(|id| was.roles.iter().any(|w| w.id == *id)) else {
                 continue;
             };
-            let Some(r) = img
-                .roles
-                .iter()
-                .find(|r| r.id == id && was.roles.iter().any(|w| w.id == id))
-            else {
-                continue;
-            };
-            let f = Facts {
-                managed: r.managed,
-                rank: rank.get(&id).copied().unwrap_or(0),
-                perms: r.permissions,
-                channel: false,
-            };
-            let no = refusal(
-                g,
-                id,
-                Some(&f),
-                bot,
-                &tied,
-                brim_antinuke::DANGEROUS_PERMS,
-                For::Verification,
-            );
-            if let Some(why) = no {
-                out.push(block(
-                    "place",
-                    format!(
-                        "Verification must give members the role {}, but Brim cannot give it: {}. Nobody could get in.",
-                        r.name,
-                        why.text()
-                    ),
-                    "Pick another role under Verification, or change this role in Discord.",
-                    None,
-                    false,
-                ));
+            if let Some((why, todo)) = know.verified(id) {
+                let text = format!("{why} Nobody could get in.");
+                out.push(block("role", text, &todo, None, false));
             }
         }
     }
@@ -968,6 +1054,15 @@ impl From<ApiError> for Out {
     }
 }
 
+/// How long nobody takes up the pass over the members before the bot counts as away.
+const NO_BOT: Duration = match cfg!(test) {
+    true => Duration::from_secs(4),
+    false => Duration::from_secs(120),
+};
+
+/// How long the bot has to post the Verify button.
+const NO_BUTTON: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 30 });
+
 const STOP: u8 = 1;
 const PROTECT: u8 = 2;
 /// Another run has the row, or the database is gone: this one writes nothing more.
@@ -986,6 +1081,8 @@ struct Run {
     p: Progress,
     /// The server as the run left it.
     at: Option<Picture>,
+    /// One of [`SEATS`], while the run works.
+    seat: Option<OwnedSemaphorePermit>,
 }
 
 impl Run {
@@ -1000,10 +1097,12 @@ impl Run {
             plan: None,
             p: Progress::default(),
             at: None,
+            seat: None,
         }
     }
 
-    async fn go(mut self, mut job: Job, _seat: OwnedSemaphorePermit) {
+    async fn go(mut self, mut job: Job, seat: OwnedSemaphorePermit) {
+        self.seat = Some(seat);
         self.p = std::mem::take(&mut job.p);
         self.plan = job.plan.take();
         self.patient.store(job.cut, SeqCst);
@@ -1096,17 +1195,35 @@ impl Run {
         };
         let mut p = self.p.clone();
         let out = async {
+            if job.cut && !p.saved {
+                self.take_over(&plan, &mut maker.at, &mut p).await?;
+            }
             let end = maker
                 .make(&plan.changes, false, &mut p, |p| self.keep(&plan, p))
                 .await;
             if end != End::Done {
                 return Ok(end);
             }
+            self.take_over(&plan, &mut maker.at, &mut p).await?;
             self.save(&plan, &mut p).await?;
-            // Only the draft lock stays for the rest: Channel Setup's push waits until the end.
-            let drafts = crate::channels::hold_shared(&st, guild).await.ok();
+            // Only the draft lock is needed for the rest: Channel Setup's push waits until the end.
+            let hold = || crate::channels::hold_shared(&st, guild);
+            let now = settings(&plan, &p).0;
+            let verifies = crate::overview::on(&now, "verification")
+                && channel_access::config_gate(&now).is_none();
+            let waits = verifies && p.here.is_none();
+            let mut drafts = if waits { None } else { hold().await.ok() };
             if let Some(h) = held.take() {
                 h.done().await;
+            }
+            if waits {
+                let since = Instant::now();
+                self.bot_ready(&plan, &mut p).await?;
+                drafts = self.again(hold).await.ok();
+                // The server can have changed in a long wait.
+                if since.elapsed() > Duration::from_secs(10) {
+                    maker.at = self.again(|| Picture::read(&st, guild)).await?;
+                }
             }
             let late = self.late(&plan, &p);
             let end = maker
@@ -1210,6 +1327,9 @@ impl Run {
         }
         // A permit taken away during the run saves nothing.
         let level = api::require(st, &self.s, guild, Level::Admin, false).await?;
+        if (level as u8) < plan.level {
+            return Err(ApiError::Forbidden("your access changed during the setup"));
+        }
         let (config, _) = settings(plan, p);
         let mut tx = st.db.begin().await?;
         let (now, before) = store::locked(&mut tx, guild).await?;
@@ -1222,6 +1342,9 @@ impl Run {
             true => Some(store::commit(&mut tx, guild, now, &latest, self.s.user_id).await?),
             false => None,
         };
+        if plan.begins() && config["verification"]["enabled"] == true {
+            brim_core::verify_pass::begin(&mut tx, guild).await?;
+        }
         p.saved = true;
         let mine = sqlx::query(
             "UPDATE auto_setup_runs SET progress = $3, updated_at = now() WHERE guild_id = $1 AND run = $2",
@@ -1245,10 +1368,15 @@ impl Run {
                 What::Server { set } => Some(set.keys().cloned().collect::<Vec<_>>().join(", ")),
                 _ => None,
             });
-            let what = match set {
+            let mut what = match set {
                 Some(keys) => format!("ran auto-setup; it also sets Discord's {keys}"),
                 None => "ran auto-setup".into(),
             };
+            if !plan.copies.is_empty() {
+                let l = names(&plan.copies);
+                what =
+                    format!("{what}; it takes Mention @everyone, copied from @everyone, off {l}");
+            }
             api::log_by(st, &self.s, guild, &latest, version, &what).await;
         }
         let chosen = match self.chosen().await {
@@ -1274,18 +1402,179 @@ impl Run {
         v?.as_object().filter(|c| !c.is_empty()).cloned()
     }
 
-    /// The changes after the save. While verification gives nobody a role, no channel is shut.
+    /// The changes after the save. While verification gives nobody a role, or not everyone here has
+    /// it, no channel is shut.
     fn late(&self, plan: &Plan, p: &Progress) -> Changes {
         let mut c = plan.changes.clone();
-        if channel_access::config_gate(&settings(plan, p).0).is_some() {
-            let everyone = json!(self.guild.to_string());
-            for o in &mut c.ops {
-                if let (What::EditChannel { allow, .. }, true) = (&mut o.what, o.late) {
-                    allow.retain(|a| a["id"] != everyone);
-                }
-            }
+        let gate = channel_access::config_gate(&settings(plan, p).0);
+        if gate.is_some() || matches!(p.here, Some(Err(_))) {
+            c.stay_open(self.guild);
         }
         c
+    }
+
+    /// The bot's part of verification: it gives the members who are here already the role that opens
+    /// the channels, one call each, when this run hides channels ([`Self::everyone_has_it`]), and it
+    /// posts the Verify button. This waits for both, and the page shows how far it is. Then `p.here`
+    /// says whether no member can lose a channel now. The wait holds no lock and no seat, and goes on
+    /// after a restart.
+    async fn bot_ready(&mut self, plan: &Plan, p: &mut Progress) -> Result<(), ApiError> {
+        let (st, guild) = (self.st.clone(), self.guild);
+        let shuts = plan.changes.shuts(guild);
+        if p.asked == 0 {
+            p.asked = sqlx::query_scalar("SELECT extract(epoch FROM now())::bigint")
+                .fetch_one(&st.db)
+                .await?;
+            if shuts {
+                brim_core::verify_pass::ask(&st.db, guild).await?;
+            }
+            // Also in a channel that had a button: someone can have deleted it.
+            setup_run::check_panel(&st.db, guild).await?;
+            self.keep(plan, p).await;
+        }
+        self.seat = None;
+        // Nothing is sent meanwhile: a protection makes the bot wait, so it makes this wait too.
+        self.patient.store(true, SeqCst);
+        let mut here = match shuts {
+            true => self.everyone_has_it(plan, p).await?,
+            false => Ok(()),
+        };
+        if here.is_ok() && !self.has_button(plan, p).await? {
+            here = Err("The Verify button is not in the verification channel yet. Check that Brim is online in Discord. Then run setup again.");
+        }
+        self.calm().await?;
+        if self.seat.is_none() {
+            self.seat = SEATS.clone().acquire_owned().await.ok();
+        }
+        self.patient.store(false, SeqCst);
+        p.here = Some(here.map_err(|why| match shuts {
+            true => format!("Your channels stay open to everyone. {why}"),
+            false => why.into(),
+        }));
+        self.keep(plan, p).await;
+        Ok(())
+    }
+
+    /// Waits a moment until the bot says that the saved verification channel has its button.
+    async fn has_button(&self, plan: &Plan, p: &Progress) -> Result<bool, ApiError> {
+        let channel = own(&settings(plan, p).0["verification"]["channel"]);
+        let mut began = Instant::now();
+        loop {
+            let there = setup_run::panel_in(&self.st.db, self.guild).await?;
+            if there.map(|c| c.to_string()) == channel {
+                return Ok(true);
+            }
+            if began.elapsed() > NO_BUTTON {
+                if brim_core::protect::why(&self.st.db, self.guild)
+                    .await?
+                    .is_none()
+                {
+                    return Ok(false);
+                }
+                began = Instant::now();
+            }
+            self.rest().await?;
+        }
+    }
+
+    /// The rest between two looks at what the bot did.
+    async fn rest(&self) -> Result<(), ApiError> {
+        let rest = if cfg!(test) { 50 } else { 1000 };
+        let next = Instant::now() + Duration::from_millis(rest);
+        self.pace.wait(next).await?;
+        Ok(())
+    }
+
+    async fn everyone_has_it(
+        &mut self,
+        plan: &Plan,
+        p: &Progress,
+    ) -> Result<Result<(), &'static str>, ApiError> {
+        use brim_core::verify_pass::{ask, read, State};
+        let (st, guild) = (self.st.clone(), self.guild);
+        let (config, _) = settings(plan, p);
+        let ids = |v: &[Value]| -> Vec<u64> {
+            let l = v.iter().filter_map(|r| r.as_str()?.parse().ok());
+            l.collect()
+        };
+        let roles = ids(brim_automod::join::verify_roles_of(&config));
+        let main = config["lockdown"]["main_roles"].as_array();
+        let main = ids(main.map_or(&[], Vec::as_slice));
+        let (began, mut moved, mut last) = (Instant::now(), Instant::now(), None);
+        let mut saved = false;
+        loop {
+            let now = read(&st.db, guild, &roles, p.asked).await?;
+            match now.state {
+                State::Done => return Ok(Ok(())),
+                State::Refused(_) if now.given.iter().any(|r| main.contains(r)) => {
+                    return Ok(Ok(()))
+                }
+                State::Refused(_) => {
+                    return Ok(Err("Discord does not let Brim give the members here the role that opens the channels. In Discord, open Server Settings, then Roles, and drag Brim's role to the top. Then run setup again."))
+                }
+                State::Idle => ask(&st.db, guild).await?,
+                State::Going => {}
+            }
+            let at = Some((now.done, now.total));
+            if last != at {
+                (last, moved) = (at, Instant::now());
+            }
+            // A pass that began can wait for Discord; one that nobody takes up has no bot.
+            let limit = if now.total == 0 { NO_BOT } else { NO_BOT * 5 };
+            if moved.elapsed() > limit {
+                if brim_core::protect::why(&st.db, guild).await?.is_none() {
+                    return Ok(Err("The bot did not answer, so the members here do not have the Member role yet. Check that Brim is online in Discord. Then run setup again."));
+                }
+                moved = Instant::now();
+            }
+            // Panic mode would delete what the run made so far, from a backup taken before it.
+            if !saved && began.elapsed() > Duration::from_secs(60) {
+                saved = true;
+                if config["backups"]["enabled"] == true {
+                    self.backup().await;
+                }
+            }
+            self.rest().await?;
+        }
+    }
+
+    /// Another verification channel can be saved since the plan was made (by the bot at a join, or
+    /// by a person while the run was cut off): that one is used, and the one of this run goes, so
+    /// there are never two.
+    async fn take_over(
+        &self,
+        plan: &Plan,
+        at: &mut Picture,
+        p: &mut Progress,
+    ) -> Result<(), ApiError> {
+        let (st, guild) = (&self.st, self.guild);
+        let Some(planned) = own(&plan.config["verification"]["channel"]) else {
+            return Ok(());
+        };
+        let (_, now) = store::current(&st.db, guild).await?;
+        let theirs = own(&now["verification"]["channel"]);
+        let theirs =
+            theirs.filter(|c| own(&plan.start["verification"]["channel"]).as_ref() != Some(c));
+        let Some(theirs) = theirs.filter(|_| plan::is_temp(&planned)) else {
+            return Ok(());
+        };
+        let known = p.ids.get(&planned) == Some(&theirs);
+        if known || !sections::lives(st, guild, "channels", &theirs).await? {
+            return Ok(());
+        }
+        if let Some(ours) = p.ids.insert(planned.clone(), theirs) {
+            let path = format!("/channels/{ours}");
+            st.discord
+                .call(reqwest::Method::DELETE, &path, None)
+                .await?;
+            at.channels.retain(|c| c["id"] != ours);
+        }
+        let made = |o: &plan::Op| matches!(&o.what, What::MakeChannel { temp, .. } if temp.to_string() == planned);
+        if let Some(n) = plan.changes.ops.iter().position(made) {
+            p.done.entry(n).or_insert(None);
+        }
+        self.keep(plan, p).await;
+        Ok(())
     }
 
     /// Saves what is not saved yet and how the run ended, and takes Brim's changes into the layout.
@@ -1319,7 +1608,8 @@ impl Run {
             if let Err(e) = sections::mark_setup_done(&st.db, guild, self.s.user_id).await {
                 tracing::warn!(?e, guild, "marking the setup done failed");
             }
-            if plan.shuts && channel_access::config_gate(&config).is_none() {
+            let open = matches!(p.here, Some(Err(_)));
+            if plan.shuts && !open && channel_access::config_gate(&config).is_none() {
                 sections::start_limits(&st, guild).await;
             }
         }
@@ -1332,7 +1622,7 @@ impl Run {
             false => left(&plan, &p, state == "done", self.plan.is_none()),
         };
         let works = match (&self.at, p.saved) {
-            (Some(at), true) => works(&config, at),
+            (Some(at), true) => works(&config, at, matches!(p.here, Some(Err(_)))),
             _ => vec![],
         };
         let ids = |v: &[u64]| v.iter().map(u64::to_string).collect::<Vec<_>>();
@@ -1422,10 +1712,15 @@ fn staff_of(plan: &Plan, p: &Progress) -> Staff {
     staff
 }
 
-/// Whether step `i` has a change that is not done.
+/// Whether step `i` has a change that is not done. The changes after the save are all in the last
+/// step, which waits for the members: the steps before it are done by then.
 fn open(plan: &Plan, p: &Progress, i: usize) -> bool {
     let ops = plan.changes.ops.iter().enumerate();
-    ops.filter(|(_, o)| o.by.contains(&i))
+    let mine = |o: &plan::Op| match o.late {
+        true => i == MEMBERS,
+        false => o.by.contains(&i),
+    };
+    ops.filter(|(_, o)| mine(o))
         .any(|(n, _)| !p.done.contains_key(&n))
 }
 
@@ -1442,6 +1737,9 @@ fn notes(plan: &Plan, p: &Progress, i: usize) -> Vec<String> {
         if let (true, Some(Some(why))) = (o.by.contains(&i), p.done.get(&n)) {
             out.push(why.clone());
         }
+    }
+    if let (MEMBERS, Some(Err(why))) = (i, &p.here) {
+        out.push(why.clone());
     }
     let ends = settings(plan, p).1.into_iter().filter(|x| x.0 == i);
     if !open(plan, p, i) {
@@ -1512,8 +1810,10 @@ fn blocked_left(plan: &Plan) -> Vec<Value> {
     l.collect()
 }
 
-/// The sections that are on and have what they need on the server.
-fn works(config: &Value, at: &Picture) -> Vec<&'static str> {
+/// The sections that are on and have what they need on the server: a part with a red Overview row, or
+/// one that does nothing, is not one of them. `open`: the members here did not get the role, or
+/// there is no Verify button, so verification does not work.
+fn works(config: &Value, at: &Picture, open: bool) -> Vec<&'static str> {
     let has = |v: &Value| {
         let there = |l: &[Value]| l.iter().any(|x| v.is_string() && x["id"] == *v);
         there(&at.roles) || there(&at.channels)
@@ -1537,8 +1837,19 @@ fn works(config: &Value, at: &Picture) -> Vec<&'static str> {
         .filter(|sec| match *sec {
             "verification" => {
                 let roles = brim_automod::join::verify_roles_of(config);
-                one(sec, "channel") && !roles.is_empty() && roles.iter().all(has)
+                let web = config[*sec]["mode"] == "Web";
+                let can = !open && (!web || crate::verify::keys().is_some());
+                can && one(sec, "channel") && !roles.is_empty() && roles.iter().all(has)
             }
+            "voice" => {
+                let l = config[*sec]["creators"].as_array();
+                l.is_some_and(|l| l.iter().any(|c| has(&c["channel"])))
+            }
+            // Without a channel of its own it greets in Discord's System Messages channel.
+            "greetings" => match own(&config[*sec]["channel"]) {
+                Some(_) => one(sec, "channel"),
+                None => has(&at.info["system_channel_id"]),
+            },
             "catch" => one(sec, "channel"),
             "antinuke" => one(sec, "quarantine_role"),
             "tickets" => one(sec, "category"),
@@ -1588,7 +1899,10 @@ async fn heartbeat(st: AppState, guild: i64, run: i64, pace: Arc<Pace>, patient:
         }
         if tick.is_multiple_of(3) || patient.load(SeqCst) {
             if let Ok(why) = brim_core::protect::why(&st.db, guild).await {
-                protects = why.map(brim_core::protect::refusal);
+                protects = why.map(|w| {
+                    let why = w.text();
+                    format!("Brim is protecting the server now ({why}). Setup goes on by itself when that ends.")
+                });
             }
             if protects.is_some() && !patient.load(SeqCst) {
                 halt(PROTECT);

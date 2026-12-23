@@ -22,16 +22,14 @@ pub fn routes() -> Router<AppState> {
         .route("/api/guilds/{guild}/antinuke/coverage", get(coverage_route))
         .route("/api/guilds/{guild}/discord", get(discord_route))
         .route("/api/guilds/{guild}/members", get(members_route))
-        .route("/api/guilds/{guild}/wizard/done", post(wizard_done))
         .route(
             "/api/guilds/{guild}/logging/setup",
             get(log_setup_todo).post(log_setup),
         )
         .route(
             "/api/guilds/{guild}/wizard/discord-settings",
-            get(discord_weaker).post(discord_settings),
+            get(discord_weaker),
         )
-        .route("/api/guilds/{guild}/wizard/after", post(wizard_after))
         .route(
             "/api/guilds/{guild}/verification/captcha-preview",
             post(captcha_preview),
@@ -71,7 +69,30 @@ pub fn routes() -> Router<AppState> {
 
 async fn schema_route(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     api::require(&st, &s, guild, Level::Viewer, false).await?;
-    Ok(Json(json!(schema::schema())))
+    let mut all = json!(schema::schema());
+    let (_, config) = store::current(&st.db, guild).await?;
+    if crate::verify::keys().is_none() && config["verification"]["mode"] != "Web" {
+        no_website(&mut all);
+    }
+    Ok(Json(all))
+}
+
+/// Without captcha keys nobody could verify on the website: it is not offered. A server that has it
+/// set keeps the choice, so its page shows what is saved.
+pub(crate) fn no_website(schema: &mut Value) {
+    let fields = |s: &'_ mut Value| s["fields"].as_array_mut().map(std::mem::take);
+    for s in schema.as_array_mut().into_iter().flatten() {
+        let mine = s["name"] == "verification";
+        let Some(mut list) = fields(s) else {
+            continue;
+        };
+        for f in list.iter_mut().filter(|f| mine && f["path"] == "mode") {
+            if let Some(o) = f["options"].as_array_mut() {
+                o.retain(|o| o != "Web");
+            }
+        }
+        s["fields"] = json!(list);
+    }
 }
 
 /// The anti-nuke Rule coverage table; read like the settings it summarises (`get_config`).
@@ -1042,85 +1063,6 @@ pub(crate) async fn mark_setup_done(
     Ok(())
 }
 
-/// The wizard's last step: setup is done, also when Auto Setup was not used. Anyone who may edit
-/// settings may finish it: it changes no setting.
-async fn wizard_done(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
-    api::require(&st, &s, guild, Level::Admin, false).await?;
-    mark_setup_done(&st.db, guild, s.user_id).await?;
-    let (_, config) = store::current(&st.db, guild).await?;
-    let text = format!("{} finished the setup wizard", api::who(&s));
-    api::log_change(&st, guild, s.user_id, &config, None, text).await;
-    Ok(Json(json!({"ok": true})))
-}
-
-#[derive(Deserialize)]
-struct After {
-    /// The recommended settings the person set to another value in the wizard, with that value.
-    chosen: serde_json::Map<String, Value>,
-}
-
-/// After the wizard's settings are saved: a value picked in it is a choice, so the Overview row
-/// "Security setup differs" counts it as kept. Discord's own join line goes off where Brim greets
-/// in the same channel.
-async fn wizard_after(
-    State(st): State<AppState>,
-    s: Sess,
-    Path(guild): Path<i64>,
-    Json(b): Json<After>,
-) -> Res {
-    let level = api::require(&st, &s, guild, Level::Admin, true).await?;
-    let (_, config) = store::current(&st.db, guild).await?;
-    for (id, shown) in crate::security_setup::keep_lines(&config, &b.chosen, level) {
-        crate::rowmodel::store_keep(&st, guild, &id, &shown).await?;
-    }
-    if crate::overview::on(&config, "greetings") {
-        crate::sections::not_protecting(&st, guild).await?;
-        let fix = crate::greetings::fix(&st, &s, guild, &config);
-        let (out, t) = crate::discord::recording(fix).await;
-        out?;
-        crate::layout::record_own(&st, guild, s.user_id, "Discord server settings", &t).await;
-    }
-    Ok(Json(json!({"ok": true})))
-}
-
-/// The wizard's Discord settings card: the three server settings the Overview rows check, set
-/// to the same safer values (`setting_fix`), and only where Discord has a weaker one now. A
-/// stricter value the owner chose stays.
-async fn discord_settings(
-    State(st): State<AppState>,
-    s: Sess,
-    Path(guild): Path<i64>,
-    Json(_): Json<Setup>,
-) -> Res {
-    api::require(&st, &s, guild, Level::Admin, true).await?;
-    crate::sections::not_protecting(&st, guild).await?;
-    let (_, config) = store::current(&st.db, guild).await?;
-    let body = weaker_settings(&st, guild).await?;
-    if body.is_empty() {
-        return Ok(Json(json!({"ok": true, "set": []})));
-    }
-    let keys: Vec<String> = body.keys().cloned().collect();
-    st.discord
-        .call(
-            Method::PATCH,
-            &format!("/guilds/{guild}"),
-            Some(Value::Object(body)),
-        )
-        .await?;
-    let text = format!(
-        "{} set Discord's {} from the setup wizard",
-        api::who(&s),
-        keys.join(", ")
-    );
-    api::log_change(&st, guild, s.user_id, &config, None, text).await;
-    let t = crate::discord::Touched {
-        settings: keys.iter().cloned().collect(),
-        ..Default::default()
-    };
-    crate::layout::record_own(&st, guild, s.user_id, "Discord server settings", &t).await;
-    Ok(Json(json!({"ok": true, "set": keys})))
-}
-
 /// The Discord settings the wizard would raise: the ones weaker than Brim's values now. Empty when
 /// Discord already has them (the step then says "Already set").
 async fn discord_weaker(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
@@ -1445,15 +1387,25 @@ pub(crate) struct Held(Option<sqlx::Transaction<'static, sqlx::Postgres>>);
 
 impl Held {
     async fn golden(&mut self, guild: i64) -> Result<(), ApiError> {
+        let busy = "the golden channel is being set up already; reload in a moment";
+        self.alone(format!("catch_setup:{guild}"), busy).await
+    }
+
+    /// The bot takes this lock too, when it makes the channel at a join (`verify::ensure_channel`).
+    async fn verification(&mut self, guild: i64) -> Result<(), ApiError> {
+        let busy = "the verification channel is being set up already; reload in a moment";
+        self.alone(brim_core::setup_run::verification_lock(guild as u64), busy)
+            .await
+    }
+
+    async fn alone(&mut self, key: String, busy: &'static str) -> Result<(), ApiError> {
         let Some(tx) = self.0.as_mut() else {
             return Ok(());
         };
         let alone = "select pg_try_advisory_xact_lock(hashtextextended($1, 0))";
-        match try_lock(tx, alone, &format!("catch_setup:{guild}")).await? {
+        match try_lock(tx, alone, &key).await? {
             true => Ok(()),
-            false => Err(ApiError::Busy(
-                "the golden channel is being set up already; reload in a moment",
-            )),
+            false => Err(ApiError::Busy(busy)),
         }
     }
 
@@ -1592,16 +1544,20 @@ pub(crate) async fn module_part(
 }
 
 /// Every lock a setup run needs until its settings are saved: Channel Setup's draft lock, so a push
-/// waits, and the setup locks of the parts and of the golden channel, so no other tab makes a
-/// second set. `expected`: the config version the plan was made on.
+/// waits, and the setup locks of the parts, of the golden channel and of the verification channel,
+/// so no other tab and not the bot makes a second set. `expected`: the config version the plan was made on.
 pub(crate) async fn run_locks(
     st: &AppState,
     guild: i64,
     expected: Option<i32>,
 ) -> Result<Held, ApiError> {
     let mut held = hold(st, guild, expected, true, true).await?;
-    let golden = held.golden(guild).await;
-    held.or_done(golden).await
+    let alone = async {
+        held.verification(guild).await?;
+        held.golden(guild).await
+    }
+    .await;
+    held.or_done(alone).await
 }
 
 /// The quarantine channel changed: the new one must be a text channel of this server and not the
@@ -3043,39 +2999,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_value_picked_in_the_setup_is_kept_on_the_overview() {
-        let Some((st, s, g)) = crate::api::g3_handler_tests::setup(9_952_000_000).await else {
-            return;
-        };
-        let c = json!({"verification": {"enabled": true, "mode": "Button"},
-            "panic": {"executors": 5}, "joinraid": {"count": 40}});
-        let mut tx = st.db.begin().await.unwrap();
-        let v = store::current(&st.db, g).await.unwrap().0;
-        store::commit(&mut tx, g, v, &c, 7).await.unwrap();
-        tx.commit().await.unwrap();
-        // The panic count was refused in the save (the saved one is another), and nobody picked the raid count.
-        let chosen = json!({"verification.mode": "Button", "panic.executors": 9, "not.real": 1});
-        let b = After {
-            chosen: chosen.as_object().unwrap().clone(),
-        };
-        let _ = wizard_after(State(st.clone()), s, Path(g), Json(b))
-            .await
-            .unwrap();
-        let kept = crate::rowmodel::kept(&st, g).await.unwrap();
-        let ids: Vec<&str> = kept.iter().map(|(i, _)| i.as_str()).collect();
-        assert_eq!(ids, ["security_profile:verification.mode"]);
-        let left = crate::security_setup::changes_kept(&c, &kept);
-        assert!(left.iter().all(|x| x.key != "verification.mode"));
-        assert!(left.iter().any(|x| x.key == "joinraid.count"));
-        sqlx::query("DELETE FROM overview_kept WHERE guild_id = $1")
-            .bind(g)
-            .execute(&st.db)
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn the_setup_turns_off_discords_join_line_where_brim_greets() {
+    async fn the_fix_turns_off_discords_join_line_where_brim_greets() {
         let Some((mut st, s, g)) = crate::api::g3_handler_tests::setup(9_955_000_000).await else {
             return;
         };
@@ -3103,12 +3027,7 @@ mod tests {
             store::commit(&mut tx, g, v, &c, 7).await.unwrap();
             tx.commit().await.unwrap();
             st.discord.memo.lock().unwrap().clear();
-            let b = After {
-                chosen: Default::default(),
-            };
-            let _ = wizard_after(State(st.clone()), s.clone(), Path(g), Json(b))
-                .await
-                .unwrap();
+            crate::greetings::fix(&st, &s, g, &c).await.unwrap();
             let got = sent.lock().unwrap().get("patch").cloned();
             assert_eq!(got.unwrap_or_default(), want, "greets in {channel}");
         }

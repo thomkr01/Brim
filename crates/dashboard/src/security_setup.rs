@@ -12,7 +12,7 @@ use std::{collections::HashMap, sync::OnceLock};
 /// The wizard's own file: the values and how they fill a section.
 #[path = "../ui/src/wizard.rs"]
 mod wizard;
-pub(crate) use wizard::{fill, profile as wanted};
+pub(crate) use wizard::{fill, profile as wanted, website};
 
 /// The [`Fix::setting`] of the profile row.
 pub(crate) const FIX: &str = "security_profile";

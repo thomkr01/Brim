@@ -38,9 +38,11 @@ pub enum State {
 /// Queues the pass to run now. When verification was never on before, members who join from here on
 /// verify by themselves.
 pub async fn ask(db: &PgPool, guild: i64) -> anyhow::Result<()> {
-    // The time verification was turned on: who joined after it verifies.
+    // The time verification was turned on: who joined after it verifies. A refusal from before this
+    // ask is no answer to it.
     sqlx::query(
-        "INSERT INTO verify_started (guild_id, on_at) VALUES ($1, now()) ON CONFLICT DO NOTHING",
+        "INSERT INTO verify_started (guild_id, on_at) VALUES ($1, now())
+         ON CONFLICT (guild_id) DO UPDATE SET refused_at = NULL",
     )
     .bind(guild)
     .execute(db)
@@ -50,6 +52,21 @@ pub async fn ask(db: &PgPool, guild: i64) -> anyhow::Result<()> {
         .unwrap_or_default()
         .as_secs() as i64;
     crate::jobs::enqueue_once(db, guild, KIND, now).await
+}
+
+/// Verification begins again (it was off, or its role is gone): everyone who is here now gets the
+/// roles. Without this the pass of an older verification counts as done, and only who holds its
+/// roles gets the new ones. In the transaction that saves the settings.
+pub async fn begin(tx: &mut sqlx::PgConnection, guild: i64) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE verify_started SET granted = false, roles = NULL, on_at = now(), refused = NULL,
+                pass_roles = NULL, pass_done = 0, pass_total = 0, pass_missed = 0
+         WHERE guild_id = $1",
+    )
+    .bind(guild)
+    .execute(tx)
+    .await?;
+    Ok(())
 }
 
 /// How far the pass is for `roles`. A refusal counts only when it is newer than `since` (unix

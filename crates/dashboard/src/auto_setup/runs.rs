@@ -1,12 +1,65 @@
 //! Whole setup runs against the strict mock Discord (`tests/e2e/strict/`).
 use super::*;
 use crate::strict_discord::{Call, Strict};
+use std::sync::atomic::AtomicU8;
 
 struct World {
     d: Strict,
     st: AppState,
     s: Sess,
     g: i64,
+    /// What the bot does, one of `BOT_*`.
+    bot: Arc<AtomicU8>,
+}
+
+const BOT_WORKS: u8 = 0;
+const BOT_AWAY: u8 = 1;
+const BOT_REFUSED: u8 = 2;
+const BOT_NO_BUTTON: u8 = 3;
+
+/// The bot's part of a run, as its jobs do it: gives the verification roles to everyone here and
+/// notes how far it is, and posts the Verify button.
+async fn bot(st: AppState, g: i64, how: std::sync::Weak<AtomicU8>) {
+    use brim_core::verify_pass::{note, whole, KIND};
+    let run = |q: &'static str| sqlx::query(q).bind(g);
+    while let Some(how) = how.upgrade().map(|h| h.load(SeqCst)) {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let q = "select kind from scheduled_jobs where guild_id = $1";
+        let jobs: Vec<String> = sqlx::query_scalar(q)
+            .bind(g)
+            .fetch_all(&st.db)
+            .await
+            .unwrap();
+        let (_, c) = store::current(&st.db, g).await.unwrap();
+        for kind in [setup_run::FOLLOW, KIND] {
+            if how == BOT_AWAY || !jobs.iter().any(|j| j == kind) {
+                continue;
+            }
+            let did = match (kind, how) {
+                (KIND, BOT_REFUSED) => run("update verify_started set refused = 'no', refused_at = now() where guild_id = $1"),
+                (KIND, _) => {
+                    let roles = brim_automod::join::verify_roles_of(&c).iter();
+                    let roles = roles.map(|r| r.as_str().unwrap().parse().unwrap());
+                    let roles: Vec<i64> = roles.collect();
+                    note(&st.db, g, 1, 0, Some(2)).await.unwrap();
+                    whole(&st.db, g, &roles).await.unwrap();
+                    run("update verify_started set granted = true, roles = pass_roles where guild_id = $1")
+                }
+                (_, BOT_NO_BUTTON) => run("select $1"),
+                _ => {
+                    let ch = c["verification"]["channel"].as_str();
+                    let ch: Option<i64> = ch.and_then(|c| c.parse().ok());
+                    run("insert into config_handled (guild_id, verify_panel) values ($1, $2) on conflict (guild_id) do update set verify_panel = $2").bind(ch)
+                }
+            };
+            did.execute(&st.db).await.unwrap();
+            run("delete from scheduled_jobs where guild_id = $1 and kind = $2")
+                .bind(kind)
+                .execute(&st.db)
+                .await
+                .unwrap();
+        }
+    }
 }
 
 /// What the page sends for 1-click on a server that saved nothing.
@@ -35,11 +88,21 @@ impl World {
             "guild_config",
             "scheduled_jobs",
             "guild_left",
+            "verify_started",
+            "config_handled",
         ] {
             let q = sqlx::AssertSqlSafe(format!("delete from {t} where guild_id = $1"));
             sqlx::query(q).bind(g).execute(&st.db).await.unwrap();
         }
-        Some(World { d, st, s, g })
+        let how = Arc::new(AtomicU8::new(BOT_WORKS));
+        tokio::spawn(bot(st.clone(), g, Arc::downgrade(&how)));
+        Some(World {
+            d,
+            st,
+            s,
+            g,
+            bot: how,
+        })
     }
 
     async fn version(&self) -> i32 {
@@ -61,6 +124,25 @@ impl World {
         )
         .await;
         r.map(|j| j.0)
+    }
+
+    async fn check(&self, mut body: Value) -> Value {
+        body["expected_version"] = json!(self.version().await);
+        let b = serde_json::from_value(body).unwrap();
+        let r = check(
+            State(self.st.clone()),
+            self.s.clone(),
+            Path(self.g),
+            Json(b),
+        )
+        .await;
+        r.unwrap().0
+    }
+
+    /// The rows of the Overview.
+    async fn overview(&self) -> Vec<Value> {
+        let r = crate::ops::score(State(self.st.clone()), self.s.clone(), Path(self.g)).await;
+        r.unwrap().0["rows"].as_array().unwrap().clone()
     }
 
     async fn state(&self) -> Value {
@@ -182,6 +264,8 @@ async fn a_new_server_is_set_up_with_few_calls() {
         .filter(|c| c.status.is_none_or(|s| s >= 400))
         .collect();
     assert!(refused.is_empty(), "{refused:#?}");
+    // What @everyone had, without Mention @everyone: a lock takes writing from the Member role.
+    let safe = "1826261000638017";
     let want = [
         ("Brim", "8"),
         ("Quarantine", "0"),
@@ -190,12 +274,12 @@ async fn a_new_server_is_set_up_with_few_calls() {
         ("Trusted Admin", "131072"),
         ("Admins", "131072"),
         ("Moderators", "131072"),
-        ("Member", "0"),
+        ("Member", safe),
+        ("@everyone", "0"),
     ];
     let have = w.ranked().await;
     let have: Vec<(&str, &str)> = have.iter().map(|x| (&*x.0, &*x.1)).collect();
     assert_eq!(have[..want.len()], want, "{have:?}");
-    assert_eq!(have[want.len()].0, "@everyone");
     let n = kinds(&calls);
     let of = |k: &str| n.get(k).copied().unwrap_or(0);
     assert_eq!(of("PATCH /guilds/*/roles"), 0, "no order call");
@@ -205,6 +289,9 @@ async fn a_new_server_is_set_up_with_few_calls() {
         "each channel in one call"
     );
     assert_eq!(of("PATCH /guilds/*"), 1);
+    // Brim greets in the System Messages channel, so Discord's own join line goes off there.
+    let flags = &w.d.state().await["info"]["system_channel_flags"];
+    assert_eq!(flags.as_u64().unwrap_or(0) & 1, 1, "{flags}");
     // Before the plan it was 129 calls for less (no verification channel): one read of all, then one
     // call for each thing made or changed.
     assert!(calls.len() <= CEILING, "{} calls: {n:#?}", calls.len());
@@ -261,6 +348,16 @@ async fn a_new_server_is_set_up_with_few_calls() {
     assert_eq!(row.0["roles"].as_array().unwrap().len(), 7);
     assert_eq!((row.1, row.2, row.3), (None, None, None));
 
+    // Panic mode puts the newest backup back, so one with the setup in it is taken now.
+    let backups =
+        "select count(*) from scheduled_jobs where guild_id = $1 and kind = 'backup_create'";
+    let backups: i64 = sqlx::query_scalar(backups)
+        .bind(w.g)
+        .fetch_one(&w.st.db)
+        .await
+        .unwrap();
+    assert_eq!(backups, 1);
+
     // Again: nothing to do, so nothing is written and there is no new version.
     w.d.clear_calls().await;
     let v = w.run(one_click()).await;
@@ -270,7 +367,7 @@ async fn a_new_server_is_set_up_with_few_calls() {
     assert_eq!(w.version().await, 1);
 }
 
-const CEILING: usize = 45;
+const CEILING: usize = 44;
 
 /// Discord's limits only make a run slower: held for longer than a page load waits, and few calls
 /// at a time.
@@ -386,10 +483,7 @@ async fn a_used_server_keeps_its_own_things() {
         .as_str()
         .unwrap()
         .contains("Head Admin"));
-    let c = check(State(w.st.clone()), w.s.clone(), Path(w.g))
-        .await
-        .unwrap()
-        .0;
+    let c = w.check(b.clone()).await;
     assert_eq!(c["blocks"][0]["kind"], "place", "{c:#}");
     b["skip_above"] = json!(true);
     let r = w.start(b.clone()).await.unwrap();
@@ -470,9 +564,15 @@ async fn only_brims_own_member_role_is_repaired() {
         let l = roles.as_array().unwrap();
         l.iter().find(|r| r["id"] == *id).unwrap()["permissions"].clone()
     };
-    assert_eq!(perms(&made["id"]), made["permissions"]);
-    let left: u64 = perms(&own).as_str().unwrap().parse().unwrap();
-    assert_eq!(left & brim_antinuke::DANGEROUS_PERMS, 0);
+    let num = |v: &Value| v.as_str().unwrap().parse::<u64>().unwrap();
+    // Only Mention @everyone goes, which every member had: without it the role is not dangerous now
+    // that @everyone does not have it any more.
+    let copied = num(&made["permissions"]);
+    assert_eq!(
+        num(&perms(&made["id"])),
+        copied & !brim_antinuke::MENTION_EVERYONE
+    );
+    assert_eq!(num(&perms(&own)) & brim_antinuke::DANGEROUS_PERMS, 0);
 }
 
 /// Without the permissions it needs, near Discord's limits: said before the first change.
@@ -692,9 +792,30 @@ async fn picked_settings_get_the_checks_of_a_save() {
     let Some(w) = World::new(15, json!({"world": "new"})).await else {
         return;
     };
+    // Website where Brim has no captcha keys: said before the first change, by the check too.
     let mut b = one_click();
+    b["set"][1][1] = json!("Web");
+    for v in [w.check(b.clone()).await, w.start(b.clone()).await.unwrap()] {
+        assert_eq!(v["blocks"][0]["kind"], "website", "{v:#}");
+        assert_eq!(v["blocks"][0]["may_skip"], false);
+    }
+    // Its Action is Nothing in what the plan saves: Kick is refused with Website.
+    let (first, b2) = (Picture::read(&w.st, w.g).await.unwrap(), b.clone());
+    let b2 = Setup {
+        set: serde_json::from_value(b2["set"].clone()).unwrap(),
+        ..Default::default()
+    };
+    let p = design(&w.st, &w.s, w.g, &b2, first, json!({}))
+        .await
+        .unwrap();
+    let v = &p.config["verification"];
+    assert_eq!(
+        (&v["mode"], &v["on_fail"], &v["enabled"]),
+        (&json!("Web"), &json!("Nothing"), &json!(true))
+    );
+    assert_eq!(p.left, Vec::<Value>::new());
+    b["set"][1][1] = json!("Captcha");
     let set = b["set"].as_array_mut().unwrap();
-    set.push(json!(["verification.mode", "Web"]));
     set.push(json!(["joingate.enabled", "yes"]));
     set.push(json!(["permits.eo", ["9"]]));
     let v = w.run(b).await;
@@ -710,7 +831,7 @@ async fn picked_settings_get_the_checks_of_a_save() {
     let c = w.config().await;
     assert_eq!(
         (&c["verification"]["mode"], &c["verification"]["on_fail"]),
-        (&json!("Web"), &json!("Nothing"))
+        (&json!("Captcha"), &json!("Kick"))
     );
     assert_eq!(c["verification"]["enabled"], true);
     assert!(!c["permits"].to_string().contains("\"9\"") && c["joingate"]["enabled"] != "yes");
@@ -748,4 +869,426 @@ async fn one_server_is_never_set_up_twice_at_once() {
     assert_eq!(go_on_once(&w.st, Some(w.g)).await.unwrap(), 1);
     assert_eq!(w.ended().await["state"], "failed");
     assert!(w.writes().await.is_empty());
+}
+
+/// What a member who holds `held` may do in a channel, by Discord's rule.
+fn may(state: &Value, g: i64, channel: &str, held: &[u64]) -> u64 {
+    let img = crate::recovery::live_image(g, &state["roles"], &state["channels"]);
+    let c = img.channels.iter().find(|c| c.name == channel).unwrap();
+    brim_antinuke::reach::perms_in(c, &img.roles, g as u64, held, None)
+}
+
+/// Right after a run a lock stops the members, and the check of the lockdown and the Overview find
+/// nothing that the setup should have solved.
+#[tokio::test]
+async fn after_setup_a_lock_stops_members() {
+    use brim_automod::lockdown::{plan, LockKind, Op, RoleInfo, SEND_MESSAGES, VIEW_CHANNEL};
+    let Some(w) = World::new(17, json!({"world": "new"})).await else {
+        return;
+    };
+    // All the values that the page sends.
+    let mut b = one_click();
+    let all = crate::security_setup::wanted().iter();
+    b["set"] = all.map(|(k, v)| json!([k, v])).collect();
+    let v = w.run(b).await;
+    all_ok(&v);
+    let (mut s, c) = (w.d.state().await, w.config().await);
+    let member: u64 = c["lockdown"]["main_roles"][0]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let writes = |s: &Value, name: &str, held: &[u64]| {
+        let has = VIEW_CHANNEL | SEND_MESSAGES;
+        may(s, w.g, name, held) & has == has
+    };
+    assert!(
+        writes(&s, "general", &[member]),
+        "without a lock they write"
+    );
+    // Someone who is not verified yet sees only what they need.
+    let sees = |name: &str| may(&s, w.g, name, &[]) & VIEW_CHANNEL != 0;
+    assert!(sees("verification") && !sees("general"));
+    let golden = c["catch"]["channel"].clone();
+    let golden = s["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == golden)
+        .unwrap()["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(writes(&s, &golden, &[member]) && !sees(&golden));
+    let roles: Vec<RoleInfo> = s["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| RoleInfo {
+            id: r["id"].as_str().unwrap().parse().unwrap(),
+            perms: r["permissions"].as_str().unwrap().parse().unwrap(),
+            position: r["position"].as_i64().unwrap() as i32,
+            managed: r["managed"] == true,
+        })
+        .collect();
+    let lock = plan(&LockKind::Server, w.g as u64, &[member], &roles, 99, false);
+    for o in lock.ops {
+        if let Op::SetRolePerms { role, perms } = o {
+            let l = s["roles"].as_array_mut().unwrap().iter_mut();
+            let r = l
+                .into_iter()
+                .find(|r| r["id"] == *role.to_string())
+                .unwrap();
+            r["permissions"] = json!(perms.to_string());
+        }
+    }
+    assert!(!writes(&s, "general", &[member]), "a lock stops them");
+    // The lockdown's check: nothing about @everyone or the Member role.
+    let found = crate::lockdown::members_get_past(&w.st, w.g, &c).await;
+    assert!(!found.unwrap());
+    let r = w.overview().await;
+    let bad: Vec<&Value> = r.iter().filter(|r| r["severity"] == "bad").collect();
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+impl World {
+    async fn sql(&self, q: &'static str) {
+        sqlx::query(q)
+            .bind(self.g)
+            .execute(&self.st.db)
+            .await
+            .unwrap();
+    }
+
+    fn bot(&self, how: u8) {
+        self.bot.store(how, SeqCst);
+    }
+
+    /// Starts a run and waits until it waits for the bot.
+    async fn start_to_giving(&self) {
+        assert_eq!(self.start(one_click()).await.unwrap()["started"], true);
+        for _ in 0..400 {
+            if !self.state().await["giving"].is_null() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the run did not wait: {}", self.state().await);
+    }
+
+    /// Nobody lost a thing: a member without a role sees and writes as before the run.
+    async fn still_open(&self) -> bool {
+        let s = self.d.state().await;
+        let both = (1 << 10) | (1 << 11);
+        may(&s, self.g, "general", &[]) & both == both
+    }
+}
+
+/// No channel is hidden before the bot gave everyone here the role; the page sees how far it is, a
+/// restart in between goes on with the same wait, and the settings are saved by then.
+#[tokio::test]
+async fn the_members_get_the_role_before_a_channel_is_hidden() {
+    let Some(w) = World::new(18, json!({"world": "new"})).await else {
+        return;
+    };
+    // An older verification gave its role to the members of then: that counts for nothing now.
+    w.sql("insert into verify_started (guild_id, on_at, granted, roles, pass_roles) values ($1, now() - interval '9 days', true, '{5}', '{5}')").await;
+    w.bot(BOT_AWAY);
+    w.start_to_giving().await;
+    assert_eq!(w.config().await["verification"]["enabled"], true, "saved");
+    let row: (bool, bool) = sqlx::query_as(
+        "select granted, on_at > now() - interval '1 minute' from verify_started where guild_id = $1",
+    )
+    .bind(w.g)
+    .fetch_one(&w.st.db)
+    .await
+    .unwrap();
+    assert_eq!(row, (false, true), "everyone here now gets it");
+    brim_core::verify_pass::note(&w.st.db, w.g, 120, 0, Some(3000))
+        .await
+        .unwrap();
+    let v = w.state().await;
+    assert_eq!(v["giving"], json!({"done": 120, "total": 3000}), "{v:#}");
+    assert!(w.still_open().await);
+    let asked = "select (progress->>'asked')::bigint from auto_setup_runs where guild_id = $1";
+    let asked = || async {
+        let q = sqlx::query_scalar::<_, Option<i64>>(asked).bind(w.g);
+        q.fetch_one(&w.st.db).await.unwrap()
+    };
+    let first = asked().await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    resume(&w).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(w.still_open().await);
+    assert!(first.is_some() && asked().await == first, "the same wait");
+    w.bot(BOT_WORKS);
+    all_ok(&w.ended().await);
+    assert!(!w.still_open().await);
+    assert_eq!(w.version().await, 1);
+}
+
+/// The bot is away, or Discord refuses it the role: nothing is hidden, the result says why in plain
+/// words and verification does not count as on. The next run does the rest.
+#[tokio::test]
+async fn without_the_role_no_channel_is_hidden() {
+    for (n, how, says) in [
+        (19, BOT_AWAY, "The bot did not answer"),
+        (20, BOT_REFUSED, "drag Brim's role to the top"),
+        (26, BOT_NO_BUTTON, "The Verify button is not"),
+    ] {
+        let Some(w) = World::new(n, json!({"world": "new"})).await else {
+            return;
+        };
+        w.bot(how);
+        let v = w.run(one_click()).await;
+        assert_eq!(v["state"], "done", "{v:#}");
+        let left = v["left"].as_array().unwrap();
+        assert_eq!(left.len(), 1, "{v:#}");
+        assert_eq!(left[0]["step"], "Member-only channels");
+        let text = left[0]["text"].as_str().unwrap();
+        assert!(text.contains(says) && text.contains("stay open"), "{text}");
+        assert!(!v["on"].as_array().unwrap().contains(&json!("verification")));
+        assert!(w.still_open().await);
+        w.bot(BOT_WORKS);
+        all_ok(&w.run(one_click()).await);
+        assert!(!w.still_open().await);
+        w.nothing_twice().await;
+    }
+}
+
+/// The run and the bot never both make a verification channel: they take one lock, and a channel
+/// saved while the run was cut off is the one that stays.
+#[tokio::test]
+async fn there_is_one_verification_channel() {
+    let Some(w) = World::new(21, json!({"world": "new"})).await else {
+        return;
+    };
+    let mut bot = w.st.db.begin().await.unwrap();
+    sqlx::query("select pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("verification_setup:{}", w.g))
+        .execute(&mut *bot)
+        .await
+        .unwrap();
+    let r = w.start(one_click()).await;
+    assert!(matches!(r, Err(ApiError::Busy(_))), "{r:?}");
+    assert!(w.writes().await.is_empty());
+    bot.commit().await.unwrap();
+    // Cut right after its own channel was made.
+    w.d.limit(json!([{"routes": ["PATCH /guilds/*"], "limit": 0, "per": 3}]))
+        .await;
+    assert_eq!(w.start(one_click()).await.unwrap()["started"], true);
+    while !w.names("channels").await.contains(&"verification".into()) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let path = format!("/guilds/{}/channels", w.g);
+    let theirs =
+        w.d.as_owner("POST", &path, json!({"name": "come-in"}))
+            .await;
+    let c = json!({"verification": {"channel": theirs["id"]}});
+    sqlx::query("insert into guild_config (guild_id, version, config) values ($1, 1, $2)")
+        .bind(w.g)
+        .bind(c)
+        .execute(&w.st.db)
+        .await
+        .unwrap();
+    resume(&w).await;
+    let v = w.ended().await;
+    assert_eq!(v["state"], "done", "{v:#}");
+    assert_eq!(w.config().await["verification"]["channel"], theirs["id"]);
+    let l = w.names("channels").await;
+    assert!(
+        l.contains(&"come-in".into()) && !l.contains(&"verification".into()),
+        "{l:?}"
+    );
+}
+
+/// A Trusted Admin starts the setup: what only an owner may set is refused as on its own page.
+#[tokio::test]
+async fn a_trusted_admin_sets_nothing_of_the_owner() {
+    let world = json!({"world": "new", "members": [{"id": 8}]});
+    let Some(mut w) = World::new(22, world).await else {
+        return;
+    };
+    w.sql("insert into trusted_admins (guild_id, user_id) values ($1, 8) on conflict do nothing")
+        .await;
+    w.s.user_id = 8;
+    let level = api::require(&w.st, &w.s, w.g, Level::Admin, true)
+        .await
+        .unwrap();
+    assert!(level == Level::Admin);
+    let mut set = vec![];
+    let mut may = vec![];
+    for sec in access::SECTIONS {
+        // A value of a wrong kind is refused too, as on the page.
+        for value in [json!({"enabled": true}), json!(5)] {
+            let mut c = json!({});
+            let r = api::section_into(&w.st, &w.s, w.g, sec, value.clone(), &mut c).await;
+            if value.is_object() && matches!(r, Err(ApiError::Forbidden(_))) {
+                set.push(json!([format!("{sec}.enabled"), true]));
+            }
+            may.push((sec, r.is_ok()));
+        }
+    }
+    assert!(set.len() >= 5, "the settings of the owner: {set:?}");
+    assert!(may.iter().skip(1).step_by(2).all(|m| !m.1), "{may:?}");
+    let names: Vec<String> = set
+        .iter()
+        .map(|x| {
+            x[0].as_str()
+                .unwrap()
+                .split_once('.')
+                .unwrap()
+                .0
+                .to_string()
+        })
+        .collect();
+    let b = Setup {
+        set: serde_json::from_value(json!(set)).unwrap(),
+        ..Default::default()
+    };
+    let first = Picture::read(&w.st, w.g).await.unwrap();
+    let p = design(&w.st, &w.s, w.g, &b, first, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(p.left.len(), names.len(), "{:#?}", p.left);
+    let ok = p
+        .left
+        .iter()
+        .all(|l| l["text"] == "Your access does not let you change this.");
+    assert!(ok, "{:#?}", p.left);
+    for sec in names {
+        assert_ne!(p.config[&sec]["enabled"], true, "{sec}");
+    }
+    w.sql("delete from trusted_admins where guild_id = $1")
+        .await;
+}
+
+/// A value picked in the setup is a choice, so the Overview row "Security setup differs" counts it
+/// as kept; one that was not saved, or that nobody picked, is not.
+#[tokio::test]
+async fn a_value_picked_in_the_setup_is_kept_on_the_overview() {
+    let Some(w) = World::new(23, json!({"world": "new"})).await else {
+        return;
+    };
+    w.sql("delete from overview_kept where guild_id = $1").await;
+    let mut b = one_click();
+    let set = b["set"].as_array_mut().unwrap();
+    set.push(json!(["joinraid.enabled", true]));
+    set.push(json!(["joinraid.count", 40]));
+    set.push(json!(["panic.executors", 5]));
+    b["chosen"] = json!({"verification.on_fail": "Nothing", "panic.executors": 9, "not.real": 1});
+    b["set"][2][1] = json!("Nothing");
+    all_ok(&w.run(b).await);
+    let kept = crate::rowmodel::kept(&w.st, w.g).await.unwrap();
+    let ids: Vec<&str> = kept.iter().map(|(i, _)| i.as_str()).collect();
+    assert_eq!(ids, ["security_profile:verification.on_fail"]);
+    let left = crate::security_setup::changes_kept(&w.config().await, &kept);
+    assert!(left.iter().all(|x| x.key != "verification.on_fail"));
+    assert!(left.iter().any(|x| x.key == "joinraid.count"));
+    w.sql("delete from overview_kept where guild_id = $1").await;
+}
+
+/// A main or verification role that Brim may not give would keep every new member out: a page save
+/// that adds it is refused with the one thing to do, the setup stops before its first change, and
+/// no channel is hidden for it. One that is saved already does not stop another change.
+#[tokio::test]
+async fn a_role_brim_may_not_give_is_refused_before_it_shuts_anyone_out() {
+    let Some(w) = World::new(24, json!({"world": "new"})).await else {
+        return;
+    };
+    let path = format!("/guilds/{}/roles", w.g);
+    let b = json!({"name": "Helper", "permissions": "2"});
+    let role = w.d.as_owner("POST", &path, b).await["id"].clone();
+    // Above it, so only its permission is wrong.
+    drag_to_top(&w).await;
+    let fix = "Reject Members off the role Helper";
+    let said = |r: Result<Vec<String>, ApiError>| match r {
+        Err(ApiError::BadRequest(why)) => why,
+        r => panic!("{r:?}"),
+    };
+    let verify = json!({"enabled": true, "mode": "Button", "roles": [role]});
+    let main = json!({"main_roles": [role]});
+    for (sec, value) in [("verification", &verify), ("lockdown", &main)] {
+        let mut c = json!({});
+        let r = api::section_into(&w.st, &w.s, w.g, sec, value.clone(), &mut c).await;
+        let why = said(r);
+        assert!(why.contains(fix), "{sec}: {why}");
+        assert!(c[sec].is_null());
+        // Stored already: another change of the section goes through.
+        let mut c = json!({ sec: value });
+        let mut next = value.clone();
+        next["dm"] = json!(true);
+        let r = api::section_into(&w.st, &w.s, w.g, sec, next, &mut c).await;
+        assert!(r.is_ok(), "{sec}: {r:?}");
+    }
+    let c = json!({"verification": verify, "lockdown": main});
+    let why = channel_access::blocked(&w.st, w.g, &c).await.unwrap();
+    assert!(why.as_ref().is_some_and(|w| w.contains(fix)), "{why:?}");
+    // Picked while it was fine, dangerous since.
+    sqlx::query("insert into guild_config (guild_id, version, config) values ($1, 1, $2)")
+        .bind(w.g)
+        .bind(&c)
+        .execute(&w.st.db)
+        .await
+        .unwrap();
+    w.d.clear_calls().await;
+    let v = w.start(one_click()).await.unwrap();
+    assert_eq!(v["blocks"][0]["kind"], "role", "{v:#}");
+    assert!(v["blocks"][0]["fix"].as_str().unwrap().contains(fix));
+    assert!(w.writes().await.is_empty());
+}
+
+/// A role that holds only what @everyone holds is not dangerous: "Remove dangerous roles" takes it
+/// from nobody, and the list before it is turned on says the same as the bot does.
+#[tokio::test]
+async fn a_colour_role_is_not_on_the_list_of_dangerous_roles() {
+    let world = json!({"world": "new", "members": [{"id": 9}]});
+    let Some(w) = World::new(25, world).await else {
+        return;
+    };
+    let path = format!("/guilds/{}/roles", w.g);
+    let colour = json!({"name": "Red", "permissions": (1u64 << 17).to_string()});
+    let mut give = vec![w.d.as_owner("POST", &path, colour).await["id"].clone()];
+    let count = || async {
+        w.st.discord.memo.lock().unwrap().clear();
+        let r = crate::ops::enforce_permits_preview(State(w.st.clone()), w.s.clone(), Path(w.g));
+        r.await.unwrap().0
+    };
+    let kick = json!({"name": "Kicker", "permissions": "2"});
+    give.push(w.d.as_owner("POST", &path, kick).await["id"].clone());
+    drag_to_top(&w).await;
+    for (role, want) in give.iter().zip([0, 1]) {
+        let at = format!("/guilds/{}/members/9/roles/{}", w.g, role.as_str().unwrap());
+        w.d.as_owner("PUT", &at, Value::Null).await;
+        let v = count().await;
+        assert_eq!(v["count"], want, "{v}");
+    }
+}
+
+/// Website is offered only where people can verify there; a server that has it set keeps seeing it.
+#[test]
+fn website_is_not_offered_without_captcha_keys() {
+    let mut all = json!(crate::schema::schema());
+    let has = |all: &Value| {
+        let sec = all.as_array().unwrap().iter();
+        let sec = sec
+            .into_iter()
+            .find(|s| s["name"] == "verification")
+            .unwrap();
+        let f = sec["fields"].as_array().unwrap().iter();
+        let f = f.into_iter().find(|f| f["path"] == "mode").unwrap();
+        f["options"].as_array().unwrap().contains(&json!("Web"))
+    };
+    assert!(has(&all));
+    let before = all.clone();
+    sections::no_website(&mut all);
+    assert!(!has(&all));
+    let n = |v: &Value| {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["fields"].as_array().map_or(0, Vec::len))
+            .sum::<usize>()
+    };
+    assert_eq!(n(&all), n(&before), "nothing else is gone");
 }

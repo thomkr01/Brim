@@ -45,9 +45,32 @@ pub fn fill(c: &mut Value, sec: &str) -> Vec<&'static str> {
     filled
 }
 
+/// Website kicks nobody itself: a member who does not pass only stays without the role, so its
+/// Action is Nothing. The page's draft and the server's save both use this. True when it changed.
+pub fn website(c: &mut Value) -> bool {
+    let v = &mut c["verification"];
+    let wrong = v["mode"] == "Web" && v["on_fail"] != "Nothing";
+    if wrong {
+        v["on_fail"] = json!("Nothing");
+    }
+    wrong
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The recommended Action is Kick, which the server refuses with Website.
+    #[test]
+    fn website_has_no_action() {
+        let mut c = json!({"verification": {"mode": "Web"}});
+        fill(&mut c, "verification");
+        assert_eq!(c["verification"]["on_fail"], json!("Kick"));
+        assert!(website(&mut c) && !website(&mut c));
+        assert_eq!(c["verification"]["on_fail"], json!("Nothing"));
+        let mut other = json!({"verification": {"mode": "Captcha", "on_fail": "Kick"}});
+        assert!(!website(&mut other));
+    }
 
     #[test]
     fn fill_keeps_every_saved_value() {

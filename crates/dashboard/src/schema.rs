@@ -2409,7 +2409,7 @@ fn bool_help(sec: &str, path: &str, card: &str) -> Option<String> {
         ("joingate", "expose_min_age") => "Off: the DM does not say how old an account must be.",
         ("joingate", "username_post_join") => "Also checks a member's name again when they change their name or nickname.",
         ("joinraid", "enabled") => "Off: Brim does not look for join raids. Voice Raid has its own switch and keeps running.",
-        ("joinraid", "suspicious_only") => "Only suspicious accounts count towards the minimum trigger: no profile picture, an account younger than the Join Gate minimum age, a name that matches a Join Gate name filter, or a known spammer.",
+        ("joinraid", "suspicious_only") => "Only suspicious accounts count towards the minimum trigger: no profile picture, an account younger than the Join Gate minimum age, a name that matches a Join Gate name filter, a known spammer, or accounts that were made close together.",
         ("joinraid", "flag_no_avatar") => "During a raid, joiners without a profile picture get the raid action.",
         ("lockdown", "channels") => "A server lock takes the chat permissions from your main roles in every channel.",
         ("lockdown", "roles") => "A server lock takes dangerous permissions, such as Ban Members and Manage Channels, from every role below Brim. Staff can still write.",

@@ -31,7 +31,7 @@ fn id(v: &Value) -> u64 {
     text.or(v.as_u64()).unwrap_or(0)
 }
 
-fn is_temp(s: &str) -> bool {
+pub(crate) fn is_temp(s: &str) -> bool {
     s.parse::<u64>().is_ok_and(|n| n >= TEMP)
 }
 
@@ -703,8 +703,8 @@ impl Changes {
     }
 
     /// After the settings are saved go: the changes that hide a channel that was there from
-    /// @everyone (until the save the bot gives nobody the Member role), and those of `keep`, which
-    /// the bot puts back in its old place until it knows the new one.
+    /// @everyone, or take permissions from it (until the save the bot gives nobody the Member role),
+    /// and those of `keep`, which the bot puts back in its old place until it knows the new one.
     pub fn sort_late(&mut self, guild: i64, keep: Option<u64>) {
         for o in &mut self.ops {
             if let What::EditChannel { id: i, allow, .. } = &o.what {
@@ -712,6 +712,34 @@ impl Changes {
                     .iter()
                     .any(|a| id(&a["id"]) == guild as u64 && id(&a["deny"]) & VIEW != 0);
                 o.late = shut || Some(*i) == keep;
+            }
+            if let What::EditRole { id: i, .. } = &o.what {
+                o.late = *i == guild as u64;
+            }
+        }
+    }
+
+    /// Whether a change takes from @everyone what the members' role gives: it waits until everyone
+    /// here has that role.
+    pub fn shuts(&self, guild: i64) -> bool {
+        self.ops.iter().any(|o| match &o.what {
+            What::EditRole { id: i, .. } => *i == guild as u64,
+            What::EditChannel { allow, .. } if o.late => {
+                allow.iter().any(|a| id(&a["id"]) == guild as u64)
+            }
+            _ => false,
+        })
+    }
+
+    /// Takes those changes ([`Self::shuts`]) out; the rest of the plan stays.
+    pub fn stay_open(&mut self, guild: i64) {
+        for o in self.ops.iter_mut().filter(|o| o.late) {
+            match &mut o.what {
+                What::EditRole { id: i, set } if *i == guild as u64 => set.clear(),
+                What::EditChannel { allow, .. } => {
+                    allow.retain(|a| id(&a["id"]) != guild as u64);
+                }
+                _ => {}
             }
         }
     }
@@ -768,6 +796,13 @@ pub(crate) struct Progress {
     pub done: BTreeMap<usize, Option<String>>,
     /// The settings are saved.
     pub saved: bool,
+    /// When the run asked the bot to give the members' role to everyone here (unix seconds, the
+    /// database's clock); 0 before.
+    #[serde(default)]
+    pub asked: i64,
+    /// Everyone here has the role, or why not: then no channel is hidden.
+    #[serde(default)]
+    pub here: Option<Result<(), String>>,
     pub touched: crate::discord::Touched,
 }
 
