@@ -196,7 +196,7 @@ async fn check(
     };
     let (_, config) = store::current(&st.db, guild).await?;
     let p = design(&st, &s, guild, &b, first, config).await?;
-    Ok(Json(json!({"blocks": p.blocks})))
+    Ok(Json(json!({"blocks": p.blocks, "says": p.says})))
 }
 
 /// Starts a run. Before its first change it answers what stops it (`blocks`), or how many channels
@@ -426,6 +426,12 @@ struct Plan {
     /// The access of the person when their settings were checked, as a number: the save asks it again.
     #[serde(default)]
     level: u8,
+    /// What @everyone might do when the plan was made.
+    #[serde(default)]
+    every: u64,
+    /// What the setup takes from people, said before it starts.
+    #[serde(default)]
+    says: Vec<String>,
 }
 
 impl Plan {
@@ -463,6 +469,7 @@ async fn design(
             config: start.clone(),
             start,
             level: level as u8,
+            every: first.everyone(),
             ..Default::default()
         },
     };
@@ -743,12 +750,44 @@ impl Design<'_> {
         let id = |r: &crate::ops::Role| r.id.parse::<u64>().unwrap_or(0);
         let held: Vec<(u64, u64)> = main
             .iter()
-            .map(|r| (id(r), r.perms() | VIEW_CHANNEL | SEND_MESSAGES))
+            .map(|r| match plan::is_temp(&r.id) {
+                // One that is there keeps what the server took from it: members may only read, say.
+                true => (id(r), r.perms() | VIEW_CHANNEL | SEND_MESSAGES),
+                false => (id(r), r.perms()),
+            })
             .collect();
         for (r, perms) in crate::ops::everyone_to_main(g, every, &held) {
             if of(&r.to_string()).is_some_and(|x| x.perms() != perms) {
                 set(r, perms).await?;
             }
+        }
+        if every == 0 {
+            return Ok(());
+        }
+        self.out.says.push("What @everyone may do in your server moves to the Member role, so a lockdown can stop members.".into());
+        // Other bots get no Member role: each keeps what @everyone gave it, on its own role.
+        let safe = crate::ops::everyone_to_main(g, every, &[(0, 0)])[0].1;
+        let mut lose = vec![];
+        for b in plan::so_far().bots() {
+            let Some(r) = of(&b.to_string()) else {
+                continue;
+            };
+            // One with Administrator may do everything already.
+            if r.perms() & (1 << 3) != 0 || r.perms() & safe == safe {
+                continue;
+            }
+            match r.position < bot_pos {
+                true => drop(set(id(r), r.perms() | safe).await?),
+                false => lose.push(r.name.clone()),
+            }
+        }
+        if !lose.is_empty() {
+            self.out.says.push(format!("These bots stand above Brim's role and can lose permissions that @everyone gave them: {}. Give their roles what they need.", names(&lose)));
+        }
+        let gone = every & brim_antinuke::DANGEROUS_PERMS;
+        if gone != 0 {
+            let l = brim_antinuke::dangerous_names(gone).join("; ");
+            self.out.says.push(format!("Members lose: {l}."));
         }
         const PING: u64 = brim_antinuke::MENTION_EVERYONE;
         if every & PING == 0 {
@@ -762,6 +801,12 @@ impl Design<'_> {
                 set(id(r), r.perms() & !PING).await?;
                 self.out.copies.push(r.name.clone());
             }
+        }
+        if !self.out.copies.is_empty() {
+            let l = names(&self.out.copies);
+            self.out
+                .says
+                .push(format!("These roles can no longer mention @everyone: {l}."));
         }
         Ok(())
     }
@@ -912,10 +957,27 @@ async fn blocks(
     let base = reach::bot_base(&was.roles, g, &first.mine());
     let mut lacks = reach::bot_missing(&was.roles, g, &first.mine());
     if base & (1 << 3) == 0 {
-        let sets = p.changes.bits() & !base;
+        let had = |r: u64| {
+            was.roles
+                .iter()
+                .find(|x| x.id == r)
+                .map_or(0, |x| x.permissions)
+        };
+        let gives = img
+            .roles
+            .iter()
+            .fold(0, |b, r| match was.roles.iter().any(|x| x.id == r.id) {
+                true => b | (r.permissions & !had(r.id)),
+                false => b,
+            });
+        let sets = (p.changes.bits() | gives) & !base;
         if sets != 0 && lacks.is_empty() {
             lacks.push("Administrator");
         }
+    }
+    // What only @everyone gives Brim is gone after the setup.
+    if lacks.is_empty() {
+        lacks = reach::bot_missing(&img.roles, g, &first.mine());
     }
     if !lacks.is_empty() {
         let l: Vec<String> = lacks.iter().map(|x| x.to_string()).collect();
@@ -1059,6 +1121,9 @@ const NO_BOT: Duration = match cfg!(test) {
     true => Duration::from_secs(4),
     false => Duration::from_secs(120),
 };
+
+/// How long the pass may stand in line behind other work of a bot that is there.
+const IN_LINE: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 3600 });
 
 /// How long the bot has to post the Verify button.
 const NO_BUTTON: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 30 });
@@ -1225,7 +1290,18 @@ impl Run {
                     maker.at = self.again(|| Picture::read(&st, guild)).await?;
                 }
             }
-            let late = self.late(&plan, &p);
+            let mut late = plan.changes.clone();
+            if verifies && late.shuts(guild) {
+                // After a restart nothing says how old the wait was.
+                if job.cut {
+                    maker.at = self.again(|| Picture::read(&st, guild)).await?;
+                }
+                self.fits(&plan, &mut p, &mut late, &maker.at).await?;
+            }
+            let gate = channel_access::config_gate(&now);
+            if gate.is_some() || matches!(p.here, Some(Err(_))) {
+                late.stay_open(guild);
+            }
             let end = maker
                 .make(&late, true, &mut p, |p| self.keep(&plan, p))
                 .await;
@@ -1402,15 +1478,39 @@ impl Run {
         v?.as_object().filter(|c| !c.is_empty()).cloned()
     }
 
-    /// The changes after the save. While verification gives nobody a role, or not everyone here has
-    /// it, no channel is shut.
-    fn late(&self, plan: &Plan, p: &Progress) -> Changes {
-        let mut c = plan.changes.clone();
-        let gate = channel_access::config_gate(&settings(plan, p).0);
-        if gate.is_some() || matches!(p.here, Some(Err(_))) {
-            c.stay_open(self.guild);
+    /// Looks again right before members lose a thing, because the wait for the bot can take hours:
+    /// the starter still has the access, verification still gives the same roles, and @everyone
+    /// loses only what the plan takes from it. When a role did not get its permissions, @everyone
+    /// keeps its own.
+    async fn fits(
+        &self,
+        plan: &Plan,
+        p: &mut Progress,
+        late: &mut Changes,
+        at: &Picture,
+    ) -> Result<(), ApiError> {
+        let (st, guild) = (&self.st, self.guild);
+        let ask = || api::require(st, &self.s, guild, Level::Admin, false);
+        if (self.again(ask).await? as u8) < plan.level {
+            return Err(ApiError::Forbidden("your access changed during the setup"));
         }
-        c
+        let (_, now) = store::current(&st.db, guild).await?;
+        let ours = settings(plan, p).0;
+        let same = |s: &str, k: &str| now[s][k] == ours[s][k];
+        if !crate::overview::on(&now, "verification")
+            || channel_access::config_gate(&now).is_some()
+            || !same("lockdown", "main_roles")
+            || !same("verification", "roles")
+        {
+            p.here = Some(Err("Your channels stay open to everyone. Verification was changed during the setup. Run setup again.".into()));
+            return Ok(());
+        }
+        let ops = plan.changes.ops.iter().enumerate();
+        let whole = !ops.into_iter().any(|(n, o)| {
+            matches!(o.what, What::EditRole { .. }) && matches!(p.done.get(&n), Some(Some(_)))
+        });
+        late.everyone_loses(guild, plan.every, at.everyone(), whole);
+        Ok(())
     }
 
     /// The bot's part of verification: it gives the members who are here already the role that opens
@@ -1488,7 +1588,7 @@ impl Run {
     async fn everyone_has_it(
         &mut self,
         plan: &Plan,
-        p: &Progress,
+        p: &mut Progress,
     ) -> Result<Result<(), &'static str>, ApiError> {
         use brim_core::verify_pass::{ask, read, State};
         let (st, guild) = (self.st.clone(), self.guild);
@@ -1500,10 +1600,12 @@ impl Run {
         let roles = ids(brim_automod::join::verify_roles_of(&config));
         let main = config["lockdown"]["main_roles"].as_array();
         let main = ids(main.map_or(&[], Vec::as_slice));
+        let channel = own(&config["verification"]["channel"]);
         let (began, mut moved, mut last) = (Instant::now(), Instant::now(), None);
         let mut saved = false;
         loop {
             let now = read(&st.db, guild, &roles, p.asked).await?;
+            p.missed = now.missed;
             match now.state {
                 State::Done => return Ok(Ok(())),
                 State::Refused(_) if now.given.iter().any(|r| main.contains(r)) => {
@@ -1522,7 +1624,19 @@ impl Run {
             // A pass that began can wait for Discord; one that nobody takes up has no bot.
             let limit = if now.total == 0 { NO_BOT } else { NO_BOT * 5 };
             if moved.elapsed() > limit {
+                // The bot posted the button, so it is there: the pass stands in line behind other work.
+                let there = setup_run::panel_in(&st.db, guild)
+                    .await?
+                    .map(|c| c.to_string());
+                let there = there.is_some() && there == channel;
+                if there && moved.elapsed() < IN_LINE {
+                    self.rest().await?;
+                    continue;
+                }
                 if brim_core::protect::why(&st.db, guild).await?.is_none() {
+                    if there {
+                        return Ok(Err("Brim had too much other work to give the members here the Member role. Run setup again later."));
+                    }
                     return Ok(Err("The bot did not answer, so the members here do not have the Member role yet. Check that Brim is online in Discord. Then run setup again."));
                 }
                 moved = Instant::now();
@@ -1655,7 +1769,8 @@ impl Run {
     /// it all from one taken before the run.
     async fn backup(&self) {
         let now = chrono::Utc::now().timestamp();
-        let by = json!({"by": self.s.user_id});
+        // Its own work, not a person's: who may start a setup may not always ask for a backup.
+        let by = json!({"setup": true});
         let q = brim_core::jobs::enqueue(&self.st.db, self.guild, "backup_create", by, now);
         if let Err(e) = q.await {
             tracing::warn!(guild = self.guild, "queueing the backup failed: {e}");
@@ -1740,6 +1855,9 @@ fn notes(plan: &Plan, p: &Progress, i: usize) -> Vec<String> {
     }
     if let (MEMBERS, Some(Err(why))) = (i, &p.here) {
         out.push(why.clone());
+    }
+    if let (MEMBERS, 1.., Some(Ok(()))) = (i, p.missed, &p.here) {
+        out.push(format!("{} of the members here did not get the Member role and see only the verification channel. Brim tries again within the hour.", p.missed));
     }
     let ends = settings(plan, p).1.into_iter().filter(|x| x.0 == i);
     if !open(plan, p, i) {

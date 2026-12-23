@@ -16,6 +16,10 @@ const BOT_WORKS: u8 = 0;
 const BOT_AWAY: u8 = 1;
 const BOT_REFUSED: u8 = 2;
 const BOT_NO_BUTTON: u8 = 3;
+/// It posts the button and has no time for the members.
+const BOT_BUSY: u8 = 4;
+/// Discord refuses it one member.
+const BOT_MISSES: u8 = 5;
 
 /// The bot's part of a run, as its jobs do it: gives the verification roles to everyone here and
 /// notes how far it is, and posts the Verify button.
@@ -32,7 +36,10 @@ async fn bot(st: AppState, g: i64, how: std::sync::Weak<AtomicU8>) {
             .unwrap();
         let (_, c) = store::current(&st.db, g).await.unwrap();
         for kind in [setup_run::FOLLOW, KIND] {
-            if how == BOT_AWAY || !jobs.iter().any(|j| j == kind) {
+            if how == BOT_AWAY
+                || (how == BOT_BUSY && kind == KIND)
+                || !jobs.iter().any(|j| j == kind)
+            {
                 continue;
             }
             let did = match (kind, how) {
@@ -41,7 +48,8 @@ async fn bot(st: AppState, g: i64, how: std::sync::Weak<AtomicU8>) {
                     let roles = brim_automod::join::verify_roles_of(&c).iter();
                     let roles = roles.map(|r| r.as_str().unwrap().parse().unwrap());
                     let roles: Vec<i64> = roles.collect();
-                    note(&st.db, g, 1, 0, Some(2)).await.unwrap();
+                    let missed = usize::from(how == BOT_MISSES);
+                    note(&st.db, g, 1, missed, Some(2)).await.unwrap();
                     whole(&st.db, g, &roles).await.unwrap();
                     run("update verify_started set granted = true, roles = pass_roles where guild_id = $1")
                 }
@@ -357,6 +365,18 @@ async fn a_new_server_is_set_up_with_few_calls() {
         .await
         .unwrap();
     assert_eq!(backups, 1);
+    let by: Value = sqlx::query_scalar(
+        "select payload from scheduled_jobs where guild_id = $1 and kind = 'backup_create'",
+    )
+    .bind(w.g)
+    .fetch_one(&w.st.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        by,
+        json!({"setup": true}),
+        "nobody's own, so it is not refused to a Trusted Admin"
+    );
 
     // Again: nothing to do, so nothing is written and there is no new version.
     w.d.clear_calls().await;
@@ -1035,6 +1055,7 @@ async fn without_the_role_no_channel_is_hidden() {
         (19, BOT_AWAY, "The bot did not answer"),
         (20, BOT_REFUSED, "drag Brim's role to the top"),
         (26, BOT_NO_BUTTON, "The Verify button is not"),
+        (32, BOT_BUSY, "too much other work"),
     ] {
         let Some(w) = World::new(n, json!({"world": "new"})).await else {
             return;
@@ -1291,4 +1312,141 @@ fn website_is_not_offered_without_captcha_keys() {
             .sum::<usize>()
     };
     assert_eq!(n(&all), n(&before), "nothing else is gone");
+}
+
+fn perms(s: &Value, name: &str) -> u64 {
+    let l = s["roles"].as_array().unwrap();
+    let r = l.iter().find(|r| r["name"] == name).unwrap();
+    r["permissions"].as_str().unwrap().parse().unwrap()
+}
+
+/// The wait for the bot can take hours. Verification turned off meanwhile, or a starter who lost
+/// their access, ends it with nothing hidden; what the server gave @everyone meanwhile stays.
+#[tokio::test]
+async fn a_change_of_mind_during_the_wait_leaves_the_channels_open() {
+    let world = json!({"world": "new", "members": [{"id": 8}]});
+    let Some(mut w) = World::new(27, world.clone()).await else {
+        return;
+    };
+    w.bot(BOT_AWAY);
+    w.start_to_giving().await;
+    w.sql("update guild_config set config = jsonb_set(config, '{verification,enabled}', 'false') where guild_id = $1").await;
+    w.bot(BOT_WORKS);
+    let v = w.ended().await;
+    assert!(
+        v["left"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("was changed"),
+        "{v:#}"
+    );
+    assert!(w.still_open().await);
+
+    w = World::new(28, world.clone()).await.unwrap();
+    w.sql("insert into trusted_admins (guild_id, user_id) values ($1, 8) on conflict do nothing")
+        .await;
+    w.s.user_id = 8;
+    w.bot(BOT_AWAY);
+    w.start_to_giving().await;
+    w.sql("delete from trusted_admins where guild_id = $1")
+        .await;
+    w.s.user_id = 7;
+    w.bot(BOT_WORKS);
+    let v = w.ended().await;
+    assert_eq!(v["state"], "failed", "{v:#}");
+    assert!(w.still_open().await);
+
+    w = World::new(29, world).await.unwrap();
+    w.bot(BOT_AWAY);
+    w.start_to_giving().await;
+    let had = perms(&w.d.state().await, "@everyone");
+    let more = 1u64 << 19;
+    assert_eq!(had & more, 0);
+    let path = format!("/guilds/{0}/roles/{0}", w.g);
+    w.d.as_owner(
+        "PATCH",
+        &path,
+        json!({"permissions": (had | more).to_string()}),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    resume(&w).await;
+    w.bot(BOT_WORKS);
+    all_ok(&w.ended().await);
+    assert_eq!(perms(&w.d.state().await, "@everyone"), more);
+}
+
+/// Discord refuses the call that gives a role what @everyone loses: then @everyone keeps it.
+#[tokio::test]
+async fn everyone_keeps_its_permissions_when_a_role_did_not_get_them() {
+    let Some(w) = World::new(30, json!({"world": "new"})).await else {
+        return;
+    };
+    all_ok(&w.run(one_click()).await);
+    // As a setup of before left it: @everyone may all, the Member role nothing.
+    let s = w.d.state().await;
+    let role = |n: &str| {
+        s["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == n)
+            .unwrap()["id"]
+            .clone()
+    };
+    let set = async |r: Value, p: u64| {
+        let path = format!("/guilds/{}/roles/{}", w.g, r.as_str().unwrap());
+        w.d.as_owner("PATCH", &path, json!({"permissions": p.to_string()}))
+            .await;
+        w.st.discord.memo.lock().unwrap().clear();
+    };
+    set(role("@everyone"), 3072).await;
+    set(role("Member"), 0).await;
+    let to = "PATCH /guilds/*/roles/*";
+    w.d.fault(json!([{"routes": to, "nth": 1, "status": 403, "code": 50013, "message": "Missing Permissions"}])).await;
+    let v = w.run(one_click()).await;
+    assert_ne!(v["left"], json!([]), "{v:#}");
+    assert_eq!(perms(&w.d.state().await, "@everyone"), 3072);
+    all_ok(&w.run(one_click()).await);
+    let s = w.d.state().await;
+    assert_eq!((perms(&s, "@everyone"), perms(&s, "Member")), (0, 3072));
+    // Taken from the members on purpose: a later run does not give it back.
+    set(role("Member"), 1024).await;
+    all_ok(&w.run(one_click()).await);
+    assert_eq!(perms(&w.d.state().await, "Member"), 1024);
+}
+
+/// Another bot gets no Member role, so its own role keeps what @everyone gave it.
+#[tokio::test]
+async fn other_bots_keep_what_everyone_gave_them() {
+    let Some(w) = World::new(31, json!({"world": "new", "other_bot": "Music"})).await else {
+        return;
+    };
+    let c = w.check(one_click()).await;
+    let says = c["says"].to_string();
+    assert!(
+        says.contains("moves to the Member role") && says.contains("Mention @everyone"),
+        "{says}"
+    );
+    let had = perms(&w.d.state().await, "@everyone");
+    all_ok(&w.run(one_click()).await);
+    let s = w.d.state().await;
+    let safe = had & !brim_antinuke::DANGEROUS_PERMS;
+    assert_eq!(perms(&s, "Music") & safe, safe);
+    assert_eq!(perms(&s, "@everyone"), 0);
+}
+
+/// One member did not get the role: the channels are hidden, and the result says so.
+#[tokio::test]
+async fn a_member_without_the_role_is_said() {
+    let Some(w) = World::new(33, json!({"world": "new"})).await else {
+        return;
+    };
+    w.bot(BOT_MISSES);
+    let v = w.run(one_click()).await;
+    let left = v["left"].as_array().unwrap();
+    assert_eq!(left.len(), 1, "{v:#}");
+    let text = left[0]["text"].as_str().unwrap();
+    assert!(text.starts_with("1 of the members"), "{text}");
+    assert!(!w.still_open().await);
 }

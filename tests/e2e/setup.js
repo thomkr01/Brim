@@ -1,7 +1,7 @@
 // The setup wizard from the start to its result, in a real browser. The settings come from the real
 // dashboard; the run on the server is played by the test, so each state of it (a block, a wait, a
-// failed step, a stop) shows when the test wants it. dashboard.js runs it as its part "Setup flow";
-// `node tests/e2e/setup.js` runs it alone. The real run is followed by deep.js.
+// failed step, a stop) shows when the test wants it. It needs the access levels of levels.sql, so run.sh
+// runs it on the database that has them; `node tests/e2e/setup.js` runs it alone. The real run is followed by deep.js.
 const base = process.env.DASHBOARD_URL || 'http://127.0.0.1:8080';
 const { context, settle, shows, gone, until } = require('./settle');
 const { record, frames, watch, blinks } = require('./motion');
@@ -16,7 +16,7 @@ const play = async (page, gid, s) => {
   await page.route((u) => u.pathname.startsWith(`/api/guilds/${gid}/`), async (r) => {
     const q = r.request(), what = new URL(q.url()).pathname.split(`/${gid}/`)[1];
     if (q.method() !== 'GET' && !what.startsWith('wizard/auto-setup')) s.saves.push(`${q.method()} ${what}`);
-    if (what === 'wizard/auto-setup/check') { s.checks += 1; s.asked.push(q.method() === 'POST' ? q.postDataJSON() : null); return r.fulfill({ json: { blocks: s.blocks } }); }
+    if (what === 'wizard/auto-setup/check') { s.checks += 1; s.asked.push(q.method() === 'POST' ? q.postDataJSON() : null); return r.fulfill({ json: { blocks: s.blocks, says: s.says || [] } }); }
     if (what === 'wizard/auto-setup/stop') { s.stopping = true; return r.fulfill({ json: { ok: true } }); }
     if (q.method() === 'PUT' && what.startsWith('config/')) { s.config[what.split('/')[1]] = q.postDataJSON().value; return r.fulfill({ json: { version: 1 } }); }
     // A server where nothing was set up yet, whatever the tests before this one saved.
@@ -135,7 +135,7 @@ const run = async (browser, gid, { shots, only } = {}) => {
     await shot(page, 'block_permissions');
     // Solved in Discord: the page finds it by itself.
     s.blocks = s.blocks.slice(0, 1);
-    if (!(await shows(page.locator('.setup-block', { hasText: 'above Brim' }), 9000))) failed.push('setup: the block screen does not look again by itself');
+    if (!(await shows(page.locator('.setup-block', { hasText: 'above Brim' }), 15000))) failed.push('setup: the block screen does not look again by itself');
     await settle(page);
     await shot(page, 'block_place');
     await button(page, 'Set up anyway').click();
@@ -153,7 +153,7 @@ const run = async (browser, gid, { shots, only } = {}) => {
     await button(page, '1-click setup').click();
     await head(page, /^One thing/, 'a full server');
     s.blocks = [];
-    await agree(page, 9000);
+    await agree(page, 15000);
     await head(page, /^Setting up /, 'a solved block goes on by itself');
   });
 

@@ -471,6 +471,10 @@ async fn refused(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<Option<&'
     if !RECHECKED.contains(&kind) {
         return Ok(None);
     }
+    // A setup asks for a backup of what it made; nobody chose it.
+    if kind == "backup_create" && job.payload["setup"] == true {
+        return Ok(None);
+    }
     // An early panic end names who ended it; the timed end names nobody.
     let key = if kind == "panic_end" {
         "ended_by"

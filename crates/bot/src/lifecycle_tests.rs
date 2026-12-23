@@ -1726,6 +1726,14 @@ async fn queued_jobs_recheck_the_asker() {
     assert!(refused(job("lock", json!({"kind": "sc", "by": 62})))
         .await
         .is_some());
+    // The backup of what a setup made runs whoever started the setup; a person's needs an owner.
+    assert_eq!(
+        refused(job("backup_create", json!({"setup": true}))).await,
+        None
+    );
+    assert!(refused(job("backup_create", json!({"by": 62})))
+        .await
+        .is_some());
     // The bot's own lock timer names nobody and still runs.
     assert_eq!(
         refused(job("unlock", json!({"lock": LockKind::Role}))).await,

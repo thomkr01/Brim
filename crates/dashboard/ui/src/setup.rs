@@ -309,19 +309,6 @@ fn thousands(n: u64) -> String {
     }
 }
 
-/// Said before a setup that makes the Member role.
-fn everyone_moves(saved: &Value, draft: &Value) -> &'static str {
-    let has = |v: &Value| {
-        v["lockdown"]["main_roles"]
-            .as_array()
-            .is_some_and(|l| !l.is_empty())
-    };
-    match is_on(draft, "verification") && !has(saved) && !has(draft) {
-        true => " What @everyone may do in your server moves to the Member role, so a lockdown can stop members.",
-        false => "",
-    }
-}
-
 /// What the setup does with the members who are here already, before it starts.
 fn members_first(draft: &Value, dc: &Value) -> String {
     match dc["members"].as_u64() {
@@ -644,7 +631,9 @@ pub fn Wizard(guild: String) -> impl IntoView {
         });
         if web && action != "Nothing" {
             before_web.set_value(Some(action));
-            val.update(|c| drop(crate::wizard::website(c)));
+            val.update(|c| {
+                crate::wizard::website(c);
+            });
         } else if let (false, Some(was)) = (web, before_web.get_value()) {
             before_web.set_value(None);
             val.update(|c| set_path(c, "verification.on_fail", was));
@@ -828,6 +817,8 @@ pub fn Wizard(guild: String) -> impl IntoView {
     };
     again.set_value(Some(std::rc::Rc::new(start.clone())));
 
+    // What the setup takes from people, from the last check: each a sentence with a space before it.
+    let says = RwSignal::new(String::new());
     // The questions before anything changes: who loses roles, then the channels.
     let questions = {
         let g = guild.clone();
@@ -841,7 +832,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
             let asks_first = enforce(&draft) && !orig.with_untracked(enforce);
             let create = move || {
                 let a = Ask::new("Create channels?")
-                    .text(format!("Brim creates roles and channels in your server: the log channels, the Information category with {}, and the staff roles.{}{}{}{}{}", if is_on(&draft, "catch") { "#announcements, #rules and the golden channel" } else { "#announcements and #rules" }, orig.with_untracked(|o| everyone_moves(o, &draft)), if dc.with_untracked(|d| greets_in_system(&draft, d)) { " Discord’s own join line is turned off, because Brim greets in that channel." } else { "" }, if draft["modules"]["logging"] == json!(false) { " Logging is turned on again." } else { "" }, orig.with_untracked(|o| also_starts(o, &draft)), dc.with_untracked(|d| members_first(&draft, d))))
+                    .text(format!("Brim creates roles and channels in your server: the log channels, the Information category with {}, and the staff roles.{}{}{}{}{}", if is_on(&draft, "catch") { "#announcements, #rules and the golden channel" } else { "#announcements and #rules" }, says.get_untracked(), if dc.with_untracked(|d| greets_in_system(&draft, d)) { " Discord’s own join line is turned off, because Brim greets in that channel." } else { "" }, if draft["modules"]["logging"] == json!(false) { " Logging is turned on again." } else { "" }, orig.with_untracked(|o| also_starts(o, &draft)), dc.with_untracked(|d| members_first(&draft, d))))
                     .yes("Create Channels");
                 ask(a, move |_| {
                     agreed.set(true);
@@ -885,6 +876,10 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 return;
             }
             let skip = skip_above.get_untracked();
+            if let Ok(v) = &r {
+                let l = v["says"].as_array().into_iter().flatten();
+                says.set(l.filter_map(|x| Some(format!(" {}", x.as_str()?))).collect());
+            }
             let list: Vec<Value> = match &r {
                 Ok(v) => v["blocks"]
                     .as_array()
@@ -920,7 +915,8 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     check(true)
                 }
             },
-            std::time::Duration::from_secs(4),
+            // Each look costs Brim four reads of Discord.
+            std::time::Duration::from_secs(10),
         )
     };
     on_cleanup(move || {
@@ -1526,11 +1522,6 @@ mod tests {
         let on = json!({"verification": {"enabled": true}});
         assert!(members_first(&on, &json!({"members": 3000})).contains("3,000"));
         assert_eq!(members_first(&on, &json!({"members": 2})), "");
-        assert!(everyone_moves(&json!({}), &on).contains("Member role"));
-        assert_eq!(
-            everyone_moves(&json!({"lockdown": {"main_roles": ["5"]}}), &on),
-            ""
-        );
         assert_eq!(members_first(&json!({}), &json!({"members": 3000})), "");
     }
 

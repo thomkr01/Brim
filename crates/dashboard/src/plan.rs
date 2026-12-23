@@ -9,7 +9,7 @@ use crate::{
 use anyhow::Result;
 use brim_core::{
     make::{self, Access},
-    roles::Order,
+    roles::{order_past, Order},
 };
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -120,6 +120,18 @@ impl Picture {
     /// Brim's own roles.
     pub fn mine(&self) -> Vec<u64> {
         list(&self.member["roles"]).iter().map(id).collect()
+    }
+
+    /// What @everyone may do.
+    pub fn everyone(&self) -> u64 {
+        self.role(self.guild).map_or(0, |r| id(&r["permissions"]))
+    }
+
+    /// The roles Discord made for the other bots.
+    pub fn bots(&self) -> Vec<u64> {
+        let l = self.roles.iter();
+        let l = l.filter(|r| r["tags"]["bot_id"].is_string() && r["tags"]["bot_id"] != *self.me);
+        l.map(|r| id(&r["id"])).collect()
     }
 
     /// The roles as (id, raw position).
@@ -744,6 +756,24 @@ impl Changes {
         }
     }
 
+    /// @everyone loses only what the plan takes from it (`had` until `set`), also when someone gave
+    /// or took more meanwhile (`now`). Nothing when not every role got its permissions (`whole`).
+    pub fn everyone_loses(&mut self, guild: i64, had: u64, now: u64, whole: bool) {
+        for o in self.ops.iter_mut() {
+            match &mut o.what {
+                What::EditRole { id: i, set } if *i == guild as u64 => {
+                    if !whole {
+                        set.clear();
+                    } else if let Some(v) = set.get_mut("permissions") {
+                        let taken = had & !id(v);
+                        *v = json!((now & !taken).to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Adds the one call that puts channels in their place, when the plan's end has another order.
     pub fn sort_channels(&mut self, at: &Picture, by: Vec<usize>, first: [Option<u64>; 3]) {
         let [verify, golden, info] = first;
@@ -803,6 +833,9 @@ pub(crate) struct Progress {
     /// Everyone here has the role, or why not: then no channel is hidden.
     #[serde(default)]
     pub here: Option<Result<(), String>>,
+    /// The members Discord refused the role for a reason of their own.
+    #[serde(default)]
+    pub missed: u32,
     pub touched: crate::discord::Touched,
 }
 
@@ -1192,7 +1225,11 @@ impl Maker<'_> {
         let text = |v: &Value| v["name"].as_str().map(str::to_lowercase);
         l.iter()
             .filter(|x| text(x) == text(body))
-            .filter(|x| kind == "roles" || x["type"] == body["type"])
+            .filter(|x| match kind {
+                // One that a person made at that moment has other permissions.
+                "roles" => id(&x["permissions"]) == id(&body["permissions"]),
+                _ => x["type"] == body["type"],
+            })
             .filter(|x| id(&x["parent_id"]) == id(&body["parent_id"]))
             .map(|x| id(&x["id"]))
             .find(|i| !had.contains(i) && !p.ids.values().any(|v| *v == i.to_string()))
@@ -1220,7 +1257,7 @@ impl Maker<'_> {
             .filter(|r| self.at.role(*r).is_some())
             .collect();
         let (raw, top) = (self.at.raw(), self.at.top());
-        match brim_core::roles::order(&raw, self.guild as u64, top, &want) {
+        match order_past(&raw, self.guild as u64, top, &want, &self.at.bots()) {
             Order::Right => Ok(false),
             Order::NoRoom => Err(Bad::No(NO_ROOM.into())),
             Order::Send(l) => {
