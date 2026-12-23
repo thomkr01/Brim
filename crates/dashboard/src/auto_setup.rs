@@ -747,12 +747,15 @@ impl Design<'_> {
             self.note(MEMBERS, format!("Not changed: {why}."));
             return Ok(());
         }
-        let closed = channel_access::stays(st, guild, config).await?;
+        let (closed, shown) = channel_access::stays(st, guild, config).await?;
         if !closed.is_empty() {
             self.out.says.push(format!(
                 "These channels stay closed to members, because members cannot see them now: {}.",
                 names(&closed)
             ));
+        }
+        if !shown.is_empty() {
+            self.out.says.push(format!("These channels stay open to everyone, because Discord Onboarding shows them to new members: {}. To close one, take it out in Discord: open Server Settings, then Onboarding, then Default Channels. Then run setup again.", names(&shown)));
         }
         Ok(())
     }

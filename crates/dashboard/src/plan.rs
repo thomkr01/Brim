@@ -896,7 +896,11 @@ enum Bad {
     Halt,
     /// It needs something that was not made, which is already said on its own step.
     Needs(String),
+    /// Discord Onboarding shows the channel to new members, so Discord refuses to hide it.
+    Shown,
 }
+
+const SHOWN: &str = "Discord Onboarding shows it to new members, so it stays open to everyone. To close it, open Server Settings, then Onboarding, then Default Channels in Discord and take it out. Then run setup again";
 
 /// Discord's refusal in plain words, by its status and its error code. Its raw answer goes to the log.
 pub(crate) fn plain(status: u16, body: &Value) -> String {
@@ -962,6 +966,7 @@ impl Maker<'_> {
                     keep(p).await;
                     return End::Refused(why);
                 }
+                Err(Bad::Shown) => Some(self.about(op, SHOWN)),
                 Err(Bad::No(why)) => Some(self.about(op, &why)),
                 Err(Bad::Needs(what)) => Some(self.about(op, &what)),
             };
@@ -991,7 +996,11 @@ impl Maker<'_> {
             match self.one(plan, op, p).await {
                 Err(Bad::Halt) => return End::Halted,
                 Err(Bad::All(why)) => return End::Refused(why),
-                Err(Bad::No(why) | Bad::Needs(why)) => {
+                Err(e @ (Bad::Shown | Bad::No(_) | Bad::Needs(_))) => {
+                    let why = match e {
+                        Bad::No(why) | Bad::Needs(why) => why,
+                        _ => SHOWN.into(),
+                    };
                     let n = plan.ops.iter().position(|o| std::ptr::eq(o, *op));
                     p.done.insert(n.unwrap_or(0), Some(self.about(op, &why)));
                 }
@@ -1097,6 +1106,7 @@ impl Maker<'_> {
                         body.insert(k.clone(), v);
                     }
                 }
+                let category = now["type"] == CATEGORY;
                 let was = rights(&now["permission_overwrites"]);
                 let mut all = was.clone();
                 all.retain(|(who, _), _| !drop.contains(&who.to_string()));
@@ -1111,7 +1121,22 @@ impl Maker<'_> {
                     return Ok(false);
                 }
                 let path = format!("/channels/{c}");
-                self.send(Method::PATCH, &path, Some(json!(body))).await?;
+                let sent = self.send(Method::PATCH, &path, Some(json!(body))).await;
+                if let Err(Bad::Shown) = sent {
+                    // All but the part of @everyone, which keeps its View there: soon it has none
+                    // on the server. A category is refused for a channel in it, which has its own turn.
+                    let every = was.get(&(g as u64, false)).copied();
+                    let every = match category {
+                        true => every,
+                        false => every.or(Some((0, 0))).map(|(a, d)| (a | VIEW, d & !VIEW)),
+                    };
+                    let mut l = list(&body["permission_overwrites"]).to_vec();
+                    l.retain(|o| id(&o["id"]) != g as u64);
+                    l.extend(every.map(|r| overwrite((g as u64, false), r)));
+                    body.insert("permission_overwrites".into(), json!(l));
+                    self.send(Method::PATCH, &path, Some(json!(body))).await?;
+                }
+                sent?;
             }
             What::SortChannels { want } => {
                 let mut body = vec![];
@@ -1329,6 +1354,7 @@ impl Maker<'_> {
         let why = plain(status.as_u16(), &v);
         Err(match (v["code"].as_u64(), status.as_u16()) {
             (Some(60003), _) | (_, 401) => Some(Bad::All(why)),
+            (Some(350003), _) => Some(Bad::Shown),
             (_, 500..) => None,
             _ => Some(Bad::No(why)),
         })

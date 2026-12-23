@@ -195,6 +195,19 @@ class Strict(unittest.TestCase):
         w = self.world("community")
         self.refused(400, 50074, "DELETE", f"/channels/{self.named(w, 'rules', 'channels')}")
 
+    def test_onboarding_channels_stay_open(self):
+        w = self.world("new", onboarding=["general"])
+        c, cat = (self.named(w, n, "channels") for n in ("general", "Text Channels"))
+        self.assertEqual(self.ok("GET", f"/guilds/{G}/onboarding")["default_channel_ids"], [c])
+        shut = {"id": str(G), "type": 0, "allow": "0", "deny": "1024"}
+        # Its category reaches it while the two are synced.
+        for at in (c, cat):
+            self.refused(400, 350003, "PUT", f"/channels/{at}/permissions/{G}", shut)
+            self.refused(400, 350003, "PATCH", f"/channels/{at}", {"permission_overwrites": [shut]})
+        self.assertEqual(self.ok("GET", f"/channels/{c}")["permission_overwrites"], [])
+        self.ok("PUT", f"/channels/{c}/permissions/{G}", {"type": 0, "allow": "1024"})
+        self.ok("PATCH", f"/channels/{cat}", {"permission_overwrites": [shut]})
+
     # Limits and faults
 
     def test_route_limit(self):

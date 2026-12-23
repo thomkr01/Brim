@@ -23,6 +23,7 @@ class Guild:
         self.id, self.owner, self.new_id, self.loose = str(gid), str(owner), new_id, loose
         self.god = False  # the call comes from the server's owner, not from the bot
         self.twofa = False  # server-wide 2FA is on and the bot's owner has none
+        self.shown = []  # the channels Onboarding shows to every new member; on while there is one
         self.top_role = None  # the bot's highest role on a loose server, where the bot is no full member
         self.info = {
             "id": self.id, "name": name, "icon": None, "description": None, "splash": None, "discovery_splash": None,
@@ -264,16 +265,23 @@ class Guild:
             raise R.category_full()
         return p
 
-    def write_overwrites(self, c, new):
+    def reaches(self, c):
         """topics/permissions, "Permission Syncing": a change of a category reaches the channels that
         have the same overwrites."""
-        key = lambda ows: sorted((o["id"], int(o["allow"]), int(o["deny"])) for o in ows)
-        old = key(c["permission_overwrites"])
-        if c["type"] == CATEGORY:
-            for x in self.channels:
-                if x["parent_id"] == c["id"] and key(x["permission_overwrites"]) == old:
-                    x["permission_overwrites"] = copy.deepcopy(new)
-        c["permission_overwrites"] = new
+        key = lambda x: sorted((o["id"], int(o["allow"]), int(o["deny"])) for o in x["permission_overwrites"])
+        synced = [x for x in self.channels if c["type"] == CATEGORY and x["parent_id"] == c["id"] and key(x) == key(c)]
+        return [c, *synced]
+
+    def keeps_shown(self, c, new):
+        """discord-api-docs, issue 7296 (not in the docs): a channel that Onboarding shows to every new
+        member must stay readable for @everyone. Assumption: a category that would hide one is refused too."""
+        base = int(self.role(self.id)["permissions"])
+        if any(x["id"] in self.shown for x in self.reaches(c)) and not R.in_channel(base, new, self.id, [], None):
+            raise Refused(400, 350003, "Onboarding channels must be readable by everyone")
+
+    def write_overwrites(self, c, new):
+        for x in self.reaches(c):
+            x["permission_overwrites"] = copy.deepcopy(new)
 
     # The routes. Each returns (status, body).
 
@@ -351,7 +359,7 @@ class Guild:
                 return 200, {k: [] for k in ("audit_log_entries", "users", "webhooks", "integrations", "threads",
                                              "application_commands", "auto_moderation_rules", "guild_scheduled_events")}
             case ("GET", "guilds", _, "onboarding") if not self.loose:
-                return 200, {"guild_id": self.id, "prompts": [], "default_channel_ids": [], "enabled": False, "mode": 0}
+                return 200, {"guild_id": self.id, "prompts": [], "default_channel_ids": self.shown, "enabled": bool(self.shown), "mode": 0}
             case (_, "channels", c, *rest):
                 return self.channel_route(method, self.channel(c), rest, obj)
         return None
@@ -371,6 +379,7 @@ class Guild:
                 new = self.overwrites([{**b, "id": t}])
                 keep = [o for o in c["permission_overwrites"] if o["id"] != t]
                 self.may_set(keep + new, c["permission_overwrites"], c, self.parent_of(c))
+                self.keeps_shown(c, keep + new)
                 self.write_overwrites(c, keep + new)
                 return 204, None
             case ("DELETE", "permissions", t):
@@ -380,6 +389,7 @@ class Guild:
                     # Assumption: an overwrite that is not there is refused (code 10009 exists for it).
                     raise R.unknown("overwrite")
                 self.may_set(keep, c["permission_overwrites"], c, self.parent_of(c))
+                self.keeps_shown(c, keep)
                 self.write_overwrites(c, keep)
                 return 204, None
             case ("GET", "invites"):
@@ -564,6 +574,7 @@ class Guild:
             self.need("MANAGE_ROLES", c)
             own = self.overwrites(b["permission_overwrites"])
             self.may_set(own, c["permission_overwrites"], c, parent)
+            self.keeps_shown(c, own)
         c.update(f)
         if own is not None:
             self.write_overwrites(c, own)

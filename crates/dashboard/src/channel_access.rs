@@ -8,8 +8,9 @@ use crate::{
 };
 use brim_antinuke::{
     security::{
-        closed, is_public, role_overwrite, seen_by_role, standard_access as plan,
-        standard_access_check, stray_managed, synced_children, Check, Standard,
+        closed, is_public, onboarding_overwrite, role_overwrite, seen_by_role,
+        standard_access as plan, standard_access_check, stray_managed, synced_children, Check,
+        Standard,
     },
     ChannelImg, OverwriteImg, RoleImg, CATEGORY,
 };
@@ -862,7 +863,8 @@ pub(crate) async fn move_catch(
         return Ok(None);
     };
     let placed = me.parent == Some(cat);
-    if placed && catch_hidden(me, guild) {
+    let shown = st.discord.onboarding_channels(guild).await.contains(&ch);
+    if placed && (shown || catch_hidden(me, guild)) {
         // Done already; the bot keeps it at the bottom.
         return Ok(None);
     }
@@ -870,7 +872,12 @@ pub(crate) async fn move_catch(
     // Owner decision 2026-11-17) but keeps its own overwrites, so members without a role still see it.
     let why = blocked(st, guild, config).await?;
     if why.is_none() {
-        for o in catch_overwrites(st, guild, &main_roles(config), Some(me)) {
+        let all = catch_overwrites(st, guild, &main_roles(config), Some(me));
+        // Discord keeps a channel of Onboarding open.
+        for o in all
+            .into_iter()
+            .filter(|o| !shown || o.target != guild as u64)
+        {
             put(st, ch, &o).await?;
         }
     }
@@ -975,6 +982,7 @@ pub(crate) struct Rules {
     skip: Vec<u64>,
     seen: bool,
     brims: Vec<u64>,
+    onboarding: Vec<u64>,
 }
 
 impl Rules {
@@ -1026,6 +1034,7 @@ impl Rules {
             guild: g,
             seen: seen_by_role(roles, g, &main),
             bots: bot_roles(roles),
+            onboarding: st.discord.onboarding_channels(guild).await,
             main,
             other,
             known,
@@ -1043,6 +1052,7 @@ impl Rules {
             skip: &self.skip,
             seen: self.seen,
             brims: &self.brims,
+            onboarding: &self.onboarding,
         }
     }
 
@@ -1050,6 +1060,9 @@ impl Rules {
     fn info(&self, c: &ChannelImg) -> Vec<OverwriteImg> {
         if self.main.is_empty() || closed(c, &self.standard()) {
             return vec![];
+        }
+        if self.onboarding.contains(&c.id) {
+            return onboarding_overwrite(c, self.guild).into_iter().collect();
         }
         info_overwrites(c, self.guild, &self.main, &self.bots)
     }
@@ -1073,15 +1086,20 @@ impl Rules {
     }
 }
 
-/// The channels a setup leaves closed to members, which it says before it starts.
+/// What a setup says before it starts about the channels it does not hide or open: the ones that
+/// stay closed to members, and the ones that Discord Onboarding keeps open to everyone.
 pub(crate) async fn stays(
     st: &AppState,
     guild: i64,
     config: &Value,
-) -> Result<Vec<String>, ApiError> {
+) -> Result<(Vec<String>, Vec<String>), ApiError> {
     let (roles, chans) = (roles(st, guild).await?, channels(st, guild).await?);
     let rules = Rules::load(st, guild, config, &roles, &chans).await?;
-    Ok(rules.closed(&chans))
+    let shown = chans.iter().filter(|c| rules.onboarding.contains(&c.id));
+    Ok((
+        rules.closed(&chans),
+        shown.map(|c| c.name.clone()).collect(),
+    ))
 }
 
 /// The Overview row for open channels without the standard set, and for Information and the
@@ -1114,7 +1132,8 @@ pub(crate) async fn overview_check(
                 .map(|c| c.id),
         );
         if let Some(c) = find("channel") {
-            if c.parent != Some(info.id) || !catch_hidden(c, guild) {
+            let hidden = catch_hidden(c, guild) || rules.onboarding.contains(&c.id);
+            if c.parent != Some(info.id) || !hidden {
                 more.push(c.id);
             }
         }

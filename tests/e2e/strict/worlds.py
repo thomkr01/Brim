@@ -80,7 +80,8 @@ WORLDS = {"new": new, "used": used, "no_admin": no_admin, "community": community
 
 
 def make(o):
-    """`{"world": "new", "guild": 5, "owner": 7, "permissions": "8", "other_bot": "Music", "members": [{"id": .., "roles": [..]}]}`.
+    """`{"world": "new", "guild": 5, "owner": 7, "permissions": "8", "other_bot": "Music", "onboarding": ["general"],
+    "members": [{"id": .., "roles": [..]}]}`: `onboarding` are the channels it shows to every new member.
     Ids follow from the guild's, so two tests on one database never share one."""
     gid = int(o.get("guild", 100000000000000009))
     ids = iter(range(500_000_000_000_000_000 + gid % 10**11 * 100_000, R.ALL))
@@ -89,6 +90,9 @@ def make(o):
     # Another bot, added after Brim: its own role is below Brim's and holds nothing.
     if o.get("other_bot"):
         g.add_role(name=o["other_bot"], permissions=0, position=1, managed=True, tags={"bot_id": "9"})
+    if o.get("onboarding"):
+        g.info["features"] = [*{*g.info["features"], "COMMUNITY"}]
+        g.shown = [c["id"] for c in g.channels if c["name"] in o["onboarding"]]
     for m in o.get("members", []):
         g.add_member({"id": str(m["id"]), "username": m.get("username", f"user{m['id']}"), "bot": m.get("bot", False)}, m.get("roles", []))
     g.twofa = bool(o.get("twofa"))

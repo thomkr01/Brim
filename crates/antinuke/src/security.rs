@@ -1353,6 +1353,8 @@ pub struct Standard<'a> {
     /// Channels that are open by plan: Brim made or opened them, or the saved layout has them open.
     /// One that nobody sees was left half done, so it opens again ([`closed`]).
     pub brims: &'a [u64],
+    /// The channels Discord Onboarding shows to every new member: Discord refuses to hide one.
+    pub onboarding: &'a [u64],
 }
 
 /// Whether @everyone or a main role has View Channels on the server ([`Standard::seen`]).
@@ -1375,6 +1377,17 @@ fn unseen(c: &ChannelImg, s: &Standard) -> bool {
 /// It stays closed. The one rule for a setup, the standard set, its Overview row and Information.
 pub fn closed(c: &ChannelImg, s: &Standard) -> bool {
     !s.brims.contains(&c.id) && unseen(c, s)
+}
+
+/// What a channel of [`Standard::onboarding`] gets: @everyone sees it by its own allow there, which
+/// lasts when its category is hidden and when @everyone has no View Channels on the server.
+pub fn onboarding_overwrite(c: &ChannelImg, guild: u64) -> Option<OverwriteImg> {
+    let o = role_overwrite(c, guild);
+    (o.allow & VIEW == 0).then_some(OverwriteImg {
+        allow: o.allow | (MEMBER_ACCESS & !(o.deny & !VIEW)),
+        deny: o.deny & !VIEW,
+        ..o
+    })
 }
 
 /// The role overwrite of `id` on `c`, or an empty one.
@@ -1415,6 +1428,9 @@ pub fn standard_overwrites(c: &ChannelImg, s: &Standard) -> Vec<OverwriteImg> {
     let let_in =
         |o: &OverwriteImg| o.allow & VIEW != 0 && !(o.is_role && s.bot_roles.contains(&o.target));
     let private = closed(c, s) || (unseen(c, s) && c.overwrites.iter().any(let_in));
+    if !s.main_roles.is_empty() && s.onboarding.contains(&c.id) {
+        return onboarding_overwrite(c, s.guild).into_iter().collect();
+    }
     if s.main_roles.is_empty()
         || private
         || everyone.allow & VIEW != 0
@@ -1483,12 +1499,13 @@ pub fn stray_managed(channels: &[ChannelImg], s: &Standard, managed: &[u64]) -> 
         .collect()
 }
 
-/// Every [`standard_overwrites`] change, as (channel, overwrite), categories first.
+/// Every [`standard_overwrites`] change, as (channel, overwrite), categories first; before them the
+/// Onboarding channels, which would else be hidden with a category they are synced with.
 pub fn standard_access(channels: &[ChannelImg], s: &Standard) -> Vec<(u64, OverwriteImg)> {
     let skipped =
         |c: &ChannelImg| s.skip.contains(&c.id) || c.parent.is_some_and(|p| s.skip.contains(&p));
     let mut list: Vec<&ChannelImg> = channels.iter().filter(|c| !skipped(c)).collect();
-    list.sort_by_key(|c| c.kind != CATEGORY);
+    list.sort_by_key(|c| (!s.onboarding.contains(&c.id), c.kind != CATEGORY));
     list.into_iter()
         .flat_map(|c| {
             standard_overwrites(c, s)
@@ -1807,6 +1824,7 @@ mod tests {
             skip: &[17],
             seen: true,
             brims: &[],
+            onboarding: &[],
         };
         let plan = standard_access(&channels, &std(&[2], &[]));
         let got: Vec<(u64, u64, u64, u64)> = plan
@@ -1931,6 +1949,7 @@ mod tests {
             skip: &[],
             seen: true,
             brims: &[],
+            onboarding: &[],
         };
         assert!(standard_access(&channels, &s).is_empty());
         assert!(standard_access_check(&channels, &s, &[]).is_none());
@@ -1958,6 +1977,35 @@ mod tests {
         let row = standard_access_check(&channels, &s, &[]).unwrap();
         assert!(row.detail.contains("#c50, #c51"), "{}", row.detail);
         assert!(!row.detail.contains("c52"), "{}", row.detail);
+    }
+
+    /// Discord refuses to hide a channel that Onboarding shows to new members, also with its category.
+    #[test]
+    fn an_onboarding_channel_stays_open_when_its_category_is_hidden() {
+        let channels = [
+            chan(10, CATEGORY, None, vec![]),
+            chan(11, 0, Some(10), vec![]),
+            chan(12, 0, Some(10), vec![]),
+        ];
+        let s = Standard {
+            guild: 1,
+            main_roles: &[2],
+            bot_roles: &[],
+            known: &[],
+            skip: &[],
+            seen: true,
+            brims: &[],
+            onboarding: &[11],
+        };
+        let got = standard_access(&channels, &s);
+        let of = |c| -> Vec<_> { got.iter().filter(|x| x.0 == c).map(|x| &x.1).collect() };
+        assert_eq!((got[0].0, of(11).len()), (11, 1), "before its category");
+        let o = of(11)[0];
+        assert_eq!((o.target, o.allow, o.deny), (1, MEMBER_ACCESS, 0));
+        assert!(of(12).iter().any(|o| o.target == 1 && o.deny == VIEW));
+        let mut done = channels[1].clone();
+        done.overwrites = vec![o.clone()];
+        assert!(standard_overwrites(&done, &s).is_empty());
     }
 
     #[test]
@@ -2558,6 +2606,7 @@ mod tests {
             skip: &[5],
             seen: true,
             brims: &[],
+            onboarding: &[],
         };
         assert_eq!(stray_managed(&channels, &s, &[9]), [(1, 9), (2, 9)]);
     }

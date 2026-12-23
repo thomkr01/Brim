@@ -1499,6 +1499,52 @@ async fn a_channel_closed_to_members_stays_closed() {
     assert!(!sees("general").await);
 }
 
+/// Discord refuses to hide a channel that Onboarding shows to new members: it stays open, which the
+/// page says before the start, and the rest is hidden.
+#[tokio::test]
+async fn a_channel_of_onboarding_stays_open() {
+    let world = json!({"world": "new", "onboarding": ["general"]});
+    let Some(w) = World::new(44, world.clone()).await else {
+        return;
+    };
+    owner_makes(&w, "channels", json!({"name": "chat"})).await;
+    let says = w.check(one_click()).await["says"].to_string();
+    assert!(
+        says.contains("Default Channels") && says.contains("general"),
+        "{says}"
+    );
+    all_ok(&w.run(one_click()).await);
+    let refused: Vec<Call> = w.writes().await;
+    let refused: Vec<_> = refused.iter().filter(|c| c.status != Some(200)).collect();
+    assert!(
+        refused.iter().all(|c| c.status.is_some_and(|s| s < 300)),
+        "{refused:#?}"
+    );
+    let quarantined = async |w: &World| {
+        let q = w.config().await["antinuke"]["quarantine_role"].clone();
+        let s = w.d.state().await;
+        let l = w.channel(&s, "general")["permission_overwrites"].clone();
+        l.as_array().unwrap().iter().any(|o| o["id"] == q)
+    };
+    let sees = |s: &Value, name: &str| may(s, w.g, name, &[]) & VIEW != 0;
+    let s = w.d.state().await;
+    assert!(sees(&s, "general") && !sees(&s, "chat") && quarantined(&w).await);
+    assert!(!w.rows().await.contains(&"standard_access".to_string()));
+    w.d.clear_calls().await;
+    all_ok(&w.run(one_click()).await);
+    assert!(w.writes().await.is_empty());
+
+    // Onboarding could not be read: the refusal is met, and all but that part is sent.
+    let w = World::new(45, world).await.unwrap();
+    w.d.fault(json!([{"routes": "GET /guilds/*/onboarding", "times": null, "status": 403}]))
+        .await;
+    let v = w.run(one_click()).await;
+    assert_eq!(v["state"], "done", "{v:#}");
+    assert!(v["left"].to_string().contains("Default Channels"), "{v:#}");
+    assert_ne!(may(&w.d.state().await, w.g, "general", &[]) & VIEW, 0);
+    assert!(quarantined(&w).await);
+}
+
 /// Another bot gets no Member role, so its own role keeps what @everyone gave it.
 #[tokio::test]
 async fn other_bots_keep_what_everyone_gave_them() {

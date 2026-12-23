@@ -566,6 +566,27 @@ impl Discord {
         Ok(out)
     }
 
+    /// The channels Discord Onboarding shows to every new member: Discord refuses to hide one from
+    /// @everyone (code 350003). Only a Community server is asked. Not read: none, and that refusal
+    /// is then met where it comes.
+    pub async fn onboarding_channels(&self, guild: i64) -> Vec<u64> {
+        let read = async {
+            let info = self.known(&format!("/guilds/{guild}")).await?;
+            let mut has = info["features"].as_array().into_iter().flatten();
+            if !has.any(|f| f == "COMMUNITY") {
+                return Ok(None);
+            }
+            self.memo_get(format!("/guilds/{guild}/onboarding")).await
+        };
+        let all = read.await.unwrap_or_else(|e| {
+            tracing::warn!(guild, "reading Discord Onboarding failed: {e}");
+            None
+        });
+        let all = all.filter(|o| o["enabled"] == true).unwrap_or_default();
+        let ids = all["default_channel_ids"].as_array().into_iter().flatten();
+        ids.filter_map(|c| c.as_str()?.parse().ok()).collect()
+    }
+
     /// Ids of the guild's managed (bot, integration) roles, from the memoized role list.
     pub async fn managed_roles(&self, guild: i64) -> Result<Vec<String>> {
         let roles = self.memo_get(format!("/guilds/{guild}/roles")).await?;
