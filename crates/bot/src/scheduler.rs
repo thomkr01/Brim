@@ -88,7 +88,8 @@ async fn dispatch(app: &Arc<App>, job: &Job) -> Result<()> {
     }
     // Protection first (owner decision 2026-12-05): these edits wait while Brim protects the server,
     // given back without a counted try, and run when it ends.
-    if WAIT_FOR_PROTECTION.contains(&job.kind.as_str())
+    // The lock of a deleted channel too: a nuke revert may make the channel again.
+    if (WAIT_FOR_PROTECTION.contains(&job.kind.as_str()) || job.payload["gone"] == true)
         && crate::protecting::now(app, gid).await?.is_some()
     {
         jobs::retry(&app.pool, job.id, 60, false).await?;
@@ -156,6 +157,10 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
         // Timed unlocks name their lock; older jobs and the dashboard's lift everything.
         "unlock" => {
             let which = serde_json::from_value(job.payload["lock"].clone()).ok();
+            if let Some(k) = which.as_ref().filter(|_| job.payload["gone"] == true) {
+                lockdown::channel_gone(app, gid, k).await?;
+                return Ok(true);
+            }
             let n = match job.payload["left"] == true {
                 true => lockdown::unlock_left(app, gid, which.as_ref()).await?,
                 false => lockdown::unlock(app, gid, which.as_ref()).await?,

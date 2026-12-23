@@ -15,8 +15,8 @@ use brim_automod::{
         MentionScope, RuleSpec,
     },
     lockdown::{
-        kind_from, missing, tshoot, Fix, LockKind, LockdownPrefs, Overwrite, Problem, RoleInfo,
-        Snapshot,
+        kind_from, missing, tshoot, Fix, JoinLock, LockKind, LockdownPrefs, Overwrite, Problem,
+        RoleInfo, Snapshot,
     },
 };
 use brim_core::{
@@ -58,38 +58,83 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-fn lock_row(snap: &Snapshot, since: chrono::DateTime<chrono::Utc>) -> Value {
+/// A lock for the page. `parts`: the kinds of [`kind_from`] it covers, each a line there; `until`:
+/// the end of its own timer; `channels`: Discord's channel list.
+fn lock_row(
+    snap: &Snapshot,
+    since: chrono::DateTime<chrono::Utc>,
+    until: Option<chrono::DateTime<chrono::Utc>>,
+    channels: &Value,
+) -> Value {
     let kind = snap.kind.as_ref();
-    let (channels, roles, join) = kind.map(LockKind::covers).unwrap_or_default();
+    let (server, roles, join) = kind.map(LockKind::covers).unwrap_or_default();
+    let parts: Vec<&str> = [
+        (server, "server"),
+        (roles, "role"),
+        (join == Some(JoinLock::Kick), "kick"),
+        (join == Some(JoinLock::Ban), "ban"),
+    ]
+    .into_iter()
+    .filter_map(|(on, part)| on.then_some(part))
+    .collect();
     // The rest of a refused unlock holds nobody out.
     let join = join.filter(|_| !snap.is_left());
-    json!({"channels": channels, "roles": roles, "join": join.map(|j| format!("{j:?}")),
-           "channel": matches!(kind, Some(LockKind::Channel(_))), "since": since,
+    let channel = kind.and_then(|k| match k {
+        LockKind::Channel(c) => Some(c.to_string()),
+        _ => None,
+    });
+    let name = channel.as_ref().map(|id| {
+        let mut all = channels.as_array().into_iter().flatten();
+        match (channels.as_array(), all.find(|c| c["id"] == **id)) {
+            (_, Some(c)) => format!("#{}", c["name"].as_str().unwrap_or("?")),
+            (Some(_), None) => "A deleted channel".into(),
+            _ => format!("Channel {id}"),
+        }
+    });
+    json!({"parts": parts, "join": join.map(|j| format!("{j:?}")), "left": snap.is_left(),
+           "channel": channel, "name": name, "since": since, "until": until,
            "hidden": matches!(kind, Some(LockKind::Blind)),
            "invites_paused": snap.invites_paused})
 }
 
 async fn status(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     require(&st, &s, guild, Level::Viewer, false).await?;
-    let rows: Vec<(sqlx::types::Json<Snapshot>, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+    type At = chrono::DateTime<chrono::Utc>;
+    let rows: Vec<(sqlx::types::Json<Snapshot>, At)> = sqlx::query_as(
         "select snapshot, created_at from lock_snapshots where guild_id = $1 order by created_at",
     )
     .bind(guild)
     .fetch_all(&st.db)
     .await?;
-    let unlock_at: Option<(chrono::DateTime<chrono::Utc>,)> = sqlx::query_as(
-        "select run_at from scheduled_jobs where guild_id = $1 and kind = 'unlock' order by run_at limit 1",
+    // Only the timers: not the next try of an unlock that is not finished, a deleted channel's end
+    // or an unlock that someone pressed.
+    let timers: Vec<(Value, At)> = sqlx::query_as(
+        "select payload->'lock', run_at from scheduled_jobs
+         where guild_id = $1 and kind = 'unlock' and payload ? 'lock'
+           and not payload ?| array['left', 'gone', 'by'] order by run_at",
     )
     .bind(guild)
-    .fetch_optional(&st.db)
+    .fetch_all(&st.db)
     .await?;
+    // The page works without the names too.
+    let one =
+        |r: &(sqlx::types::Json<Snapshot>, At)| matches!(r.0.kind, Some(LockKind::Channel(_)));
+    let channels = match rows.iter().any(one) {
+        true => {
+            let path = format!("/guilds/{guild}/channels");
+            st.discord.known(&path).await.unwrap_or_default()
+        }
+        false => Value::Null,
+    };
     let locks: Vec<Value> = rows
         .iter()
-        .map(|(snap, at)| lock_row(&snap.0, *at))
+        .map(|(snap, at)| {
+            let timer = timers.iter().find(|t| t.0 == json!(snap.kind));
+            let until = timer.filter(|_| !snap.is_left()).map(|t| t.1);
+            lock_row(&snap.0, *at, until, &channels)
+        })
         .collect();
-    Ok(Json(
-        json!({"locks": locks, "unlock_at": unlock_at.map(|(t,)| t)}),
-    ))
+    Ok(Json(json!({ "locks": locks })))
 }
 
 /// Below Trusted Admin, the dashboard asks what the chat command asks: the `perm` permit, the
@@ -165,6 +210,8 @@ async fn lock(
 struct UnlockBody {
     /// Lifts only the locks overlapping this kind; absent lifts everything.
     kind: Option<String>,
+    /// The channel of the kind `channel`.
+    channel: Option<String>,
 }
 
 async fn unlock(
@@ -174,9 +221,12 @@ async fn unlock(
     body: Option<Json<UnlockBody>>,
 ) -> Res {
     let level = require(&st, &s, guild, Level::Editor, false).await?;
-    let which = match body.and_then(|b| b.0.kind) {
+    let b = body.map(|b| b.0).unwrap_or_default();
+    let channel = b.channel.as_deref().and_then(|c| c.parse().ok());
+    let which = match b.kind {
         Some(k) => Some(
-            kind_from(&k, None).ok_or_else(|| ApiError::BadRequest("unknown lock kind".into()))?,
+            kind_from(&k, channel)
+                .ok_or_else(|| ApiError::BadRequest("unknown lock kind".into()))?,
         ),
         None => None,
     };
@@ -193,19 +243,9 @@ async fn unlock(
         .chain(which.clone())
         .collect();
     may_lock(&st, &s, guild, level, "lockdown", &lifts).await?;
-    let payload = which.as_ref().map(|k| json!({"lock": k}));
-    // Lift all leaves other timers to the bot, which drops the timer of each lock it lifts: a
-    // thread lock is not lifted by it, so its timer must stay.
-    if let Some(p) = &payload {
-        sqlx::query(
-            "delete from scheduled_jobs where guild_id = $1 and kind = 'unlock' and payload = $2",
-        )
-        .bind(guild)
-        .bind(p)
-        .execute(&st.db)
-        .await?;
-    }
-    let mut job = payload.unwrap_or_else(|| json!({}));
+    // The timer of a lock stays until the bot lifts it: a refused unlock leaves the lock with its end.
+    let lock = which.as_ref().map(|k| json!({"lock": k}));
+    let mut job = lock.unwrap_or_else(|| json!({}));
     job["by"] = json!(s.user_id);
     jobs::enqueue(&st.db, guild, "unlock", job, now()).await?;
     let line = match which {
@@ -1164,6 +1204,37 @@ async fn delete_rule(
 mod tests {
     use super::*;
 
+    /// The state against a mock Discord at `api`, and the session of `owner`.
+    fn editor_state(db: &sqlx::PgPool, api: String, g: i64, owner: i64) -> (AppState, Sess) {
+        let st = AppState {
+            db: db.clone(),
+            discord: crate::discord::Discord {
+                http: reqwest::Client::builder().no_proxy().build().unwrap(),
+                client_id: String::new(),
+                client_secret: String::new(),
+                bot_token: String::new(),
+                redirect_uri: String::new(),
+                api,
+                memo: Default::default(),
+                limits: Default::default(),
+            },
+            secure: false,
+            rate: Default::default(),
+            ips: Default::default(),
+            vpn_logged: Default::default(),
+        };
+        let s = Sess {
+            id: String::new(),
+            user_id: owner,
+            username: "t".into(),
+            access_token: String::new(),
+            stepped_up: true,
+            step_up_guild: Some(g),
+            csrf: String::new(),
+        };
+        (st, s)
+    }
+
     #[test]
     fn the_rest_of_an_unlock_shows_no_join_lock() {
         let row = |tries| {
@@ -1172,9 +1243,99 @@ mod tests {
                 tries,
                 ..Default::default()
             };
-            lock_row(&snap, Default::default())["join"].clone()
+            lock_row(&snap, Default::default(), None, &Value::Null)
         };
-        assert_eq!((row(0), row(1)), (json!("Ban"), Value::Null));
+        let (on, left) = (row(0), row(1));
+        assert_eq!((&on["join"], &left["join"]), (&json!("Ban"), &Value::Null));
+        assert_eq!((&on["left"], &left["left"]), (&json!(false), &json!(true)));
+        assert_eq!(left["parts"], json!(["server", "role", "ban"]));
+    }
+
+    /// Runs only when DATABASE_URL points at a scratch Postgres. Each lock shows its own end, one
+    /// channel's lock is on the page by name, and Unlock takes one channel.
+    #[tokio::test]
+    async fn the_page_shows_and_lifts_the_lock_of_one_channel() {
+        let Ok(url) = brim_core::db::test_url() else {
+            return;
+        };
+        let db = brim_core::db::connect(&url).await.unwrap();
+        let g = 9_907_000_000 + std::process::id() as i64;
+        let owner = g + 1;
+        let mock = Router::new()
+            .route(
+                "/guilds/{g}",
+                get(move || async move { Json(json!({"owner_id": owner.to_string()})) }),
+            )
+            .route(
+                "/guilds/{g}/channels",
+                get(|| async { Json(json!([{"id": "5", "name": "rules", "type": 0}])) }),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, mock).await });
+        let (st, s) = editor_state(&db, api, g, owner);
+        let clean = || async {
+            for q in [
+                "delete from lock_snapshots where guild_id = $1",
+                "delete from scheduled_jobs where guild_id = $1",
+            ] {
+                sqlx::query(q).bind(g).execute(&db).await.unwrap();
+            }
+        };
+        clean().await;
+        let kinds = [LockKind::Channel(5), LockKind::Channel(6), LockKind::Server];
+        for (kind, tries) in kinds.into_iter().zip([0, 0, 1]) {
+            let kind = Some(kind);
+            let snap = Snapshot {
+                kind,
+                tries,
+                ..Default::default()
+            };
+            brim_automod::store::save_lock(&db, g as u64, &snap)
+                .await
+                .unwrap();
+        }
+        let at = now() + 600;
+        for (job, after) in [
+            (json!({"lock": LockKind::Channel(5)}), 0),
+            (json!({"lock": LockKind::Channel(6), "gone": true}), -300),
+            (json!({"lock": LockKind::Server, "left": true}), -400),
+        ] {
+            jobs::enqueue(&db, g, "unlock", job, at + after)
+                .await
+                .unwrap();
+        }
+        let page = status(State(st.clone()), s.clone(), Path(g)).await;
+        let locks = page.unwrap_or_else(|_| panic!("no page")).0["locks"].clone();
+        let row = |n: usize| {
+            let r = &locks[n];
+            (r["name"].clone(), r["left"].clone(), r["until"].is_null())
+        };
+        assert_eq!(row(0), (json!("#rules"), json!(false), false));
+        assert_eq!(row(1), (json!("A deleted channel"), json!(false), true));
+        assert_eq!(row(2), (Value::Null, json!(true), true));
+        let lift = |channel: Option<&str>| {
+            let kind = Some("channel".into());
+            let body = UnlockBody {
+                kind,
+                channel: channel.map(String::from),
+            };
+            unlock(State(st.clone()), s.clone(), Path(g), Some(Json(body)))
+        };
+        assert!(lift(None).await.is_err());
+        assert!(lift(Some("5")).await.is_ok());
+        let queued: Vec<Value> = sqlx::query_scalar(
+            "select payload from scheduled_jobs where guild_id = $1
+               and payload->'lock' = '{\"Channel\": 5}' order by id",
+        )
+        .bind(g)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        // The timer stays until the bot has lifted the lock.
+        assert_eq!(queued.len(), 2, "{queued:?}");
+        assert_eq!(queued[1]["by"], json!(owner));
+        clean().await;
     }
 
     /// Runs only when DATABASE_URL points at a scratch Postgres. Bot actions are saved after the
@@ -1277,32 +1438,7 @@ mod tests {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api = format!("http://{}", l.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(l, mock).await });
-        let st = AppState {
-            db: db.clone(),
-            discord: crate::discord::Discord {
-                http: reqwest::Client::builder().no_proxy().build().unwrap(),
-                client_id: String::new(),
-                client_secret: String::new(),
-                bot_token: String::new(),
-                redirect_uri: String::new(),
-                api,
-                memo: Default::default(),
-                limits: Default::default(),
-            },
-            secure: false,
-            rate: Default::default(),
-            ips: Default::default(),
-            vpn_logged: Default::default(),
-        };
-        let s = Sess {
-            id: String::new(),
-            user_id: owner,
-            username: "t".into(),
-            access_token: String::new(),
-            stepped_up: true,
-            step_up_guild: Some(g),
-            csrf: String::new(),
-        };
+        let (st, s) = editor_state(&db, api, g, owner);
         let approved = || async {
             sqlx::query_as::<_, (String, i64)>(
                 "SELECT fingerprint, approved_by FROM automod_rule_approved

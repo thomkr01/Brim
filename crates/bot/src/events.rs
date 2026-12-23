@@ -1296,6 +1296,9 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             // A server channel always has its server; the rows below all belong to one.
             if let Some(g) = c.guild_id {
                 let (guild, channel) = (g.get() as i64, c.id.get() as i64);
+                if let Err(e) = crate::lockdown::channel_deleted(app, g, c.id.get()).await {
+                    tracing::warn!(?e, "ending a deleted channel's lock failed");
+                }
                 if let Err(e) =
                     brim_core::reaction_roles::forget_channel_picks(&app.pool, guild, channel).await
                 {

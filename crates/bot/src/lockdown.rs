@@ -776,7 +776,12 @@ async fn lock_thread(
         return Ok(false);
     };
     let c = Id::new(c);
-    let ch = app.http.channel(c).await?.model().await?;
+    let ch = match app.http.channel(c).await {
+        Ok(r) => r.model().await?,
+        // Deleted: nothing to open.
+        Err(e) if !locked && crate::http_err::gone(&e) => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
     // A typed `<#id>` can point anywhere; never touch a channel of another server.
     anyhow::ensure!(
         ch.guild_id == Some(gid),
@@ -1397,12 +1402,6 @@ pub(crate) async fn unlock_now(
     gid: Id<GuildMarker>,
     which: Option<&LockKind>,
 ) -> Result<(usize, Vec<LockKind>)> {
-    if let Some(k) = which {
-        if lock_thread(app, gid, k, false).await? {
-            forget_timers(app, gid, k).await;
-            return Ok((1, vec![k.clone()]));
-        }
-    }
     let _one = exclusive(app, gid).await;
     let mut all = store::locks(&app.pool, gid.get()).await?;
     all.retain(|snap| match (which, &snap.kind) {
@@ -1410,7 +1409,55 @@ pub(crate) async fn unlock_now(
         (Some(_), None) => false,
         (None, _) => true,
     });
+    // A thread lock has no snapshot, and what has one is no thread.
+    if let Some(k) = which.filter(|_| all.is_empty()) {
+        if lock_thread(app, gid, k, false).await? {
+            forget_timers(app, gid, k).await;
+            return Ok((1, vec![k.clone()]));
+        }
+    }
     lift(app, gid, all).await
+}
+
+/// How long after a locked channel was deleted its lock ends: a restore that makes the channel again
+/// moves the lock to the new one ([`relink_channels`]), and it runs within this time.
+const GONE_AFTER: i64 = 300;
+
+/// A deleted channel takes its own lock with it: queues [`channel_gone`] when it has one.
+pub(crate) async fn channel_deleted(app: &App, gid: Id<GuildMarker>, channel: u64) -> Result<()> {
+    let one = LockKind::Channel(channel);
+    if active(app, gid).await?.contains(&one) {
+        let job = json!({ "lock": one, "gone": true });
+        let at = now_secs() + GONE_AFTER;
+        brim_core::jobs::enqueue(&app.pool, gid.get() as i64, "unlock", job, at).await?;
+    }
+    Ok(())
+}
+
+/// Ends the lock of a channel that Discord no longer has. One that is there keeps its lock.
+pub(crate) async fn channel_gone(app: &App, gid: Id<GuildMarker>, kind: &LockKind) -> Result<()> {
+    let LockKind::Channel(c) = *kind else {
+        return Ok(());
+    };
+    let _one = exclusive(app, gid).await;
+    match app.http.channel(Id::new(c)).await.map_err(Into::into) {
+        Err(e) if crate::http_err::gone_any(&e) => {}
+        Err(e) if !crate::http_err::refused(&e) => return Err(e),
+        _ => return Ok(()),
+    }
+    let mut all = store::locks(&app.pool, gid.get()).await?;
+    all.retain(|s| s.kind.as_ref() == Some(kind));
+    for snap in all {
+        let r = async {
+            store::take_lock(&app.pool, gid.get(), &snap).await?;
+            store::drop_lock(&app.pool, gid.get(), &snap).await
+        };
+        let r = r.await;
+        forget_locks(gid.get());
+        r?;
+        forget_timers(app, gid, kind).await;
+    }
+    Ok(())
 }
 
 /// Undoes these locks. Run under [`exclusive`].

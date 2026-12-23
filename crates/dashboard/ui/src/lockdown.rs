@@ -76,33 +76,36 @@ fn later(ms: i32, f: impl Fn() + 'static) {
     cb.forget();
 }
 
-type Covers = fn(&Value) -> bool;
-const LOCKS: [(&str, &str, &str, Covers); 4] = [
+/// The lines of the page: title, what it does and the kind the server knows it by.
+const LOCKS: [(&str, &str, &str); 4] = [
     (
         "Server channels",
         "Members can no longer send messages in any channel.",
         "server",
-        |l| l["channels"] == true,
     ),
     (
         "Server roles",
         "Every role below the bot loses its dangerous permissions.",
         "role",
-        |l| l["roles"] == true,
     ),
     (
         "Kick new members",
         "New members are kicked on join and invites are paused.",
         "kick",
-        |l| l["join"] == "Kick",
     ),
-    (
-        "Ban new members",
-        "New members are banned on join.",
-        "ban",
-        |l| l["join"] == "Ban",
-    ),
+    ("Ban new members", "New members are banned on join.", "ban"),
 ];
+
+/// The state of a lock in words: on, on until its own timer, or what is left of an unlock.
+fn lock_state(l: &Value) -> String {
+    if l["left"] == true {
+        return "Unlock not finished".into();
+    }
+    match l["until"].as_str().map(crate::discord::stamp) {
+        Some(at) if !at.is_empty() => format!("Locked until {at}"),
+        _ => "Locked".into(),
+    }
+}
 
 #[component]
 pub fn LockdownManage(guild: String) -> impl IntoView {
@@ -186,6 +189,11 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
             .unwrap_or_default()
     };
     let join_locked = move || locks().iter().any(|l| !l["join"].is_null());
+    // The locks of single channels, each with a line of its own.
+    let one_channel = Memo::new(move |_| {
+        let all = locks().into_iter();
+        all.filter(|l| l["channel"].is_string()).collect::<Vec<_>>()
+    });
     view! {
         <div class="stack">
         <div class="card row">
@@ -196,10 +204,13 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
             </select>
             <button class="ghost" on:click=move |_| load()>"Refresh"</button>
         </div>
-        {LOCKS.iter().map(|(title, what, kind, covers)| {
-            let is_on = move || locks().iter().any(covers);
+        {LOCKS.iter().map(|(title, what, kind)| {
+            // The lock of this line; else what an unlock of it left, which is no lock.
+            let of = move |left: bool| locks().into_iter().find(|l| l["left"] == left && l["parts"].as_array().is_some_and(|p| p.contains(&json!(kind))));
+            let is_on = move || of(false).is_some();
+            let rest = move || !is_on() && of(true).is_some();
             let join = matches!(*kind, "kick" | "ban");
-            let hidden = move || locks().iter().any(|l| l["hidden"] == true);
+            let hidden = move || of(false).is_some_and(|l| l["hidden"] == true);
             let paused = move || *kind == "kick" && locks().iter().any(|l| l["invites_paused"] == true);
             view! { <div class="card row lockrow">
                 <h3 title=*what>{*title}</h3><span class="sp"></span>
@@ -207,12 +218,26 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
                 <Show when=paused><span class="chip">"Invites and DMs paused"</span></Show>
                 <Show when=move || join && !is_on()><span class="chip">"Only one join lock at a time"</span></Show>
                 <Show when=move || *kind == "server" && !is_on()><button class="ghost" title="Individual Channels" on:click=move |_| single.update(|x| *x = !*x)>"Individual channels"</button></Show>
-                <Show when=is_on fallback=move || view! { <span class="chip ok">"Already unlocked"</span><button class="danger" disabled=move || busy.get() || (join && join_locked()) on:click=move |_| if *kind == "server" { hide.set(true) } else { lock(kind, None) }>"Lock"</button> }>
-                    <span class="chip">{move || status.get()["unlock_at"].as_str().map_or("Locked".to_string(), |t| { let at = crate::discord::stamp(t); if at.is_empty() { "Locked".to_string() } else { format!("Locked until {at}") } })}</span>
+                <Show when=is_on fallback=move || view! {
+                    <Show when=rest fallback=|| view! { <span class="chip ok">"Already unlocked"</span> }>
+                        <span class="chip">{move || of(true).map_or(String::new(), |l| lock_state(&l))}</span>
+                        <button class="go" disabled=move || busy.get() on:click=move |_| act("unlock", json!({"kind": kind}))>"Unlock again"</button>
+                    </Show><button class="danger" disabled=move || busy.get() || (join && join_locked()) on:click=move |_| if *kind == "server" { hide.set(true) } else { lock(kind, None) }>"Lock"</button> }>
+                    <span class="chip">{move || of(false).map_or(String::new(), |l| lock_state(&l))}</span>
                     <button class="go" disabled=move || busy.get() on:click=move |_| act("unlock", json!({"kind": kind}))>"Unlock"</button>
                 </Show>
             </div> }
         }).collect_view()}
+        <crate::common::Grow when=move || !one_channel.get().is_empty()>
+            <div class="stack">{move || one_channel.get().into_iter().map(|l| {
+                let channel = l["channel"].clone();
+                view! { <div class="card row lockrow">
+                    <h3>{s(&l["name"])}</h3><span class="sp"></span>
+                    <span class="chip">{lock_state(&l)}</span>
+                    <button class="go" disabled=move || busy.get() on:click=move |_| act("unlock", json!({"kind": "channel", "channel": channel}))>{if l["left"] == true { "Unlock again" } else { "Unlock" }}</button>
+                </div> }
+            }).collect_view()}</div>
+        </crate::common::Grow>
         <crate::common::Grow when=move || hide.get()>
             <div class="card row">
                 <label>"Hide the channels from members while they are locked?"</label>
@@ -221,7 +246,7 @@ pub fn LockdownManage(guild: String) -> impl IntoView {
                 <button class="ghost" on:click=move |_| hide.set(false)>"Cancel"</button>
             </div>
         </crate::common::Grow>
-        <crate::common::Grow when=move || !locks().is_empty()>
+        <crate::common::Grow when=move || locks().iter().any(|l| l["left"] != true)>
             <div class="card row">
                 <button class="ghost" on:click=move |_| note.update(|x| *x = !*x)>"Send an update"</button>
                 <crate::common::Grow when=move || note.get()>

@@ -656,6 +656,82 @@ async fn a_new_lock_after_a_refused_unlock_is_whole() {
     end(&t).await;
 }
 
+/// A job as a worker claims it, at its `tries`-th try; whether its row is still there after it.
+async fn work(t: &T, gid: Id<GuildMarker>, kind: &str, payload: Value, tries: i32) -> Option<i32> {
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO scheduled_jobs (guild_id, kind, payload, run_at, locked_until, attempts)
+         VALUES ($1, $2, $3, now(), now() + interval '1 minute', $4) RETURNING id",
+    )
+    .bind(gid.get() as i64)
+    .bind(kind)
+    .bind(&payload)
+    .bind(tries)
+    .fetch_one(&t.app.pool)
+    .await
+    .unwrap();
+    let job = brim_core::jobs::Job {
+        id,
+        guild_id: gid.get() as i64,
+        kind: kind.into(),
+        payload,
+        attempts: tries,
+    };
+    crate::scheduler::run_claimed(&t.app, vec![job]).await;
+    let left: Option<i32> =
+        sqlx::query_scalar("DELETE FROM scheduled_jobs WHERE id = $1 RETURNING attempts")
+            .bind(id)
+            .fetch_optional(&t.app.pool)
+            .await
+            .unwrap();
+    left
+}
+
+fn no_answer(t: &T, on: bool) {
+    t.set(|m| m.fail_writes = on.then_some((0, 10_000, 502)));
+}
+
+/// A locked channel that was deleted: its lock can be lifted, and ends by itself.
+#[tokio::test]
+async fn a_deleted_channel_takes_its_lock_with_it() {
+    let Some(t) = T::new(337).await else { return };
+    let gid = table(&t, 0, true, 0, true).await;
+    let one = LockKind::Channel(PLAIN);
+    lock(&t.app, gid, one.clone()).await.unwrap();
+    t.set(|m| {
+        let l = m.live.get_mut(&gid.get()).unwrap();
+        l.channels.retain(|c| bits(&c["id"]) != PLAIN);
+        m.gone_channels.push(PLAIN);
+    });
+    assert_eq!(unlock(&t.app, gid, Some(&one)).await.unwrap(), 1);
+    assert!(active(&t.app, gid).await.unwrap().is_empty());
+    // By itself: some minutes later, so a restore that makes the channel again finds the lock.
+    let lock_of = |c: u64| {
+        t.set(|m| m.gone_channels.clear());
+        let app = t.app.clone();
+        async move { lock(&app, gid, LockKind::Channel(c)).await.unwrap() }
+    };
+    for (channel, there) in [(ALL, true), (RULES, false)] {
+        assert!(lock_of(channel).await);
+        channel_deleted(&t.app, gid, channel).await.unwrap();
+        channel_deleted(&t.app, gid, INFO).await.unwrap();
+        let jobs = t.take("unlock").await;
+        assert!(jobs.len() == 1 && jobs[0].2 > 200, "{jobs:?}");
+        if !there {
+            t.set(|m| {
+                let l = m.live.get_mut(&gid.get()).unwrap();
+                l.channels.retain(|c| bits(&c["id"]) != channel);
+                m.gone_channels.push(channel);
+            });
+        }
+        let left = work(&t, gid, "unlock", jobs[0].1.clone(), 1).await;
+        assert_eq!(left, None);
+        let on = active(&t.app, gid).await.unwrap();
+        assert_eq!(on.contains(&LockKind::Channel(channel)), there, "{on:?}");
+        unlock(&t.app, gid, None).await.unwrap();
+    }
+    end(&t).await;
+}
+
 /// A staff role above Brim's role cannot be given writing for the lock: the log names it.
 #[tokio::test]
 async fn staff_above_brim_are_named_when_they_cannot_write() {
