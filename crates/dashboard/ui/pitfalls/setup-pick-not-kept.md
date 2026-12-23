@@ -4,4 +4,4 @@
 
 *Avoid:* a pick in the wizard is a choice. The start of the run sends the picked values (`chosen`, setup.rs), and the server stores the same Keep as the button on the Overview. A protection that is turned off is no pick: the Overview still warns.
 
-*Check:* the UI test `a_picked_value_is_a_choice_and_a_switch_is_not` (setup.rs) and the test `a_value_picked_in_the_setup_is_kept_on_the_overview` (sections.rs).
+*Check:* the UI test `a_picked_value_is_a_choice_and_a_switch_is_not` (setup.rs) and the test `a_value_picked_in_the_setup_is_kept_on_the_overview` (auto_setup/runs.rs).

@@ -40,7 +40,7 @@ pub fn steps(page: &str) -> Option<&'static [&'static str]> {
         ],
         "joinraid" => &[
             "Brim counts the accounts that join in a short time. Set how many, and in how much time.",
-            "When the count is reached, joiners get the raid action until the raid ends. With \"Suspicious accounts only\", only suspicious accounts count.",
+            "When the count is reached, joiners get the raid action until the raid ends. With \"Suspicious accounts only\", only suspicious accounts count, and accounts that were made close together.",
             "Voice Raid on this page has its own switch. It looks for many members who join voice channels at once.",
         ],
         "catch" => &[

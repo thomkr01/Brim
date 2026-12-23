@@ -10,17 +10,24 @@ const NAMES = ['Roles', 'Logs', 'Staff channels', 'Information', 'Verification c
 const RAW = /\{"|code\b.{0,3}\d{5}|"message"/;
 
 // One server's run, shared by every window of a test: what the checks answer and what the page sent.
-const server = (more = {}) => ({ state: 'none', step: 0, blocks: [], left: [], on: ['verification', 'antinuke', 'automod', 'catch'], loose: 0, refuse: null, sent: [], saves: [], checks: 0, wait: null, stopping: false, note: null, config: {}, ...more });
-const answer = (s) => ({ names: NAMES, state: s.state, step: s.step, steps: NAMES.slice(0, s.state === 'done' ? 7 : s.step).map((step) => ({ step, ok: true, note: null })), note: s.note, stopping: s.stopping, wait_until: s.wait, on: s.on, left: s.left });
+const server = (more = {}) => ({ state: 'none', step: 0, blocks: [], left: [], on: ['verification', 'antinuke', 'automod', 'catch'], loose: 0, refuse: null, sent: [], saves: [], checks: 0, wait: null, giving: null, stopping: false, note: null, config: {}, asked: [], members: null, web: false, ...more });
+const answer = (s) => ({ names: NAMES, state: s.state, step: s.step, steps: NAMES.slice(0, s.state === 'done' ? 7 : s.step).map((step) => ({ step, ok: true, note: null })), note: s.note, stopping: s.stopping, wait_until: s.wait, giving: s.giving, on: s.on, left: s.left });
 const play = async (page, gid, s) => {
   await page.route((u) => u.pathname.startsWith(`/api/guilds/${gid}/`), async (r) => {
     const q = r.request(), what = new URL(q.url()).pathname.split(`/${gid}/`)[1];
     if (q.method() !== 'GET' && !what.startsWith('wizard/auto-setup')) s.saves.push(`${q.method()} ${what}`);
-    if (what === 'wizard/auto-setup/check') { s.checks += 1; return r.fulfill({ json: { blocks: s.blocks } }); }
+    if (what === 'wizard/auto-setup/check') { s.checks += 1; s.asked.push(q.method() === 'POST' ? q.postDataJSON() : null); return r.fulfill({ json: { blocks: s.blocks } }); }
     if (what === 'wizard/auto-setup/stop') { s.stopping = true; return r.fulfill({ json: { ok: true } }); }
     if (q.method() === 'PUT' && what.startsWith('config/')) { s.config[what.split('/')[1]] = q.postDataJSON().value; return r.fulfill({ json: { version: 1 } }); }
     // A server where nothing was set up yet, whatever the tests before this one saved.
     if (what === 'config' && q.method() === 'GET') { const real = await r.fetch(), j = await real.json(); return r.fulfill({ json: { ...j, config: s.config } }); }
+    if (what === 'discord' && s.members) { const j = await (await r.fetch()).json(); return r.fulfill({ json: { ...j, members: s.members } }); }
+    if (what === 'schema' && s.web) {
+      // As on a Brim with captcha keys.
+      const j = await (await r.fetch()).json(), mode = j.find((x) => x.name === 'verification').fields.find((f) => f.path === 'mode');
+      if (!mode.options.includes('Web')) mode.options.push('Web');
+      return r.fulfill({ json: j });
+    }
     if (what !== 'wizard/auto-setup') return r.continue();
     if (q.method() === 'GET') return r.fulfill({ json: answer(s) });
     const body = q.postDataJSON();
@@ -82,6 +89,9 @@ const run = async (browser, gid, { shots, only } = {}) => {
     if (s.sent.length !== 1) failed.push(`setup: 1-click sent ${s.sent.length} starts`);
     for (const k of ['set', 'discord', 'chosen', 'skip_above', 'expected_version']) if (!(k in b)) failed.push(`setup: the start has no "${k}"`);
     if (!(b.set || []).some(([p]) => p === 'verification.enabled' || p === 'verification')) failed.push(`setup: the start does not turn verification on: ${JSON.stringify(b.set).slice(0, 200)}`);
+    // The check gets the same choices as the start, so what stops one stops the other.
+    const same = (x) => JSON.stringify({ ...x, expected_version: 0, skip_above: false });
+    if (!s.asked[0]?.set || same(s.asked[0]) !== same(b)) failed.push(`setup: the check was asked about ${JSON.stringify(s.asked[0]).slice(0, 200)}`);
     await settle(page);
     s.step = 3;
     await page.waitForFunction(() => document.querySelectorAll('.setup-run li.ok').length === 3, null, { timeout: 8000 });
@@ -145,6 +155,42 @@ const run = async (browser, gid, { shots, only } = {}) => {
     s.blocks = [];
     await agree(page, 9000);
     await head(page, /^Setting up /, 'a solved block goes on by itself');
+  });
+
+  await part('a server with members', async (person) => {
+    const s = server({ members: 3000 }), page = await person();
+    await open(page, s);
+    await button(page, '1-click setup').click();
+    if (await shows(page.locator('.modal button', { hasText: 'Turn on and continue' }), 1500)) await modal(page, 'Turn on and continue');
+    const ask = page.locator('.modal', { hasText: 'Create channels?' });
+    if (!(await shows(ask.getByText(/3,000 members.*takes longer/)))) failed.push('setup: the question before the start says nothing about the members here');
+    await shot(page, 'question');
+    await modal(page, 'Create Channels');
+    await head(page, /^Setting up /, 'after the start');
+    Object.assign(s, { step: 6, giving: { done: 120, total: 3000 } });
+    if (!(await shows(page.locator('.setup [role=status]', { hasText: 'Giving the Member role: 120 of 3,000' }), 8000))) failed.push('setup: the page does not show how many members have the role');
+    await shot(page, 'giving');
+    // Why a run ended stands there whole.
+    const note = 'Brim began protecting the server, so the setup stopped. What it made stays and is saved. Run it again when that is over.';
+    Object.assign(s, { state: 'failed', giving: null, note });
+    await head(page, /^Setup is not finished yet$/, 'a run that a protection ended');
+    if (!(await shows(page.locator('.setup', { hasText: note })))) failed.push('setup: the result does not say why the run ended');
+    await shot(page, 'failed');
+  });
+
+  await part('Website', async (person) => {
+    const s = server({ web: true }), page = await person();
+    await open(page, s);
+    await button(page, 'Choose myself').click();
+    await head(page, /join/, 'the first step');
+    await page.locator('.setup-adv > summary').click();
+    const pick = page.locator('.setup-adv select').filter({ has: page.locator('option[value="Web"]') });
+    await pick.selectOption('Web');
+    const action = page.locator('.setup-adv select').filter({ has: page.locator('option[value="Kick"]') });
+    const is = (want, what) => until(() => action.first().inputValue(), (v) => v === want, 4000).then((v) => { if (v !== want) failed.push(`setup: ${what} has the Action ${v}`); });
+    await is('Nothing', 'Website');
+    await pick.selectOption('Captcha');
+    await is('Kick', 'another way after Website');
   });
 
   await part('a wait and a second person', async (person) => {
@@ -290,9 +336,22 @@ const run = async (browser, gid, { shots, only } = {}) => {
   await part('phone', async (person) => {
     const s = server({ state: 'running', step: 2, left: [{ step: 'Roles', text: 'Brim’s role is below 2 other roles, so it can not manage the members who have them.', action: { kind: 'url', label: 'Open Discord', url: 'https://discord.com' } }] });
     const page = await person('x', { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+    await page.route((u) => u.pathname === '/api/guilds', async (r) => {
+      const list = await (await r.fetch()).json();
+      return r.fulfill({ json: list.map((g) => (g.id === gid ? { ...g, name: 'The Official Community of Everyone Who Likes Long Names' } : g)) });
+    });
     await open(page, s);
     const wide = async (what) => { await settle(page); const w = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth); if (w > 0) failed.push(`setup: ${what} is ${w} px wider than a phone`); };
     await wide('the run');
+    // A long server name gives way to the button beside it, which stays on one line.
+    await settle(page);
+    const bar = await page.evaluate(() => {
+      const name = document.querySelector('header .setup-server'), close = document.querySelector('header .setup-close');
+      const text = document.createRange();
+      text.selectNodeContents(close);
+      return { lines: new Set([...text.getClientRects()].map((r) => Math.round(r.top))).size, cut: name.scrollWidth > name.clientWidth, over: name.getBoundingClientRect().right - close.getBoundingClientRect().left };
+    });
+    if (bar.lines !== 1 || !bar.cut || bar.over > 0) failed.push(`setup: the top bar on a phone: ${JSON.stringify(bar)}`);
     await shot(page, 'phone_run');
     s.state = 'done';
     await head(page, /^Setup is not finished yet$/, 'the result on a phone');

@@ -669,7 +669,9 @@ button.pickcard[aria-pressed=true] { background:var(--b2); border-color:var(--pr
 .setup h1:focus { outline:none; }
 .setup-chips { justify-content:center; max-width:calc(var(--space-56) * 14); }
 .setup-chips .chip { display:flex; align-items:center; gap:var(--space-8); }
-.setup-server { font-weight:600; }
+/* A long server name gives way; what stands beside it keeps its size and its one line. */
+header > .setup-server { font-weight:600; flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+header > * { flex:none; } header > a.ghost { white-space:nowrap; }
 @media (max-width:600px) { header > a.ghost.setup-close { display:inline-block; } .setup h1 { font-size:var(--fs-figure); } .pose-setup { --pose:calc(var(--space-40) * 4); } .setup-choice, button.setup-way { width:100%; } button.pickcard { width:calc(50% - var(--space-8)); padding:var(--space-32) var(--space-8) var(--space-16); } .pickcards { width:100%; gap:var(--space-12); } .setup-adv, .setup-rescue, .setup-left { width:100%; } .setup-left > .card > :is(.btn, button) { width:100%; } }
 .cs .lg .acts { opacity:1; }
 

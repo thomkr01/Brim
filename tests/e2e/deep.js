@@ -88,7 +88,10 @@ async function matrix(browser) {
     // are removed), so this one never does: a 404 counts as allowed. What a rollback changes can raise
     // the bar (owner-only sections, the TA and EO lists); the Rust tests in api.rs cover that.
     ['POST', `${g}/history/999999/rollback`, (v) => ({ expected_version: v }), 'admin', true],
+    // The check changes nothing, so it needs no 2FA. The stop ends the run that the start before it made.
+    ['POST', `${g}/wizard/auto-setup/check`, (v) => ({ expected_version: v }), 'admin', false],
     ['POST', `${g}/wizard/auto-setup`, (v) => ({ expected_version: v }), 'admin', true],
+    ['POST', `${g}/wizard/auto-setup/stop`, () => ({}), 'admin', false],
     ['POST', `${g}/verification/captcha-preview`, () => ({}), 'viewer', false],
     ['POST', `${g}/logging/setup`, (v) => ({ expected_version: v }), 'admin', true],
     ['POST', `${g}/catch/setup`, (v) => ({ expected_version: v }), 'admin', true],
@@ -119,8 +122,6 @@ async function matrix(browser) {
     ['POST', `${g}/panic/start`, () => ({}), 'admin', true],
     ['POST', `${g}/panic/end`, () => ({}), 'admin', true],
     ['POST', `${g}/score/fix`, () => ({ setting: 'none' }), 'admin', true],
-    ['POST', `${g}/wizard/done`, () => ({}), 'admin', false],
-    ['POST', `${g}/wizard/after`, () => ({ chosen: {} }), 'admin', true],
     ['POST', `${g}/revert`, () => ({ ids: [] }), 'admin', true],
     ['POST', `${g}/rescue/regenerate`, () => ({}), 'discord', true],
     // Raider List: matches for trusted admins up; a report needs an owner after 2FA (the mock's 7
@@ -577,23 +578,39 @@ async function extras(browser) {
     else {
       // The dangerous-roles warning comes first when that protection is not on yet.
       const warned = () => page.locator('.modal button', { hasText: 'Turn on and continue' }).click({ timeout: 3000 }).catch(() => {});
+      // The mock's Brim has a role without permissions, which stops the setup. The owner gives it Administrator.
+      await fetch(`${mock}/_strict/as_owner`, { method: 'POST', body: JSON.stringify({ method: 'PATCH', path: `/guilds/${G}/roles/400000000000000009`, body: { permissions: '8' } }) });
+      // The role Boss is above Brim's: the page says so first, and goes on when the person knows.
+      const known = async () => {
+        const go = page.locator('.setup button', { hasText: 'Set up anyway' }), asked = page.locator('.modal button').first();
+        if (!(await shows(go.or(asked).first(), 20000))) return;
+        await settle(page);
+        if (!(await asked.isVisible())) await go.click();
+      };
       // Cancel in the "Create channels?" warning runs nothing.
       const before = (await (await fetch(`${mock}/sent`)).json()).length;
       await one.click();
+      await known();
       await warned();
       await page.locator('.modal button', { hasText: 'Cancel' }).click();
       await settle(page);
       const after = (await (await fetch(`${mock}/sent`)).json()).length;
       if (after !== before) fail('auto setup', `Cancel still sent ${after - before} Discord calls`);
       page.errs.length = 0;
-      await one.click();
+      if (await shows(one, 1500)) await one.click();
+      await known();
       await warned();
       // It warns that it creates channels (Cancel or Create Channels).
       await page.locator('.modal button', { hasText: 'Create Channels' }).click();
       // Channels outside a category: it asks before it moves them (owner decision 2026-12-09, question 10).
       await page.locator('.modal button', { hasText: 'Leave them' }).click({ timeout: 3000 }).catch(() => {});
-      // It runs in the background; the page reads its steps, saves the settings and shows the result.
-      await page.waitForSelector('.setup h1:has-text("is protected")', { timeout: 30000 }).catch(() => {});
+      // It runs in the background and saves the settings itself; the page reads its steps and shows the
+      // result. No bot runs here, so the test does its part: everyone gets the role, the button is posted.
+      const isDone = page.locator('.setup h1', { hasText: 'is protected' });
+      for (let i = 0; i < 40 && !(await shows(isDone, 750)); i += 1) {
+        sql(`update verify_started v set granted = true, pass_roles = r.ids, roles = r.ids from (select array(select jsonb_array_elements_text(config->'verification'->'roles')::bigint) ids from guild_config where guild_id = ${G} order by version desc limit 1) r where v.guild_id = ${G};
+          insert into config_handled (guild_id, verify_panel) select ${G}, (config->'verification'->>'channel')::bigint from (select config from guild_config where guild_id = ${G} order by version desc limit 1) c on conflict (guild_id) do update set verify_panel = excluded.verify_panel`);
+      }
       await settle(page);
       const done = await page.locator('.setup h1').innerText().catch(() => '');
       const bad = await page.locator('.toast.bad').count();
@@ -810,7 +827,7 @@ async function fixall(browser) {
     const body = await page.evaluate(() => document.body.innerText);
     if (!said) fail('fixall', `${code}: Fix all gave no "Done" message`);
     if (/These failed/.test(body)) fail('fixall', `${code}: ${body.match(/These failed[^\n]*/)[0]} [${page.writes.filter((w) => w.s >= 400).map((w) => `${w.s} ${w.url} ${w.body}`).join(' | ')}]`);
-    // The mock keeps no Discord state, so rows that need a change in Discord stay listed: only a refusal fails here.
+    // No bot runs here, so rows that need its work stay listed: only a refusal fails here.
     await ctx.close();
   }
 }

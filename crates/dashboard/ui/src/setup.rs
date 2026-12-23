@@ -284,13 +284,53 @@ fn progress(run: &Value, now: f64) -> String {
         };
     }
     match (run["state"].as_str(), run["note"].as_str()) {
-        (Some("waiting"), Some(n)) => {
-            // Its first sentence says why; the rest is for a refused press.
-            let why = n.split(". ").next().unwrap_or(n).trim_end_matches('.');
-            format!("{why}. Setup goes on by itself.")
-        }
-        (Some("waiting"), None) => "Setup waits. It goes on by itself.".into(),
+        (Some("waiting"), Some(n)) => return n.into(),
+        (Some("waiting"), None) => return "Setup waits. It goes on by itself.".into(),
+        _ => {}
+    }
+    // The bot gives everyone here the role before a channel is hidden.
+    let g = &run["giving"];
+    match (g["done"].as_u64(), g["total"].as_u64()) {
+        (Some(done), Some(all)) if all > 0 => format!(
+            "Giving the Member role: {} of {}. You can close this page.",
+            thousands(done.min(all)),
+            thousands(all)
+        ),
+        (Some(_), _) => "Giving the members here the Member role. You can close this page.".into(),
         _ => "This takes about a minute. You can close this page.".into(),
+    }
+}
+
+/// `3000` as "3,000".
+fn thousands(n: u64) -> String {
+    match n {
+        0..=999 => n.to_string(),
+        _ => format!("{},{:03}", thousands(n / 1000), n % 1000),
+    }
+}
+
+/// Said before a setup that makes the Member role.
+fn everyone_moves(saved: &Value, draft: &Value) -> &'static str {
+    let has = |v: &Value| {
+        v["lockdown"]["main_roles"]
+            .as_array()
+            .is_some_and(|l| !l.is_empty())
+    };
+    match is_on(draft, "verification") && !has(saved) && !has(draft) {
+        true => " What @everyone may do in your server moves to the Member role, so a lockdown can stop members.",
+        false => "",
+    }
+}
+
+/// What the setup does with the members who are here already, before it starts.
+fn members_first(draft: &Value, dc: &Value) -> String {
+    match dc["members"].as_u64() {
+        // The owner and Brim are always there.
+        Some(n) if n > 2 && is_on(draft, "verification") => format!(
+            " Then Brim gives the Member role to the {} members here, one by one. No channel is hidden before that, so on a big server it takes longer.",
+            thousands(n)
+        ),
+        _ => String::new(),
     }
 }
 
@@ -594,6 +634,23 @@ pub fn Wizard(guild: String) -> impl IntoView {
         }
     });
 
+    // Website has no Action: the draft says so at once, and the Action from before comes back with
+    // another way to verify.
+    let before_web = StoredValue::new(None::<Value>);
+    Effect::new(move |_| {
+        let (web, action) = val.with(|c| {
+            let v = &c["verification"];
+            (v["mode"] == "Web", v["on_fail"].clone())
+        });
+        if web && action != "Nothing" {
+            before_web.set_value(Some(action));
+            val.update(|c| drop(crate::wizard::website(c)));
+        } else if let (false, Some(was)) = (web, before_web.get_value()) {
+            before_web.set_value(None);
+            val.update(|c| set_path(c, "verification.on_fail", was));
+        }
+    });
+
     // The settings of the setup asked for: Brim's own for 1-click, else those of the steps.
     let wanted = move || {
         let mut c = match quick.get_untracked() {
@@ -669,6 +726,35 @@ pub fn Wizard(guild: String) -> impl IntoView {
         }
     };
 
+    // The whole draft, as the check and the start both send it.
+    let asked = move || {
+        let draft = wanted();
+        let one = quick.get_untracked();
+        let logs = picks.get_untracked();
+        let name = Some(member_name.get_untracked()).filter(|n| !one && !n.trim().is_empty());
+        let (admin, owner, staff) = (
+            !one && admin_chat.get_untracked(),
+            !one && owner_chat.get_untracked(),
+            one || staff_chat.get_untracked(),
+        );
+        let custom = !one && (name.is_some() || !logs.is_empty() || admin || owner || !staff);
+        json!({
+            // The start reads the newest one itself.
+            "expected_version": 0,
+            "logs": custom.then_some(logs),
+            "member_name": name,
+            "admin_chat": admin,
+            "owner_chat": owner,
+            "staff_chat": staff,
+            "move_loose": loose.get_untracked(),
+            "golden": is_on(&draft, "catch"),
+            "set": orig.with_untracked(|o| changes(o, &draft)),
+            "discord": one || set_discord.get_untracked(),
+            "chosen": orig.with_untracked(|o| chosen(o, &draft)),
+            "skip_above": skip_above.get_untracked(),
+        })
+    };
+
     // Starts the run with the whole draft in one request. The server answers with a question about
     // loose channels, with what stands in the way, or that the run started.
     type Start = std::rc::Rc<dyn Fn()>;
@@ -685,29 +771,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
         let load_run = load_run.clone();
         move || {
             let (g, load_run) = (g.clone(), load_run.clone());
-            let draft = wanted();
-            let one = quick.get_untracked();
-            let logs = picks.get_untracked();
-            let name = Some(member_name.get_untracked()).filter(|n| !one && !n.trim().is_empty());
-            let (admin, owner, staff) = (
-                !one && admin_chat.get_untracked(),
-                !one && owner_chat.get_untracked(),
-                one || staff_chat.get_untracked(),
-            );
-            let custom = !one && (name.is_some() || !logs.is_empty() || admin || owner || !staff);
-            let body = json!({
-                "logs": custom.then_some(logs),
-                "member_name": name,
-                "admin_chat": admin,
-                "owner_chat": owner,
-                "staff_chat": staff,
-                "move_loose": loose.get_untracked(),
-                "golden": is_on(&draft, "catch"),
-                "set": orig.with_untracked(|o| changes(o, &draft)),
-                "discord": one || set_discord.get_untracked(),
-                "chosen": orig.with_untracked(|o| chosen(o, &draft)),
-                "skip_above": skip_above.get_untracked(),
-            });
+            let body = asked();
             let url = format!("/api/guilds/{g}/wizard/auto-setup");
             let read = load_run.clone();
             let make = move || {
@@ -751,6 +815,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                         ("note", Value::Null),
                         ("stopping", json!(false)),
                         ("wait_until", Value::Null),
+                        ("giving", Value::Null),
                         ("on", json!([])),
                         ("left", json!([])),
                     ] {
@@ -776,7 +841,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
             let asks_first = enforce(&draft) && !orig.with_untracked(enforce);
             let create = move || {
                 let a = Ask::new("Create channels?")
-                    .text(format!("Brim creates roles and channels in your server: the log channels, the Information category with {}, and the staff roles. It changes only what Brim made.{}{}{}", if is_on(&draft, "catch") { "#announcements, #rules and the golden channel" } else { "#announcements and #rules" }, if dc.with_untracked(|d| greets_in_system(&draft, d)) { " Discord’s own join line is turned off, because Brim greets in that channel." } else { "" }, if draft["modules"]["logging"] == json!(false) { " Logging is turned on again." } else { "" }, orig.with_untracked(|o| also_starts(o, &draft))))
+                    .text(format!("Brim creates roles and channels in your server: the log channels, the Information category with {}, and the staff roles.{}{}{}{}{}", if is_on(&draft, "catch") { "#announcements, #rules and the golden channel" } else { "#announcements and #rules" }, orig.with_untracked(|o| everyone_moves(o, &draft)), if dc.with_untracked(|d| greets_in_system(&draft, d)) { " Discord’s own join line is turned off, because Brim greets in that channel." } else { "" }, if draft["modules"]["logging"] == json!(false) { " Logging is turned on again." } else { "" }, orig.with_untracked(|o| also_starts(o, &draft)), dc.with_untracked(|d| members_first(&draft, d))))
                     .yes("Create Channels");
                 ask(a, move |_| {
                     agreed.set(true);
@@ -807,7 +872,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
         let (g, questions, was) = (g.clone(), questions.clone(), screen.get_untracked());
         spawn_local(async move {
             let url = format!("/api/guilds/{g}/wizard/auto-setup/check");
-            let r = api("GET", &url, None).await;
+            let r = api("POST", &url, Some(asked())).await;
             if msg.text_disposed() {
                 return;
             }
@@ -1165,6 +1230,8 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 };
                 let on = Memo::new(move |_| report.with(|r| protections().filter(|p| r["on"].as_array().is_some_and(|l| l.iter().any(|x| x == p.0))).map(|p| (p.1, p.2)).collect::<Vec<_>>()));
                 let left = Memo::new(move |_| report.with(left_of));
+                // Why it ended early, in whole.
+                let why = Memo::new(move |_| report.with(|r| r["note"].as_str().map(String::from)));
                 let (begin, g3) = (begin.clone(), g.clone());
                 let todo = move || left.get().into_iter().enumerate().map(|(i, (texts, act))| {
                     let label = act["label"].as_str().unwrap_or_default().to_string();
@@ -1186,6 +1253,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                         <p class="setup-now" role="status"><Working /><span>{move || run.with(|v| progress(v, now.get()))}</span></p>
                     </Show>
                     <Show when=move || !going()>
+                        {move || why.get().map(|w| view! { <p class="setup-block">{w}</p> })}
                         <p class="muted" role="status">{move || match on.with(Vec::len) { 0 => "No protection is on yet.".to_string(), 1 => "1 protection is on.".to_string(), n => format!("{n} protections are on.") }}</p>
                         <Show when=move || !on.with(Vec::is_empty)><div class="chips setup-chips">{move || on.get().into_iter().map(|(name, icon)| view! { <span class="chip">{crate::icons::icon(icon)}{name}</span> }).collect_view()}</div></Show>
                     </Show>
@@ -1437,11 +1505,33 @@ mod tests {
         // The clock of this computer is an hour and more behind, or ahead.
         assert!(progress(&r, -9000.0).ends_with("in a moment."));
         assert!(progress(&r, 9000.0).ends_with("in a moment."));
-        let note = "Brim is protecting the server now (a raid). Nothing was changed. Try again when it ends.";
-        assert_eq!(
-            progress(&json!({"state": "waiting", "note": note}), 0.0),
-            "Brim is protecting the server now (a raid). Setup goes on by itself."
+        // The server's sentence stands there whole.
+        let note =
+            "Brim is protecting the server now (a raid). Setup goes on by itself when that ends.";
+        let run = json!({"state": "waiting", "note": note});
+        assert_eq!(progress(&run, 0.0), note);
+    }
+
+    #[test]
+    fn the_page_tells_how_many_members_have_the_role() {
+        let at = |done: u64, total: u64| json!({"state": "running", "giving": {"done": done, "total": total}});
+        let say = progress(&at(120, 3000), 0.0);
+        assert!(
+            say.starts_with("Giving the Member role: 120 of 3,000."),
+            "{say}"
         );
+        assert!(!progress(&at(0, 0), 0.0).contains(" of "), "not begun yet");
+        assert_eq!(thousands(1_234_007), "1,234,007");
+        // Said before the start, only where members wait for it.
+        let on = json!({"verification": {"enabled": true}});
+        assert!(members_first(&on, &json!({"members": 3000})).contains("3,000"));
+        assert_eq!(members_first(&on, &json!({"members": 2})), "");
+        assert!(everyone_moves(&json!({}), &on).contains("Member role"));
+        assert_eq!(
+            everyone_moves(&json!({"lockdown": {"main_roles": ["5"]}}), &on),
+            ""
+        );
+        assert_eq!(members_first(&json!({}), &json!({"members": 3000})), "");
     }
 
     #[test]
