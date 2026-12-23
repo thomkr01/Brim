@@ -580,6 +580,9 @@ async function extras(browser) {
       const warned = () => page.locator('.modal button', { hasText: 'Turn on and continue' }).click({ timeout: 3000 }).catch(() => {});
       // The mock's Brim has a role without permissions, which stops the setup. The owner gives it Administrator.
       await fetch(`${mock}/_strict/as_owner`, { method: 'POST', body: JSON.stringify({ method: 'PATCH', path: `/guilds/${G}/roles/400000000000000009`, body: { permissions: '8' } }) });
+      // A new Member role has only what @everyone has, so the setup stops where @everyone sees no channel.
+      // @everyone here sees, reads and writes in the channels, as on most servers.
+      await fetch(`${mock}/_strict/as_owner`, { method: 'POST', body: JSON.stringify({ method: 'PATCH', path: `/guilds/${G}/roles/${G}`, body: { permissions: String(1024 | 2048 | 65536) } }) });
       // The role Boss is above Brim's: the page says so first, and goes on when the person knows.
       const known = async () => {
         const go = page.locator('.setup button', { hasText: 'Set up anyway' }), asked = page.locator('.modal button').first();
