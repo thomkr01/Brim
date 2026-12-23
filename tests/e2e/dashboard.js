@@ -1562,6 +1562,9 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
   await part('Setup wizard', async () => {
     // The first screen offers two ways and has no side menu; "Choose myself" walks four steps of
     // cards that are clicked on and off, each with a folded Advanced part. Nothing is saved here.
+    // The settings are those of a new server, whatever the parts before this one saved.
+    const config = (u) => u.pathname === `/api/guilds/${gid}/config`;
+    await page.route(config, (r) => r.fulfill({ json: { config: {}, version: 0 } }));
     await openSetup();
     await settle(page);
     if ((await page.locator('button.setup-way').count()) !== 2) failed.push('wizard: the first screen does not offer two ways');
@@ -1606,6 +1609,7 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await page.waitForSelector('nav a', { timeout: 8000 }).catch(() => failed.push('wizard: Close setup did not leave the wizard'));
     await settle(page);
     await page.evaluate((g) => localStorage.removeItem(`setup:${g}`), gid);
+    await page.unroute(config);
   });
   await part('After an invite', async () => {
     // Discord sends the person back after the invite, before the bot has seen the server: the page

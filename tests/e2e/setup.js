@@ -10,18 +10,28 @@ const psql = (q) => require('child_process').execSync('psql "$DATABASE_URL" -qAt
 const NAMES = ['Roles', 'Logs', 'Staff channels', 'Information', 'Verification channel', 'Quarantine', 'Member-only channels'];
 const RAW = /\{"|code\b.{0,3}\d{5}|"message"/;
 
+// What the setup page reads of a server. LIVE: the test server itself, which no test changes. SAVED: what
+// an earlier test may have saved, so the test answers it and runs the same alone and after the others.
+// tools/e2e-lint.mjs fails when the code of the page reads something that has no answer here.
+const LIVE = ['access', 'discord', 'schema'];
+const SAVED = {
+  rescue: { has_key: false, expired: false, no_code: false, opens_at: null, paused_owner: null },
+  'staff-role': { on: false, role: null, made: false, alive: false, members: 0, warned: false, can_change: true },
+  'enforce-permits': { count: 0, members: [], more: false },
+};
+
 // One server's run, shared by every window of a test: what the checks answer and what the page sent.
-const server = (more = {}) => ({ state: 'none', step: 0, blocks: [], left: [], on: ['verification', 'antinuke', 'automod', 'catch'], loose: 0, refuse: null, sent: [], saves: [], checks: 0, wait: null, giving: null, stopping: false, note: null, config: {}, version: 0, conflicts: 0, weaker: null, asked: [], members: null, web: false, real: false, ...more });
+const server = (more = {}) => ({ state: 'none', step: 0, blocks: [], left: [], on: ['verification', 'antinuke', 'automod', 'catch'], loose: 0, refuse: null, sent: [], saves: [], checks: 0, wait: null, giving: null, stopping: false, note: null, config: {}, version: 0, conflicts: 0, weaker: [], asked: [], members: null, web: false, real: false, saved: {}, ...more });
 const answer = (s) => ({ names: NAMES, state: s.state, step: s.step, steps: NAMES.slice(0, s.state === 'done' ? 7 : s.step).map((step) => ({ step, ok: true, note: null })), note: s.note, stopping: s.stopping, wait_until: s.wait, giving: s.giving, on: s.on, left: s.left });
 const play = async (page, gid, s) => {
   await page.route((u) => u.pathname.startsWith(`/api/guilds/${gid}/`), async (r) => {
     const q = r.request(), what = new URL(q.url()).pathname.split(`/${gid}/`)[1];
     if (q.method() !== 'GET' && !what.startsWith('wizard/auto-setup')) s.saves.push(`${q.method()} ${what}`);
-    // A save without a run: the real server takes or refuses it.
-    if (s.real && what !== 'wizard/auto-setup') return r.continue();
+    // A save without a run: the real server takes or refuses it, and says what is on after it.
+    if (s.real && (q.method() !== 'GET' || what === 'config' || what === 'wizard/on') && what !== 'wizard/auto-setup') return r.continue();
     if (what === 'wizard/auto-setup/check') { s.checks += 1; s.asked.push(q.method() === 'POST' ? q.postDataJSON() : null); return r.fulfill({ json: { blocks: s.blocks, says: s.says || [] } }); }
     if (what === 'wizard/auto-setup/stop') { s.stopping = true; return r.fulfill({ json: { ok: true } }); }
-    if (what === 'wizard/discord-settings' && s.weaker) return s.weaker === 'fails' ? r.fulfill({ status: 502, json: { error: 'Discord did not answer.' } }) : r.fulfill({ json: { weaker: s.weaker } });
+    if (what === 'wizard/discord-settings') return s.weaker === 'fails' ? r.fulfill({ status: 502, json: { error: 'Discord did not answer.' } }) : r.fulfill({ json: { weaker: s.weaker } });
     // A server where nothing was set up yet, whatever the tests before this one saved.
     if (what === 'config' && q.method() === 'GET') { const real = await r.fetch(), j = await real.json(); return r.fulfill({ json: { ...j, config: s.config, version: s.version } }); }
     if (what === 'discord' && s.members) { const j = await (await r.fetch()).json(); return r.fulfill({ json: { ...j, members: s.members } }); }
@@ -31,7 +41,12 @@ const play = async (page, gid, s) => {
       if (!mode.options.includes('Web')) mode.options.push('Web');
       return r.fulfill({ json: j });
     }
-    if (what !== 'wizard/auto-setup') return r.continue();
+    if (what !== 'wizard/auto-setup') {
+      const saved = { ...SAVED, ...s.saved }[what];
+      if (saved && q.method() === 'GET') return r.fulfill({ json: saved });
+      if (q.method() === 'GET' && !LIVE.includes(what) && q.frame().url().endsWith('/wizard')) page.errs.push(`the page reads ${what}, and the test has no answer for it (SAVED)`);
+      return r.continue();
+    }
     if (q.method() === 'GET') return r.fulfill({ json: answer(s) });
     const body = q.postDataJSON();
     s.sent.push(body);
@@ -126,10 +141,17 @@ const run = async (browser, gid, { shots, only } = {}) => {
     await settle(page);
     await head(page, /rescue key/, 'the rescue step while another setup runs');
     s.state = 'done';
-    // "Finish" where the server has a key already, as after the tests before this one.
-    await page.locator('.setup a.btn', { hasText: /^(Skip for now|Finish)$/ }).click();
+    await page.locator('.setup a.btn', { hasText: 'Skip for now' }).click();
     await page.waitForFunction(() => location.hash.endsWith('/overview') && !document.querySelector('.setup'), null, { timeout: 8000 });
     if (await page.evaluate((g) => localStorage.getItem(`setup:${g}`), gid)) failed.push('setup: a finished setup left its draft in the browser');
+  });
+
+  await part('a server with a rescue key', async (person) => {
+    const page = await person('x');
+    await open(page, server({ state: 'done', saved: { rescue: { ...SAVED.rescue, has_key: true } } }), { screen: 7, set: [] });
+    await head(page, /rescue key/, 'the rescue step with a key');
+    if (!(await shows(page.locator('.setup a.btn', { hasText: 'Finish' })))) failed.push('setup: a server with a rescue key has no Finish');
+    if (!(await gone(page.locator('.setup a.btn', { hasText: 'Skip for now' })))) failed.push('setup: a server with a rescue key is asked to skip it');
   });
 
   await part('a block', async (person) => {
@@ -371,8 +393,7 @@ const run = async (browser, gid, { shots, only } = {}) => {
     const store = (c) => psql(`insert into guild_config (guild_id, version, config, changed_by) select ${gid}, coalesce(max(version), 0) + 1, $c$${c}$c$::jsonb, 200000000000000001 from guild_config where guild_id = ${gid}`);
     const before = stored();
     try {
-      const { verification, joingate, automod, joinraid, panic, ...rest } = JSON.parse(before);
-      store(JSON.stringify({ ...rest, modules: {}, joinraid: { enabled: true, count: 40 }, lockdown: { ...rest.lockdown, main_roles: [] } }));
+      store(JSON.stringify({ joinraid: { enabled: true, count: 40 } }));
       const s = server({ real: true }), page = await person('editor'), refused = [];
       page.on('response', (r) => { if (r.request().method() === 'PUT' && r.status() >= 400) refused.push(`${r.status()} ${new URL(r.url()).pathname}`); });
       await open(page, s);

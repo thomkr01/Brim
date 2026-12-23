@@ -15,6 +15,8 @@
 //  6. A timer of the web app that tests/e2e/replay.js does not follow. Every interval, every timer of 1 s or more, and
 //     every read when the window comes back carries `// replay: <name>` on the line above it. The name is an entry of READS
 //     in replay.js, the page that replay.js follows by itself (its own `// replay:` line), or `none, <reason>` for a timer that reads no data.
+//  7. A read of the setup page that tests/e2e/setup.js has no answer for (LIVE, SAVED or a line of its own). Such a read gets
+//     what an earlier test left in the database, so the test passes alone and fails after the others.
 // A line can carry `e2e-lint: <reason>` when a read must see the page as it moves.
 // Usage: node tools/e2e-lint.mjs [files...]   (default: every .js file in tests/e2e)
 import fs from 'node:fs';
@@ -182,6 +184,32 @@ if (process.argv.length <= 2) for (const name of fs.readdirSync(src).filter((f) 
     if (!mark) faults.push(`${name}:${n}: a timer or a repeated read that tests/e2e/replay.js does not follow; add it to READS there and write \`// replay: <its name>\` on the line above (or \`none, <reason>\` when it reads no data)`);
     else if (!/^none, \S/.test(mark) && !followed.has(mark)) faults.push(`${name}:${n}: "${mark}" is no entry of READS in tests/e2e/replay.js`);
   }
+}
+// The reads of the setup page (7): its own, and those of the parts it takes from other files.
+if (process.argv.length <= 2) {
+  const test = fs.readFileSync(path.join(dir, 'setup.js'), 'utf8');
+  const lists = (/^const LIVE = [^;]*;/m.exec(test)?.[0] || '') + (/^const SAVED = \{[\s\S]*?^\};/m.exec(test)?.[0] || '');
+  const answered = new Set([...lists.matchAll(/^ {2}'?([\w/-]+)'?: \{|\[?'([\w/-]+)'[,\]]/gm), ...test.matchAll(/\bwhat [!=]== '([\w/-]+)'/g)].map((m) => m[1] || m[2]));
+  const page = fs.readFileSync(path.join(src, 'setup.rs'), 'utf8');
+  const parts = [['setup.rs', page]];
+  for (const [, file, many, one] of page.matchAll(/crate::(\w+)::(?:\{([^}]*)\}|(\w+))/g)) {
+    const code = fs.existsSync(path.join(src, `${file}.rs`)) ? fs.readFileSync(path.join(src, `${file}.rs`), 'utf8') : '';
+    for (const name of (many || one).split(',').map((x) => x.trim())) {
+      const body = new RegExp(`^(?:pub(?:\\([^)]*\\))? )?(?:async )?fn ${name}\\b[\\s\\S]*?^\\}`, 'm').exec(code);
+      if (body) parts.push([`${file}.rs`, body[0]]);
+    }
+  }
+  let seen = 0;
+  for (const [name, code] of parts) for (const m of code.matchAll(/"GET",\s*&(?:format!\("([^"]*)"|url\b)/g)) {
+    const url = m[1] || [...code.slice(0, m.index).matchAll(/let url = format!\("([^"]*)"/g)].pop()?.[1] || '';
+    const what = /^\/api\/guilds\/\{\w*\}\/([\w/-]+)/.exec(url)?.[1];
+    if (!what) continue;
+    seen += 1;
+    if (answered.has(what)) continue;
+    answered.add(what); // said once
+    faults.push(`${name}: the setup page reads "${what}", and tests/e2e/setup.js has no answer for it; add it to SAVED there (or to LIVE when no test changes it)`);
+  }
+  if (!seen) faults.push('setup.rs: found no read of the setup page, so rule 7 checks nothing');
 }
 if (faults.length) {
   console.log(`e2e-lint: ${faults.length} faults (see pitfalls/tests.md, "Browser sweep faults that were first seen on the join"):\n` + faults.join('\n'));
