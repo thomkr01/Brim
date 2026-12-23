@@ -2457,7 +2457,8 @@ async fn rescue_regenerate(State(st): State<AppState>, s: Sess, Path(guild): Pat
     let secret = crate::otp::new_secret();
     sqlx::query(
         "insert into rescue_key (guild_id, key_hash, totp_secret) values ($1, $2, $3)
-                 on conflict (guild_id) do update set key_hash = $2, totp_secret = $3, created_at = now(), last_step = null",
+                 on conflict (guild_id) do update set key_hash = $2, totp_secret = $3, created_at = now(), last_step = null,
+                     code_fails = 0, code_fails_since = null",
     )
     .bind(guild)
     .bind(hash(&key))
@@ -4197,6 +4198,26 @@ mod tests {
             .unwrap();
         assert!(rescue_opens(&db, g).await.unwrap().is_none());
         assert!(!rescue_expired(&db, g).await.unwrap());
+        // Its wrong codes count against that key only, not against the next one.
+        sqlx::query(
+            "update rescue_key set code_fails = $2, code_fails_since = now() where guild_id = $1",
+        )
+        .bind(g)
+        .bind(MAX_CODE_FAILS)
+        .execute(&db)
+        .await
+        .unwrap();
+        let _key = rescue_regenerate(State(st.clone()), s.clone(), Path(g))
+            .await
+            .unwrap();
+        let fails: (i32, bool) = sqlx::query_as(
+            "select code_fails, code_fails_since is null from rescue_key where guild_id = $1",
+        )
+        .bind(g)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(fails, (0, true));
         drop_claim(&db, g).await;
         for t in [
             "guild_config",
