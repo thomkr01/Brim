@@ -816,8 +816,9 @@ pub(crate) async fn permit_roles_ok(
     }
 }
 
-/// The quarantine role and main roles the section adds (`roles::unfit`, the bot's rule too).
-/// Ids already stored are left alone, as in [`check_ids`].
+/// The quarantine role the section adds (`roles::unfit`, the bot's rule too), and the main and
+/// verification roles it adds: one Brim may not give would keep every new member out
+/// (`give_role::unfit`). Ids already stored are left alone, as in [`check_ids`].
 pub(crate) async fn check_held_roles(
     st: &AppState,
     guild: i64,
@@ -829,25 +830,32 @@ pub(crate) async fn check_held_roles(
         .into_iter()
         .filter(|id| !held_roles(section, old).contains(id))
         .collect::<Vec<_>>();
-    let given = given_roles(section, new);
+    let old_given = given_roles(section, old);
+    let mut given = given_roles(section, new);
+    given.retain(|r| !old_given.contains(r));
     if !given.is_empty() {
         let levels = permits::level_roles(&st.db, guild).await?;
-        let old_given = given_roles(section, old);
-        let level = given
-            .iter()
-            .filter(|r| !old_given.contains(r))
-            .find_map(|r| {
-                levels
-                    .iter()
-                    .find(|(_, l)| l.to_string() == *r)
-                    .map(|(name, _)| (r, name))
-            });
+        let level = given.iter().find_map(|r| {
+            levels
+                .iter()
+                .find(|(_, l)| l.to_string() == *r)
+                .map(|(name, _)| (r, name))
+        });
         if let Some((r, name)) = level {
             return Err(ApiError::BadRequest(format!(
                 "<@&{r}> cannot be used here: it is the {} role. Brim gives it only to staff and takes it from everyone else",
                 crate::staff_role::level_name(name)
             )));
         }
+    }
+    if section != "antinuke" {
+        let given: Vec<u64> = given.iter().filter_map(|r| r.parse().ok()).collect();
+        let (_, config) = store::current(&st.db, guild).await?;
+        let no = crate::give_role::unfit(st, guild, &config, &given).await?;
+        return match no.first() {
+            Some((why, todo)) => Err(ApiError::BadRequest(format!("{why} {todo}"))),
+            None => Ok(()),
+        };
     }
     if added.is_empty() {
         return Ok(());
@@ -909,6 +917,9 @@ pub(crate) async fn section_into(
     mut value: Value,
     config: &mut Value,
 ) -> Result<Vec<String>, ApiError> {
+    if !value.is_object() {
+        return Err(ApiError::BadRequest("section must be an object".into()));
+    }
     let fixed = prepare_value(section, &mut value, &config[section])?;
     // Turning a protection off or making it weaker asks more than turning it on.
     let (min, step_up) = access::change_bar(section, &config[section], &value, config);
@@ -950,9 +961,6 @@ pub async fn put_section(
     // The lowest bar of the section: the change itself is checked below (`access::change_bar`).
     let (min, step_up) = access::level_of_bar(brim_core::bars::lowest(&section));
     require(&st, &s, guild, min, step_up).await?;
-    if !b.value.is_object() {
-        return Err(ApiError::BadRequest("section must be an object".into()));
-    }
     let (cur, mut config) = store::current(&st.db, guild).await?;
     // First: a page older than the stored config (the bot cleared a deleted channel since) holds
     // ids the stored config no longer has, and must reload, not be refused for them.

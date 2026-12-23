@@ -1,6 +1,7 @@
 //! The dashboard's side of the one rule "may Brim give this role" (`brim_core::give_role`): the
 //! saves of reaction roles, giveaways and forms and the Overview ask [`Know`].
 use crate::{giveaways::bad, ops::Live, ApiError, AppState};
+use brim_antinuke::Image;
 use brim_core::give_role::{self as rule, For, Tied, Why, CHANNEL_DANGER};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -8,7 +9,7 @@ use std::collections::HashMap;
 /// The live roles of the server, with the rule that says which Brim may give.
 pub(crate) struct Know<'a> {
     guild: i64,
-    l: &'a Live,
+    img: &'a Image,
     ranks: HashMap<u64, i64>,
     bot_top: i64,
     tied: Tied,
@@ -21,29 +22,31 @@ impl<'a> Know<'a> {
         config: &Value,
         l: &'a Live,
     ) -> Result<Self, ApiError> {
-        let ranks = brim_core::roles::ranks(
-            l.image.roles.iter().map(|r| (r.id, r.position)),
-            guild as u64,
-        );
-        let bot_top = l
-            .setup
-            .bot_roles
-            .iter()
-            .filter_map(|r| ranks.get(r).copied())
-            .max()
-            .unwrap_or(0);
+        Self::of(st, guild, config, &l.image, &l.setup.bot_roles).await
+    }
+
+    /// [`Self::new`] for a server read by the caller; `mine`: Brim's own roles.
+    pub(crate) async fn of(
+        st: &AppState,
+        guild: i64,
+        config: &Value,
+        img: &'a Image,
+        mine: &[u64],
+    ) -> Result<Self, ApiError> {
+        let ranks =
+            brim_core::roles::ranks(img.roles.iter().map(|r| (r.id, r.position)), guild as u64);
+        let bot_top = mine.iter().filter_map(|r| ranks.get(r).copied()).max();
         Ok(Self {
             guild,
-            l,
+            img,
             ranks,
-            bot_top,
+            bot_top: bot_top.unwrap_or(0),
             tied: Tied::read(&st.db, guild, config).await?,
         })
     }
 
     pub(crate) fn name(&self, role: u64) -> String {
-        self.l
-            .image
+        self.img
             .roles
             .iter()
             .find(|r| r.id == role)
@@ -52,8 +55,7 @@ impl<'a> Know<'a> {
 
     /// The first channel where an overwrite gives this role a dangerous permission.
     fn channel_of(&self, role: u64) -> Option<&str> {
-        self.l
-            .image
+        self.img
             .channels
             .iter()
             .find(|c| {
@@ -68,8 +70,7 @@ impl<'a> Know<'a> {
     fn why(&self, role: u64, user: For) -> Option<(Why, Option<String>)> {
         let chan = self.channel_of(role).map(str::to_string);
         let facts = self
-            .l
-            .image
+            .img
             .roles
             .iter()
             .find(|r| r.id == role)
@@ -98,6 +99,58 @@ impl<'a> Know<'a> {
             None => why.text().to_string(),
         })
     }
+
+    /// Why verification may not give this role, and the one thing to do about it, in plain words.
+    pub(crate) fn verified(&self, role: u64) -> Option<(String, String)> {
+        let (why, chan) = self.why(role, For::Verification)?;
+        let name = self.name(role);
+        let live = self.img.roles.iter().find(|r| r.id == role);
+        let held = brim_antinuke::dangerous_names(live.map_or(0, |r| r.permissions));
+        let todo = match (why, chan) {
+            (Why::Dangerous, _) => format!(
+                "In Discord, open Server Settings, then Roles, and take {} off the role {name}. Or pick another role.",
+                held.join(", ")
+            ),
+            (Why::Above, _) => format!(
+                "In Discord, open Server Settings, then Roles, and drag Brim's role above the role {name}."
+            ),
+            (Why::Channel, Some(c)) => {
+                format!("In Discord, open the permissions of #{c} and take the role {name} out.")
+            }
+            _ => "Pick another role.".into(),
+        };
+        let why = self.reason(role, For::Verification)?;
+        Some((
+            format!("Brim cannot give members the role {name}: {why}."),
+            todo,
+        ))
+    }
+}
+
+/// Of `roles`, which verification may not give, as [`Know::verified`]. From what Brim knows of the
+/// server, or from the plan of a setup.
+pub(crate) async fn unfit(
+    st: &AppState,
+    guild: i64,
+    config: &Value,
+    roles: &[u64],
+) -> Result<Vec<(String, String)>, ApiError> {
+    if roles.is_empty() {
+        return Ok(vec![]);
+    }
+    let me = st.discord.bot_id().await?;
+    let (all, chans) = (
+        st.discord.known(&format!("/guilds/{guild}/roles")).await?,
+        st.discord
+            .known(&format!("/guilds/{guild}/channels"))
+            .await?,
+    );
+    let member = st.discord.known_member(guild, &me).await?;
+    let mine = member["roles"].as_array().into_iter().flatten();
+    let mine: Vec<u64> = mine.filter_map(|r| r.as_str()?.parse().ok()).collect();
+    let img = crate::recovery::live_image(guild, &all, &chans);
+    let know = Know::of(st, guild, config, &img, &mine).await?;
+    Ok(roles.iter().filter_map(|r| know.verified(*r)).collect())
 }
 
 /// Refuses a save that names a role Brim may not give for `user` (`what` names the field).

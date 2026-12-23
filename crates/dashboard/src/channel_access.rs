@@ -111,8 +111,9 @@ pub(crate) fn config_gate(config: &Value) -> Option<&'static str> {
     )
 }
 
-/// Why the standard set may not run now: [`config_gate`], an active lockdown (its unlock would
-/// undo half of it). Members without the verified role do not block it: they verify or get the
+/// Why the standard set may not run now: [`config_gate`], a verification whose every role Brim may
+/// not give (nobody would get in again), an active lockdown (its unlock would undo half of it).
+/// Members without the verified role do not block it: they verify or get the
 /// time limit (owner decision 2026-11-17).
 pub(crate) async fn blocked(
     st: &AppState,
@@ -121,6 +122,11 @@ pub(crate) async fn blocked(
 ) -> Result<Option<String>, ApiError> {
     if let Some(why) = config_gate(config) {
         return Ok(Some(why.into()));
+    }
+    let given = given_roles(config);
+    let no = crate::give_role::unfit(st, guild, config, &given).await?;
+    if let Some((why, todo)) = no.first().filter(|_| no.len() == given.len()) {
+        return Ok(Some(format!("{why} {}", todo.trim_end_matches('.'))));
     }
     let locked: bool =
         sqlx::query_scalar("select exists(select 1 from lock_snapshots where guild_id = $1)")
@@ -1433,6 +1439,9 @@ mod tests {
                                 json!({"id": i.to_string(), "name": format!("r{i}"), "permissions": "0", "position": i})
                             }))
                             .to_string(),
+                            // Brim itself, with its role on top.
+                            Some("@me") => json!({"id": "9"}).to_string(),
+                            Some("9") => json!({"roles": ["60"]}).to_string(),
                             _ => channels.to_string(),
                         };
                         return (axum::http::StatusCode::OK, body);
