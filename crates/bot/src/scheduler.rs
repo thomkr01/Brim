@@ -638,7 +638,8 @@ const LIGHT_PARALLEL: usize = 8;
 /// limit ended 25 % sooner, but the busy mix was no faster and a little slower.)
 const HEAVY_PARALLEL: usize = 4;
 /// How long a job may run, by lane. A job that runs longer is stopped and counts as a failed try,
-/// so a hung call never holds its server's work for ever.
+/// so a hung call never holds its server's work for ever. A light one is not counted as a try:
+/// see [`Overran`].
 fn job_max(lane: jobs::Lane) -> Duration {
     Duration::from_secs(match lane {
         jobs::Lane::Light => 15 * 60,
@@ -646,6 +647,23 @@ fn job_max(lane: jobs::Lane) -> Duration {
         jobs::Lane::Heavy => 60 * 60,
     })
 }
+/// A job was stopped at [`job_max`]. One call ends in seconds, so a light job that runs this long
+/// waits inside the client for the end of a Discord limit (two renames of a channel in 10 minutes,
+/// new roles in 48 hours). That is no failure: the job tries again until a day has gone by.
+#[derive(Debug)]
+struct Overran(u64);
+
+impl std::fmt::Display for Overran {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "it ran longer than {} minutes", self.0)
+    }
+}
+
+impl std::error::Error for Overran {}
+
+/// Seconds until its next try, so the server's other jobs go first.
+const OVERRAN_WAIT: i32 = 300;
+
 /// Side tasks (DMs, thread fills, catch-ups) that run at once; the rest wait their turn, so a flood
 /// of them never takes the database connections the events and the lanes need.
 const SIDE_TASKS: usize = 8;
@@ -838,12 +856,12 @@ async fn settle(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
     let max = job_max(lane);
     let ran = tokio::time::timeout(max, Box::pin(dispatch(app, &job)))
         .await
-        .unwrap_or_else(|_| {
-            Err(anyhow::anyhow!(
-                "it ran longer than {} minutes",
-                max.as_secs() / 60
-            ))
-        });
+        .unwrap_or_else(|_| Err(Overran(max.as_secs() / 60).into()));
+    ended(app, lane, job, ran).await;
+}
+
+/// The end of [`settle`] for what the job answered.
+async fn ended(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job, ran: Result<()>) {
     let done = match ran {
         Ok(()) => {
             metrics::JOBS_DONE.fetch_add(1, Relaxed);
@@ -872,8 +890,14 @@ async fn settle(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
             metrics::JOBS_FAILED.fetch_add(1, Relaxed);
             // Urgent work is not dropped for an outage, and a walk that saved a new place is not
             // dropped while it moves on: neither counts as a try, within a time budget (P11).
-            let secs = jobs::retry_in(lane, job.attempts);
-            let free = if lane == jobs::Lane::Urgent && http_err::outage(&e) {
+            let over = lane == jobs::Lane::Light && e.is::<Overran>();
+            let secs = match over {
+                true => OVERRAN_WAIT,
+                false => jobs::retry_in(lane, job.attempts),
+            };
+            let free = if over {
+                Some((jobs::WALK_SECS, None))
+            } else if lane == jobs::Lane::Urgent && http_err::outage(&e) {
                 Some((jobs::URGENT_OUTAGE_SECS, None))
             } else if lane == jobs::Lane::Heavy {
                 Some((jobs::WALK_SECS, Some(&job.payload)))

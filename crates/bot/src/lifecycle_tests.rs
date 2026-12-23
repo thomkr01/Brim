@@ -2314,3 +2314,53 @@ async fn the_grant_tells_how_far_it_is() {
         .await;
     t.cleanup().await;
 }
+
+/// A light job that Discord's limits hold back longer than a job may run is tried again and never
+/// dropped for it, however often; other work of the server goes first. A job that fails is.
+#[tokio::test]
+async fn a_job_held_back_by_discord_is_not_given_up() {
+    let Some(t) = T::new(914).await else { return };
+    let g = t.g(0).get() as i64;
+    let try_it = |n: i32, e: anyhow::Error| {
+        let t = &t;
+        async move {
+            enqueue(t, 0, "ticket_rename", json!({}), -1).await;
+            let id = sqlx::query_scalar(
+                "UPDATE scheduled_jobs SET attempts = $2 WHERE guild_id = $1 RETURNING id",
+            )
+            .bind(g)
+            .bind(n)
+            .fetch_one(&t.app.pool)
+            .await
+            .unwrap();
+            let job = jobs::Job {
+                id,
+                guild_id: g,
+                kind: "ticket_rename".into(),
+                payload: json!({}),
+                attempts: n,
+            };
+            super::ended(&t.app, jobs::Lane::Light, job, Err(e)).await;
+            let left: Vec<(i32, f64)> = sqlx::query_as(
+                "SELECT attempts, extract(epoch FROM locked_until - now())::float8
+                 FROM scheduled_jobs WHERE guild_id = $1",
+            )
+            .bind(g)
+            .fetch_all(&t.app.pool)
+            .await
+            .unwrap();
+            t.exec("DELETE FROM scheduled_jobs WHERE guild_id = $1")
+                .await;
+            left
+        }
+    };
+    let last = jobs::MAX_ATTEMPTS;
+    let held = try_it(last, super::Overran(15).into()).await;
+    assert_eq!(held.len(), 1, "given up");
+    assert_eq!(held[0].0, last - 1, "the wait counted as a try");
+    assert!(held[0].1 > 200.0, "{held:?}");
+    assert!(try_it(last, anyhow::anyhow!("no")).await.is_empty());
+    t.exec("DELETE FROM jobs_given_up WHERE guild_id = $1")
+        .await;
+    t.cleanup().await;
+}
