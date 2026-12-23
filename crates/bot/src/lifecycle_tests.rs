@@ -2002,7 +2002,8 @@ async fn a_panic_start_cut_off_by_a_restart_is_finished() {
     assert!(pending(&t, 0, crate::panic::RESUME_JOB).await.is_empty());
 
     // B12: a kind of a newer build stays, an hour later.
-    enqueue(&t, 0, "kind_of_a_newer_brim", json!({}), -1).await;
+    // The oldest of all: other tests' due jobs may fill the claim.
+    enqueue(&t, 0, "kind_of_a_newer_brim", json!({}), -10_000_000).await;
     let job = jobs::claim_due_skipping(&t.app.pool, 50, jobs::Lane::Light, &[])
         .await
         .unwrap()

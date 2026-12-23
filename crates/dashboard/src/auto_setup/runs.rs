@@ -1,7 +1,7 @@
 //! Whole setup runs against the strict mock Discord (`tests/e2e/strict/`).
 use super::*;
 use crate::strict_discord::{Call, Strict};
-use std::sync::atomic::AtomicU8;
+use std::sync::{atomic::AtomicU8, Mutex};
 
 struct World {
     d: Strict,
@@ -86,8 +86,18 @@ fn one_click() -> Value {
 }
 
 impl World {
-    /// `world` as [`Strict::start_with`] takes it, without its guild and owner.
+    /// `world` as [`Strict::start_with`] takes it, without its guild and owner. `n` is of one test
+    /// alone: a new world clears what the server of that number had. From 100 on they are of
+    /// [`a_run_cut_at_any_call_goes_on_and_makes_nothing_twice`].
     async fn new(n: i64, mut world: Value) -> Option<World> {
+        static USED: Mutex<Vec<i64>> = Mutex::new(vec![]);
+        let again = {
+            let mut used = USED.lock().unwrap();
+            let again = used.contains(&n);
+            used.push(n);
+            again
+        };
+        assert!(!again, "two tests use world {n}");
         let g = 4_390_000_000 + n;
         world["guild"] = json!(g);
         world["owner"] = json!(7);
@@ -1280,6 +1290,10 @@ async fn a_part_turned_off_in_the_setup_is_no_fault() {
     for id in [
         "module_verification",
         "module_join_gate",
+        "module_auto_mod",
+        "module_raider_list",
+        "module_panic_mode",
+        "catch_off",
         "backups_off",
         "enforce_permits_off",
     ] {
@@ -1290,10 +1304,6 @@ async fn a_part_turned_off_in_the_setup_is_no_fault() {
     let main = row_of(&rows, "main_roles");
     assert!(
         main["severity"] == "ok" && main["fix"].is_null(),
-        "module_auto_mod",
-        "module_raider_list",
-        "module_panic_mode",
-        "catch_off",
         "{main:#}"
     );
     let lock: Vec<&Value> = rows
@@ -1340,10 +1350,20 @@ async fn no_fix_runs_while_a_setup_goes_on() {
         assert_eq!(r.unwrap().0["setup_running"], true);
     }
     assert!(w.writes().await.is_empty());
-    w.sql("delete from auto_setup_runs where guild_id = $1")
-        .await;
+    // One the setup page calls cut off holds no Fix back.
+    w.sql(
+        "update auto_setup_runs set updated_at = now() - interval '3 minutes' where guild_id = $1",
+    )
+    .await;
+    assert_eq!(w.state().await["state"], "cut");
     let r = crate::ops::score(State(w.st.clone()), w.s.clone(), Path(w.g)).await;
     assert_eq!(r.unwrap().0["setup_running"], false);
+    let keep = json!({"setting": crate::rowmodel::KEEP, "role_id": "staff_hoist", "shown": "x"});
+    let r = crate::ops::press(&w.st, &w.s, w.g, keep).await;
+    assert!(r.is_ok(), "{:?}", r.err());
+    w.sql("delete from overview_kept where guild_id = $1").await;
+    w.sql("delete from auto_setup_runs where guild_id = $1")
+        .await;
 }
 
 /// Verification with no role that Brim may give lets nobody in, so the Overview leads to the setup.
@@ -1950,6 +1970,9 @@ async fn a_part_turned_off_is_not_left_to_do() {
     all_ok(&w.run(b).await);
     assert!(w.still_open().await);
     assert_eq!(w.config().await["catch"]["enabled"], true);
+    // The golden channel is open to all when it is on: no row says it is not closed.
+    let rows = w.rows().await;
+    assert!(!rows.iter().any(|r| r.starts_with("lockdown_")), "{rows:?}");
 }
 
 /// Panic Mode has no switch of its own: it is on when a trigger is set.
@@ -1970,9 +1993,6 @@ fn panic_mode_counts_as_on_only_with_a_trigger() {
 #[tokio::test]
 async fn a_module_switch_of_the_owner_stays_as_it_is() {
     let world = json!({"world": "new", "members": [{"id": 8}]});
-    // The golden channel is open to all when it is on: no row says it is not closed.
-    let rows = w.rows().await;
-    assert!(!rows.iter().any(|r| r.starts_with("lockdown_")), "{rows:?}");
     let Some(mut w) = World::new(49, world).await else {
         return;
     };
@@ -2028,39 +2048,6 @@ async fn a_long_wait_names_its_end() {
     assert_eq!(w.ended().await["state"], "stopped");
 }
 
-/// The Overview's Fix that empties @everyone gives the other bots what they lose, as a setup does,
-/// and nobody gets what is for Admins.
-#[tokio::test]
-async fn the_fix_for_everyone_keeps_other_bots_working() {
-    let Some(w) = World::new(51, json!({"world": "new", "other_bot": "Music"})).await else {
-        return;
-    };
-    let had = VIEW | SEND | (1 << 20) | (1 << 43) | (1 << 44);
-    everyone_may(&w, had).await;
-    let crew = owner_makes(&w, "roles", json!({"name": "Crew", "permissions": "0"})).await;
-    drag_to_top(&w).await;
-    let c = json!({"lockdown": {"main_roles": [crew]}});
-    sqlx::query("insert into guild_config (guild_id, version, config) values ($1, 1, $2)")
-        .bind(w.g)
-        .bind(c)
-        .execute(&w.st.db)
-        .await
-        .unwrap();
-    let b = serde_json::from_value(json!({"setting": "everyone_to_main"})).unwrap();
-    let r = crate::ops::fix(State(w.st.clone()), w.s.clone(), Path(w.g), Json(b)).await;
-    assert!(r.is_ok(), "{:?}", r.err());
-    let s = w.d.state().await;
-    let have = ["@everyone", "Crew", "Music"].map(|r| perms(&s, r));
-    assert_eq!(have, [0, VIEW | SEND | (1 << 20), had]);
-}
-
-/// Another bot gets no Member role, so its own role keeps what @everyone gave it.
-#[tokio::test]
-async fn other_bots_keep_what_everyone_gave_them() {
-    let Some(w) = World::new(31, json!({"world": "new", "other_bot": "Music"})).await else {
-        return;
-    };
-    let c = w.check(one_click()).await;
 /// The server picked its own verification channel, which new members see only by what @everyone may
 /// do everywhere. Setup and the Overview's Fix that empty @everyone let them in there first, and
 /// when Discord refuses that, @everyone keeps what it has.
@@ -2104,6 +2091,39 @@ async fn a_picked_verification_channel_stays_open_to_new_members() {
     assert_eq!(sees().await, (ENTRY, false), "after the Fix");
 }
 
+/// The Overview's Fix that empties @everyone gives the other bots what they lose, as a setup does,
+/// and nobody gets what is for Admins.
+#[tokio::test]
+async fn the_fix_for_everyone_keeps_other_bots_working() {
+    let Some(w) = World::new(51, json!({"world": "new", "other_bot": "Music"})).await else {
+        return;
+    };
+    let had = VIEW | SEND | (1 << 20) | (1 << 43) | (1 << 44);
+    everyone_may(&w, had).await;
+    let crew = owner_makes(&w, "roles", json!({"name": "Crew", "permissions": "0"})).await;
+    drag_to_top(&w).await;
+    let c = json!({"lockdown": {"main_roles": [crew]}});
+    sqlx::query("insert into guild_config (guild_id, version, config) values ($1, 1, $2)")
+        .bind(w.g)
+        .bind(c)
+        .execute(&w.st.db)
+        .await
+        .unwrap();
+    let b = serde_json::from_value(json!({"setting": "everyone_to_main"})).unwrap();
+    let r = crate::ops::fix(State(w.st.clone()), w.s.clone(), Path(w.g), Json(b)).await;
+    assert!(r.is_ok(), "{:?}", r.err());
+    let s = w.d.state().await;
+    let have = ["@everyone", "Crew", "Music"].map(|r| perms(&s, r));
+    assert_eq!(have, [0, VIEW | SEND | (1 << 20), had]);
+}
+
+/// Another bot gets no Member role, so its own role keeps what @everyone gave it.
+#[tokio::test]
+async fn other_bots_keep_what_everyone_gave_them() {
+    let Some(w) = World::new(31, json!({"world": "new", "other_bot": "Music"})).await else {
+        return;
+    };
+    let c = w.check(one_click()).await;
     let says = c["says"].to_string();
     assert!(
         says.contains("moves to the Member role") && says.contains("Mention @everyone"),
@@ -2135,7 +2155,7 @@ async fn a_member_without_the_role_is_said() {
 /// Members who came in a raid get no role, and nothing is left to do: the result names how many.
 #[tokio::test]
 async fn members_of_a_raid_are_said() {
-    let Some(w) = World::new(101, json!({"world": "new"})).await else {
+    let Some(w) = World::new(70, json!({"world": "new"})).await else {
         return;
     };
     w.bot(BOT_SAW_RAID);
