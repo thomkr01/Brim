@@ -11,11 +11,11 @@ use axum::{
 };
 use brim_antinuke::{
     security::{
-        checks, expression_targets, log_overwrites, move_under_bot, overwrite_targets, setting_fix,
-        strip_targets, stripped, stripped_overwrite, synced_children, Check, Fix, Severity,
-        AUTOMOD_WHITELIST, CATCH_CHANNEL, EVERYONE_TO_MAIN, EXPRESSIONS, EXPRESSION_PERMS,
-        LOG_FALLBACK, MEMBER_ROLE, MODULES, MOD_LOG, PRIVATE, QUARANTINE_CHANNELS, QUARANTINE_ROLE,
-        STANDARD_ACCESS,
+        checks, expression_targets, for_members, log_overwrites, move_under_bot, overwrite_targets,
+        setting_fix, strip_targets, stripped, stripped_overwrite, synced_children, Check, Fix,
+        Severity, AUTOMOD_WHITELIST, CATCH_CHANNEL, EVERYONE_TO_MAIN, EXPRESSIONS,
+        EXPRESSION_PERMS, LOG_FALLBACK, MEMBER_ROLE, MODULES, MOD_LOG, PRIVATE,
+        QUARANTINE_CHANNELS, QUARANTINE_ROLE, STANDARD_ACCESS,
     },
     RoleImg,
 };
@@ -132,14 +132,40 @@ fn under_bot(raw: &Value, guild: u64, mine: &[u64], q: u64) -> Result<Option<Val
     }
 }
 
-/// Moves the permissions of @everyone (`every`) to the main roles (id, permissions), so that a lock,
-/// which takes writing from the main roles, stops every member. The dangerous ones go to nobody.
-/// Gives each role its new permissions, @everyone last: no member is without them in between. The
-/// Overview's Fix and a setup both use it.
-pub(crate) fn everyone_to_main(guild: u64, every: u64, mains: &[(u64, u64)]) -> Vec<(u64, u64)> {
-    let safe = stripped(guild, guild, (&[], &[]), every);
-    let mains = mains.iter().map(|&(id, held)| (id, held | safe));
-    mains.chain([(guild, 0)]).collect()
+/// Moves the permissions of @everyone (`every`) to the main roles, so that an account without one has
+/// none, and to the other bots, which get no main role. `roles` are all roles, `ours` Brim's own and
+/// `bot_pos` the place of its highest. The dangerous ones go to nobody, and members get none that
+/// are for Admins ([`for_members`]). Gives each role that changes its new permissions, @everyone last: no
+/// member is without them in between. Then the bots that lose some because they stand above Brim.
+/// The Overview's Fix and a setup both use it.
+pub(crate) fn everyone_to_main(
+    guild: u64,
+    every: u64,
+    mains: &[(u64, u64)],
+    roles: &[RoleImg],
+    ours: &[u64],
+    bot_pos: i64,
+) -> (Vec<(u64, u64)>, Vec<String>) {
+    let member = for_members(every);
+    let safe = every & !brim_antinuke::DANGEROUS_PERMS;
+    let mut out: Vec<(u64, u64)> = mains.iter().map(|&(r, had)| (r, had | member)).collect();
+    let mut lose = vec![];
+    for r in roles.iter().filter(|r| r.bot && !ours.contains(&r.id)) {
+        // One with Administrator may do everything already.
+        if r.permissions & (1 << 3) != 0 || r.permissions & safe == safe {
+            continue;
+        }
+        match r.position < bot_pos {
+            true => out.push((r.id, r.permissions | safe)),
+            false => lose.push(r.name.clone()),
+        }
+    }
+    out.push((guild, 0));
+    out.retain(|(id, p)| {
+        let had = roles.iter().find(|r| r.id == *id);
+        had.is_none_or(|r| r.permissions != *p)
+    });
+    (out, lose)
 }
 
 /// Highest position among the roles with ids in `mine` (0 = @everyone only).
@@ -1029,7 +1055,7 @@ async fn keep_staff(st: &AppState, s: &Sess, guild: i64, c: &Value, entry: Optio
 }
 
 #[derive(Deserialize)]
-struct FixBody {
+pub(crate) struct FixBody {
     role_id: Option<String>,
     channel_id: Option<String>,
     setting: Option<String>,
@@ -1042,7 +1068,7 @@ struct FixBody {
 }
 
 /// Role and overwrite strips take a backup first, so Backups can put the old permissions back.
-async fn fix(
+pub(crate) async fn fix(
     State(st): State<AppState>,
     s: Sess,
     Path(guild): Path<i64>,
@@ -1845,13 +1871,13 @@ async fn setup_fix(
             }
             let backup = backup(st, guild, &l).await?;
             let held: Vec<(u64, u64)> = mains.iter().map(|r| (r.id, r.permissions)).collect();
-            let calls = everyone_to_main(g, every, &held)
-                .into_iter()
-                .map(|(id, perms)| {
-                    let name = mains.iter().find(|r| r.id == id);
-                    let name = name.map_or("@everyone".into(), |r| format!("`{}`", r.name));
-                    (id, name, perms)
-                });
+            let ours = &l.setup.bot_roles;
+            let (calls, lose) = everyone_to_main(g, every, &held, &l.image.roles, ours, l.bot_pos);
+            let calls = calls.into_iter().map(|(id, perms)| {
+                let name = l.image.roles.iter().find(|r| r.id == id && id != g);
+                let name = name.map_or("@everyone".into(), |r| format!("`{}`", r.name));
+                (id, name, perms)
+            });
             let (mut changed, mut failed) = (vec![], None);
             for (id, name, perms) in calls {
                 let r = st
@@ -1871,11 +1897,17 @@ async fn setup_fix(
                 }
             }
             let mut text = format!(
-                "{} moved the permissions of @everyone to the main roles from the security score, {}. Changed: {}",
+                "{} moved the permissions of @everyone to the main roles and the other bots from the security score, {}. Changed: {}",
                 crate::api::who(s),
                 crate::recovery::backup_named(backup),
                 if changed.is_empty() { "nothing".into() } else { changed.join(", ") }
             );
+            if !lose.is_empty() {
+                text.push_str(&format!(
+                    "\nThese bots stand above Brim's role and can lose permissions that @everyone gave them: {}",
+                    lose.join(", ")
+                ));
+            }
             if deleted > 0 {
                 text.push_str(&format!(
                     "\nSkipped {deleted} saved main role(s) deleted in Discord"

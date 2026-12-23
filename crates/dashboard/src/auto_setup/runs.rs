@@ -283,8 +283,9 @@ async fn a_new_server_is_set_up_with_few_calls() {
         .filter(|c| c.status.is_none_or(|s| s >= 400))
         .collect();
     assert!(refused.is_empty(), "{refused:#?}");
-    // What @everyone had, without Mention @everyone: a lock takes writing from the Member role.
-    let safe = "1826261000638017";
+    // What @everyone had, without Mention @everyone and what is for Admins (Create Expressions and
+    // Create Events).
+    let safe = "1799872721571393";
     let want = [
         ("Brim", "8"),
         ("Quarantine", "0"),
@@ -313,7 +314,9 @@ async fn a_new_server_is_set_up_with_few_calls() {
     assert_eq!(flags.as_u64().unwrap_or(0) & 1, 1, "{flags}");
     // Before the plan it was 129 calls for less (no verification channel): one read of all, then one
     // call for each thing made or changed.
-    assert!(calls.len() <= CEILING, "{} calls: {n:#?}", calls.len());
+    // Without the reads of the server itself, which come from this test: it asks the state all the time.
+    let all = calls.len() - of("GET /guilds/*");
+    assert!(all <= CEILING, "{all} calls: {n:#?}");
     let writes = calls.iter().filter(|c| c.method != "GET").count();
     assert!(writes <= 30, "{writes} writes: {n:#?}");
     // The verification channel has its final shape and place, and verification is on with it.
@@ -398,7 +401,11 @@ async fn a_new_server_is_set_up_with_few_calls() {
     assert_eq!(w.version().await, 1);
 }
 
-const CEILING: usize = 44;
+/// The Overview rows that may be left after 1-click setup on a new server: only the owner can ask
+/// for 2FA and make a rescue key, and the bot itself moves the permits (this test has none).
+const REMAINS: [&str; 3] = ["mfa", "rescue_none", "permits_not_moved"];
+
+const CEILING: usize = 36;
 
 /// Discord's limits only make a run slower: held for longer than a page load waits, and few calls
 /// at a time.
@@ -974,12 +981,8 @@ async fn after_setup_a_lock_stops_members() {
         }
     }
     assert!(!writes(&s, "general", &[member]), "a lock stops them");
-    // The lockdown's check: nothing about @everyone or the Member role.
-    let found = crate::lockdown::members_get_past(&w.st, w.g, &c).await;
-    assert!(!found.unwrap());
-    let r = w.overview().await;
-    let bad: Vec<&Value> = r.iter().filter(|r| r["severity"] == "bad").collect();
-    assert!(bad.is_empty(), "{bad:#?}");
+    // All that the Overview may still say about a new server: the rest is the setup's to solve.
+    assert_eq!(w.rows().await, REMAINS);
 }
 
 impl World {
@@ -1543,6 +1546,32 @@ async fn a_channel_of_onboarding_stays_open() {
     assert!(v["left"].to_string().contains("Default Channels"), "{v:#}");
     assert_ne!(may(&w.d.state().await, w.g, "general", &[]) & VIEW, 0);
     assert!(quarantined(&w).await);
+}
+
+/// The Overview's Fix that empties @everyone gives the other bots what they lose, as a setup does,
+/// and nobody gets what is for Admins.
+#[tokio::test]
+async fn the_fix_for_everyone_keeps_other_bots_working() {
+    let Some(w) = World::new(51, json!({"world": "new", "other_bot": "Music"})).await else {
+        return;
+    };
+    let had = VIEW | SEND | (1 << 20) | (1 << 43) | (1 << 44);
+    everyone_may(&w, had).await;
+    let crew = owner_makes(&w, "roles", json!({"name": "Crew", "permissions": "0"})).await;
+    drag_to_top(&w).await;
+    let c = json!({"lockdown": {"main_roles": [crew]}});
+    sqlx::query("insert into guild_config (guild_id, version, config) values ($1, 1, $2)")
+        .bind(w.g)
+        .bind(c)
+        .execute(&w.st.db)
+        .await
+        .unwrap();
+    let b = serde_json::from_value(json!({"setting": "everyone_to_main"})).unwrap();
+    let r = crate::ops::fix(State(w.st.clone()), w.s.clone(), Path(w.g), Json(b)).await;
+    assert!(r.is_ok(), "{:?}", r.err());
+    let s = w.d.state().await;
+    let have = ["@everyone", "Crew", "Music"].map(|r| perms(&s, r));
+    assert_eq!(have, [0, VIEW | SEND | (1 << 20), had]);
 }
 
 /// Another bot gets no Member role, so its own role keeps what @everyone gave it.

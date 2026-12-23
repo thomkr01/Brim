@@ -209,6 +209,12 @@ fn role_mask(role_id: u64, guild: u64, main_roles: &[u64], staff_roles: &[u64]) 
     }
 }
 
+/// What the main roles may get of @everyone's permissions `every`: nothing dangerous, and nothing of
+/// [`EXPRESSION_PERMS`], which are for Admins.
+pub fn for_members(every: u64) -> u64 {
+    every & !(DANGEROUS | EXPRESSION_PERMS)
+}
+
 /// The permissions a role keeps after a strip fix.
 pub fn stripped(
     role_id: u64,

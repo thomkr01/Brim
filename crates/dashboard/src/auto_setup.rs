@@ -806,10 +806,13 @@ impl Design<'_> {
                 false => (id(r), r.perms()),
             })
             .collect();
-        for (r, perms) in crate::ops::everyone_to_main(g, every, &held) {
-            if of(&r.to_string()).is_some_and(|x| x.perms() != perms) {
-                set(r, perms).await?;
-            }
+        // Other bots get no Member role: each keeps what @everyone gave it, on its own role.
+        let now = plan::so_far();
+        let img = crate::recovery::live_image(guild, &json!(now.roles), &Value::Null).roles;
+        let (calls, lose) =
+            crate::ops::everyone_to_main(g, every, &held, &img, &now.mine(), bot_pos);
+        for (r, perms) in calls {
+            set(r, perms).await?;
         }
         if every == 0 {
             return Ok(());
@@ -818,29 +821,19 @@ impl Design<'_> {
             "What @everyone may do moves to the Member role, so a lockdown can stop members."
                 .into(),
         );
-        // Other bots get no Member role: each keeps what @everyone gave it, on its own role.
-        let safe = crate::ops::everyone_to_main(g, every, &[(0, 0)])[0].1;
-        let mut lose = vec![];
-        for b in plan::so_far().bots() {
-            let Some(r) = of(&b.to_string()) else {
-                continue;
-            };
-            // One with Administrator may do everything already.
-            if r.perms() & (1 << 3) != 0 || r.perms() & safe == safe {
-                continue;
-            }
-            match r.position < bot_pos {
-                true => drop(set(id(r), r.perms() | safe).await?),
-                false => lose.push(r.name.clone()),
-            }
-        }
         if !lose.is_empty() {
             self.out.says.push(format!("These bots stand above Brim's role and can lose permissions that @everyone gave them: {}. Give their roles what they need.", names(&lose)));
         }
-        let gone = every & brim_antinuke::DANGEROUS_PERMS;
-        if gone != 0 {
-            let l = brim_antinuke::dangerous_names(gone).join("; ");
-            self.out.says.push(format!("Members lose: {l}."));
+        let mut gone = brim_antinuke::dangerous_names(every);
+        for (bit, name) in [(43, "Create Expressions"), (44, "Create Events")] {
+            if every & (1 << bit) != 0 {
+                gone.push(name);
+            }
+        }
+        if !gone.is_empty() {
+            self.out
+                .says
+                .push(format!("Members lose: {}.", gone.join("; ")));
         }
         const PING: u64 = brim_antinuke::MENTION_EVERYONE;
         if every & PING == 0 {
