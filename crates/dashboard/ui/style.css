@@ -415,7 +415,8 @@ table.stats tr.detail ul { margin:0; padding-left:var(--space-20); white-space:n
 .row:has(> button.back) { margin-bottom:var(--space-16); } button.back + :is(h2, h3) { margin-top:var(--space-16); }
 .modal .card.ask h2 { margin:4px 0 8px; font-size:var(--fs-section-title); }
 .modal .card.ask p { margin:8px 0; }
-.modal .card.ask ul { display:grid; gap:var(--space-8); margin:var(--space-12) 0 0; padding-left:var(--space-20); text-align:left; overflow-wrap:anywhere; }
+.modal .card.ask ul { display:grid; align-items:center; justify-content:center; gap:var(--space-8); margin:var(--space-12) 0 0; padding-left:var(--space-20); text-align:left; overflow-wrap:anywhere; } /* the list stands in the middle as a whole */
+.modal .card.ask ul:has(> li:only-child) { padding-left:0; text-align:center; } .modal .card.ask li:only-child { list-style:none; } /* one fact is a line like the rest, with no dot */
 .modal .card.ask input { width:100%; margin:12px 0 4px; }
 .modal .card.ask input.code { font:600 var(--fs-figure)/1 Poppins, sans-serif; letter-spacing:.35em; text-align:center; max-width:240px; padding:var(--space-12); display:block; margin:12px auto 4px; }
 .modal .card.ask .acts { display:flex; gap:8px; justify-content:center; margin-top:16px; flex-wrap:wrap; }
@@ -650,6 +651,8 @@ button.pickcard[aria-pressed=true] { background:var(--b2); border-color:var(--pr
 .pickmark { position:absolute; top:var(--space-12); right:var(--space-12); display:flex; align-items:center; justify-content:center; width:var(--space-28); height:var(--space-28); box-sizing:border-box; border-radius:50%; border:var(--stroke-2) solid var(--line); font-weight:700; }
 .pickcard[aria-pressed=true] .pickmark { background:var(--primary); border-color:var(--primary); color:var(--on-primary); }
 .pickcard[aria-pressed=true] .pickmark::before { content:"✓"; }
+.pickunsaved { position:absolute; top:100%; left:50%; transform:translate(-50%,-50%); white-space:nowrap; } /* on the card’s bottom line: the tick mark has the top */
+.setup .pickcards { row-gap:var(--space-28); padding-bottom:var(--space-12); } /* half of that mark, then the section gap: below every row, mark or not, so nothing moves */
 .setup-acts > * { min-width:calc(var(--space-56) * 2); }
 .setup-adv { width:calc(var(--space-56) * 11); text-align:left; }
 .setup-fields h3 { margin:var(--space-16) 0 var(--space-8); font-size:var(--fs-section-title); } .setup-fields h3:first-child { margin-top:0; }

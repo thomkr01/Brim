@@ -785,6 +785,10 @@ async fn send(make: impl Fn() -> Result<gloo_net::http::Request, String>) -> Res
     }
 }
 
+/// The toast of the whole app, for a save that ends as its page is left.
+#[derive(Clone, Copy)]
+pub struct Kept(pub Msg);
+
 /// Where the browser keeps the server opened last.
 pub const LAST_GUILD: &str = "last_guild";
 /// What the names of the kept drafts of the Setup wizard start with, before the server ID.

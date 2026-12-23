@@ -270,6 +270,88 @@ const run = async (browser, gid, { shots, only } = {}) => {
     await head(page, / is protected$/, 'a page opened again after the end');
   });
 
+  await part('leaving with a change', async (person) => {
+    const s = server({ real: true }), page = await person();
+    // The settings are kept by version: a change for the test is the next one.
+    const now = () => psql(`select config from guild_config where guild_id = ${gid} order by version desc limit 1`) || '{}';
+    const put = (config) => psql(`insert into guild_config (guild_id, version, config) select ${gid}, coalesce(max(version), 0) + 1, '${config.replace(/'/g, "''")}' from guild_config where guild_id = ${gid}`);
+    const raid = (on) => { const c = JSON.parse(now()); c.joinraid = { ...c.joinraid, enabled: on }; put(JSON.stringify(c)); };
+    const saved = () => String(JSON.parse(now()).joinraid?.enabled);
+    const before = now();
+    raid(true);
+    const card = page.locator('.setup .pickcard', { hasText: 'Join Raid' });
+    const question = page.locator('.modal', { hasText: 'Unsaved changes' });
+    const asks = async (how, leave) => {
+      await leave();
+      if (!(await shows(question.getByText('Join Raid goes off. Your server loses this protection.'), 3000))) { failed.push(`setup: ${how} asks nothing about Join Raid`); return false; }
+      return true;
+    };
+    const off = async () => { await button(page, 'Choose myself').click(); await card.click(); };
+    const close = () => page.locator('header .setup-close').click();
+    await open(page, s);
+    await off();
+    for (const [how, leave] of [['Back in the browser', () => page.goBack()], ['Close setup', close], ['the logo', () => page.locator('header .logo').click()]]) {
+      if (!(await asks(how, leave))) return;
+      await shot(page, 'leave_question');
+      await modal(page, 'Cancel');
+      if (!(await gone(question))) failed.push('setup: Cancel left the question open');
+      if (!page.url().endsWith('/wizard') || (await card.getAttribute('aria-pressed')) !== 'false') failed.push(`setup: Cancel after ${how} did not keep the setup as it was`);
+    }
+    // A reload keeps the choice and says that it is not saved.
+    await page.reload();
+    await head(page, /join/, 'the step after a reload');
+    await settle(page);
+    if (!(await shows(card.locator('.pickunsaved')))) failed.push('setup: a kept choice does not say that it is not saved');
+    if (!(await page.locator('.setup-progress').innerText()).includes('Not saved yet')) failed.push('setup: a step with a kept choice does not say "Not saved yet"');
+    await shot(page, 'not_saved');
+    // Discard: the next visit shows what is on.
+    if (!(await asks('Close setup after a reload', close))) return;
+    await modal(page, 'Discard changes');
+    await page.waitForFunction(() => !document.querySelector('.setup'), null, { timeout: 8000 });
+    if (await page.evaluate((g) => (localStorage.getItem(`setup:${g}`) || '').includes('joinraid'), gid)) failed.push('setup: Discard changes kept the draft');
+    await page.goto(`${base}/#/${gid}/wizard`);
+    await page.waitForSelector('.setup h1');
+    await button(page, 'Choose myself').click();
+    await settle(page);
+    if ((await card.getAttribute('aria-pressed')) !== 'true') failed.push('setup: after Discard changes the card does not show what is on');
+    // Turning a protection off keeps its 2FA code: without it nothing is saved and the person stays.
+    await card.click();
+    if (!(await asks('Close setup', close))) return;
+    await modal(page, 'Save changes');
+    const code = page.locator('.modal', { hasText: 'Confirm it' });
+    if (!(await shows(code, 8000))) failed.push('setup: Save changes turns Join Raid off without the 2FA code');
+    else await modal(page, 'Cancel');
+    if (!page.url().endsWith('/wizard') || saved() !== 'true') failed.push('setup: a save with no 2FA code left the setup or saved');
+    // Save changes saves the one part that was changed, and starts no setup.
+    // Set up with the recommended values and off: turning it on asks no code.
+    const c = JSON.parse(now());
+    c.joinraid = { count: 10, span_ms: 10800000, suspicious_only: true, active_ms: 1800000, action: 'Ban', enabled: false, voice: { ...c.joinraid?.voice, enabled: false } };
+    put(JSON.stringify(c));
+    await page.reload();
+    await head(page, /join/, 'the step after a reload');
+    await settle(page);
+    if ((await card.getAttribute('aria-pressed')) !== 'true') await card.click();
+    else failed.push('setup: a part that is off shows as on');
+    await close();
+    if (!(await shows(question.getByText('Join Raid goes on.'), 3000))) return failed.push('setup: Close setup does not say that Join Raid goes on');
+    s.saves.length = 0;
+    await modal(page, 'Save changes');
+    if (!(await shows(page.locator('.toast.saved', { hasText: 'Saved!' }), 8000))) failed.push('setup: Save changes shows no "Saved!"');
+    await page.waitForFunction(() => !document.querySelector('.setup'), null, { timeout: 8000 }).catch(() => failed.push('setup: Save changes did not leave the setup'));
+    if (s.saves.join() !== 'PUT config/joinraid' || s.sent.length) failed.push(`setup: Save changes sent ${s.saves.join() || 'nothing'} and ${s.sent.length} starts`);
+    if (saved() !== 'true') failed.push('setup: Save changes did not turn Join Raid on');
+    put(before);
+  });
+
+  await part('leaving a new server with no change', async (person) => {
+    const page = await person();
+    await open(page, server());
+    await button(page, 'Choose myself').click();
+    await page.locator('header .setup-close').click();
+    await page.waitForFunction(() => !document.querySelector('.setup'), null, { timeout: 8000 }).catch(() => failed.push('setup: a new server with no change does not close'));
+    if (await page.locator('.modal').count()) failed.push('setup: a new server with no change asks a question');
+  });
+
   await part('a second tab', async (person) => {
     const s = server(), page = await person();
     await open(page, s);

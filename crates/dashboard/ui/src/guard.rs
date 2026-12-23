@@ -15,6 +15,33 @@ struct G {
     /// What must be fixed before the edits can be saved.
     problem: Box<dyn Fn() -> Option<String>>,
     save: Box<dyn Fn()>,
+    /// What leaving changes, one fact on each line of the question.
+    lines: RefCell<Option<Lines>>,
+    /// Drops what the browser keeps of the edits.
+    discard: RefCell<Option<Act>>,
+    /// Offered instead of Save changes while there is a problem: (button, what it does).
+    fix: RefCell<Option<(&'static str, Act)>>,
+}
+
+type Lines = Box<dyn Fn() -> Vec<String>>;
+type Act = Box<dyn Fn()>;
+
+/// What a page can add to its guard.
+pub struct Guarded(Rc<G>);
+
+impl Guarded {
+    pub fn lines(self, f: impl Fn() -> Vec<String> + 'static) -> Self {
+        *self.0.lines.borrow_mut() = Some(Box::new(f));
+        self
+    }
+    pub fn discard(self, f: impl Fn() + 'static) -> Self {
+        *self.0.discard.borrow_mut() = Some(Box::new(f));
+        self
+    }
+    pub fn fix(self, button: &'static str, f: impl Fn() + 'static) -> Self {
+        *self.0.fix.borrow_mut() = Some((button, Box::new(f)));
+        self
+    }
 }
 
 thread_local! {
@@ -31,7 +58,7 @@ pub fn guard(
     busy: impl Fn() -> bool + 'static,
     problem: impl Fn() -> Option<String> + 'static,
     save: impl Fn() + 'static,
-) {
+) -> Guarded {
     let id = NEXT.get();
     NEXT.set(id + 1);
     let g = Rc::new(G {
@@ -39,7 +66,11 @@ pub fn guard(
         busy: Box::new(busy),
         problem: Box::new(problem),
         save: Box::new(save),
+        lines: RefCell::new(None),
+        discard: RefCell::new(None),
+        fix: RefCell::new(None),
     });
+    let out = Guarded(g.clone());
     LIVE.with_borrow_mut(|l| l.push((id, g.clone())));
     // A closed or reloaded tab: the browser asks itself. The listener goes with the page.
     let handle = window_event_listener(leptos::ev::beforeunload, move |e| {
@@ -51,6 +82,7 @@ pub fn guard(
         LIVE.with_borrow_mut(|l| l.retain(|(i, _)| *i != id));
         handle.remove();
     });
+    out
 }
 
 fn dirty() -> Vec<Rc<G>> {
@@ -68,21 +100,44 @@ pub fn leave(then: impl FnOnce() + 'static) {
     if live.is_empty() {
         return then();
     }
-    let problem = live.iter().find_map(|g| (g.problem)());
-    let a = Ask::new("Unsaved changes");
-    let a = match &problem {
-        Some(p) => a
-            .text(format!(
-                "{p} Fix that first, then save. Or discard your changes."
-            ))
-            .yes(""),
+    let stuck = live
+        .iter()
+        .find_map(|g| (g.problem)().map(|p| (p, g.clone())));
+    let fix = stuck
+        .as_ref()
+        .and_then(|(_, g)| g.fix.borrow().as_ref().map(|f| f.0));
+    let lines = live
+        .iter()
+        .flat_map(|g| g.lines.borrow().as_ref().map(|f| f()).unwrap_or_default())
+        .collect();
+    let a = Ask::new("Unsaved changes").lines(lines);
+    let a = match &stuck {
+        Some((p, _)) => match fix {
+            Some(button) => a.text(format!("{p} Or discard your changes.")).yes(button),
+            None => a
+                .text(format!(
+                    "{p} Fix that first, then save. Or discard your changes."
+                ))
+                .yes(""),
+        },
         None => a
             .text("Save your changes before you leave, or discard them.")
             .yes("Save changes"),
     };
     ask(a.alt("Discard changes"), move |answer| {
         if answer == ALT {
+            for g in &live {
+                if let Some(f) = g.discard.borrow().as_ref() {
+                    f()
+                }
+            }
             return then();
+        }
+        if let Some((_, g)) = &stuck {
+            if let Some((_, f)) = g.fix.borrow().as_ref() {
+                f()
+            }
+            return;
         }
         for g in &live {
             (g.save)();

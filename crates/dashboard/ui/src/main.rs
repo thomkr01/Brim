@@ -1005,6 +1005,7 @@ fn App() -> impl IntoView {
     let two_fa = step_up();
     // The sidebar module switch: its toast and busy flag outlive the nav, which is rebuilt when the config changes.
     let (switch_msg, switch_busy) = (Msg::default(), RwSignal::new(false));
+    provide_context(Kept(switch_msg));
     let (last, set_last) = signal(stored_last());
     Effect::new(move |_| {
         if let Some(g) = guild.get() {

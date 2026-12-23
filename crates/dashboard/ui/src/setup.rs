@@ -480,6 +480,75 @@ fn web_action(c: &Value, was: &mut Value) -> Option<Value> {
     (old.is_string() && action == nothing && old != nothing).then_some(old)
 }
 
+/// The settings as they are stored after `set` is saved on `saved`.
+fn after(saved: &Value, set: &[(String, Value)]) -> Value {
+    let mut c = saved.clone();
+    for (p, v) in set {
+        set_path(&mut c, p, v.clone());
+    }
+    c
+}
+
+/// What the person changed in `draft`, and nothing that the page filled in by itself.
+fn own_set(saved: &Value, draft: &Value, can: impl Fn(&str) -> bool) -> Vec<(String, Value)> {
+    let set = choices(saved, draft, can)
+        .into_iter()
+        .filter_map(|e| Some((e[0].as_str()?.to_string(), e[1].clone())));
+    let set: Vec<_> = set.collect();
+    // Website has no Action: the page sets Nothing itself.
+    let web = draft["verification"]["mode"] == "Web";
+    let picked = set.iter().any(|(p, _)| p != "verification.on_fail");
+    set.into_iter()
+        .filter(|(p, v)| !(web && !picked && p == "verification.on_fail" && *v == "Nothing"))
+        .collect()
+}
+
+/// What goes on and off when `set` is saved, one line for each part.
+fn said(saved: &Value, set: &[(String, Value)]) -> Vec<String> {
+    let next = after(saved, set);
+    let of = |p: &str| p.split('.').next().unwrap_or_default().to_string();
+    let protects = protections().map(|p| (p.0, p.1, true));
+    let extras = EXTRAS.iter().map(|r| (r.0, r.1, false));
+    let mut lines = vec![];
+    let mut named = vec!["modules"];
+    for (sec, name, protects) in protects.chain(extras) {
+        named.push(sec);
+        let touched = set.iter().any(|(p, _)| of(p) == sec);
+        lines.push(match (is_on(saved, sec), is_on(&next, sec)) {
+            (true, false) if protects => {
+                format!("{name} goes off. Your server loses this protection.")
+            }
+            (true, false) => format!("{name} goes off."),
+            (false, true) => format!("{name} goes on."),
+            (true, true) if touched => format!("{name}: its settings change."),
+            (false, false) if touched => format!("{name} stays off."),
+            _ => continue,
+        });
+    }
+    if set.iter().any(|(p, _)| !named.contains(&of(p).as_str())) {
+        lines.push("Other settings change.".into());
+    }
+    lines.extend(also_starts(saved, &next));
+    lines
+}
+
+/// Why `set` cannot be saved without a setup run: Verification goes on only with its channel and
+/// its button, which a run makes. `dc`: the server as Discord has it.
+fn needs_run(saved: &Value, set: &[(String, Value)], dc: &Value) -> Option<String> {
+    let next = after(saved, set);
+    if !is_on(&next, "verification") || is_on(saved, "verification") {
+        return None;
+    }
+    let channel = next["verification"]["channel"].as_str();
+    let there = dc["channels"].as_array().is_some_and(|l| {
+        l.iter()
+            .any(|c| c["id"].as_str() == channel && channel.is_some())
+    });
+    (!there || !role_to_give(&next, dc)).then(|| {
+        "Verification needs its channel and button first, and only the setup makes them.".into()
+    })
+}
+
 /// The headline of a result. It says "protected" only when nothing is left, a protection works and
 /// none waits for a person of a higher level (`waits`).
 fn headline(report: &Value, protections: usize, waits: bool, server: &str) -> String {
@@ -539,11 +608,15 @@ fn PickCard(
     #[prop(into)]
     locked: Signal<Option<String>>,
     flip: Callback<bool>,
+    /// The person changed it, and it is not saved.
+    #[prop(into, optional)]
+    unsaved: Signal<bool>,
 ) -> impl IntoView {
     view! {
         <button type="button" class="pickcard" aria-pressed=move || picked.get().to_string() disabled=move || locked.get().is_some()
             on:click=move |_| flip.run(!picked.get_untracked())>
             <span class="pickmark" aria-hidden="true"></span>
+            {move || unsaved.get().then(|| view! { <span class="chip pickunsaved">"Not saved"</span> })}
             <span class="pickicon">{crate::icons::icon(icon)}</span>
             <b>{name}</b>
             <span class="muted">{move || locked.get().unwrap_or_else(|| text.get())}</span>
@@ -711,7 +784,10 @@ pub fn Wizard(guild: String) -> impl IntoView {
     // What is shown at the end: the save of this page, else the run.
     let report = Memo::new(move |_| own.with(|o| if o.is_null() { run.get() } else { o.clone() }));
 
+    // Set by Discard changes: nothing writes the draft again.
+    let dropped = StoredValue::new(false);
     // The browser keeps the choices until a setup is done with nothing left.
+    let kept_at = key.clone();
     Effect::new(move |_| {
         let at = screen.get();
         let set = val.with(|v| orig.with(|o| choices(o, v, can)));
@@ -723,7 +799,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
             at => Some(at),
         };
         let v = json!({"screen": keep, "set": set, "quick": quick.get(), "discord": set_discord.get(), "admin": admin_chat.get(), "owner": owner_chat.get(), "staff": staff_chat.get(), "picks": picks.get(), "name": member_name.get(), "answered": answered.get(), "action": before_web.get()});
-        if !loaded.get() {
+        if !loaded.get() || dropped.get_value() {
             return;
         }
         if let Some(st) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
@@ -835,17 +911,17 @@ pub fn Wizard(guild: String) -> impl IntoView {
         c
     };
 
-    // Below Trusted Admin: saves each changed section on top of what is stored now.
-    let apply = {
+    // Saves each section of `set` on top of what is stored now, without a run.
+    type Sent = Box<dyn FnOnce(Value)>;
+    let send = {
         let g = guild.clone();
-        move || {
+        move |set: std::rc::Rc<dyn Fn() -> Vec<(String, Value)>>, ok: Sent| {
             let g = g.clone();
             let make = move || {
-                let g = g.clone();
+                let (g, set) = (g.clone(), set.clone());
                 let only_on = move |sec: &str| untrack(|| access.weaker(sec)).is_some();
                 guard(starting, async move {
-                    let set = orig.with_untracked(|o| changes(o, &wanted()));
-                    let set = may_send(set, only_on);
+                    let set = may_send(set(), only_on);
                     let now = api("GET", &format!("/api/guilds/{g}/config"), None).await?;
                     let base = config_of(&now);
                     let mut next = base.clone();
@@ -891,14 +967,149 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     )
                 })
             };
-            run_change_resumable(make, msg, need, move |v| {
-                // What is stored now; what was refused stays a change in the draft.
-                own.set(json!({"state": "done", "on": v["on"], "left": v["left"]}));
-                take(&v, &chose());
-                screen.set(DONE);
-            });
+            run_change_resumable(make, msg, need, ok);
         }
     };
+    // Below Trusted Admin, where no run starts: saves each changed section.
+    let apply = {
+        let send = send.clone();
+        move || {
+            let set = move || orig.with_untracked(|o| changes(o, &wanted()));
+            send(
+                std::rc::Rc::new(set),
+                Box::new(move |v| {
+                    // What is stored now; what was refused stays a change in the draft.
+                    own.set(json!({"state": "done", "on": v["on"], "left": v["left"]}));
+                    take(&v, &chose());
+                    screen.set(DONE);
+                }),
+            );
+        }
+    };
+
+    // Leaving with changes asks. The setup has no save of its own, so they are asked about here.
+    let mine_set = move || val.with_untracked(|v| orig.with_untracked(|o| own_set(o, v, can)));
+    // What only a run does: the choices under Advanced that are no setting.
+    let run_only = move || {
+        let mut l: Vec<&str> = vec![];
+        if mine.get_untracked() >= 3 {
+            let unticked = !set_discord.get_untracked()
+                && weaker.with_untracked(|w| w.as_ref().is_some_and(|w| !w.is_empty()));
+            for (on, what) in [
+                (!staff_chat.get_untracked(), "no staff chat"),
+                (admin_chat.get_untracked(), "the Admin-only chat"),
+                (owner_chat.get_untracked(), "the Owner-only chat"),
+                (
+                    picks.with_untracked(|p| !p.is_empty()),
+                    "the extra log channels",
+                ),
+                (
+                    member_name.with_untracked(|n| !n.trim().is_empty()),
+                    "the name of the member role",
+                ),
+                (unticked, "Discord’s own settings as they are"),
+            ] {
+                if on {
+                    l.push(what);
+                }
+            }
+        }
+        l
+    };
+    let unsaved = move || {
+        loaded.get_untracked()
+            && matches!(screen.get_untracked(), CHOICE..=LAST_STEP | BLOCKED)
+            && mine.get_untracked() >= 2
+            && (!mine_set().is_empty() || !run_only().is_empty())
+    };
+    // The same, for what the page shows: read again after each change.
+    let not_saved = Memo::new(move |_| {
+        val.track();
+        orig.track();
+        screen.track();
+        loaded.track();
+        staff_chat.track();
+        admin_chat.track();
+        owner_chat.track();
+        picks.track();
+        member_name.track();
+        set_discord.track();
+        mine.track();
+        weaker.track();
+        unsaved()
+    });
+    let forget_run_only = move || {
+        set_discord.set(true);
+        admin_chat.set(false);
+        owner_chat.set(false);
+        staff_chat.set(true);
+        picks.set(vec![]);
+        member_name.set(String::new());
+    };
+    // Discard: the next visit shows what is really on.
+    let discard = move || {
+        dropped.set_value(true);
+        if let Some(st) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = st.remove_item(&kept_at);
+        }
+    };
+    let stuck = move || {
+        let dc = dc.get_untracked();
+        let why = orig.with_untracked(|o| needs_run(o, &mine_set(), &dc));
+        why.or_else(|| {
+            let only = run_only();
+            (mine_set().is_empty() && !only.is_empty())
+                .then(|| format!("Only the setup can do this: {}.", list(&only)))
+        })
+    };
+    let kept_toast = use_context::<Kept>().map(|k| k.0);
+    let save_own = {
+        let send = send.clone();
+        move || {
+            send(
+                std::rc::Rc::new(mine_set),
+                Box::new(move |v| {
+                    let refused: Vec<String> = v["left"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|l| l["action"]["kind"] == "again")
+                        .filter_map(|l| l["text"].as_str().map(String::from))
+                        .collect();
+                    take(&v, &chose());
+                    forget_run_only();
+                    match refused.is_empty() {
+                        true => kept_toast.unwrap_or(msg).done("Saved!"),
+                        false => msg.err(refused.join(" ")),
+                    }
+                }),
+            )
+        }
+    };
+    crate::guard::guard(
+        unsaved,
+        move || starting.try_get_untracked() == Some(true),
+        stuck,
+        save_own,
+    )
+    .lines(move || {
+        let set = mine_set();
+        let mut l = orig.with_untracked(|o| said(o, &set));
+        let only = run_only();
+        if !only.is_empty() && !set.is_empty() {
+            l.push(format!(
+                "Only the setup does this, so Save changes leaves it out: {}.",
+                list(&only)
+            ));
+        }
+        l
+    })
+    .discard(discard)
+    .fix("Go on with setup", move || {
+        if screen.get_untracked() == CHOICE {
+            screen.set(FIRST)
+        }
+    });
 
     // Discord's own settings that the setup asked for changes. What could not be read is not chosen.
     let raises = move || {
@@ -1225,13 +1436,17 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     }
                 })
             });
-            view! { <PickCard name icon text picked locked=locked(sec) flip /> }
+            let unsaved = Signal::derive(move || {
+                let set = val.with(|v| orig.with(|o| own_set(o, v, can)));
+                set.iter().any(|(p, _)| p.split('.').next() == Some(sec))
+            });
+            view! { <PickCard name icon text picked locked=locked(sec) flip unsaved /> }
         };
 
     let dots = move |at: usize| {
         view! { <div class="setup-progress">
             <div class="setup-dots" aria-hidden="true">{(0..4).map(|i| view! { <i class:on=i == at class:done=i < at></i> }).collect_view()}</div>
-            <span class="muted">{format!("Step {} of 4", at + 1)}</span>
+            <span class="muted" role="status">{move || format!("Step {} of 4{}", at + 1, if not_saved.get() { " · Not saved yet" } else { "" })}</span>
         </div> }
     };
 
@@ -1362,7 +1577,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                         <button type="button" class="setup-way" class:main=used disabled=pending on:click=move |_| screen.set(FIRST)><b>"Choose myself"</b><span>"4 short steps"</span></button>
                     </div>
                     <Show when=used><p class="setup-why">"Your server already has channels, so we suggest you choose yourself."</p></Show>
-                    <p class="muted">{move || if looks() { "You can look at this server, but not set it up." } else { "Your channels and roles are kept." }}</p>
+                    <p class="muted" role="status">{move || if looks() { "You can look at this server, but not set it up." } else if not_saved.get() { "Your changes are not saved yet." } else { "Your channels and roles are kept." }}</p>
                     <a class="btn discord" href=move || support("support_url") target="_blank" rel="noopener">{crate::icons::discord_logo()}{move || support("support_name")}</a>
                 }.into_any()
             }
@@ -1527,6 +1742,41 @@ mod tests {
 
     /// A click on a card can turn a module on: every other part of it shows on its card at once, or
     /// is named before the setup.
+    #[test]
+    fn a_leave_names_and_saves_only_what_the_person_changed() {
+        let saved = json!({"joinraid": {"enabled": true, "voice": {"enabled": true}}});
+        let mut draft = recommended(&saved, |_| true);
+        assert!(own_set(&saved, &draft, |_| true).is_empty());
+        turn_off(&mut draft, "joinraid");
+        let set = own_set(&saved, &draft, |_| true);
+        assert!(
+            set.iter().all(|(p, _)| p.starts_with("joinraid.")),
+            "{set:?}"
+        );
+        assert_eq!(
+            said(&saved, &set),
+            ["Join Raid goes off. Your server loses this protection."]
+        );
+    }
+
+    #[test]
+    fn a_new_server_with_no_click_has_nothing_to_save() {
+        let saved = json!({});
+        let draft = recommended(&saved, |_| true);
+        assert!(own_set(&saved, &draft, |_| true).is_empty());
+    }
+
+    #[test]
+    fn verification_goes_on_only_with_its_channel_and_role() {
+        let on = [("verification.enabled".to_string(), json!(true))];
+        let saved = json!({"verification": {"enabled": false}});
+        let dc = json!({"channels": [{"id": "5"}], "roles": [{"id": "7", "position": 1}]});
+        assert!(needs_run(&saved, &on, &dc).is_some());
+        let ready = json!({"verification": {"enabled": false, "channel": "5", "roles": ["7"]}});
+        assert!(needs_run(&ready, &on, &dc).is_none());
+        assert!(needs_run(&ready, &[], &dc).is_none());
+    }
+
     #[test]
     fn nothing_starts_unseen_with_a_module() {
         let saved = json!({"modules": {"community": false, "server_joins": false},
