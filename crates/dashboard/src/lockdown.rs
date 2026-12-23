@@ -452,8 +452,13 @@ fn problems_of(
     // (`kept`), so a Fix never takes a member's access to their own ticket or voice channel.
     let mut overwrites: Vec<Overwrite> = Vec::new();
     let mut kept: Vec<(u64, u64, u64)> = Vec::new();
+    // With no main role, setup lets @everyone write in the golden channel: that is how it catches.
+    let golden = num(&c["catch"]["channel"]);
+    let catching = crate::overview::on(c, "catch") && list.iter().any(|c| num(&c["id"]) == golden);
+    let open = catching && !main.iter().any(|m| info.iter().any(|r| r.id == *m));
     for c in &list {
         let layout = layout_of(c);
+        let trap = open && num(&c["id"]) == golden;
         // Brim's own overwrite is the one that locks: it is not a way around a lock.
         for o in c["permission_overwrites"].as_array().into_iter().flatten() {
             let member = o["type"] == 1;
@@ -461,21 +466,24 @@ fn problems_of(
                 continue;
             }
             let (channel, role, allow) = (num(&c["id"]), num(&o["id"]), num(&o["allow"]));
-            if member && allow & layout != 0 {
-                kept.push((channel, role, allow & layout));
-            }
+            let meant = match member {
+                true => layout,
+                false if trap && role == guild as u64 => crate::channel_access::CATCH_ALLOW,
+                false => 0,
+            };
             overwrites.push(Overwrite {
                 channel,
                 role,
-                allow: if member { allow & !layout } else { allow },
+                allow: allow & !meant,
                 deny: num(&o["deny"]),
                 member,
             });
+            if allow & meant != 0 {
+                kept.push((channel, role, allow & meant));
+            }
         }
     }
     // The golden channel is checked against the layout Brim sets there, not skipped.
-    let golden = num(&c["catch"]["channel"]);
-    let catching = crate::overview::on(c, "catch") && list.iter().any(|c| num(&c["id"]) == golden);
     let intended: Vec<(u64, u64)> = catching
         .then_some((golden, crate::channel_access::CATCH_ALLOW))
         .into_iter()
@@ -494,10 +502,7 @@ fn problems_of(
     );
     for f in found.iter_mut().flat_map(|p| p.fixes.iter_mut()) {
         if let Fix::SetOverwrite(o) = f {
-            if let Some((.., held)) = kept
-                .iter()
-                .find(|k| o.member && (k.0, k.1) == (o.channel, o.role))
-            {
+            if let Some((.., held)) = kept.iter().find(|k| (k.0, k.1) == (o.channel, o.role)) {
                 o.allow |= held;
             }
         }
@@ -1502,6 +1507,22 @@ mod tests {
         assert_eq!(ids(CATCH_ALLOW & !(1 << 11)), ["intended_9_5"]);
         // More than the layout: the extra is a way around a lock.
         assert_eq!(ids(CATCH_ALLOW | (1 << 17)), ["overwrite_9_0_5"]);
+        // With no main role, setup lets @everyone write there: that is how it catches.
+        let every = |main: Value, allow: u64| {
+            let c = json!({"lockdown": {"main_roles": main}, "catch": {"enabled": true, "channel": "9"}});
+            let ch = json!([{"id": "9", "name": "caught", "type": 0, "permission_overwrites": [
+                {"id": "1", "type": 0, "allow": allow.to_string(), "deny": "0"}]}]);
+            let l = problems_of(1, &c, &[], &roles, &ch, 10, "2", &[]);
+            l.iter()
+                .any(|p| p.id.starts_with("overwrite_9_0_1"))
+                .then(|| l.into_iter().flat_map(|p| p.fixes).collect::<Vec<_>>())
+        };
+        assert!(every(json!([]), CATCH_ALLOW).is_none());
+        assert!(every(json!(["77"]), CATCH_ALLOW).is_none(), "deleted");
+        assert!(every(json!(["5"]), CATCH_ALLOW).is_some());
+        let fixes = every(json!([]), CATCH_ALLOW | (1 << 17)).unwrap();
+        let kept = |f: &Fix| matches!(f, Fix::SetOverwrite(o) if o.allow == CATCH_ALLOW);
+        assert!(fixes.iter().any(kept), "{fixes:?}");
         // The Moderation switch does not stop the golden channel, so its layout still holds.
         let with = |modules: Value| {
             let mut c = c.clone();
