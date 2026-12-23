@@ -2,10 +2,12 @@
 //! ([`open`]) and one write order ([`everyone_last`]) for Channel Setup, form channels and
 //! temporary voice channels. The staff list is `permits::all_staff_roles` (permits ranked at or
 //! above Moderators, plus the Owner and Trusted Admin level roles), used by every shape.
+use crate::make::{self, Access};
 use brim_antinuke::{
     security::{standard_overwrites, Standard},
-    ChannelImg, OverwriteImg,
+    ChannelImg, OverwriteImg, VERIFY_ALLOW, VERIFY_DENY,
 };
+use serde_json::{json, Value};
 
 /// @everyone's overwrite goes last, so a refused role write before it never leaves a channel
 /// hidden from members, and Brim and staff are let in before @everyone is shut out.
@@ -60,9 +62,86 @@ pub fn open(guild: u64, main_roles: &[u64], bot_roles: &[u64]) -> Vec<OverwriteI
     set
 }
 
+/// The name and the topic of the verification channel Brim makes.
+pub const VERIFY_NAME: &str = "verification";
+pub const VERIFY_TOPIC: &str = "Press Verify below to get access to the server.";
+/// What nobody but Brim does in the verification channel: send, react, start or write in threads.
+const VERIFY_QUIET: u64 = (1 << 6) | (1 << 11) | (1 << 35) | (1 << 36) | (1 << 38);
+/// What Brim needs there to post the panel: view, send, embed links, read history.
+const VERIFY_BOT: u64 = (1 << 10) | (1 << 11) | (1 << 14) | (1 << 16);
+
+/// Who sees the verification channel: everyone reads it and nobody writes, the quarantine role
+/// gets its own shape (`antinuke::verification_shape`), and the `verified` roles (those that
+/// verification gives) do not see it. `bot` is Brim's own user id.
+pub fn verification(
+    guild: u64,
+    bot: u64,
+    verified: &[u64],
+    quarantine: Option<u64>,
+) -> Vec<OverwriteImg> {
+    let ow = |target, is_role, allow, deny| OverwriteImg {
+        target,
+        is_role,
+        allow,
+        deny,
+    };
+    let mut set = vec![ow(bot, false, VERIFY_BOT, 0)];
+    set.extend(quarantine.map(|q| ow(q, true, VERIFY_ALLOW, VERIFY_DENY)));
+    for &r in verified {
+        // @everyone's own id would hide it from the members who must verify.
+        if r != guild && !set.iter().any(|o| o.target == r) {
+            set.push(ow(r, true, 0, 1 << 10));
+        }
+    }
+    set.push(ow(guild, true, VERIFY_ALLOW, VERIFY_QUIET));
+    set
+}
+
+/// The body that makes the verification channel, for the dashboard's setup and the bot. `parent`
+/// is its category.
+pub fn verification_body(
+    guild: u64,
+    bot: u64,
+    verified: &[u64],
+    quarantine: Option<u64>,
+    parent: Option<u64>,
+) -> Value {
+    make::channel(
+        VERIFY_NAME,
+        0,
+        Access::Own(make::overwrites(&verification(
+            guild, bot, verified, quarantine,
+        ))),
+        json!({"topic": VERIFY_TOPIC, "parent_id": parent.map(|p| p.to_string())}),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_verification_channel_is_made_whole() {
+        let b = verification_body(G, 9, &[2, G, 2], Some(7), Some(5));
+        let at = |id: u64| {
+            let of = |o: &&Value| o["id"] == json!(id.to_string());
+            let all = b["permission_overwrites"].as_array().unwrap();
+            assert_eq!(all.iter().filter(of).count(), 1, "one entry for {id}");
+            let o = all.iter().find(of).unwrap();
+            let bits = |k: &str| o[k].as_str().unwrap().parse::<u64>().unwrap();
+            (o["type"].as_u64().unwrap(), bits("allow"), bits("deny"))
+        };
+        assert_eq!(
+            (&b["name"], &b["parent_id"]),
+            (&json!("verification"), &json!("5"))
+        );
+        // Everyone reads and cannot write; Brim can post there without Administrator.
+        assert_eq!(at(G), (0, VERIFY_ALLOW, VERIFY_QUIET));
+        assert_eq!(at(9), (1, VERIFY_BOT, 0));
+        assert_eq!(at(2), (0, 0, VIEW));
+        let (_, allow, deny) = at(7);
+        assert!(brim_antinuke::verification_shape(allow, deny));
+    }
 
     const G: u64 = 1;
     const VIEW: u64 = 1 << 10;

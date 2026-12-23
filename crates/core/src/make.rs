@@ -1,6 +1,7 @@
 //! The one way to write the body that makes a role or a channel. Discord fills in what a body
 //! leaves out: a role without `permissions` gets those of @everyone, and a channel without
 //! overwrites takes its category's. So both are arguments here, and cannot be left out.
+use brim_antinuke::OverwriteImg;
 use serde_json::{json, Map, Value};
 
 /// The body of `POST /guilds/{id}/roles`. `more` holds the other fields (color, hoist, icon).
@@ -31,6 +32,16 @@ pub fn channel(name: &str, kind: u8, access: Access, more: Value) -> Value {
         Access::Category => b.remove("permission_overwrites"),
     };
     Value::Object(b)
+}
+
+/// Overwrites as Discord writes them, for [`Access::Own`].
+pub fn overwrites(list: &[OverwriteImg]) -> Vec<Value> {
+    list.iter()
+        .map(|o| {
+            json!({"id": o.target.to_string(), "type": u8::from(!o.is_role),
+                   "allow": o.allow.to_string(), "deny": o.deny.to_string()})
+        })
+        .collect()
 }
 
 fn object(v: Value) -> Map<String, Value> {
