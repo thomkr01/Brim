@@ -1360,6 +1360,41 @@ async fn verification_is_not_turned_on_without_a_role_to_give() {
     assert_eq!(w.config().await["verification"]["enabled"], true);
 }
 
+/// The Fix that makes a log channel can make its category too, which only Brim can see: the staff
+/// roles get in with the same press.
+#[tokio::test]
+async fn a_new_log_channel_lets_the_staff_in() {
+    let Some(w) = World::new(64, json!({"world": "new"})).await else {
+        return;
+    };
+    let path = format!("/guilds/{}/roles", w.g);
+    let b = json!({"name": "Team", "permissions": "0"});
+    let role = w.d.as_owner("POST", &path, b).await["id"].clone();
+    let role = role.as_str().unwrap();
+    w.sql("delete from permits where guild_id = $1").await;
+    w.sql(
+        "insert into permits (guild_id, name, rank, perms) values ($1, 'Moderators', 1, '{ban}')",
+    )
+    .await;
+    sqlx::query("insert into permit_roles (permit_id, guild_id, role_id) select id, $1, $2 from permits where guild_id = $1")
+        .bind(w.g).bind(role.parse::<i64>().unwrap()).execute(&w.st.db).await.unwrap();
+    let r = crate::ops::press(&w.st, &w.s, w.g, json!({"setting": "mod_log_channel"})).await;
+    assert!(r.is_ok(), "{r:?}");
+    let s = w.d.state().await;
+    let sees = |c: &Value| {
+        let l = c["permission_overwrites"].as_array().unwrap();
+        l.iter().any(|o| {
+            o["id"] == role && o["allow"].as_str().unwrap().parse::<u64>().unwrap() & 1024 != 0
+        })
+    };
+    assert!(sees(w.channel(&s, "mod-logs")), "{s:#}");
+    let r = w.overview().await;
+    assert!(r
+        .iter()
+        .all(|r| r["id"] != "staff_access" || r["severity"] == "ok"));
+    w.sql("delete from permits where guild_id = $1").await;
+}
+
 /// A main or verification role that Brim may not give would keep every new member out: a page save
 /// that adds it is refused with the one thing to do, the setup stops before its first change, and
 /// no channel is hidden for it. One that is saved already does not stop another change.

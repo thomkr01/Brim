@@ -1120,6 +1120,10 @@ fn writes_overwrites(setting: Option<&str>) -> bool {
         STANDARD_ACCESS,
         KEEP_STAFF,
         PRIVATE,
+        overview::GONE_AGAIN,
+        MOD_LOG,
+        LOG_FALLBACK,
+        crate::overview_on::REPORT_LOG,
         brim_antinuke::security::CATCH_FILES,
     ]
     .iter()
@@ -1264,12 +1268,7 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
     }
     if b.setting.as_deref() == Some(crate::channel_access::STAFF_ACCESS) {
         // Only adds access for the staff roles: no backup needed.
-        let staff: Vec<u64> = brim_core::permits::all_staff_roles(&st.db, guild)
-            .await?
-            .into_iter()
-            .map(|r| r as u64)
-            .collect();
-        crate::channel_access::staff_access(&st, guild, &c, &staff).await?;
+        staff_in(&st, guild, &c).await?;
         log_by(
             &st,
             &s,
@@ -1862,6 +1861,7 @@ async fn setup_fix(
             }
             let what = format!("made {} again from the security score", made.join(", "));
             let version = save_fix(st, s, guild, cur, &config, &what).await?;
+            staff_in(st, guild, &config).await?;
             done(json!({"ok": true, "version": version}))
         }
         MOD_LOG | LOG_FALLBACK | crate::overview_on::REPORT_LOG => {
@@ -1876,6 +1876,7 @@ async fn setup_fix(
             };
             let what = format!("created the log channel #{name}");
             let version = save_fix(st, s, guild, cur, &config, &what).await?;
+            staff_in(st, guild, &config).await?;
             done(json!({"ok": true, "version": version}))
         }
         EVERYONE_TO_MAIN => {
