@@ -1103,7 +1103,7 @@ fn App() -> impl IntoView {
         let ok = r.is_ok();
         match r {
             Ok(v) => {
-                CSRF.with(|c| *c.borrow_mut() = v["csrf"].as_str().unwrap_or("").to_string());
+                signed_in(&v);
                 set_enrolled.set(v["totp_enrolled"].as_bool().unwrap_or(false));
                 pageload::begin(&hash());
                 set_me.set(Some(v));

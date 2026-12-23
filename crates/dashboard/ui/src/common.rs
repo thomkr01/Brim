@@ -749,7 +749,41 @@ pub fn eased<T: Clone + Send + Sync + 'static, K: PartialEq + Clone + 'static>(
     out
 }
 
-thread_local! { pub static CSRF: RefCell<String> = const { RefCell::new(String::new()) }; }
+thread_local! {
+    static CSRF: RefCell<String> = const { RefCell::new(String::new()) };
+    /// The user ID of the login that token belongs to.
+    static USER: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// Keeps the login of a `/api/me` answer for every request after it.
+pub fn signed_in(me: &Value) {
+    let text = |k: &str| me[k].as_str().unwrap_or_default().to_string();
+    CSRF.set(text("csrf"));
+    USER.set(text("user_id"));
+}
+
+/// A login in another tab gave the browser a new session, so the token of this page is old. The
+/// same person goes on with the new token (true). Another person gets the page again as their own.
+async fn new_login() -> bool {
+    let me = async { reply(request("GET", "/api/me").build().map_err(|e| e.to_string())?).await };
+    let Ok(me) = me.await else {
+        return false;
+    };
+    if USER.with_borrow(|u| me["user_id"] == u.as_str()) {
+        signed_in(&me);
+        return true;
+    }
+    let _ = window().location().reload();
+    false
+}
+
+/// Sends a request, and once more after [`new_login`].
+async fn send(make: impl Fn() -> Result<gloo_net::http::Request, String>) -> Result<Value, String> {
+    match reply(make()?).await {
+        Err(e) if e == "bad csrf token" && new_login().await => reply(make()?).await,
+        r => r,
+    }
+}
 
 /// Where the browser keeps the server opened last.
 pub const LAST_GUILD: &str = "last_guild";
@@ -769,7 +803,7 @@ pub fn signed_out() {
             let _ = s.remove_item(k);
         }
     }
-    CSRF.with(|c| c.borrow_mut().clear());
+    CSRF.set(String::new());
 }
 
 fn request(method: &str, path: &str) -> gloo_net::http::RequestBuilder {
@@ -791,12 +825,11 @@ pub async fn api(method: &str, path: &str, body: Option<Value>) -> Result<Value,
 
 /// [`api`] for what is not part of the open page (the menu, the bell): no page waits for it.
 pub async fn api_quiet(method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
-    let b = request(method, path);
-    let req = match body {
-        Some(v) => b.json(&v).map_err(|e| e.to_string())?,
-        None => b.build().map_err(|e| e.to_string())?,
+    let make = || match &body {
+        Some(v) => request(method, path).json(v),
+        None => request(method, path).build(),
     };
-    reply(req).await
+    send(|| make().map_err(|e| e.to_string())).await
 }
 
 /// A one-click setup that changes nothing the person typed: posts `body` with the config version read
@@ -823,10 +856,8 @@ pub async fn post_fresh(g: &str, path: &str, mut body: Value) -> Result<Value, S
 /// [`api`] with a file (or other blob) as the raw body, for image uploads.
 pub async fn api_file(method: &str, path: &str, file: web_sys::Blob) -> Result<Value, String> {
     let _page = crate::pageload::Call::new();
-    let req = request(method, path)
-        .body(file)
-        .map_err(|e| e.to_string())?;
-    reply(req).await
+    let make = || request(method, path).body(file.clone());
+    send(|| make().map_err(|e| e.to_string())).await
 }
 
 async fn reply(req: gloo_net::http::Request) -> Result<Value, String> {
