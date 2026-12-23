@@ -20,6 +20,7 @@ const BOT_NO_BUTTON: u8 = 3;
 const BOT_BUSY: u8 = 4;
 /// Discord refuses it one member.
 const BOT_MISSES: u8 = 5;
+const BOT_SAW_RAID: u8 = 9;
 
 /// The bot's part of a run, as its jobs do it: gives the verification roles to everyone here and
 /// notes how far it is, and posts the Verify button.
@@ -50,6 +51,10 @@ async fn bot(st: AppState, g: i64, how: std::sync::Weak<AtomicU8>) {
                     let roles: Vec<i64> = roles.collect();
                     let missed = usize::from(how == BOT_MISSES);
                     note(&st.db, g, 1, missed, Some(2)).await.unwrap();
+                    let raiders = 2 * usize::from(how == BOT_SAW_RAID);
+                    brim_core::verify_pass::note_raiders(&st.db, g, raiders)
+                        .await
+                        .unwrap();
                     whole(&st.db, g, &roles).await.unwrap();
                     run("update verify_started set granted = true, roles = pass_roles where guild_id = $1")
                 }
@@ -2063,4 +2068,17 @@ async fn a_member_without_the_role_is_said() {
     let text = left[0]["text"].as_str().unwrap();
     assert!(text.starts_with("1 of the members"), "{text}");
     assert!(!w.still_open().await);
+}
+
+/// Members who came in a raid get no role, and nothing is left to do: the result names how many.
+#[tokio::test]
+async fn members_of_a_raid_are_said() {
+    let Some(w) = World::new(101, json!({"world": "new"})).await else {
+        return;
+    };
+    w.bot(BOT_SAW_RAID);
+    let v = w.run(one_click()).await;
+    assert_eq!(v["left"], json!([]), "{v:#}");
+    let note = v["note"].as_str().unwrap_or_default();
+    assert!(note.starts_with("2 of the members"), "{v:#}");
 }

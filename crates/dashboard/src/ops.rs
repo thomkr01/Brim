@@ -1087,7 +1087,9 @@ pub(crate) async fn parts_on(State(st): State<AppState>, s: Sess, Path(guild): P
     require(&st, &s, guild, Level::Viewer, false).await?;
     let (_, config) = crate::store::current(&st.db, guild).await?;
     let at = crate::plan::Picture::read(&st, guild).await?;
-    Ok(Json(json!(crate::auto_setup::works(&config, &at, false))))
+    Ok(Json(json!(crate::auto_setup::works(
+        &config, &at, false, guild
+    ))))
 }
 
 /// Role and overwrite strips take a backup first, so Backups can put the old permissions back.

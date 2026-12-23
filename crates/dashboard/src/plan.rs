@@ -878,6 +878,9 @@ pub(crate) struct Progress {
     /// The members Discord refused the role for a reason of their own.
     #[serde(default)]
     pub missed: u32,
+    /// The members the pass left out because they came in a raid.
+    #[serde(default)]
+    pub raiders: u32,
     pub touched: crate::discord::Touched,
 }
 

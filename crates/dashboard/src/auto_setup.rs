@@ -1734,6 +1734,7 @@ impl Run {
         loop {
             let now = read(&st.db, guild, &roles, p.asked).await?;
             p.missed = now.missed;
+            p.raiders = now.raiders;
             match now.state {
                 State::Done => return Ok(Ok(())),
                 State::Refused(_) if now.given.iter().any(|r| main.contains(r)) => {
@@ -1843,6 +1844,9 @@ impl Run {
                 }
                 note = Some(format!("The settings could not be saved: {}.", e.said()));
             }
+        }
+        if p.raiders > 0 && note.is_none() {
+            note = Some(format!("{} of the members here came in a raid in the last 30 days, so Brim did not give them the Member role. They can still press Verify.", p.raiders));
         }
         let t = p.touched.clone();
         let (_, config) = store::current(&st.db, guild).await.unwrap_or_default();
