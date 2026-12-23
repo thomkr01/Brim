@@ -1152,7 +1152,7 @@ fn App() -> impl IntoView {
                                         (None, None) => view! { <div class="gbanner"></div> }.into_any(),
                                     };
                                     let foot = if g["addable"] == true {
-                                        view! { <a class="ghost" href=format!("/auth/invite?guild_id={id}") target="_blank" rel="noopener noreferrer">"Add to server"</a> }.into_any()
+                                        view! { <a class="ghost" href=format!("/invite?guild_id={id}")>"Add to server"</a> }.into_any()
                                     } else {
                                         view! { <span class="muted">{g["level"].as_str().unwrap_or("").to_string()}</span> }.into_any()
                                     };

@@ -76,7 +76,7 @@ pub fn SecureAccount(me: Signal<Option<Value>>) -> impl IntoView {
                     <p>{format!("Make a new Rescue Key for server {} when you are safe: the key you typed here may have been seen.", v["guild"].as_str().unwrap_or_default())}</p>
                     <p>"Whoever has your Discord account can still log in again. Do these steps now:"</p>
                     {manual_steps()}
-                    <a class="go" href="/auth/login">"Log in again"</a>
+                    <a class="btn" href="/auth/login">"Log in again"</a>
                 </div>
             }.into_any()
         } else {
