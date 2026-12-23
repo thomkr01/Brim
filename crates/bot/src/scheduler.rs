@@ -857,6 +857,16 @@ async fn settle(app: &Arc<App>, lane: jobs::Lane, job: jobs::Job) {
             tracing::info!(id = job.id, kind = %job.kind, "job target is gone");
             true
         }
+        // Discord said how long to wait: the job runs again then, and that is no failed try.
+        Err(e) if http_err::wait_secs(&e).is_some() => {
+            let secs = http_err::wait_secs(&e).unwrap_or_default();
+            tracing::info!(id = job.id, kind = %job.kind, secs, "Discord asked to wait");
+            match jobs::retry(&app.pool, job.id, secs, false).await {
+                Ok(()) => wake_after(lane, secs),
+                Err(e) => tracing::warn!(?e, id = job.id, "setting the retry time failed"),
+            }
+            false
+        }
         Err(e) => {
             tracing::warn!(?e, id = job.id, kind = %job.kind, "job failed");
             metrics::JOBS_FAILED.fetch_add(1, Relaxed);

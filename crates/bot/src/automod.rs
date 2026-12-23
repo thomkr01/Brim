@@ -1696,6 +1696,15 @@ pub async fn sync_discord_rule(app: &App, guild: u64, quiet: bool) {
         anyhow::Ok(())
     };
     let Err(e) = run.await else { return };
+    if let Some(secs) = crate::http_err::wait_secs(&e) {
+        // Discord takes it later: no failure to tell anyone of.
+        let at = now_ms() / 1000 + i64::from(secs);
+        let later = brim_core::jobs::enqueue_once(&app.pool, guild as i64, "keyword_rule_sync", at);
+        match later.await {
+            Ok(()) => return,
+            Err(e) => tracing::warn!(?e, guild, "queueing the keyword rule sync failed"),
+        }
+    }
     tracing::warn!(?e, guild, "syncing the Discord AutoMod rule failed");
     if quiet {
         return;

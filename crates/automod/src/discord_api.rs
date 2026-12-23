@@ -25,8 +25,31 @@ const MAX_REGEX_LEN: usize = 260;
 pub const MAX_INVITE_PAUSE_MS: i64 = 24 * 3_600_000;
 
 const MAX_RETRIES: u32 = 4;
-/// Longest single wait on a 429, so a global ban on the token can't stall a caller for minutes.
+/// A longer wait than this is not waited in place, as a person or a lock can stand behind the call:
+/// the call ends with [`Limited`], and a job runs again when Discord takes it.
 const MAX_WAIT: Duration = Duration::from_secs(30);
+
+/// Discord takes the call only after this time. A try before it would only make the wait longer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limited(pub Duration);
+
+impl std::fmt::Display for Limited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let secs = self.0.as_secs_f64().ceil() as u64;
+        let (n, unit) = match secs {
+            0..=90 => (secs.max(1), "second"),
+            91..=5400 => (secs.div_ceil(60), "minute"),
+            _ => (secs.div_ceil(3600), "hour"),
+        };
+        let s = if n == 1 { "" } else { "s" };
+        write!(
+            f,
+            "Discord asks Brim to wait {n} {unit}{s}. Try again then."
+        )
+    }
+}
+
+impl std::error::Error for Limited {}
 
 /// Largest server icon a revert downloads.
 pub const ICON_MAX: usize = 10 * 1024 * 1024;
@@ -251,13 +274,13 @@ fn headers(h: &reqwest::header::HeaderMap) -> Option<RateLimitHeaders> {
     })
 }
 
-/// `retry_after` seconds from a 429 body, one second if missing, capped at `MAX_WAIT`.
+/// `retry_after` seconds from a 429 body, one second if missing.
 fn retry_after(body: &str) -> Duration {
     let secs = serde_json::from_str::<Value>(body)
         .ok()
         .and_then(|v| v["retry_after"].as_f64())
         .unwrap_or(1.0);
-    Duration::from_secs_f64(secs.clamp(0.0, MAX_WAIT.as_secs_f64()))
+    Duration::from_secs_f64(secs.clamp(0.0, 7.0 * 86_400.0))
 }
 
 #[derive(Clone)]
@@ -326,7 +349,8 @@ impl Api {
     }
 
     /// One request with the token, through the shared rate limiter: Discord's status and body.
-    /// On 429 it waits what Discord says and tries again, at most `tries` attempts.
+    /// On 429 it waits what Discord says and tries again, at most `tries` attempts and [`MAX_WAIT`]
+    /// at a time; then it ends with [`Limited`].
     async fn exchange(
         &self,
         req: reqwest::RequestBuilder,
@@ -357,12 +381,13 @@ impl Api {
             let res = res.map_err(reqwest::Error::without_url)?;
             let status = res.status();
             let text = res.text().await.map_err(reqwest::Error::without_url)?;
-            if status == reqwest::StatusCode::TOO_MANY_REQUESTS && n < tries {
-                tokio::time::sleep(retry_after(&text)).await;
-                continue;
-            }
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                break;
+                let wait = retry_after(&text);
+                if n >= tries || wait > MAX_WAIT {
+                    return Err(Limited(wait).into());
+                }
+                tokio::time::sleep(wait).await;
+                continue;
             }
             return Ok((status.as_u16(), text));
         }
@@ -1008,6 +1033,34 @@ mod tests {
         assert!(fetch(open, vec![0; ICON_MAX + 1]).await.is_err());
     }
 
+    /// Discord says how long to wait: a long wait ends the call at once with that time, and Brim
+    /// sends nothing more before it.
+    #[tokio::test]
+    async fn a_long_wait_ends_the_call_with_its_time() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let n = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = s.read(&mut [0; 2048]).await;
+                let body = r#"{"retry_after": 600.0}"#;
+                let head = "HTTP/1.1 429 X\r\nconnection: close\r\ncontent-length:";
+                let answer = format!("{head} {}\r\n\r\n{body}", body.len());
+                let _ = s.write_all(answer.as_bytes()).await;
+            }
+        });
+        let api = Api::new("t").with_base(&base);
+        let call = api.raw(reqwest::Method::GET, "/guilds/1", None);
+        let e = tokio::time::timeout(Duration::from_secs(5), call).await;
+        let e = e.expect("it waits in place").unwrap_err();
+        let limited = e.downcast_ref::<Limited>();
+        assert_eq!(limited, Some(&Limited(Duration::from_secs(600))));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
     #[tokio::test]
     async fn icon_download_refuses_a_bad_hash_before_any_request() {
         let e = icon_data_uri(&reqwest::Client::new(), 1, "../x")
@@ -1040,13 +1093,18 @@ mod tests {
     }
 
     #[test]
-    fn retry_after_reads_the_body_and_is_capped() {
+    fn retry_after_reads_the_body() {
         assert_eq!(
             retry_after(r#"{"retry_after":0.5}"#),
             Duration::from_millis(500)
         );
         assert_eq!(retry_after("<html>"), Duration::from_secs(1));
-        assert_eq!(retry_after(r#"{"retry_after":600}"#), MAX_WAIT);
+        let long = retry_after(r#"{"retry_after":600}"#);
+        assert_eq!(long, Duration::from_secs(600));
+        assert_eq!(
+            Limited(long).to_string(),
+            "Discord asks Brim to wait 10 minutes. Try again then."
+        );
     }
 
     #[test]

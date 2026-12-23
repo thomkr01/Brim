@@ -99,6 +99,8 @@ pub(crate) struct Mock {
     pub(crate) reacted: Vec<u64>,
     /// AutoMod rule lookups fail with 500.
     pub(crate) fail_rules: bool,
+    /// Reading the AutoMod rules is held back by Discord for this many seconds.
+    pub(crate) rules_wait: Option<u32>,
     /// Onboarding by guild, as Discord's JSON; 404 (none set up) when not set.
     pub(crate) onboarding: HashMap<u64, Value>,
     /// Invites by guild: (code, uses, inviter).
@@ -644,6 +646,9 @@ fn route(m: &mut Mock, method: &str, target: &str, reason: String, body: &str) -
             (200, j.to_string())
         }
         ("GET", ["guilds", _, "auto-moderation", ..]) if m.fail_rules => err(500, 0),
+        ("GET", ["guilds", _, "auto-moderation", ..]) if m.rules_wait.is_some() => {
+            (429, json!({"retry_after": m.rules_wait}).to_string())
+        }
         ("GET", ["guilds", g, "auto-moderation", "rules"]) => (
             200,
             json!(m.rules.get(&n(g)).cloned().unwrap_or_default()).to_string(),

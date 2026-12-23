@@ -96,8 +96,18 @@ pub fn outage(e: &anyhow::Error) -> bool {
     )
 }
 
+/// How many seconds Discord asked to wait, when it held the call back. The twilight client waits
+/// by itself, so this is a call of `brim_automod::discord_api`.
+pub fn wait_secs(e: &anyhow::Error) -> Option<i32> {
+    let l = e.downcast_ref::<brim_automod::discord_api::Limited>()?;
+    Some(l.0.as_secs_f64().ceil() as i32 + 1)
+}
+
 /// Discord's reason for a failed action, for the reply.
 pub fn why(e: &anyhow::Error) -> String {
+    if let Some(l) = e.downcast_ref::<brim_automod::discord_api::Limited>() {
+        return l.to_string();
+    }
     match e.downcast_ref::<Error>().map(|e| e.kind()) {
         Some(ErrorType::Response {
             error: ApiError::General(g),

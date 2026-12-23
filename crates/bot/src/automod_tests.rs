@@ -1073,6 +1073,16 @@ async fn a_start_syncs_the_keyword_rule_only_when_it_differs() {
     assert_eq!(t.calls("POST /channels/88/messages"), 0);
     sync_discord_rule(&t.app, g, false).await;
     assert_eq!(t.calls("POST /channels/88/messages"), 1);
+    // Discord asks for a long wait: the sync runs again then, and no failure is posted.
+    t.take("keyword_rule_sync").await;
+    t.set(|m| {
+        m.fail_rules = false;
+        m.rules_wait = Some(600);
+    });
+    sync_discord_rule(&t.app, g, false).await;
+    assert_eq!(t.calls("POST /channels/88/messages"), 1);
+    let later = t.take("keyword_rule_sync").await;
+    assert!(later.len() == 1 && later[0].2 > 590, "{later:?}");
     t.cleanup().await;
 }
 
