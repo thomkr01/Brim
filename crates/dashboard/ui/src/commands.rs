@@ -1,6 +1,6 @@
 //! Public Commands page: every bot command and message variable, as the bot published them at startup.
 use crate::common::{
-    api, busy_label, limit, room, run_change, step_up, Access,
+    api, blocked, busy_label, limit, room, run_change, step_up, Access,
     AddButton, Count, Head, Msg, Tip, Toast,
 };
 use leptos::{prelude::*, task::spawn_local};
@@ -189,9 +189,9 @@ pub fn Commands() -> impl IntoView {
     let guilds = use_context::<ReadSignal<Vec<Value>>>();
     let denied = move |name: &str| {
         access.is_some_and(|a| {
-            // A failed access answer is unknown, so every command shows as not allowed (fail closed).
+            // Without an access answer for the server every command shows as not allowed (fail closed).
             a.pages.with(|p| {
-                p["failed"] == true
+                blocked(p).is_some()
                     || p["commands_denied"]
                         .as_array()
                         .is_some_and(|d| d.iter().any(|n| n == name))

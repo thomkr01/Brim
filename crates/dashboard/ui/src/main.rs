@@ -409,10 +409,21 @@ fn nav_key(p: &str) -> &str {
     }
 }
 
-/// The card of a hidden page, or of a server whose access answer failed (with a retry).
-fn no_access(access: Access, failed: bool, text: &'static str) -> AnyView {
-    if failed {
-        return view! { <div class="card empty"><Pose pose=Brim::Stop class="pose-top" /><h2>"Could not load your access"</h2><p>"Brim could not load what you may see on this server. Check your connection and try again."</p><button on:click=move |_| access.tick.update(|n| *n += 1)>"Try again"</button></div> }.into_any();
+/// How often, and how many times, the page of a server Brim has not joined yet asks again.
+const JOIN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const JOIN_TRIES: u32 = 30;
+
+/// The card in place of a page this person can not open: `why` from `common::blocked`, else no access.
+fn no_access(access: Access, guild: &str, why: &str, text: &'static str) -> AnyView {
+    let again = move |_| access.tick.update(|n| *n += 1);
+    if why == "waiting" {
+        return view! { <div class="card empty"><Pose pose=Brim::Waving class="pose-top" /><h2>"Waiting for Brim to join"</h2><p>"After an invite this takes a few seconds. This page then opens by itself."</p><Working /></div> }.into_any();
+    }
+    if why == "gone" {
+        return view! { <div class="card empty"><Pose pose=Brim::Shrug class="pose-top" /><h2>"Brim is not in this server"</h2><p>"Add Brim to the server first. If you just did, try again."</p><div class="setup-acts"><button class="ghost" on:click=again>"Try again"</button><a class="btn" href=format!("/invite?guild_id={guild}")>"Add to server"</a></div></div> }.into_any();
+    }
+    if why == "failed" {
+        return view! { <div class="card empty"><Pose pose=Brim::Stop class="pose-top" /><h2>"Could not load your access"</h2><p>"Brim could not load what you may see on this server. Check your connection and try again."</p><button on:click=again>"Try again"</button></div> }.into_any();
     }
     view! { <div class="card empty"><Pose pose=Brim::Stop class="pose-top" /><h2>"No access"</h2><p>{text}</p></div> }.into_any()
 }
@@ -749,6 +760,9 @@ fn App() -> impl IntoView {
         // It goes into a request path, like the routed server.
         g.filter(|g| !g.is_empty() && g.bytes().all(|b| b.is_ascii_digit()))
     };
+    let page_tick = RwSignal::new(0u32);
+    // How many times the open server's access was asked for while Brim was not in it yet.
+    let join_tries = StoredValue::new(0u32);
     Effect::new(move |_| {
         access.tick.track();
         route.track();
@@ -764,14 +778,21 @@ fn App() -> impl IntoView {
             return;
         };
         let g2 = g.clone();
+        let was_waiting = access
+            .pages
+            .with_untracked(|a| a["waiting"] == true && a["guild"] == g.as_str());
+        if !was_waiting {
+            join_tries.set_value(0);
+        }
         let (seq, n) = (cfg_seq.clone(), cfg_seq.get() + 1);
+        let seq2 = seq.clone();
         seq.set(n);
         if *cfg_guild.borrow() != g {
             cfg.0.set(Value::Null);
             *cfg_guild.borrow_mut() = g.clone();
         }
         spawn_local(async move {
-            let v = api_quiet("GET", &format!("/api/guilds/{g}/access"), None)
+            let mut v = api_quiet("GET", &format!("/api/guilds/{g}/access"), None)
                 .await
                 .ok()
                 // A 200 without a body (proxy, cut answer) is no answer: it left the page on its skeleton.
@@ -783,11 +804,35 @@ fn App() -> impl IntoView {
             let Some(now) = guild.try_get_untracked() else {
                 return;
             };
-            if now.or_else(stored_last).as_deref() == Some(g.as_str()) {
-                access.pages.set(v);
+            // The same for an answer to an older request: the newer one has its own.
+            if now.or_else(stored_last).as_deref() != Some(g.as_str()) || seq2.get() != n {
+                return;
             }
+            if v["waiting"] == true {
+                join_tries.update_value(|t| *t += 1);
+                if join_tries.get_value() > JOIN_TRIES {
+                    v = serde_json::json!({ "guild": g, "level": "none", "gone": true });
+                } else {
+                    let ask = move || {
+                        if seq2.get() == n {
+                            access.tick.update(|t| *t += 1);
+                        }
+                    };
+                    set_timeout(ask, JOIN_WAIT);
+                }
+            } else if was_waiting && blocked(&v).is_none() {
+                // Brim is in: the page opens from the start, with the settings it could not read before.
+                access.pages.set(Value::Null);
+                cfg.0.set(Value::Null);
+                pageload::begin(&route.get_untracked());
+                page_tick.update(|t| *t += 1);
+                access.tick.update(|t| *t += 1);
+                return;
+            }
+            access.pages.set(v);
         });
-        if routed.is_none() {
+        // The settings have no answer before Brim is in.
+        if routed.is_none() || (was_waiting && !cfg.0.with_untracked(Value::is_null)) {
             return;
         }
         // Module on/off state for the sidebar and module pages; a failure just shows no state.
@@ -815,7 +860,6 @@ fn App() -> impl IntoView {
     // one open before, from above for one above (`motion::enter`). A first page, a page of another server and a tab
     // change do not move.
     let main_ref = NodeRef::<leptos::html::Main>::new();
-    let page_tick = RwSignal::new(0u32);
     let last_item = StoredValue::new(None::<(String, usize)>);
     let last_frame = StoredValue::new(Vec::<String>::new());
     Effect::new(move |_| {
@@ -859,9 +903,9 @@ fn App() -> impl IntoView {
                     .pages
                     .with(|a| a["guild"].as_str() == Some(g.as_str())) =>
             {
-                // "failed" apart from "hidden", so a retry that changes the kind rebuilds the card.
-                if access.pages.with(|a| a["failed"] == true) {
-                    "failed".to_string()
+                // Each kind apart from "hidden", so a retry that changes the kind rebuilds the card.
+                if let Some(why) = access.pages.with(blocked) {
+                    why.to_string()
                 } else if cfg.0.with(Value::is_null) || !limits_loaded() {
                     // The page waits for the server config and the list limits too: a line that reads the config (the
                     // On/Off line of a module, the "is off" banner) or a list counter came after the page showed and
@@ -876,22 +920,21 @@ fn App() -> impl IntoView {
             _ => String::new(),
         }
     });
-    // Only a change between "may open" and loading, hidden or failed builds the whole page again.
+    // Only a change between "may open" and loading, hidden or blocked builds the whole page again.
     let page_gate = Memo::new(move |_| {
         Some(page_access.get())
-            .filter(|a| matches!(a.as_str(), "loading" | "hidden" | "failed"))
+            .filter(|a| !matches!(a.as_str(), "full" | "read"))
             .unwrap_or_default()
     });
-    // Home of a server with no level, or whose access failed. A memo, so an unchanged answer does not
-    // rebuild the page.
-    // Some(failed), so a retry that changes the kind rebuilds the card.
+    // Home of a server with no level, or whose access is blocked. A memo, so an unchanged answer does not
+    // rebuild the page. It holds the kind, so a retry that changes the kind rebuilds the card.
     let home_blocked = Memo::new(move |_| {
         let r = route.get();
         access.pages.with(|a| {
             (r.len() == 1
                 && a["guild"].as_str() == r.first().map(String::as_str)
-                && (a["level"] == "none" || a["failed"] == true))
-                .then(|| a["failed"] == true)
+                && (a["level"] == "none" || blocked(a).is_some()))
+            .then(|| blocked(a).unwrap_or("hidden"))
         })
     });
     // 2FA on request, for protected changes made in Discord (the bot checks this step-up).
@@ -962,6 +1005,19 @@ fn App() -> impl IntoView {
             Err(e) => set_guilds_note.set(format!("Could not load servers: {e}")),
         }
     };
+    // A server that is open but not in the list (Brim just joined it): the list again, once, for its name.
+    let listed = StoredValue::new(String::new());
+    Effect::new(move |_| {
+        let Some(g) = guild.get() else { return };
+        let open = access.pages.with(|a| {
+            a["guild"] == g.as_str() && a["level"].as_str().is_some_and(|l| l != "none")
+        });
+        let known = || guilds.with_untracked(|l| l.iter().any(|x| x["id"] == g.as_str()));
+        if open && !guilds_loading.get() && !known() && listed.get_value() != g {
+            listed.set_value(g);
+            spawn_local(load_guilds());
+        }
+    });
     // Refresh: the server list (name, icon) again, and the open page built anew so it fetches its
     // data again. Before, it fetched only the server list, so nothing on the page changed.
     let refreshing = RwSignal::new(false);
@@ -1186,14 +1242,14 @@ fn App() -> impl IntoView {
                         [a, g, f] if a == "form" => view! { <formweb::FormPage guild=g.clone() form=f.clone() /> }.into_any(),
                         [a] if a == "my-forms" => view! { <formweb::MyForms /> }.into_any(),
                         // No level on this server, or its access did not load: no Home (it offered the wizard).
-                        [g] if home_blocked.get().is_some() => view! { <Head guild=g.clone() page="Home".to_string() />{no_access(access, home_blocked.get_untracked() == Some(true), "You have no access to this server in Brim. Ask a server owner if you need it.")} }.into_any(),
+                        [g] if home_blocked.get().is_some() => view! { <Head guild=g.clone() page="Home".to_string() />{no_access(access, g, home_blocked.get_untracked().unwrap_or_default(), "You have no access to this server in Brim. Ask a server owner if you need it.")} }.into_any(),
                         [g] => view! { <Head guild=g.clone() page="Home".to_string() /><home::Home guild=g.clone() /> }.into_any(),
                         [g, _, ..] => {
                             let p = &route.with_untracked(|r| r[1].clone());
                             // Nothing of the page is built before its access is known, so a hidden page loads nothing.
                             let acc = page_gate.get();
-                            if acc == "loading" || acc == "hidden" || acc == "failed" {
-                                let body = if acc != "loading" { no_access(access, acc == "failed", "Your permit does not give access to this page. Ask a server owner if you need it.") } else { view! { <div class="skel" data-gate=""></div> }.into_any() };
+                            if !acc.is_empty() {
+                                let body = if acc != "loading" { no_access(access, g, &acc, if p == "wizard" { "Only the server owner and the people they add in Permits can set up Brim. Ask the owner to open the dashboard." } else { "Your permit does not give access to this page. Ask a server owner if you need it." }) } else { view! { <div class="skel" data-gate=""></div> }.into_any() };
                                 let head = (p != "wizard").then(|| view! { <Head guild=g.clone() page=title(p).0 /> });
                                 return view! { {head}{body} }.into_any();
                             }

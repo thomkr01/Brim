@@ -1607,6 +1607,37 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await settle(page);
     await page.evaluate((g) => localStorage.removeItem(`setup:${g}`), gid);
   });
+  await part('After an invite', async () => {
+    // Discord sends the person back after the invite, before the bot has seen the server: the page
+    // waits and then opens the setup by itself. A person with no access reads who can set Brim up.
+    const g2 = '100000000000000002';
+    const back = async (who) => {
+      const c = await context(browser, { viewport: { width: 1400, height: 900 } });
+      await c.addCookies([{ name: 'oauth_state', value: 's', url: base }]);
+      const p = await c.newPage();
+      await p.goto(`${base}/auth/callback?code=${who}.${g2}&state=s`);
+      return { c, p };
+    };
+    psql(`delete from guild_owners where guild_id = ${g2}`);
+    const { c, p } = await back('x');
+    try {
+      await p.waitForSelector('.card.empty h2:text-is("Waiting for Brim to join")', { timeout: 15000 }).catch(() => failed.push('invite: the page does not wait for Brim'));
+      // No settle: the page shows the loading sign for as long as it waits.
+      await p.screenshot({ path: `${out}/invite_waiting.png` });
+    } finally {
+      psql(`insert into guild_owners (guild_id, owner_id) values (${g2}, 200000000000000001) on conflict do nothing`);
+    }
+    await p.waitForSelector('button.setup-way', { timeout: 15000 }).catch(() => failed.push('invite: the setup did not open when Brim had joined'));
+    await p.waitForSelector('header .setup-server:text-is("Second Server")', { timeout: 8000 }).catch(() => failed.push('invite: the setup does not name the server'));
+    await settle(p);
+    await p.screenshot({ path: `${out}/invite_setup.png` });
+    await c.close();
+    const other = await back('none');
+    await other.p.waitForSelector('.card.empty >> text=Only the server owner', { timeout: 15000 }).catch(() => failed.push('invite: a person with no access does not read who can set Brim up'));
+    await settle(other.p);
+    await other.p.screenshot({ path: `${out}/invite_no_access.png` });
+    await other.c.close();
+  });
   await part('Forms', async () => {
     // Forms: a starter opens the editor, a question is changed and added (the pop-up preview gets a
     // second page), the form is saved, switched off, answered (a row seeded here) and the response accepted.

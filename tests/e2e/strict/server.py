@@ -173,7 +173,9 @@ def handler(world):
                     return self.reply(world.sent if path == "/sent" else sorted(world.missing))
             if path == "/oauth2/token":
                 code = dict(parse_qsl(raw.decode())).get("code", "x")
-                return self.reply({"access_token": f"mock-{code}"})
+                # A code with a server id (`x.100000000000000002`) answers an invite: Brim was added there.
+                code, _, added = code.partition(".")
+                return self.reply({"access_token": f"mock-{code}", **({"guild": {"id": added}} if added else {})})
             auth = self.headers.get("Authorization") or ""
             if path == "/users/@me" and auth.startswith("Bearer"):
                 u = world.users.get(auth.removeprefix("Bearer mock-"))

@@ -6,6 +6,7 @@ You log in to the dashboard with Discord. Two-factor login protects the settings
 
 ## Set up a server
 
+- **Invite.** The "Invite bot" and "Add to server" buttons bring you back from Discord to the setup of the server you picked, already logged in. Brim also sends the server owner a message with a button to the setup. When the owner's DMs are closed, the message goes to a channel of the server.
 - **Setup wizard.** Set up in one click with the recommended settings, or choose them yourself in four short steps. Auto Setup builds the log channels, the roles and a safe channel layout in the background, so you can close the page. When something in Discord is in the way, such as a missing permission, the setup shows the one thing to do and goes on by itself when it is done. On a server that has members already, Brim first gives them the Member role and shows how far it is. No channel is hidden before that, so on a big server it takes longer. The result names what is on, and each thing that is left with a button for it.
 - **Overview.** Lists what is off, wrong or not working, with a Fix for each row and a Fix all. The Overview also shows a security score. One row follows the daily database backup on the server: it shows the time of the last off-site copy, and warns when that copy is late, the last run failed, or no off-site copy is set up. The steps are in [DEPLOY.md](../DEPLOY.md), section 8.
 

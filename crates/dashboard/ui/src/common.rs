@@ -1850,6 +1850,12 @@ pub struct Access {
     pub tick: RwSignal<u32>,
 }
 
+/// Why no page of a server opens, from its access answer: the answer failed, Brim is not in the server
+/// yet (just invited), or Brim did not come.
+pub fn blocked(a: &Value) -> Option<&'static str> {
+    ["failed", "waiting", "gone"].into_iter().find(|k| a[*k] == true)
+}
+
 impl Access {
     /// Unknown pages and a not yet loaded answer count as `full`; the server still refuses. A user with
     /// no level on this server sees no page (Home offered the wizard to them). A failed answer
