@@ -1632,8 +1632,12 @@ impl Run {
             true => Some(store::commit(&mut tx, guild, now, &latest, self.s.user_id).await?),
             false => None,
         };
-        if plan.begins() && config["verification"]["enabled"] == true {
-            brim_core::verify_pass::begin(&mut tx, guild).await?;
+        let mut again = false;
+        if config["verification"]["enabled"] == true {
+            match plan.begins() {
+                true => brim_core::verify_pass::begin(&mut tx, guild).await?,
+                false => again = brim_core::verify_pass::begin_refused(&mut tx, guild).await?,
+            }
         }
         keep_picked(&mut tx, guild, plan, &latest, &picked, level).await?;
         p.saved = true;
@@ -1653,6 +1657,9 @@ impl Run {
         if let Err(e) = tx.commit().await {
             p.saved = false;
             return Err(e.into());
+        }
+        if again {
+            brim_core::verify_pass::ask(&st.db, guild).await?;
         }
         if version.is_some() || !p.done.is_empty() {
             let set = plan.changes.ops.iter().find_map(|o| match &o.what {

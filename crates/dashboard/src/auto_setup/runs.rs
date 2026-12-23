@@ -2871,6 +2871,46 @@ async fn a_server_with_a_dangerous_member_role_gets_a_way_out() {
     all_ok(&w.run(one_click()).await);
 }
 
+/// Brim could give the role to nobody, and people joined since: once it can, a setup and the Repair
+/// count everyone who is here now, or those people lose the channels. A pass that ended well stays.
+#[tokio::test]
+async fn members_who_joined_while_no_role_could_be_given_get_it() {
+    for (n, by_setup, refused) in [(237, true, true), (238, false, true), (239, true, false)] {
+        let Some(w) = World::new(n, with_member()).await else {
+            return;
+        };
+        let had = perms(&w.d.state().await, "@everyone");
+        all_ok(&w.run(one_click()).await);
+        w.sql("update verify_started set on_at = now() - interval '9 days' where guild_id = $1")
+            .await;
+        if refused {
+            let role = format!("/guilds/{}/roles/{}", w.g, main_role(&w.config().await));
+            let old = json!({"permissions": had.to_string()});
+            w.d.as_owner("PATCH", &role, old).await;
+            w.st.discord.memo.lock().unwrap().clear();
+            w.sql("update verify_started set granted = false, roles = null, pass_roles = null, refused = 'x', refused_at = now() where guild_id = $1").await;
+        }
+        match by_setup {
+            true => all_ok(&w.run(one_click()).await),
+            false => assert!(w.press("way_in").await.is_ok()),
+        }
+        let row = async || -> (bool, bool) {
+            sqlx::query_as("select granted, on_at > now() - interval '1 day' from verify_started where guild_id = $1")
+                .bind(w.g)
+                .fetch_one(&w.st.db)
+                .await
+                .unwrap()
+        };
+        for _ in 0..100 {
+            if row().await.0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(row().await, (true, refused), "{n}");
+    }
+}
+
 /// Verification has its switch on and only its module off: the Fix leaves it off until the button is
 /// there, as for one with its switch off.
 #[tokio::test]

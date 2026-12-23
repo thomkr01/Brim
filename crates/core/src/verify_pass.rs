@@ -92,16 +92,27 @@ pub async fn ask(db: &PgPool, guild: i64) -> anyhow::Result<()> {
 /// roles. Without this the pass of an older verification counts as done, and only who holds its
 /// roles gets the new ones. In the transaction that saves the settings.
 pub async fn begin(tx: &mut sqlx::PgConnection, guild: i64) -> sqlx::Result<()> {
-    sqlx::query(
+    restart(tx, guild, false).await.map(drop)
+}
+
+/// [`begin`], only when Brim could give the roles to nobody until now: who joined since could not
+/// verify either, so they count as here before. Whether it did; then [`ask`].
+pub async fn begin_refused(tx: &mut sqlx::PgConnection, guild: i64) -> sqlx::Result<bool> {
+    restart(tx, guild, true).await
+}
+
+async fn restart(tx: &mut sqlx::PgConnection, guild: i64, refused: bool) -> sqlx::Result<bool> {
+    let r = sqlx::query(
         "UPDATE verify_started SET granted = false, roles = NULL, on_at = now(), refused = NULL,
                 pass_roles = NULL, pass_done = 0, pass_total = 0, pass_missed = 0,
                 pass_raiders = 0
-         WHERE guild_id = $1",
+         WHERE guild_id = $1 AND (NOT $2 OR (NOT granted AND refused IS NOT NULL))",
     )
     .bind(guild)
+    .bind(refused)
     .execute(tx)
     .await?;
-    Ok(())
+    Ok(r.rows_affected() > 0)
 }
 
 /// How far the pass is for `roles`. A refusal counts only when it is newer than `since` (unix

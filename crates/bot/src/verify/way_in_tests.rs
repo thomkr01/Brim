@@ -557,7 +557,7 @@ async fn time_without_a_connection_does_not_count() {
 #[tokio::test]
 async fn one_refused_member_holds_nobody_back() {
     let Some(t) = T::new(932).await else { return };
-    let g = server(&t, 0, 1, &[851, 852, 853]).await;
+    let g = server(&t, 0, 1, &[851, 852, 853, 855, 857]).await;
     run(
         &t,
         g,
@@ -570,8 +570,32 @@ async fn one_refused_member_holds_nobody_back() {
         "INSERT INTO verify_started (guild_id, on_at) VALUES ($1, now())",
     )
     .await;
+    run(
+        &t,
+        g,
+        "INSERT INTO quarantines (guild_id, user_id, saved_roles) VALUES ($1, 855, '{}')",
+    )
+    .await;
+    // The website's check put this one on hold for staff.
+    super::limit::wait_for_staff(&t.app.pool, g as i64, Id::new(857))
+        .await
+        .unwrap();
     t.set(|m| m.refuse_member = Some(852));
     super::grant_all(&t.app, t.g(0), &grant(g)).await.unwrap();
+    for (u, has) in [(851, true), (853, false), (855, false), (857, false)] {
+        let roles = t.mock.lock().unwrap().members[&(g, u)].clone();
+        assert_eq!(roles.contains(&503), has, "{u}");
+    }
+    let staff: i64 = sqlx::query_scalar(
+        "DELETE FROM scheduled_jobs WHERE guild_id = $1 AND payload->>'user' = '857' RETURNING id",
+    )
+    .bind(g as i64)
+    .fetch_one(&t.app.pool)
+    .await
+    .unwrap();
+    assert!(staff > 0);
+    run(&t, g, "DELETE FROM quarantines WHERE guild_id = $1").await;
+    t.set(|m| m.members.retain(|k, _| ![(g, 855), (g, 857)].contains(k)));
     let pass = brim_core::verify_pass::read(&t.app.pool, g as i64, &[503], 0)
         .await
         .unwrap();

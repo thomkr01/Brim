@@ -146,6 +146,19 @@ pub(super) async fn wait_for_staff(pool: &PgPool, g: i64, user: Id<UserMarker>) 
     Ok(())
 }
 
+/// Whether the member waits for staff ([`wait_for_staff`]): no give to many members lets them in.
+pub(super) async fn waits_for_staff(pool: &PgPool, g: i64, user: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2
+                          AND payload->>'user' = $3 AND payload->>'staff' = 'true')",
+    )
+    .bind(g)
+    .bind(DEADLINE)
+    .bind(user.to_string())
+    .fetch_one(pool)
+    .await
+}
+
 /// The bot starts: it was down, and what happened meanwhile it does not know. Before the first job
 /// runs.
 pub(crate) async fn after_downtime(tx: &mut sqlx::PgConnection) -> sqlx::Result<()> {

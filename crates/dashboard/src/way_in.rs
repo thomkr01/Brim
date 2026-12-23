@@ -500,6 +500,8 @@ pub(crate) async fn fix(
             &format!("{what} from the security score"),
         )
         .await;
+    } else if verify_pass::begin_refused(&mut *st.db.acquire().await?, guild).await? {
+        verify_pass::ask(&st.db, guild).await?;
     }
     Ok(json!({"ok": true, "version": version, "backup": backup}))
 }

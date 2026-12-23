@@ -865,8 +865,9 @@ fn ids(roles: &[Id<RoleMarker>]) -> Vec<i64> {
 }
 
 /// [`GRANT`]: pages the members from the saved place. The first grant gives the safe verification
-/// roles to each human, unquarantined member without one who joined before verification was on and
-/// no join raid caught in the last 30 days (as long as the raid log keeps them: those verify by
+/// roles to each human member without one who joined before verification was on, whom no quarantine
+/// holds, who does not wait for staff, and whom no join raid caught in the last 30 days (as long as
+/// the raid log keeps them: those verify by
 /// themselves, and are counted). A later run gives the roles added since to the members who hold
 /// one of the roles given before. No time limit starts. Every [`LOOK_EVERY`] it saves its place and
 /// stops there for a protection, for other servers' work and for verification turned off.
@@ -979,7 +980,9 @@ pub(crate) async fn grant_all(
                 continue;
             }
             // Read for each member: a quarantine that began since the page was read holds too.
-            if crate::permit_sync::now_held(app, g, id).await? {
+            if crate::permit_sync::now_held(app, g, id).await?
+                || limit::waits_for_staff(&app.pool, g, id).await?
+            {
                 continue;
             }
             given::note_verified(gid, m.user.id);
@@ -1116,7 +1119,11 @@ pub(crate) async fn give_one(app: &App, gid: Id<GuildMarker>, user: Id<UserMarke
     let old = since
         .flatten()
         .is_none_or(|s| m.joined_at.is_some_and(|j| (j.as_secs() as f64) < s));
-    if !v.enabled || !old || m.roles.iter().any(|r| v.roles.contains(r)) {
+    if !v.enabled
+        || !old
+        || m.roles.iter().any(|r| v.roles.contains(r))
+        || limit::waits_for_staff(&app.pool, gid.get() as i64, user.get() as i64).await?
+    {
         return Ok(());
     }
     if crate::protecting::now(app, gid).await?.is_some()
