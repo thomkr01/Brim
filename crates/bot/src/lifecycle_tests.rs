@@ -470,6 +470,26 @@ async fn a_name_logged_in_test_mode_is_no_handled_join() {
     t.cleanup().await;
 }
 
+/// A new session with Discord: the joins since the last sign of the old one are looked at, once.
+#[tokio::test]
+async fn a_new_session_looks_at_the_joins_of_the_gap() {
+    let Some(t) = T::new(937).await else { return };
+    let since = crate::app::now_secs() - 300;
+    let queued = || async {
+        crate::joingate::queue_missed_joins(&t.app, t.g(0)).await;
+        t.take("missed_joins").await
+    };
+    // The first GuildCreate of the process.
+    queued().await;
+    assert!(queued().await.is_empty(), "a server that was unavailable");
+    crate::gap::note_joins(t.g(0), since);
+    let jobs = queued().await;
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].1["since"], since);
+    assert!(queued().await.is_empty());
+    t.cleanup().await;
+}
+
 /// A raid's retry is not lost to a Join Gate retry that test mode drops.
 #[tokio::test]
 async fn a_raid_retry_replaces_a_join_gate_retry_in_test_mode() {

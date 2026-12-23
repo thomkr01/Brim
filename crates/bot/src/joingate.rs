@@ -296,17 +296,23 @@ pub async fn on_join(
 /// The heavy job that checks the joins Brim missed while it was offline (B9).
 pub(crate) const MISSED_JOINS: &str = "missed_joins";
 
-/// Queues [`MISSED_JOINS`] at the first GuildCreate of this process: members who joined between
-/// the last minute Brim was seen up and this GuildCreate got no `MemberAdd`.
+/// Queues [`MISSED_JOINS`] at the first GuildCreate of this process and of each new session: members
+/// who joined between the last minute Brim was seen up, or the last sign of the old connection, and
+/// this GuildCreate got no `MemberAdd`.
 pub(crate) async fn queue_missed_joins(app: &App, gid: Id<GuildMarker>) {
     use std::sync::atomic::Ordering::Relaxed;
     static DONE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<u64>>> =
         std::sync::LazyLock::new(Default::default);
-    let since = crate::metrics::LAST_UP.load(Relaxed);
+    let first = DONE.lock().unwrap().insert(gid.get());
+    let up = crate::metrics::LAST_UP.load(Relaxed);
+    let up = (first && up > 0).then_some(up);
+    let Some(since) = up.into_iter().chain(crate::gap::joins_since(gid)).min() else {
+        return;
+    };
     // Now, not the process start: the joins up to this server's GuildCreate got no `MemberAdd`
     // either.
     let until = now_secs();
-    if since <= 0 || until <= since || !DONE.lock().unwrap().insert(gid.get()) {
+    if until <= since {
         return;
     }
     let job = serde_json::json!({ "since": since, "until": until });

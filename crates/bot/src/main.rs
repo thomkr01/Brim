@@ -34,6 +34,7 @@ mod feeds;
 mod form_channel;
 mod forms;
 mod forms_dm;
+mod gap;
 mod general;
 mod give_all;
 mod give_role;
@@ -468,12 +469,16 @@ async fn run_shard(
     mut shard: Shard,
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) {
+    let mut watch = gap::Watch::new(shard.id(), app::now_secs());
     loop {
         let msg = tokio::select! {
             _ = stop.changed() => break,
             m = next_message(&mut shard) => m,
         };
         let Some(msg) = msg else { break };
+        if msg.is_err() {
+            watch.failed();
+        }
         let Some(event) = msg.map_or_else(|e| Some(Err(e)), to_event) else {
             continue;
         };
@@ -482,6 +487,18 @@ async fn run_shard(
                 if let Some(d) = shard.latency().average() {
                     metrics::LATENCY_MS
                         .store(d.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+                }
+                if let Some(since) = watch.event(&event, app::now_secs()) {
+                    let (pool, shard) = (app.pool.clone(), shard.id());
+                    stop::spawn(async move {
+                        if let Err(e) = verify::stood_still(&pool, since, shard).await {
+                            tracing::warn!(
+                                ?e,
+                                "moving the verification time limits past a gap failed"
+                            );
+                        }
+                        gap::over(shard);
+                    });
                 }
                 if let Event::Ready(r) = &event {
                     welcome::note_ready(&app, r.shard);

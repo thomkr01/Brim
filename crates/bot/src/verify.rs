@@ -25,7 +25,7 @@ use twilight_model::{
         component::{ActionRow, Button, ButtonStyle, Component, TextInput, TextInputStyle},
         Embed, MessageFlags,
     },
-    gateway::payload::incoming::MemberUpdate,
+    gateway::{payload::incoming::MemberUpdate, ShardId},
     http::{
         attachment::Attachment,
         interaction::{InteractionResponse, InteractionResponseData, InteractionResponseType},
@@ -1543,17 +1543,45 @@ async fn open_again(app: &App, g: i64) -> Result<bool> {
 /// a timeout loses only the time after it. The two writes are one step, so a second start in a row
 /// does not add the time again.
 pub(crate) async fn after_downtime(tx: &mut sqlx::PgConnection) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE scheduled_jobs j SET run_at = run_at + greatest(interval '0',
-             now() - greatest(s.at, to_timestamp((j.payload->>'paused_until')::float8)))
-         FROM bot_seen s WHERE j.kind = $1 AND j.run_at > s.at",
-    )
-    .bind(DEADLINE)
-    .execute(&mut *tx)
-    .await?;
+    let seen: Option<f64> =
+        sqlx::query_scalar("SELECT extract(epoch FROM at)::float8 FROM bot_seen")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if let Some(seen) = seen {
+        move_past(&mut *tx, seen, ShardId::ONE).await?;
+    }
     sqlx::query("UPDATE bot_seen SET at = now()")
         .execute(tx)
         .await?;
+    Ok(())
+}
+
+/// The same for a shard that was not connected to Discord from `since` (unix seconds) up until now.
+pub(crate) async fn stood_still(
+    pool: &sqlx::PgPool,
+    since: i64,
+    shard: ShardId,
+) -> sqlx::Result<()> {
+    move_past(pool, since as f64, shard).await
+}
+
+/// Moves the time limits that ran at `since`, in the servers of `shard`, by the time since then.
+async fn move_past<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    since: f64,
+    shard: ShardId,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE scheduled_jobs SET run_at = run_at + greatest(interval '0',
+             now() - greatest(to_timestamp($2), to_timestamp((payload->>'paused_until')::float8)))
+         WHERE kind = $1 AND run_at > to_timestamp($2) AND (guild_id >> 22) % $3 = $4",
+    )
+    .bind(DEADLINE)
+    .bind(since)
+    .bind(i64::from(shard.total()))
+    .bind(i64::from(shard.number()))
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -1561,6 +1589,11 @@ pub(crate) async fn after_downtime(tx: &mut sqlx::PgConnection) -> sqlx::Result<
 pub async fn deadline(app: &App, gid: Id<GuildMarker>, job: &jobs::Job) -> Result<()> {
     let user = Id::new(crate::scheduler::need(&job.payload, "user")?);
     let g = gid.get() as i64;
+    // Nobody can press a button now. The limits move on when the connection is back.
+    if crate::gap::lost(gid) {
+        jobs::retry(&app.pool, job.id, 30, false).await?;
+        return Err(crate::channel_push::Held.into());
+    }
     let cfg = app.cfg(gid.get()).await?;
     let v = &cfg.verification;
     if v.enabled && crate::antinuke::quarantine_kind(app, gid, user).await? == Some(false) {

@@ -547,6 +547,34 @@ async fn downtime_does_not_count() {
             assert!((have - want).abs() <= 5, "{left:?}");
         }
     }
+    // A gap of one shard moves the limits of its servers only.
+    use twilight_model::gateway::ShardId;
+    let mine = (g >> 22) as u32 % 1000;
+    for (shard, want) in [((mine + 1) % 1000, 900), (mine, 1200)] {
+        // Paused until 300 seconds ago, not connected for 600.
+        sqlx::query(
+            "UPDATE scheduled_jobs SET run_at = now() + interval '900 seconds',
+                    payload = jsonb_build_object('user', 4, 'paused_until', $2::bigint)
+             WHERE guild_id = $1 AND payload->>'user' = '4'",
+        )
+        .bind(g)
+        .bind(now - 300)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        super::move_past(&mut *tx, (now - 600) as f64, ShardId::new(shard, 1000))
+            .await
+            .unwrap();
+        let have: i64 = sqlx::query_scalar(
+            "SELECT extract(epoch FROM run_at - now())::bigint FROM scheduled_jobs
+             WHERE guild_id = $1 AND payload->>'user' = '4'",
+        )
+        .bind(g)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert!((have - want).abs() <= 10, "{have}, not {want}");
+    }
     tx.rollback().await.unwrap();
     t.cleanup().await;
 }
