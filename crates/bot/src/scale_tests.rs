@@ -225,7 +225,7 @@ fn join_wave_log() {
         let arrived = start.elapsed();
         let logged = || {
             let m = t.mock.lock().unwrap();
-            m.log.iter().filter(|l| l.starts_with("POST /channels/2010/messages")).map(|l| l.matches("Member Join").count()).sum::<usize>()
+            m.log.iter().filter(|l| l.starts_with("POST /channels/2010/messages")).map(|l| l.matches(": Joined").count()).sum::<usize>()
         };
         while (logged() as u64) < R && start.elapsed() < Duration::from_secs(900) {
             tokio::time::sleep(Duration::from_millis(20)).await;
