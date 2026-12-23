@@ -14,9 +14,12 @@ pub struct Pass {
     pub done: u32,
     /// Members in the server. Never less than `done`; 0 before the pass began.
     pub total: u32,
-    /// Members Discord refused a role for a reason of their own. The bot tries them again in an
+    /// Members Discord refused a role for a reason of their own. The bot tries each again every
     /// hour; the pass does not wait for them. A member who left is not one of them.
     pub missed: u32,
+    /// Members left out because a join raid caught them in the last 30 days (`raid_log`). They get
+    /// no role and no time limit; they can verify at any time.
+    pub raiders: u32,
     /// The roles a whole pass went through everyone with.
     pub given: Vec<u64>,
     pub state: State,
@@ -60,7 +63,8 @@ pub async fn ask(db: &PgPool, guild: i64) -> anyhow::Result<()> {
 pub async fn begin(tx: &mut sqlx::PgConnection, guild: i64) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE verify_started SET granted = false, roles = NULL, on_at = now(), refused = NULL,
-                pass_roles = NULL, pass_done = 0, pass_total = 0, pass_missed = 0
+                pass_roles = NULL, pass_done = 0, pass_total = 0, pass_missed = 0,
+                pass_raiders = 0
          WHERE guild_id = $1",
     )
     .bind(guild)
@@ -76,6 +80,7 @@ pub async fn read(db: &PgPool, guild: i64, roles: &[u64], since: i64) -> sqlx::R
         i32,
         i32,
         i32,
+        i32,
         Option<Vec<i64>>,
         bool,
         Option<Vec<i64>>,
@@ -83,7 +88,7 @@ pub async fn read(db: &PgPool, guild: i64, roles: &[u64], since: i64) -> sqlx::R
         bool,
     );
     let row: Option<Row> = sqlx::query_as(
-        "SELECT pass_done, pass_total, pass_missed, pass_roles, granted, roles,
+        "SELECT pass_done, pass_total, pass_missed, pass_raiders, pass_roles, granted, roles,
                 CASE WHEN refused_at >= to_timestamp($3::float8) THEN refused END,
                 EXISTS(SELECT 1 FROM scheduled_jobs j WHERE j.guild_id = $1 AND j.kind = $2)
            FROM verify_started WHERE guild_id = $1",
@@ -93,11 +98,12 @@ pub async fn read(db: &PgPool, guild: i64, roles: &[u64], since: i64) -> sqlx::R
     .bind(since as f64)
     .fetch_optional(db)
     .await?;
-    let Some((done, total, missed, pass, granted, first, refused, queued)) = row else {
+    let Some((done, total, missed, raiders, pass, granted, first, refused, queued)) = row else {
         return Ok(Pass {
             done: 0,
             total: 0,
             missed: 0,
+            raiders: 0,
             given: vec![],
             state: State::Idle,
         });
@@ -123,6 +129,7 @@ pub async fn read(db: &PgPool, guild: i64, roles: &[u64], since: i64) -> sqlx::R
         done: done.max(0) as u32,
         total: total.max(done).max(0) as u32,
         missed: missed.max(0) as u32,
+        raiders: raiders.max(0) as u32,
         given,
         state,
     })
@@ -147,6 +154,16 @@ pub async fn note(
     .bind(total.map(|t| t as i32))
     .execute(db)
     .await?;
+    Ok(())
+}
+
+/// The bot: how many members a pass left out because a join raid caught them.
+pub async fn note_raiders(db: &PgPool, guild: i64, raiders: usize) -> sqlx::Result<()> {
+    sqlx::query("UPDATE verify_started SET pass_raiders = $2 WHERE guild_id = $1")
+        .bind(guild)
+        .bind(raiders as i32)
+        .execute(db)
+        .await?;
     Ok(())
 }
 

@@ -7,6 +7,7 @@ use crate::{
 };
 use brim_core::jobs::Job;
 use serde_json::{json, Value};
+use std::time::Duration;
 use twilight_model::id::Id;
 
 fn cfg() -> Value {
@@ -75,6 +76,16 @@ async fn end(t: &T) {
         t.exec(sql).await;
     }
     t.cleanup().await;
+}
+
+fn grant(g: u64) -> Job {
+    Job {
+        id: 0,
+        guild_id: g as i64,
+        kind: super::GRANT.into(),
+        payload: json!({}),
+        attempts: 0,
+    }
 }
 
 /// The time limit removes nobody when Brim may give no verification role: it moves on, for every
@@ -207,6 +218,127 @@ async fn a_channel_deleted_while_down_is_made_again() {
     end(&t).await;
 }
 
+/// A quarantine that begins while a role is on its way did not see it: the role is taken back, in
+/// the pass over everyone and for a member who verified.
+#[tokio::test]
+async fn a_quarantine_during_a_give_takes_the_role_back() {
+    let Some(t) = T::new(928).await else { return };
+    for (i, pass) in [(0, true), (1, false)] {
+        let g = server(&t, i, 1, &[851]).await;
+        t.set(|m| m.slow = vec![(format!("/guilds/{g}/members/851/roles/503"), 500)]);
+        run(
+            &t,
+            g,
+            "INSERT INTO verify_started (guild_id, on_at) VALUES ($1, now())",
+        )
+        .await;
+        let give = async {
+            match pass {
+                true => super::grant_all(&t.app, t.g(i), &grant(g)).await.unwrap(),
+                false => {
+                    let c = t.app.cfg(g).await.unwrap();
+                    let e = super::self_grant(&t.app, t.g(i), Id::new(851), &c.verification).await;
+                    assert_eq!(e.unwrap_err().to_string(), super::QUARANTINED);
+                }
+            }
+        };
+        let hold = async {
+            // The slow request, the give itself, is under way.
+            let mut busy = 0;
+            while busy < 20 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                let now = t.mock.lock().unwrap().inflight > 0;
+                busy = if now { busy + 1 } else { 0 };
+            }
+            run(
+                &t,
+                g,
+                "INSERT INTO quarantines (guild_id, user_id, saved_roles) VALUES ($1, 851, '{}')",
+            )
+            .await;
+        };
+        tokio::join!(give, hold);
+        let roles = t.mock.lock().unwrap().members[&(g, 851)].clone();
+        assert!(roles.is_empty(), "pass {pass}: quarantined with {roles:?}");
+    }
+    end(&t).await;
+}
+
+/// Inside one page of members: verification turned off stops the pass within seconds, and a raid
+/// makes it wait with its place saved.
+#[tokio::test]
+async fn the_pass_stops_inside_a_page() {
+    let Some(t) = T::new(929).await else { return };
+    let users: Vec<u64> = (851..=862).collect();
+    for (i, raid) in [(0, false), (1, true)] {
+        let g = server(&t, i, 1, &users).await;
+        run(
+            &t,
+            g,
+            "INSERT INTO verify_started (guild_id, on_at) VALUES ($1, now())",
+        )
+        .await;
+        t.set(|m| m.slow = vec![("/roles/503".into(), 700)]);
+        brim_core::jobs::enqueue_once(&t.app.pool, g as i64, super::GRANT, now_secs())
+            .await
+            .unwrap();
+        let id: i64 = sqlx::query_scalar(
+            "UPDATE scheduled_jobs SET locked_until = now() + interval '5 minutes'
+             WHERE guild_id = $1 AND kind = 'verify_grant_all' RETURNING id",
+        )
+        .bind(g as i64)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+        let job = Job { id, ..grant(g) };
+        let stop = async {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            if raid {
+                let now = crate::automod::now_ms();
+                let raid =
+                    brim_automod::join::RaidDetector::restored(now, now + 600_000, String::new());
+                t.app.raids.lock().unwrap().insert(g, raid);
+                return;
+            }
+            run(
+                &t,
+                g,
+                r#"INSERT INTO guild_config (guild_id, version, config)
+                   SELECT guild_id, 2, jsonb_set(config, '{verification,enabled}', 'false')
+                   FROM guild_config WHERE guild_id = $1"#,
+            )
+            .await;
+            t.app.forget_cfg(g);
+        };
+        let (done, _) = tokio::join!(super::grant_all(&t.app, t.g(i), &job), stop);
+        let got = {
+            let m = t.mock.lock().unwrap();
+            users
+                .iter()
+                .filter(|u| !m.members[&(g, **u)].is_empty())
+                .count()
+        };
+        assert!((1..=6).contains(&got), "raid {raid}: {got} of 12");
+        let wait: Option<i64> = sqlx::query_scalar(
+            "SELECT extract(epoch FROM locked_until - now())::bigint FROM scheduled_jobs WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&t.app.pool)
+        .await
+        .unwrap();
+        let left = t.take(super::GRANT).await;
+        if raid {
+            assert!(done.is_err(), "held");
+            // The bot itself is looked at too.
+            assert_eq!(left[0].1["seen"], json!(got + 1), "the place is saved");
+            assert!((30..=60).contains(&wait.unwrap()), "{wait:?}");
+        } else {
+            done.unwrap();
+        }
+    }
+    end(&t).await;
+}
+
 /// A long member walk gives its place to work that waits, goes on from its saved place in a few
 /// seconds and never counts that as a failed try.
 #[tokio::test]
@@ -301,4 +433,59 @@ async fn downtime_does_not_count() {
     }
     tx.rollback().await.unwrap();
     t.cleanup().await;
+}
+
+/// One member Discord refuses the role, and one a raid caught a while ago: the pass is done all the
+/// same, the time limits of the others start, and these two get none. The refused one is tried
+/// again alone, without the member list.
+#[tokio::test]
+async fn one_refused_member_holds_nobody_back() {
+    let Some(t) = T::new(932).await else { return };
+    let g = server(&t, 0, 1, &[851, 852, 853]).await;
+    run(
+        &t,
+        g,
+        "INSERT INTO raid_log (guild_id, raid_ms, user_id, name) VALUES ($1, 1, 853, 'x')",
+    )
+    .await;
+    run(
+        &t,
+        g,
+        "INSERT INTO verify_started (guild_id, on_at) VALUES ($1, now())",
+    )
+    .await;
+    t.set(|m| m.refuse_member = Some(852));
+    super::grant_all(&t.app, t.g(0), &grant(g)).await.unwrap();
+    let pass = brim_core::verify_pass::read(&t.app.pool, g as i64, &[503], 0)
+        .await
+        .unwrap();
+    assert_eq!(pass.state, brim_core::verify_pass::State::Done);
+    assert_eq!((pass.missed, pass.raiders), (1, 1), "nobody hears of them");
+    assert!(t.take(super::GRANT).await.is_empty(), "a read of everyone");
+    // 854 came in later and never verified.
+    t.set(|m| {
+        m.members.insert((g, 854), vec![]);
+    });
+    super::sweep(&t.app, t.g(0), &Walk::whole()).await.unwrap();
+    let limits = t.take(super::DEADLINE).await;
+    assert_eq!(limits.len(), 1, "{limits:?}");
+    assert_eq!(limits[0].1["user"], 854);
+    assert!(t.take(super::GRANT).await.is_empty());
+    assert!(t.take("verify_sweep").await.is_empty(), "the sweep waits");
+    // Tried alone each hour, until it works.
+    let pages = || t.mock.lock().unwrap().member_pages;
+    let before = pages();
+    let alone = || async {
+        let jobs = t.take(super::GIVE).await;
+        assert!(jobs.len() == 1 && jobs[0].1["user"] == 852, "{jobs:?}");
+        assert!(jobs[0].2 > 3500, "{jobs:?}");
+        super::give_one(&t.app, t.g(0), Id::new(852)).await.unwrap();
+    };
+    alone().await;
+    t.set(|m| m.refuse_member = None);
+    alone().await;
+    assert!(t.take(super::GIVE).await.is_empty());
+    assert_eq!(pages(), before, "it read the member list");
+    assert_eq!(t.mock.lock().unwrap().members[&(g, 852)], [503]);
+    end(&t).await;
 }

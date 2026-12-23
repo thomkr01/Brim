@@ -886,8 +886,9 @@ pub async fn on_saved(app: &App, gid: Id<GuildMarker>) -> Result<()> {
 
 /// The heavy job that gives the verification roles to the members already there (see [`on_saved`]).
 pub(crate) const GRANT: &str = verify_pass::KIND;
-/// How often the job notes how far it is, for the setup page.
-const NOTE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+/// How often the job notes how far it is, for the setup page, and looks if it may go on: a page is
+/// 1,000 members, which takes minutes, and a raid or a lockdown cannot wait for its end.
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
 
 fn ids(roles: &[Id<RoleMarker>]) -> Vec<i64> {
     let mut v: Vec<i64> = roles.iter().map(|r| r.get() as i64).collect();
@@ -898,9 +899,10 @@ fn ids(roles: &[Id<RoleMarker>]) -> Vec<i64> {
 
 /// [`GRANT`]: pages the members from the saved place. The first grant gives the safe verification
 /// roles to each human, unquarantined member without one who joined before verification was on and
-/// no join raid caught. A later run gives the roles added since to the members who hold one of the
-/// roles given before. No time limit starts. A protection that starts meanwhile pauses it at the
-/// next page; it goes on from there.
+/// no join raid caught in the last 30 days (as long as the raid log keeps them: those verify by
+/// themselves, and are counted). A later run gives the roles added since to the members who hold
+/// one of the roles given before. No time limit starts. Every [`LOOK_EVERY`] it saves its place and
+/// stops there for a protection, for other servers' work and for verification turned off.
 pub(crate) async fn grant_all(
     app: &App,
     gid: Id<GuildMarker>,
@@ -928,26 +930,18 @@ pub(crate) async fn grant_all(
         vec![]
     };
     let since = on_at.map(|t| t.timestamp_micros());
-    let held = quarantined(app, gid).await?;
-    // Join raid hits only: a voice raid also logs members who were here long before.
-    let raiders: Vec<i64> = sqlx::query_scalar(
-        "SELECT DISTINCT user_id FROM raid_log WHERE guild_id = $1 AND coalesce(code, '') NOT LIKE 'voice-%'",
-    )
-    .bind(g)
-    .fetch_all(&app.pool)
-    .await?;
-    let place = &job.payload;
-    let count = |k: &str| place[k].as_u64().unwrap_or(0) as usize;
-    // Kept in the job over its tries: members looked at, members Discord refused a role, and the
-    // roles given on every page so far.
-    let (mut seen, mut missed) = (count("seen"), count("missed"));
+    let raiders = raid_caught(app, gid).await?;
+    // Kept in the job over its tries: members looked at, members Discord refused a role, members a
+    // raid caught, and the roles given on every page so far.
+    let (mut seen, mut missed) = (walk.count("seen"), walk.count("missed"));
+    let mut caught = walk.count("caught");
     let mut given: Option<Vec<i64>> =
-        serde_json::from_value(place["given"].clone()).unwrap_or(None);
+        serde_json::from_value(job.payload["given"].clone()).unwrap_or(None);
     let mut after = walk.after();
     // The roles Discord refused in this run because they stand above Brim's.
     let mut above: Vec<Id<RoleMarker>> = vec![];
-    let mut noted = std::time::Instant::now();
-    let no = loop {
+    let mut looked = std::time::Instant::now();
+    let no = 'pages: loop {
         // Read again for each page: turned off meanwhile ends it; a protection pauses it.
         let cfg = app.cfg(gid.get()).await?;
         let v = &cfg.verification;
@@ -977,10 +971,21 @@ pub(crate) async fn grant_all(
             verify_pass::note(&app.pool, g, seen, missed, total).await?;
         }
         let page = crate::permit_sync::members_page(app, gid, after).await?;
-        for m in &page {
-            if noted.elapsed() >= NOTE_EVERY {
+        for (i, m) in page.iter().enumerate() {
+            if i > 0 && looked.elapsed() >= LOOK_EVERY {
                 verify_pass::note(&app.pool, g, seen, missed, None).await?;
-                noted = std::time::Instant::now();
+                after = Some(page[i - 1].user.id);
+                let place = serde_json::json!({"after": after.map(|a| a.to_string()), "seen": seen,
+                    "missed": missed, "caught": caught, "given": given});
+                walk.keep(app, place).await?;
+                looked = std::time::Instant::now();
+                walk.turn(app).await?;
+                let cfg = app.cfg(gid.get()).await?;
+                let still = cfg.verification.enabled && cfg.verification.roles == v.roles;
+                // The top of the loop reads all of it again and ends, waits or goes on.
+                if !still || crate::protecting::now(app, gid).await?.is_some() {
+                    continue 'pages;
+                }
             }
             seen += 1;
             let id = m.user.id.get() as i64;
@@ -992,17 +997,29 @@ pub(crate) async fn grant_all(
                     && m.joined_at
                         .is_some_and(|j| since.is_none_or(|s| j.as_micros() < s))
             };
-            if m.user.bot || held.contains(&id) || raiders.contains(&id) || !wants {
+            if m.user.bot || !wants {
+                continue;
+            }
+            if raiders.contains(&id) {
+                caught += 1;
+                continue;
+            }
+            // Read for each member: a quarantine that began since the page was read holds too.
+            if crate::permit_sync::now_held(app, g, id).await? {
                 continue;
             }
             given::note_verified(gid, m.user.id);
-            let mut refused = false;
+            let (mut refused, mut gave) = (false, vec![]);
             for role in &roles {
                 if has(role) || above.contains(role) {
                     continue;
                 }
                 let add = app.http.add_guild_member_role(gid, m.user.id, *role);
-                if let Err(e) = add.reason(STARTED_REASON).await {
+                let Err(e) = add.reason(STARTED_REASON).await else {
+                    gave.push(*role);
+                    continue;
+                };
+                {
                     let e = anyhow::Error::from(e);
                     if !crate::http_err::refused(&e) {
                         return Err(e.context("giving a member the verified role"));
@@ -1020,7 +1037,14 @@ pub(crate) async fn grant_all(
                     }
                 }
             }
-            missed += usize::from(refused);
+            if !gave.is_empty() {
+                crate::permit_sync::undo_if_held(app, gid, m.user.id, &gave).await?;
+            }
+            // One member Discord refuses holds nobody else back: they are tried again by themselves.
+            if refused {
+                missed += 1;
+                give_later(app, gid, m.user.id).await?;
+            }
         }
         if roles.iter().all(|r| above.contains(r)) {
             return stuck(app, gid, &not_given(&no, &above)).await;
@@ -1029,11 +1053,13 @@ pub(crate) async fn grant_all(
             Some(m) if page.len() == crate::permit_sync::MEMBER_PAGE => {
                 after = Some(m.user.id);
                 let place = serde_json::json!({"after": m.user.id.to_string(), "seen": seen,
-                    "missed": missed, "given": given});
-                jobs::save_place(&app.pool, job.id, place).await?;
+                    "missed": missed, "caught": caught, "given": given});
+                walk.keep(app, place).await?;
+                walk.turn(app).await?;
             }
             _ => {
                 verify_pass::note(&app.pool, g, seen, missed, None).await?;
+                verify_pass::note_raiders(&app.pool, g, caught).await?;
                 break no;
             }
         }
@@ -1061,27 +1087,89 @@ pub(crate) async fn grant_all(
     // Everyone was looked at with these roles: the setup waits for no more than that.
     verify_pass::whole(&app.pool, g, &given).await?;
     let left = !above.is_empty() || no.iter().any(|n| n.1 != Why::Gone);
-    // Granted only when every member got the roles: else the sweep would start the time limit of
-    // members who should have been let in. A new run starts in an hour, from the first page.
-    if missed == 0 {
-        sqlx::query(
-            "UPDATE verify_started SET granted = true, roles = $2,
-                    refused = CASE WHEN $3 THEN refused END WHERE guild_id = $1",
-        )
-        .bind(g)
-        .bind(&given)
-        .bind(left)
-        .execute(&app.pool)
-        .await?;
-    }
+    sqlx::query(
+        "UPDATE verify_started SET granted = true, roles = $2,
+                refused = CASE WHEN $3 THEN refused END WHERE guild_id = $1",
+    )
+    .bind(g)
+    .bind(&given)
+    .bind(left)
+    .execute(&app.pool)
+    .await?;
     if left {
         return stuck(app, gid, &not_given(&no, &above)).await;
     }
-    if missed > 0 {
-        tracing::warn!(%gid, missed, "some members did not get the verified role: Discord refused; trying again in an hour");
-        jobs::enqueue_once(&app.pool, g, GRANT, now_secs() + 3600).await?;
-    }
     Ok(())
+}
+
+/// Members a join raid caught (`raid_log`, kept 30 days). A voice raid also logs members who were
+/// here long before, so those do not count.
+async fn raid_caught(app: &App, gid: Id<GuildMarker>) -> Result<Vec<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT user_id FROM raid_log WHERE guild_id = $1 AND coalesce(code, '') NOT LIKE 'voice-%'",
+    )
+    .bind(gid.get() as i64)
+    .fetch_all(&app.pool)
+    .await?)
+}
+
+/// The job that gives the roles to one member the grant could not give them to ([`give_one`]).
+pub(crate) const GIVE: &str = "verify_give";
+
+async fn give_later(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> Result<()> {
+    let g = gid.get() as i64;
+    jobs::cancel_user(&app.pool, g, &[GIVE], user.get(), None).await?;
+    let job = serde_json::json!({ "user": user.get() });
+    jobs::enqueue(&app.pool, g, GIVE, job, now_secs() + 3600).await?;
+    Ok(())
+}
+
+/// [`GIVE`]: a member who was here before verification and whom Discord refused a role, tried again
+/// each hour. While this job waits the member gets no time limit ([`sweep`]).
+pub(crate) async fn give_one(app: &App, gid: Id<GuildMarker>, user: Id<UserMarker>) -> Result<()> {
+    let cfg = app.cfg(gid.get()).await?;
+    let v = &cfg.verification;
+    let Some(m) = crate::http_err::member(&app.http, gid, user).await? else {
+        return Ok(());
+    };
+    let since: Option<Option<f64>> = sqlx::query_scalar(
+        "SELECT extract(epoch FROM on_at)::float8 FROM verify_started WHERE guild_id = $1",
+    )
+    .bind(gid.get() as i64)
+    .fetch_optional(&app.pool)
+    .await?;
+    // Left and came back since: they verify as any new member.
+    let old = since
+        .flatten()
+        .is_none_or(|s| m.joined_at.is_some_and(|j| (j.as_secs() as f64) < s));
+    if !v.enabled || !old || m.roles.iter().any(|r| v.roles.contains(r)) {
+        return Ok(());
+    }
+    if crate::protecting::now(app, gid).await?.is_some()
+        || crate::permit_sync::now_held(app, gid.get() as i64, user.get() as i64).await?
+    {
+        return give_later(app, gid, user).await;
+    }
+    let (roles, _) = safe_roles(app, gid, v).await?;
+    given::note_verified(gid, user);
+    let mut gave = vec![];
+    for role in &roles {
+        let add = app.http.add_guild_member_role(gid, user, *role);
+        match add
+            .reason(STARTED_REASON)
+            .await
+            .map_err(anyhow::Error::from)
+        {
+            Ok(_) => gave.push(*role),
+            Err(e) if crate::http_err::refused(&e) => {}
+            Err(e) => return Err(e.context("giving a member the verified role")),
+        }
+    }
+    let held = crate::permit_sync::undo_if_held(app, gid, user, &gave).await?;
+    match gave.is_empty() || held {
+        true => give_later(app, gid, user).await,
+        false => Ok(()),
+    }
 }
 
 /// Why roles were not given, for staff: `no` by Brim's own rule, `above` refused by Discord.
@@ -1149,8 +1237,9 @@ const STARTED_REASON: &str = "Verification turned on: members already here count
 /// on already (owner decision 2026-11-17: they lose access, get a DM and the time limit). Queued by the
 /// dashboard after it makes channels Member-only. Runs only once the first-time grant is done
 /// ([`on_saved`]); while one runs it waits. Skips bots, quarantined members, anyone with a
-/// permit or Owner, Extra Owner or Trusted Admin, members who have a limit running, and servers
-/// where only suspicious joiners must verify.
+/// permit or Owner, Extra Owner or Trusted Admin, members who have a limit running, members the
+/// grant left out (a join raid caught them, or Discord refused them the role: they were here before
+/// verification and can verify at any time), and servers where only suspicious joiners must verify.
 pub async fn sweep(app: &App, gid: Id<GuildMarker>, walk: &crate::scheduler::Walk) -> Result<()> {
     let cfg = app.cfg(gid.get()).await?;
     let v = &cfg.verification;
@@ -1162,17 +1251,22 @@ pub async fn sweep(app: &App, gid: Id<GuildMarker>, walk: &crate::scheduler::Wal
         return Ok(());
     }
     // The grant stands still until staff change something ([`stuck`]): no new look at it from here.
-    let stands: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM verify_started WHERE guild_id = $1 AND refused IS NOT NULL)",
+    // One that waits or runs is not asked again: a new ask would start it at the first member.
+    let (stands, queued): (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM verify_started WHERE guild_id = $1 AND refused IS NOT NULL),
+                EXISTS(SELECT 1 FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2)",
     )
     .bind(gid.get() as i64)
+    .bind(GRANT)
     .fetch_one(&app.pool)
     .await?;
     if stands {
         jobs::enqueue_once(&app.pool, gid.get() as i64, SWEEP, now_secs() + 3600).await?;
         return Ok(());
     }
-    on_saved(app, gid).await?;
+    if !queued {
+        on_saved(app, gid).await?;
+    }
     // The grant first: who verified before must hold every role verification gives now.
     let state: Option<(bool, Option<Vec<i64>>)> =
         sqlx::query_as("SELECT granted, roles FROM verify_started WHERE guild_id = $1")
@@ -1188,12 +1282,13 @@ pub async fn sweep(app: &App, gid: Id<GuildMarker>, walk: &crate::scheduler::Wal
         }
         None => return Ok(()),
     }
-    let held = quarantined(app, gid).await?;
+    let mut held = quarantined(app, gid).await?;
+    held.extend(raid_caught(app, gid).await?);
     let running: Vec<i64> = sqlx::query_scalar(
-        "SELECT (payload->>'user')::bigint FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2",
+        "SELECT (payload->>'user')::bigint FROM scheduled_jobs WHERE guild_id = $1 AND kind = ANY($2)",
     )
     .bind(gid.get() as i64)
-    .bind(DEADLINE)
+    .bind(vec![DEADLINE, GIVE])
     .fetch_all(&app.pool)
     .await?;
     let owner = app.guild_info(gid).await?.owner;
@@ -1800,6 +1895,7 @@ pub(crate) async fn grant(
         }
         anyhow::bail!(NO_ROLE);
     }
+    let roles_given = roles.clone();
     // Before the roles land: the other-bot check must not take back what Brim gives.
     given::note_verified(gid, user);
     // A join quarantine ends whatever "quarantine on join" says now: it may have been switched
@@ -1824,6 +1920,12 @@ pub(crate) async fn grant(
         for r in &roles {
             app.http.add_guild_member_role(gid, user, *r).await?;
         }
+    }
+    // A quarantine that is not verification's and began while the roles were given: they go again.
+    if crate::antinuke::quarantine_kind(app, gid, user).await? == Some(false) {
+        let took = crate::permit_sync::undo_if_held(app, gid, user, &roles_given);
+        took.await?;
+        anyhow::bail!(QUARANTINED);
     }
     if join {
         sqlx::query("DELETE FROM quarantines WHERE guild_id = $1 AND user_id = $2 AND on_join")

@@ -2295,9 +2295,13 @@ async fn the_grant_tells_how_far_it_is() {
     assert_eq!((p.done, p.total, p.missed), (4, 4, 1));
     let roles = |u: u64| t.mock.lock().unwrap().members[&(g, u)].clone();
     assert_eq!((roles(851), roles(853)), (vec![503, 504], vec![503, 504]));
-    // The refused member gets another try in an hour.
+    // The refused member gets another try in an hour, alone.
     t.set(|m| m.refuse_member = None);
-    assert!(look().await > 3500);
+    let again = t.take("verify_give").await;
+    assert!(again.len() == 1 && again[0].2 > 3500, "{again:?}");
+    crate::verify::give_one(&t.app, t.g(0), Id::new(852))
+        .await
+        .unwrap();
     assert_eq!(roles(852), [503, 504]);
     assert_eq!(t.take(crate::verify::GRANT).await.len(), 0);
     // A role above Brim's own is added: refused with its name, and never counted as given.

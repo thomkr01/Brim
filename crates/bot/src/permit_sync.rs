@@ -528,6 +528,29 @@ pub(crate) async fn now_held(app: &App, g: i64, u: i64) -> Result<bool> {
     .await?)
 }
 
+/// Right after a give to many members: a quarantine that began meanwhile did not see the roles, so
+/// they are taken back. True when the member is held.
+pub(crate) async fn undo_if_held(
+    app: &App,
+    gid: Id<GuildMarker>,
+    user: Id<UserMarker>,
+    roles: &[Id<RoleMarker>],
+) -> Result<bool> {
+    if !now_held(app, gid.get() as i64, user.get() as i64).await? {
+        return Ok(false);
+    }
+    for role in roles {
+        let back = app.http.remove_guild_member_role(gid, user, *role);
+        let back = back
+            .reason("The member was quarantined during the give")
+            .await;
+        if let Err(e) = back {
+            tracing::warn!(?e, %gid, %user, "taking back the role failed");
+        }
+    }
+    Ok(true)
+}
+
 /// MemberUpdate: a permit role the member is not listed for is taken, nobody punished. Catches a
 /// give whose audit entry was missed; the audit guard logs, this only traces. A role of the
 /// member's own permit is never taken, so this never undoes Brim's own gives.

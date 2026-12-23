@@ -289,6 +289,7 @@ async fn dispatch_b(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
         verify::GRANT => verify::grant_all(app, gid, job).await?,
         brim_core::give_all::KIND => crate::give_all::job(app, gid, job).await?,
         verify::REMIND => verify::remind(app, gid, job).await?,
+        verify::GIVE => verify::give_one(app, gid, user(&job.payload)?).await?,
         verify::LOOK => verify::no_way_in(app, gid).await.map(drop)?,
         "verify_blocked" => {
             let list = job.payload["list"].as_str().unwrap_or("VPN");

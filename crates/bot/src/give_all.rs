@@ -93,15 +93,7 @@ pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()
             match add.reason(REASON).await {
                 Ok(_) => {
                     c.given += 1;
-                    // A quarantine that began during the give: its saved roles miss this one.
-                    if crate::permit_sync::now_held(app, g, u).await? {
-                        let back = app.http.remove_guild_member_role(gid, m.user.id, role);
-                        let back = back
-                            .reason("The member was quarantined during the give")
-                            .await;
-                        if let Err(e) = back {
-                            tracing::warn!(?e, %gid, user = u, "taking back the role failed");
-                        }
+                    if crate::permit_sync::undo_if_held(app, gid, m.user.id, &[role]).await? {
                         (c.given, c.quarantined) = (c.given - 1, c.quarantined + 1);
                     }
                 }
