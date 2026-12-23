@@ -765,8 +765,8 @@ impl Design<'_> {
                 self.left_on_overview("Channels", format!("These channels stay outside a category, because Text Channels or Voice Channels is full: {}. Discord allows 50 in one category. Move them into another category in Discord.", names(&stay)));
             }
         }
-        let r = sections::ticket_log_to_logs(st, guild, config, &mut moves).await;
-        self.part(3, "The ticket log was not moved into Logs", r)?;
+        let r = sections::logs_back(st, guild, config, &mut moves).await;
+        self.part(3, "The log channels were not moved into their category", r)?;
         // Now that every step that can make the Staff or the Logs category is done.
         plan::at_step(2);
         let r = channel_access::staff_access(st, guild, config, staff_ids).await;

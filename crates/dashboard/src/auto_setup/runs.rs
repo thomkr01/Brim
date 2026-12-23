@@ -2336,18 +2336,66 @@ async fn verification_is_on_only_when_the_channels_are_closed() {
     assert!(!w.still_open().await);
 }
 
-/// The Logs category was deleted in Discord: the run that makes it again lets the staff in.
+/// The Logs category was deleted in Discord: the run that makes it again puts every log channel back
+/// into it, and lets the staff in. Not into Text Channels, and none of the server's own.
 #[tokio::test]
-async fn a_new_logs_category_lets_the_staff_in_at_once() {
+async fn a_new_logs_category_gets_its_channels_back() {
     let Some(w) = World::new(85, json!({"world": "new"})).await else {
         return;
     };
-    all_ok(&w.run(one_click()).await);
+    let mut b = one_click();
+    b["logs"] = json!(["reports", "automod-logs", "discord-logs"]);
+    b["move_loose"] = json!(true);
+    all_ok(&w.run(b.clone()).await);
+    let home = async |w: &World| {
+        let s = w.d.state().await;
+        let l = s["channels"].as_array().unwrap();
+        let mut l: Vec<(String, String)> = l
+            .iter()
+            .map(|c| {
+                let up = l.iter().find(|p| p["id"] == c["parent_id"]);
+                let name = |v: &Value| v["name"].as_str().unwrap().to_string();
+                (name(c), up.map_or(String::new(), name))
+            })
+            .collect();
+        l.sort();
+        l
+    };
+    let had = home(&w).await;
+    let n = had.iter().filter(|c| c.1 == "Logs").count();
+    assert!(n >= 6, "{had:?}");
+    owner_makes(&w, "channels", json!({"name": "our-logs"})).await;
     owner_deletes(&w, "channels", "Logs").await;
-    all_ok(&w.run(one_click()).await);
+    owner_deletes(&w, "channels", "Staff").await;
+    let row = row_of(&w.overview().await, "ticket_log_place");
+    let text = row["detail"].as_str().unwrap();
+    assert!(
+        text.contains("#mod-logs") && text.contains("#reports"),
+        "{row:#}"
+    );
+    assert!(!text.contains("#our-logs"), "{row:#}");
+    all_ok(&w.run(b.clone()).await);
+    let mut now = home(&w).await;
+    let own = ("our-logs".to_string(), "Text Channels".to_string());
+    assert!(now.contains(&own), "{now:?}");
+    now.retain(|c| *c != own);
+    assert_eq!(now, had);
     let l = w.rows().await;
-    assert!(!l.contains(&"staff_access".to_string()), "{l:?}");
+    for id in ["staff_access", "ticket_log_place", "loose_channels"] {
+        assert!(!l.contains(&id.to_string()), "{l:?}");
+    }
     w.nothing_twice().await;
+    w.d.clear_calls().await;
+    all_ok(&w.run(b).await);
+    assert!(w.writes().await.is_empty());
+
+    // The Fix on the Overview does the same.
+    owner_deletes(&w, "channels", "Logs").await;
+    let fix = json!({"setting": "ticket_log_place"});
+    let _ = crate::ops::press(&w.st, &w.s, w.g, fix).await.unwrap();
+    let mut now = home(&w).await;
+    now.retain(|c| *c != own);
+    assert_eq!(now, had);
 }
 
 /// The Staff category was deleted in Discord: the next run makes it again and puts the staff

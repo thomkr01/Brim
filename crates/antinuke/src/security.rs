@@ -1234,21 +1234,29 @@ pub fn bot_hoist_check(roles: &[RoleImg], bot_roles: &[u64]) -> Option<Check> {
 pub const TICKET_LOG_PLACE: &str = "ticket_log_place";
 
 /// The Overview row when the ticket log channel is not in the Logs category with the other log
-/// channels (owner decision 2026-11-17: "ticket logs should be in staff logs category").
-pub fn ticket_log_check(channels: &[ChannelImg], log: Option<u64>) -> Option<Check> {
-    let c = channels.iter().find(|c| Some(c.id) == log)?;
-    let in_logs = channels
-        .iter()
-        .any(|p| Some(p.id) == c.parent && p.kind == CATEGORY && p.name == LOGS_CATEGORY);
-    (!in_logs).then(|| Check {
+/// channels (owner decision 2026-11-17: "ticket logs should be in staff logs category"), or when
+/// log channels that Brim made (`lost`) lost their category.
+pub fn ticket_log_check(channels: &[ChannelImg], log: Option<u64>, lost: &[u64]) -> Option<Check> {
+    let in_logs = |c: &ChannelImg| {
+        let mut l = channels.iter();
+        l.any(|p| Some(p.id) == c.parent && p.kind == CATEGORY && p.name == LOGS_CATEGORY)
+    };
+    let of = |c: &&ChannelImg| (Some(c.id) == log && !in_logs(c)) || lost.contains(&c.id);
+    let out: Vec<&ChannelImg> = channels.iter().filter(of).collect();
+    let ticket = out.iter().all(|c| Some(c.id) == log);
+    let names: Vec<String> = out.iter().map(|c| format!("#{}", c.name)).collect();
+    (!out.is_empty()).then(|| Check {
         id: "ticket_log_place".into(),
         severity: Severity::Warn,
-        title: "Ticket log not with the other logs",
-        detail: format!(
-            "#{} is not in the {LOGS_CATEGORY} category, where staff find the other log channels.",
-            c.name
-        ),
-        fix: act("Move it", TICKET_LOG_PLACE),
+        title: match ticket {
+            true => "Ticket log not with the other logs",
+            false => "Log channels lost their category",
+        },
+        detail: match ticket {
+            true => format!("{} is not in the {LOGS_CATEGORY} category, where staff find the other log channels.", names[0]),
+            false => format!("These log channels are not in their category, where staff find them: {}.", names.join(", ")),
+        },
+        fix: act(if ticket { "Move it" } else { "Move them" }, TICKET_LOG_PLACE),
         steps: vec![],
     })
 }
@@ -2194,7 +2202,7 @@ mod tests {
             chan(3, 0, Some(1), "ticket-logs"),
             chan(4, 0, Some(2), "ticket-logs-2"),
         ];
-        let row = ticket_log_check(&chans, Some(3)).unwrap();
+        let row = ticket_log_check(&chans, Some(3), &[]).unwrap();
         assert_eq!(
             row.detail,
             "#ticket-logs is not in the Logs category, where staff find the other log channels."
@@ -2205,8 +2213,11 @@ mod tests {
         let row = loose_check(2).unwrap();
         assert_eq!(row.detail, "2 channels are outside a category.");
         assert_eq!(row.fix, act("Move them", LOOSE_CHANNELS));
-        assert!(ticket_log_check(&chans, Some(4)).is_none());
-        assert!(ticket_log_check(&chans, None).is_none());
+        assert!(ticket_log_check(&chans, Some(4), &[]).is_none());
+        assert!(ticket_log_check(&chans, None, &[]).is_none());
+        let row = ticket_log_check(&chans, Some(3), &[4]).unwrap();
+        assert_eq!(row.fix, act("Move them", TICKET_LOG_PLACE));
+        assert!(row.detail.ends_with("#ticket-logs, #ticket-logs-2."));
     }
 
     #[test]

@@ -599,10 +599,12 @@ async fn loose_of<'a>(
     let stay = [
         id_of(&config["verification"]["channel"]),
         id_of(&config["catch"]["channel"]),
-        // Moved into Logs by `ticket_log_to_logs`.
+        // Moved into Logs by `sections::logs_back`, as the log channels that Brim made.
         id_of(&config["tickets"]["log_channel"]),
     ];
-    let own = crate::layout::own_channels(&st.db, guild).await?;
+    let mut own = crate::layout::own_channels(&st.db, guild).await?;
+    let lost = crate::sections::lost_logs(st, guild, config, chans).await?;
+    own.extend(lost.into_iter().map(|c| c.0));
     let saved = brim_core::push::layout::base(&st.db, guild).await?;
     let (draft, _) = crate::channels::load(st, guild).await?;
     let kept = kept_loose(saved.as_ref().map(|(_, img)| img), &draft);

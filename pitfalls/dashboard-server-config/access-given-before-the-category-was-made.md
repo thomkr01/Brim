@@ -4,4 +4,4 @@ Setup let the staff into the Staff and Logs categories, and a later step made th
 
 *Avoid:* a step that gives access to a set of channels runs after every step that can make one of them.
 
-*Check:* the test `a_new_logs_category_lets_the_staff_in_at_once` (crates/dashboard/src/auto_setup/runs.rs).
+*Check:* the test `a_new_logs_category_gets_its_channels_back` (crates/dashboard/src/auto_setup/runs.rs).

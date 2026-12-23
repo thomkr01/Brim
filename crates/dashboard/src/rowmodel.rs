@@ -200,8 +200,8 @@ fn words(r: &Value) -> (String, String, String) {
             "The channels are in categories now.",
         ),
         (TICKET_LOG_PLACE, _) => w(
-            "Move the ticket log into the Logs category",
-            "The ticket log is with the other logs now.",
+            "Move the log channels back into their category",
+            "The log channels are in their category now.",
         ),
         (CATCH_CHANNEL, "catch_unset") => w(
             "Make a golden channel where Auto Setup puts it",

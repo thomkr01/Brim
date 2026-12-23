@@ -433,15 +433,16 @@ pub(crate) async fn score(State(st): State<AppState>, s: Sess, Path(guild): Path
             .and_then(|x| x.parse().ok()),
         crate::overview::on(&config, "catch"),
     ));
-    // Only while Tickets runs (B52).
-    if crate::overview::on(&config, "tickets") {
-        rows.extend(brim_antinuke::security::ticket_log_check(
-            &l.image.channels,
-            config["tickets"]["log_channel"]
-                .as_str()
-                .and_then(|x| x.parse().ok()),
-        ));
-    }
+    let lost = crate::sections::lost_logs(&st, guild, &config, &l.image.channels).await?;
+    rows.extend(brim_antinuke::security::ticket_log_check(
+        &l.image.channels,
+        // Only while Tickets runs (B52).
+        config["tickets"]["log_channel"]
+            .as_str()
+            .filter(|_| crate::overview::on(&config, "tickets"))
+            .and_then(|x| x.parse().ok()),
+        &lost.iter().map(|c| c.0).collect::<Vec<_>>(),
+    ));
     // The same channels Auto Setup asks about moving (question 10).
     rows.extend(brim_antinuke::security::loose_check(
         crate::channel_access::loose_in(&st, guild, &config, &l.image.channels)
@@ -1343,12 +1344,12 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
         return Ok(Json(json!({"ok": true})));
     }
     if b.setting.as_deref() == Some(brim_antinuke::security::TICKET_LOG_PLACE) {
-        // Only moves the channel; it keeps its overwrites, so no backup is needed.
+        // Only moves the channels; they keep their overwrites, so no backup is needed.
         let mut moves = vec![];
-        crate::sections::ticket_log_to_logs(&st, guild, &c, &mut moves).await?;
+        crate::sections::logs_back(&st, guild, &c, &mut moves).await?;
         if !crate::channel_access::send_moves(&st, guild, moves).await {
             return Err(ApiError::BadRequest(
-                "Discord refused moving the channel. A category holds at most 50 channels: make room, then try again".into(),
+                "Discord refused moving a channel. A category holds at most 50 channels: make room, then try again".into(),
             ));
         }
         log_by(
@@ -1357,7 +1358,7 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
             guild,
             &c,
             None,
-            "moved the ticket log into the Logs category from the security score",
+            "moved log channels back into their category from the security score",
         )
         .await;
         return Ok(Json(json!({"ok": true})));

@@ -1349,7 +1349,7 @@ async fn ticket_channels_for(
     tickets["log_channel"] = json!(log);
     // One set up before the rule sits elsewhere, often in Tickets. Best effort.
     let mut moves = vec![];
-    match ticket_log_to_logs(st, guild, config, &mut moves).await {
+    match logs_back(st, guild, config, &mut moves).await {
         // A refusal is logged; the Overview row "Ticket log not with the other logs" shows it.
         Ok(()) => {
             channel_access::send_moves(st, guild, moves).await;
@@ -1831,24 +1831,59 @@ pub(crate) async fn verification_channel(
     Ok(())
 }
 
-/// Moves the ticket log channel into the Logs category, made when missing, with the other log
-/// channels (owner decision 2026-11-17). It keeps its own overwrites, which only staff let in.
-pub(crate) async fn ticket_log_to_logs(
+/// The log channels that Brim made and that stand outside every category, as when somebody deleted
+/// it in Discord, each with its category. One that somebody put into another category stays there.
+pub(crate) async fn lost_logs(
+    st: &AppState,
+    guild: i64,
+    config: &Value,
+    chans: &[brim_antinuke::ChannelImg],
+) -> Result<Vec<(u64, &'static str)>, ApiError> {
+    let events = config["logging"]["events"].as_object();
+    let events = events.into_iter().flat_map(|e| e.values());
+    let logs = LOG_CHANNELS
+        .iter()
+        .map(|(p, n)| (at(config, p), log_home(n)));
+    let mut out: Vec<(u64, &str)> = vec![];
+    for (id, home) in logs.chain(events.map(|v| (v, log_home("discord-logs")))) {
+        let Some(id) = own(id).and_then(|i| i.parse().ok()) else {
+            continue;
+        };
+        let lost = chans.iter().any(|c| c.id == id && c.parent.is_none());
+        if lost && !out.iter().any(|o| o.0 == id) {
+            out.push((id, home));
+        }
+    }
+    if !out.is_empty() {
+        let made = crate::auto_setup::made(&st.db, guild).await?.channels;
+        out.retain(|c| made.contains(&c.0.to_string()));
+    }
+    Ok(out)
+}
+
+/// Moves the log channels of [`lost_logs`] back into their category, made when missing, and the
+/// ticket log into Logs with the other log channels (owner decision 2026-11-17). They keep their
+/// own overwrites, which only staff let in.
+pub(crate) async fn logs_back(
     st: &AppState,
     guild: i64,
     config: &Value,
     moves: &mut Vec<Value>,
 ) -> Result<(), ApiError> {
-    let Some(log) = own(&config["tickets"]["log_channel"]) else {
-        return Ok(());
-    };
     let channels = st
         .discord
         .call(Method::GET, &format!("/guilds/{guild}/channels"), None)
         .await?;
     let img = crate::recovery::live_image(guild, &json!([]), &channels);
-    let log_id = log.parse().ok();
-    if brim_antinuke::security::ticket_log_check(&img.channels, log_id).is_none() {
+    let mut back = lost_logs(st, guild, config, &img.channels).await?;
+    let log = own(&config["tickets"]["log_channel"]).and_then(|l| l.parse().ok());
+    if let Some(log) =
+        log.filter(|_| brim_antinuke::security::ticket_log_check(&img.channels, log, &[]).is_some())
+    {
+        back.retain(|c| c.0 != log);
+        back.push((log, brim_antinuke::security::LOGS_CATEGORY));
+    }
+    if back.is_empty() {
         return Ok(());
     }
     let main: Vec<u64> = config["lockdown"]["main_roles"]
@@ -1857,15 +1892,17 @@ pub(crate) async fn ticket_log_to_logs(
         .flatten()
         .filter_map(|r| r.as_str()?.parse().ok())
         .collect();
-    let logs = category(
-        st,
-        guild,
-        &channels,
-        brim_antinuke::security::LOGS_CATEGORY,
-        &main,
-    )
-    .await?;
-    moves.push(json!({"id": log, "parent_id": logs, "lock_permissions": false}));
+    for home in ["Logs", "Staff"] {
+        let here: Vec<u64> = back.iter().filter(|c| c.1 == home).map(|c| c.0).collect();
+        if here.is_empty() {
+            continue;
+        }
+        let to = category(st, guild, &channels, home, &main).await?;
+        moves.extend(
+            here.iter()
+                .map(|c| json!({"id": c.to_string(), "parent_id": to, "lock_permissions": false})),
+        );
+    }
     Ok(())
 }
 
@@ -2356,6 +2393,14 @@ pub(crate) async fn setup_logs(
 /// Staff-facing channels, kept in their own "Staff" category instead of "Logs".
 const STAFF_CHANNELS: [&str; 2] = ["reports", "appeals"];
 
+/// The category of the log channel `name`.
+fn log_home(name: &str) -> &'static str {
+    match STAFF_CHANNELS.contains(&name) {
+        true => "Staff",
+        false => "Logs",
+    }
+}
+
 /// The overwrite PUTs, as (channel, target, body), that make the reused category `id` and its
 /// synced channels private; none when it already is. The children get the same overwrites so they stay synced.
 fn privatize(
@@ -2516,13 +2561,6 @@ pub(crate) async fn log_channels(
         .map(|(path, name)| (Some(path), name))
         .chain((!unset.is_empty()).then_some((None, "discord-logs")))
         .collect();
-    let category_of = |name: &str| {
-        if STAFF_CHANNELS.contains(&name) {
-            "Staff"
-        } else {
-            "Logs"
-        }
-    };
     let main: Vec<u64> = config["lockdown"]["main_roles"]
         .as_array()
         .into_iter()
@@ -2531,7 +2569,7 @@ pub(crate) async fn log_channels(
         .collect();
     let mut parents = vec![];
     for cat in ["Logs", "Staff"] {
-        if todo.iter().any(|(_, name)| category_of(name) == cat) {
+        if todo.iter().any(|(_, name)| log_home(name) == cat) {
             parents.push((cat, category(st, guild, &channels, cat, &main).await?));
         }
     }
@@ -2539,7 +2577,7 @@ pub(crate) async fn log_channels(
     for (path, name) in todo {
         let parent = parents
             .iter()
-            .find(|(c, _)| *c == category_of(name))
+            .find(|(c, _)| *c == log_home(name))
             .map(|(_, id)| id);
         let id = match unused_channel(&channels, config, name) {
             // Taken over: moved into the category with exactly the overwrites a new channel there
