@@ -276,7 +276,7 @@ async fn plan_now(
         .map(|r| r.position as i32)
         .max()
         .unwrap_or(0);
-    let info: Vec<RoleInfo> = roles
+    let mut info: Vec<RoleInfo> = roles
         .iter()
         .map(|r| RoleInfo {
             id: r.id.get(),
@@ -285,6 +285,18 @@ async fn plan_now(
             managed: r.managed,
         })
         .collect();
+    // The overwrites of the channel a channel lock is for, and what @everyone may do in it.
+    let mut there = vec![];
+    if let LockKind::Channel(c) = *kind {
+        let ch = app.http.channel(Id::new(c)).await?.model().await?;
+        there = ch.permission_overwrites.unwrap_or_default();
+        if let (Some(e), Some(o)) = (
+            info.iter_mut().find(|r| r.id == gid.get()),
+            there.iter().find(|o| o.id.get() == gid.get()),
+        ) {
+            e.perms = (e.perms & !o.deny.bits()) | o.allow.bits();
+        }
+    }
     let main_roles: Vec<u64> = cfg.lockdown.main_roles.iter().map(|r| r.get()).collect();
     let mut plan = plan(
         kind,
@@ -295,10 +307,7 @@ async fn plan_now(
         cfg.lockdown_prefs.voice,
     );
     if let LockKind::Channel(c) = *kind {
-        let ch = app.http.channel(Id::new(c)).await?.model().await?;
-        plan.snapshot.prior = ch
-            .permission_overwrites
-            .unwrap_or_default()
+        plan.snapshot.prior = there
             .iter()
             .filter(|o| plan.snapshot.channel_denies.contains(&(c, o.id.get())))
             .map(|o| (c, o.id.get(), o.allow.bits(), o.deny.bits()))

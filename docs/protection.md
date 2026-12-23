@@ -33,7 +33,7 @@ The action "Log" is the test mode of the golden channel. Brim then logs who writ
 
 ## Lockdown
 
-Lock one channel or the whole server. A lock takes writing from your main roles, so the setup moves what @everyone may do to the Member role it makes. You can set a timer. Unlock puts back exactly what the lock changed.
+Lock one channel or the whole server. A lock takes writing from your main roles and from @everyone. You can set a timer. Unlock puts back exactly what the lock changed.
 
 ## Verification
 

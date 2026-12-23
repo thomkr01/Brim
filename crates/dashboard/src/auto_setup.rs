@@ -760,11 +760,11 @@ impl Design<'_> {
         Ok(())
     }
 
-    /// Makes a lock stop the members: it takes writing from the main roles, so @everyone must have
-    /// none. The Member role that Brim made gets the safe permissions of @everyone, which keeps
+    /// Takes from an account without a role what it can do harm with: the Member role that Brim made
+    /// gets the safe permissions of @everyone, which keeps
     /// nothing. Roles that hold Mention @everyone only because they copied it lose it too: it gave
-    /// their members nothing extra, and it would make the role a dangerous one. A role the person
-    /// picked is not changed: then `left` names the way to do it.
+    /// their members nothing extra, and it would make the role a dangerous one. Beside a main role
+    /// the person picked @everyone keeps its own: a lock takes writing from both.
     async fn lock_holds(&mut self, config: &Value, staff_ids: &[u64]) -> Result<(), ApiError> {
         let (st, guild, g) = (self.st, self.guild, self.guild as u64);
         let (roles, bot_pos) = crate::ops::roles_and_bot_pos(st, guild).await?;
@@ -781,14 +781,6 @@ impl Design<'_> {
         let every = of(&guild.to_string()).map_or(0, |r| r.perms());
         let mine = made(&st.db, guild).await?.roles;
         if !main.iter().all(|r| mine.contains(&r.id)) {
-            if crate::lockdown::members_get_past(st, guild, config).await? {
-                let names: Vec<String> = main.iter().map(|r| r.name.clone()).collect();
-                self.out.left.push(json!({
-                    "step": STEPS[MEMBERS],
-                    "text": format!("A lockdown does not stop members yet, because @everyone may write too. Move its permissions to {} on the Overview.", names.join(", ")),
-                    "action": {"kind": "overview", "label": "Open the Overview", "url": format!("#/{guild}/overview")},
-                }));
-            }
             return Ok(());
         }
         let set = |id: u64, perms: u64| async move {
@@ -818,7 +810,7 @@ impl Design<'_> {
             return Ok(());
         }
         self.out.says.push(
-            "What @everyone may do moves to the Member role, so a lockdown can stop members."
+            "What @everyone may do moves to the Member role, so an account without it can do nothing."
                 .into(),
         );
         if !lose.is_empty() {

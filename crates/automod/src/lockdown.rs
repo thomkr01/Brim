@@ -39,9 +39,9 @@ pub enum JoinLock {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LockKind {
-    /// Main roles lose Send Messages.
+    /// Members lose Send Messages: the main roles, and @everyone where it has it ([`locked_roles`]).
     Server,
-    /// Main roles lose View Channel too; a public `#server-locked` channel is created.
+    /// They lose View Channel too; a public `#server-locked` channel is created.
     Blind,
     Channel(u64),
     /// Every role below the bot loses dangerous perms.
@@ -128,7 +128,7 @@ pub struct LockdownPrefs {
     pub joins: bool,
     /// A kick lock also pauses Discord invites.
     pub pause_invites: bool,
-    /// A channel lock also takes voice from main roles.
+    /// A channel lock also takes voice from members.
     pub voice: bool,
 }
 
@@ -145,7 +145,7 @@ impl Default for LockdownPrefs {
 }
 
 impl LockdownPrefs {
-    /// What a lock with these settings takes from the main roles in every channel, for the check.
+    /// What a lock with these settings takes from the members in every channel, for the check.
     pub fn takes(&self) -> u64 {
         SILENCE | if self.voice { VOICE } else { 0 }
     }
@@ -244,8 +244,16 @@ pub struct Plan {
     pub snapshot: Snapshot,
 }
 
-/// `main_roles` empty means @everyone (whose role id equals the guild id) is the main role.
-/// `voice` makes a channel lock take voice perms too.
+/// The roles a lock takes writing from: the main roles and @everyone, whose role id is the guild
+/// id. A lock of the main roles alone stops nobody where @everyone may write too, or where nobody
+/// holds a main role yet.
+fn locked_roles(guild_id: u64, main_roles: &[u64]) -> Vec<u64> {
+    let everyone = (!main_roles.contains(&guild_id)).then_some(guild_id);
+    main_roles.iter().copied().chain(everyone).collect()
+}
+
+/// `voice` makes a channel lock take voice perms too. For a lock of one channel, the perms of
+/// @everyone in `roles` are those it has in that channel.
 pub fn plan(
     kind: &LockKind,
     guild_id: u64,
@@ -261,11 +269,7 @@ pub fn plan(
             ..Default::default()
         },
     };
-    let main: Vec<u64> = if main_roles.is_empty() {
-        vec![guild_id]
-    } else {
-        main_roles.to_vec()
-    };
+    let main = locked_roles(guild_id, main_roles);
     let strip = |p: &mut Plan, r: &RoleInfo, mask: u64| {
         let perms = r.perms & !mask;
         if perms != r.perms && !p.snapshot.role_perms.iter().any(|(id, _)| *id == r.id) {
@@ -287,7 +291,12 @@ pub fn plan(
         }
     }
     if let LockKind::Channel(c) = kind {
+        let writes = |r: &RoleInfo| r.id == guild_id && r.perms & SILENCE != 0;
         for &role in &main {
+            // A deny for @everyone reaches staff and bots too, so none where it takes nothing.
+            if role == guild_id && !main_roles.is_empty() && !roles.iter().any(writes) {
+                continue;
+            }
             p.snapshot.channel_denies.push((*c, role));
             p.ops.push(Op::DenyChannelSend { channel: *c, role });
         }
@@ -310,8 +319,8 @@ pub fn plan(
     p
 }
 
-/// Adds to a blind lock's plan the channels whose own overwrite lets a main role (or @everyone
-/// without one) see them: taking View Channel from the role does not hide those (the standard
+/// Adds to a blind lock's plan the channels whose own overwrite lets a main role or @everyone
+/// see them: taking View Channel from the role does not hide those (the standard
 /// set gives every open channel such an allow). Each is saved in the snapshot as it is, so the
 /// unlock puts it back exactly. `overwrites` are (channel, role, allow, deny) of role overwrites.
 pub fn hide_allowed(
@@ -321,11 +330,7 @@ pub fn hide_allowed(
     staff: &[(u64, u64)],
     overwrites: &[(u64, u64, u64, u64)],
 ) {
-    let main: Vec<u64> = if main_roles.is_empty() {
-        vec![guild_id]
-    } else {
-        main_roles.to_vec()
-    };
+    let main = locked_roles(guild_id, main_roles);
     let own = |channel: u64, role: u64| {
         overwrites
             .iter()
@@ -434,8 +439,8 @@ pub struct Problem {
     pub done: String,
 }
 
-/// What stops a lock from holding. A lock takes writing from the main roles only, so staff keep
-/// writing (owner decision 2026-12-08): `staff` are Brim's staff roles (Admins, Moderators and the
+/// What stops a lock from holding. A lock takes writing from the main roles and @everyone, so staff
+/// with a role of their own keep writing (owner decision 2026-12-08): `staff` are Brim's staff roles (Admins, Moderators and the
 /// level roles), and their role perms and channel allows are never an issue or a fix. `place`
 /// names a channel as Discord shows it ("#rules", "Category Staff").
 #[allow(clippy::too_many_arguments)]
@@ -452,11 +457,19 @@ pub fn tshoot(
 ) -> Vec<Problem> {
     // What the lock takes from the main roles: writing always, plus `takes` (`LockdownPrefs::takes`).
     let takes = takes | WRITE;
-    let main: Vec<u64> = if main_roles.is_empty() {
-        vec![guild_id]
-    } else {
-        main_roles.to_vec()
+    let main = locked_roles(guild_id, main_roles);
+    let everyone = roles
+        .iter()
+        .find(|r| r.id == guild_id)
+        .map_or(0, |r| r.perms);
+    let meant_there = |ch: u64| intended.iter().any(|(c, _)| *c == ch);
+    let by_allow = |o: &Overwrite| {
+        !o.member
+            && main.contains(&o.role)
+            && o.allow & SEND_MESSAGES != 0
+            && !meant_there(o.channel)
     };
+    let by_allow = overwrites.iter().any(by_allow);
     // A main role is always locked, even when it is a staff role too.
     let staff = |id: u64| staff.contains(&id) && !main.contains(&id);
     let mut out = vec![];
@@ -474,7 +487,11 @@ pub fn tshoot(
                 does: String::new(),
                 done: String::new(),
             });
-        } else if r.perms & (VIEW_CHANNEL | SEND_MESSAGES) != VIEW_CHANNEL | SEND_MESSAGES {
+        } else if by_allow
+            && (r.perms | everyone) & (VIEW_CHANNEL | SEND_MESSAGES) != VIEW_CHANNEL | SEND_MESSAGES
+        {
+            // Members write by the allows of single channels, which beat a lock. A server where
+            // nobody may write has nothing to lock, so that is no fault.
             out.push(Problem {
                 id: format!("main_missing_{}", r.id),
                 title: format!("<@&{}> has nothing for a lock to take", r.id),
@@ -493,7 +510,9 @@ pub fn tshoot(
     }
     for r in roles
         .iter()
-        .filter(|r| !main.contains(&r.id) && !r.managed && !staff(r.id))
+        .filter(|r| !main_roles.contains(&r.id) && !r.managed && !staff(r.id))
+        // @everyone only with Administrator: a lock takes the rest from it.
+        .filter(|r| r.id != guild_id || r.perms & (1 << 3) != 0)
     {
         let fixable = r.position < bot_position;
         // Brim changes only a role below its own: Discord's rule.
@@ -944,7 +963,9 @@ mod tests {
 
     #[test]
     fn server_lock_is_one_patch_per_main_role_and_restores_exactly() {
-        let p = plan(&LockKind::Server, G, &[10], &roles(), 5, false);
+        let mut r = roles();
+        r[0].perms = 0;
+        let p = plan(&LockKind::Server, G, &[10], &r, 5, false);
         assert_eq!(
             p.ops,
             vec![Op::SetRolePerms {
@@ -970,14 +991,9 @@ mod tests {
         // than denying only Send Messages: do not trim this list.
         let bits = [11, 38, 35, 36, 6, 49, 50, 17, 48];
         assert_eq!(SILENCE, bits.iter().map(|b| 1u64 << b).sum::<u64>());
+        let deny = |role| Op::DenyChannelSend { channel: 7, role };
         let p = plan(&LockKind::Channel(7), G, &[10], &roles(), 5, false);
-        assert_eq!(
-            p.ops,
-            vec![Op::DenyChannelSend {
-                channel: 7,
-                role: 10
-            }]
-        );
+        assert_eq!(p.ops, [deny(10), deny(G)]);
     }
 
     #[test]
@@ -1163,23 +1179,18 @@ mod tests {
         let ids: Vec<&str> = p.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(
             ids,
-            vec![
-                "bypass_1",
-                "admin_12",
-                "overwrite_7_0_1-10",
-                "overwrite_7_1_11-99"
-            ]
+            vec!["admin_12", "overwrite_7_0_1-10", "overwrite_7_1_11-99"]
         );
         // The members' roles are fixed with no choice (@everyone beside the main roles too);
         // other roles and members each by their own press (`own`), the member as a member.
-        let fixes: Vec<(usize, bool)> = p[2..].iter().map(|p| (p.fixes.len(), p.own)).collect();
+        let fixes: Vec<(usize, bool)> = p[1..].iter().map(|p| (p.fixes.len(), p.own)).collect();
         assert_eq!(fixes, [(2, false), (2, true)]);
-        assert!(p[3]
+        assert!(p[2]
             .fixes
             .iter()
             .any(|f| matches!(f, Fix::SetOverwrite(o) if o.member && o.role == 99 && o.allow == VIEW_CHANNEL)));
         // Administrator on a role above Brim: no fix, and the line says why.
-        assert!(p[1].fixes.is_empty() && p[1].text.contains("above Brim's role"));
+        assert!(p[0].fixes.is_empty() && p[0].text.contains("above Brim's role"));
         let solo = tshoot(G, &[], &[], &roles(), &[o(G, false)], name, 5, 0, &[]);
         assert!(solo
             .iter()
@@ -1187,31 +1198,24 @@ mod tests {
         // One line per channel and kind, the channel by name, the roles and members listed.
         // The title says who and where, the text only why and which permission.
         assert_eq!(
-            p[3].title,
+            p[2].title,
             "<@&11> and <@99> can write in #c7 during a lock"
         );
         assert_eq!(
-            p[3].text,
+            p[2].text,
             "Their own allow there beats the lock. [Send Messages]"
         );
         assert_eq!(
-            p[3].done,
+            p[2].done,
             "<@&11> and <@99> cannot write in #c7 during a lock now."
         );
         assert_eq!(
-            p[3].does,
+            p[2].does,
             "Fix takes Send Messages away from <@&11> and <@99> in #c7."
         );
-        assert!(p[2].title.starts_with("<@&10> and @everyone can write"));
+        assert!(p[1].title.starts_with("<@&10> and @everyone can write"));
         assert_eq!(
-            p[0].fixes,
-            vec![Fix::SetRolePerms {
-                role: 1,
-                perms: VIEW_CHANNEL
-            }]
-        );
-        assert_eq!(
-            p[2].fixes[..1],
+            p[1].fixes[..1],
             [Fix::SetOverwrite(Overwrite {
                 channel: 7,
                 role: 10,
@@ -1224,14 +1228,11 @@ mod tests {
         // Fix issues never takes them. A main role that is staff too is still locked.
         let staff = tshoot(G, &[10], &[10, 11, 12], &rs, &ow, name, 5, 0, &[]);
         let ids: Vec<&str> = staff.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            vec!["bypass_1", "overwrite_7_0_1-10", "overwrite_7_1_99"]
-        );
-        assert_eq!(staff[2].title, "<@99> can write in #c7 during a lock");
+        assert_eq!(ids, vec!["overwrite_7_0_1-10", "overwrite_7_1_99"]);
+        assert_eq!(staff[1].title, "<@99> can write in #c7 during a lock");
         // One member's allow: the question says so.
         assert_eq!(
-            staff[2].does,
+            staff[1].does,
             "Fix takes Send Messages away from <@99> in #c7. It is that one member's own allow."
         );
         // With "Lock voice too" on, a voice allow beats the lock too; off, it is no issue.
@@ -1301,10 +1302,16 @@ mod tests {
         assert!(tshoot(G, &[12], &[], &roles(), &[], name, 5, 0, &[])[0]
             .id
             .starts_with("main_above_bot"));
-        assert_eq!(
-            tshoot(G, &[11], &[], &roles(), &[], name, 5, 0, &[])[0].id,
-            "main_missing_11"
-        );
+        // Members write only where the main role has an allow: a lock needs the role to have writing.
+        let mut quiet = roles();
+        quiet[0].perms = VIEW_CHANNEL;
+        let missing = |rs: &[RoleInfo], ow: &[Overwrite]| {
+            let p = tshoot(G, &[11], &[], rs, ow, name, 5, 0, &[]);
+            p.iter().any(|p| p.id == "main_missing_11")
+        };
+        assert!(missing(&quiet, &[o(11, false)]));
+        // @everyone has it, which a lock takes too; or nobody writes anywhere: nothing to lock.
+        assert!(!missing(&roles(), &[o(11, false)]) && !missing(&quiet, &[]));
         assert_eq!(kind_from("channel", None), None);
         assert_eq!(kind_from("c", Some(7)), Some(LockKind::Channel(7)));
         assert_eq!(kind_from("sc", None), Some(LockKind::Server));
@@ -1315,6 +1322,30 @@ mod tests {
             kind_from("kick", None),
             Some(LockKind::Join(JoinLock::Kick))
         );
+    }
+
+    /// Nobody may hold the main role yet (a setup that waits or failed), or @everyone may write
+    /// beside it: a lock stops them all the same, and the unlock puts both back.
+    #[test]
+    fn a_lock_takes_writing_from_everyone_beside_the_main_roles() {
+        let both = VIEW_CHANNEL | SEND_MESSAGES;
+        let p = plan(&LockKind::Server, G, &[10], &roles(), 5, false);
+        assert_eq!(p.snapshot.role_perms, [(G, both), (10, both)]);
+        let now = [(G, VIEW_CHANNEL), (10, VIEW_CHANNEL)];
+        let back = |role| Op::SetRolePerms { role, perms: both };
+        assert_eq!(unlock_ops(&p.snapshot, &now), [back(G), back(10)]);
+        // One channel: @everyone's part only where it writes there, since its deny reaches staff.
+        let denied = |everyone| {
+            let r = [role(G, everyone, 0), role(10, 0, 1)];
+            let p = plan(&LockKind::Channel(7), G, &[10], &r, 5, false);
+            p.snapshot.channel_denies
+        };
+        assert_eq!(denied(SEND_MESSAGES), [(7, 10), (7, G)]);
+        assert_eq!(denied(VIEW_CHANNEL), [(7, 10)]);
+        // A blind lock hides what @everyone sees by a channel's own allow.
+        let mut p = plan(&LockKind::Blind, G, &[10], &roles(), 5, false);
+        hide_allowed(&mut p, G, &[10], &[], &[(7, G, VIEW_CHANNEL, 0)]);
+        assert_eq!(p.snapshot.channel_denies, [(7, G)]);
     }
 
     #[test]
