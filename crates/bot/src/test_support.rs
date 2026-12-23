@@ -138,6 +138,8 @@ pub(crate) struct Mock {
     /// Message posts get Discord's limit of 5 per 5 seconds per channel (with `delay_ms`):
     /// channel -> (window start, posts in it).
     pub(crate) post_limit: Option<HashMap<u64, (std::time::Instant, u32)>>,
+    /// Calls ("METHOD /path") that Discord holds for these seconds.
+    pub(crate) held: Option<(String, u64)>,
     /// Answers with 429.
     pub(crate) too_many: usize,
     /// Whole servers for load tests, by guild: their roles and channels are made, changed and
@@ -1098,6 +1100,15 @@ async fn answer(mut s: TcpStream, mock: Arc<StdMutex<Mock>>) {
         tokio::time::sleep(std::time::Duration::from_millis(extra)).await;
     }
     mock.lock().unwrap().inflight -= 1;
+    let held = mock.lock().unwrap().held.clone();
+    if let Some((_, secs)) = held.filter(|(c, _)| format!("{method} {target}").starts_with(c)) {
+        mock.lock().unwrap().too_many += 1;
+        let head = "X-RateLimit-Bucket: held\r\nX-RateLimit-Limit: 5\r\nX-RateLimit-Remaining: 4\r\nX-RateLimit-Reset-After: 1\r\nX-RateLimit-Scope: user\r\nConnection: close";
+        let resp =
+            format!("HTTP/1.1 429 X\r\nRetry-After: {secs}\r\nContent-Length: 0\r\n{head}\r\n\r\n");
+        let _ = s.write_all(resp.as_bytes()).await;
+        return;
+    }
     let post = (method == "POST")
         .then(|| {
             target

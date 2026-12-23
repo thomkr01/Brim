@@ -20,7 +20,13 @@ const REASON: &str = "Give a role to everyone (dashboard)";
 /// the run fails with why). Bots and humans per the run's `who`; members who hold the role and
 /// quarantined members and members a join raid caught are skipped and counted. A role or a right Discord no longer gives ends the
 /// run as failed: the same call would fail for every member.
+///
+/// A wait of Discord over [`WAIT_HERE`] gives the run back; it goes on from its place then.
 pub(crate) async fn job(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()> {
+    twilight_http_ratelimiting::pace::hand_back(WAIT_HERE, walk(app, gid, job)).await
+}
+
+async fn walk(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<()> {
     let g = gid.get() as i64;
     let walk = Walk::of(job);
     let Some(at) = job.payload["at"].as_i64() else {
@@ -163,6 +169,9 @@ async fn check(
         .first()
         .map(|(_, why)| Stop::Rule(format!("Brim cannot give this role: {}", why.text()))))
 }
+
+/// The longest wait for Discord in place.
+const WAIT_HERE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Members between two checks for Stop and protection inside a page.
 const CHECK_EVERY: usize = 50;

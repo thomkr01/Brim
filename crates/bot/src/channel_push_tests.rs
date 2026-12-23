@@ -178,6 +178,66 @@ async fn protection_goes_first_and_the_push_waits_without_a_try() {
     assert_eq!(st["phase"], "paused");
 }
 
+/// Discord allows two new names of a channel in 10 minutes. The push says when it goes on and gives
+/// its place back; it does not stand still for that time.
+#[tokio::test]
+async fn a_long_wait_of_discord_gives_the_place_back() {
+    let Some((t, guild)) = server(804).await else {
+        return;
+    };
+    t.set(|m| m.held = Some(("PATCH /channels/20".into(), 600)));
+    let j = job_of(&t, guild, now_secs()).await;
+    let run = job(&t.app, t.g(0), &j);
+    let run = tokio::time::timeout(Duration::from_secs(20), run).await;
+    let e = run.expect("the push stands still").unwrap_err();
+    assert!(e.is::<Held>(), "{e:?}");
+    let (_, st, pushing) = state(&t, guild).await;
+    assert!(pushing);
+    assert_eq!(st["phase"], "wait");
+    let left = st["until"].as_i64().unwrap() - now_secs();
+    assert!((570..=601).contains(&left), "{st}");
+    assert_eq!(t.mock.lock().unwrap().too_many, 1);
+}
+
+/// What nothing does again later waits however long Discord says, also inside a job that gives long
+/// waits back: the log line of a push, and the role a quarantined member got during a give.
+#[tokio::test]
+async fn what_nothing_repeats_waits_for_discord() {
+    let Some((t, guild)) = server(805).await else {
+        return;
+    };
+    let max = Duration::from_millis(100);
+    let still = Duration::from_secs(2);
+    let logging = json!({"logging": {"config_changes": "20"}});
+    sqlx::query("UPDATE guild_config SET config = $2 WHERE guild_id = $1")
+        .bind(guild)
+        .bind(logging)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+    let log = (t.g(0), Id::new(20));
+    let public = (false, std::time::Instant::now());
+    t.app.log_public.lock().unwrap().insert(log, public);
+    t.set(|m| m.held = Some(("POST /channels/20/messages".into(), 600)));
+    let line = pace::hand_back(max, super::history(&t.app, guild, 1, "a line"));
+    assert!(tokio::time::timeout(still, line).await.is_err());
+    assert_eq!(t.mock.lock().unwrap().too_many, 1);
+
+    let user = Id::new(t.base + 50);
+    sqlx::query("INSERT INTO quarantines (guild_id, user_id, saved_roles) VALUES ($1, $2, '{}') ON CONFLICT DO NOTHING")
+        .bind(guild)
+        .bind(user.get() as i64)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+    t.set(|m| m.held = Some(("DELETE /guilds/".into(), 600)));
+    let role = [Id::new(31)];
+    let undo = crate::permit_sync::undo_if_held(&t.app, t.g(0), user, &role);
+    let undo = tokio::time::timeout(still, pace::hand_back(max, undo)).await;
+    assert!(undo.is_err());
+    assert_eq!(t.mock.lock().unwrap().too_many, 2);
+}
+
 #[tokio::test]
 async fn a_push_does_not_start_an_hour_after_the_2fa_check() {
     let Some((t, guild)) = server(803).await else {

@@ -48,7 +48,7 @@ More than 100 gave a 400, nothing was deleted, and the error was swallowed.
 
 **Outgoing HTTP needs a timeout.**
 The raw reqwest client had none, so one hung call could hold a lockdown or rule sync forever. The dashboard's and the MCP server's Discord clients had none either. Ticket attachment copies used a bare `reqwest::get`, so one hung download held the ticket reply.
-*Avoid:* every client gets a timeout (15 s in `automod/src/discord_api.rs`, the dashboard's and the MCP's Discord client); ticket attachment copies use the bot's shared client (`Api::client`). Twilight already handles 429. Never call `reqwest::get` or `Client::new` outside tests.
+*Avoid:* every client gets a timeout (15 s in `automod/src/discord_api.rs`, the dashboard's and the MCP's Discord client); ticket attachment copies use the bot's shared client (`Api::client`). The vendored twilight waits for Discord's limits ([discord-api/slowed-down-only-after-a-refusal.md](discord-api/slowed-down-only-after-a-refusal.md)). Never call `reqwest::get` or `Client::new` outside tests.
 
 **twilight 0.18 has no soundboard audit types.**
 Types 130-132 arrive as `AuditLogEventType::Unknown(n)`. Matching `Unknown(132)` would silently stop matching once a later twilight names the variant.
