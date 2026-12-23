@@ -1,5 +1,6 @@
 //! The setup message sent once when the bot joins a server, and data deletion after it leaves.
 use anyhow::Result;
+use serde_json::{json, Value};
 use twilight_model::{
     channel::{
         message::component::{ActionRow, Button, ButtonStyle, Component},
@@ -225,7 +226,11 @@ const GREET_CHANNELS: usize = 5;
 /// How long after a join [`greet`] may still send: a join while the bot was offline counts too.
 const GREET_SECS: i64 = 86_400;
 
-/// The message with the button to the server's setup page, once for each time Brim is added: not
+/// The job that sends the setup message. Its payload: `owner`, `name` and `channels`, the places
+/// when the owner's DMs are closed, best first.
+pub(crate) const GREET_JOB: &str = "setup_message";
+
+/// Queues the message with the button to the server's setup page, once for each time Brim is added: not
 /// after a restart or an outage, and at most once a day for a server. It goes to the owner, who can
 /// always open the setup (the person who added Brim may have no access to the dashboard). When their
 /// DMs are closed it goes to the first channel Brim may write in: the channel Discord sends its
@@ -235,7 +240,9 @@ async fn greet(app: &App, g: &Guild) -> Result<()> {
     let Some(joined) = g.joined_at.filter(|t| t.as_secs() > now - GREET_SECS) else {
         return Ok(());
     };
-    // `sent_at` is never before the join it is for, so the same join never matches twice.
+    // `sent_at` is never before the join it is for, so the same join never matches twice. The job
+    // is written with it: a Discord error or a restart loses neither.
+    let mut tx = app.pool.begin().await?;
     let new = sqlx::query(
         "INSERT INTO welcomed_guilds AS w (guild_id, sent_at) VALUES ($1, greatest(now(), to_timestamp($2)))
          ON CONFLICT (guild_id) DO UPDATE SET sent_at = excluded.sent_at
@@ -243,45 +250,42 @@ async fn greet(app: &App, g: &Guild) -> Result<()> {
     )
     .bind(g.id.get() as i64)
     .bind(joined.as_secs() as f64)
-    .execute(&app.pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
     if new == 0 {
         return Ok(());
     }
-    let sent = send_greeting(app, g).await;
-    if sent.is_err() {
-        // Discord did not answer: the next GuildCreate of this join sends it.
-        sqlx::query("DELETE FROM welcomed_guilds WHERE guild_id = $1")
-            .bind(g.id.get() as i64)
-            .execute(&app.pool)
-            .await?;
-    }
-    sent
+    let to = json!({"owner": g.owner_id, "name": g.name, "channels": greet_channels(g)});
+    brim_core::jobs::enqueue(&mut *tx, g.id.get() as i64, GREET_JOB, to, now).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Sends the message of [`greet`]. Only a refusal (closed DMs, no right to write) moves on to the next
 /// place: after any other error the message may have arrived.
-async fn send_greeting(app: &App, g: &Guild) -> Result<()> {
+pub(crate) async fn greet_job(app: &App, gid: Id<GuildMarker>, to: &Value) -> Result<()> {
+    let owner: Id<UserMarker> = serde_json::from_value(to["owner"].clone())?;
+    let channels: Vec<Id<ChannelMarker>> = serde_json::from_value(to["channels"].clone())?;
     let dashboard = std::env::var("DASHBOARD_URL")
         .ok()
         .filter(|u| !u.is_empty());
     let mut links = vec![];
     if let Some(url) = &dashboard {
-        links.push(link("Setup wizard", wizard_url(url, g.id)));
+        links.push(link("Setup wizard", wizard_url(url, gid)));
     }
     links.push(support());
     let wizard = match &dashboard {
         Some(url) => format!(
             "Log in to the [dashboard]({}) to set it up.",
-            wizard_url(url, g.id)
+            wizard_url(url, gid)
         ),
         None => "Ask the bot owner for the dashboard link to set it up.".into(),
     };
     // The name stands in code style: a backtick in it would end that and let a link through.
-    let name = g.name.replace('`', "'");
+    let name = to["name"].as_str().unwrap_or_default().replace('`', "'");
     let vars = [("guild.name", name.as_str()), ("setup", wizard.as_str())];
-    let embeds = [crate::reply::bot_embed_for(app, g.id, "welcome.added", &vars).await];
+    let embeds = [crate::reply::bot_embed_for(app, gid, "welcome.added", &vars).await];
     let rows = [Component::ActionRow(ActionRow {
         id: None,
         components: links,
@@ -298,20 +302,20 @@ async fn send_greeting(app: &App, g: &Guild) -> Result<()> {
         }
     };
     let dm = async {
-        let ch = app.http.create_private_channel(g.owner_id).await?;
+        let ch = app.http.create_private_channel(owner).await?;
         post(ch.model().await?.id).await
     };
     match dm.await {
         Err(e) if crate::http_err::refused(&e) => {}
         r => return r,
     }
-    for channel in greet_channels(g) {
+    for channel in channels {
         match post(channel).await {
             Err(e) if crate::http_err::refused(&e) => {}
             r => return r,
         }
     }
-    tracing::warn!(guild = g.id.get(), "the setup message could not be sent");
+    tracing::warn!(guild = gid.get(), "the setup message could not be sent");
     Ok(())
 }
 
@@ -384,7 +388,6 @@ async fn find_bot_adder(
 mod tests {
     use super::*;
     use crate::test_support::T;
-    use serde_json::json;
 
     #[test]
     fn wizard_link_uses_hash_route() {
@@ -420,26 +423,45 @@ mod tests {
         let clear = "DELETE FROM welcomed_guilds WHERE guild_id BETWEEN $1 AND $1 + 9";
         t.exec(clear).await;
         let sent = || t.calls("POST /channels/77/messages");
-        greet(&t.app, &joined(&t, 90_000)).await.unwrap();
-        assert_eq!(sent(), 0, "a server Brim has been in for more than a day");
+        // Runs the jobs of a join, as the job queue does.
+        let run = |g: Guild| {
+            let t = &t;
+            async move {
+                greet(&t.app, &g).await.unwrap();
+                let jobs = t.take(GREET_JOB).await;
+                for (_, p, _) in &jobs {
+                    greet_job(&t.app, g.id, p).await.unwrap();
+                }
+                jobs.len()
+            }
+        };
+        let n = run(joined(&t, 90_000)).await;
+        assert_eq!(n, 0, "a server Brim has been in for more than a day");
         let mut g = joined(&t, 3600);
         g.name = "a` [x](https://x.example)".into();
         t.set(|m| m.fail_message_5xx = true);
-        assert!(greet(&t.app, &g).await.is_err(), "Discord is down");
+        greet(&t.app, &g).await.unwrap();
+        let job = t.take(GREET_JOB).await.remove(0).1;
+        let r = greet_job(&t.app, g.id, &job).await;
+        assert!(r.is_err(), "Discord is down, so the job runs again");
         assert_eq!(t.calls("/messages"), sent(), "no channel instead of the DM");
         t.set(|m| {
             m.fail_message_5xx = false;
             m.log.clear();
         });
-        greet(&t.app, &g).await.unwrap();
-        greet(&t.app, &g).await.unwrap();
-        assert_eq!(sent(), 1, "a second GuildCreate of the same join");
+        greet_job(&t.app, g.id, &job).await.unwrap();
+        assert_eq!(
+            run(g.clone()).await,
+            0,
+            "a second GuildCreate of the same join"
+        );
+        assert_eq!(sent(), 1);
         assert_eq!(t.calls("a' [x]"), 1, "the name stays in its code style");
-        greet(&t.app, &joined(&t, -5)).await.unwrap();
+        run(joined(&t, -5)).await;
         assert_eq!(sent(), 1, "removed and added again the same day");
         t.exec("UPDATE welcomed_guilds SET sent_at = now() - interval '25 hours' WHERE guild_id BETWEEN $1 AND $1 + 9")
             .await;
-        greet(&t.app, &g).await.unwrap();
+        run(g).await;
         assert_eq!(sent(), 2, "added again another day");
         assert_eq!(t.calls("/messages"), 2, "nothing in the server's channels");
         t.exec(clear).await;
@@ -460,6 +482,8 @@ mod tests {
             m.fail_channels.extend([13, 14]);
         });
         greet(&t.app, &g).await.unwrap();
+        let job = t.take(GREET_JOB).await.remove(0).1;
+        greet_job(&t.app, g.id, &job).await.unwrap();
         assert_eq!(t.calls("POST /channels/12/messages"), 1);
         assert_eq!(t.calls("POST /channels/11/messages"), 0);
         t.exec(clear).await;

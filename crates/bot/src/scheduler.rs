@@ -381,6 +381,9 @@ async fn dispatch_d(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
     match job.kind.as_str() {
         "ticket_close_check" => crate::tickets::close_check(app, gid, &job.payload).await?,
         "auto_backup" => crate::backup::auto_job(app, gid).await?,
+        crate::welcome::GREET_JOB => {
+            Box::pin(crate::welcome::greet_job(app, gid, &job.payload)).await?
+        }
         brim_core::discord_edit::END_JOB => {
             crate::discord_edit::end_job(app, gid, &job.payload).await?
         }

@@ -965,6 +965,7 @@ fn job_name(kind: &str) -> String {
         "auto_backup" => "an automatic backup",
         "raider_scan" => "the Raider List scan",
         "permit_sync" => "giving the permit roles",
+        "setup_message" => "the setup message to the server owner",
         "staff_role_off" => "taking the Staff role off",
         "exempt_roles_move" => "moving exempt roles to members",
         "ticket_type_rename" => "giving the posted ticket panels the new type names",
