@@ -988,7 +988,7 @@ async fn blocks(
             "permissions",
             format!("Brim does not have these permissions: {}.", l.join(", ")),
             "Add Brim again with the link and keep Administrator on. Nothing is lost. Then press Check again.",
-            Some(st.discord.invite_url_for(&guild.to_string())),
+            Some(format!("/invite?guild_id={guild}")),
             false,
         ));
     }
