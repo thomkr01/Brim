@@ -18,6 +18,8 @@ const ENTRY = ['enter', 'fade', 'slide-in', 'slide-back', 'pop', 'bar-in'];
 
 const psql = (q) => require('child_process').execSync(`psql "${process.env.DATABASE_URL}" -qAtc "${q}"`).toString().trim();
 const now = () => Math.floor(Date.now() / 1000);
+// How long Discord makes the setup wait: one moment, as in a real answer.
+const WAIT = now() + 300;
 // A press that leaves the scroll place alone (the click of the test tool scrolls to the button).
 const press = (button) => button.first().evaluate((b) => b.click());
 // The names of new members come later than the list that holds them.
@@ -34,7 +36,10 @@ const READS = {
     answer: (j, n) => ({ ...j, run: { state: 'running', role: '1', done: n * 10, total: 100, changed: n } }) },
   'the run of a layout file': { at: 'backups', path: '/layout-file/state', times: 2, answer: (_, n) => ({ state: 'running', done: n, total: 9, step: `Roles ${n}` }) },
   'the run of the setup': { at: 'wizard', path: '/wizard/auto-setup', times: 4,
-    answer: (_, n) => { const names = ['Backup', 'Roles', 'Channels', 'Logging', 'Protection'], done = Math.min(4, Math.floor(n / 2)); return { state: 'running', now: done, names, steps: names.slice(0, done).map((step) => ({ step })), stopping: false }; } },
+    answer: (_, n) => { const names = ['Roles', 'Logs', 'Staff channels', 'Information', 'Quarantine'], step = Math.min(4, Math.floor(n / 2)); return { state: 'running', step, names, steps: names.slice(0, step).map((name) => ({ step: name, ok: true, note: null })), note: null, stopping: false, wait_until: n > 2 ? WAIT : null, on: [], left: [] }; } },
+  // One answer for the run and the check: the entry above leaves a run in the storage that these pages share.
+  'the check before the setup': { at: 'wizard', path: '/wizard/auto-setup', times: 4, before: (p) => press(p.locator('button.setup-way', { hasText: '1-click' })),
+    answer: () => ({ state: 'none', blocks: [{ kind: 'place', text: 'Two roles are above the role of Brim.', fix: 'Drag the role of Brim to the top.', url: null, may_skip: true }] }) },
   'the state of the feeds': { at: 'feeds', path: '/feeds', times: 1,
     answer: (j, n) => ({ ...j, feeds: [1, 2, 3].map((id) => ({ id, kind: 'rss', name: `Feed ${id}`, source_name: `Feed ${id}`, target: `https://example.org/${id}`, channel: '1', on: true, events: [], asked: n < 2 ? 'check' : null })) }) },
   'the score of the Overview': { at: 'overview', path: '/score', times: 2, answer: (j) => ({ ...j, fresh: false }) },

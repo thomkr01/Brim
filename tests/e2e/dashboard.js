@@ -1607,6 +1607,10 @@ const runnerNet = (text) => /net::ERR_NETWORK_CHANGED/.test(text) && (console.lo
     await settle(page);
     await page.evaluate((g) => localStorage.removeItem(`setup:${g}`), gid);
   });
+  await part('Setup flow', async () => {
+    // From the start to the result: blocks, waits, a second person, things left, levels, phone.
+    failed.push(...await require('./setup').run(browser, gid));
+  });
   await part('Forms', async () => {
     // Forms: a starter opens the editor, a question is changed and added (the pop-up preview gets a
     // second page), the form is saved, switched off, answered (a row seeded here) and the response accepted.

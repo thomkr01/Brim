@@ -1,0 +1,314 @@
+// The setup wizard from the start to its result, in a real browser. The settings come from the real
+// dashboard; the run on the server is played by the test, so each state of it (a block, a wait, a
+// failed step, a stop) shows when the test wants it. dashboard.js runs it as its part "Setup flow";
+// `node tests/e2e/setup.js` runs it alone. The real run is followed by deep.js.
+const base = process.env.DASHBOARD_URL || 'http://127.0.0.1:8080';
+const { context, settle, shows, gone, until } = require('./settle');
+const { record, frames, watch, blinks } = require('./motion');
+
+const NAMES = ['Roles', 'Logs', 'Staff channels', 'Information', 'Verification channel', 'Quarantine', 'Member-only channels'];
+const RAW = /\{"|code\b.{0,3}\d{5}|"message"/;
+
+// One server's run, shared by every window of a test: what the checks answer and what the page sent.
+const server = (more = {}) => ({ state: 'none', step: 0, blocks: [], left: [], on: ['verification', 'antinuke', 'automod', 'catch'], loose: 0, refuse: null, sent: [], saves: [], checks: 0, wait: null, stopping: false, note: null, config: {}, ...more });
+const answer = (s) => ({ names: NAMES, state: s.state, step: s.step, steps: NAMES.slice(0, s.state === 'done' ? 7 : s.step).map((step) => ({ step, ok: true, note: null })), note: s.note, stopping: s.stopping, wait_until: s.wait, on: s.on, left: s.left });
+const play = async (page, gid, s) => {
+  await page.route((u) => u.pathname.startsWith(`/api/guilds/${gid}/`), async (r) => {
+    const q = r.request(), what = new URL(q.url()).pathname.split(`/${gid}/`)[1];
+    if (q.method() !== 'GET' && !what.startsWith('wizard/auto-setup')) s.saves.push(`${q.method()} ${what}`);
+    if (what === 'wizard/auto-setup/check') { s.checks += 1; return r.fulfill({ json: { blocks: s.blocks } }); }
+    if (what === 'wizard/auto-setup/stop') { s.stopping = true; return r.fulfill({ json: { ok: true } }); }
+    if (q.method() === 'PUT' && what.startsWith('config/')) { s.config[what.split('/')[1]] = q.postDataJSON().value; return r.fulfill({ json: { version: 1 } }); }
+    // A server where nothing was set up yet, whatever the tests before this one saved.
+    if (what === 'config' && q.method() === 'GET') { const real = await r.fetch(), j = await real.json(); return r.fulfill({ json: { ...j, config: s.config } }); }
+    if (what !== 'wizard/auto-setup') return r.continue();
+    if (q.method() === 'GET') return r.fulfill({ json: answer(s) });
+    const body = q.postDataJSON();
+    s.sent.push(body);
+    if (s.refuse) return r.fulfill({ status: 403, json: { error: s.refuse } });
+    if (s.loose && body.move_loose === null) return r.fulfill({ json: { ask_loose: s.loose } });
+    Object.assign(s, { state: 'running', step: 0, stopping: false, ...s.next });
+    return r.fulfill({ json: { started: true } });
+  });
+};
+
+const run = async (browser, gid, { shots, only } = {}) => {
+  const failed = [];
+  const login = async (code = 'x', opts = {}) => {
+    const ctx = await context(browser, { viewport: { width: 1280, height: 900 }, ...opts });
+    await ctx.addCookies([{ name: 'oauth_state', value: 's', url: base }]);
+    const page = await ctx.newPage();
+    page.errs = [];
+    page.on('pageerror', (e) => page.errs.push(e.message));
+    await page.goto(`${base}/auth/callback?code=${code}&state=s`);
+    return page;
+  };
+  const open = async (page, s, draft) => {
+    await play(page, gid, s);
+    await page.evaluate(([g, d]) => (d ? localStorage.setItem(`setup:${g}`, JSON.stringify(d)) : localStorage.removeItem(`setup:${g}`)), [gid, draft]);
+    await page.goto(`${base}/#/${gid}/wizard`);
+    await page.waitForSelector('.setup h1', { timeout: 10000 });
+    await settle(page);
+  };
+  const h1 = (page) => page.locator('.setup h1').innerText();
+  const head = async (page, want, what) => {
+    const v = await until(() => h1(page).catch(() => ''), (t) => want.test(t), 8000);
+    if (!want.test(v)) failed.push(`setup: ${what}: the headline is "${v}"`);
+  };
+  const button = (page, name) => page.locator('.setup button', { hasText: name });
+  const modal = (page, name) => page.locator('.modal button', { hasText: name }).click({ timeout: 5000 });
+  // The answers of the person: dangerous roles (only while that protection is off), then the channels.
+  const agree = async (page, ms = 1500) => {
+    if (await shows(page.locator('.modal button', { hasText: 'Turn on and continue' }), ms)) await modal(page, 'Turn on and continue');
+    await modal(page, 'Create Channels');
+  };
+  const shot = async (page, name) => { if (shots) { await settle(page); await page.screenshot({ path: `${shots}/${name}.png`, fullPage: true }); } };
+  const part = async (name, f) => {
+    if (only && !name.includes(only)) return;
+    const pages = [];
+    try {
+      await f(async (...a) => { const p = await login(...a); pages.push(p); return p; });
+    } catch (e) { failed.push(`setup: ${name}: ${e.message.split('\n')[0]}`); }
+    for (const p of pages) { if (p.errs.length) failed.push(`setup: ${name}: ${p.errs.join(' | ')}`); await p.unrouteAll({ behavior: 'ignoreErrors' }); await p.context().close(); }
+  };
+
+  await part('1-click', async (person) => {
+    const s = server(), page = await person();
+    await open(page, s);
+    await button(page, '1-click setup').click();
+    await agree(page);
+    await head(page, /^Setting up /, 'after the start');
+    const b = s.sent[0] || {};
+    if (s.sent.length !== 1) failed.push(`setup: 1-click sent ${s.sent.length} starts`);
+    for (const k of ['set', 'discord', 'chosen', 'skip_above', 'expected_version']) if (!(k in b)) failed.push(`setup: the start has no "${k}"`);
+    if (!(b.set || []).some(([p]) => p === 'verification.enabled' || p === 'verification')) failed.push(`setup: the start does not turn verification on: ${JSON.stringify(b.set).slice(0, 200)}`);
+    await settle(page);
+    s.step = 3;
+    await page.waitForFunction(() => document.querySelectorAll('.setup-run li.ok').length === 3, null, { timeout: 8000 });
+    await settle(page);
+    // From here to the result nothing leaves the page, comes back or fades in, and the page is never empty.
+    await watch(page);
+    await record(page, () => { const e = document.querySelector('.setup'); return [e ? Number(getComputedStyle(e).opacity) * e.innerText.trim().length : 0]; });
+    s.step = 5;
+    await page.waitForFunction(() => document.querySelectorAll('.setup-run li.ok').length === 5, null, { timeout: 8000 });
+    s.state = 'done';
+    await head(page, / is protected$/, 'a run that did all');
+    await settle(page);
+    const saw = (await blinks(page)).filter((x) => !/Working/.test(x));
+    if (saw.length) failed.push(`setup: the end of a run: ${saw.slice(0, 5).join('; ')}`);
+    const empty = (await frames(page)).filter((f) => f[1] < 1);
+    if (empty.length) failed.push(`setup: the page was empty for ${empty.length} frames at the end of a run`);
+    const chips = await page.locator('.setup-chips .chip').allInnerTexts();
+    if (chips.join() !== 'Verification,Anti Nuke,Auto Mod,Golden channel') failed.push(`setup: the result names ${chips.join()}`);
+    if (s.saves.length) failed.push(`setup: the page saved beside the run: ${s.saves.join()}`);
+    await shot(page, 'result');
+    await button(page, 'Next: rescue key').click();
+    await head(page, /rescue key/, 'after the result');
+    await shot(page, 'rescue');
+    if (await page.evaluate((g) => localStorage.getItem(`setup:${g}`), gid)) failed.push('setup: a finished setup left its draft in the browser');
+  });
+
+  await part('a block', async (person) => {
+    const s = server({ blocks: [
+      { kind: 'place', text: 'Two roles are above Brim’s role, so Brim can not manage them.', fix: 'In Server Settings, Roles, drag Brim’s role to the top.', url: null, may_skip: true },
+      { kind: 'permissions', text: 'Brim has no permission to manage roles and channels.', fix: 'Add Brim again and leave every permission ticked.', url: 'https://discord.com/oauth2/authorize?client_id=1', may_skip: false }] });
+    const page = await person();
+    await open(page, s);
+    await button(page, '1-click setup').click();
+    await head(page, /^One thing to do first$/, 'a block');
+    await settle(page);
+    // The one that must be solved comes first, alone, with its link and no way past it.
+    const text = await page.locator('.setup').innerText();
+    if (!text.includes('no permission') || text.includes('above Brim')) failed.push(`setup: a block shows "${text.replace(/\s+/g, ' ').slice(0, 200)}"`);
+    if ((await page.locator('.setup a.btn').getAttribute('href')) !== 'https://discord.com/oauth2/authorize?client_id=1') failed.push('setup: the block has no button to Discord');
+    if (await button(page, 'Set up anyway').count()) failed.push('setup: a block that must be solved can be skipped');
+    await shot(page, 'block_permissions');
+    // Solved in Discord: the page finds it by itself.
+    s.blocks = s.blocks.slice(0, 1);
+    if (!(await shows(page.locator('.setup-block', { hasText: 'above Brim' }), 9000))) failed.push('setup: the block screen does not look again by itself');
+    await settle(page);
+    await shot(page, 'block_place');
+    await button(page, 'Set up anyway').click();
+    await agree(page);
+    await head(page, /^Setting up /, 'after "Set up anyway"');
+    if (s.sent[0]?.skip_above !== true) failed.push('setup: "Set up anyway" does not send skip_above');
+    s.state = 'done';
+    await head(page, / is protected$/, 'after a skipped block');
+  });
+
+  await part('a block that goes', async (person) => {
+    const s = server({ blocks: [{ kind: 'channels_full', text: 'The server has 500 channels, and Discord allows no more.', fix: 'Delete 8 channels.', url: null, may_skip: false }] });
+    const page = await person();
+    await open(page, s);
+    await button(page, '1-click setup').click();
+    await head(page, /^One thing/, 'a full server');
+    s.blocks = [];
+    await agree(page, 9000);
+    await head(page, /^Setting up /, 'a solved block goes on by itself');
+  });
+
+  await part('a wait and a second person', async (person) => {
+    const s = server({ state: 'running', step: 1, wait: Math.floor(Date.now() / 1000) + 40 });
+    const [page, other] = [await person(), await person('ta')];
+    await open(page, s);
+    await open(other, s);
+    for (const p of [page, other]) {
+      await head(p, /^Setting up /, 'a run that goes on');
+      if (!(await shows(p.locator('.setup [role=status]', { hasText: /Discord asked Brim to wait\. Setup goes on by itself in \d+ seconds/ })))) failed.push('setup: a wait for Discord is not named');
+    }
+    await shot(page, 'wait');
+    // Closed while it goes on, opened again after its end: the result.
+    await page.goto(`${base}/#/${gid}/overview`);
+    Object.assign(s, { state: 'done', step: 7, wait: null });
+    await head(other, / is protected$/, 'the result for a second person');
+    await page.goto(`${base}/#/${gid}/wizard`);
+    await page.reload();
+    await head(page, / is protected$/, 'a page opened again after the end');
+  });
+
+  await part('a second tab', async (person) => {
+    const s = server(), page = await person();
+    await open(page, s);
+    await button(page, 'Choose myself').click();
+    await head(page, /join/, 'the first step');
+    s.state = 'running';
+    await head(page, /^Setting up /, 'a run that another tab started');
+    await button(page, 'Stop').click();
+    if (!(await shows(page.locator('.setup [role=status]', { hasText: 'Setup stops after this step' })))) failed.push('setup: Stop shows nothing');
+    s.state = 'stopped';
+    await head(page, /^Setup was stopped$/, 'a stopped run');
+    if (!(await shows(button(page, 'Go on with setup')))) failed.push('setup: a stopped run has no way on');
+    await shot(page, 'stopped');
+  });
+
+  await part('something left', async (person) => {
+    const s = server({ left: [
+      { step: 'Quarantine', text: 'The Quarantine role was not set on 2 channels.', action: { kind: 'again', label: 'Try again', url: null } },
+      { step: 'Information', text: 'The category Text Channels is full.', action: { kind: 'again', label: 'Try again', url: null } },
+      { step: 'Roles', text: 'Brim’s role is below 2 other roles.', action: { kind: 'overview', label: 'See it in the Overview', url: null } }] });
+    const page = await person();
+    await open(page, s);
+    await button(page, '1-click setup').click();
+    await agree(page);
+    await head(page, /^Setting up /, 'after the start');
+    s.state = 'done';
+    await head(page, /^Setup is not finished yet$/, 'a run with something left');
+    await settle(page);
+    const text = await page.locator('.setup').innerText();
+    if (/protected/.test(text) || RAW.test(text)) failed.push(`setup: a result with something left says "${text.replace(/\s+/g, ' ').slice(0, 300)}"`);
+    if ((await page.locator('.setup-left > .card').count()) !== 2) failed.push('setup: things left with the same button are not together');
+    await shot(page, 'left');
+    // It stays for the next visit, and "Try again" starts again without the questions.
+    await page.reload();
+    await head(page, /^Setup is not finished yet$/, 'an unfinished result opened again');
+    s.next = { left: [] };
+    await button(page, 'Try again').click();
+    await head(page, /^Setting up /, '"Try again"');
+    s.state = 'done';
+    await head(page, / is protected$/, 'the second try');
+    if (s.sent.length !== 2) failed.push(`setup: "Try again" sent ${s.sent.length - 1} starts`);
+  });
+
+  await part('questions and refusals', async (person) => {
+    const s = server({ loose: 3, refuse: 'step_up_required' }), page = await person();
+    await open(page, s);
+    // The 2FA prompt cancelled: nothing runs and the button works again.
+    await button(page, '1-click setup').click();
+    await agree(page);
+    await page.waitForSelector('.modal[aria-label="Confirm it\'s you"]', { timeout: 8000 });
+    await modal(page, 'Cancel');
+    await settle(page);
+    if (!(await until(() => button(page, '1-click setup').isEnabled(), Boolean))) failed.push('setup: 1-click stays off after a cancelled 2FA prompt');
+    // A refusal is said, and the button works again.
+    s.refuse = 'Brim is protecting the server now (raid).';
+    await button(page, '1-click setup').click();
+    await agree(page);
+    if (!(await shows(page.locator('.toast.bad', { hasText: 'Brim is protecting' })))) failed.push('setup: a refused start says nothing');
+    s.refuse = null;
+    await settle(page);
+    await button(page, '1-click setup').click();
+    await agree(page);
+    await modal(page, 'Leave them');
+    await head(page, /^Setting up /, 'after the question about loose channels');
+    if (s.sent.at(-1).move_loose !== false) failed.push('setup: "Leave them" is not sent');
+  });
+
+  await part('chosen in the steps', async (person) => {
+    // A draft that an older page left behind loads with its choice, on its step.
+    const old = { screen: 1, set: [['raider_list.enabled', false, null]], started: 0, discord: true, admin: false, owner: false, staff: true, picks: [], name: 'Folk', turned: null };
+    const s = server(), page = await person();
+    await open(page, s, old);
+    await head(page, /join/, 'an older draft');
+    if ((await page.locator('.pickcard', { hasText: 'Raider List' }).getAttribute('aria-pressed')) !== 'false') failed.push('setup: an older draft lost its choice');
+    // The 1-click way leaves the choices alone when it is cancelled.
+    await button(page, 'Back').click();
+    await settle(page);
+    await button(page, '1-click setup').click();
+    if (await shows(page.locator('.modal button', { hasText: 'Turn on and continue' }), 1500)) await modal(page, 'Turn on and continue');
+    await modal(page, 'Cancel');
+    await settle(page);
+    // By the keyboard alone: each step begins at its headline.
+    await button(page, 'Choose myself').focus();
+    await page.keyboard.press('Enter');
+    await head(page, /join/, 'the first step by the keyboard');
+    await settle(page);
+    if ((await page.evaluate(() => document.activeElement.tagName)) !== 'H1') failed.push('setup: a new screen loses the place of the keyboard');
+    if ((await page.locator('.pickcard', { hasText: 'Raider List' }).getAttribute('aria-pressed')) !== 'false') failed.push('setup: a cancelled 1-click setup dropped the choices');
+    for (const name of [/staff/, /posted/, /else/]) { await button(page, 'Next').click(); await head(page, name, 'the next step'); await settle(page); }
+    await button(page, 'Set up').click();
+    await agree(page);
+    await head(page, /^Setting up /, 'after "Set up"');
+    const b = s.sent[0];
+    if (b.member_name !== 'Folk') failed.push('setup: the name of the member role is not sent');
+    if (b.set.some(([p, v]) => p.startsWith('raider_list') && (v === true || v?.enabled === true))) failed.push('setup: a part switched off is sent as on');
+  });
+
+  await part('below Trusted Admin', async (person) => {
+    const s = server(), page = await person('editor');
+    await open(page, s);
+    await button(page, '1-click setup').click();
+    await head(page, / is (protected|set up)$|not finished/, 'an editor’s setup');
+    if (s.sent.length || s.checks) failed.push('setup: an editor started a run');
+    if (!s.saves.includes('PUT config/automod')) failed.push(`setup: an editor’s setup saved ${s.saves.join() || 'nothing'}`);
+    await settle(page);
+    await shot(page, 'editor');
+  });
+
+  await part('Advanced for a Trusted Admin', async (person) => {
+    // A value that only the Owner may change would make the server refuse the whole setup.
+    const page = await person('ta');
+    await open(page, server());
+    await button(page, 'Choose myself').click();
+    await button(page, 'Next').click();
+    await head(page, /staff/, 'the second step');
+    await page.locator('.setup-adv > summary').click();
+    if (!(await shows(page.locator('.setup-adv', { hasText: 'Staff chats' })))) failed.push('setup: Advanced has no staff chats for a Trusted Admin');
+    await settle(page);
+    if (await page.locator('.setup-adv', { hasText: 'Quarantines that start' }).count()) failed.push('setup: Advanced offers a value of the Owner to a Trusted Admin');
+  });
+
+  await part('phone', async (person) => {
+    const s = server({ state: 'running', step: 2, left: [{ step: 'Roles', text: 'Brim’s role is below 2 other roles, so it can not manage the members who have them.', action: { kind: 'url', label: 'Open Discord', url: 'https://discord.com' } }] });
+    const page = await person('x', { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+    await open(page, s);
+    const wide = async (what) => { await settle(page); const w = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth); if (w > 0) failed.push(`setup: ${what} is ${w} px wider than a phone`); };
+    await wide('the run');
+    await shot(page, 'phone_run');
+    s.state = 'done';
+    await head(page, /^Setup is not finished yet$/, 'the result on a phone');
+    await wide('the result');
+    await shot(page, 'phone_left');
+  });
+  return failed;
+};
+
+module.exports = { run, server, play };
+if (require.main === module) {
+  (async () => {
+    const browser = await require('playwright').chromium.launch();
+    const failed = await run(browser, process.env.E2E_GUILD || '100000000000000001', { shots: process.env.E2E_SHOTS, only: process.env.E2E_ONLY });
+    await browser.close();
+    console.log(failed.length ? `setup.js FAILED:\n${failed.join('\n')}` : 'setup.js ok');
+    process.exit(failed.length ? 1 : 0);
+  })();
+}

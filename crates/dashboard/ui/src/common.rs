@@ -982,18 +982,6 @@ pub fn step_up() -> RwSignal<bool> {
     ui().1
 }
 
-/// Whether `/api/me` says the step-up was done for the server page open now (it counts there only).
-pub fn stepped_up_here(me: &Value) -> bool {
-    me["stepped_up"] == true
-        && me["step_up_guild"].as_str() == crate::hash().first().map(String::as_str)
-}
-
-/// Opens the 2FA prompt; `again` runs once after the code is verified (dropped on Cancel or a page change).
-pub fn need_step_up(need: RwSignal<bool>, again: impl FnOnce() + 'static) {
-    RETRY.set(Some(Box::new(move |_| again())));
-    need.set(true);
-}
-
 /// The control the click landed on, clicked again after the code (the handler builds its request again).
 fn click_again(trigger: Option<web_sys::HtmlElement>) -> Option<Retry> {
     let el = trigger?;
@@ -3031,27 +3019,30 @@ impl Brim {
     /// The pose's name and the one place it is used (the style page #/ui lists them).
     pub fn rule(self) -> (&'static str, &'static str) {
         match self {
-            Brim::OnGuard => ("On Guard", "Security pages: Anti-nuke and the panic pages."),
+            Brim::OnGuard => (
+                "On Guard",
+                "Security pages: Anti-nuke and the panic pages, and a setup that did all.",
+            ),
             Brim::Stop => (
                 "Stop",
                 "No access to a page, a wrong 2FA code, and a closed or failed appeal page.",
             ),
-            Brim::PointingLeft => ("Pointing Left", "A setup step, pointing at its button."),
+            Brim::PointingLeft => (
+                "Pointing Left",
+                "A setup that waits for the person, pointing at the thing to do.",
+            ),
             Brim::PointingRight => (
                 "Pointing Right",
                 "An empty list, pointing at the button that adds the first item.",
             ),
-            Brim::ThumbsUp => (
-                "Thumbs Up",
-                "Saved, setup done, an appeal sent, or nothing to appeal.",
-            ),
+            Brim::ThumbsUp => ("Thumbs Up", "Saved, an appeal sent, or nothing to appeal."),
             Brim::AsleepOnDuty => (
                 "Asleep On Duty",
                 "Only while Brim is offline or restarting for an update.",
             ),
             Brim::LookingCloser => (
                 "Looking Closer",
-                "Search with no hits, the log pages and the dashboard log.",
+                "A setup that runs, search with no hits, the log pages and the dashboard log.",
             ),
             Brim::Shrug => (
                 "Shrug",
@@ -3088,9 +3079,12 @@ impl Brim {
 /// Brim in a pose, beside the state it belongs to. Decoration only: the text next to it says everything,
 /// so screen readers skip it. The class sets the height (`--pose` in style.css); the width follows.
 #[component]
-pub fn Pose(pose: Brim, #[prop(optional)] class: &'static str) -> impl IntoView {
-    let (name, w, h) = pose.file();
-    view! { <img class=format!("pose {class}") src=format!("/poses/{name}.webp") alt="" aria-hidden="true" width=w height=h decoding="async" /> }
+pub fn Pose(
+    #[prop(into)] pose: Signal<Brim>,
+    #[prop(optional)] class: &'static str,
+) -> impl IntoView {
+    let file = move || pose.get().file();
+    view! { <img class=format!("pose {class}") src=move || format!("/poses/{}.webp", file().0) alt="" aria-hidden="true" width=move || file().1 height=move || file().2 decoding="async" /> }
 }
 
 #[cfg(test)]

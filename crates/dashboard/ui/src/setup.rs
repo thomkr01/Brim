@@ -1,7 +1,8 @@
-//! The setup wizard: a first screen that offers a 1-click setup or four short steps, the Auto
-//! Setup run, the result and the rescue key. It shows one thing on each screen, without the side
-//! menu. The choices are a draft until the setup runs: Auto Setup runs first (it uses the member
-//! role and the log channels, so those are saved before it), then every changed setting is saved.
+//! The setup wizard: a first screen that offers a 1-click setup or four short steps, what stands in
+//! the way of a setup, the run, its result and the rescue key. It shows one thing on each screen,
+//! without the side menu. The choices are a draft until the setup starts: the start sends the whole
+//! draft in one request and the server does the rest, so a closed page loses nothing. Members below
+//! Trusted Admin start no run: for them the page saves each changed section.
 use crate::common::*;
 use crate::form::{get_path, set_path, Field, Saved};
 use crate::modules;
@@ -18,6 +19,16 @@ const LAST_STEP: usize = 4;
 const RUN: usize = 5;
 const DONE: usize = 6;
 const RESCUE: usize = 7;
+/// What stands in the way of a setup. The browser keeps the screen it came from.
+const BLOCKED: usize = 8;
+
+/// The place of a screen, for the side a new one comes in from: the block stands before the run.
+fn place(screen: usize) -> usize {
+    match screen {
+        BLOCKED => RUN * 2 - 1,
+        n => n * 2,
+    }
+}
 
 const QUESTIONS: [&str; 4] = [
     "Who can join?",
@@ -85,34 +96,6 @@ const ADVANCED: [&[Group]; 4] = [
     )],
     &[("Tickets", &[("tickets", "ping_roles")])],
 ];
-
-/// Saved before Auto Setup runs, because it reads them: verification must be on for it to open the
-/// channels to verified members only.
-const BEFORE_RUN: [&str; 3] = ["lockdown", "logging", "verification"];
-
-/// Puts verification's switch back to `before` (the section as saved, before the setup turned it
-/// on) after a run that did not start or did not finish: without its channel new members could not
-/// pass it.
-async fn verification_back(guild: String, before: Value) -> Result<Value, String> {
-    let now = api("GET", &format!("/api/guilds/{guild}/config"), None).await?;
-    let mut value = config_of(&now)["verification"].clone();
-    if !value.is_object() || value["enabled"] == before["enabled"] {
-        return Ok(now);
-    }
-    match (before.get("enabled"), value.as_object_mut()) {
-        (Some(was), _) => value["enabled"] = was.clone(),
-        (None, Some(o)) => {
-            o.remove("enabled");
-        }
-        _ => {}
-    }
-    let body = json!({"expected_version": now["version"], "value": value});
-    let path = format!("/api/guilds/{guild}/config/verification");
-    api("PUT", &path, Some(body)).await
-}
-
-/// How long after its start a run is still this visit's: its settings are saved when it ends.
-const RUN_AGE_MS: f64 = 3_600_000.0;
 
 /// Every place where `b` differs from `a`, as (dot path, value of `b`). Objects are compared key
 /// by key, everything else as a whole.
@@ -248,6 +231,115 @@ fn busy_state(run: &Value) -> bool {
     matches!(run["state"].as_str(), Some("running" | "waiting"))
 }
 
+/// The run came to an end, good or bad.
+fn ended(run: &Value) -> bool {
+    matches!(
+        run["state"].as_str(),
+        Some("done" | "failed" | "stopped" | "cut")
+    )
+}
+
+/// The draft of a page: the recommended one for `saved`, with each choice `[path, value, was]` whose
+/// setting is still what it was when the choice was made.
+fn with_choices(saved: &Value, set: &[Value], can: impl Fn(&str) -> bool) -> Value {
+    let mut draft = recommended(saved, &can);
+    for e in set {
+        // A part the person may not change (any more) would make the server refuse the whole setup.
+        let mine = |p: &str| p.split('.').next().is_some_and(&can);
+        if let Some(p) = e[0]
+            .as_str()
+            .filter(|p| mine(p) && get_path(saved, p) == e[2])
+        {
+            set_path(&mut draft, p, e[1].clone());
+        }
+    }
+    draft
+}
+
+/// What was chosen in `draft`: each place that differs from the recommended one, as
+/// `[path, value, saved value]`.
+fn choices(saved: &Value, draft: &Value, can: impl Fn(&str) -> bool) -> Vec<Value> {
+    changes(&recommended(saved, can), draft)
+        .into_iter()
+        .map(|(p, x)| {
+            let was = get_path(saved, &p);
+            json!([p, x, was])
+        })
+        .collect()
+}
+
+/// What the page tells while a run goes on. `now`: the time of this computer in seconds.
+fn progress(run: &Value, now: f64) -> String {
+    if run["stopping"] == true {
+        return "Setup stops after this step.".into();
+    }
+    if let Some(until) = run["wait_until"].as_f64() {
+        // The clock of this computer can be wrong, so only a likely number is shown.
+        return match (until - now).ceil() as i64 {
+            1 => "Discord asked Brim to wait. Setup goes on by itself in 1 second.".into(),
+            n @ 2..=3600 => {
+                format!("Discord asked Brim to wait. Setup goes on by itself in {n} seconds.")
+            }
+            _ => "Discord asked Brim to wait. Setup goes on by itself in a moment.".into(),
+        };
+    }
+    match (run["state"].as_str(), run["note"].as_str()) {
+        (Some("waiting"), Some(n)) => {
+            // Its first sentence says why; the rest is for a refused press.
+            let why = n.split(". ").next().unwrap_or(n).trim_end_matches('.');
+            format!("{why}. Setup goes on by itself.")
+        }
+        (Some("waiting"), None) => "Setup waits. It goes on by itself.".into(),
+        _ => "This takes about a minute. You can close this page.".into(),
+    }
+}
+
+/// Each protection of the setup: (config section, name, icon).
+fn protections() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    let golden = ("catch", "Golden channel", "target");
+    ROWS.iter().map(|r| (r.0, r.1, r.2)).chain([golden])
+}
+
+/// What a setup left to do: the texts that share one button, and that button. An end that says
+/// nothing (cut off by a restart) still gets one.
+fn left_of(report: &Value) -> Vec<(Vec<String>, Value)> {
+    let mut out: Vec<(Vec<String>, Value)> = vec![];
+    for l in report["left"].as_array().into_iter().flatten() {
+        let text = l["text"].as_str().unwrap_or_default().to_string();
+        match out.iter_mut().find(|(_, a)| *a == l["action"]) {
+            Some((t, _)) if t.contains(&text) => {}
+            Some((t, _)) => t.push(text),
+            None => out.push((vec![text], l["action"].clone())),
+        }
+    }
+    if out.is_empty() && report["state"] != "done" {
+        let text = "Setup ended before it was done. What Brim made so far stays.".to_string();
+        out.push((
+            vec![text],
+            json!({"kind": "again", "label": "Go on with setup"}),
+        ));
+    }
+    out
+}
+
+/// The headline of a result. It says "protected" only when nothing is left and a protection works.
+fn headline(report: &Value, protections: usize, server: &str) -> String {
+    match (left_of(report).is_empty(), protections) {
+        (true, 0) => format!("{server} is set up"),
+        (true, _) => format!("{server} is protected"),
+        _ if report["state"] == "stopped" => "Setup was stopped".into(),
+        _ => "Setup is not finished yet".into(),
+    }
+}
+
+/// The block shown now: the first one that must be solved, else the first. One at a time.
+fn first_block(blocks: &[Value]) -> Option<&Value> {
+    blocks
+        .iter()
+        .find(|b| b["may_skip"] != true)
+        .or(blocks.first())
+}
+
 fn stars() -> impl IntoView {
     view! {
         <span class="sky-star s1" aria-hidden="true">{crate::icons::icon("star_four")}</span>
@@ -257,7 +349,8 @@ fn stars() -> impl IntoView {
     }
 }
 
-fn hero(pose: Brim) -> impl IntoView {
+fn hero(pose: impl Into<Signal<Brim>>) -> impl IntoView {
+    let pose: Signal<Brim> = pose.into();
     view! { <div class="setup-sky">{stars()}<Pose pose=pose class="pose-setup" /></div> }
 }
 
@@ -293,6 +386,8 @@ pub fn Wizard(guild: String) -> impl IntoView {
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(Value::Null);
     let screen = RwSignal::new((kept["screen"].as_u64().unwrap_or(0) as usize).min(RESCUE));
+    // A draft of an older page: its run saved the settings from the page, so its end is no result here.
+    let old_draft = !kept["started"].is_null();
     let (val, orig) = (RwSignal::new(json!({})), RwSignal::new(json!({})));
     let (bars, mine) = (RwSignal::new(Value::Null), RwSignal::new(4u8));
     let (dc, fields) = (RwSignal::new(json!({})), RwSignal::new(Value::Null));
@@ -318,27 +413,26 @@ pub fn Wizard(guild: String) -> impl IntoView {
     );
     // The member role's name, for a role Auto Setup makes or renames.
     let member_name = RwSignal::new(kept["name"].as_str().unwrap_or_default().to_string());
-    let run = RwSignal::new(Value::Null);
-    // Verification as it was, while a setup that turned it on has not finished; null otherwise.
-    let turned = RwSignal::new(kept["turned"].clone());
-    // When this browser started a run whose settings are not saved yet (0: none).
-    let started = RwSignal::new(kept["started"].as_f64().unwrap_or(0.0));
-    let fresh = move || js_sys::Date::now() - started.get_untracked() < RUN_AGE_MS;
-    // Discord's own settings have been read (or could not be), so the save knows what to set.
-    let weaker_read = RwSignal::new(false);
-    // What the save after the run could not do.
-    let problems = RwSignal::new(Vec::<String>::new());
-    let applying = RwSignal::new(false);
-    // Auto Setup is being started: the button waits, so a second press starts nothing.
+    // The setup asked for last is the 1-click one: the choices of the steps stay, but are not sent.
+    let quick = RwSignal::new(kept["quick"] == true);
+    // The run on the server, and the result of a save section by section (no run); null otherwise.
+    let (run, own) = (RwSignal::new(Value::Null), RwSignal::new(Value::Null));
+    // What stands in the way of the setup, the screen that asked, and whether roles above Brim stay.
+    let blocks = RwSignal::new(Vec::<Value>::new());
+    let (from, skip_above) = (RwSignal::new(CHOICE), RwSignal::new(false));
+    // The questions before a start are answered. The answer about loose channels, for the next try.
+    let (agreed, loose) = (RwSignal::new(false), RwSignal::new(None::<bool>));
+    // The setup is being checked, started or saved: the buttons wait, so a second press starts nothing.
     let starting = RwSignal::new(false);
-    let pending = move || starting.get() || applying.get();
+    let pending = move || starting.get();
     let (msg, need) = (Msg::default(), step_up());
     let side = use_context::<modules::Cfg>();
     let access = expect_context::<Access>();
     provide_context(Saved(orig));
+    let can = move |sec: &str| bars.with_untracked(|b| may(b, mine.get_untracked(), sec));
 
     let g = guild.clone();
-    let restore = kept["set"].clone();
+    let restore = kept["set"].as_array().cloned().unwrap_or_default();
     spawn_local(async move {
         match api("GET", &format!("/api/guilds/{g}/config"), None).await {
             Ok(v) if !val.is_disposed() => {
@@ -350,38 +444,28 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     _ => 4,
                 });
                 let c = config_of(&v);
-                let level = mine.get_untracked();
-                let mut draft = recommended(&c, |sec| may(&v["bars"], level, sec));
-                // The choices of an unfinished visit: each one only while the setting it was made
-                // on is still what it was (a run in progress changes some itself).
-                let running = fresh();
-                for e in restore.as_array().into_iter().flatten() {
-                    if let Some(p) = e[0].as_str() {
-                        if running || get_path(&c, p) == e[2] {
-                            set_path(&mut draft, p, e[1].clone());
-                        }
-                    }
-                }
-                // A run that goes on now (another browser started it) keeps its screen.
-                if !running && !run.with_untracked(busy_state) && screen.get_untracked() == RUN {
-                    screen.set(CHOICE);
+                val.set(with_choices(&c, &restore, can));
+                orig.set(c);
+                // A run and its result need no names, and Discord can be slow while a run goes on.
+                if screen.get_untracked() == RUN {
+                    loaded.set(true);
                 }
                 // The names first, so a set role or channel never shows as not found, and the
                 // first screen knows which way to suggest.
-                if let Ok(d) = api("GET", &format!("/api/guilds/{g}/discord"), None).await {
-                    dc.try_set(d);
+                match api("GET", &format!("/api/guilds/{g}/discord"), None).await {
+                    Ok(d) => drop(dc.try_set(d)),
+                    Err(e) if !msg.text_disposed() => {
+                        msg.err(format!("The channels and roles could not be loaded. Reload the page to see them: {e}"))
+                    }
+                    Err(_) => {}
                 }
-                orig.set(c);
-                val.set(draft);
-                loaded.set(true);
+                loaded.try_set(true);
             }
             Ok(_) => return,
             Err(e) => {
                 if !failed.is_disposed() {
                     failed.set(true);
-                    msg.err(format!(
-                        "The settings could not be loaded. Reload the page to try again: {e}"
-                    ));
+                    msg.err(format!("The settings could not be loaded: {e}"));
                 }
                 return;
             }
@@ -389,13 +473,8 @@ pub fn Wizard(guild: String) -> impl IntoView {
         if let Ok(s) = api("GET", &format!("/api/guilds/{g}/schema"), None).await {
             fields.try_set(s);
         }
-        if let Ok(v) = api(
-            "GET",
-            &format!("/api/guilds/{g}/wizard/discord-settings"),
-            None,
-        )
-        .await
-        {
+        let url = format!("/api/guilds/{g}/wizard/discord-settings");
+        if let Ok(v) = api("GET", &url, None).await {
             weaker.try_set(Some(
                 v["weaker"]
                     .as_array()
@@ -405,59 +484,67 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     .collect(),
             ));
         }
-        weaker_read.try_set(true);
     });
 
-    // The browser keeps the choices until the setup has saved them.
+    // What is shown at the end: the save of this page, else the run.
+    let report = Memo::new(move |_| own.with(|o| if o.is_null() { run.get() } else { o.clone() }));
+
+    // The browser keeps the choices until a setup is done with nothing left.
     Effect::new(move |_| {
-        let now = screen.get();
-        // Only what differs from the recommended draft was chosen here; each with the saved value
-        // it was chosen over.
-        let set: Vec<Value> = val.with(|v| {
-            orig.with(|o| {
-                let level = mine.get_untracked();
-                let start = bars.with_untracked(|b| recommended(o, |sec| may(b, level, sec)));
-                changes(&start, v)
-                    .into_iter()
-                    .map(|(p, x)| {
-                        let was = get_path(o, &p);
-                        json!([p, x, was])
-                    })
-                    .collect()
-            })
-        });
-        let v = json!({"screen": now, "set": set, "started": started.get(), "discord": set_discord.get(), "admin": admin_chat.get(), "owner": owner_chat.get(), "staff": staff_chat.get(), "picks": picks.get(), "name": member_name.get(), "turned": turned.get()});
+        let at = screen.get();
+        let set = val.with(|v| orig.with(|o| choices(o, v, can)));
+        // A block belongs to the screen that asked; an unfinished result shows again on the next visit.
+        let keep = match at {
+            BLOCKED => Some(from.get()),
+            DONE if !left_of(&report.get()).is_empty() && own.with(Value::is_null) => Some(RUN),
+            DONE | RESCUE => None,
+            at => Some(at),
+        };
+        let v = json!({"screen": keep, "set": set, "quick": quick.get(), "discord": set_discord.get(), "admin": admin_chat.get(), "owner": owner_chat.get(), "staff": staff_chat.get(), "picks": picks.get(), "name": member_name.get()});
         if !loaded.get() {
             return;
         }
         if let Some(st) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-            let _ = if now >= DONE {
-                st.remove_item(&key)
-            } else {
-                st.set_item(&key, &v.to_string())
+            let _ = match keep {
+                None => st.remove_item(&key),
+                Some(_) => st.set_item(&key, &v.to_string()),
             };
         }
     });
 
-    // Auto Setup's run, read every second while it runs (also one another tab started).
+    // The run on the server: every second while it goes on, else every 5 seconds, so a run that
+    // another tab or person started shows too. An answer to a question asked before a start is old.
+    let (turn, reading) = (StoredValue::new(0u32), StoredValue::new(false));
     let g = guild.clone();
     let load_run = move || {
-        let g = g.clone();
+        if reading.try_get_value() != Some(false) {
+            return;
+        }
+        reading.set_value(true);
+        let (g, asked) = (g.clone(), turn.get_value());
         spawn_local(async move {
-            if let Ok(v) = api("GET", &format!("/api/guilds/{g}/wizard/auto-setup"), None).await {
-                if run.try_get_untracked().is_some_and(|was| was != v) {
+            let r = api("GET", &format!("/api/guilds/{g}/wizard/auto-setup"), None).await;
+            if turn.try_get_value() != Some(asked) {
+                return;
+            }
+            reading.set_value(false);
+            if let Ok(v) = r {
+                if run.with_untracked(|was| *was != v) {
                     run.set(v)
                 }
             }
         })
     };
     load_run();
+    let now = RwSignal::new(js_sys::Date::now() / 1000.0);
     let tick = {
-        let load_run = load_run.clone();
+        let (load_run, n) = (load_run.clone(), StoredValue::new(0u32));
         // replay: the run of the setup
         set_interval_with_handle(
             move || {
-                if run.with_untracked(busy_state) {
+                n.update_value(|n| *n += 1);
+                now.set(js_sys::Date::now() / 1000.0);
+                if screen.get_untracked() == RUN || n.get_value() % 5 == 0 {
                     load_run()
                 }
             },
@@ -469,272 +556,334 @@ pub fn Wizard(guild: String) -> impl IntoView {
             h.clear()
         }
     });
-    Effect::new(move |_| {
-        if run.with(busy_state) && screen.get_untracked() < RUN {
-            screen.set(RUN)
-        }
-    });
 
+    // The state on the server decides: a run that goes on shows on every page of the setup, and its
+    // end shows its result where the run was in view.
     let g = guild.clone();
     Effect::new(move |_| {
-        let ended = run.with(|v| matches!(v["state"].as_str(), Some("failed" | "stopped" | "cut")));
-        if ended && loaded.get() && !turned.get_untracked().is_null() {
+        let (busy, end, known) = run.with(|v| (busy_state(v), ended(v), !v.is_null()));
+        let at = screen.get();
+        // The access of the person comes with the settings; the names of the server can come later.
+        if bars.with(Value::is_null) || !loaded.get() && !busy {
+            return;
+        }
+        if busy {
+            own.set(Value::Null);
+            if !loaded.get_untracked() {
+                loaded.set(true);
+            }
+            if at != RUN {
+                screen.set(RUN);
+            }
+        } else if at == RUN && end && !old_draft {
+            screen.set(DONE);
+            // What the run saved, for the next try and for the rest of the dashboard.
             let g = g.clone();
-            run_change_resumable(
-                move || verification_back(g.clone(), turned.get_untracked()),
-                msg,
-                need,
-                move |_| turned.set(Value::Null),
-            );
+            spawn_local(async move {
+                modules::Cfg::reload(&g).await;
+                let r = api("GET", &format!("/api/guilds/{g}/config"), None).await;
+                if let (Ok(v), false) = (r, val.is_disposed()) {
+                    let set = val.with_untracked(|v| orig.with_untracked(|o| choices(o, v, can)));
+                    let c = config_of(&v);
+                    val.set(with_choices(&c, &set, can));
+                    orig.set(c);
+                }
+            });
+        } else if at == RUN && known {
+            screen.set(CHOICE);
         }
     });
 
-    let done = {
-        let g = guild.clone();
-        move || {
-            screen.set(DONE);
-            // Only Trusted Admins and up may mark the setup as done.
-            if mine.get_untracked() < 3 {
-                return;
-            }
-            let g = g.clone();
-            spawn_local(async move {
-                if let Err(e) = api("POST", &format!("/api/guilds/{g}/wizard/done"), None).await {
-                    msg.err(format!("Setup could not be marked as done: {e}"))
-                }
-            })
-        }
+    // The settings of the setup asked for: Brim's own for 1-click, else those of the steps.
+    let wanted = move || {
+        let mut c = match quick.get_untracked() {
+            true => orig.with_untracked(|o| recommended(o, can)),
+            false => val.get_untracked(),
+        };
+        end_test_mode(&mut c, can);
+        c
     };
 
-    // Saves the draft's changes on top of what is stored now, so what Auto Setup wrote stays.
-    // `only` limits it to the named sections.
-    let store = {
-        let g = guild.clone();
-        move |only: Option<&'static [&'static str]>| {
-            let g = g.clone();
-            async move {
-                let set = val.with_untracked(|v| orig.with_untracked(|o| changes(o, v)));
-                let now = api("GET", &format!("/api/guilds/{g}/config"), None).await?;
-                let base = config_of(&now);
-                let mut next = base.clone();
-                for (p, v) in &set {
-                    set_path(&mut next, p, v.clone());
-                }
-                // The save after the run, not the one before it.
-                if only.is_none() {
-                    let level = mine.get_untracked();
-                    bars.with_untracked(|b| end_test_mode(&mut next, |sec| may(b, level, sec)));
-                }
-                let mut last = json!({"version": now["version"]});
-                let mut refused = vec![];
-                let mut saved = base.clone();
-                for (sec, value) in next.as_object().into_iter().flatten() {
-                    if *value == base[sec.as_str()]
-                        || only.is_some_and(|o| !o.contains(&sec.as_str()))
-                    {
-                        continue;
-                    }
-                    let body = json!({"expected_version": last["version"], "value": value});
-                    match api("PUT", &format!("/api/guilds/{g}/config/{sec}"), Some(body)).await {
-                        Ok(v) => {
-                            if let Some(s) = side {
-                                s.saved(v["version"].as_i64().unwrap_or(0), sec, value);
-                            }
-                            set_path(&mut saved, sec, value.clone());
-                            last = v;
-                        }
-                        // The 2FA prompt: the whole save runs again after it.
-                        Err(e) if e == "step_up_required" => return Err(e),
-                        Err(e) => {
-                            let name = ROWS
-                                .iter()
-                                .find(|r| r.0 == sec)
-                                .map_or(sec.as_str(), |r| r.1);
-                            refused.push(format!("{name}: {e}"));
-                            // Someone else may have saved in between: go on from their version.
-                            let now = api("GET", &format!("/api/guilds/{g}/config"), None).await?;
-                            last = json!({"version": now["version"]});
-                        }
-                    }
-                }
-                let discord = only.is_none()
-                    && set_discord.get_untracked()
-                    && mine.get_untracked() >= 3
-                    && weaker.get_untracked().is_some_and(|w| !w.is_empty());
-                if discord {
-                    let body = json!({"expected_version": last["version"]});
-                    match api(
-                        "POST",
-                        &format!("/api/guilds/{g}/wizard/discord-settings"),
-                        Some(body),
-                    )
-                    .await
-                    {
-                        Ok(_) => {}
-                        Err(e) if e == "step_up_required" => return Err(e),
-                        Err(e) => refused.push(format!("Discord's own server settings: {e}")),
-                    }
-                }
-                // Always: it also turns Discord's own join line off where Brim greets.
-                let picked = val.with_untracked(|v| orig.with_untracked(|o| chosen(o, v)));
-                if only.is_none() && mine.get_untracked() >= 3 {
-                    let body = json!({"chosen": picked});
-                    match api("POST", &format!("/api/guilds/{g}/wizard/after"), Some(body)).await {
-                        Ok(_) => {}
-                        Err(e) if e == "step_up_required" => return Err(e),
-                        Err(e) => refused.push(format!("Discord's own join line: {e}")),
-                    }
-                }
-                Ok(json!({"refused": refused, "saved": saved}))
-            }
-        }
-    };
-
-    // After the run: save everything else, then show the result.
+    // Below Trusted Admin: saves each changed section on top of what is stored now.
     let apply = {
-        let (store, done) = (store.clone(), done.clone());
+        let g = guild.clone();
         move || {
-            turned.set(Value::Null);
-            if applying.get_untracked() {
-                return;
-            }
-            let (store, done) = (store.clone(), done.clone());
-            run_change_resumable(
-                move || {
-                    applying.try_set(true);
-                    let f = store(None);
-                    async move {
-                        let r = f.await;
-                        applying.try_set(false);
-                        r
+            let g = g.clone();
+            let make = move || {
+                let g = g.clone();
+                guard(starting, async move {
+                    let set = orig.with_untracked(|o| changes(o, &wanted()));
+                    let now = api("GET", &format!("/api/guilds/{g}/config"), None).await?;
+                    let base = config_of(&now);
+                    let mut next = base.clone();
+                    for (p, v) in &set {
+                        set_path(&mut next, p, v.clone());
                     }
-                },
-                msg,
-                need,
-                move |v| {
-                    let refused: Vec<String> = v["refused"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|x| x.as_str().map(String::from))
-                        .collect();
-                    // What is stored now; what was refused stays a change in the draft.
-                    orig.set(v["saved"].clone());
-                    started.set(0.0);
-                    let all = refused.is_empty();
-                    problems.set(refused);
-                    if all {
-                        val.set(v["saved"].clone());
-                        done();
-                    } else {
-                        screen.set(RUN);
+                    let mut last = json!({"version": now["version"]});
+                    let (mut refused, mut saved) = (vec![], base.clone());
+                    for (sec, value) in next.as_object().into_iter().flatten() {
+                        if *value == base[sec.as_str()] {
+                            continue;
+                        }
+                        let body = json!({"expected_version": last["version"], "value": value});
+                        let url = format!("/api/guilds/{g}/config/{sec}");
+                        match api("PUT", &url, Some(body)).await {
+                            Ok(v) => {
+                                if let Some(s) = side {
+                                    s.saved(v["version"].as_i64().unwrap_or(0), sec, value);
+                                }
+                                set_path(&mut saved, sec, value.clone());
+                                last = v;
+                            }
+                            // The 2FA prompt: the whole save runs again after it.
+                            Err(e) if e == "step_up_required" => return Err(e),
+                            Err(e) => {
+                                let row = ROWS.iter().map(|r| (r.0, r.1));
+                                let name = row
+                                    .chain(EXTRAS.iter().map(|r| (r.0, r.1)))
+                                    .find(|r| r.0 == sec)
+                                    .map_or_else(|| sentence(sec), |r| r.1.to_string());
+                                refused.push(json!({"step": name, "text": format!("{name} was not saved. {e}"), "action": {"kind": "again", "label": "Try again"}}));
+                                // Someone else may have saved in between: go on from their version.
+                                let url = format!("/api/guilds/{g}/config");
+                                last = json!({"version": api("GET", &url, None).await?["version"]});
+                            }
+                        }
                     }
-                },
-            );
+                    Ok(json!({"left": refused, "saved": saved}))
+                })
+            };
+            run_change_resumable(make, msg, need, move |v| {
+                // What is stored now; what was refused stays a change in the draft.
+                let set = val.with_untracked(|v| orig.with_untracked(|o| choices(o, v, can)));
+                let saved = v["saved"].clone();
+                let on: Vec<&str> = protections()
+                    .filter(|r| is_on(&saved, r.0))
+                    .map(|r| r.0)
+                    .collect();
+                own.set(json!({"state": "done", "on": on, "left": v["left"]}));
+                val.set(with_choices(&saved, &set, can));
+                orig.set(saved);
+                screen.set(DONE);
+            });
         }
     };
-    // 4: only the browser that started the run saves when it ends; others watch.
-    {
-        let apply = apply.clone();
-        Effect::new(move |_| {
-            if screen.get() == RUN
-                && loaded.get()
-                && weaker_read.get()
-                && run.with(|v| v["state"] == "done")
-                && started.get_untracked() > 0.0
-                && fresh()
-            {
-                untrack(&apply)
-            }
-        });
-    }
 
-    // Starts Auto Setup; `loose` is the answer about channels outside a category.
-    type Start = std::rc::Rc<dyn Fn(Option<bool>)>;
+    // Starts the run with the whole draft in one request. The server answers with a question about
+    // loose channels, with what stands in the way, or that the run started.
+    type Start = std::rc::Rc<dyn Fn()>;
     let again = StoredValue::new_local(None::<Start>);
+    let block = move |list: Vec<Value>| {
+        if screen.get_untracked() != BLOCKED {
+            from.set(screen.get_untracked());
+        }
+        blocks.set(list);
+        screen.set(BLOCKED);
+    };
     let g = guild.clone();
     let start = {
         let load_run = load_run.clone();
-        let store = store.clone();
-        move |loose: Option<bool>| {
+        move || {
             let (g, load_run) = (g.clone(), load_run.clone());
-            let before = store(Some(&BEFORE_RUN));
-            let on = |v: &Value| v["verification"]["enabled"] == json!(true);
-            let turns_on = val.with_untracked(on) && !orig.with_untracked(on);
+            let draft = wanted();
+            let one = quick.get_untracked();
             let logs = picks.get_untracked();
-            let name = Some(member_name.get_untracked()).filter(|n| !n.trim().is_empty());
-            let custom = name.is_some()
-                || !logs.is_empty()
-                || admin_chat.get_untracked()
-                || owner_chat.get_untracked()
-                || !staff_chat.get_untracked();
+            let name = Some(member_name.get_untracked()).filter(|n| !one && !n.trim().is_empty());
+            let (admin, owner, staff) = (
+                !one && admin_chat.get_untracked(),
+                !one && owner_chat.get_untracked(),
+                one || staff_chat.get_untracked(),
+            );
+            let custom = !one && (name.is_some() || !logs.is_empty() || admin || owner || !staff);
             let body = json!({
                 "logs": custom.then_some(logs),
                 "member_name": name,
-                "admin_chat": admin_chat.get_untracked(),
-                "owner_chat": owner_chat.get_untracked(),
-                "staff_chat": staff_chat.get_untracked(),
-                "move_loose": loose,
-                "golden": val.with_untracked(|v| is_on(v, "catch")),
+                "admin_chat": admin,
+                "owner_chat": owner,
+                "staff_chat": staff,
+                "move_loose": loose.get_untracked(),
+                "golden": is_on(&draft, "catch"),
+                "set": orig.with_untracked(|o| changes(o, &draft)),
+                "discord": one || set_discord.get_untracked(),
+                "chosen": orig.with_untracked(|o| chosen(o, &draft)),
+                "skip_above": skip_above.get_untracked(),
             });
-            let was = orig.with_untracked(|o| match o["verification"].is_object() {
-                true => o["verification"].clone(),
-                false => json!({}),
+            let url = format!("/api/guilds/{g}/wizard/auto-setup");
+            let read = load_run.clone();
+            let make = move || {
+                let (g, url, body, read) = (g.clone(), url.clone(), body.clone(), read.clone());
+                guard(starting, async move {
+                    let r = post_fresh(&g, &url, body).await;
+                    // Refused because another tab or person started one: that one shows.
+                    if r.is_err() {
+                        read();
+                    }
+                    r
+                })
+            };
+            run_resumable(make, msg, need, move |v| {
+                if let Some(n) = v["ask_loose"].as_u64() {
+                    let a = Ask::new("Move your loose channels?")
+                        .text(format!("{n} {} outside a category. Brim can move {} into Text Channels and Voice Channels.", if n == 1 { "channel is" } else { "channels are" }, if n == 1 { "it" } else { "them" }))
+                        .yes("Move them")
+                        .alt("Leave them");
+                    return ask(a, move |answer| {
+                        loose.set(Some(answer != ALT));
+                        if let Some(f) = again.with_value(Clone::clone) {
+                            f()
+                        }
+                    });
+                }
+                if let Some(b) = v["blocks"].as_array().filter(|b| !b.is_empty()) {
+                    return block(b.clone());
+                }
+                // The names of the steps are there at once; an answer that is on its way is from before.
+                turn.update_value(|t| *t += 1);
+                reading.set_value(false);
+                run.update(|r| {
+                    if !r.is_object() {
+                        *r = json!({});
+                    }
+                    for (k, v) in [
+                        ("state", json!("running")),
+                        ("step", json!(0)),
+                        ("steps", json!([])),
+                        ("note", Value::Null),
+                        ("stopping", json!(false)),
+                        ("wait_until", Value::Null),
+                        ("on", json!([])),
+                        ("left", json!([])),
+                    ] {
+                        r[k] = v;
+                    }
+                });
+                load_run();
             });
-            starting.set(true);
-            run_act(
-                async move {
-                    let outcome = async {
-                        let r = before.await?;
-                        if let Some(e) = r["refused"][0].as_str() {
-                            return Err(e.to_string());
-                        }
-                        let url = format!("/api/guilds/{g}/wizard/auto-setup");
-                        crate::common::post_fresh(&g, &url, body).await
-                    }
-                    .await;
-                    // A question first, or a refusal, means no run started.
-                    let running = matches!(&outcome, Ok(v) if !v["ask_loose"].is_u64());
-                    if running {
-                        started.try_set(js_sys::Date::now());
-                        if turns_on {
-                            turned.try_set(was);
-                        }
-                    } else if turns_on {
-                        if let Err(e) = verification_back(g.clone(), was.clone()).await {
-                            turned.try_set(was);
-                            msg.err(format!("Verification is on without its channel. Turn it off on the Verification page: {e}"));
-                        }
-                    }
-                    starting.try_set(false);
-                    outcome
-                },
-                msg,
-                need,
-                move |v| {
-                    if let Some(n) = v["ask_loose"].as_u64() {
-                        let a = Ask::new("Move your loose channels?")
-                            .text(format!("{n} {} outside a category. Brim can move {} into Text Channels and Voice Channels.", if n == 1 { "channel is" } else { "channels are" }, if n == 1 { "it" } else { "them" }))
-                            .yes("Move them")
-                            .alt("Leave them");
-                        let f = again.with_value(Clone::clone);
-                        ask(a, move |answer| {
-                            if let Some(f) = f {
-                                f(Some(answer != ALT))
-                            }
-                        });
-                        return;
-                    }
-                    run.set(json!({"state": "running"}));
-                    screen.set(RUN);
-                    load_run();
-                },
-            );
         }
     };
     again.set_value(Some(std::rc::Rc::new(start.clone())));
 
-    // A new screen starts at its top and moves in: from below going on, from above going back.
+    // The questions before anything changes: who loses roles, then the channels.
+    let questions = {
+        let g = guild.clone();
+        move || {
+            if agreed.get_untracked() {
+                return start();
+            }
+            let start = start.clone();
+            let draft = wanted();
+            let enforce = |v: &Value| v["misc"]["enforce_permits"] == json!(true);
+            let asks_first = enforce(&draft) && !orig.with_untracked(enforce);
+            let create = move || {
+                let a = Ask::new("Create channels?")
+                    .text(format!("Brim creates roles and channels in your server: the log channels, the Information category with {}, and the staff roles. It changes only what Brim made.{}{}{}", if is_on(&draft, "catch") { "#announcements, #rules and the golden channel" } else { "#announcements and #rules" }, if dc.with_untracked(|d| greets_in_system(&draft, d)) { " Discord’s own join line is turned off, because Brim greets in that channel." } else { "" }, if draft["modules"]["logging"] == json!(false) { " Logging is turned on again." } else { "" }, orig.with_untracked(|o| also_starts(o, &draft))))
+                    .yes("Create Channels");
+                ask(a, move |_| {
+                    agreed.set(true);
+                    start()
+                })
+            };
+            if asks_first {
+                let busy = move |b: bool| starting.set(b);
+                crate::form::ask_enforce(g.clone(), "Turn on and continue", busy, create);
+            } else {
+                create()
+            }
+        }
+    };
+
+    // Asks what stands in the way: something does, so the block screen shows it; nothing does, so the
+    // setup goes on. `quiet`: the page asks by itself, so a failed answer says nothing.
+    let checking = StoredValue::new(false);
+    let g = guild.clone();
+    let check = move |quiet: bool| {
+        if checking.get_value() {
+            return;
+        }
+        checking.set_value(true);
+        if !quiet {
+            starting.set(true);
+        }
+        let (g, questions, was) = (g.clone(), questions.clone(), screen.get_untracked());
+        spawn_local(async move {
+            let url = format!("/api/guilds/{g}/wizard/auto-setup/check");
+            let r = api("GET", &url, None).await;
+            if msg.text_disposed() {
+                return;
+            }
+            checking.set_value(false);
+            if !quiet {
+                starting.set(false);
+            }
+            // The person went to another screen meanwhile.
+            if screen.get_untracked() != was {
+                return;
+            }
+            let skip = skip_above.get_untracked();
+            let list: Vec<Value> = match &r {
+                Ok(v) => v["blocks"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|b| !(skip && b["may_skip"] == true))
+                    .cloned()
+                    .collect(),
+                Err(e) if was == BLOCKED => {
+                    if !quiet {
+                        msg.err(e.clone());
+                    }
+                    return;
+                }
+                // The start checks the same again.
+                Err(_) => vec![],
+            };
+            if !list.is_empty() {
+                return block(list);
+            }
+            if was == BLOCKED {
+                screen.set(from.get_untracked());
+            }
+            questions()
+        })
+    };
+    let poll = {
+        let check = check.clone();
+        // replay: the check before the setup
+        set_interval_with_handle(
+            move || {
+                if screen.get_untracked() == BLOCKED && !starting.get_untracked() {
+                    check(true)
+                }
+            },
+            std::time::Duration::from_secs(4),
+        )
+    };
+    on_cleanup(move || {
+        if let Ok(h) = poll {
+            h.clear()
+        }
+    });
+
+    // The one way a setup starts: a new one asks its questions, "try again" keeps the answers.
+    let begin = {
+        let (check, apply) = (check.clone(), apply.clone());
+        move |fresh: bool| {
+            // Auto Setup is for Trusted Admins and up; others save what they may change.
+            if mine.get_untracked() < 3 {
+                return apply();
+            }
+            // A result is there only after a start, so its questions were answered.
+            agreed.set(!fresh);
+            if fresh {
+                loose.set(None);
+                skip_above.set(false);
+            }
+            check(false)
+        }
+    };
+
+    // A new screen starts at its top and moves in: from below going on, from above going back. The run
+    // turns into its result in place, so the page is never empty between the two.
     // The page part is reused from step to step, so an opened Advanced fold is closed by hand.
     let page = NodeRef::<leptos::html::Div>::new();
     Effect::new(move |before: Option<Option<usize>>| {
@@ -757,62 +906,26 @@ pub fn Wizard(guild: String) -> impl IntoView {
             if let Some(w) = web_sys::window() {
                 w.scroll_to_with_x_and_y(0.0, 0.0);
             }
+            // The pressed button is gone: the keyboard goes on from the new headline, not from the page's top.
+            let el = el.clone();
+            request_animation_frame(move || {
+                use wasm_bindgen::JsCast;
+                let h = el.query_selector("h1").ok().flatten();
+                if let Some(h) = h.and_then(|h| h.dyn_into::<web_sys::HtmlElement>().ok()) {
+                    let _ = h.set_attribute("tabindex", "-1");
+                    let _ = h.focus();
+                }
+            });
         }
         let side = match was {
-            Some(w) if at > w => crate::motion::From::Below,
+            Some(RUN) if at == DONE => return Some(at),
+            Some(w) if place(at) > place(w) => crate::motion::From::Below,
             Some(_) => crate::motion::From::Above,
             None => crate::motion::From::Here,
         };
         crate::motion::enter(&el, side);
         Some(at)
     });
-
-    // The questions before anything changes: who loses roles, the channels, then 2FA.
-    let finish = {
-        let (start, apply) = (start.clone(), apply.clone());
-        let g = guild.clone();
-        move || {
-            // Auto Setup is for Trusted Admins and up; others save what they may change.
-            if mine.get_untracked() < 3 {
-                return apply();
-            }
-            let start = start.clone();
-            let create = move || {
-                let start = start.clone();
-                let a = Ask::new("Create channels?")
-                    .text(format!("Brim creates roles and channels in your server: the log channels, the Information category with {}, and the staff roles. It changes only what Brim made.{}{}{}", if val.with_untracked(|v| is_on(v, "catch")) { "#announcements, #rules and the golden channel" } else { "#announcements and #rules" }, if val.with_untracked(|v| dc.with_untracked(|d| greets_in_system(v, d))) { " Discord’s own join line is turned off, because Brim greets in that channel." } else { "" }, if val.with_untracked(|v| v["modules"]["logging"] == json!(false)) { " Logging is turned on again." } else { "" }, orig.with_untracked(|o| val.with_untracked(|v| also_starts(o, v)))))
-                    .yes("Create Channels");
-                ask(a, move |_| {
-                    // The buttons wait from the answer on: a second press would start a second run.
-                    starting.set(true);
-                    spawn_local(async move {
-                        let fresh = api("GET", "/api/me", None)
-                            .await
-                            .is_ok_and(|v| crate::common::stepped_up_here(&v));
-                        if msg.text_disposed() {
-                            return;
-                        }
-                        starting.set(false);
-                        if fresh {
-                            start(None)
-                        } else {
-                            need_step_up(need, move || {
-                                if !msg.text_disposed() {
-                                    start(None)
-                                }
-                            })
-                        }
-                    })
-                })
-            };
-            let enforce = |v: &Value| v["misc"]["enforce_permits"] == json!(true);
-            if val.with_untracked(enforce) && !orig.with_untracked(enforce) {
-                crate::form::ask_enforce(g.clone(), "Turn on and continue", |_| {}, create);
-            } else {
-                create()
-            }
-        }
-    };
 
     let locked = move |sec: &'static str| {
         Signal::derive(move || {
@@ -851,8 +964,20 @@ pub fn Wizard(guild: String) -> impl IntoView {
     };
 
     let g = guild.clone();
+    // Only what the person may change: a value of another level would make the server refuse the setup.
+    let open_to = move |sec: &str| access.of(sec) != "hidden" && may(&bars.get(), mine.get(), sec);
     let advanced = move |at: usize| {
         let g = g.clone();
+        // The channels and names of the run are for whoever may start one.
+        let runs = mine.get_untracked() >= 3;
+        if !(runs && at < 3)
+            && !ADVANCED[at]
+                .iter()
+                .flat_map(|(_, f)| f.iter())
+                .any(|(sec, _)| open_to(sec))
+        {
+            return ().into_any();
+        }
         view! { <details class="adv setup-adv">
             <summary>"Advanced"<crate::common::FoldArrow /></summary>
             <div class="card setup-fields">
@@ -860,7 +985,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     let schema = fields.get();
                     ADVANCED[at].iter().map(|(card, list)| {
                         // A field sits in the schema section of its page, which may not be the section it is saved in.
-                        let found: Vec<Value> = list.iter().filter(|(sec, _)| access.of(sec) != "hidden").filter_map(|(sec, path)| {
+                        let found: Vec<Value> = list.iter().filter(|(sec, _)| open_to(sec)).filter_map(|(sec, path)| {
                             let mut f = schema.as_array()?.iter().find_map(|s| s["fields"].as_array()?.iter()
                                 .find(|f| f["path"] == *path && f["section"].as_str().or(s["name"].as_str()) == Some(*sec)))?.clone();
                             f["path"] = json!(format!("{sec}.{path}"));
@@ -868,22 +993,22 @@ pub fn Wizard(guild: String) -> impl IntoView {
                         }).collect();
                         (!found.is_empty()).then(|| view! {
                             <h3>{*card}</h3>
-                            {(*card == "Verification").then(|| view! { <div class="row"><label>"Name for a new member role"</label><input type="text" maxlength="100" aria-label="Name for a new member role" placeholder="Member" prop:value=move || member_name.get() on:input=move |e| member_name.set(event_target_value(&e)) /></div> })}
+                            {(*card == "Verification" && runs).then(|| view! { <div class="row"><label>"Name for a new member role"</label><input type="text" maxlength="100" aria-label="Name for a new member role" placeholder="Member" prop:value=move || member_name.get() on:input=move |e| member_name.set(event_target_value(&e)) /></div> })}
                             {found.into_iter().map(|f| view! { <Field f val dc /> }).collect_view()}
                         })
                     }).collect_view()
                 }}
-                {(at == 1).then(|| view! { <h3>"Staff chats"</h3><div class="custom">
+                {(at == 1 && runs).then(|| view! { <h3>"Staff chats"</h3><div class="custom">
                     <label><input type="checkbox" prop:checked=move || staff_chat.get() on:change=move |e| staff_chat.set(event_target_checked(&e)) />" Staff chat and voice"</label>
                     <label><input type="checkbox" prop:checked=move || admin_chat.get() on:change=move |e| admin_chat.set(event_target_checked(&e)) />" Admin-only chat"</label>
                     <label><input type="checkbox" prop:checked=move || owner_chat.get() on:change=move |e| owner_chat.set(event_target_checked(&e)) />" Owner-only chat"</label>
                 </div> })}
-                {(at == 2).then(|| view! { <div class="custom"><fieldset><legend>"Extra log channels"</legend>
+                {(at == 2 && runs).then(|| view! { <div class="custom"><fieldset><legend>"Extra log channels"</legend>
                     <div class="cols">{OPTIONAL_LOGS.iter().map(|(name, label)| view! { <label><input type="checkbox" prop:checked=move || picks.get().iter().any(|p| p == name) on:change=move |e| picks.update(|l| if event_target_checked(&e) { l.push(name.to_string()) } else { l.retain(|p| p != name) }) />" "{*label}</label> }).collect_view()}</div>
                 </fieldset></div> })}
             </div>
             {(at == 1).then(|| view! { <crate::permits::StaffRole guild=g.clone() /> })}
-        </details> }
+        </details> }.into_any()
     };
 
     let guilds = expect_context::<ReadSignal<Vec<Value>>>();
@@ -926,33 +1051,41 @@ pub fn Wizard(guild: String) -> impl IntoView {
 
     let keyed = RwSignal::new(false);
     let g = guild.clone();
+    // The run and its result are one view, so the page is not built anew between them.
+    let shown = Memo::new(move |_| match screen.get() {
+        DONE => RUN,
+        n => n,
+    });
     let body = move || {
         let g = g.clone();
-        let at = screen.get();
+        let at = shown.get();
         if failed.get() {
-            return view! { <Pose pose=Brim::Shrug class="pose-setup" /><h1>"Setup could not load"</h1> }.into_any();
+            return view! {
+                <Pose pose=Brim::Shrug class="pose-setup" /><h1>"Setup could not load"</h1>
+                <div class="setup-acts"><button type="button" on:click=|_| { let _ = window().location().reload(); }>"Try again"</button></div>
+            }.into_any();
         }
         if !loaded.get() {
             return view! { <p class="wait-below"><Working /></p> }.into_any();
         }
         match at {
             CHOICE => {
-                let finish = finish.clone();
+                let begin = begin.clone();
                 view! {
                     {hero(Brim::Waving)}
                     <h1>{move || format!("Let’s protect {}", server.get())}</h1>
                     <div class="setup-choice">
-                        <button type="button" class="setup-way" class:main=move || !used() on:click=move |_| { val.set(orig.with_untracked(|o| { let level = mine.get_untracked(); bars.with_untracked(|b| recommended(o, |sec| may(b, level, sec))) })); member_name.set(String::new()); picks.set(vec![]); admin_chat.set(false); owner_chat.set(false); staff_chat.set(true); set_discord.set(true); finish() } disabled=pending><b>"1-click setup"</b><span>{move || if pending() { view! { <Working /> }.into_any() } else { "Brim’s recommended settings".into_any() }}</span></button>
-                        <button type="button" class="setup-way" class:main=used on:click=move |_| screen.set(FIRST)><b>"Choose myself"</b><span>"4 short steps"</span></button>
+                        <button type="button" class="setup-way" class:main=move || !used() disabled=pending on:click=move |_| { quick.set(true); begin(true) }><b>"1-click setup"</b><span>{busy_label(pending, "Brim’s recommended settings")}</span></button>
+                        <button type="button" class="setup-way" class:main=used disabled=pending on:click=move |_| screen.set(FIRST)><b>"Choose myself"</b><span>"4 short steps"</span></button>
                     </div>
                     <Show when=used><p class="setup-why">"Your server already has channels, so we suggest you choose yourself."</p></Show>
-                    <p class="muted">"Your channels and roles are kept."</p>
+                    <p class="muted">{move || if mine.get() < 2 { "You can look at this server, but not set it up." } else { "Your channels and roles are kept." }}</p>
                     <a class="btn discord" href=move || support("support_url") target="_blank" rel="noopener">{crate::icons::discord_logo()}{move || support("support_name")}</a>
                 }.into_any()
             }
             FIRST..=LAST_STEP => {
                 let step = at - FIRST;
-                let finish = finish.clone();
+                let begin = begin.clone();
                 let protections = ROWS.iter().filter(|r| r.3 == step).map(|(sec, name, icon, _)| {
                     let sec = *sec;
                     card(sec, name, icon, Signal::derive(move || val.with(|v| what(sec, v))))
@@ -981,95 +1114,91 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     </Show> })}
                     <div class="setup-acts">
                         <button type="button" class="ghost" disabled=pending on:click=move |_| screen.set(at - 1)>"Back"</button>
-                        <button type="button" disabled=move || pending() || (at == LAST_STEP && no_channel()) on:click=move |_| if at < LAST_STEP { screen.set(at + 1) } else { finish() }>{busy_label(pending, if at < LAST_STEP { "Next" } else { "Set up" })}</button>
+                        <button type="button" disabled=move || pending() || (at == LAST_STEP && no_channel()) on:click=move |_| if at < LAST_STEP { screen.set(at + 1) } else { quick.set(false); begin(true) }>{busy_label(pending, if at < LAST_STEP { "Next" } else { "Set up" })}</button>
                     </div>
                     {advanced.clone()(step)}
                 }.into_any()
             }
-            RUN => {
-                let done_anyway = done.clone();
-                let g2 = g.clone();
-                let apply = apply.clone();
-                let retry = finish.clone();
-                let stop = move |_| {
-                    let g = g2.clone();
-                    spawn_local(async move {
-                        let _ = api("POST", &format!("/api/guilds/{g}/wizard/auto-setup/stop"), None).await;
-                    })
-                };
-                let ended = move || run.with(|v| matches!(v["state"].as_str(), Some("failed" | "stopped" | "cut")));
+            BLOCKED => {
+                let (again, anyway) = (check.clone(), check.clone());
+                let now = Memo::new(move |_| blocks.with(|b| first_block(b).cloned()).unwrap_or_default());
+                let all_skip = move || blocks.with(|b| !b.is_empty() && b.iter().all(|b| b["may_skip"] == true));
+                let part = move |k: &'static str| now.with(|b| b[k].as_str().unwrap_or_default().to_string());
                 view! {
-                    {hero(Brim::LookingCloser)}
-                    <h1>{move || format!("Setting up {}", server.get())}</h1>
-                    <ul class="checks card setup-run">{move || run.with(|v| {
-                        let state = v["state"].as_str().unwrap_or("none").to_string();
-                        let now = v["step"].as_u64().unwrap_or(0) as usize;
-                        let steps = v["steps"].as_array().cloned().unwrap_or_default();
-                        v["names"].as_array().cloned().unwrap_or_default().into_iter().enumerate().map(|(i, t)| {
-                            let t = t.as_str().unwrap_or_default().to_string();
-                            let r = steps.iter().find(|r| r["step"] == t.as_str()).cloned();
-                            let note = r.as_ref().and_then(|r| r["note"].as_str().map(String::from));
-                            let failed = r.as_ref().is_some_and(|r| r["failed"] == true);
-                            let ok = r.is_some() && note.is_none();
-                            let warn = note.is_some() && !failed;
-                            let now = matches!(state.as_str(), "running" | "waiting") && i == now && r.is_none();
-                            view! { <li style=format!("--i:{i}") class:run=now class:ok=ok class:warn=warn class:err=failed>{t}{note.map(|n| view! { <p class="muted">{n}</p> })}</li> }
-                        }).collect_view()
-                    })}</ul>
-                    <Show when=move || run.with(busy_state) || applying.get()><p role="status"><Working /><span>{move || run.with(|v| match (v["state"].as_str(), v["note"].as_str()) {
-                        (Some("waiting"), Some(n)) => format!(" Setup waits: {n}. It goes on by itself."),
-                        _ if v["stopping"] == true => " Setup stops after this step.".to_string(),
-                        _ => " This takes about a minute.".to_string(),
-                    })}</span></p></Show>
-                    <Show when=ended><p class="err" role="status">{move || run.with(|v| match v["state"].as_str() {
-                        Some("stopped") => "Stopped. What was made so far is saved.".to_string(),
-                        Some("cut") => "Setup was cut off by a restart. Run it again: it goes on from what it made.".to_string(),
-                        // A failed step says why on its own line.
-                        _ if v["steps"].as_array().is_some_and(|s| s.iter().any(|r| r["failed"] == true)) => "Setup stopped. Fix the step marked above, then try again.".to_string(),
-                        _ => format!("Setup stopped: {}. Fix that, then try again.", v["note"].as_str().unwrap_or("an error")),
-                    })}</p></Show>
-                    <Show when=move || !problems.with(Vec::is_empty)><ul class="checks warn" role="status">{move || problems.get().into_iter().map(|p| view! { <li>{format!("Not saved. {p}")}</li> }).collect_view()}</ul></Show>
-                    <Show when=move || run.with(|v| v["state"] == "done") && started.get() == 0.0 && problems.with(Vec::is_empty) && !applying.get()><p class="muted">"Another setup just finished."</p></Show>
+                    {hero(Brim::PointingLeft)}
+                    <h1>"One thing to do first"</h1>
+                    <p class="setup-block">{move || part("text")}</p>
+                    <p class="setup-fix"><b>{move || part("fix")}</b></p>
                     <div class="setup-acts">
-                        <Show when=move || run.with(|v| v["state"] == "done") && !applying.get()><button type="button" class="ghost" on:click=move |_| screen.set(CHOICE)>"Back"</button></Show>
-                        <Show when=move || run.with(busy_state)><button type="button" class="ghost" disabled=move || run.with(|v| v["stopping"] == true) on:click=stop.clone()>"Stop"</button></Show>
-                        <Show when=ended>
-                            <button type="button" class="ghost" disabled=pending on:click=move |_| screen.set(CHOICE)>"Back"</button>
-                            // Only Trusted Admins and up start a run, so only they start it again.
-                            {(mine.get_untracked() >= 3).then(|| view! { <button type="button" disabled=pending on:click={ let finish = retry.clone(); move |_| finish() }>{busy_label(pending, "Try again")}</button> })}
-                        </Show>
-                        // The save after the run failed or waits for 2FA.
-                        <Show when=move || !problems.with(Vec::is_empty) && !applying.get()><button type="button" on:click={ let apply = apply.clone(); move |_| apply() }>"Save the settings"</button></Show>
-                        <Show when=move || !problems.with(Vec::is_empty) && !applying.get()><button type="button" class="ghost" on:click={ let done = done_anyway.clone(); move |_| { val.set(orig.get_untracked()); done() } }>"Continue without them"</button></Show>
+                        <Show when=move || !part("url").is_empty()><a class="btn" href=move || part("url") target="_blank" rel="noopener">{move || if part("kind") == "permissions" { "Give the permissions" } else { "Open Discord" }}</a></Show>
+                        <button type="button" class:ghost=move || !part("url").is_empty() disabled=pending on:click=move |_| again(false)>{busy_label(pending, "Check again")}</button>
+                    </div>
+                    <p class="muted" role="status">"Setup goes on by itself when this is done."</p>
+                    <div class="setup-acts">
+                        <button type="button" class="ghost" disabled=pending on:click=move |_| screen.set(from.get_untracked())>"Back"</button>
+                        <Show when=all_skip><button type="button" class="ghost" disabled=pending on:click={ let f = anyway.clone(); move |_| { skip_above.set(true); f(false) } }>"Set up anyway"</button></Show>
                     </div>
                 }.into_any()
             }
-            DONE => {
-                let on: Vec<(&str, &str)> = val.with(|v| {
-                    ROWS.iter().filter(|r| is_on(v, r.0)).map(|r| (r.1, r.2))
-                        .chain(is_on(v, "catch").then_some(("Golden channel", "target")))
-                        .collect()
-                });
-                let n = on.len();
-                // The run is Auto Setup's, which only Trusted Admins and up start.
-                let mut notes = match mine.get_untracked() >= 3 {
-                    true => run.with_untracked(|v| v["steps"].as_array().into_iter().flatten().filter_map(|r| Some(format!("{}: {}", r["step"].as_str()?, r["note"].as_str()?))).collect::<Vec<_>>()),
-                    false => vec![],
-                };
-                notes.extend(problems.get_untracked().into_iter().map(|p| format!("Not saved. {p}")));
-                let owner = mine.get() >= 4;
+            RUN => {
                 let g2 = g.clone();
+                let going = move || screen.get() == RUN;
+                let halting = RwSignal::new(false);
+                let stop = move |_| {
+                    let g = g2.clone();
+                    run_act(guard(halting, async move { api("POST", &format!("/api/guilds/{g}/wizard/auto-setup/stop"), None).await }), msg, need, move |_| run.update(|r| r["stopping"] = json!(true)));
+                };
+                // The rows stay on the page and only change their colour: a row made anew each second started over.
+                let names = Memo::new(move |_| run.with(|v| v["names"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)).collect::<Vec<_>>()));
+                let row = move |i: usize, name: String| {
+                    let state = Memo::new(move |_| run.with(|v| {
+                        let done = v["steps"].as_array().into_iter().flatten().find(|r| r["step"] == name.as_str());
+                        match done {
+                            Some(r) if r["failed"] == true => "err",
+                            Some(r) if r["note"].is_string() => "warn",
+                            Some(_) => "ok",
+                            None if busy_state(v) && v["step"].as_u64() == Some(i as u64) => "run",
+                            None => "",
+                        }
+                    }));
+                    move || state.get()
+                };
+                let on = Memo::new(move |_| report.with(|r| protections().filter(|p| r["on"].as_array().is_some_and(|l| l.iter().any(|x| x == p.0))).map(|p| (p.1, p.2)).collect::<Vec<_>>()));
+                let left = Memo::new(move |_| report.with(left_of));
+                let (begin, g3) = (begin.clone(), g.clone());
+                let todo = move || left.get().into_iter().enumerate().map(|(i, (texts, act))| {
+                    let label = act["label"].as_str().unwrap_or_default().to_string();
+                    let begin = begin.clone();
+                    let button = match act["kind"].as_str() {
+                        // Only Trusted Admins and up start a run; a save of this page is everyone's own.
+                        Some("again") if own.with(Value::is_null) && mine.get() < 3 => ().into_any(),
+                        Some("again") => view! { <button type="button" class:ghost=i != 0 disabled=pending on:click=move |_| begin(false)>{move || if pending() { view! { <Working /> }.into_any() } else { label.clone().into_any() }}</button> }.into_any(),
+                        Some("url") => view! { <a class="btn" class:ghost=i != 0 href=act["url"].as_str().unwrap_or_default().to_string() target="_blank" rel="noopener">{label}</a> }.into_any(),
+                        _ => view! { <a class="btn" class:ghost=i != 0 href=format!("#/{g3}/overview")>{if label.is_empty() { "Go to Overview".to_string() } else { label }}</a> }.into_any(),
+                    };
+                    view! { <div class="card row"><ul class="checks warn">{texts.into_iter().map(|t| view! { <li>{t}</li> }).collect_view()}</ul>{button}</div> }
+                }).collect_view();
                 view! {
-                    {hero(Brim::OnGuard)}
-                    <h1>{move || format!("{} is {}", server.get(), if n == 0 { "set up" } else { "protected" })}</h1>
-                    <p class="muted">{match n { 0 => "No protection is on. You can turn them on in the Overview.".to_string(), 1 => "1 protection is on.".to_string(), _ => format!("{n} protections are on.") }}</p>
-                    <div class="chips setup-chips">{on.into_iter().map(|(name, icon)| view! { <span class="chip">{crate::icons::icon(icon)}{name}</span> }).collect_view()}</div>
-                    {(!notes.is_empty()).then(|| view! { <ul class="checks warn">{notes.into_iter().map(|t| view! { <li>{t}</li> }).collect_view()}</ul> })}
+                    {hero(Signal::derive(move || if going() { Brim::LookingCloser } else if left.with(Vec::is_empty) { Brim::OnGuard } else { Brim::PointingLeft }))}
+                    <h1>{move || if going() { format!("Setting up {}", server.get()) } else { report.with(|r| headline(r, on.with(Vec::len), &server.get())) }}</h1>
+                    <Show when=going>
+                        <ul class="checks card setup-run">{move || names.get().into_iter().enumerate().map(|(i, t)| view! { <li style=format!("--i:{i}") class=row(i, t.clone())>{t.clone()}</li> }).collect_view()}</ul>
+                        <p class="setup-now" role="status"><Working /><span>{move || run.with(|v| progress(v, now.get()))}</span></p>
+                    </Show>
+                    <Show when=move || !going()>
+                        <p class="muted" role="status">{move || match on.with(Vec::len) { 0 => "No protection is on yet.".to_string(), 1 => "1 protection is on.".to_string(), n => format!("{n} protections are on.") }}</p>
+                        <Show when=move || !on.with(Vec::is_empty)><div class="chips setup-chips">{move || on.get().into_iter().map(|(name, icon)| view! { <span class="chip">{crate::icons::icon(icon)}{name}</span> }).collect_view()}</div></Show>
+                    </Show>
+                    <Show when=move || !going() && !left.with(Vec::is_empty)><div class="setup-left">{todo.clone()}</div></Show>
                     <div class="setup-acts">
-                        {match owner {
-                            true => view! { <button type="button" on:click=move |_| screen.set(RESCUE)>"Next: rescue key"</button> }.into_any(),
-                            false => view! { <a class="btn" href=format!("#/{g2}/overview")>"Go to Overview"</a> }.into_any(),
-                        }}
+                        <Show when=move || going() && { mine.get() >= 3 }><button type="button" class="ghost" disabled=move || halting.get() || run.with(|v| v["stopping"] == true) on:click=stop.clone()>{busy_label(move || halting.get(), "Stop")}</button></Show>
+                        <Show when=move || !going()>
+                            <Show when=move || !left.with(Vec::is_empty)><button type="button" class="ghost" disabled=pending on:click=move |_| { own.set(Value::Null); screen.set(CHOICE) }>"Back"</button></Show>
+                            {let g = g.clone(); move || match mine.get() >= 4 {
+                                true => view! { <button type="button" class:ghost=move || !left.with(Vec::is_empty) disabled=pending on:click=move |_| screen.set(RESCUE)>"Next: rescue key"</button> }.into_any(),
+                                false => view! { <a class="btn" class:ghost=move || !left.with(Vec::is_empty) href=format!("#/{g}/overview")>"Go to Overview"</a> }.into_any(),
+                            }}
+                        </Show>
                     </div>
                 }.into_any()
             }
@@ -1241,6 +1370,88 @@ mod tests {
         let mut kick = json!({"catch": {"enabled": true, "action": "Kick"}});
         end_test_mode(&mut kick, |_| true);
         assert_eq!(kick["catch"]["action"], json!("Kick"));
+    }
+
+    #[test]
+    fn a_kept_choice_counts_only_where_nothing_changed_since() {
+        let saved = json!({"raider_list": {"enabled": true}, "automod": {"enabled": true}});
+        let set = [
+            json!(["raider_list.enabled", false, true]),
+            // Changed elsewhere since the choice.
+            json!(["automod.enabled", false, null]),
+            // Made by a person of a higher level.
+            json!(["antinuke.enabled", false, null]),
+        ];
+        let d = with_choices(&saved, &set, |sec| sec != "antinuke");
+        assert_eq!(d["raider_list"]["enabled"], json!(false));
+        assert_eq!(d["automod"]["enabled"], json!(true));
+        assert!(d["antinuke"].is_null());
+        // The browser keeps the choice and nothing of the recommended values.
+        let mut kept = choices(&saved, &d, |sec| sec != "antinuke");
+        assert_eq!(kept.pop(), Some(set[0].clone()));
+        assert!(kept.is_empty());
+    }
+
+    #[test]
+    fn the_headline_never_claims_more_than_the_run_did() {
+        let left = json!([{"step": "Roles", "text": "x", "action": {"kind": "again", "label": "Try again"}}]);
+        let say = |r: Value, n| headline(&r, n, "Home");
+        assert_eq!(
+            say(json!({"state": "done", "left": []}), 3),
+            "Home is protected"
+        );
+        assert_eq!(
+            say(json!({"state": "done", "left": []}), 0),
+            "Home is set up"
+        );
+        assert_eq!(
+            say(json!({"state": "stopped", "left": []}), 3),
+            "Setup was stopped"
+        );
+        for state in ["done", "failed", "cut"] {
+            let t = say(json!({"state": state, "left": left}), 3);
+            assert!(!t.contains("protected"), "{state}: {t}");
+        }
+        // An end that names nothing still has a way on.
+        assert_eq!(left_of(&json!({"state": "cut"}))[0].1["kind"], "again");
+    }
+
+    #[test]
+    fn what_shares_a_button_stands_together() {
+        let again = json!({"kind": "again", "label": "Try again"});
+        let see = json!({"kind": "overview", "label": "See it"});
+        let l = |t: &str, a: &Value| json!({"step": t, "text": t, "action": a});
+        let r = json!({"state": "done", "left": [l("a", &again), l("b", &see), l("c", &again), l("a", &again)]});
+        let got = left_of(&r);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0], (vec!["a".to_string(), "c".to_string()], again));
+    }
+
+    #[test]
+    fn a_wait_is_said_in_plain_words() {
+        let r = json!({"state": "running", "wait_until": 130});
+        assert_eq!(
+            progress(&r, 100.0),
+            "Discord asked Brim to wait. Setup goes on by itself in 30 seconds."
+        );
+        // The clock of this computer is an hour and more behind, or ahead.
+        assert!(progress(&r, -9000.0).ends_with("in a moment."));
+        assert!(progress(&r, 9000.0).ends_with("in a moment."));
+        let note = "Brim is protecting the server now (a raid). Nothing was changed. Try again when it ends.";
+        assert_eq!(
+            progress(&json!({"state": "waiting", "note": note}), 0.0),
+            "Brim is protecting the server now (a raid). Setup goes on by itself."
+        );
+    }
+
+    #[test]
+    fn what_must_be_solved_comes_before_what_can_be_skipped() {
+        let b = [
+            json!({"kind": "place", "may_skip": true}),
+            json!({"kind": "permissions", "may_skip": false}),
+        ];
+        assert_eq!(first_block(&b).unwrap()["kind"], "permissions");
+        assert_eq!(first_block(&b[..1]).unwrap()["kind"], "place");
     }
 
     /// Every part of the steps has a place: each protection sits in one of the four.
