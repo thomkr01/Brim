@@ -1214,20 +1214,34 @@ impl Rules {
     }
 }
 
-/// What a setup says before it starts about the channels it does not hide or open: the ones that
-/// stay closed to members, and the ones that Discord Onboarding keeps open to everyone.
-pub(crate) async fn stays(
-    st: &AppState,
-    guild: i64,
-    config: &Value,
-) -> Result<(Vec<String>, Vec<String>), ApiError> {
+/// The channels that a setup does not hide or open, by name.
+pub(crate) struct Stays {
+    /// Closed to members.
+    pub closed: Vec<String>,
+    /// Open to everyone, by Discord Onboarding.
+    pub shown: Vec<String>,
+    /// Open to everyone, because they have their own access.
+    pub open: Vec<String>,
+}
+
+/// What a setup says before it starts about the channels it leaves as they are.
+pub(crate) async fn stays(st: &AppState, guild: i64, config: &Value) -> Result<Stays, ApiError> {
     let (roles, chans) = (roles(st, guild).await?, channels(st, guild).await?);
     let rules = Rules::load(st, guild, config, &roles, &chans).await?;
-    let shown = chans.iter().filter(|c| rules.onboarding.contains(&c.id));
-    Ok((
-        rules.closed(&chans),
-        shown.map(|c| c.name.clone()).collect(),
-    ))
+    let named = |f: &dyn Fn(&ChannelImg) -> bool| -> Vec<String> {
+        let l = chans.iter().filter(|c| f(c));
+        l.map(|c| c.name.clone()).collect()
+    };
+    let shown = |c: &ChannelImg| rules.onboarding.contains(&c.id);
+    let door = id_of(&config["verification"]["channel"]);
+    Ok(Stays {
+        closed: rules.closed(&chans),
+        shown: named(&shown),
+        open: named(&|c| {
+            let may = brim_antinuke::reach::perms_in(c, &roles, guild as u64, &[], None);
+            c.kind != CATEGORY && Some(c.id) != door && !shown(c) && may & VIEW != 0
+        }),
+    })
 }
 
 /// The channels that let in who holds `held`: they may write in a text channel, or connect to a

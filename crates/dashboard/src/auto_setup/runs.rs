@@ -1947,6 +1947,81 @@ async fn a_server_to_read_is_set_up() {
     }
 }
 
+/// A role that may not write in a channel (Muted) is no reason to leave the channel open to people
+/// without the main role. What stays open to them is named before the start.
+#[tokio::test]
+async fn a_muted_role_leaves_no_channel_open() {
+    let Some(w) = World::new(234, json!({"world": "new"})).await else {
+        return;
+    };
+    let every = perms(&w.d.state().await, "@everyone") & !brim_antinuke::DANGEROUS_PERMS;
+    let make = async |name: &str, p: u64| {
+        let b = json!({"name": name, "permissions": p.to_string()});
+        owner_makes(&w, "roles", b).await
+    };
+    let member = make("Member", every).await;
+    let muted = make("Muted", 0).await;
+    let jail = make("Jailed", 0).await;
+    let vip = make("VIP", 0).await;
+    drag_to_top(&w).await;
+    let s = w.d.state().await;
+    let entry = |id: &Value, allow: u64, deny: u64| json!({"id": id, "type": 0, "allow": allow.to_string(), "deny": deny.to_string()});
+    let mute = entry(&muted, 0, SEND);
+    for name in ["Text Channels", "general", "General"] {
+        let at = format!("/channels/{}", w.channel(&s, name)["id"].as_str().unwrap());
+        let b = json!({"permission_overwrites": [mute]});
+        w.d.as_owner("PATCH", &at, b).await;
+    }
+    // The main role's View would beat the deny of a role: this one keeps its own access.
+    for (name, e) in [
+        ("lounge", entry(&jail, 0, VIEW)),
+        ("club", entry(&vip, VIEW, 0)),
+    ] {
+        let b = json!({"name": name, "permission_overwrites": [e]});
+        owner_makes(&w, "channels", b).await;
+    }
+    let v = w.check(one_click()).await;
+    let says = v["says"].as_array().unwrap();
+    let open = says
+        .iter()
+        .find(|t| t.as_str().unwrap().contains("stay open to everyone"));
+    let open = open.unwrap_or_else(|| panic!("{v:#}")).as_str().unwrap();
+    assert!(open.contains("lounge") && open.contains("club"), "{open}");
+    assert!(
+        !open.contains("general") && !open.contains("verification"),
+        "{open}"
+    );
+    all_ok(&w.run(one_click()).await);
+    let member: u64 = member.as_str().unwrap().parse().unwrap();
+    assert_eq!(main_role(&w.config().await), member);
+    let s = w.d.state().await;
+    for name in ["general", "General"] {
+        assert_eq!(may(&s, w.g, name, &[]) & VIEW, 0, "{name}");
+        assert_ne!(may(&s, w.g, name, &[member]) & VIEW, 0, "{name}");
+    }
+    let muted: u64 = muted.as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        may(&s, w.g, "general", &[member, muted]) & (VIEW | SEND),
+        VIEW
+    );
+    let jail: u64 = jail.as_str().unwrap().parse().unwrap();
+    assert_eq!(may(&s, w.g, "lounge", &[member, jail]) & VIEW, 0);
+    let left = w.rows().await;
+    assert!(!left.contains(&"channel_access".into()), "{left:?}");
+
+    // On other servers nothing stays open, so nothing is said.
+    let community = json!({"world": "community"});
+    for (n, world) in [(235, json!({"world": "new"})), (236, community)] {
+        let w = World::new(n, world).await.unwrap();
+        let says = w.check(one_click()).await["says"].to_string();
+        assert!(!says.contains("stay open to everyone"), "{says}");
+        assert_eq!(w.run(one_click()).await["state"], "done");
+        let s = w.d.state().await;
+        assert_eq!(may(&s, w.g, "general", &[]) & VIEW, 0);
+        assert_ne!(may(&s, w.g, "verification", &[]) & VIEW, 0);
+    }
+}
+
 /// Verification gives a role of the server's own: that is the main role, and no Member role is made
 /// that nobody gets.
 #[tokio::test]

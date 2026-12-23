@@ -1528,11 +1528,19 @@ pub fn role_overwrite(c: &ChannelImg, id: u64) -> OverwriteImg {
         })
 }
 
+/// An entry that lets nobody in and that holds after a main role is let in: the Muted role that may
+/// not write. Not one that keeps a role from seeing the channel or its history: the allow of the
+/// main role would beat it. A member's own deny beats the roles.
+fn only_denies(o: &OverwriteImg) -> bool {
+    o.allow == 0 && (!o.is_role || o.deny & MEMBER_ACCESS == 0)
+}
+
 /// The standard set for an open channel or category (owner decision 2026-11-16): @everyone cannot view,
 /// each main role (and each bot role) can view and read history; they write by their role's Send. Only what is missing is
 /// added: a bit the role already allows or denies, or that @everyone denies besides View (a
 /// read-only channel), stays as it is. Empty for a channel with its own access, which Channel
-/// Setup handles: an overwrite for anyone but @everyone, a main or bot role or `known`,
+/// Setup handles: an overwrite for anyone but @everyone, a main or bot role or `known` that does
+/// more than [`only_denies`],
 /// @everyone let in on purpose, a main role kept out, only some of the main roles let in, or a private channel (@everyone denied,
 /// no main role let in, and someone else let in: the Brim member in Channel Setup's limited
 /// channels and Brim's Logs, Staff and Staff Chat layouts, the quarantine role in a jail).
@@ -1543,6 +1551,7 @@ pub fn role_overwrite(c: &ChannelImg, id: u64) -> OverwriteImg {
 pub fn standard_overwrites(c: &ChannelImg, s: &Standard) -> Vec<OverwriteImg> {
     let ours = |o: &OverwriteImg| {
         s.known.contains(&o.target)
+            || only_denies(o)
             || (o.is_role
                 && (o.target == s.guild
                     || s.main_roles.contains(&o.target)

@@ -926,7 +926,14 @@ impl Design<'_> {
             self.note(MEMBERS, format!("Not changed: {why}."));
             return Ok(());
         }
-        let (closed, shown) = channel_access::stays(st, guild, config).await?;
+        let channel_access::Stays {
+            closed,
+            shown,
+            open,
+        } = channel_access::stays(st, guild, config).await?;
+        if !open.is_empty() {
+            self.out.says.push(format!("These channels stay open to everyone, also to people who did not verify, because they have their own settings for a role or a member: {}. To close one, set who sees it in Channel Setup.", names(&open)));
+        }
         if !closed.is_empty() {
             self.out.says.push(format!(
                 "These channels stay closed to members, because members cannot see them now: {}.",
