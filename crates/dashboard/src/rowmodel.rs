@@ -58,22 +58,37 @@ enum Kind {
     Choice,
 }
 
-/// The rows that are the owner's own choice (question 8): how the member list looks, where the
-/// ticket log sits, the golden channel's name and files, the notifications default, the standard
-/// set, staff access and Automod Immunity. Notes and parts that are off are choices too.
+/// The rows that are the owner's own choice (question 8), by id: how the member list looks, where
+/// the ticket log and the channels without a category sit, the golden channel's files, the
+/// notifications default, the standard set, staff access and Automod Immunity. Notes and parts that
+/// are off are choices too. The one list for the Keep button and the Keep route.
+fn choice(id: &str) -> bool {
+    id.starts_with(brim_antinuke::security::NOTE)
+        || off_row(id).is_some()
+        || matches!(
+            id,
+            "staff_hoist"
+                | "restore_off"
+                | "bot_hoist"
+                | "ticket_log_place"
+                | "loose_channels"
+                | "catch_files"
+                | "channel_access"
+                | "staff_access"
+                | "whitelist"
+                | "notifications"
+                | "jobs_given_up"
+                | "logging_off"
+        )
+}
+
 fn kind(setting: &str, id: &str) -> Kind {
     use Kind::*;
-    if id.starts_with(brim_antinuke::security::NOTE)
-        || off_row(id).is_some()
-        || id == "jobs_given_up"
-    {
+    if choice(id) {
         return Choice;
     }
     match setting {
-        crate::overview_on::RESTORE_ON | crate::overview_on::LOGGING_ON => Choice,
         crate::overview_on::REPORT_LOG => Own,
-        STAFF_HOIST | BOT_HOIST | TICKET_LOG_PLACE | LOOSE_CHANNELS | GOLDEN_NAME | CATCH_FILES
-        | STANDARD_ACCESS | STAFF_ACCESS | AUTOMOD_WHITELIST | "notifications" => Choice,
         // Who loses access, roles or immunity is counted or listed first; the recommended setup
         // changes many sections; the rest are not security.
         EVERYONE_TO_MAIN | crate::security_setup::FIX => Own,
@@ -541,27 +556,18 @@ fn may_keep(id: &str) -> bool {
     if let Some(key) = id.strip_prefix(PROFILE_LINE) {
         return crate::security_setup::wanted().contains_key(key);
     }
-    id.starts_with(brim_antinuke::security::NOTE)
-        || off_row(id).is_some()
-        || matches!(
-            id,
-            "staff_hoist"
-                | "restore_off"
-                | "bot_hoist"
-                | "ticket_log_place"
-                | "catch_files"
-                | "channel_access"
-                | "staff_access"
-                | "whitelist"
-                | "notifications"
-                | "jobs_given_up"
-                | "logging_off"
-        )
+    choice(id)
+}
+
+/// The Keep of the row of `n` channels outside a category, for a setup that leaves them there.
+pub(crate) fn keep_loose(n: usize) -> Option<(String, String)> {
+    let row = brim_antinuke::security::loose_check(n)?;
+    Some((row.id.clone(), shown(&row.id, &row.detail)))
 }
 
 /// Stores that row `id` is kept while it says `shown`.
 pub(crate) async fn store_keep(
-    st: &AppState,
+    db: impl sqlx::PgExecutor<'_>,
     guild: i64,
     id: &str,
     shown: &str,
@@ -573,7 +579,7 @@ pub(crate) async fn store_keep(
     .bind(guild)
     .bind(id)
     .bind(shown)
-    .execute(&st.db)
+    .execute(db)
     .await?;
     Ok(())
 }
@@ -595,7 +601,17 @@ pub(crate) async fn keep(
         let shown = shown
             .filter(|x| x.len() <= 64)
             .ok_or_else(|| ApiError::BadRequest("Reload the page and try again.".into()))?;
-        store_keep(st, guild, id, shown).await?;
+        // The row can be of an old page: a part that is on now has nothing to keep, and the note
+        // would hide the next time it goes off.
+        let mut tx = st.db.begin().await?;
+        let (_, now) = crate::store::locked(&mut tx, guild).await?;
+        if off_row(id).is_some() && !off_rows(&now).contains(&id) {
+            return Err(ApiError::BadRequest(
+                "This is on now, so there is nothing to keep. Reload the page.".into(),
+            ));
+        }
+        store_keep(&mut *tx, guild, id, shown).await?;
+        tx.commit().await?;
     } else {
         sqlx::query("DELETE FROM overview_kept WHERE guild_id = $1 AND row_id = $2")
             .bind(guild)
@@ -705,7 +721,7 @@ mod tests {
 
     #[test]
     fn only_choice_rows_and_profile_lines_can_be_kept() {
-        assert!(may_keep("staff_hoist"));
+        assert!(may_keep("staff_hoist") && may_keep("loose_channels"));
         assert!(may_keep("note_golden_name"));
         assert!(may_keep("security_profile:automod.auto_lockdown.enabled"));
         assert!(!may_keep("security_profile:nothing.here"));

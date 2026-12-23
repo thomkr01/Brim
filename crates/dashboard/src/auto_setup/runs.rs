@@ -2195,6 +2195,50 @@ async fn save(w: &World, c: Value) {
     tx.commit().await.unwrap();
 }
 
+/// Every row that offers a Keep takes it, and "Leave them" in the setup is the Keep of the
+/// channels outside a category.
+#[tokio::test]
+async fn every_keep_that_is_offered_is_taken() {
+    let Some(w) = World::new(87, json!({"world": "new"})).await else {
+        return;
+    };
+    w.sql("delete from overview_kept where guild_id = $1").await;
+    let press = async |b: Value| crate::ops::press(&w.st, &w.s, w.g, b).await;
+    for name in ["one", "two"] {
+        owner_makes(&w, "channels", json!({"name": name, "parent_id": null})).await;
+    }
+    let offers = async || -> Vec<Value> {
+        let l = w.overview().await;
+        l.into_iter()
+            .filter(|r| r["keep"]["setting"] == "keep_row")
+            .collect()
+    };
+    let all = offers().await;
+    let ids: Vec<&str> = all.iter().map(|r| r["id"].as_str().unwrap()).collect();
+    assert!(
+        ids.contains(&"loose_channels") && ids.contains(&"backups_off"),
+        "{ids:?}"
+    );
+    for r in &all {
+        let k = &r["keep"];
+        let b = json!({"setting": k["setting"], "role_id": k["role_id"], "shown": k["shown"]});
+        let done = press(b).await;
+        assert!(done.is_ok(), "{}: {:?}", r["id"], done.err());
+    }
+    assert!(offers().await.is_empty());
+
+    w.sql("delete from overview_kept where guild_id = $1").await;
+    all_ok(&w.run(one_click()).await);
+    let r = row_of(&w.overview().await, "loose_channels");
+    assert_eq!(r["severity"], "ok", "{r:#}");
+    // One more is another question.
+    let three = json!({"name": "three", "parent_id": null});
+    owner_makes(&w, "channels", three).await;
+    let r = row_of(&w.overview().await, "loose_channels");
+    assert_eq!(r["severity"], "warn", "{r:#}");
+    w.sql("delete from overview_kept where guild_id = $1").await;
+}
+
 /// The Fix made the log channel and Discord then refused a staff role: it says what is made and what
 /// is left, and the channel is saved.
 #[tokio::test]

@@ -1533,6 +1533,7 @@ impl Run {
             return Err(ApiError::Forbidden("your access changed during the setup"));
         }
         let (config, _) = settings(plan, p);
+        let (chosen, set, leave) = self.chosen().await;
         let mut tx = st.db.begin().await?;
         let (now, before) = store::locked(&mut tx, guild).await?;
         let mut latest = before.clone();
@@ -1546,6 +1547,15 @@ impl Run {
         };
         if plan.begins() && config["verification"]["enabled"] == true {
             brim_core::verify_pass::begin(&mut tx, guild).await?;
+        }
+        // What the person picked is no fault on the Overview.
+        let mut keeps = crate::security_setup::keep_lines(&latest, &chosen, level);
+        keeps.extend(crate::rowmodel::keep_off(&latest, &set, level));
+        if leave {
+            keeps.extend(crate::rowmodel::keep_loose(plan.loose));
+        }
+        for (id, shown) in keeps {
+            crate::rowmodel::store_keep(&mut *tx, guild, &id, &shown).await?;
         }
         p.saved = true;
         let mine = sqlx::query(
@@ -1581,18 +1591,12 @@ impl Run {
             }
             api::log_by(st, &self.s, guild, &latest, version, &what).await;
         }
-        // What the person picked is no fault on the Overview.
-        let (chosen, set) = self.chosen().await;
-        let mut keeps = crate::security_setup::keep_lines(&latest, &chosen, level);
-        keeps.extend(crate::rowmodel::keep_off(&latest, &set, level));
-        for (id, shown) in keeps {
-            crate::rowmodel::store_keep(st, guild, &id, &shown).await?;
-        }
         Ok(())
     }
 
-    /// The Advanced values picked at the start, and every change asked for, from the row.
-    async fn chosen(&self) -> (serde_json::Map<String, Value>, Vec<Value>) {
+    /// The Advanced values picked at the start, every change asked for, and whether the channels
+    /// outside a category stay there, from the row.
+    async fn chosen(&self) -> (serde_json::Map<String, Value>, Vec<Value>, bool) {
         let v: Option<Value> = sqlx::query_scalar(
             "SELECT choices FROM auto_setup_runs WHERE guild_id = $1 AND run = $2",
         )
@@ -1607,6 +1611,7 @@ impl Run {
         (
             serde_json::from_value(of("chosen")).unwrap_or_default(),
             serde_json::from_value(of("set")).unwrap_or_default(),
+            v["move_loose"] == false,
         )
     }
 
