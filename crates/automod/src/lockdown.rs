@@ -322,11 +322,13 @@ pub fn plan(
 /// Adds to a blind lock's plan the channels whose own overwrite lets a main role or @everyone
 /// see them: taking View Channel from the role does not hide those (the standard
 /// set gives every open channel such an allow). Each is saved in the snapshot as it is, so the
-/// unlock puts it back exactly. `overwrites` are (channel, role, allow, deny) of role overwrites.
+/// unlock puts it back exactly. With main roles @everyone keeps the verification channel (`door`):
+/// a new member who cannot see it would run out of time and be removed. `overwrites` are (channel, role, allow, deny) of role overwrites.
 pub fn hide_allowed(
     p: &mut Plan,
     guild_id: u64,
     main_roles: &[u64],
+    door: Option<u64>,
     staff: &[(u64, u64)],
     overwrites: &[(u64, u64, u64, u64)],
 ) {
@@ -341,6 +343,7 @@ pub fn hide_allowed(
         if !main.contains(&role)
             || allow & VIEW_CHANNEL == 0
             || p.snapshot.channel_denies.contains(&(channel, role))
+            || (role == guild_id && !main_roles.is_empty() && Some(channel) == door)
         {
             continue;
         }
@@ -1344,7 +1347,8 @@ mod tests {
         assert_eq!(denied(VIEW_CHANNEL), [(7, 10)]);
         // A blind lock hides what @everyone sees by a channel's own allow.
         let mut p = plan(&LockKind::Blind, G, &[10], &roles(), 5, false);
-        hide_allowed(&mut p, G, &[10], &[], &[(7, G, VIEW_CHANNEL, 0)]);
+        let open = [(7, G, VIEW_CHANNEL, 0), (8, G, VIEW_CHANNEL, 0)];
+        hide_allowed(&mut p, G, &[10], Some(8), &[], &open);
         assert_eq!(p.snapshot.channel_denies, [(7, G)]);
     }
 
@@ -1588,7 +1592,7 @@ mod tests {
             (9, 11, VIEW_CHANNEL, 0),
             (7, 10, VIEW_CHANNEL, 0),
         ];
-        hide_allowed(&mut p, G, &[10], &[], &ow);
+        hide_allowed(&mut p, G, &[10], None, &[], &ow);
         assert!(p.ops.contains(&Op::HideChannel {
             channel: 7,
             role: 10
@@ -1604,13 +1608,20 @@ mod tests {
         assert_eq!(p.snapshot.prior, [(7, 10, VIEW_CHANNEL | (1 << 16), 0)]);
         // Without a main role, @everyone's own allow counts.
         let mut q = plan(&LockKind::Blind, G, &[], &roles(), 5, false);
-        hide_allowed(&mut q, G, &[], &[], &[(7, G, VIEW_CHANNEL, 0)]);
+        hide_allowed(&mut q, G, &[], None, &[], &[(7, G, VIEW_CHANNEL, 0)]);
         assert_eq!(q.snapshot.channel_denies, [(7, G)]);
         // Staff keep the channel: their role is allowed in with what it may do of the lock's
         // part. A staff role kept out by its own overwrite, or a main role, gets nothing.
         let mut s = plan(&LockKind::Blind, G, &[10], &roles(), 5, false);
         let ow = [(7, 10, VIEW_CHANNEL, 0), (7, 13, 0, VIEW_CHANNEL)];
-        hide_allowed(&mut s, G, &[10], &[(12, 1 << 11), (13, 0), (10, 0)], &ow);
+        hide_allowed(
+            &mut s,
+            G,
+            &[10],
+            None,
+            &[(12, 1 << 11), (13, 0), (10, 0)],
+            &ow,
+        );
         assert!(s.ops.contains(&Op::ShowStaff {
             channel: 7,
             role: 12,

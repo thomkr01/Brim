@@ -343,6 +343,7 @@ async fn plan_now(
         }
     }
     if *kind == LockKind::Blind {
+        let door = cfg.verification.channel.map(|c| c.get());
         // A main role's own View allow on a channel keeps it in sight: those are hidden one by
         // one. A failed read must not stop the lock: it then takes View from the roles only.
         match app.http.guild_channels(gid).await {
@@ -368,7 +369,7 @@ async fn plan_now(
                         .filter(|r| r.perms & (1 << 3) == 0)
                         .map(|r| (r.id, r.perms))
                         .collect();
-                hide_allowed(&mut plan, gid.get(), &main_roles, &staff, &ows);
+                hide_allowed(&mut plan, gid.get(), &main_roles, door, &staff, &ows);
             }
             Err(e) => tracing::warn!(?e, "reading the channels for a blind lock failed"),
         }
@@ -410,6 +411,7 @@ pub(crate) async fn lock_new_channels(app: &App, gid: Id<GuildMarker>, made: &[u
     };
     let cfg = app.cfg(gid.get()).await?;
     let main_roles: Vec<u64> = cfg.lockdown.main_roles.iter().map(|r| r.get()).collect();
+    let door = cfg.verification.channel.map(|c| c.get());
     let ows: Vec<(u64, u64, u64, u64)> = app
         .http
         .guild_channels(gid)
@@ -447,7 +449,7 @@ pub(crate) async fn lock_new_channels(app: &App, gid: Id<GuildMarker>, made: &[u
         ops: vec![],
         snapshot: snap,
     };
-    hide_allowed(&mut plan, gid.get(), &main_roles, &staff, &ows);
+    hide_allowed(&mut plan, gid.get(), &main_roles, door, &staff, &ows);
     if plan.ops.is_empty() {
         return Ok(());
     }
