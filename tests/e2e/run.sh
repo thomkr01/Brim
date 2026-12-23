@@ -77,6 +77,7 @@ if [ -n "${DEEP:-}" ]; then
   node tests/e2e/dashboard.js
   # Every page as every level and every control (~1 h).
   psql "$DATABASE_URL" -q -f tests/e2e/levels.sql
+  node tests/e2e/setup.js
   node tests/e2e/deep.js
   exit
 fi
@@ -90,5 +91,7 @@ node tests/e2e/replay.js || sweep=$?
 node tests/e2e/pageload.js || sweep=$?
 deep=0; wait $matrix || deep=$?
 cat /tmp/e2e-matrix.log
-echo "dashboard.js: exit $sweep. Matrix, proofs and Fix all: exit $deep."
+# From the start of a setup to its result, as three levels: only this database has them.
+DATABASE_URL=$matrix_db DASHBOARD_URL=http://127.0.0.1:8081 node tests/e2e/setup.js || sweep=$?
+echo "The pages: exit $sweep. Matrix, proofs and Fix all: exit $deep."
 [ "$sweep" -eq 0 ] && [ "$deep" -eq 0 ]

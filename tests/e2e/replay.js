@@ -38,7 +38,7 @@ const READS = {
   'the run of the setup': { at: 'wizard', path: '/wizard/auto-setup', times: 4,
     answer: (_, n) => { const names = ['Roles', 'Logs', 'Staff channels', 'Information', 'Quarantine'], step = Math.min(4, Math.floor(n / 2)); return { state: 'running', step, names, steps: names.slice(0, step).map((name) => ({ step: name, ok: true, note: null })), note: null, stopping: false, wait_until: n > 2 ? WAIT : null, on: [], left: [] }; } },
   // One answer for the run and the check: the entry above leaves a run in the storage that these pages share.
-  'the check before the setup': { at: 'wizard', path: '/wizard/auto-setup', times: 4, before: (p) => press(p.locator('button.setup-way', { hasText: '1-click' })),
+  'the check before the setup': { at: 'wizard', path: '/wizard/auto-setup', times: 1, before: (p) => press(p.locator('button.setup-way', { hasText: '1-click' })),
     answer: () => ({ state: 'none', blocks: [{ kind: 'place', text: 'Two roles are above the role of Brim.', fix: 'Drag the role of Brim to the top.', url: null, may_skip: true }] }) },
   'the state of the feeds': { at: 'feeds', path: '/feeds', times: 1,
     answer: (j, n) => ({ ...j, feeds: [1, 2, 3].map((id) => ({ id, kind: 'rss', name: `Feed ${id}`, source_name: `Feed ${id}`, target: `https://example.org/${id}`, channel: '1', on: true, events: [], asked: n < 2 ? 'check' : null })) }) },
@@ -56,7 +56,7 @@ const READS = {
     act: (p) => press(p.locator('main .card button', { hasText: 'Save' })),
     answer: (_, n) => (n > 1 ? [4, 3, 2, 1] : [2, 1]).map((id) => ({ id, user_id: `90000000000000000${id}`, author_id: '200000000000000001', text: `Note ${id}`, at: '2026-11-20', edits: [] })) },
   'a save with a working sign on its button': { at: () => `embeds/${psql("insert into embeds (guild_id, name, updated_by, saved_at, message) values (100000000000000001, 'steady', 200000000000000001, now(), jsonb_build_object('content', 'Hello')) returning id")}`,
-    path: '/tag', times: 1, before: async (p) => { await p.locator('.tabs button', { hasText: 'Automation' }).click(); await p.locator('#mbtag').fill('steady'); },
+    path: '/tag', times: 1, before: async (p) => { await p.locator('.tabs button', { hasText: 'Automation' }).click(); await settle(p); await p.locator('#mbtag').fill('steady'); },
     act: (p) => press(p.locator('button', { hasText: 'Save tag' })) },
   'the Refresh button': { at: 'overview', path: '/score', times: 1, act: (p) => press(p.locator('button.refresh:visible')) },
 };

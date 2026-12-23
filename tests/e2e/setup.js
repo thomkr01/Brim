@@ -158,13 +158,19 @@ const run = async (browser, gid, { shots, only } = {}) => {
   });
 
   await part('a server with members', async (person) => {
-    const s = server({ members: 3000 }), page = await person();
+    // What the check says that people lose stands in the question.
+    const says = ['What @everyone may do in your server moves to the Member role, so a lockdown can stop members.', 'Members lose: Mention @everyone.', 'These roles can no longer mention @everyone: Gamer, Blue.'];
+    const s = server({ members: 3000, says }), page = await person();
     await open(page, s);
     await button(page, '1-click setup').click();
     if (await shows(page.locator('.modal button', { hasText: 'Turn on and continue' }), 1500)) await modal(page, 'Turn on and continue');
     const ask = page.locator('.modal', { hasText: 'Create channels?' });
     if (!(await shows(ask.getByText(/3,000 members.*takes longer/)))) failed.push('setup: the question before the start says nothing about the members here');
+    for (const x of says) if (!(await ask.innerText()).includes(x)) failed.push(`setup: the question before the start does not say "${x}"`);
     await shot(page, 'question');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await shot(page, 'phone_question');
+    await page.setViewportSize({ width: 1280, height: 900 });
     await modal(page, 'Create Channels');
     await head(page, /^Setting up /, 'after the start');
     Object.assign(s, { step: 6, giving: { done: 120, total: 3000 } });
