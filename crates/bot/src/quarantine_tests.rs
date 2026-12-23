@@ -4464,7 +4464,7 @@ async fn a_rejoin_on_a_big_server_is_read_by_id() {
 /// matches, and their roles as before when it only logs. A match with a banned member is held too.
 #[tokio::test]
 async fn an_alt_match_does_what_the_server_set() {
-    let Some(t) = T::new(914).await else { return };
+    let Some(t) = T::new(917).await else { return };
     let (new, other, banned) = (t.base * 10 + 1, t.base * 10 + 2, t.base * 10 + 3);
     // One server per setting: `i` is the server, `set` its alt settings.
     let case = |i: u64, set: Value, matched: u64| {
@@ -4540,7 +4540,7 @@ async fn an_alt_match_does_what_the_server_set() {
 /// that goes on made so far.
 #[tokio::test]
 async fn a_setup_run_holds_the_backup_back_and_a_restore_keeps_what_it_made() {
-    let Some(t) = T::new(159).await else { return };
+    let Some(t) = T::new(922).await else { return };
     let cfg = json!({"backups": {"enabled": true}, "lockdown": {"main_roles": ["21"]}});
     server(&t, 0, cfg).await;
     let g = t.g(0).get() as i64;

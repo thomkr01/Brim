@@ -195,7 +195,7 @@ mod tests {
     /// before it heard of the save.
     #[tokio::test]
     async fn a_join_during_a_setup_makes_no_second_channel() {
-        let Some(t) = T::new(912).await else { return };
+        let Some(t) = T::new(921).await else { return };
         let g = t.g(0).get();
         let cfg = json!({"verification": {"enabled": true, "mode": "Captcha",
             "target": "Everyone", "roles": ["503"]}});

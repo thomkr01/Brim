@@ -656,7 +656,9 @@ mod tests {
         );
         let order: Vec<&str> = {
             let mut rs: Vec<&Value> = live.roles.iter().collect();
-            rs.sort_by_key(|r| r["position"].as_u64());
+            // On a shared position the lower id stands higher.
+            let id = |r: &Value| r["id"].as_str().and_then(|i| i.parse::<u64>().ok());
+            rs.sort_by_key(|r| (r["position"].as_u64(), std::cmp::Reverse(id(r))));
             rs.iter().filter_map(|r| r["name"].as_str()).collect()
         };
         let pos = |n: &str| order.iter().position(|x| *x == n).unwrap();

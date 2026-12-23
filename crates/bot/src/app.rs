@@ -1306,7 +1306,7 @@ mod save_tests {
     /// Setup saved while the bot was down: its follow-up work runs at the start, once.
     #[tokio::test]
     async fn a_save_made_while_the_bot_was_down_is_caught_up() {
-        let Some(t) = T::new(913).await else { return };
+        let Some(t) = T::new(920).await else { return };
         let clear = "DELETE FROM config_handled WHERE guild_id BETWEEN $1 AND $1 + 9";
         t.exec(clear).await;
         let g = t.g(0).get();
