@@ -1093,10 +1093,12 @@ pub(crate) async fn weaker_settings(
     st: &AppState,
     guild: i64,
 ) -> Result<serde_json::Map<String, Value>, ApiError> {
-    let now = st
-        .discord
-        .call(Method::GET, &format!("/guilds/{guild}"), None)
-        .await?;
+    let path = format!("/guilds/{guild}");
+    Ok(weaker_in(&st.discord.call(Method::GET, &path, None).await?))
+}
+
+/// [`weaker_settings`] of a server that was read already (`now`).
+pub(crate) fn weaker_in(now: &Value) -> serde_json::Map<String, Value> {
     let n = |k: &str| now[k].as_u64().unwrap_or(0);
     let mut body = serde_json::Map::new();
     for (setting, weaker) in [
@@ -1109,7 +1111,7 @@ pub(crate) async fn weaker_settings(
             body.insert(key.into(), json!(value));
         }
     }
-    Ok(body)
+    body
 }
 
 /// The golden channel's topic. The warning post (the bot's `reply.catch.warning`, pinned) names

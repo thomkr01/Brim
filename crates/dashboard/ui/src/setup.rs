@@ -535,14 +535,10 @@ fn tab(url: &str) -> &'static str {
     }
 }
 
-/// Reads which of Discord's own settings are weaker than Brim's. A failed read leaves it unknown.
-async fn read_weaker(g: &str, weaker: RwSignal<Option<Vec<String>>>) {
-    let url = format!("/api/guilds/{g}/wizard/discord-settings");
-    if let Ok(v) = api("GET", &url, None).await {
-        let keys = v["weaker"].as_array().into_iter().flatten();
-        let keys = keys.filter_map(|x| x.as_str().map(String::from));
-        weaker.try_set(Some(keys.collect()));
-    }
+/// The texts of a list from the server.
+fn texts(v: &Value) -> Vec<String> {
+    let l = v.as_array().into_iter().flatten();
+    l.filter_map(|x| x.as_str().map(String::from)).collect()
 }
 
 /// A card that is clicked on and off.
@@ -615,7 +611,9 @@ pub fn Wizard(guild: String) -> impl IntoView {
     let blocks = RwSignal::new(Vec::<Value>::new());
     let (from, skip_above) = (RwSignal::new(CHOICE), RwSignal::new(false));
     // The questions before a start are answered. The answer about loose channels, for the next try.
+    // `answered`: the run whose questions were answered here, by the time it began.
     let (agreed, loose) = (RwSignal::new(false), RwSignal::new(None::<bool>));
+    let answered = RwSignal::new(kept["answered"].clone());
     // The setup is being checked, started or saved: the buttons wait, so a second press starts nothing.
     let starting = RwSignal::new(false);
     let pending = move || starting.get();
@@ -699,7 +697,11 @@ pub fn Wizard(guild: String) -> impl IntoView {
         if let Ok(s) = api("GET", &format!("/api/guilds/{g}/schema"), None).await {
             fields.try_set(s);
         }
-        read_weaker(&g, weaker).await;
+        // A failed read leaves it unknown; the check before a start says it again.
+        let url = format!("/api/guilds/{g}/wizard/discord-settings");
+        if let Ok(v) = api("GET", &url, None).await {
+            weaker.try_set(Some(texts(&v["weaker"])));
+        }
     });
 
     // Website has no Action: the draft says so at once, and the Action from before comes back with
@@ -733,7 +735,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
             DONE => None,
             at => Some(at),
         };
-        let v = json!({"screen": keep, "set": set, "quick": quick.get(), "discord": set_discord.get(), "admin": admin_chat.get(), "owner": owner_chat.get(), "staff": staff_chat.get(), "picks": picks.get(), "name": member_name.get(), "action": before_web.get()});
+        let v = json!({"screen": keep, "set": set, "quick": quick.get(), "discord": set_discord.get(), "admin": admin_chat.get(), "owner": owner_chat.get(), "staff": staff_chat.get(), "picks": picks.get(), "name": member_name.get(), "answered": answered.get(), "action": before_web.get()});
         if !loaded.get() {
             return;
         }
@@ -822,6 +824,13 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 let r = api("GET", &format!("/api/guilds/{g}/config"), None).await;
                 if let (Ok(v), false) = (r, val.is_disposed()) {
                     take(&v, &chose());
+                }
+                // The names of what the run made. The settings can be newer by now, so only the draft is built again.
+                let r = api("GET", &format!("/api/guilds/{g}/discord"), None).await;
+                if let (Ok(d), false) = (r, val.is_disposed()) {
+                    let set = chose();
+                    dc.set(d);
+                    val.set(orig.with_untracked(|o| with_choices(o, &set, can)));
                 }
             });
         } else if at == RUN && known {
@@ -997,6 +1006,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                 if let Some(b) = v["blocks"].as_array().filter(|b| !b.is_empty()) {
                     return block(b.clone());
                 }
+                answered.set(v["began"].clone());
                 // The names of the steps are there at once; an answer that is on its way is from before.
                 turn.update_value(|t| *t += 1);
                 reading.set_value(false);
@@ -1006,6 +1016,7 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     }
                     for (k, v) in [
                         ("state", json!("running")),
+                        ("began", v["began"].clone()),
                         ("step", json!(0)),
                         ("steps", json!([])),
                         ("note", Value::Null),
@@ -1057,28 +1068,25 @@ pub fn Wizard(guild: String) -> impl IntoView {
     };
 
     // Asks what stands in the way: something does, so the block screen shows it; nothing does, so the
-    // setup goes on. `quiet`: the page asks by itself, so a failed answer says nothing.
-    let checking = StoredValue::new(false);
+    // setup goes on. `quiet`: the page asks by itself, so a failed answer says nothing, and a press
+    // does not wait for it: the answer to an older question (`look`) counts for nothing.
+    let (checking, look) = (StoredValue::new(false), StoredValue::new(0u32));
     let g = guild.clone();
     let check = move |quiet: bool| {
-        if checking.get_value() {
+        if quiet && checking.get_value() {
             return;
         }
         checking.set_value(true);
+        look.update_value(|n| *n += 1);
+        let this = look.get_value();
         if !quiet {
             starting.set(true);
         }
         let (g, questions, was) = (g.clone(), questions.clone(), screen.get_untracked());
         spawn_local(async move {
-            if weaker.get_untracked().is_none() {
-                read_weaker(&g, weaker).await;
-                if msg.text_disposed() {
-                    return;
-                }
-            }
             let url = format!("/api/guilds/{g}/wizard/auto-setup/check");
             let r = api("POST", &url, Some(asked())).await;
-            if msg.text_disposed() {
+            if msg.text_disposed() || look.get_value() != this {
                 return;
             }
             checking.set_value(false);
@@ -1091,8 +1099,8 @@ pub fn Wizard(guild: String) -> impl IntoView {
             }
             let skip = skip_above.get_untracked();
             if let Ok(v) = &r {
-                let l = v["says"].as_array().into_iter().flatten();
-                says.set(l.filter_map(|x| Some(x.as_str()?.to_string())).collect());
+                says.set(texts(&v["says"]));
+                weaker.set(Some(texts(&v["weaker"])));
             }
             let list: Vec<Value> = match &r {
                 Ok(v) => v["blocks"]
@@ -1102,13 +1110,14 @@ pub fn Wizard(guild: String) -> impl IntoView {
                     .filter(|b| !(skip && b["may_skip"] == true))
                     .cloned()
                     .collect(),
-                Err(e) if was == BLOCKED => {
+                // Nobody is asked with an old list, or with none.
+                Err(e) if was == BLOCKED || !agreed.get_untracked() => {
                     if !quiet {
                         msg.err(e.clone());
                     }
                     return;
                 }
-                // The start checks the same again.
+                // Asked and answered: the start checks the same again.
                 Err(_) => vec![],
             };
             if !list.is_empty() {
@@ -1147,7 +1156,10 @@ pub fn Wizard(guild: String) -> impl IntoView {
             if mine.get_untracked() < 3 {
                 return apply();
             }
-            // A result is there only after a start, so its questions were answered.
+            // The result can be of a run that another person started: then nobody answered here.
+            let fresh = fresh
+                || answered
+                    .with_untracked(|a| a.is_null() || run.with_untracked(|r| r["began"] != *a));
             agreed.set(!fresh);
             if fresh {
                 loose.set(None);

@@ -178,6 +178,7 @@ type Row = (
     Option<Value>,
     Option<Value>,
     Option<bool>,
+    Option<String>,
 );
 
 async fn state(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
@@ -186,19 +187,21 @@ async fn state(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
         "SELECT CASE WHEN state IN ('running', 'waiting') AND updated_at < now() - $2::interval
                      THEN 'cut' ELSE state END, step, steps, note, stop,
                 extract(epoch FROM wait_until)::bigint, works, todo,
-                coalesce((progress->>'asked')::bigint, 0) > 0 AND jsonb_typeof(progress->'here') = 'null'
+                coalesce((progress->>'asked')::bigint, 0) > 0 AND jsonb_typeof(progress->'here') = 'null',
+                extract(epoch FROM began)::text
            FROM auto_setup_runs WHERE guild_id = $1",
     )
     .bind(guild)
     .bind(STALE)
     .fetch_optional(&st.db)
     .await?;
-    let (state, step, steps, note, stop, wait, works, todo, gives) = row.unwrap_or((
+    let (state, step, steps, note, stop, wait, works, todo, gives, began) = row.unwrap_or((
         "none".into(),
         0,
         json!([]),
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -215,6 +218,8 @@ async fn state(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> R
     Ok(Json(json!({
         "names": STEPS, "state": state, "step": step, "steps": steps, "note": note,
         "stopping": stop, "wait_until": wait, "giving": giving,
+        // Names the run: a restart goes on with the same one.
+        "began": began,
         "on": works.unwrap_or(json!([])), "left": todo.unwrap_or(json!([])),
     })))
 }
@@ -231,7 +236,8 @@ async fn stop(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
 }
 
 /// What stops the setup `b` on this server, before anyone starts it: planned on one read of the
-/// server, with the same choices the start gets, so a choice that stops it is said here too.
+/// server, with the same choices the start gets, so a choice that stops it is said here too. From
+/// the same read: Discord's own settings that are weaker than Brim's now.
 /// Nothing is sent or saved, so settings that ask for 2FA are planned without it.
 async fn check(
     State(st): State<AppState>,
@@ -241,6 +247,7 @@ async fn check(
 ) -> Res {
     api::require(&st, &s, guild, Level::Admin, false).await?;
     let first = Picture::read(&st, guild).await?;
+    let weaker = sections::weaker_in(&first.info);
     let s = Sess {
         stepped_up: true,
         step_up_guild: Some(guild),
@@ -248,7 +255,10 @@ async fn check(
     };
     let (_, config) = store::current(&st.db, guild).await?;
     let p = design(&st, &s, guild, &b, first, config).await?;
-    Ok(Json(json!({"blocks": p.blocks, "says": p.says})))
+    let weaker: Vec<&String> = weaker.keys().collect();
+    Ok(Json(
+        json!({"blocks": p.blocks, "says": p.says, "weaker": weaker}),
+    ))
 }
 
 /// Starts a run. Before its first change it answers what stops it (`blocks`), or how many channels
@@ -310,7 +320,7 @@ async fn start(
     };
     // The one lock: a second press or tab starts no second run.
     let run: i64 = rand::random();
-    let claimed: Result<Option<i64>, _> = sqlx::query_scalar(
+    let claimed: Result<Option<String>, _> = sqlx::query_scalar(
         "INSERT INTO auto_setup_runs (guild_id, run, state, started_by, choices, plan, progress, began, updated_at)
          VALUES ($1, $4, 'running', $2, $5, $6, '{}', now(), now())
          ON CONFLICT (guild_id) DO UPDATE SET run = $4, state = 'running', step = 0, steps = '[]', note = NULL,
@@ -318,7 +328,7 @@ async fn start(
              wait_until = NULL, works = NULL, todo = NULL, updated_at = now()
          WHERE auto_setup_runs.state NOT IN ('running', 'waiting')
             OR auto_setup_runs.updated_at < now() - $3::interval
-         RETURNING guild_id",
+         RETURNING extract(epoch FROM began)::text",
     )
     .bind(guild)
     .bind(s.user_id)
@@ -328,8 +338,8 @@ async fn start(
     .bind(plan.as_ref().map(|p| json!(p)))
     .fetch_optional(&st.db)
     .await;
-    match claimed {
-        Ok(Some(_)) => {}
+    let began = match claimed {
+        Ok(Some(b)) => b,
         Ok(None) => {
             held.done().await;
             return Err(GOES);
@@ -338,7 +348,7 @@ async fn start(
             held.done().await;
             return Err(e.into());
         }
-    }
+    };
     let job = Job {
         b,
         first,
@@ -350,7 +360,7 @@ async fn start(
     };
     // Its own task: a closed tab does not cut the run off half-way.
     tokio::spawn(Run::new(st, s, guild, run).go(job, seat));
-    Ok(Json(json!({"started": true})))
+    Ok(Json(json!({"started": true, "began": began})))
 }
 
 type Cut = (i64, i64, Value, Option<Value>, Option<Value>, bool);

@@ -199,8 +199,12 @@ impl World {
 
     /// Starts a run and waits for its end.
     async fn run(&self, body: Value) -> Value {
-        assert_eq!(self.start(body).await.unwrap(), json!({"started": true}));
-        self.ended().await
+        // The start names its run as the state does, so the page knows whose result it shows.
+        let started = self.start(body).await.unwrap();
+        assert_eq!(started["started"], true);
+        let end = self.ended().await;
+        assert!(started["began"].is_string() && started["began"] == end["began"]);
+        end
     }
 
     async fn writes(&self) -> Vec<Call> {
@@ -657,6 +661,13 @@ async fn what_cannot_work_is_said_before_the_first_change() {
         .map(|b| b["kind"].as_str().unwrap())
         .collect();
     assert_eq!(kinds, ["roles_full", "channels_full"], "{r:#}");
+    // The question before the start names Discord's own settings as they are now.
+    let weaker = [
+        "default_message_notifications",
+        "explicit_content_filter",
+        "verification_level",
+    ];
+    assert_eq!(w.check(one_click()).await["weaker"], json!(weaker));
     assert!(w.writes().await.is_empty());
 }
 
@@ -2246,7 +2257,8 @@ async fn the_new_member_role_gets_every_channel_of_the_old_one() {
     for name in ["mod-logs", "staff-chat"] {
         assert_eq!(may_in(name).await & VIEW, 0, "{name}");
     }
-    assert_eq!(w.check(b.clone()).await["says"], json!([]));
+    let c = w.check(b.clone()).await;
+    assert_eq!((&c["says"], &c["weaker"]), (&json!([]), &json!([])));
 
     // Closed on purpose while the role lives: it stays so, and setup says it.
     let s = w.d.state().await;

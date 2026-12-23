@@ -21,20 +21,20 @@ const SAVED = {
 };
 
 // One server's run, shared by every window of a test: what the checks answer and what the page sent.
-const server = (more = {}) => ({ state: 'none', step: 0, blocks: [], left: [], on: ['verification', 'antinuke', 'automod', 'catch'], loose: 0, refuse: null, sent: [], saves: [], checks: 0, wait: null, giving: null, stopping: false, note: null, config: {}, version: 0, conflicts: 0, weaker: [], asked: [], members: null, web: false, real: false, saved: {}, ...more });
-const answer = (s) => ({ names: NAMES, state: s.state, step: s.step, steps: NAMES.slice(0, s.state === 'done' ? 7 : s.step).map((step) => ({ step, ok: true, note: null })), note: s.note, stopping: s.stopping, wait_until: s.wait, giving: s.giving, on: s.on, left: s.left });
+const server = (more = {}) => ({ state: 'none', step: 0, blocks: [], left: [], on: ['verification', 'antinuke', 'automod', 'catch'], loose: 0, refuse: null, sent: [], saves: [], checks: 0, wait: null, giving: null, stopping: false, note: null, config: {}, version: 0, conflicts: 0, weaker: [], asked: [], members: null, roles: null, began: null, lame: null, web: false, real: false, saved: {}, ...more });
+const answer = (s) => ({ names: NAMES, state: s.state, step: s.step, steps: NAMES.slice(0, s.state === 'done' ? 7 : s.step).map((step) => ({ step, ok: true, note: null })), note: s.note, stopping: s.stopping, wait_until: s.wait, giving: s.giving, on: s.on, left: s.left, began: s.began });
 const play = async (page, gid, s) => {
   await page.route((u) => u.pathname.startsWith(`/api/guilds/${gid}/`), async (r) => {
     const q = r.request(), what = new URL(q.url()).pathname.split(`/${gid}/`)[1];
     if (q.method() !== 'GET' && !what.startsWith('wizard/auto-setup')) s.saves.push(`${q.method()} ${what}`);
     // A save without a run: the real server takes or refuses it, and says what is on after it.
     if (s.real && (q.method() !== 'GET' || what === 'config' || what === 'wizard/on') && what !== 'wizard/auto-setup') return r.continue();
-    if (what === 'wizard/auto-setup/check') { s.checks += 1; s.asked.push(q.method() === 'POST' ? q.postDataJSON() : null); return r.fulfill({ json: { blocks: s.blocks, says: s.says || [] } }); }
+    if (what === 'wizard/auto-setup/check') { s.checks += 1; s.asked.push(q.method() === 'POST' ? q.postDataJSON() : null); const json = { blocks: s.blocks, says: s.says || [], weaker: Array.isArray(s.weaker) ? s.weaker : [] }; if (s.lame) await s.lame; return s.refuse === 'check' ? r.fulfill({ status: 502, json: { error: 'Discord did not answer.' } }) : r.fulfill({ json }).catch(() => {}); }
     if (what === 'wizard/auto-setup/stop') { s.stopping = true; return r.fulfill({ json: { ok: true } }); }
     if (what === 'wizard/discord-settings') return s.weaker === 'fails' ? r.fulfill({ status: 502, json: { error: 'Discord did not answer.' } }) : r.fulfill({ json: { weaker: s.weaker } });
     // A server where nothing was set up yet, whatever the tests before this one saved.
     if (what === 'config' && q.method() === 'GET') { const real = await r.fetch(), j = await real.json(); return r.fulfill({ json: { ...j, config: s.config, version: s.version } }); }
-    if (what === 'discord' && s.members) { const j = await (await r.fetch()).json(); return r.fulfill({ json: { ...j, members: s.members } }); }
+    if (what === 'discord' && (s.members || s.roles)) { const j = await (await r.fetch()).json(); return r.fulfill({ json: { ...j, members: s.members ?? j.members, roles: [...(s.roles || []), ...j.roles] } }); }
     if (what === 'schema' && s.web) {
       // As on a Brim with captcha keys.
       const j = await (await r.fetch()).json(), mode = j.find((x) => x.name === 'verification').fields.find((f) => f.path === 'mode');
@@ -53,8 +53,8 @@ const play = async (page, gid, s) => {
     if (s.conflicts) { s.conflicts -= 1; s.version += 1; Object.assign(s.config, s.theirs); return r.fulfill({ status: 409, json: { error: 'config changed, reload' } }); }
     if (s.refuse) return r.fulfill({ status: 403, json: { error: s.refuse } });
     if (s.loose && body.move_loose === null) return r.fulfill({ json: { ask_loose: s.loose } });
-    Object.assign(s, { state: 'running', step: 0, stopping: false, ...s.next });
-    return r.fulfill({ json: { started: true } });
+    Object.assign(s, { state: 'running', step: 0, stopping: false, began: `run ${s.sent.length}`, ...s.next });
+    return r.fulfill({ json: { started: true, began: s.began } });
   });
 };
 
@@ -311,6 +311,93 @@ const run = async (browser, gid, { shots, only } = {}) => {
     s.state = 'done';
     await head(page, / is protected$/, 'the second try');
     if (s.sent.length !== 2) failed.push(`setup: "Try again" sent ${s.sent.length - 1} starts`);
+  });
+
+  await part('a run of another person', async (person) => {
+    // Nobody answered the questions here, so "Try again" asks them, and only the first time.
+    const again = [{ step: 'Roles', text: 'Discord did not answer.', action: { kind: 'again', label: 'Try again', url: null } }];
+    const s = server({ state: 'done', began: 'theirs', left: again, says: ['Members lose: Mention @everyone.'], next: { left: again } }), page = await person();
+    await open(page, s, { screen: 5, set: [] });
+    await head(page, /^Setup is not finished yet$/, 'the result of another person');
+    await button(page, 'Try again').click();
+    if (await shows(page.locator('.modal button', { hasText: 'Turn on and continue' }), 3000)) await modal(page, 'Turn on and continue');
+    if (!(await shows(page.locator('.modal', { hasText: 'Members lose: Mention @everyone.' })))) failed.push('setup: "Try again" after the run of another person shows no list of what changes');
+    if (s.sent.length) failed.push('setup: "Try again" after the run of another person starts with no question');
+    await modal(page, 'Create Channels');
+    await head(page, /^Setting up /, 'after the questions');
+    s.state = 'done';
+    await head(page, /^Setup is not finished yet$/, 'the own result');
+    await button(page, 'Try again').click();
+    await head(page, /^Setting up /, '"Try again" after the own run');
+    if (s.sent.length !== 2) failed.push(`setup: "Try again" after the own run made ${s.sent.length} starts`);
+  });
+
+  await part('a press while the page checks by itself', async (person) => {
+    const s = server({ blocks: [{ kind: 'channels_full', text: 'The server has 500 channels, and Discord allows no more.', fix: 'Delete 8 channels.', url: null, may_skip: false }] });
+    const page = await person();
+    await open(page, s);
+    await button(page, '1-click setup').click();
+    await head(page, /^One thing/, 'a block');
+    // The page's own check hangs, and the person goes back and presses again.
+    let answer;
+    s.lame = new Promise((done) => { answer = done; });
+    if ((await until(() => s.checks, (n) => n > 1, 15000)) < 2) failed.push('setup: the block screen does not look again by itself');
+    Object.assign(s, { lame: null, blocks: [] });
+    await button(page, 'Back').click();
+    await head(page, /^Let’s protect /, 'back from a block');
+    await settle(page, 1000);
+    await button(page, '1-click setup').click();
+    await agree(page, 5000);
+    answer();
+    await head(page, /^Setting up /, 'a press while the page checks by itself');
+  });
+
+  await part('names of a run', async (person) => {
+    // The run made a role: the steps name it without a reload.
+    const s = server({ left: [{ step: 'Roles', text: 'Discord did not answer.', action: { kind: 'again', label: 'Try again', url: null } }] }), page = await person();
+    await open(page, s);
+    await button(page, '1-click setup').click();
+    await agree(page);
+    await head(page, /^Setting up /, 'after the start');
+    Object.assign(s, { state: 'done', version: 1, config: { lockdown: { main_roles: ['300000000000000777'] } }, roles: [{ id: '300000000000000777', name: 'Fresh Member', managed: false, position: 1, permissions: '0', color: 0 }] });
+    await head(page, /^Setup is not finished yet$/, 'the result');
+    await settle(page);
+    await button(page, 'Back').click();
+    await head(page, /^Let’s protect /, 'back from the result');
+    await button(page, 'Choose myself').click();
+    await head(page, /join/, 'the first step');
+    await page.locator('.setup-adv > summary').click();
+    if (!(await shows(page.locator('.setup-adv', { hasText: 'Fresh Member' })))) failed.push('setup: the role that a run made has no name in the steps');
+    if (await page.locator('.setup-adv', { hasText: 'not found' }).count()) failed.push('setup: the role that a run made shows as not found');
+  });
+
+  await part('an old list', async (person) => {
+    const s = server({ says: ['Members lose: Embed Links.'] }), page = await person();
+    await open(page, s);
+    const ask = page.locator('.modal', { hasText: 'Create channels?' });
+    const press = async () => { await button(page, '1-click setup').click(); if (await shows(page.locator('.modal button', { hasText: 'Turn on and continue' }), 1500)) await modal(page, 'Turn on and continue'); };
+    await press();
+    if (!(await shows(ask.getByText('Members lose: Embed Links.')))) failed.push('setup: the question does not say what members lose');
+    await modal(page, 'Cancel');
+    await settle(page);
+    // A check that fails: nobody is asked with the list from before.
+    s.refuse = 'check';
+    await press();
+    if (!(await shows(page.locator('.toast.bad', { hasText: 'Discord did not answer' })))) failed.push('setup: a check that failed says nothing');
+    await settle(page);
+    if (await page.locator('.modal').count()) failed.push('setup: a check that failed asks with an old list');
+    if (await page.locator('.modal').count()) await modal(page, 'Cancel');
+    // The server changed since: the list is the one of now, Discord's own settings too.
+    Object.assign(s, { refuse: null, says: ['Members lose: Attach Files.'], weaker: ['explicit_content_filter'] });
+    await settle(page);
+    await press();
+    await shows(ask);
+    const text = await ask.innerText();
+    for (const x of ['Members lose: Attach Files.', 'images from all members are scanned']) if (!text.includes(x)) failed.push(`setup: the question does not say "${x}"`);
+    if (text.includes('Embed Links')) failed.push('setup: the question says what was true before');
+    await modal(page, 'Create Channels');
+    await head(page, /^Setting up /, 'after the start');
+    if (s.sent[0]?.discord !== true) failed.push('setup: a setting of Discord that got weaker is not sent');
   });
 
   await part('a rescue key and a lost connection', async (person) => {
