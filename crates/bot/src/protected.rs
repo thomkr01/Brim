@@ -16,7 +16,6 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
-use twilight_http::request::AuditLogReason;
 use twilight_model::{
     channel::Channel,
     guild::{
@@ -170,10 +169,8 @@ pub async fn lock(app: &App, gid: Id<GuildMarker>, c: &Channel) -> Result<bool> 
             allow: Some(Permissions::from_bits_retain(o.allow)),
             deny: Some(Permissions::from_bits_retain(o.deny)),
         };
-        app.http
-            .update_channel_permission(c.id, &ow)
-            .reason("Log channel: only Brim may delete messages here")
-            .await?;
+        let why = "Log channel: only Brim may delete messages here";
+        crate::live::put_overwrite(app, gid, c.id, &ow, Some(why)).await?;
     }
     Ok(!fix.is_empty())
 }

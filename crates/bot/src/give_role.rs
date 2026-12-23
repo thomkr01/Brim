@@ -102,7 +102,7 @@ async fn overwrite_danger(app: &App, gid: Id<GuildMarker>) -> Result<HashSet<u64
         }
     }
     let read = async {
-        let mut channels = app.http.guild_channels(gid).await?.models().await?;
+        let mut channels = crate::live::channels(app, gid, &[]).await?;
         crate::lockdown::unlocked_channels(app, gid, &mut channels).await?;
         anyhow::Ok(channels)
     };

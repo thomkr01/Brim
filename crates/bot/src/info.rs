@@ -287,7 +287,7 @@ pub async fn server_page(app: &App, gid: Id<GuildMarker>, page: usize) -> Result
         let e = reply::answer(app, gid, "reply.info.server_roles", &vars).await;
         return Ok((e, pages));
     }
-    let channels = app.http.guild_channels(gid).await?.models().await?.len();
+    let channels = crate::live::channels(app, gid, &[]).await?.len();
     let vars = [
         ("guild.name", g.name.clone()),
         ("guild.owner_id", embed::user(g.owner_id.get())),
@@ -386,11 +386,7 @@ pub async fn security_page(app: &App, gid: Id<GuildMarker>) -> Result<Embed> {
         staff_roles: staff.iter().map(|&r| r as u64).collect(),
     };
     let bot_top = app.guild_info(gid).await?.bot_top;
-    let channels: Vec<_> = app
-        .http
-        .guild_channels(gid)
-        .await?
-        .models()
+    let channels: Vec<_> = crate::live::channels(app, gid, &[])
         .await?
         .into_iter()
         .map(crate::backup::channel_img)

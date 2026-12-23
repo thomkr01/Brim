@@ -658,11 +658,9 @@ pub(crate) async fn restart(app: &Arc<App>, gid: Id<GuildMarker>) -> Result<()> 
     if rows.is_empty() {
         return Ok(());
     }
-    let live: HashSet<u64> = app
-        .http
-        .guild_channels(gid)
-        .await?
-        .models()
+    // One that Brim makes now can have its row before its event.
+    let saved: Vec<u64> = rows.iter().map(|r| r.channel_id as u64).collect();
+    let live: HashSet<u64> = crate::live::channels(app, gid, &saved)
         .await?
         .into_iter()
         .map(|c| c.id.get())

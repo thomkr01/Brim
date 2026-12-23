@@ -342,6 +342,7 @@ pub struct App {
     pub panic_runs: Mutex<HashMap<u64, PanicRun>>,
     /// Heat panic: accounts that tripped it and when it ends (unix secs). Saved in `heat_panic`.
     pub heat_raiders: Mutex<HashMap<u64, (HashSet<u64>, i64)>>,
+    pub(crate) live: crate::live::Servers,
     pub(crate) guilds: Mutex<HashMap<Id<GuildMarker>, Arc<crate::hierarchy::GuildInfo>>>,
     /// Category (None: no category) of each channel created or deleted, until its audit entry arrives.
     pub channel_parents: Mutex<HashMap<u64, Option<u64>>>,
@@ -488,6 +489,7 @@ impl App {
             panic_heat: Mutex::new(PanicTracker::new(Duration::from_secs(600), 0)),
             panic_runs: Default::default(),
             heat_raiders: Default::default(),
+            live: Default::default(),
             guilds: Default::default(),
             channel_parents: Default::default(),
             category_moves: Default::default(),

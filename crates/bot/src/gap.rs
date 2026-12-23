@@ -8,6 +8,9 @@ use twilight_model::id::{marker::GuildMarker, Id};
 
 /// The shards that are not connected now, one entry for each gap until [`over`].
 static LOST: Mutex<Vec<ShardId>> = Mutex::new(vec![]);
+/// The shards whose missed events have not all come yet: a resume sends them one by one, and the
+/// first of them ends the gap in [`LOST`].
+static BEHIND: Mutex<Vec<ShardId>> = Mutex::new(vec![]);
 /// The servers that are not available at Discord now.
 static AWAY: Mutex<Option<HashMap<u64, Away>>> = Mutex::new(None);
 /// Servers whose joins since this time (unix seconds) came in a gap and were not looked at yet.
@@ -30,6 +33,13 @@ pub(crate) fn lost(gid: Id<GuildMarker>) -> bool {
     let lost = LOST.lock().unwrap();
     lost.iter()
         .any(|s| crate::welcome::on_shard(gid.get(), Some(*s)))
+}
+
+/// Events of this server are missing, or still on their way: it is [`lost`], or its shard has not
+/// got all the events of the gap yet.
+pub(crate) fn behind(gid: Id<GuildMarker>) -> bool {
+    let on = |s: &ShardId| crate::welcome::on_shard(gid.get(), Some(*s));
+    BEHIND.lock().unwrap().iter().any(on) || lost(gid)
 }
 
 /// The time limits moved past one gap of this shard: they count again.
@@ -124,6 +134,10 @@ impl Watch {
         if self.gone.is_none() {
             self.gone = Some(self.alive);
             LOST.lock().unwrap().push(self.shard);
+            let mut behind = BEHIND.lock().unwrap();
+            if !behind.contains(&self.shard) {
+                behind.push(self.shard);
+            }
         }
     }
 
@@ -149,6 +163,10 @@ impl Watch {
         }
         self.alive = now;
         let since = self.gone.take();
+        // Both come after the last event that was missed.
+        if matches!(e, Event::Resumed | Event::Ready(_)) {
+            BEHIND.lock().unwrap().retain(|s| *s != self.shard);
+        }
         if let Event::GuildDelete(g) = e {
             match g.unavailable {
                 Some(true) => {
@@ -269,9 +287,10 @@ mod tests {
         assert_eq!(w.event(&Event::GatewayReconnect, 160), None);
         w.failed();
         assert!(lost(g));
+        assert!(behind(g));
         assert_eq!(w.event(&Event::Resumed, 170), Some(150));
         over(shard);
-        assert!(!lost(g));
+        assert!(!lost(g) && !behind(g));
         assert_eq!(joins_since(g), None);
         // Two new sessions before the server's joins were looked at.
         for (gone, back) in [(180, 900), (910, 950)] {
@@ -286,5 +305,14 @@ mod tests {
         assert!(!lost(g));
         assert_eq!(joins_since(g), Some(170));
         assert_eq!(joins_since(g), None, "looked at twice");
+        // The first missed event ends the gap, but others are still on their way until `Resumed`.
+        w.event(&Event::GatewayReconnect, 972);
+        let v = json!({"guild_id": g.to_string(), "role_id": "5"});
+        let missed = Event::RoleDelete(serde_json::from_value(v).unwrap());
+        assert!(w.event(&missed, 973).is_some());
+        over(shard);
+        assert!(!lost(g) && behind(g));
+        w.event(&Event::Resumed, 974);
+        assert!(!behind(g));
     }
 }

@@ -217,7 +217,7 @@ async fn target(app: &App, gid: Id<GuildMarker>, arg: &str) -> Result<Result<(ch
         let no = say_line(app, gid, "reply.whitelist.not_role", &[("id", &id)]).await;
         return Ok(Err(no));
     }
-    let channels = app.http.guild_channels(gid).await?.models().await?;
+    let channels = crate::live::channels(app, gid, &[]).await?;
     if let Some(c) = channels.iter().find(|c| c.id.get() == id) {
         return Ok(Ok((
             if c.kind == ChannelType::GuildCategory {

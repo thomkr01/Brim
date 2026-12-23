@@ -676,7 +676,7 @@ async fn sweep_once(app: &App, swept: &mut HashSet<u64>) -> Result<()> {
 async fn sweep_guild(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     let since = crate::automod::now_ms() - SWEEP_MS;
     let info = app.guild_info(gid).await?;
-    let channels = app.http.guild_channels(gid).await?.models().await?;
+    let channels = crate::live::channels(app, gid, &[]).await?;
     // Threads and forum posts are swept too (one call lists every active one); a thread in an
     // NSFW channel is skipped like its parent. A failed list only skips the threads.
     let threads = match app.http.active_threads(gid).await {

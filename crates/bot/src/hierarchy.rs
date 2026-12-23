@@ -6,8 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 use twilight_model::{
-    channel::ChannelType,
-    guild::Role,
+    channel::{Channel, ChannelType},
+    guild::{Role, RoleTags},
     id::{
         marker::{ChannelMarker, GuildMarker, RoleMarker, UserMarker},
         Id,
@@ -78,6 +78,43 @@ pub fn top_position(roles: &HashMap<Id<RoleMarker>, i64>, member_roles: &[Id<Rol
 }
 
 impl GuildInfo {
+    /// From the server's roles and channels as Discord sends them, and Brim's own roles.
+    pub(crate) fn of(
+        gid: Id<GuildMarker>,
+        owner: Id<UserMarker>,
+        roles: Vec<Role>,
+        channels: &[Channel],
+        mine: &[Id<RoleMarker>],
+    ) -> Self {
+        let all = ranked(gid, roles);
+        let roles: HashMap<_, _> = all.iter().map(|r| (r.id, r.position)).collect();
+        let role_ids = |of: &dyn Fn(&&Role) -> bool| all.iter().filter(of).map(|r| r.id).collect();
+        let rooms = |of: &dyn Fn(&&Channel) -> bool| -> HashSet<_> {
+            channels.iter().filter(of).map(|c| c.id).collect()
+        };
+        let handed_out = |t: &RoleTags| {
+            t.guild_connections || t.available_for_purchase || t.subscription_listing_id.is_some()
+        };
+        use ChannelType::{GuildStageVoice, GuildVoice};
+        Self {
+            owner,
+            bot_top: top_position(&roles, mine),
+            role_perms: all.iter().map(|r| (r.id, r.permissions.bits())).collect(),
+            managed: role_ids(&|r| r.managed),
+            bots: role_ids(&|r| r.tags.as_ref().is_some_and(|t| t.bot_id.is_some())),
+            unpermittable: role_ids(&|r| r.tags.as_ref().is_some_and(handed_out)),
+            parents: channels
+                .iter()
+                .filter_map(|c| Some((c.id, c.parent_id?)))
+                .collect(),
+            channels: rooms(&|_| true),
+            nsfw: rooms(&|c| c.nsfw == Some(true)),
+            voice: rooms(&|c| matches!(c.kind, GuildVoice | GuildStageVoice)),
+            roles,
+            fetched: Instant::now(),
+        }
+    }
+
     /// [`brim_core::roles::unfit`] for a role of this guild.
     pub fn unfit(&self, gid: Id<GuildMarker>, role: Id<RoleMarker>) -> Option<&'static str> {
         let rank = self.roles.get(&role).copied().unwrap_or(0);
@@ -87,8 +124,14 @@ impl GuildInfo {
 }
 
 impl App {
-    /// Cached for 5 minutes; gateway role/channel/guild/bot-member events call [`App::invalidate_guild`].
+    /// From Brim's copy of the server ([`crate::live`]), so with no call to Discord.
     pub async fn guild_info(&self, gid: Id<GuildMarker>) -> Result<Arc<GuildInfo>> {
+        crate::live::info(self, gid, self.read_info(gid)).await
+    }
+
+    /// Read from Discord, for a server with no copy. Cached for 5 minutes; gateway
+    /// role/channel/guild/bot-member events call [`App::invalidate_guild`].
+    pub(crate) async fn read_info(&self, gid: Id<GuildMarker>) -> Result<Arc<GuildInfo>> {
         if let Some(i) = self.guilds.lock().unwrap().get(&gid) {
             if i.fetched.elapsed() < TTL {
                 return Ok(i.clone());
@@ -96,55 +139,10 @@ impl App {
         }
         let generation = generation(gid);
         let owner = self.http.guild(gid).await?.model().await?.owner_id;
-        let all = ranked(gid, self.http.roles(gid).await?.models().await?);
-        let roles: HashMap<_, _> = all.iter().map(|r| (r.id, r.position)).collect();
-        let all_channels = self.http.guild_channels(gid).await?.models().await?;
-        let parents = all_channels
-            .iter()
-            .filter_map(|c| Some((c.id, c.parent_id?)))
-            .collect();
+        let roles = self.http.roles(gid).await?.models().await?;
+        let channels = self.http.guild_channels(gid).await?.models().await?;
         let me = self.http.guild_member(gid, self.me).await?.model().await?;
-        let info = Arc::new(GuildInfo {
-            owner,
-            bot_top: top_position(&roles, &me.roles),
-            role_perms: all.iter().map(|r| (r.id, r.permissions.bits())).collect(),
-            managed: all.iter().filter(|r| r.managed).map(|r| r.id).collect(),
-            bots: all
-                .iter()
-                .filter(|r| r.tags.as_ref().is_some_and(|t| t.bot_id.is_some()))
-                .map(|r| r.id)
-                .collect(),
-            unpermittable: all
-                .iter()
-                .filter(|r| {
-                    r.tags.as_ref().is_some_and(|t| {
-                        t.guild_connections
-                            || t.available_for_purchase
-                            || t.subscription_listing_id.is_some()
-                    })
-                })
-                .map(|r| r.id)
-                .collect(),
-            parents,
-            channels: all_channels.iter().map(|c| c.id).collect(),
-            nsfw: all_channels
-                .iter()
-                .filter(|c| c.nsfw == Some(true))
-                .map(|c| c.id)
-                .collect(),
-            voice: all_channels
-                .iter()
-                .filter(|c| {
-                    matches!(
-                        c.kind,
-                        ChannelType::GuildVoice | ChannelType::GuildStageVoice
-                    )
-                })
-                .map(|c| c.id)
-                .collect(),
-            roles,
-            fetched: Instant::now(),
-        });
+        let info = Arc::new(GuildInfo::of(gid, owner, roles, &channels, &me.roles));
         let mut guilds = self.guilds.lock().unwrap();
         if self::generation(gid) == generation {
             guilds.insert(gid, info.clone());
@@ -205,14 +203,12 @@ impl App {
         crate::verify::given::invalidated(gid, Some(object));
     }
 
-    /// The role's Discord permissions are the ones known before this event.
-    pub(crate) fn same_perms(&self, gid: Id<GuildMarker>, role: &Role) -> bool {
-        let guilds = self.guilds.lock().unwrap();
-        let old = guilds.get(&gid).and_then(|i| i.role_perms.get(&role.id));
-        old == Some(&role.permissions.bits())
+    /// What the last read of a server with no copy gave, while it holds.
+    pub(crate) fn last_read(&self, gid: Id<GuildMarker>) -> Option<Arc<GuildInfo>> {
+        self.guilds.lock().unwrap().get(&gid).cloned()
     }
 
-    fn forget_info(&self, gid: Id<GuildMarker>) {
+    pub(crate) fn forget_info(&self, gid: Id<GuildMarker>) {
         let mut guilds = self.guilds.lock().unwrap();
         guilds.remove(&gid);
         let mut g = GENERATION.lock().unwrap();

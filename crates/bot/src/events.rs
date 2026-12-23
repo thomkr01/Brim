@@ -873,6 +873,8 @@ pub(crate) async fn send_due(app: &App, due: Vec<brim_logging::LogMessage>) {
 pub struct Extra {
     /// Discord's "likely spammer" user flag of the member who joined or wrote the message.
     pub spammer: bool,
+    /// The server before this change of a role ([`crate::live::observe`]).
+    pub(crate) was: Option<Arc<crate::hierarchy::GuildInfo>>,
 }
 
 /// A handler or log task that shutdown waits for. Counted down on drop, so one that panics does
@@ -1222,8 +1224,10 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
         }
         Event::RoleCreate(r) => app.invalidate_guild(r.guild_id),
         Event::RoleUpdate(r) => {
-            antinuke::role_moved(app, r.guild_id);
-            let same = app.same_perms(r.guild_id, &r.role);
+            let was = extra.was.or_else(|| app.last_read(r.guild_id));
+            let old = was.as_ref().and_then(|i| i.role_perms.get(&r.role.id));
+            let same = old == Some(&r.role.permissions.bits());
+            antinuke::role_moved(app, r.guild_id, was);
             app.invalidate_object(r.guild_id, r.role.id.get());
             app.log_public.lock().unwrap().clear();
             verify::panel::role_changed(app, r.guild_id, r.role.id, same).await?;

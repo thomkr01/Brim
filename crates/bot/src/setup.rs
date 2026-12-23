@@ -71,10 +71,8 @@ pub async fn enforce_quarantine(app: &App, c: &Channel, made: bool) -> Result<()
             allow: Some(Permissions::from_bits_truncate(allow)),
             deny: Some(Permissions::from_bits_truncate(deny)),
         };
-        app.http
-            .update_channel_permission(c.id, &o)
-            .reason("Sanitizing the channel: quarantine permissions were missing")
-            .await?;
+        let why = "Sanitizing the channel: quarantine permissions were missing";
+        crate::live::put_overwrite(app, gid, c.id, &o, Some(why)).await?;
     }
     if open && !verification && c.rate_limit_per_user.unwrap_or(0) < QCHAN_SLOWMODE {
         app.http

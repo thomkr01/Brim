@@ -44,6 +44,7 @@ use crate::{
     app::{now_secs, App, GuildCfg},
     backup,
     events::send_log,
+    live::Of,
 };
 
 fn watched(e: &AuditLogEntry) -> Option<Action> {
@@ -1120,7 +1121,7 @@ async fn guard_perms(
                         allow: Some(o.allow - extra),
                         deny: Some(o.deny),
                     };
-                    app.http.update_channel_permission(channel, &o).await?;
+                    crate::live::put_overwrite(app, gid, channel, &o, None).await?;
                 }
                 anyhow::Ok(())
             }
@@ -1167,11 +1168,11 @@ async fn guard_perms(
                     return Ok(());
                 }
                 if e.action_type == A::ChannelOverwriteCreate {
-                    let del = app.http.delete_channel_permission(channel);
-                    match kind {
-                        PermissionOverwriteType::Member => del.member(id.cast()).await?,
-                        _ => del.role(id.cast()).await?,
+                    let of = match kind {
+                        PermissionOverwriteType::Member => Of::Member(id.cast()),
+                        _ => Of::Role(id.cast()),
                     };
+                    crate::live::drop_overwrite(app, gid, channel, of, None).await?;
                     return Ok(());
                 }
                 // Keep the overwrite's current denies; only the allow change is undone.
@@ -1182,7 +1183,7 @@ async fn guard_perms(
                     allow: Some(old),
                     deny,
                 };
-                app.http.update_channel_permission(channel, &o).await?;
+                crate::live::put_overwrite(app, gid, channel, &o, None).await?;
                 Ok(())
             }
             .await;
@@ -2176,9 +2177,7 @@ pub(crate) async fn guard_lock(
                     allow: Some(*allow),
                     deny: Some(*deny),
                 };
-                app.http
-                    .update_channel_permission(Id::new(*channel), &o)
-                    .await?;
+                crate::live::put_overwrite(app, gid, Id::new(*channel), &o, None).await?;
             }
         }
         Ok(())
@@ -2288,11 +2287,15 @@ pub fn seed_rank(
     ABOVE.lock().unwrap().entry(gid.get()).or_default().0 = Some(now);
 }
 
-/// A role moved. Before the cache is dropped, keep what ranked above Brim; 5 seconds after the
+/// A role moved. Keep what ranked above Brim before (`was`); 5 seconds after the
 /// first move of a burst (the later ones wait for that check), staff and the owner learn of each
 /// role that now ranks above Brim, because Brim can no longer protect, take or give it.
-pub fn role_moved(app: &std::sync::Arc<App>, gid: Id<GuildMarker>) {
-    let cached = app.guilds.lock().unwrap().get(&gid).map(|i| above_bot(i));
+pub(crate) fn role_moved(
+    app: &std::sync::Arc<App>,
+    gid: Id<GuildMarker>,
+    was: Option<std::sync::Arc<crate::hierarchy::GuildInfo>>,
+) {
+    let cached = was.map(|i| above_bot(&i));
     {
         let mut above = ABOVE.lock().unwrap();
         let e = above.entry(gid.get()).or_default();
@@ -3387,7 +3390,7 @@ async fn hide_channels_best_effort(
     }
 }
 
-async fn hide_channels(
+pub(crate) async fn hide_channels(
     app: &App,
     gid: Id<GuildMarker>,
     user: Id<UserMarker>,
@@ -3400,7 +3403,7 @@ async fn hide_channels(
         .map(|r| r.get())
         .collect();
     let mut failed = vec![];
-    for c in app.http.guild_channels(gid).await?.models().await? {
+    for c in crate::live::channels(app, gid, &[]).await? {
         let ows = c.permission_overwrites.unwrap_or_default();
         let Some((bits, own)) = channel_grant(&ows, user.get(), &managed) else {
             continue;
@@ -3455,7 +3458,7 @@ async fn deny_member(
         allow: Some(Permissions::empty()),
         deny: Some(own.map_or(Permissions::empty(), |o| o.1) | bits),
     };
-    let put = app.http.update_channel_permission(channel, &o).await;
+    let put = crate::live::put_overwrite(app, gid, channel, &o, None).await;
     if let Err(e) = &saved {
         tracing::warn!(
             ?e,
@@ -3530,13 +3533,9 @@ async fn unhide_channels(app: &App, gid: Id<GuildMarker>, user: u64) -> Result<(
                 allow: Some(Permissions::from_bits_retain(allow as u64)),
                 deny: Some(Permissions::from_bits_retain(deny as u64)),
             };
-            app.http.update_channel_permission(ch, &o).await.map(drop)
+            crate::live::put_overwrite(app, gid, ch, &o, None).await
         } else {
-            app.http
-                .delete_channel_permission(ch)
-                .member(Id::new(user))
-                .await
-                .map(drop)
+            crate::live::drop_overwrite(app, gid, ch, Of::Member(Id::new(user)), None).await
         };
         if let Err(e) = put.map_err(anyhow::Error::from) {
             if !crate::http_err::gone_any(&e) {
@@ -4985,9 +4984,7 @@ pub(crate) async fn hold_overwrite(
             }),
             deny: Some(now.map_or(empty, |o| o.deny) | lost),
         };
-        app.http
-            .update_channel_permission(channel.cast(), &o)
-            .await?;
+        crate::live::put_overwrite(app, gid, channel.cast(), &o, None).await?;
         anyhow::Ok(())
     };
     // A failed undo must not spare the actor, and staff are told.

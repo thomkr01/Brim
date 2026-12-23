@@ -100,9 +100,7 @@ async fn put_overwrite(
         allow: Some(Permissions::from_bits_retain(allow)),
         deny: Some(Permissions::from_bits_retain(deny)),
     };
-    app.http
-        .update_channel_permission(Id::new(channel), &o)
-        .await?;
+    crate::live::put_overwrite(app, gid, Id::new(channel), &o, None).await?;
     Ok(())
 }
 
@@ -527,8 +525,8 @@ async fn plan_now(
         (LockKind::Channel(c), _) => vec![app.http.channel(Id::new(*c)).await?.model().await?],
         // A failed read must not stop the lock: it then takes View from the roles only, and
         // leaves the quarantine channel.
-        (LockKind::Blind, _) => match app.http.guild_channels(gid).await {
-            Ok(r) => r.models().await?,
+        (LockKind::Blind, _) => match crate::live::channels(app, gid, &[]).await {
+            Ok(all) => all,
             Err(e) => {
                 tracing::warn!(?e, "reading the channels for a blind lock failed");
                 vec![]
@@ -614,7 +612,10 @@ pub(crate) async fn lock_new_channels(app: &App, gid: Id<GuildMarker>, made: &[u
         .flat_map(|s| s.channel_denies.iter().copied())
         .collect();
     let seen = seen(app, gid).await?;
-    let mut channels = app.http.guild_channels(gid).await?.models().await?;
+    // A restore also names the roles it made.
+    let role = |id: &u64| seen.roles.iter().any(|r| r.id == *id);
+    let rooms: Vec<u64> = made.iter().copied().filter(|id| !role(id)).collect();
+    let mut channels = crate::live::channels(app, gid, &rooms).await?;
     let synced = synced(&channels);
     channels.retain(|c| made.contains(&c.id.get()));
     // Staff keep their channels, as at the lock (the permissions before the lock).
@@ -1384,7 +1385,8 @@ async fn relink_channels_now(
     if moving.is_empty() {
         return Ok(());
     }
-    let channels = app.http.guild_channels(gid).await?.models().await?;
+    let made: Vec<u64> = moving.iter().map(|m| m.1).collect();
+    let channels = crate::live::channels(app, gid, &made).await?;
     for (old, new) in moving {
         let ows: Vec<(u64, u64, u64)> = channels
             .iter()
@@ -1664,11 +1666,9 @@ async fn lift(
                 Some(&(_, _, allow, deny)) => put_overwrite(app, gid, at, allow, deny).await,
                 None => {
                     crate::verify::given::mark_own(gid, channel);
-                    app.http
-                        .delete_channel_permission(Id::new(channel))
-                        .role(Id::new(role))
+                    let of = crate::live::Of::Role(Id::new(role));
+                    crate::live::drop_overwrite(app, gid, Id::new(channel), of, None)
                         .await
-                        .map(drop)
                         .map_err(Into::into)
                 }
             };

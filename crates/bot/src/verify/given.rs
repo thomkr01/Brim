@@ -157,7 +157,7 @@ async fn gate(
     let live = app.http.roles(gid).await?.models().await?;
     let live = live.iter().map(|r| (r.id, r.permissions.bits())).collect();
     let perms = crate::lockdown::unlocked(app, gid, live).await?;
-    let mut channels = app.http.guild_channels(gid).await?.models().await?;
+    let mut channels = crate::live::channels(app, gid, &[]).await?;
     // A channel lock's denies and panic's Send exemption are not what verification opens:
     // judge the overwrites they saved.
     crate::lockdown::unlocked_channels(app, gid, &mut channels).await?;
@@ -535,11 +535,9 @@ async fn on_overwrite(app: &App, e: &AuditLogEntry) -> Result<()> {
             note(&SEEN_VERIFIED, gid, target, &[]);
             return Ok(false);
         }
-        app.http
-            .delete_channel_permission(channel)
-            .member(target)
-            .reason("Channel access given by another bot before verification")
-            .await?;
+        let why = "Channel access given by another bot before verification";
+        let of = crate::live::Of::Member(target);
+        crate::live::drop_overwrite(app, gid, channel, of, Some(why)).await?;
         Ok(true)
     };
     let done = match remove().await {

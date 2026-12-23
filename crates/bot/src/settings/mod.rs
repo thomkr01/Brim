@@ -789,10 +789,7 @@ async fn resolve(
             .map(|r| (r.id.get(), r.name))
             .collect()
     } else {
-        app.http
-            .guild_channels(gid)
-            .await?
-            .models()
+        crate::live::channels(app, gid, &[])
             .await?
             .into_iter()
             .map(|c| (c.id.get(), c.name.unwrap_or_default()))

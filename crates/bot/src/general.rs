@@ -1169,12 +1169,15 @@ async fn ncases(app: &App, gid: Id<GuildMarker>, id: Option<&str>) -> Result<Emb
 
 /// Drops this guild's caches so the next event reloads them. Heat is detection state, not a
 /// cache: clearing it would let anyone with a permit reset their own anti-nuke heat.
-fn tshoot(app: &App, gid: Id<GuildMarker>) -> Embed {
+async fn tshoot(app: &App, gid: Id<GuildMarker>) -> Embed {
     let started = Instant::now();
     app.invalidate_guild(gid);
     app.forget_cfg(gid.get());
-    let lines = ["Members Decache", "Server Decache"];
-    tshoot_embed(&lines.map(|l| format!("{YES} {l}")).join("\n"), started)
+    let server = match crate::live::renew_now(app, gid).await {
+        true => format!("{YES} Server Decache"),
+        false => format!("{NO} Server Decache: Discord did not answer, try again in a minute"),
+    };
+    tshoot_embed(&format!("{YES} Members Decache\n{server}"), started)
 }
 
 /// Troubleshooting embed: result lines, then the finished block.
@@ -1686,7 +1689,7 @@ pub(crate) async fn answer(
                 say("reply.tshoot.owner_only").await
             }
         }
-        _ => embed(tshoot(app, gid)),
+        _ => embed(tshoot(app, gid).await),
     }
 }
 

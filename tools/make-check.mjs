@@ -1,5 +1,5 @@
 // Roles and channels are made right in their first call, and role places come from Discord's own
-// positions (pitfalls/discord-api/role-places-from-ranks.md). Three rules on the Rust code, tests
+// positions (pitfalls/discord-api/role-places-from-ranks.md). Four rules on the Rust code, tests
 // left out:
 //  1. The twilight calls that make a role or a channel, or send places, stand only in the shared
 //     functions of crates/bot/src/make.rs.
@@ -9,6 +9,9 @@
 //  3. A list of channel places is sent only from the functions in PLACES (Discord takes one change
 //     of category in a list), and a function that works out role places does not read the dashboard's
 //     role list, whose positions are ranks.
+//  4. The bot puts a permission overwrite on a channel, or takes one off, only through
+//     crates/bot/src/live.rs, so its own copy of the server has the change at once
+//     (pitfalls/discord-api/a-lock-waited-for-the-channel-list.md).
 // Usage: node tools/make-check.mjs [root]
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,6 +30,7 @@ const PLACES = new Map([
 // Who sends a body that another function wrote: rules 2 and 3 hold where it is written.
 const SENDERS = new Set(['crates/dashboard/src/sections.rs create', 'crates/dashboard/src/plan.rs make_one']);
 const CALLS = /\.(create_role|create_guild_channel|update_role_positions)\s*\(/g;
+const OVERWRITE = /\.(update_channel_permission|delete_channel_permission)\s*\(/g;
 const PLACE_CALL = /\.update_guild_channel_positions\s*\(/g;
 const PATH = /guilds\/\{[^}"]*\}\/(roles|channels|\{\w+\})"/g;
 const BODY = /\b(make::role|make::channel|order_body|shapes::\w*body)\s*\(|\bOrder::Send\b/;
@@ -143,6 +147,7 @@ for (const f of all) {
   };
 
   for (const m of f.bare.matchAll(CALLS)) fault(m.index, `${m[1]} outside crates/bot/src/make.rs: use make::role, make::channel or make::role_places.`);
+  if (f.rel !== 'crates/bot/src/live.rs') for (const m of f.bare.matchAll(OVERWRITE)) fault(m.index, `${m[1]} outside crates/bot/src/live.rs: use live::put_overwrite or live::drop_overwrite.`);
   for (const m of f.bare.matchAll(PLACE_CALL)) if (!place(m.index)) fault(m.index, 'a list of channel places: see PLACES in tools/make-check.mjs.');
 
   for (const m of f.code.matchAll(PATH)) {

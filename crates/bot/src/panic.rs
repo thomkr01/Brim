@@ -159,7 +159,7 @@ async fn put_role(
         deny: Some(deny),
     };
     crate::verify::given::mark_own(gid, channel.get());
-    app.http.update_channel_permission(channel, &o).await?;
+    crate::live::put_overwrite(app, gid, channel, &o, None).await?;
     Ok(())
 }
 
@@ -297,10 +297,8 @@ async fn unexempt(app: &App, gid: Id<GuildMarker>, saved: &Value) -> Result<()> 
         put_role(app, gid, channel, role, bits("allow"), bits("deny")).await
     } else {
         crate::verify::given::mark_own(gid, channel.get());
-        app.http
-            .delete_channel_permission(channel)
-            .role(Id::new(role))
-            .await?;
+        let of = crate::live::Of::Role(Id::new(role));
+        crate::live::drop_overwrite(app, gid, channel, of, None).await?;
         Ok(())
     }
 }

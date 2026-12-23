@@ -50,6 +50,7 @@ mod invites;
 mod job_line_tests;
 mod joingate;
 mod layout_import;
+mod live;
 #[cfg(test)]
 mod load_tests;
 mod lockdown;
@@ -128,7 +129,8 @@ use anyhow::Result;
 use brim_core::{config::Config, db};
 use std::sync::Arc;
 use twilight_gateway::{
-    error::ReceiveMessageError, Event, EventTypeFlags, Intents, Message, Shard,
+    error::{ReceiveMessageError, ReceiveMessageErrorType},
+    Event, EventTypeFlags, Intents, Message, Shard,
 };
 use twilight_model::gateway::event::GatewayEventDeserializer;
 
@@ -490,7 +492,7 @@ async fn run_shard(
             continue;
         };
         match event {
-            Ok((event, extra)) => {
+            Ok((event, mut extra)) => {
                 if let Some(d) = shard.latency().average() {
                     metrics::LATENCY_MS
                         .store(d.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
@@ -536,11 +538,15 @@ async fn run_shard(
                     _ => {}
                 }
                 // In gateway order, before the event's own task: the tracker needs that order.
+                extra.was = live::observe(&app, &event);
                 invites::observe(&app, &event);
                 tokio::spawn(events::handle(app.clone(), event, extra));
             }
             Err(e) => {
                 tracing::warn!(?e, "gateway error");
+                if let ReceiveMessageErrorType::Deserializing { event } = e.kind() {
+                    live::unread(&app, event);
+                }
                 metrics::GATEWAY_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         }
@@ -562,6 +568,7 @@ fn to_event(msg: Message) -> Option<Result<(Event, events::Extra), ReceiveMessag
         Message::Text(json) => {
             let extra = events::Extra {
                 spammer: spam_flag(&json),
+                was: None,
             };
             twilight_gateway::parse(json, EventTypeFlags::all())
                 .transpose()
