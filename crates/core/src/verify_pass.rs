@@ -38,6 +38,37 @@ pub enum State {
     Refused(String),
 }
 
+/// Discord counts at least two members in a server Brim is in: the owner and Brim. With no more than
+/// these, no member has to be read to know that nobody needs the role. 0 is no count.
+pub fn alone(members: Option<u64>) -> bool {
+    members.is_some_and(|n| (1..=2).contains(&n))
+}
+
+/// Whether this member loses the channels when they close to those without the role. The owner of the
+/// server and who has Administrator (`perms`: what their roles and @everyone allow) see them all, and
+/// a bot has a role of its own.
+pub fn loses(owner: bool, bot: bool, perms: u64) -> bool {
+    !owner && !bot && perms & (1 << 3) == 0
+}
+
+/// Nobody here loses a channel without the role: the pass counts as done with `roles`, so no job is
+/// made for it now or later, and who joins from here on verifies.
+pub async fn nobody(db: &PgPool, guild: i64, roles: &[i64]) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO verify_started (guild_id, on_at, granted, roles, pass_roles)
+         VALUES ($1, now(), true, $2, $2)
+         ON CONFLICT (guild_id) DO UPDATE SET granted = true, roles = $2, pass_roles = $2,
+                on_at = coalesce(verify_started.on_at, now()), refused = NULL, refused_at = NULL,
+                pass_done = 0, pass_total = 0, pass_missed = 0, pass_raiders = 0",
+    )
+    .bind(guild)
+    .bind(roles)
+    .execute(db)
+    .await?;
+    // A pass that Brim gave up on before is no work any more.
+    crate::job_words::solved(db, guild, &[KIND], &serde_json::Value::Null).await
+}
+
 /// Queues the pass to run now. When verification was never on before, members who join from here on
 /// verify by themselves.
 pub async fn ask(db: &PgPool, guild: i64) -> anyhow::Result<()> {

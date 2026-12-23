@@ -827,9 +827,28 @@ pub async fn on_saved(app: &App, gid: Id<GuildMarker>) -> Result<()> {
         }
     };
     match due {
+        true if !loses_any(app, gid).await? => Ok(verify_pass::nobody(&app.pool, g, &now).await?),
         true => verify_pass::ask(&app.pool, g).await,
         false => Ok(()),
     }
+}
+
+/// Whether somebody here loses the channels without the verification role: a member who is not the
+/// owner of the server, no bot and without Administrator. Nobody is given a role when not. On more
+/// than one page of members there is always somebody.
+async fn loses_any(app: &App, gid: Id<GuildMarker>) -> Result<bool> {
+    let server = app.http.guild(gid).with_counts(true).await?.model().await?;
+    if verify_pass::alone(server.approximate_member_count) {
+        return Ok(false);
+    }
+    let page = crate::permit_sync::members_page(app, gid, None).await?;
+    let info = app.guild_info(gid).await?;
+    let perms = |r: &Id<RoleMarker>| info.role_perms.get(r).copied().unwrap_or(0);
+    Ok(page.len() == crate::permit_sync::MEMBER_PAGE
+        || page.iter().any(|m| {
+            let may = m.roles.iter().fold(perms(&gid.cast()), |p, r| p | perms(r));
+            verify_pass::loses(m.user.id == info.owner, m.user.bot, may)
+        }))
 }
 
 /// The heavy job that gives the verification roles to the members already there (see [`on_saved`]).
@@ -877,6 +896,13 @@ pub(crate) async fn grant_all(
     } else {
         vec![]
     };
+    if walk.after().is_none() {
+        let cfg = app.cfg(gid.get()).await?;
+        let v = &cfg.verification;
+        if v.enabled && !v.roles.is_empty() && !loses_any(app, gid).await? {
+            return Ok(verify_pass::nobody(&app.pool, g, &ids(&v.roles)).await?);
+        }
+    }
     let since = on_at.map(|t| t.timestamp_micros());
     let raiders = raid_caught(app, gid).await?;
     // Kept in the job over its tries: members looked at, members Discord refused a role, members a
@@ -1229,6 +1255,10 @@ pub async fn sweep(app: &App, gid: Id<GuildMarker>, walk: &crate::scheduler::Wal
         || !must_verify(&v.verify, false, false)
     {
         return Ok(());
+    }
+    if walk.after().is_none() && !loses_any(app, gid).await? {
+        // Marks the pass as done, when it is not.
+        return on_saved(app, gid).await;
     }
     // The grant stands still until staff change something ([`stuck`]): no new look at it from here.
     // One that waits or runs is not asked again: a new ask would start it at the first member.

@@ -778,3 +778,78 @@ async fn a_dangerous_role_is_told_once_and_tried_again_when_it_changes() {
     assert!(t.take(super::GRANT).await.is_empty());
     end(&t).await;
 }
+
+/// Nobody here loses a channel without the role: only the owner, bots and members with Administrator
+/// are here. No role is given, nobody is told, and no job is made, also not where Brim refused the
+/// role before for its dangerous permission. With one plain member the pass is made.
+#[tokio::test]
+async fn nobody_is_given_a_role_on_a_server_with_nobody_to_shut_out() {
+    let Some(t) = T::new(11).await else { return };
+    let (owner, admin, bot) = (t.owner(), 861, 862);
+    let g = server(&t, 0, 1, &[]).await;
+    t.set(|m| {
+        // Mention @everyone, copied from @everyone: Brim may not give it.
+        m.roles.get_mut(&g).unwrap()[1].2 = 1 << 17;
+        m.roles.get_mut(&g).unwrap().push((530, false, 8, 5));
+        m.members.insert((g, owner), vec![]);
+        m.members.insert((g, admin), vec![530]);
+        m.members.insert((g, bot), vec![]);
+        m.bots.push(bot);
+        m.sizes.insert(g, 4);
+    });
+    t.app.invalidate_guild(t.g(0));
+    let posts = || t.calls("POST /channels/88/messages");
+    let stuck = "INSERT INTO verify_started (guild_id, on_at, refused, refused_at)
+                 VALUES ($1, now() - interval '1 day', 'Mention @everyone', now())";
+    let state = || async {
+        brim_core::verify_pass::read(&t.app.pool, g as i64, &[503], 0)
+            .await
+            .unwrap()
+            .state
+    };
+    for how in ["save", "job", "sweep"] {
+        run(&t, g, "DELETE FROM verify_started WHERE guild_id = $1").await;
+        run(&t, g, stuck).await;
+        run(
+            &t,
+            g,
+            "INSERT INTO jobs_given_up (guild_id, kind, error) VALUES ($1, 'verify_grant_all', 'x')",
+        )
+        .await;
+        match how {
+            "save" => super::on_saved(&t.app, t.g(0)).await.unwrap(),
+            "job" => super::grant_all(&t.app, t.g(0), &grant(g)).await.unwrap(),
+            _ => super::sweep(&t.app, t.g(0), &Walk::whole()).await.unwrap(),
+        }
+        assert_eq!(state().await, brim_core::verify_pass::State::Done, "{how}");
+        let given_up = "SELECT count(*) FROM jobs_given_up WHERE guild_id BETWEEN $1 AND $1 + 9";
+        assert_eq!(t.count(given_up).await, 0, "{how}");
+        for kind in [
+            super::GRANT,
+            "verify_sweep",
+            super::limit::DEADLINE,
+            super::REMIND,
+        ] {
+            assert!(t.take(kind).await.is_empty(), "{how} made a {kind}");
+        }
+    }
+    assert_eq!((posts(), t.calls("PUT /guilds/")), (0, 0));
+    // Two members in all: nobody is read.
+    let pages = || t.mock.lock().unwrap().member_pages;
+    let before = pages();
+    t.set(|m| {
+        m.sizes.insert(g, 2);
+    });
+    run(&t, g, "DELETE FROM verify_started WHERE guild_id = $1").await;
+    super::on_saved(&t.app, t.g(0)).await.unwrap();
+    assert_eq!(pages(), before);
+    // A plain member is here.
+    t.set(|m| {
+        m.sizes.insert(g, 5);
+        m.members.insert((g, 863), vec![]);
+    });
+    run(&t, g, "DELETE FROM verify_started WHERE guild_id = $1").await;
+    super::on_saved(&t.app, t.g(0)).await.unwrap();
+    assert_eq!(t.take(super::GRANT).await.len(), 1);
+    end(&t).await;
+}

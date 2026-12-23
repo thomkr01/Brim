@@ -1314,9 +1314,12 @@ mod save_tests {
             "misc": {"enforce_permits": true}, "tickets": {"public_channel": false}});
         t.server_config(0, t.owner(), cfg).await;
         t.set(|m| {
-            let mut l = Live::new(g, t.owner(), 8);
+            let mut l = Live::new(g, t.owner(), 66560);
+            l.guild["approximate_member_count"] = json!(3);
             l.channel(700, json!({"name": "verification"}));
             m.live.insert(g, l);
+            // Somebody who would lose the channels: with nobody no role is given.
+            m.members.insert((g, 863), vec![]);
         });
         // This server only: the test database holds the rows of others.
         let missed = || async {
