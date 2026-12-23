@@ -689,10 +689,10 @@ impl std::error::Error for Overran {}
 /// Seconds until its next try, so the server's other jobs go first.
 const OVERRAN_WAIT: i32 = 300;
 
-/// The job ends a lock or panic mode, or finishes a lock: it has something to put back, so it is not
-/// given up while Discord does not answer.
+/// The job ends a ban, a lock or panic mode, or finishes a lock: it has something to put back, so it
+/// is not given up while Discord does not answer.
 fn lifts(job: &jobs::Job) -> bool {
-    matches!(job.kind.as_str(), "unlock" | "panic_end")
+    matches!(job.kind.as_str(), "unban" | "unlock" | "panic_end")
         || (job.kind == "lock" && !job.payload["finish"].is_null())
 }
 

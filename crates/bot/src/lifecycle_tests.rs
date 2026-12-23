@@ -2719,6 +2719,7 @@ async fn a_cause_for_staff_is_told_once_and_not_tried_again() {
     for (kind, p) in [
         ("unlock", json!({})),
         ("panic_end", json!({})),
+        ("unban", json!({"user": 861})),
         ("lock", finish),
     ] {
         assert_eq!(end(kind, last, p, down()).await, 1, "{kind}");
