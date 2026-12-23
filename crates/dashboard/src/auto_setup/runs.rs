@@ -2192,6 +2192,54 @@ async fn owner_edits(w: &World, channel: &str, body: Value) {
     w.st.discord.memo.lock().unwrap().clear();
 }
 
+/// The Member role was deleted, and with it all that said who #rules is for. The new one gets it
+/// wherever it stands, still to read only. One that somebody closed stays closed and is named.
+#[tokio::test]
+async fn the_new_member_role_gets_every_channel_of_the_old_one() {
+    let Some(w) = World::new(80, json!({"world": "new"})).await else {
+        return;
+    };
+    all_ok(&w.run(one_click()).await);
+    let may_in = async |name: &str| {
+        let m = main_role(&w.config().await);
+        may(&w.d.state().await, w.g, name, &[m]) & (VIEW | SEND)
+    };
+    assert_eq!(may_in("rules").await, VIEW);
+    owner_edits(&w, "rules", json!({"parent_id": null})).await;
+    owner_deletes(&w, "roles", "Member").await;
+    let mut b = one_click();
+    b["move_loose"] = json!(true);
+    all_ok(&w.run(b.clone()).await);
+    for name in ["rules", "announcements"] {
+        assert_eq!(may_in(name).await, VIEW, "{name}");
+    }
+    assert_eq!(may_in("general").await, VIEW | SEND);
+    for name in ["mod-logs", "staff-chat"] {
+        assert_eq!(may_in(name).await & VIEW, 0, "{name}");
+    }
+    assert_eq!(w.check(b.clone()).await["says"], json!([]));
+
+    // Closed on purpose while the role lives: it stays so, and setup says it.
+    let s = w.d.state().await;
+    let member = main_role(&w.config().await).to_string();
+    let ows = w.channel(&s, "rules")["permission_overwrites"].as_array();
+    let mut ows = ows.unwrap().clone();
+    ows.retain(|o| o["id"] != member.as_str());
+    owner_edits(&w, "rules", json!({"permission_overwrites": ows})).await;
+    let says = w.check(b.clone()).await["says"].to_string();
+    assert!(
+        says.contains("stay closed") && says.contains(": rules."),
+        "{says}"
+    );
+    all_ok(&w.run(b.clone()).await);
+    assert_eq!(may_in("rules").await & VIEW, 0);
+    // Also when that role goes later.
+    owner_deletes(&w, "roles", "Member").await;
+    all_ok(&w.run(b).await);
+    assert_eq!(may_in("rules").await & VIEW, 0);
+    assert_eq!(may_in("announcements").await, VIEW);
+}
+
 /// A lock on one channel is no lock of the server, but its unlock would undo a part of the setup:
 /// said before the first change, with the one thing to do.
 #[tokio::test]

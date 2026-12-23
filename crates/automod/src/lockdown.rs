@@ -1739,6 +1739,7 @@ mod tests {
             skip: &[],
             seen: true,
             brims: &[],
+            members: &[],
             onboarding: &[],
         };
         for (c, o) in standard_access(&chans, &s) {

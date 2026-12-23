@@ -1064,6 +1064,9 @@ pub(crate) struct Rules {
     skip: Vec<u64>,
     seen: bool,
     brims: Vec<u64>,
+    members: Vec<(u64, u64)>,
+    /// The quarantine channel is closed by plan, so nobody has to hear it.
+    quarantine: Option<u64>,
     onboarding: Vec<u64>,
 }
 
@@ -1083,18 +1086,20 @@ impl Rules {
         let made = crate::auto_setup::made(&st.db, guild).await?;
         let mut brims = skip.clone();
         brims.extend(made.channels.iter().filter_map(|c| c.parse::<u64>().ok()));
-        // Opened for a main role that was deleted since: the deny of @everyone is all that is left.
-        brims.extend(made.open.iter().filter(|(_, r)| gone(**r)).map(|(c, _)| c));
+        // Open to a main role that was deleted since: only what it was denied is known.
+        let open = made.open.iter().filter(|(_, (r, _))| gone(*r));
+        let mut members: Vec<(u64, u64)> = open.map(|(c, (_, deny))| (*c, *deny)).collect();
         let voice = &config["voice"];
         if voice["made"] == true {
             let l = voice["creators"].as_array().into_iter().flatten();
             brims.extend(l.filter_map(|c| id_of(&c["channel"])));
             brims.extend(id_of(&voice["category"]));
         }
-        // The synced channels of Information are Brim's as it is, also without a note of a run.
+        // Information is for members by plan, with its synced channels.
         let info = id_of(&config["catch"]["category"]);
         if let Some(info) = chans.iter().find(|c| Some(c.id) == info) {
-            brims.extend(synced_children(chans, info).iter().map(|c| c.id));
+            let all = synced_children(chans, info).into_iter().chain([info]);
+            members.extend(all.map(|c| (c.id, 0)));
         }
         // Open in the saved layout, to @everyone or to a main role of then.
         if let Some((_, img)) = brim_core::push::layout::base(&st.db, guild).await? {
@@ -1108,6 +1113,15 @@ impl Rules {
             .await?;
             let ever = ever.iter().filter_map(|r| r.parse().ok());
             let ever: Vec<u64> = ever.filter(|r| gone(*r) || main.contains(r)).collect();
+            let lost = |c: &ChannelImg| {
+                let mut l = ever.iter().filter(|r| gone(**r));
+                l.find_map(|r| Some(role_overwrite(c, *r)).filter(|o| o.allow & VIEW != 0))
+            };
+            let lost = img
+                .channels
+                .iter()
+                .filter_map(|c| Some((c.id, lost(c)?.deny)));
+            members.extend(lost);
             let open = img.channels.iter();
             let open = open.filter(|c| is_public(c, &img.roles, g, &ever));
             brims.extend(open.map(|c| c.id));
@@ -1122,6 +1136,8 @@ impl Rules {
             known,
             skip,
             brims,
+            members,
+            quarantine: id_of(&config["antinuke"]["quarantine_channel"]),
         })
     }
 
@@ -1134,6 +1150,7 @@ impl Rules {
             skip: &self.skip,
             seen: self.seen,
             brims: &self.brims,
+            members: &self.members,
             onboarding: &self.onboarding,
         }
     }
@@ -1163,6 +1180,7 @@ impl Rules {
             .filter(|c| shut.contains(&c.id) && !inside(c, &|p| shut.contains(&p)))
             .filter(|c| !self.skip.contains(&c.id) && !inside(c, &|p| self.skip.contains(&p)))
             .filter(|c| !(c.kind == CATEGORY && STAFF.contains(&c.name.as_str())))
+            .filter(|c| Some(c.id) != self.quarantine)
             .map(|c| c.name.clone())
             .collect()
     }
@@ -1270,14 +1288,15 @@ pub(crate) async fn overview_check(
 
 /// Gives every open channel the standard set: @everyone cannot view, the main roles (and the
 /// bot roles) view and read history, and the bot roles send. Returns how many overwrites it could not set (the
-/// bot lacks Manage Roles there) and the channels it opened for a main role; `None` when the
+/// bot lacks Manage Roles there) and the channels it opened for a main role, for
+/// [`crate::auto_setup::Made::open`]; `None` when the
 /// channels could not be listed. Callers check
 /// [`blocked`] first. Runs after a commit, so a failure here loses no setup.
 pub(crate) async fn standard_access(
     st: &AppState,
     guild: i64,
     config: &Value,
-) -> Option<(usize, BTreeMap<u64, u64>)> {
+) -> Option<(usize, BTreeMap<u64, (u64, u64)>)> {
     let get = |p: String| async move { st.discord.call(Method::GET, &p, None).await.ok() };
     let (roles, list) = (
         get(format!("/guilds/{guild}/roles")).await?,
@@ -1307,7 +1326,7 @@ pub(crate) async fn standard_access(
             failed += 1;
             refused = Some(c);
         } else if rules.main.contains(&o.target) {
-            open.insert(c, o.target);
+            open.insert(c, (o.target, o.deny));
         }
     }
     Some((failed, open))

@@ -101,9 +101,14 @@ const PROTECTS: &str = "Brim began protecting the server, so the setup stopped. 
 pub(crate) struct Made {
     pub roles: HashSet<String>,
     pub channels: HashSet<String>,
-    /// The channels Brim opened for a main role while it hid them from @everyone, with that role:
+    /// The channels Brim made or opened for a main role, with that role and what it is denied there:
     /// without the role nothing says any more that they are for members.
-    pub open: BTreeMap<u64, u64>,
+    pub open: BTreeMap<u64, (u64, u64)>,
+}
+
+/// An entry of [`Made::open`] as it is stored: `role:denied`, and before it only `role`.
+fn open_entry((role, deny): (u64, u64)) -> String {
+    format!("{role}:{deny}")
 }
 
 /// Notes in [`Made::open`] what the Overview's Fix opened.
@@ -111,9 +116,9 @@ pub(crate) async fn opened(
     db: &sqlx::PgPool,
     guild: i64,
     user: i64,
-    open: &BTreeMap<u64, u64>,
+    open: &BTreeMap<u64, (u64, u64)>,
 ) -> sqlx::Result<()> {
-    let open: BTreeMap<u64, String> = open.iter().map(|(c, r)| (*c, r.to_string())).collect();
+    let open: BTreeMap<u64, String> = open.iter().map(|(c, o)| (*c, open_entry(*o))).collect();
     sqlx::query(
         "INSERT INTO auto_setup_runs AS a (guild_id, state, started_by, made)
          VALUES ($1, 'none', $2, jsonb_build_object('open', $3))
@@ -150,7 +155,11 @@ pub(crate) async fn made(db: &sqlx::PgPool, guild: i64) -> sqlx::Result<Made> {
             .as_object()
             .into_iter()
             .flatten()
-            .filter_map(|(c, r)| Some((c.parse().ok()?, r.as_str()?.parse().ok()?)))
+            .filter_map(|(c, o)| {
+                let o = o.as_str()?;
+                let (role, deny) = o.split_once(':').unwrap_or((o, "0"));
+                Some((c.parse().ok()?, (role.parse().ok()?, deny.parse().ok()?)))
+            })
             .collect(),
     };
     m.roles.extend(now.made_roles.iter().map(u64::to_string));
@@ -1906,13 +1915,16 @@ impl Run {
             _ => vec![],
         };
         let ids = |v: &[u64]| v.iter().map(u64::to_string).collect::<Vec<_>>();
+        let before = made(&st.db, guild).await.ok();
+        let open = self.at.as_ref().zip(before);
+        let open = open.map(|(at, before)| json!(open_to(&config, at, before, &t)));
         let r = sqlx::query(
             "UPDATE auto_setup_runs SET state = $2, step = $8, steps = $3, note = $4, stop = false, updated_at = now(),
                  choices = NULL, plan = NULL, progress = NULL, wait_until = NULL, works = $9, todo = $10,
                  made = jsonb_build_object(
                    'roles', (SELECT coalesce(jsonb_agg(DISTINCT x), '[]') FROM jsonb_array_elements(coalesce(made->'roles', '[]') || $5) x),
                    'channels', (SELECT coalesce(jsonb_agg(DISTINCT x), '[]') FROM jsonb_array_elements(coalesce(made->'channels', '[]') || $6) x),
-                   'open', coalesce(made->'open', '{}') || $11)
+                   'open', coalesce($11, made->'open', '{}'))
              WHERE guild_id = $1 AND run = $7",
         )
         .bind(guild)
@@ -1925,7 +1937,7 @@ impl Run {
         .bind(current(&plan, &p) as i32)
         .bind(json!(works))
         .bind(json!(todo))
-        .bind(json!(open_to(&plan, &p)))
+        .bind(open)
         .execute(&st.db)
         .await;
         if let Err(e) = r {
@@ -1946,25 +1958,43 @@ impl Run {
     }
 }
 
-/// The channels that were there and that this run opened for a main role, for [`Made::open`].
-fn open_to(plan: &Plan, p: &Progress) -> BTreeMap<String, String> {
-    let main = plan.config["lockdown"]["main_roles"].as_array();
+/// [`Made::open`] after a run: the channels that Brim made or edited and that a main role sees by its
+/// own allow there. A note whose role is gone stays until a new main role has the channel; one that
+/// somebody closed while the role lived goes. The golden channel has a rule of its own.
+fn open_to(
+    config: &Value,
+    at: &Picture,
+    before: Made,
+    now: &crate::discord::Touched,
+) -> BTreeMap<String, String> {
+    let main = config["lockdown"]["main_roles"].as_array();
     let main: Vec<&Value> = main.into_iter().flatten().collect();
-    let mut out = BTreeMap::new();
-    for (n, o) in plan.changes.ops.iter().enumerate() {
-        let (What::EditChannel { id, allow, .. }, Some(None)) = (&o.what, p.done.get(&n)) else {
-            continue;
-        };
-        let of = |a: &&Value| main.contains(&&a["id"]) && plan::sees(a);
-        if let Some(role) = allow
-            .iter()
-            .find(of)
-            .map(|a| p.real(&a["id"], &Value::Null))
-        {
-            out.extend(role.as_str().map(|r| (id.to_string(), r.to_string())));
-        }
+    let num = |v: &Value| v.as_str().and_then(|x| x.parse::<u64>().ok());
+    let ours = |id: &str| {
+        let touched = |n| now.made_channels.contains(&n) || now.channel_fields.contains_key(&n);
+        before.channels.contains(id)
+            || id
+                .parse()
+                .is_ok_and(|n| touched(n) || before.open.contains_key(&n))
+    };
+    let l = at.channels.iter().filter_map(|c| {
+        let id = c["id"].as_str().filter(|i| ours(i))?;
+        let ows = c["permission_overwrites"].as_array()?;
+        let of = |o: &&Value| main.contains(&&o["id"]) && plan::sees(o);
+        let o = ows.iter().find(of)?;
+        let deny = num(&o["deny"]).unwrap_or(0);
+        Some((id.to_string(), open_entry((num(&o["id"])?, deny))))
+    });
+    let alive = |r: u64| at.roles.iter().any(|x| num(&x["id"]) == Some(r));
+    let old = before.open.iter().filter(|(_, o)| !alive(o.0));
+    let mut l: BTreeMap<_, _> = old
+        .map(|(c, o)| (c.to_string(), open_entry(*o)))
+        .chain(l)
+        .collect();
+    if let Some(golden) = own(&config["catch"]["channel"]) {
+        l.remove(&golden);
     }
-    out
+    l
 }
 
 /// The name of the log channel that members can read: Brim posts no logs there.

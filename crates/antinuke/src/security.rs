@@ -1374,6 +1374,9 @@ pub struct Standard<'a> {
     /// Channels that are open by plan: Brim made or opened them, or the saved layout has them open.
     /// One that nobody sees was left half done, so it opens again ([`closed`]).
     pub brims: &'a [u64],
+    /// Channels that were open to a main role that is gone, with what that role was denied there (a
+    /// read-only channel stays one): a new main role gets them, whoever else is let in.
+    pub members: &'a [(u64, u64)],
     /// The channels Discord Onboarding shows to every new member: Discord refuses to hide one.
     pub onboarding: &'a [u64],
 }
@@ -1394,10 +1397,26 @@ fn unseen(c: &ChannelImg, s: &Standard) -> bool {
         && !s.main_roles.iter().any(|&r| sees(&role_overwrite(c, r)))
 }
 
-/// A channel the server keeps for some people: members do not see it, and Brim did not leave it so.
-/// It stays closed. The one rule for a setup, the standard set, its Overview row and Information.
+/// A channel for some people: members do not see it, and it is not open by plan
+/// ([`Standard::members`], or one of [`Standard::brims`] that lets in only bot roles). It stays
+/// closed. The one rule for a setup and what it says, the standard set, its Overview row and
+/// Information.
 pub fn closed(c: &ChannelImg, s: &Standard) -> bool {
-    !s.brims.contains(&c.id) && unseen(c, s)
+    let let_in =
+        |o: &OverwriteImg| o.allow & VIEW != 0 && !(o.is_role && s.bot_roles.contains(&o.target));
+    let by_plan = match lost(c, s) {
+        Some(_) => !s
+            .main_roles
+            .iter()
+            .any(|&r| role_overwrite(c, r).deny & VIEW != 0),
+        None => s.brims.contains(&c.id) && !c.overwrites.iter().any(let_in),
+    };
+    unseen(c, s) && !by_plan
+}
+
+/// What the main role that is gone was denied in `c` ([`Standard::members`]).
+fn lost(c: &ChannelImg, s: &Standard) -> Option<u64> {
+    s.members.iter().find(|m| m.0 == c.id).map(|m| m.1)
 }
 
 /// What a channel of [`Standard::onboarding`] gets: @everyone sees it by its own allow there, which
@@ -1434,7 +1453,8 @@ pub fn role_overwrite(c: &ChannelImg, id: u64) -> OverwriteImg {
 /// no main role let in, and someone else let in: the Brim member in Channel Setup's limited
 /// channels and Brim's Logs, Staff and Staff Chat layouts, the quarantine role in a jail).
 /// A [`closed`] channel stays closed. One of [`Standard::brims`] that lets in only bot roles (an
-/// earlier run wrote the @everyone deny and lost the main role's allow to a 429) gets the set.
+/// earlier run wrote the @everyone deny and lost the main role's allow to a 429) gets the set, and
+/// so does one of [`Standard::members`], also with staff let in.
 /// Empty without a main role.
 pub fn standard_overwrites(c: &ChannelImg, s: &Standard) -> Vec<OverwriteImg> {
     let ours = |o: &OverwriteImg| {
@@ -1446,33 +1466,34 @@ pub fn standard_overwrites(c: &ChannelImg, s: &Standard) -> Vec<OverwriteImg> {
     };
     let everyone = role_overwrite(c, s.guild);
     let mains: Vec<_> = s.main_roles.iter().map(|&r| role_overwrite(c, r)).collect();
-    let let_in =
-        |o: &OverwriteImg| o.allow & VIEW != 0 && !(o.is_role && s.bot_roles.contains(&o.target));
-    let private = closed(c, s) || (unseen(c, s) && c.overwrites.iter().any(let_in));
+    let again = lost(c, s).filter(|_| unseen(c, s));
     if !s.main_roles.is_empty() && s.onboarding.contains(&c.id) {
         return onboarding_overwrite(c, s.guild).into_iter().collect();
     }
     if s.main_roles.is_empty()
-        || private
+        || closed(c, s)
         || everyone.allow & VIEW != 0
         || mains.iter().any(|o| o.deny & VIEW != 0)
-        || !c.overwrites.iter().all(ours)
+        || (again.is_none() && !c.overwrites.iter().all(ours))
     {
         return vec![];
     }
     let kept = everyone.deny & !VIEW;
     let mut out = vec![];
     // Bots keep their Send allow: the lock does not cover them, and one may lack Send as a role.
-    let mains = mains.into_iter().map(|o| (o, MEMBER_ACCESS));
+    let quiet = again.unwrap_or(0) & !MEMBER_ACCESS;
+    let mains = mains.into_iter().map(|o| (o, MEMBER_ACCESS, quiet));
     let bots = s
         .bot_roles
         .iter()
-        .map(|&r| (role_overwrite(c, r), MEMBER_ACCESS | (1 << 11)));
-    for (o, set) in mains.chain(bots) {
+        .map(|&r| (role_overwrite(c, r), MEMBER_ACCESS | (1 << 11), 0));
+    for (o, set, quiet) in mains.chain(bots) {
         let add = set & !(o.allow | o.deny | kept);
-        if add != 0 {
+        let quiet = quiet & !(o.allow | o.deny);
+        if add | quiet != 0 {
             out.push(OverwriteImg {
                 allow: o.allow | add,
+                deny: o.deny | quiet,
                 ..o
             });
         }
@@ -1848,6 +1869,7 @@ mod tests {
             skip: &[17],
             seen: true,
             brims: &[],
+            members: &[],
             onboarding: &[],
         };
         let plan = standard_access(&channels, &std(&[2], &[]));
@@ -1973,6 +1995,7 @@ mod tests {
             skip: &[],
             seen: true,
             brims: &[],
+            members: &[],
             onboarding: &[],
         };
         assert!(standard_access(&channels, &s).is_empty());
@@ -2019,6 +2042,7 @@ mod tests {
             skip: &[],
             seen: true,
             brims: &[],
+            members: &[],
             onboarding: &[11],
         };
         let got = standard_access(&channels, &s);
@@ -2653,6 +2677,7 @@ mod tests {
             skip: &[5],
             seen: true,
             brims: &[],
+            members: &[],
             onboarding: &[],
         };
         assert_eq!(stray_managed(&channels, &s, &[9]), [(1, 9), (2, 9)]);
