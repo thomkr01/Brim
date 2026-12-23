@@ -20,6 +20,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use brim_automod::lockdown::{SEND_MESSAGES, VIEW_CHANNEL};
 use brim_core::setup_run;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -624,7 +625,9 @@ impl Design<'_> {
             let member = sections::member_role_named(st, guild, config, name, &not).await;
             self.part(0, "The Member role was not set up", member)?;
         }
-        let mine = made(&st.db, guild).await?.roles;
+        let ours = made(&st.db, guild).await?;
+        self.sees(config, &ours);
+        let mine = ours.roles;
         let staff = &self.out.staff.made;
         let why = sections::order_roles(st, guild, staff, config, display.as_deref(), &mine).await;
         if let Some(why) = why {
@@ -636,6 +639,40 @@ impl Design<'_> {
             self.refused("verification", why.into());
         }
         sections::staff_ids(st, guild, &self.out.staff.made).await
+    }
+
+    /// A new Member role has only what @everyone has. Where @everyone cannot see channels, and no
+    /// setup of Brim's took that from it, the server lets its members in by a role of its own: Brim
+    /// cannot know which, and every new member would see nothing.
+    fn sees(&mut self, config: &Value, ours: &Made) {
+        let main = config["lockdown"]["main_roles"][0].as_str();
+        let new = main.is_some_and(plan::is_temp);
+        let sees = self.out.every & (VIEW_CHANNEL | ADMINISTRATOR) != 0;
+        let old = ours.roles.iter().chain(&ours.channels);
+        let before = old.into_iter().any(|x| !plan::is_temp(x));
+        if new && !sees && !before {
+            self.out.blocks.push(block(
+                "members",
+                "On this server @everyone cannot see channels, so your members get in with a role of yours. Brim does not know which one.".into(),
+                "Go back and press Choose myself. Under Verification, pick the role that lets your members in as the main role.",
+                None,
+                false,
+            ));
+        }
+    }
+
+    /// The module of a part that the setup sets up goes on, also where it was turned off, as on its
+    /// own page: a switch the person may not change stays, and `left` says who can.
+    async fn turn_on(&mut self, config: &mut Value, module: &str) -> Result<(), ApiError> {
+        if config["modules"][module] != false {
+            return Ok(());
+        }
+        let mut all = config["modules"].clone();
+        all[module] = json!(true);
+        std::mem::swap(&mut self.out.config, config);
+        let r = self.section("modules", all).await;
+        std::mem::swap(&mut self.out.config, config);
+        r
     }
 
     async fn channels(&mut self, config: &mut Value, staff_ids: &[u64]) -> Result<(), ApiError> {
@@ -794,14 +831,17 @@ impl Design<'_> {
             let path = format!("/guilds/{guild}/roles/{id}");
             st.discord.call(reqwest::Method::PATCH, &path, body).await
         };
-        use brim_automod::lockdown::{SEND_MESSAGES, VIEW_CHANNEL};
+
         let id = |r: &crate::ops::Role| r.id.parse::<u64>().unwrap_or(0);
         let held: Vec<(u64, u64)> = main
             .iter()
             .map(|r| match plan::is_temp(&r.id) {
-                // One that is there keeps what the server took from it: members may only read, say.
-                true => (id(r), r.perms() | VIEW_CHANNEL | SEND_MESSAGES),
-                false => (id(r), r.perms()),
+                // An older setup emptied @everyone ([`Self::sees`]), and its Member role is gone.
+                true if every & VIEW_CHANNEL == 0 => {
+                    (id(r), r.perms() | VIEW_CHANNEL | SEND_MESSAGES)
+                }
+                // Else it gets what @everyone has, so members who may only read stay so.
+                _ => (id(r), r.perms()),
             })
             .collect();
         // Other bots get no Member role: each keeps what @everyone gave it, on its own role.

@@ -835,7 +835,8 @@ fn staff_permits(permits: &mut Value, made: &StaffRoles, new_permits: bool) -> b
 
 /// Lockdown and verification need a main role; members get "Member" when they verify. Makes it
 /// (or takes over a fit role with that name) and sets it, and the verification roles when empty,
-/// in `config` when no main role is set. Ids of roles deleted in Discord are dropped first.
+/// in `config` when no main role is set. Verification with a role of its own gives the main role
+/// instead. Ids of roles deleted in Discord are dropped first.
 pub(crate) async fn member_role(
     st: &AppState,
     guild: i64,
@@ -991,6 +992,29 @@ pub(crate) async fn member_role_named(
         if had_verify && empty(&config["verification"]["roles"]) {
             config["verification"]["roles"] = json!([main]);
         }
+        return Ok(None);
+    }
+    // Verification gives a role of its own: that is the members' role. A new one beside it would be a
+    // role that nobody gets.
+    let mut own_roles = vec![];
+    if crate::overview::on(config, "verification") {
+        for r in config["verification"]["roles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let id = r.as_str().and_then(|r| r.parse().ok());
+            let Some(id) = id.filter(|id| *id != g) else {
+                continue;
+            };
+            let unfit = crate::give_role::unfit(st, guild, config, &[id]).await?;
+            if unfit.is_empty() {
+                own_roles.push(r.clone());
+            }
+        }
+    }
+    if !own_roles.is_empty() {
+        config["lockdown"]["main_roles"] = json!(own_roles);
         return Ok(None);
     }
     let name = name.unwrap_or("Member");

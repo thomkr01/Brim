@@ -1777,7 +1777,7 @@ async fn setup_fix(
             let what = match crate::sections::member_role(st, guild, &mut config).await? {
                 Some(_) => "set the Member role as the main role",
                 None if config == before => return done(json!({"ok": true})),
-                None => "set the verification roles to the main roles",
+                None => "matched the main roles and the verification roles",
             };
             let version = save_fix(st, s, guild, cur, &config, what).await?;
             done(json!({"ok": true, "version": version}))

@@ -1502,6 +1502,62 @@ async fn a_channel_closed_to_members_stays_closed() {
     assert!(!sees("general").await);
 }
 
+/// Members get in with a role of the server's own: Brim makes no Member role that sees nothing or
+/// that opens a closed server, but asks for that role.
+#[tokio::test]
+async fn a_server_with_its_own_way_in_is_asked_for_its_role() {
+    let Some(w) = World::new(35, json!({"world": "new"})).await else {
+        return;
+    };
+    everyone_may(&w, SEND).await;
+    let crew = json!({"name": "Crew", "permissions": (VIEW | SEND).to_string()});
+    let crew = owner_makes(&w, "roles", crew).await;
+    let v = w.start(one_click()).await.unwrap();
+    let b = &v["blocks"][0];
+    assert_eq!(
+        (&b["kind"], &b["may_skip"]),
+        (&json!("members"), &json!(false)),
+        "{v:#}"
+    );
+    assert!(b["fix"].as_str().unwrap().contains("main role"));
+    assert!(w.writes().await.is_empty());
+    drag_to_top(&w).await;
+    w.st.discord.memo.lock().unwrap().clear();
+    let mut b = one_click();
+    let set = b["set"].as_array_mut().unwrap();
+    set.push(json!(["lockdown.main_roles", [crew]]));
+    no_room(&w.run(b).await);
+    assert!(!w.names("roles").await.contains(&"Member".into()));
+    let s = w.d.state().await;
+    let crew = crew.as_str().unwrap().parse().unwrap();
+    assert_ne!(may(&s, w.g, "general", &[crew]) & VIEW, 0);
+
+    // Members who may only read stay so.
+    let w = World::new(36, json!({"world": "new"})).await.unwrap();
+    everyone_may(&w, VIEW | (1 << 16)).await;
+    all_ok(&w.run(one_click()).await);
+    let s = w.d.state().await;
+    assert_eq!(perms(&s, "Member"), VIEW | (1 << 16));
+}
+
+/// Verification gives a role of the server's own: that is the main role, and no Member role is made
+/// that nobody gets.
+#[tokio::test]
+async fn the_role_that_verification_gives_is_the_main_role() {
+    let Some(w) = World::new(37, json!({"world": "new"})).await else {
+        return;
+    };
+    let crew = owner_makes(&w, "roles", json!({"name": "Crew", "permissions": "0"})).await;
+    drag_to_top(&w).await;
+    let mut b = one_click();
+    let set = b["set"].as_array_mut().unwrap();
+    set.push(json!(["verification.roles", [crew]]));
+    no_room(&w.run(b).await);
+    let c = w.config().await;
+    assert_eq!(c["lockdown"]["main_roles"], json!([crew]));
+    assert!(!w.names("roles").await.contains(&"Member".into()));
+}
+
 /// Discord refuses to hide a channel that Onboarding shows to new members: it stays open, which the
 /// page says before the start, and the rest is hidden.
 #[tokio::test]
