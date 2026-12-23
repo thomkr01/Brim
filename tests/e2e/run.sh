@@ -26,6 +26,8 @@ fi
 
 # The browser tests wait before they read and record frames only through motion.js (seconds, not a build).
 node tools/e2e-lint.mjs
+# The strict mock Discord refuses what the real one refuses (seconds).
+python3 -B -m unittest discover -q -s tests/e2e/strict -t tests/e2e
 [ -n "${SKIP_UNIT:-}" ] || cargo test --workspace
 # The web app builds while the dashboard server builds below, so the two builds overlap.
 ui=
