@@ -476,7 +476,8 @@ async fn a_new_session_looks_at_the_joins_of_the_gap() {
     let Some(t) = T::new(937).await else { return };
     let since = crate::app::now_secs() - 300;
     let queued = || async {
-        crate::joingate::queue_missed_joins(&t.app, t.g(0)).await;
+        let now = crate::app::now_secs();
+        crate::joingate::queue_missed_joins(&t.app, t.g(0), Some(1), now).await;
         t.take("missed_joins").await
     };
     // The first GuildCreate of the process.
@@ -487,6 +488,28 @@ async fn a_new_session_looks_at_the_joins_of_the_gap() {
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].1["since"], since);
     assert!(queued().await.is_empty());
+    t.cleanup().await;
+}
+
+/// Brim is added to a server: who joined before it is not judged, though Brim was offline then.
+#[tokio::test]
+async fn joins_from_before_brim_was_in_the_server_are_not_judged() {
+    let Some(t) = T::new(273).await else { return };
+    let now = crate::app::now_secs();
+    let queued = |joined: i64, until: i64| {
+        let t = &t;
+        async move {
+            crate::gap::note_joins(t.g(0), now - 300);
+            crate::joingate::queue_missed_joins(&t.app, t.g(0), Some(joined), until).await;
+            t.take("missed_joins").await
+        }
+    };
+    assert!(queued(now, now).await.is_empty(), "just added");
+    let jobs = queued(now - 60, now).await;
+    assert_eq!(jobs[0].1["since"], now - 59);
+    let jobs = queued(now - 9_000, now - 10).await;
+    assert_eq!(jobs[0].1["since"], now - 300);
+    assert_eq!(jobs[0].1["until"], now - 10, "the joins since come live");
     t.cleanup().await;
 }
 

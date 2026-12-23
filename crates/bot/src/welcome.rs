@@ -156,6 +156,8 @@ pub fn save_icon(app: &App, gid: Id<GuildMarker>, icon: Option<&twilight_model::
 }
 
 pub async fn on_guild_create(app: &App, ev: &GuildCreate) -> Result<()> {
+    // The joins from here on come as their own events, however long the work below takes.
+    let seen = crate::app::now_secs();
     let joined_at = match ev {
         GuildCreate::Available(g) => g.joined_at.map(|t| t.as_secs()),
         GuildCreate::Unavailable(_) => None,
@@ -186,7 +188,7 @@ pub async fn on_guild_create(app: &App, ev: &GuildCreate) -> Result<()> {
             "quarantining members who rejoined while the bot was down failed"
         );
     }
-    crate::joingate::queue_missed_joins(app, g.id).await;
+    crate::joingate::queue_missed_joins(app, g.id, joined_at, seen).await;
     if let Err(e) = crate::protected::lock_all(app, g.id, &g.channels).await {
         tracing::warn!(?e, "locking the log channels failed");
     }

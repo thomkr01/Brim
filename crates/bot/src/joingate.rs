@@ -298,23 +298,26 @@ pub(crate) const MISSED_JOINS: &str = "missed_joins";
 
 /// Queues [`MISSED_JOINS`] at the first GuildCreate of this process and of each new session: members
 /// who joined between the last minute Brim was seen up, or the last sign of the old connection, and
-/// this GuildCreate got no `MemberAdd`.
-pub(crate) async fn queue_missed_joins(app: &App, gid: Id<GuildMarker>) {
+/// this GuildCreate (`until`) got no `MemberAdd`. Nobody who joined before Brim itself did
+/// (`joined`): those were never Brim's to judge.
+pub(crate) async fn queue_missed_joins(
+    app: &App,
+    gid: Id<GuildMarker>,
+    joined: Option<i64>,
+    until: i64,
+) {
     use std::sync::atomic::Ordering::Relaxed;
     static DONE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<u64>>> =
         std::sync::LazyLock::new(Default::default);
     let first = DONE.lock().unwrap().insert(gid.get());
     let up = crate::metrics::LAST_UP.load(Relaxed);
     let up = (first && up > 0).then_some(up);
-    let Some(since) = up.into_iter().chain(crate::gap::joins_since(gid)).min() else {
+    let since = up.into_iter().chain(crate::gap::joins_since(gid)).min();
+    // The second after: members of the same second may have come before Brim.
+    let since = since.map(|s| joined.map_or(s, |j| s.max(j + 1)));
+    let Some(since) = since.filter(|s| until > *s) else {
         return;
     };
-    // Now, not the process start: the joins up to this server's GuildCreate got no `MemberAdd`
-    // either.
-    let until = now_secs();
-    if until <= since {
-        return;
-    }
     let job = serde_json::json!({ "since": since, "until": until });
     if let Err(e) = jobs::enqueue(&app.pool, gid.get() as i64, MISSED_JOINS, job, now_secs()).await
     {
