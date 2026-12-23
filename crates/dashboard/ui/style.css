@@ -280,7 +280,7 @@ main { overflow-x:clip; }
 /* Wizard cards: arrows on the sides, settings left, Discord-like preview right. */
 .note { background:var(--b3); border:1px solid var(--line); border-radius:var(--radius-row); padding:var(--space-4) var(--space-12); margin:4px 0; font-size:var(--fs-caption); }
 /* Security rows: title and detail flow as one text block, the fix button stays at the right edge. */
-.note.chk { flex-wrap:nowrap; } .note.chk > div { flex:1; min-width:0; overflow-wrap:anywhere; } .note.chk > button { flex:none; margin-left:auto; }
+.note.chk > div { flex:1 1 16em; min-width:0; overflow-wrap:anywhere; } /* a note row wraps (from .row): its buttons go under the text when both do not fit, never out of the row */ .note.chk > button { flex:none; margin-left:auto; }
 .note.chk.bad { border-color:color-mix(in srgb, var(--bad) 60%, transparent); background:color-mix(in srgb, var(--bad) 8%, var(--b3)); }
 .passed { margin:8px 0 0; } .passed summary { cursor:pointer; font-size:var(--fs-caption); color:var(--muted); }
 .checks { list-style:none; padding:0; } .checks li::before { content:"○ "; } .checks li { transition:color var(--dur) var(--ease) calc(var(--i, 0) * 60ms); } .checks li.ok { color:var(--ok); } @keyframes pulse { 50% { opacity:.35; } } .checks li.ok::before { content:"✓ "; } .checks li.err { color:var(--bad); } .checks li.err::before { content:"✕ "; }
@@ -450,11 +450,11 @@ main > p:has(> .working:only-child) { display:grid; place-items:center; min-heig
 
 /* Security score fixes */
 .modal p.muted { white-space:pre-line; } .modal p.wrapline { overflow-wrap:anywhere; margin:0; }
-.note.chk > .acts { flex:none; margin-left:auto; display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:flex-end; }
+.note.chk > .acts { flex:0 1 auto; max-width:100%; margin-left:auto; display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:flex-end; }
 .note.chk ol.manual { margin:8px 0 0; padding-left:var(--space-20); font-size:var(--fs-caption); }
 .note.chk ol.manual li { margin:4px 0; }
 /* The setup lines run the full row width, so each Keep is in line with the row's buttons; the text wraps beside it, also on a phone. */
-.note.chk:has(> ul.lines), .note.chk:has(> details.lines) { flex-wrap:wrap; align-items:flex-start; }
+.note.chk:has(> ul.lines), .note.chk:has(> details.lines) { align-items:flex-start; }
 /* A long list folds (more than 5 lines): the existing "more" fold, closed by default. */
 .note.chk > details.lines { flex-basis:100%; margin:0; } .note.chk details.lines summary { font-size:var(--fs-caption); }
 .note.chk details.lines > ul.lines, .note.chk details.lines > ol.manual { margin-top:var(--space-8); }
@@ -662,7 +662,7 @@ button.pickcard[aria-pressed=true] { background:var(--b2); border-color:var(--pr
 .setup .checks.setup-run { width:calc(var(--space-56) * 9); padding:var(--space-20); }
 /* The suggested way stands first. */
 .setup-pick { justify-content:center; } .setup-pick > input, .setup-pick .lp { flex:none; } .setup-pick .lp { width:calc(var(--space-56) * 5); }
-.pick-here { flex-basis:100%; } .note.chk:has(> .pick-here) { flex-wrap:wrap; }
+.pick-here { flex-basis:100%; }
 /* A setup that is not finished: one card for each thing left, with its one button. */
 .setup-left { display:flex; flex-direction:column; gap:var(--space-12); width:calc(var(--space-56) * 11); } .setup-left > .card { margin:0; } .setup-left .checks { flex:1; min-width:0; margin:0; }
 .setup-block, .setup-fix { max-width:calc(var(--space-56) * 10); font-size:var(--fs-section-title); }
