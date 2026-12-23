@@ -416,7 +416,10 @@ pub(crate) async fn row(
     let (roles, chans) = (&l.image.roles, &l.image.channels);
     let shut = channel_access::shut_out(st, guild, config, roles, chans).await?;
     let shut = shut.filter(|_| role == 0);
-    let gate = channel_access::config_gate(config).filter(|_| shut.is_some());
+    // A person must pick the role, also when Brim opened nothing that this role does not have.
+    let pick = shut.is_some()
+        && (channel_access::config_gate(config).is_some()
+            || !channel_access::can_hand_over(st, guild, config, roles, chans).await?);
     if let Some(name) = &shut {
         says.push(format!("Members who verify get the role {name}, but it opens no channel. Your channels are open to a role from before."));
     }
@@ -432,7 +435,7 @@ pub(crate) async fn row(
         0 => ("Verification has no channel yet", "Make the channel"),
         _ => ("New members cannot get in", "Repair"),
     };
-    let steps = gate.map(|_| "Open Lockdown and pick as the main role the role that verification gives. Or pick the role that opens your channels, there and under Verification.".to_string());
+    let steps = pick.then(|| "Open Lockdown and pick as the main role the role that verification gives. Or pick the role that opens your channels, there and under Verification.".to_string());
     Ok(Some(check(
         WAY_IN,
         if role == 0 && shut.is_none() {
@@ -442,7 +445,7 @@ pub(crate) async fn row(
         },
         title,
         says.join(" "),
-        gate.is_none().then_some((label, WAY_IN)),
+        (!pick).then_some((label, WAY_IN)),
         steps.into_iter().collect(),
         Some(("verification", "Verification")),
     )))

@@ -24,6 +24,7 @@ pub(crate) use brim_core::push::access::{
     STAFF_CATEGORY, STAFF_CHAT_CATEGORY, VIEW,
 };
 const MENTION_EVERYONE: u64 = 1 << 17;
+const CONNECT: u64 = 1 << 20;
 /// Add Reactions and Embed Links: what nobody gets in the golden channel. Attach Files stays
 /// allowed: a spam bot that posts only a picture must be able to write there to be caught.
 pub(crate) const CATCH_DENY: u64 = 16448;
@@ -1229,6 +1230,108 @@ pub(crate) async fn stays(
     ))
 }
 
+/// The channels that let in who holds `held`: they may write in a text channel, or connect to a
+/// voice channel. A server whose members may only read lets them in where they see a channel. The
+/// verification and golden channels let nobody in.
+fn doors<'a>(
+    guild: u64,
+    config: &Value,
+    roles: &[RoleImg],
+    chans: &'a [ChannelImg],
+    held: &[u64],
+) -> Vec<&'a ChannelImg> {
+    let own = ["verification", "catch"].map(|s| id_of(&config[s]["channel"]));
+    let info = id_of(&config["catch"]["category"]);
+    let base = roles
+        .iter()
+        .filter(|r| r.id == guild || held.contains(&r.id));
+    let base = base.fold(0, |p, r| p | r.permissions);
+    let reads = base & VIEW != 0 && base & SEND == 0;
+    let lets = |c: &&ChannelImg| {
+        let may = brim_antinuke::reach::perms_in(c, roles, guild, held, None);
+        // Voice and stage channels.
+        let talk = if matches!(c.kind, 2 | 13) {
+            CONNECT
+        } else {
+            SEND
+        };
+        let read = reads && (info.is_none() || c.parent != info);
+        c.kind != CATEGORY
+            && !own.contains(&Some(c.id))
+            && may & VIEW != 0
+            && (may & talk != 0 || read)
+    };
+    chans.iter().filter(lets).collect()
+}
+
+/// The role that verification gives, when it opens none of the server's own channels and another
+/// role of the server does: the members get in with that one. Also before a setup made anything,
+/// on the picture it planned. A role for staff, or one with a dangerous permission, is no such role;
+/// Mention @everyone alone is common on a role for all members. The second name is such a role, which
+/// Brim may not give as it is.
+pub(crate) async fn other_way_in(
+    st: &AppState,
+    guild: i64,
+    config: &Value,
+    roles: &[RoleImg],
+    chans: &[ChannelImg],
+) -> Result<Option<(String, Option<String>)>, ApiError> {
+    let held = alive(&given_roles(config), roles);
+    let Some(role) = roles.iter().find(|r| held.contains(&r.id)) else {
+        return Ok(None);
+    };
+    if !crate::overview::on(config, "verification") {
+        return Ok(None);
+    }
+    let g = guild as u64;
+    let quarantine = id_of(&config["antinuke"]["quarantine_role"]);
+    let hidden =
+        |c: &&ChannelImg| brim_antinuke::reach::perms_in(c, roles, g, &held, None) & VIEW == 0;
+    // With the role that verification gives, which can hold what @everyone had.
+    let opens = |r: &RoleImg| {
+        let mut l = doors(
+            g,
+            config,
+            roles,
+            chans,
+            &[held.as_slice(), &[r.id]].concat(),
+        );
+        l.retain(hidden);
+        l
+    };
+    let plain = |r: &&RoleImg| {
+        r.id != g
+            && !r.managed
+            && !held.contains(&r.id)
+            && r.permissions & brim_antinuke::STAFF_DANGEROUS == 0
+            && Some(r.id) != quarantine
+    };
+    let l = roles.iter().filter(plain).map(|r| (r.id, opens(r)));
+    let l: Vec<_> = l.filter(|(_, l)| !l.is_empty()).collect();
+    if l.is_empty() {
+        return Ok(None);
+    }
+    let made = crate::auto_setup::made(&st.db, guild).await?.channels;
+    let own = |c: &&ChannelImg| {
+        let id = c.id.to_string();
+        !made.contains(&id) && !crate::plan::is_temp(&id)
+    };
+    if doors(g, config, roles, chans, &held).iter().any(own) {
+        return Ok(None);
+    }
+    let staff = brim_core::permits::all_staff_roles(&st.db, guild).await?;
+    let mut others = l
+        .iter()
+        .filter(|(r, l)| !staff.contains(&(*r as i64)) && l.iter().any(own))
+        .filter_map(|(r, _)| roles.iter().find(|x| x.id == *r))
+        .peekable();
+    if others.peek().is_none() {
+        return Ok(None);
+    }
+    let ping = others.find(|r| r.permissions & brim_antinuke::MENTION_EVERYONE != 0);
+    Ok(Some((role.name.clone(), ping.map(|r| r.name.clone()))))
+}
+
 /// The role with which, or without which, a new member gets nowhere, where Brim closed the channels to
 /// everyone else. With verification off nothing gives the main role. With verification on, the role it
 /// gives opens no channel, as when another role was picked after the setup. The one rule for the
@@ -1240,8 +1343,6 @@ pub(crate) async fn shut_out(
     roles: &[RoleImg],
     chans: &[ChannelImg],
 ) -> Result<Option<String>, ApiError> {
-    /// Send Messages or Connect: a channel to read, as Onboarding keeps some open, is no way in.
-    const TALK: u64 = SEND | (1 << 20);
     let main = main_roles(config);
     let on = crate::overview::on(config, "verification");
     let held = match on {
@@ -1252,16 +1353,12 @@ pub(crate) async fn shut_out(
     let Some(role) = find(if on { &held } else { &main }) else {
         return Ok(None);
     };
-    let own = ["verification", "catch"].map(|s| id_of(&config[s]["channel"]));
-    let gets_in = |held: &[u64]| {
-        let mut l = chans.iter();
-        l.any(|c| {
-            let may = brim_antinuke::reach::perms_in(c, roles, guild as u64, held, None);
-            c.kind != CATEGORY && !own.contains(&Some(c.id)) && may & VIEW != 0 && may & TALK != 0
-        })
-    };
+    let gets_in = |held: &[u64]| !doors(guild as u64, config, roles, chans, held).is_empty();
+    let other = other_way_in(st, guild, config, roles, chans)
+        .await?
+        .is_some();
     let shut = match on {
-        true => !gets_in(&held),
+        true => other || !gets_in(&held),
         false => gets_in(&[role.id]),
     };
     if !shut || gets_in(&[]) {
@@ -1360,6 +1457,41 @@ pub(crate) async fn overview_check(
     Ok(standard_access_check(chans, &s, &more))
 }
 
+/// The changes of [`hand_over`].
+async fn to_hand_over(
+    st: &AppState,
+    guild: i64,
+    config: &Value,
+    roles: &[RoleImg],
+    chans: &[ChannelImg],
+) -> Result<Vec<(u64, OverwriteImg)>, ApiError> {
+    let rules = Rules::load(st, guild, config, roles, chans).await?;
+    let noted = crate::auto_setup::made(&st.db, guild).await?.open;
+    let mut changes = plan(chans, &rules.standard());
+    if let Some(info) = id_of(&config["catch"]["category"]) {
+        for c in info_channels(chans, info, config) {
+            changes.extend(rules.info(c).into_iter().map(|o| (c.id, o)));
+        }
+    }
+    // Only what opens a channel: who does not see it now does not lose it here.
+    changes.retain(|(c, o)| noted.contains_key(c) && rules.main.contains(&o.target));
+    Ok(changes)
+}
+
+/// Whether the Fix of [`crate::way_in::row`] can open anything for the role verification gives.
+pub(crate) async fn can_hand_over(
+    st: &AppState,
+    guild: i64,
+    config: &Value,
+    roles: &[RoleImg],
+    chans: &[ChannelImg],
+) -> Result<bool, ApiError> {
+    Ok(!to_hand_over(st, guild, config, roles, chans)
+        .await?
+        .is_empty()
+        || !carried(st, guild, config, roles).await?.is_empty())
+}
+
 /// Gives the main roles of now what Brim opened for one of before, by the notes, and nothing else.
 /// Returns how many overwrites Discord refused, and the channels for
 /// [`crate::auto_setup::Made::open`]. Callers check [`blocked`] first.
@@ -1369,20 +1501,8 @@ pub(crate) async fn hand_over(
     config: &Value,
 ) -> Result<(usize, BTreeMap<u64, (u64, u64)>), ApiError> {
     let (roles, chans) = (roles(st, guild).await?, channels(st, guild).await?);
-    let rules = Rules::load(st, guild, config, &roles, &chans).await?;
-    let noted = crate::auto_setup::made(&st.db, guild).await?.open;
-    let mut changes = plan(&chans, &rules.standard());
-    if let Some(info) = id_of(&config["catch"]["category"]) {
-        for c in info_channels(&chans, info, config) {
-            changes.extend(rules.info(c).into_iter().map(|o| (c.id, o)));
-        }
-    }
     let (mut failed, mut open) = (0, BTreeMap::new());
-    for (c, o) in changes {
-        // Only what opens a channel: who does not see it now does not lose it here.
-        if !noted.contains_key(&c) || !rules.main.contains(&o.target) {
-            continue;
-        }
+    for (c, o) in to_hand_over(st, guild, config, &roles, &chans).await? {
         match put(st, c, &o).await {
             Ok(()) => drop(open.insert(c, (o.target, o.deny))),
             Err(_) => failed += 1,

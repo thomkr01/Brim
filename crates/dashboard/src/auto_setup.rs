@@ -612,6 +612,7 @@ impl Design<'_> {
         let (st, guild, b) = (self.st, self.guild, self.b);
         // The picked settings first: the steps read them.
         self.apply_set().await?;
+        let picked = self.out.config["lockdown"]["main_roles"].clone();
         let mut config = std::mem::take(&mut self.out.config);
         let r = self.roles(&mut config).await;
         self.out.config = config;
@@ -642,8 +643,21 @@ impl Design<'_> {
         self.out.says.extend(self.who_gets_it(&now.info).await?);
         let config = &self.out.config;
         let shut = channel_access::shut_out(st, guild, config, &img.roles, &img.channels).await?;
+        let other =
+            channel_access::other_way_in(st, guild, config, &img.roles, &img.channels).await?;
         let on = crate::overview::on(config, "verification");
-        if let Some(role) = shut.as_ref().filter(|_| on) {
+        // The main role of this plan is Brim's own pick. One that was there can be on purpose.
+        if other.is_some() && config["lockdown"]["main_roles"] != picked {
+            let mut why = "Your channels are open only to a role of yours, so your members get in with that role. Brim does not know which one.".to_string();
+            if let Some((_, Some(r))) = &other {
+                why.push_str(&format!(" The role {r} may mention @everyone. Take that permission from it in Discord first, because Brim gives nobody such a role."));
+            }
+            self.asks_role(&why);
+        } else if let Some(role) = shut
+            .as_ref()
+            .or(other.as_ref().map(|o| &o.0))
+            .filter(|_| on)
+        {
             self.out.says.push(format!("Members who verify get the role {role}, but it opens no channel. Pick the role that opens your channels, under Verification and as the main role."));
         }
         if let Some(role) = shut.filter(|_| !on) {
@@ -733,14 +747,22 @@ impl Design<'_> {
         let new = main.is_some_and(plan::is_temp);
         let sees = self.out.every & (VIEW_CHANNEL | ADMINISTRATOR) != 0;
         if new && !sees && !emptied {
-            self.out.blocks.push(block(
-                "members",
-                "On this server @everyone cannot see channels, so your members get in with a role of yours. Brim does not know which one.".into(),
-                "Go back and press Choose myself. Under Verification, pick the role that lets your members in as the main role.",
-                None,
-                false,
-            ));
+            self.asks_role("On this server @everyone cannot see channels, so your members get in with a role of yours. Brim does not know which one.");
         }
+    }
+
+    /// Stops the setup until a person picked the main role.
+    fn asks_role(&mut self, why: &str) {
+        if self.out.blocks.iter().any(|b| b["kind"] == "members") {
+            return;
+        }
+        self.out.blocks.push(block(
+            "members",
+            why.into(),
+            "Go back and press Choose myself. Under Verification, pick the role that lets your members in as the main role.",
+            None,
+            false,
+        ));
     }
 
     /// The module of a part that the setup sets up goes on, also where it was turned off, as on its
@@ -2330,11 +2352,13 @@ fn blocked_left(plan: &Plan) -> Vec<Value> {
     l.collect()
 }
 
-/// Whether verification is on and the role it gives opens no channel.
+/// Whether verification is on and the role it gives opens no channel, or none of the server's own.
 pub(crate) async fn opens_nothing(st: &AppState, config: &Value, at: &Picture, guild: i64) -> bool {
     let img = crate::recovery::live_image(guild, &json!(at.roles), &json!(at.channels));
-    let shut = channel_access::shut_out(st, guild, config, &img.roles, &img.channels).await;
-    crate::overview::on(config, "verification") && !matches!(shut, Ok(None))
+    let (roles, chans) = (&img.roles, &img.channels);
+    let shut = channel_access::shut_out(st, guild, config, roles, chans).await;
+    let other = channel_access::other_way_in(st, guild, config, roles, chans).await;
+    crate::overview::on(config, "verification") && !matches!((shut, other), (Ok(None), Ok(None)))
 }
 
 /// The sections that are on and have what they need on the server: a part with a red Overview row, or

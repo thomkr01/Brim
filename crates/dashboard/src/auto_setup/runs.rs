@@ -1855,6 +1855,98 @@ async fn a_server_with_its_own_way_in_is_asked_for_its_role() {
     assert_eq!(perms(&s, "Member"), VIEW | (1 << 16));
 }
 
+/// The channels of the server open only to `role`; @everyone keeps View Channels on the server.
+async fn opens_all(w: &World, role: &Value) {
+    let lets = json!({"id": role, "type": 0, "allow": "1024", "deny": "0"});
+    for name in ["Text Channels", "Voice Channels", "general", "General"] {
+        let s = w.d.state().await;
+        let c = w.channel(&s, name)["id"].as_str().unwrap().to_string();
+        let b = json!({"permission_overwrites": [shut_to(w.g), lets]});
+        w.d.as_owner("PATCH", &format!("/channels/{c}"), b).await;
+    }
+    w.st.discord.memo.lock().unwrap().clear();
+}
+
+/// @everyone sees channels on the server, but each channel is open only to the server's own role: a
+/// Member role would see only what Brim makes, so the setup asks for that role before it starts.
+#[tokio::test]
+async fn a_role_that_opens_each_channel_is_asked_for() {
+    let Some(w) = World::new(230, json!({"world": "new"})).await else {
+        return;
+    };
+    // It may still mention @everyone, which @everyone itself may not.
+    everyone_may(&w, VIEW | SEND | (1 << 16) | (1 << 20)).await;
+    let ping = brim_antinuke::MENTION_EVERYONE;
+    let role = json!({"name": "Verified", "permissions": ping.to_string()});
+    let role = owner_makes(&w, "roles", role).await;
+    drag_to_top(&w).await;
+    opens_all(&w, &role).await;
+    // Everyone may read this one: it is no way in.
+    let read = json!([{"id": w.g.to_string(), "type": 0, "allow": "0", "deny": "2048"}]);
+    let welcome = json!({"name": "welcome", "permission_overwrites": read});
+    owner_makes(&w, "channels", welcome).await;
+    let v = w.start(one_click()).await.unwrap();
+    let l = v["blocks"].as_array().unwrap();
+    assert!(l.len() == 1 && l[0]["kind"] == "members", "{v:#}");
+    assert_eq!(l[0]["may_skip"], false);
+    assert!(l[0].to_string().contains("mention @everyone"), "{v:#}");
+    assert!(w.writes().await.is_empty());
+    let at = format!("/guilds/{}/roles/{}", w.g, role.as_str().unwrap());
+    w.d.as_owner("PATCH", &at, json!({"permissions": "0"}))
+        .await;
+    w.st.discord.memo.lock().unwrap().clear();
+    let mut b = one_click();
+    let set = b["set"].as_array_mut().unwrap();
+    set.push(json!(["lockdown.main_roles", [role]]));
+    all_ok(&w.run(b).await);
+    let role: u64 = role.as_str().unwrap().parse().unwrap();
+    let both = VIEW | SEND;
+    let s = w.d.state().await;
+    assert_eq!(may(&s, w.g, "general", &[role]) & both, both);
+
+    // The Member role is the main role already: that can be on purpose, so it is said and no block.
+    let w = World::new(231, json!({"world": "new"})).await.unwrap();
+    all_ok(&w.run(one_click()).await);
+    let role = json!({"name": "Verified", "permissions": "0"});
+    let role = owner_makes(&w, "roles", role).await;
+    opens_all(&w, &role).await;
+    let v = w.check(one_click()).await;
+    let says = v["says"].to_string();
+    assert!(says.contains("opens no channel"), "{v:#}");
+    let kind = |b: &Value| b["kind"] == "members";
+    assert!(!v["blocks"].as_array().unwrap().iter().any(kind), "{v:#}");
+    let row = row_of(&w.overview().await, "way_in");
+    assert_eq!(row["severity"], "bad", "{row:#}");
+    assert!(row["fix"].is_null(), "Brim has nothing to open: {row:#}");
+    let at = Picture::read(&w.st, w.g).await.unwrap();
+    assert!(opens_nothing(&w.st, &w.config().await, &at, w.g).await);
+}
+
+/// Members who may only read, and a closed room for the speakers: that is the server's own way, so
+/// nothing is asked and nothing is a fault.
+#[tokio::test]
+async fn a_server_to_read_is_set_up() {
+    for (n, every) in [(232, VIEW | (1 << 16) | (1 << 20)), (233, VIEW | (1 << 16))] {
+        let Some(w) = World::new(n, json!({"world": "new"})).await else {
+            return;
+        };
+        owner_deletes(&w, "channels", "General").await;
+        everyone_may(&w, every).await;
+        let role = json!({"name": "Speaker", "permissions": SEND.to_string()});
+        let role = owner_makes(&w, "roles", role).await;
+        drag_to_top(&w).await;
+        let lets = json!({"id": role, "type": 0, "allow": "1024", "deny": "0"});
+        let room = json!({"name": "speakers", "permission_overwrites": [shut_to(w.g), lets]});
+        owner_makes(&w, "channels", room).await;
+        all_ok(&w.run(one_click()).await);
+        let left = w.rows().await;
+        assert!(!left.contains(&"way_in".into()), "{left:?}");
+        let v = w.check(one_click()).await;
+        assert_eq!(v["blocks"], json!([]), "{v:#}");
+        assert!(!v["says"].to_string().contains("opens no channel"), "{v:#}");
+    }
+}
+
 /// Verification gives a role of the server's own: that is the main role, and no Member role is made
 /// that nobody gets.
 #[tokio::test]
