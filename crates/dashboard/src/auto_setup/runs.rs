@@ -2192,6 +2192,37 @@ async fn owner_edits(w: &World, channel: &str, body: Value) {
     w.st.discord.memo.lock().unwrap().clear();
 }
 
+/// A lock on one channel is no lock of the server, but its unlock would undo a part of the setup:
+/// said before the first change, with the one thing to do.
+#[tokio::test]
+async fn a_locked_channel_is_said_before_the_first_change() {
+    let Some(w) = World::new(81, json!({"world": "new"})).await else {
+        return;
+    };
+    let general: u64 = id_of(&w, "channels", "general").await.parse().unwrap();
+    let lock = |state: &'static str| {
+        let q =
+            "insert into lock_snapshots (guild_id, kind, snapshot, state) values ($1, 'c1', $2, $3)
+                 on conflict (guild_id, kind) do update set state = $3";
+        let q = sqlx::query(q).bind(w.g);
+        q.bind(json!({"kind": {"Channel": general}})).bind(state)
+    };
+    for (state, says) in [("locked", "#general"), ("unlocking", "ending a lock")] {
+        lock(state).execute(&w.st.db).await.unwrap();
+        let blocks = w.check(one_click()).await["blocks"].clone();
+        let blocks = blocks.as_array().unwrap();
+        let b = blocks.iter().find(|b| b["kind"] == "locked");
+        let b = b.unwrap_or_else(|| panic!("{state}: {blocks:#?}"));
+        assert!(b["text"].as_str().unwrap().contains(says), "{b:#}");
+        let start = w.start(one_click()).await.unwrap();
+        assert_eq!(start["blocks"], json!(blocks));
+        assert!(w.writes().await.is_empty());
+    }
+    w.sql("delete from lock_snapshots where guild_id = $1")
+        .await;
+    all_ok(&w.run(one_click()).await);
+}
+
 /// Verification counts as on only when the channels were closed: not when Stop came during the wait
 /// for the members, and not when Discord refused the last step.
 #[tokio::test]

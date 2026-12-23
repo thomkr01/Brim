@@ -1184,6 +1184,43 @@ pub(crate) async fn stays(
     ))
 }
 
+/// What stands in the way of a setup though the server is not locked: a lock on a channel, or one
+/// that ends now. [`blocked`] would refuse the last step for it. With the one thing to do.
+pub(crate) async fn held_channels(
+    st: &AppState,
+    guild: i64,
+    chans: &[ChannelImg],
+) -> Result<Option<(String, &'static str)>, ApiError> {
+    let locks: Vec<(Option<String>, bool)> = sqlx::query_as(
+        "select snapshot->'kind'->>'Channel', state = 'unlocking' from lock_snapshots
+         where guild_id = $1 order by created_at",
+    )
+    .bind(guild)
+    .fetch_all(&st.db)
+    .await?;
+    if locks.iter().any(|l| l.1) {
+        return Ok(Some((
+            "Brim is ending a lock now.".into(),
+            "Wait a few minutes until it has ended. Then press Check again.",
+        )));
+    }
+    // A lock of the server refuses every start (`sections::not_protecting`).
+    let names: Vec<String> = locks
+        .iter()
+        .filter_map(|l| l.0.as_ref()?.parse::<u64>().ok())
+        .map(|id| {
+            let c = chans.iter().find(|c| c.id == id);
+            c.map_or("a deleted channel".into(), |c| format!("#{}", c.name))
+        })
+        .collect();
+    Ok((!names.is_empty()).then(|| {
+        (
+            format!("Brim locked {}. Setup sets who may see and write there, and the unlock would undo it.", crate::overview::and_list(&names)),
+            "Unlock it first, on the Lockdown page or with the unlock command. Then press Check again.",
+        )
+    }))
+}
+
 /// The Overview row for open channels without the standard set, and for Information and the
 /// golden channel while unverified members still see them (owner decision 2026-11-17: Overview catches a
 /// channel with wrong permissions). None while [`config_gate`] says it may not run, or a main

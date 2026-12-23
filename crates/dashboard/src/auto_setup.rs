@@ -1117,6 +1117,11 @@ async fn blocks(
             false,
         ));
     }
+    if channel_access::config_gate(&p.config).is_none() {
+        if let Some((text, fix)) = channel_access::held_channels(st, guild, &was.channels).await? {
+            out.push(block("locked", text, fix, None, false));
+        }
+    }
     // Roles above Brim's: Discord lets no bot act on who holds one.
     let of = |roles: &[brim_antinuke::RoleImg]| {
         brim_core::roles::ranks(roles.iter().map(|r| (r.id, r.position)), g)
