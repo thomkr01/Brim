@@ -46,6 +46,7 @@ pub mod release;
 pub mod roles;
 pub mod seal;
 pub mod sections;
+pub mod setup_run;
 pub mod shapes;
 pub mod stats;
 pub mod temp_voice;

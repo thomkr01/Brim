@@ -867,7 +867,7 @@ async fn missed_versions(app: &App) -> sqlx::Result<Vec<(i64, i32)>> {
 }
 
 /// The job that tries [`follow`] again after Discord or the database did not answer.
-pub(crate) const FOLLOW_JOB: &str = "config_follow";
+pub(crate) const FOLLOW_JOB: &str = brim_core::setup_run::FOLLOW;
 
 /// Setup that follows from a saved setting: Tickets turned on gets its category, a golden channel
 /// gets its warning, the verification channel its panel, and the Raider List turned on scans the

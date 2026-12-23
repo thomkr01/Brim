@@ -70,6 +70,24 @@ const VERIFY_QUIET: u64 = (1 << 6) | (1 << 11) | (1 << 35) | (1 << 36) | (1 << 3
 /// What Brim needs there to post the panel: view, send, embed links, read history.
 const VERIFY_BOT: u64 = (1 << 10) | (1 << 11) | (1 << 14) | (1 << 16);
 
+/// The two entries every verification channel has, whatever else is on it: Brim's own (`bot`, its
+/// user id), so it posts there without Administrator, and the quarantine role's.
+pub fn verification_own(bot: u64, quarantine: Option<u64>) -> Vec<OverwriteImg> {
+    let mut set = vec![OverwriteImg {
+        target: bot,
+        is_role: false,
+        allow: VERIFY_BOT,
+        deny: 0,
+    }];
+    set.extend(quarantine.map(|q| OverwriteImg {
+        target: q,
+        is_role: true,
+        allow: VERIFY_ALLOW,
+        deny: VERIFY_DENY,
+    }));
+    set
+}
+
 /// Who sees the verification channel: everyone reads it and nobody writes, the quarantine role
 /// gets its own shape (`antinuke::verification_shape`), and the `verified` roles (those that
 /// verification gives) do not see it. `bot` is Brim's own user id.
@@ -79,21 +97,20 @@ pub fn verification(
     verified: &[u64],
     quarantine: Option<u64>,
 ) -> Vec<OverwriteImg> {
-    let ow = |target, is_role, allow, deny| OverwriteImg {
+    let ow = |target, allow, deny| OverwriteImg {
         target,
-        is_role,
+        is_role: true,
         allow,
         deny,
     };
-    let mut set = vec![ow(bot, false, VERIFY_BOT, 0)];
-    set.extend(quarantine.map(|q| ow(q, true, VERIFY_ALLOW, VERIFY_DENY)));
+    let mut set = verification_own(bot, quarantine);
     for &r in verified {
         // @everyone's own id would hide it from the members who must verify.
         if r != guild && !set.iter().any(|o| o.target == r) {
-            set.push(ow(r, true, 0, 1 << 10));
+            set.push(ow(r, 0, 1 << 10));
         }
     }
-    set.push(ow(guild, true, VERIFY_ALLOW, VERIFY_QUIET));
+    set.push(ow(guild, VERIFY_ALLOW, VERIFY_QUIET));
     set
 }
 

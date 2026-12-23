@@ -166,7 +166,8 @@ async fn alert(app: &App, gid: Id<GuildMarker>, log: Log) {
 }
 
 /// A new channel with the deleted one's name, category, position and overwrites, the quarantine
-/// role's set to the verification shape (the old one may have been broken). Once it exists it
+/// role's set to the verification shape (the old one may have been broken), and with Brim's own
+/// entry, so Brim can post there without Administrator. Once it exists it
 /// counts as made; a failed save or panel post is reported on its own.
 async fn remake(
     app: &App,
@@ -175,16 +176,17 @@ async fn remake(
     name: &str,
 ) -> Result<Id<ChannelMarker>> {
     let mut overwrites = c.permission_overwrites.clone().unwrap_or_default();
-    if let Some(q) = app.cfg(gid.get()).await?.antinuke.quarantine_role {
-        overwrites.retain(|o| o.id != q.cast());
-        overwrites.push(super::quarantine_shape(q));
-    }
+    let q = app.cfg(gid.get()).await?.antinuke.quarantine_role;
+    let own = brim_core::shapes::verification_own(app.me.get(), q.map(|q| q.get()));
+    overwrites.retain(|o| own.iter().all(|n| n.target != o.id.get()));
+    let mut all = brim_core::make::overwrites(&own);
+    all.extend(overwrites.iter().map(|o| serde_json::json!(o)));
     let ch = crate::make::channel(
         app,
         gid,
         name,
         twilight_model::channel::ChannelType::GuildText,
-        crate::make::own(&overwrites),
+        brim_core::make::Access::Own(all),
         serde_json::json!({"parent_id": c.parent_id, "position": c.position.unwrap_or(0).max(0),
             "topic": c.topic}),
     )

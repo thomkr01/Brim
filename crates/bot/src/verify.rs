@@ -11,7 +11,6 @@ use brim_automod::join::{
 };
 use brim_core::give_role::{For, Why};
 use brim_core::permits::{self, Level};
-use brim_core::sections::{VERIFY_ALLOW, VERIFY_DENY};
 use brim_core::{jobs, verify_pass};
 use std::collections::HashMap;
 
@@ -26,9 +25,7 @@ use twilight_model::{
         component::{ActionRow, Button, ButtonStyle, Component, TextInput, TextInputStyle},
         Embed, MessageFlags,
     },
-    channel::permission_overwrite::{PermissionOverwrite, PermissionOverwriteType},
     gateway::payload::incoming::MemberUpdate,
-    guild::Permissions,
     http::{
         attachment::Attachment,
         interaction::{InteractionResponse, InteractionResponseData, InteractionResponseType},
@@ -392,20 +389,23 @@ pub async fn on_member_update(app: &App, m: &MemberUpdate) -> Result<()> {
 /// Held while the bot makes and saves a verification channel.
 pub(crate) static CHANNEL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// The quarantine role's overwrite in a verification channel (`verification_shape`).
-pub(super) fn quarantine_shape(q: Id<RoleMarker>) -> PermissionOverwrite {
-    PermissionOverwrite {
-        id: q.cast(),
-        kind: PermissionOverwriteType::Role,
-        allow: Permissions::from_bits_truncate(VERIFY_ALLOW),
-        deny: Permissions::from_bits_truncate(VERIFY_DENY),
-    }
-}
-
 /// First join after setup with no verification channel (`s 12`): create one that unverified
 /// members can read but verified ones do not see, save it and post the button.
 async fn ensure_channel(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     let _one_at_a_time = CHANNEL_LOCK.lock().await;
+    // The dashboard's setup makes one too, and holds this until it saved it. Not waited for: the
+    // lock above is one for all servers, and the next joiner looks again.
+    let mut held = app.pool.begin().await?;
+    let free: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(brim_core::setup_run::verification_lock(gid.get()))
+            .fetch_one(&mut *held)
+            .await?;
+    if !free {
+        return Ok(());
+    }
+    // One saved a moment ago is used.
+    app.forget_cfg(gid.get());
     let cfg = app.cfg(gid.get()).await?;
     let now = now_secs();
     let refused = REFUSED.lock().unwrap().get(&gid.get()).copied();
@@ -437,6 +437,7 @@ async fn ensure_channel(app: &App, gid: Id<GuildMarker>) -> Result<()> {
         crate::reply::dm_owner(app, gid, "dm.owner_alert", &text).await;
         return Err(e);
     }
+    held.commit().await?;
     setup(app, gid).await.map(drop)
 }
 
@@ -1021,6 +1022,17 @@ pub(crate) async fn grant_all(
             }
         }
     };
+    // Verification began again meanwhile, for the members of a later time: the next job is theirs.
+    let same: Option<bool> = sqlx::query_scalar(
+        "SELECT on_at IS NOT DISTINCT FROM $2 FROM verify_started WHERE guild_id = $1",
+    )
+    .bind(g)
+    .bind(on_at)
+    .fetch_optional(&app.pool)
+    .await?;
+    if same != Some(true) {
+        return Ok(());
+    }
     // Only the roles that every page gave: one that Brim may give later, or that a save added
     // meanwhile, is still to be given. A deleted role has nobody to give it to.
     let mut given = given.unwrap_or_default();

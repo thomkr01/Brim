@@ -101,15 +101,7 @@ async fn new_verification_channel(
     let v = &cfg.verification;
     Ok(match v.channel {
         Some(saved) if saved == c => true,
-        _ if !v.enabled => {
-            sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM auto_setup_runs WHERE guild_id = $1
-                   AND state IN ('running', 'waiting') AND updated_at > now() - interval '15 minutes')",
-            )
-            .bind(gid.get() as i64)
-            .fetch_one(&app.pool)
-            .await?
-        }
+        _ if !v.enabled => brim_core::setup_run::going(&app.pool, gid.get() as i64).await?,
         None => true,
         // A saved channel deleted in Discord counts as none.
         Some(saved) => match app.http.channel(saved).await {
