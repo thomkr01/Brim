@@ -370,11 +370,12 @@ async fn create_role(
     if name.is_empty() || name.chars().count() > 100 {
         return Err(bad("Give the role a name of 1 to 100 letters."));
     }
+    let look = json!({"hoist": false, "mentionable": false});
     let made = crate::embeds::discord(
         &st,
         Method::POST,
         &format!("/guilds/{guild}/roles"),
-        Some(json!({"name": name, "permissions": "0", "hoist": false, "mentionable": false})),
+        Some(brim_core::make::role(name, 0, look)),
     )
     .await?
     .ok_or_else(|| bad("the server no longer exists"))?;

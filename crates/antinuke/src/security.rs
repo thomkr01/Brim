@@ -324,30 +324,19 @@ pub fn between_bot_and<'a>(
     v
 }
 
-/// New `(role, position)` pairs that put the quarantine role right below the bot: the roles in
-/// between and it trade positions, so no role outside that block moves. Empty for any other role,
-/// so the fix cannot lift a staff role up the list.
-pub fn move_under_bot(
-    roles: &[RoleImg],
+/// The quarantine role when `target` is it and another role sits between it and the bot. None for
+/// any other role, so the fix cannot lift a staff role up the list. Where it goes is worked out
+/// from Discord's own positions (`brim_core::roles::order`), not from these ranks.
+pub fn move_under_bot<'a>(
+    roles: &'a [RoleImg],
     target: u64,
     bot_top: i64,
     setup: &Setup,
-) -> Vec<(u64, i64)> {
-    let Some(q) = roles
+) -> Option<&'a RoleImg> {
+    let q = roles
         .iter()
-        .find(|r| r.id == target && setup.quarantine_role == Some(target))
-    else {
-        return vec![];
-    };
-    let mid = between_bot_and(roles, q, bot_top, &setup.bot_roles);
-    let Some(top) = mid.first() else {
-        return vec![];
-    };
-    // A role tied with the bot's position may not take that position itself.
-    let below = mid.iter().skip(1).map(|r| r.position).chain([q.position]);
-    std::iter::once((q.id, top.position.min(bot_top - 1)))
-        .chain(mid.iter().map(|r| r.id).zip(below))
-        .collect()
+        .find(|r| r.id == target && setup.quarantine_role == Some(target))?;
+    (!between_bot_and(roles, q, bot_top, &setup.bot_roles).is_empty()).then_some(q)
 }
 
 /// Whether @everyone, or a main role every member gets, can view `c` (Administrator sees all).
@@ -2131,18 +2120,16 @@ mod tests {
         ];
         let mut s = setup(Some(9), true);
         s.bot_roles = vec![50];
-        assert_eq!(
-            move_under_bot(&roles, 9, 5, &s),
-            vec![(9, 4), (2, 3), (3, 2)]
-        );
+        let moved = |roles, target, s: &Setup| move_under_bot(roles, target, 5, s).map(|r| r.id);
+        assert_eq!(moved(&roles, 9, &s), Some(9));
         // Only the quarantine role can be moved, and only when it is not already in place.
-        assert!(move_under_bot(&roles, 3, 5, &s).is_empty());
+        assert_eq!(moved(&roles, 3, &s), None);
         s.quarantine_role = Some(2);
-        assert!(move_under_bot(&roles, 2, 5, &s).is_empty());
-        // A role tied with the bot: the quarantine role goes just below the bot's position.
+        assert_eq!(moved(&roles, 2, &s), None);
+        // A role tied with the bot, but newer, stands between them.
         let tied = [bot.clone(), role(60, 5, false, 0), role(9, 2, false, 0)];
         s.quarantine_role = Some(9);
-        assert_eq!(move_under_bot(&tied, 9, 5, &s), vec![(9, 4), (60, 2)]);
+        assert_eq!(moved(&tied, 9, &s), Some(9));
         // Above the bot: only the "above" row.
         assert_eq!(row(&[bot, role(9, 6, false, 0)]), (None, true));
         let f = Fix {

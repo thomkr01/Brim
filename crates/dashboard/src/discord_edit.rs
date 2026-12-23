@@ -212,7 +212,8 @@ async fn give_role(st: &AppState, guild: i64, user: i64) -> Result<(), ApiError>
         .and_then(|m| m.role_id)
         .map(|r| r.to_string());
     let perms = mode::MANAGE_CHANNELS.to_string();
-    let body = json!({"name": mode::ROLE_NAME, "permissions": perms, "color": 0, "hoist": false, "mentionable": false});
+    let look = json!({"color": 0, "hoist": false, "mentionable": false});
+    let body = brim_core::make::role(mode::ROLE_NAME, mode::MANAGE_CHANNELS, look);
     let role = crate::sections::create(st, guild, old.clone(), "roles", body).await?;
     if old.as_deref() == Some(role.as_str()) {
         let at = format!("/guilds/{guild}/roles/{role}");

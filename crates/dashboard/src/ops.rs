@@ -111,6 +111,27 @@ pub(crate) async fn roles_and_bot_pos(
     Ok((roles, bot_pos))
 }
 
+/// The position list that puts role `q` right below the bot, from Discord's own role list `raw`.
+/// None when it stands there; an error the page shows when the bot stands too low.
+fn under_bot(raw: &Value, guild: u64, mine: &[u64], q: u64) -> Result<Option<Value>, ApiError> {
+    use brim_core::roles::{below, order, order_body, top_of, Order, NO_ROOM};
+    let raw: std::collections::HashMap<u64, i64> = raw
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| Some((r["id"].as_str()?.parse().ok()?, r["position"].as_i64()?)))
+        .collect();
+    let top = top_of(&raw, guild, mine);
+    let mut want = below(&raw, guild, top);
+    want.retain(|r| *r != q);
+    want.insert(0, q);
+    match order(&raw, guild, top, &want) {
+        Order::Right => Ok(None),
+        Order::Send(list) => Ok(Some(order_body(&list))),
+        Order::NoRoom => Err(ApiError::BadRequest(NO_ROOM.into())),
+    }
+}
+
 /// Highest position among the roles with ids in `mine` (0 = @everyone only).
 fn top_of(roles: &[Role], mine: &[String]) -> i64 {
     roles
@@ -1401,30 +1422,19 @@ async fn fix_run(st: AppState, s: Sess, guild: i64, b: FixBody) -> Res {
     let (g, roles, channels) = (guild as u64, &l.image.roles, &l.image.channels);
     let backup = || backup(&st, guild, &l);
     if b.move_under_bot {
-        let moves = target
-            .parse()
-            .map(|t| move_under_bot(roles, t, l.bot_pos, &l.setup))
-            .unwrap_or_default();
-        let Some(q) = moves
-            .first()
-            .and_then(|(id, _)| roles.iter().find(|r| r.id == *id))
-        else {
+        let t = target.parse().unwrap_or_default();
+        let Some(q) = move_under_bot(roles, t, l.bot_pos, &l.setup) else {
             return Err(ApiError::BadRequest(
                 "only the quarantine role can be moved, and only when a role sits between it and the bot".into(),
             ));
         };
+        let body = under_bot(&l.roles, g, &l.setup.bot_roles, q.id)?;
         let backup = backup().await?;
-        let body: Vec<Value> = moves
-            .iter()
-            .map(|(id, p)| json!({"id": id.to_string(), "position": p}))
-            .collect();
-        st.discord
-            .call(
-                Method::PATCH,
-                &format!("/guilds/{guild}/roles"),
-                Some(json!(body)),
-            )
-            .await?;
+        if let Some(body) = body {
+            st.discord
+                .call(Method::PATCH, &format!("/guilds/{guild}/roles"), Some(body))
+                .await?;
+        }
         log_by(
             &st,
             &s,
@@ -2991,6 +3001,62 @@ mod tests {
             move_under_bot: false,
             run: None,
         })
+    }
+
+    /// The quarantine role goes right below Brim's with Discord's own positions. On a server that
+    /// never sorted its roles no place is free there, and the page says what to do.
+    #[tokio::test]
+    async fn the_quarantine_role_moves_by_discords_positions() {
+        for (at, places, sent) in [
+            // Never sorted: all share position 1, so the list would need Brim's place.
+            (9_901_250_000, [1, 1, 1], None),
+            // Gaps: ranks would name the places 1 and 2 for roles that stand at 4 and 6.
+            (
+                9_901_260_000,
+                [9, 6, 4],
+                Some(json!([{"id": "65", "position": 1}, {"id": "70", "position": 2}])),
+            ),
+        ] {
+            let Some((mut st, s, g)) = crate::api::g3_handler_tests::setup(at).await else {
+                return;
+            };
+            let roles = json!([
+                {"id": g.to_string(), "name": "@everyone", "permissions": "0", "position": 0},
+                {"id": "60", "name": "Brim", "permissions": "8", "position": places[0], "managed": true},
+                {"id": "65", "name": "Fans", "permissions": "0", "position": places[1]},
+                {"id": "70", "name": "Quarantined", "permissions": "0", "position": places[2]},
+            ]);
+            let seen = mock_discord(&mut st, g, roles).await;
+            wipe(&st, g).await;
+            sqlx::query("insert into guild_config (guild_id, version, config) values ($1, 1, $2)")
+                .bind(g)
+                .bind(json!({"antinuke": {"quarantine_role": "70"}}))
+                .execute(&st.db)
+                .await
+                .unwrap();
+
+            let b = FixBody {
+                role_id: Some("70".into()),
+                setting: None,
+                move_under_bot: true,
+                ..body("").0
+            };
+            let r = fix(State(st.clone()), s, Path(g), Json(b)).await;
+
+            let got = seen
+                .lock()
+                .unwrap()
+                .get(&format!("/guilds/{g}/roles"))
+                .cloned();
+            assert_eq!(got, sent);
+            match sent {
+                Some(_) => assert!(r.is_ok()),
+                None => assert!(
+                    matches!(r, Err(ApiError::BadRequest(m)) if m == brim_core::roles::NO_ROOM)
+                ),
+            }
+            wipe(&st, g).await;
+        }
     }
 
     /// Remove dangerous roles: offered (never forced) while not saved on, the confirm lists who

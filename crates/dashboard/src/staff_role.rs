@@ -221,6 +221,12 @@ async fn unfit(
     Ok(None)
 }
 
+/// The body of a Staff role Brim makes: it gives nothing by itself.
+fn new_role() -> Value {
+    let look = json!({"color": COLOUR, "hoist": false, "mentionable": false});
+    brim_core::make::role("Staff", 0, look)
+}
+
 async fn on(st: &AppState, s: &Sess, guild: i64, role: Option<&str>) -> Res {
     if permits::staff_role(&st.db, guild).await?.is_some() {
         return Err(ApiError::BadRequest("the Staff role is on already".into()));
@@ -236,7 +242,7 @@ async fn on(st: &AppState, s: &Sess, guild: i64, role: Option<&str>) -> Res {
             (r.to_string(), false)
         }
         None => {
-            let body = json!({"name": "Staff", "color": COLOUR, "hoist": false, "permissions": "0", "mentionable": false});
+            let body = new_role();
             (
                 crate::sections::create(st, guild, None, "roles", body).await?,
                 true,
@@ -594,7 +600,7 @@ pub(crate) async fn make_again(st: &AppState, s: &Sess, guild: i64, level: Level
     if roles.iter().any(|r| r.id == old.to_string()) {
         return Ok(Json(json!({"ok": true})));
     }
-    let body = json!({"name": "Staff", "color": COLOUR, "hoist": false, "permissions": "0", "mentionable": false});
+    let body = new_role();
     let new: i64 = crate::sections::create(st, guild, None, "roles", body)
         .await?
         .parse()
