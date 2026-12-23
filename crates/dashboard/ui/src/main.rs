@@ -901,7 +901,8 @@ fn App() -> impl IntoView {
     let (last, set_last) = signal(stored_last());
     Effect::new(move |_| {
         if let Some(g) = guild.get() {
-            if let Some(s) = storage() {
+            // Only for a person who is logged in: the address still names the server after a logout.
+            if let Some(s) = storage().filter(|_| me.with(Option::is_some)) {
                 let _ = s.set_item(LAST_GUILD, &g);
             }
             set_last.set(Some(g));
