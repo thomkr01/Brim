@@ -641,14 +641,14 @@ async fn a_new_lock_after_a_refused_unlock_is_whole() {
         lock(&t.app, gid, old.clone()).await.unwrap();
         refuse(true);
         unlock(&t.app, gid, None).await.unwrap();
-        assert_eq!(join_lock(&t.app, gid).await.unwrap(), None, "{what}");
+        assert_eq!(join_lock(&t.app, gid, None).await.unwrap(), None, "{what}");
         refuse(false);
         assert!(lock(&t.app, gid, new.clone()).await.unwrap(), "{what}");
         let jobs = t.take("unlock").await;
         assert_eq!(jobs.len(), 1, "{what}");
         unlock_left(&t.app, gid, Some(&old)).await.unwrap();
         holds(true, &new, &was, &all_do(&t, gid), &what);
-        assert_eq!(join_lock(&t.app, gid).await.unwrap(), new.covers().2);
+        assert_eq!(join_lock(&t.app, gid, None).await.unwrap(), new.covers().2);
         unlock(&t.app, gid, Some(&new)).await.unwrap();
         assert_eq!(state(&t, gid), before, "{what}");
         assert!(active(&t.app, gid).await.unwrap().is_empty(), "{what}");

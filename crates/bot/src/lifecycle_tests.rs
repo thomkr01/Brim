@@ -491,6 +491,72 @@ async fn a_new_session_looks_at_the_joins_of_the_gap() {
     t.cleanup().await;
 }
 
+/// A join of a gap is judged by a join lock that was on when it happened: by one that is older, or
+/// one that belongs to a raid that had begun. Not by a later one.
+#[tokio::test]
+async fn a_later_join_lock_does_not_judge_an_earlier_join() {
+    let Some(t) = T::new(276).await else { return };
+    let now = crate::app::now_secs();
+    t.server_config(0, t.owner(), json!({})).await;
+    let g = t.g(0).get();
+    let lock = Snapshot {
+        kind: Some(LockKind::Join(brim_automod::lockdown::JoinLock::Ban)),
+        join_lock: true,
+        ..Default::default()
+    };
+    store::save_lock(&t.app.pool, g, &lock).await.unwrap();
+    store::lock_done(&t.app.pool, g, &lock).await.unwrap();
+    sqlx::query("UPDATE lock_snapshots SET created_at = to_timestamp($2) WHERE guild_id = $1")
+        .bind(g as i64)
+        .bind((now - 100) as f64)
+        .execute(&t.app.pool)
+        .await
+        .unwrap();
+    crate::lockdown::forget_locks(g);
+    let run = |at: Vec<(u64, i64)>| {
+        let t = &t;
+        async move {
+            t.set(|m| {
+                for (u, at) in at {
+                    m.members.insert((g, u), vec![]);
+                    m.joined.insert((g, u), at);
+                }
+            });
+            let job = jobs::Job {
+                id: 0,
+                guild_id: g as i64,
+                kind: "missed_joins".into(),
+                payload: json!({"since": now - 900, "until": now - 5}),
+                attempts: 1,
+            };
+            Box::pin(crate::joingate::missed_joins(&t.app, t.g(0), &job))
+                .await
+                .unwrap();
+        }
+    };
+    run(vec![(911, now - 300), (912, now - 50)]).await;
+    assert_eq!(t.banned(0, 911), None, "they joined before the lock");
+    assert!(t.banned(0, 912).is_some());
+    // A raid that ended before the lock is not its raid; the one that it was taken in is.
+    for (from, until, banned) in [(400, 200, false), (400, 90, true)] {
+        let raid = brim_automod::join::RaidDetector::restored(
+            (now - from) * 1000,
+            (now - until) * 1000,
+            "code".into(),
+        );
+        t.app.raids.lock().unwrap().insert(g, raid);
+        run(vec![]).await;
+        assert_eq!(t.banned(0, 911).is_some(), banned);
+    }
+    // Live joins as before.
+    join(&t, 0, 913).await;
+    assert!(t.banned(0, 913).is_some());
+    t.exec("DELETE FROM lock_snapshots WHERE guild_id = $1")
+        .await;
+    crate::lockdown::forget_locks(g);
+    t.cleanup().await;
+}
+
 /// Brim is added to a server: who joined before it is not judged, though Brim was offline then.
 #[tokio::test]
 async fn joins_from_before_brim_was_in_the_server_are_not_judged() {

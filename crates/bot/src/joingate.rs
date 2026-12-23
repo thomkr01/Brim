@@ -91,7 +91,7 @@ pub async fn on_join(
     };
     // An unread lock skips only the lock's kick or ban: raid counting, verification and the
     // Join Gate below still run (never return early before a step that contains).
-    let lock = lockdown::join_lock(app, gid).await.unwrap_or_else(|e| {
+    let lock = lockdown::join_lock(app, gid, at).await.unwrap_or_else(|e| {
         tracing::warn!(
             ?e,
             "join lock unread: its kick or ban is skipped for this joiner"
@@ -376,7 +376,7 @@ pub(crate) async fn missed_joins(
     let done = p["done"].as_i64().unwrap_or(0);
     let cfg = app.cfg(gid.get()).await?;
     let raid = cfg.joinraid.as_ref().is_some_and(|r| r.enabled);
-    let lock = lockdown::join_lock(app, gid).await?.is_some();
+    let lock = lockdown::join_lock(app, gid, None).await?.is_some();
     if !(cfg.joingate.enabled || raid || cfg.verification.enabled || lock) {
         app.missed_raids.lock().unwrap().remove(&gid.get());
         return Ok(());

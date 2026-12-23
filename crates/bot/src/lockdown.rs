@@ -1152,16 +1152,47 @@ pub(crate) fn startup_failed_log(kind: &str, e: &anyhow::Error, tries: i64) -> L
         .var("tries", &tries.to_string())
 }
 
-/// Join lock of the guild's stored snapshot, if it has one.
-pub async fn join_lock(app: &App, gid: Id<GuildMarker>) -> Result<Option<JoinLock>> {
-    Ok(join_lock_in(&active_locks(app, gid.get()).await?))
+/// The join lock that is on, if there is one. `at`: the time (ms) of a join Brim missed; a lock that
+/// was made after it judges it only when a raid that had begun by then was the reason.
+pub async fn join_lock(
+    app: &App,
+    gid: Id<GuildMarker>,
+    at: Option<i64>,
+) -> Result<Option<JoinLock>> {
+    let locks = active_locks(app, gid.get()).await?;
+    for (kind, lock) in join_locks(&locks) {
+        let Some(at) = at else {
+            return Ok(Some(lock));
+        };
+        let Some(made) = store::lock_created(&app.pool, gid.get(), kind).await? else {
+            continue;
+        };
+        let made = (made * 1000.0) as i64;
+        if at >= made || raid_began(app, gid, made).is_some_and(|r| at >= r) {
+            return Ok(Some(lock));
+        }
+    }
+    Ok(None)
 }
 
-fn join_lock_in(locks: &[Snapshot]) -> Option<JoinLock> {
-    locks
-        .iter()
-        .filter(|s| !s.is_left())
-        .find_map(|s| s.kind.as_ref().and_then(join_lock_of))
+/// When the join raid began (ms) that was on at `then`, live or among the joins Brim missed.
+fn raid_began(app: &App, gid: Id<GuildMarker>, then: i64) -> Option<i64> {
+    let of = |raids: &std::sync::Mutex<
+        std::collections::HashMap<u64, brim_automod::join::RaidDetector>,
+    >| {
+        let raids = raids.lock().unwrap();
+        let raid = raids.get(&gid.get())?;
+        (raid.started <= then && raid.active(then)).then_some(raid.started)
+    };
+    [of(&app.raids), of(&app.missed_raids)]
+        .into_iter()
+        .flatten()
+        .min()
+}
+
+fn join_locks(locks: &[Snapshot]) -> impl Iterator<Item = (&LockKind, JoinLock)> {
+    let on = locks.iter().filter(|s| !s.is_left());
+    on.filter_map(|s| s.kind.as_ref().and_then(|k| Some((k, join_lock_of(k)?))))
 }
 
 fn join_lock_of(kind: &LockKind) -> Option<JoinLock> {
@@ -2355,12 +2386,13 @@ mod tests {
         };
         let p = plan(&LockKind::Join(JoinLock::Kick), gid, who, &[], false);
         store::save_lock(&pool, gid, &p.snapshot).await.unwrap();
+        let on = |l: Vec<Snapshot>| join_locks(&l).map(|l| l.1).next();
         assert_eq!(
-            join_lock_in(&store::locks(&pool, gid).await.unwrap()),
+            on(store::locks(&pool, gid).await.unwrap()),
             Some(JoinLock::Kick)
         );
         store::take_lock(&pool, gid, &p.snapshot).await.unwrap();
-        assert_eq!(join_lock_in(&store::locks(&pool, gid).await.unwrap()), None);
+        assert_eq!(on(store::locks(&pool, gid).await.unwrap()), None);
         store::drop_lock(&pool, gid, &p.snapshot).await.unwrap();
     }
 
