@@ -1435,11 +1435,19 @@ fn page_body(
     }
 }
 
+/// The read-only note of a server page: one for every page, the setup wizard too.
+fn read_note(p: &str, acc: &str, access: Access) -> Option<AnyView> {
+    (acc == "read").then(|| {
+        let only = untrack(|| access.only(p)).unwrap_or_else(|| "Your permit does not let you change it.".into());
+        view! { <p class="card info" role="note">"You can view this page. "{only}</p> }.into_any()
+    })
+}
+
 /// The header of a server page: crumb and title, the folded "How it works" box and the read-only note.
 fn page_top(g: &String, p: &String, rest: &[String], acc: &str, access: Access) -> AnyView {
-    // The setup wizard draws its own headings.
+    // The setup wizard draws its own headings, but a read-only visitor still gets the read-only note.
     if p == "module" || p == "wizard" {
-        return ().into_any();
+        return read_note(p, acc, access).into_any();
     }
     {
         let (page_name, big) = title(p);
@@ -1496,10 +1504,7 @@ fn page_top(g: &String, p: &String, rest: &[String], acc: &str, access: Access) 
                 view! { <Head guild=g.clone() page=page_name module up help pose /> }.into_any()
             }
         };
-        let note = (acc == "read").then(|| {
-            let only = untrack(|| access.only(p)).unwrap_or_else(|| "Your permit does not let you change it.".into());
-            view! { <p class="card info" role="note">"You can view this page. "{only}</p> }
-        });
+        let note = read_note(p, acc, access);
         // A protection this user may only turn on (an Editor on Auto Mod): say so before a save is refused.
         let weaker = (acc == "full").then(|| untrack(|| access.weaker(p))).flatten().map(|w| view! {
             <p class="card info" role="note">{format!("Only {w} can turn this off or change its other settings.")}</p>
