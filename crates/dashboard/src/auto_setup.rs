@@ -2169,8 +2169,18 @@ async fn heartbeat(st: AppState, guild: i64, run: i64, pace: Arc<Pace>, patient:
                 halt(PROTECT);
             }
         }
-        let until = pace.until.load(SeqCst);
-        let now = (until, protects.is_some());
+        let mut until = pace.until.load(SeqCst);
+        let mut note = protects.clone();
+        // The page counts down a short wait; for a long one it says the time.
+        if until > chrono::Utc::now().timestamp() + 3600 && note.is_none() {
+            let at = chrono::DateTime::from_timestamp(until, 0).unwrap_or_default();
+            let at = at.format("%H:%M UTC on %-d %B");
+            note = Some(format!(
+                "Discord lets Brim make no more changes until {at}. Setup goes on by itself then."
+            ));
+            until = 0;
+        }
+        let now = (until, note.is_some());
         if wrote != Some(now) || tick.is_multiple_of(5) {
             let r = sqlx::query(
                 "UPDATE auto_setup_runs SET updated_at = now(),
@@ -2181,7 +2191,7 @@ async fn heartbeat(st: AppState, guild: i64, run: i64, pace: Arc<Pace>, patient:
             .bind(guild)
             .bind(run)
             .bind(until)
-            .bind(&protects)
+            .bind(&note)
             .execute(&st.db)
             .await;
             if r.is_ok() {

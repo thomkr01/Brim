@@ -952,7 +952,7 @@ impl Discord {
                 u.retain(|_, at| *at > Instant::now());
                 u.insert(
                     k.into(),
-                    Instant::now() + Duration::from_secs_f64(wait.clamp(0.0, 3600.0)),
+                    Instant::now() + Duration::from_secs_f64(wait.clamp(0.0, 172_800.0)),
                 );
             }
             if !limited || waited + wait.unwrap_or(0.0) > budget {

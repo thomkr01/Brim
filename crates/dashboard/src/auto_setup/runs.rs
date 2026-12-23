@@ -1747,6 +1747,34 @@ async fn without_administrator_the_setup_says_what_it_needs() {
     );
 }
 
+/// A wait of hours is said with its time.
+#[tokio::test]
+async fn a_long_wait_names_its_end() {
+    let Some(w) = World::new(50, json!({"world": "new"})).await else {
+        return;
+    };
+    w.d.limit(json!([{"routes": ["POST /guilds/*/channels"], "limit": 0, "per": 20000}]))
+        .await;
+    assert_eq!(w.start(one_click()).await.unwrap()["started"], true);
+    let mut v = w.state().await;
+    for _ in 0..400 {
+        if v["state"] == "waiting" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        v = w.state().await;
+    }
+    let until = chrono::Utc::now() + chrono::Duration::seconds(20000);
+    let note = v["note"].as_str().unwrap_or_default();
+    assert!(
+        note.contains(&until.format("on %-d %B").to_string()),
+        "{v:#}"
+    );
+    assert_eq!(v["wait_until"], Value::Null);
+    let _ = stop(State(w.st.clone()), w.s.clone(), Path(w.g)).await;
+    assert_eq!(w.ended().await["state"], "stopped");
+}
+
 /// The Overview's Fix that empties @everyone gives the other bots what they lose, as a setup does,
 /// and nobody gets what is for Admins.
 #[tokio::test]
