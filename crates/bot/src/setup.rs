@@ -89,7 +89,8 @@ pub async fn enforce_quarantine(app: &App, c: &Channel, made: bool) -> Result<()
 /// A channel with the verification shape that is being set up as the verification channel: the
 /// bot saves the one it made under `CHANNEL_LOCK` (its ChannelCreate can come in first), and the
 /// dashboard's Setup Channel saves after making it, so while verification is on and no live
-/// channel is saved, the shape marks it.
+/// channel is saved, the shape marks it. Auto Setup saves at its end, so while it runs verification
+/// may still be off.
 async fn new_verification_channel(
     app: &App,
     gid: Id<GuildMarker>,
@@ -100,7 +101,15 @@ async fn new_verification_channel(
     let v = &cfg.verification;
     Ok(match v.channel {
         Some(saved) if saved == c => true,
-        _ if !v.enabled => false,
+        _ if !v.enabled => {
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM auto_setup_runs WHERE guild_id = $1
+                   AND state IN ('running', 'waiting') AND updated_at > now() - interval '15 minutes')",
+            )
+            .bind(gid.get() as i64)
+            .fetch_one(&app.pool)
+            .await?
+        }
         None => true,
         // A saved channel deleted in Discord counts as none.
         Some(saved) => match app.http.channel(saved).await {

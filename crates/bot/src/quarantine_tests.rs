@@ -467,7 +467,7 @@ async fn enforce_quarantine_gives_the_verification_channel_its_shape() {
     let mut off = web_verification();
     off["enabled"] = json!(false);
     off.as_object_mut().unwrap().remove("channel");
-    for (i, v) in [web_verification(), unsaved, dead, off]
+    for (i, v) in [web_verification(), unsaved, dead, off.clone(), off]
         .into_iter()
         .enumerate()
     {
@@ -478,6 +478,10 @@ async fn enforce_quarantine_gives_the_verification_channel_its_shape() {
         )
         .await;
     }
+    // Auto Setup runs in server 4: it saves verification at its end.
+    let run =
+        "INSERT INTO auto_setup_runs (guild_id, state, started_by) VALUES ($1 + 4, 'running', 7)";
+    t.exec(run).await;
     let chan = |i: u64, id: u64, allow: u64, deny: u64| -> Channel {
         let ow = json!([{"id": Q.to_string(), "type": 0, "allow": allow.to_string(), "deny": deny.to_string()}]);
         serde_json::from_value(json!({"id": id.to_string(), "type": 0, "guild_id": t.g(i).to_string(),
@@ -492,6 +496,7 @@ async fn enforce_quarantine_gives_the_verification_channel_its_shape() {
         (1, chan(1, 703, VERIFY_ALLOW | 2048, 0)),
         (2, shape(2, 704)), // the saved channel was deleted
         (3, shape(3, 705)), // verification is off
+        (4, shape(4, 706)), // made by the setup that runs
     ] {
         let r = crate::setup::enforce_quarantine(&t.app, &c, false).await;
         assert!(r.is_ok(), "{i}: {r:?}");
@@ -511,13 +516,15 @@ async fn enforce_quarantine_gives_the_verification_channel_its_shape() {
         "the saved one is repaired to the shape"
     );
     assert_eq!(
-        (put(702, None), put(704, None)),
-        (0, 0),
+        (put(702, None), put(704, None), put(706, None)),
+        (0, 0, 0),
         "a new verification channel keeps it"
     );
     for c in [701, 703, 705] {
         assert_eq!(put(c, Some(QUARANTINE_DENY)), 1, "{c} gets the deny");
     }
+    t.exec("DELETE FROM auto_setup_runs WHERE guild_id BETWEEN $1 AND $1 + 9")
+        .await;
     t.cleanup().await;
 }
 

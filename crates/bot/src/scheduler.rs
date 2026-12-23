@@ -241,6 +241,7 @@ async fn dispatch_a(app: &App, gid: Id<GuildMarker>, job: &Job) -> Result<bool> 
         "appeal_accept" => crate::appeals::accept_job(app, gid, &job.payload).await?,
         crate::modcmds::LIFT_JOB => crate::modcmds::lift_job(app, gid, &job.payload).await?,
         brim_core::appeal_log::JOB => crate::appeals::log_job(app, gid, &job.payload).await?,
+        crate::app::FOLLOW_JOB => Box::pin(crate::app::follow(app, gid)).await?,
         crate::catch::NOTICE_JOB => crate::catch::post_notice(app, gid).await?,
         crate::reports::POST_JOB => crate::reports::post_job(app, gid, &job.payload).await?,
         crate::channel_push::KIND => Box::pin(crate::channel_push::job(app, gid, job)).await?,

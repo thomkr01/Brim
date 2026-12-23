@@ -3,6 +3,7 @@
 
 pub mod deleted;
 pub mod given;
+pub(crate) mod panel;
 
 use anyhow::Result;
 use brim_automod::join::{
@@ -195,13 +196,7 @@ pub async fn setup(app: &App, gid: Id<GuildMarker>) -> Result<crate::reply::Said
     if app.http.channel(ch).await?.model().await?.guild_id != Some(gid) {
         return Ok(say("reply.verify.wrong_channel").await);
     }
-    let stored = crate::reply::stored_msg(app, gid, "verify.panel").await;
-    let (embed, buttons) = verify_panel(&guild_name(app, gid).await, stored.as_ref());
-    app.http
-        .create_message(ch)
-        .embeds(&[embed])
-        .components(&[buttons])
-        .await?;
+    panel::post(app, gid, ch).await?;
     let channel = format!("<#{ch}>");
     Ok(crate::reply::say(
         app,
@@ -416,33 +411,19 @@ async fn ensure_channel(app: &App, gid: Id<GuildMarker>) -> Result<()> {
     if cfg.verification.channel.is_some() || refused.is_some_and(|at| now - at < 600) {
         return Ok(());
     }
-    let role = |id: Id<RoleMarker>, allow: Permissions, deny: Permissions| PermissionOverwrite {
-        id: id.cast(),
-        kind: PermissionOverwriteType::Role,
-        allow,
-        deny,
-    };
-    let none = Permissions::empty();
-    let read = Permissions::VIEW_CHANNEL | Permissions::READ_MESSAGE_HISTORY;
-    let mut overwrites = vec![role(gid.cast(), read, Permissions::SEND_MESSAGES)];
-    overwrites.extend(cfg.antinuke.quarantine_role.map(quarantine_shape));
-    overwrites.extend(
-        cfg.verification
-            .roles
-            .iter()
-            .map(|&r| role(r, none, Permissions::VIEW_CHANNEL)),
+    let verified: Vec<u64> = cfg.verification.roles.iter().map(|r| r.get()).collect();
+    let body = brim_core::shapes::verification_body(
+        gid.get(),
+        app.me.get(),
+        &verified,
+        cfg.antinuke.quarantine_role.map(|r| r.get()),
+        None,
     );
-    let ch = app
-        .http
-        .create_guild_channel(gid, "verification")
-        .permission_overwrites(&overwrites)
-        .await?
-        .model()
-        .await?;
+    let ch = crate::make::send_channel(&app.http, gid, &body).await?;
     // Unsaved, the next joiner would make another one: delete it and wait 10 minutes.
-    if let Err(e) = save_channel(app, gid, ch.id).await {
+    if let Err(e) = save_channel(app, gid, ch).await {
         REFUSED.lock().unwrap().insert(gid.get(), now);
-        if let Err(d) = app.http.delete_channel(ch.id).await {
+        if let Err(d) = app.http.delete_channel(ch).await {
             tracing::warn!(?d, "deleting an unsaved verification channel failed");
         }
         let text = format!("Brim made a verification channel for a new member but could not save it, so it deleted it again and tries again in 10 minutes: {e}. Fix the verification settings on the dashboard.");

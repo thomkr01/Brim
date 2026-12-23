@@ -742,6 +742,8 @@ impl App {
         .into_iter()
         .map(|(g, v)| (g as u64, v))
         .collect();
+        // After the listen started, so no save falls between the two.
+        crate::stop::spawn(missed_saves(self.clone()));
         loop {
             match l.try_recv().await? {
                 // A server's Default messages changed: the ticket panel message follows. Only a
@@ -780,12 +782,15 @@ impl App {
                             crate::automod::sync_discord_rule(&app, g, false).await
                         });
                         if let Some(gid) = Id::new_checked(g) {
-                            tokio::spawn(on_saved(self.clone(), gid, version));
+                            tokio::spawn(on_saved(self.clone(), gid, vec![version]));
                         }
                     }
                 }
                 // The connection dropped and reconnects on the next call.
-                None => self.catch_up_configs().await,
+                None => {
+                    self.catch_up_configs().await;
+                    crate::stop::spawn(missed_saves(self.clone()));
+                }
             }
         }
     }
@@ -832,35 +837,109 @@ fn fresh(
     Some(v)
 }
 
+/// The saves whose follow-up work did not run, because the bot was down or its listener was cut
+/// off: run it now.
+async fn missed_saves(app: Arc<App>) {
+    match missed_versions(&app).await {
+        Ok(l) => {
+            for saves in l.chunk_by(|a, b| a.0 == b.0) {
+                if let Some(gid) = Id::new_checked(saves[0].0 as u64) {
+                    let versions = saves.iter().map(|s| Some(s.1)).collect();
+                    on_saved(app.clone(), gid, versions).await;
+                }
+            }
+        }
+        Err(e) => tracing::warn!(?e, "reading the saves made while the bot was down failed"),
+    }
+}
+
+/// (server, version) of each save not handled, oldest first, for servers the bot is in.
+async fn missed_versions(app: &App) -> sqlx::Result<Vec<(i64, i32)>> {
+    sqlx::query_as(
+        "SELECT c.guild_id, c.version FROM guild_config c
+         LEFT JOIN config_handled h USING (guild_id)
+         WHERE c.version > coalesce(h.version, 0)
+           AND NOT EXISTS (SELECT 1 FROM guild_left l WHERE l.guild_id = c.guild_id)
+         ORDER BY c.guild_id, c.version",
+    )
+    .fetch_all(&app.pool)
+    .await
+}
+
+/// The job that tries [`follow`] again after Discord or the database did not answer.
+pub(crate) const FOLLOW_JOB: &str = "config_follow";
+
 /// Setup that follows from a saved setting: Tickets turned on gets its category, a golden channel
-/// gets its warning, and the Raider List turned on scans the members.
-async fn on_saved(app: Arc<App>, gid: Id<GuildMarker>, version: Option<i32>) {
-    if let Err(e) = crate::raiders::on_saved(&app, gid, version).await {
-        tracing::warn!(?e, %gid, "queueing the Raider List scan failed");
-    }
-    if let Err(e) = crate::antinuke::enforce_on_saved(&app, gid, version).await {
-        tracing::warn!(?e, %gid, "queueing the dangerous roles sweep failed");
-    }
-    // With the public channel off, the category is made when a ticket opens (owner decision 11-15).
-    let public = app
-        .cfg(gid.get())
-        .await
-        .is_ok_and(|c| c.tickets.public_channel);
-    if public {
-        if let Err(e) = crate::tickets::ensure_category(&app, gid).await {
-            tracing::warn!(?e, %gid, "making the ticket category failed");
+/// gets its warning, the verification channel its panel, and the Raider List turned on scans the
+/// members. `versions` names the saves (None: the newest).
+async fn on_saved(app: Arc<App>, gid: Id<GuildMarker>, versions: Vec<Option<i32>>) {
+    // Each save on its own: one of them turned the switch on.
+    for version in &versions {
+        if let Err(e) = crate::raiders::on_saved(&app, gid, *version).await {
+            tracing::warn!(?e, %gid, "queueing the Raider List scan failed");
+        }
+        if let Err(e) = crate::antinuke::enforce_on_saved(&app, gid, *version).await {
+            tracing::warn!(?e, %gid, "queueing the dangerous roles sweep failed");
         }
     }
-    if let Err(e) = crate::tickets::public::ensure(&app, gid).await {
-        tracing::warn!(?e, %gid, "keeping the public ticket channel failed");
+    if let Err(e) = follow(&app, gid).await {
+        // What Discord refused, it refuses again, and the Overview says why; a job tries the rest.
+        if !crate::http_err::refused(&e) {
+            let at = now_secs() + 10;
+            let q = brim_core::jobs::enqueue_once(&app.pool, gid.get() as i64, FOLLOW_JOB, at);
+            if let Err(e) = q.await {
+                tracing::warn!(?e, %gid, "queueing the work of a save failed");
+            }
+        }
     }
-    if let Err(e) = crate::catch::post_notice(&app, gid).await {
-        tracing::warn!(?e, %gid, "posting the golden channel warning failed");
+    if let Some(v) = versions.into_iter().flatten().max() {
+        let done = sqlx::query(
+            "INSERT INTO config_handled (guild_id, version) VALUES ($1, $2)
+             ON CONFLICT (guild_id) DO UPDATE
+             SET version = greatest(config_handled.version, $2)",
+        )
+        .bind(gid.get() as i64)
+        .bind(v)
+        .execute(&app.pool)
+        .await;
+        if let Err(e) = done {
+            tracing::warn!(?e, %gid, "noting a handled save failed");
+        }
     }
+}
+
+/// What the saved settings ask for in Discord. Each part changes nothing when it is there
+/// already, and one that fails does not stop the others: the first error is the answer.
+pub(crate) async fn follow(app: &App, gid: Id<GuildMarker>) -> Result<()> {
+    let public = app.cfg(gid.get()).await?.tickets.public_channel;
+    // With the public channel off, the category is made when a ticket opens (owner decision 11-15).
+    let category = match public {
+        true => crate::tickets::ensure_category(app, gid).await.map(drop),
+        false => Ok(()),
+    };
+    let ticket = crate::tickets::public::ensure(app, gid).await.map(drop);
+    let warning = crate::catch::post_notice(app, gid).await;
+    let panel = crate::verify::panel::ensure(app, gid).await;
     // Last: on a big server this gives roles to many members.
-    if let Err(e) = crate::verify::on_saved(&app, gid).await {
-        tracing::warn!(?e, %gid, "giving existing members the verified role failed");
+    let given = crate::verify::on_saved(app, gid).await;
+    let mut first = Ok(());
+    for (what, r) in [
+        ("making the ticket category", category),
+        ("keeping the public ticket channel", ticket),
+        ("posting the golden channel warning", warning),
+        ("posting the verification panel", panel),
+        ("giving existing members the verified role", given),
+    ] {
+        if let Err(e) = &r {
+            tracing::warn!(?e, %gid, "{what} failed");
+            // One that a retry can fix comes first.
+            let retry = !crate::http_err::refused(e);
+            if first.is_ok() || (retry && first.as_ref().is_err_and(crate::http_err::refused)) {
+                first = r;
+            }
+        }
     }
+    first
 }
 
 pub fn now_secs() -> i64 {
@@ -1215,5 +1294,81 @@ mod cooldown_tests {
         );
         // Purged and set up again: numbers start at 1.
         assert_eq!(f(&mut seen, Some(1), Some(1)), Some(1));
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+    use crate::test_support::{Live, T};
+    use serde_json::json;
+
+    /// Setup saved while the bot was down: its follow-up work runs at the start, once.
+    #[tokio::test]
+    async fn a_save_made_while_the_bot_was_down_is_caught_up() {
+        let Some(t) = T::new(913).await else { return };
+        let clear = "DELETE FROM config_handled WHERE guild_id BETWEEN $1 AND $1 + 9";
+        t.exec(clear).await;
+        let g = t.g(0).get();
+        let cfg = json!({"verification": {"enabled": true, "roles": ["503"], "channel": "700"},
+            "misc": {"enforce_permits": true}, "tickets": {"public_channel": false}});
+        t.server_config(0, t.owner(), cfg).await;
+        t.set(|m| {
+            let mut l = Live::new(g, t.owner(), 8);
+            l.channel(700, json!({"name": "verification"}));
+            m.live.insert(g, l);
+        });
+        // This server only: the test database holds the rows of others.
+        let missed = || async {
+            for saves in missed_versions(&t.app)
+                .await
+                .unwrap()
+                .chunk_by(|a, b| a.0 == b.0)
+            {
+                if saves[0].0 as u64 == g {
+                    let v = saves.iter().map(|s| Some(s.1)).collect();
+                    on_saved(t.app.clone(), t.g(0), v).await;
+                }
+            }
+        };
+        missed().await;
+        assert_eq!(t.calls("POST /channels/700/messages"), 1);
+        assert_eq!(t.take(crate::antinuke::ENFORCE_SWEEP).await.len(), 1);
+        assert_eq!(t.take(crate::verify::GRANT).await.len(), 1);
+        missed().await;
+        assert_eq!(t.calls("POST /channels/700/messages"), 1);
+        assert!(t.take(crate::antinuke::ENFORCE_SWEEP).await.is_empty());
+        t.exec("DELETE FROM verify_started WHERE guild_id BETWEEN $1 AND $1 + 9")
+            .await;
+        t.exec(clear).await;
+        t.cleanup().await;
+    }
+
+    /// Discord does not answer: a job tries the work again.
+    #[tokio::test]
+    async fn work_of_a_save_that_failed_is_tried_again() {
+        let Some(t) = T::new(916).await else { return };
+        let g = t.g(0).get();
+        let cfg = json!({"verification": {"enabled": true, "roles": ["503"], "channel": "700"}});
+        t.server_config(0, t.owner(), cfg).await;
+        t.set(|m| {
+            let mut l = Live::new(g, t.owner(), 8);
+            l.channel(700, json!({"name": "verification"}));
+            m.live.insert(g, l);
+            m.fail_message_5xx = true;
+        });
+        on_saved(t.app.clone(), t.g(0), vec![None]).await;
+        assert_eq!(t.take(FOLLOW_JOB).await.len(), 1);
+        // A refusal is refused again: no job.
+        t.set(|m| (m.fail_message_5xx, m.fail_message) = (false, true));
+        on_saved(t.app.clone(), t.g(0), vec![None]).await;
+        assert!(t.take(FOLLOW_JOB).await.is_empty());
+        for sql in [
+            "DELETE FROM verify_started WHERE guild_id BETWEEN $1 AND $1 + 9",
+            "DELETE FROM config_handled WHERE guild_id BETWEEN $1 AND $1 + 9",
+        ] {
+            t.exec(sql).await;
+        }
+        t.cleanup().await;
     }
 }
