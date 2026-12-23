@@ -869,6 +869,7 @@ impl Design<'_> {
         for (r, perms) in calls {
             set(r, perms).await?;
         }
+        channel_access::open_door(st, guild, config).await?;
         if every == 0 {
             return Ok(());
         }

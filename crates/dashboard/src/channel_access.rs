@@ -697,6 +697,29 @@ pub(crate) async fn verify_access(
     Ok(failed)
 }
 
+/// Everyone gets an allow of their own to see and read the verification channel, for when @everyone
+/// has no permissions left: a new member who cannot see the channel cannot verify. An error when
+/// Discord refuses it.
+pub(crate) async fn open_door(st: &AppState, guild: i64, config: &Value) -> Result<(), ApiError> {
+    if !crate::overview::on(config, "verification") {
+        return Ok(());
+    }
+    let chans = channels(st, guild).await?;
+    let Some(c) = find_verify(&chans, config) else {
+        return Ok(());
+    };
+    let o = role_overwrite(c, guild as u64);
+    if o.allow & (VIEW | HISTORY) == VIEW | HISTORY {
+        return Ok(());
+    }
+    let o = OverwriteImg {
+        allow: o.allow | VIEW | HISTORY,
+        deny: o.deny & !(VIEW | HISTORY),
+        ..o
+    };
+    put(st, c.id, &o).await.map(drop)
+}
+
 /// Information and every channel in it but the golden channel, which [`move_catch`] handles.
 fn info_channels<'a>(chans: &'a [ChannelImg], cat: u64, config: &Value) -> Vec<&'a ChannelImg> {
     let catch = id_of(&config["catch"]["channel"]);

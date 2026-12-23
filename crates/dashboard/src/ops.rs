@@ -1936,6 +1936,7 @@ async fn setup_fix(
                 )));
             }
             let backup = backup(st, guild, &l).await?;
+            crate::channel_access::open_door(st, guild, &config).await?;
             let held: Vec<(u64, u64)> = mains.iter().map(|r| (r.id, r.permissions)).collect();
             let ours = &l.setup.bot_roles;
             let (calls, lose) = everyone_to_main(g, every, &held, &l.image.roles, ours, l.bot_pos);

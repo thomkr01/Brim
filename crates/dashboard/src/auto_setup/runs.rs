@@ -2048,6 +2048,49 @@ async fn other_bots_keep_what_everyone_gave_them() {
         return;
     };
     let c = w.check(one_click()).await;
+/// The server picked its own verification channel, which new members see only by what @everyone may
+/// do everywhere. Setup and the Overview's Fix that empty @everyone let them in there first, and
+/// when Discord refuses that, @everyone keeps what it has.
+#[tokio::test]
+async fn a_picked_verification_channel_stays_open_to_new_members() {
+    let Some(w) = World::new(71, json!({"world": "new"})).await else {
+        return;
+    };
+    let entry = json!({"name": "entry", "type": 0, "permission_overwrites": []});
+    let door = owner_makes(&w, "channels", entry).await;
+    let sees = async || {
+        let s = w.d.state().await;
+        let all = s["channels"].as_array().unwrap();
+        let c = all.iter().find(|c| c["id"] == door).unwrap();
+        let ows = c["permission_overwrites"].as_array().unwrap();
+        let g = w.g.to_string();
+        let o = ows.iter().find(|o| o["id"] == g.as_str());
+        let bits = |o: &Value| o["allow"].as_str().unwrap().parse::<u64>().unwrap();
+        (o.map_or(0, bits) & ENTRY, perms(&s, "@everyone") != 0)
+    };
+    const ENTRY: u64 = VIEW | (1 << 16);
+    let mut b = one_click();
+    let set = b["set"].as_array_mut().unwrap();
+    set.push(json!(["verification.channel", door]));
+    all_ok(&w.run(b).await);
+    assert_eq!(sees().await, (ENTRY, false), "after setup");
+    // As before a setup, with the settings of one.
+    let own = format!("/channels/{}/permissions/{}", door.as_str().unwrap(), w.g);
+    w.d.as_owner("DELETE", &own, Value::Null).await;
+    everyone_may(&w, VIEW | SEND).await;
+    let fix = async || {
+        let b = serde_json::from_value(json!({"setting": "everyone_to_main"})).unwrap();
+        crate::ops::fix(State(w.st.clone()), w.s.clone(), Path(w.g), Json(b)).await
+    };
+    let to = "PUT /channels/*/permissions/*";
+    w.d.fault(json!([{"routes": to, "nth": 1, "status": 403, "code": 50013, "message": "Missing Permissions"}])).await;
+    assert!(fix().await.is_err());
+    assert_eq!(sees().await, (0, true), "refused");
+    let r = fix().await;
+    assert!(r.is_ok(), "{:?}", r.err());
+    assert_eq!(sees().await, (ENTRY, false), "after the Fix");
+}
+
     let says = c["says"].to_string();
     assert!(
         says.contains("moves to the Member role") && says.contains("Mention @everyone"),
