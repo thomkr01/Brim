@@ -486,9 +486,13 @@ fn is_whole(kind: &str) -> bool {
     words(kind).is_some_and(|w| w.whole)
 }
 
-/// Keeps a job Brim gave up on for the Overview (7 days). False when staff were told of it: the same
-/// work failed for the same cause, and has not been done since. Work a person asked for (`by`) is
-/// told each time.
+/// In the payload of a kept job for the whole server: no post told staff of it yet ([`told`]).
+pub const UNTOLD: &str = "untold";
+
+/// Keeps a job Brim gave up on for the Overview (7 days). False when staff know of it: work for the
+/// whole server failed for the same cause, was not done since, and a post told of it ([`told`]).
+/// Other work is told each time, as nobody tells Brim when staff did the last one by hand; so is work
+/// a person asked for (`by`).
 pub async fn gave_up(
     db: &PgPool,
     guild: i64,
@@ -496,21 +500,28 @@ pub async fn gave_up(
     payload: &serde_json::Value,
     why: &str,
 ) -> sqlx::Result<bool> {
+    let whole = is_whole(kind) && payload["by"].is_null();
+    let mut payload = payload.clone();
     if payload["by"].is_null() {
-        let known = sqlx::query(
+        let known: Vec<bool> = sqlx::query_scalar(
             "UPDATE jobs_given_up SET at = now()
-             WHERE guild_id = $1 AND kind = $2 AND error = $4 AND ($5 OR payload = $3)",
+             WHERE guild_id = $1 AND kind = $2 AND error = $4 AND ($5 OR payload = $3)
+             RETURNING payload ? $6",
         )
         .bind(guild)
         .bind(kind)
-        .bind(payload)
+        .bind(&payload)
         .bind(why)
-        .bind(is_whole(kind))
-        .execute(db)
+        .bind(whole)
+        .bind(UNTOLD)
+        .fetch_all(db)
         .await?;
-        if known.rows_affected() > 0 {
-            return Ok(false);
+        if !known.is_empty() {
+            return Ok(!whole || known.contains(&true));
         }
+    }
+    if let (true, Some(p)) = (whole, payload.as_object_mut()) {
+        p.insert(UNTOLD.into(), true.into());
     }
     sqlx::query(
         "INSERT INTO jobs_given_up (guild_id, kind, payload, error) VALUES ($1, $2, $3, $4)",
@@ -522,6 +533,70 @@ pub async fn gave_up(
     .execute(db)
     .await?;
     Ok(true)
+}
+
+/// A post told staff of what [`gave_up`] kept.
+pub async fn told(db: &PgPool, guild: i64, kind: &str, why: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE jobs_given_up SET payload = payload - $4
+         WHERE guild_id = $1 AND kind = $2 AND error = $3 AND payload ? $4",
+    )
+    .bind(guild)
+    .bind(kind)
+    .bind(why)
+    .bind(UNTOLD)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// The ban of `user` is gone, whoever lifted it: every unban of them that Brim gave up on is done.
+pub async fn unbanned(db: &PgPool, guild: i64, user: i64) -> sqlx::Result<()> {
+    sqlx::query(
+        "DELETE FROM jobs_given_up j WHERE guild_id = $1 AND (
+           (payload->>'user' = $2::text AND (kind IN ('unban', 'raider_lift')
+              OR (kind = 'staff_lift' AND payload->>'what' = 'unban')))
+           OR (kind = 'appeal_accept' AND EXISTS (SELECT 1 FROM appeals a
+              WHERE a.guild_id = $1 AND a.user_id = $2 AND a.kind = 'ban'
+                AND a.id::text = j.payload->>'id')))",
+    )
+    .bind(guild)
+    .bind(user)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// The locks `open` (as in a job's payload) are lifted, or with `all` nothing is locked any more: the
+/// unlocks and unfinished locks of them that Brim gave up on are done. With `all` the end of panic
+/// mode too, as its unlock is what was left of it.
+pub async fn unlocked(
+    db: &PgPool,
+    guild: i64,
+    open: &[serde_json::Value],
+    all: bool,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "DELETE FROM jobs_given_up WHERE guild_id = $1 AND (
+           (kind = 'unlock' AND ($3 OR payload->'lock' = ANY($2)))
+           OR (kind = 'lock' AND payload ? 'finish' AND ($3 OR payload->'finish' = ANY($2)))
+           OR (kind = 'panic_end' AND $3))",
+    )
+    .bind(guild)
+    .bind(open)
+    .bind(all)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Panic mode has ended: an end that Brim gave up on is done.
+pub async fn panic_ended(db: &PgPool, guild: i64) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM jobs_given_up WHERE guild_id = $1 AND kind = 'panic_end'")
+        .bind(guild)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 /// This work was done, or nothing asks for it any more: what Brim gave up on before leaves the

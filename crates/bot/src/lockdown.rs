@@ -1064,12 +1064,8 @@ impl Deferred {
                 "startup check gave up"
             );
             let (g, none) = (gid.get() as i64, serde_json::json!({}));
-            if crate::scheduler::gave_up(app, g, self.kind, &none, e).await {
-                let log = startup_failed_log(self.kind, e, tries);
-                if let Err(e) = send_log(app, gid.get(), LogKind::Server, log).await {
-                    tracing::warn!(?e, "startup check give-up log failed");
-                }
-            }
+            let log = startup_failed_log(self.kind, e, tries);
+            crate::scheduler::gave_up(app, g, self.kind, &none, e, log).await;
             // The claimed row goes too, so the scheduler does not retry it either.
             sqlx::query("DELETE FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2")
                 .bind(gid.get() as i64)
@@ -1498,10 +1494,28 @@ pub(crate) async fn unlock_now(
     if let Some(k) = which.filter(|_| all.is_empty()) {
         if lock_thread(app, gid, k, false).await? {
             forget_timers(app, gid, k).await;
+            done_by_hand(app, gid, vec![k.clone()]).await;
             return Ok((1, vec![k.clone()]));
         }
     }
-    lift(app, gid, all).await
+    let (n, lifted) = lift(app, gid, all).await?;
+    let done = lifted.iter().chain(which).cloned().collect();
+    done_by_hand(app, gid, done).await;
+    Ok((n, lifted))
+}
+
+/// These parts are open: what Brim gave up on for them leaves the Overview. Only logged on failure.
+async fn done_by_hand(app: &App, gid: Id<GuildMarker>, open: Vec<LockKind>) {
+    let r = async {
+        let all = holding(app, gid).await?.is_empty();
+        let open = open.iter().map(serde_json::to_value);
+        let open = open.collect::<Result<Vec<_>, _>>()?;
+        brim_core::job_words::unlocked(&app.pool, gid.get() as i64, &open, all).await?;
+        anyhow::Ok(())
+    };
+    if let Err(e) = r.await {
+        tracing::warn!(?e, "taking solved work off the Overview failed");
+    }
 }
 
 /// How long after a locked channel was deleted its lock ends: a restore that makes the channel again

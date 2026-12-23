@@ -929,7 +929,10 @@ pub(crate) async fn jobs_again(
     }
     let now = chrono::Utc::now().timestamp();
     let mut queued = vec![];
-    for (kind, payload) in rows {
+    for (kind, mut payload) in rows {
+        if let Some(p) = payload.as_object_mut() {
+            p.remove(words::UNTOLD);
+        }
         brim_core::jobs::enqueue(&mut *tx, guild, &kind, payload, now).await?;
         queued.push(words::name(&kind).to_string());
     }
@@ -1293,6 +1296,28 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("press Run again"), "{text}");
+        // Run again queues the work as it was, without the note that no post told of it.
+        brim_core::job_words::gave_up(&db, g, "permit_sync", &json!({"after": "5"}), "x")
+            .await
+            .unwrap();
+        let s = Sess {
+            id: String::new(),
+            user_id: 7,
+            username: "x".into(),
+            access_token: String::new(),
+            stepped_up: false,
+            step_up_guild: None,
+            csrf: String::new(),
+        };
+        let _ = jobs_again(&st, &s, g, &config).await;
+        let queued: Value = sqlx::query_scalar(
+            "select payload from scheduled_jobs where guild_id = $1 and kind = 'permit_sync'",
+        )
+        .bind(g)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(queued, json!({"after": "5"}));
         // A backup an hour old: on time.
         sqlx::query("insert into backups (guild_id, image, created_at) values ($1, '{}', now() - interval '1 hour')")
             .bind(g)

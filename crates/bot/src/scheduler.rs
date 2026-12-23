@@ -1059,30 +1059,37 @@ const SPAWNED: [&str; 7] = [
 /// A dropped job (a temp ban that never ends, a lock that stays) must be visible on Discord, not
 /// only in the container log.
 async fn give_up_log(app: &App, job: &Job, e: &anyhow::Error) {
-    let g = job.guild_id;
-    if gave_up(app, g, &job.kind, &job.payload, e).await {
-        let log = give_up(&job.kind, &job.payload, e, job.attempts);
-        if let Err(e) = send_log(app, g as u64, LogKind::Server, log).await {
-            tracing::warn!(?e, id = job.id, "could not log the failed job");
-        }
-    }
+    let log = give_up(&job.kind, &job.payload, e, job.attempts);
+    gave_up(app, job.guild_id, &job.kind, &job.payload, e, log).await;
 }
 
 /// Keeps work Brim gave up on for the Overview row "Brim gave up on some work", also with Logging
-/// off (B34). True when staff do not know of it yet ([`words::gave_up`]).
+/// off (B34), and posts `log` when staff do not know of it yet ([`words::gave_up`]). They know it
+/// once a post went out.
 pub(crate) async fn gave_up(
     app: &App,
     guild: i64,
     kind: &str,
     payload: &Value,
     e: &anyhow::Error,
-) -> bool {
-    match words::gave_up(&app.pool, guild, kind, payload, &cause(e)).await {
-        Ok(new) => new,
-        Err(e) => {
-            tracing::warn!(?e, guild, kind, "could not keep the given-up job");
-            true
-        }
+    log: Log,
+) {
+    let why = cause(e);
+    match words::gave_up(&app.pool, guild, kind, payload, &why).await {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => tracing::warn!(?e, guild, kind, "could not keep the given-up job"),
+    }
+    if let Err(e) = send_log(app, guild as u64, LogKind::Server, log).await {
+        return tracing::warn!(?e, guild, kind, "could not log the failed job");
+    }
+    if let Err(e) = words::told(&app.pool, guild, kind, &why).await {
+        tracing::warn!(
+            ?e,
+            guild,
+            kind,
+            "noting that staff know of the failed job failed"
+        );
     }
 }
 

@@ -557,6 +557,101 @@ async fn a_later_join_lock_does_not_judge_an_earlier_join() {
     t.cleanup().await;
 }
 
+/// Work that Brim gave up on leaves the Overview when staff did it: an unban in Discord, an unlock,
+/// the end of panic mode. The rest stays.
+#[tokio::test]
+async fn work_that_staff_did_by_hand_leaves_the_overview() {
+    let Some(t) = T::new(277).await else { return };
+    let g = t.g(0);
+    t.server_config(0, t.owner(), json!({})).await;
+    t.exec("DELETE FROM jobs_given_up WHERE guild_id = $1")
+        .await;
+    let appeal: i64 = sqlx::query_scalar(
+        "INSERT INTO appeals (guild_id, user_id, username, kind, answers) VALUES ($1, 921, 'x', 'ban', '[]') RETURNING id",
+    )
+    .bind(g.get() as i64)
+    .fetch_one(&t.app.pool)
+    .await
+    .unwrap();
+    let (one, other) = (LockKind::Channel(5), LockKind::Channel(6));
+    let rows = [
+        ("unban", json!({"user": 921, "verify_retry": true})),
+        ("staff_lift", json!({"user": 921, "what": "unban", "by": 1})),
+        ("raider_lift", json!({"user": 921})),
+        ("appeal_accept", json!({"id": appeal, "by": 1})),
+        // Another member, and another kind of work.
+        ("unban", json!({"user": 922})),
+        (
+            "staff_lift",
+            json!({"user": 921, "what": "unquarantine", "by": 1}),
+        ),
+        ("sticky_restore", json!({"user": 921})),
+        ("unlock", json!({"lock": one})),
+        ("lock", json!({"finish": one})),
+        ("unlock", json!({"lock": other, "left": true})),
+        ("unlock", json!({})),
+        ("lock", json!({"kind": "server"})),
+        ("panic_end", json!({"unlock": true})),
+    ];
+    for (kind, p) in &rows {
+        brim_core::job_words::gave_up(&t.app.pool, g.get() as i64, kind, p, "x")
+            .await
+            .unwrap();
+    }
+    let left = || async {
+        let left: Vec<(String, Value)> = sqlx::query_as(
+            "SELECT kind, payload FROM jobs_given_up WHERE guild_id = $1 ORDER BY id",
+        )
+        .bind(g.get() as i64)
+        .fetch_all(&t.app.pool)
+        .await
+        .unwrap();
+        let at = |(k, p): &(String, Value)| rows.iter().position(|r| r.0 == k && r.1 == *p);
+        left.iter().map(|r| at(r).unwrap()).collect::<Vec<_>>()
+    };
+    let unban = json!({"guild_id": g.to_string(),
+        "user": {"id": "921", "username": "x", "discriminator": "0", "avatar": null}});
+    let unban = twilight_gateway::Event::BanRemove(serde_json::from_value(unban).unwrap());
+    crate::events::handle(t.app.clone(), unban, Default::default()).await;
+    assert_eq!(left().await, [4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    for k in [&one, &other] {
+        let snap = Snapshot {
+            kind: Some(k.clone()),
+            ..Default::default()
+        };
+        store::save_lock(&t.app.pool, g.get(), &snap).await.unwrap();
+        store::lock_done(&t.app.pool, g.get(), &snap).await.unwrap();
+    }
+    crate::lockdown::forget_locks(g.get());
+    crate::lockdown::unlock(&t.app, g, Some(&one))
+        .await
+        .unwrap();
+    assert_eq!(left().await, [4, 5, 6, 9, 10, 11, 12], "one lock");
+    crate::panic::end(&t.app, g, &json!({"unlock": false}))
+        .await
+        .unwrap();
+    assert_eq!(left().await, [4, 5, 6, 9, 10, 11]);
+    crate::lockdown::unlock(&t.app, g, None).await.unwrap();
+    assert_eq!(left().await, [4, 5, 6, 11], "nothing is locked");
+    // Also when staff opened it in Discord and Brim has nothing to lift.
+    let p = json!({"unlock": true});
+    for kind in ["unlock", "panic_end"] {
+        brim_core::job_words::gave_up(&t.app.pool, g.get() as i64, kind, &p, "x")
+            .await
+            .unwrap();
+    }
+    crate::lockdown::unlock(&t.app, g, None).await.unwrap();
+    assert_eq!(left().await, [4, 5, 6, 11]);
+    for sql in [
+        "DELETE FROM jobs_given_up WHERE guild_id = $1",
+        "DELETE FROM appeals WHERE guild_id = $1",
+        "DELETE FROM lock_snapshots WHERE guild_id = $1",
+    ] {
+        t.exec(sql).await;
+    }
+    t.cleanup().await;
+}
+
 /// Brim is added to a server: who joined before it is not judged, though Brim was offline then.
 #[tokio::test]
 async fn joins_from_before_brim_was_in_the_server_are_not_judged() {
@@ -2771,12 +2866,13 @@ async fn a_cause_for_staff_is_told_once_and_not_tried_again() {
     }
     end("sticky_restore", 1, json!({"user": 863}), Ok(())).await;
     assert_eq!((said(), kept().await), (5, 3));
-    // The same member again is no news; done at last, their row goes.
+    // The same member again is news, as staff may have done the first by hand, in the same row; done
+    // at last, their row goes.
     let again = json!({"user": 862});
     end("sticky_restore", 1, again.clone(), Err(missing().await)).await;
-    assert_eq!((said(), kept().await), (5, 3));
+    assert_eq!((said(), kept().await), (6, 3));
     end("sticky_restore", 1, again, Ok(())).await;
-    assert_eq!((said(), kept().await), (5, 2));
+    assert_eq!((said(), kept().await), (6, 2));
     assert_eq!(end("unlock", 1, json!({}), Err(missing().await)).await, 1);
     // What puts something back waits for an outage to end, also at its last try. A refusal counts,
     // and a lock that nobody has begun is given up.
@@ -2790,10 +2886,17 @@ async fn a_cause_for_staff_is_told_once_and_not_tried_again() {
     ] {
         assert_eq!(end(kind, last, p, down()).await, 1, "{kind}");
     }
-    assert_eq!((said(), kept().await), (5, 2));
+    assert_eq!((said(), kept().await), (6, 2));
     end("lock", last, json!({"kind": "server"}), down()).await;
     end("unlock", last, json!({}), Err(missing().await)).await;
-    assert_eq!((said(), kept().await), (7, 4));
+    assert_eq!((said(), kept().await), (8, 4));
+    // The post did not go out: staff do not know it yet. The next one tells them, and then it is known.
+    end("permit_sync", 1, json!({}), Ok(())).await;
+    for (down, posts) in [(true, 9), (true, 10), (false, 11), (false, 11)] {
+        t.set(|m| m.fail_message_5xx = down);
+        end("permit_sync", 1, json!({}), Err(missing().await)).await;
+        assert_eq!(said(), posts, "down: {down}");
+    }
     t.exec("DELETE FROM jobs_given_up WHERE guild_id = $1")
         .await;
     t.cleanup().await;

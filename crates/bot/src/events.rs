@@ -1478,7 +1478,12 @@ async fn run(app: &Arc<App>, ev: &Event, extra: Extra) -> Result<()> {
             crate::greetings::on_leave(app, m.guild_id, &m.user).await;
             crate::sticky::on_leave(app, m.guild_id, m.user.id).await?
         }
-        Event::BanRemove(b) => verify::on_unban(app, b.guild_id.get(), b.user.id.get()).await,
+        Event::BanRemove(b) => {
+            let (g, u) = (b.guild_id.get(), b.user.id.get());
+            verify::on_unban(app, g, u).await;
+            // Whoever did it: what Brim gave up on for this ban is done.
+            brim_core::job_words::unbanned(&app.pool, g as i64, u as i64).await?
+        }
         Event::BanAdd(b) => {
             verify::on_ban(app, b.guild_id.get(), b.user.id.get()).await;
             crate::invite_cmds::revoke_links(app, b.guild_id, b.user.id).await;

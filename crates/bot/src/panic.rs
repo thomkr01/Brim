@@ -1126,6 +1126,9 @@ pub async fn end(app: &App, gid: Id<GuildMarker>, payload: &Value) -> Result<()>
     if let Some(e) = unanswered {
         return Err(e);
     }
+    if let Err(e) = brim_core::job_words::panic_ended(&app.pool, gid.get() as i64).await {
+        tracing::warn!(?e, "taking solved work off the Overview failed");
+    }
     // Panic has ended: a failed log must not retry the end, which writes old overwrites again.
     if let Err(e) = send_log(app, gid.get(), LogKind::Panic, end_log(payload)).await {
         tracing::warn!(?e, "panic end log failed");
