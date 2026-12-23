@@ -130,7 +130,7 @@ use brim_core::{config::Config, db};
 use std::sync::Arc;
 use twilight_gateway::{
     error::{ReceiveMessageError, ReceiveMessageErrorType},
-    Event, EventTypeFlags, Intents, Message, Shard,
+    Event, EventTypeFlags, Intents, Message, Shard, ShardState,
 };
 use twilight_model::gateway::event::GatewayEventDeserializer;
 
@@ -482,7 +482,7 @@ async fn run_shard(
     loop {
         let msg = tokio::select! {
             _ = stop.changed() => break,
-            m = next_message(&mut shard) => m,
+            m = next_message(&mut shard, &mut watch) => m,
         };
         let Some(msg) = msg else { break };
         if msg.is_err() {
@@ -554,10 +554,21 @@ async fn run_shard(
 }
 
 /// The next websocket message. Read raw (not `next_event`) so `to_event` sees the JSON before twilight parses it.
-fn next_message<S: twilight_gateway::StreamExt + Unpin>(
-    s: &mut S,
-) -> impl std::future::Future<Output = Option<S::Item>> + '_ {
-    std::future::poll_fn(move |cx| std::pin::Pin::new(&mut *s).poll_next(cx))
+/// A connection can break with no close message. twilight then connects again and says nothing, so
+/// `watch` hears it from the shard's state.
+async fn next_message(
+    shard: &mut Shard,
+    watch: &mut gap::Watch,
+) -> Option<Result<Message, ReceiveMessageError>> {
+    use futures_util::Stream;
+    std::future::poll_fn(|cx| {
+        let next = std::pin::Pin::new(&mut *shard).poll_next(cx);
+        if next.is_pending() && matches!(shard.state(), ShardState::Disconnected { .. }) {
+            watch.failed();
+        }
+        next
+    })
+    .await
 }
 
 /// What twilight-gateway 0.18 `next_event` does with one message (`stream.rs`), plus the raw spam flag.

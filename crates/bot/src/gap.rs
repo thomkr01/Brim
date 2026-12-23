@@ -315,4 +315,76 @@ mod tests {
         w.event(&Event::Resumed, 974);
         assert!(!behind(g));
     }
+
+    /// Twilight says nothing when the connection breaks with no close message. Events are missing
+    /// from then on, not from the end of the next try to connect.
+    #[tokio::test]
+    async fn a_silent_break_is_known_at_once() {
+        use base64::Engine;
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use twilight_gateway::{ConfigBuilder, Intents, Shard};
+        let gateway = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", gateway.local_addr().unwrap());
+        // A shard and a server of no other test.
+        let shard = ShardId::new(1_000_006, 1_000_007);
+        let g = Id::new(1_000_006 << 22);
+        let (cut, cut_now) = tokio::sync::oneshot::channel::<()>();
+        let resume = url.clone();
+        tokio::spawn(async move {
+            let (socket, _) = gateway.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let (mut line, mut key) = (String::new(), String::new());
+            while line != "\r\n" {
+                line.clear();
+                socket.read_line(&mut line).await.unwrap();
+                if let Some((name, value)) = line.split_once(": ") {
+                    if name.eq_ignore_ascii_case("sec-websocket-key") {
+                        key = value.trim().to_owned() + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+                    }
+                }
+            }
+            let key = sha1_smol::Sha1::from(key).digest().bytes();
+            let key = base64::engine::general_purpose::STANDARD.encode(key);
+            let hello = json!({"op": 10, "d": {"heartbeat_interval": 60_000}});
+            let user = json!({"id": "1", "username": "b", "discriminator": "0", "avatar": null,
+                "bot": true, "mfa_enabled": false, "verified": true, "email": null, "flags": 0});
+            let ready = json!({"op": 0, "s": 1, "t": "READY", "d": {"session_id": "s", "v": 10,
+                "application": {"id": "1", "flags": 0}, "resume_gateway_url": resume,
+                "user": user, "guilds": []}});
+            let mut out = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+                 Sec-WebSocket-Accept: {key}\r\n\r\n"
+            )
+            .into_bytes();
+            // A frame of 126 bytes or more has its length in two bytes.
+            for text in [hello, ready].map(|v| format!("{:<126}", v.to_string())) {
+                out.extend([0x81, 126]);
+                out.extend((text.len() as u16).to_be_bytes());
+                out.extend(text.as_bytes());
+            }
+            socket.write_all(&out).await.unwrap();
+            cut_now.await.unwrap();
+            // The end of the stream, with no close message. The next connection gets no answer.
+            socket.shutdown().await.unwrap();
+            let _ = socket.read_to_end(&mut vec![]).await;
+            let _silent = gateway.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let config = ConfigBuilder::new("t".into(), Intents::GUILDS).proxy_url(url);
+        let mut conn = Shard::with_config(shard, config.build());
+        let mut w = Watch::new(shard, 100);
+        while behind(g) {
+            let m = crate::next_message(&mut conn, &mut w).await.unwrap();
+            let e = crate::to_event(m.unwrap()).unwrap().unwrap().0;
+            if w.event(&e, 100).is_some() {
+                over(shard);
+            }
+        }
+        cut.send(()).unwrap();
+        // The new connection takes up to 10 seconds to fail.
+        let wait = std::time::Duration::from_secs(2);
+        let next = tokio::time::timeout(wait, crate::next_message(&mut conn, &mut w)).await;
+        assert!(next.is_err(), "twilight told of the break: {next:?}");
+        assert!(behind(g) && lost(g));
+    }
 }

@@ -34,5 +34,7 @@ sha2 = "0.11"
 rqrr = { version = "0.11.0", default-features = false }
 
 [dev-dependencies]
+# The stand-in gateway in the test of `gap.rs`; twilight's websocket client has it already.
+sha1_smol = "1"
 qrcode = { version = "0.15", default-features = false }
 tokio = { workspace = true, features = ["test-util"] }
