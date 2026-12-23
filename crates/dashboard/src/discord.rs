@@ -23,13 +23,14 @@ pub(crate) const ONBOARDING_WHY: &str =
 
 tokio::task_local! {
     static TOUCHED: Arc<Mutex<Touched>>;
-    static HALT: Arc<std::sync::atomic::AtomicBool>;
+    static PACE: Arc<Pace>;
 }
 
 /// The channels and roles a setup wrote in Discord, noted by every write of [`Discord::send`]
 /// inside [`recording`]. Layout Guard takes them into the saved layout, and Auto Setup knows what
 /// it made.
-#[derive(Default, Debug, Clone)]
+#[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Touched {
     /// Channels and roles the setup made or deleted: taken in whole.
     pub channels: std::collections::BTreeSet<u64>,
@@ -120,24 +121,87 @@ impl Touched {
     }
 }
 
+/// Notes that the running [`recording`] made the role or channel `id` with a POST to `path`: for a
+/// maker that uses [`Discord::send`], or that found it after a lost answer.
+pub fn made_before(path: &str, id: u64) {
+    let _ = TOUCHED.try_with(|t| {
+        let mut t = t.lock().unwrap();
+        if id != 0 && !t.made_channels.contains(&id) && !t.made_roles.contains(&id) {
+            t.made(path, &json!({"id": id.to_string()}));
+        }
+    });
+}
+
 /// Runs `f` and notes every Discord write it makes, also in tasks it awaits (not in ones it spawns).
 pub async fn recording<F: std::future::Future>(f: F) -> (F::Output, Touched) {
-    let t = Arc::new(Mutex::new(Touched::default()));
+    recording_on(Touched::default(), f).await
+}
+
+/// [`recording`] that adds to what an earlier part of the same work noted.
+pub async fn recording_on<F: std::future::Future>(had: Touched, f: F) -> (F::Output, Touched) {
+    let t = Arc::new(Mutex::new(had));
     let out = TOUCHED.scope(t.clone(), f).await;
     let got = t.lock().unwrap().clone();
     (out, got)
 }
 
-/// Why a write inside [`halting`] failed.
-pub const HALTED: &str = "Brim began protecting the server, so Auto Setup stopped. What it made stays. Run it again when that is over";
+/// How a background run (Auto Setup) goes through Discord's rate limits: it waits as long as
+/// Discord says, however often, and says until when. A page load has [`WAIT_BUDGET`] instead.
+#[derive(Default)]
+pub struct Pace {
+    /// Why the run must stop now (0: go on). Its owner sets it; every wait and call looks at it.
+    pub halt: std::sync::atomic::AtomicU8,
+    /// Until when Discord makes the run wait (unix seconds), 0 when it does not.
+    pub until: std::sync::atomic::AtomicI64,
+}
 
-/// Runs `f`; while `halt` is set, each Discord write in it fails (Brim protects the server). It does
-/// not wait: the setup may hold locks the protection or other servers need.
-pub async fn halting<F: std::future::Future>(
-    halt: Arc<std::sync::atomic::AtomicBool>,
-    f: F,
-) -> F::Output {
-    HALT.scope(halt, f).await
+impl Pace {
+    /// An error when the run must stop.
+    pub fn go(&self) -> Result<()> {
+        match self.halt.load(SeqCst) {
+            0 => Ok(()),
+            _ => Err(Halted.into()),
+        }
+    }
+
+    /// Waits until `at`, and tells the page when that is; ends at once when the run must stop.
+    pub async fn wait(&self, at: Instant) -> Result<()> {
+        let left = at.saturating_duration_since(Instant::now());
+        // A short wait is Discord's usual pace: nothing to tell.
+        if left > Duration::from_secs(3) {
+            let until = chrono::Utc::now().timestamp() + left.as_secs_f64().ceil() as i64;
+            self.until.store(until, SeqCst);
+        }
+        let out = loop {
+            if let Err(e) = self.go() {
+                break Err(e);
+            }
+            let left = at.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break Ok(());
+            }
+            tokio::time::sleep(left.min(Duration::from_millis(250))).await;
+        };
+        self.until.store(0, SeqCst);
+        out
+    }
+}
+
+/// The error of a call that did not go out, or a wait that ended, because [`Pace::halt`] was set.
+#[derive(Debug)]
+pub struct Halted;
+
+impl std::fmt::Display for Halted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the run was stopped")
+    }
+}
+
+impl std::error::Error for Halted {}
+
+/// Runs `f` with `pace`: a 429 is never a failure in it, and it stops at once on `halt`.
+pub async fn paced<F: std::future::Future>(pace: Arc<Pace>, f: F) -> F::Output {
+    PACE.scope(pace, f).await
 }
 
 /// What the running [`recording`] noted so far; empty outside one.
@@ -346,6 +410,14 @@ impl Discord {
         none_on_404: bool,
         tries: u32,
     ) -> Result<Option<serde_json::Value>> {
+        // While a setup is planned, the server is the one in the plan.
+        if let Some(r) = crate::plan::answer(&reqwest::Method::GET, path, None) {
+            let r = r?;
+            if none_on_404 && r.status() == 404 {
+                return Ok(None);
+            }
+            return Ok(Some(r.error_for_status()?.json().await?));
+        }
         let reuse = || {
             let m = self.memo.lock().unwrap();
             let (at, v) = m.get(path)?;
@@ -428,6 +500,10 @@ impl Discord {
     }
 
     async fn known_within(&self, path: &str, max_age: Duration) -> Result<serde_json::Value> {
+        if crate::plan::holds(path) {
+            let v = self.shared_get(path, max_age, false, 0).await?;
+            return Ok(v.unwrap_or_default());
+        }
         let last = || {
             let k = self.limits.known.lock().unwrap();
             k.get(path)
@@ -739,15 +815,19 @@ impl Discord {
         path: &str,
         body: Option<serde_json::Value>,
     ) -> Result<reqwest::Response> {
+        let planned = crate::plan::answer(&method, path, body.as_ref());
         if method == reqwest::Method::GET {
-            return self.send_now(method, path, body, 3).await;
-        }
-        if HALT.try_with(|h| h.load(SeqCst)).unwrap_or(false) {
-            anyhow::bail!("{HALTED}");
+            return match planned {
+                Some(r) => r,
+                None => self.send_now(method, path, body, 3).await,
+            };
         }
         // Only a write Discord took is noted.
         let noted = TOUCHED.try_with(|_| body.clone()).ok();
-        let r = self.send_now(method, path, body, 3).await?;
+        let r = match planned {
+            Some(r) => r?,
+            None => self.send_now(method, path, body, 3).await?,
+        };
         if let Some(body) = noted.filter(|_| r.status().is_success()) {
             let _ = TOUCHED.try_with(|t| t.lock().unwrap().note(path, body.as_ref()));
         }
@@ -766,8 +846,13 @@ impl Discord {
         // then says to try again, instead of retrying too early and failing after 30 s anyway
         // (the test server, 11-18). The wait is shared: other requests on that path wait too.
         let key = format!("{method} {}", path.split('?').next().unwrap_or(path));
+        // A background run ([`paced`]) has no budget and no last try.
+        let pace = PACE.try_with(Arc::clone).ok();
         let (mut tries, mut waited) = (0, 0.0);
-        let budget = WAIT_BUDGET;
+        let budget = match &pace {
+            Some(_) => f64::INFINITY,
+            None => WAIT_BUDGET,
+        };
         loop {
             let open = {
                 let u = self.limits.until.lock().unwrap();
@@ -784,8 +869,14 @@ impl Discord {
                     .min(budget - waited);
                 if wait > 0.0 {
                     waited += wait;
-                    tokio::time::sleep(Duration::from_secs_f64(wait)).await;
+                    match &pace {
+                        Some(p) => p.wait(at).await?,
+                        None => tokio::time::sleep(Duration::from_secs_f64(wait)).await,
+                    }
                 }
+            }
+            if let Some(p) = &pace {
+                p.go()?;
             }
             let mut r = self
                 .http
@@ -831,13 +922,16 @@ impl Discord {
                 u.retain(|_, at| *at > Instant::now());
                 u.insert(
                     k.into(),
-                    Instant::now() + Duration::from_secs_f64(wait.clamp(0.0, 60.0)),
+                    Instant::now() + Duration::from_secs_f64(wait.clamp(0.0, 3600.0)),
                 );
             }
-            if !limited || tries == max_tries || waited + wait.unwrap_or(0.0) > budget {
+            if !limited || waited + wait.unwrap_or(0.0) > budget {
                 return Ok(res);
             }
-            tries += 1;
+            if tries == max_tries && pace.is_none() {
+                return Ok(res);
+            }
+            tries = tries.saturating_add(1);
         }
     }
 

@@ -898,11 +898,50 @@ fn held_roles(section: &str, v: &Value) -> Vec<String> {
     ids.iter().filter_map(id_text).collect()
 }
 
+/// The checks of a change to one section, for a save of the section and for the setup's one save:
+/// the values, the bar of the change, the ids it names and the bar of the module it turns on. Puts
+/// it into `config`; returns the values that were set to their default.
+pub(crate) async fn section_into(
+    st: &AppState,
+    s: &Sess,
+    guild: i64,
+    section: &str,
+    mut value: Value,
+    config: &mut Value,
+) -> Result<Vec<String>, ApiError> {
+    let fixed = prepare_value(section, &mut value, &config[section])?;
+    // Turning a protection off or making it weaker asks more than turning it on.
+    let (min, step_up) = access::change_bar(section, &config[section], &value, config);
+    require(st, s, guild, min, step_up).await?;
+    section_ok(st, guild, section, &value, &config[section]).await?;
+    // Turning a part on (the wizard's recommended setup, a part switch, its page) turns its module
+    // on too, so one switch shows what runs. That needs the module switch's bar as well.
+    let module = brim_core::sections::module_to_turn_on(
+        section,
+        &config[section],
+        &value,
+        &config["modules"],
+    );
+    if let Some(m) = module {
+        // Community on gives sticky roles back too, so it asks their bar when they are on.
+        let mut mods = config["modules"].clone();
+        mods[m] = json!(true);
+        let (min, step_up) = access::change_bar("modules", &config["modules"], &mods, config);
+        require(st, s, guild, min, step_up).await?;
+        if !config["modules"].is_object() {
+            config["modules"] = json!({});
+        }
+        config["modules"][m] = json!(true);
+    }
+    config[section] = value;
+    Ok(fixed)
+}
+
 pub async fn put_section(
     State(st): State<AppState>,
     s: Sess,
     Path((guild, section)): Path<(i64, String)>,
-    Json(mut b): Json<Put>,
+    Json(b): Json<Put>,
 ) -> Res {
     if !access::SECTIONS.contains(&section.as_str()) {
         return Err(ApiError::NotFound);
@@ -920,34 +959,8 @@ pub async fn put_section(
     if cur != b.expected_version {
         return Err(ApiError::Conflict(cur));
     }
-    let fixed = prepare_value(&section, &mut b.value, &config[&section])?;
-    // Turning a protection off or making it weaker asks more than turning it on.
-    let (min, step_up) = access::change_bar(&section, &config[&section], &b.value, &config);
-    require(&st, &s, guild, min, step_up).await?;
-    section_ok(&st, guild, &section, &b.value, &config[&section]).await?;
-    // Turning a part on (the wizard's recommended setup, a part switch, its page) turns its module
-    // on too, so one switch shows what runs. That needs the module switch's bar as well.
-    let module = brim_core::sections::module_to_turn_on(
-        &section,
-        &config[&section],
-        &b.value,
-        &config["modules"],
-    );
-    if let Some(m) = module {
-        // Community on gives sticky roles back too, so it asks their bar when they are on.
-        let mut mods = config["modules"].clone();
-        mods[m] = json!(true);
-        let (min, step_up) = access::change_bar("modules", &config["modules"], &mods, &config);
-        require(&st, &s, guild, min, step_up).await?;
-    }
     let stored = config.clone();
-    if let Some(m) = module {
-        if !config["modules"].is_object() {
-            config["modules"] = json!({});
-        }
-        config["modules"][m] = json!(true);
-    }
-    config[&section] = b.value;
+    let fixed = section_into(&st, &s, guild, &section, b.value, &mut config).await?;
     let web = matches!(section.as_str(), "verification" | "lockdown");
     if let Some(e) = brim_automod::join::web_mode_error(&config).filter(|_| web) {
         return Err(ApiError::BadRequest(e.into()));

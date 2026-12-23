@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 /// The Fix that turns off only Discord's "joined" line in the System Messages channel.
 pub(crate) const JOIN_LINE: &str = "greet_join_line";
 /// Discord's `system_channel_flags` bit that hides the join notes (boosts and the rest stay).
-const SUPPRESS_JOIN_NOTIFICATIONS: u64 = 1;
+pub(crate) const SUPPRESS_JOIN_NOTIFICATIONS: u64 = 1;
 
 /// The rows, from the config and the server as read for the Overview (`guild` is Discord's guild
 /// JSON).
@@ -55,7 +55,7 @@ pub(crate) fn rows(config: &Value, guild: &Value) -> Vec<Value> {
 }
 
 /// Brim greets in the System Messages channel, and Discord posts its own join line there too.
-fn twice(config: &Value, guild: &Value) -> bool {
+pub(crate) fn twice(config: &Value, guild: &Value) -> bool {
     let system = guild["system_channel_id"].as_str();
     let picked = config["greetings"]["channel"]
         .as_str()

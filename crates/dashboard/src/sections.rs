@@ -10,6 +10,7 @@ use axum::{
     Json, Router,
 };
 use brim_antinuke::security::{log_overwrites, synced_children, LOG_LOCK};
+use brim_core::make::{self, Access};
 use brim_logging::LogEvent;
 use reqwest::Method;
 use serde::Deserialize;
@@ -291,7 +292,7 @@ async fn members_route(
     Ok(Json(json!(list)))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize, Default)]
 pub(crate) struct Setup {
     pub(crate) expected_version: i32,
     /// Log channels to create besides the essential two; absent means only those two.
@@ -314,6 +315,19 @@ pub(crate) struct Setup {
     /// Auto Setup: whether the golden channel ends up on. Not given: as saved, on when never saved.
     #[serde(default)]
     pub(crate) golden: Option<bool>,
+    /// The settings picked in the setup, as (dot path, value): saved with the run's own changes.
+    /// Not given: the page saves them itself.
+    #[serde(default)]
+    pub(crate) set: Option<Vec<(String, Value)>>,
+    /// Raise Discord's own server settings that are weaker than Brim's.
+    #[serde(default)]
+    pub(crate) discord: bool,
+    /// As [`After::chosen`].
+    #[serde(default)]
+    pub(crate) chosen: serde_json::Map<String, Value>,
+    /// Go on with roles above Brim's.
+    #[serde(default)]
+    pub(crate) skip_above: bool,
 }
 
 fn yes() -> bool {
@@ -363,49 +377,67 @@ const STAFF: [(&str, i32, &[&str], &[&str]); 2] = [
     ),
 ];
 
-/// Auto Setup's staff roles and permits. The level roles and the default Admins and Moderators
-/// permits are stored at once with a version and a History line: a later step that fails must not
-/// make a run again create a second set, and rollbacks and stale saves see it. Default permits only
-/// while there are still none: ones saved meanwhile are kept.
-pub(crate) async fn staff_setup(
-    st: &AppState,
-    guild: i64,
-    s: &Sess,
-) -> Result<StaffRoles, ApiError> {
-    let user = s.user_id;
+/// Auto Setup's staff roles with what the permits were before it: saved by [`Self::save`] when the
+/// roles exist.
+#[derive(serde::Serialize, Deserialize, Clone, Default)]
+pub(crate) struct Staff {
+    pub made: StaffRoles,
+    before: Value,
+    /// The server had no permits: the run makes the default Admins and Moderators ones.
+    fresh: bool,
+}
+
+/// Makes or takes the staff roles of a setup.
+pub(crate) async fn staff_setup(st: &AppState, guild: i64) -> Result<Staff, ApiError> {
     let before = store::read_permits(&mut *st.db.acquire().await?, guild).await?;
-    let no_custom = |p: &Value| p["custom"].as_array().is_none_or(Vec::is_empty);
-    let staff = no_custom(&before);
-    // Before the Member role: a role made later sits lower, so staff end up above Member.
-    let made = staff_roles(st, guild, &before, staff).await?;
-    let mut tx = st.db.begin().await?;
-    let (_, config) = store::locked(&mut tx, guild).await?;
-    let mut permits = store::read_permits(&mut tx, guild).await?;
-    let now = permits["levels"].clone();
-    let levels = new_levels(&before["levels"], &now, &made.levels());
-    let mut changed = false;
-    if levels != now {
-        store::write_levels(&mut tx, guild, &levels).await?;
-        changed = true;
+    let fresh = no_custom(&before);
+    let made = staff_roles(st, guild, &before, fresh).await?;
+    Ok(Staff {
+        made,
+        before,
+        fresh,
+    })
+}
+
+fn no_custom(p: &Value) -> bool {
+    p["custom"].as_array().is_none_or(Vec::is_empty)
+}
+
+impl Staff {
+    /// Of the roles, those whose default permit holds `perm`: a setup that makes the permits must
+    /// already count them.
+    fn with(&self, perm: &str) -> Vec<String> {
+        STAFF
+            .iter()
+            .filter(|(_, _, perms, _)| self.fresh && perms.contains(&perm))
+            .filter_map(|(name, ..)| self.made.of(name).cloned())
+            .collect()
     }
-    let fresh = staff && no_custom(&permits);
-    if staff_permits(&mut permits, &made, fresh) {
-        store::write_permits(&mut tx, guild, &permits, user).await?;
-        changed = true;
+
+    /// Stores the level roles and the default permits, in the transaction that saves the settings.
+    /// Default permits only while there are still none: ones saved meanwhile are kept. True when
+    /// something changed.
+    pub(crate) async fn save(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        guild: i64,
+        user: i64,
+    ) -> Result<bool, ApiError> {
+        let mut permits = store::read_permits(tx, guild).await?;
+        let now = permits["levels"].clone();
+        let levels = new_levels(&self.before["levels"], &now, &self.made.levels());
+        let mut changed = false;
+        if levels != now {
+            store::write_levels(tx, guild, &levels).await?;
+            changed = true;
+        }
+        let fresh = self.fresh && no_custom(&permits);
+        if staff_permits(&mut permits, &self.made, fresh) {
+            store::write_permits(tx, guild, &permits, user).await?;
+            changed = true;
+        }
+        Ok(changed)
     }
-    let version = match changed {
-        true => Some(store::bump(&mut tx, guild, user).await?),
-        false => None,
-    };
-    tx.commit().await?;
-    if let Some(v) = version {
-        let text = format!(
-            "{} set the staff roles and permits with Auto Setup",
-            api::who(s)
-        );
-        api::log_change(st, guild, user, &config, Some(v), text).await;
-    }
-    Ok(made)
 }
 
 /// The staff role ids that get the staff channels: Auto Setup's staff roles, and the Staff role
@@ -478,7 +510,8 @@ pub(crate) fn put_changes(latest: &mut Value, before: &Value, after: &Value) {
 /// Auto Setup's standard set on open channels, when verification is on and gives a main role.
 /// A member without it loses the channels (owner decision 2026-11-17: not verified, no access): the
 /// first time verification is on, the bot gives every member there the role first, and later the
-/// bot's `verify_sweep` gives the rest the time limit. `{"failed": n}` when it ran,
+/// bot's `verify_sweep` gives the rest the time limit ([`start_limits`], the caller's part, once
+/// the channels are Member-only). `{"failed": n}` when it ran,
 /// `{"skipped": why}` when not.
 pub(crate) async fn open_channels(
     st: &AppState,
@@ -496,11 +529,7 @@ pub(crate) async fn open_channels(
         return json!({"skipped": "Discord did not answer in time. Wait a minute"});
     };
     match channel_access::standard_access(st, guild, config).await {
-        Some(n) => {
-            // Only once the channels are Member-only.
-            start_limits(st, guild).await;
-            json!({"failed": n + info})
-        }
+        Some(n) => json!({"failed": n + info}),
         None => json!({"skipped": "Brim could not list the channels"}),
     }
 }
@@ -529,18 +558,25 @@ const MENTION_EVERYONE: u64 = 1 << 17;
 /// The body Auto Setup makes the role of a level (`owner`, `trusted_admin`) with.
 pub(crate) fn level_role_body(level: &str) -> Option<Value> {
     let (_, name, colour) = STAFF_ROLES.iter().find(|(k, ..)| *k == level)?;
-    Some(
-        json!({"name": name, "color": colour, "hoist": true, "permissions": MENTION_EVERYONE.to_string()}),
+    Some(staff_body(name, *colour))
+}
+
+fn staff_body(name: &str, colour: u32) -> Value {
+    make::role(
+        name,
+        MENTION_EVERYONE,
+        json!({"color": colour, "hoist": true}),
     )
 }
 
 /// The role id Auto Setup made or reused for each entry of [`STAFF_ROLES`], same order.
-pub(crate) struct StaffRoles(Vec<Option<String>>);
+#[derive(serde::Serialize, Deserialize, Clone, Default)]
+pub(crate) struct StaffRoles(pub(crate) Vec<Option<String>>);
 
 impl StaffRoles {
     pub(crate) fn of(&self, key: &str) -> Option<&String> {
         let i = STAFF_ROLES.iter().position(|(k, ..)| *k == key)?;
-        self.0[i].as_ref()
+        self.0.get(i)?.as_ref()
     }
     /// The `permits.levels` value for [`store::write_levels`].
     fn levels(&self) -> Value {
@@ -558,7 +594,8 @@ impl StaffRoles {
 /// role, and the first role of the Admins or Moderators permit; each gets the colour and Mention
 /// @everyone, keeping its other permissions (the security score still flags dangerous ones). A
 /// permit role is made only for an Admins or Moderators permit that exists, or that Auto Setup
-/// makes (`new_permits`: the server has no permits yet).
+/// makes (`new_permits`: the server has no permits yet). One Brim made in a run that could not
+/// save it is taken by its name, so no second one is made.
 async fn staff_roles(
     st: &AppState,
     guild: i64,
@@ -590,6 +627,12 @@ async fn staff_roles(
                 .flatten()
                 .find_map(|r| r.as_str().and_then(alive))
         };
+        let used = permits.to_string();
+        let free = |r: &&Value| {
+            let id = r["id"].as_str().unwrap_or_default();
+            mine.contains(id) && r["name"] == name && !used.contains(&format!("\"{id}\""))
+        };
+        let existing = existing.or_else(|| roles.iter().find(free));
         let id = match existing {
             // A role the server made itself keeps its look (owner decision 2026-12-09, question 10).
             Some(r) if !r["id"].as_str().is_some_and(|id| mine.contains(id)) => {
@@ -617,10 +660,7 @@ async fn staff_roles(
                 }
                 id
             }
-            None => {
-                let body = json!({"name": name, "color": colour, "hoist": true, "permissions": MENTION_EVERYONE.to_string()});
-                create(st, guild, None, "roles", body).await?
-            }
+            None => create(st, guild, None, "roles", staff_body(name, colour)).await?,
         };
         out.push(Some(id));
     }
@@ -630,8 +670,8 @@ async fn staff_roles(
 /// Puts the roles below the bot in one order (owner decision 2026-11-17), top to bottom: Quarantine, the
 /// Brim colour role, the staff roles (Owner highest), the other roles as they were, and the
 /// first main role at the bottom, also a reused one. Staff sit above the other roles, so they can
-/// moderate members who hold them. Best effort: Discord refuses a move to or past the bot's own
-/// role, and the setup goes on. Returns why the roles stay as they were, for the Roles step.
+/// moderate members who hold them. Only roles Brim made (`mine`) move. Returns why the roles stay
+/// as they were, for the Roles step.
 pub(crate) async fn order_roles(
     st: &AppState,
     guild: i64,
@@ -640,89 +680,100 @@ pub(crate) async fn order_roles(
     display: Option<&str>,
     mine: &std::collections::HashSet<String>,
 ) -> Option<String> {
-    let Ok((roles, top)) = crate::ops::roles_and_bot_pos(st, guild).await else {
-        return Some("Brim could not read the roles from Discord".into());
-    };
-    let everyone = guild.to_string();
-    // Highest first, as Discord lists them; a tie goes to the older (lower) id.
-    let now: Vec<&str> = {
-        let mut below: Vec<&crate::ops::Role> = roles
-            .iter()
-            .filter(|r| r.position < top && r.id != everyone)
-            .collect();
-        below.sort_by_key(|r| {
-            (
-                std::cmp::Reverse(r.position),
-                r.id.parse::<u64>().unwrap_or(0),
-            )
-        });
-        below.into_iter().map(|r| r.id.as_str()).collect()
-    };
-    // Only roles Brim made move; the server's own keep their place (question 10).
+    // The server's own roles keep their place (question 10).
     let brim = |id: &&str| mine.contains(*id) || Some(*id) == display;
     let main = config["lockdown"]["main_roles"][0].as_str().filter(brim);
     let quarantine = config["antinuke"]["quarantine_role"].as_str();
-    let mut want: Vec<&str> = vec![];
-    for id in [quarantine, display]
+    let first: Vec<&str> = [quarantine, display]
         .into_iter()
         .flatten()
         .chain(made.0.iter().flatten().map(String::as_str))
         .filter(brim)
-    {
-        if now.contains(&id) && !want.contains(&id) && Some(id) != main {
-            want.push(id);
+        .collect();
+    place_roles(st, guild, &first, main).await
+}
+
+/// Puts the roles `first` right under the bot's highest role and `last` at the bottom; the others
+/// keep their order. No call when they stand so already. Returns why they could not be placed.
+async fn place_roles(
+    st: &AppState,
+    guild: i64,
+    first: &[&str],
+    last: Option<&str>,
+) -> Option<String> {
+    use brim_core::roles::{order, ranks, Order};
+    let read = async {
+        let path = format!("/guilds/{guild}/roles");
+        let roles = st.discord.call(Method::GET, &path, None).await?;
+        let me = st.discord.bot_id().await?;
+        anyhow::Ok((roles, st.discord.member_roles(guild, &me).await?))
+    };
+    let Ok((roles, mine)) = read.await else {
+        return Some("Brim could not read the roles from Discord".into());
+    };
+    let id = |v: &str| v.parse::<u64>().unwrap_or(0);
+    let raw: std::collections::HashMap<u64, i64> = roles
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            (
+                id(r["id"].as_str().unwrap_or_default()),
+                r["position"].as_i64().unwrap_or(0),
+            )
+        })
+        .collect();
+    let everyone = guild as u64;
+    let rank = ranks(raw.clone(), everyone);
+    let of = |r: &u64| rank.get(r).copied().unwrap_or(-1);
+    let top = mine
+        .iter()
+        .map(|r| id(r))
+        .max_by_key(of)
+        .unwrap_or(everyone);
+    let mut now: Vec<u64> = raw
+        .keys()
+        .copied()
+        .filter(|r| *r != everyone && of(r) < of(&top))
+        .collect();
+    now.sort_by_key(|r| std::cmp::Reverse(of(r)));
+    let last = last.map(id).filter(|r| now.contains(r));
+    let mut want: Vec<u64> = vec![];
+    for r in first.iter().map(|r| id(r)) {
+        if now.contains(&r) && !want.contains(&r) && Some(r) != last {
+            want.push(r);
         }
     }
-    let rest: Vec<&str> = now
+    let rest: Vec<u64> = now
         .iter()
         .copied()
-        .filter(|id| !want.contains(id) && Some(*id) != main)
+        .filter(|r| !want.contains(r) && Some(*r) != last)
         .collect();
     want.extend(rest);
-    want.extend(main.filter(|m| now.contains(m)));
-    if want == now {
-        return None;
-    }
-    // Positions that tie can leave too few slots under the bot; Discord would refuse it all.
-    if want.len() as i64 >= top {
-        tracing::warn!(
-            guild,
-            "too few role positions under the bot to order the roles"
-        );
-        return Some("there are too few role positions under Brim's role".into());
-    }
-    let body: Vec<Value> = want
+    want.extend(last);
+    let list = match order(&raw, everyone, top, &want) {
+        Order::Right => return None,
+        // A planned run places them when they are all made, by Discord's numbers of that moment.
+        _ if crate::plan::want_roles(&want) => return None,
+        Order::NoRoom => return Some(crate::plan::NO_ROOM.into()),
+        Order::Send(l) => l,
+    };
+    let body: Vec<Value> = list
         .iter()
-        .rev()
-        .enumerate()
-        .map(|(i, id)| json!({"id": id, "position": i + 1}))
+        .map(|(r, at)| json!({"id": r.to_string(), "position": at}))
         .collect();
     let path = format!("/guilds/{guild}/roles");
-    let why = match st
+    let sent = st
         .discord
-        .send(Method::PATCH, &path, Some(json!(body)))
-        .await
-    {
-        Ok(r) if r.status().is_success() => return None,
-        Ok(r) if r.status() == reqwest::StatusCode::TOO_MANY_REQUESTS => {
-            "Discord is limiting changes right now".to_string()
-        }
-        // Discord's own reason: the status alone (a 400 on 11-17 and 11-18) does not say it.
-        Ok(r) => {
-            let s = r.status().as_u16();
-            let body: String = r
-                .text()
-                .await
-                .unwrap_or_default()
-                .chars()
-                .take(300)
-                .collect();
-            format!("Discord answered {s}: {body}")
-        }
-        Err(e) => format!("Discord did not answer: {e}"),
-    };
-    tracing::warn!(guild, why, "ordering the roles under the bot failed");
-    Some(why)
+        .call(Method::PATCH, &path, Some(json!(body)))
+        .await;
+    let e = sent.err()?;
+    tracing::warn!(guild, ?e, "ordering the roles under the bot failed");
+    let status = e.downcast_ref::<reqwest::Error>().and_then(|e| e.status());
+    Some(crate::plan::plain(
+        status.map_or(500, |s| s.as_u16()),
+        &Value::Null,
+    ))
 }
 
 /// Puts the staff roles on the Admins and Moderators permits: makes both permits when
@@ -767,7 +818,7 @@ pub(crate) async fn member_role(
     guild: i64,
     config: &mut Value,
 ) -> Result<Option<String>, ApiError> {
-    member_role_named(st, guild, config, None).await
+    member_role_named(st, guild, config, None, &[]).await
 }
 
 /// Brim's colour in the member list: the dashboard's main brand violet.
@@ -779,19 +830,31 @@ const MEMBER_COLOUR: u32 = 0x2ECC71;
 /// Shows the bot as its own group in the member list in [`BOT_COLOUR`] (owner decision 2026-11-17).
 /// Discord refuses a bot any change to its own role, so it gets a second role with its name and
 /// no permissions: a member is listed under their highest hoisted role and coloured by their
-/// highest coloured one. One it already holds is reused.
+/// highest coloured one. It goes right under the bot's role, or under the quarantine role, which
+/// must stay right under the bot. Best effort.
 pub(crate) async fn show_bot(
     st: &AppState,
     guild: i64,
     config: &Value,
 ) -> Result<String, ApiError> {
+    let id = bot_colour(st, guild).await?;
+    let quarantine = own(&config["antinuke"]["quarantine_role"]);
+    let first: Vec<&str> = quarantine.as_deref().into_iter().chain([&*id]).collect();
+    if let Some(why) = place_roles(st, guild, &first, None).await {
+        tracing::warn!(
+            guild,
+            "the Brim role was not put under the bot's role: {why}"
+        );
+    }
+    Ok(id)
+}
+
+/// The role of [`show_bot`]: one the bot already holds is reused.
+pub(crate) async fn bot_colour(st: &AppState, guild: i64) -> Result<String, ApiError> {
     let me = st.discord.client_id.as_str();
     let path = format!("/guilds/{guild}/roles");
-    let get_roles = || async {
-        let r = st.discord.call(Method::GET, &path, None).await?;
-        Ok::<_, ApiError>(r.as_array().cloned().unwrap_or_default())
-    };
-    let roles = get_roles().await?;
+    let roles = st.discord.call(Method::GET, &path, None).await?;
+    let roles = roles.as_array().cloned().unwrap_or_default();
     let mine = st.discord.member_roles(guild, me).await?;
     let held = |r: &&Value| {
         r["id"]
@@ -835,8 +898,7 @@ pub(crate) async fn show_bot(
             id
         }
         None => {
-            let body =
-                json!({"name": name, "color": BOT_COLOUR, "hoist": true, "permissions": "0"});
+            let body = make::role(&name, 0, json!({"color": BOT_COLOUR, "hoist": true}));
             let id = create(st, guild, None, "roles", body).await?;
             let at = format!("/guilds/{guild}/members/{me}/roles/{id}");
             if let Err(e) = st.discord.call(Method::PUT, &at, None).await {
@@ -848,46 +910,19 @@ pub(crate) async fn show_bot(
             id
         }
     };
-    // Read again: a new role shifts the others up. It goes right under the bot's role, or under
-    // the quarantine role, which must stay right under the bot. Best effort, like order_staff.
-    let roles = get_roles().await?;
-    let pos = |id: &str| {
-        roles
-            .iter()
-            .find(|r| r["id"].as_str() == Some(id))
-            .and_then(|r| r["position"].as_i64())
-    };
-    let top = bot_role
-        .and_then(|r| r["id"].as_str())
-        .and_then(pos)
-        .unwrap_or(0);
-    let above = own(&config["antinuke"]["quarantine_role"])
-        .and_then(|q| pos(&q))
-        .filter(|&q| q < top)
-        .unwrap_or(top);
-    let at = pos(&id).unwrap_or(1);
-    // Moving up takes the slot under `above`; moving down takes its slot and pushes it up.
-    let to = if at < above { above - 1 } else { above };
-    if to >= 1 && at != to {
-        let body = json!([{"id": id, "position": to}]);
-        if let Err(e) = st.discord.call(Method::PATCH, &path, Some(body)).await {
-            tracing::warn!(
-                ?e,
-                guild,
-                "moving the Brim role under the bot's role failed"
-            );
-        }
-    }
     Ok(id)
 }
 
 /// [`member_role`] with the name Auto Setup's Custom gave (owner decision 2026-11-16: changeable, "Member"
-/// by default). With a name and a main role already set, the first main role is renamed.
+/// by default). With a name and a main role already set, the first main role is renamed. A Member
+/// role that Brim made with dangerous permissions (Discord filled in those of @everyone) loses
+/// them; one the server made is never changed. `not`: roles that are never taken over.
 pub(crate) async fn member_role_named(
     st: &AppState,
     guild: i64,
     config: &mut Value,
     name: Option<&str>,
+    not: &[String],
 ) -> Result<Option<String>, ApiError> {
     let empty = |v: &Value| v.as_array().is_none_or(Vec::is_empty);
     // Ids of roles deleted in Discord stay in the config: drop them first, or a saved but dead
@@ -900,6 +935,10 @@ pub(crate) async fn member_role_named(
             ids.retain(alive);
         }
     }
+    let g = guild as u64;
+    let safe =
+        |r: &crate::ops::Role| brim_antinuke::security::stripped(g, g, (&[], &[]), r.perms());
+    let mine = crate::auto_setup::made(&st.db, guild).await?.roles;
     if let Some(main) = config["lockdown"]["main_roles"][0]
         .as_str()
         .map(String::from)
@@ -910,9 +949,13 @@ pub(crate) async fn member_role_named(
             body["name"] = json!(n);
         }
         // A Member role Brim made without a colour gets one; a role the server made keeps its look.
-        let mine = crate::auto_setup::made(&st.db, guild).await?.roles;
-        if mine.contains(&main) && role.is_some_and(|r| r.color == 0) {
-            body["color"] = json!(MEMBER_COLOUR);
+        if let Some(r) = role.filter(|_| mine.contains(&main)) {
+            if r.color == 0 {
+                body["color"] = json!(MEMBER_COLOUR);
+            }
+            if safe(r) != r.perms() {
+                body["permissions"] = json!(safe(r).to_string());
+            }
         }
         if body != json!({}) {
             let at = format!("/guilds/{guild}/roles/{main}");
@@ -934,18 +977,25 @@ pub(crate) async fn member_role_named(
     let permits = store::read_permits(&mut *st.db.acquire().await?, guild)
         .await?
         .to_string();
-    let g = guild as u64;
     let named = roles.iter().filter(|r| {
         r.name == name
             && r.unfit(guild, bot_pos).is_none()
-            && brim_antinuke::security::stripped(g, g, (&[], &[]), r.perms()) == r.perms()
+            && (safe(r) == r.perms() || mine.contains(&r.id))
+            && !not.contains(&r.id)
             && !permits.contains(&format!("\"{}\"", r.id))
     });
     // A role taken over is the server's own: it keeps its look (question 10).
     let id = match oldest_unused(named.map(|r| r.id.as_str()), config) {
-        Some(id) => id.to_string(),
+        Some(id) => {
+            if let Some(r) = roles.iter().find(|r| r.id == id && safe(r) != r.perms()) {
+                let body = json!({"permissions": safe(r).to_string()});
+                let at = format!("/guilds/{guild}/roles/{id}");
+                st.discord.call(Method::PATCH, &at, Some(body)).await?;
+            }
+            id.to_string()
+        }
         None => {
-            let body = json!({"name": name, "color": MEMBER_COLOUR});
+            let body = make::role(name, 0, json!({"color": MEMBER_COLOUR}));
             create(st, guild, None, "roles", body).await?
         }
     };
@@ -1081,7 +1131,7 @@ async fn discord_weaker(State(st): State<AppState>, s: Sess, Path(guild): Path<i
 
 /// The three server settings the Overview rows check (`setting_fix`), for each one Discord has
 /// weaker now: Discord's key and Brim's value. A stricter value the owner chose is not in it.
-async fn weaker_settings(
+pub(crate) async fn weaker_settings(
     st: &AppState,
     guild: i64,
 ) -> Result<serde_json::Map<String, Value>, ApiError> {
@@ -1121,18 +1171,26 @@ pub(crate) async fn make_catch(
     let fresh = existing.is_none();
     // At the bottom of Information when Auto Setup made it: only verified members see it there.
     let body = match channel_access::new_catch_place(st, guild, config).await? {
-        Some((parent, overwrites)) => {
-            json!({"name": brim_antinuke::security::GOLDEN_CHANNEL, "type": 0, "parent_id": parent, "topic": CATCH_TOPIC, "permission_overwrites": overwrites})
-        }
+        Some((parent, overwrites)) => make::channel(
+            brim_antinuke::security::GOLDEN_CHANNEL,
+            0,
+            Access::Own(overwrites),
+            json!({"parent_id": parent, "topic": CATCH_TOPIC}),
+        ),
         None => {
             // @everyone: View, Send, History, Attach Files (a picture-only spam bot is caught too);
             // no reactions or embeds. The bot also deletes and pins.
             use channel_access::{BOT_CATCH, CATCH_ALLOW, CATCH_DENY};
-            let overwrites = json!([
-                {"id": guild.to_string(), "type": 0, "allow": CATCH_ALLOW.to_string(), "deny": CATCH_DENY.to_string()},
-                {"id": st.discord.client_id, "type": 1, "allow": BOT_CATCH.to_string()}
-            ]);
-            json!({"name": brim_antinuke::security::GOLDEN_CHANNEL, "type": 0, "position": 0, "topic": CATCH_TOPIC, "permission_overwrites": overwrites})
+            let overwrites = vec![
+                json!({"id": guild.to_string(), "type": 0, "allow": CATCH_ALLOW.to_string(), "deny": CATCH_DENY.to_string()}),
+                json!({"id": st.discord.client_id, "type": 1, "allow": BOT_CATCH.to_string()}),
+            ];
+            make::channel(
+                brim_antinuke::security::GOLDEN_CHANNEL,
+                0,
+                Access::Own(overwrites),
+                json!({"position": 0, "topic": CATCH_TOPIC}),
+            )
         }
     };
     let channel = create(st, guild, existing, "channels", body).await?;
@@ -1152,15 +1210,8 @@ pub(crate) async fn make_catch(
 /// caller's commit, then ended with [`Held::done`].
 pub(crate) async fn catch_lock(st: &AppState, guild: i64) -> Result<Held, ApiError> {
     let mut held = Held(Some(st.db.begin().await?));
-    let tx = held.0.as_mut().expect("just made");
-    let alone = "select pg_try_advisory_xact_lock(hashtextextended($1, 0))";
-    if !try_lock(tx, alone, &format!("catch_setup:{guild}")).await? {
-        held.done().await;
-        return Err(ApiError::Busy(
-            "the golden channel is being set up already; reload in a moment",
-        ));
-    }
-    Ok(held)
+    let golden = held.golden(guild).await;
+    held.or_done(golden).await
 }
 
 /// The golden channel: at the bottom of the Information category when Auto Setup made one, else
@@ -1225,7 +1276,7 @@ async fn tickets_setup(
     if cur != b.expected_version {
         return Err(ApiError::Conflict(cur));
     }
-    let held = hold(&st, guild, cur, false, true).await?;
+    let held = hold(&st, guild, Some(cur), false, true).await?;
     let (log, touched) = crate::discord::recording(ticket_channels(&st, guild, &mut config)).await;
     let saved = async {
         let log = log?;
@@ -1249,12 +1300,25 @@ pub(crate) async fn ticket_channels(
     guild: i64,
     config: &mut Value,
 ) -> Result<String, ApiError> {
+    ticket_channels_for(st, guild, config, vec![]).await
+}
+
+/// [`ticket_channels`], also for the roles `more` of permits that are not saved yet.
+async fn ticket_channels_for(
+    st: &AppState,
+    guild: i64,
+    config: &mut Value,
+    more: Vec<String>,
+) -> Result<String, ApiError> {
     // Staff are the roles of permits with Manage Tickets (owner decision 11-15: permits only).
-    let staff: Vec<String> = brim_core::permits::roles_with(&st.db, guild, "tickets")
+    let mut staff: Vec<String> = brim_core::permits::roles_with(&st.db, guild, "tickets")
         .await?
         .iter()
         .map(i64::to_string)
+        .chain(more)
         .collect();
+    staff.sort_unstable();
+    staff.dedup();
     // One rule with the bot's maker (`brim_core::push::access::ticket_category`).
     let ids: Vec<u64> = staff.iter().filter_map(|r| r.parse().ok()).collect();
     let bot: u64 = st.discord.client_id.parse().unwrap_or(0);
@@ -1276,7 +1340,7 @@ pub(crate) async fn ticket_channels(
         guild,
         own(&t["category"]),
         "channels",
-        json!({"name": "Tickets", "type": 4, "permission_overwrites": hidden}),
+        make::channel("Tickets", 4, Access::Own(hidden.clone()), json!({})),
     )
     .await?;
     // The log goes with the other logs, in the one shared Logs category, made when missing (owner decision 11-15).
@@ -1312,12 +1376,11 @@ pub(crate) async fn ticket_channels(
     };
     let parent = parent.unwrap_or_else(|| category.clone());
     // No overwrites given: it takes the Logs category's, lock included (owner decision 2026-11-18).
-    let body = match follow {
-        true => json!({"name": "ticket-logs", "type": 0, "parent_id": parent}),
-        false => {
-            json!({"name": "ticket-logs", "type": 0, "parent_id": parent, "permission_overwrites": locked(&hidden, guild, &st.discord.client_id)})
-        }
+    let access = match follow {
+        true => Access::Category,
+        false => Access::Own(locked(&hidden, guild, &st.discord.client_id)),
     };
+    let body = make::channel("ticket-logs", 0, access, json!({"parent_id": parent}));
     let log = create(st, guild, own(&t["log_channel"]), "channels", body).await?;
     if !config["tickets"].is_object() {
         config["tickets"] = json!({});
@@ -1353,7 +1416,7 @@ pub(crate) async fn voice_channels(
         guild,
         own(&v["category"]),
         "channels",
-        json!({"name": "Voice", "type": 4, "permission_overwrites": ows}),
+        make::channel("Voice", 4, Access::Own(ows.clone()), json!({})),
     )
     .await?;
     let channel = create(
@@ -1361,7 +1424,12 @@ pub(crate) async fn voice_channels(
         guild,
         None,
         "channels",
-        json!({"name": VOICE_CREATOR, "type": 2, "parent_id": category, "permission_overwrites": ows}),
+        make::channel(
+            VOICE_CREATOR,
+            2,
+            Access::Own(ows),
+            json!({"parent_id": category}),
+        ),
     )
     .await?;
     config["voice"]["category"] = json!(category);
@@ -1376,6 +1444,19 @@ pub(crate) async fn voice_channels(
 pub(crate) struct Held(Option<sqlx::Transaction<'static, sqlx::Postgres>>);
 
 impl Held {
+    async fn golden(&mut self, guild: i64) -> Result<(), ApiError> {
+        let Some(tx) = self.0.as_mut() else {
+            return Ok(());
+        };
+        let alone = "select pg_try_advisory_xact_lock(hashtextextended($1, 0))";
+        match try_lock(tx, alone, &format!("catch_setup:{guild}")).await? {
+            true => Ok(()),
+            false => Err(ApiError::Busy(
+                "the golden channel is being set up already; reload in a moment",
+            )),
+        }
+    }
+
     /// Ends the locks when `r` failed; else gives them back to hold until the commit.
     async fn or_done(self, r: Result<(), ApiError>) -> Result<Held, ApiError> {
         match r {
@@ -1418,43 +1499,109 @@ pub(crate) async fn module_channels(
     stored: &Value,
     config: &mut Value,
 ) -> Result<Held, ApiError> {
-    let unset = |v: &Value| v.as_str().is_none_or(str::is_empty);
-    let changed = |c: &Value, k: &str| c[k] != stored[k];
-    let t = &config["tickets"];
-    let tickets = changed(config, "tickets")
-        && t["enabled"] == true
-        && (unset(&t["category"]) || unset(&t["log_channel"]));
-    let v = &config["voice"];
-    let on = v["enabled"] == true;
-    let voice =
-        changed(config, "voice") && on && v["creators"].as_array().is_none_or(Vec::is_empty);
-    let off = stored["voice"]["enabled"] == true && !on;
-    let cleanup = off && stored["voice"]["made"] == true;
-    // A new quarantine channel gets its shape at once, and the one before it the full deny.
-    let qc = |c: &Value| own(&c["antinuke"]["quarantine_channel"]);
-    let quarantine =
-        qc(config) != qc(stored) && own(&config["antinuke"]["quarantine_role"]).is_some();
-    if !(tickets || voice || cleanup || quarantine) {
+    let parts = Parts::of(stored, config);
+    if !parts.any() {
         return Ok(Held(None));
     }
-    let held = hold(st, guild, expected, voice || cleanup, tickets).await?;
+    let voice = parts.voice || parts.cleanup;
+    let held = hold(st, guild, Some(expected), voice, parts.tickets).await?;
     let made = async {
-        if off {
+        if parts.off {
             voice_cleanup(st, guild, stored, config).await;
         }
-        if voice {
+        if parts.voice {
             voice_channels(st, guild, config).await?;
         }
-        if tickets {
+        if parts.tickets {
             ticket_channels(st, guild, config).await?;
         }
-        if quarantine {
+        if parts.quarantine {
             quarantine_moved(st, guild, stored, config).await?;
         }
         Ok(())
     }
     .await;
     held.or_done(made).await
+}
+
+/// What [`module_channels`] makes or removes between two configs.
+#[derive(Clone, Copy)]
+pub(crate) struct Parts {
+    pub tickets: bool,
+    pub voice: bool,
+    /// Temporary voice went off; `cleanup` when Brim made its channels.
+    pub off: bool,
+    pub cleanup: bool,
+    /// Another quarantine channel is picked.
+    pub quarantine: bool,
+}
+
+impl Parts {
+    pub(crate) fn of(stored: &Value, config: &Value) -> Parts {
+        let unset = |v: &Value| v.as_str().is_none_or(str::is_empty);
+        let changed = |c: &Value, k: &str| c[k] != stored[k];
+        let t = &config["tickets"];
+        let tickets = changed(config, "tickets")
+            && t["enabled"] == true
+            && (unset(&t["category"]) || unset(&t["log_channel"]));
+        let v = &config["voice"];
+        let on = v["enabled"] == true;
+        let voice =
+            changed(config, "voice") && on && v["creators"].as_array().is_none_or(Vec::is_empty);
+        let off = stored["voice"]["enabled"] == true && !on;
+        let cleanup = off && stored["voice"]["made"] == true;
+        // A new quarantine channel gets its shape at once, and the one before it the full deny.
+        let qc = |c: &Value| own(&c["antinuke"]["quarantine_channel"]);
+        let quarantine =
+            qc(config) != qc(stored) && own(&config["antinuke"]["quarantine_role"]).is_some();
+        Parts {
+            tickets,
+            voice,
+            off,
+            cleanup,
+            quarantine,
+        }
+    }
+
+    fn any(self) -> bool {
+        self.tickets || self.voice || self.cleanup || self.quarantine
+    }
+}
+
+/// A planned setup's part of [`module_channels`], one part at a time: `tickets`, `voice` or
+/// `antinuke`. The run holds the locks itself ([`run_locks`]).
+pub(crate) async fn module_part(
+    st: &AppState,
+    guild: i64,
+    part: &str,
+    stored: &Value,
+    config: &mut Value,
+    staff: &Staff,
+) -> Result<(), ApiError> {
+    let parts = Parts::of(stored, config);
+    match part {
+        "tickets" if parts.tickets => {
+            ticket_channels_for(st, guild, config, staff.with("tickets")).await?;
+        }
+        "voice" if parts.voice => voice_channels(st, guild, config).await?,
+        "voice" if parts.off => voice_cleanup(st, guild, stored, config).await,
+        "antinuke" if parts.quarantine => quarantine_moved(st, guild, stored, config).await?,
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Every lock a setup run needs until its settings are saved: Channel Setup's draft lock, so a push
+/// waits, and the setup locks of the parts and of the golden channel, so no other tab makes a
+/// second set. `expected`: the config version the plan was made on.
+pub(crate) async fn run_locks(
+    st: &AppState,
+    guild: i64,
+    expected: Option<i32>,
+) -> Result<Held, ApiError> {
+    let mut held = hold(st, guild, expected, true, true).await?;
+    let golden = held.golden(guild).await;
+    held.or_done(golden).await
 }
 
 /// The quarantine channel changed: the new one must be a text channel of this server and not the
@@ -1521,7 +1668,7 @@ async fn quarantine_moved(
 async fn hold(
     st: &AppState,
     guild: i64,
-    expected: i32,
+    expected: Option<i32>,
     voice: bool,
     tickets: bool,
 ) -> Result<Held, ApiError> {
@@ -1547,7 +1694,7 @@ async fn hold(
             ));
         }
         let cur = store::current(&st.db, guild).await?.0;
-        if cur != expected {
+        if expected.is_some_and(|e| cur != e) {
             return Err(ApiError::Conflict(cur));
         }
         Ok(())
@@ -1663,6 +1810,54 @@ fn brim_made_voice(v: &Value, category: &str, all: &[Value]) -> Vec<String> {
 }
 
 const VOICE_CREATOR: &str = "Join to create";
+
+/// The verification channel while verification ends up on: a set one that lives is kept, else one
+/// Brim made that no setting uses, else a new one. It is made whole, with the shape the bot makes.
+pub(crate) async fn verification_channel(
+    st: &AppState,
+    guild: i64,
+    config: &mut Value,
+) -> Result<(), ApiError> {
+    let on =
+        config["verification"]["enabled"] == true && config["modules"]["server_joins"] != false;
+    if !on {
+        return Ok(());
+    }
+    if let Some(id) = own(&config["verification"]["channel"]) {
+        if lives(st, guild, "channels", &id).await? {
+            return Ok(());
+        }
+    }
+    let path = format!("/guilds/{guild}/channels");
+    let all = st.discord.call(Method::GET, &path, None).await?;
+    let mine = crate::auto_setup::made(&st.db, guild).await?.channels;
+    let name = brim_core::shapes::VERIFY_NAME;
+    let left = all
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["type"] == 0 && c["name"] == name)
+        .filter_map(|c| c["id"].as_str())
+        .filter(|id| mine.contains(*id));
+    let id = match oldest_unused(left, config).map(String::from) {
+        Some(id) => id,
+        None => {
+            let ids = |v: &[Value]| -> Vec<u64> {
+                v.iter().filter_map(|r| r.as_str()?.parse().ok()).collect()
+            };
+            let body = brim_core::shapes::verification_body(
+                guild as u64,
+                st.discord.client_id.parse().unwrap_or_default(),
+                &ids(brim_automod::join::verify_roles_of(config)),
+                own(&config["antinuke"]["quarantine_role"]).and_then(|q| q.parse().ok()),
+                None,
+            );
+            create(st, guild, None, "channels", body).await?
+        }
+    };
+    config["verification"]["channel"] = json!(id);
+    Ok(())
+}
 
 /// Moves the ticket log channel into the Logs category, made when missing, with the other log
 /// channels (owner decision 2026-11-17). It keeps its own overwrites, which only staff let in.
@@ -1864,13 +2059,18 @@ pub(crate) async fn quarantine_role(
         guild,
         None,
         "roles",
-        json!({"name": "Quarantine", "permissions": "0"}),
+        make::role("Quarantine", 0, json!({})),
     )
     .await
 }
 
 /// Whether the role or channel (`path`: "roles" or "channels") still exists in Discord.
-async fn lives(st: &AppState, guild: i64, path: &str, id: &str) -> Result<bool, ApiError> {
+pub(crate) async fn lives(
+    st: &AppState,
+    guild: i64,
+    path: &str,
+    id: &str,
+) -> Result<bool, ApiError> {
     let at = match path {
         "roles" => format!("/guilds/{guild}/roles/{id}"),
         _ => format!("/channels/{id}"),
@@ -2075,7 +2275,7 @@ pub(crate) async fn remake_gone(
     }
     let t = &config["tickets"];
     let tickets = t["enabled"] == true && (gone(&t["category"]) || gone(&t["log_channel"]));
-    let held = hold(st, guild, cur, false, tickets).await?;
+    let held = hold(st, guild, Some(cur), false, tickets).await?;
     let made = async {
         let mut made: Vec<String> =
             log_channels_again(st, guild, config, alive, |n| appeals && n == "appeals")
@@ -2253,7 +2453,12 @@ pub(crate) async fn category(
         guild,
         existing,
         "channels",
-        json!({"name": name, "type": 4, "permission_overwrites": private_category(guild, &st.discord.client_id)}),
+        make::channel(
+            name,
+            4,
+            Access::Own(private_category(guild, &st.discord.client_id)),
+            json!({}),
+        ),
     )
     .await
 }
@@ -2363,7 +2568,7 @@ pub(crate) async fn log_channels(
                 id
             }
             None => {
-                let body = json!({"name": name, "type": 0, "parent_id": parent});
+                let body = make::channel(name, 0, Access::Category, json!({"parent_id": parent}));
                 create(st, guild, None, "channels", body).await?
             }
         };
@@ -2496,6 +2701,7 @@ mod tests {
         async fn run(held: Value) -> Vec<(String, Value)> {
             let seen: crate::Shared<String, Value> = Default::default();
             let (a, b, c, d) = (seen.clone(), seen.clone(), seen.clone(), seen.clone());
+            let e = seen.clone();
             let roles = json!([
                 {"id": "1", "name": "@everyone", "position": 0, "permissions": "0"},
                 {"id": "9", "name": "Brim", "position": 6, "managed": true, "permissions": "8"},
@@ -2507,15 +2713,22 @@ mod tests {
             let app = axum::Router::new()
                 .route(
                     "/guilds/1/roles",
-                    get(move || async move { Json(roles) })
-                        .patch(move |Json(v): Json<Value>| async move {
-                            a.lock().unwrap().insert("PATCH roles".into(), v);
-                            Json(json!([]))
-                        })
-                        .post(move |Json(v): Json<Value>| async move {
-                            d.lock().unwrap().insert("POST".into(), v);
-                            Json(json!({"id": "70"}))
-                        }),
+                    get(move || async move {
+                        let mut roles = roles;
+                        if e.lock().unwrap().contains_key("POST") {
+                            let new = json!({"id": "70", "position": 1, "permissions": "0"});
+                            roles.as_array_mut().unwrap().push(new);
+                        }
+                        Json(roles)
+                    })
+                    .patch(move |Json(v): Json<Value>| async move {
+                        a.lock().unwrap().insert("PATCH roles".into(), v);
+                        Json(json!([]))
+                    })
+                    .post(move |Json(v): Json<Value>| async move {
+                        d.lock().unwrap().insert("POST".into(), v);
+                        Json(json!({"id": "70"}))
+                    }),
                 )
                 .route(
                     "/guilds/1/members",
@@ -2530,6 +2743,7 @@ mod tests {
                     "/guilds/1/members/77",
                     get(move || async move { Json(json!({"roles": held})) }),
                 )
+                .route("/users/@me", get(|| async { Json(json!({"id": "77"})) }))
                 .route(
                     "/guilds/1/roles/{id}",
                     patch(
@@ -2554,6 +2768,12 @@ mod tests {
             v.sort_by(|x, y| x.0.cmp(&y.0));
             v
         }
+        let places = |l: &[(&str, i64)]| -> Value {
+            l.iter()
+                .map(|(id, at)| json!({"id": id, "position": at}))
+                .collect()
+        };
+        // The whole order goes in one list; an older role stands above a newer one on its place.
         // No display role yet: one is made with no permissions, given to the bot and moved right
         // under the quarantine role. 61 has permissions, so it is never taken over.
         let calls = run(json!(["9", "61"])).await;
@@ -2562,7 +2782,7 @@ mod tests {
             [
                 (
                     "PATCH roles".to_string(),
-                    json!([{"id": "70", "position": 4}])
+                    places(&[("60", 1), ("61", 2), ("62", 3), ("70", 4), ("8", 4)])
                 ),
                 (
                     "POST".to_string(),
@@ -2583,7 +2803,7 @@ mod tests {
                 ),
                 (
                     "PATCH roles".to_string(),
-                    json!([{"id": "60", "position": 4}])
+                    places(&[("61", 1), ("62", 2), ("60", 2), ("8", 2)])
                 ),
             ]
         );
@@ -2642,11 +2862,11 @@ mod tests {
             first["0"],
             json!([
                 {"id": "50", "position": 1},
-                {"id": "40", "position": 2},
-                {"id": "60", "position": 3},
-                {"id": "61", "position": 4},
-                {"id": "70", "position": 5},
-                {"id": "80", "position": 6}
+                {"id": "40", "position": 1},
+                {"id": "60", "position": 2},
+                {"id": "61", "position": 3},
+                {"id": "70", "position": 4},
+                {"id": "80", "position": 5}
             ])
         );
         assert_eq!(first.len(), 1);
@@ -2661,11 +2881,11 @@ mod tests {
             seen["1"],
             json!([
                 {"id": "50", "position": 1},
-                {"id": "40", "position": 2},
-                {"id": "60", "position": 3},
-                {"id": "61", "position": 4},
-                {"id": "70", "position": 5},
-                {"id": "80", "position": 6}
+                {"id": "40", "position": 1},
+                {"id": "60", "position": 2},
+                {"id": "61", "position": 3},
+                {"id": "70", "position": 4},
+                {"id": "80", "position": 5}
             ])
         );
     }

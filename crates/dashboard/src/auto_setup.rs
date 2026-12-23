@@ -1,14 +1,18 @@
 //! Auto Setup as a background run: one run per server at a time (a row in `auto_setup_runs`,
-//! migration 4235), the step it is on and each step's result saved as it goes, a Stop that ends it
-//! at the next step, and a wait while Brim protects the server (protection first). The page asks
-//! the run's state every second. The roles and channels each run made are kept, so a later run
-//! changes only what Brim made (owner decision 2026-12-09, question 10).
+//! migrations 4235 and 4330). The server is read once and the whole setup is planned on that picture
+//! (`plan.rs`), so what cannot work is said before the first change; then only the difference is
+//! sent, and the settings are saved once. The plan and each made id stay in the row until the end,
+//! so a run cut by a restart goes on by itself ([`go_on`]). The page asks the state every second.
+//! The roles and channels each run made are kept, so a later run changes only what Brim made
+//! (owner decision 2026-12-09, question 10).
 use crate::{
-    access::Level,
+    access::{self, Level},
     api::{self, Res},
     auth::Sess,
     channel_access,
-    sections::{self, Setup},
+    discord::{Halted, Pace},
+    plan::{self, Changes, End, Maker, Picture, Progress, What},
+    sections::{self, own, Setup, Staff},
     store, ApiError, AppState,
 };
 use axum::{
@@ -16,8 +20,17 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::{
+        atomic::{AtomicBool, Ordering::SeqCst},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -25,6 +38,7 @@ pub fn routes() -> Router<AppState> {
             "/api/guilds/{guild}/wizard/auto-setup",
             get(state).post(start),
         )
+        .route("/api/guilds/{guild}/wizard/auto-setup/check", get(check))
         .route("/api/guilds/{guild}/wizard/auto-setup/stop", post(stop))
 }
 
@@ -38,11 +52,33 @@ pub const STEPS: [&str; 7] = [
     "Quarantine",
     "Member-only channels",
 ];
+/// Parts of a run with no line of their own: the page sees them only in `left`.
+const MORE: [&str; 3] = ["Discord's own settings", "Tickets", "Temporary voice"];
+const DISCORD: usize = 7;
+const TICKETS: usize = 8;
+const VOICE: usize = 9;
 
-/// A run that has not moved for this long was cut off (a dashboard restart): a new one may start.
-const STALE: &str = "15 minutes";
-/// How long a run waits for Brim to end a protection before it stops.
-const WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+fn step_name(i: usize) -> &'static str {
+    match i.checked_sub(STEPS.len()) {
+        None => STEPS[i],
+        Some(m) => MORE[m.min(2)],
+    }
+}
+
+/// A run that has not moved for this long was cut off: the dashboard goes on with it.
+const CUT: &str = "60 seconds";
+/// Nobody went on with it for this long: a new run may start.
+const STALE: &str = "2 minutes";
+/// A run cut longer ago than this is only ended: the server is another one by now.
+const OLD: &str = "24 hours";
+/// How long a run that goes on waits for Brim to end a protection.
+const WAIT_MAX: Duration = Duration::from_secs(30 * 60);
+/// Runs at the same time: each holds a database connection for its locks.
+static SEATS: std::sync::LazyLock<Arc<Semaphore>> =
+    std::sync::LazyLock::new(|| Arc::new(Semaphore::new(if cfg!(test) { 64 } else { 4 })));
+
+const STOPPED: &str = "Stopped. What was made so far stays and is saved.";
+const PROTECTS: &str = "Brim began protecting the server, so the setup stopped. What it made stays and is saved. Run it again when that is over.";
 
 /// The roles and channels Auto Setup made in this server, over every run, and in the run now
 /// going on. Only these does a run recolour, hoist, re-order or move.
@@ -77,21 +113,35 @@ pub(crate) async fn made(db: &sqlx::PgPool, guild: i64) -> sqlx::Result<Made> {
     Ok(m)
 }
 
+type Row = (
+    String,
+    i32,
+    Value,
+    Option<String>,
+    bool,
+    Option<i64>,
+    Option<Value>,
+    Option<Value>,
+);
+
 async fn state(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
     api::require(&st, &s, guild, Level::Viewer, false).await?;
-    let row: Option<(String, i32, Value, Option<String>, bool)> = sqlx::query_as(
+    let row: Option<Row> = sqlx::query_as(
         "SELECT CASE WHEN state IN ('running', 'waiting') AND updated_at < now() - $2::interval
-                     THEN 'cut' ELSE state END, step, steps, note, stop
+                     THEN 'cut' ELSE state END, step, steps, note, stop,
+                extract(epoch FROM wait_until)::bigint, works, todo
            FROM auto_setup_runs WHERE guild_id = $1",
     )
     .bind(guild)
     .bind(STALE)
     .fetch_optional(&st.db)
     .await?;
-    let (state, step, steps, note, stop) =
-        row.unwrap_or(("none".into(), 0, json!([]), None, false));
+    let (state, step, steps, note, stop, wait, works, todo) =
+        row.unwrap_or(("none".into(), 0, json!([]), None, false, None, None, None));
     Ok(Json(json!({
-        "names": STEPS, "state": state, "step": step, "steps": steps, "note": note, "stopping": stop,
+        "names": STEPS, "state": state, "step": step, "steps": steps, "note": note,
+        "stopping": stop, "wait_until": wait,
+        "on": works.unwrap_or(json!([])), "left": todo.unwrap_or(json!([])),
     })))
 }
 
@@ -106,9 +156,30 @@ async fn stop(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Re
     Ok(Json(json!({"ok": true})))
 }
 
-/// Starts a run. Without an answer about the channels outside a category it first counts them:
-/// when there are any, it answers `ask_loose` and starts nothing, so the page can ask (question 10:
-/// "ask before moving your loose channels").
+/// What stops a setup of this server, before anyone starts one. It plans the recommended setup on
+/// one read of the server and sends nothing.
+async fn check(State(st): State<AppState>, s: Sess, Path(guild): Path<i64>) -> Res {
+    api::require(&st, &s, guild, Level::Admin, false).await?;
+    let first = Picture::read(&st, guild).await?;
+    let b = Setup {
+        staff_chat: true,
+        move_loose: Some(false),
+        discord: true,
+        ..Default::default()
+    };
+    let (_, mut config) = store::current(&st.db, guild).await?;
+    // The parts the page picks for a server that never saved them.
+    for sec in ["verification", "tickets", "voice", "catch"] {
+        if config[sec]["enabled"].is_null() {
+            config[sec]["enabled"] = json!(true);
+        }
+    }
+    let p = design(&st, &s, guild, &b, first, config).await?;
+    Ok(Json(json!({"blocks": p.blocks})))
+}
+
+/// Starts a run. Before its first change it answers what stops it (`blocks`), or how many channels
+/// stand outside a category (`ask_loose`, question 10: "ask before moving your loose channels").
 async fn start(
     State(st): State<AppState>,
     s: Sess,
@@ -130,19 +201,56 @@ async fn start(
             "the Member role name is longer than 100 characters".into(),
         ));
     }
-    if b.move_loose.is_none() {
-        let n = channel_access::loose(&st, guild, &config).await?;
-        if n > 0 {
-            return Ok(Json(json!({"ask_loose": n})));
-        }
+    const GOES: ApiError = ApiError::Busy("Auto Setup is already running");
+    let goes: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM auto_setup_runs WHERE guild_id = $1
+             AND state IN ('running', 'waiting') AND updated_at >= now() - $2::interval)",
+    )
+    .bind(guild)
+    .bind(STALE)
+    .fetch_one(&st.db)
+    .await?;
+    if goes {
+        return Err(GOES);
     }
+    let seat = SEATS.clone().try_acquire_owned().map_err(|_| {
+        ApiError::Busy("Brim sets up other servers right now. Try again in a minute.")
+    })?;
+    let held = sections::run_locks(&st, guild, Some(cur)).await?;
+    let planned = async {
+        let first = Picture::read(&st, guild).await?;
+        let p = design(&st, &s, guild, &b, first.clone(), config).await?;
+        Ok::<_, ApiError>((first, p))
+    }
+    .await;
+    let (first, plan) = match planned {
+        Ok((first, p)) => {
+            let answer = match (p.blocked(b.skip_above), p.loose) {
+                (true, _) => Some(json!({"blocks": p.blocks})),
+                (_, n) if n > 0 && b.move_loose.is_none() => Some(json!({"ask_loose": n})),
+                _ => None,
+            };
+            if let Some(a) = answer {
+                held.done().await;
+                return Ok(Json(a));
+            }
+            (Some(first), Some(p))
+        }
+        // Discord is slow now: the run itself waits as long as it takes and plans then.
+        Err(e) if passing(&e) => (None, None),
+        Err(e) => {
+            held.done().await;
+            return Err(e);
+        }
+    };
     // The one lock: a second press or tab starts no second run.
     let run: i64 = rand::random();
-    let claimed: Option<i64> = sqlx::query_scalar(
-        "INSERT INTO auto_setup_runs (guild_id, run, state, step, steps, note, stop, started_by, updated_at)
-         VALUES ($1, $4, 'running', 0, '[]', NULL, false, $2, now())
+    let claimed: Result<Option<i64>, _> = sqlx::query_scalar(
+        "INSERT INTO auto_setup_runs (guild_id, run, state, started_by, choices, plan, progress, began, updated_at)
+         VALUES ($1, $4, 'running', $2, $5, $6, '{}', now(), now())
          ON CONFLICT (guild_id) DO UPDATE SET run = $4, state = 'running', step = 0, steps = '[]', note = NULL,
-             stop = false, started_by = $2, updated_at = now()
+             stop = false, started_by = $2, choices = $5, plan = $6, progress = '{}', began = now(),
+             wait_until = NULL, works = NULL, todo = NULL, updated_at = now()
          WHERE auto_setup_runs.state NOT IN ('running', 'waiting')
             OR auto_setup_runs.updated_at < now() - $3::interval
          RETURNING guild_id",
@@ -151,304 +259,331 @@ async fn start(
     .bind(s.user_id)
     .bind(STALE)
     .bind(run)
+    .bind(json!(b))
+    .bind(plan.as_ref().map(|p| json!(p)))
     .fetch_optional(&st.db)
-    .await?;
-    if claimed.is_none() {
-        return Err(ApiError::Busy("Auto Setup is already running"));
+    .await;
+    match claimed {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            held.done().await;
+            return Err(GOES);
+        }
+        Err(e) => {
+            held.done().await;
+            return Err(e.into());
+        }
     }
+    let job = Job {
+        b,
+        first,
+        plan,
+        p: Progress::default(),
+        held: Some(held),
+        cut: false,
+        old: false,
+    };
     // Its own task: a closed tab does not cut the run off half-way.
-    tokio::spawn(async move {
-        let mut r = Run {
-            st: &st,
-            s: &s,
-            guild,
-            run,
-            step: 0,
-            notes: vec![],
-            held: None,
-        };
-        // Protection first also inside a step: a Discord write fails while the flag is set.
-        let halt = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let beat = tokio::spawn(heartbeat(st.clone(), guild, run, halt.clone()));
-        let (out, touched) =
-            crate::discord::recording(crate::discord::halting(halt, r.go(b))).await;
-        beat.abort();
-        r.end(out, &touched).await;
-    });
+    tokio::spawn(Run::new(st, s, guild, run).go(job, seat));
     Ok(Json(json!({"started": true})))
 }
 
-/// While a run goes on: keeps its row fresh (a long step is not taken for a cut-off run) and sets
-/// `halt` while Brim protects the server, so the step's next Discord write fails and the run ends.
-async fn heartbeat(
-    st: AppState,
-    guild: i64,
-    run: i64,
-    halt: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) {
-    let mut tick = 0u32;
+type Cut = (i64, i64, Value, Option<Value>, Option<Value>, bool);
+
+/// Goes on with the runs a restart cut off, one after the other, as long as the dashboard runs.
+/// The one update claims a run, so two dashboards never do the same one.
+///
+/// The person gave 2FA for exactly these stored choices when they started it, and a run takes no
+/// new input: so it needs no new code. Their level is read again now and once more at the save.
+pub(crate) async fn go_on(st: AppState) {
     loop {
-        let why = brim_core::protect::why(&st.db, guild).await.ok().flatten();
-        let was = halt.swap(why.is_some(), std::sync::atomic::Ordering::SeqCst);
-        if tick.is_multiple_of(20) || was != why.is_some() {
-            let note = why.map(brim_core::protect::refusal);
-            let _ = sqlx::query(
-                "UPDATE auto_setup_runs SET updated_at = now(),
-                     state = CASE WHEN $3 THEN 'waiting' ELSE 'running' END,
-                     note = CASE WHEN $3 THEN $4 ELSE NULL END
-                 WHERE guild_id = $1 AND run = $2 AND state IN ('running', 'waiting')",
-            )
-            .bind(guild)
-            .bind(run)
-            .bind(note.is_some())
-            .bind(note)
-            .execute(&st.db)
-            .await;
+        if let Err(e) = go_on_once(&st, None).await {
+            tracing::warn!("going on with a cut setup failed: {e}");
         }
-        tick = tick.wrapping_add(1);
-        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        tokio::time::sleep(Duration::from_secs(20)).await;
     }
 }
 
-enum Next {
-    Go,
-    Stop,
+/// `only`: this server alone (tests share a database).
+async fn go_on_once(st: &AppState, only: Option<i64>) -> sqlx::Result<usize> {
+    let mut n = 0;
+    loop {
+        let Ok(seat) = SEATS.clone().try_acquire_owned() else {
+            return Ok(n);
+        };
+        let run: i64 = rand::random();
+        let cut: Option<Cut> = sqlx::query_as(
+            "UPDATE auto_setup_runs SET run = $1, updated_at = now(), wait_until = NULL
+             WHERE guild_id = (
+                 SELECT guild_id FROM auto_setup_runs
+                 WHERE state IN ('running', 'waiting') AND choices IS NOT NULL
+                   AND updated_at < now() - $2::interval AND ($4::bigint IS NULL OR guild_id = $4)
+                 ORDER BY updated_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+             RETURNING guild_id, started_by, choices, plan, progress, began < now() - $3::interval",
+        )
+        .bind(run)
+        .bind(CUT)
+        .bind(OLD)
+        .bind(only)
+        .fetch_optional(&st.db)
+        .await?;
+        let Some((guild, user, choices, plan, progress, old)) = cut else {
+            return Ok(n);
+        };
+        tracing::info!(guild, "going on with a setup that was cut off");
+        let s = Sess {
+            id: String::new(),
+            user_id: user,
+            username: String::new(),
+            access_token: String::new(),
+            stepped_up: true,
+            step_up_guild: Some(guild),
+            csrf: String::new(),
+        };
+        // A plan an older version made may not read any more: it is made again.
+        let plan = plan.and_then(|p| serde_json::from_value(p).ok());
+        let job = Job {
+            b: serde_json::from_value(choices).unwrap_or_default(),
+            first: None,
+            plan,
+            p: progress
+                .and_then(|p| serde_json::from_value(p).ok())
+                .unwrap_or_default(),
+            held: None,
+            cut: true,
+            old,
+        };
+        tokio::spawn(Run::new(st.clone(), s, guild, run).go(job, seat));
+        n += 1;
+    }
 }
 
-struct Run<'a> {
+/// The HTTP status of a Discord refusal in `e`.
+fn status(e: &ApiError) -> Option<u16> {
+    match e {
+        ApiError::Internal(e) => Some(e.downcast_ref::<reqwest::Error>()?.status()?.as_u16()),
+        _ => None,
+    }
+}
+
+/// Whether `e` can be gone in a moment: Discord is busy or down.
+fn passing(e: &ApiError) -> bool {
+    match (e, status(e)) {
+        (_, Some(s)) => s == 429 || s >= 500,
+        (ApiError::Internal(e), None) => e.is::<reqwest::Error>(),
+        _ => false,
+    }
+}
+
+fn halted(e: &ApiError) -> bool {
+    matches!(e, ApiError::Internal(e) if e.is::<Halted>())
+}
+
+/// What a run does, made before its first change and kept in its row.
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct Plan {
+    /// The settings before the run, and after it with planned ids.
+    start: Value,
+    config: Value,
+    staff: Staff,
+    changes: Changes,
+    /// What a step could not plan, by step.
+    notes: BTreeMap<usize, Vec<String>>,
+    /// Settings that were refused, as in the answer's `left`.
+    left: Vec<Value>,
+    /// The channels become Member-only, so members without the role get the time limit.
+    shuts: bool,
+    /// What stops the setup, or what the person must know first.
+    #[serde(default)]
+    blocks: Vec<Value>,
+    #[serde(default)]
+    loose: usize,
+}
+
+impl Plan {
+    /// `skip`: the person read those that may be skipped.
+    fn blocked(&self, skip: bool) -> bool {
+        self.blocks.iter().any(|b| !(skip && b["may_skip"] == true))
+    }
+}
+
+/// Plans the whole setup on `first`: every step works on the picture as if it were Discord.
+async fn design(
+    st: &AppState,
+    s: &Sess,
+    guild: i64,
+    b: &Setup,
+    first: Picture,
+    start: Value,
+) -> Result<Plan, ApiError> {
+    let mut d = Design {
+        st,
+        s,
+        guild,
+        b,
+        out: Plan {
+            config: start.clone(),
+            start,
+            ..Default::default()
+        },
+    };
+    // The inner recording only tells the steps what the plan makes ([`made`]); it is thrown away.
+    let steps = crate::discord::recording(async {
+        d.steps().await?;
+        Ok::<_, ApiError>(plan::so_far())
+    });
+    let ((end, _), mut changes) = plan::planning(first.clone(), steps).await;
+    let end = end?;
+    let mut out = d.out;
+    let id = |v: &Value| own(v).and_then(|x| x.parse::<u64>().ok());
+    let golden = id(&out.config["catch"]["channel"]);
+    changes.sort_late(guild, golden.filter(|g| first.channel(*g).is_some()));
+    let front = [
+        id(&out.config["verification"]["channel"]),
+        golden,
+        id(&out.config["catch"]["category"]),
+    ];
+    changes.sort_channels(&end, vec![3], front);
+    out.changes = changes;
+    out.blocks = blocks(st, guild, &first, &end, &out).await?;
+    Ok(out)
+}
+
+struct Design<'a> {
     st: &'a AppState,
     s: &'a Sess,
     guild: i64,
-    /// This run's id in its row.
-    run: i64,
-    /// The step now running.
-    step: usize,
-    /// (step, what needs the owner) of the steps done.
-    notes: Vec<(usize, Option<String>)>,
-    /// The golden channel's setup lock, held until the save.
-    held: Option<sections::Held>,
+    b: &'a Setup,
+    out: Plan,
 }
 
-impl Run<'_> {
-    /// Goes to step `i`: saves the step done and the one now running; waits while Brim protects
-    /// the server; `Stop` when the owner pressed Stop.
-    async fn next(&mut self, i: usize) -> Result<Next, ApiError> {
-        self.step = i;
-        let since = std::time::Instant::now();
-        loop {
-            let stop: Option<bool> = sqlx::query_scalar(
-                "SELECT stop FROM auto_setup_runs WHERE guild_id = $1 AND run = $2",
-            )
-            .bind(self.guild)
-            .bind(self.run)
-            .fetch_optional(&self.st.db)
-            .await?;
-            // No row of its own: a newer run took it, so this one ends here.
-            if stop != Some(false) {
-                return Ok(Next::Stop);
-            }
-            let why = brim_core::protect::why(&self.st.db, self.guild).await?;
-            let (state, note) = match &why {
-                Some(w) => ("waiting", Some(brim_core::protect::refusal(*w))),
-                None => ("running", None),
-            };
-            sqlx::query(
-                "UPDATE auto_setup_runs SET state = $2, step = $3, steps = $4, note = $5, updated_at = now()
-                 WHERE guild_id = $1 AND run = $6",
-            )
-            .bind(self.guild)
-            .bind(state)
-            .bind(i as i32)
-            .bind(self.results(None))
-            .bind(&note)
-            .bind(self.run)
-            .execute(&self.st.db)
-            .await?;
-            if why.is_none() {
-                return Ok(Next::Go);
-            }
-            // From step 2 on the run holds the draft lock: it does not wait with it.
-            if i > 0 {
-                return Err(ApiError::BadRequest(crate::discord::HALTED.into()));
-            }
-            if since.elapsed() > WAIT_MAX {
-                return Err(ApiError::BadRequest(
-                    "Brim was protecting the server for 30 minutes. Run Auto Setup again later"
-                        .into(),
-                ));
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        }
+impl Design<'_> {
+    fn note(&mut self, step: usize, text: impl Into<String>) {
+        self.out.notes.entry(step).or_default().push(text.into());
     }
 
-    fn done(&mut self, note: Option<String>) {
-        self.notes.push((self.step, note));
-    }
-
-    /// One entry per step: `{"step", "ok", "note"}`; `failed` marks the running step.
-    fn results(&self, failed: Option<&str>) -> Value {
-        let mut out: Vec<Value> = self
-            .notes
-            .iter()
-            .map(|(i, n)| json!({"step": STEPS[*i], "ok": n.is_none(), "note": n}))
-            .collect();
-        if let Some(why) = failed {
-            out.push(json!({"step": STEPS[self.step], "ok": false, "failed": true, "note": why}));
-        }
-        Value::Array(out)
-    }
-
-    async fn go(&mut self, b: Setup) -> Result<bool, ApiError> {
-        let (st, guild) = (self.st, self.guild);
-        let name = b
-            .member_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|n| !n.is_empty());
-        // Roles.
-        if let Next::Stop = self.next(0).await? {
-            return Ok(true);
-        }
-        let (_, mut config) = store::current(&st.db, guild).await?;
-        let start = config.clone();
-        turn_on(&mut config, "protection");
-        let role = sections::quarantine_role(st, guild, &config).await?;
-        config["antinuke"]["quarantine_role"] = json!(role);
-        let staff = sections::staff_setup(st, guild, self.s).await?;
-        sections::member_role_named(st, guild, &mut config, name).await?;
-        // Best effort: the setup goes on, and Overview offers the Fix again.
-        let display = sections::show_bot(st, guild, &config)
-            .await
-            .inspect_err(|e| tracing::warn!(?e, guild, "showing Brim separately failed"))
-            .ok();
-        let mine = made(&st.db, guild).await?.roles;
-        let roles_stay =
-            sections::order_roles(st, guild, &staff, &config, display.as_deref(), &mine).await;
-        self.done(roles_stay.map(|why| {
-            format!("The staff roles were not put above the other roles: {why}. Run Auto Setup again later.")
-        }));
-        // Every step after this one saves what it set, also when Stop is pressed.
-        let mut moves = vec![];
-        let held = crate::channels::hold_shared(st, guild).await?;
-        let staff_ids = match sections::staff_ids(st, guild, &staff).await {
-            Ok(ids) => ids,
-            Err(e) => {
-                crate::channels::release_pushes(held).await;
-                return Err(e);
-            }
-        };
-        let stopped = self
-            .channels(&b, &mut config, &staff, &staff_ids, &mut moves)
-            .await;
-        let stopped = match stopped {
-            Ok(s) => s,
-            Err(e) => {
-                if let Some(h) = self.held.take() {
-                    h.done().await;
-                }
-                crate::channels::release_pushes(held).await;
-                return Err(e);
-            }
-        };
-        let saved = self.save(&start, config).await;
-        if let Some(h) = self.held.take() {
-            h.done().await;
-        }
-        let config = match saved {
-            Ok(c) => c,
-            Err(e) => {
-                crate::channels::release_pushes(held).await;
-                return Err(e);
-            }
-        };
-        let after = async {
-            if stopped {
-                return Ok(true);
-            }
-            // Quarantine.
-            if let Next::Stop = self.next(5).await? {
-                return Ok(true);
-            }
-            let quarantine = sections::quarantine_channels(st, guild, &role, &config).await;
-            self.done(match quarantine {
-                Some(0) => None,
-                Some(n) => Some(format!("{n} channels did not get the quarantine role. {MANAGE}")),
-                None => Some("Brim could not list the channels. Run Auto Setup again.".into()),
-            });
-            // After the commit that stores Information: the bot's keeper then leaves it there.
-            let catch = match channel_access::move_catch(st, guild, &config, &mut moves).await {
-                Ok(why) => why,
-                Err(e) => {
-                    tracing::warn!(?e, guild, "making the golden channel verified-only failed");
-                    Some("Discord did not answer in time. Wait a minute, then run Auto Setup again".into())
-                }
-            };
-            let moved = channel_access::send_moves(st, guild, std::mem::take(&mut moves)).await;
-            let mut info = vec![];
-            if !moved {
-                info.push("Discord refused moving some channels into place. A category holds at most 50 channels: make room, then run Auto Setup again.".to_string());
-            }
-            if let Some(why) = catch {
-                info.push(format!(
-                    "The golden channel is still visible to members without a role: {why}."
-                ));
-            }
-            if !info.is_empty() {
-                self.note_on(3, info.join(" "));
-            }
-            // Member-only channels.
-            if let Next::Stop = self.next(6).await? {
-                return Ok(true);
-            }
-            let access = sections::open_channels(st, guild, &config, &staff_ids).await;
-            self.done(match (access["failed"].as_u64(), access["skipped"].as_str()) {
-                (Some(0), _) | (None, None) => None,
-                (Some(n), _) => Some(format!(
-                    "{n} channels did not get the Member-only permissions. {MANAGE}"
-                )),
-                (None, Some(why)) => Some(format!(
-                    "Not changed: {why}. Fix that, then run Auto Setup again or use the fix in Overview."
-                )),
-            });
-            Ok::<_, ApiError>(false)
-        }
-        .await;
-        crate::channels::release_pushes(held).await;
-        after
-    }
-
-    /// Adds `note` to step `i`'s result.
-    fn note_on(&mut self, i: usize, note: String) {
-        if let Some((_, n)) = self.notes.iter_mut().find(|(s, _)| *s == i) {
-            *n = Some(match n.take() {
-                Some(old) => format!("{old} {note}"),
-                None => note,
-            });
-        }
-    }
-
-    /// The channel steps before the save; true when Stop was pressed.
-    async fn channels(
+    /// The result of one part. A refusal is that step's note and the others go on; only an answer
+    /// that Discord or the database did not give ends the planning.
+    fn part<T>(
         &mut self,
-        b: &Setup,
-        config: &mut Value,
-        staff: &sections::StaffRoles,
-        staff_ids: &[u64],
-        moves: &mut Vec<Value>,
-    ) -> Result<bool, ApiError> {
+        step: usize,
+        what: &str,
+        r: Result<T, ApiError>,
+    ) -> Result<Option<T>, ApiError> {
+        let why = match r {
+            Ok(v) => return Ok(Some(v)),
+            Err(e) if passing(&e) || halted(&e) => return Err(e),
+            Err(ApiError::BadRequest(why)) => why,
+            Err(e) => match status(&e) {
+                Some(code) => plan::plain(code, &Value::Null),
+                None => return Err(e),
+            },
+        };
+        self.note(step, format!("{what}: {}.", why.trim_end_matches('.')));
+        Ok(None)
+    }
+
+    async fn steps(&mut self) -> Result<(), ApiError> {
+        let (st, guild, b) = (self.st, self.guild, self.b);
+        // The picked settings first: the steps read them.
+        self.apply_set().await?;
+        let mut config = std::mem::take(&mut self.out.config);
+        let r = self.roles(&mut config).await;
+        self.out.config = config;
+        let ids = r?;
+        let mut config = std::mem::take(&mut self.out.config);
+        let r = self.channels(&mut config, &ids).await;
+        self.out.config = config;
+        r?;
+        // Discord's own settings.
+        plan::at_step(DISCORD);
+        let path = format!("/guilds/{guild}");
+        let mut set = match b.discord {
+            true => sections::weaker_settings(st, guild).await?,
+            false => Default::default(),
+        };
+        let info = plan::so_far().info;
+        if crate::greetings::twice(&self.out.config, &info) {
+            let flags = info["system_channel_flags"].as_u64().unwrap_or(0);
+            let flags = flags | crate::greetings::SUPPRESS_JOIN_NOTIFICATIONS;
+            set.insert("system_channel_flags".into(), json!(flags));
+        }
+        if !set.is_empty() {
+            let body = Some(Value::Object(set));
+            st.discord.call(reqwest::Method::PATCH, &path, body).await?;
+        }
+        Ok(())
+    }
+
+    /// The Roles step, highest role first: Discord puts each new role under the ones before it, so a
+    /// new server needs no order call. Returns the staff role ids.
+    async fn roles(&mut self, config: &mut Value) -> Result<Vec<u64>, ApiError> {
         let (st, guild) = (self.st, self.guild);
+        plan::at_step(0);
+        turn_on(config, "protection");
+        let role = sections::quarantine_role(st, guild, config).await;
+        if let Some(r) = self.part(0, "The quarantine role was not set up", role)? {
+            config["antinuke"]["quarantine_role"] = json!(r);
+        }
+        let display = sections::bot_colour(st, guild).await;
+        let display = self.part(0, "Brim did not get its own colour", display)?;
+        let staff = sections::staff_setup(st, guild).await;
+        if let Some(staff) = self.part(0, "The staff roles were not set up", staff)? {
+            self.out.staff = staff;
+        }
+        let name = self.b.member_name.as_deref().map(str::trim);
+        let name = name.filter(|n| !n.is_empty());
+        let not: Vec<String> = self.out.staff.made.0.iter().flatten().cloned().collect();
+        let member = sections::member_role_named(st, guild, config, name, &not).await;
+        self.part(0, "The Member role was not set up", member)?;
+        let mine = made(&st.db, guild).await?.roles;
+        let staff = &self.out.staff.made;
+        let why = sections::order_roles(st, guild, staff, config, display.as_deref(), &mine).await;
+        if let Some(why) = why {
+            self.note(0, format!("The roles were not put in order: {why}."));
+        }
+        // Only now is there a Member role to give, which the rule for Website asks for.
+        if let Some(why) = brim_automod::join::web_mode_error(config) {
+            config["verification"] = self.out.start["verification"].clone();
+            self.refused("verification", why.into());
+        }
+        sections::staff_ids(st, guild, &self.out.staff.made).await
+    }
+
+    async fn channels(&mut self, config: &mut Value, staff_ids: &[u64]) -> Result<(), ApiError> {
+        let (st, guild, b) = (self.st, self.guild, self.b);
+        let start = self.out.start.clone();
+        let mut moves = vec![];
         // Logs.
-        if let Next::Stop = self.next(1).await? {
-            return Ok(true);
+        plan::at_step(1);
+        let logs = sections::setup_logs(st, guild, config, b.logs.clone()).await;
+        if self
+            .part(1, "The log channels were not set up", logs)?
+            .is_some()
+        {
+            turn_on(config, "logging");
         }
-        sections::setup_logs(st, guild, config, b.logs.clone()).await?;
-        turn_on(config, "logging");
-        self.done(None);
+        // The modules' own channels, before the steps that look for them.
+        for (part, step) in [("tickets", TICKETS), ("voice", VOICE), ("antinuke", 5)] {
+            plan::at_step(step);
+            let kept = config.clone();
+            let r = sections::module_part(st, guild, part, &start, config, &self.out.staff).await;
+            if self.part(step, "It was not set up", r)?.is_none() {
+                // Its section stays as it was; only for the quarantine channel the rest counts.
+                *config = kept;
+                match part {
+                    "antinuke" => {
+                        config[part]["quarantine_channel"] =
+                            start[part]["quarantine_channel"].clone()
+                    }
+                    _ => config[part] = start[part].clone(),
+                }
+            }
+        }
         // Staff channels.
-        if let Next::Stop = self.next(2).await? {
-            return Ok(true);
-        }
+        plan::at_step(2);
         let custom = b.logs.is_some();
+        let staff = &self.out.staff.made;
         let pick = |on: bool, keys: &[&str]| -> Vec<u64> {
             keys.iter()
                 .filter(|_| on)
@@ -465,132 +600,1023 @@ impl Run<'_> {
             ),
             ("owner-chat", pick(custom && b.owner_chat, &["owner"])),
         ];
-        channel_access::staff_chats(st, guild, config, chats).await?;
-        let mut lounge = None;
+        let r = channel_access::staff_chats(st, guild, config, chats).await;
+        self.part(2, "The staff chats were not made", r)?;
         if !custom || b.staff_chat {
-            // Best effort: a refused voice channel must not stop the setup half-way.
-            if let Err(e) = channel_access::staff_lounge(st, guild, config).await {
-                tracing::warn!(?e, guild, "making the staff chat and voice channels failed");
-                lounge = Some("The staff chat and voice channels could not be made. Check that Brim may make channels, then run Auto Setup again.".to_string());
-            }
+            let r = channel_access::staff_lounge(st, guild, config).await;
+            self.part(2, "The staff chat and voice channels were not made", r)?;
         }
         // After the chats: they may make the Staff category.
-        channel_access::staff_access(st, guild, config, staff_ids).await?;
-        self.done(lounge);
+        let r = channel_access::staff_access(st, guild, config, staff_ids).await;
+        self.part(2, "Not all staff channels let the staff roles in", r)?;
         // Information, with the golden channel at its bottom.
-        if let Next::Stop = self.next(3).await? {
-            return Ok(true);
-        }
-        channel_access::information(st, guild, config, staff_ids, moves).await?;
+        plan::at_step(3);
+        let r = channel_access::information(st, guild, config, staff_ids, &mut moves).await;
+        self.part(3, "The Information category was not set up", r)?;
+        self.out.loose = channel_access::loose(st, guild, config).await?;
         if b.move_loose == Some(true) {
-            channel_access::sort_loose(st, guild, config, moves).await?;
+            let r = channel_access::sort_loose(st, guild, config, &mut moves).await;
+            self.part(3, "The channels outside a category were not moved", r)?;
         }
-        if let Err(e) = sections::ticket_log_to_logs(st, guild, config, moves).await {
-            tracing::warn!(?e, guild, "moving the ticket log into Logs failed");
-        }
+        let r = sections::ticket_log_to_logs(st, guild, config, &mut moves).await;
+        self.part(3, "The ticket log was not moved into Logs", r)?;
         // One that lives or is turned off stays as it is; a deleted one is made again.
-        let golden = match sections::catch_missing(st, guild, config, b.golden).await? {
-            false => None,
-            true => {
-                let held = sections::catch_lock(st, guild).await?;
-                match sections::make_catch(st, guild, config).await {
-                    Ok(()) => {
-                        // Until the save: a second setup must not make a second channel.
-                        self.held = Some(held);
-                        None
-                    }
-                    Err(ApiError::BadRequest(why)) => {
-                        held.done().await;
-                        Some(format!("The golden channel was not made: {why}."))
-                    }
-                    Err(e) => {
-                        held.done().await;
-                        return Err(e);
-                    }
+        if sections::catch_missing(st, guild, config, b.golden).await? {
+            let r = sections::make_catch(st, guild, config).await;
+            self.part(3, "The golden channel was not made", r)?;
+        }
+        // Verification channel.
+        plan::at_step(4);
+        let r = sections::verification_channel(st, guild, config).await;
+        self.part(4, "The verification channel was not made", r)?;
+        channel_access::verification_first(config, &mut moves);
+        let r = channel_access::verify_access(st, guild, config).await;
+        self.part(4, "Verified members still see the verification channel", r)?;
+        // Quarantine.
+        plan::at_step(5);
+        if let Some(role) = own(&config["antinuke"]["quarantine_role"]) {
+            sections::quarantine_channels(st, guild, &role, config).await;
+        }
+        plan::at_step(3);
+        let r = channel_access::move_catch(st, guild, config, &mut moves).await;
+        if let Some(Some(why)) = self.part(3, "The golden channel was not moved", r)? {
+            self.note(
+                3,
+                format!("The golden channel is still visible to members without a role: {why}."),
+            );
+        }
+        channel_access::send_moves(st, guild, moves).await;
+        // Member-only channels.
+        plan::at_step(6);
+        let access = sections::open_channels(st, guild, config, staff_ids).await;
+        self.out.shuts = access["failed"].is_number();
+        if let Some(why) = access["skipped"].as_str() {
+            self.note(6, format!("Not changed: {why}."));
+        }
+        Ok(())
+    }
+
+    /// A section that keeps its old value, with why.
+    fn refused(&mut self, sec: &str, why: String) {
+        self.out.left.push(json!({
+            "step": title(sec), "text": format!("{}.", why.trim_end_matches('.')),
+            "action": {"kind": "overview", "label": "Open the Overview", "url": format!("#/{}/overview", self.guild)},
+        }));
+    }
+
+    /// Puts the picked settings into the config, section by section, with the checks of a normal
+    /// save. A refused section stays as it was and the others go on.
+    async fn apply_set(&mut self) -> Result<(), ApiError> {
+        let Some(set) = &self.b.set else {
+            return Ok(());
+        };
+        let mut by: BTreeMap<(usize, &str), Vec<(&str, &Value)>> = BTreeMap::new();
+        for (path, v) in set {
+            let (sec, rest) = path.split_once('.').unwrap_or((path, ""));
+            // The modules open the parts, and verification gives the lockdown's roles.
+            let first = ["modules", "lockdown", "verification"];
+            let at = first.iter().position(|f| *f == sec).unwrap_or(first.len());
+            by.entry((at, sec)).or_default().push((rest, v));
+        }
+        for ((_, sec), list) in by {
+            if !access::SECTIONS.contains(&sec) {
+                self.refused(sec, "Brim does not know this setting".into());
+                continue;
+            }
+            let mut value = self.out.config[sec].clone();
+            for (path, v) in list {
+                put_path(&mut value, path, v.clone());
+            }
+            // Website kicks nobody itself: the bot takes no other action with it.
+            let web = sec == "verification" && value["enabled"] == true && value["mode"] == "Web";
+            if web && value["on_fail"] != "Nothing" {
+                value["on_fail"] = json!("Nothing");
+            }
+            acts(sec, &mut value);
+            self.section(sec, value).await?;
+        }
+        // A finished setup acts: also a part that was on already leaves its test mode.
+        for sec in ["automod", "joingate", "catch", "joinraid"] {
+            let mut value = self.out.config[sec].clone();
+            if acts(sec, &mut value) {
+                self.section(sec, value).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn section(&mut self, sec: &str, value: Value) -> Result<(), ApiError> {
+        if self.out.config[sec] == value {
+            return Ok(());
+        }
+        let config = &mut self.out.config;
+        match api::section_into(self.st, self.s, self.guild, sec, value, config).await {
+            Ok(fixed) => {
+                if !fixed.is_empty() {
+                    let n = fixed.len();
+                    self.refused(
+                        sec,
+                        format!("{n} values were not allowed, so they have their default now"),
+                    );
                 }
+                Ok(())
+            }
+            Err(ApiError::BadRequest(why)) => {
+                self.refused(sec, why);
+                Ok(())
+            }
+            Err(ApiError::Forbidden(_)) => {
+                self.refused(sec, "Your access does not let you change this".into());
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Takes a part that is on out of its test mode, which for the golden channel and Join Raid is the
+/// action Log. True when it changed.
+fn acts(sec: &str, v: &mut Value) -> bool {
+    if v["enabled"] != true {
+        return false;
+    }
+    let (key, test, real) = match sec {
+        "automod" | "joingate" => ("test_mode", json!(true), json!(false)),
+        "catch" => ("action", json!("Log"), json!("Softban")),
+        "joinraid" => ("action", json!("Log"), json!("Ban")),
+        _ => return false,
+    };
+    let was = v[key] == test;
+    if was {
+        v[key] = real;
+    }
+    was
+}
+
+fn put_path(v: &mut Value, path: &str, new: Value) {
+    let mut at = v;
+    for k in path.split('.').filter(|k| !k.is_empty()) {
+        if !at.is_object() {
+            *at = json!({});
+        }
+        at = &mut at[k];
+    }
+    *at = new;
+}
+
+/// A section's name as its page shows it.
+fn title(sec: &str) -> String {
+    let all = crate::schema::schema();
+    let found = all.iter().find(|s| s["name"] == *sec);
+    let t = found.and_then(|s| s["title"].as_str());
+    t.unwrap_or(sec).to_string()
+}
+
+fn block(kind: &str, text: String, fix: &str, url: Option<String>, may_skip: bool) -> Value {
+    json!({"kind": kind, "text": text, "fix": fix, "url": url, "may_skip": may_skip})
+}
+
+fn names(l: &[String]) -> String {
+    let (show, more) = l.split_at(l.len().min(5));
+    match more.len() {
+        0 => show.join(", "),
+        n => format!("{} and {n} more", show.join(", ")),
+    }
+}
+
+/// What stops this plan on this server: Brim's permissions, a role above Brim's, no room.
+async fn blocks(
+    st: &AppState,
+    guild: i64,
+    first: &Picture,
+    end: &Picture,
+    p: &Plan,
+) -> Result<Vec<Value>, ApiError> {
+    use brim_antinuke::{reach, ChannelImg};
+    let g = guild as u64;
+    let live =
+        |x: &Picture| crate::recovery::live_image(guild, &json!(x.roles), &json!(x.channels));
+    let (was, img) = (live(first), live(end));
+    let mut out = vec![];
+    // Permissions: what the plan sends, and what the protections need afterwards.
+    let base = reach::bot_base(&was.roles, g, &first.mine());
+    let mut lacks = reach::bot_missing(&was.roles, g, &first.mine());
+    if base & (1 << 3) == 0 {
+        let sets = p.changes.bits() & !base;
+        if sets != 0 && lacks.is_empty() {
+            lacks.push("Administrator");
+        }
+    }
+    if !lacks.is_empty() {
+        let l: Vec<String> = lacks.iter().map(|x| x.to_string()).collect();
+        out.push(block(
+            "permissions",
+            format!("Brim does not have these permissions: {}.", l.join(", ")),
+            "Add Brim again with the link and keep Administrator on. Nothing is lost. Then press Check again.",
+            Some(st.discord.invite_url_for(&guild.to_string())),
+            false,
+        ));
+    }
+    // Roles above Brim's: Discord lets no bot act on who holds one.
+    let of = |roles: &[brim_antinuke::RoleImg]| {
+        brim_core::roles::ranks(roles.iter().map(|r| (r.id, r.position)), g)
+    };
+    let rank = of(&was.roles);
+    let top = |m: Vec<u64>, rank: &std::collections::HashMap<u64, i64>| {
+        m.iter()
+            .filter_map(|r| rank.get(r).copied())
+            .max()
+            .unwrap_or(0)
+    };
+    let bot = top(first.mine(), &rank);
+    let above: Vec<String> = was
+        .roles
+        .iter()
+        .filter(|r| !r.managed && r.id != g && rank.get(&r.id).copied().unwrap_or(0) > bot)
+        .map(|r| r.name.clone())
+        .collect();
+    if !above.is_empty() {
+        out.push(block(
+            "place",
+            format!(
+                "These roles are above Brim's role: {}. Brim cannot quarantine, time out, kick or ban who holds one, and cannot take the role away in an attack.",
+                names(&above)
+            ),
+            "In Discord, open Server Settings, then Roles. Drag Brim's role to the top and save.",
+            None,
+            true,
+        ));
+    }
+    // A role verification gives that Brim may not give: nobody would get in.
+    if p.config["verification"]["enabled"] == true && p.config["modules"]["server_joins"] != false {
+        use brim_core::give_role::{refusal, Facts, For, Tied};
+        let tied = Tied::read(&st.db, guild, &p.config).await?;
+        let rank = of(&img.roles);
+        let bot = top(end.mine(), &rank);
+        for id in brim_automod::join::verify_roles_of(&p.config) {
+            let Some(id) = id.as_str().and_then(|x| x.parse::<u64>().ok()) else {
+                continue;
+            };
+            let Some(r) = img
+                .roles
+                .iter()
+                .find(|r| r.id == id && was.roles.iter().any(|w| w.id == id))
+            else {
+                continue;
+            };
+            let f = Facts {
+                managed: r.managed,
+                rank: rank.get(&id).copied().unwrap_or(0),
+                perms: r.permissions,
+                channel: false,
+            };
+            let no = refusal(
+                g,
+                id,
+                Some(&f),
+                bot,
+                &tied,
+                brim_antinuke::DANGEROUS_PERMS,
+                For::Verification,
+            );
+            if let Some(why) = no {
+                out.push(block(
+                    "place",
+                    format!(
+                        "Verification must give members the role {}, but Brim cannot give it: {}. Nobody could get in.",
+                        r.name,
+                        why.text()
+                    ),
+                    "Pick another role under Verification, or change this role in Discord.",
+                    None,
+                    false,
+                ));
+            }
+        }
+    }
+    // Room. The @everyone role counts too.
+    let over = |have: usize, new: usize, most: usize| (have + new).saturating_sub(most);
+    let new = p.changes.new_roles();
+    let n = over(first.roles.len(), new, 250);
+    if n > 0 {
+        out.push(block(
+            "roles_full",
+            format!(
+                "Setup makes {new} roles, and this server has room for {}. Discord allows 250.",
+                new.saturating_sub(n)
+            ),
+            &format!("Delete at least {n} roles you do not use. Then press Check again."),
+            None,
+            false,
+        ));
+    }
+    let new = p.changes.new_channels();
+    let n = over(first.channels.len(), new, 500);
+    if n > 0 {
+        out.push(block(
+            "channels_full",
+            format!("Setup makes {new} channels and categories, and this server has room for {}. Discord allows 500.", new.saturating_sub(n)),
+            &format!("Delete at least {n} channels you do not use. Then press Check again."),
+            None,
+            false,
+        ));
+    }
+    let inside = |i: &[ChannelImg], c: u64| i.iter().filter(|x| x.parent == Some(c)).count();
+    for c in img.channels.iter().filter(|c| c.kind == 4) {
+        let (now, then) = (inside(&was.channels, c.id), inside(&img.channels, c.id));
+        if then > 50 && then > now {
+            out.push(block(
+                "channels_full",
+                format!("The category {} has no room for {} more channels. Discord allows 50 in one category.", c.name, then - now),
+                &format!("Move or delete at least {} channels in it. Then press Check again.", then - 50),
+                None,
+                false,
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// What a run starts from.
+struct Job {
+    b: Setup,
+    first: Option<Picture>,
+    plan: Option<Plan>,
+    p: Progress,
+    held: Option<sections::Held>,
+    /// It goes on after a restart.
+    cut: bool,
+    /// Cut too long ago: only what was made is saved.
+    old: bool,
+}
+
+/// How a run ended.
+enum Out {
+    Done,
+    /// [`Pace::halt`] says why.
+    Halted,
+    Failed(String),
+}
+
+impl From<ApiError> for Out {
+    fn from(e: ApiError) -> Self {
+        match (halted(&e), status(&e)) {
+            (true, _) => Out::Halted,
+            (_, Some(code)) => Out::Failed(format!("{}.", plan::plain(code, &Value::Null))),
+            _ => Out::Failed(e.said()),
+        }
+    }
+}
+
+const STOP: u8 = 1;
+const PROTECT: u8 = 2;
+/// Another run has the row, or the database is gone: this one writes nothing more.
+const LOST: u8 = 3;
+
+struct Run {
+    st: AppState,
+    s: Sess,
+    guild: i64,
+    /// This run's id in its row.
+    run: i64,
+    pace: Arc<Pace>,
+    /// A protection only makes it wait: nothing was sent and no lock is held.
+    patient: Arc<AtomicBool>,
+    plan: Option<Plan>,
+    p: Progress,
+    /// The server as the run left it.
+    at: Option<Picture>,
+}
+
+impl Run {
+    fn new(st: AppState, s: Sess, guild: i64, run: i64) -> Run {
+        Run {
+            st,
+            s,
+            guild,
+            run,
+            pace: Arc::default(),
+            patient: Arc::default(),
+            plan: None,
+            p: Progress::default(),
+            at: None,
+        }
+    }
+
+    async fn go(mut self, mut job: Job, _seat: OwnedSemaphorePermit) {
+        self.p = std::mem::take(&mut job.p);
+        self.plan = job.plan.take();
+        self.patient.store(job.cut, SeqCst);
+        let beat = heartbeat(
+            self.st.clone(),
+            self.guild,
+            self.run,
+            self.pace.clone(),
+            self.patient.clone(),
+        );
+        let beat = tokio::spawn(beat);
+        let (had, pace) = (self.p.touched.clone(), self.pace.clone());
+        let mut held = job.held.take();
+        let work = crate::discord::paced(pace, self.work(&job, &mut held));
+        let (out, touched) = crate::discord::recording_on(had, work).await;
+        self.p.touched = touched;
+        self.end(&job, out).await;
+        beat.abort();
+        if let Some(h) = held {
+            h.done().await;
+        }
+    }
+
+    async fn work(&mut self, job: &Job, held: &mut Option<sections::Held>) -> Out {
+        match self.try_work(job, held).await {
+            Ok(out) => out,
+            Err(e) => e.into(),
+        }
+    }
+
+    async fn try_work(
+        &mut self,
+        job: &Job,
+        held: &mut Option<sections::Held>,
+    ) -> Result<Out, ApiError> {
+        let (st, guild) = (self.st.clone(), self.guild);
+        if job.old {
+            return Ok(Out::Failed(
+                "The setup was cut off a day ago or more.".into(),
+            ));
+        }
+        if job.cut {
+            self.calm().await?;
+            let lvl = self.again(|| api::require(&st, &self.s, guild, Level::Admin, false));
+            lvl.await?;
+        }
+        if held.is_none() {
+            let version = self.plan.is_none().then_some(job.b.expected_version);
+            // Another version is fine: only the run's own changes are put on it.
+            let version = version.filter(|_| !job.cut);
+            *held = Some(
+                self.again(|| sections::run_locks(&st, guild, version))
+                    .await?,
+            );
+            self.patient.store(false, SeqCst);
+        }
+        let first = match &job.first {
+            Some(f) => f.clone(),
+            None => self.again(|| Picture::read(&st, guild)).await?,
+        };
+        let plan = match self.plan.clone() {
+            Some(p) => p,
+            None => {
+                let (_, config) = store::current(&st.db, guild).await?;
+                let make = || design(&st, &self.s, guild, &job.b, first.clone(), config.clone());
+                let p = self.again(make).await?;
+                self.plan = Some(p.clone());
+                if p.blocked(job.b.skip_above) {
+                    return Ok(Out::Failed("The setup could not start.".into()));
+                }
+                self.store_plan(&p).await?;
+                p
             }
         };
-        self.done(golden);
-        // Verification channel.
-        if let Next::Stop = self.next(4).await? {
-            return Ok(true);
-        }
-        channel_access::verification_first(config, moves);
-        let failed = channel_access::verify_access(st, guild, config)
-            .await
-            .unwrap_or(1);
-        self.done(
-            (failed > 0)
-                .then(|| format!("Verified members still see the verification channel. {MANAGE}")),
-        );
-        Ok(false)
-    }
-
-    /// Saves what the steps set onto the newest config (a save made meanwhile is kept), with its
-    /// History line, and marks setup done.
-    async fn save(&self, start: &Value, config: Value) -> Result<Value, ApiError> {
-        let (st, guild) = (self.st, self.guild);
-        // A permit taken away during the run saves nothing.
-        api::require(st, self.s, guild, Level::Admin, false).await?;
-        let mut tx = st.db.begin().await?;
-        let (now, mut latest) = store::locked(&mut tx, guild).await?;
-        sections::put_changes(&mut latest, start, &config);
-        let version = store::commit(&mut tx, guild, now, &latest, self.s.user_id).await?;
-        sections::mark_setup_done(&mut *tx, guild, self.s.user_id).await?;
-        tx.commit().await?;
-        api::log_by(st, self.s, guild, &latest, Some(version), "ran auto-setup").await;
-        Ok(latest)
-    }
-
-    /// Saves how the run ended, and what it made, and takes Brim's changes into the layout.
-    async fn end(&self, out: Result<bool, ApiError>, t: &crate::discord::Touched) {
-        let (state, steps, note) = match out {
-            Ok(false) => ("done", self.results(None), None),
-            Ok(true) => (
-                "stopped",
-                self.results(None),
-                Some("Stopped. What was made so far stays and is saved.".to_string()),
-            ),
-            Err(e) => {
-                let why = match &e {
-                    ApiError::Internal(x) if x.to_string() == crate::discord::HALTED => {
-                        crate::discord::HALTED.to_string()
-                    }
-                    _ => e.said(),
-                };
-                let steps = self.results(Some(&why));
-                ("failed", steps, Some(why))
+        let members = [
+            &plan.config["lockdown"]["main_roles"],
+            &plan.config["verification"]["roles"],
+        ]
+        .into_iter()
+        .flat_map(|l| l.as_array().into_iter().flatten())
+        .filter_map(|r| r.as_str()?.parse().ok())
+        .collect();
+        let mut maker = Maker {
+            st: &st,
+            guild,
+            at: first,
+            pace: self.pace.clone(),
+            members,
+            look: job.cut,
+        };
+        let mut p = self.p.clone();
+        let out = async {
+            let end = maker
+                .make(&plan.changes, false, &mut p, |p| self.keep(&plan, p))
+                .await;
+            if end != End::Done {
+                return Ok(end);
             }
+            self.save(&plan, &mut p).await?;
+            // Only the draft lock stays for the rest: Channel Setup's push waits until the end.
+            let drafts = crate::channels::hold_shared(&st, guild).await.ok();
+            if let Some(h) = held.take() {
+                h.done().await;
+            }
+            let late = self.late(&plan, &p);
+            let end = maker
+                .make(&late, true, &mut p, |p| self.keep(&plan, p))
+                .await;
+            if let Some(tx) = drafts {
+                crate::channels::release_pushes(tx).await;
+            }
+            Ok::<_, ApiError>(end)
+        }
+        .await;
+        self.p = p;
+        self.at = Some(maker.at);
+        Ok(match out? {
+            End::Done => Out::Done,
+            End::Halted => Out::Halted,
+            End::Refused(why) => Out::Failed(format!("Discord refused every change: {why}.")),
+        })
+    }
+
+    /// Does `f` again while Discord or a lock is busy, with a rest between.
+    async fn again<T, F: std::future::Future<Output = Result<T, ApiError>>>(
+        &self,
+        f: impl Fn() -> F,
+    ) -> Result<T, ApiError> {
+        let mut tries = 0;
+        loop {
+            match f().await {
+                Err(e) if tries < 20 && (passing(&e) || matches!(e, ApiError::Busy(_))) => {
+                    tries += 1;
+                    let rest = match cfg!(test) {
+                        true => Duration::from_millis(200),
+                        false => Duration::from_secs(3 * tries),
+                    };
+                    self.pace.wait(Instant::now() + rest).await?;
+                }
+                r => return r,
+            }
+        }
+    }
+
+    /// Waits while Brim protects the server.
+    async fn calm(&self) -> Result<(), ApiError> {
+        let since = Instant::now();
+        while let Some(why) = brim_core::protect::why(&self.st.db, self.guild).await? {
+            if since.elapsed() > WAIT_MAX {
+                return Err(ApiError::BadRequest(brim_core::protect::refusal(why)));
+            }
+            self.pace
+                .wait(Instant::now() + Duration::from_secs(1))
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn store_plan(&self, p: &Plan) -> Result<(), ApiError> {
+        sqlx::query("UPDATE auto_setup_runs SET plan = $3 WHERE guild_id = $1 AND run = $2")
+            .bind(self.guild)
+            .bind(self.run)
+            .bind(json!(p))
+            .execute(&self.st.db)
+            .await?;
+        Ok(())
+    }
+
+    /// Saves how far the run is; false when the row is not its own any more.
+    fn keep(&self, plan: &Plan, p: &Progress) -> impl std::future::Future<Output = bool> + use<> {
+        let steps = results(plan, p);
+        let q = sqlx::query(
+            "UPDATE auto_setup_runs SET step = $3, steps = $4, progress = $5, updated_at = now()
+             WHERE guild_id = $1 AND run = $2 AND state IN ('running', 'waiting')",
+        )
+        .bind(self.guild)
+        .bind(self.run)
+        .bind(current(plan, p) as i32)
+        .bind(json!(steps))
+        .bind(json!(p));
+        let (db, pace) = (self.st.db.clone(), self.pace.clone());
+        async move {
+            match q.execute(&db).await {
+                Ok(r) if r.rows_affected() == 0 => {
+                    pace.halt.store(LOST, SeqCst);
+                    false
+                }
+                Ok(_) => true,
+                Err(e) => {
+                    // The heartbeat ends the run when the database stays away.
+                    tracing::warn!("saving the setup's progress failed: {e}");
+                    true
+                }
+            }
+        }
+    }
+
+    /// Saves all settings of the run at once onto the newest config (a save made meanwhile is
+    /// kept), with the staff permits and one History line.
+    async fn save(&self, plan: &Plan, p: &mut Progress) -> Result<(), ApiError> {
+        let (st, guild) = (&self.st, self.guild);
+        if p.saved {
+            return Ok(());
+        }
+        // A permit taken away during the run saves nothing.
+        let level = api::require(st, &self.s, guild, Level::Admin, false).await?;
+        let (config, _) = settings(plan, p);
+        let mut tx = st.db.begin().await?;
+        let (now, before) = store::locked(&mut tx, guild).await?;
+        let mut latest = before.clone();
+        sections::put_changes(&mut latest, &plan.start, &config);
+        let staff = staff_of(plan, p)
+            .save(&mut tx, guild, self.s.user_id)
+            .await?;
+        let version = match staff || latest != before {
+            true => Some(store::commit(&mut tx, guild, now, &latest, self.s.user_id).await?),
+            false => None,
+        };
+        p.saved = true;
+        let mine = sqlx::query(
+            "UPDATE auto_setup_runs SET progress = $3, updated_at = now() WHERE guild_id = $1 AND run = $2",
+        )
+        .bind(guild)
+        .bind(self.run)
+        .bind(json!(p))
+        .execute(&mut *tx)
+        .await?;
+        if mine.rows_affected() == 0 {
+            p.saved = false;
+            self.pace.halt.store(LOST, SeqCst);
+            return Err(ApiError::Internal(Halted.into()));
+        }
+        if let Err(e) = tx.commit().await {
+            p.saved = false;
+            return Err(e.into());
+        }
+        if version.is_some() || !p.done.is_empty() {
+            let set = plan.changes.ops.iter().find_map(|o| match &o.what {
+                What::Server { set } => Some(set.keys().cloned().collect::<Vec<_>>().join(", ")),
+                _ => None,
+            });
+            let what = match set {
+                Some(keys) => format!("ran auto-setup; it also sets Discord's {keys}"),
+                None => "ran auto-setup".into(),
+            };
+            api::log_by(st, &self.s, guild, &latest, version, &what).await;
+        }
+        let chosen = match self.chosen().await {
+            Some(c) => c,
+            None => return Ok(()),
+        };
+        for (id, shown) in crate::security_setup::keep_lines(&latest, &chosen, level) {
+            crate::rowmodel::store_keep(st, guild, &id, &shown).await?;
+        }
+        Ok(())
+    }
+
+    /// The Advanced values picked at the start, from the row.
+    async fn chosen(&self) -> Option<serde_json::Map<String, Value>> {
+        let v: Option<Value> = sqlx::query_scalar(
+            "SELECT choices->'chosen' FROM auto_setup_runs WHERE guild_id = $1 AND run = $2",
+        )
+        .bind(self.guild)
+        .bind(self.run)
+        .fetch_optional(&self.st.db)
+        .await
+        .ok()?;
+        v?.as_object().filter(|c| !c.is_empty()).cloned()
+    }
+
+    /// The changes after the save. While verification gives nobody a role, no channel is shut.
+    fn late(&self, plan: &Plan, p: &Progress) -> Changes {
+        let mut c = plan.changes.clone();
+        if channel_access::config_gate(&settings(plan, p).0).is_some() {
+            let everyone = json!(self.guild.to_string());
+            for o in &mut c.ops {
+                if let (What::EditChannel { allow, .. }, true) = (&mut o.what, o.late) {
+                    allow.retain(|a| a["id"] != everyone);
+                }
+            }
+        }
+        c
+    }
+
+    /// Saves what is not saved yet and how the run ended, and takes Brim's changes into the layout.
+    async fn end(&mut self, job: &Job, out: Out) {
+        let (st, guild) = (self.st.clone(), self.guild);
+        let halt = self.pace.halt.load(SeqCst);
+        if halt == LOST {
+            return;
+        }
+        let (state, mut note) = match (&out, halt) {
+            (Out::Done, _) => ("done", None),
+            (Out::Halted, STOP) => ("stopped", Some(STOPPED.to_string())),
+            (Out::Halted, _) => ("failed", Some(PROTECTS.to_string())),
+            (Out::Failed(why), _) => ("failed", Some(why.clone())),
+        };
+        let plan = self.plan.clone().unwrap_or_default();
+        let blocked = self.p.done.is_empty() && plan.blocked(job.b.skip_above);
+        let mut p = self.p.clone();
+        // It ended early: what was made and chosen is saved all the same.
+        if !p.saved && self.plan.is_some() && !blocked {
+            if let Err(e) = self.save(&plan, &mut p).await {
+                if self.pace.halt.load(SeqCst) == LOST {
+                    return;
+                }
+                note = Some(format!("The settings could not be saved: {}.", e.said()));
+            }
+        }
+        let t = p.touched.clone();
+        let (_, config) = store::current(&st.db, guild).await.unwrap_or_default();
+        if state == "done" {
+            if let Err(e) = sections::mark_setup_done(&st.db, guild, self.s.user_id).await {
+                tracing::warn!(?e, guild, "marking the setup done failed");
+            }
+            if plan.shuts && channel_access::config_gate(&config).is_none() {
+                sections::start_limits(&st, guild).await;
+            }
+        }
+        crate::layout::record_own(&st, guild, self.s.user_id, "Auto Setup", &t).await;
+        if !p.done.is_empty() && config["backups"]["enabled"] == true {
+            self.backup().await;
+        }
+        let todo = match blocked {
+            true => blocked_left(&plan),
+            false => left(&plan, &p, state == "done", self.plan.is_none()),
+        };
+        let works = match (&self.at, p.saved) {
+            (Some(at), true) => works(&config, at),
+            _ => vec![],
         };
         let ids = |v: &[u64]| v.iter().map(u64::to_string).collect::<Vec<_>>();
         let r = sqlx::query(
-            "UPDATE auto_setup_runs SET state = $2, steps = $3, note = $4, stop = false, updated_at = now(),
+            "UPDATE auto_setup_runs SET state = $2, step = $8, steps = $3, note = $4, stop = false, updated_at = now(),
+                 choices = NULL, plan = NULL, progress = NULL, wait_until = NULL, works = $9, todo = $10,
                  made = jsonb_build_object(
                    'roles', (SELECT coalesce(jsonb_agg(DISTINCT x), '[]') FROM jsonb_array_elements(coalesce(made->'roles', '[]') || $5) x),
                    'channels', (SELECT coalesce(jsonb_agg(DISTINCT x), '[]') FROM jsonb_array_elements(coalesce(made->'channels', '[]') || $6) x))
              WHERE guild_id = $1 AND run = $7",
         )
-        .bind(self.guild)
+        .bind(guild)
         .bind(state)
-        .bind(steps)
+        .bind(json!(results(&plan, &p)))
         .bind(note)
         .bind(json!(ids(&t.made_roles)))
         .bind(json!(ids(&t.made_channels)))
         .bind(self.run)
-        .execute(&self.st.db)
+        .bind(current(&plan, &p) as i32)
+        .bind(json!(works))
+        .bind(json!(todo))
+        .execute(&st.db)
         .await;
         if let Err(e) = r {
-            tracing::warn!(
-                guild = self.guild,
-                "saving the end of Auto Setup failed: {e}"
-            );
+            tracing::warn!(guild, "saving the end of Auto Setup failed: {e}");
         }
-        crate::layout::record_own(self.st, self.guild, self.s.user_id, "Auto Setup", t).await;
+    }
+
+    /// A backup with what the setup made: panic mode puts the newest backup back, and would delete
+    /// it all from one taken before the run.
+    async fn backup(&self) {
+        let now = chrono::Utc::now().timestamp();
+        let by = json!({"by": self.s.user_id});
+        let q = brim_core::jobs::enqueue(&self.st.db, self.guild, "backup_create", by, now);
+        if let Err(e) = q.await {
+            tracing::warn!(guild = self.guild, "queueing the backup failed: {e}");
+        }
     }
 }
 
-const MANAGE: &str =
-    "Discord refused or was limiting requests. Wait a minute, then run Auto Setup again.";
+/// The settings as they are saved: with real ids. A part whose role or channel was not made stays
+/// as it was, so nothing is on that cannot work. Also returns what to say about it, by step.
+fn settings(plan: &Plan, p: &Progress) -> (Value, Vec<(usize, &'static str)>) {
+    let (planned, start) = (&plan.config, &plan.start);
+    let mut config = p.real(planned, start);
+    let mut said = vec![];
+    let turned = |sec: &str| planned[sec]["enabled"] == true && start[sec]["enabled"] != true;
+    let role =
+        p.lacks(&planned["lockdown"]["main_roles"]) || p.lacks(&planned["verification"]["roles"]);
+    if turned("verification") && (role || p.lacks(&planned["verification"]["channel"])) {
+        config["verification"]["enabled"] = json!(false);
+        said.push((
+            4,
+            "Verification stays off until its channel and role are there.",
+        ));
+    }
+    for (sec, step, text) in [
+        (
+            "tickets",
+            TICKETS,
+            "Tickets stays as it was until its channels are there.",
+        ),
+        (
+            "voice",
+            VOICE,
+            "Temporary voice stays as it was until its channels are there.",
+        ),
+    ] {
+        if p.lacks(&planned[sec]) {
+            config[sec] = start[sec].clone();
+            said.push((step, text));
+        }
+    }
+    if turned("catch") && p.lacks(&planned["catch"]["channel"]) {
+        config["catch"]["enabled"] = json!(false);
+    }
+    (config, said)
+}
+
+fn staff_of(plan: &Plan, p: &Progress) -> Staff {
+    let mut staff = plan.staff.clone();
+    for r in &mut staff.made.0 {
+        *r = r
+            .take()
+            .and_then(|r| p.real(&json!(r), &Value::Null).as_str().map(String::from));
+    }
+    staff
+}
+
+/// Whether step `i` has a change that is not done.
+fn open(plan: &Plan, p: &Progress, i: usize) -> bool {
+    let ops = plan.changes.ops.iter().enumerate();
+    ops.filter(|(_, o)| o.by.contains(&i))
+        .any(|(n, _)| !p.done.contains_key(&n))
+}
+
+/// The step the page shows as running.
+fn current(plan: &Plan, p: &Progress) -> usize {
+    let n = STEPS.len();
+    (0..n).find(|i| open(plan, p, *i)).unwrap_or(n - 1)
+}
+
+/// What step `i` could not do.
+fn notes(plan: &Plan, p: &Progress, i: usize) -> Vec<String> {
+    let mut out = plan.notes.get(&i).cloned().unwrap_or_default();
+    for (n, o) in plan.changes.ops.iter().enumerate() {
+        if let (true, Some(Some(why))) = (o.by.contains(&i), p.done.get(&n)) {
+            out.push(why.clone());
+        }
+    }
+    let ends = settings(plan, p).1.into_iter().filter(|x| x.0 == i);
+    if !open(plan, p, i) {
+        out.extend(ends.map(|x| x.1.to_string()));
+    }
+    out
+}
+
+fn said(notes: &[String]) -> Option<String> {
+    let (show, more) = notes.split_at(notes.len().min(4));
+    match (show.is_empty(), more.len()) {
+        (true, _) => None,
+        (_, 0) => Some(show.join(" ")),
+        (_, n) => Some(format!("{} And {n} more like this.", show.join(" "))),
+    }
+}
+
+/// One entry per finished step: `{"step", "ok", "note"}`.
+fn results(plan: &Plan, p: &Progress) -> Vec<Value> {
+    (0..STEPS.len())
+        .filter(|i| !plan.start.is_null() && !open(plan, p, *i))
+        .map(|i| {
+            let note = said(&notes(plan, p, i));
+            json!({"step": STEPS[i], "ok": note.is_none(), "note": note})
+        })
+        .collect()
+}
+
+fn again(step: &str, text: String) -> Value {
+    json!({"step": step, "text": text,
+           "action": {"kind": "again", "label": "Run setup again", "url": null}})
+}
+
+/// What is left to do after the run, one entry for each step with a fault or that did not run.
+fn left(plan: &Plan, p: &Progress, done: bool, no_plan: bool) -> Vec<Value> {
+    if no_plan {
+        return vec![again("Setup", "Nothing was changed yet.".into())];
+    }
+    let mut out = plan.left.clone();
+    for i in 0..STEPS.len() + MORE.len() {
+        let mut l = notes(plan, p, i);
+        if !done && open(plan, p, i) {
+            l.push("Not finished.".into());
+        }
+        if let Some(text) = said(&l) {
+            out.push(again(step_name(i), text));
+        }
+    }
+    out
+}
+
+fn blocked_left(plan: &Plan) -> Vec<Value> {
+    let l = plan.blocks.iter().map(|b| {
+        let mut v = again(
+            "Before setup",
+            format!(
+                "{} {}",
+                b["text"].as_str().unwrap_or_default(),
+                b["fix"].as_str().unwrap_or_default()
+            ),
+        );
+        if b["url"].is_string() {
+            v["action"] =
+                json!({"kind": "url", "label": "Give Brim its permissions", "url": b["url"]});
+        }
+        v
+    });
+    l.collect()
+}
+
+/// The sections that are on and have what they need on the server.
+fn works(config: &Value, at: &Picture) -> Vec<&'static str> {
+    let has = |v: &Value| {
+        let there = |l: &[Value]| l.iter().any(|x| v.is_string() && x["id"] == *v);
+        there(&at.roles) || there(&at.channels)
+    };
+    let one = |sec: &str, path: &str| has(path.split('.').fold(&config[sec], |v, k| &v[k]));
+    access::SECTIONS
+        .iter()
+        .copied()
+        .filter(|sec| {
+            ![
+                "wizard",
+                "whitelist",
+                "misc",
+                "modules",
+                "commands",
+                "retention",
+            ]
+            .contains(sec)
+        })
+        .filter(|sec| crate::overview::on(config, sec))
+        .filter(|sec| match *sec {
+            "verification" => {
+                let roles = brim_automod::join::verify_roles_of(config);
+                one(sec, "channel") && !roles.is_empty() && roles.iter().all(has)
+            }
+            "catch" => one(sec, "channel"),
+            "antinuke" => one(sec, "quarantine_role"),
+            "tickets" => one(sec, "category"),
+            "logging" => one(sec, "fallback"),
+            "appeals" => one(sec, "channel"),
+            "lockdown" => {
+                one(sec, "main_roles.0")
+                    || config[*sec]["main_roles"]
+                        .as_array()
+                        .is_some_and(|l| l.iter().any(has))
+            }
+            _ => true,
+        })
+        .collect()
+}
+
+/// While a run goes on: keeps its row fresh with how long Discord makes it wait, and tells it to
+/// stop when someone pressed Stop, when Brim protects the server, or when the row is not its own.
+async fn heartbeat(st: AppState, guild: i64, run: i64, pace: Arc<Pace>, patient: Arc<AtomicBool>) {
+    let (mut tick, mut wrote, mut seen) = (0u32, None, Instant::now());
+    let mut protects = None;
+    loop {
+        let row: sqlx::Result<Option<bool>> =
+            sqlx::query_scalar("SELECT stop FROM auto_setup_runs WHERE guild_id = $1 AND run = $2")
+                .bind(guild)
+                .bind(run)
+                .fetch_optional(&st.db)
+                .await;
+        let halt = |why: u8| pace.halt.fetch_max(why, SeqCst);
+        match row {
+            Ok(Some(stop)) => {
+                seen = Instant::now();
+                if stop {
+                    halt(STOP);
+                }
+            }
+            Ok(None) => {
+                halt(LOST);
+                return;
+            }
+            // Before another dashboard may take the row.
+            Err(_) if seen.elapsed() > Duration::from_secs(40) => {
+                halt(LOST);
+                return;
+            }
+            Err(_) => {}
+        }
+        if tick.is_multiple_of(3) || patient.load(SeqCst) {
+            if let Ok(why) = brim_core::protect::why(&st.db, guild).await {
+                protects = why.map(brim_core::protect::refusal);
+            }
+            if protects.is_some() && !patient.load(SeqCst) {
+                halt(PROTECT);
+            }
+        }
+        let until = pace.until.load(SeqCst);
+        let now = (until, protects.is_some());
+        if wrote != Some(now) || tick.is_multiple_of(5) {
+            let r = sqlx::query(
+                "UPDATE auto_setup_runs SET updated_at = now(),
+                     wait_until = CASE WHEN $3 = 0 THEN NULL ELSE to_timestamp($3) END,
+                     state = CASE WHEN $4::text IS NULL THEN 'running' ELSE 'waiting' END, note = $4
+                 WHERE guild_id = $1 AND run = $2 AND state IN ('running', 'waiting')",
+            )
+            .bind(guild)
+            .bind(run)
+            .bind(until)
+            .bind(&protects)
+            .execute(&st.db)
+            .await;
+            if r.is_ok() {
+                wrote = Some(now);
+            }
+        }
+        tick = tick.wrapping_add(1);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
 
 /// The modules Auto Setup sets up go on, also where they were turned off: Protection, and Logging
 /// once its channels are there. Its start asks the bar of the module switch (Trusted Admin with 2FA).
@@ -599,6 +1625,9 @@ fn turn_on(config: &mut Value, module: &str) {
         config["modules"][module] = json!(true);
     }
 }
+
+#[cfg(test)]
+mod runs;
 
 #[cfg(test)]
 mod tests {
@@ -630,6 +1659,9 @@ mod tests {
         };
         let app = axum::Router::new().fallback(|uri: axum::http::Uri| async move {
             match uri.path().rsplit('/').next() {
+                Some("@me") => r#"{"id": "1"}"#,
+                Some("roles") => r#"[{"id": "9", "position": 1, "managed": true, "permissions": "8"}]"#,
+                Some(id) if id.parse::<u64>().is_ok() => r#"{"roles": ["9"]}"#,
                 Some("channels") => {
                     r#"[{"id": "5", "type": 0, "name": "chat", "position": 0, "permission_overwrites": []}]"#
                 }
@@ -638,6 +1670,7 @@ mod tests {
         });
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         st.discord.api = format!("http://{}", l.local_addr().unwrap());
+        st.discord.client_id = "1".into();
         tokio::spawn(async move { axum::serve(l, app).await });
         let wipe = |st: AppState| async move {
             for q in [

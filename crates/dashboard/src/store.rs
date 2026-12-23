@@ -23,16 +23,6 @@ pub async fn locked(
         .bind(guild).fetch_optional(&mut **tx).await?.unwrap_or((0, json!({}))))
 }
 
-/// Records a change made to the permit tables alone as a new version, so rollbacks and stale saves see it.
-pub async fn bump(
-    tx: &mut Transaction<'_, Postgres>,
-    guild: i64,
-    user: i64,
-) -> Result<i32, ApiError> {
-    let (cur, config) = locked(tx, guild).await?;
-    commit(tx, guild, cur, &config, user).await
-}
-
 /// Appends a new config version if `expected` is still the newest, then tells the bot.
 /// The version's `permits` copy is always read from the live tables, never taken from `config`.
 pub async fn commit(
@@ -533,7 +523,8 @@ mod tests {
             .execute(&mut *tx)
             .await
             .unwrap();
-        assert_eq!(bump(&mut tx, g, 5).await.unwrap(), 2);
+        let (cur, config) = locked(&mut tx, g).await.unwrap();
+        assert_eq!(commit(&mut tx, g, cur, &config, 5).await.unwrap(), 2);
         let rows: Vec<(i32, Value)> = sqlx::query_as(
             "select version, config from guild_config where guild_id = $1 order by version",
         )

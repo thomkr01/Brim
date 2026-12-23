@@ -40,6 +40,7 @@ mod otp;
 mod overview;
 mod overview_on;
 mod packed;
+mod plan;
 mod profile;
 mod push_queue;
 mod raiders;
@@ -533,6 +534,8 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!(?e, "custom emojis not loaded, using Unicode fallbacks");
     }
     tokio::spawn(emojis_reload(st.clone()));
+    // A setup the last stop of the dashboard cut off goes on.
+    tokio::spawn(auto_setup::go_on(st.clone()));
     let dist =
         std::env::var("DASHBOARD_DIST").unwrap_or_else(|_| "crates/dashboard/ui/dist".into());
     if !std::path::Path::new(&dist).join("index.html").is_file() {
